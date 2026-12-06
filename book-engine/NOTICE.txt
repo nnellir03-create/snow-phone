@@ -1,0 +1,7 @@
+The EPUB parser in foliate.mjs is bundled from Foliate JS at commit
+78914aef4466eb960965702401634c2cb348e9b1. See LICENSE.foliate.
+https://github.com/johnfactotum/foliate-js
+
+The bundle also includes the zip.js distribution vendored at that commit.
+See LICENSE.zipjs.
+https://github.com/gildas-lormeau/zip.js

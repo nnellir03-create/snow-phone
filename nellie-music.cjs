@@ -12,6 +12,9 @@ const run = promisify(execFile);
 const host = '127.0.0.1';
 const port = Number(process.env.NELLIE_MUSIC_PORT || 8765);
 const address = host + ':' + port;
+const localOrigin = 'http://' + address;
+const tailnetOrigin = process.env.NELLIE_MUSIC_TAILNET_ORIGIN ? new URL(process.env.NELLIE_MUSIC_TAILNET_ORIGIN) : null;
+const tailnetLogin = process.env.NELLIE_MUSIC_TAILNET_LOGIN;
 const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js');
 
 const html = path.join(__dirname, '小手机.html');
@@ -250,17 +253,22 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
   const control=req.url?.startsWith('/api/music/local?');
-  const expectedOrigin='http://'+address;
+  const fromTailnet=Boolean(tailnetOrigin?.protocol==='https:'&&tailnetLogin&&
+    req.headers.host===tailnetOrigin.host&&req.headers['tailscale-user-login']===tailnetLogin);
+  const fromLocal=req.headers.host===address&&!req.headers['x-forwarded-proto']&&!req.headers['tailscale-user-login'];
+  const expectedOrigin=fromTailnet?tailnetOrigin.origin:localOrigin;
   let target;
   try{target=new URL(req.url,expectedOrigin);}
   catch{res.writeHead(400).end();return;}
   const route=target.pathname;
   const challengeHost='localhost:'+port;
-  if(req.headers.host===challengeHost&&req.method==='GET'&&req.url==='/api/music/qr/challenge'){
+  const remoteChallenge=tailnetOrigin?.protocol==='https:'&&tailnetLogin&&
+    req.headers.host===tailnetOrigin.hostname+':8443'&&req.headers['tailscale-user-login']===tailnetLogin;
+  if((req.headers.host===challengeHost||remoteChallenge)&&req.method==='GET'&&req.url==='/api/music/qr/challenge'){
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',
-      "sandbox allow-scripts allow-same-origin; frame-ancestors "+expectedOrigin+"; form-action 'none'; base-uri 'none'");
+      "sandbox allow-scripts allow-same-origin; frame-ancestors "+(remoteChallenge?tailnetOrigin.origin:localOrigin)+"; form-action 'none'; base-uri 'none'");
     fs.createReadStream(challengeHTML).on('error',()=>res.end()).pipe(res);
     return;
   }
@@ -273,7 +281,8 @@ const server = http.createServer(async (req, res) => {
   const validMethod=requiresPost
     ? req.method==='POST'&&req.headers.origin===expectedOrigin&&req.headers['x-nellie-control']==='1'
     : req.method==='GET';
-  if(req.headers.host!==address||req.headers['sec-fetch-site']==='cross-site'||!validMethod){
+  if((!fromLocal&&!fromTailnet)||req.headers['sec-fetch-site']==='cross-site'||!validMethod||
+    (fromTailnet&&(!route.startsWith('/api/music/')||control||route==='/api/music/local'))){
     res.writeHead(403).end();
     return;
   }
@@ -286,6 +295,11 @@ const server = http.createServer(async (req, res) => {
   }
   const media=req.url?.match(/^\/api\/music\/media\/([a-f0-9-]+)$/);
   if(media){await serveMedia(req,res,media[1]);return;}
+  if(route==='/book-engine/foliate.mjs'){
+    res.setHeader('Content-Type','text/javascript; charset=utf-8');
+    fs.createReadStream(path.join(__dirname,'book-engine','foliate.mjs')).on('error',()=>res.end()).pipe(res);
+    return;
+  }
   if (req.url === '/') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     fs.createReadStream(html).on('error', () => res.end()).pipe(res);

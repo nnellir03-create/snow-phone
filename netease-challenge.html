@@ -11,7 +11,7 @@ body{margin:0;display:grid;justify-items:center;padding:12px;font:15px system-ui
 <div id="captcha"></div>
 <script>
 const status=document.querySelector('#status');
-const parentOrigin='http://127.0.0.1:'+location.port;
+const parentOrigin=location.protocol==='https:'?'https://'+location.hostname:'http://127.0.0.1:'+location.port;
 function notify(message){parent.postMessage({source:'nellie-netease-challenge',...message},parentOrigin);}
 notify({ready:true});
 function failure(reason,error){
@@ -46,7 +46,7 @@ async function challenge(){
   let sent=false;
   const timer=setTimeout(()=>failure('timeout'),15000);
   window.initNECaptcha({
-    captchaId:'73a18dc827b24b18ad0783701a75277d', element:'#captcha', mode:'popup', width:'320px',
+    captchaId:'73a18dc827b24b18ad0783701a75277d', element:'#captcha', mode:'popup', width:document.querySelector('#captcha').clientWidth+'px',
     onClose:()=>{if(!sent)notify({closed:true});},
     onError:error=>{clearTimeout(timer);if(!sent)failure('runtime',error);},
     onVerify:async(error,data)=>{
