@@ -1825,6 +1825,13 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .book-chat .book-chat-form input{flex:1;min-width:0;min-height:36px;padding:4px 5px;color:inherit;margin:0;font-size:max(16px,1em)}
 .book-chat .book-chat-form:has(input:focus-visible){box-shadow:var(--shadow-float),0 0 0 2px #d4dbe4}
 .book-chat .book-chat-form button{flex:none;min-height:36px;padding:0 12px;background:var(--accent);color:var(--accent-contrast,#fff);border:0;border-radius:999px;box-shadow:none;font-size:.88em}
+.voice-call{width:min(340px,calc(100% - 32px));max-height:80dvh;padding:22px;border:0;border-radius:24px;background:#fff;color:#191919;box-shadow:0 16px 50px #0003;text-align:center}
+.voice-call::backdrop{background:#15151566}
+.voice-call h2{margin:8px 0;font-size:1.25rem;overflow-wrap:anywhere}
+.voice-call p{margin:8px 0;overflow-wrap:anywhere}
+.voice-call [data-transcript]{max-height:24dvh;overflow:auto;scrollbar-width:none;text-align:start;white-space:pre-wrap}
+.voice-call .row{justify-content:center;gap:10px;margin-top:14px;flex-wrap:wrap}
+.voice-call audio{width:100%;margin-top:12px}
 </style>
 <main class="phone">
 <div id="view"></div>
@@ -3863,7 +3870,7 @@ function requestVoice(config){
   const base=config.api.replace(/\/+$/,'');
   return fetch(base+'/text-to-speech/'+encodeURIComponent(config.voiceId)+'?output_format=mp3_44100_128',{
     method:'POST',headers:{'xi-api-key':config.secret,'Content-Type':'application/json',Accept:'audio/mpeg'},
-    body:JSON.stringify({text:config.text||'你好，很高兴和你见面。',model_id:config.model}),redirect:'error'
+    body:JSON.stringify({text:config.text||'你好，很高兴和你见面。',model_id:config.model}),redirect:'error',signal:config.signal
   });
 }
 async function showVoiceResult(form,status,response){
@@ -4277,7 +4284,7 @@ function coupleAwards(space,interaction,elapsed){
   const cared=space.garden?.cared||{};
   const fruit=(plant.fruit||0)+Object.values(space.garden?.journal||{}).reduce((total,entry)=>total+entry.count,0);
   return [
-    ['初次聊天','💬','common',texts,1],['第一次通话','☎️','common',sent.filter(m=>m.kind==='demoCall').length,1,'完成一次语音通话'],
+    ['初次聊天','💬','common',texts,1],['第一次通话','☎️','common',sent.filter(m=>m.kind==='voiceCall'||m.kind==='demoCall').length,1,'完成一次语音通话'],
     ['第一张图片','📷','common',photos,1],['第一枚表情包','🎭','common',stickers,1],
     ['第一次收藏','🔖','common',records.length,1],['第一次浇水','💧','common',Number(Boolean(plant.water||cared.water)),1],
     ['擦亮叶片','🫧','common',Number(Boolean(plant.dust||cared.dust)),1],['扶正花枝','🎀','common',Number(Boolean(plant.tie||cared.pet||cared.prune)),1],
@@ -8998,6 +9005,177 @@ function showChatGifts(container,recipientId){
   }
   container.append(panel);
 }
+async function openVoiceCall(char){
+  if(!char||document.querySelector('.voice-call'))return;
+  const en=systemLocale()==='en';
+  const t=(zh,english)=>en?english:zh;
+  const dialog=document.createElement('dialog');
+  dialog.className='voice-call';
+  dialog.setAttribute('aria-labelledby','voiceCallName');
+  dialog.innerHTML=avatar(char)+'<h2 id="voiceCallName">'+esc(name(char))+'</h2>'+
+    '<p role="status"></p><div data-transcript></div><audio controls hidden></audio>'+
+    '<div class="row"><button type="button" class="primary" data-talk></button>'+
+    '<button type="button" class="soft" data-end>'+t('挂断','End call')+'</button></div>';
+  document.body.append(dialog);
+  const status=dialog.querySelector('[role=status]'), transcript=dialog.querySelector('[data-transcript]');
+  const talk=dialog.querySelector('[data-talk]'), audio=dialog.querySelector('audio');
+  const lifetime=new AbortController();
+  let recorder, stream, recordingLimit, audioUrl, completed=false;
+  let textModel, voiceModel, voiceId, splitSpeech;
+  const ready=()=>{
+    talk.textContent=t('开始说话','Speak');
+    talk.disabled=false;
+    status.textContent=t('点一下开始说话，再点一次发送。','Tap to speak, then tap again to send.');
+  };
+  const stopMic=()=>{
+    clearTimeout(recordingLimit);
+    stream?.getTracks().forEach(track=>track.stop());
+    stream=null;
+  };
+  const clearAudio=()=>{
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.hidden=true;
+    if(audioUrl)URL.revokeObjectURL(audioUrl);
+    audioUrl=null;
+  };
+  dialog.addEventListener('close',()=>{
+    lifetime.abort();
+    if(recorder?.state==='recording')recorder.stop();
+    stopMic();
+    clearAudio();
+    dialog.remove();
+    if(completed&&page==='chat'&&roleId===char.id)render();
+  },{once:true});
+  dialog.querySelector('[data-end]').onclick=()=>dialog.close();
+  talk.disabled=true;
+  dialog.showModal();
+  try{
+    if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error(t('请在 HTTPS 或本机地址用支持麦克风的浏览器打开。','Use HTTPS or localhost in a browser that supports recording.'));
+    textModel=phoneModel();
+    if(!textModel)throw Error(t('请先在设置启用文字模型。','Enable a text model in Settings first.'));
+    try{voiceModel=storedModel('voiceModel');}
+    catch{throw Error(t('请先在设置启用 ElevenLabs 语音模型和密钥。','Enable an ElevenLabs voice model and API key in Settings first.'));}
+    voiceId=char.voiceId||voiceModel.voiceId;
+    if(!voiceId)throw Error(t('请先为 Char 或语音模型填写 Voice ID。','Set a Voice ID for Char or the voice model first.'));
+    ({splitSpeech}=await import('./voice-runtime/speech-segmenter.mjs'));
+    if(lifetime.signal.aborted)return;
+    ready();
+  }catch(error){status.textContent=error.message;return;}
+  function finishRecording(){
+    if(recorder?.state!=='recording')return;
+    talk.disabled=true;
+    recorder.stop();
+    stopMic();
+  }
+  async function replyToRecording(blob){
+    const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(90000)]);
+    const form=new FormData();
+    const extension=blob.type.includes('mp4')?'m4a':blob.type.includes('ogg')?'ogg':'webm';
+    form.append('file',blob,'call.'+extension);
+    form.append('model_id','scribe_v2');
+    status.textContent=t('正在转写…','Transcribing…');
+    const speechBase=voiceModel.api.replace(/\/+$/,'');
+    const recognition=await fetch(speechBase+'/speech-to-text',{
+      method:'POST',headers:{'xi-api-key':voiceModel.secret},body:form,redirect:'error',signal
+    });
+    if(!recognition.ok)throw Error(t('语音转写失败，请检查密钥是否允许 Speech to Text。','Transcription failed. Check the key’s Speech to Text permission.')+' HTTP '+recognition.status);
+    const spoken=(await recognition.json()).text?.trim();
+    signal.throwIfAborted();
+    if(!spoken)throw Error(t('没听清，请再说一次。','No speech detected. Try again.'));
+    transcript.textContent=t('你','You')+' · '+spoken;
+    const history=messages(char.id).filter(item=>item.text&&!item.kind).slice(-16).map(item=>({
+      role:item.author==='user'?'user':'assistant',content:item.text
+    }));
+    status.textContent=t('Char 正在回复…','Char is replying…');
+    const base=textModel.api.replace(/\/+$/,'');
+    const response=await fetch(base.endsWith('/chat/completions')?base:base+'/chat/completions',{
+      method:'POST',headers:{Authorization:'Bearer '+textModel.secret,'Content-Type':'application/json'},redirect:'error',signal,
+      body:JSON.stringify({model:textModel.model,messages:[
+        {role:'system',content:[char.prompt,'你是 '+name(char)+'，正在和用户通话。用用户所说的语言简短自然地回答，只输出能直接念出的台词。'].filter(Boolean).join('\n')},
+        ...history,{role:'user',content:spoken}
+      ]})
+    });
+    if(!response.ok)throw Error(t('文字模型请求失败。','Text model request failed.')+' HTTP '+response.status);
+    const reply=(await response.json()).choices?.[0]?.message?.content?.trim();
+    signal.throwIfAborted();
+    if(!reply)throw Error(t('Char 没有返回回复。','Char returned an empty reply.'));
+    transcript.textContent+='\n'+name(char)+' · '+reply;
+    const now=Date.now();
+    state.messages.push({role:char.id,text:spoken,author:'user',createdAt:now},
+      {role:char.id,text:reply,author:'char',createdAt:now+1});
+    if(!completed)state.messages.push({role:char.id,text:t('语音通话','Voice call'),kind:'voiceCall',author:'user',createdAt:now-1});
+    completed=true;
+    save();
+    status.textContent=t('正在合成语音…','Generating voice…');
+    const {segments}=splitSpeech(reply,true,{profile:'intimate'});
+    const parts=[];
+    for(const text of segments){
+      const segment=await requestVoice({...voiceModel,voiceId,text,signal});
+      if(!segment.ok)throw Error(t('语音合成失败。','Voice synthesis failed.')+' HTTP '+segment.status);
+      const part=await segment.blob();
+      if(!part.size||!part.type.startsWith('audio/'))throw Error(t('语音服务未返回音频。','The voice service returned no audio.'));
+      parts.push(part);
+    }
+    signal.throwIfAborted();
+    let index=0;
+    const playNext=async()=>{
+      clearAudio();
+      if(index>=parts.length){ready();return;}
+      audioUrl=URL.createObjectURL(parts[index++]);
+      audio.src=audioUrl;
+      audio.hidden=false;
+      status.textContent=t('Char 正在说话…','Char is speaking…');
+      try{await audio.play();}
+      catch{if(!lifetime.signal.aborted)status.textContent=t('点播放收听 Char 的回复。','Tap play to hear Char’s reply.');}
+    };
+    audio.onended=playNext;
+    audio.onerror=()=>{
+      if(lifetime.signal.aborted)return;
+      clearAudio();
+      ready();
+      status.textContent=t('回复音频无法播放。','The reply audio could not be played.');
+    };
+    await playNext();
+  }
+  talk.onclick=async()=>{
+    if(recorder?.state==='recording'){finishRecording();return;}
+    talk.disabled=true;
+    status.textContent=t('正在打开麦克风…','Opening microphone…');
+    try{
+      const input=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+      if(lifetime.signal.aborted){input.getTracks().forEach(track=>track.stop());return;}
+      stream=input;
+      const chunks=[];
+      recorder=new MediaRecorder(stream);
+      recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
+      recorder.onstop=async()=>{
+        stopMic();
+        if(lifetime.signal.aborted)return;
+        try{
+          const blob=new Blob(chunks,{type:recorder.mimeType||chunks[0]?.type});
+          if(!blob.size)throw Error(t('没有录到声音，请再试一次。','Nothing was recorded. Try again.'));
+          await replyToRecording(blob);
+        }catch(error){
+          if(lifetime.signal.aborted)return;
+          ready();
+          status.textContent=error.message;
+        }
+      };
+      recorder.start();
+      recordingLimit=setTimeout(finishRecording,60000);
+      talk.textContent=t('结束并发送','Send recording');
+      talk.disabled=false;
+      status.textContent=t('正在听…','Listening…');
+    }catch(error){
+      stopMic();
+      if(lifetime.signal.aborted)return;
+      ready();
+      status.textContent=error.name==='NotAllowedError'?t('请在浏览器里允许麦克风权限。','Allow microphone access in your browser.'):error.message;
+    }
+  };
+}
+
 function openChatExtra(label){
   const status=document.querySelector('#extraStatus'), id=roleId;
   setChatExtras(view.querySelector('#extras'),false);
@@ -9036,11 +9214,8 @@ function openChatExtra(label){
     return;
   }
   if(label==='语音通话'){
-    const start=document.createElement('button');
-    start.className='soft';
-    start.textContent='语音通话';
-    start.addEventListener('click',()=>add('已完成一次语音通话',undefined,'demoCall'));
-    status.append(start);return;
+    openVoiceCall(role());
+    return;
   }
   if(label==='表情包'){
     const stickers=state.settings.stickers||[];

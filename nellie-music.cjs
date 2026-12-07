@@ -281,8 +281,14 @@ const server = http.createServer(async (req, res) => {
   const validMethod=requiresPost
     ? req.method==='POST'&&req.headers.origin===expectedOrigin&&req.headers['x-nellie-control']==='1'
     : req.method==='GET';
-  if((!fromLocal&&!fromTailnet)||req.headers['sec-fetch-site']==='cross-site'||!validMethod||
-    (fromTailnet&&(!route.startsWith('/api/music/')||control||route==='/api/music/local'))){
+  const voiceSegmenter=route==='/voice-runtime/speech-segmenter.mjs';
+  const webAsset=route==='/'||route==='/book-engine/foliate.mjs'||voiceSegmenter;
+  // A link in another site can open the app, but it cannot request music APIs.
+  const openingHome=route==='/'&&req.method==='GET'&&
+    req.headers['sec-fetch-mode']==='navigate'&&req.headers['sec-fetch-dest']==='document';
+  const blockedCrossSite=req.headers['sec-fetch-site']==='cross-site'&&!openingHome;
+  if((!fromLocal&&!fromTailnet)||blockedCrossSite||!validMethod||
+    (fromTailnet&&((!webAsset&&!route.startsWith('/api/music/'))||control||route==='/api/music/local'))){
     res.writeHead(403).end();
     return;
   }
@@ -295,12 +301,13 @@ const server = http.createServer(async (req, res) => {
   }
   const media=req.url?.match(/^\/api\/music\/media\/([a-f0-9-]+)$/);
   if(media){await serveMedia(req,res,media[1]);return;}
-  if(route==='/book-engine/foliate.mjs'){
+  if(voiceSegmenter||route==='/book-engine/foliate.mjs'){
     res.setHeader('Content-Type','text/javascript; charset=utf-8');
-    fs.createReadStream(path.join(__dirname,'book-engine','foliate.mjs')).on('error',()=>res.end()).pipe(res);
+    const asset=voiceSegmenter?['voice-runtime','speech-segmenter.mjs']:['book-engine','foliate.mjs'];
+    fs.createReadStream(path.join(__dirname,...asset)).on('error',()=>res.end()).pipe(res);
     return;
   }
-  if (req.url === '/') {
+  if (route === '/') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     fs.createReadStream(html).on('error', () => res.end()).pipe(res);
     return;
