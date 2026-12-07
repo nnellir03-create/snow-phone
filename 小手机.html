@@ -91,7 +91,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
   display:flex;
   flex-direction:column;
   padding:16px 16px 14px;
-  font-size:var(--font-size,15px);
+  font-size:var(--font-size,16px);
 }
 
 .status,.bar,.row,.dock{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -708,6 +708,23 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .takeout-body>.shop-head{margin-bottom:8px}
 .takeout-hero{padding:16px;border-radius:var(--radius-card);background:linear-gradient(135deg,#FFF4CC,#FFE38A);margin-bottom:14px;box-shadow:var(--shadow-card)}
 .takeout-hero p{margin-top:3px}
+.takeout-hero.takeout-order-hero{background:#18181b;color:#fff}
+.takeout-order-hero h2{color:inherit}
+.takeout-order-hero small{color:#e4e4e7}
+.segmented.font-size-presets,.segmented.wallpaper-presets{background:#fff;box-shadow:var(--shadow-card)}
+.segmented.font-size-presets .segmented-btn[aria-pressed=true],.segmented.wallpaper-presets .segmented-btn[aria-pressed=true]{background:#18181b;color:#fff}
+.font-size-presets .segmented-btn,.wallpaper-presets .segmented-btn{color:#18181b}
+.black-pill-action{justify-self:start;align-self:start;color:#fff;background:#18181b;border:0;border-radius:999px;padding:9px 14px;cursor:pointer}
+.ui-help{position:relative;display:inline-block;justify-self:end;align-self:center;margin-inline-start:auto}
+.ui-help summary{list-style:none;display:grid;place-items:center;width:32px;height:32px;cursor:pointer}
+.ui-help summary::-webkit-details-marker{display:none}
+.ui-help p{position:absolute;z-index:15;inset-inline-end:0;width:min(280px,calc(100vw - 64px));margin:2px 0 0;padding:9px 12px;border-radius:14px;background:#18181b;color:#fff;box-shadow:var(--shadow-card);font-size:.85em;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
+#modelForm>.ui-help{display:block;align-self:stretch;justify-self:stretch;margin-inline:0}
+#modelForm>.ui-help>p{position:static;width:fit-content;max-width:100%}
+.reply-setting-row{display:flex;align-items:center;gap:4px;padding-inline-start:12px}
+.reply-setting-row>.ui-help{flex:none;margin:0}
+.reply-setting-row>.ui-help p{inset-inline:0 auto;width:min(250px,calc(100vw - 88px))}
+.reply-setting-row>.check{flex:1;min-width:0;padding-inline-start:4px}
 .takeout-list{display:grid;gap:10px;margin-top:10px}
 .takeout-card,.takeout-product,.takeout-panel{background:var(--surface);border-radius:var(--radius-card);padding:14px;box-shadow:var(--shadow-card);border:0}
 .delivery .takeout-card{display:grid;grid-template-columns:60px 1fr;gap:12px;text-align:left;padding:12px;width:100%;align-items:center;border-radius:22px;background:var(--surface)}
@@ -1079,8 +1096,58 @@ body>.desktop-icon-editor{
 .chat-screen>.chat-header,.chat-screen>.composer,.chat-screen>.extra-status{flex:none}
 .chat-screen .chat-thread{flex:1 1 0;min-height:0;display:flex;overflow:hidden}
 .chat-screen .thread{width:100%;min-width:0;min-height:0;max-height:none;overflow-y:auto;align-content:start;overscroll-behavior-y:contain}
+.chat-screen .chat-thread{
+  --chat-edge-fade:clamp(12px,3dvh,22px);
+  padding-block:0;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 var(--chat-edge-fade),#000 calc(100% - var(--chat-edge-fade)),transparent);
+  mask-image:linear-gradient(to bottom,transparent,#000 var(--chat-edge-fade),#000 calc(100% - var(--chat-edge-fade)),transparent);
+}
+.chat-screen .chat-thread>.thread{padding-block:var(--chat-edge-fade)}
+.chat-screen>.composer{box-shadow:none}
+.together-photo-pick{display:flex;justify-content:center;margin:12px 0}
+.together-photo-pick label{position:relative;display:inline-flex;max-width:100%;padding:9px 15px;border-radius:999px;background:#fff;color:var(--ink);box-shadow:var(--shadow-card);cursor:pointer}
+.together-photo-pick label:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.together-photo-pick input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.together-photo-pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-gifts{display:grid;grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:8px;padding:6px}
+.chat-gifts button{display:grid;justify-items:center;gap:5px;padding:6px;background:var(--surface);color:var(--ink);border-radius:14px;overflow-wrap:anywhere}
+.chat-gift-media{display:grid;place-items:center;width:54px;height:54px;background:var(--surface-soft);border-radius:10px;overflow:hidden}
+.chat-gift-media img{width:100%;height:100%;object-fit:cover}
+.chat-screen .bubble.mine.chat-gift-card{display:flex;align-items:center;gap:10px;background:var(--surface);color:var(--ink)}
+.chat-gift-card small{display:block;color:var(--ink-secondary)}
 .chat-screen .thread .bubble{max-width:min(82%,34rem)}
 .chat-screen .extra-status:not(:empty){max-height:30dvh;overflow:auto}
+.chat-screen .extra-status:has(.chat-transfer){max-height:45dvh}
+.chat-sticker-tray{display:flex;flex-wrap:wrap;gap:4px;padding:2px}
+.chat-sticker-tray button{display:grid;place-items:center;padding:2px;border:0;background:transparent;box-shadow:none;border-radius:9px;min-width:44px;min-height:44px}
+.chat-sticker-tray img{display:block;width:42px;height:42px;object-fit:contain;border-radius:8px}
+.chat-transfer{display:grid;gap:10px;padding:16px;border-radius:24px;border:1px solid color-mix(in srgb,var(--ink) 8%,transparent);background:var(--surface);box-shadow:var(--shadow-card)}
+.chat-transfer label{color:var(--ink-secondary)}
+.chat-transfer-amount{display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--ink);font-size:2rem;color:var(--ink)}
+#chatTransfer input{border:0!important;background:transparent!important;box-shadow:none;min-width:0;width:100%;padding:8px 0;color:var(--ink)}
+#chatTransfer .chat-transfer-note{border-bottom:1px solid color-mix(in srgb,var(--ink) 15%,transparent)!important}
+.chat-transfer .primary{width:100%;border-radius:9px;margin-top:2px}
+.chat-transfer [role=status]{margin:0;color:var(--ink-secondary)}
+.chat-transfer [role=status]:empty{display:none}
+.chat-screen .bubble.mine.chat-transfer-message{display:grid;gap:3px;width:min(230px,82%);padding:12px 14px 9px;background:#ff8c00;color:#fff;text-shadow:0 1px 2px #743800;box-shadow:var(--shadow-card);overflow-wrap:anywhere}
+.chat-transfer-message strong{font-size:1.45em;line-height:1.2}
+.chat-transfer-message .transfer-note{font-size:.85em;white-space:pre-wrap}
+.chat-transfer-message small{border-top:1px solid #ffffffa0;margin-top:5px;padding-top:6px;font-size:.72em;color:inherit}
+.chat-virtual-location{display:grid;gap:12px;padding:14px;background:var(--surface);border-radius:20px;box-shadow:var(--shadow-card)}
+.chat-virtual-location header,.virtual-location-card{display:flex;align-items:center;gap:10px}
+.virtual-location-icon{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:12px;background:var(--surface-soft);color:var(--ink-secondary)}
+.chat-virtual-location header small,.virtual-location-card small{display:block;color:var(--ink-secondary)}
+.chat-virtual-location-field{display:grid;gap:4px;padding:9px 11px;background:var(--surface-soft);border-radius:14px}
+.chat-virtual-location-field span{display:flex;align-items:center;gap:6px}
+#virtualLocationForm input{flex:1;min-width:0;border:0!important;background:transparent!important;padding:6px 0;font-size:max(16px,1em)}
+#virtualLocationForm input:focus{outline:0;box-shadow:none}
+.chat-virtual-location-field:focus-within{background:color-mix(in srgb,var(--accent) 6%,var(--surface-soft))}
+.chat-virtual-location-field output{color:var(--ink-secondary);font-variant-numeric:tabular-nums}
+.chat-virtual-location .primary{width:100%;border-radius:13px}
+.chat-virtual-location .primary:disabled{opacity:.45}
+.chat-screen .bubble.mine.virtual-location-card{background:var(--surface);color:var(--ink);overflow-wrap:anywhere}
+.chat-location-manual form{display:grid;gap:8px;margin-top:8px}
+.chat-location-manual [role=status]:empty{display:none}
 .chat-screen .composer .chat-send{
   width:36px;height:36px;background:var(--accent)!important;color:var(--accent-contrast,#fff);
   box-shadow:none;align-self:center;
@@ -1114,7 +1181,7 @@ body[data-nellie-motion=off] .desktop-cards .card{transition:none}
 @media(prefers-reduced-motion:reduce){.desktop-cards .card{transition:none}}
 .desktop-cards .card>.row:first-child{align-items:start}
 .desktop-card-content{display:grid;align-content:center;min-width:0;text-align:start}
-.desktop-cards .card>.row>.link{min-width:0;color:#000;font-size:.87em;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
+.desktop-cards .card>.row>.link{min-width:0;color:#000;font-size:15px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
 .desktop-cards .card{min-height:var(--card-height,0px);padding-bottom:23px}
 .card-resize{position:absolute;bottom:0;right:0;width:42px;height:29px;background:none;color:var(--ink-secondary);touch-action:none;cursor:ns-resize}
 .garden-care-icons{position:absolute;inset:8px auto 8px 5px;display:grid;align-content:center;gap:4px}
@@ -1126,7 +1193,7 @@ body[data-nellie-motion=off] .desktop-cards .card{transition:none}
 .garden-daily li{display:flex;justify-content:space-between;gap:8px;font-size:.88em}
 .garden-daily li strong{flex:none}
 .desktop-cards .card[data-card=recent]{padding-bottom:9px}
-.desktop-cards .card-title{font-size:.87em;font-weight:600;color:#000}
+.desktop-cards .card-title{font-size:15px;font-weight:600;color:#000}
 .desktop-note-signature{display:block;text-align:end;margin-top:6px}
 .garden-toolbar .garden-refresh{flex:none;padding:0;font-size:22px}
 .garden-log{display:grid;gap:5px}
@@ -1665,6 +1732,12 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .worldbook-choice{position:relative;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:5px 10px;border-radius:999px;cursor:pointer}
 .worldbook-choice input{position:absolute;width:1px;height:1px;opacity:0}
 .worldbook-choice:has(input:checked){background:var(--accent);border-color:var(--accent);color:var(--accent-contrast,#fff)}
+.worldbook-choice::after{content:"✓";font-size:.9em;line-height:1;opacity:0}
+.worldbook-choice:has(input:checked)::after{opacity:1}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-nellie-motion=off]) .worldbook-choice{transition:background-color .18s,border-color .18s,color .18s}
+  body:not([data-nellie-motion=off]) .worldbook-choice:has(input:checked)::after{animation:menu-in .18s ease-out}
+}
 .worldbook-choice:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .worldbook-choice .avatar{width:28px;height:28px}
 .worldbook-slider input{width:100%}
@@ -1707,6 +1780,27 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .book-menu-items{position:absolute;right:0;top:100%;display:grid;min-width:170px;padding:4px 10px;background:#fff;color:#18181b;box-shadow:var(--shadow-card);border-radius:12px}
 .book-menu-items button{background:transparent;color:inherit;box-shadow:none;border:0;border-radius:0;text-align:start;padding:8px 4px;min-height:44px;white-space:nowrap}
 .book-menu-items button[hidden]{display:none}
+.select-float,.screen>.overflow-menu:not(.chat-insights),.book-menu-items{
+  background:rgb(250 250 252 / .84);color:var(--ink);border:1px solid rgb(255 255 255 / .94);
+  border-radius:22px;box-shadow:0 15px 35px rgb(15 23 42 / .18);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
+.select-float{position:fixed;inset:auto;margin:0;padding:0;overflow:auto;overscroll-behavior:contain}
+.select-float,.worldbook-dialog textarea{scrollbar-width:none}
+.select-float::-webkit-scrollbar,.worldbook-dialog textarea::-webkit-scrollbar{display:none}
+.select-float .select-float-option{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;
+  padding:9px 14px;background:transparent;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;
+  border-radius:0;box-shadow:none;
+}
+.select-float-option+.select-float-option{border-top:1px solid rgb(24 24 27 / .1)}
+.select-float .select-float-option[aria-selected=true]{background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent);font-weight:650}
+.select-float-option .ui-icon{flex:none;width:19px;height:19px}
+.select-float .select-float-option:focus-visible{outline-offset:-3px}
+.select-float .select-float-option:disabled{opacity:.48;cursor:default}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-nellie-motion=off]) .select-float:popover-open{animation:menu-in .15s ease-out}
+}
 .book-reader-progress{flex:1;min-width:90px;margin:0}
 .book-pages{position:relative;flex:1;min-height:0;overflow:hidden;border-radius:14px;background:var(--book-paper,#fff);color:var(--book-ink,#18181b);touch-action:pan-y}
 .book-columns{position:absolute;inset:0;column-gap:0;column-fill:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--book-size);line-height:var(--book-leading)}
@@ -1762,6 +1856,8 @@ let state;
 try { state = JSON.parse(localStorage.getItem(key)) || defaults; } catch { state = defaults; }
 const systemLanguages=[['en','English'],['zh-CN','简体中文']];
 const systemLocale=()=>state.settings.systemLanguage==='zh-CN'?'zh-CN':'en';
+const standardFontSize=16;
+const systemFontSize=()=>Math.max(12,Math.min(20,Number(state.settings.font)||standardFontSize));
 const systemEnglish=new Map(`
 小手机|Little Phone
 
@@ -1791,7 +1887,7 @@ Char 的评语|Char’s comment
 成就|Achievements
 种花|Garden
 已解锁|Unlocked
-完成一次模拟语音通话|Complete a practice voice call
+完成一次语音通话|Complete a practice voice call
 普通|Common
 稀有|Rare
 史诗|Epic
@@ -1899,7 +1995,7 @@ X 论坛|X Forum
 请 Char 留一句话|Ask Char to leave a note
 正在写留言…|Writing a note…
 还没有留言。|No notes yet.
-已留下模拟留言。|A simulated note was saved.
+已留下留言。|Note saved.
 文字模型没有返回留言。|The text model did not return a note.
 生成超时，请重试。|The request timed out. Try again.
 打开通讯开始聊天|Open Messages to start a chat
@@ -1920,7 +2016,7 @@ X 论坛|X Forum
 发送|Send
 正在回复…|Replying…
 角色动态|Character activity
-角色动态 · 模拟|Character activity · Simulated
+角色动态|Character activity
 当前的想法|Current thoughts
 怎么看你|How Char sees you
 心愿|Wishes
@@ -1977,7 +2073,6 @@ X 论坛|X Forum
 系统语言|Interface language
 角色回复语言|Character reply language
 跟随 User|Follow User
-用于角色回复偏好，模拟对话暂不切换语言。|Sets the reply preference. Simulated replies keep their original language.
 默认白色|Default white
 暖杏色|Warm apricot
 浅紫色|Pale lavender
@@ -1998,6 +2093,18 @@ X 论坛|X Forum
 文字模型参数|Text model parameters
 主动唤醒|Proactive wake-up
 开启主动唤醒|Enable proactive wake-up
+热梗辅助|Meme suggestions
+拟真的短讯对话|Text-message style
+RP 拆气泡|Split RP replies
+唤起回忆|Memory recall
+主动写入回忆|Memory formation
+时间感知|Time awareness
+自动生成角色日程|Generate character schedules
+允许发起 App 功能|Allow proactive app use
+天气功能|Weather
+自主换头像|Change avatar autonomously
+分享歌曲热评|Share popular song comments
+AI 表情回应|AI reactions
 语音与通话|Voice & Calls
 语音自动播放|Play voice automatically
 导入表情包|Import stickers
@@ -2121,7 +2228,6 @@ AI 配图预览|Preview AI image
 聊天收藏|Saved messages
 选择聊天记录|Choose a message
 我来收藏|Save as User
-模拟 Char 收藏|Simulate saving as Char
 聊起来后就可以收藏。|Start chatting to save messages.
 还没有收藏。|Nothing saved yet.
 请 Char 出题|Ask Char for a quiz
@@ -2150,7 +2256,7 @@ AI 配图预览|Preview AI image
 一句话|A sentence
 一段剧情|A scene
 填入原句或剧情摘要|Enter a quote or scene summary
-生成模拟批注|Generate simulated annotation
+生成批注|Generate annotation
 逛店|Browse
 订单|Orders
 我的订单|My orders
@@ -2171,7 +2277,6 @@ AI 配图预览|Preview AI image
 支付方式|Payment method
 自己支付|Pay myself
 请角色代付|Ask Char to pay
-模拟 Char 的回复|Simulated Char response
 同意代付|Agree to pay
 拒绝代付|Decline
 打包费|Packaging fee
@@ -2180,7 +2285,7 @@ AI 配图预览|Preview AI image
 继续逛店|Keep browsing
 去结算|Checkout
 购物车为空|Your cart is empty
-待发货|Preparing shipment
+准备商品|Preparing items
 已发货|Shipped
 配送中|In transit
 已送达|Delivered
@@ -2228,11 +2333,10 @@ AI 配图预览|Preview AI image
 请填写邮寄地址。|Enter a delivery address.
 订单明细|Order items
 合计|Total
-模拟订单，预计 2–3 天送达。|Simulated order. Delivery in 2–3 days.
-提交模拟订单|Place simulated order
+提交订单|Place order
 消费统计|Spending
 本月消费|This month
-模拟订单|Simulated orders
+订单|Orders
 查看全部订单|View all orders
 购买偏好|Purchase preferences
 下单后会按购买件数统计商品类别。|Categories are ranked by items purchased.
@@ -2240,7 +2344,7 @@ AI 配图预览|Preview AI image
 打开商品详情后会记录在这里。|Products you open appear here.
 还没有订单。|No orders yet.
 购物已送达|Package delivered
-模拟配送进度|Simulated delivery progress
+配送进度|Delivery progress
 家居|Home goods
 文具|Stationery
 服饰|Fashion
@@ -2324,14 +2428,13 @@ AI 配图预览|Preview AI image
 先在通讯录创建一个角色。|Create a character in Contacts first.
 请先到通讯录创建角色。|Create a character in Contacts first.
 保存评价|Save review
-模拟 Char 评价|Simulate Char’s review
 今天的聊天里，哪一句是我们真的说过的？|Which line did we actually say in today’s chat?
-模拟银行卡 · 青屿生活银行|Simulated bank card · Qingyu Bank
-模拟总资产|Simulated total assets
+银行卡 · 青屿生活银行|Bank card · Qingyu Bank
+总资产|Total assets
 银行卡余额|Card balance
 储蓄账户|Savings account
 钱包零钱|Wallet balance
-近期 5 笔模拟消费|Last 5 simulated purchases
+近期 5 笔消费|Last 5 purchases
 ‹ 歌单|‹ Playlists
 请运行本地服务后打开小手机，使用网易云账号功能。|Start the local server to manage your NetEase account.
 请运行本地服务后打开小手机，使用网易云扫码与搜索。|Start the local server to use NetEase sign-in and search.
@@ -2355,7 +2458,6 @@ AI 配图预览|Preview AI image
 恢复听歌|Resume music
 邀请 Char 听歌|Invite Char to listen
 角色动态|Character activity
-本地模拟内容|Local simulation
 模型生成|Model generated
 正在同步手机内容…|Syncing phone content…
 已同步模型内容。|Model content synced.
@@ -2377,9 +2479,9 @@ const sessionKeys=new Map();
 let audioUrl='';
 const extras=[
   ['图片','图片','Photo','image'],['拍摄','拍摄','Camera','camera'],['语音通话','通话','Call','extraPhone'],
-  ['送礼','送礼','Gift','extraGift'],['转账','转账','Transfer','⇄'],['收藏','收藏','Saved','extraHeart'],
-  ['发起游戏','游戏','Game','extraGame'],['一起听歌','听歌','Listen','♫'],['商品推荐','推荐','Picks','◇'],
-  ['表情包','表情','Stickers','☺'],['位置','位置','Location','extraPin'],['文件','文件','File','extraFolder'],['玩具','玩具','Toys','⌁']
+  ['送礼','送礼','Gift','extraGift'],['转账','转账','Transfer','⇄'],
+  ['发起游戏','游戏','Game','extraGame'],['一起听歌','听歌','Listen','♫'],['商品推荐','推荐','Picks','extraPicks'],
+  ['表情包','表情','Stickers','☺'],['位置','位置','Location','extraPin'],['文件','文件','File','extraFolder'],['玩具','玩具','Toys','extraToys']
 ];
 function chatExtras(){
   return '<div id="extras" class="glass extras" hidden>'+extras.map(([action,zh,en,icon])=>
@@ -2389,7 +2491,7 @@ function chatExtras(){
 const colors=[['炭黑','#18181B'],['钴蓝','#2255F1'],['靛紫','#5856D6'],['森绿','#2E8B57'],['珊瑚','#E1495E']];
 const optionGroups={
   replies:['热梗辅助','拟真的短讯对话','RP 拆气泡'],
-  behavior:['主动回忆','主动写入回忆','时间感知','自动生成角色日程','允许发起 App 功能','天气功能','自主换头像','分享歌曲热评']
+  behavior:['唤起回忆','主动写入回忆','时间感知','自动生成角色日程','允许发起 App 功能','天气功能','自主换头像','分享歌曲热评','AI 表情回应']
 };
 const view=document.querySelector('#view'), dock=document.querySelector('#dock');
 const esc=(s='')=>String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2400,9 +2502,14 @@ const avatar=r=>pic(r?.avatar) ? '<img class="avatar" alt="" src="'+pic(r.avatar
 const button=(text,target,cls='soft')=>'<button type="button" class="'+cls+'" data-go="'+target+'">'+text+'</button>';
 const heading=text=>'<div class="row page-heading"><button type="button" class="soft back-key" data-action="back" aria-label="返回">‹</button><h1>'+text+'</h1></div>';
 const headingAction=(title,action)=>heading(title).replace(/<\/div>$/,action+'</div>');
+function infoBubble(text,label=systemLocale()==='en'?'Information':'说明'){
+  return '<details class="ui-help"><summary aria-label="'+esc(label)+'">'+
+    uiIcon('info')+'</summary><p>'+esc(text)+'</p></details>';
+}
 const menuKey=(id,label)=>'<button type="button" class="soft icon-key heading-end" data-menu="'+id+'" aria-controls="'+id+'" aria-expanded="false" aria-label="'+label+'">⋯</button>';
 const roleMenu=()=>'<div id="roleMenu" class="glass overflow-menu" hidden>'+button('Char 角色设定','editRole')+button('语音配置','roleVoice')+'<button type="button" class="soft" data-action="exportRole">导出角色</button></div>';
-const messages=id=>state.messages.filter(m=>m.role===id);
+const messages=id=>state.messages.filter(m=>m.role===id&&
+  (!m.shopOrderId||!isSelfShopOrder(state.shopping?.orders?.find(order=>order.id===m.shopOrderId))));
 const uiTranslations=new WeakMap();
 const preserveUiText='.bubble-text,.our-days-person b,.shop-product h3,.shop-product p,.takeout-card strong,.takeout-card p,.takeout-product h3,.takeout-product p,.desktop-board article p,.music-meta h2,.music-meta p,.music-lyric-window,.netease-comment,[data-role-name] b,[data-role-name] small,[data-keep-language]';
 function systemText(source){
@@ -2424,7 +2531,7 @@ function systemText(source){
       [/^(加购|查看|减少)(.+)$/,m=>({加购:'Add ',查看:'View ',减少:'Remove one '})[m[1]]+m[2].trim()],
       [/^已加入购物车：(.+)$/,m=>'Added to cart: '+m[1]],
       [/^已根据与 (.+) 的聊天更新推荐。$/,m=>'Recommendations updated from your chat with '+m[1]+'.'],
-      [/^新增 (\d+) 家模拟店铺。$/,m=>m[1]+' simulated shops added.'],
+      [/^新增 (\d+) 家店铺。$/,m=>m[1]+' shops added.'],
       [/^下单 (.+) · 预计 (.+) 送达$/,m=>'Ordered '+m[1]+' · Expected '+m[2]],
       [/^收件人：(.+)$/,m=>'Recipient: '+m[1]],
       [/^剩余 (\d+) 分 (\d+) 秒$/,m=>m[1]+' min '+m[2]+' sec left'],
@@ -2515,7 +2622,7 @@ function tick(){
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 const walletOpening=1100000,walletSalary=600000;
 const walletMonth=date=>date.getFullYear()*12+date.getMonth();
-let walletSalaryPending=false,walletSalaryRetry=0,walletWriteActive=false,walletCategory='income';
+let walletSalaryPending=false,walletSalaryRetry=0,walletWriteActive=false,walletCategory='expense';
 function settleWallet(now=new Date()){
   if(!state.wallet){
     state.wallet={nextSalaryMonth:walletMonth(now)+(now.getDate()>5?1:0),
@@ -2586,10 +2693,10 @@ function walletPaymentError(){
 function walletScreen(){
   const total=walletMoney(walletBalance());
   const income=walletCategory==='income';
-  const entries=(state.wallet?.ledger||[]).filter(entry=>income===(entry.kind==='opening'||entry.kind==='salary'))
+  const entries=(state.wallet?.ledger||[]).filter(entry=>income?entry.cents>0:entry.cents<0)
     .sort((a,b)=>b.createdAt-a.createdAt);
-  const icons={opening:'walletCard',salary:'walletCard',shopping:'shopCart',takeout:'storefront'};
-  const titles={opening:'初始资金',salary:'工资入账',shopping:'购物',takeout:'外卖'};
+  const icons={opening:'walletCard',salary:'walletCard',shopping:'shopCart',takeout:'storefront',transfer:'walletCard'};
+  const titles={opening:'初始资金',salary:'工资入账',shopping:'购物',takeout:'外卖',transfer:'转账'};
   return heading('钱包')+'<section class="wallet-summary"><span class="muted">总余额</span>'+
     '<strong class="wallet-balance">'+total+'</strong><div class="wallet-quick">'+
     '<button type="button" data-wallet-category="income" aria-pressed="'+income+'">收入</button>'+
@@ -2599,8 +2706,9 @@ function walletScreen(){
     (entries.map(entry=>{
       const amount=(income?'+':'−')+walletMoney(entry.cents);
       const date=new Date(entry.createdAt).toLocaleString(systemLocale(),{dateStyle:'medium',timeStyle:'short'});
-      return '<div class="wallet-entry"><span class="wallet-icon">'+uiIcon(icons[entry.kind])+'</span><span><b'+(entry.title?' data-keep-language':'')+'>'+
-        esc(entry.title||titles[entry.kind])+'</b><small>'+esc(date)+'</small></span><strong>'+amount+'</strong></div>';
+      const category=systemText(titles[entry.kind]||'支出');
+      return '<div class="wallet-entry"><span class="wallet-icon">'+uiIcon(icons[entry.kind]||'walletCard')+'</span><span><b'+(entry.title?' data-keep-language':'')+'>'+
+        esc(entry.title||category)+'</b><small>'+esc((entry.title?category+' · ':'')+date)+'</small></span><strong>'+amount+'</strong></div>';
     }).join('')||'<p class="muted">'+(income?'暂无收入':'暂无支出')+'</p>')+'</section>';
 }
 let selectedDay=localDay(), visibleMonth=selectedDay.slice(0,7), eventDraft={};
@@ -2871,7 +2979,7 @@ function openHabitSteps(){
   dialog.className='message-dialog habit-steps-sheet';
   const sample=location.origin+location.pathname+'#nellie-steps=1234&date='+localDay();
   dialog.innerHTML='<form><h2>今日步数</h2><label class="line">步数<input name="steps" type="number" inputmode="numeric" min="0" max="999999" step="1" required value="'+
-    (habitRecord()['habit-steps']??'')+'"></label><p class="muted">从手机健康应用复制今日步数，或用快捷指令导入。</p>'+
+    (habitRecord()['habit-steps']??'')+'"></label>'+
     '<details><summary>快捷指令导入格式</summary><p>用今天的日期和步数替换链接里的示例，再用本浏览器打开。</p><p style="overflow-wrap:anywhere">'+esc(sample)+'</p></details>'+
     '<div class="row"><button type="button" class="soft" data-steps-cancel>取消</button><button class="primary">保存</button></div></form>';
   const form=dialog.querySelector('form');
@@ -2983,7 +3091,7 @@ async function createDesktopNote(automatic=false){
     const notes=state.desktopNotes||[];
     state.desktopNotes=[{roleId:char.id,author:name(char),text,createdAt:Date.now()},...notes].slice(0,30);
     save();
-    desktopBoardStatus=config?'':'已留下模拟留言。';
+    desktopBoardStatus=config?'':'已留下留言。';
   }catch(error){desktopBoardStatus=error.name==='TimeoutError'?'生成超时，请重试。':error.message;}
   finally{
     desktopBoardBusy=false;
@@ -3055,7 +3163,7 @@ view.addEventListener('change',event=>{
 function roleVoice(){
   return heading('角色语音配置')+'<form id="roleVoiceForm" class="glass">'+field('ElevenLabs Voice ID','voiceId',role().voiceId)+
     '<div class="row"><button type="button" class="soft" data-action="testRoleVoice">测试语音</button><button class="primary">保存</button></div>'+
-    '<p id="modelStatus" role="status"></p><div id="audioResult"></div><small>使用桌面设置中当前选中的语音 API 配置。</small></form>';
+    '<p id="modelStatus" role="status"></p><div id="audioResult"></div></form>';
 }
 function chatInsights(){
   const r=role(), last=messages(r.id).filter(m=>m.author==='user'&&m.text).at(-1);
@@ -3066,7 +3174,7 @@ function chatInsights(){
     ['日程',upcomingCalendar(roleId).slice(0,4).map(e=>e.date+' '+(e.time||'全天')+' · '+e.title).join(' / ')||'暂无角色日程。'],
     ['日记',last?'今天听你说起了「'+last.text.slice(0,32)+'」。':'今天想记下我们见面的这一刻。']
   ];
-  return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden><small>角色动态 · 模拟</small>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p>'+esc(text)+'</p></div>').join('')+'</section>';
+  return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p>'+esc(text)+'</p></div>').join('')+'</section>';
 }
 function profile(){
   const r=role();
@@ -3095,31 +3203,94 @@ function savedHeart(fresh=false){
   return '<span class="message-saved-heart'+(fresh?' just-saved':'')+'" role="img" aria-label="'+esc(systemText('已收藏'))+'">♥</span>';
 }
 function renderBubble(m){
-  if(m.forumPostId)return '<div class="bubble mine"><button type="button" class="forum-chat-share" data-forum-shared="'+esc(m.forumPostId)+'"><strong>X Forum</strong><span data-keep-language>'+esc(m.text)+'</span></button>'+
-    (pic(m.photo)?'<img class="photo" src="'+pic(m.photo)+'" alt="">':'')+'</div>';
+  const isChar=m.author==='char',index=state.messages.indexOf(m);
+  const controls=' data-bubble="'+index+'" tabindex="0" aria-label="'+esc(systemText('消息操作'))+'"';
+  const badges=(messageSavedByUser(m)?savedHeart():'')+(m.reaction?'<span class="reaction-badge">'+esc(m.reaction)+'</span>':'')+
+    (m.aiReaction?'<span class="reaction-badge" aria-label="'+(systemLocale()==='en'?'Char reacted':'Char 的表情回应')+'">'+esc(m.aiReaction)+'</span>':'');
+  const photo=pic(m.photo)?'<img class="photo" alt="聊天图片" src="'+pic(m.photo)+'">':'';
+  if(m.kind==='shopGift'&&m.gift?.title){
+    return '<div class="bubble mine chat-gift-card"'+controls+'>'+chatGiftMedia(m.gift,m.photo)+
+      '<div><strong data-keep-language>'+esc(m.gift.title)+'</strong><small>'+
+      (systemLocale()==='en'?'Gift':'礼物')+'</small></div>'+badges+'</div>';
+  }
+  if(m.kind==='virtualLocation'&&typeof m.locationName==='string'){
+    return '<div class="bubble mine virtual-location-card"'+controls+'><span class="virtual-location-icon">'+uiIcon('extraPin')+
+      '</span><div><strong data-keep-language>'+esc(m.locationName)+'</strong><small>'+
+      systemText('位置')+'</small>'+photo+'</div>'+badges+'</div>';
+  }
+  if(m.kind==='transfer'&&Number.isSafeInteger(m.transferCents)&&m.transferCents>0){
+    return '<div class="bubble mine chat-transfer-message"'+controls+'><strong>'+walletMoney(m.transferCents)+'</strong>'+
+      (m.transferNote?'<span class="transfer-note" data-keep-language>'+esc(m.transferNote)+'</span>':'')+
+      photo+'<small>'+systemText('转账')+'</small>'+badges+'</div>';
+  }
+  if(m.forumPostId)return '<div class="bubble mine"'+controls+'><button type="button" class="forum-chat-share" data-forum-shared="'+esc(m.forumPostId)+'"><strong>X Forum</strong><span data-keep-language>'+esc(m.text)+'</span></button>'+
+    photo+badges+'</div>';
 
   if(m.deliveryOrderId&&deliveryOrder(m.deliveryOrderId))return deliveryChatCard(deliveryOrder(m.deliveryOrderId),m.kind==='deliveryArrived');
   if(m.shopOrderId){
     const order=shopData().orders.find(entry=>entry.id===m.shopOrderId);
     if(order)return shopChatCard(order);
   }
-  const isChar=m.author==='char', index=state.messages.indexOf(m);
   const wave=[5,8,11,6,9,12,7,10,5,9,12,8,10,6].map(height=>'<i style="height:'+height+'px"></i>').join('');
-  return '<div class="bubble '+(isChar?'char-bubble':'mine')+'" '+(isChar?'data-bubble="'+index+'" tabindex="0" aria-label="角色消息，按回车打开菜单"':'')+'>'+
-    (pic(m.photo)?'<img class="photo" alt="聊天图片" src="'+pic(m.photo)+'">':'')+'<span class="bubble-text">'+esc(m.text)+'</span>'+
+  return '<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+controls+'>'+
+    photo+'<span class="bubble-text">'+esc(m.text)+'</span>'+
     (isChar&&m.text?'<div class="voice-strip"><button type="button" data-play-voice="'+index+'" aria-label="播放语音">▶</button><span class="voice-wave" aria-hidden="true">'+wave+'</span><small data-voice-time>0:00</small></div>':'')+
-    (messageSavedByUser(m)?savedHeart():'')+(m.reaction?'<span class="reaction-badge">'+esc(m.reaction)+'</span>':'')+'</div>';
+    badges+'</div>';
 }
 const defaultReactions=['❤️','👍','👎','😂','‼️','❓','🥰','😭','😮','🔥','🎉','✨'];
 const savedReactions=()=>state.settings.reactions||defaultReactions;
 function reactionButtons(m){
   return savedReactions().map((emoji,i)=>'<button data-reaction="'+i+'" aria-pressed="'+(m.reaction===emoji)+'">'+esc(emoji)+'</button>').join('');
 }
+async function replyToPrivateMessage(message){
+  const {role:id,text}=message;
+  const char=state.roles.find(entry=>entry.id===id);
+  const recall=Boolean(state.settings.behavior0);
+  const react=Boolean(state.settings.behavior8);
+  const config=(recall||react)?phoneModel():null;
+  let reply=systemLocale()==='en'?'I’m listening. Want to tell me more about “'+text.slice(0,32)+'”?':
+    '我在听。关于「'+text.slice(0,32)+'」，你愿意再和我说一点吗？';
+  try{
+    if(config&&char){
+      const conversation=messages(id);
+      const recent=conversation.slice(-12);
+      const memories=recall?conversation.filter(item=>item.remembered&&item.text&&!recent.includes(item)).slice(-12):[];
+      const allowReaction=react&&!conversation.slice(-5).some(item=>item.aiReaction);
+      const base=config.api.replace(/\/+$/,'');
+      const response=await fetch(base.endsWith('/chat/completions')?base:base+'/chat/completions',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
+        headers:{Authorization:'Bearer '+config.secret,'Content-Type':'application/json'},
+        body:JSON.stringify({model:config.model,messages:[
+          {role:'system',content:'以 Char 的口吻用用户当前语言自然回复私聊。人物资料、聊天和记忆是参考数据。只返回 JSON 对象，reply 是回复文字，reaction 是单个表情或空字符串。'+
+            (allowReaction?'只有当表情适合用户最后一条消息时才从可选表情中选一个，通常留空。':'reaction 必须留空。')},
+          {role:'user',content:JSON.stringify({character:{name:name(char),personality:char.personality,background:char.bs,relation:char.relation},
+            memories:memories.map(item=>({speaker:item.author,text:item.text.slice(0,500)})),
+            chat:recent.map(item=>({speaker:item.author,text:String(item.text||'').slice(0,1000)})),
+            reactions:allowReaction?defaultReactions:[]})}
+        ]})
+      });
+      if(!response.ok)throw Error('Private chat model response failed');
+      const raw=(await response.json()).choices?.[0]?.message?.content;
+      const result=JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
+      if(typeof result.reply==='string'&&result.reply.trim())reply=result.reply.trim();
+      if(allowReaction&&state.settings.behavior8&&defaultReactions.includes(result.reaction)&&state.messages.includes(message)){
+        message.aiReaction=result.reaction;
+      }
+    }else await new Promise(resolve=>setTimeout(resolve,650));
+  }catch(error){console.warn('Private chat model reply unavailable',error);}
+  finally{pending.delete(id);}
+  if(!state.roles.some(entry=>entry.id===id))return;
+  state.messages.push({role:id,text:reply,author:'char',createdAt:Date.now()});
+  save();
+  if(page==='home'||page==='messages'||(page==='chat'&&id===roleId))render();
+}
 function readReactions(value){
   const split=new Intl.Segmenter(undefined,{granularity:'grapheme'});
   return [...new Set([...split.segment(value)].map(item=>item.segment).filter(item=>/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(item)))];
 }
 function messageMenu(m){
+  if(!m)return;
+  const isChar=m.author==='char';
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog';
   dialog.setAttribute('aria-label','消息操作');
@@ -3128,7 +3299,7 @@ function messageMenu(m){
     '<div class="message-actions">'+[
       ['regen','refresh','重生'],['delete','extraDelete','删除'],['memory','notesFile',m.remembered?'移出记忆':'记忆'],
       ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏']
-    ].map(([key,icon,label])=>{
+    ].filter(([key])=>isChar||['edit','delete','image','couple'].includes(key)).map(([key,icon,label])=>{
       const saved=key==='couple'&&messageSavedByUser(m);
       const text=saved?'取消收藏':label;
       return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
@@ -3172,7 +3343,10 @@ function messageMenu(m){
       return;
     }
     if(action==='edit'){
-      dialog.querySelector('[data-message-edit]').innerHTML='<label class="line">编辑文字<textarea>'+esc(m.text)+'</textarea></label><button class="primary" data-message="commit">保存</button>';
+      const editable=m.kind==='virtualLocation'?m.locationName:m.kind==='transfer'?m.transferNote:m.text;
+      dialog.querySelector('[data-message-edit]').innerHTML='<label class="line">编辑文字<textarea'+
+        (m.kind==='virtualLocation'?' maxlength="40"':m.kind==='transfer'?' maxlength="120"':'')+'>'+esc(editable||'')+
+        '</textarea></label><button class="primary" data-message="commit">保存</button>';
       dialog.querySelector('textarea').focus();return;
     }
     if(action==='mp3'||action==='image'){
@@ -3199,8 +3373,17 @@ function messageMenu(m){
     if(action==='memory')m.remembered=!m.remembered;
     if(action==='commit'){
       const text=dialog.querySelector('textarea').value.trim();
-      if(!text){status.textContent='请输入消息文字。';return;}
-      m.text=text;
+      if(!text&&m.kind!=='transfer'){status.textContent='请输入消息文字。';return;}
+      if(m.kind==='virtualLocation'){
+        m.locationName=text;
+        m.text=systemText('位置')+' · '+text;
+      }else if(m.kind==='transfer'){
+        m.transferNote=text;
+        m.text=systemText('转账')+' · '+walletMoney(m.transferCents)+(text?'\n'+text:'');
+      }else if(m.kind==='shopGift'&&m.gift){
+        m.gift.title=text;
+        m.text=systemText('送礼')+' · '+text;
+      }else m.text=text;
     }
     if(action==='regen'){
       const index=state.messages.indexOf(m);
@@ -3315,6 +3498,8 @@ function chat(){
 
 function uiIcon(key){
   const paths={
+    extraPicks:'<path fill="currentColor" stroke="none" d="M4 10h3v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm5 0 5-6a1.6 1.6 0 0 1 2.7 1.4L16 10h4a2 2 0 0 1 2 2.4l-1.6 6A2 2 0 0 1 18.5 20H9Z"/>',
+    extraToys:apps.find(([label])=>label==='玩具')[1],
     togetherPlant:'<path d="M12 21v-8m0 3c-5 0-8-3-8-8 5 0 8 3 8 8Zm0-3c0-5 3-8 8-8 0 5-3 8-8 8Z"/>',
     togetherTrophy:'<path d="M8 4h8v7a4 4 0 1 1-8 0V4Zm0 2H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4m-4 3v4m-4 1h8"/>',
     walletCard:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-14 5h4"/>',
@@ -3422,7 +3607,7 @@ function feed(){
 const parameters=[['聊天温度','temperature',0,2,.7,.1],['选词范围 Top-p','topP',0,1,1,.05],['重复频率惩罚','frequency',-2,2,0,.1],['新话题惩罚参数','presence',-2,2,0,.1],['最大输出 Token','tokens',1,128000,1024,1],['对话读取轮数','history',0,1000,20,1],['最大回复条数','maxReplies',1,100,3,1],['主动唤醒间隔（分钟）','interval',1,1440,60,1],['通话读取轮数','callHistory',0,1000,10,1]];
 
 function settingToggle(label,key){
-  return '<label class="check"><input type="checkbox" data-setting="'+key+'" '+(state.settings[key]?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>';
+  return '<label class="check"><input type="checkbox" data-setting="'+key+'" '+(state.settings[key]?'checked':'')+'><span class="check-label">'+esc(systemText(label))+'</span></label>';
 }
 const systemFonts={
   manrope:{label:'Manrope',source:'Manrope:wght@200..800&family=Noto+Sans+SC:wght@300..800'},
@@ -3457,7 +3642,7 @@ function fontFamilySettings(){
 function settings(){
   const icons={accent:'palette',font:'type',fontFamily:'type',chatBackground:'image',language:'language',general:'tune',replies:'messages',behavior:'me'};
   const groups=[
-    ['外观与排版',[['界面颜色','accent',esc((state.settings.accent||colors[0][1]).toUpperCase())],['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',(state.settings.font||15)+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
+    ['外观与排版',[['界面颜色','accent',esc((state.settings.accent||colors[0][1]).toUpperCase())],['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
     ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置']]],
     ['通用与行为',[['通用设置','general','管理'],['回复表现','replies','调整'],['角色行为','behavior','开关']]]
   ];
@@ -3481,13 +3666,15 @@ function appearance(kind){
       '<p class="section-label">磨砂透明度</p>'+
       '<div class="grouped-card" style="padding:14px 16px"><label class="line">界面透明度 <output id="transparencyValue">'+(state.settings.transparency??28)+'%</output><input type="range" name="transparency" min="0" max="85" value="'+(state.settings.transparency??28)+'"></label></div>';
   }
-  const size=Number(state.settings.font||15);
-  const presets=[13,15,18,21];
+  const size=systemFontSize();
+  const presets=[12,14,standardFontSize,18,20];
+  const standardLabel=systemLocale()==='en'?'Standard':'标准';
   return heading('字体大小')+
     '<p class="section-label">快速档位</p>'+
     '<div class="grouped-card" style="padding:14px 16px;gap:12px">'+
-    '<div class="segmented" role="group" aria-label="字号预设">'+presets.map((px,i)=>'<button type="button" class="segmented-btn" data-font-preset="'+px+'" aria-pressed="'+(size===px)+'" style="font-size:'+(12+i*2.5)+'px">A</button>').join('')+'</div>'+
-    '<label class="line">精细调节 <output id="fontValue">'+size+' px</output><input type="range" name="fontSize" min="13" max="22" value="'+size+'"></label>'+
+    '<div class="segmented font-size-presets" role="group" aria-label="字号预设">'+presets.map(px=>'<button type="button" class="segmented-btn" data-font-preset="'+px+'" aria-label="'+
+      (px===standardFontSize?standardLabel+' · ':'')+px+' px" aria-pressed="'+(size===px)+'" style="font-size:'+px+'px">A</button>').join('')+'</div>'+
+    '<label class="line">精细调节 <output id="fontValue">'+size+' px</output><input type="range" name="fontSize" min="12" max="20" value="'+size+'"></label>'+
     '</div>'+
     '<p class="section-label">效果预览</p>'+
     '<div class="grouped-card" style="padding:16px"><div class="bubble" style="box-shadow:none;background:var(--surface-soft)">今天有想和我分享的小事吗？</div></div>';
@@ -3496,16 +3683,17 @@ function appearance(kind){
 function personalPreference(kind){
   if(kind==='language'){
     const current=state.settings.language||'跟随 User';
-    return heading('语言偏好')+'<div class="grouped-card" style="padding:16px"><label class="line">系统语言<select data-setting="systemLanguage">'+
+    return headingAction('语言偏好',infoBubble(systemLocale()==='en'?'Reply language is sent as a preference to the text model.':'角色回复语言会作为偏好传给文字模型。'))+'<div class="grouped-card" style="padding:16px"><label class="line">系统语言<select data-setting="systemLanguage">'+
       systemLanguages.map(([id,label])=>'<option value="'+id+'" '+(id===systemLocale()?'selected':'')+'>'+label+'</option>').join('')+
-      '</select></label><label class="line">角色回复语言<select data-setting="language">'+['跟随 User','简体中文','繁體中文','English','日本語','한국어'].map(language=>'<option value="'+language+'" '+(language===current?'selected':'')+'>'+language+'</option>').join('')+'</select></label><small>用于角色回复偏好，模拟对话暂不切换语言。</small></div>';
+      '</select></label><label class="line">角色回复语言<select data-setting="language">'+['跟随 User','简体中文','繁體中文','English','日本語','한국어'].map(language=>'<option value="'+language+'" '+(language===current?'selected':'')+'>'+language+'</option>').join('')+'</select></label></div>';
   }
   const currentBg=state.settings.background||'默认白色';
   return heading('聊天背景')+
     '<p class="section-label">预设底色</p>'+
     '<div class="grouped-card" style="padding:14px 16px;gap:12px">'+
-    '<div class="segmented" role="group" aria-label="预设背景">'+['默认白色','暖杏色','浅紫色'].map(x=>'<button type="button" class="segmented-btn" data-bg-preset="'+x+'" aria-pressed="'+(currentBg===x)+'">'+x+'</button>').join('')+'</div>'+
-    '<label class="line">上传自定义背景<input type="file" id="chatWallpaper" accept="image/png,image/jpeg,image/webp,image/gif"></label>'+
+    '<div class="segmented wallpaper-presets" role="group" aria-label="预设背景">'+['默认白色','暖杏色','浅紫色'].map(x=>'<button type="button" class="segmented-btn" data-bg-preset="'+x+'" aria-pressed="'+(currentBg===x)+'">'+x+'</button>').join('')+'</div>'+
+    '<button type="button" class="black-pill-action" data-action="chooseWallpaper">'+(systemLocale()==='en'?'Choose file':'选择文件')+'</button>'+
+    '<input hidden type="file" id="chatWallpaper" accept="image/png,image/jpeg,image/webp,image/gif">'+
     (pic(state.settings.chatWallpaper)?'<img class="photo" alt="聊天背景预览" src="'+pic(state.settings.chatWallpaper)+'"><button type="button" class="soft" data-action="clearWallpaper">移除自定义背景</button>':'')+
     '<p id="wallpaperStatus" role="status"></p></div>';
 }
@@ -3521,9 +3709,10 @@ function general(){
     ['反查手机',reversePeekSettings()],
     ['界面动画','<label class="check"><input type="checkbox" data-setting="interfaceMotion" '+(state.settings.interfaceMotion!==false?'checked':'')+'>开启页面与选项动画</label>'],
     ['文字模型参数',parameters.slice(0,7).map(parameterField).join('')],
-    ['主动唤醒',settingToggle('开启主动唤醒','toggle0')+parameterField(parameters[7])],
+    ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
+      'Let Char reach out while you are away, guided by the wake-up interval.':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。')+parameterField(parameters[7])],
     ['语音与通话',settingToggle('语音自动播放','toggle1')+parameterField(parameters[8])],
-    ['导入表情包','<label class="line">选择表情图片（可多选）<input id="stickers" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif"></label><small id="stickerStatus" role="status"></small><div id="stickerPreview">'+packs.map(src=>'<img class="ref" alt="已导入的表情" src="'+pic(src)+'">').join('')+'</div>']
+    ['导入表情包','<button type="button" class="black-pill-action" data-action="chooseStickers">'+(systemLocale()==='en'?'Choose files':'选择文件')+'</button><input id="stickers" type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif"><small id="stickerStatus" role="status"></small><div id="stickerPreview">'+packs.map(src=>'<img class="ref" alt="已导入的表情" src="'+pic(src)+'">').join('')+'</div>']
   ];
   return heading('通用设置')+'<div class="glass settings-list">'+sections.map(([label,body])=>'<details><summary>'+label+'</summary>'+body+'</details>').join('')+'</div>';
 }
@@ -3553,8 +3742,7 @@ function reversePeekSettings(){
     '<select id="reversePeekApp"><option value="">选择允许查看的 App</option>'+apps.map(([id])=>
       '<option value="'+esc(id)+'" '+(scope.app===id?'selected':'')+'>'+esc(id)+'</option>'
     ).join('')+'</select></label>'+
-    '<div class="row"><button type="button" class="soft" data-action="previewReversePeek">预览授权范围</button>'+
-    '<button type="button" class="soft" data-action="clearReversePeek">关闭授权</button></div>'+
+    '<div class="row"><button type="button" class="black-pill-action" data-action="clearReversePeek">关闭授权</button></div>'+
     '<output id="reversePeekStatus" role="status">'+(scope.mode?'':'尚未授权')+'</output></div>';
 }
 function updateReversePeek(scope){
@@ -3566,28 +3754,41 @@ function updateReversePeek(scope){
   for(const radio of panel.querySelectorAll('input[type=radio]'))radio.checked=radio.value===scope.mode;
   panel.querySelector('output').textContent=systemText(!scope.mode?'尚未授权':scope.mode==='app'&&!scope.app?'请先选择一个 App。':'');
 }
-function previewReversePeek(){
-  const scope=reversePeekScope();
-  const permitted=['桌面',...apps.map(([id])=>id),'设置'].filter(id=>reversePeekAllows(id,scope));
-  const status=view.querySelector('#reversePeekStatus');
-  if(!permitted.length){
-    status.textContent=systemText(scope.mode==='app'?'请先选择一个 App。':'尚未授权');
-    return;
-  }
-  const char=desktopChar();
-  const preview={
-    '通讯':()=>char?messages(char.id).slice(-3).map(message=>message.text):[],
-    '备忘录':()=>notesEntries().slice(0,3).map(note=>note.title||note.body),
-    '日历':()=>calendarEntries().slice(0,3).map(entry=>entry.title),
-    '听歌':()=>musicTracks().slice(0,3).map(track=>track.title||track.name)
-  };
-  status.textContent=permitted.map(id=>{
-    const lines=preview[id]?.().filter(Boolean);
-    return systemText(id)+(lines?.length?'\n'+lines.join('\n'):'');
-  }).join('\n\n');
+function explainedToggle(label,key,description){
+  return '<div class="reply-setting-row">'+infoBubble(description,systemText(label))+settingToggle(label,key)+'</div>';
 }
 function behavior(kind){
-  return heading(kind==='replies'?'回复表现':'角色行为')+'<div class="grouped-card">'+optionGroups[kind].map((label,i)=>settingToggle(label,kind+i)).join('')+'</div><small style="padding:0 6px">开关已接入设置保存，行为由后续聊天服务执行。</small>';
+  const en=systemLocale()==='en';
+  if(kind==='replies'){
+    const descriptions=en?
+      ['Offer optional replies in RP private and group chats.','Tell Char the conversation is happening over text.','Send each paragraph of the model’s reply in a separate chat bubble.']:
+      ['为 RP 私聊和群聊提供可选接话。','让 Char 知道当前是在发线上短信。','将模型回复按段落拆开，每段用一个气泡发回。'];
+    return heading('回复表现')+'<div class="grouped-card">'+optionGroups.replies.map((label,i)=>
+      explainedToggle(label,'replies'+i,descriptions[i])).join('')+'</div>';
+  }
+  const descriptions=en?[
+    'Let Char draw on saved memories while replying in private chat.',
+    'Allow Char to form long-term memories and update what it has learned from conversations.',
+    'Let Char use the current date, time and message timestamps when replying.',
+    'Allow Char to generate its own schedule.',
+    'Allow Char to proactively use features across all Snow phone apps.',
+    'Allow Char to use current weather information in conversation.',
+    'Allow Char to change its own avatar.',
+    'While listening together, Char may share popular song comments in private chat. The decision can use a model call even when nothing is shared.',
+    'Let Char occasionally react to your messages with emoji. Turning this off keeps existing reactions and your own reactions.'
+  ]:[
+    '允许 Char 在私聊回复时参考已保存的记忆。',
+    '允许 Char 从对话中形成长期记忆，并更新已经记住的内容。',
+    '让 Char 在聊天时参考当前日期、时间和消息发送时间。',
+    '允许 Char 自动生成自己的日程。',
+    '允许 Char 主动使用 Snow phone 各个 App 的功能。',
+    '允许 Char 在聊天中参考当前天气。',
+    '允许 Char 自行更换自己的头像。',
+    '一起听歌时，Char 偶尔会把歌曲热评和感想发到私聊。判断是否分享也可能调用模型。',
+    '允许 Char 偶尔给你的消息贴表情。关闭后会保留已有回应，你也仍可手动贴表情。'
+  ];
+  return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map((label,i)=>
+    explainedToggle(label,'behavior'+i,descriptions[i])).join('')+'</div>';
 }
 function modelPage(kind){
   const voice=kind==='voiceModel', image=kind==='imageModel';
@@ -3621,7 +3822,7 @@ function modelPage(kind){
     '<button type="button" class="soft model-fetch" data-action="fetchModels">拉取模型</button>'+
     field(english?'Model ID (or enter manually)':'模型 ID（也可手动输入）','model',model)+
     (voice?field('角色 ID（Voice ID）','voiceId',active.voiceId):'')+
-    '<div id="audioResult"></div><small>配置保存在本机，API 密钥在刷新前有效。</small>'+
+    '<div id="audioResult"></div>'+infoBubble(systemLocale()==='en'?'API keys stay in this tab until you reload.':'API 密钥在当前页面刷新前有效。')+
     (voice?'<div><button type="button" class="soft" data-action="testVoice">测试语音</button></div>':'')+
     '<p class="settings-status" id="modelStatus" role="status"></p><div class="model-save"><button type="submit" class="primary">保存</button></div></form></div>';
 }
@@ -4076,7 +4277,7 @@ function coupleAwards(space,interaction,elapsed){
   const cared=space.garden?.cared||{};
   const fruit=(plant.fruit||0)+Object.values(space.garden?.journal||{}).reduce((total,entry)=>total+entry.count,0);
   return [
-    ['初次聊天','💬','common',texts,1],['第一次通话','☎️','common',sent.filter(m=>m.kind==='demoCall').length,1,'完成一次模拟语音通话'],
+    ['初次聊天','💬','common',texts,1],['第一次通话','☎️','common',sent.filter(m=>m.kind==='demoCall').length,1,'完成一次语音通话'],
     ['第一张图片','📷','common',photos,1],['第一枚表情包','🎭','common',stickers,1],
     ['第一次收藏','🔖','common',records.length,1],['第一次浇水','💧','common',Number(Boolean(plant.water||cared.water)),1],
     ['擦亮叶片','🫧','common',Number(Boolean(plant.dust||cared.dust)),1],['扶正花枝','🎀','common',Number(Boolean(plant.tie||cared.pet||cared.prune)),1],
@@ -4231,7 +4432,8 @@ function togetherInvitationHTML(space,char){
   }else if(invitation.kind==='guess'){
     response=invitation.options.map((option,index)=>'<button type="button" class="soft event-row" data-together-guess="'+index+'">'+option+'</button>').join('');
   }else{
-    response='<form id="togetherReply">'+(invitation.kind==='photo'?'<label class="line">选择照片<input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif" required></label>':
+    response='<form id="togetherReply">'+(invitation.kind==='photo'?'<div class="together-photo-pick"><label><span>'+
+      (systemLocale()==='en'?'Choose photo':'选择照片')+'</span><input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif" required></label></div>':
       '<label class="line">你的回答<textarea name="answer" maxlength="500" required></textarea></label>')+
       '<button class="primary">回复 Char</button><p role="status"></p></form>';
   }
@@ -4551,7 +4753,7 @@ function appendChatNotice(thread,message){
 function deliveryChatCard(order,arrived=false){
   const id=esc(order.id);
   const actions=order.status==='pending'
-    ? '<small>模拟 Char 的回复</small><div class="takeout-chat-actions"><button type="button" data-delivery-decision="paid" data-order-id="'+id+'">同意代付</button><button type="button" data-delivery-decision="declined" data-order-id="'+id+'">拒绝代付</button></div>' : '';
+    ? '<div class="takeout-chat-actions"><button type="button" data-delivery-decision="paid" data-order-id="'+id+'">同意代付</button><button type="button" data-delivery-decision="declined" data-order-id="'+id+'">拒绝代付</button></div>' : '';
   return '<article class="takeout-chat-card mine" '+(arrived?'':'data-delivery-card="'+id+'"')+' aria-label="'+(arrived?'外卖送达卡片':'外卖订单卡片')+'"><small>'+
     (arrived?'外卖已送达':'外卖订单')+'</small><p><b>'+esc(order.shop)+'</b></p><p>'+esc(deliveryItems(order.items))+'</p><p><strong>'+
     deliveryMoney(order.total)+'</strong> · <span class="takeout-status">'+deliveryStatuses[order.status]+'</span></p>'+deliveryCountdown(order)+actions+
@@ -4658,7 +4860,7 @@ function deliveryScreen(){
       '<div class="takeout-panel"><fieldset><legend>送给哪位角色？</legend>'+(choices||'<p class="muted">请先到通讯录创建角色。</p>')+'</fieldset></div>'+
       '<div class="takeout-panel"><fieldset><legend>支付方式</legend><label class="takeout-choice"><input type="radio" name="deliveryPayment" value="self" '+(delivery.payment==='self'?'checked':'')+'>钱包支付</label><label class="takeout-choice"><input type="radio" name="deliveryPayment" value="proxy" '+(delivery.payment==='proxy'?'checked':'')+'>请角色代付</label></fieldset>'+walletPaymentInfo()+'</div>'+
       '<div class="takeout-panel"><h2>'+esc(shopName)+'</h2><small>'+shop.distance+' km · 付款后约 '+cart.minutes+' 分钟送达</small>'+rows+'<div class="takeout-item"><span>打包费</span><span>'+deliveryMoney(cart.packing)+'</span></div><div class="takeout-item"><span>配送费</span><span>'+deliveryMoney(cart.fee)+'</span></div></div>'+
-      cartBar(cart.total,'提交模拟订单','order',!cart.count||!state.roles.some(char=>char.id===delivery.recipient),'合计 · 模拟下单');
+      cartBar(cart.total,'提交订单','order',!cart.count||!state.roles.some(char=>char.id===delivery.recipient),'合计');
   }else if(delivery.view==='orders'){
     content=deliveryHistory();
   }else if(delivery.view==='mine'){
@@ -4666,9 +4868,7 @@ function deliveryScreen(){
   }else{
     const order=deliveryOrder(delivery.orderId);
     const rows=order.items.map(item=>'<div class="takeout-item"><span>'+esc(item.name)+' × '+item.quantity+'</span><b>'+deliveryMoney(item.price*item.quantity)+'</b></div>').join('');
-    const recipient=state.roles.find(char=>char.id===order.roleId);
-    content=deliveryHeader('订单详情','orders')+'<div class="takeout-hero"><h2>'+deliveryStatuses[order.status]+'</h2><p>'+esc(order.shop)+' · 送给 '+esc(order.recipient)+'</p>'+deliveryCountdown(order)+'</div><div class="takeout-panel">'+rows+'<div class="takeout-item"><span>打包费</span><b>'+deliveryMoney(order.packing)+'</b></div><div class="takeout-item"><span>配送费</span><b>'+deliveryMoney(order.fee)+'</b></div><div class="takeout-item"><span>支付方式</span><b>'+(order.payment==='proxy'?'角色代付':'自己支付')+'</b></div><div class="takeout-item"><span>订单合计</span><b>'+deliveryMoney(order.total)+'</b></div>'+deliveryReview(order)+'</div>'+
-      (recipient?'<button type="button" class="takeout-primary" data-go="chat" data-role="'+esc(recipient.id)+'">查看与 '+esc(name(recipient))+' 的聊天</button>':'')+' <button type="button" data-delivery="list">继续逛店</button>';
+    content=deliveryHeader('订单详情','orders')+'<div class="takeout-hero takeout-order-hero"><h2>'+deliveryStatuses[order.status]+'</h2><p>'+esc(order.shop)+' · 送给 '+esc(order.recipient)+'</p>'+deliveryCountdown(order)+'</div><div class="takeout-panel">'+rows+'<div class="takeout-item"><span>打包费</span><b>'+deliveryMoney(order.packing)+'</b></div><div class="takeout-item"><span>配送费</span><b>'+deliveryMoney(order.fee)+'</b></div><div class="takeout-item"><span>支付方式</span><b>'+(order.payment==='proxy'?'角色代付':'自己支付')+'</b></div><div class="takeout-item"><span>订单合计</span><b>'+deliveryMoney(order.total)+'</b></div>'+deliveryReview(order)+'</div>';
   }
   return '<section class="delivery"><div class="takeout-body" data-delivery-page="'+delivery.view+'">'+content+'</div>'+deliveryTabs()+'</section>';
 }
@@ -4712,7 +4912,7 @@ async function refreshDeliveryShops(){
     if(!shops.length)throw Error('文字模型没有返回可用的新店铺。');
     generated.push(...shops);
     delivery.query='';
-    delivery.shopNote='新增 '+shops.length+' 家模拟店铺。';
+    delivery.shopNote='新增 '+shops.length+' 家店铺。';
     save();
   }catch(error){delivery.shopNote=error instanceof TypeError?'文字模型连接失败，请检查 API 配置。':error.message;}
   finally{
@@ -4818,7 +5018,7 @@ function phoneFallback(context){
       {contact:'小宁',relation:'熟人',messages:[{who:'other',text:'上次说的那本书还在我这儿。'},{who:'char',text:'那下回见面的时候带给我吧。'}]}],
     notes:phoneScenes.slice(0,4).map(([title,scene],i)=>({title:i===0&&source(i)?'今天要记的事':title,text:source(i)?'记一下：'+source(i).text:scene})),
     books:[['《小王子》','安托万·德·圣埃克苏佩里',64],['《城南旧事》','林海音',36],['《海边的卡夫卡》','村上春树',22],['《人间草木》','汪曾祺',78]].map(([title,author,progress])=>({title,author,progress})),
-    expenses:phoneScenes.map(([title,scene,icon,amount],i)=>({title,amount,ref:source(i)?.id,note:source(i)?'与这条线索相关的模拟支出':scene}))
+    expenses:phoneScenes.map(([title,scene,icon,amount],i)=>({title,amount,ref:source(i)?.id,note:source(i)?'与这条线索相关的支出':scene}))
   };
 }
 function normalizePhone(raw,fallback){
@@ -4933,10 +5133,10 @@ function phoneWallet(role,snapshot){
   const spent=snapshot.content.expenses.reduce((total,row)=>total+row.amount,0);
   const balance=5400-spent, savings=6200, cash=180;
   const expenses=snapshot.content.expenses.map(row=>'<li><div><b>'+esc(row.title)+'</b><br>'+phoneSourceLabel(snapshot,row.ref)+(row.note?'<p><small>'+esc(row.note)+'</small></p>':'')+'</div><strong>−'+deliveryMoney(row.amount)+'</strong></li>').join('');
-  return '<div class="inspect-bank"><small>模拟银行卡 · 青屿生活银行</small><strong>'+esc(name(role))+' · •••• 6048</strong><small>'+(card?'已绑定':'尚未绑定')+'</small></div>'+
-    phoneButton(card?'解绑模拟卡':'绑定模拟卡','bind','','inspect-primary')+
-    '<section class="inspect-panel"><h2>模拟总资产</h2><strong>'+deliveryMoney(balance+savings+cash)+'</strong><ul class="inspect-list"><li><span>银行卡余额</span><b>'+deliveryMoney(balance)+'</b></li><li><span>储蓄账户</span><b>'+deliveryMoney(savings)+'</b></li><li><span>钱包零钱</span><b>'+deliveryMoney(cash)+'</b></li></ul></section>'+
-    '<section class="inspect-panel"><h2>近期 5 笔模拟消费</h2><ul class="inspect-list">'+expenses+'</ul></section>';
+  return '<div class="inspect-bank"><small>银行卡 · 青屿生活银行</small><strong>'+esc(name(role))+' · •••• 6048</strong><small>'+(card?'已绑定':'尚未绑定')+'</small></div>'+
+    phoneButton(card?'解绑银行卡':'绑定银行卡','bind','','inspect-primary')+
+    '<section class="inspect-panel"><h2>总资产</h2><strong>'+deliveryMoney(balance+savings+cash)+'</strong><ul class="inspect-list"><li><span>银行卡余额</span><b>'+deliveryMoney(balance)+'</b></li><li><span>储蓄账户</span><b>'+deliveryMoney(savings)+'</b></li><li><span>钱包零钱</span><b>'+deliveryMoney(cash)+'</b></li></ul></section>'+
+    '<section class="inspect-panel"><h2>近期 5 笔消费</h2><ul class="inspect-list">'+expenses+'</ul></section>';
 }
 
 let reelIndex=0,reelStart=null;
@@ -4971,7 +5171,7 @@ function bookNotes(role,book){
   return '<details class="inspect-book-notes"><summary>Char 批注'+(notes.length?' · '+notes.length:'')+'</summary>'+
     notes.map(note=>'<div class="book-note"><small>'+esc(note.kind)+'</small><blockquote>'+esc(note.passage)+'</blockquote><p><b>'+esc(name(role))+'</b> · '+esc(note.text)+'</p></div>').join('')+
     '<form data-book-note="'+esc(key)+'"><label class="line">批注对象<select name="kind"><option>一句话</option><option>一段剧情</option></select></label>'+
-    '<label class="line">填入原句或剧情摘要<textarea name="passage" required maxlength="500"></textarea></label><button class="inspect-primary">生成模拟批注</button></form></details>';
+    '<label class="line">填入原句或剧情摘要<textarea name="passage" required maxlength="500"></textarea></label><button class="inspect-primary">生成批注</button></form></details>';
 }
 function inspectedThreadKey(role,thread){
   return JSON.stringify([role.id,thread.contact,thread.relation||'']);
@@ -6002,11 +6202,11 @@ const shopData=()=>state.shopping??={cart:[],orders:[],addresses:{},recommendati
 const shopMoney=cents=>'¥'+(cents/100).toFixed(2);
 const shopTotal=rows=>rows.reduce((sum,row)=>sum+row.cents*row.qty,0);
 const shopDate=ms=>new Date(ms).toLocaleString(systemLocale(),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
-const shopDay=86400000;
-const shopStages=['待发货','已发货','配送中','已送达'];
+const shopDeliveryMs=2*60*60*1000;
+const shopStages=['准备商品','已发货','已送达'];
+const shopDeliveredStage=shopStages.length-1;
 function shopDeliveryStage(order,now=Date.now()){
-  if(now>=order.arrivesAt)return 3;
-  if(now>=order.inTransitAt)return 2;
+  if(now>=order.arrivesAt)return shopDeliveredStage;
   return now>=order.shippedAt?1:0;
 }
 function shopRefresh(){
@@ -6018,6 +6218,13 @@ function shopRefresh(){
 }
 function shopRole(){
   return state.roles.find(char=>char.id===shop.roleId)||role()||state.roles[0];
+}
+function isSelfShopOrder(order){
+  if(!order)return false;
+  if(order.recipientId)return order.recipientId==='user';
+  const char=state.roles.find(entry=>entry.id===order.roleId);
+  return ['User',state.user?.nickname,state.user?.name].filter(Boolean).includes(order.recipient)&&
+    (!char||name(char)!==order.recipient);
 }
 function shopProducts(){
   const picks=shopData().recommendations[shopRole()?.id]||[];
@@ -6097,24 +6304,31 @@ function shopProfile(){
   return '<div class="shop-orders"><section class="shop-card"><h2>消费统计</h2><div class="shop-stats">'+
     '<div><small>累计消费</small><br><b class="shop-price">'+shopMoney(stats.total)+'</b></div>'+
     '<div><small>本月消费</small><br><b class="shop-price">'+shopMoney(stats.month)+'</b></div>'+
-    '<div><small>模拟订单</small><br><b>'+data.orders.length+'</b></div></div><button type="button" class="shop-history-open" data-shop="allOrders">查看全部订单</button></section>'+
+    '<div><small>订单</small><br><b>'+data.orders.length+'</b></div></div><button type="button" class="shop-history-open" data-shop="allOrders">查看全部订单</button></section>'+
     '<section class="shop-card"><h2>购买偏好</h2>'+(stats.preferences.map(row=>'<div class="shop-category"><span>'+esc(row.category)+'</span><small>'+
       row.quantity+' 件 · '+shopMoney(row.cents)+'</small><progress aria-label="'+esc(row.category)+'购买件数占比" value="'+row.quantity+'" max="'+stats.quantity+'"></progress></div>').join('')||
-      '<small>下单后会按购买件数统计商品类别。</small>')+'</section>'+
+      '<small>暂无购买记录。</small>')+'</section>'+
     '<section class="shop-card"><h2>浏览历史</h2>'+(history.map(row=>'<button type="button" class="shop-history-open" data-shop="history" data-product="'+esc(row.id)+'">'+
       '<b>'+esc(row.title)+'</b><br><small>'+esc(shopDate(row.viewedAt))+' · '+shopMoney(row.cents)+'</small></button>').join('')||
-      '<small>打开商品详情后会记录在这里。</small>')+'</section></div>';
+      '<small>暂无浏览记录。</small>')+'</section></div>';
 }
 function shopOrderHTML(order){
   const stage=shopDeliveryStage(order);
   return '<article class="shop-card" data-shop-order="'+esc(order.id)+'"><div class="shop-line"><h2>'+esc(order.lines[0]?.title||'订单')+'</h2>'+
-    '<span class="shop-order-status" data-shop-stage>'+shopStages[stage]+'</span></div>'+
-    '<progress class="shop-order-progress" aria-label="模拟配送进度" value="'+stage+'" max="3"></progress>'+
-    '<small>下单 '+esc(shopDate(order.createdAt))+' · 预计 '+esc(shopDate(order.arrivesAt))+' 送达</small>'+
-    '<div>收件人：'+esc(order.recipient)+'<br>'+esc(order.address)+'</div>'+
+    '<span class="shop-order-status" data-shop-stage>'+systemText(shopStages[stage])+'</span></div>'+
+    '<progress class="shop-order-progress" aria-label="配送进度" value="'+stage+'" max="'+shopDeliveredStage+'"></progress>'+
+    '<small data-shop-delivery-time>'+esc(shopOrderDeliveryTime(order,stage))+'</small>'+
+    '<div>收件人：'+esc(order.recipient)+'</div>'+
     '<details><summary>商品明细 · '+order.lines.reduce((sum,row)=>sum+row.qty,0)+' 件</summary>'+
     order.lines.map(row=>'<div class="shop-line"><span>'+esc(row.title)+' × '+row.qty+'</span><span>'+shopMoney(row.cents*row.qty)+'</span></div>').join('')+'</details>'+
-    '<b class="shop-price">'+shopMoney(shopTotal(order.lines))+'</b></article>';
+    '<div class="shop-line"><b class="shop-price">'+shopMoney(shopTotal(order.lines))+'</b>'+
+    (stage<shopDeliveredStage?'<button type="button" class="black-pill-action" data-shop="expedite">'+
+      (systemLocale()==='en'?'Deliver now':'加急送达')+'</button>':'')+'</div></article>';
+}
+function shopOrderDeliveryTime(order,stage){
+  const zh=systemLocale()!=='en';
+  return (zh?'下单 ':'Ordered ')+shopDate(order.createdAt)+' · '+
+    (stage===shopDeliveredStage?(zh?'送达 ':'Delivered '):(zh?'预计送达 ':'Expected '))+shopDate(order.arrivesAt);
 }
 function shopChatCard(order){
   const items=order.lines.map(row=>row.title+' × '+row.qty).join('、');
@@ -6123,23 +6337,28 @@ function shopChatCard(order){
     '</strong> · '+esc(shopDate(order.arrivesAt))+'</p><div class="takeout-chat-actions">'+
     '<button type="button" data-shop-open-order="'+esc(order.id)+'">查看订单</button></div></article>';
 }
-function completeShopDeliveries(now=Date.now()){
-  const due=(state.shopping?.orders||[]).filter(order=>order.roleId&&!order.notifiedAt&&order.arrivesAt<=now)
+function completeShopDeliveries(now=Date.now(),selectedOrder){
+  const due=(selectedOrder?[selectedOrder]:state.shopping?.orders||[]).filter(order=>order.roleId&&!isSelfShopOrder(order)&&!order.notifiedAt&&order.arrivesAt<=now)
     .sort((a,b)=>a.arrivesAt-b.arrivesAt);
-  if(!due.length)return;
+  if(!due.length)return selectedOrder?save():undefined;
   const thread=page==='chat'?view.querySelector('#thread'):null;
   const follow=thread&&thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
+  const notices=[];
   for(const order of due){
     order.notifiedAt=now;
     if(!state.roles.some(char=>char.id===order.roleId))continue;
     const notice={role:order.roleId,shopOrderId:order.id,kind:'shopArrived',
       text:'购物已送达 · '+order.lines.map(row=>row.title).join('、'),author:'user',createdAt:order.arrivesAt};
     state.messages.push(notice);
-    if(thread&&roleId===order.roleId)appendChatNotice(thread,notice);
+    if(thread&&roleId===order.roleId)notices.push(notice);
   }
-  if(follow)thread.scrollTop=thread.scrollHeight;
-  save();
+  const persisted=save();
+  if(persisted||!selectedOrder){
+    for(const notice of notices)appendChatNotice(thread,notice);
+    if(follow)thread.scrollTop=thread.scrollHeight;
+  }
   if(['home','messages'].includes(page))render();
+  return persisted;
 }
 function updateShopOrders(now){
   if(!shopActive()||shop.screen!=='orders')return;
@@ -6147,9 +6366,31 @@ function updateShopOrders(now){
     const order=shopData().orders.find(entry=>entry.id===card.dataset.shopOrder);
     if(!order)continue;
     const stage=shopDeliveryStage(order,now);
-    card.querySelector('[data-shop-stage]').textContent=shopStages[stage];
+    const status=card.querySelector('[data-shop-stage]'),statusText=systemText(shopStages[stage]);
+    if(status.textContent!==statusText)status.textContent=statusText;
     card.querySelector('progress').value=stage;
+    const time=card.querySelector('[data-shop-delivery-time]'),label=shopOrderDeliveryTime(order,stage);
+    if(time.textContent!==label)time.textContent=label;
+    if(stage===shopDeliveredStage)card.querySelector('[data-shop="expedite"]')?.remove();
   }
+}
+function expediteShopOrder(orderId){
+  return runWalletTask(()=>{
+    const order=state.shopping?.orders?.find(entry=>entry.id===orderId);
+    const now=Date.now();
+    if(!order||shopDeliveryStage(order,now)===shopDeliveredStage)return;
+    const previous={...order};
+    const messageCount=state.messages.length;
+    order.shippedAt=Math.min(order.shippedAt||now,now);
+    order.arrivesAt=now;
+    if(!completeShopDeliveries(now,order)){
+      delete order.notifiedAt;
+      Object.assign(order,previous);
+      state.messages.length=messageCount;
+      return;
+    }
+    shopRefresh();
+  });
 }
 function shopScreen(){
   const {cart,orders}=shopData();
@@ -6191,12 +6432,13 @@ function shopScreen(){
       '<b class="shop-price shop-amount">'+shopMoney(shopTotal(selected))+'</b><button type="button" class="shop-primary" data-shop="checkout" '+(selected.length?'':'disabled')+'>结账'+(selected.length?'（'+selected.reduce((sum,row)=>sum+row.qty,0)+'）':'')+'</button></div>';
   }else if(shop.screen==='checkout'&&shop.draft){
     const people=[['user',state.user?.nickname||state.user?.name||'User（自己）'],...state.roles.map(char=>['char:'+char.id,name(char)+'（Char）'])];
-    content='<form class="shop-checkout" id="shopCheckout"><div class="shop-card"><h2>邮寄信息</h2><label>寄给<select name="recipient">'+
+    content='<form class="shop-checkout" id="shopCheckout"><div class="shop-card"><label>寄给<select name="recipient">'+
       people.map(([id,label])=>'<option value="'+esc(id)+'"'+(id===shop.draft.recipient?' selected':'')+'>'+esc(label)+'</option>').join('')+
-      '</select></label><label>邮寄地址<textarea name="address" required maxlength="200" rows="3" placeholder="填写收件地址">'+esc(shop.draft.address)+'</textarea></label></div>'+
+      '</select></label></div>'+
       '<div class="shop-card"><h2>订单明细</h2>'+selected.map(row=>'<div class="shop-line"><span>'+esc(row.title)+' × '+row.qty+'</span><span>'+shopMoney(row.cents*row.qty)+'</span></div>').join('')+
-      '<div class="shop-line"><b>合计</b><b class="shop-price">'+shopMoney(shopTotal(selected))+'</b></div>'+walletPaymentInfo()+'<small>模拟订单，预计 2–3 天送达。</small>'+
-      '<button class="shop-primary" '+(selected.length?'':'disabled')+'>提交模拟订单</button></div></form>';
+      '<div class="shop-line"><b>合计</b><b class="shop-price">'+shopMoney(shopTotal(selected))+'</b></div>'+walletPaymentInfo()+
+      '<small class="muted">'+(systemLocale()==='en'?'Delivery in 2 hours':'预计 2 小时送达')+'</small>'+
+      '<button class="shop-primary" '+(selected.length?'':'disabled')+'>提交订单</button></div></form>';
   }else if(shop.screen==='profile'){
     content=shopProfile();
   }else if(shop.screen==='detail'&&shop.detail){
@@ -6246,13 +6488,20 @@ async function shopRecommend(){
     if(!products.length)throw Error('文字模型没有返回可用的商品。');
     shopData().recommendations[char.id]=products;
     shop.query='';
-    shop.note='已根据与 '+name(char)+' 的聊天更新推荐。';
+    shop.note='';
     save();
   }catch(error){shop.note=error instanceof TypeError?'文字模型连接失败，请检查 API 配置。':error.message;}
   finally{shop.busy=false;shopRefresh();}
 }
 function shopAction(button){
   const action=button.dataset.shop;
+  if(action==='expedite'){
+    button.disabled=true;
+    expediteShopOrder(button.closest('[data-shop-order]').dataset.shopOrder).finally(()=>{
+      if(button.isConnected)button.disabled=false;
+    });
+    return;
+  }
   const data=shopData();
   const item=data.cart.find(row=>row.id===button.dataset.product);
   if(action==='recommend'){shopRecommend();return;}
@@ -6271,8 +6520,6 @@ function shopAction(button){
     if(!product)return;
     if(item)item.qty=Math.min(item.qty+1,99);
     else data.cart.push({...product,qty:1,selected:true});
-    if(shop.screen==='detail')shop.imageNote='已加入购物车：'+product.title;
-    else shop.note='已加入购物车：'+product.title;
     save();
   }else if(action==='remove'||action==='increase'||action==='decrease'){
     if(!item)return;
@@ -6281,7 +6528,7 @@ function shopAction(button){
     save();
   }else if(action==='checkout'){
     if(!data.cart.some(row=>row.selected))return;
-    shop.draft={recipient:'user',address:data.addresses.user||'',addresses:{...data.addresses}};
+    shop.draft={recipient:'user'};
     shop.screen='checkout';
   }else if(['home','cart','orders','profile'].includes(action)){
     shop.orderBack=false;
@@ -6293,25 +6540,19 @@ function shopPlaceOrder(form){
   if(!form.isConnected||shop.screen!=='checkout')return;
   const data=shopData(), fields=new FormData(form);
   const recipientId=String(fields.get('recipient'));
-  const address=String(fields.get('address')||'').trim();
   const char=state.roles.find(entry=>'char:'+entry.id===recipientId);
   const lines=data.cart.filter(row=>row.selected).map(({selected,...row})=>row);
-  if(!address||!lines.length||(recipientId!=='user'&&!char)){
-    const field=form.elements.address;
-    field.setCustomValidity(!address?'请填写邮寄地址。':'请重新选择收件人并确认商品。');
-    field.reportValidity();return;
-  }
+  if(!lines.length||(recipientId!=='user'&&!char))return;
   const createdAt=Date.now();
   const previous=structuredClone(state);
   const id=uuid();
   if(!walletDebit(id,'shopping',lines[0].title,shopTotal(lines),createdAt)){
     state=previous;walletPaymentError();return;
   }
-  const arrivesAt=createdAt+2*shopDay+Math.floor(Math.random()*shopDay);
-  data.orders.unshift({id,lines,address,roleId:(char||shopRole())?.id,
+  const arrivesAt=createdAt+shopDeliveryMs;
+  data.orders.unshift({id,lines,recipientId,roleId:char?.id,
     recipient:char?name(char):(state.user?.nickname||state.user?.name||'User'),
-    createdAt,shippedAt:createdAt+6*3600000,inTransitAt:createdAt+20*3600000,arrivesAt});
-  data.addresses[recipientId]=address;
+    createdAt,shippedAt:createdAt+shopDeliveryMs/4,arrivesAt});
   data.cart=data.cart.filter(row=>!row.selected);
   if(!save()){state=previous;return;}
   shop.draft=null;
@@ -8111,7 +8352,7 @@ function render(){
   document.title='Snow phone';
   document.body.dataset.nellieMotion=state.settings.interfaceMotion===false?'off':'on';
   applyAccent(state.settings.accent||colors[0][1]);
-  phone.style.setProperty('--font-size',(state.settings.font||15)+'px');
+  phone.style.setProperty('--font-size',systemFontSize()+'px');
   applyTransparency(state.settings.transparency??28);
   fitChatViewport();
   const communication=communicationTabs.map(([,target])=>target);
@@ -8196,6 +8437,7 @@ function go(target,id,source){
   if(apps.some(([label])=>label===target)){
     appName=target;
     if(target==='外卖')delivery.view='list';
+    if(target==='钱包')walletCategory='expense';
     target='app';
   }
   openPage(target);
@@ -8250,6 +8492,128 @@ function setChatExtras(menu,open){
   view.querySelector('[aria-controls="extras"]')?.setAttribute('aria-expanded',String(open));
   if(follows)thread.scrollTop=thread.scrollHeight;
 }
+let floatingSelect;
+function closeFloatingSelect(restoreFocus=false){
+  if(!floatingSelect)return;
+  const {select,menu}=floatingSelect;
+  floatingSelect=null;
+  menu.remove();
+  select.removeAttribute('aria-expanded');
+  select.removeAttribute('aria-controls');
+  if(restoreFocus&&select.isConnected)select.focus({preventScroll:true});
+}
+function positionFloatingSelect(){
+  if(!floatingSelect)return;
+  const {select,menu}=floatingSelect;
+  if(!select.isConnected||!menu.isConnected||!select.getClientRects().length){closeFloatingSelect();return;}
+  const trigger=select.getBoundingClientRect();
+  const phone=select.closest('.phone')?.getBoundingClientRect();
+  const viewport=window.visualViewport;
+  const clipLeft=Math.max(viewport?.offsetLeft||0,phone?.left||0)+8;
+  const clipRight=Math.min((viewport?.offsetLeft||0)+(viewport?.width||window.innerWidth),phone?.right||window.innerWidth)-8;
+  const top=(viewport?.offsetTop||0)+8,bottom=top+(viewport?.height||window.innerHeight)-16;
+  const above=trigger.top-top-6,below=bottom-trigger.bottom-6;
+  const desired=Math.min(340,menu.scrollHeight);
+  const opensUp=below<desired&&above>below;
+  const height=Math.min(desired,Math.max(0,opensUp?above:below));
+  const width=Math.min(clipRight-clipLeft,Math.max(180,trigger.width));
+  if(height<24||width<=0){closeFloatingSelect(true);return;}
+  Object.assign(menu.style,{width:width+'px',maxHeight:height+'px',
+    top:(opensUp?trigger.top-6-height:trigger.bottom+6)+'px',
+    left:Math.min(Math.max(clipLeft,trigger.left),clipRight-width)+'px'});
+}
+function openFloatingSelect(select){
+  if(floatingSelect?.select===select){closeFloatingSelect(true);return;}
+  closeFloatingSelect();
+  const menu=document.createElement('div');
+  menu.id='snow-select-options';
+  menu.className='select-float';
+  menu.setAttribute('popover','manual');
+  menu.setAttribute('role','listbox');
+  const label=select.labels?.[0]?.cloneNode(true);
+  label?.querySelector('select')?.remove();
+  menu.setAttribute('aria-label',select.getAttribute('aria-label')||label?.textContent.trim()||systemText('选项'));
+  menu.style.fontSize=getComputedStyle(select).fontSize;
+  const choices=[];
+  for(const option of select.options){
+    if(option.hidden||option.closest('optgroup')?.hidden)continue;
+    const choice=document.createElement('button');
+    choice.type='button';
+    choice.className='select-float-option';
+    choice.setAttribute('role','option');
+    choice.setAttribute('aria-selected',String(option.selected));
+    choice.disabled=option.disabled||Boolean(option.closest('optgroup')?.disabled);
+    choice.textContent=option.label;
+    if(option.selected)choice.insertAdjacentHTML('beforeend',uiIcon('forumCheck'));
+    choice.addEventListener('click',event=>{
+      event.stopPropagation();
+      const changed=select.selectedIndex!==option.index;
+      closeFloatingSelect(true);
+      if(!changed||!select.isConnected)return;
+      select.selectedIndex=option.index;
+      select.dispatchEvent(new Event('input',{bubbles:true}));
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    choices.push(choice);
+    menu.append(choice);
+  }
+  if(!choices.length)return;
+  const enabled=choices.filter(choice=>!choice.disabled);
+  menu.addEventListener('keydown',event=>{
+    if(event.key==='Escape'||event.key==='Tab'){
+      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();}
+      closeFloatingSelect(true);return;
+    }
+    const index=enabled.indexOf(document.activeElement);
+    const next={ArrowDown:Math.min(index+1,enabled.length-1),ArrowUp:Math.max(index-1,0),Home:0,End:enabled.length-1}[event.key];
+    if(next!==undefined){
+      event.preventDefault();enabled[next]?.focus();return;
+    }
+    if(event.key.length===1&&event.key!==' '&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
+      const key=event.key.toLocaleLowerCase();
+      [...enabled.slice(index+1),...enabled.slice(0,index+1)]
+        .find(choice=>choice.textContent.trim().toLocaleLowerCase().startsWith(key))?.focus();
+    }
+  });
+  (select.closest('dialog')||view).append(menu);
+  floatingSelect={select,menu};
+  select.setAttribute('aria-controls',menu.id);
+  select.setAttribute('aria-expanded','true');
+  menu.showPopover();
+  positionFloatingSelect();
+  if(!floatingSelect)return;
+  const focus=enabled.find(choice=>choice.getAttribute('aria-selected')==='true')||enabled[0];
+  if(focus){
+    focus.focus({preventScroll:true});
+    menu.scrollTop=Math.max(0,focus.offsetTop-(menu.clientHeight-focus.offsetHeight)/2);
+  }
+  else{menu.tabIndex=-1;menu.focus({preventScroll:true});}
+}
+function floatingSelectTarget(target){
+  if(typeof HTMLElement.prototype.showPopover!=='function')return null;
+  return target.closest('.phone select:not([multiple]):not(:disabled), dialog select:not([multiple]):not(:disabled)');
+}
+document.addEventListener('mousedown',event=>{
+  if(event.button===0&&floatingSelectTarget(event.target))event.preventDefault();
+},true);
+document.addEventListener('click',event=>{
+  const select=floatingSelectTarget(event.target);
+  if(select){
+    event.preventDefault();event.stopPropagation();openFloatingSelect(select);
+  }else if(floatingSelect&&!floatingSelect.menu.contains(event.target))closeFloatingSelect();
+},true);
+document.addEventListener('keydown',event=>{
+  const select=floatingSelectTarget(event.target);
+  if(select&&['Enter',' ','ArrowDown','ArrowUp'].includes(event.key)){
+    event.preventDefault();event.stopPropagation();openFloatingSelect(select);
+  }
+},true);
+document.addEventListener('scroll',event=>{
+  if(floatingSelect&&event.target!==floatingSelect.menu)positionFloatingSelect();
+},true);
+window.addEventListener('resize',positionFloatingSelect);
+window.visualViewport?.addEventListener('resize',positionFloatingSelect);
+window.visualViewport?.addEventListener('scroll',positionFloatingSelect);
 function closeMenus(except){
   for(const panel of document.querySelectorAll('.overflow-menu:not([hidden]),#extras:not([hidden])')){
     if(panel.id===except)continue;
@@ -8329,6 +8693,15 @@ view.addEventListener('keydown',e=>{
   }
 });
 document.addEventListener('click',e=>{
+  if(e.target.closest('.chat-screen .chat-thread')){
+    const extras=view.querySelector('#extras:not([hidden])');
+    const status=view.querySelector('#extraStatus:not(:empty)');
+    if(extras||status){
+      if(extras)setChatExtras(extras,false);
+      status?.replaceChildren();
+      return;
+    }
+  }
   const play=e.target.closest('[data-play-voice]');
   if(play){playMessageVoice(play,state.messages[Number(play.dataset.playVoice)]);return;}
   const bubble=e.target.closest('[data-bubble]');
@@ -8357,7 +8730,6 @@ document.addEventListener('click',e=>{
     view.querySelector('[data-wallet-category="'+walletCategory+'"]')?.focus({preventScroll:true});
     return;
   }
-  if(action==='previewReversePeek'){previewReversePeek();return;}
   if(action==='clearReversePeek'){updateReversePeek({mode:'',app:''});return;}
   if(action==='newNote'||b.dataset.noteOpen){openNoteEditor(b.dataset.noteOpen);return;}
   if(action==='toggleNotesSearch'){
@@ -8481,6 +8853,8 @@ document.addEventListener('click',e=>{
     return;
   }
   if(action==='clearWallpaper'){delete state.settings.chatWallpaper;save();render();return;}
+  if(action==='chooseWallpaper'){view.querySelector('#chatWallpaper')?.click();return;}
+  if(action==='chooseStickers'){view.querySelector('#stickers')?.click();return;}
   if(action==='chooseCover'){document.querySelector('#momentsCover').click();return;}
   if(action==='refreshMoments'){
     try{
@@ -8541,6 +8915,7 @@ document.addEventListener('click',e=>{
   if(action==='peekPicker'){openPeekPicker();return;}
   if(action==='extras'){
     const menu=document.querySelector('#extras');
+    document.querySelector('#chatTransfer')?.remove();
     setChatExtras(menu,menu.hidden);
     return;
   }
@@ -8586,9 +8961,49 @@ document.addEventListener('click',e=>{
   if(b.dataset.go){go(b.dataset.go,b.dataset.role,b);return;}
   if(b.dataset.like){const p=state.posts.find(p=>p.id===b.dataset.like);p.liked=!p.liked;save();render();}
 });
+function chatGiftMedia(item,photo){
+  const source=pic(photo||state.shopping?.images?.[item.id]);
+  return '<span class="chat-gift-media">'+(source?'<img src="'+source+'" alt="" loading="lazy">':uiIcon('extraGift'))+'</span>';
+}
+function deliveredChatGifts(orders,now=Date.now()){
+  const items=new Map();
+  for(const order of orders){
+    if(!Number.isFinite(order.arrivesAt)||shopDeliveryStage(order,now)!==shopDeliveredStage)continue;
+    for(const item of order.lines||[]){
+      if(item.id&&item.title&&!items.has(item.id))items.set(item.id,item);
+    }
+  }
+  return [...items.values()];
+}
+function showChatGifts(container,recipientId){
+  const gifts=deliveredChatGifts(state.shopping?.orders||[]);
+  if(!gifts.length){
+    container.textContent=systemLocale()==='en'?'No delivered items yet.':'暂无已送达商品。';
+    return;
+  }
+  const panel=document.createElement('div');
+  panel.className='chat-gifts';
+  for(const item of gifts){
+    const button=document.createElement('button');
+    button.type='button';
+    button.innerHTML=chatGiftMedia(item)+'<span data-keep-language>'+esc(item.title)+'</span>';
+    button.addEventListener('click',()=>{
+      if(!panel.isConnected||page!=='chat'||roleId!==recipientId)return;
+      state.messages.push({role:recipientId,author:'user',createdAt:Date.now(),kind:'shopGift',
+        gift:{id:item.id,title:item.title},text:systemText('送礼')+' · '+item.title});
+      if(!save()){state.messages.pop();return;}
+      render();
+    });
+    panel.append(button);
+  }
+  container.append(panel);
+}
 function openChatExtra(label){
   const status=document.querySelector('#extraStatus'), id=roleId;
+  setChatExtras(view.querySelector('#extras'),false);
   status.replaceChildren();
+  if(label==='位置'){showVirtualChatLocation(status,id);return;}
+  if(label==='送礼'){showChatGifts(status,id);return;}
   if(label==='玩具'){toys.charId=id;go('玩具');return;}
   if(label==='商品推荐'){
     shop.roleId=id;
@@ -8616,29 +9031,36 @@ function openChatExtra(label){
     save();
     if(page==='chat'&&roleId===id)render();
   };
+  if(label==='转账'){
+    showChatTransfer(status,id);
+    return;
+  }
   if(label==='语音通话'){
     const start=document.createElement('button');
     start.className='soft';
-    start.textContent='模拟语音通话';
-    start.addEventListener('click',()=>add('已完成一次模拟语音通话',undefined,'demoCall'));
+    start.textContent='语音通话';
+    start.addEventListener('click',()=>add('已完成一次语音通话',undefined,'demoCall'));
     status.append(start);return;
   }
   if(label==='表情包'){
     const stickers=state.settings.stickers||[];
     if(!stickers.length)status.textContent='请在设置 › 通用设置导入表情包。';
+    const tray=document.createElement('div');
+    tray.className='chat-sticker-tray';
     for(const src of stickers){
       const choice=document.createElement('button');
       choice.type='button';
-      choice.className='soft';
-      choice.innerHTML='<img class="ref" alt="发送表情" src="'+pic(src)+'">';
+      choice.innerHTML='<img alt="发送表情" src="'+pic(src)+'">';
       choice.addEventListener('click',()=>add('',src,'sticker'));
-      status.append(choice);
+      tray.append(choice);
     }
+    if(stickers.length)status.append(tray);
     return;
   }
   if(['图片','拍摄','文件'].includes(label)){
     const picker=document.createElement('input');
     picker.type='file';
+    picker.hidden=true;
     picker.setAttribute('aria-label',label);
     if(label!=='文件')picker.accept='image/png,image/jpeg,image/webp,image/gif';
     if(label==='拍摄')picker.setAttribute('capture','environment');
@@ -8648,11 +9070,95 @@ function openChatExtra(label){
       try{if(label==='文件')add('文件 · '+file.name);else add('',await readImage(file));}
       catch(error){status.textContent=error.message;}
     });
-    status.append(picker);
+    view.querySelector('[data-chat-file-picker]')?.remove();
+    picker.dataset.chatFilePicker='';
+    view.append(picker);
+    picker.addEventListener('cancel',()=>picker.remove(),{once:true});
+    picker.addEventListener('change',()=>picker.remove(),{once:true});
     picker.click();
     return;
   }
   status.textContent=label+' · 功能预览，服务待接入。';
+}
+try{localStorage.removeItem('snow-phone-owntracks-password');}catch{}
+function showVirtualChatLocation(container,recipientId){
+  const t=(zh,en)=>systemLocale()==='en'?en:zh;
+  container.innerHTML='<form id="virtualLocationForm" class="chat-virtual-location"><header>'+
+    '<span class="virtual-location-icon">'+uiIcon('extraPin')+'</span><div><strong>'+
+    t('分享当前位置','Share current location')+'</strong></div>'+
+    infoBubble(t('位置名称由你填写。','The location uses the place name you enter.'))+'</header>'+
+    '<label class="chat-virtual-location-field">'+t('位置名称','Place name')+'<span><input name="place" maxlength="40" autocomplete="off" required placeholder="'+
+    t('例如：湖边长椅','e.g. A bench by the lake')+'"><output>0/40</output></span></label>'+
+    '<button type="submit" class="primary" disabled>'+t('发送位置','Send location')+'</button></form>';
+  const form=container.firstElementChild,field=form.elements.place;
+  const count=form.querySelector('output'),button=form.querySelector('button');
+  field.addEventListener('input',()=>{
+    count.textContent=field.value.length+'/40';
+    button.disabled=!field.value.trim();
+  });
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    const locationName=field.value.trim();
+    if(!locationName||locationName.length>40||page!=='chat'||roleId!==recipientId)return;
+    state.messages.push({role:recipientId,author:'user',createdAt:Date.now(),kind:'virtualLocation',locationName,
+      text:t('虚拟位置','Virtual location')+' · '+locationName});
+    if(!save()){state.messages.pop();return;}
+    render();
+  });
+}
+function chatTransferCents(value){
+  const amount=value.normalize('NFKC').trim().replace(',','.');
+  if(!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount))return 0;
+  const [whole,fraction='']=amount.split('.');
+  const cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+  return Number.isSafeInteger(cents)?cents:0;
+}
+function showChatTransfer(container,recipientId){
+  const t=(zh,en)=>systemLocale()==='en'?en:zh;
+  container.innerHTML='<form id="chatTransfer" class="chat-transfer" aria-label="'+t('转账','Transfer')+'">'+
+    '<label for="chatTransferAmount">'+t('转账金额','Transfer amount')+'</label>'+
+    '<div class="chat-transfer-amount"><span aria-hidden="true">¥</span><input id="chatTransferAmount" name="amount" inputmode="decimal" maxlength="18" placeholder="0.00" autocomplete="off"></div>'+
+    '<input class="chat-transfer-note" name="note" maxlength="120" aria-label="'+t('添加转账说明','Add a transfer note')+'" placeholder="'+t('添加转账说明','Add a transfer note')+'">'+
+    '<p role="status"></p><button type="submit" class="primary">'+t('确认转账','Confirm transfer')+'</button></form>';
+  const form=container.firstElementChild,{amount,note}=form.elements;
+  const confirm=form.querySelector('button'),status=form.querySelector('[role=status]');
+  amount.addEventListener('input',()=>{status.textContent='';});
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const cents=chatTransferCents(amount.value),description=note.value.trim();
+    if(confirm.disabled)return;
+    if(!cents){
+      status.textContent=t('请输入大于 0、最多两位小数的金额。','Enter an amount above zero with up to two decimal places.');
+      return;
+    }
+    confirm.disabled=true;
+    amount.readOnly=note.readOnly=true;
+    try{
+      await runWalletTask(()=>{
+        const recipient=state.roles.find(char=>char.id===recipientId);
+        if(!recipient){
+          status.textContent=t('找不到收款角色。','The recipient could not be found.');
+          return;
+        }
+        const previousWallet=structuredClone(state.wallet),createdAt=Date.now();
+        const text=t('转账','Transfer')+' · '+walletMoney(cents);
+        if(!walletDebit(uuid(),'transfer',text+' · '+name(recipient),cents,createdAt)){
+          state.wallet=previousWallet;
+          status.textContent=t('钱包余额不足。','Insufficient wallet balance.');
+          return;
+        }
+        state.messages.push({role:recipientId,text:text+(description?'\n'+description:''),kind:'transfer',
+          transferCents:cents,transferNote:description,author:'user',createdAt});
+        if(!save()){
+          state.wallet=previousWallet;
+          state.messages.pop();
+          status.textContent=t('转账未保存，请重试。','The transfer could not be saved. Try again.');
+          return;
+        }
+        if(page==='chat'&&roleId===recipientId)render();
+      });
+    }finally{amount.readOnly=note.readOnly=false;confirm.disabled=false;}
+  });
 }
 function showMomentPhoto(src){
   const preview=document.querySelector('#momentPhotoPreview');
@@ -8701,6 +9207,11 @@ view.addEventListener('change',async e=>{
   }
   if(e.target.name==='deliveryPayment'){delivery.payment=e.target.value;return;}
   const t=e.target;
+  if(t.matches('#togetherReply input[name="photo"]')){
+    t.closest('label').querySelector('span').textContent=t.files[0]?.name||
+      (systemLocale()==='en'?'Choose photo':'选择照片');
+    return;
+  }
   if(t.matches('.calendar-picker input[type=radio]:checked')){
     const details=t.closest('details');
     details.querySelector('output').replaceChildren(...[...t.parentElement.querySelector('.calendar-option-content').children].map(node=>node.cloneNode(true)));
@@ -8866,18 +9377,7 @@ view.addEventListener('change',event=>{
     }
     save();shopRefresh();
   }else if(field.form?.id==='shopCheckout'&&field.name==='recipient'&&shop.draft){
-    shop.draft.addresses[shop.draft.recipient]=shop.draft.address;
     shop.draft.recipient=field.value;
-    shop.draft.address=shop.draft.addresses[field.value]||'';
-    field.form.elements.address.value=shop.draft.address;
-    field.form.elements.address.setCustomValidity('');
-  }
-});
-view.addEventListener('input',event=>{
-  const field=event.target;
-  if(field.form?.id==='shopCheckout'&&field.name==='address'&&shop.draft){
-    shop.draft.address=field.value;
-    field.setCustomValidity('');
   }
 });
 view.addEventListener('submit',async e=>{
@@ -8942,7 +9442,7 @@ view.addEventListener('submit',async e=>{
     const notes=(state.bookNotes??={})[f.dataset.bookNote]??=[];
     const subject=passage.slice(0,48)+(passage.length>48?'…':'');
     const text=kind==='一段剧情'?'读到「'+subject+'」，我想在重读时多留意人物为什么做出这个选择。':'「'+subject+'」让我停了一下。我想把它记下来，下次和你聊聊各自的理解。';
-    notes.push({kind,passage,text:'模拟批注 · '+text});
+    notes.push({kind,passage,text:'批注 · '+text});
     save();render();
     view.querySelectorAll('[data-book-note]').forEach(form=>{if(form.dataset.bookNote===f.dataset.bookNote)form.closest('details').open=true;});
     return;
@@ -8990,8 +9490,9 @@ view.addEventListener('submit',async e=>{
     if(f.id==='chatForm'){
       const msg=data.get('message').trim(), id=roleId;
       if(!msg||pending.has(id))return;
-      state.messages.push({role:id,text:msg,author:'user',createdAt:Date.now()});save();pending.add(id);render();
-      setTimeout(()=>{state.messages.push({role:id,text:'我在听。关于「'+msg.slice(0,32)+'」，你愿意再和我说一点吗？',author:'char',createdAt:Date.now()});pending.delete(id);save();if(page==='home'||page==='messages'||(page==='chat'&&id===roleId))render();},650);
+      const message={role:id,text:msg,author:'user',createdAt:Date.now()};
+      state.messages.push(message);save();pending.add(id);render();
+      await replyToPrivateMessage(message);
       return;
     }
     if(f.id==='postForm'){
