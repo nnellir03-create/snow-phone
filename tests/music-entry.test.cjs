@@ -1,0 +1,48 @@
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {once} = require('node:events');
+const {createServer} = require('node:net');
+const path = require('node:path');
+const test = require('node:test');
+
+test('existing music entry serves approved scripts and keeps localhost challenge separate', {timeout: 10000}, async t => {
+  const probe = createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const {port} = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'nellie-music.cjs')], {
+    env: {...process.env, NELLIE_MUSIC_PORT: String(port),
+      NELLIE_MUSIC_TAILNET_ORIGIN: '', NELLIE_MUSIC_TAILNET_LOGIN: ''},
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+  t.after(async () => {
+    if (child.exitCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  });
+  await Promise.race([
+    once(child.stdout, 'data'),
+    once(child, 'exit').then(([code]) => assert.fail('Music service exited before listening: ' + code))
+  ]);
+
+  const origin = 'http://127.0.0.1:' + port;
+  const home = await fetch(origin + '/?maintenance=1');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /storage\/legacy-store\.js/);
+  for (const asset of ['/storage/legacy-store.js', '/storage/snapshot.js',
+    '/book-engine/foliate.mjs', '/voice-runtime/speech-segmenter.mjs']) {
+    const response = await fetch(origin + asset);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/javascript/);
+    assert.ok((await response.text()).length > 0);
+  }
+  const localhost = 'http://localhost:' + port;
+  assert.equal((await fetch(localhost + '/')).status, 403);
+  assert.equal((await fetch(localhost + '/api/music/qr/challenge')).status, 200);
+  assert.equal((await fetch(origin + '/api/music/search?keyword=')).status, 400);
+  assert.equal((await fetch(origin + '/storage/synthetic-private-fixture.json')).status, 404);
+  assert.equal((await fetch(origin + '/storage/legacy-store.js', {headers:{'Sec-Fetch-Site':'cross-site'}})).status, 403);
+});

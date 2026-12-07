@@ -1,0 +1,16 @@
+{
+  "roles": [{"id":"synthetic-char","name":"测试角色"}],
+  "messages": [
+    {"role":"synthetic-char","author":"user","text":"重复消息"},
+    {"role":"synthetic-char","author":"user","text":"重复消息","photo":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN5sAAAAASUVORK5CYII="}
+  ],
+  "posts": [{"id":"synthetic-post","text":"合成动态","comments":[]}],
+  "settings": {},
+  "wallet": {
+    "nextSalaryMonth": 30000,
+    "ledger": [{"id":"opening","kind":"opening","cents":1100000},{"id":"delivery:order-test","kind":"delivery","cents":-100}]
+  },
+  "deliveryOrders": {"order-test":{"id":"order-test","status":"delivered"}},
+  "shopping": {"cart":[],"orders":[{"id":"synthetic-shop","delivered":true}],"addresses":{},"recommendations":{}},
+  "futureUnknown": {"unicode":"雪","nullable":null}
+}

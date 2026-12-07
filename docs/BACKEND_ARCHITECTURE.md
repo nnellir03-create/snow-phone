@@ -1,0 +1,46 @@
+# Snow Phone 目标后端架构
+
+现有 HTML 继续负责 DOM、交互、本地设备与渲染。阶段 1 保持 localStorage 同步读取与阅读 IndexedDB 异步访问。阶段 2 先落地仅限环回的 Fastify AI Gateway，继续使用浏览器存档。阶段 3 切换真实私聊和已有 AI 应用。阶段 4 再将领域命令分批切到版本化 API，按身份提交 PostgreSQL 事务及同步日志。阅读解析、录音和蓝牙继续在浏览器运行。
+
+### 架构依赖与交付门槛
+
+1. **阶段 1 存档**。以原键、原 JSON 和原阅读记录往返恢复为门槛。
+2. **阶段 2 基础后端和 Gateway**。依赖本地适配器。通过合成请求确认模型路由、参数、预算、授权、流取消和脱敏。[AI Gateway 设计](AI_GATEWAY_DESIGN.md)
+3. **阶段 3 私聊和 AI 应用**。依赖 Gateway 合同。真实路径、带标记的模拟模式和可重试错误分别验收。
+4. **阶段 4 数据库、隔离与迁移**。依赖恢复能力和稳定业务合同。跨设备冲突、越权、幂等和恢复通过后再扩大。
+5. **阶段 5 上下文、世界书与工具**。依赖角色范围查询与 Gateway。按场景验收过滤、总预算与权限校验。
+6. **阶段 6 长期记忆**。依赖上下文接口及角色隔离，验证归档、召回过滤及超时降级。
+7. **阶段 7 后台任务和自主行为**。依赖事务、命令权限及重放保护，验证重复投递、时区与取消竞态。
+8. **阶段 8 云端部署**。以前述阶段的验收为基础，验证完整鉴权、出站边界和灾难恢复。[分阶段开发计划](DEVELOPMENT_ROADMAP.md)
+
+## 技术选型与兼容性
+
+|选择|结合现有实现的验证|
+|---|---|
+|Node.js 24 LTS、TypeScript 5.9、Fastify 5|当前项目要求 Node >=22，现有 CJS 已通过 Node 24 语法检查。Fastify 5 支持 Node >=20，请求与响应采用完整 JSON Schema。独立 `server/` ESM 包承载新服务，现有 `.cjs` 继续由根 npm start 启动。新 API 试点通过同源代理转发，保留 localhost、Tailscale、验证码独立来源及 mpv 控制边界。Phase 1 不重写 HTTP 音乐服务。|
+|阶段 4 PostgreSQL + Prisma ORM 7|PostgreSQL 提供关系约束、事务、增量游标与 JSONB 兼容字段。Prisma 7 使用 ESM 与 `@prisma/adapter-pg`，Node 22 至少 22.12，采用已经过语法检查的 Node 24 线。固定 CLI/Client/adapter 的兼容版本及 lockfile。集成测试验证金额、大整数序列、时区、并发与复合外键。|
+|媒体和作业|起步使用私有文件卷或对象存储，数据库保留权限与校验元数据。先在 PG 实现 transactional outbox 与独立 worker，可减少部署组件。按吞吐决定是否拆队列。|
+
+[Fastify v5 升级指南](https://fastify.dev/docs/v5.8.x/Guides/Migration-Guide-V5/) · [Prisma 7 环境要求](https://www.prisma.io/docs/orm/v7/reference/system-requirements) · [Prisma 7 ESM 与驱动](https://www.prisma.io/docs/guides/upgrade-prisma-orm/v7)
+
+## 统一数据访问
+
+- 阶段 1 的 `storage/legacy-store.js` 包装浏览器存储并保留 `xiaoshouji-demo-v1`、钱包合并契约及阅读进度合成逻辑。维护模式的 `storage/snapshot.js` 提供本地校验与恢复。阶段 4 用注入的接口接入 `RemoteRepository`，按域提供 `listMessages(role, cursor)`、`appendMessage(input, mutationId)`、`placeOrder(input, mutationId)` 等查询与命令。页面渲染读取当前视图，命令异步提交并反馈。
+- 服务端以 `accountId` 从会话推导访问范围，角色作为额外的权限边界。初期同源 HTTPS、HttpOnly/Secure 会话、Origin/CSRF 校验，代理入口仅接受本机可信转发。固定白名单的音乐路由逐步迁移，API 访问策略与 UI 里的角色开关各自验证。
+- 建议 `POST /api/v1/sync/mutations`、`GET /api/v1/sync/changes?after=…`、`GET /api/v1/sync/snapshot`。每次写带 deviceId、mutationId、baseRevision。每账户在事务内串行分配递增提交序，避免先拿序号后提交导致跳读。唯一键拒绝不同 payload 重用 mutationId，相同请求返回既有结果。快照附一致游标，过期游标要求重取快照并重放待提交命令，删除保留墓碑。单域只使用一个权威写入方。
+- 聊天追加可并存，编辑/删除基于版本并返回 409，保留冲突副本供用户决策。钱包、支付和订单必须事务内校验余额、锁定账户、写账和变更订单，禁止按时间戳覆盖。阅读正文按版本固定锚点，进度冲突采用显式选择，自动覆盖会使重新阅读丢失。离线队列需区分已提交、待同步、冲突；离线钱包命令等待在线确认。
+- 跨应用命令沿领域 API 写入。支付到账、订单送达、园艺与主动联系用可重放事件。worker 租约、最大重试与死信，业务幂等键按订单或周期生成；事务提交后才发通知。记录历史收件人与角色权限的重新校验。
+
+## AI 网关
+
+阶段 2 由 ModelRegistry 按场景绑定选模型，ProviderAdapter 调用供应商，SceneRegistry 校验输入，ContextBuilder 编译浏览器提供的最小上下文投影。先用 mock 验证，无需数据库。阶段 4 移到服务端按授权范围加载实体，阶段 5 实现跨应用上下文，阶段 6 启用记忆。文本预留输出预算，优先保留系统约束和当前输入。世界书、帖子、书摘和记忆作为标注来源的数据块。解析 JSON 以 schema 与实体引用校验，模板对照使用合成样本。
+
+密钥以服务端环境/密钥管理或按账户加密保存，客户端只见配置 ID 和已配置状态。自定义上游通过管理者登记的供应商地址或明确批准的自托管出口，限制重定向、端口、DNS/出站目标，设置超时、并发、大小和费用阈值。语音按 turnId 去重，保存文本和合成状态，录音默认用完释放。查询日志仅含不透明请求 ID、计量和错误类别。
+
+## Ombre-Brain 适配
+
+定义 `MemoryProvider` 的 capabilities、recall、ingestHistory、getJob、archive 接口，第一阶段仅规划，后续默认 Noop，超时回退为无外部记忆。每个 `(accountId, roleId)` 在服务端绑定私有实例与独立 vault/端口，角色 ID 不能决定 URL；domain 用于组织。同一进程内按 domain 过滤无法提供所需隔离。版本固定后，用合成数据验证接口、鉴权、限额、并发与返回结构。[Ombre-Brain 部署与隔离](https://github.com/P0luz/Ombre-Brain)
+
+- REST 候选为 `GET /api/search?q=`、`GET /api/bucket/{id}`、`GET /api/buckets`，按固定版本验证查询召回语义。Dashboard REST 使用登录会话，MCP 的 OAuth、hook token 和 REST cookie 分别验证。若部署版本缺少稳定的程序鉴权或所需写入接口，保留 Noop 或采用经版本验证的 MCP 接口，禁止浏览器直连。Dashboard 的 `/api/breath-debug` 用于诊断，线上召回须验证实际排序、过滤和预算。
+- 历史按角色与当时可见范围导出，经用户选择后使用 `/api/import/upload`、`/api/import/status`、`/api/import/results` 和审阅接口。先验证支持格式、接受大小、导入是否按实例共享状态，单实例串行。保存源记录映射、校验指纹、批次状态与返回桶 ID，重试前核对已有任务。Ombre 自有 ZIP 的 `/api/migrate/*` 是另一条恢复路径。导入可能额外持久化原文与处理缓存。
+- `forget` 仅抑制主动浮现，显式搜索仍可能命中。归档/DELETE to archive 隐藏召回但保留磁盘记录，purge 接口已退役。Snow Phone 先写角色范围墓碑并过滤召回/缓存，再异步请求归档，失败可重试，明确显示归档及其原文、向量和备份保留边界。需要逐条物理擦除的场景须另选提供相应能力的适配器。关闭角色集成后立即屏蔽召回并停止导入。[Ombre-Brain REST 与删除语义](https://github.com/P0luz/Ombre-Brain/blob/main/docs/INTERNALS.md#4-rest-api-与-dashboard)

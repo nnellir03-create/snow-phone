@@ -1,0 +1,104 @@
+(() => {
+  'use strict';
+
+  const stateKey = 'xiaoshouji-demo-v1';
+  const bookDatabase = 'snow-phone-books';
+  const bookStore = 'books';
+
+  function parseState(raw) {
+    if (raw === null) return null;
+    let state;
+    try {
+      state = JSON.parse(raw);
+    } catch {
+      throw new Error('Invalid legacy save', {cause: 'corrupt'});
+    }
+    if (!state || typeof state !== 'object' || Array.isArray(state) ||
+        ('settings' in state && (!state.settings || typeof state.settings !== 'object' ||
+          Array.isArray(state.settings))) ||
+        ['roles', 'messages', 'posts', 'cards'].some(key => key in state && !Array.isArray(state[key]))) {
+      throw new Error('Invalid legacy save', {cause: 'corrupt'});
+    }
+    return state;
+  }
+
+  function failureKind(error) {
+    if (error?.cause === 'corrupt') return 'corrupt';
+    if (error?.name === 'QuotaExceededError' || error?.name === 'NS_ERROR_DOM_QUOTA_REACHED') return 'quota';
+    return 'unavailable';
+  }
+
+  function createStore(environment = globalThis) {
+    let databasePromise;
+    const readRaw = () => environment.localStorage.getItem(stateKey);
+
+    function replaceRaw(raw) {
+      if (raw === null) environment.localStorage.removeItem(stateKey);
+      else environment.localStorage.setItem(stateKey, raw);
+    }
+
+    function writeState(state) {
+      parseState(readRaw()); // Keep an unreadable original available for backup.
+      const raw = JSON.stringify(state);
+      parseState(raw);
+      replaceRaw(raw);
+    }
+
+    function openBooks() {
+      databasePromise ??= new Promise((resolve, reject) => {
+        const request = environment.indexedDB.open(bookDatabase, 1);
+        let blocked = false;
+        request.onupgradeneeded = () => request.result.createObjectStore(bookStore, {keyPath: 'id'});
+        request.onblocked = () => {
+          blocked = true;
+          reject(new Error('Close other Snow Phone tabs'));
+        };
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          if (blocked) {
+            db.close();
+            return;
+          }
+          db.onversionchange = db.onclose = () => {
+            db.close();
+            databasePromise = undefined;
+          };
+          resolve(db);
+        };
+      }).catch(error => {
+        databasePromise = undefined;
+        throw error;
+      });
+      return databasePromise;
+    }
+
+    async function books(mode, action) {
+      const db = await openBooks();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(bookStore, mode);
+        tx.onabort = () => reject(tx.error || new Error('Book transaction aborted'));
+        try {
+          const request = action(tx.objectStore(bookStore), tx);
+          tx.oncomplete = () => resolve(request?.result);
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      });
+    }
+
+    return {
+      readRaw,
+      readState: () => parseState(readRaw()),
+      replaceRaw,
+      writeState,
+      books,
+      removeOldLocationPassword: () => environment.localStorage.removeItem('snow-phone-owntracks-password')
+    };
+  }
+
+  const api = {createStore, parseState, failureKind};
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else globalThis.SnowPhoneLegacyStore = api;
+})();

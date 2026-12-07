@@ -6,3 +6,7 @@ mpv/
 *.zip
 .netease_cred
 .netease_cred.*.tmp
+# Local maintenance exports and private test data
+snow-phone-backup*.json
+private-backups/
+private-fixtures/

@@ -18,6 +18,12 @@ const tailnetLogin = process.env.NELLIE_MUSIC_TAILNET_LOGIN;
 const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js');
 
 const html = path.join(__dirname, '小手机.html');
+const scriptAssets = new Map([
+  ['/book-engine/foliate.mjs', 'book-engine/foliate.mjs'],
+  ['/voice-runtime/speech-segmenter.mjs', 'voice-runtime/speech-segmenter.mjs'],
+  ['/storage/legacy-store.js', 'storage/legacy-store.js'],
+  ['/storage/snapshot.js', 'storage/snapshot.js']
+]);
 const challengeHTML = path.join(__dirname,'netease-challenge.html');
 const mpvHome = path.join(__dirname, 'mpv');
 const mpvConfig = path.join(__dirname, 'mpv-config');
@@ -281,8 +287,8 @@ const server = http.createServer(async (req, res) => {
   const validMethod=requiresPost
     ? req.method==='POST'&&req.headers.origin===expectedOrigin&&req.headers['x-nellie-control']==='1'
     : req.method==='GET';
-  const voiceSegmenter=route==='/voice-runtime/speech-segmenter.mjs';
-  const webAsset=route==='/'||route==='/book-engine/foliate.mjs'||voiceSegmenter;
+  const asset=scriptAssets.get(route);
+  const webAsset=route==='/'||Boolean(asset);
   // A link in another site can open the app, but it cannot request music APIs.
   const openingHome=route==='/'&&req.method==='GET'&&
     req.headers['sec-fetch-mode']==='navigate'&&req.headers['sec-fetch-dest']==='document';
@@ -301,10 +307,9 @@ const server = http.createServer(async (req, res) => {
   }
   const media=req.url?.match(/^\/api\/music\/media\/([a-f0-9-]+)$/);
   if(media){await serveMedia(req,res,media[1]);return;}
-  if(voiceSegmenter||route==='/book-engine/foliate.mjs'){
+  if(asset){
     res.setHeader('Content-Type','text/javascript; charset=utf-8');
-    const asset=voiceSegmenter?['voice-runtime','speech-segmenter.mjs']:['book-engine','foliate.mjs'];
-    fs.createReadStream(path.join(__dirname,...asset)).on('error',()=>res.end()).pipe(res);
+    fs.createReadStream(path.join(__dirname,asset)).on('error',()=>res.end()).pipe(res);
     return;
   }
   if (route === '/') {

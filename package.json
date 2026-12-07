@@ -2,8 +2,18 @@
   "name": "nellie-local-music",
   "version": "1.0.0",
   "private": true,
-  "scripts": {"start": "node nellie-music.cjs"},
-  "engines": {"node": ">=22"},
-  "dependencies": {"qrcode-generator": "1.4.4"},
-  "optionalDependencies": {"@music163/ncm-cli": "0.1.7"}
+  "scripts": {
+    "start": "node nellie-music.cjs",
+    "test": "node --test tests/*.test.cjs",
+    "test:browser": "node --test tests/storage-browser.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "qrcode-generator": "1.4.4"
+  },
+  "optionalDependencies": {
+    "@music163/ncm-cli": "0.1.7"
+  }
 }

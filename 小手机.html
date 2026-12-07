@@ -1839,7 +1839,13 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 <nav class="desktop-pagination" id="desktopPagination" aria-label="桌面分页" hidden></nav>
 <nav class="dock" id="dock" aria-label="主导航"></nav>
 </main>
+<script src="storage/legacy-store.js"></script>
+<script src="storage/snapshot.js"></script>
 <script>
+const legacyStore=SnowPhoneLegacyStore.createStore();
+if(new URLSearchParams(location.search).get('maintenance')==='1'){
+  SnowPhoneSnapshot.mount(document.querySelector('#view'),legacyStore);
+}else{
 const apps = [
   ['通讯','<path d="M20.5 11a7.8 7.8 0 0 1-8 8h-1.8l-5 2 1-4a7.8 7.8 0 1 1 13.8-6Z"/><path d="M9 11h.01m3.5 0h.01m3.5 0h.01" stroke-width="2.5"/>'],
   ['日历','<rect x="4" y="5.5" width="16" height="15" rx="3"/><path d="M8 3.5v4m8-4v4m-12 3h16"/><path d="M9 15h.01m6 0h.01" stroke-width="2.5"/>'],
@@ -1858,9 +1864,39 @@ const apps = [
 ];
 const permissionNames = ['主动联系 User','自主发朋友圈','管理专属歌单','允许查看 User 手机','更换通讯主题','以 User 身份发朋友圈','以 User 身份回复朋友圈','查看备忘录','查看购物','查看外卖','查看听歌'];
 const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女',bs:'喜欢收集街角小店的明信片。',relation:'彼此分享日常的伴侣',personality:'温和，偶尔俏皮',permissions:{}}],messages:[{role:'demo',text:'今天有想和我分享的小事吗？',author:'char'}],posts:[],cards:['recent','note','calendar','couple'],settings:{},note:'',date:''};
-const key = 'xiaoshouji-demo-v1';
 let state;
-try { state = JSON.parse(localStorage.getItem(key)) || defaults; } catch { state = defaults; }
+let lastSaveFailure='';
+let pendingStateSave=false;
+function withStateDefaults(stored){
+  const value=stored||structuredClone(defaults);
+  value.settings??={};
+  value.roles??=[];
+  value.messages??=[];
+  value.posts??=[];
+  value.cards??=[...defaults.cards];
+  return value;
+}
+function reportSaveFailure(error){
+  const kind=SnowPhoneLegacyStore.failureKind(error);
+  if(lastSaveFailure===kind)return;
+  lastSaveFailure=kind;
+  alert({
+    corrupt:'本地存档损坏，原文已保留。更改只在本页有效。请另开同一地址的 ?maintenance=1 下载备份。\nThe original save is unreadable and has been preserved. Changes are in this tab only. Open the same address with ?maintenance=1 to download it.',
+    quota:'浏览器存储配额不足，最新更改未落盘。\nStorage quota exceeded. The latest changes were not saved.',
+    unavailable:'浏览器存储不可用，最新更改未落盘。\nBrowser storage is unavailable. The latest changes were not saved.'
+  }[kind]);
+}
+try {
+  state=withStateDefaults(legacyStore.readState());
+} catch(error) {
+  state=structuredClone(defaults);
+  reportSaveFailure(error);
+}
+window.addEventListener('beforeunload',event=>{
+  if(!pendingStateSave)return;
+  event.preventDefault();
+  event.returnValue='';
+});
 const systemLanguages=[['en','English'],['zh-CN','简体中文']];
 const systemLocale=()=>state.settings.systemLanguage==='zh-CN'?'zh-CN':'en';
 const standardFontSize=16;
@@ -2594,7 +2630,7 @@ function localizeUI(root){
 function save(){
   try {
     if(!walletWriteActive){
-      const stored=JSON.parse(localStorage.getItem(key)||'null');
+      const stored=legacyStore.readState();
       if(stored?.wallet){
         state.wallet=stored.wallet;
         for(const [id,order] of Object.entries(stored.deliveryOrders||{}))(state.deliveryOrders??={})[id]??=order;
@@ -2605,9 +2641,16 @@ function save(){
         }
       }
     }
-    localStorage.setItem(key,JSON.stringify(state));return true;
+    legacyStore.writeState(state);
+    lastSaveFailure='';
+    pendingStateSave=false;
+    return true;
   }
-  catch {alert('浏览器存储不足或不可用，本次更改仅保留在当前页面。');return false;}
+  catch(error){
+    if(!walletWriteActive)pendingStateSave=true;
+    reportSaveFailure(error);
+    return false;
+  }
 }
 function tick(){
   const now=new Date();
@@ -2654,8 +2697,14 @@ function walletMoney(cents){
 }
 function runWalletTask(task){
   const run=()=>{
-    const stored=localStorage.getItem(key);
-    if(stored)state=JSON.parse(stored);
+    if(pendingStateSave){
+      alert(systemLocale()==='en'
+        ?'Save the pending changes before using the wallet.'
+        :'请先保存尚未落盘的更改，再使用钱包。');
+      return;
+    }
+    const stored=legacyStore.readState();
+    if(stored)state=withStateDefaults(stored);
     walletWriteActive=true;
     try{return task();}
     finally{walletWriteActive=false;}
@@ -2670,7 +2719,8 @@ function runWalletTask(task){
 }
 function syncWalletSalary(now){
   const due=walletMonth(now)-(now.getDate()<5?1:0);
-  if(walletSalaryPending||now.getTime()<walletSalaryRetry||state.wallet?.nextSalaryMonth>due)return;
+  if(lastSaveFailure==='corrupt'||pendingStateSave||walletSalaryPending||now.getTime()<walletSalaryRetry||
+     state.wallet?.nextSalaryMonth>due)return;
   walletSalaryPending=true;
   runWalletTask(()=>{
     if(state.wallet?.nextSalaryMonth>due)return;
@@ -7743,24 +7793,11 @@ function worldbookAction(button){
 const bookText=(zh,en)=>systemLocale()==='en'?en:zh;
 const bookActive=()=>page==='app'&&appName==='阅读';
 const bookPrefs=()=>state.settings.bookReader??={size:18,leading:1.7,paper:'white'};
-let bookDatabase,bookShelf=null,bookCurrent=null,bookStatus='',bookImporting=false;
+let bookShelf=null,bookCurrent=null,bookStatus='',bookImporting=false;
 let bookFinishedTab=false;
 const deletingBooks=new Set();
 const bookIsFinished=book=>book.finished??(book.progress>=1);
-function useBookStore(mode,action){
-  bookDatabase??=new Promise((resolve,reject)=>{
-    const request=indexedDB.open('snow-phone-books',1);
-    request.onupgradeneeded=()=>request.result.createObjectStore('books',{keyPath:'id'});
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-  }).catch(error=>{bookDatabase=null;throw error;});
-  return bookDatabase.then(db=>new Promise((resolve,reject)=>{
-    const tx=db.transaction('books',mode), request=action(tx.objectStore('books'));
-    tx.oncomplete=()=>resolve(request.result);
-    tx.onabort=()=>reject(tx.error||request.error);
-    tx.onerror=()=>reject(tx.error||request.error);
-  }));
-}
+const useBookStore=legacyStore.books;
 async function loadBookShelf(){
   if(bookShelf)return;
   try{
@@ -7874,7 +7911,7 @@ function bookScreen(){
     '<button type="button" data-book="discuss" '+(char?'':'hidden')+'>'+t('聊聊这段','Discuss this passage')+'</button>'+
     '<button type="button" data-book="finish">'+bookFinishLabel(b)+'</button>'+
     (b.format==='epub'&&!b.cover?'<button type="button" data-book="cover">'+t('从原 EPUB 读取封面','Read cover from original EPUB')+'</button>':'')+
-    '</div></details>')+'<section class="book-reader"><aside class="book-chat" id="bookChat" hidden></aside><input type="file" hidden data-book-cover accept=".epub,application/epub+zip"><small data-book-cover-status role="status" hidden></small>'+
+    '</div></details>')+'<section class="book-reader"><aside class="book-chat" id="bookChat" hidden></aside><input type="file" hidden data-book-cover accept=".epub,application/epub+zip"><small data-book-cover-status role="status" hidden></small><small data-book-save-status role="status" hidden></small>'+
     '<div class="book-pages" tabindex="0" aria-label="'+t('书籍正文','Book text')+'"><div class="book-columns"><p data-keep-language></p></div></div>'+
     '<div class="book-reader-nav"><button type="button" class="soft" data-book="prev" aria-label="'+t('上一页','Previous page')+'">‹</button>'+
     '<input class="book-reader-progress" type="range" min="1" max="1" value="1" aria-label="'+t('跳至页码','Jump to page')+'"><small data-book-page role="status"></small>'+
@@ -7895,8 +7932,16 @@ function saveCurrentBook(book){
   useBookStore('readwrite',store=>{
     const {openedAt,anchor,progress,finished,charId,discussion}=book;
     return store.put({id:bookProgressKey(book),readingState:{openedAt,anchor,progress,finished,charId,discussion}});
-  }).catch(()=>{
-    bookStatus=bookText('阅读记录暂未写入本地存储。','Reading progress could not be saved.');
+  }).then(()=>{
+    const status=view.querySelector('[data-book-save-status]');
+    if(status&&book===bookCurrent)status.hidden=true;
+  }).catch(error=>{
+    const message=SnowPhoneLegacyStore.failureKind(error)==='quota'
+      ?bookText('存储配额不足，阅读记录未落盘。','Storage quota exceeded. Reading progress was not saved.')
+      :bookText('阅读记录未落盘。','Reading progress was not saved.');
+    const status=view.querySelector('[data-book-save-status]');
+    if(status&&book===bookCurrent){status.textContent=message;status.hidden=false;}
+    else bookStatus=message;
   });
 }
 function mountBookReader(){
@@ -8865,7 +8910,7 @@ document.addEventListener('click',e=>{
   if(action==='chooseCover'){document.querySelector('#momentsCover').click();return;}
   if(action==='refreshMoments'){
     try{
-      const stored=JSON.parse(localStorage.getItem(key));
+      const stored=legacyStore.readState();
       if(Array.isArray(stored?.posts))state.posts=stored.posts;
       render();
       document.querySelector('#coverStatus').textContent='已刷新';
@@ -9255,7 +9300,7 @@ function openChatExtra(label){
   }
   status.textContent=label+' · 功能预览，服务待接入。';
 }
-try{localStorage.removeItem('snow-phone-owntracks-password');}catch{}
+try{legacyStore.removeOldLocationPassword();}catch{}
 function showVirtualChatLocation(container,recipientId){
   const t=(zh,en)=>systemLocale()==='en'?en:zh;
   container.innerHTML='<form id="virtualLocationForm" class="chat-virtual-location"><header>'+
@@ -9899,6 +9944,7 @@ setInterval(()=>{
   refreshInspectedPhone();
   if(phoneActive()&&inspected.section==='browser')phoneNews();
 },15000);
+}
 </script>
 </html>
 
