@@ -1,0 +1,23 @@
+{
+  "name": "snow-phone-ai-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "node --watch --experimental-transform-types src/index.ts",
+    "start": "node dist/index.js",
+    "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "fastify": "^5.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}

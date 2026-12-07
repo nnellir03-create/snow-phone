@@ -13,6 +13,7 @@ const host = '127.0.0.1';
 const port = Number(process.env.NELLIE_MUSIC_PORT || 8765);
 const address = host + ':' + port;
 const localOrigin = 'http://' + address;
+const gatewayPort = Number(process.env.SNOW_AI_PORT || 8766);
 const tailnetOrigin = process.env.NELLIE_MUSIC_TAILNET_ORIGIN ? new URL(process.env.NELLIE_MUSIC_TAILNET_ORIGIN) : null;
 const tailnetLogin = process.env.NELLIE_MUSIC_TAILNET_LOGIN;
 const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js');
@@ -28,6 +29,7 @@ const challengeHTML = path.join(__dirname,'netease-challenge.html');
 const mpvHome = path.join(__dirname, 'mpv');
 const mpvConfig = path.join(__dirname, 'mpv-config');
 const cliEnv = {...process.env, Path:mpvHome+path.delimiter+(process.env.Path||process.env.PATH||''), MPV_HOME:mpvConfig};
+for(const key of Object.keys(cliEnv))if(/^SNOW_AI_/i.test(key))delete cliEnv[key];
 let localCommands=Promise.resolve();
 
 const allowedTracks=new Map();
@@ -254,6 +256,42 @@ function playlists() {
   return inflight;
 }
 
+function gatewayBridgeError(res,status,code){
+  const requestId=randomUUID();
+  res.writeHead(status,{'Content-Type':'application/json','X-Request-ID':requestId});
+  res.end(JSON.stringify({error:{code,requestId,status,retryable:status===503}}));
+}
+
+function proxyGateway(req,res){
+  if(!Number.isInteger(gatewayPort)||gatewayPort<1024||gatewayPort>65535||gatewayPort===port){
+    gatewayBridgeError(res,503,'gateway_unavailable');
+    return;
+  }
+  const headers={};
+  for(const key of ['origin','authorization','cookie','x-snow-csrf','content-type','content-length','sec-fetch-site']){
+    if(req.headers[key]!==undefined)headers[key]=req.headers[key];
+  }
+  const upstream=http.request({hostname:host,port:gatewayPort,path:req.url,method:req.method,headers},response=>{
+    for(const key of ['content-type','set-cookie','x-request-id','x-accel-buffering']){
+      if(response.headers[key]!==undefined)res.setHeader(key,response.headers[key]);
+    }
+    res.writeHead(response.statusCode||502);
+    response.on('error',()=>res.destroy());
+    response.pipe(res);
+  });
+  upstream.on('error',()=>{
+    if(res.destroyed||res.writableEnded)return;
+    if(res.headersSent){res.destroy();return;}
+    gatewayBridgeError(res,503,'gateway_unavailable');
+  });
+  upstream.setTimeout(70000,()=>upstream.destroy());
+  res.on('close',()=>{
+    if(!res.writableEnded)upstream.destroy();
+  });
+  req.on('error',()=>upstream.destroy());
+  req.pipe(upstream);
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -267,6 +305,17 @@ const server = http.createServer(async (req, res) => {
   try{target=new URL(req.url,expectedOrigin);}
   catch{res.writeHead(400).end();return;}
   const route=target.pathname;
+  if(route.startsWith('/api/v1/ai/')){
+    const forwarded=Object.keys(req.headers).some(key=>key==='forwarded'||key.startsWith('x-forwarded-')||key.startsWith('tailscale-'));
+    if(!fromLocal||forwarded||!req.url.startsWith('/api/v1/ai/')||req.headers['sec-fetch-site']==='cross-site'||
+       (req.method!=='GET'&&req.method!=='POST')||
+       ((req.method==='POST'||req.headers.origin!==undefined)&&req.headers.origin!==localOrigin)){
+      gatewayBridgeError(res,403,'local_access_required');
+      return;
+    }
+    proxyGateway(req,res);
+    return;
+  }
   const challengeHost='localhost:'+port;
   const remoteChallenge=tailnetOrigin?.protocol==='https:'&&tailnetLogin&&
     req.headers.host===tailnetOrigin.hostname+':8443'&&req.headers['tailscale-user-login']===tailnetLogin;

@@ -10,3 +10,4 @@ mpv/
 snow-phone-backup*.json
 private-backups/
 private-fixtures/
+server/dist/

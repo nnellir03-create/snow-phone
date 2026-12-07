@@ -1,6 +1,6 @@
 # 阶段 2 · AI Gateway 设计
 
-当前只设计。阶段 2 建立本机 API 和 mock 验收，阶段 3 才切生产业务入口。现有 `package.json` 未包含 AI 服务依赖。文本调用由 `小手机.html` 发往 OpenAI 兼容接口，语音使用 ElevenLabs，生图期待 OpenAI 兼容 base64。浏览器 `sessionKeys` 只存在当前页面内。
+阶段 2 已在独立的 `server/` 实施本机 API 和 mock 验收。运行方式及实际 API 见 [Gateway 使用说明](../server/README.md)。阶段 3 才切生产业务入口。根目录 `package.json` 的依赖保持独立。现有文本调用由 `小手机.html` 发往 OpenAI 兼容接口，语音使用 ElevenLabs，生图期待 OpenAI 兼容 base64。浏览器 `sessionKeys` 只存在当前页面内。
 
 ## 组件与模型路由
 
