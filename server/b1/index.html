@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nellie B1 模型直連測試</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/client.js" defer></script>
+<main>
+  <header>
+    <h1>Nellie 模型直連測試</h1>
+    <p>OpenAI Compatible · 固定測試內容 <code>Reply with OK.</code></p>
+  </header>
+  <div class="layout">
+    <section aria-labelledby="configuration">
+      <h2 id="configuration">連線設定</h2>
+      <p id="session" role="status"></p>
+      <form id="test" autocomplete="off">
+        <label>API Base URL<input name="base" type="url" required autocomplete="off" spellcheck="false"></label>
+        <label>API Key<input name="key" type="password" required autocomplete="off"></label>
+        <label>Model ID<input name="model" required autocomplete="off" spellcheck="false"></label>
+        <label class="consent"><input name="accepted" type="checkbox" required>我確認向此供應商發送一次請求，可能產生費用。</label>
+        <div class="actions">
+          <button value="json" type="submit">測試非流式</button>
+          <button value="sse" type="submit" disabled>測試 SSE</button>
+          <button id="cancel" type="button" disabled>取消</button>
+        </div>
+      </form>
+    </section>
+    <section aria-labelledby="result">
+      <h2 id="result">請求診斷</h2>
+      <p id="status" role="status">等待測試。</p>
+      <dl id="metadata"></dl>
+      <h3>模型回覆</h3>
+      <pre id="reply"></pre>
+    </section>
+  </div>
+</main>
+</html>

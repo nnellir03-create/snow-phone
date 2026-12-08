@@ -1,7 +1,11 @@
 import {z} from 'zod';
 
+export type UpstreamDiagnostic = {
+  status: number; reportedStatus?: number; errorType?: 'openai_error'; cfRay?: string;
+};
+
 export class GatewayError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(readonly status: number, readonly code: string, readonly upstream?: UpstreamDiagnostic) {
     super(code);
   }
 }
@@ -24,7 +28,8 @@ export const modelParams = z.strictObject({
   presence: z.number().min(-2).max(2).optional(),
   tokens: z.number().int().min(1).max(128000).optional(),
   history: z.number().int().min(0).max(1000).optional(),
-  callHistory: z.number().int().min(0).max(1000).optional()
+  callHistory: z.number().int().min(0).max(1000).optional(),
+  maxReplies: z.number().int().min(1).max(100).optional()
 });
 export type ModelParams = z.infer<typeof modelParams>;
 export const section = z.string().max(16000);
@@ -33,6 +38,7 @@ export const textInput = z.strictObject({
   persona: z.record(id, z.string().max(4000)).optional(),
   history: z.array(z.strictObject({id: id.optional(), role: z.enum(['user', 'assistant']), text: section})).max(100),
   worldbook: section.optional(),
+  memories: z.array(section.max(500)).max(12).optional(),
   app: z.record(id, section).optional()
 });
 export const requestFields = {scene: id, turnId, authorizeReal: z.boolean().optional()};

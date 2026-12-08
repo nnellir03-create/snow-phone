@@ -3,17 +3,29 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "start": "node nellie-music.cjs",
+    "start": "npm --prefix server run core",
+    "start:legacy": "node nellie-music.cjs",
     "test": "node --test tests/*.test.cjs",
-    "test:browser": "node --test tests/storage-browser.cjs"
+    "test:browser": "node --test tests/storage-browser.cjs",
+    "lint": "eslint . 小手机.html netease-challenge.html",
+    "test:all": "node scripts/test-all.mjs",
+    "test:browser:install": "playwright install chromium"
   },
   "engines": {
-    "node": ">=22"
+    "node": "24.13.0",
+    "npm": "11.20.0"
   },
   "dependencies": {
     "qrcode-generator": "1.4.4"
   },
   "optionalDependencies": {
     "@music163/ncm-cli": "0.1.7"
+  },
+  "packageManager": "npm@11.20.0",
+  "devDependencies": {
+    "eslint": "10.16.0",
+    "globals": "16.5.0",
+    "parse5": "7.3.0",
+    "playwright": "1.58.2"
   }
 }

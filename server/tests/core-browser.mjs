@@ -1,0 +1,366 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:net';
+import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {chromium} from 'playwright';
+import {createCore} from '../dist/core/app.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {sceneFixtures} from './app-browser-fixtures.mjs';
+
+const encoder=new TextEncoder();
+const payload=(content)=>encoder.encode('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n');
+const end=encoder.encode('data: [DONE]\n\n');
+const firstMessage='首轮\n补充一行';
+
+test('core private chat uses SQLite snapshot and saves only terminal replies without using the Gateway', {timeout:25000}, async t=>{
+  const socket=createServer();
+  await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
+  const {port}=socket.address();
+  await new Promise(resolve=>socket.close(resolve));
+  process.env.NELLIE_MUSIC_PORT=String(port);
+  process.env.SNOW_AI_PORT='1';
+  const origin='http://127.0.0.1:'+port,base=origin+'/api/v1/b2';
+  const repository=new ConfigRepository(':memory:');
+  const bootstrap='synthetic_core_browser_bootstrap_12345678';
+  const tailnet={origin:'https://nellie.browser.ts.net',login:'owner@example.test',bootstrap:'synthetic_browser_tailnet_12345678901'};
+  const seen=[],modelLists=[];
+  let complete, began, cancelled;
+  const app=createCore({port,bootstrap,tailnet,repository,transport:async(url,request)=>{
+    if(request.method==='GET'){
+      modelLists.push([url.href,request.headers.Authorization]);
+      return Response.json({data:[{id:'fixture-phone-form-model'},{id:'alternate-model'}]});
+    }
+    const body=JSON.parse(Buffer.from(request.body).toString());
+    const current=body.messages.at(-1).content;
+    seen.push({url:url.href,key:request.headers.Authorization,body});
+    if(current==='failure')return new Response('',{status:429});
+    const text={
+      'Write a desktop note.':'Desktop note','Write a note about the supplied garden record.':'Garden note',
+      '合成玩具对话':'Toys reply','合成共读问题':'Book reply','合成通话原文':'Call reply',
+      'Synthetic forum reply source':'Forum reply','合成邀请回答':'Invitation reply','合成朋友圈正文':'Moment reply',
+      'Write a new post for Moments.':'Moment post','Write today’s daily invitation.':'Daily invitation',
+      'Choose a time and write today’s desktop note.':'{"publishAt":"18:20","text":"合成定时留言"}'
+    }[current];
+    const structured={
+      'Generate fictional delivery shops.':[{name:'Shop '+body.model,category:'Fixture',description:'Synthetic shop',
+        menu:[{name:'Noodles',description:'Synthetic meal',price:12}]}],
+      'Generate fictional phone content.':{notes:[{title:'Phone '+body.model,text:'Synthetic note'}],
+        books:[{title:'Fixture book',author:'Fixture author',progress:40,annotation:'合成书架批注'}]},
+      'Recommend fictional shopping items.':[{title:'Item '+body.model,description:'Synthetic product',price:12,category:'家居'}]
+    }[current];
+    if(text||structured)return Response.json({choices:[{message:{content:text?
+      (current==='Choose a time and write today’s desktop note.'?text:text+' '+body.model):JSON.stringify(structured)}}]});
+    if(body.messages[0].content.startsWith('Generate distinct fictional')){
+      const fields=JSON.parse(body.messages.find(message=>message.content.startsWith('Application context\n')).content.split('\n')[1]);
+      const posts=Array.from({length:Number(fields.postCount)},(_,index)=>({name:'Fixture '+index,handle:'fixture_'+index,
+        bio:'Synthetic bio',text:'Forum post '+body.model,comments:index?[]:Array(Number(fields.replyCount)).fill('Fixture comment')}));
+      return Response.json({choices:[{message:{content:JSON.stringify(current==='合成用户原文'?{posts:posts.slice(0,1)}:posts)}}]});
+    }
+    if(!body.stream)return Response.json({choices:[{message:{content:'{"reply":"JSON 模式"}'}}],
+      ...(current==='JSON'&&{usage:{prompt_tokens:5,completion_tokens:3,total_tokens:8}})});
+    return new Response(new ReadableStream({start(stream){
+      if(current==='empty'){stream.enqueue(end);stream.close();return;}
+      if(current==='broken'){stream.enqueue(payload('{"reply":"未完成'));stream.close();return;}
+      stream.enqueue(payload('{"reply":["合成回复甲",'));
+      const finish=()=>{stream.enqueue(payload('"合成回复乙"]}'));stream.enqueue(end);stream.close();};
+      if(current===firstMessage){
+        complete=finish;began();
+      }else if(current==='取消请求'){
+        request.signal.addEventListener('abort',()=>{cancelled();stream.error(request.signal.reason);},{once:true});
+      }else finish();
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  await app.listen({host:'127.0.0.1',port});
+  t.after(()=>{app.server.closeAllConnections();return app.close();});
+  for(const [name,key] of [['alpha','fixture-key-alpha'],['beta','fixture-key-beta']]){
+    const base='https://'+name+'.example.test/custom/';
+    repository.approve(base,repository.read().revision);
+    const parameters=name==='beta'?{temperature:0,tokens:600}:{temperature:0};
+    const id=repository.save({label:name,base,key,model:'model-'+name,protocol:'openai-compatible',parameters},repository.read().revision);
+    if(name==='alpha')repository.activate(id,repository.read().revision);
+  }
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const context=await browser.newContext();
+  const blocked=[];
+  await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
+  context.on('request',request=>{if(request.url().includes('/api/v1/ai/'))blocked.push(request.url());});
+  const page=await context.newPage();
+  await page.route(origin+'/',async route=>{
+    const response=await route.fetch();
+    const html=await response.text();
+    const marker=/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/;
+    assert.match(html,marker);
+    await route.fulfill({response,body:html.replace(marker,matched=>'\n'+sceneFixtures+matched)});
+  });
+  page.setDefaultTimeout(5000);
+  const dialogs=[];
+  page.on('dialog',dialog=>{dialogs.push(dialog.type());return dialog.dismiss();});
+  const key='xiaoshouji-demo-v1';
+  const seed={roles:[{id:'alpha',name:'合成甲',bs:'合成人设'},{id:'beta',name:'合成乙'}],
+    messages:[{role:'beta',author:'user',text:'另一个角色独有消息'}],posts:[],
+    desktopNotes:[{roleId:'alpha',author:'合成甲',text:'已有留言',createdAt:Date.now()}],
+    settings:{language:'日本語',systemLanguage:'en',maxReplies:2,history:2}};
+  await page.goto(origin+'/model-settings/#'+bootstrap);
+  await page.getByText('当前激活 · alpha · model-alpha').waitFor();
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(({key,seed})=>localStorage.setItem(key,JSON.stringify(seed)),{key,seed});
+  await page.goto(origin);
+  const enter=async()=>{
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('[data-go=chat][data-role=alpha]').click();
+  };
+  const send=async(text)=>{
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+  };
+  const messages=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)).messages,key);
+  await enter();
+  const first=new Promise(resolve=>{began=resolve;});
+  const draft=page.locator('#chatForm textarea[name=message]');
+  assert.equal(await draft.getAttribute('enterkeyhint'),'enter');
+  await draft.fill('首轮');await draft.press('Enter');
+  assert.equal(await draft.inputValue(),'');
+  assert.deepEqual(await page.locator('.chat-staged .bubble-text').allTextContents(),['首轮']);
+  await draft.fill('补充一行');await draft.press('Enter');
+  assert.equal(await draft.inputValue(),'');
+  assert.deepEqual(await page.locator('.chat-staged .bubble-text').allTextContents(),['首轮','补充一行']);
+  const sentStatuses=await page.locator('.chat-staged .bubble + .chat-delivery-status').allTextContents();
+  assert.equal(sentStatuses.length,2);
+  assert.ok(sentStatuses.every(text=>/^(已发送|Sent)$/.test(text)));
+  assert.equal(seen.length,0);
+  assert.ok(!(await messages()).some(message=>['首轮','补充一行',firstMessage].includes(message.text)));
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await Promise.race([first,page.getByText(/回复失败/).waitFor().then(async()=>assert.fail(await page.getByText(/回复失败/).textContent()))]);
+  const state=repository.read();
+  repository.activate(state.configs.find(item=>item.label==='beta').id,state.revision);
+  assert.equal((await messages()).filter(message=>message.author==='char').length,0);
+  complete();
+  await page.getByText('合成回复乙',{exact:true}).waitFor();
+  assert.equal((await messages()).filter(message=>message.text===firstMessage).length,1);
+  assert.equal(await page.locator('.chat-staged .bubble').count(),0);
+  assert.match(await page.locator('[data-bubble] + .chat-delivery-status').innerText(),/^(已读|Read)$/);
+  assert.equal(await page.locator('[data-action=chatUsage]').count(),0);
+  await send('次轮');
+  await page.getByText('合成回复乙',{exact:true}).nth(1).waitFor();
+  const directStatus=page.locator('.chat-status-item').filter({has:page.getByText('次轮',{exact:true})})
+    .locator('[data-bubble] + .chat-delivery-status');
+  assert.match(await directStatus.innerText(),/^(已读|Read)$/);
+  assert.deepEqual(seen.slice(0,2).map(({url,key,body})=>[url,key,body.model,body.temperature]),[
+    ['https://alpha.example.test/custom/chat/completions','Bearer fixture-key-alpha','model-alpha',0],
+    ['https://beta.example.test/custom/chat/completions','Bearer fixture-key-beta','model-beta',0]
+  ]);
+  assert.equal(seen[0].body.messages.filter(message=>message.content===firstMessage).length,1);
+  assert.match(JSON.stringify(seen[0].body.messages),/合成人设/);
+  assert.ok(seen[0].body.messages.some(message=>message.content.includes('"responseLanguage":"ja"')));
+  assert.doesNotMatch(JSON.stringify(seen[0].body.messages),/另一个角色独有消息/);
+  assert.ok(seen[1].body.messages.some(message=>message.content===firstMessage));
+  const abort=new Promise(resolve=>{cancelled=resolve;});
+  await send('取消请求');
+  await page.getByText(/正在接收回复/).waitFor();
+  assert.equal(await page.locator('#thread [data-action=cancelChat]').count(),0);
+  const stop=page.locator('#chatForm .chat-send[data-action=cancelChat]');
+  assert.equal(await stop.locator('rect').count(),1);
+  await stop.click();await abort;
+  await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  assert.equal((await messages()).filter(message=>message.author==='char').length,4);
+  await page.reload();await enter();
+  await page.getByText('合成回复乙',{exact:true}).nth(1).waitFor();
+  const previousAttempt=(await messages()).filter(message=>message.author==='char').at(-1).attemptId;
+  await page.locator('[data-bubble]').filter({hasText:'合成回复乙'}).last().click();
+  await page.locator('[data-message=regen]').click();
+  await page.waitForFunction(({key,previousAttempt})=>JSON.parse(localStorage.getItem(key)).messages
+    .filter(message=>message.author==='char').at(-1).attemptId!==previousAttempt,{key,previousAttempt});
+  assert.equal((await messages()).filter(message=>message.text==='次轮').length,1);
+
+  const auth=await fetch(base+'/session',{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+bootstrap}});
+  const headers={Origin:origin,cookie:auth.headers.get('set-cookie').split(';')[0],
+    'X-Snow-CSRF':(await auth.json()).csrf,'Content-Type':'application/json'};
+  const postSettings=(path,body)=>fetch(base+path,{method:'POST',headers,body:JSON.stringify(body)});
+  const revision=repository.read().revision;
+  const unauthenticated=await fetch(base+'/language/desktop-note',{method:'POST',headers:{Origin:origin}});
+  assert.equal(unauthenticated.status,401);
+  const withoutCsrf=await fetch(base+'/language/desktop-note',{method:'POST',headers:{Origin:origin,cookie:headers.cookie}});
+  assert.equal(withoutCsrf.status,403);
+  const probe={revision,mode:'json',attemptId:randomUUID()};
+  assert.equal((await (await postSettings('/probe',probe)).json()).reply,'{"reply":"JSON 模式"}');
+  assert.equal((await postSettings('/probe',probe)).status,409);
+  assert.equal((await postSettings('/grants',{revision,mode:'json',confirmed:true})).status,404);
+  const post=(path,body)=>fetch(base+'/private-chat'+path,{method:'POST',headers,body:JSON.stringify(body)});
+  async function submit(text,stream=false){
+    const identity={turnId:randomUUID(),attemptId:randomUUID()};
+    const body={...identity,input:{current:{text},history:[]},context:{},stream};
+    return {response:await post('',body),body};
+  }
+  const {response,body}=await submit('JSON');
+  const jsonResult=await response.json();
+  assert.deepEqual(jsonResult.reply.bubbles,['JSON 模式']);
+  assert.deepEqual(jsonResult.actualUsage,{input:5,output:3,total:8});
+  assert.equal((await post('',body)).status,409);
+  assert.equal((await post('',{...body,model:'forbidden'})).status,400);
+  for(const [input,expected] of [['empty','empty_upstream_reply'],['broken','provider_stream_incomplete']]){
+    const {response}=await submit(input,true);
+    const result=await response.text();assert.match(result,new RegExp(expected));assert.doesNotMatch(result,/event: done/);
+  }
+  assert.equal((await (await submit('failure')).response.json()).error.code,'upstream_rate_limited');
+  assert.equal((await post('/authorize',{})).status,404);
+  assert.equal(seen.length,9);
+  const languageScenes={
+    'desktop-note':{},'garden-note':{gardenRecord:'原始便签'},'delivery-shops':{theme:'合成主题',existingNames:''},
+    'phone-sync':{phoneContext:'合成资料'},'shopping-recommendation':{categories:'合成分类',conversation:'合成对话'},
+    'toys-chat':{interactionPreferences:'合成原文'},'forum-generate':{postCount:'2',replyCount:'0'},
+    'forum-reply':{actorKind:'character'},'book-discussion':{excerpt:'保留阅读原文'},'voice-call-text':{},'model-test':{},
+    'moment-reply':{},'together-invite':{invitationKind:'answer'}
+  };
+  for(const label of ['alpha','beta']){
+    const state=repository.read();
+    repository.activate(state.configs.find(item=>item.label===label).id,state.revision);
+    for(const [scene,app] of Object.entries(languageScenes)){
+      const count=seen.length;
+      const response=await postSettings('/language/'+scene,{turnId:randomUUID(),attemptId:randomUUID(),stream:false,
+        input:{current:{text:'合成用户原文'},history:[],app},context:{}});
+      const result=await response.json();
+      assert.equal(response.status,200,scene+' '+JSON.stringify(result));
+      assert.equal(result.revision,repository.read().revision);
+      assert.equal(result.calls,1);assert.equal(seen.length,count+1);
+      const outbound=seen.at(-1);
+      assert.equal(outbound.url,'https://'+label+'.example.test/custom/chat/completions');
+      assert.equal(outbound.key,'Bearer fixture-key-'+label);
+      assert.equal(outbound.body.model,'model-'+label);
+      assert.equal(outbound.body.temperature,0);
+      const expectedBudget=label==='beta'?600:({'delivery-shops':3072,'shopping-recommendation':2048}[scene]??4096);
+      assert.equal(outbound.body.max_tokens,expectedBudget);
+      assert.doesNotMatch(outbound.body.messages[0].content,/\p{Script=Han}/u);
+      assert.equal(outbound.body.messages.at(-1).content,'合成用户原文');
+    }
+  }
+  // Exercise the real browser app handlers and verify their normal browser writes.
+  const beforeApps=seen.length;
+  const appResults=await page.evaluate(()=>globalThis.sceneFixtures.runApps());
+  assert.deepEqual(appResults,['Desktop note','Garden note','Shop','Phone','Item','Toys reply'].map(value=>value+' model-beta'));
+  assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).inspectedPhones.alpha.content.books[0].annotation,key),'合成书架批注');
+  await page.evaluate(()=>globalThis.sceneFixtures.openBook());
+  await page.locator('#bookChat [name=question]').fill('合成共读问题');
+  await page.locator('#bookChat button[type=submit]').click();
+  await page.getByText('Book reply model-beta',{exact:true}).waitFor();
+  await page.waitForFunction(()=>globalThis.sceneFixtures.bookSaved('Book reply model-beta'));
+  await page.evaluate(()=>globalThis.sceneFixtures.closeBook());
+  await page.goto(origin);
+  await page.evaluate(()=>globalThis.go('X 论坛'));
+  await page.locator('[data-forum=refresh]').click();
+  await page.getByText('Forum post model-beta',{exact:true}).first().click();
+  await page.locator('#forumCompose textarea[name=text]').fill('Synthetic forum reply source');
+  await page.locator('#forumCompose button.primary').click();
+  await page.getByText('Forum reply model-beta',{exact:true}).waitFor();
+  const speech=[];
+  const tinyWav=Buffer.concat([Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e0000020010006461746102000000','hex'),Buffer.alloc(2)]);
+  await page.route(origin+'/fixture-voice/**',route=>{
+    assert.equal(route.request().headers()['xi-api-key'],'synthetic-speech-key');
+    const path=new URL(route.request().url()).pathname;
+    speech.push(path);
+    return path.endsWith('/speech-to-text')?route.fulfill({json:{text:'合成通话原文'}}):
+      route.fulfill({body:tinyWav,contentType:'audio/wav'});
+  });
+  await page.evaluate(()=>globalThis.sceneFixtures.openCall());
+  await page.getByRole('button',{name:'Speak',exact:true}).click();
+  await page.getByRole('button',{name:'Send recording',exact:true}).click();
+  await page.locator('[data-transcript]').getByText('Call reply model-beta').waitFor();
+  await page.getByRole('button',{name:'Speak',exact:true}).waitFor();
+  await page.locator('dialog [data-end]').click();
+  assert.deepEqual(speech,['/fixture-voice/speech-to-text','/fixture-voice/text-to-speech/test-voice']);
+  assert.equal(seen.length,beforeApps+10);
+  assert.ok(seen.slice(beforeApps).every(call=>call.body.model==='model-beta'&&call.key==='Bearer fixture-key-beta'));
+  await page.evaluate(()=>globalThis.sceneFixtures.refreshPhone(false));
+  assert.equal(seen.length,beforeApps+10);
+  await page.evaluate(()=>globalThis.sceneFixtures.refreshPhone(true));
+  assert.equal(seen.length,beforeApps+10);
+  assert.equal(await page.evaluate(()=>globalThis.sceneFixtures.answerInvitation()),'Invitation reply model-beta');
+  await page.evaluate(()=>globalThis.sceneFixtures.openMoment());
+  await page.locator('[data-moment-model=synthetic-moment]').click();
+  await page.getByText(/Moment reply model-beta/).waitFor();
+  await page.locator('[data-action=refreshMoments]').click();
+  await page.getByText('Moment post model-beta',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.sceneFixtures.generateDailyInvitation()),[null,'Daily invitation model-beta']);
+  assert.ok(seen.at(-1).body.messages.some(message=>message.content==='次轮'));
+  assert.deepEqual(await page.evaluate(()=>globalThis.sceneFixtures.scheduleDesktopNote()),[0,['合成定时留言']]);
+  assert.ok(seen.at(-1).body.messages.some(message=>message.content==='次轮'));
+  await context.clearCookies();
+  await page.goto(origin);
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=textModel]').click();
+  await page.locator('#coreModelConnect [name=link]').fill(origin+'/model-settings/#'+bootstrap);
+  await page.locator('#coreModelConnect .primary').click();
+  await page.locator('[data-core-model=new]').click();
+  const editor=page.locator('#coreModelForm');
+  await editor.locator('[name=label]').fill('手机内配置');
+  await editor.locator('[name=base]').fill('https://beta.example.test/custom/');
+  await editor.locator('[name=key]').fill('fixture-phone-form-key');
+  await editor.locator('[data-core-model=list]').click();
+  await editor.getByText('已拉取 2 个模型。').waitFor();
+  assert.equal(await editor.locator('[name=model]').inputValue(),'fixture-phone-form-model');
+  assert.deepEqual(modelLists,[['https://beta.example.test/custom/models','Bearer fixture-phone-form-key']]);
+  assert.equal(await editor.locator('[name=temperature]').count(),0);
+  await editor.locator('[type=submit]').click();
+  await page.getByText('手机内配置',{exact:true}).waitFor();
+  assert.ok(repository.read().configs.some(item=>item.model==='fixture-phone-form-model'&&item.hasKey));
+  assert.equal(await page.locator('[data-core-model=list],[data-core-model=json],[data-core-model=sse]').count(),0);
+  const rejectedDraft=await postSettings('/draft-models',{revision:repository.read().revision,
+    base:'https://unapproved.example.test/',key:'fixture-phone-form-key'});
+  assert.equal((await rejectedDraft.json()).error,'upstream_approval_required');
+  const wrongAddress=await postSettings('/draft-models',{revision:repository.read().revision,
+    base:'https://alpha.example.test/custom/',id:repository.read().activeId});
+  assert.equal((await wrongAddress.json()).error,'new_key_required');
+  assert.equal(modelLists.length,1);
+  await page.evaluate(()=>globalThis.go('general'));
+  await page.locator('summary').filter({hasText:/文字模型参数|Text model parameters/}).click();
+  const temperature=page.locator('#coreGeneralParameters [data-core-parameter=temperature]');
+  await temperature.fill('0.3');
+  assert.equal(await temperature.inputValue(),'0.3');
+  await page.locator('#coreGeneralParameters [type=submit]').click();
+  await page.getByText('生成参数已保存。').waitFor().catch(async error=>{
+    throw new Error(await page.locator('#coreGeneralParameters [role=status]').innerText(),{cause:error});
+  });
+  assert.equal(repository.snapshot().parameters.temperature,0.3);
+  assert.equal(repository.snapshot().parameters.tokens,600);
+  await page.goto(origin+'/model-settings/');
+  await page.getByRole('button',{name:'测试 SSE',exact:true}).click();
+  await page.getByText('已收到模型回复。').waitFor();
+  await page.getByRole('button',{name:'测试生成',exact:true}).click();
+  await page.getByText('已收到模型回复。').waitFor();
+  const remote=await browser.newContext({isMobile:true,hasTouch:true});
+  await remote.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==tailnet.origin)return route.abort();
+    if(url.pathname.startsWith('/storage/'))return route.fulfill({response:await route.fetch({url:origin+url.pathname})});
+    const headers={...await req.allHeaders(),host:url.host,'x-forwarded-proto':'https','tailscale-user-login':tailnet.login};
+    const response=await app.inject({method:req.method(),url:url.pathname+url.search,headers,payload:req.postDataBuffer()??undefined});
+    const responseHeaders=Object.fromEntries(Object.entries(response.headers).filter(([,value])=>value!==undefined)
+      .map(([name,value])=>[name,String(value)]));
+    return route.fulfill({status:response.statusCode,headers:responseHeaders,body:response.rawPayload});
+  });
+  const phone=await remote.newPage();
+  phone.setDefaultTimeout(5000);
+  await phone.goto(tailnet.origin+'/model-settings/#'+tailnet.bootstrap);
+  await phone.getByText('当前激活 · beta · model-beta').waitFor();
+  await phone.goto(tailnet.origin+'/nellie?maintenance=1');
+  await phone.evaluate(({key,seed})=>localStorage.setItem(key,JSON.stringify(seed)),{key,seed});
+  await phone.goto(tailnet.origin+'/nellie');
+  await phone.locator('#dock [data-go=messages]').click();
+  await phone.locator('[data-go=chat][data-role=alpha]').click();
+  await phone.locator('#chatForm textarea').fill('合成手机消息');
+  await phone.locator('#chatForm .chat-send[type=submit]').click();
+  await phone.getByText('合成回复乙',{exact:true}).waitFor();
+  assert.equal(seen.at(-1).body.messages.at(-1).content,'合成手机消息');
+  await remote.close();
+  const active=repository.read();repository.remove(active.activeId,active.revision);
+  const {response:rejected}=await submit('Unconfigured');
+  assert.equal((await rejected.json()).error,'llm_not_configured');
+  assert.equal(seen.length,beforeApps+18);
+  assert.deepEqual(dialogs,[]);
+  assert.deepEqual(blocked,[]);
+  const legacy=await fetch(origin+'/api/v1/ai/session');
+  assert.equal(legacy.status,503);
+  assert.equal((await legacy.json()).error.code,'gateway_unavailable');
+  const retired=await fetch(origin+'/api/v1/ai/text',{method:'POST',headers:{Origin:origin}});
+  assert.equal(retired.status,410);
+});

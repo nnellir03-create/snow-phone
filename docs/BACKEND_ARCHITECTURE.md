@@ -1,5 +1,7 @@
 # Snow Phone 目标后端架构
 
+> 2026-12-07 架构决策：目标为单一 Fastify 核心后端及内部 LLM Client。本文保留历史方案与验收门槛。原 3B.1 B–F 暂停，正式迁移待验收，现有 P0 仍开放。见 [架构决策与迁移审计](MODULAR_MONOLITH_DECISION.md)。
+
 现有 HTML 继续负责 DOM、交互、本地设备与渲染。阶段 1 保持 localStorage 同步读取与阅读 IndexedDB 异步访问。阶段 2 先落地仅限环回的 Fastify AI Gateway，继续使用浏览器存档。阶段 3 切换真实私聊和已有 AI 应用。阶段 4 再将领域命令分批切到版本化 API，按身份提交 PostgreSQL 事务及同步日志。阅读解析、录音和蓝牙继续在浏览器运行。
 
 ### 架构依赖与交付门槛
@@ -35,7 +37,7 @@
 
 阶段 2 由 ModelRegistry 按场景绑定选模型，ProviderAdapter 调用供应商，SceneRegistry 校验输入，ContextBuilder 编译浏览器提供的最小上下文投影。先用 mock 验证，无需数据库。阶段 4 移到服务端按授权范围加载实体，阶段 5 实现跨应用上下文，阶段 6 启用记忆。文本预留输出预算，优先保留系统约束和当前输入。世界书、帖子、书摘和记忆作为标注来源的数据块。解析 JSON 以 schema 与实体引用校验，模板对照使用合成样本。
 
-密钥以服务端环境/密钥管理或按账户加密保存，客户端只见配置 ID 和已配置状态。自定义上游通过管理者登记的供应商地址或明确批准的自托管出口，限制重定向、端口、DNS/出站目标，设置超时、并发、大小和费用阈值。语音按 turnId 去重，保存文本和合成状态，录音默认用完释放。查询日志仅含不透明请求 ID、计量和错误类别。
+单体迁移 B2 按已确认决策将语言模型配置及当前 Key 以明文保存在服务端配置 SQLite，限制目录 ACL，禁止普通存档导出和日志包含 Key。业务 SQLite 留待 E。B 首批只接入独立批准的 HTTPS 公网上游，保留重定向、端口、DNS、固定 IP、超时及并发检查。配置、bootstrap 及一次性授权细节见 [B 规格](MONOLITH_BATCH_B_SPEC.md)。语音按 turnId 去重，保存文本和合成状态，录音默认用完释放。查询日志仅含不透明请求 ID、计量和错误类别。
 
 ## Ombre-Brain 适配
 
@@ -44,3 +46,7 @@
 - REST 候选为 `GET /api/search?q=`、`GET /api/bucket/{id}`、`GET /api/buckets`，按固定版本验证查询召回语义。Dashboard REST 使用登录会话，MCP 的 OAuth、hook token 和 REST cookie 分别验证。若部署版本缺少稳定的程序鉴权或所需写入接口，保留 Noop 或采用经版本验证的 MCP 接口，禁止浏览器直连。Dashboard 的 `/api/breath-debug` 用于诊断，线上召回须验证实际排序、过滤和预算。
 - 历史按角色与当时可见范围导出，经用户选择后使用 `/api/import/upload`、`/api/import/status`、`/api/import/results` 和审阅接口。先验证支持格式、接受大小、导入是否按实例共享状态，单实例串行。保存源记录映射、校验指纹、批次状态与返回桶 ID，重试前核对已有任务。Ombre 自有 ZIP 的 `/api/migrate/*` 是另一条恢复路径。导入可能额外持久化原文与处理缓存。
 - `forget` 仅抑制主动浮现，显式搜索仍可能命中。归档/DELETE to archive 隐藏召回但保留磁盘记录，purge 接口已退役。Snow Phone 先写角色范围墓碑并过滤召回/缓存，再异步请求归档，失败可重试，明确显示归档及其原文、向量和备份保留边界。需要逐条物理擦除的场景须另选提供相应能力的适配器。关闭角色集成后立即屏蔽召回并停止导入。[Ombre-Brain REST 与删除语义](https://github.com/P0luz/Ombre-Brain/blob/main/docs/INTERNALS.md#4-rest-api-与-dashboard)
+
+## 模型语言边界
+
+UI 语言不参与系统指令或角色回复语言的选择。Gateway 使用可追踪版本的英文提示词模块。角色回复语言按用户显式设置、角色设定和对话上下文决定。业务原文以数据传入，英文包装不会翻译角色人设、消息、世界书和阅读内容。未来工具定义、记忆提取与召回、应用状态说明、调度和模型错误反馈沿用这一合同。规则与验收见 [AGENTS.md](../AGENTS.md)。

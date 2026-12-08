@@ -97,7 +97,11 @@ test('explicit authorization, credential privacy, and upstream validation preced
   t.after(()=>app.close());
   const auth=await app.inject({method:'POST',url:'/api/v1/ai/session',headers:{host:new URL(origin).host,origin,authorization:'Bearer '+bootstrap}});
   const headers={host:new URL(origin).host,origin,cookie:auth.headers['set-cookie'].split(';')[0],'x-snow-csrf':auth.json().csrf};
-  const probe=authorizeReal=>app.inject({method:'POST',url:'/api/v1/ai/models/real/test',headers,payload:{operation:'text',turnId:randomUUID(),authorizeReal}});
+  const probe=authorizeReal=>app.inject({method:'POST',url:'/api/v1/ai/text',headers,payload:{
+    scene:'model-test',turnId:randomUUID(),authorizeReal,
+    selection:{id:'active',legacyProfileId:'real',model:textProfile.model},
+    input:{current:{text:'Respond with OK.'},history:[]}
+  }});
   assert.equal((await probe(false)).json().error.code,'real_request_not_authorized');
   assert.equal(calls,0);
   const result=await probe(true);

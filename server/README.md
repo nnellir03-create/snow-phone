@@ -4,7 +4,7 @@
 
 ## 启动与测试
 
-在根目录使用 Node 24。
+在根目录使用 `.nvmrc` 指定的 Node 24.13.0 和 npm 11.20.0。
 
 ```powershell
 npm --prefix server ci
@@ -15,7 +15,7 @@ npm --prefix server start
 
 开发时可用 `npm --prefix server run dev`。要验证同源转发，在另一个本机终端运行原有的 `npm start`。可从 8766 直连健康检查，或经 8765 的 `/api/v1/ai/health` 检查转发。两进程可使用 `SNOW_AI_PORT` 选择同一个 Gateway 端口，变更主站端口时同时把 Gateway 的 `SNOW_AI_BRIDGE_ORIGIN` 设为主站精确地址，例如 `http://127.0.0.1:8767`。Tailscale 和 localhost 验证页不转发 AI API。
 
-`npm --prefix server test` 构建并运行 Gateway、协议和独立 HTTP 转发测试。测试用合成上下文与本机桩。根目录 `npm test` 和 `npm run test:browser` 验证阶段 1。
+`npm --prefix server test` 构建并运行 Gateway、协议和独立 HTTP 转发测试。测试用合成上下文与本机桩。根目录的 `npm run test:all` 也包含这些测试以及两套浏览器回归，安装步骤见[工程回归](../README.md#工程回归)。
 
 ## 会话与 API
 
@@ -27,18 +27,23 @@ npm --prefix server start
 |---|---|
 |GET /health|服务可用性，与模型是否可用分开。|
 |POST /session|验证本机引导令牌，签发会话 Cookie，返回 `csrf`、`expiresIn`。无 JSON 请求体时省略 Content-Type。|
+|GET /session|凭有效本机会话 Cookie 恢复当前 CSRF 值，供刷新后的页面继续使用。会话过期或 Gateway 重启后需重新连接。|
 |GET /models|可见模型引用、类别、能力、默认模型和场景绑定。凭据值和上游地址只留服务端。|
 |GET /models/:profileId/validate|本地检查已配置、启用、供应商能力、端点白名单及凭据引用。响应用 `configuration=valid` 标识，不访问供应商。|
 |POST /models/:profileId/list|接受 `turnId`，调用模型枚举，成功标识 `listing=succeeded`。真实供应商附 `authorizeReal:true`。|
-|POST /models/:profileId/test|接受 `turnId` 与 `operation`（text、image、tts、stt）。TTS 可带 `roleVoiceId`，STT 需要 `sample:{audio,mime}`；其余用固定合成提示。成功标识 `generation=succeeded`。真实供应商附 `authorizeReal:true`。|
-|POST /text 和 /text/stream|接受 `scene,turnId,input,parameters?,authorizeReal?`。输入含 `current:{id?,text},history:[{id?,role,text}],persona?,app?,worldbook?`。首批场景名及输入见 fixture。|
+|POST /models/:profileId/test|支持 image、tts、stt。TTS 可带 `roleVoiceId`，STT 需要 `sample:{audio,mime}`。文字生成测试使用下列 text 路由的 `model-test` 场景。|
+|POST /text 和 /text/stream|接受 `scene,turnId,selection,input,parameters?,authorizeReal?`，私聊另需 `attemptId`。输入含 `current:{id?,text},history:[{id?,role,text}],persona?,app?,worldbook?`。|
 |POST /voice/transcriptions|接受 `scene:'voice-transcription',turnId,audio,mime,authorizeReal?`。音频为标准 base64，支持 wav、webm、mpeg、ogg、mp4，原始上限 2 MiB。|
 |POST /voice/speech|接受 `scene:'voice-speech',turnId,text,roleVoiceId?,authorizeReal?`，返回 base64 语音。角色 Voice ID 优先。|
 |POST /images|接受 `scene:'image-generation',turnId,text,authorizeReal?`，当前 OpenAI 兼容合同接受一个 base64 PNG。|
 |GET /requests/:requestId|只对创建请求的会话可见。包含场景、模型、turnId、请求构成估算、供应商实际 usage（若返回）、用量来源、时长、调用次数和终态。|
 |POST /requests/:requestId/cancel|接受空 JSON `{}`，取消本会话运行中的请求，202 表示取消请求已接收。|
 
-所有 turnId 为 UUID。真实调用需要服务端开启 `SNOW_AI_ALLOW_REAL=1`，并在该次生成或列表请求显式给出 `authorizeReal:true`。默认配置是 mock，无外网模型请求。指定场景模型缺失、禁用或不支持能力时直接返回错误。探针和业务请求均无自动重试。
+所有 turnId 为 UUID。真实调用需要服务端开启 `SNOW_AI_ALLOW_REAL=1`，并在该次生成或列表请求显式给出 `authorizeReal:true`。所选模型缺失、禁用或不支持能力时直接返回错误。探针和业务请求均无自动重试。
+
+文字 `selection` 是请求发出时从全局设置取出的快照。直接配置使用 `{id,model,api,apiKey}`。若选中的是兼容旧配置，可用 `{id,model,legacyProfileId}` 显式引用服务端登记项。模拟使用 `{id,model,mock:true}`，也可同时显式引用旧模拟配置。请求缺少选择会被拒绝，文字默认值和场景绑定保留为兼容配置数据。
+
+上游错误元数据包含实际 HTTP 状态，可额外记录允许的代理封装状态、错误类型和 Cloudflare Ray ID。受会话控制的请求详情区分兼容协议、连接的主机与未知的实际供应商。详情只包含列出的诊断元数据。
 
 HTTP 错误形状为 `{"error":{"code":"…","requestId":"…","status":422,"retryable":false}}`。SSE 通过 POST 与 fetch 消费，正常顺序为 start → delta（可多条）→ usage → done。断流且客户端仍连接时发送单一 error 终态。客户端断开即取消上游并记录状态。取消、429、超时或网络失败都可能发生在上游受理之后。即使错误提示允许手动重试，也不能据此推断未计费。运行期间按场景、操作及 turnId 防重，逐个重放会得到 409，流式与非流式文字共用此防重键。防重为单进程内存机制，重启丢失。请求摘要保留最近 500 条，请求防重最多 10000 个键，达到容量后拒绝新调用。限流默认最多同时执行 3 次。
 
@@ -61,7 +66,7 @@ HTTP 错误形状为 `{"error":{"code":"…","requestId":"…","status":422,"ret
     "streamUsage": true
   }],
   "defaults": {"text": "primary-text"},
-  "bindings": {"desktop-note": "primary-text"}
+  "bindings": {}
 }
 ```
 
@@ -77,3 +82,7 @@ HTTP 错误形状为 `{"error":{"code":"…","requestId":"…","status":422,"ret
 - `src/upstream.ts` 提供 CredentialStore、上游策略和固定 IP 的 TLS 连接。
 - `src/usage.ts` 维护请求摘要、防重、取消和并发。
 - `src/security.ts`、`src/app.ts` 和 `src/index.ts` 负责会话、路由与单机生命周期。
+
+### Private chat additions
+
+`POST /text/stream` with scene `private-chat` requires a stable UUID `turnId`, a per-attempt UUID `attemptId`, the registered `profileId`, exact `expectedModel` and `expectedProvider`, and explicit `mock`. Replaying an attempt is rejected within the current process. The terminal event carries validated `reply: {bubbles, reaction}` and request identifiers. `parameters.maxReplies` caps bubble count. `input.app.responseLanguage` sets an explicit reply preference; omit it for conversation/character inference. `input.memories` contains optional user-saved local text. Model tests also accept `operation: "stream"`; its SSE done event reports streaming success. Details include `attemptId`, `promptVersion` and `billing`, where unknown is possible after cancellation or interruption.

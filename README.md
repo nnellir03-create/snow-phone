@@ -2,6 +2,24 @@
 
 一个面向手机浏览器的角色互动应用。桌面可打开通讯、阅读、世界书、听歌等应用。核心界面位于 `小手机.html`，本地 Node.js 服务提供网页、EPUB 阅读模块和网易云音乐接口。
 
+## C 批次本机私聊
+
+项目启动脚本已改用 Fastify。实际 `8765` 服务切换需单独执行。使用 Node.js 24.13.0 和 npm 11.20.0，在项目根目录执行 `npm ci` 和 `npm --prefix server ci`。目前 `npm start` 会编译 TypeScript，需要服务端开发依赖。
+
+1. 核对占用 `8765` 的进程和旧启动方式，保留网易云与 Tailscale 所需的现有环境配置。计划切换时先停止确认过的旧 `8765` 主服务。隔离演练可用进程级 `NELLIE_MUSIC_PORT` 指定空闲端口。
+2. 在启动核心的同一个 PowerShell 窗口，设定 `$env:SNOW_AI_PORT = '8767'`，再执行 `npm start`。`8767` 是本机当前旧 Gateway 的实际端口。其他环境应填写实际监听端口。变量未设置时，兼容代理使用 `8766`。通过 `/api/v1/ai/health` 检查旧代理是否连通。新私聊无需启动旧 Gateway。
+3. 用启动终端打印的完整 `/model-settings/#…` 链接在同一个浏览器建立会话，再打开 [小手机首页](http://127.0.0.1:8765/)。核心每次重启都会使旧会话失效。重启或会话过期后，先用**本次启动**的完整链接重新建立会话，已保存的 SQLite 配置仍可使用。主动发送、重试或重新生成会发起一次私聊请求，可能产生供应商费用。
+
+核心运行时，避免同时启动独立 B2 入口并写入同一个真实 SQLite 配置库。需要回滚时，先停核心，再按原环境使用 `npm run start:legacy` 恢复旧入口。
+
+实施与验收记录见 [C 批次验证报告](docs/MONOLITH_BATCH_C_ACCEPTANCE.md)。
+
+## D1 全局语言模型
+
+用 D1 核心启动后，所有已实现的文字业务都使用 `/model-settings/` 的同一套激活配置。私聊、论坛、共读、桌面、花园、外卖、查手机、购物、Toys 和通话文字生成无需逐次费用确认。模型设置页可分别运行列表、非流式及 SSE 测试。上游地址仍需批准，以保护出站网络边界。
+
+兼容回滚步骤、调用清单和当前验收进度见 [D1 迁移报告](docs/MONOLITH_BATCH_D1_ACCEPTANCE.md)。
+
 ## 已实现功能
 
 | 应用 | 功能 |
@@ -31,17 +49,32 @@
 
 ## 本地启动
 
-直接打开 `小手机.html` 可以体验基础界面。使用 EPUB 导入和网易云功能，建议通过 Node.js 22 或更新版本启动本地服务。
+直接打开 `小手机.html` 可以体验基础界面。本地服务与 Gateway 统一使用 `.nvmrc` 指定的 Node.js 24.13.0 和 npm 11.20.0。
 
-1. 在仓库目录运行 `npm install --omit=optional`，然后运行 `npm start`。
+1. 在仓库目录运行 `npm ci --omit=optional`，然后运行 `npm start`。
 2. 在浏览器打开 [本地 Snow phone](http://127.0.0.1:8765/)。
 3. 如需 AI 对话、共读、配音或生图，在「设置」中启用对应模型并填写 API 配置。
 
 服务默认只监听本机。角色、聊天和应用设置保存在当前浏览器，换浏览器或换设备时各自使用独立的数据。
 
+## 工程回归
+
+在干净检出或独立测试目录运行。使用合成存档和本地测试 Provider。
+
+```sh
+npm ci --omit=optional
+npm --prefix server ci
+npm run test:browser:install
+npm run test:all
+```
+
+Linux 缺少浏览器系统库时使用 `npm run test:browser:install -- --with-deps`。Playwright 及 Chromium 由根锁文件中的 Playwright 版本确定。完整回归使用该 Chromium，要求清除 `SNOW_PLAYWRIGHT_MODULE` 和 `SNOW_CHROMIUM` 覆盖变量。
+
+统一入口依次执行 `npm run lint`、`npm test`、`npm --prefix server test`、`npm run test:browser` 和 `npm --prefix server run test:browser`，逐项显示退出码，任一项失败则整体失败。记录实际失败，修复流程见 `AGENTS.md`。GitHub Actions 加载配置、本地测试与 CI 实际执行分别记录。
+
 ## 本机 AI Gateway
 
-阶段 2 的独立 Gateway 位于 [server/](server/README.md)，默认在 127.0.0.1:8766 启动，使用 mock 模型。启动原有 `npm start` 后可经 8765 的同源 AI API 访问。当前页面仍使用既有模型调用入口，Gateway 只用于接口与后续迁移测试。
+独立 Gateway 位于 [server/](server/README.md)，默认监听 127.0.0.1:8766。启动 `npm start` 后可经 8765 的同源 AI API 访问。文字场景通过 Gateway 使用全局文字模型，语音转写、合成和图片生成沿用各自配置。
 
 ## 本地存档备份与恢复
 
@@ -75,3 +108,14 @@ EPUB 解析使用 Foliate JS 和 zip.js。所用版本和授权见 [阅读模块
 在设置启用兼容 OpenAI 的文字模型和 ElevenLabs 语音模型，为角色或语音模型设置 Voice ID，并确认 ElevenLabs 密钥允许 Text to Speech 和 Speech to Text。在 HTTPS 或 localhost 打开小手机，从私聊的「＋ → 通话」进入，允许麦克风权限。点击「开始说话」，说完后点击「结束并发送」。录音发送给 ElevenLabs Scribe 转写，文字模型根据角色设定和最近聊天回复，语音回复和转写内容会分别播放和写入聊天。
 
 语音分段使用 [Companion Voice Runtime](https://github.com/Elisekaiu/companion-voice-runtime) 的 `splitSpeech`（[MIT 许可证](voice-runtime/LICENSE)）。
+
+## 全局文字模型
+
+从 `http://127.0.0.1:8765/` 打开小手机，同时启动本地服务和 Gateway。真实请求要求 Gateway 开启 `SNOW_AI_ALLOW_REAL=1`，并通过 `SNOW_AI_UPSTREAMS` 允许所用的 HTTPS API 基址。
+
+1. 在「设置 → 文字模型设定」连接 Gateway，输入本机连接令牌。刷新可恢复仍有效的会话，过期或 Gateway 重启后重新连接。
+2. 新增或编辑全局文字配置，填写 API 地址、Key 和模型 ID，保存并选中。私聊、论坛、桌面留言、花园、外卖、查手机、购物、Toys、共读、通话文字回复和文字生成测试，在发出下一次请求时读取当前选择。文字 Key 加密保存在当前浏览器和站点的独立凭据库中，应用存档和导出不含 Key。旧版本只存在于页面内存的 Key 需要重新输入一次。
+3. 已有仅填写 Gateway 引用的配置仍可显式选用。填写 API 地址后，使用保存给该地址的 Key。场景绑定和服务端文字默认值保留为兼容数据。
+4. 离线联调可在「高级设置」显式开启「私聊模拟模式」。核心入口下，桌面留言、花园便签、论坛首次进入和查手机后台刷新需要改由用户主动操作。旧业务的手动模型请求与连接测试仍按原流程确认。论坛失败时可通过本地请求 ID 和上游状态定位问题。
+
+阶段 2 回滚基线为提交 `bbb9c24`。回滚时先停止两个服务，保留当前目录与浏览器数据，在独立检出中启动旧代码。旧版仍能读取新增消息字段；旧版私聊可能恢复固定模拟回复。详见 [3A–3B 兼容与 3C 计划](docs/STAGE_3_AI_MIGRATION.md)。

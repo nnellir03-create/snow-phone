@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync} from 'node:fs';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {chromium} from 'playwright';
+import {createB2} from '../dist/b2/app.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+
+test('B2 browser settings persist after refresh and a fresh browser context', {timeout:20000},async t=>{
+  const probe=createServer();
+  await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));
+  const port=probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  const seen=[];
+  const bootstrap='synthetic_browser_b2_bootstrap_123456789';
+  const filename=join(mkdtempSync(join(tmpdir(),'nellie-b2-browser-')),'cfg.sqlite3');
+  const app=createB2({port,bootstrap,repository:new ConfigRepository(filename),approveAddress:async()=>{},
+    transport:async(_url,request)=>{
+      seen.push(request.headers.Authorization);
+      if(request.method==='GET')return Response.json({data:[{id:'fixture-a'}]});
+      const {stream}=JSON.parse(Buffer.from(request.body).toString());
+      return stream
+        ?new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}})
+        :Response.json({choices:[{message:{content:'OK'}}]});
+    }});
+  await app.listen({host:'127.0.0.1',port});
+  t.after(()=>app.close());
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const origin='http://127.0.0.1:'+port;
+  const link=origin+'/#'+bootstrap;
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  page.on('dialog',dialog=>dialog.accept());
+  await page.goto(link);
+  await page.getByText('未配置全局模型').waitFor();
+  await page.getByLabel('配置名称').fill('Synthetic profile');
+  await page.getByLabel('API Base URL').fill('https://fixture.invalid/foo');
+  await page.getByRole('button',{name:'批准上游地址'}).click();
+  await page.getByText('上游已批准。').waitFor();
+  await page.getByLabel('API Key').fill('synthetic-browser-config-key');
+  await page.getByLabel('Model ID').fill('fixture-a');
+  await page.getByRole('button',{name:'保存',exact:true}).click();
+  await page.getByText('配置已保存。').waitFor();
+  await page.getByRole('button',{name:'激活',exact:true}).click();
+  await page.getByText(/当前激活 .* fixture-a/).waitFor();
+  assert.equal(await page.getByLabel('API Key').inputValue(),'');
+  await page.reload();
+  await page.getByText(/当前激活 .* fixture-a/).waitFor();
+  await context.close();
+  const fresh=await browser.newContext();
+  const next=await fresh.newPage();
+  next.on('dialog',dialog=>dialog.accept());
+  await next.goto(link);
+  await next.getByText(/当前激活 .* fixture-a/).waitFor();
+  await next.getByRole('button',{name:'编辑',exact:true}).click();
+  assert.equal(await next.getByLabel('API Key').inputValue(),'');
+  await next.getByLabel('配置名称').fill('Renamed');
+  await next.getByRole('button',{name:'保存',exact:true}).click();
+  await next.getByText('配置已保存。').waitFor();
+  await next.getByRole('button',{name:'拉取模型'}).click();
+  await next.getByText('模型列表已更新。').waitFor();
+  await next.getByRole('button',{name:'测试生成'}).click();
+  await next.getByText('已收到模型回复。').waitFor();
+  await next.getByRole('button',{name:'测试 SSE'}).click();
+  await next.getByText('已收到模型回复。').waitFor();
+  assert.match(await next.locator('#diagnostic').textContent(),/"mode": "sse"/);
+  assert.deepEqual(seen,Array(3).fill('Bearer synthetic-browser-config-key'));
+  assert.deepEqual(await next.evaluate(async()=>[localStorage.length,sessionStorage.length,(await indexedDB.databases()).length]),[0,0,0]);
+  await next.getByRole('button',{name:'删除',exact:true}).click();
+  await next.getByText('未配置全局模型').waitFor();
+});

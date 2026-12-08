@@ -9,6 +9,7 @@ import type {Transport} from './upstream.ts';
 export type StreamEvent = {delta: string} | {usage: Usage} | {done: true};
 export type ProviderInput = {
   profile: Profile; scene: string; operation: Operation; signal: AbortSignal;
+  apiKey?: string;
   messages?: Message[]; parameters?: Record<string, number>; text?: string;
   voiceId?: string; audio?: Buffer; mime?: string; postCount?: number; replyCount?: number;
 };
@@ -17,7 +18,7 @@ export type ProviderResult = {text?: string; models?: string[]; media?: {base64:
 export interface ProviderAdapter {
   readonly real: boolean;
   readonly operations: readonly Operation[];
-  validate(profile: Profile): void;
+  validate(profile: Profile, apiKey?: string): void;
   call(input: ProviderInput): Promise<ProviderResult>;
   stream?(input: ProviderInput): AsyncIterable<StreamEvent>;
 }
@@ -27,7 +28,7 @@ const usageValues = z.object({
   completion_tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   total_tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
 });
-function usage(data: unknown): Usage | undefined {
+export function usage(data: unknown): Usage | undefined {
   const result = usageValues.safeParse(data);
   if (!result.success) return;
   const {prompt_tokens: input, completion_tokens: output, total_tokens: total} = result.data;
@@ -36,11 +37,34 @@ function usage(data: unknown): Usage | undefined {
 
 async function getJson(response: Response, input: ProviderInput, max = 128 * 1024): Promise<Record<string, any>> {
   const data = await readBody(response, max, input.signal);
+  let result: Record<string, unknown>;
   try {
     const value: unknown = JSON.parse(data.toString('utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
-    return value as Record<string, unknown>;
+    result = value as Record<string, unknown>;
   } catch { return fail(502, 'invalid_provider_output'); }
+  if (result.error) throw new GatewayError(502, 'provider_failed', upstreamDiagnostic(response, result));
+  return result;
+}
+
+const errorFields = z.object({
+  status_code: z.union([z.number().int(), z.string().regex(/^[45]\d{2}$/)]).optional(),
+  type: z.string().optional(), code: z.string().optional()
+});
+const errorEnvelope = errorFields.extend({error: errorFields.optional()});
+
+function upstreamDiagnostic(response: Response, data?: unknown) {
+  const parsed = errorEnvelope.safeParse(data);
+  const details = parsed.success ? parsed.data : undefined;
+  const reported = Number(details?.error?.status_code ?? details?.status_code);
+  const ray = response.headers.get('cf-ray');
+  return {
+    status: response.status,
+    ...(reported >= 400 && reported <= 599 && {reportedStatus: reported}),
+    ...([details?.error?.type, details?.error?.code, details?.type, details?.code].includes('openai_error')
+      && {errorType: 'openai_error' as const}),
+    ...(ray && /^[a-f\d]{6,32}-[A-Z]{3}$/.test(ray) && {cfRay: ray})
+  };
 }
 
 abstract class HttpProvider implements ProviderAdapter {
@@ -51,9 +75,9 @@ abstract class HttpProvider implements ProviderAdapter {
     this.transport = transport ?? httpsTransport(policy);
   }
 
-  validate(profile: Profile) {
+  validate(profile: Profile, apiKey?: string) {
     this.policy.check(profile.api);
-    this.credentials.require(profile.credentialRef);
+    if (apiKey === undefined) this.credentials.require(profile.credentialRef);
     if (profile.capabilities.some(capability => !this.operations.includes(capability))) {
       fail(422, 'capability_unsupported');
     }
@@ -65,7 +89,7 @@ abstract class HttpProvider implements ProviderAdapter {
     const base = this.policy.check(input.profile.api);
     const url = new URL(path, base);
     if (query) url.search = query.toString();
-    const key = this.credentials.require(input.profile.credentialRef);
+    const key = input.apiKey ?? this.credentials.require(input.profile.credentialRef);
     const headers: Record<string, string> = auth === 'bearer' ? {Authorization: 'Bearer ' + key} : {'xi-api-key': key};
     let bytes: Uint8Array | undefined;
     if (body !== undefined) {
@@ -76,10 +100,15 @@ abstract class HttpProvider implements ProviderAdapter {
     }
     const response = await this.transport(url, {method: body === undefined ? 'GET' : 'POST', headers, body: bytes, signal: input.signal});
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      if (response.status >= 300 && response.status < 400) return fail(502, 'provider_redirect');
-      if (response.status === 429) return fail(429, 'provider_rate_limited');
-      return fail(502, 'provider_failed');
+      let envelope: unknown;
+      if (response.headers.get('content-type')?.toLowerCase().includes('json')) {
+        try { envelope = JSON.parse((await readBody(response, 8192, input.signal)).toString('utf8')); }
+        catch { input.signal.throwIfAborted(); }
+      } else void response.body?.cancel().catch(() => {});
+      const upstream = upstreamDiagnostic(response, envelope);
+      if (response.status >= 300 && response.status < 400) throw new GatewayError(502, 'provider_redirect', upstream);
+      if (response.status === 429) throw new GatewayError(429, 'provider_rate_limited', upstream);
+      throw new GatewayError(502, 'provider_failed', upstream);
     }
     return response;
   }
@@ -110,6 +139,7 @@ export async function* parseOpenAIStream(response: Response, signal: AbortSignal
         if (payload === '[DONE]') { yield {done: true}; return; }
         const event = JSON.parse(payload);
         if (!event || typeof event !== 'object' || event.error) return fail(502, 'invalid_provider_stream');
+        if (event.choices?.[0]?.finish_reason === 'length') return fail(502, 'provider_output_truncated');
         const delta = event.choices?.[0]?.delta?.content;
         if (typeof delta === 'string' && delta) yield {delta};
         const totals = usage(event.usage);
@@ -232,6 +262,7 @@ export class MockProvider implements ProviderAdapter {
       }
       case 'stt': return {text: '模拟转写'};
       default:
+        if (input.scene === 'private-chat') return {text: JSON.stringify({reply:['模拟回复，雪。','这是第二个气泡。'],reaction:''})};
         if (input.scene === 'forum-generate') {
           const posts = Array.from({length: input.postCount ?? 1}, (_, index) => ({
             name: '模拟账号', handle: 'mock_' + index, bio: '', text: '模拟帖子',

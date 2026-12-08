@@ -4,20 +4,26 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": "24.x"
+    "node": "24.13.0",
+    "npm": "11.20.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "node --watch --experimental-transform-types src/index.ts",
     "start": "node dist/index.js",
-    "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs"
+    "core": "tsc -p tsconfig.json && node dist/core/index.js",
+    "b1": "tsc -p tsconfig.json && node dist/b1/index.js",
+    "b2": "tsc -p tsconfig.json && node dist/b2/index.js",
+    "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
+    "test:browser": "tsc -p tsconfig.json && node --test tests/private-chat-browser.mjs tests/b1-browser.mjs tests/b2-browser.mjs tests/core-browser.mjs"
   },
   "dependencies": {
-    "fastify": "^5.0.0",
-    "zod": "^4.0.0"
+    "fastify": "5.12.8",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "typescript": "^5.9.3"
-  }
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  },
+  "packageManager": "npm@11.20.0"
 }

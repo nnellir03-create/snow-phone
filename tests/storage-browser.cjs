@@ -15,7 +15,8 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
   const files = new Map([
     ['/', ['小手机.html', 'text/html']],
     ['/storage/legacy-store.js', ['storage/legacy-store.js', 'text/javascript']],
-    ['/storage/snapshot.js', ['storage/snapshot.js', 'text/javascript']]
+    ['/storage/snapshot.js', ['storage/snapshot.js', 'text/javascript']],
+    ['/ai/gateway-client.js', ['ai/gateway-client.js', 'text/javascript']]
   ]);
   const server = createServer((req, res) => {
     const asset = files.get(req.url.split('?')[0]);
@@ -135,13 +136,14 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
   assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).messages.length, key), 2);
   await page.locator('#dock [data-go="messages"]').click();
   await page.locator('[data-role="synthetic-char"][data-go="chat"]').click();
-  await page.locator('#chatForm input[name="message"]').fill('合成私聊回归');
+  await page.locator('#chatForm textarea[name="message"]').fill('合成私聊回归');
   await page.locator('#chatForm .chat-send').click();
   await page.waitForFunction(key => {
     const messages = JSON.parse(localStorage.getItem(key)).messages;
-    return messages.some(message => message.text === '合成私聊回归' && message.author === 'user') &&
-      messages.some(message => message.text.includes('合成私聊回归') && message.author === 'char');
+    return messages.some(message => message.text === '合成私聊回归' && message.author === 'user');
   }, key);
+  await page.getByText(/请在全局文字模型设置中选用配置|Select a global text model in Settings/).waitFor()
+    .catch(async error => { throw new Error((await page.locator('#view').innerText())+'\n'+error.message); });
   await page.goto(origin);
   await page.locator('#dock [data-go="messages"]').click();
   await page.locator('#dock [data-go="feed"]').click();

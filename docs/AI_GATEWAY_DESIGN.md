@@ -1,5 +1,7 @@
 # 阶段 2 · AI Gateway 设计
 
+> 2026-12-07 架构决策：目标为单一 Fastify 核心后端及内部 LLM Client。本文保留历史方案与验收门槛。原 3B.1 B–F 暂停，正式迁移待验收，现有 P0 仍开放。见 [架构决策与迁移审计](MODULAR_MONOLITH_DECISION.md)。
+
 阶段 2 已在独立的 `server/` 实施本机 API 和 mock 验收。运行方式及实际 API 见 [Gateway 使用说明](../server/README.md)。阶段 3 才切生产业务入口。根目录 `package.json` 的依赖保持独立。现有文本调用由 `小手机.html` 发往 OpenAI 兼容接口，语音使用 ElevenLabs，生图期待 OpenAI 兼容 base64。浏览器 `sessionKeys` 只存在当前页面内。
 
 ## 组件与模型路由
@@ -50,3 +52,7 @@
 阶段 2 以合成数据验证配置优先级、缺失与禁用值、零参数、分块 JSON/UTF-8、超时、流取消、409/429/502、无 usage、无效媒体与超限，使用可控 mock 和记录到内存的假请求检查出站次数。对四个入口分别以合成 fixture 比较请求构成、解析结果和失败时的副作用。真实联调前明确选定供应商、数据与授权。
 
 后续 ContextBuilder 以角色/场景授权加载世界书和记忆，加入总预算，内容语义仅供参考。工具由 Phase 5 固定名册、参数 schema、账户/角色权限、用户确认与幂等命令控制。Phase 6 按角色启用 Ombre 适配，Phase 7 才开放确定性后台任务及自主行为。
+
+## 指令语言与提示词版本
+
+UI Language 只控制页面显示。Instruction Language 固定为自然英文，`server/src/prompts.ts` 按场景管理模板并在请求详情中暴露版本。Character Response Language 由用户显式回复语言偏好、角色人设与对话决定。角色和用户人设、输入、历史、世界书、应用记录和记忆保留原文，使用英文标签包装。模型工具名称、参数和输出字段保持稳定英文。阶段 3A–3B 已覆盖私聊和 Gateway 公共指令；尚未迁移的页面入口按场景逐个审计。

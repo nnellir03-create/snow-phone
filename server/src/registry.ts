@@ -8,7 +8,8 @@ export {parameterNames};
 
 export const profileSchema = z.strictObject({
   id, label: z.string().max(100).optional(),
-  kind, provider: id, model: z.string().min(1).max(150).regex(/^[A-Za-z0-9_.:/-]+$/),
+  kind, provider: id, model: z.string().min(1).max(150)
+    .refine(value => value === value.trim() && !/[\p{C}\u2028\u2029]/u.test(value)),
   enabled: z.boolean().default(true), api: z.url().optional(), credentialRef: id.optional(),
   voiceId: id.optional(), models: z.array(z.string().max(150)).max(200).optional(),
   capabilities: z.array(z.enum(operations)).min(1),
@@ -59,7 +60,7 @@ export class ModelRegistry {
     return profile;
   }
 
-  select(scene: string, operation: Exclude<Operation, 'models'>) {
+  selectMedia(scene: string, operation: 'stt' | 'tts' | 'image') {
     const modelId = this.config.bindings[scene] ?? this.config.defaults[operationKind[operation]!];
     if (!modelId) return fail(422, 'model_not_configured');
     return this.profile(modelId, operation);

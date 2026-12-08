@@ -32,10 +32,149 @@ async function headers(app) {
 }
 const post = (app, auth, route, payload) => app.inject({method:'POST',url:pre+route,headers:auth,payload});
 const get = (app, auth, route) => app.inject({method:'GET',url:pre+route,headers:auth});
-const fixture = (index=0, extra={}) => ({...structuredClone(fixtures[index]),turnId:randomUUID(),...extra});
+const globalMock = {id:'active',legacyProfileId:'general',model:'test-text',mock:true};
+const fixture = (index=0, extra={}) => ({...structuredClone(fixtures[index]),turnId:randomUUID(),selection:globalMock,...extra});
 const code = response => response.json().error.code;
 
-test('mock fixtures route defaults and bindings, map zeros, report section budgets, and deduplicate input', async t => {
+test('all migrated text scenes immediately use the next global address, key and model', async t => {
+  const seen = [];
+  const profiles = [
+    {id:'active',api:'https://first.invalid/v1',apiKey:'synthetic-first',model:'first'},
+    {id:'active',api:'https://second.invalid/v2',apiKey:'synthetic-second',model:'second'}
+  ];
+  const scenes = ['desktop-note','garden-note','delivery-shops','phone-sync',
+    'shopping-recommendation','toys-chat','book-discussion','voice-call-text'];
+  const app = setup(t,{allowReal:true,upstreams:profiles.map(({api})=>api),textTransport:async (url,req)=>{
+    const body=JSON.parse(Buffer.from(req.body).toString());
+    assert.doesNotMatch(body.messages[0].content,/\p{Script=Han}/u);
+    assert.ok(body.messages.some(({content})=>content==='合成原文'));
+    seen.push([url.href,req.headers.Authorization,body.model]);
+    const content=body.messages[0].content.includes('JSON')?'[]':'Synthetic reply';
+    return Response.json({choices:[{message:{content}}]});
+  }});
+  const auth=await headers(app);
+  for(const {api,apiKey,model,...selection} of profiles){
+    for(const scene of scenes){
+      const result=await post(app,auth,'/text',{
+        scene,turnId:randomUUID(),selection:{...selection,api,apiKey,model},authorizeReal:true,
+        input:{current:{text:'合成原文'},history:[]}
+      });
+      assert.equal(result.statusCode,200,scene+' '+result.body);
+      assert.equal(result.json().model,model);
+      assert.deepEqual(seen.at(-1),[api+'/chat/completions','Bearer '+apiKey,model]);
+    }
+  }
+  assert.equal(seen.length,16);
+});
+
+test('one explicit global selection routes private chat and forum, with redacted 521 diagnostics', async t => {
+  const seen = [];
+  const a = {id:'active', api:'https://first.invalid/v1', model:'model-a', apiKey:'synthetic-key-a'};
+  const b = {id:'active', api:'https://second.invalid/v2', model:'[正向]DeepSeek-V4-Flash-0731', apiKey:'synthetic-key-b'};
+  const app = setup(t, {
+    allowReal:true, upstreams:[a.api,b.api],
+    textTransport: async (url, request) => {
+      const data = JSON.parse(Buffer.from(request.body).toString());
+      seen.push([url.href, request.headers.Authorization, data.model]);
+      const text = data.messages.at(-1).content;
+      if (text === 'edge failure') {
+        return new Response('PRIVATE RESPONSE HTML', {status:521, headers:{'cf-ray':'abc123-SJC'}});
+      }
+      if (text === 'wrapped failure') {
+        return Response.json({error:{type:'openai_error',status_code:521,message:'PRIVATE RESPONSE BODY'}}, {status:502});
+      }
+      const content = data.stream ? JSON.stringify({reply:'fixture reply'}) :
+        JSON.stringify([{name:'Fixture',handle:'fixture',bio:'Fixture',text:'Fixture post',comments:[]}]);
+      if (data.stream) return new Response('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: [DONE]\n\n',
+        {headers:{'content-type':'text/event-stream'}});
+      return Response.json({choices:[{message:{content}}]});
+    }
+  });
+  const auth = await headers(app);
+  const request = (scene, selection, text='synthetic prompt') => post(app,auth,
+    scene==='private-chat'?'/text/stream':'/text',{
+      scene,turnId:randomUUID(),...(scene==='private-chat'&&{attemptId:randomUUID()}),
+      ...(selection&&{selection}),authorizeReal:true,input:{current:{text},history:[]}
+    });
+  const first = await request('private-chat',a);
+  assert.equal(first.statusCode,200,first.body);
+  assert.match(first.body,/fixture reply/);
+  const forum = await request('forum-generate',b);
+  assert.equal(forum.statusCode,200,forum.body);
+  assert.equal(forum.json().model,b.model);
+  assert.equal((await request('forum-generate',a)).json().model,'model-a');
+  assert.match((await request('private-chat',b)).body,/fixture reply/);
+  assert.deepEqual(seen,[[a.api+'/chat/completions','Bearer '+a.apiKey,a.model],
+    [b.api+'/chat/completions','Bearer '+b.apiKey,b.model],
+    [a.api+'/chat/completions','Bearer '+a.apiKey,a.model],
+    [b.api+'/chat/completions','Bearer '+b.apiKey,b.model]]);
+  assert.equal(code(await request('forum-generate',undefined)),'text_selection_required');
+  assert.equal(code(await request('forum-generate',{...b,model:b.model+'\ninvalid'})),'invalid_request');
+  assert.equal(code(await request('forum-generate',{...b,api:'https://off-list.invalid/v1'})),'endpoint_forbidden');
+  assert.equal(seen.length,4);
+  for (const [message, upstreamStatus, reportedStatus] of [
+    ['edge failure',521,undefined],['wrapped failure',502,521]
+  ]) {
+    const response = await request('forum-generate',b,message);
+    assert.equal(response.statusCode,502);
+    assert.equal(response.json().error.upstream.status,upstreamStatus);
+    assert.equal(response.json().error.upstream.reportedStatus,reportedStatus);
+    const detail = await get(app,auth,'/requests/'+response.json().error.requestId);
+    assert.equal(detail.json().protocol,'openai-compatible');
+    assert.equal(detail.json().upstreamHost,'second.invalid');
+    assert.equal(detail.json().upstreamSupplier,'unknown');
+    assert.equal(detail.json().upstream.status,upstreamStatus);
+    assert.equal(detail.json().upstream.reportedStatus,reportedStatus);
+    if (reportedStatus) assert.equal(detail.json().upstream.errorType,'openai_error');
+    else assert.equal(detail.json().upstream.cfRay,'abc123-SJC');
+    assert.doesNotMatch(response.body+detail.body,/synthetic-key|PRIVATE RESPONSE|wrapped failure|edge failure|\/v2/);
+  }
+});
+
+test('private chat real contract needs no recall or reactions; errors never become simulated replies', async t => {
+  const seen=[];
+  const wire={
+    real:true, operations:['stream'], validate(){},
+    async *stream(input){
+      seen.push(input);
+      const text=input.messages.at(-1).content;
+      if(text==='empty'){yield {done:true};return;}
+      if(text==='truncated')throw new GatewayError(502,'provider_output_truncated');
+      if(text==='bad')throw new GatewayError(502,'provider_failed');
+      yield {delta:JSON.stringify({reply:['一','二'],reaction:''})};
+      yield {done:true};
+    },
+    async call(){throw new Error('unexpected non-stream request');}
+  };
+  const app=setup(t,{allowReal:true,providers:{wire},modelConfig:{profiles:[{...textProfile,provider:'wire',capabilities:['stream']}],defaults:{text:'general'}}});
+  const turnId=randomUUID();
+  const make=(text='原文不翻译')=>({scene:'private-chat',turnId,attemptId:randomUUID(),
+    selection:{id:'active',legacyProfileId:'general',model:'test-text'},authorizeReal:true,parameters:{maxReplies:1},input:{
+      current:{id:'current',text},history:[{id:'current',role:'user',text}],persona:{prompt:'中文人设'},
+      app:{responseLanguage:'zh-Hant'}
+    }});
+  const input=make();
+  const unauth=await post(app,{host:new URL(origin).host,origin},'/text/stream',input);
+  assert.equal(unauth.statusCode,401);
+  const auth=await headers(app);
+  assert.equal(code(await post(app,auth,'/text/stream',{...input,selection:{...input.selection,mock:true}})),'model_selection_mismatch');
+  const response=await post(app,auth,'/text/stream',input);
+  assert.match(response.body,/"mock":false/);
+  assert.match(response.body,/"bubbles":\["一"\]/);
+  assert.match(response.body,new RegExp(input.attemptId));
+  assert.equal(seen[0].messages.filter(m=>m.content==='原文不翻译').length,1);
+  assert.match(seen[0].messages[0].content,/Set reaction to an empty string/);
+  assert.ok(seen[0].messages.some(m=>m.content.includes('中文人设')));
+  assert.equal((await post(app,auth,'/text/stream',input)).statusCode,409);
+  assert.match((await post(app,auth,'/text/stream',make())).body,/event: done/);
+  for(const [text, error] of [['empty','invalid_provider_output'],['truncated','provider_output_truncated'],['bad','provider_failed']]){
+    const failed=await post(app,auth,'/text/stream',make(text));
+    assert.match(failed.body,new RegExp(error));
+    assert.doesNotMatch(failed.body,/event: done/);
+  }
+});
+
+test('mock text fixtures use one global selection despite bindings, map zeros, report section budgets, and deduplicate input', async t => {
   const seen = [];
   class Inspect extends MockProvider {
     call(input) { seen.push(input); return super.call(input); }
@@ -48,7 +187,7 @@ test('mock fixtures route defaults and bindings, map zeros, report section budge
     const response = await post(app, auth, '/text', payload);
     assert.equal(response.statusCode,200,response.body);
     const result = response.json();
-    assert.equal(result.model,index===1?'forum-text':'test-text');
+    assert.equal(result.model,'test-text');
     assert.equal(result.mock,true);
     assert.equal(result.requestId,response.headers['x-request-id']);
     const inspected = await get(app, auth, '/requests/'+result.requestId);
@@ -85,6 +224,9 @@ test('configuration, listing and generation expose distinct results and protect 
   assert.equal(res.json().listing,'succeeded');
   assert.deepEqual(res.json().models,['test-text']);
   res = await post(app,auth,'/models/general/test',{turnId:randomUUID(),operation:'text'});
+  assert.equal(code(res),'text_selection_required');
+  res = await post(app,auth,'/text',{scene:'model-test',turnId:randomUUID(),selection:globalMock,
+    input:{current:{text:'Respond with OK.'},history:[]}});
   assert.equal(res.json().generation,'succeeded');
   assert.ok(!(await get(app,auth,'/models')).body.includes('credentialRef'));
   const converted = importLegacySettings({voiceModel:[{id:'voice',label:'Legacy',model:'old',voiceId:'legacy-voice',models:['old']}],voiceModelActive:'voice'},
@@ -93,12 +235,12 @@ test('configuration, listing and generation expose distinct results and protect 
   assert.equal(converted.profiles[0].voiceId,'legacy-voice');
 });
 
-test('bound disabled or missing models never fall back and unsupported configuration is explicit', async t => {
+test('disabled or missing selected models never fall back and unsupported configuration is explicit', async t => {
   const app = setup(t,{modelConfig:{...config,profiles:config.profiles.map(p=>p.id==='forum'?{...p,enabled:false, model:'disabled'}:p),
     bindings:{'forum-generate':'forum','forum-reply':'missing'}}});
   const auth = await headers(app);
-  assert.equal(code(await post(app,auth,'/text',fixture(1))),'model_disabled');
-  assert.equal(code(await post(app,auth,'/text',fixture(2))),'model_not_configured');
+  assert.equal(code(await post(app,auth,'/text',fixture(1,{selection:{...globalMock,legacyProfileId:'forum'}}))),'model_disabled');
+  assert.equal(code(await post(app,auth,'/text',fixture(2,{selection:{...globalMock,legacyProfileId:'missing'}}))),'model_not_configured');
   const missing=setup(t,{modelConfig:{profiles:[],defaults:{}}});
   assert.equal(code(await post(missing,await headers(missing),'/text',fixture())),'model_not_configured');
   const narrow=setup(t,{modelConfig:{profiles:[{...textProfile,parameters:[],maxInput:400,maxOutput:100,contextWindow:480}],defaults:{text:'general'}}});

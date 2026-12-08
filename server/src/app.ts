@@ -10,14 +10,23 @@ import {ContextBuilder, estimateText, SceneRegistry} from './context.ts';
 import type {WorldbookSource} from './context.ts';
 import {ElevenLabsProvider, MockProvider, OpenAICompatibleProvider} from './providers.ts';
 import type {ProviderAdapter, ProviderInput, ProviderResult, StreamEvent} from './providers.ts';
-import {ModelRegistry, resolveParams} from './registry.ts';
+import {ModelRegistry, parameterNames, profileSchema, resolveParams} from './registry.ts';
 import type {Profile} from './registry.ts';
 import {LocalAccess} from './security.ts';
 import {abortable, CredentialStore, EndpointPolicy} from './upstream.ts';
+import type {Transport} from './upstream.ts';
 import {UsageTracker} from './usage.ts';
+import {promptVersion} from './prompts.ts';
 
 const PREFIX = '/api/v1/ai';
-const textRequest = z.strictObject({...requestFields, input: textInput, parameters: modelParams.optional()});
+const textIdentity = {id, model: profileSchema.shape.model};
+const textSelection = z.union([
+  z.strictObject({...textIdentity, api: z.url().max(2048), apiKey: z.string().min(1).max(4096).regex(/^[!-~]+$/)}),
+  z.strictObject({...textIdentity, legacyProfileId: id, mock: z.boolean().optional()}),
+  z.strictObject({...textIdentity, mock: z.literal(true)})
+]);
+const textRequest = z.strictObject({...requestFields, input: textInput, parameters: modelParams.optional(),
+  attemptId: turnId.optional(), selection: textSelection.optional()});
 const mediaRequest = z.strictObject({...requestFields, text: section.min(1), roleVoiceId: id.optional()});
 const audio = z.strictObject({
   audio: z.string().min(1),
@@ -26,7 +35,7 @@ const audio = z.strictObject({
 const sttRequest = audio.extend(requestFields);
 const listRequest = z.strictObject({turnId, authorizeReal: z.boolean().optional()});
 const testRequest = z.strictObject({
-  turnId, authorizeReal: z.boolean().optional(), operation: z.enum(['text', 'tts', 'stt', 'image']), sample: audio.optional(), roleVoiceId: id.optional()
+  turnId, authorizeReal: z.boolean().optional(), operation: z.enum(['text', 'stream', 'tts', 'stt', 'image']), sample: audio.optional(), roleVoiceId: id.optional()
 });
 const resultLimit = 512 * 1024;
 
@@ -34,12 +43,14 @@ export type GatewayOptions = {
   origin: string; bridgeOrigin?: string; bootstrap: string; allowReal?: boolean;
   modelConfig: unknown; credentials?: CredentialStore; upstreams?: string[];
   providers?: Record<string, ProviderAdapter>; worldbooks?: WorldbookSource;
+  textTransport?: Transport;
   concurrency?: number; timeouts?: {first: number; idle: number; total: number};
 };
 
 function errorPayload(error: GatewayError, requestId: string) {
   return {
     code: error.code, requestId, status: error.status,
+    ...(error.upstream && {upstream: error.upstream}),
     retryable: ['gateway_busy', 'provider_rate_limited', 'provider_unreachable', 'provider_failed', 'provider_timeout'].includes(error.code)
   };
 }
@@ -59,7 +70,7 @@ export function buildGateway(options: GatewayOptions) {
   const credentials = options.credentials ?? new CredentialStore();
   const providers = new Map<string, ProviderAdapter>(Object.entries({
     mock: new MockProvider(),
-    'openai-compatible': new OpenAICompatibleProvider(policy, credentials),
+    'openai-compatible': new OpenAICompatibleProvider(policy, credentials, options.textTransport),
     elevenlabs: new ElevenLabsProvider(policy, credentials),
     ...options.providers
   }));
@@ -79,19 +90,20 @@ export function buildGateway(options: GatewayOptions) {
   });
   app.setNotFoundHandler((req, reply) => errorResponse(reply, new GatewayError(404, 'route_not_found'), req.id));
 
-  function providerFor(profile: Profile, operation?: Operation) {
+  function providerFor(profile: Profile, operation?: Operation, apiKey?: string) {
     const adapter = providers.get(profile.provider);
     if (!adapter) return fail(422, 'provider_unsupported');
     if (operation && (!adapter.operations.includes(operation) || (operation === 'stream' && !adapter.stream))) {
       return fail(422, 'capability_unsupported');
     }
-    adapter.validate(profile);
+    adapter.validate(profile, apiKey);
     return adapter;
   }
 
   app.get('/health', async () => ({status: 'ok'}));
   app.get(PREFIX + '/health', async () => ({status: 'ok'}));
   app.post(PREFIX + '/session', async (req, reply) => access.open(req, reply));
+  app.get(PREFIX + '/session', async req => access.resume(req));
   app.get(PREFIX + '/models', async req => {
     access.authorize(req);
     return {profiles: registry.publicProfiles(), defaults: registry.config.defaults, bindings: registry.config.bindings};
@@ -110,13 +122,13 @@ export function buildGateway(options: GatewayOptions) {
     return reply.code(202).send({status: 'cancelling'});
   });
 
-  type Job = {owner: string; id: string; scene: string; authorization?: boolean; profile: Profile; operation: Operation};
+  type Job = {owner: string; id: string; attemptId?: string; scene: string; authorization?: boolean; profile: Profile; operation: Operation; apiKey?: string; selectionId?: string};
   type TextArgs = {input: z.infer<typeof textInput>; parameters?: z.infer<typeof modelParams>};
   type MediaArgs = {text?: string; roleVoiceId?: string; audio?: z.infer<typeof audio>};
 
   async function run(req: FastifyRequest, reply: FastifyReply, job: Job, args: TextArgs | MediaArgs = {}) {
     const {owner, id, scene, operation, profile} = job;
-    const adapter = providerFor(profile, operation);
+    const adapter = providerFor(profile, operation, job.apiKey);
     if (adapter.real && (!options.allowReal || job.authorization !== true)) return fail(403, 'real_request_not_authorized');
     const sceneConfig = operation === 'models' ? undefined : scenes.get(scene, operation);
     const built = 'input' in args ? (() => {
@@ -133,10 +145,14 @@ export function buildGateway(options: GatewayOptions) {
     const count = (key: string, min: number, max: number) =>
       parse(z.coerce.number().int().min(min).max(max), appFields?.[key] ?? min);
     const fixtureCounts = scene === 'forum-generate' ? {postCount: count('postCount', 1, 20), replyCount: count('replyCount', 0, 30)} : {};
+    const selectedId = job.selectionId ?? profile.id;
+    const protocol = profile.provider === 'openai-compatible' ? 'openai-compatible' : undefined;
+    const upstreamHost = protocol && profile.api ? new URL(profile.api).hostname : undefined;
     const entry = tracker.begin(owner, {
-      requestId: req.id, turnId: id, scene, operation, profileId: profile.id, provider: profile.provider, model: profile.model,
+      requestId: req.id, turnId: id, attemptId: job.attemptId, scene, operation, profileId: selectedId, provider: profile.provider, model: profile.model,
+      protocol, upstreamHost, upstreamSupplier: upstreamHost ? 'unknown' : undefined,
       mock: !adapter.real, tokenSections: built?.tokens, estimatedInput, outputBudget: built?.params.output,
-      estimationSource: built ? 'utf8_byte_upper_bound' : undefined
+      estimationSource: built ? 'utf8_byte_upper_bound' : undefined, promptVersion: built ? promptVersion : undefined
     });
     const {controller, detail} = entry;
     const signal = controller.signal;
@@ -151,7 +167,7 @@ export function buildGateway(options: GatewayOptions) {
     reply.raw.on('close', disconnect);
     if (reply.raw.destroyed) disconnect();
 
-    const input: ProviderInput = {profile, scene, operation, signal, ...fixtureCounts,
+    const input: ProviderInput = {profile, scene, operation, signal, apiKey: job.apiKey, ...fixtureCounts,
       messages: built?.messages, parameters: built?.params.outbound,
       text: media.text, voiceId: media.roleVoiceId ?? profile.voiceId, audio: samples, mime: media.audio?.mime};
     const recordUsage = (usage: ProviderResult['usage']) => {
@@ -164,7 +180,18 @@ export function buildGateway(options: GatewayOptions) {
       if (detail.estimatedOutput > resultLimit) fail(502, 'provider_output_too_large');
       scenes.validateOutput(sceneConfig!, value, appFields);
     };
-    const information = {requestId: req.id, turnId: id, scene, model: profile.model, profileId: profile.id, mock: !adapter.real};
+    function privateReply(value: string) {
+      if (scene !== 'private-chat') return undefined;
+      const bubble = z.string().trim().min(1).max(16000);
+      const schema = z.strictObject({reply: z.union([bubble, z.array(bubble).min(1).max(100)]), reaction: z.string().max(32).default('')});
+      try {
+        const parsed = schema.parse(JSON.parse(value.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')));
+        return {bubbles: (Array.isArray(parsed.reply) ? parsed.reply : [parsed.reply]).slice(0, built?.params.settings.maxReplies ?? 3),
+          reaction: parsed.reaction};
+      } catch { return fail(502, 'invalid_structured_output'); }
+    }
+    const information = {requestId: req.id, turnId: id, attemptId: job.attemptId, scene, provider: profile.provider,
+      model: profile.model, profileId: selectedId, mock: !adapter.real};
 
     async function send(event: string, value: unknown, wait = true) {
       if (reply.raw.destroyed || reply.raw.writableEnded) return;
@@ -205,11 +232,13 @@ export function buildGateway(options: GatewayOptions) {
         }
         if (!isDone) return fail(502, 'provider_stream_incomplete');
         validateText(output);
+        const privateResult = privateReply(output);
         if (sceneConfig?.output) await send('delta', {text: output});
         await send('usage', {actual: detail.supplierUsage ?? null, source: detail.usageSource,
           estimatedInput: detail.estimatedInput, estimatedOutput: detail.estimatedOutput});
         tracker.finish(entry, 'succeeded');
-        await send('done', information, false);
+        await send('done', {...information, ...(privateResult && {reply: privateResult}),
+          ...(scene === 'model-test' && {streaming: 'succeeded'})}, false);
         reply.raw.end();
         return;
       }
@@ -217,13 +246,15 @@ export function buildGateway(options: GatewayOptions) {
       const result = await abortable(adapter.call(input), signal);
       recordUsage(result.usage);
       if (operation === 'text') validateText(result.text ?? '');
+      const privateResult = privateReply(result.text ?? '');
       tracker.finish(entry, 'succeeded');
-      return {...information, ...result, ...(scene === 'model-test' && {generation: 'succeeded' as const}),
+      return {...information, ...result, ...(privateResult && {reply: privateResult}), ...(scene === 'model-test' && {generation: 'succeeded' as const}),
         ...(operation === 'models' && {listing: 'succeeded' as const})};
     } catch (error) {
       const reason = signal.aborted ? signal.reason : error;
       const cancelled = signal.aborted && !(reason instanceof GatewayError);
       const failure = cancelled ? new GatewayError(409, 'request_cancelled') : safeError(reason);
+      if (failure.upstream) detail.upstream = failure.upstream;
       tracker.finish(entry, cancelled ? 'cancelled' : 'failed', failure.code);
       if (reply.raw.headersSent) {
         await send('error', errorPayload(failure, req.id), false);
@@ -243,8 +274,21 @@ export function buildGateway(options: GatewayOptions) {
     return async (req: FastifyRequest, reply: FastifyReply) => {
       const owner = access.authorize(req);
       const data = parse(textRequest, req.body);
-      return run(req, reply, {owner, id: data.turnId, scene: data.scene, authorization: data.authorizeReal,
-        profile: registry.select(data.scene, operation), operation}, data);
+      const selection = data.selection;
+      if (!selection) return fail(400, 'text_selection_required');
+      if (data.scene === 'private-chat' && !data.attemptId) return fail(400, 'private_chat_selection_required');
+      const mock = 'mock' in selection && selection.mock === true;
+      const apiKey = 'apiKey' in selection ? selection.apiKey : undefined;
+      const profile = 'legacyProfileId' in selection ? registry.profile(selection.legacyProfileId, operation) :
+        parse(profileSchema, {id: selection.id, kind: 'text', model: selection.model,
+          provider: mock ? 'mock' : 'openai-compatible', api: 'api' in selection ? selection.api : undefined,
+          capabilities: ['text', 'stream'], parameters: parameterNames,
+          maxOutput: scenes.get(data.scene, operation).defaultOutput});
+      if (profile.model !== selection.model || providers.get(profile.provider)?.real === mock) {
+        return fail(422, 'model_selection_mismatch');
+      }
+      return run(req, reply, {owner, id: data.turnId, attemptId: data.attemptId, scene: data.scene, authorization: data.authorizeReal,
+        profile, operation, apiKey, selectionId: selection.id}, data);
     };
   }
   app.post(PREFIX + '/text', textRoute('text'));
@@ -255,7 +299,7 @@ export function buildGateway(options: GatewayOptions) {
       const owner = access.authorize(req);
       const data = operation === 'stt' ? parse(sttRequest, req.body) : parse(mediaRequest, req.body);
       return run(req, reply, {owner, id: data.turnId, scene: data.scene, authorization: data.authorizeReal,
-        profile: registry.select(data.scene, operation), operation}, 'audio' in data ? {audio: data} : data);
+        profile: registry.selectMedia(data.scene, operation), operation}, 'audio' in data ? {audio: data} : data);
     });
   }
 
@@ -269,11 +313,11 @@ export function buildGateway(options: GatewayOptions) {
     const owner = access.authorize(req);
     const data = parse(testRequest, req.body);
     const {operation, sample, roleVoiceId} = data;
+    if (operation === 'text' || operation === 'stream') return fail(400, 'text_selection_required');
     if (operation === 'stt' && !sample) return fail(400, 'audio_required');
     return run(req, reply, {owner, id: data.turnId, scene: 'model-test', authorization: data.authorizeReal,
-      profile: registry.profile(profileId(req), operation), operation}, operation === 'text'
-      ? {input: {current: {text: 'Respond with OK.'}, history: []}}
-      : {audio: sample, roleVoiceId, text: operation === 'image' ? 'A plain blue circle on a white background.' : 'Snow Phone audio test.'});
+      profile: registry.profile(profileId(req), operation), operation},
+      {audio: sample, roleVoiceId, text: operation === 'image' ? 'A plain blue circle on a white background.' : 'Snow Phone audio test.'});
   });
   return app;
 }

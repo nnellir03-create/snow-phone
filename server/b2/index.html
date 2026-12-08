@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nellie 文字模型设定</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="client.js"></script>
+<main>
+  <header><h1>文字模型设定</h1><p id="active" role="status"></p></header>
+  <p id="status" role="status"></p>
+  <div class="layout" id="settings" hidden>
+    <section aria-label="已保存配置">
+      <h2>模型配置</h2>
+      <div id="profiles" class="model-profiles"></div>
+      <button type="button" id="new">新增配置</button>
+      <h2>测试当前模型</h2>
+      <div class="actions" id="probes">
+        <button data-mode="list">拉取模型</button>
+        <button data-mode="json">测试生成</button>
+        <button data-mode="sse">测试 SSE</button>
+        <button id="cancel" disabled>取消</button>
+      </div>
+      <pre id="diagnostic" aria-live="polite" hidden></pre>
+    </section>
+    <section>
+      <h2 id="editor">新增配置</h2>
+      <form id="config" autocomplete="off">
+        <label>配置名称<input name="label" required maxlength="100"></label>
+        <label>API Base URL<input name="base" type="url" required maxlength="512" spellcheck="false"></label>
+        <div class="actions"><button type="button" id="approve">批准上游地址</button><button type="button" id="revoke">撤销批准</button></div>
+        <label>API Key<input name="key" type="password" autocomplete="off" maxlength="4096"></label>
+        <p class="hint">编辑时留空保留原 Key。更换地址须输入新 Key。</p>
+        <label>API Protocol<select name="protocol"><option value="openai-compatible">OpenAI Compatible</option></select></label>
+        <label>Model ID<input name="model" list="models" required maxlength="200" spellcheck="false"></label>
+        <datalist id="models"></datalist>
+        <fieldset>
+          <legend>全局生成参数</legend>
+          <label>Temperature<input name="temperature" type="number" min="0" max="2" step="any"></label>
+          <label>Top P<input name="topP" type="number" min="0" max="1" step="any"></label>
+          <label>Frequency penalty<input name="frequency" type="number" min="-2" max="2" step="any"></label>
+          <label>Presence penalty<input name="presence" type="number" min="-2" max="2" step="any"></label>
+          <label>最大输出 Token<input name="tokens" type="number" min="1" max="128000" step="1"></label>
+        </fieldset>
+        <div class="model-save"><button type="submit" class="primary">保存</button></div>
+      </form>
+    </section>
+  </div>
+</main>
+</html>

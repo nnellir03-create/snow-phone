@@ -1,0 +1,29 @@
+name: Snow Phone quality
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install locked dependencies
+        run: |
+          npm install --global npm@11.20.0
+          node --version
+          npm --version
+          npm ci --omit=optional
+          npm --prefix server ci
+      - name: Install the Playwright Chromium build
+        run: npm run test:browser:install -- --with-deps
+      - name: Run quality checks
+        run: npm run test:all

@@ -62,7 +62,9 @@ test('real loopback bridge handles sessions, explicit cancellation and disconnec
   assert.equal(session.status,200);
   const auth={origin,cookie:session.headers.get('set-cookie').split(';')[0],'x-snow-csrf':(await session.json()).csrf,'content-type':'application/json'};
   const detail=id=>async()=> (await fetch(origin+path+'/requests/'+id,{headers:auth})).json();
-  const body=turnId=>JSON.stringify({scene:'desktop-note',turnId,input:{current:{text:'synthetic'},history:[]}});
+  const body=turnId=>JSON.stringify({scene:'desktop-note',turnId,
+    selection:{id:'active',legacyProfileId:'mock',model:'mock',mock:true},
+    input:{current:{text:'synthetic'},history:[]}});
 
   const turn=randomUUID();
   const response=await fetch(origin+path+'/text/stream',{method:'POST',headers:auth,body:body(turn)});

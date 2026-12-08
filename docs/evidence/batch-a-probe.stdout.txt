@@ -1,0 +1,13 @@
+current-source {"helper":3314,"call":3399,"historicalConfirmT":false}
+base {"url":"https://audit.invalid/v1/chat/completions","model":"[fixture]model","http":200,"reply":true}
+full {"url":"https://audit.invalid/v1/chat/completions","model":"[fixture]model","http":200,"reply":true}
+root {"url":"https://audit.invalid/chat/completions","model":"[fixture]model","http":200,"code":"provider_failed","upstream":404,"reply":false}
+models {"url":"https://audit.invalid/v1/models/chat/completions","model":"[fixture]model","http":200,"code":"provider_failed","upstream":404,"reply":false}
+local-route-missing {"http":404,"code":"route_not_found","reply":false}
+no-session {"http":401,"code":"session_required","reply":false}
+bad-csrf {"http":403,"code":"csrf_invalid","reply":false}
+off-allowlist {"http":422,"code":"endpoint_forbidden","reply":false}
+upstream-offline {"http":200,"code":"provider_failed","upstream":521,"reply":false}
+wrong-process {"process":"Python","http":404,"bodyBytes":0,"requestId":null,"client":"HTTP 404","isolatedDynamicPort":true}
+PROBE_EXIT=0
+ACTUAL_EXIT=0

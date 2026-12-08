@@ -1,0 +1,159 @@
+import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {z} from 'zod';
+import {fail} from '../contracts.ts';
+
+export const parametersSchema=z.strictObject({
+  temperature:z.number().min(0).max(2).optional(),topP:z.number().min(0).max(1).optional(),
+  frequency:z.number().min(-2).max(2).optional(),presence:z.number().min(-2).max(2).optional(),
+  tokens:z.number().int().min(1).max(128000).optional()
+});
+type ConfigInput={label:string;base:string;key?:string;protocol:'openai-compatible';model:string;parameters:z.infer<typeof parametersSchema>};
+type ConfigRow={id:string;label:string;base_url:string;api_key:string;protocol:'openai-compatible';model_id:string;
+  parameters_json:string;created_at:string;updated_at:string;key_updated_at:string};
+type State={active_config_id:string|null;revision:number};
+const v1=`
+CREATE TABLE approved_llm_upstreams (
+  canonical_base_url TEXT PRIMARY KEY, approved_at TEXT NOT NULL, revoked_at TEXT
+) STRICT;
+CREATE TABLE language_model_configs (
+  id TEXT PRIMARY KEY, label TEXT NOT NULL CHECK(length(label)>0),
+  base_url TEXT NOT NULL REFERENCES approved_llm_upstreams(canonical_base_url),
+  api_key TEXT NOT NULL CHECK(length(api_key)>0),
+  protocol TEXT NOT NULL CHECK(protocol='openai-compatible'), model_id TEXT NOT NULL CHECK(length(model_id)>0),
+  parameters_json TEXT NOT NULL CHECK(json_valid(parameters_json)),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, key_updated_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE language_model_state (
+  id INTEGER PRIMARY KEY CHECK(id=1), active_config_id TEXT REFERENCES language_model_configs(id),
+  revision INTEGER NOT NULL CHECK(revision>=0)
+) STRICT;
+CREATE TRIGGER active_requires_approval BEFORE UPDATE OF active_config_id ON language_model_state
+WHEN NEW.active_config_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM language_model_configs c JOIN approved_llm_upstreams a ON a.canonical_base_url=c.base_url
+  WHERE c.id=NEW.active_config_id AND a.revoked_at IS NULL
+)
+BEGIN
+  SELECT RAISE(ABORT,'upstream_approval_required');
+END;
+INSERT INTO language_model_state VALUES(1,NULL,0);
+PRAGMA user_version=1;
+`;
+const shape=(row:ConfigRow)=>({id:row.id,label:row.label,base:row.base_url,protocol:row.protocol,model:row.model_id,
+  parameters:parametersSchema.parse(JSON.parse(row.parameters_json)),createdAt:row.created_at,updatedAt:row.updated_at,hasKey:true});
+
+export class ConfigRepository {
+  private readonly db:DatabaseSync;
+  constructor(filename:string){
+    this.db=new DatabaseSync(filename);
+    try {
+      this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000;');
+      this.transaction(()=>{
+        const {user_version}=this.db.prepare('PRAGMA user_version').get() as {user_version:number};
+        if(user_version===0)this.db.exec(v1);
+        else if(user_version!==1)throw Error('Unsupported B2 config schema');
+      });
+      this.db.exec('PRAGMA journal_mode=WAL;');
+    }catch(error){this.db.close();throw error;}
+  }
+  close(){this.db.close();}
+  private transaction<T>(action:()=>T){
+    this.db.exec('BEGIN IMMEDIATE');
+    try{const result=action();this.db.exec('COMMIT');return result;}
+    catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
+  private state(){
+    return this.db.prepare('SELECT active_config_id,revision FROM language_model_state WHERE id=1').get() as State;
+  }
+  private row(id:string){
+    const row=this.db.prepare('SELECT * FROM language_model_configs WHERE id=?').get(id) as ConfigRow|undefined;
+    if(!row)return fail(404,'config_not_found');
+    return row;
+  }
+  private change<T>(revision:number,action:()=>T){
+    return this.transaction(()=>{
+      if(this.state().revision!==revision)return fail(409,'config_changed');
+      const result=action();
+      this.db.exec('UPDATE language_model_state SET revision=revision+1 WHERE id=1');
+      return result;
+    });
+  }
+  read(){
+    const state=this.state();
+    const rows=this.db.prepare('SELECT * FROM language_model_configs ORDER BY created_at,id').all() as ConfigRow[];
+    return {activeId:state.active_config_id,revision:state.revision,configs:rows.map(shape),
+      approved:this.db.prepare('SELECT canonical_base_url AS base FROM approved_llm_upstreams WHERE revoked_at IS NULL ORDER BY canonical_base_url').all().map(row=>row.base)};
+  }
+  snapshot(revision?:number){
+    // Pull the active row and its revision in one SQL statement.
+    const linked=this.db.prepare(`SELECT s.revision, c.* FROM language_model_state s
+      LEFT JOIN language_model_configs c ON c.id=s.active_config_id WHERE s.id=1`).get() as ConfigRow&{revision:number};
+    if(revision!==undefined&&linked.revision!==revision)return fail(409,'config_changed');
+    if(!linked.id)return fail(422,'llm_not_configured');
+    return {...shape(linked),revision:linked.revision,key:linked.api_key};
+  }
+  approve(base:string,revision:number){
+    this.change(revision,()=>this.db.prepare(`INSERT INTO approved_llm_upstreams VALUES(?,?,NULL)
+      ON CONFLICT(canonical_base_url) DO UPDATE SET approved_at=excluded.approved_at,revoked_at=NULL`).run(base,new Date().toISOString()));
+  }
+  modelListKey(base:string,key:string|undefined,id:string|undefined,revision:number){
+    if(this.state().revision!==revision)return fail(409,'config_changed');
+    if(!this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(base)){
+      return fail(422,'upstream_approval_required');
+    }
+    if(key)return key;
+    const old=id?this.row(id):undefined;
+    if(!old||old.base_url!==base)return fail(422,'new_key_required');
+    return old.api_key;
+  }
+  updateActiveParameters(revision:number,parameters:z.infer<typeof parametersSchema>){
+    this.change(revision,()=>{
+      const active=this.snapshot(revision);
+      this.db.prepare('UPDATE language_model_configs SET parameters_json=?,updated_at=? WHERE id=?')
+        .run(JSON.stringify({...active.parameters,...parameters}),new Date().toISOString(),active.id);
+    });
+  }
+  revoke(base:string,revision:number){
+    this.change(revision,()=>{
+      this.db.prepare(`UPDATE language_model_state SET active_config_id=NULL WHERE active_config_id IN
+        (SELECT id FROM language_model_configs WHERE base_url=?)`).run(base);
+      this.db.prepare('UPDATE approved_llm_upstreams SET revoked_at=? WHERE canonical_base_url=?').run(new Date().toISOString(),base);
+    });
+  }
+  save(value:ConfigInput,revision:number,id?:string){
+    return this.change(revision,()=>{
+      if(!this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(value.base))return fail(422,'upstream_approval_required');
+      const old=id?this.row(id):undefined;
+      if(!value.key&&(!old||old.base_url!==value.base))return fail(422,'new_key_required');
+      const key=value.key??old!.api_key;
+      if([value.base,value.label,value.model].some(field=>field.includes(key)))return fail(422,'credential_in_metadata');
+      const now=new Date().toISOString();
+      if(old){
+        this.db.prepare(`UPDATE language_model_configs SET label=?,base_url=?,api_key=?,protocol=?,model_id=?,
+          parameters_json=?,updated_at=?,key_updated_at=? WHERE id=?`).run(value.label,value.base,key,value.protocol,value.model,
+          JSON.stringify(value.parameters),now,value.key?now:old.key_updated_at,old.id);
+        return old.id;
+      }
+      const next=randomUUID();
+      this.db.prepare('INSERT INTO language_model_configs VALUES(?,?,?,?,?,?,?,?,?,?)').run(next,value.label,value.base,key,
+        value.protocol,value.model,JSON.stringify(value.parameters),now,now,now);
+      return next;
+    });
+  }
+  activate(id:string,revision:number){
+    this.change(revision,()=>{
+      const row=this.row(id);
+      if(!this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(row.base_url)){
+        return fail(422,'upstream_approval_required');
+      }
+      this.db.prepare('UPDATE language_model_state SET active_config_id=? WHERE id=1').run(id);
+    });
+  }
+  remove(id:string,revision:number){
+    this.change(revision,()=>{
+      this.row(id);
+      this.db.prepare('UPDATE language_model_state SET active_config_id=NULL WHERE active_config_id=?').run(id);
+      this.db.prepare('DELETE FROM language_model_configs WHERE id=?').run(id);
+    });
+  }
+}

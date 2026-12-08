@@ -20,6 +20,7 @@ const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js')
 
 const html = path.join(__dirname, '小手机.html');
 const scriptAssets = new Map([
+  ['/ai/gateway-client.js', 'ai/gateway-client.js'],
   ['/book-engine/foliate.mjs', 'book-engine/foliate.mjs'],
   ['/voice-runtime/speech-segmenter.mjs', 'voice-runtime/speech-segmenter.mjs'],
   ['/storage/legacy-store.js', 'storage/legacy-store.js'],
@@ -292,7 +293,7 @@ function proxyGateway(req,res){
   req.pipe(upstream);
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleLegacyRequest(req, res, core = false) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
@@ -311,6 +312,10 @@ const server = http.createServer(async (req, res) => {
        (req.method!=='GET'&&req.method!=='POST')||
        ((req.method==='POST'||req.headers.origin!==undefined)&&req.headers.origin!==localOrigin)){
       gatewayBridgeError(res,403,'local_access_required');
+      return;
+    }
+    if(core&&(route==='/api/v1/ai/text'||route==='/api/v1/ai/text/stream')){
+      gatewayBridgeError(res,410,'language_route_retired');
       return;
     }
     proxyGateway(req,res);
@@ -454,7 +459,10 @@ const server = http.createServer(async (req, res) => {
     const message=error instanceof netease.LoginError?error.message:'无法读取网易云歌单，请确认小手机已登录网易云后重试。';
     res.writeHead(502).end(JSON.stringify({ error: message }));
   }
-});
+}
+module.exports = {handleLegacyRequest};
+if (require.main === module) {
+const server = http.createServer(handleLegacyRequest);
 server.on('error', error => {
   console.error('Nellie music:', error.code || error.name);
   process.exitCode = 1;
@@ -464,6 +472,7 @@ server.listen(port, host, () => {
   console.log('Nellie: ' + url);
   if (process.argv.includes('--open')) execFile('explorer.exe', [url], () => {});
 });
+}
 
 
 

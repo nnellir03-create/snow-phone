@@ -1,15 +1,18 @@
 import {performance} from 'node:perf_hooks';
 import {fail} from './contracts.ts';
-import type {Operation, TokenSections, Usage} from './contracts.ts';
+import type {Operation, TokenSections, UpstreamDiagnostic, Usage} from './contracts.ts';
 
 type State = 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type RequestDetail = {
-  requestId: string; turnId: string; scene: string; operation: Operation;
+  requestId: string; turnId: string; attemptId?: string; scene: string; operation: Operation;
   profileId: string; model: string; provider: string; mock: boolean;
+  protocol?: string; upstreamHost?: string; upstreamSupplier?: 'unknown'; upstream?: UpstreamDiagnostic;
   tokenSections?: TokenSections; estimatedInput?: number; outputBudget?: number; estimatedOutput?: number;
   estimationSource?: 'utf8_byte_upper_bound'; supplierUsage?: Usage;
+  promptVersion?: string;
   usageSource: 'supplier' | 'estimate' | 'unavailable';
   calls: number; durationMs: number; state: State; error?: string;
+  billing?: 'mock' | 'unknown' | 'usage_reported';
 };
 type Entry = {
   owner: string; controller: AbortController; started: number; detail: RequestDetail;
@@ -23,7 +26,7 @@ export class UsageTracker {
 
   begin(owner: string, base: Omit<RequestDetail, 'durationMs' | 'calls' | 'state' | 'usageSource'>) {
     const action = base.operation === 'stream' ? 'text' : base.operation;
-    const key = base.scene + ':' + action + ':' + base.turnId;
+    const key = base.scene + ':' + action + ':' + (base.attemptId ?? base.turnId);
     if (this.submitted.has(key)) return fail(409, 'duplicate_turn');
     if (this.running >= this.maxConcurrent) return fail(429, 'gateway_busy');
     // Fail closed when the in-memory replay guard fills. Do not evict turn IDs silently.
@@ -57,6 +60,8 @@ export class UsageTracker {
   finish(entry: Entry, state: Exclude<State, 'running'>, error?: string) {
     if (entry.detail.state !== 'running') return;
     this.running--;
+    if (entry.detail.calls) entry.detail.billing = entry.detail.mock ? 'mock' :
+      state === 'succeeded' && entry.detail.supplierUsage ? 'usage_reported' : 'unknown';
     Object.assign(entry.detail, {state, error, durationMs: Math.round(performance.now() - entry.started)});
   }
 
