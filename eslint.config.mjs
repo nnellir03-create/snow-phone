@@ -46,7 +46,7 @@ export default [
         ...globals.browser,
         SnowPhoneLegacyStore: 'readonly',
         SnowPhoneSnapshot: 'readonly',
-        SnowPhoneGateway: 'readonly',
+        NellieModelClient: 'readonly',
       },
     },
     rules: noUndefined,
@@ -59,12 +59,13 @@ export default [
   },
   {
     // Playwright evaluates these callbacks in the page, where these globals exist.
-    files: ['tests/storage-browser.cjs', 'server/tests/private-chat-browser.mjs', 'server/tests/b1-browser.mjs','server/tests/b2-browser.mjs','server/tests/core-browser.mjs'],
+    files: ['tests/storage-browser.cjs', 'server/tests/b1-browser.mjs','server/tests/b2-browser.mjs','server/tests/core-browser.mjs'],
     languageOptions: {
       globals: {
         document: 'readonly',
         indexedDB: 'readonly',
-        SnowPhoneGateway: 'readonly',
+        window: 'readonly',
+        NellieModelClient: 'readonly',
         SnowPhoneLegacyStore: 'readonly',
         SnowPhoneSnapshot: 'readonly',
       },

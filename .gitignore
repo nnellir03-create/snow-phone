@@ -3,6 +3,8 @@ mpv/
 .env
 .env.*
 *.log
+session-links.txt
+session-links.txt.*.tmp
 *.zip
 .netease_cred
 .netease_cred.*.tmp

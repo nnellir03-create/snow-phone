@@ -4,7 +4,7 @@
 - Keep UI language, instruction language, and character response language independent. UI language controls display only. Instruction language is English. Character response language comes from explicit user preferences, the character profile, and conversation context.
 - Preserve original user and character personas, messages, user input, worldbook entries, book excerpts, social posts, notes, calendar entries, and memory contents. Wrap them with stable English labels and field names. Size-budget selection may omit context for a single request without rewriting the source.
 - Keep system templates in a versioned prompt registry grouped by scene. Preserve existing semantics, reply style, and output contracts when migrating. Use stable English tool and schema identifiers independent of locale.
-- Stage 3A–3B applies this to private chat and Gateway prompts. Audit and migrate legacy callers as their scenes move to the Gateway. Run synthetic language, preservation, schema, and tool-interface tests. Keep user data and credentials out of fixtures and use mock providers unless a real call has been explicitly authorized.
+- Apply these rules to all Fastify language scenes and the internal model client. Use the server-side SQLite global configuration for all language calls. Run synthetic language, preservation, schema, and tool-interface tests. Keep user data and credentials out of fixtures and use mock providers unless a real call has been explicitly authorized.
 
 ## Engineering quality
 

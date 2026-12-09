@@ -26,7 +26,7 @@ test('B2 browser settings persist after refresh and a fresh browser context', {t
         :Response.json({choices:[{message:{content:'OK'}}]});
     }});
   await app.listen({host:'127.0.0.1',port});
-  t.after(()=>app.close());
+  t.after(()=>{app.server.closeAllConnections();return app.close();});
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const origin='http://127.0.0.1:'+port;
@@ -52,7 +52,8 @@ test('B2 browser settings persist after refresh and a fresh browser context', {t
   await context.close();
   const fresh=await browser.newContext();
   const next=await fresh.newPage();
-  next.on('dialog',dialog=>dialog.accept());
+  const dialogs=[];
+  next.on('dialog',dialog=>{dialogs.push(dialog.message());return dialog.accept();});
   await next.goto(link);
   await next.getByText(/当前激活 .* fixture-a/).waitFor();
   await next.getByRole('button',{name:'编辑',exact:true}).click();
@@ -62,11 +63,13 @@ test('B2 browser settings persist after refresh and a fresh browser context', {t
   await next.getByText('配置已保存。').waitFor();
   await next.getByRole('button',{name:'拉取模型'}).click();
   await next.getByText('模型列表已更新。').waitFor();
-  await next.getByRole('button',{name:'测试生成'}).click();
-  await next.getByText('已收到模型回复。').waitFor();
   await next.getByRole('button',{name:'测试 SSE'}).click();
   await next.getByText('已收到模型回复。').waitFor();
   assert.match(await next.locator('#diagnostic').textContent(),/"mode": "sse"/);
+  await next.getByRole('button',{name:'测试生成'}).click();
+  await next.getByText('已收到模型回复。').waitFor();
+  assert.match(await next.locator('#diagnostic').textContent(),/"mode": "json"/);
+  assert.deepEqual(dialogs,[]);
   assert.deepEqual(seen,Array(3).fill('Bearer synthetic-browser-config-key'));
   assert.deepEqual(await next.evaluate(async()=>[localStorage.length,sessionStorage.length,(await indexedDB.databases()).length]),[0,0,0]);
   await next.getByRole('button',{name:'删除',exact:true}).click();

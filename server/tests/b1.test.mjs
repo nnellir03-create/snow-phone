@@ -7,7 +7,7 @@ import {endpoint} from '../dist/b1/client.js';
 const port=18771, origin='http://127.0.0.1:'+port, token='synthetic-session-only';
 const key='synthetic-key-for-testing';
 const headers={host:'127.0.0.1:'+port,origin,authorization:'Bearer '+token};
-const input=()=>({attempt:randomUUID(),base:'https://fixture.invalid/custom/api',key,model:'fixture/model',stream:false,accepted:true});
+const input=()=>({attempt:randomUUID(),base:'https://fixture.invalid/custom/api',key,model:'fixture/model',stream:false});
 const call=(app,payload,override={})=>app.inject({method:'POST',url:'/b1/call',headers:{...headers,...override},payload});
 const fixture=(text='OK')=>Response.json({choices:[{message:{content:text}}]});
 
@@ -22,7 +22,7 @@ test('B1 normalizes only the optional completion suffix, retains prefixes and re
   }
 });
 
-test('B1 separates HTTP and SSE runs, binds SSE to the successful configuration and rejects replay',async t=>{
+test('B1 separates HTTP and SSE runs, preserves the specified configuration and rejects replay',async t=>{
   const calls=[];
   const app=createB1({port,token,transport:async(url,request)=>{
     const body=JSON.parse(Buffer.from(request.body).toString());
@@ -33,7 +33,6 @@ test('B1 separates HTTP and SSE runs, binds SSE to the successful configuration 
     return new Response(frames.join(''),{headers:{'Content-Type':'text/event-stream'}});
   }});
   t.after(()=>app.close());
-  assert.equal((await call(app,{...input(),stream:true})).statusCode,409);
   const first=input(), json=await call(app,first);
   assert.equal(json.statusCode,200);
   const result=json.json();
@@ -42,14 +41,14 @@ test('B1 separates HTTP and SSE runs, binds SSE to the successful configuration 
   assert.equal(result.upstreamStatus,200);
   assert.equal(result.target,'https://fixture.invalid/custom/api/chat/completions');
   assert.equal((await call(app,first)).json().error,'duplicate_test');
-  assert.equal((await call(app,{...input(),stream:true,model:'changed',receipt:result.receipt})).statusCode,409);
-  const stream=await call(app,{...input(),stream:true,receipt:result.receipt});
+  const streamed={...input(),stream:true};
+  const stream=await call(app,streamed);
   assert.match(stream.headers['content-type'],/text\/event-stream/);
   assert.equal(stream.headers['referrer-policy'],'no-referrer');
   assert.ok(stream.headers['content-security-policy']);
   assert.match(stream.body,/event: done[\s\S]*"reply":"OK"/);
   assert.match(stream.body,/"mode":"sse"/);
-  assert.equal((await call(app,{...input(),stream:true,receipt:result.receipt})).json().error,'nonstream_test_required');
+  assert.equal((await call(app,streamed)).json().error,'duplicate_test');
   assert.equal(calls.length,2);
   for(const request of calls){
     assert.equal(request.url,result.target);
@@ -117,8 +116,9 @@ test('B1 bounds timeout and rejects incomplete SSE without reporting a valid rep
   t.after(()=>app.close());
   const first=await call(app,input());
   assert.equal(first.json().reply,'[redacted]');
-  const stream=await call(app,{...input(),receipt:first.json().receipt,stream:true});
+  const streamed={...input(),stream:true};
+  const stream=await call(app,streamed);
   assert.match(stream.body,/event: error/);
   assert.doesNotMatch(stream.body,/"reply"|"partial"|event: done/);
-  assert.equal((await call(app,{...input(),receipt:first.json().receipt,stream:true})).statusCode,409);
+  assert.equal((await call(app,streamed)).statusCode,409);
 });

@@ -2,6 +2,7 @@
   'use strict';
 
   const stateKey = 'xiaoshouji-demo-v1';
+  const restoreKey = stateKey + ':restore-generation';
   const bookDatabase = 'snow-phone-books';
   const bookStore = 'books';
 
@@ -24,6 +25,7 @@
 
   function failureKind(error) {
     if (error?.cause === 'corrupt') return 'corrupt';
+    if (error?.cause === 'conflict') return 'conflict';
     if (error?.name === 'QuotaExceededError' || error?.name === 'NS_ERROR_DOM_QUOTA_REACHED') return 'quota';
     return 'unavailable';
   }
@@ -31,6 +33,20 @@
   function createStore(environment = globalThis) {
     let databasePromise;
     const readRaw = () => environment.localStorage.getItem(stateKey);
+    const readVersion = () => ({generation: environment.localStorage.getItem(restoreKey), raw: readRaw()});
+    const canLock = () => Boolean(environment.navigator?.locks);
+    const withSaveLock = async action => {
+      const locks = environment.navigator?.locks;
+      if (!locks) throw new Error('Cross-tab save locking is unavailable');
+      return locks.request(stateKey, action);
+    };
+
+    function requireVersion(expected) {
+      const current = readVersion();
+      if (current.generation !== expected?.generation || current.raw !== expected?.raw) {
+        throw new Error('存档已在其他标签页更新，请重新加载。 / Save changed in another tab. Reload this page.', {cause: 'conflict'});
+      }
+    }
 
     function replaceRaw(raw) {
       if (raw === null) environment.localStorage.removeItem(stateKey);
@@ -42,6 +58,14 @@
       const raw = JSON.stringify(state);
       parseState(raw);
       replaceRaw(raw);
+    }
+
+    function commitRaw(raw, expected) {
+      requireVersion(expected);
+      parseState(expected.raw); // Keep a damaged original available for recovery.
+      parseState(raw);
+      replaceRaw(raw);
+      return {generation: expected.generation, raw};
     }
 
     function openBooks() {
@@ -90,6 +114,12 @@
 
     return {
       readRaw,
+      readVersion,
+      canLock,
+      withSaveLock,
+      requireVersion,
+      commitRaw,
+      markRestore: () => environment.localStorage.setItem(restoreKey, environment.crypto.randomUUID()),
       readState: () => parseState(readRaw()),
       replaceRaw,
       writeState,

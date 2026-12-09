@@ -16,9 +16,13 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
     ['/', ['小手机.html', 'text/html']],
     ['/storage/legacy-store.js', ['storage/legacy-store.js', 'text/javascript']],
     ['/storage/snapshot.js', ['storage/snapshot.js', 'text/javascript']],
-    ['/ai/gateway-client.js', ['ai/gateway-client.js', 'text/javascript']]
+    ['/ai/core-client.js', ['ai/core-client.js', 'text/javascript']]
   ]);
   const server = createServer((req, res) => {
+    if (req.url === '/api/v1/b2/session') {
+      res.writeHead(401, {'Content-Type': 'application/json'}).end(JSON.stringify({error:'session_required'}));
+      return;
+    }
     const asset = files.get(req.url.split('?')[0]);
     if (!asset) return res.writeHead(404).end();
     res.writeHead(200, {'Content-Type': asset[1] + '; charset=utf-8'}).end(readFileSync(path.join(root, asset[0])));
@@ -106,8 +110,9 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
       catch (error) { return error.name + ' ' + error.message; }
       return 'unexpected success';
     };
-    const stale = await failure(store, {...current, raw:null});
-    const quota = await failure({...store, replaceRaw() { throw new DOMException('full', 'QuotaExceededError'); }}, current);
+    const version=()=>({...current,version:store.readVersion()});
+    const stale = await failure(store, {...current, version:{...store.readVersion(),raw:null}});
+    const quota = await failure({...store, replaceRaw() { throw new DOMException('full', 'QuotaExceededError'); }}, version());
     let transaction;
     const aborted = await failure({
       ...store,
@@ -121,10 +126,10 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
         store.replaceRaw(raw);
         if (raw === incoming.raw) transaction.abort();
       }
-    }, current);
+    }, version());
     return {stale, quota, aborted};
   });
-  assert.match(failures.stale, /Target changed/);
+  assert.match(failures.stale, /Save changed/);
   assert.match(failures.quota, /QuotaExceededError/);
   assert.match(failures.aborted, /aborted/i);
   await verifyState(localhost);
@@ -134,6 +139,10 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
   await page.waitForFunction(() => document.querySelector('#view').textContent.trim().length > 0);
   assert.equal(await page.locator('[data-backup]').count(), 0);
   assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).messages.length, key), 2);
+  const staleTab=await context.newPage();
+  await staleTab.goto(origin);
+  await staleTab.locator('#dock [data-go="settings"]').click();
+  await staleTab.locator('[data-go="accent"]').click();
   await page.locator('#dock [data-go="messages"]').click();
   await page.locator('[data-role="synthetic-char"][data-go="chat"]').click();
   await page.locator('#chatForm textarea[name="message"]').fill('合成私聊回归');
@@ -142,8 +151,35 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
     const messages = JSON.parse(localStorage.getItem(key)).messages;
     return messages.some(message => message.text === '合成私聊回归' && message.author === 'user');
   }, key);
-  await page.getByText(/请在全局文字模型设置中选用配置|Select a global text model in Settings/).waitFor()
+  await page.getByText(/session-links[.]txt/).waitFor()
     .catch(async error => { throw new Error((await page.locator('#view').innerText())+'\n'+error.message); });
+  const conflicts=[];
+  const dismissed=new Promise(resolve=>staleTab.once('dialog',async dialog=>{
+    conflicts.push(dialog.message());await dialog.dismiss();resolve();
+  }));
+  await staleTab.locator('[data-accent-preset]').last().click();
+  assert.ok((await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).messages,key))
+    .some(message=>message.text==='合成私聊回归'));
+  await dismissed;
+  assert.match(conflicts[0],/重新加载|Reload/);
+  // Restoring an identical raw save still invalidates a tab opened before the restore.
+  await staleTab.reload();
+  await staleTab.locator('#dock [data-go="settings"]').click();
+  await staleTab.locator('[data-go="accent"]').click();
+  const restoredRaw=await page.evaluate(async ()=>{
+    const store=SnowPhoneLegacyStore.createStore();
+    const version=store.readVersion();
+    const snapshot=await SnowPhoneSnapshot.verify(await SnowPhoneSnapshot.capture(store,'fixture'));
+    await SnowPhoneSnapshot.restore(store,snapshot,{...snapshot,version});
+    return store.readRaw();
+  });
+  const restoredConflict=new Promise(resolve=>staleTab.once('dialog',async dialog=>{
+    const message=dialog.message();await dialog.dismiss();resolve(message);
+  }));
+  await staleTab.locator('[data-accent-preset]').first().click();
+  assert.match(await restoredConflict,/重新加载|Reload/);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),restoredRaw);
+  await staleTab.close();
   await page.goto(origin);
   await page.locator('#dock [data-go="messages"]').click();
   await page.locator('#dock [data-go="feed"]').click();
@@ -154,6 +190,10 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
     localStorage.setItem(key, JSON.stringify(save));
   }, key);
   await page.locator('[data-action="refreshMoments"]').click();
+  await page.getByText(/session-links[.]txt/).waitFor();
+  await page.goto(origin);
+  await page.locator('#dock [data-go="messages"]').click();
+  await page.locator('#dock [data-go="feed"]').click();
   await page.getByText('重新读取的合成动态', {exact:true}).waitFor();
   await page.goto(origin);
   await page.locator('#dock [data-go="messages"]').waitFor();

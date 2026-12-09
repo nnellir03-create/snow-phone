@@ -30,11 +30,14 @@
         <div class="actions"><button type="button" id="approve">批准上游地址</button><button type="button" id="revoke">撤销批准</button></div>
         <label>API Key<input name="key" type="password" autocomplete="off" maxlength="4096"></label>
         <p class="hint">编辑时留空保留原 Key。更换地址须输入新 Key。</p>
-        <label>API Protocol<select name="protocol"><option value="openai-compatible">OpenAI Compatible</option></select></label>
+        <label>API Protocol<select name="protocol"><option value="openai-compatible">OpenAI Compatible</option><option value="gemini-native">Gemini Native</option><option value="anthropic-native">Anthropic Native</option></select></label>
         <label>Model ID<input name="model" list="models" required maxlength="200" spellcheck="false"></label>
         <datalist id="models"></datalist>
         <fieldset>
           <legend>全局生成参数</legend>
+          <p>原生协议不使用频率或话题惩罚。Anthropic 的 Temperature 与 Top P 请只填写一项。</p>
+          <label>Top K（原生协议）<input name="topK" type="number" min="1" max="1024"></label>
+          <label>Stop sequences（原生协议，每行一项）<textarea name="stop"></textarea></label>
           <label>Temperature<input name="temperature" type="number" min="0" max="2" step="any"></label>
           <label>Top P<input name="topP" type="number" min="0" max="1" step="any"></label>
           <label>Frequency penalty<input name="frequency" type="number" min="-2" max="2" step="any"></label>

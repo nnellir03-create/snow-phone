@@ -1,6 +1,0 @@
-[
-  {"scene":"desktop-note","input":{"current":{"id":"m3","text":"生成一条桌面留言"},"persona":{"name":"合成角色"},"history":[{"id":"m1","role":"user","text":"今天下雪"},{"id":"m2","role":"assistant","text":"窗边看雪"},{"id":"m3","role":"user","text":"生成一条桌面留言"}],"app":{"locale":"zh-CN"}}},
-  {"scene":"forum-generate","input":{"current":{"text":"生成论坛帖子"},"history":[],"app":{"postCount":"2","replyCount":"1","locale":"zh-CN","countries":"合成地区"}}},
-  {"scene":"forum-reply","input":{"current":{"id":"p1","text":"回复当前帖子"},"history":[],"persona":{"name":"合成角色"},"app":{"actorKind":"character","parent":"合成父帖","post":"合成帖子"},"worldbook":"【合成世界书】当前已命中的内容"}},
-  {"scene":"book-discussion","input":{"current":{"text":"为什么下雪？"},"history":[{"role":"user","text":"这里发生了什么？"},{"role":"assistant","text":"第一章开始下雪。"}],"persona":{"name":"合成角色"},"app":{"book":"合成书","chapter":"第一章","excerpt":"窗外下起了雪。"},"worldbook":"【合成世界书】当前已命中的内容"}}
-]

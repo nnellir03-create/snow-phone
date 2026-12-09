@@ -1,8 +1,7 @@
 import {Buffer} from 'node:buffer';
 import {z} from 'zod';
 import {fail, section, textInput} from './contracts.ts';
-import type {Message, Operation, TokenSections} from './contracts.ts';
-import type {resolveParams} from './registry.ts';
+import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import {systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
@@ -12,13 +11,13 @@ const generatedPosts = z.array(z.object({
   translation: z.string().max(1000).optional(), comments: z.array(z.string().max(500)).max(30)
 })).min(1).max(20);
 type Scene = {
-  operations: Operation[]; history: number; worldbook?: boolean;
+  operations: ('text' | 'stream')[]; history: number; worldbook?: boolean;
   output?: typeof generatedPosts; context?: z.ZodType; defaultOutput?: number
 };
 const locale = section.max(40).optional();
 const responseLanguage = z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/).optional();
 
-export class SceneRegistry {
+export class LanguageScenes {
   private readonly scenes = new Map<string, Scene>(Object.entries({
     'desktop-note': {operations: ['text', 'stream'], history: 8,
       context: z.strictObject({locale, responseLanguage})},
@@ -45,13 +44,10 @@ export class SceneRegistry {
       reactions: section.max(400).optional()
     })},
     'voice-call-text': {operations: ['text', 'stream'], history: 8},
-    'voice-transcription': {operations: ['stt'], history: 0},
-    'voice-speech': {operations: ['tts'], history: 0},
-    'image-generation': {operations: ['image'], history: 0},
-    'model-test': {operations: ['text', 'stream', 'stt', 'tts', 'image'], history: 0}
+    'model-test': {operations: ['text', 'stream'], history: 0}
   }));
 
-  get(name: string, operation: Operation): Scene {
+  get(name: string, operation: 'text' | 'stream'): Scene {
     const scene = this.scenes.get(name);
     if (!scene || !scene.operations.includes(operation)) return fail(422, 'scene_unsupported');
     return scene;
@@ -113,7 +109,7 @@ export const estimateText = estimate;
 export class ContextBuilder {
   constructor(private readonly worldbooks = legacyWorldbookSource) {}
 
-  build(name: string, scene: Scene, input: TextInput, params: ReturnType<typeof resolveParams>) {
+  build(name: string, scene: Scene, input: TextInput, params: {input: number; settings: Pick<ModelParams, 'history' | 'callHistory' | 'maxReplies'>}) {
     if (scene.context && input.app && !scene.context.safeParse(input.app).success) return fail(400, 'invalid_scene_context');
     const tokens: TokenSections = {system: 0, persona: 0, history: 0, worldbook: 0, memory: 0, app: 0, current: 0};
     const messages: Message[] = [];

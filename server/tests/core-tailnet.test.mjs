@@ -25,11 +25,17 @@ test('private HTTPS Tailnet uses the same core with identity, origin and separat
   const pre='/api/v1/b2';
   const sessionHeaders={...headers,origin};
   assert.equal((await inject('GET','/nellie')).statusCode,200);
-  assert.match((await inject('GET','/ai/gateway-client.js')).body,/NellieCoreLanguage=true/);
+  assert.match((await inject('GET','/ai/core-client.js')).body,/NellieModelClient/);
   assert.equal((await inject('GET','/model-settings/')).statusCode,200);
-  assert.equal((await inject('GET','/ai/gateway-client.js',{...headers,'tailscale-user-login':'other@example.test'})).statusCode,403);
+  assert.equal((await inject('GET','/ai/core-client.js',{...headers,'tailscale-user-login':'other@example.test'})).statusCode,403);
   assert.equal((await inject('GET','/nellie',{...headers,'x-forwarded-proto':'http'})).statusCode,403);
   assert.equal((await inject('GET',pre+'/settings')).statusCode,401);
+  const autoHeaders={...sessionHeaders,'x-nellie-settings':'1','sec-fetch-site':'same-origin',
+    'sec-fetch-mode':'same-origin','sec-fetch-dest':'empty'};
+  assert.equal((await inject('POST',pre+'/settings-session',{...autoHeaders,'tailscale-user-login':'other@example.test'})).statusCode,403);
+  const automatic=await inject('POST',pre+'/settings-session',autoHeaders);
+  assert.equal(automatic.statusCode,200);
+  assert.match(automatic.headers['set-cookie'],/HttpOnly; SameSite=Strict;.*; Secure$/);
   assert.equal((await inject('POST',pre+'/session',{...sessionHeaders,authorization:'Bearer '+bootstrap})).statusCode,401);
   assert.equal((await inject('POST',pre+'/session',{...sessionHeaders,origin:local,authorization:'Bearer '+tailnet.bootstrap})).statusCode,403);
   const open=await inject('POST',pre+'/session',{...sessionHeaders,authorization:'Bearer '+tailnet.bootstrap});

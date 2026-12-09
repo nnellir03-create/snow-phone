@@ -1,11 +1,10 @@
 const prefix='/api/v1/b2';
-const core=globalThis.NellieCoreLanguage;
 const form=document.querySelector('#config');
 const status=document.querySelector('#status');
 const output=document.querySelector('#diagnostic');
 const cancel=document.querySelector('#cancel');
 const paramKeys=['temperature','topP','frequency','presence','tokens'];
-let state, editing, csrf, pending, streamRevision;
+let state, editing, csrf, pending;
 const bootstrap=location.hash.slice(1);
 if(bootstrap)history.replaceState(null,'',location.pathname);
 form.reset();
@@ -23,6 +22,18 @@ async function request(path,{method='GET',body,token,signal}={}){
   return response;
 }
 const json=async(path,options)=>(await request(path,options)).json();
+async function settingsSession(){
+  if(bootstrap)return json('/session',{method:'POST',token:bootstrap});
+  try{return await json('/session');}
+  catch(error){
+    if(error.message!=='session_required'||location.pathname!=='/model-settings/')throw error;
+    const response=await fetch(prefix+'/settings-session',{
+      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Nellie-Settings':'1'}
+    });
+    if(!response.ok)throw error;
+    return response.json();
+  }
+}
 function active(){return state?.configs.find(item=>item.id===state.activeId);}
 function button(label,onclick){
   const element=document.createElement('button');
@@ -49,7 +60,7 @@ function render(){
     card.append(label,actions);list.append(card);
   }
   for(const control of document.querySelectorAll('[data-mode]')){
-    control.disabled=!selected||!!pending||(!core&&control.dataset.mode==='sse'&&streamRevision!==state.revision);
+    control.disabled=!selected||!!pending;
   }
 }
 function select(profile){
@@ -57,7 +68,8 @@ function select(profile){
   document.querySelector('#editor').textContent=profile?'编辑配置':'新增配置';
   if(!profile)return;
   for(const field of ['label','base','model','protocol'])form.elements[field].value=profile[field];
-  for(const field of paramKeys)form.elements[field].value=profile.parameters[field]??'';
+  for(const field of [...paramKeys,'topK'])form.elements[field].value=profile.parameters[field]??'';
+  form.elements.stop.value=(profile.parameters.stop??[]).join('\n');
 }
 async function run(work){
   status.textContent='';
@@ -72,9 +84,10 @@ document.querySelector('#approve').onclick=()=>{
   const base=form.elements.base.value.trim();
   if(!base)return;
   void run(async()=>{
-    const preview=await json('/upstreams/preview',{method:'POST',body:{base}});
-    if(form.elements.base.value.trim()!==base||!confirm('批准此 HTTPS 上游地址？'+String.fromCharCode(10)+preview.target))return;
-    state=await json('/upstreams',{method:'POST',body:{revision:state.revision,base:preview.base,confirmed:true}});
+    const protocol=form.elements.protocol.value;
+    const preview=await json('/upstreams/preview',{method:'POST',body:{base,protocol}});
+    if(form.elements.protocol.value!==protocol||form.elements.base.value.trim()!==base||!confirm('批准此 HTTPS 上游地址？'+String.fromCharCode(10)+preview.target))return;
+    state=await json('/upstreams',{method:'POST',body:{revision:state.revision,base:preview.base,protocol,confirmed:true}});
     status.textContent='上游已批准。';render();});
 };
 document.querySelector('#revoke').onclick=()=>{
@@ -86,7 +99,9 @@ document.querySelector('#revoke').onclick=()=>{
 form.addEventListener('submit',event=>{
   event.preventDefault();
   const fields=new FormData(form),parameters={};
-  for(const field of paramKeys){const raw=fields.get(field);if(raw!=='')parameters[field]=Number(raw);}
+  const native=fields.get('protocol')!=='openai-compatible';
+  for(const field of native?['temperature','topP','tokens','topK']:paramKeys){const raw=fields.get(field);if(raw!=='')parameters[field]=Number(raw);}
+  if(native&&fields.get('stop').trim())parameters.stop=fields.get('stop').split(/\r?\n/).filter(value=>value.length);
   const label=fields.get('label').trim(), model=fields.get('model').trim(), key=fields.get('key').trim();
   if(!label){status.textContent='请填写配置名称。';form.elements.label.focus();return;}
   if(!model){status.textContent='请手动填写 Model ID。';form.elements.model.focus();return;}
@@ -125,18 +140,14 @@ async function terminal(response){
 for(const control of document.querySelectorAll('[data-mode]')){
   control.onclick=async()=>{
     const selected=active(), mode=control.dataset.mode;
-    if(pending||!selected||(!core&&!confirm('向 '+selected.base+' 发起一次'+(mode==='list'?'模型列表查询。':'模型测试，可能产生费用。')
-       +String.fromCharCode(10)+selected.model)))return;
+    if(pending||!selected)return;
     const revision=state.revision;
     pending=new AbortController();cancel.disabled=false;
-    if(mode!=='list')streamRevision=undefined;
     render();status.textContent='正在请求…';output.hidden=true;
     try{
-      const grant=core?{attemptId:crypto.randomUUID()}:await json('/grants',{method:'POST',body:{revision,mode,confirmed:true},signal:pending.signal});
-      const result=await terminal(await request('/probe',{method:'POST',body:{revision,mode,...grant},signal:pending.signal}));
+      const result=await terminal(await request('/probe',{method:'POST',body:{revision,mode,attemptId:crypto.randomUUID()},signal:pending.signal}));
       output.textContent=JSON.stringify(result,null,2);output.hidden=false;
       if(result.error){status.textContent=result.error;return;}
-      if(mode==='json')streamRevision=revision;
       if(result.models){
         const options=result.models.map(model=>{const option=document.createElement('option');option.value=model;return option;});
         document.querySelector('#models').replaceChildren(...options);
@@ -150,6 +161,6 @@ for(const control of document.querySelectorAll('[data-mode]')){
 }
 cancel.onclick=()=>pending?.abort();
 void run(async()=>{
-  const session=bootstrap?await json('/session',{method:'POST',token:bootstrap}):await json('/session');
+  const session=await settingsSession();
   csrf=session.csrf;state=await json('/settings');render();document.querySelector('#settings').hidden=false;
 });

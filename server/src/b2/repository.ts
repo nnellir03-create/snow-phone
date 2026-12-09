@@ -1,15 +1,21 @@
+import {VoiceRepository} from '../core/voice-repository.ts';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 
+import {protocols} from '../b1/native.ts';
+import type {Protocol} from '../b1/native.ts';
+
+export const protocolSchema=z.enum(protocols);
 export const parametersSchema=z.strictObject({
   temperature:z.number().min(0).max(2).optional(),topP:z.number().min(0).max(1).optional(),
   frequency:z.number().min(-2).max(2).optional(),presence:z.number().min(-2).max(2).optional(),
+  topK:z.number().int().min(1).max(1024).optional(),stop:z.array(z.string().min(1).max(200)).max(4).optional(),
   tokens:z.number().int().min(1).max(128000).optional()
 });
-type ConfigInput={label:string;base:string;key?:string;protocol:'openai-compatible';model:string;parameters:z.infer<typeof parametersSchema>};
-type ConfigRow={id:string;label:string;base_url:string;api_key:string;protocol:'openai-compatible';model_id:string;
+type ConfigInput={label:string;base:string;key?:string;protocol:Protocol;model:string;parameters:z.infer<typeof parametersSchema>};
+type ConfigRow={id:string;label:string;base_url:string;api_key:string;protocol:Protocol;model_id:string;
   parameters_json:string;created_at:string;updated_at:string;key_updated_at:string};
 type State={active_config_id:string|null;revision:number};
 const v1=`
@@ -39,11 +45,24 @@ END;
 INSERT INTO language_model_state VALUES(1,NULL,0);
 PRAGMA user_version=1;
 `;
+const v2=v1.slice(v1.indexOf('CREATE TABLE language_model_configs'),v1.indexOf('INSERT INTO language_model_state'))
+  .replace("protocol='openai-compatible'","protocol IN ('openai-compatible','gemini-native','anthropic-native')");
+const migrateV2=[
+  'DROP TRIGGER active_requires_approval;',
+  'ALTER TABLE language_model_state RENAME TO old_language_model_state;',
+  'ALTER TABLE language_model_configs RENAME TO old_language_model_configs;',v2,
+  'INSERT INTO language_model_configs SELECT * FROM old_language_model_configs;',
+  'INSERT INTO language_model_state SELECT * FROM old_language_model_state;',
+  'DROP TABLE old_language_model_state;',
+  'DROP TABLE old_language_model_configs;',
+  'PRAGMA user_version=2;'
+].join('\n');
 const shape=(row:ConfigRow)=>({id:row.id,label:row.label,base:row.base_url,protocol:row.protocol,model:row.model_id,
   parameters:parametersSchema.parse(JSON.parse(row.parameters_json)),createdAt:row.created_at,updatedAt:row.updated_at,hasKey:true});
 
 export class ConfigRepository {
   private readonly db:DatabaseSync;
+  readonly voice:VoiceRepository;
   constructor(filename:string){
     this.db=new DatabaseSync(filename);
     try {
@@ -51,9 +70,11 @@ export class ConfigRepository {
       this.transaction(()=>{
         const {user_version}=this.db.prepare('PRAGMA user_version').get() as {user_version:number};
         if(user_version===0)this.db.exec(v1);
-        else if(user_version!==1)throw Error('Unsupported B2 config schema');
+        if(user_version<=1)this.db.exec(migrateV2);
+        else if(user_version!==2)throw Error('Unsupported B2 config schema');
       });
       this.db.exec('PRAGMA journal_mode=WAL;');
+      this.voice=this.transaction(()=>new VoiceRepository(this.db));
     }catch(error){this.db.close();throw error;}
   }
   close(){this.db.close();}
@@ -92,18 +113,21 @@ export class ConfigRepository {
     if(!linked.id)return fail(422,'llm_not_configured');
     return {...shape(linked),revision:linked.revision,key:linked.api_key};
   }
+  isApproved(base:string){
+    return Boolean(this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(base));
+  }
   approve(base:string,revision:number){
     this.change(revision,()=>this.db.prepare(`INSERT INTO approved_llm_upstreams VALUES(?,?,NULL)
       ON CONFLICT(canonical_base_url) DO UPDATE SET approved_at=excluded.approved_at,revoked_at=NULL`).run(base,new Date().toISOString()));
   }
-  modelListKey(base:string,key:string|undefined,id:string|undefined,revision:number){
+  modelListKey(base:string,key:string|undefined,id:string|undefined,revision:number,protocol:Protocol='openai-compatible',validated=false){
     if(this.state().revision!==revision)return fail(409,'config_changed');
-    if(!this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(base)){
+    if(!validated&&!this.isApproved(base)){
       return fail(422,'upstream_approval_required');
     }
     if(key)return key;
     const old=id?this.row(id):undefined;
-    if(!old||old.base_url!==base)return fail(422,'new_key_required');
+    if(!old||old.base_url!==base||old.protocol!==protocol)return fail(422,'new_key_required');
     return old.api_key;
   }
   updateActiveParameters(revision:number,parameters:z.infer<typeof parametersSchema>){
@@ -120,14 +144,15 @@ export class ConfigRepository {
       this.db.prepare('UPDATE approved_llm_upstreams SET revoked_at=? WHERE canonical_base_url=?').run(new Date().toISOString(),base);
     });
   }
-  save(value:ConfigInput,revision:number,id?:string){
+  save(value:ConfigInput,revision:number,id?:string,validated=false){
     return this.change(revision,()=>{
-      if(!this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(value.base))return fail(422,'upstream_approval_required');
+      if(!validated&&!this.isApproved(value.base))return fail(422,'upstream_approval_required');
       const old=id?this.row(id):undefined;
-      if(!value.key&&(!old||old.base_url!==value.base))return fail(422,'new_key_required');
+      if(!value.key&&(!old||old.base_url!==value.base||old.protocol!==value.protocol))return fail(422,'new_key_required');
       const key=value.key??old!.api_key;
       if([value.base,value.label,value.model].some(field=>field.includes(key)))return fail(422,'credential_in_metadata');
       const now=new Date().toISOString();
+      if(validated)this.db.prepare('INSERT INTO approved_llm_upstreams VALUES(?,?,NULL) ON CONFLICT(canonical_base_url) DO UPDATE SET approved_at=excluded.approved_at,revoked_at=NULL').run(value.base,now);
       if(old){
         this.db.prepare(`UPDATE language_model_configs SET label=?,base_url=?,api_key=?,protocol=?,model_id=?,
           parameters_json=?,updated_at=?,key_updated_at=? WHERE id=?`).run(value.label,value.base,key,value.protocol,value.model,

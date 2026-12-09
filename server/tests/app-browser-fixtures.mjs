@@ -78,34 +78,24 @@ globalThis.sceneFixtures={
     await refreshPlannedDesktopNote(when.getTime());
     return [before,state.desktopNotes.map(note=>note.text)];
   },
-  async refreshPhone(enabled){
-    const previous={page,appName,role:inspected.role,section:inspected.section,lastAttempt:inspected.lastAttempt};
-    page='app';appName='查手机';inspected.role='alpha';inspected.section='home';inspected.lastAttempt=null;
-    inspected.auto[enabled?'add':'delete']('alpha');
-    state.messages.push({role:'alpha',author:'user',text:'合成后台刷新变化 '+String(enabled)});
-    try{await refreshInspectedPhone();}
-    finally{
-      page=previous.page;appName=previous.appName;inspected.role=previous.role;
-      inspected.section=previous.section;inspected.lastAttempt=previous.lastAttempt;inspected.auto.delete('alpha');
-    }
+  openInspectedPhone(){
+    inspected.role='alpha';
+    inspected.section='home';
+    appName='查手机';
+    openPage('app');
   },
   async openCall(){
-    state.settings.voiceModel=[{id:'synthetic-voice',api:location.origin+'/fixture-voice',model:'speech-fixture',voiceId:'test-voice'}];
-    state.settings.voiceModelActive='synthetic-voice';
-    sessionKeys.set('synthetic-voice','synthetic-speech-key');
     navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[{stop(){}}]});
     globalThis.MediaRecorder=class {
       start(){this.state='recording';}
       stop(){
         this.state='inactive';
-        this.ondataavailable({data:new Blob(['synthetic'],{type:'audio/webm'})});
+        this.ondataavailable({data:new Blob([Uint8Array.of(26,69,223,163,1,2,3)],{type:'audio/webm'})});
         this.onstop();
       }
     };
     await openVoiceCall(state.roles.find(role=>role.id==='alpha'));
   },
-  selectText(id){state.settings.textModelActive=id;},
-  requestDesktopNote(){return createDesktopNote();},
   async connectionStatuses(){
     const char=state.roles.find(role=>role.id==='alpha');
     await refreshDeliveryShops();

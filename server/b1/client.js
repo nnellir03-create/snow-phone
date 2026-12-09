@@ -6,7 +6,7 @@ const buttons = [...form.querySelectorAll('button[type=submit]')];
 const cancel = document.querySelector('#cancel');
 const token = location.hash.slice(1);
 history.replaceState(null,'',location.pathname);
-let controller, receipt;
+let controller;
 form.reset();
 window.addEventListener('pagehide',()=>form.reset());
 const labels = [
@@ -44,12 +44,9 @@ function present(result) {
   status.textContent=result.error ? (messages[result.error]??'測試失敗，請查看錯誤分類。') : '已收到模型回覆。';
 }
 function update() {
-  for (const button of buttons) button.disabled=!token||!!controller||(button.value==='sse'&&!receipt);
+  for (const button of buttons) button.disabled=!token||!!controller;
   cancel.disabled=!controller;
 }
-form.addEventListener('input',event=>{
-  if(event.target.name!=='accepted'){receipt=undefined;update();}
-});
 cancel.addEventListener('click',()=>controller?.abort());
 document.querySelector('#session').textContent=token?'設定只供本次測試使用。':'請從啟動終端開啟帶臨時會話令牌的連結。';
 update();
@@ -79,12 +76,10 @@ async function consume(response) {
 
 form.addEventListener('submit',async event=>{
   event.preventDefault();
-  if(!token||controller||!form.elements.accepted.checked)return;
+  if(!token||controller)return;
   const stream=event.submitter?.value==='sse';
   const body={base:form.elements.base.value,key:form.elements.key.value,model:form.elements.model.value,
-    stream,accepted:true,attempt:crypto.randomUUID(),receipt:stream?receipt:undefined};
-  receipt=undefined;
-  form.elements.accepted.checked=false;
+    stream,attempt:crypto.randomUUID()};
   controller=new AbortController();
   const fields=[...form.querySelectorAll('input')];
   fields.forEach(field=>field.disabled=true);
@@ -94,10 +89,8 @@ form.addEventListener('submit',async event=>{
     const response=await fetch('/b1/call',{method:'POST',headers:{Authorization:'Bearer '+token,
       'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,redirect:'error'});
     const result=await consume(response);
-    if(!stream)receipt=result.receipt;
     present(result);
   }catch {
-    if(!stream)receipt=undefined;
     status.textContent=controller.signal.aborted?'測試已取消。已送達供應商的請求仍可能計費。':'本機連線或回覆讀取失敗。';
   }finally{
     controller=undefined;

@@ -18,14 +18,26 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   const {port}=socket.address();
   await new Promise(resolve=>socket.close(resolve));
   process.env.NELLIE_MUSIC_PORT=String(port);
-  process.env.SNOW_AI_PORT='1';
   const origin='http://127.0.0.1:'+port,base=origin+'/api/v1/b2';
   const repository=new ConfigRepository(':memory:');
   const bootstrap='synthetic_core_browser_bootstrap_12345678';
   const tailnet={origin:'https://nellie.browser.ts.net',login:'owner@example.test',bootstrap:'synthetic_browser_tailnet_12345678901'};
-  const seen=[],modelLists=[];
-  let complete, began, cancelled;
-  const app=createCore({port,bootstrap,tailnet,repository,transport:async(url,request)=>{
+  const seen=[],modelLists=[],speech=[];
+  let complete, began, cancelled, holdTranscription;
+  const app=createCore({port,bootstrap,tailnet,repository,approveAddress:async url=>{
+    assert.equal(url.href,'https://new-model.example.test/v1beta/');
+  },transport:async(url,request)=>{
+    if(url.hostname==='fixture-voice.example.test'){
+      speech.push(url.pathname);
+      if(url.pathname.endsWith('/speech-to-text')){
+        assert.equal(request.headers['xi-api-key'],'synthetic-stt-key');
+        assert.match(Buffer.from(request.body).toString(),/scribe-fixture/);
+        if(holdTranscription)return holdTranscription(request.signal);
+        return Response.json({text:'合成通话原文'});
+      }
+      assert.equal(request.headers['xi-api-key'],'synthetic-tts-key');
+      return new Response(Uint8Array.of(255,251,144,100),{headers:{'Content-Type':'audio/mpeg'}});
+    }
     if(request.method==='GET'){
       modelLists.push([url.href,request.headers.Authorization]);
       return Response.json({data:[{id:'fixture-phone-form-model'},{id:'alternate-model'}]});
@@ -72,6 +84,12 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   }});
   await app.listen({host:'127.0.0.1',port});
   t.after(()=>{app.server.closeAllConnections();return app.close();});
+  for(const [route,method] of [['health','GET'],['session','GET'],['models','GET'],['text','POST'],['text/stream','POST'],
+    ['images','POST'],['voice/transcriptions','POST'],['voice/speech','POST']]){
+    const retired=await fetch(origin+'/api/v1/ai/'+route,{method,headers:{Origin:origin}});
+    assert.equal(retired.status,410);
+    assert.equal((await retired.json()).error.code,'legacy_ai_route_retired');
+  }
   for(const [name,key] of [['alpha','fixture-key-alpha'],['beta','fixture-key-beta']]){
     const base='https://'+name+'.example.test/custom/';
     repository.approve(base,repository.read().revision);
@@ -105,6 +123,37 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.getByText('当前激活 · alpha · model-alpha').waitFor();
   await page.goto(origin+'/?maintenance=1');
   await page.evaluate(({key,seed})=>localStorage.setItem(key,JSON.stringify(seed)),{key,seed});
+  await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open('snow-phone-text-credentials',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('credentials');
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const database=request.result;
+      const tx=database.transaction('credentials','readwrite');
+      tx.objectStore('credentials').put('synthetic-old-key-record','profile:fixture');
+      tx.oncomplete=()=>{database.close();resolve();};
+      tx.onabort=()=>{database.close();reject(tx.error);};
+    };
+  }));
+  await context.addInitScript(()=>{
+    const open=indexedDB.open.bind(indexedDB);
+    window.__legacyCredentialOpens=0;
+    window.__readSyntheticLegacyCredential=()=>new Promise((resolve,reject)=>{
+      const request=open('snow-phone-text-credentials');
+      request.onerror=()=>reject(request.error);
+      request.onsuccess=()=>{
+        const database=request.result;
+        const tx=database.transaction('credentials','readonly');
+        const record=tx.objectStore('credentials').get('profile:fixture');
+        tx.oncomplete=()=>{database.close();resolve(record.result);};
+        tx.onabort=()=>{database.close();reject(tx.error);};
+      };
+    });
+    indexedDB.open=(name,...args)=>{
+      if(name==='snow-phone-text-credentials')window.__legacyCredentialOpens++;
+      return open(name,...args);
+    };
+  });
   await page.goto(origin);
   const enter=async()=>{
     await page.locator('#dock [data-go=messages]').click();
@@ -172,6 +221,9 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.waitForFunction(({key,previousAttempt})=>JSON.parse(localStorage.getItem(key)).messages
     .filter(message=>message.author==='char').at(-1).attemptId!==previousAttempt,{key,previousAttempt});
   assert.equal((await messages()).filter(message=>message.text==='次轮').length,1);
+  assert.deepEqual(await page.evaluate(async()=>[
+    window.__legacyCredentialOpens,await window.__readSyntheticLegacyCredential()
+  ]),[0,'synthetic-old-key-record']);
 
   const auth=await fetch(base+'/session',{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+bootstrap}});
   const headers={Origin:origin,cookie:auth.headers.get('set-cookie').split(';')[0],
@@ -252,27 +304,40 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.locator('#forumCompose textarea[name=text]').fill('Synthetic forum reply source');
   await page.locator('#forumCompose button.primary').click();
   await page.getByText('Forum reply model-beta',{exact:true}).waitFor();
-  const speech=[];
-  const tinyWav=Buffer.concat([Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e0000020010006461746102000000','hex'),Buffer.alloc(2)]);
-  await page.route(origin+'/fixture-voice/**',route=>{
-    assert.equal(route.request().headers()['xi-api-key'],'synthetic-speech-key');
-    const path=new URL(route.request().url()).pathname;
-    speech.push(path);
-    return path.endsWith('/speech-to-text')?route.fulfill({json:{text:'合成通话原文'}}):
-      route.fulfill({body:tinyWav,contentType:'audio/wav'});
-  });
+  for(const capability of ['tts','stt']){
+    const id=repository.voice.save({revision:repository.voice.read().revision,label:capability,
+      base:'https://fixture-voice.example.test/fixture-voice/v1/',protocol:'elevenlabs-native',
+      capability,model:capability==='tts'?'speech-fixture':'scribe-fixture',voiceId:'test-voice',
+      key:'synthetic-'+capability+'-key',parameters:{}});
+    repository.voice.activate(id,repository.voice.read().revision);
+  }
   await page.evaluate(()=>globalThis.sceneFixtures.openCall());
   await page.getByRole('button',{name:'Speak',exact:true}).click();
   await page.getByRole('button',{name:'Send recording',exact:true}).click();
   await page.locator('[data-transcript]').getByText('Call reply model-beta').waitFor();
   await page.getByRole('button',{name:'Speak',exact:true}).waitFor();
   await page.locator('dialog [data-end]').click();
-  assert.deepEqual(speech,['/fixture-voice/speech-to-text','/fixture-voice/text-to-speech/test-voice']);
+  await page.locator('.voice-call').waitFor({state:'detached'});
+  assert.deepEqual(speech,['/fixture-voice/v1/speech-to-text','/fixture-voice/v1/text-to-speech/test-voice']);
+  let started,aborted;
+  const sttStarted=new Promise(resolve=>{started=resolve;});
+  const sttAborted=new Promise(resolve=>{aborted=resolve;});
+  holdTranscription=signal=>new Promise((_resolve,reject)=>{
+    signal.addEventListener('abort',()=>{aborted();reject(signal.reason);},{once:true});
+    started();
+  });
+  const beforeHangup=await messages();
+  await page.evaluate(()=>globalThis.sceneFixtures.openCall());
+  await page.getByRole('button',{name:'Speak',exact:true}).click();
+  await page.getByRole('button',{name:'Send recording',exact:true}).click();
+  await sttStarted;
+  await page.locator('dialog [data-end]').click();
+  await sttAborted;
+  assert.deepEqual(await messages(),beforeHangup);
+  assert.equal(speech.length,3);
   assert.equal(seen.length,beforeApps+10);
   assert.ok(seen.slice(beforeApps).every(call=>call.body.model==='model-beta'&&call.key==='Bearer fixture-key-beta'));
-  await page.evaluate(()=>globalThis.sceneFixtures.refreshPhone(false));
-  assert.equal(seen.length,beforeApps+10);
-  await page.evaluate(()=>globalThis.sceneFixtures.refreshPhone(true));
+  await page.evaluate(()=>globalThis.sceneFixtures.openInspectedPhone());
   assert.equal(seen.length,beforeApps+10);
   assert.equal(await page.evaluate(()=>globalThis.sceneFixtures.answerInvitation()),'Invitation reply model-beta');
   await page.evaluate(()=>globalThis.sceneFixtures.openMoment());
@@ -285,12 +350,15 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.deepEqual(await page.evaluate(()=>globalThis.sceneFixtures.scheduleDesktopNote()),[0,['合成定时留言']]);
   assert.ok(seen.at(-1).body.messages.some(message=>message.content==='次轮'));
   await context.clearCookies();
+  const unavailable=route=>route.fulfill({status:503});
+  await page.route('**/api/v1/b2/settings-session',unavailable);
   await page.goto(origin);
   await page.locator('#dock [data-go=settings]').click();
   await page.locator('[data-go=textModel]').click();
   await page.locator('#coreModelConnect [name=link]').fill(origin+'/model-settings/#'+bootstrap);
   await page.locator('#coreModelConnect .primary').click();
   await page.locator('[data-core-model=new]').click();
+  await page.unroute('**/api/v1/b2/settings-session',unavailable);
   const editor=page.locator('#coreModelForm');
   await editor.locator('[name=label]').fill('手机内配置');
   await editor.locator('[name=base]').fill('https://beta.example.test/custom/');
@@ -303,6 +371,18 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await editor.locator('[type=submit]').click();
   await page.getByText('手机内配置',{exact:true}).waitFor();
   assert.ok(repository.read().configs.some(item=>item.model==='fixture-phone-form-model'&&item.hasKey));
+  const savedCard=page.locator('[data-model-row]').filter({hasText:'手机内配置'});
+  const card=await savedCard.boundingBox();
+  assert.ok(card);
+  await page.mouse.move(card.x+card.width-20,card.y+card.height/2);
+  await page.mouse.down();
+  await page.mouse.move(card.x+card.width-110,card.y+card.height/2,{steps:5});
+  await page.mouse.up();
+  await savedCard.getByRole('button',{name:/删除|Delete/}).waitFor();
+  await savedCard.locator('[data-core-model=edit]').click();
+  assert.equal(await editor.locator('[data-core-model=delete],[data-core-model=listBack]').count(),0);
+  await page.locator('#view .page-heading [data-action=back]').click();
+  await savedCard.waitFor();
   assert.equal(await page.locator('[data-core-model=list],[data-core-model=json],[data-core-model=sse]').count(),0);
   const rejectedDraft=await postSettings('/draft-models',{revision:repository.read().revision,
     base:'https://unapproved.example.test/',key:'fixture-phone-form-key'});
@@ -311,6 +391,16 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
     base:'https://alpha.example.test/custom/',id:repository.read().activeId});
   assert.equal((await wrongAddress.json()).error,'new_key_required');
   assert.equal(modelLists.length,1);
+  assert.equal(await page.locator('[data-core-model=approve]').count(),0);
+  await page.locator('[data-core-model=new]').click();
+  await editor.locator('[name=label]').fill('自动批准测试');
+  await editor.locator('[name=base]').fill('https://new-model.example.test');
+  await editor.locator('[name=protocol]').selectOption('gemini-native');
+  await editor.locator('[name=key]').fill('synthetic-auto-approval-key');
+  await editor.locator('[name=model]').fill('fixture-native-model');
+  await editor.locator('[type=submit]').click();
+  await page.getByText('自动批准测试',{exact:true}).waitFor();
+  assert.ok(repository.read().approved.includes('https://new-model.example.test/v1beta/'));
   await page.evaluate(()=>globalThis.go('general'));
   await page.locator('summary').filter({hasText:/文字模型参数|Text model parameters/}).click();
   const temperature=page.locator('#coreGeneralParameters [data-core-parameter=temperature]');
@@ -358,9 +448,4 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.equal(seen.length,beforeApps+18);
   assert.deepEqual(dialogs,[]);
   assert.deepEqual(blocked,[]);
-  const legacy=await fetch(origin+'/api/v1/ai/session');
-  assert.equal(legacy.status,503);
-  assert.equal((await legacy.json()).error.code,'gateway_unavailable');
-  const retired=await fetch(origin+'/api/v1/ai/text',{method:'POST',headers:{Origin:origin}});
-  assert.equal(retired.status,410);
 });

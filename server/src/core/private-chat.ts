@@ -1,12 +1,13 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
-import {callModel, DirectFailure, displayEndpoint, endpoint, redact} from '../b1/client.ts';
+import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
-import {fail, GatewayError, modelParams, parse, textInput, turnId} from '../contracts.ts';
+import {fail, ServiceError, modelParams, parse, textInput, turnId} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
-import {ContextBuilder, estimateText, SceneRegistry} from '../context.ts';
+import {ContextBuilder, estimateText, LanguageScenes} from '../context.ts';
 import type {LocalAccess} from '../security.ts';
 import type {Transport} from '../upstream.ts';
+import {abortable} from '../upstream.ts';
 
 const prefix='/api/v1/b2/private-chat';
 const identity={turnId, attemptId:turnId};
@@ -16,7 +17,7 @@ const submission=z.strictObject({...identity,input:textInput,stream:z.boolean(),
 const bubble=z.string().trim().min(1).max(16000);
 const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default('')});
 const builder=new ContextBuilder();
-const scenes=new SceneRegistry();
+const scenes=new LanguageScenes();
 
 function trailingKeyPrefix(text:string,key:string){
   let length=Math.min(text.length,key.length-1);
@@ -25,7 +26,7 @@ function trailingKeyPrefix(text:string,key:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>){
+  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000}){
   const attempts=new Map<string,number>();
   let running=0;
   async function generate(req:FastifyRequest,reply:FastifyReply,name:string){
@@ -39,14 +40,21 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const snapshot=repository.snapshot();
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
-    const built=builder.build(name,scene,body.input,{input:24000,output:outputBudget,outbound:{},settings:body.context});
-    const url=endpoint(snapshot.base), started=performance.now();
+    const built=builder.build(name,scene,body.input,{input:24000,settings:body.context});
+    const url=target(snapshot.base,snapshot.protocol,snapshot.model,body.stream), started=performance.now();
     const detail={requestId:req.id,scene:name,turnId:body.turnId,attemptId:body.attemptId,revision:snapshot.revision,mock:false,
-      model:redact(snapshot.model,snapshot.key),target:displayEndpoint(url,snapshot.key),estimatedInput:built.tokens};
+      protocol:snapshot.protocol,model:redact(snapshot.model,snapshot.key),target:displayEndpoint(url,snapshot.key),estimatedInput:built.tokens};
     attempts.set(attempt,now+60*60*1000);
     running++;
     const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(new DirectFailure('upstream_timeout',504)),45000);
+    const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
+    const timer=setTimeout(timeout,timeouts.total);
+    let idle=setTimeout(timeout,timeouts.first);
+    const progress=()=>{
+      if(controller.signal.aborted)return;
+      clearTimeout(idle);
+      idle=setTimeout(timeout,timeouts.idle);
+    };
     const closed=()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('request_cancelled',409));};
     reply.raw.on('close',closed);
     const emit=(event:string,value:unknown)=>{
@@ -58,22 +66,24 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     try{
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
-      const output=await callModel({url,model:snapshot.model,key:snapshot.key,stream:body.stream,
-        messages:built.messages,signal:controller.signal,transport,onUsage(value){actualUsage=value;},
+      const output=await abortable(callModel({url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},model:snapshot.model,key:snapshot.key,stream:body.stream,
+        messages:built.messages,signal:controller.signal,transport,onUsage(value){actualUsage=value;progress();},
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget},
         onHeaders(status){
           upstreamStatus=status;
+          progress();
           if(body.stream&&status>=200&&status<300){
             reply.hijack();
             reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
             emit('start',detail);
           }
         },onProgress(delta){
+          progress();
           // Retain a possible partial Key across chunk boundaries before forwarding text.
           pending=redact(pending+delta,snapshot.key);
           const end=pending.length-trailingKeyPrefix(pending,snapshot.key);
           if(end){emit('delta',{text:pending.slice(0,end)});pending=pending.slice(end);}
-        }});
+        }}),controller.signal);
       controller.signal.throwIfAborted();
       const normalized=scenes.validateOutput(scene,output,body.input.app,false)??output;
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
@@ -89,13 +99,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       emit('done',result);reply.raw.end();return;
     }catch(error){
       const reason=controller.signal.aborted?controller.signal.reason:error;
-      const failure=reason instanceof GatewayError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
+      const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
       const result={...diagnostics(),code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});
       if(!reply.raw.destroyed)reply.raw.end('event: error\ndata: '+JSON.stringify(result)+'\n\n');
       return;
     }finally{
-      clearTimeout(timer);reply.raw.off('close',closed);running--;
+      clearTimeout(timer);clearTimeout(idle);reply.raw.off('close',closed);running--;
     }
   }
   const limit={bodyLimit:2*1024*1024};

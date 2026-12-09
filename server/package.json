@@ -1,5 +1,5 @@
 {
-  "name": "snow-phone-ai-gateway",
+  "name": "nellie-core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,13 +9,11 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "dev": "node --watch --experimental-transform-types src/index.ts",
-    "start": "node dist/index.js",
+    "dev": "node --watch --experimental-transform-types src/core/index.ts",
+    "start": "npm run core",
     "core": "tsc -p tsconfig.json && node dist/core/index.js",
-    "b1": "tsc -p tsconfig.json && node dist/b1/index.js",
-    "b2": "tsc -p tsconfig.json && node dist/b2/index.js",
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
-    "test:browser": "tsc -p tsconfig.json && node --test tests/private-chat-browser.mjs tests/b1-browser.mjs tests/b2-browser.mjs tests/core-browser.mjs"
+    "test:browser": "tsc -p tsconfig.json && node --test tests/b1-browser.mjs tests/b2-browser.mjs tests/core-browser.mjs tests/voice-browser.mjs"
   },
   "dependencies": {
     "fastify": "5.12.8",

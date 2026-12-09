@@ -81,6 +81,12 @@
 
   function restore(store, backup, baseline) {
     if (backup.damaged) throw new Error('Repair the damaged source before restoring it');
+    return store.withSaveLock(() => restoreLocked(store, backup, baseline));
+  }
+
+  function restoreLocked(store, backup, baseline) {
+    const expected = baseline.version ?? {generation: null, raw: baseline.raw};
+    store.requireVersion(expected);
     let switched = false;
     let writeError;
     return store.books('readwrite', (shelf, tx) => {
@@ -97,7 +103,8 @@
           const ready = shelf.count();
           ready.onsuccess = () => {
             try {
-              if (store.readRaw() !== baseline.raw) throw new Error('Target changed during restore');
+              store.requireVersion(expected);
+              store.markRestore();
               store.replaceRaw(backup.raw);
               switched = true;
             } catch (error) {
@@ -157,7 +164,10 @@
 
     download.onclick = () => run(async () => {
       baseline = undefined;
-      const snapshot = await capture(store, source);
+      const captureVersion = async () => ({
+        version: store.readVersion(), snapshot: await capture(store, source)
+      });
+      const {snapshot, version} = await (store.canLock() ? store.withSaveLock(captureVersion) : captureVersion());
       const saved = await verify(snapshot);
       const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot)], {type: 'application/json'}));
       const link = document.createElement('a');
@@ -165,7 +175,7 @@
       link.download = 'snow-phone-backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      baseline = saved;
+      baseline = {...saved, version};
       status.textContent = saved.damaged
         ? '已导出损坏存档原文 / Downloaded the damaged source for recovery.'
         : '已发起备份下载，恢复前请确认文件已保存 / Confirm the backup was saved before restoring.';

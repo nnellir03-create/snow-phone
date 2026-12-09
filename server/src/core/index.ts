@@ -1,4 +1,6 @@
 import {randomBytes} from 'node:crypto';
+import {renameSync, rmSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {createCore} from './app.ts';
 import {ConfigRepository} from '../b2/repository.ts';
 import {privateLocation} from '../b2/location.ts';
@@ -14,12 +16,20 @@ try{
     origin:process.env.NELLIE_MUSIC_TAILNET_ORIGIN??'',login:process.env.NELLIE_MUSIC_TAILNET_LOGIN??'',
     bootstrap:randomBytes(32).toString('base64url')
   }:undefined;
-  const app=createCore({port,bootstrap,tailnet,repository:new ConfigRepository(privateLocation())});
+  const database=privateLocation();
+  const app=createCore({port,bootstrap,tailnet,repository:new ConfigRepository(database)});
   try{
     const origin=await app.listen({host:'127.0.0.1',port});
+    const links=join(dirname(database),'session-links.txt');
+    const pending=links+'.'+randomBytes(8).toString('hex')+'.tmp';
+    const settingsLinks=[origin+'/model-settings/#'+bootstrap];
+    if(tailnet)settingsLinks.push(tailnet.origin+'/model-settings/#'+tailnet.bootstrap);
+    try{
+      writeFileSync(pending,settingsLinks.join('\n')+'\n',{flag:'wx',mode:0o600});
+      renameSync(pending,links);
+    }finally{rmSync(pending,{force:true});}
     console.log('Nellie: '+origin+'/');
-    console.log('Open locally (temporary model settings link): '+origin+'/model-settings/#'+bootstrap);
-    if(tailnet)console.log('Open on private Tailnet (temporary model settings link): '+tailnet.origin+'/model-settings/#'+tailnet.bootstrap);
+    console.log('Temporary model settings links are in session-links.txt in the private configuration directory.');
     process.once('SIGINT',()=>{void app.close();});
     process.once('SIGTERM',()=>{void app.close();});
   }catch(error){await app.close();throw error;}

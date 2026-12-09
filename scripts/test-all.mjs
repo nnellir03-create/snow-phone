@@ -15,9 +15,9 @@ if (process.env.SNOW_CHROMIUM || process.env.SNOW_PLAYWRIGHT_MODULE) {
 const checks = [
   ['Static analysis', ['run', 'lint']],
   ['Base tests', ['test']],
-  ['Gateway tests', ['--prefix', 'server', 'test']],
+  ['Server build and integration tests', ['--prefix', 'server', 'test']],
   ['Storage browser tests', ['run', 'test:browser']],
-  ['Private chat browser tests', ['--prefix', 'server', 'run', 'test:browser']],
+  ['Server browser tests', ['--prefix', 'server', 'run', 'test:browser']],
 ];
 
 let failed = false;

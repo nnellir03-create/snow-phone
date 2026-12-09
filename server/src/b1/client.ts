@@ -1,13 +1,26 @@
 import {z} from 'zod';
-import {GatewayError} from '../contracts.ts';
-import {parseOpenAIStream,usage} from '../providers.ts';
+import {ServiceError} from '../contracts.ts';
+import {parseOpenAIStream,usage} from './openai-stream.ts';
 import type {Message,Usage} from '../contracts.ts';
 import {EndpointPolicy, httpsTransport, readBody} from '../upstream.ts';
 import type {Transport} from '../upstream.ts';
 
+import {nativeBase,nativeTarget,nativeHeaders,nativeBody,nativeResponse,readNativeStream} from './native.ts';
+import type {NativeFeatures,Protocol} from './native.ts';
+
+export function target(base:string,protocol:Protocol,model:string,stream:boolean){
+  return protocol==='openai-compatible'?endpoint(base):nativeTarget(base,protocol,model,stream);
+}
+export function configBase(base:string,protocol:Protocol){
+  return protocol==='openai-compatible'?new URL('../',endpoint(base)):nativeBase(base,protocol);
+}
+export function modelsTarget(base:string,protocol:Protocol){
+  return new URL('models',configBase(base,protocol));
+}
+
 export function endpoint(base: string) {
-  const url = new EndpointPolicy([]).base(base);
-  if (/\/(models|responses)\/$/i.test(url.pathname)) throw new GatewayError(422, 'invalid_api_base');
+  const url = new EndpointPolicy().base(base);
+  if (/\/(models|responses)\/$/i.test(url.pathname)) throw new ServiceError(422, 'invalid_api_base');
   return new URL('chat/completions', url);
 }
 
@@ -18,7 +31,7 @@ export function redact(value: string, key: string) {
 export function displayEndpoint(url: URL, key: string) {
   const path = url.pathname.split('/').map(part => /^(?:sk[-_]|key[-_]|token[-_])|^[a-z0-9_-]{32,}$/i.test(part)
     ? '[redacted]' : part).join('/');
-  return redact(url.origin + path, key);
+  return redact(url.origin + path + (url.search==='?alt=sse'?url.search:''), key);
 }
 
 const failureCodes: Record<number, string> = {
@@ -54,24 +67,24 @@ const completion = z.object({choices:z.array(z.object({
   message:z.object({content:z.string()}),finish_reason:z.string().nullable().optional()
 })).min(1),usage:z.unknown().optional()});
 
-export async function callModel({url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage}: {
+export async function callModel({url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn}: {
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void; onProgress: (delta: string) => void;
-  messages?: Message[];
+  messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
   onUsage?: (value:Usage) => void;
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
 }) {
   // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
-  const send = transport ?? httpsTransport(new EndpointPolicy([]));
-  const body = Buffer.from(JSON.stringify({temperature:parameters?.temperature,top_p:parameters?.top_p,
+  const send = transport ?? httpsTransport(new EndpointPolicy());
+  const body = Buffer.from(JSON.stringify(protocol!=='openai-compatible'?nativeBody(protocol,model,messages??[{role:'user',content:'Reply with OK.'}],{...parameters,...nativeParameters},stream,nativeFeatures):{temperature:parameters?.temperature,top_p:parameters?.top_p,
     frequency_penalty:parameters?.frequency_penalty,presence_penalty:parameters?.presence_penalty,max_tokens:parameters?.max_tokens,
     model, messages:messages??[{role:'user',content:'Reply with OK.'}],stream}));
   const response = await send(url,{method:'POST',headers:{
-    Authorization:'Bearer '+key,'Content-Type':'application/json','Content-Length':String(body.length)
+    ...(protocol==='openai-compatible'?{Authorization:'Bearer '+key}:nativeHeaders(protocol,key)),'Content-Type':'application/json','Content-Length':String(body.length)
   },body,signal});
   onHeaders(response.status);
   if (!response.ok) {
-    let code = failureCodes[response.status] ?? 'upstream_failed';
+    let code = response.status>=300&&response.status<400?'provider_redirect':failureCodes[response.status]??'upstream_failed';
     let message: string|undefined;
     if (response.headers.get('content-type')?.toLowerCase().includes('json')) {
       try {
@@ -90,6 +103,28 @@ export async function callModel({url, model, key, stream, signal, transport, onH
   }
 
   let reply = '';
+  if(protocol!=='openai-compatible'){
+    const reader=nativeResponse(protocol,stream,delta=>{
+      reply+=delta;
+      if(stream)onProgress(delta);
+    },onUsage);
+    if(stream){
+      if(!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')){
+        void response.body?.cancel().catch(()=>{});
+        throw new DirectFailure('upstream_expected_sse');
+      }
+      await readNativeStream(response,signal,reader.frame,reader.complete,protocol==='anthropic-native');
+    }else{
+      reader.frame(await payload(response,signal) as Parameters<typeof reader.frame>[0]);
+      if(!reader.complete())throw new DirectFailure('invalid_upstream_reply');
+    }
+    const toolTurn=reader.toolTurn();
+    if(toolTurn){
+      if(!onToolTurn)throw new DirectFailure('unexpected_tool_call');
+      onToolTurn(toolTurn);
+    }else if(!reply.trim())throw new DirectFailure('empty_upstream_reply');
+    return redact(reply,key);
+  }
   if (stream) {
     if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
       void response.body?.cancel().catch(()=>{});
@@ -114,15 +149,21 @@ export async function callModel({url, model, key, stream, signal, transport, onH
   return redact(reply,key);
 }
 
-export async function listModels(base:string,key:string,signal:AbortSignal,transport?:Transport,onHeaders?:(status:number)=>void) {
-  const url=new URL('models',new URL('../',endpoint(base)));
-  const response=await (transport??httpsTransport(new EndpointPolicy([])))(url,{
-    method:'GET',headers:{Authorization:'Bearer '+key},signal
+export async function listModels(base:string,key:string,signal:AbortSignal,transport?:Transport,onHeaders?:(status:number)=>void,protocol:Protocol='openai-compatible') {
+  const url=modelsTarget(base,protocol);
+  const response=await (transport??httpsTransport(new EndpointPolicy()))(url,{
+    method:'GET',headers:protocol==='openai-compatible'?{Authorization:'Bearer '+key}:nativeHeaders(protocol,key),signal
   });
   onHeaders?.(response.status);
   if(!response.ok){
     void response.body?.cancel().catch(()=>{});
     throw new DirectFailure(failureCodes[response.status]??'upstream_failed',502);
+  }
+  if(protocol==='gemini-native'){
+    const data=z.object({models:z.array(z.object({name:z.string().max(200),supportedGenerationMethods:z.array(z.string()).optional()})).max(2000)}).safeParse(await payload(response,signal));
+    if(!data.success)throw new DirectFailure('invalid_upstream_reply');
+    return [...new Set(data.data.models.filter(model=>!model.supportedGenerationMethods||model.supportedGenerationMethods.includes('generateContent'))
+      .map(model=>model.name.replace(/^models\//,'')).filter(id=>!id.includes(key)))];
   }
   const result=z.object({data:z.array(z.object({id:z.string().max(200)})).max(2000)}).safeParse(await payload(response,signal));
   if(!result.success)throw new DirectFailure('invalid_upstream_reply');

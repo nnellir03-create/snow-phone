@@ -1,0 +1,61 @@
+import {z} from 'zod';
+import {fail, ServiceError} from '../contracts.ts';
+import type {Usage} from '../contracts.ts';
+import {abortable} from '../upstream.ts';
+
+export type StreamEvent = {delta: string} | {usage: Usage} | {done: true};
+
+const usageValues = z.object({
+  prompt_tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  completion_tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  total_tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional()
+});
+export function usage(data: unknown): Usage | undefined {
+  const result = usageValues.safeParse(data);
+  if (!result.success) return;
+  const {prompt_tokens: input, completion_tokens: output, total_tokens: total} = result.data;
+  if ([input, output, total].some(value => value !== undefined)) return {input, output, total};
+}
+
+export async function* parseOpenAIStream(response: Response, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  if (!response.body) return fail(502, 'invalid_provider_stream');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', {fatal: true});
+  let buffer = '';
+  let data: string[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const chunk = await abortable(reader.read(), signal);
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > 1024 * 1024) return fail(502, 'provider_output_too_large');
+      buffer += decoder.decode(chunk.value, {stream: true});
+      let newline: number;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '');
+        buffer = buffer.slice(newline + 1);
+        if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+        if (line || !data.length) continue;
+        const payload = data.join('\n');
+        data = [];
+        if (payload === '[DONE]') { yield {done: true}; return; }
+        const event = JSON.parse(payload);
+        if (!event || typeof event !== 'object' || event.error) return fail(502, 'invalid_provider_stream');
+        if (event.choices?.[0]?.finish_reason === 'length') return fail(502, 'provider_output_truncated');
+        const delta = event.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string' && delta) yield {delta};
+        const totals = usage(event.usage);
+        if (totals) yield {usage: totals};
+      }
+    }
+    decoder.decode();
+    return fail(502, 'provider_stream_incomplete');
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    if (error instanceof ServiceError) throw error;
+    return fail(502, 'invalid_provider_stream');
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}

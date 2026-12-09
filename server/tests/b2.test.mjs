@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -44,7 +45,7 @@ test('B2 persisted revision, rotation protection, snapshot routing, list failure
   let h=await harness(db,transport);
   try{
     const {invoke}=h;
-    assert.equal((await h.request('POST','/grants',{revision:0,mode:'json',confirmed:true})).statusCode,401);
+    assert.equal((await h.request('POST','/probe',{revision:0,mode:'json',attemptId:randomUUID()})).statusCode,401);
     let state=await ok(invoke,'GET','/settings');
     assert.equal(state.activeId,null);
     assert.equal((await invoke('POST','/settings',{...data(baseA,one,'a'),revision:0})).json().error,'upstream_approval_required');
@@ -58,21 +59,19 @@ test('B2 persisted revision, rotation protection, snapshot routing, list failure
     assert.doesNotMatch(JSON.stringify(state),/synthetic-(first|second)-key/);
     assert.equal((await invoke('PATCH','/settings/'+idA,{...data(baseB,undefined,'a'),revision:state.revision})).json().error,'new_key_required');
     state=await ok(invoke,'PATCH','/settings/'+idA,{...data(baseA,undefined,'a'),revision:state.revision});
-    const {grant}=await ok(invoke,'POST','/grants',{mode:'json',confirmed:true,revision:state.revision});
     const old=state.revision;
     state=await ok(invoke,'POST','/settings/'+idB+'/activate',{revision:old});
-    assert.equal((await invoke('POST','/probe',{mode:'json',revision:old,grant})).json().error,'config_changed');
+    assert.equal((await invoke('POST','/probe',{mode:'json',revision:old,attemptId:randomUUID()})).json().error,'config_changed');
     assert.equal(outbound.length,0);
     for(const id of [idA,idB]){
       state=await ok(invoke,'POST','/settings/'+id+'/activate',{revision:state.revision});
-      const issue=mode=>ok(invoke,'POST','/grants',{mode,confirmed:true,revision:state.revision});
-      const payload={mode:'list',revision:state.revision,...await issue('list')};
+      const payload={mode:'list',revision:state.revision,attemptId:randomUUID()};
       assert.equal((await invoke('POST','/probe',payload)).statusCode,502);
-      const request={mode:'json',revision:state.revision,...await issue('json')};
+      const request={mode:'json',revision:state.revision,attemptId:randomUUID()};
       assert.equal((await invoke('POST','/probe',{...request,model:'override'})).statusCode,400);
       assert.equal((await ok(invoke,'POST','/probe',request)).reply,'OK');
-      assert.equal((await invoke('POST','/probe',request)).statusCode,403);
-      const streamed=await invoke('POST','/probe',{mode:'sse',revision:state.revision,...await issue('sse')});
+      assert.equal((await invoke('POST','/probe',request)).statusCode,409);
+      const streamed=await invoke('POST','/probe',{mode:'sse',revision:state.revision,attemptId:randomUUID()});
       assert.match(streamed.body,/event: done[\s\S]*"reply":"OK"/);
       const expected=id===idA?[baseA,one,'a']:[baseB,two,'b'];
       for(const record of outbound.slice(-3)){
@@ -90,7 +89,7 @@ test('B2 persisted revision, rotation protection, snapshot routing, list failure
     try{
       assert.deepEqual(copy.prepare('PRAGMA integrity_check').all().map(row=>row.integrity_check),['ok']);
       assert.equal(copy.prepare('PRAGMA foreign_key_check').all().length,0);
-      assert.equal(copy.prepare('PRAGMA user_version').get().user_version,1);
+      assert.equal(copy.prepare('PRAGMA user_version').get().user_version,2);
       assert.equal(copy.prepare('SELECT api_key FROM language_model_configs WHERE id=?').get(idB).api_key,two);
     }finally{copy.close();}
     const restored=new ConfigRepository(snapshotFile);
@@ -105,7 +104,7 @@ test('B2 persisted revision, rotation protection, snapshot routing, list failure
     state=await ok(h.invoke,'DELETE','/settings/'+idB,{revision:restarted.revision});
     assert.equal(state.activeId,null);
     assert.equal(state.configs.length,1);
-    assert.equal((await h.invoke('POST','/grants',{mode:'json',confirmed:true,revision:state.revision})).json().error,'llm_not_configured');
+    assert.equal((await h.invoke('POST','/probe',{mode:'json',attemptId:randomUUID(),revision:state.revision})).json().error,'llm_not_configured');
     assert.equal(outbound.length,6);
   }finally{await h.app.close();}
 });

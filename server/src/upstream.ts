@@ -2,7 +2,7 @@ import {lookup} from 'node:dns/promises';
 import {request} from 'node:https';
 import {BlockList} from 'node:net';
 import {Readable} from 'node:stream';
-import {fail, GatewayError} from './contracts.ts';
+import {fail, ServiceError} from './contracts.ts';
 
 const blocked = new BlockList();
 for (const [address, width] of [
@@ -12,19 +12,6 @@ for (const [address, width] of [
   ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]
 ] as const) blocked.addSubnet(address, width);
 
-export class CredentialStore {
-  private readonly values = new Map<string, string>();
-  constructor(values: Record<string, string> = {}) {
-    for (const [id, value] of Object.entries(values)) if (value) this.values.set(id, value);
-  }
-
-  require(ref?: string) {
-    const value = ref && this.values.get(ref);
-    if (!value) return fail(422, 'credential_missing');
-    return value;
-  }
-}
-
 export type UpstreamRequest = {
   method: 'GET' | 'POST'; headers: Record<string, string>; body?: Uint8Array; signal: AbortSignal;
 };
@@ -33,10 +20,7 @@ export interface Endpoint {base: URL; address: string}
 type ResolveIPv4 = (hostname: string) => Promise<{address: string}[]>;
 
 export class EndpointPolicy {
-  private readonly allowed: Set<string>;
-  constructor(urls: string[], private readonly resolve: ResolveIPv4 = hostname => lookup(hostname, {all: true, family: 4})) {
-    this.allowed = new Set(urls.map(url => this.base(url).href));
-  }
+  constructor(private readonly resolve: ResolveIPv4 = hostname => lookup(hostname, {all: true, family: 4})) {}
 
   base(input: string | undefined) {
     if (!input) return fail(422, 'endpoint_missing');
@@ -48,12 +32,6 @@ export class EndpointPolicy {
       return fail(422, 'endpoint_forbidden');
     }
     url.pathname = url.pathname.replace(/\/chat\/completions\/?$/, '').replace(/\/*$/, '/');
-    return url;
-  }
-
-  check(input: string | undefined) {
-    const url = this.base(input);
-    if (!this.allowed.has(url.href)) return fail(422, 'endpoint_forbidden');
     return url;
   }
 
@@ -83,7 +61,7 @@ export function httpsTransport(policy: EndpointPolicy): Transport {
     let endpoint: Endpoint;
     try { endpoint = await policy.connect(url, input.signal); }
     catch (error) {
-      if (input.signal.aborted || error instanceof GatewayError) throw error;
+      if (input.signal.aborted || error instanceof ServiceError) throw error;
       return fail(502, 'provider_unreachable');
     }
     input.signal.throwIfAborted();
@@ -96,7 +74,7 @@ export function httpsTransport(policy: EndpointPolicy): Transport {
         const status = response.statusCode ?? 502;
         if (status >= 300 && status < 400) {
           response.destroy();
-          reject(new GatewayError(502, 'provider_redirect'));
+          reject(new ServiceError(502, 'provider_redirect'));
           return;
         }
         const headers = new Headers();
@@ -105,7 +83,7 @@ export function httpsTransport(policy: EndpointPolicy): Transport {
         if (!body) response.resume();
         resolve(new Response(body as ReadableStream<Uint8Array> | null, {status, headers}));
       });
-      req.on('error', () => reject(input.signal.aborted ? input.signal.reason : new GatewayError(502, 'provider_unreachable')));
+      req.on('error', () => reject(input.signal.aborted ? input.signal.reason : new ServiceError(502, 'provider_unreachable')));
       req.end(input.body);
     });
   };

@@ -1,6 +1,13 @@
 # Snow Phone 分阶段开发计划
 
-> 2026-12-07 架构决策：目标为单一 Fastify 核心后端及内部 LLM Client。本文保留历史方案与验收门槛。原 3B.1 B–F 暂停，正式迁移待验收，现有 P0 仍开放。见 [架构决策与迁移审计](MODULAR_MONOLITH_DECISION.md)。
+## 当前进度 · 2026-12-09
+
+- 正式运行采用单一 Fastify 核心和内部 LLM Client。A、B1、B2、C、D1、D2、D2.1 已通过用户验收，独立 Gateway 已退役。详见 [架构决策与迁移审计](MODULAR_MONOLITH_DECISION.md)。
+- D3 工程门禁通过。当前正式版本的 OpenAI Compatible、Gemini Native 和 Anthropic Native 真实非流式及 SSE 联调仍是独立验收待办。见 [D3 验收记录](MONOLITH_BATCH_D3_ACCEPTANCE.md)。
+- D4.1 已部署 ElevenLabs Native TTS 和 STT，语音配置在 SQLite 中独立激活。文字、语音及生图设置从小手机直接进入，语音参数页仅显示稳定性和相似度滑块。最近一次本地完整回归为 31 项通过。真实 ElevenLabs、实际麦克风及手机实机回归仍待验收。见 [D4.1 交付记录](MONOLITH_BATCH_D41.md)。
+- D4.2、D4.3、E、F 尚未开始，按批次批准后实施。
+
+## 历史路线与验收门槛
 
 阶段 0 和阶段 1 已通过。阶段 2 实施见 [Gateway 使用说明](../server/README.md)。阶段 3 待批准，实施顺序见 [真实私聊及应用迁移](STAGE_3_AI_MIGRATION.md)。模型请求的真实联调仍需明确授权。
 
