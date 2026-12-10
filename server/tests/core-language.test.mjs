@@ -11,13 +11,14 @@ const pre='/api/v1/b2';
 const base='https://provider.example/custom/';
 const input=text=>({turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text},history:[]},context:{}});
 
-async function harness(t, transport, timeouts){
+async function harness(t, transport, timeouts, configure){
   const repository=new ConfigRepository(':memory:');
   repository.approve(base,0);
   const id=repository.save({base,key,label:'Fixture',model:'fixture-model',protocol:'openai-compatible',
     parameters:{temperature:0,topP:0}},1);
   repository.activate(id,2);
   const app=createCore({port,bootstrap,repository,transport,timeouts});
+  configure?.(app);
   t.after(()=>app.close());
   const sameOrigin={host:new URL(origin).host,origin};
   const open=await app.inject({method:'POST',url:pre+'/session',headers:{...sameOrigin,authorization:'Bearer '+bootstrap}});
@@ -29,6 +30,58 @@ async function harness(t, transport, timeouts){
 
 const json=text=>Response.json({choices:[{message:{content:text}}]});
 const bytes=text=>Buffer.from('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');
+
+test('forum keeps valid posts alongside overlong handles and bios',async t=>{
+  const posts=[{name:'Long handle',handle:'a'.repeat(31),text:'First'},
+    {name:'Long bio',handle:'second',bio:'雪'.repeat(201),text:'Second'},
+    {name:'Normal',handle:'normal',bio:'Original bio',text:'Third'}];
+  const invoke=await harness(t,async()=>json(JSON.stringify({posts})));
+  const result=await invoke(input('Generate fictional posts'),'forum-generate');
+  assert.equal(result.statusCode,200,result.body);
+  const output=JSON.parse(result.json().text);
+  assert.deepEqual(output.map(post=>post.text),['First','Second','Third']);
+  assert.equal(output[0].handle,'a'.repeat(30));
+  assert.equal(output[1].bio,'雪'.repeat(200));
+  assert.equal(output[2].bio,'Original bio');
+});
+
+test('text SSE pauses queued frames at backpressure and aborts a stalled write',async t=>{
+  let raw, frames, blocked, aborted;
+  const invoke=await harness(t,async (_url,{signal})=>{
+    signal.addEventListener('abort',()=>{aborted=true;},{once:true});
+    return new Response(Buffer.concat([bytes('{"reply":"'),bytes('fixture"}'),Buffer.from('data: [DONE]\n\n')]),
+      {headers:{'Content-Type':'text/event-stream'}});
+  },{first:500,idle:120,total:500},app=>{
+    app.addHook('onRequest',async (req,reply)=>{
+      if(!req.url.endsWith('/private-chat'))return;
+      raw=reply.raw;
+      const write=raw.write.bind(raw);
+      raw.write=(frame,...args)=>{
+        const written=write(frame,...args);
+        frames.push(String(frame).split('\n')[0]);
+        if(frames.length===2){blocked();return false;}
+        return written;
+      };
+    });
+  });
+  for(const drain of [true,false]){
+    frames=[];aborted=false;
+    const backpressure=new Promise(resolve=>{blocked=resolve;});
+    const pending=invoke({...input('stream'),stream:true});
+    await backpressure;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(frames,['event: start','event: delta']);
+    if(drain)raw.emit('drain');
+    const response=await pending;
+    assert.equal(raw.listenerCount('drain'),0);
+    if(drain)assert.match(response.body,/event: done/);
+    else{
+      assert.equal(aborted,true);
+      assert.match(response.body,/upstream_timeout/);
+      assert.doesNotMatch(response.body,/event: done/);
+    }
+  }
+});
 
 test('core gates model transport, keeps history and budgets, and reports redacted errors without replay',async t=>{
   const calls=[];

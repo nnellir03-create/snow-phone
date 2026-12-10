@@ -20,6 +20,7 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
     if(request.method==='GET')return Response.json([{model_id:'voice-catalog-model',can_do_text_to_speech:true}]);
     if(status!==200)return Response.json({detail:{status:status===404?'voice_not_found':undefined,message:'synthetic-stt-key'}},{status});
     if(url.pathname.endsWith('/speech-to-text'))return Response.json({text:'合成录音'});
+    if(url.pathname.endsWith('/audio/transcriptions'))return Response.json({text:'你好 Qwen'});
     if(switchTo){repo.voice.activate(switchTo,repo.voice.read().revision);switchTo=undefined;}
     return new Response(Uint8Array.of(255,251,144,100),{headers:{'Content-Type':replyType}});
   }});
@@ -66,6 +67,26 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   assert.equal((await ok('POST','/stt',audio)).text,'合成录音');
   assert.equal(seen.at(-1).request.headers['xi-api-key'],'synthetic-stt-key');
   assert.match(Buffer.from(seen.at(-1).request.body).toString(),/scribe\.example|stt-model/);
+  const local={revision:repo.voice.read().revision,capability:'stt',protocol:'openai-compatible-stt',
+    base:'http://127.0.0.1:8000/v1/audio/transcriptions',label:'Local Qwen',model:'qwen3-asr-1.7b'};
+  const beforeForbidden=seen.length;
+  assert.equal((await invoke('POST','/settings',{...local,base:'http://127.0.0.1:8001/v1'})).json().error,'voice_local_endpoint_forbidden');
+  assert.equal(seen.length,beforeForbidden);
+  const saved=await ok('POST','/settings',local);
+  assert.equal(saved.configs.find(row=>row.id===saved.id).hasKey,false);
+  const clip={...audio,attemptId:randomUUID(),language:'ja'};
+  const transcribed=await ok('POST','/stt/test',{...local,revision:saved.revision,id:saved.id,
+    audio:clip,label:undefined});
+  assert.equal(transcribed.text,'你好 Qwen');
+  assert.equal(seen.at(-1).url.href,local.base);
+  assert.equal(seen.at(-1).request.headers.Authorization,undefined);
+  const multipart=Buffer.from(seen.at(-1).request.body).toString();
+  assert.match(multipart,/name="model"\r\n\r\nqwen3-asr-1\.7b/);
+  assert.match(multipart,/name="language"\r\n\r\nja/);
+  await ok('POST','/settings/'+saved.id+'/activate',{revision:saved.revision});
+  assert.deepEqual(repo.voice.read().active,{tts:a.id,stt:saved.id});
+  assert.equal((await ok('POST','/stt',{...clip,attemptId:randomUUID()})).text,'你好 Qwen');
+  await ok('POST','/settings/'+b.id+'/activate',{revision:repo.voice.read().revision});
   assert.equal((await invoke('POST','/stt',{...audio,attemptId:randomUUID(),audio:'AQIDBA=='})).statusCode,415);
   const checks={401:'voice_authentication_failed',403:'voice_permission_denied',404:'voice_id_invalid',429:'voice_rate_limited',502:'voice_upstream_failed'};
   for(const code of [401,403,404,429,502]){
@@ -79,7 +100,8 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   assert.equal((await invoke('POST','/tts',speak())).json().error,'voice_invalid_audio');
   replyType='audio/mpeg';
   switchTo=c.id;
-  assert.equal((await ok('POST','/tts',speak())).revision,before.revision);
+  const beforeSwitch=repo.voice.read().revision;
+  assert.equal((await ok('POST','/tts',speak())).revision,beforeSwitch);
   assert.equal(repo.voice.read().active.tts,c.id);
   assert.equal((await invoke('POST','/tts',speak())).json().error,'voice_id_required');
   assert.equal((await invoke('POST','/tts',speak({expectedRevision:before.revision}))).json().error,'voice_config_changed');
@@ -97,8 +119,10 @@ test('voice timeout aborts the transport and does not retry',async t=>{
   repo.voice.activate(id,1);
   const bootstrap='voice_timeout_session_fixture_12345',origin='http://127.0.0.1:8765';
   let calls=0,aborted=false;
+  let stallBody=false;
   const app=createCore({port:8765,bootstrap,repository:repo,voiceTimeout:30,transport:async(_url,{signal})=>{
     calls++;
+    if(stallBody)return new Response(new ReadableStream(),{headers:{'Content-Type':'audio/mpeg'}});
     return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>{
       aborted=true;reject(signal.reason);
     },{once:true}));
@@ -114,4 +138,13 @@ test('voice timeout aborts the transport and does not retry',async t=>{
   assert.equal(response.json().detail.calls,1);
   assert.equal(calls,1);
   assert.equal(aborted,true);
+  stallBody=true;
+  const stalled=await app.inject({method:'POST',url:'/api/v1/b2/voice/tts',
+    headers:{host,origin,cookie:session.headers['set-cookie'].split(';')[0],'x-snow-csrf':session.json().csrf},
+    payload:{attemptId:randomUUID(),text:'测试音频接收超时'}});
+  assert.equal(stalled.statusCode,504);
+  assert.equal(stalled.json().error,'voice_upstream_body_timeout');
+  assert.equal(stalled.json().detail.upstreamStatus,200);
+  assert.equal(stalled.json().detail.calls,1);
+  assert.equal(calls,2);
 });

@@ -69,20 +69,30 @@ const completion = z.object({choices:z.array(z.object({
 
 export async function callModel({url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn}: {
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
-  onHeaders: (status: number) => void; onProgress: (delta: string) => void;
+  onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
   messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
   onUsage?: (value:Usage) => void;
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
 }) {
   // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
   const send = transport ?? httpsTransport(new EndpointPolicy());
-  const body = Buffer.from(JSON.stringify(protocol!=='openai-compatible'?nativeBody(protocol,model,messages??[{role:'user',content:'Reply with OK.'}],{...parameters,...nativeParameters},stream,nativeFeatures):{temperature:parameters?.temperature,top_p:parameters?.top_p,
+  const turns=messages??[{role:'user' as const,content:'Reply with OK.'}];
+  let messageIndex=0;
+  const openAIMessages=protocol==='openai-compatible'&&nativeFeatures?.images?.length?turns.map(message=>{
+    if(message.role==='system')return message;
+    const associated=nativeFeatures.images!.filter(image=>image.messageIndex===messageIndex++);
+    return associated.length?{role:message.role,content:[{type:'text',text:message.content},...associated.map(image=>({
+      type:'image_url',image_url:{url:'data:'+image.mimeType+';base64,'+image.base64}
+    }))]}:message;
+  }):turns;
+  const body = Buffer.from(JSON.stringify(protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{temperature:parameters?.temperature,top_p:parameters?.top_p,
     frequency_penalty:parameters?.frequency_penalty,presence_penalty:parameters?.presence_penalty,max_tokens:parameters?.max_tokens,
-    model, messages:messages??[{role:'user',content:'Reply with OK.'}],stream}));
+    model, messages:openAIMessages,stream}));
   const response = await send(url,{method:'POST',headers:{
     ...(protocol==='openai-compatible'?{Authorization:'Bearer '+key}:nativeHeaders(protocol,key)),'Content-Type':'application/json','Content-Length':String(body.length)
   },body,signal});
-  onHeaders(response.status);
+  try { await onHeaders(response.status); }
+  catch(error){void response.body?.cancel().catch(()=>{});throw error;}
   if (!response.ok) {
     let code = response.status>=300&&response.status<400?'provider_redirect':failureCodes[response.status]??'upstream_failed';
     let message: string|undefined;
@@ -104,16 +114,21 @@ export async function callModel({url, model, key, stream, signal, transport, onH
 
   let reply = '';
   if(protocol!=='openai-compatible'){
+    const deltas:string[]=[];
     const reader=nativeResponse(protocol,stream,delta=>{
       reply+=delta;
-      if(stream)onProgress(delta);
+      if(stream)deltas.push(delta);
     },onUsage);
     if(stream){
       if(!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')){
         void response.body?.cancel().catch(()=>{});
         throw new DirectFailure('upstream_expected_sse');
       }
-      await readNativeStream(response,signal,reader.frame,reader.complete,protocol==='anthropic-native');
+      await readNativeStream(response,signal,async frame=>{
+        reader.frame(frame);
+        for(const delta of deltas)await onProgress(delta);
+        deltas.length=0;
+      },reader.complete,protocol==='anthropic-native');
     }else{
       reader.frame(await payload(response,signal) as Parameters<typeof reader.frame>[0]);
       if(!reader.complete())throw new DirectFailure('invalid_upstream_reply');
@@ -133,7 +148,7 @@ export async function callModel({url, model, key, stream, signal, transport, onH
     let done = false;
     for await (const event of parseOpenAIStream(response,signal)) {
       if ('done' in event) done = true;
-      if ('delta' in event) { reply += event.delta; onProgress(event.delta); }
+      if ('delta' in event) { reply += event.delta; await onProgress(event.delta); }
       if ('usage' in event) onUsage?.(event.usage);
     }
     if (!done) throw new DirectFailure('upstream_stream_incomplete');

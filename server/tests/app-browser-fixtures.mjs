@@ -86,15 +86,58 @@ globalThis.sceneFixtures={
   },
   async openCall(){
     navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[{stop(){}}]});
+    globalThis.AudioContext=class {
+      createAnalyser(){
+        let sampled=false;
+        return {fftSize:32,getFloatTimeDomainData(samples){samples.fill(sampled?0:0.2);sampled=true;}};
+      }
+      createMediaStreamSource(){return {connect(){}};}
+      async resume(){}
+      async close(){}
+    };
     globalThis.MediaRecorder=class {
       start(){this.state='recording';}
+      pause(){this.state='paused';}
+      resume(){this.state='recording';}
       stop(){
         this.state='inactive';
         this.ondataavailable({data:new Blob([Uint8Array.of(26,69,223,163,1,2,3)],{type:'audio/webm'})});
         this.onstop();
       }
     };
-    await openVoiceCall(state.roles.find(role=>role.id==='alpha'));
+    go('chat','alpha');
+  },
+  callTiming(){
+    const delays=globalThis.testSpeechDelays=[];
+    const original=globalThis.setTimeout;
+    globalThis.setTimeout=(fn,delay,...args)=>{
+      if(delay>=599000&&delay<=2400000){delays.push(delay);delay=300;}
+      return original(fn,delay,...args);
+    };
+  },
+  setCallBackdrop(theme){state.settings.background=theme;},
+  async modelOutputArchive(){
+    const snapshot=await SnowPhoneSnapshot.capture(legacyStore,'fixture');
+    return JSON.parse(snapshot.payload).modelOutputs;
+  },
+  async habitWakeup(){
+    const before=state.messages.length;
+    state.settings.toggle0=false;
+    state.settings.interval=1;
+    lastHabitActivity=Date.now();
+    recordHabit('habit-water',1);
+    recordHabit('habit-water',2);
+    recordHabit('habit-meals',1);
+    recordHabit('habit-steps',4321);
+    await flushHabitWakeup(Date.now()+120000);
+    const whileOff=state.messages.length-before;
+    state.settings.toggle0=true;
+    await flushHabitWakeup(Date.now());
+    const beforeDue=state.messages.length-before;
+    await flushHabitWakeup(Date.now()+120000);
+    await flushHabitWakeup(Date.now()+120000);
+    state.settings.toggle0=false;
+    return [whileOff,beforeDue,...state.messages.slice(before).map(message=>message.text)];
   },
   async connectionStatuses(){
     const char=state.roles.find(role=>role.id==='alpha');

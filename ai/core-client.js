@@ -10,12 +10,9 @@
     if(detail?.revision!==undefined)error.detail=detail;
     return error;
   }
-  async function request(path, {method='GET', body, signal, token}={}) {
+  async function send(path, {method='GET', body, signal, token}={}) {
     if (!localPage()&&!(location.protocol==='https:'&&location.hostname.endsWith('.ts.net'))) {
       throw new Error('model_local_page_required');
-    }
-    if (method !== 'GET' && !token && !csrf) {
-      csrf = (await (await request('/session',{signal})).json()).csrf;
     }
     const headers = {};
     if (csrf) headers['X-Snow-CSRF'] = csrf;
@@ -38,8 +35,37 @@
     }
     return response;
   }
-  async function stream(path, body, signal, onEvent) {
-    const response = await request(path,{method:'POST',body,signal});
+  async function openSession(original){
+    openingSettings??=fetch(prefix+'/settings-session',{
+      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Nellie-Settings':'1'}
+    }).then(async response=>{
+      if(!response.ok)throw original;
+      csrf=(await response.json()).csrf;
+    }).finally(()=>{openingSettings=undefined;});
+    return openingSettings;
+  }
+  async function request(path,options={}){
+    const {method='GET',signal,token,autoConnect=true}=options;
+    if(path==='/session'||token)return send(path,options);
+    if(method!=='GET'&&!csrf){
+      try{csrf=(await (await send('/session',{signal})).json()).csrf;}
+      catch(error){
+        if(!autoConnect||error.message!=='session_required')throw error;
+        await openSession(error);
+      }
+    }
+    signal?.throwIfAborted();
+    try{return await send(path,options);}
+    catch(error){
+      // Both codes are issued by the local access guard before any provider call.
+      if(!autoConnect||!['session_required','csrf_invalid'].includes(error.message))throw error;
+      await openSession(error);
+      signal?.throwIfAborted();
+      return send(path,options);
+    }
+  }
+  async function stream(path, body, signal, onEvent,autoConnect) {
+    const response = await request(path,{method:'POST',body,signal,autoConnect});
     const reader = response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
     let buffer = '';
     try {
@@ -66,31 +92,15 @@
 
   globalThis.NellieModelClient = {
     async modelSettings(path,options){
-      try{return await (await request(path,options)).json();}
-      catch(error){
-        if(error.message!=='session_required'||(options?.method??'GET')!=='GET')throw error;
-        openingSettings??=fetch(prefix+'/settings-session',{
-          method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Nellie-Settings':'1'}
-        }).then(async response=>{
-          if(!response.ok)throw error;
-          csrf=(await response.json()).csrf;
-        }).finally(()=>{openingSettings=undefined;});
-        await openingSettings;
-        return (await request(path,options)).json();
-      }
+      return (await request(path,options)).json();
     },
     async connectCore(token){
       const session=await (await request('/session',{method:'POST',token})).json();
       csrf=session.csrf;
     },
-    async language(path,body,signal,onEvent){
-      try{
-        if(body.stream)return await stream(path,body,signal,onEvent);
-        return await (await request(path,{signal,method:'POST',body})).json();
-      }catch(error){
-        if(error.message==='session_required')throw new Error('请先用配置目录 session-links.txt 的完整链接打开本机模型设置。');
-        throw error;
-      }
+    async language(path,body,signal,onEvent,autoConnect=true){
+      if(body.stream)return await stream(path,body,signal,onEvent,autoConnect);
+      return (await request(path,{signal,method:'POST',body,autoConnect})).json();
     },
     async privateChat(body,signal,onEvent){
       return this.language('/private-chat',{...body,stream:true},signal,onEvent);

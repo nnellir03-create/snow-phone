@@ -1,4 +1,5 @@
 import {registerVoice} from './voice.ts';
+import {registerImage} from './image.ts';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
 import type {IncomingMessage, ServerResponse} from 'node:http';
@@ -13,8 +14,8 @@ const legacyFile=new URL('../../../nellie-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({tailnet,timeouts,voiceTimeout,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
-  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number
+export function createCore({tailnet,timeouts,voiceTimeout,imageTimeout,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number
 }){
   const {handleLegacyRequest}=require(fileURLToPath(legacyFile)) as {
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
@@ -26,6 +27,7 @@ export function createCore({tailnet,timeouts,voiceTimeout,...options}:Omit<Param
     app.get('/nellie',(_req,reply)=>reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8')
       .send(readFileSync(phoneFile)));
     registerVoice(app,access,options.repository.voice,options.transport,options.approveAddress,voiceTimeout);
+    registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts);
   },serverFactory(handler){
     return createServer((req,res)=>{

@@ -67,6 +67,8 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
     store.replaceRaw(raw);
     await store.books('readwrite', shelf => {
       shelf.put({id:'book-1', title:'合成书籍', format:'txt', text:'合成正文', progress:0, discussion:[]});
+      shelf.put({id:'model-output:private-chat:2026-12-09:fixture',recordType:'model-output',feature:'private-chat',
+        day:'2026-12-09',createdAt:'2026-12-09T00:00:00.000Z',kind:'text',output:'合成模型归档'});
       return shelf.put({id:'progress:book-1', readingState:{anchor:2, progress:0.5, finished:undefined, discussion:[]}});
     });
   }, raw);
@@ -93,11 +95,12 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
     await page.goto(url + '?maintenance=1');
     const result = await page.evaluate(async () => {
       const store = SnowPhoneLegacyStore.createStore();
-      const [book, progress] = await store.books('readonly', shelf => shelf.getAll());
+      const records=await store.books('readonly', shelf => shelf.getAll());
+      const book=records.find(row=>row.id==='book-1'),progress=records.find(row=>row.id==='progress:book-1');
       return {raw:store.readRaw(), title:book.title, anchor:progress.readingState.anchor,
-        hasFinished:Object.hasOwn(progress.readingState, 'finished')};
+        hasFinished:Object.hasOwn(progress.readingState, 'finished'),archive:records.find(row=>row.recordType==='model-output')?.output};
     });
-    assert.deepEqual(result, {raw, title:'合成书籍', anchor:2, hasFinished:true});
+    assert.deepEqual(result, {raw, title:'合成书籍', anchor:2, hasFinished:true,archive:'合成模型归档'});
   }
   await verifyState(localhost);
 

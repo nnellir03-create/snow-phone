@@ -54,11 +54,14 @@ test('backup validates checksum and preserves original serialization and legacy 
   const records = [{id: 'a', cover: '', text: '读📖'}, {
     id: 'progress:a', readingState: {anchor: 3, finished: undefined, discussion: []}
   }];
-  const store = {readRaw: () => raw, books: async () => records};
+  const archived={id:'model-output:voice-call-text:2026-12-09:fixture',recordType:'model-output',feature:'voice-call-text',
+    day:'2026-12-09',createdAt:'2026-12-09T03:00:00.000Z',kind:'text',output:'合成通话回复'};
+  const store = {readRaw: () => raw, books: async () => [records[0],archived,records[1]]};
   const backup = await snapshot.capture(store, 'synthetic');
   const verified = await snapshot.verify(JSON.parse(JSON.stringify(backup)));
   assert.equal(verified.raw, raw);
-  assert.deepEqual(verified.records, records);
+  assert.deepEqual(JSON.parse(backup.payload).modelOutputs['voice-call-text']['2026-12-09'],[archived]);
+  assert.deepEqual(verified.records,[records[0],archived,records[1]]);
   await assert.rejects(snapshot.verify({...backup, payload: backup.payload + ' '}), /SHA-256/);
   let calls = 0;
   await assert.rejects(snapshot.capture({...store, readRaw: () => String(++calls)}, 'synthetic'), /changed/);

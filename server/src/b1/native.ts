@@ -142,7 +142,7 @@ export function nativeResponse(protocol:Native,stream:boolean,onText:(text:strin
   return {frame, complete:()=>done, toolTurn:()=>assistant.some(part=>part?.functionCall||part?.type==='tool_use')?assistant:undefined};
 }
 
-export async function readNativeStream(response:Response, signal:AbortSignal, frame:(data:Frame)=>void, complete:()=>boolean, stopAtTerminal:boolean){
+export async function readNativeStream(response:Response, signal:AbortSignal, frame:(data:Frame)=>void|Promise<void>, complete:()=>boolean, stopAtTerminal:boolean){
   if(!response.body)return fail(502,'provider_stream_incomplete');
   const reader=response.body.getReader();
   const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -159,7 +159,7 @@ export async function readNativeStream(response:Response, signal:AbortSignal, fr
         const line=buffer.slice(0,i).replace(/\r$/,'');
         buffer=buffer.slice(i+1);
         if(line.startsWith('data:'))data.push(line.slice(5).trimStart());
-        if(!line&&data.length){frame(JSON.parse(data.join('\n')));data=[];}
+        if(!line&&data.length){await frame(JSON.parse(data.join('\n')));data=[];}
       }
     }
     if(!complete())return fail(502,'provider_stream_incomplete');

@@ -1,3 +1,4 @@
+import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
@@ -15,9 +16,16 @@ const submission=z.strictObject({...identity,input:textInput,stream:z.boolean(),
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory
 })});
 const bubble=z.string().trim().min(1).max(16000);
-const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default('')});
+const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),
+  media:z.unknown().optional()});
+const bubbleIndex=z.number().int().min(0).max(99);
+const mediaAction=z.discriminatedUnion('kind',[
+  z.strictObject({kind:z.literal('voice'),bubbleIndex}),
+  z.strictObject({kind:z.literal('image'),bubbleIndex,description:z.string().trim().min(1).max(1600)})
+]);
 const builder=new ContextBuilder();
 const scenes=new LanguageScenes();
+const frame=(event:string,value:unknown)=>'event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n';
 
 function trailingKeyPrefix(text:string,key:string){
   let length=Math.min(text.length,key.length-1);
@@ -41,6 +49,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
     const built=builder.build(name,scene,body.input,{input:24000,settings:body.context});
+    const avatar=body.input.userAvatar;
+    if(avatar){
+      const bytes=Buffer.from(avatar,'base64');
+      if(bytes.length<16||bytes.toString('base64')!==avatar||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
+         bytes.at(-2)!==255||bytes.at(-1)!==217)return fail(415,'invalid_user_avatar');
+    }
+    const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
     const url=target(snapshot.base,snapshot.protocol,snapshot.model,body.stream), started=performance.now();
     const detail={requestId:req.id,scene:name,turnId:body.turnId,attemptId:body.attemptId,revision:snapshot.revision,mock:false,
       protocol:snapshot.protocol,model:redact(snapshot.model,snapshot.key),target:displayEndpoint(url,snapshot.key),estimatedInput:built.tokens};
@@ -57,8 +72,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     };
     const closed=()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('request_cancelled',409));};
     reply.raw.on('close',closed);
-    const emit=(event:string,value:unknown)=>{
-      if(!controller.signal.aborted&&!reply.raw.destroyed)reply.raw.write('event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n');
+    const emit=async(event:string,value:unknown)=>{
+      controller.signal.throwIfAborted();
+      if(reply.raw.destroyed)throw new DirectFailure('request_cancelled',409);
+      if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
     };
     let upstreamStatus:number|undefined, actualUsage:Usage|undefined, pending='';
     const diagnostics=()=>({...detail,upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
@@ -67,22 +84,23 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
       const output=await abortable(callModel({url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},model:snapshot.model,key:snapshot.key,stream:body.stream,
-        messages:built.messages,signal:controller.signal,transport,onUsage(value){actualUsage=value;progress();},
+        messages:built.messages,nativeFeatures:avatar?{images:[{messageIndex,mimeType:'image/jpeg',base64:avatar}]}:undefined,
+        signal:controller.signal,transport,onUsage(value){actualUsage=value;progress();},
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget},
-        onHeaders(status){
+        async onHeaders(status){
           upstreamStatus=status;
           progress();
           if(body.stream&&status>=200&&status<300){
             reply.hijack();
             reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-            emit('start',detail);
+            await emit('start',detail);
           }
-        },onProgress(delta){
+        },async onProgress(delta){
           progress();
           // Retain a possible partial Key across chunk boundaries before forwarding text.
           pending=redact(pending+delta,snapshot.key);
           const end=pending.length-trailingKeyPrefix(pending,snapshot.key);
-          if(end){emit('delta',{text:pending.slice(0,end)});pending=pending.slice(end);}
+          if(end){await emit('delta',{text:pending.slice(0,end)});pending=pending.slice(end);}
         }}),controller.signal);
       controller.signal.throwIfAborted();
       const normalized=scenes.validateOutput(scene,output,body.input.app,false)??output;
@@ -91,18 +109,21 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         let parsed;
         try{parsed=replySchema.parse(JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')));}
         catch{return fail(502,'invalid_structured_output');}
-        result={...result,reply:{bubbles:(Array.isArray(parsed.reply)?parsed.reply:[parsed.reply])
-          .slice(0,body.context.maxReplies??3),reaction:parsed.reaction}};
+        const bubbles=(Array.isArray(parsed.reply)?parsed.reply:[parsed.reply]).slice(0,body.context.maxReplies??3);
+        const media=mediaAction.safeParse(parsed.media);
+        const allowed=body.input.app?.media?.split(',')??[];
+        result={...result,reply:{bubbles,reaction:parsed.reaction,
+          media:media.success&&media.data.bubbleIndex<bubbles.length&&allowed.includes(media.data.kind)?media.data:undefined}};
       }else result={...result,text:normalized};
       if(!body.stream)return result;
-      if(pending)emit('delta',{text:pending});
-      emit('done',result);reply.raw.end();return;
+      if(pending)await emit('delta',{text:pending});
+      reply.raw.end(frame('done',result));return;
     }catch(error){
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
       const result={...diagnostics(),code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});
-      if(!reply.raw.destroyed)reply.raw.end('event: error\ndata: '+JSON.stringify(result)+'\n\n');
+      if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
       return;
     }finally{
       clearTimeout(timer);clearTimeout(idle);reply.raw.off('close',closed);running--;

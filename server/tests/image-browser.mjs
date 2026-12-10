@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {createServer} from 'node:net';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {chromium} from 'playwright';
+import {createCore} from '../dist/core/app.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+
+const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aaksAAAAASUVORK5CYII=';
+const fixtures=`
+globalThis.imageFixtures={
+  async chatMedia(text,voice,image){
+    const char=state.roles[0];
+    roleId=char.id;
+    openPage('chat');
+    state.settings.charAutoVoice=voice;
+    state.settings.charAutoImage=image;
+    const message={role:char.id,author:'user',text,turnId:uuid(),createdAt:Date.now()};
+    state.messages.push(message);
+    await replyToPrivateMessage(message);
+    const replies=state.messages.filter(item=>item.author==='char'&&item.turnId===message.turnId);
+    return replies.map(item=>({text:item.text,media:item.charMedia,photo:Boolean(pic(item.photo)),voice:Boolean(item.generatedVoice)}));
+  },
+  async run(){
+    const char=state.roles[0];
+    const message={id:uuid(),role:char.id,author:'char',text:'合成聊天原文',createdAt:Date.now()};
+    state.messages.push(message);
+    messageMenu(message);
+    document.querySelector('dialog [data-message=image]').click();
+    for(let i=0;i<100&&!message.photo;i++)await new Promise(resolve=>setTimeout(resolve,20));
+    const garden={count:1,charNote:'合成批注'};
+    await generateGardenEntry(char,'lemon',garden);
+    inspected.role=char.id;
+    state.inspectedPhones??={};
+    state.inspectedPhones[char.id]={content:{photos:[{title:'合成照片',prompt:'保留照片描述'}]}};
+    const photo=phoneSnapshot(char).content.photos[0];
+    await inspectPhoneAction({dataset:{phone:'image',index:'0'}});
+    await shopGenerateImage({id:'fixture-product',title:'合成商品',description:'保留商品资料'});
+    forumPreferences().images=true;
+    const random=Math.random;
+    Math.random=()=>0;
+    try{await generateForumPosts();}finally{Math.random=random;}
+    const forum=forumData().posts.find(post=>post.text==='合成论坛帖子');
+    const moment={id:uuid(),text:'合成朋友圈文字',author:char.id,comments:[],createdAt:Date.now()};
+    state.posts.push(moment);
+    await addMomentImage(moment);
+    return [message.photo,garden.image,inspected.images.get(phoneImageKey(char.id,photo)),shopData().images['fixture-product'],forum?.image,moment.photo]
+      .map(image=>Boolean(pic(image)));
+  },
+  enableMoments(){openPage('feed');},
+  openShop(){
+    const character=shopRole();
+    state.messages.push({role:character.id,author:'user',text:'想买一只绿色杯子',createdAt:Date.now()});
+    go('购物');
+  },
+  openPeek(){
+    const image=document.createElement('canvas');
+    image.width=image.height=4;
+    state.user={name:'合成用户名字',avatar:image.toDataURL('image/png'),persona:'保留原始用户设定'};
+    const char=state.roles[0];
+    char.prompt='保留角色人设正文';
+    go('查手机');
+    inspected.role=char.id;inspected.section='home';render();
+  },
+  moments(){return state.posts.filter(post=>post.text==='合成自动配图').map(post=>Boolean(pic(post.photo)));},
+  savedMedia(){return state.messages.filter(message=>message.charMedia).map(message=>message.charMedia.status);},
+  disableMomentImages(){state.settings.momentsImages=false;}
+};
+`;
+
+test('image settings, visual compatibility and all apps use the active image model', {timeout:45000},async t=>{
+  const listener=createServer().listen(0,'127.0.0.1');
+  await new Promise(resolve=>listener.once('listening',resolve));
+  const {port}=listener.address();
+  await new Promise(resolve=>listener.close(resolve));
+  const origin='http://127.0.0.1:'+port,repository=new ConfigRepository(':memory:');
+  process.env.NELLIE_MUSIC_PORT=String(port);
+  const base='https://language.example.test/v1/';
+  repository.approve(base,0);
+  const language=repository.save({label:'Synthetic language',base,key:'synthetic-text-key',model:'text-model',protocol:'openai-compatible',parameters:{}},1);
+  repository.activate(language,2);
+  const speech=repository.voice.save({revision:0,label:'Synthetic speech',base:'https://speech.example.test/v1/',key:'synthetic-voice-key',
+    model:'voice-model',protocol:'elevenlabs-native',capability:'tts',voiceId:'fixture-voice',parameters:{}});
+  repository.voice.activate(speech,1);
+  const calls=[],languageCalls=[],voiceCalls=[];
+  let failImage=false,holdPreview;
+  const app=createCore({port,bootstrap:'synthetic_image_browser_access_1234',repository,approveAddress:async()=>{},
+    transport:async(url,request)=>{
+      if(request.method==='GET')return Response.json({data:[{id:'fixture-image-a'}]});
+      const body=JSON.parse(Buffer.from(request.body).toString());
+      if(url.hostname==='speech.example.test'){
+        voiceCalls.push({body,path:url.pathname,key:request.headers['xi-api-key']});
+        return new Response(Uint8Array.of(255,251,144,100),{headers:{'Content-Type':'audio/mpeg'}});
+      }
+      if(url.pathname.endsWith('/images/generations')){
+        calls.push({url:url.href,body,key:request.headers.Authorization,revision:repository.image.snapshot().revision});
+        if(holdPreview)return holdPreview(request.signal);
+        return failImage?Response.json({error:{code:'content_policy_violation'}},{status:400}):Response.json({data:[{b64_json:png}]});
+      }
+      languageCalls.push(body);
+      const last=body.messages.at(-1).content;
+      const current=typeof last==='string'?last:last.find(part=>part.type==='text')?.text??'';
+      if(body.stream&&current.startsWith('multimodal fixture ')){
+        const kind=current.endsWith('voice')?'voice':'image';
+        const media=kind==='voice'?{kind,bubbleIndex:1}:{kind,bubbleIndex:1,description:'Original green cup on a table'};
+        const event=JSON.stringify({choices:[{delta:{content:JSON.stringify({reply:['First bubble','Second bubble'],media})}}]});
+        return new Response('data: '+event+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+      }
+      const instruction=body.messages[0].content;
+      const content=instruction.includes('fictional people')?JSON.stringify([{name:'Fixture',handle:'fixture',bio:'',text:'合成论坛帖子',comments:[]}]):
+        instruction.includes('fictional shopping items')?JSON.stringify([{title:'合成购物模型商品',description:'绿色杯子',price:12,category:'其他'}]):
+        instruction.includes('current user comment')?'合成角色回复':
+        instruction.includes('refreshScope')?JSON.stringify({
+          photos:[{title:'合成相册照片',caption:'合成相册文案',prompt:'一只绿色杯子'}],
+          posts:[{caption:'合成短视频文案',imagePrompt:'小书店封面'}],
+          books:[{title:'合成角色书名',author:'合成作者',annotation:'合成角色批注',progress:25}]
+        }):
+        JSON.stringify({text:'合成自动配图',imageDescription:'保留模型提供的原始画面描述'});
+      return Response.json({choices:[{message:{content}}]});
+    }});
+  await app.listen({host:'127.0.0.1',port});
+  t.after(async()=>{app.server.closeAllConnections();await app.close();});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:440,height:860},deviceScaleFactor:1});
+  context.setDefaultTimeout(6000);
+  await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
+  const page=await context.newPage();
+  const shots=process.env.NELLIE_IMAGE_SHOTS,baseline=process.env.NELLIE_IMAGE_BASELINE;
+  if(shots)mkdirSync(shots,{recursive:true});
+  let old=false;
+  await page.route(origin+'/',async route=>{
+    const response=await route.fetch(),html=old?readFileSync(baseline,'utf8'):await response.text();
+    const marker=/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/;
+    assert.match(html,marker);
+    await route.fulfill({response,body:old?html:html.replace(marker,match=>fixtures+match)});
+  });
+  async function settings(name){
+    await page.goto(origin);
+    await page.locator('#dock [data-go=settings]').click();
+    await page.locator('[data-go='+name+']').click();
+  }
+  const shot=async(name)=>{
+    const buffer=await page.screenshot({animations:'disabled'});
+    if(shots)writeFileSync(join(shots,name+'.png'),buffer);
+    return createHash('sha256').update(buffer).digest('hex');
+  };
+  for(const [name,label] of [['textModel','Synthetic language'],['voiceModel','Synthetic speech'],['imageModel',null]]){
+    if(!baseline)break;
+    const ready=()=>label?page.getByText(label,{exact:true}).waitFor():page.locator('[data-image-model=new]').waitFor();
+    old=true;await settings(name);await ready();
+    const before=await shot(name+'-before');
+    old=false;await settings(name);await ready();
+    assert.equal(await shot(name+'-after'),before);
+  }
+  await settings('imageModel');
+  const form=page.locator('#imageModelForm');
+  for(const [label,host,model] of [['Image A','first','fixture-image-a'],['Image B','second','fixture-image-b']]){
+    await page.locator('[data-image-model=new]').click();
+    assert.equal(await form.locator('.model-save button').count(),1);
+    if(label==='Image A'&&shots)await shot('image-new');
+    await form.locator('[name=label]').fill(label);
+    await form.locator('[name=base]').fill('https://'+host+'.example.test/custom/v1');
+    await form.locator('[name=key]').fill('synthetic-image-'+host);
+    if(label==='Image A'){
+      await form.locator('[data-image-model=list]').click();
+      await form.getByText('已拉取 1 个模型。').waitFor();
+      assert.equal(await form.locator('[name=model]').inputValue(),model);
+    }else await form.locator('[name=model]').fill(model);
+    await form.locator('[type=submit]').click();
+    await page.getByText(label,{exact:true}).waitFor();
+  }
+  const cards=['Image A','Image B'].map(label=>page.locator('[data-model-row]').filter({hasText:label}));
+  for(const [index,card] of cards.entries()){
+    await card.locator('[data-image-model=activate]').click();
+    await card.locator('.model-current').waitFor();
+    if(index===0&&shots)await shot('image-list');
+    await card.locator('[data-image-model=edit]').click();
+    assert.equal(await form.locator('[name=key]').inputValue(),'');
+    if(index===0){
+      if(shots)await shot('image-edit');
+      await form.locator('[data-image-model=preview]').click();
+      await form.locator('[data-image-preview] img').waitFor();
+      assert.match(await form.locator('[data-image-diagnostics] pre').textContent(),/"calls": 1/);
+      let started,stopped;
+      const ready=new Promise(resolve=>{started=resolve;});
+      const cancelled=new Promise(resolve=>{stopped=resolve;});
+      holdPreview=signal=>new Promise((_resolve,reject)=>{
+        signal.addEventListener('abort',()=>{stopped();reject(signal.reason);},{once:true});
+        started();
+      });
+      await form.locator('[data-image-model=preview]').click();
+      await ready;
+      await form.locator('[data-image-model=cancel]').click();
+      await cancelled;
+      await form.getByText('已取消生成。',{exact:true}).waitFor();
+      assert.equal(await form.locator('[data-image-preview] img').count(),0);
+      holdPreview=undefined;
+    }
+    await page.locator('#view [data-action=back]').click();
+    const initial=calls.length;
+    assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.run()),Array(6).fill(true));
+    const batch=calls.slice(initial);
+    assert.equal(batch.length,6);
+    const host=index===0?'first':'second',model=index===0?'fixture-image-a':'fixture-image-b';
+    assert.ok(batch.every(item=>item.url==='https://'+host+'.example.test/custom/v1/images/generations'&&
+      item.body.model===model&&item.key==='Bearer synthetic-image-'+host&&item.body.n===1&&item.revision===3+index));
+  }
+  await page.evaluate(()=>globalThis.imageFixtures.openShop());
+  const beforeShop=calls.length;
+  await page.locator('[data-shop=recommend]').click();
+  await page.locator('img[alt="合成购物模型商品"]').waitFor();
+  assert.equal(calls.length,beforeShop+1);
+  assert.match(calls.at(-1).body.prompt,/绿色杯子/);
+  await page.evaluate(()=>globalThis.imageFixtures.enableMoments());
+  for(const removed of ['[data-moment-model]','[data-moment-image]','[data-setting=momentAutoImage]']){
+    assert.equal(await page.locator(removed).count(),0);
+  }
+  const momentRequests=()=>languageCalls.filter(call=>call.messages[0].content.includes('imageDescription')).length;
+  const before=momentRequests();
+  await page.locator('[data-action=refreshMoments]').click();
+  await page.waitForFunction(()=>globalThis.imageFixtures.moments().includes(true));
+  assert.equal(momentRequests(),before+1);
+  assert.match(calls.at(-1).body.prompt,/保留模型提供的原始画面描述/);
+  const illustrated=page.locator('.moments-post').filter({hasText:'合成自动配图'}).first();
+  await illustrated.locator('.moment-icon[data-comment-open]').click();
+  await illustrated.locator('[name=comment]').fill('合成评论原文');
+  if(shots)await shot('moments-composer');
+  await illustrated.locator('[type=submit]').click();
+  await illustrated.getByText(/合成角色回复/).waitFor();
+  assert.ok(languageCalls.some(call=>call.messages.at(-1).content==='合成评论原文'));
+  await illustrated.locator('[data-like]').click();
+  await illustrated.locator('.moment-likes').waitFor();
+  if(shots)await shot('moments-comments');
+  failImage=true;
+  await page.locator('[data-action=refreshMoments]').click();
+  await page.getByText(/文字动态已保存/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.moments()),[true,false]);
+  const post=page.locator('.moments-post').filter({hasText:'合成自动配图'}).first();
+  const copy=post.locator('.post-copy');
+  await copy.scrollIntoViewIfNeeded();
+  const rect=await copy.boundingBox();
+  await page.mouse.move(rect.x+5,rect.y+5);await page.mouse.down();
+  await page.locator('.post-context').waitFor();
+  await page.mouse.up();
+  await page.locator('.post-context button[value=delete]').click();
+  await page.waitForFunction(()=>globalThis.imageFixtures.moments().length===1);
+  failImage=false;
+  await page.evaluate(()=>globalThis.imageFixtures.disableMomentImages());
+  const beforePlain={language:momentRequests(),image:calls.length};
+  await page.locator('[data-action=refreshMoments]').click();
+  await page.waitForFunction(()=>globalThis.imageFixtures.moments().length===2);
+  assert.equal(momentRequests(),beforePlain.language+1);
+  assert.equal(calls.length,beforePlain.image);
+  await page.evaluate(()=>globalThis.imageFixtures.openPeek());
+  await page.locator('[data-phone=photos]').click();
+  const beforePeek=calls.length;
+  await page.locator('[data-phone=sync]').click();
+  await page.getByText('合成相册文案',{exact:true}).waitFor();
+  await page.locator('img[alt="合成相册照片"]').waitFor();
+  assert.equal(calls.length,beforePeek+1);
+  await page.locator('[data-phone=back]').click();
+  await page.locator('[data-phone=feed]').click();
+  await page.locator('[data-phone=sync]').click();
+  await page.getByText('合成短视频文案',{exact:true}).waitFor();
+  await page.locator('img[alt="短视频封面"]').waitFor();
+  assert.equal(calls.length,beforePeek+2);
+  await page.locator('[data-phone=back]').click();
+  await page.locator('[data-phone=books]').click();
+  await page.locator('[data-phone=sync]').click();
+  await page.getByText('合成角色书名',{exact:true}).waitFor();
+  await page.locator('[data-phone=sync]:enabled').waitFor();
+  await page.locator('.inspect-book details summary').first().click();
+  await page.locator('.inspect-book .book-note p').filter({hasText:'合成角色批注'}).waitFor();
+  assert.equal(calls.length,beforePeek+2);
+  const peekRequest=languageCalls.findLast(call=>call.messages[0].content.includes('refreshScope'));
+  const serialized=JSON.stringify(peekRequest);
+  for(const original of ['合成用户名字','保留原始用户设定','保留角色人设正文'])assert.ok(serialized.includes(original));
+  assert.match(peekRequest.messages.at(-1).content[1].image_url.url,/^data:image\/jpeg;base64,/);
+  assert.ok(calls.slice(beforePeek).every(call=>!JSON.stringify(call.body).includes('data:image')));
+  const chat=({kind,voice,image})=>page.evaluate(({kind,voice,image})=>
+    globalThis.imageFixtures.chatMedia('multimodal fixture '+kind,voice,image),{kind,voice,image});
+  const beforeChat={language:languageCalls.length,image:calls.length,voice:voiceCalls.length};
+  const disabled=await chat({kind:'image',voice:false,image:false});
+  assert.deepEqual(disabled.map(row=>row.text),['First bubble','Second bubble']);
+  assert.ok(disabled.every(row=>!row.media));
+  const autoVoice=await chat({kind:'voice',voice:true,image:false});
+  assert.equal(autoVoice[1].media.status,'done');
+  assert.equal(autoVoice[1].voice,true);
+  assert.equal(voiceCalls.at(-1).body.text,'Second bubble');
+  assert.equal(voiceCalls.at(-1).path,'/v1/text-to-speech/fixture-voice');
+  const autoImage=await chat({kind:'image',voice:false,image:true});
+  assert.equal(autoImage[1].media.status,'done');
+  assert.equal(autoImage[1].photo,true);
+  assert.match(calls.at(-1).body.prompt,/Original green cup/);
+  failImage=true;
+  const failed=await chat({kind:'image',voice:false,image:true});
+  failImage=false;
+  assert.equal(failed[1].media.status,'failed');
+  assert.equal(failed[1].text,'Second bubble');
+  assert.equal(failed[1].photo,false);
+  assert.equal(voiceCalls.length-beforeChat.voice,1);
+  assert.equal(calls.length-beforeChat.image,2);
+  assert.equal(languageCalls.slice(beforeChat.language).filter(call=>call.stream).length,4);
+  let started;
+  const mediaStarted=new Promise(resolve=>{started=resolve;});
+  holdPreview=signal=>new Promise((resolve,reject)=>{
+    started();
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+  });
+  const cancelled=chat({kind:'image',voice:false,image:true});
+  await mediaStarted;
+  await page.locator('#chatForm [data-action=cancelChat]').click();
+  assert.equal((await cancelled)[1].media.status,'cancelled');
+  holdPreview=undefined;
+  const beforeReload={voice:voiceCalls.length,image:calls.length};
+  await page.reload();
+  assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.savedMedia()),['done','done','failed','cancelled']);
+  assert.equal(voiceCalls.length,beforeReload.voice);
+  assert.equal(calls.length,beforeReload.image);
+  await settings('imageModel');
+  await cards[1].locator('.model-current').waitFor();
+  const box=await cards[1].boundingBox();
+  await page.mouse.move(box.x+box.width-15,box.y+box.height/2);await page.mouse.down();
+  await page.mouse.move(box.x+box.width-120,box.y+box.height/2,{steps:5});await page.mouse.up();
+  page.once('dialog',dialog=>dialog.accept());
+  await cards[1].locator('[data-image-model=delete]').click();
+  await cards[1].waitFor({state:'detached'});
+  assert.equal(repository.image.read().activeId,null);
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/synthetic-image-/);
+});

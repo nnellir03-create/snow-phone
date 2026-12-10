@@ -13,7 +13,7 @@
     "start": "npm run core",
     "core": "tsc -p tsconfig.json && node dist/core/index.js",
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
-    "test:browser": "tsc -p tsconfig.json && node --test tests/b1-browser.mjs tests/b2-browser.mjs tests/core-browser.mjs tests/voice-browser.mjs"
+    "test:browser": "tsc -p tsconfig.json && node --test tests/b1-browser.mjs tests/b2-browser.mjs tests/core-browser.mjs tests/voice-browser.mjs tests/image-browser.mjs"
   },
   "dependencies": {
     "fastify": "5.12.8",

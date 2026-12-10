@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
+import {mkdirSync} from 'node:fs';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
@@ -32,6 +34,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
       if(url.pathname.endsWith('/speech-to-text')){
         assert.equal(request.headers['xi-api-key'],'synthetic-stt-key');
         assert.match(Buffer.from(request.body).toString(),/scribe-fixture/);
+        assert.match(Buffer.from(request.body).toString(),/name="language_code"\r\n\r\nen/);
         if(holdTranscription)return holdTranscription(request.signal);
         return Response.json({text:'合成通话原文'});
       }
@@ -48,9 +51,10 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
     if(current==='failure')return new Response('',{status:429});
     const text={
       'Write a desktop note.':'Desktop note','Write a note about the supplied garden record.':'Garden note',
-      '合成玩具对话':'Toys reply','合成共读问题':'Book reply','合成通话原文':'Call reply',
-      'Synthetic forum reply source':'Forum reply','合成邀请回答':'Invitation reply','合成朋友圈正文':'Moment reply',
+      '合成玩具对话':'Toys reply','合成共读问题':'Book reply','合成通话原文':'Call reply','通话文字测试':'Typed call reply',
+      'Synthetic forum reply source':'Forum reply','合成邀请回答':'Invitation reply','这条是用于验证的评论':'Moment reply',
       'Write a new post for Moments.':'Moment post','Write today’s daily invitation.':'Daily invitation',
+      'Send one check-in message about the queued habit records.':'Habit summary',
       'Choose a time and write today’s desktop note.':'{"publishAt":"18:20","text":"合成定时留言"}'
     }[current];
     const structured={
@@ -212,6 +216,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.equal(await stop.locator('rect').count(),1);
   await stop.click();await abort;
   await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  await page.locator('#thread small[role=status] [data-action=retryChat] svg').waitFor();
   assert.equal((await messages()).filter(message=>message.author==='char').length,4);
   await page.reload();await enter();
   await page.getByText('合成回复乙',{exact:true}).nth(1).waitFor();
@@ -304,21 +309,91 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.locator('#forumCompose textarea[name=text]').fill('Synthetic forum reply source');
   await page.locator('#forumCompose button.primary').click();
   await page.getByText('Forum reply model-beta',{exact:true}).waitFor();
+  const startCall=async()=>{
+    await page.evaluate(()=>globalThis.sceneFixtures.openCall());
+    await page.locator('[data-action=extras]').click();
+    await page.locator('[data-extra="语音通话"]').click();
+    await page.locator('section.voice-call [data-call-lobby]').waitFor();
+    assert.equal(await page.locator('dialog.voice-call').count(),0);
+    assert.equal(await page.locator('.voice-call [data-call-active]').isVisible(),false);
+  };
+  const callShots=process.env.NELLIE_CALL_SHOTS;
+  if(callShots)mkdirSync(callShots,{recursive:true});
+  const callShot=async name=>{if(callShots)await page.locator('.voice-call').screenshot({
+    path:join(callShots,name+'.png'),animations:'disabled'
+  });};
   for(const capability of ['tts','stt']){
     const id=repository.voice.save({revision:repository.voice.read().revision,label:capability,
       base:'https://fixture-voice.example.test/fixture-voice/v1/',protocol:'elevenlabs-native',
       capability,model:capability==='tts'?'speech-fixture':'scribe-fixture',voiceId:'test-voice',
       key:'synthetic-'+capability+'-key',parameters:{}});
     repository.voice.activate(id,repository.voice.read().revision);
+    if(capability==='tts'){
+      await page.evaluate(()=>globalThis.sceneFixtures.setCallBackdrop('暖杏色'));
+      await startCall();
+      const call=page.locator('.voice-call');
+      await callShot('call-lobby');
+      await call.locator('[data-call-settings]').click();
+      assert.equal(await call.locator('[name=pause]').getAttribute('min'),'10');
+      assert.equal(await call.locator('[name=pause]').getAttribute('max'),'40');
+      await call.locator('[name=language]').click();
+      await page.locator('#snow-select-options [role=option]').getByText('English',{exact:true}).click();
+      assert.equal(await call.locator('[name=language]').inputValue(),'en');
+      await call.locator('[name=history]').uncheck();
+      await call.locator('[name=archive]').check();
+      await call.locator('[name=memory]').check();
+      await callShot('call-settings');
+      await call.locator('[data-call-done]').click();
+      assert.equal(await call.evaluate(element=>element.ownerDocument.defaultView.getComputedStyle(element).backgroundColor),'rgb(255, 246, 237)');
+      await call.locator('[data-call-start]').click();
+      assert.equal(await call.locator('[data-call-exit]').isVisible(),false);
+      assert.equal(await call.locator('[data-call-settings]').isVisible(),false);
+      assert.equal((await call.locator('[data-talk]').boundingBox()).width,(await call.locator('[data-end]').boundingBox()).width);
+      await call.locator('[data-talk]').click();
+      assert.equal(await call.locator('[data-talk]').getAttribute('aria-pressed'),'true');
+      assert.equal(await call.locator('[role=status]').textContent(),'');
+      await call.locator('[name=message]').fill('通话文字测试');
+      await callShot('call-active');
+      await call.locator('.call-composer button').click();
+      await call.locator('[data-transcript]').getByText('Typed call reply model-beta').waitFor();
+      assert.equal(await call.locator('.call-message.mine').textContent(),'通话文字测试');
+      assert.equal(await call.locator('.call-message:not(.mine)').textContent(),'Typed call reply model-beta');
+      await call.locator('.call-composer button:enabled').waitFor();
+      assert.equal(await call.locator('.call-composer').evaluate(element=>element.ownerDocument.defaultView.getComputedStyle(element).backgroundColor),'rgba(0, 0, 0, 0)');
+      assert.equal(await call.locator('audio[controls]').count(),0);
+      assert.equal(await call.locator('audio').isVisible(),false);
+      assert.equal(await call.locator('[role=status]').textContent(),'');
+      assert.ok(!(await messages()).some(message=>message.text==='通话文字测试'));
+      const typed=seen.find(call=>call.body.messages.at(-1).content==='通话文字测试');
+      assert.ok(typed.body.messages.some(message=>message.content.includes('"responseLanguage":"en"')));
+      assert.ok(!typed.body.messages.some(message=>message.content==='次轮'));
+      await page.locator('.voice-call [data-end]').click();
+      await page.locator('.voice-call').waitFor({state:'detached'});
+      await page.waitForFunction(key=>Boolean(JSON.parse(localStorage.getItem(key)).callHistory?.[0]),key);
+      const storedCall=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).callHistory[0],key);
+      assert.ok(storedCall.turns.find(turn=>turn.text==='通话文字测试').remembered);
+      assert.ok((await messages()).some(message=>message.kind==='voiceCall'&&Number.isInteger(message.durationSeconds)));
+      await page.getByText(/Voice call · \d+:\d{2}/).waitFor();
+      assert.deepEqual(speech,['/fixture-voice/v1/text-to-speech/test-voice']);
+    }
   }
-  await page.evaluate(()=>globalThis.sceneFixtures.openCall());
-  await page.getByRole('button',{name:'Speak',exact:true}).click();
-  await page.getByRole('button',{name:'Send recording',exact:true}).click();
+  await page.evaluate(()=>globalThis.sceneFixtures.callTiming());
+  await page.evaluate(()=>globalThis.sceneFixtures.setCallBackdrop('浅紫色'));
+  await startCall();
+  await page.locator('[data-call-settings]').click();
+  await page.locator('[name=archive]').uncheck();
+  await page.locator('[data-call-done]').click();
+  assert.equal(await page.locator('.voice-call').evaluate(element=>element.ownerDocument.defaultView.getComputedStyle(element).backgroundColor),'rgb(248, 245, 255)');
+  await page.locator('[data-call-start]').click();
+  await page.locator('[data-talk]').click();
   await page.locator('[data-transcript]').getByText('Call reply model-beta').waitFor();
-  await page.getByRole('button',{name:'Speak',exact:true}).waitFor();
-  await page.locator('dialog [data-end]').click();
+  await page.locator('.voice-call .call-composer button:enabled').waitFor();
+  assert.ok((await page.evaluate(()=>globalThis.testSpeechDelays)).some(delay=>delay>=599990&&delay<=600000));
+  await page.locator('.voice-call [data-end]').click();
   await page.locator('.voice-call').waitFor({state:'detached'});
-  assert.deepEqual(speech,['/fixture-voice/v1/speech-to-text','/fixture-voice/v1/text-to-speech/test-voice']);
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).messages
+    .filter(message=>message.kind==='voiceCall'&&Number.isInteger(message.durationSeconds)).length===2,key);
+  assert.deepEqual(speech,['/fixture-voice/v1/text-to-speech/test-voice','/fixture-voice/v1/speech-to-text','/fixture-voice/v1/text-to-speech/test-voice']);
   let started,aborted;
   const sttStarted=new Promise(resolve=>{started=resolve;});
   const sttAborted=new Promise(resolve=>{aborted=resolve;});
@@ -327,28 +402,72 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
     started();
   });
   const beforeHangup=await messages();
-  await page.evaluate(()=>globalThis.sceneFixtures.openCall());
-  await page.getByRole('button',{name:'Speak',exact:true}).click();
-  await page.getByRole('button',{name:'Send recording',exact:true}).click();
+  await startCall();
+  await page.locator('[data-call-start]').click();
+  await page.locator('[data-talk]').click();
   await sttStarted;
-  await page.locator('dialog [data-end]').click();
+  await page.locator('.voice-call [data-end]').click();
   await sttAborted;
-  assert.deepEqual(await messages(),beforeHangup);
-  assert.equal(speech.length,3);
-  assert.equal(seen.length,beforeApps+10);
+  await page.waitForFunction(({key,count})=>JSON.parse(localStorage.getItem(key)).messages.length===count,{key,count:beforeHangup.length+1});
+  const afterHangup=await messages();
+  assert.deepEqual(afterHangup.slice(0,-1),beforeHangup);
+  assert.equal(afterHangup.at(-1).kind,'voiceCall');
+  assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).callHistory.length,key),1);
+  const archive=await page.evaluate(()=>globalThis.sceneFixtures.modelOutputArchive());
+  const entries=feature=>Object.values(archive[feature]).flat();
+  assert.ok(entries('voice-call-text').some(row=>row.output==='Typed call reply model-beta'));
+  assert.ok(entries('voice-call-tts').every(row=>row.kind==='audio'&&row.output.mime==='audio/mpeg'));
+  assert.ok(entries('voice-call-stt').some(row=>row.output==='合成通话原文'));
+  assert.equal(speech.length,4);
+  assert.equal(seen.length,beforeApps+11);
   assert.ok(seen.slice(beforeApps).every(call=>call.body.model==='model-beta'&&call.key==='Bearer fixture-key-beta'));
   await page.evaluate(()=>globalThis.sceneFixtures.openInspectedPhone());
-  assert.equal(seen.length,beforeApps+10);
+  assert.equal(seen.length,beforeApps+11);
   assert.equal(await page.evaluate(()=>globalThis.sceneFixtures.answerInvitation()),'Invitation reply model-beta');
   await page.evaluate(()=>globalThis.sceneFixtures.openMoment());
-  await page.locator('[data-moment-model=synthetic-moment]').click();
+  await context.clearCookies();
+  const moment=page.locator('[data-moment-id=synthetic-moment]');
+  await moment.locator('[data-comment-open]').click();
+  await moment.locator('[name=comment]').fill('这条是用于验证的评论');
+  await moment.locator('[type=submit]').click();
   await page.getByText(/Moment reply model-beta/).waitFor();
+  assert.equal(seen.filter(call=>call.body.messages?.at(-1)?.content==='这条是用于验证的评论').length,1);
+  const charComment=moment.locator('.comment-target').filter({hasText:'Moment reply model-beta'});
+  await charComment.click();
+  await moment.locator('.comment-form').waitFor();
+  assert.equal(await page.locator('.moment-comment-context').count(),0);
+  const holdComment=async()=>{
+    await charComment.scrollIntoViewIfNeeded();
+    const bounds=await charComment.boundingBox();
+    await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+    await page.mouse.down();
+    await page.locator('.moment-comment-context').waitFor();
+    await page.mouse.up();
+  };
+  await holdComment();
+  const commentDialog=page.locator('.moment-comment-context');
+  const dialogBounds=await commentDialog.boundingBox(),viewport=page.viewportSize();
+  assert.ok(Math.abs(dialogBounds.y+dialogBounds.height/2-viewport.height/2)<2);
+  assert.equal(await commentDialog.locator('button').count(),2);
+  await commentDialog.locator('[value=cancel]').click();
+  await commentDialog.waitFor({state:'detached'});
+  await charComment.waitFor();
+  await holdComment();
+  await page.locator('.moment-comment-context button[value=delete]').click();
+  await moment.locator('.comment-target').filter({hasText:'Moment reply model-beta'}).waitFor({state:'detached'});
+  assert.equal(await moment.locator('.comment-target').filter({hasText:'这条是用于验证的评论'}).count(),1);
   await page.locator('[data-action=refreshMoments]').click();
   await page.getByText('Moment post model-beta',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(()=>globalThis.sceneFixtures.generateDailyInvitation()),[null,'Daily invitation model-beta']);
   assert.ok(seen.at(-1).body.messages.some(message=>message.content==='次轮'));
   assert.deepEqual(await page.evaluate(()=>globalThis.sceneFixtures.scheduleDesktopNote()),[0,['合成定时留言']]);
   assert.ok(seen.at(-1).body.messages.some(message=>message.content==='次轮'));
+  assert.deepEqual(await page.evaluate(()=>globalThis.sceneFixtures.habitWakeup()),[0,0,'Habit summary model-beta']);
+  const wakeups=seen.filter(call=>call.body.messages?.at(-1)?.content==='Send one check-in message about the queued habit records.');
+  assert.equal(wakeups.length,1);
+  const record=wakeups[0].body.messages.find(message=>message.content.startsWith('Application context'));
+  assert.deepEqual(JSON.parse(JSON.parse(record.content.split('\n')[1]).habitCheckins).map(({date,...totals})=>totals),
+    [{waterCups:2,mealsLogged:1,steps:4321}]);
   await context.clearCookies();
   const unavailable=route=>route.fulfill({status:503});
   await page.route('**/api/v1/b2/settings-session',unavailable);
@@ -437,7 +556,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await phone.goto(tailnet.origin+'/nellie');
   await phone.locator('#dock [data-go=messages]').click();
   await phone.locator('[data-go=chat][data-role=alpha]').click();
-  await phone.locator('#chatForm textarea').fill('合成手机消息');
+  await phone.locator('#chatForm textarea[name=message]').fill('合成手机消息');
   await phone.locator('#chatForm .chat-send[type=submit]').click();
   await phone.getByText('合成回复乙',{exact:true}).waitFor();
   assert.equal(seen.at(-1).body.messages.at(-1).content,'合成手机消息');
@@ -445,7 +564,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   const active=repository.read();repository.remove(active.activeId,active.revision);
   const {response:rejected}=await submit('Unconfigured');
   assert.equal((await rejected.json()).error,'llm_not_configured');
-  assert.equal(seen.length,beforeApps+18);
+  assert.equal(seen.length,beforeApps+19+wakeups.length);
   assert.deepEqual(dialogs,[]);
   assert.deepEqual(blocked,[]);
 });

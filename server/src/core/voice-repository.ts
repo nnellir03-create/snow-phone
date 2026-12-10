@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 
 export const voiceKind=z.enum(['tts','stt']);
+export const voiceProtocol=z.enum(['elevenlabs-native','openai-compatible-stt']);
 export type VoiceKind=z.infer<typeof voiceKind>;
 export const voiceId=z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const voiceSettings=z.strictObject({
@@ -13,21 +14,21 @@ export const voiceSettings=z.strictObject({
 export const voiceConfig=z.strictObject({
   revision:z.number().int().nonnegative(), label:z.string().trim().min(1).max(100),
   base:z.string().trim().min(1).max(512),key:z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/).optional(),
-  protocol:z.literal('elevenlabs-native'), capability:voiceKind,model:z.string().trim().min(1).max(200),
+  protocol:voiceProtocol, capability:voiceKind,model:z.string().trim().min(1).max(200),
   voiceId:voiceId.optional(),parameters:voiceSettings.default({})
 });
 type Input=z.infer<typeof voiceConfig>;
 type Row=Omit<Input,'revision'|'key'|'parameters'|'voiceId'>&{
   key:string; id:string; voiceId:string|null; parameters:string; createdAt:string; updatedAt:string
 };
-const publicRow=({key:_key,parameters,...row}:Row)=>({...row,parameters:voiceSettings.parse(JSON.parse(parameters)),hasKey:true});
+const publicRow=({key,parameters,...row}:Row)=>({...row,parameters:voiceSettings.parse(JSON.parse(parameters)),hasKey:Boolean(key)});
 
 export class VoiceRepository{
   constructor(private db:DatabaseSync){
-    db.exec(`
+    const schema=`
       CREATE TABLE IF NOT EXISTS voice_configs (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, base TEXT NOT NULL, key TEXT NOT NULL,
-        protocol TEXT NOT NULL CHECK(protocol='elevenlabs-native'),
+        protocol TEXT NOT NULL CHECK(protocol='elevenlabs-native' OR (protocol='openai-compatible-stt' AND capability='stt')),
         capability TEXT NOT NULL CHECK(capability IN ('tts','stt')), model TEXT NOT NULL,
         voiceId TEXT, parameters TEXT NOT NULL CHECK(json_valid(parameters)), createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL
       ) STRICT;
@@ -36,7 +37,16 @@ export class VoiceRepository{
         tts TEXT REFERENCES voice_configs(id) ON DELETE SET NULL, stt TEXT REFERENCES voice_configs(id) ON DELETE SET NULL
       ) STRICT;
       INSERT OR IGNORE INTO voice_state VALUES (1,0,NULL,NULL);
-    `);
+    `;
+    // ConfigRepository constructs this repository inside its schema transaction.
+    const old=db.prepare("SELECT sql FROM sqlite_schema WHERE name='voice_configs'").get();
+    if(old&&!String(old.sql).includes('openai-compatible-stt')){
+      db.exec('ALTER TABLE voice_state RENAME TO voice_state_old; ALTER TABLE voice_configs RENAME TO voice_configs_old;');
+      db.exec(schema);
+      db.exec(`INSERT INTO voice_configs SELECT * FROM voice_configs_old;
+        DELETE FROM voice_state; INSERT INTO voice_state SELECT * FROM voice_state_old;
+        DROP TABLE voice_state_old; DROP TABLE voice_configs_old;`);
+    }else db.exec(schema);
   }
   private state(){return this.db.prepare('SELECT revision,tts,stt FROM voice_state WHERE id=1').get() as
     {revision:number;tts:string|null;stt:string|null};}
@@ -56,10 +66,13 @@ export class VoiceRepository{
     if(!row)return fail(422,kind==='tts'?'tts_not_configured':'stt_not_configured');
     return {...publicRow(row),key:row.key,revision:row.revision};
   }
-  draftKey(base:string,key?:string,id?:string){
+  draftKey(base:string,key?:string,id?:string,protocol:Input['protocol']='elevenlabs-native'){
     if(key)return key;
     const old=id?this.row(id):undefined;
-    if(!old||old.base!==base)return fail(422,'new_key_required');
+    if(!old||old.base!==base||old.protocol!==protocol){
+      if(protocol==='openai-compatible-stt')return '';
+      return fail(422,'new_key_required');
+    }
     return old.key;
   }
   private write<T>(revision:number,fn:()=>T){
@@ -74,15 +87,15 @@ export class VoiceRepository{
   save(input:Input,id?:string){
     return this.write(input.revision,()=>{
       const old=id?this.row(id):undefined;
-      const key=this.draftKey(input.base,input.key,id);
-      if([input.label,input.base,input.model,input.voiceId??''].some(value=>value.includes(key)))return fail(422,'credential_in_metadata');
+      const key=this.draftKey(input.base,input.key,id,input.protocol);
+      if(key&&[input.label,input.base,input.model,input.voiceId??''].some(value=>value.includes(key)))return fail(422,'credential_in_metadata');
       const now=new Date().toISOString(),next=id??randomUUID();
       if(old&&old.capability!==input.capability){
         this.db.prepare(`UPDATE voice_state SET ${old.capability}=NULL WHERE id=1 AND ${old.capability}=?`).run(id!);
       }
       this.db.prepare(`INSERT INTO voice_configs VALUES(?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET label=excluded.label,base=excluded.base,key=excluded.key,
-        capability=excluded.capability,model=excluded.model,voiceId=excluded.voiceId,parameters=excluded.parameters,updatedAt=excluded.updatedAt`)
+        protocol=excluded.protocol,capability=excluded.capability,model=excluded.model,voiceId=excluded.voiceId,parameters=excluded.parameters,updatedAt=excluded.updatedAt`)
         .run(next,input.label,input.base,key,input.protocol,input.capability,input.model,input.capability==='tts'?input.voiceId??null:null,
           JSON.stringify(input.capability==='tts'?input.parameters:{}),old?.createdAt??now,now);
       return next;

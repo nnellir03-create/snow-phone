@@ -5,7 +5,7 @@ import type {LocalAccess} from '../security.ts';
 import {abortable,EndpointPolicy,httpsTransport,readBody} from '../upstream.ts';
 import type {Transport} from '../upstream.ts';
 import {displayEndpoint,redact} from '../b1/client.ts';
-import {voiceConfig,voiceId,voiceKind} from './voice-repository.ts';
+import {voiceConfig,voiceId,voiceKind,voiceProtocol} from './voice-repository.ts';
 import type {VoiceRepository} from './voice-repository.ts';
 
 const prefix='/api/v1/b2/voice';
@@ -13,14 +13,21 @@ const revision=z.number().int().nonnegative();
 const audioLimit=10*1024*1024;
 const audioTypes={'audio/webm':'webm','audio/ogg':'ogg','audio/wav':'wav','audio/mpeg':'mp3','audio/mp4':'m4a'} as const;
 const upload=z.strictObject({attemptId:z.uuid(),expectedRevision:revision.optional(),mime:z.enum(Object.keys(audioTypes) as (keyof typeof audioTypes)[]),
-  audio:z.base64().max(Math.ceil(audioLimit/3)*4)});
+  audio:z.base64().max(Math.ceil(audioLimit/3)*4),language:z.enum(['zh','en','ja','ko']).optional()});
 const speech=z.strictObject({attemptId:z.uuid(),text:z.string().trim().min(1).max(5000),voiceId:voiceId.optional(),
   voiceBase:z.string().max(512).optional(),expectedRevision:revision.optional()});
 const draft=voiceConfig.pick({base:true,key:true,capability:true,protocol:true,revision:true}).extend({
   id:z.uuid().optional(),mode:z.enum(['models','voices'])});
+const draftStt=draft.omit({mode:true}).extend({model:voiceConfig.shape.model,audio:upload});
 const policy=new EndpointPolicy();
 
-function canonical(value:string){
+function canonical(value:string,protocol:z.infer<typeof voiceProtocol>,capability:z.infer<typeof voiceKind>){
+  if(protocol==='openai-compatible-stt'){
+    if(capability!=='stt'||!/^http:\/\/127\.0\.0\.1:8000\/v1(?:\/(?:audio\/transcriptions|models))?\/?$/.test(value)){
+      return fail(422,'voice_local_endpoint_forbidden');
+    }
+    return new URL('http://127.0.0.1:8000/v1/');
+  }
   const base=policy.base(value.replace(/\/(?:text-to-speech(?:\/[A-Za-z0-9_-]+)?|speech-to-text|models|voices)\/?$/,'/'));
   if(!/\/v\d+\/$/.test(base.pathname))base.pathname+='v1/';
   return base;
@@ -36,7 +43,7 @@ function matchesAudio(bytes:Buffer,mime:keyof typeof audioTypes){
 }
 
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
-  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout=45000){
+  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number){
   const send=transport??httpsTransport(policy);
   const attempts=new Map<string,number>();
   let inFlight=0;
@@ -51,11 +58,11 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   app.get(prefix+'/settings',async req=>{access.authorize(req);return repository.read();});
   async function save(req:FastifyRequest,edit?:string){
     access.authorize(req);
-    const form=parse(voiceConfig,req.body),base=canonical(form.base);
+    const form=parse(voiceConfig,req.body),base=canonical(form.base,form.protocol,form.capability);
     available(form.revision);
-    repository.draftKey(base.href,form.key,edit);
+    repository.draftKey(base.href,form.key,edit,form.protocol);
     const signal=AbortSignal.timeout(8000);
-    try{await abortable(validate(base,signal),signal);}
+    try{if(form.protocol==='elevenlabs-native')await abortable(validate(base,signal),signal);}
     catch(error){if(error instanceof ServiceError)throw error;return fail(422,'endpoint_dns_failed');}
     const saved=repository.save({...form,base:base.href},edit);
     return {...repository.read(),id:saved};
@@ -72,31 +79,41 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   });
 
   async function request(req:FastifyRequest,reply:FastifyReply,options:{
-    url:URL; key:string; model?:string; bytes?:Uint8Array; contentType?:string; attempt?:string;
+    url:URL; key:string; model?:string; bytes?:Uint8Array; contentType?:string; attempt?:string; synthesis?:boolean;
+    protocol?:z.infer<typeof voiceProtocol>;
     consume:(result:Response,signal:AbortSignal)=>Promise<object>;
   }){
     if(inFlight>=4)return fail(429,'voice_busy');
     const {attempt,url,key,model,bytes,contentType}=options,now=Date.now();
+    const local=options.protocol==='openai-compatible-stt';
     for(const [id,until] of attempts)if(until<=now)attempts.delete(id);
     if(attempt&&attempts.has(attempt))return fail(409,'duplicate_attempt');
     if(attempt&&attempts.size>=2048)return fail(429,'too_many_attempts');
     if(attempt)attempts.set(attempt,now+3600000);
     inFlight++;
-    const pending=new AbortController(),timer=setTimeout(()=>pending.abort(new ServiceError(504,'voice_upstream_timeout')),timeout);
+    let upstreamStatus:number|undefined,calls=0;
+    const timeoutMs=timeout??(options.synthesis?60000:45000);
+    const pending=new AbortController(),timer=setTimeout(()=>{
+      pending.abort(new ServiceError(504,upstreamStatus===undefined?'voice_upstream_timeout':'voice_upstream_body_timeout'));
+    },timeoutMs);
     const disconnect=()=>{if(!reply.raw.writableEnded)pending.abort(new ServiceError(409,'request_cancelled'));};
     reply.raw.once('close',disconnect);
     if(reply.raw.destroyed)disconnect();
     const started=performance.now();
-    let upstreamStatus:number|undefined,calls=0;
-    const detail=()=>({requestId:req.id,target:displayEndpoint(url,key),protocol:'elevenlabs-native',
+    const detail=()=>({requestId:req.id,target:displayEndpoint(url,key),protocol:options.protocol??'elevenlabs-native',
       model:model?redact(model,key):undefined,method:bytes?'POST':'GET',upstreamStatus,
-      durationMs:Math.round(performance.now()-started),calls});
+      durationMs:Math.round(performance.now()-started),timeoutMs,calls});
     try{
       pending.signal.throwIfAborted();
-      const headers:Record<string,string>={'xi-api-key':key};
+      const headers:Record<string,string>=local?(key?{Authorization:'Bearer '+key}:{}):{'xi-api-key':key};
       if(contentType&&bytes){headers['Content-Type']=contentType;headers['Content-Length']=String(bytes.length);}
       calls++;
-      const response=await abortable(send(url,{method:bytes?'POST':'GET',headers,body:bytes,signal:pending.signal}),pending.signal);
+      const init:Parameters<Transport>[1]={method:bytes?'POST':'GET',headers,body:bytes,signal:pending.signal};
+      const response=await abortable(local&&!transport?
+        fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(error=>{
+          pending.signal.throwIfAborted();
+          throw new ServiceError(502,'voice_local_service_unavailable');
+        }):send(url,init),pending.signal);
       upstreamStatus=response.status;
       if(!response.ok){
         const status=upstreamStatus;
@@ -128,12 +145,17 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
 
   app.post(prefix+'/catalog',async(req,reply)=>{
     access.authorize(req);
-    const form=parse(draft,req.body),base=canonical(form.base);
+    const form=parse(draft,req.body),base=canonical(form.base,form.protocol,form.capability);
     available(form.revision);
-    const key=repository.draftKey(base.href,form.key,form.id);
+    const key=repository.draftKey(base.href,form.key,form.id,form.protocol);
+    if(form.protocol==='openai-compatible-stt'&&form.mode!=='models')return fail(422,'invalid_request');
     const url=form.mode==='models'?new URL('models',base):new URL(base.href.replace(/\/v\d+\/$/,'/v2/')+'voices');
-    return request(req,reply,{url,key,consume:async(response,signal)=>{
+    return request(req,reply,{url,key,protocol:form.protocol,consume:async(response,signal)=>{
       const value=JSON.parse((await readBody(response,1024*1024,signal)).toString());
+      if(form.protocol==='openai-compatible-stt'){
+        const {data}=z.object({data:z.array(z.object({id:z.string().max(200)})).max(2000)}).parse(value);
+        return {items:data.filter(item=>!key||!item.id.includes(key)).map(item=>({id:item.id,label:item.id}))};
+      }
       if(form.mode==='voices'){
         const voices=z.object({voices:z.array(z.object({voice_id:voiceId,name:z.string().max(200)})).max(1000)}).parse(value).voices;
         return {items:voices.filter(item=>!item.voice_id.includes(key)).map(item=>({id:item.voice_id,label:redact(item.name,key)}))};
@@ -154,7 +176,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     const url=new URL('text-to-speech/'+encodeURIComponent(voice)+'?output_format=mp3_44100_128',cfg.base);
     const bytes=Buffer.from(JSON.stringify({text:body.text,model_id:cfg.model,
       voice_settings:Object.keys(cfg.parameters).length?cfg.parameters:undefined}));
-    return request(req,reply,{url,key:cfg.key,model:cfg.model,bytes,contentType:'application/json',attempt:owner+':'+body.attemptId,
+    return request(req,reply,{url,key:cfg.key,model:cfg.model,bytes,contentType:'application/json',attempt:owner+':'+body.attemptId,synthesis:true,
       consume:async(response,signal)=>{
         if(response.headers.get('content-type')?.split(';')[0]!=='audio/mpeg')return fail(502,'voice_invalid_audio');
         const audio=await readBody(response,audioLimit,signal);
@@ -162,21 +184,39 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
         return {audio:audio.toString('base64'),mime:'audio/mpeg',revision:cfg.revision};
       }});
   });
-  app.post(prefix+'/stt',{bodyLimit:Math.ceil(audioLimit/3)*4+8192},async(req,reply)=>{
+  const uploadLimit={bodyLimit:Math.ceil(audioLimit/3)*4+8192};
+  app.post(prefix+'/stt',uploadLimit,async(req,reply)=>{
     const owner=access.authorize(req),body=parse(upload,req.body),cfg=repository.snapshot('stt');
     if(body.expectedRevision!==undefined&&cfg.revision!==body.expectedRevision)return fail(409,'voice_config_changed');
+    return transcribe(req,reply,owner,body,cfg);
+  });
+  app.post(prefix+'/stt/test',uploadLimit,async(req,reply)=>{
+    const owner=access.authorize(req),form=parse(draftStt,req.body);
+    if(form.protocol!=='openai-compatible-stt')return fail(422,'invalid_request');
+    const base=canonical(form.base,form.protocol,form.capability).href;
+    available(form.revision);
+    const key=repository.draftKey(base,form.key,form.id,form.protocol);
+    return transcribe(req,reply,owner,form.audio,{...form,base,key});
+  });
+  async function transcribe(req:FastifyRequest,reply:FastifyReply,owner:string,body:z.infer<typeof upload>,
+    cfg:{base:string;key:string;model:string;protocol:z.infer<typeof voiceProtocol>;revision:number}){
+    const local=cfg.protocol==='openai-compatible-stt';
+    // The deployed server accepts the model field but always uses its single loaded model.
+    if(local&&cfg.model!=='qwen3-asr-1.7b')return fail(422,'voice_model_invalid');
     const audio=Buffer.from(body.audio,'base64');
     if(audio.length>audioLimit)return fail(413,'voice_audio_too_large');
     if(!matchesAudio(audio,body.mime))return fail(415,'voice_invalid_audio');
     const form=new FormData();
-    form.append('model_id',cfg.model);
+    form.append(local?'model':'model_id',cfg.model);
+    if(body.language)form.append(local?'language':'language_code',body.language);
     form.append('file',new Blob([new Uint8Array(audio)],{type:body.mime}),'recording.'+audioTypes[body.mime]);
     const payload=new Response(form);
-    return request(req,reply,{url:new URL('speech-to-text',cfg.base),key:cfg.key,model:cfg.model,
+    return request(req,reply,{url:new URL(local?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
       bytes:new Uint8Array(await payload.arrayBuffer()),contentType:payload.headers.get('content-type')!,attempt:owner+':'+body.attemptId,
       consume:async(response,signal)=>{
         const {text}=z.object({text:z.string().max(30000)}).parse(JSON.parse((await readBody(response,1024*1024,signal)).toString()));
+        if(!text.trim())return fail(422,'voice_empty_transcript');
         return {text:redact(text,cfg.key),revision:cfg.revision};
       }});
-  });
+  }
 }

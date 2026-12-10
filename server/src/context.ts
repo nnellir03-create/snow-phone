@@ -5,9 +5,11 @@ import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import {systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
+const forumHandleLimit = 30;
+const forumBioLimit = 200;
 const generatedPosts = z.array(z.object({
-  name: z.string().max(100), handle: z.string().regex(/^[A-Za-z0-9_]{1,30}$/),
-  bio: z.string().max(200), text: z.string().min(1).max(1000),
+  name: z.string().max(100), handle: z.string().min(1).max(forumHandleLimit).regex(/^[A-Za-z0-9_]+$/),
+  bio: z.string().max(forumBioLimit), text: z.string().min(1).max(1000),
   translation: z.string().max(1000).optional(), comments: z.array(z.string().max(500)).max(30)
 })).min(1).max(20);
 type Scene = {
@@ -26,6 +28,8 @@ export class LanguageScenes {
     'garden-note': {operations: ['text'], history: 0, context: z.strictObject({responseLanguage, gardenRecord: section})},
     'moment-reply': {operations:['text'],history:0},
     'moment-update': {operations:['text'],history:8},
+    'moment-update-with-image': {operations:['text'],history:8},
+    'habit-wake-up': {operations:['text'],history:8,defaultOutput:256},
     'together-invite-generate': {operations:['text'],history:12},
     'together-invite': {operations:['text'],history:0},
     'delivery-shops': {operations: ['text'], history: 0, defaultOutput: 3072, context: z.strictObject({theme: section, existingNames: section})},
@@ -41,7 +45,8 @@ export class LanguageScenes {
       context: z.strictObject({locale, responseLanguage, book: section.optional(), chapter: section.optional(), excerpt: section.max(2400).optional()})},
     'private-chat': {operations: ['text', 'stream'], history: 12, context: z.strictObject({
       responseLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/).optional(),
-      reactions: section.max(400).optional()
+      reactions: section.max(400).optional(),
+      media: z.enum(['voice','image','voice,image']).optional()
     })},
     'voice-call-text': {operations: ['text', 'stream'], history: 8},
     'model-test': {operations: ['text', 'stream'], history: 0}
@@ -71,7 +76,8 @@ export class LanguageScenes {
         const post=parsed.data;
         const clean=(value:unknown,length:number)=>typeof value==='string'?value.trim().slice(0,length):'';
         return [{name:clean(post.name,100),text:clean(post.text,1000),
-          handle:clean(post.handle,64).replace(/[^a-zA-Z0-9_]/g,'')||'reader',bio:clean(post.bio,500),
+          handle:(typeof post.handle==='string'?post.handle.replace(/[^a-zA-Z0-9_]/g,'').slice(0,forumHandleLimit):'')||'reader',
+          bio:clean(post.bio,forumBioLimit),
           translation:clean(post.translation,1000),comments:Array.isArray(post.comments)
             ?post.comments.slice(0,30).map(comment=>clean(comment,500)).filter(Boolean):[]}];
       }):data;
@@ -123,7 +129,8 @@ export class ContextBuilder {
       return true;
     };
 
-    const rules = systemPrompt(name, {maxReplies: params.settings.maxReplies, reactions: Boolean(input.app?.reactions)});
+    const rules = systemPrompt(name, {maxReplies: params.settings.maxReplies, reactions: Boolean(input.app?.reactions)})+
+      (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
       return fail(422, 'context_budget_exceeded');
     }

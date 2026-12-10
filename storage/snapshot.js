@@ -61,7 +61,20 @@
     const raw = store.readRaw();
     const records = await store.books('readonly', shelf => shelf.getAll());
     if (store.readRaw() !== raw) throw new Error('The save changed during backup');
-    const payload = JSON.stringify({source, createdAt: new Date().toISOString(), raw, books: encode(records)});
+    const archive=Object.create(null);
+    const books=[];
+    for(const record of records){
+      if(record?.recordType!=='model-output'){books.push(record);continue;}
+      const days=archive[record.feature]??=Object.create(null);
+      (days[record.day]??=[]).push(record);
+    }
+    for(const days of Object.values(archive)){
+      for(const entries of Object.values(days)){
+        entries.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
+      }
+    }
+    const payload = JSON.stringify({source, createdAt: new Date().toISOString(), raw,
+      books: encode(books), modelOutputs: Object.keys(archive).length?archive:undefined});
     return {format, version: 1, sha256: await sha256(payload), payload};
   }
 
@@ -70,9 +83,30 @@
         typeof snapshot.payload !== 'string' || snapshot.sha256 !== await sha256(snapshot.payload)) {
       throw new Error('Invalid backup version or SHA-256 mismatch');
     }
-    const {source, createdAt, raw, books} = JSON.parse(snapshot.payload);
+    const {source, createdAt, raw, books, modelOutputs} = JSON.parse(snapshot.payload);
     if (raw !== null && typeof raw !== 'string') throw new Error('Invalid legacy backup value');
     const records = decodeBooks(books);
+    if(modelOutputs!==undefined){
+      if(!modelOutputs||typeof modelOutputs!=='object'||Array.isArray(modelOutputs))throw new Error('Invalid model output archive');
+      const ids=new Set(records.map(record=>record.id));
+      for(const [feature,days] of Object.entries(modelOutputs)){
+        if(!/^[a-z0-9-]+$/.test(feature)||!days||typeof days!=='object'||Array.isArray(days))throw new Error('Invalid model output category');
+        for(const [day,entries] of Object.entries(days)){
+          if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Array.isArray(entries))throw new Error('Invalid model output date');
+          for(const entry of entries){
+            if(entry?.recordType!=='model-output'||entry.feature!==feature||entry.day!==day||
+              typeof entry.id!=='string'||!entry.id.startsWith('model-output:'+feature+':'+day+':')||ids.has(entry.id)||
+              typeof entry.createdAt!=='string'||!Number.isFinite(Date.parse(entry.createdAt))||
+              !['text','image','audio'].includes(entry.kind)||!Object.hasOwn(entry,'output')){
+              throw new Error('Invalid or duplicate model output record');
+            }
+            ids.add(entry.id);
+            records.push(entry);
+          }
+        }
+      }
+      records.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+    }
     let damaged = false;
     try { legacy.parseState(raw); }
     catch { damaged = true; }

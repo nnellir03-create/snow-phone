@@ -21,10 +21,25 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   const language=repository.save({label:'Synthetic language',model:'text-model',base:llmBase,key:'synthetic-language-key',
     protocol:'openai-compatible',parameters:{}},1);
   repository.activate(language,2);
-  const speech=[];
+  const speech=[],chatRequests=[],recordings=[];
   const app=createCore({port,bootstrap,repository,approveAddress:async url=>{
     assert.equal(url.hostname,'voice.example.test');
   },transport:async(url,request)=>{
+    if(url.hostname==='language.example.test'){
+      const body=JSON.parse(Buffer.from(request.body));
+      if(!body.stream)return Response.json({choices:[{message:{content:'合成背景处理'}}]});
+      const current=body.messages.at(-1).content;
+      chatRequests.push(current);
+      const event=JSON.stringify({choices:[{delta:{content:'{"reply":"合成私聊回复"}'}}]});
+      return new Response('data: '+event+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+    }
+    if(url.hostname==='127.0.0.1'){
+      if(url.pathname==='/v1/models')return Response.json({data:[{id:'qwen3-asr-1.7b'}]});
+      assert.equal(url.pathname,'/v1/audio/transcriptions');
+      const form=await new Response(Buffer.from(request.body),{headers:{'Content-Type':request.headers['Content-Type']}}).formData();
+      recordings.push(Buffer.from(await form.get('file').arrayBuffer()).toString('base64'));
+      return Response.json({text:'本地合成测试'});
+    }
     assert.equal(request.headers['xi-api-key'],'synthetic-voice-key');
     if(url.pathname.endsWith('/models'))return Response.json([{model_id:'fixture-tts',can_do_text_to_speech:true}]);
     if(url.pathname.endsWith('/voices'))return Response.json({voices:[{voice_id:'fixture-voice',name:'Fixture voice'}]});
@@ -42,7 +57,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
     assert.equal(response.statusCode,403);
     assert.equal(response.headers['set-cookie'],undefined);
   }
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
   t.after(()=>browser.close());
   const context=await browser.newContext({viewport:{width:440,height:860},deviceScaleFactor:1,acceptDownloads:true});
   context.setDefaultTimeout(5000);
@@ -82,8 +97,8 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await shot('text-after');
   await context.clearCookies();
   await page.goto(origin);await settings(page,'imageModel');
-  await page.locator('.model-add[data-action=newKey]').waitFor({timeout:5000});
-  assert.equal((await context.cookies()).some(cookie=>cookie.name==='nellie_b2_session'),false);
+  await page.locator('.model-add[data-image-model=new]').waitFor({timeout:5000});
+  assert.equal((await context.cookies()).some(cookie=>cookie.name==='nellie_b2_session'),true);
   await page.goto(origin);await settings(page,'voiceModel');
   await page.locator('[data-voice-model=new]').click();
   const form=page.locator('#voiceModelForm');
@@ -128,6 +143,81 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await page.evaluate(()=>globalThis.voiceFixture.download());
   assert.equal((await download).suggestedFilename(),'synthetic.mp3');
   assert.equal(speech.length,2);
+  await page.locator('[data-voice-model=new]').click();
+  await form.locator('[name=label]').fill('Qwen3-ASR');
+  await form.locator('[name=protocol]').selectOption('openai-compatible-stt');
+  assert.equal(await form.locator('[name=capability]').inputValue(),'stt');
+  await form.locator('[name=base]').fill('http://127.0.0.1:8000/v1');
+  await form.locator('[data-voice-model=models]').click();
+  await form.locator('#voiceModels option').waitFor({state:'attached'});
+  assert.equal(await form.locator('input[type=file]').count(),0);
+  const record=form.getByRole('button',{name:'按住录音'});
+  await record.hover();
+  await page.mouse.down();
+  await form.getByText('录音中，松开发送').waitFor();
+  await page.waitForTimeout(350);
+  await page.mouse.up();
+  await form.getByText(/本地合成测试 · \d+ ms/).waitFor();
+  await shot('qwen-stt-form');
+  await form.locator('[type=submit]').click();
+  const qwen=page.locator('[data-model-row]').filter({hasText:'Qwen3-ASR'});
+  await qwen.locator('[data-voice-model=activate]').click();
+  await qwen.locator('.model-current').waitFor();
+  await card.locator('.model-current').waitFor();
+  await shot('qwen-stt-active');
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').click();
+  await page.locator('[data-go=chat][data-role]').first().click();
+  const chatMic=page.locator('#chatForm [data-stt-record]');
+  await chatMic.hover();
+  await page.mouse.down();
+  await page.locator('#chatForm').getByText('录音中，松开识别').waitFor();
+  await page.waitForTimeout(350);
+  await page.mouse.up();
+  const transcript=page.locator('#chatForm [name=dictation]');
+  await transcript.waitFor();
+  assert.equal(await transcript.inputValue(),'本地合成测试');
+  assert.equal(await page.locator('#thread').getByText('本地合成测试',{exact:true}).count(),0);
+  assert.equal(chatRequests.length,0);
+  await transcript.fill('确认后的识别结果');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await page.locator('#thread').getByText('合成私聊回复',{exact:true}).waitFor();
+  assert.deepEqual(chatRequests,['确认后的识别结果']);
+  assert.equal(await page.locator('#thread').getByText('确认后的识别结果',{exact:true}).count(),0);
+  const voiceMessage=page.locator('#thread .recorded-voice button');
+  await voiceMessage.waitFor();
+  await page.reload();
+  await page.locator('#dock [data-go=messages]').click();
+  await page.locator('[data-go=chat][data-role]').first().click();
+  await voiceMessage.waitFor();
+  assert.match(await voiceMessage.textContent(),/\d+″/);
+  const original=recordings.at(-1);
+  await page.evaluate(()=>{
+    const media=globalThis.HTMLMediaElement.prototype;
+    const play=media.play;
+    media.play=function(){
+      if(this.src.startsWith('blob:')){
+        globalThis.playedRecording=fetch(this.src).then(response=>response.blob()).then(blob=>new Promise(resolve=>{
+          const reader=new globalThis.FileReader();
+          reader.onload=()=>resolve(reader.result.split(',')[1]);
+          reader.readAsDataURL(blob);
+        }));
+      }
+      return play.call(this);
+    };
+  });
+  await voiceMessage.hover();
+  await page.mouse.down();
+  const menu=page.locator('dialog.message-dialog[open]');
+  await menu.waitFor();
+  await page.mouse.up();
+  assert.equal(await page.evaluate(()=>Boolean(globalThis.playedRecording)),false);
+  await menu.locator('[data-message=close]').click();
+  await voiceMessage.click();
+  await page.waitForFunction(()=>Boolean(globalThis.playedRecording));
+  assert.equal(await page.evaluate(()=>globalThis.playedRecording),original);
+  await page.goto(origin);
+  await settings(page,'voiceModel');
   assert.equal(speech.at(-1).body.text,'原始语音文字');
   assert.deepEqual(speech.at(-1).body.voice_settings,{stability:1});
   assert.match(speech.at(-1).path,/fixture-voice$/);
