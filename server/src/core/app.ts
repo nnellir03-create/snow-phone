@@ -1,5 +1,6 @@
 import {registerVoice} from './voice.ts';
 import {registerImage} from './image.ts';
+import {registerLocation} from './location.ts';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
 import type {IncomingMessage, ServerResponse} from 'node:http';
@@ -28,6 +29,7 @@ export function createCore({tailnet,timeouts,voiceTimeout,imageTimeout,...option
       .send(readFileSync(phoneFile)));
     registerVoice(app,access,options.repository.voice,options.transport,options.approveAddress,voiceTimeout);
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
+    registerLocation(app,access,options.repository.location);
     registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts);
   },serverFactory(handler){
     return createServer((req,res)=>{

@@ -1888,6 +1888,13 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .chat-reply-status .chat-retry{display:inline-grid;place-items:center;padding:.15em;border:0;border-radius:0;
   min-height:0;background:transparent;color:inherit;font:inherit;box-shadow:none}
 .chat-retry svg{width:1em;height:1em;display:block}
+.chat-thread .chat-diary-notice{align-self:center;padding:3px 8px;background:transparent;color:var(--muted);
+  border:0;box-shadow:none;font-size:.75rem;text-align:center}
+.chat-insights .diary-menu{text-align:start;width:100%;color:inherit;box-shadow:none}
+.chat-insights .insight p,.character-diary p{white-space:pre-wrap;overflow-wrap:anywhere}
+.character-diary{width:min(88vw,430px);max-height:75dvh;padding:18px;border:0;border-radius:22px;
+  background:rgba(255,255,255,.92);color:#17181c;backdrop-filter:blur(14px);box-shadow:0 12px 40px #0003}
+.character-diary::backdrop{background:#1113}
 .recorded-voice button{display:flex;align-items:center;justify-content:space-between;gap:16px;min-width:158px;
   padding:9px 14px;border:0;background:transparent;color:inherit;box-shadow:none}
 .recorded-voice-wave{display:inline-flex;align-items:center;gap:3px;opacity:.42}
@@ -2745,6 +2752,8 @@ async function save(){
 }
 function tick(){
   const now=new Date();
+  const visibleSchedule=view.querySelector('[data-current-char-schedule]');
+  if(visibleSchedule)visibleSchedule.textContent=currentCharacterSchedule(role(),now);
   syncWalletSalary(now);
   if(page==='home'&&habitDisplayDay!==localDay(now)){render();return;}
   updateShopOrders(now.getTime());
@@ -3373,16 +3382,112 @@ function roleVoice(){
     '<div class="row"><button type="button" class="soft" data-action="testRoleVoice">测试语音</button><button class="primary">保存</button></div>'+
     '<p id="modelStatus" role="status"></p><div id="audioResult"></div></form>';
 }
+const characterScheduleHours=[0,5,8,11,14,17,20,23];
+function parseCharacterSchedule(text){
+  const lines=text.trim().split(/\r?\n/);
+  if(lines.length!==characterScheduleHours.length)return;
+  const activities=lines.map((line,index)=>{
+    const start=String(characterScheduleHours[index]).padStart(2,'0')+':00';
+    return line.startsWith(start+' ')?line.slice(start.length+1).trim():'';
+  });
+  if(activities.every(Boolean))return activities;
+}
+function currentCharacterSchedule(char,now=new Date()){
+  const schedule=char.chatDaily?.schedule;
+  if(schedule?.day!==localDay(now))return '暂无';
+  const activities=parseCharacterSchedule(schedule.text);
+  const index=characterScheduleHours.findLastIndex(hour=>hour<=now.getHours());
+  return activities?.[index]||'暂无';
+}
 function chatInsights(){
-  const r=role(), last=messages(r.id).filter(m=>m.author==='user'&&m.text).at(-1);
+  const r=role(), updates=r.chatInsights||{},daily=r.chatDaily||{};
   const values=[
-    ['当前的想法',last?'想听你再聊聊「'+last.text.slice(0,32)+'」。':'想和你聊聊今天发生的事。'],
-    ['怎么看你',r.relation||'想在聊天里慢慢了解你。'],
-    ['心愿','希望能一起留下一段值得回想的日常。'],
-    ['日程',upcomingCalendar(roleId).slice(0,4).map(e=>e.date+' '+(e.time||'全天')+' · '+e.title).join(' / ')||'暂无角色日程。'],
-    ['日记',last?'今天听你说起了「'+last.text.slice(0,32)+'」。':'今天想记下我们见面的这一刻。']
+    ['当前的想法',updates.thought||'暂无'],
+    ['怎么看你',updates.perspective||'暂无'],
+    ['心愿',updates.wish||'暂无']
   ];
-  return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p>'+esc(text)+'</p></div>').join('')+'</section>';
+  const entry=daily.diaries?.at(-1);
+  return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p data-keep-language>'+esc(text)+'</p></div>').join('')+
+    '<div class="insight"><b>日程</b><p data-current-char-schedule data-keep-language>'+esc(currentCharacterSchedule(r))+'</p></div>'+
+    '<button type="button" class="insight diary-menu" data-open-character-diary="'+esc(entry?.day||'')+'"><b>日记</b><p>'+esc(entry?.day||'暂无角色日记。')+'</p></button></section>';
+}
+function chatTimeline(id){
+  const entries=(role().chatDaily?.diaries||[]).slice();
+  const notice=entry=>'<button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">对方更新了日记</button>';
+  let index=0;
+  return messages(id).map(message=>{
+    let before='';
+    while(entries[index]&&entries[index].createdAt<=message.createdAt)before+=notice(entries[index++]);
+    return before+renderBubble(message)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
+  }).join('')+entries.slice(index).map(notice).join('');
+}
+function openCharacterDiary(day){
+  const entry=(role().chatDaily?.diaries||[]).find(item=>item.day===day);
+  const dialog=document.createElement('dialog');
+  dialog.className='character-diary';
+  dialog.setAttribute('aria-label',systemText('日记'));
+  dialog.innerHTML='<div class="row"><strong>'+esc(systemText('日记'))+'</strong><button type="button" class="soft" aria-label="关闭">×</button></div>'+
+    (entry?'<small>'+esc(entry.day)+'</small><p data-keep-language>'+esc(entry.text)+'</p>':'<p>暂无角色日记。</p>');
+  dialog.querySelector('button').onclick=()=>dialog.close();
+  dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+const dailyCharacterRuns=new Set(),dailyCharacterFailures=new Set();
+async function refreshCharacterDaily(now=new Date()){
+  if(!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.NellieModelClient)return;
+  const today=localDay(now),diaryDate=new Date(now);
+  if(now.getHours()<20)diaryDate.setDate(diaryDate.getDate()-1);
+  const diaryDay=localDay(diaryDate);
+  for(const char of state.roles){
+    const history=modelConversation(char.id).filter(item=>item.text&&(!item.kind||item.kind==='voiceMessage')&&
+      Number.isFinite(item.createdAt)&&item.createdAt<=now.getTime());
+    if(!history.length)continue;
+    const diaryHistory=history.filter(item=>localDay(new Date(item.createdAt))===diaryDay&&item.createdAt<=now.getTime());
+    await updateCharacterDaily(char,'schedule',today,history.slice(-12));
+    if(diaryHistory.length)await updateCharacterDaily(char,'diary',diaryDay,diaryHistory.slice(-40));
+  }
+}
+async function updateCharacterDaily(char,kind,day,history){
+  const key=JSON.stringify([char.id,kind,day]);
+  const done=role=>{
+    const data=role?.chatDaily;
+    return kind==='schedule'?data?.schedule?.day>=day&&Boolean(parseCharacterSchedule(data.schedule.text)):data?.diaries?.some(entry=>entry.day===day);
+  };
+  if(done(char)||dailyCharacterRuns.has(key)||dailyCharacterFailures.has(key))return;
+  dailyCharacterRuns.add(key);
+  const run=async lock=>{
+    if(!lock||!navigator.onLine||done(legacyStore.readState()?.roles?.find(item=>item.id===char.id)))return;
+    const signal=AbortSignal.timeout(35000);
+    const text=await requestGlobalText('character-'+kind,{
+      current:{text:kind==='schedule'?'Write the character’s schedule for the supplied day.':'Write the character’s diary for the supplied day.'},
+      history:history.map(item=>({role:item.author==='user'?'user':'assistant',text:item.text.slice(0,1000)})),
+      persona:textPersona({name:name(char),personality:char.personality,background:char.bs,relation:char.relation,prompt:char.prompt}),
+      app:{day,...textResponseLanguage()}
+    },signal);
+    if(!state.roles.includes(char)||done(char))return;
+    const entry={day,text:text.trim().slice(0,1800),createdAt:Date.now()},previous=char.chatDaily;
+    if(!entry.text||(kind==='schedule'&&!parseCharacterSchedule(entry.text)))throw Error('invalid_provider_output');
+    char.chatDaily=kind==='schedule'?{...previous,schedule:entry}:{...previous,diaries:[...(previous?.diaries||[]),entry]};
+    if(!await save()){char.chatDaily=previous;throw Error('角色动态未保存。');}
+    if(page==='chat'&&roleId===char.id&&!chatJobs.has(roleId)){
+      const thread=view.querySelector('#thread');
+      if(kind==='diary'&&!thread?.querySelector('.chat-diary-notice[data-open-character-diary="'+day+'"]'))thread?.querySelector('.chat-staged')?.insertAdjacentHTML('beforebegin',
+        '<button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(day)+'">对方更新了日记</button>');
+      const panel=view.querySelector('#chatInsights');
+      if(panel){
+        const hidden=panel.hidden;
+        panel.outerHTML=chatInsights();
+        view.querySelector('#chatInsights').hidden=hidden;
+      }
+    }
+  };
+  try{
+    if(navigator.locks)await navigator.locks.request('nellie-character-daily:'+key,{ifAvailable:true},run);
+    else await run(true);
+  }catch{dailyCharacterFailures.add(key);}
+  finally{dailyCharacterRuns.delete(key);}
 }
 function profile(){
   const r=role();
@@ -3643,11 +3748,14 @@ async function replyToPrivateMessage(message, replaced){
       if(!await save()){delete message.turnId;throw Error('消息尚未落盘。');}
     }
     const media=[state.settings.charAutoVoice===true&&'voice',state.settings.charAutoImage===true&&'image'].filter(Boolean);
+    const {thought,perspective,wish}=char.chatInsights||{};
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
         text:String(item.text)})),persona:projection({name:name(char),personality:char.personality,
         background:char.bs,relation:char.relation,prompt:char.prompt,...userPersona()}),
         userAvatar:await userAvatarForModel(),memories,app:projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
-          reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined})};
+          reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
+          texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
+          memeSearch:state.settings.replies0?'enabled':undefined,phonePreview:authorizedPhonePreview(id)})};
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
         if(event==='delta'&&valid()){
@@ -3659,13 +3767,19 @@ async function replyToPrivateMessage(message, replaced){
           }
         }
     };
+    const weather=await prepareCharacterWeather(id,controller.signal);
+    if(!valid())throw Error('request_cancelled');
     const result=await modelClient().privateChat({turnId,attemptId,input,
-      context:{history:parameters.history,maxReplies:parameters.maxReplies}},controller.signal,onEvent);
+      context:{history:parameters.history,maxReplies:parameters.maxReplies,weather}},controller.signal,onEvent);
     if(!valid())throw Error('request_cancelled');
     if(result.turnId!==turnId||result.attemptId!==attemptId||!result.reply?.bubbles?.length)throw Error('invalid_provider_output');
     await archiveModelOutput('private-chat','text',result.reply,result.requestId);
     if(!valid())throw Error('request_cancelled');
     const previous=state.messages.slice(), oldReaction=message.aiReaction;
+    const oldInsights=char.chatInsights;
+    if(result.reply.insights&&Object.keys(result.reply.insights).length){
+      char.chatInsights={...oldInsights,...result.reply.insights};
+    }
     const targets=siblings;
     const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
     if(targets.length)state.messages=state.messages.filter(item=>!targets.includes(item));
@@ -3684,6 +3798,7 @@ async function replyToPrivateMessage(message, replaced){
     if(allowReaction&&state.settings.behavior8&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
     if(!await save()){
       state.messages=previous;
+      if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
       if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
       throw Error('回复未落盘，请重试。');
     }
@@ -3983,7 +4098,7 @@ function chat(){
     ?'<button type="button" class="primary round-button chat-send" data-action="cancelChat" aria-label="'+(systemLocale()==='en'?'Stop generating':'停止生成')+'"><svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4" width="12" height="12" rx="1.5"/></svg></button>'
     :'<button type="submit" class="primary round-button chat-send" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3m-6 6 6-6 6 6"/></svg></button>';
   return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">‹</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+menuKey('chatInsights','角色动态')+chatInsights()+'</div>'+
-  '<div class="chat-thread"><div class="thread" id="thread">'+messages(roleId).map(m=>renderBubble(m)+(m.mock?'<small data-chat-mock>模拟回复</small>':'')).join('')+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div></div></div>'+
+  '<div class="chat-thread"><div class="thread" id="thread">'+chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div></div></div>'+
   chatExtras()+'<form id="chatForm" class="row glass composer"><button type="button" class="soft round-button" data-action="extras" aria-label="更多聊天功能" aria-controls="extras" aria-expanded="false">＋</button>'+
   '<button type="button" class="soft stt-record" data-stt-record aria-label="按住录音" aria-pressed="false">'+sttMicIcon()+'</button>'+
   '<textarea name="message" rows="1" enterkeyhint="enter" aria-label="消息" autocomplete="off" placeholder="输入消息"></textarea>'+sendButton+
@@ -4327,6 +4442,23 @@ function reversePeekAllows(app,scope=reversePeekScope()){
   return scope.mode==='all'||(scope.mode==='communication'&&app==='通讯')||
     (scope.mode==='app'&&scope.app===app);
 }
+function authorizedPhonePreview(id){
+  const scope=reversePeekScope();
+  if(!scope.mode)return;
+  const previews=[
+    ['通讯','communications',()=>({conversation:recentCharText(id,5),
+      moments:state.posts.filter(post=>canViewMoment(post,id)).slice(-3).map(post=>String(post.text||'').slice(0,140))})],
+    ['日历','calendar',()=>upcomingCalendar(id).slice(0,5).map(({date,time,title})=>({date,time,title}))],
+    ['备忘录','notes',()=>notesEntries().slice(0,4).map(note=>String(note.body||'').slice(0,160))],
+    ['购物','shopping',()=> (state.shopping?.orders||[]).slice(-4).map(order=>({status:order.status}))],
+    ['外卖','delivery',()=>deliveryOrders().slice(0,4).map(order=>({status:order.status}))],
+    ['钱包','wallet',()=>({balanceCents:walletBalance()})],
+    ['X 论坛','forum',()=> (state.forum?.posts||[]).slice(0,3).map(post=>String(post.text||'').slice(0,120))]
+  ];
+  const allowed=previews.filter(([label])=>reversePeekAllows(label,scope));
+  const data=Object.fromEntries(allowed.map(([,key,read])=>[key,read()]));
+  return JSON.stringify({scope:scope.mode,availableApps:apps.filter(([label])=>reversePeekAllows(label,scope)).map(([label])=>label),data}).slice(0,4000);
+}
 function reversePeekSettings(){
   const scope=reversePeekScope();
   return '<div class="reverse-peek-panel">'+reversePeekModes.map(([id,label])=>
@@ -4349,6 +4481,148 @@ function updateReversePeek(scope){
 }
 function explainedToggle(label,key,description,checked){
   return '<div class="reply-setting-row">'+infoBubble(description,systemText(label))+settingToggle(label,key,checked)+'</div>';
+}
+let weatherSettingsRole='';
+let weatherLocationState,weatherLocationLoad,weatherPositionRequest;
+let weatherLocationGeneration=0;
+function characterWeatherPreference(id){
+  return (Object.hasOwn(state.settings.weatherByRole||{},id)?
+    state.settings.weatherByRole[id]:state.settings.behavior5)===true;
+}
+function weatherDeviceId(){
+  const key='nellie-location-device';
+  let id=localStorage.getItem(key);
+  if(!id){
+    id=uuid();
+    localStorage.setItem(key,id);
+  }
+  return id;
+}
+function locationRequest(suffix='',options){
+  return coreModelRequest('/location/'+weatherDeviceId()+suffix,options);
+}
+function loadWeatherLocation(){
+  weatherLocationLoad??=(async()=>{
+    const status=await locationRequest();
+    const city=state.settings.weatherLocation?.city;
+    if(city&&!status.city){
+      weatherLocationState=await locationRequest('',{method:'PUT',body:{source:'city',city}});
+    }else weatherLocationState=status;
+    if(state.settings.weatherLocation){
+      delete state.settings.weatherLocation;
+      await save();
+    }
+    return weatherLocationState;
+  })().finally(()=>{weatherLocationLoad=undefined;});
+  return weatherLocationLoad;
+}
+function locationStatusText(location){
+  const fix=location?.device;
+  const city=location?.city;
+  if(fix){
+    const date=new Date(fix.capturedAt).toLocaleString(systemLocale());
+    if(fix.valid)return '设备位置 · '+date+(city?' · 备用城市 '+city:'');
+    return (city?'城市 · '+city+' · ':'')+'设备位置已过期 · '+date;
+  }
+  return city?'城市 · '+city:'请填写城市或授权定位';
+}
+function getWeatherDevicePosition(isAllowed,{timeout=5000,maximumAge=0}={}){
+  if(!navigator.geolocation)return Promise.reject(Error('设备定位不可用，请填写城市'));
+  weatherPositionRequest??=new Promise((resolve,reject)=>{
+    const generation=weatherLocationGeneration;
+    navigator.geolocation.getCurrentPosition(({coords,timestamp})=>{
+      if(generation!==weatherLocationGeneration||!isAllowed()){
+        reject(Error('位置请求已取消'));
+        return;
+      }
+      resolve(locationRequest('',{method:'PUT',body:{source:'device',fix:{
+        latitude:coords.latitude,longitude:coords.longitude,accuracy:coords.accuracy,capturedAt:timestamp
+      }}}));
+    },reject,{enableHighAccuracy:false,timeout,maximumAge});
+  }).then(status=>{weatherLocationState=status;return status;}).finally(()=>{weatherPositionRequest=undefined;});
+  return weatherPositionRequest;
+}
+async function prepareCharacterWeather(id,signal){
+  if(!characterWeatherPreference(id))return;
+  try{
+    const status=await loadWeatherLocation();
+    signal.throwIfAborted();
+    if(status.device&&characterWeatherPreference(id)){
+      const permission=await navigator.permissions?.query({name:'geolocation'}).catch(()=>undefined);
+      signal.throwIfAborted();
+      if(permission?.state==='denied'){
+        weatherLocationState=await locationRequest('/device',{method:'DELETE',signal});
+      }else if(!status.device.valid&&permission?.state!=='prompt'){
+        try{await getWeatherDevicePosition(()=>!signal.aborted&&characterWeatherPreference(id));}
+        catch(error){
+          if(error?.code===1)weatherLocationState=await locationRequest('/device',{method:'DELETE',signal});
+        }
+      }
+    }
+  }catch{signal.throwIfAborted();}
+  if(characterWeatherPreference(id))return {enabled:true,deviceId:weatherDeviceId()};
+}
+function weatherSetting(){
+  const id=state.roles.find(item=>item.id===weatherSettingsRole)?.id||role()?.id||state.roles[0]?.id;
+  const enabled=Boolean(id&&characterWeatherPreference(id)),location=weatherLocationState;
+  if(enabled&&!location&&!weatherLocationLoad)queueMicrotask(async()=>{
+    try{
+      await loadWeatherLocation();
+      if(page==='behavior')render();
+    }catch{}
+  });
+  return '<div class="reply-setting-row">'+infoBubble('按角色授权。聊天时使用 User 的天气。','天气感知')+
+    '<label class="check"><input type="checkbox" data-weather-enabled="'+esc(id||'')+'" '+(enabled?'checked ':'')+
+    (id?'':'disabled ')+'><span class="check-label">天气感知</span></label></div>'+
+    (state.roles.length>1?'<label class="line">天气感知角色<select data-weather-role>'+state.roles.map(item=>
+      '<option value="'+esc(item.id)+'" '+(item.id===id?'selected':'')+'>'+esc(name(item))+'</option>').join('')+'</select></label>':'')+
+    (enabled?'<div><label class="line">User 所在城市<input data-weather-city maxlength="100" autocomplete="off" placeholder="城市，可加国家或地区" value="'+
+      esc(location?.city||'')+'"></label><div class="row"><button type="button" class="soft" data-action="weatherLocate">使用设备位置</button>'+
+      (location?.device?'<button type="button" class="soft" data-action="weatherRevoke">撤销设备定位</button>':'')+
+      (location?.device||location?.city?'<button type="button" class="soft" data-action="weatherClear">清除位置</button>':'')+
+      '</div><small role="status" data-weather-status>'+esc(locationStatusText(location))+'</small> <small>天气数据：Open-Meteo</small></div>':'');
+}
+async function saveWeatherLocation(city,scope=''){
+  weatherLocationGeneration++;
+  try{
+    await weatherLocationLoad;
+    if(!city)await weatherPositionRequest?.catch(()=>{});
+    weatherLocationState=city?await locationRequest('',{method:'PUT',body:{source:'city',city}}):
+      await locationRequest(scope,{method:'DELETE'});
+    if(scope!=='/device'&&state.settings.weatherLocation){
+      delete state.settings.weatherLocation;
+      await save();
+    }
+    if(page==='behavior')render();
+  }catch(error){
+    const status=view.querySelector('[data-weather-status]');
+    if(status)status.textContent=textRequestFailure(error);
+  }
+}
+async function locateForWeather(button){
+  const status=view.querySelector('[data-weather-status]');
+  button.disabled=true;
+  status.textContent='正在请求定位授权…';
+  const id=view.querySelector('[data-weather-enabled]')?.dataset.weatherEnabled;
+  try{
+    await weatherLocationLoad;
+    await getWeatherDevicePosition(()=>button.isConnected&&id&&characterWeatherPreference(id),{
+      timeout:25000,maximumAge:300000
+    });
+    if(button.isConnected)render();
+  }catch(error){
+    if(error?.code===1){
+      await saveWeatherLocation(undefined,'/device');
+    }
+    const activeStatus=view.querySelector('[data-weather-status]');
+    if(activeStatus){
+      if(error?.code===1)activeStatus.textContent='未取得设备位置，可填写城市';
+      else if(error?.code===2)activeStatus.textContent='设备定位暂不可用，请检查系统定位服务或填写城市';
+      else if(error?.code===3)activeStatus.textContent='设备定位超时，请重试或填写城市';
+      else activeStatus.textContent=error?.message==='设备定位不可用，请填写城市'?error.message:
+        '位置未保存 · '+textRequestFailure(error);
+    }
+  }finally{button.disabled=false;}
 }
 function behavior(kind){
   const en=systemLocale()==='en';
@@ -4381,7 +4655,7 @@ function behavior(kind){
     '允许 Char 偶尔给你的消息贴表情。关闭后会保留已有回应，你也仍可手动贴表情。'
   ];
   return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map((label,i)=>
-    explainedToggle(label,'behavior'+i,descriptions[i])).join('')+
+    i===5?weatherSetting():explainedToggle(label,'behavior'+i,descriptions[i])).join('')+
     explainedToggle(en?'Proactive voice':'主动语音','charAutoVoice',en?'Let Char occasionally send audio in private chat.':'允许 Char 偶尔在私聊中使用角色音色发语音。')+
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
     explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
@@ -9809,6 +10083,8 @@ view.addEventListener('beforeinput',e=>{
   }
 });
 document.addEventListener('click',e=>{
+  const diary=e.target.closest('[data-open-character-diary]');
+  if(diary){closeMenus();openCharacterDiary(diary.dataset.openCharacterDiary);return;}
   if(e.target.closest('.chat-screen .chat-thread')){
     const extras=view.querySelector('#extras:not([hidden])');
     const status=view.querySelector('#extraStatus:not(:empty)');
@@ -9834,6 +10110,9 @@ document.addEventListener('click',e=>{
   if(b?.dataset.coreModel){void coreModelAction(b);return;}
   if(!e.target.closest('.overflow-menu,#extras,[data-menu],[data-action="extras"]'))closeMenus();
   if(!b)return;
+  if(b.dataset.action==='weatherLocate'){void locateForWeather(b);return;}
+  if(b.dataset.action==='weatherClear'){void saveWeatherLocation();return;}
+  if(b.dataset.action==='weatherRevoke'){void saveWeatherLocation(undefined,'/device');return;}
   if(suppressLayoutClick&&(b.dataset.desktopApp||b.dataset.action==='restoreMusic')){
     suppressLayoutClick=false;return;
   }
@@ -10620,6 +10899,33 @@ view.addEventListener('click',event=>{
   }
 },true);
 view.addEventListener('change',async e=>{
+  const control=e.target;
+  if(control.matches('[data-weather-role]')){
+    weatherSettingsRole=control.value;
+    render();
+    return;
+  }
+  if(control.matches('[data-weather-enabled]')){
+    const id=control.dataset.weatherEnabled;
+    if(!state.roles.some(item=>item.id===id))return;
+    const previous=state.settings.weatherByRole;
+    state.settings.weatherByRole={...previous,[id]:control.checked};
+    if(!await save())state.settings.weatherByRole=previous;
+    if(control.checked){
+      try{await loadWeatherLocation();}catch{}
+    }
+    render();
+    return;
+  }
+  if(control.matches('[data-weather-city]')){
+    const city=control.value.trim();
+    if(city&&!/^[\p{L}\p{M}\p{N} ,.'’()-]{2,100}$/u.test(city)){
+      view.querySelector('[data-weather-status]').textContent='请输入有效城市名称';
+      return;
+    }
+    if(city||weatherLocationState?.city)await saveWeatherLocation(city,'/city');
+    return;
+  }
   if(e.target.form?.id==='voiceModelForm'&&['capability','protocol'].includes(e.target.name)){
     const form=e.target.form,local=form.elements.protocol.value==='openai-compatible-stt';
     if(local)form.elements.capability.value='stt';
@@ -11178,6 +11484,9 @@ window.addEventListener('hashchange',()=>{if(importHabitSteps())render();});
 render();
 completeDeliveries();
 completeShopDeliveries();
+setInterval(()=>void refreshCharacterDaily(),60000);
+window.addEventListener('online',()=>{dailyCharacterFailures.clear();void refreshCharacterDaily();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshCharacterDaily();});
 setInterval(()=>{const now=Date.now();completeDeliveries(now);completeShopDeliveries(now);refreshGarden(now);void refreshPlannedDesktopNote(now);void refreshDailyInvitation(now);void flushHabitWakeup(now);tick();},1000);
 setInterval(()=>{
   if(phoneActive()&&inspected.section==='browser')phoneNews();

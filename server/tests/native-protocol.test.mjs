@@ -94,6 +94,9 @@ test('core switches actual outbound formats through all configured protocols',as
   const seen=[];
   let switchedDuringGemini=false;
   const app=createCore({port,bootstrap,repository:repo,transport:async(url,request)=>{
+    if(url.hostname==='api.open-meteo.com')return Response.json({
+      timezone:'Asia/Hong_Kong',current:{time:'2035-05-04T12:15',temperature_2m:22,weather_code:61}
+    });
     seen.push({path:url.pathname,headers:request.headers,body:JSON.parse(Buffer.from(request.body))});
     const content='{"reply":"works"}';
     if(url.pathname.endsWith(':generateContent')){
@@ -114,7 +117,8 @@ test('core switches actual outbound formats through all configured protocols',as
   for(const i of [0,1,2,0]){
     if(repo.read().activeId!==ids[i])repo.activate(ids[i],repo.read().revision);
     const response=await fetch(origin+'/api/v1/b2/private-chat',{method:'POST',headers,body:JSON.stringify({
-      turnId:randomUUID(),attemptId:randomUUID(),stream:false,context:{},input:{current:{text:'你好'},history:[]}
+      turnId:randomUUID(),attemptId:randomUUID(),stream:false,
+      context:{weather:{enabled:true,location:{latitude:22.32,longitude:114.17}}},input:{current:{text:'你好'},history:[]}
     })});
     const result=await response.json();
     assert.equal(response.status,200,JSON.stringify(result));
@@ -123,6 +127,7 @@ test('core switches actual outbound formats through all configured protocols',as
     assert.ok(outbound.path.startsWith('/p'+i+'/v1/'));
     assert.equal(outbound.headers[['Authorization','x-goog-api-key','x-api-key'][i]],(i===0?'Bearer ':'')+'fixture-key-'+i);
     assert.ok(outbound.body[['messages','contents','messages'][i]]);
+    assert.match(JSON.stringify(outbound.body),/User weather context.*Light rain/);
   }
   assert.equal(switchedDuringGemini,true);
   assert.equal(seen.length,4);

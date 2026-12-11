@@ -27,6 +27,10 @@ export class LanguageScenes {
       context:z.strictObject({localTime:z.string().regex(/^\d{2}:\d{2}$/),responseLanguage})},
     'garden-note': {operations: ['text'], history: 0, context: z.strictObject({responseLanguage, gardenRecord: section})},
     'moment-reply': {operations:['text'],history:0},
+    'character-schedule': {operations:['text'],history:12,defaultOutput:512,
+      context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage})},
+    'character-diary': {operations:['text'],history:40,defaultOutput:768,
+      context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage})},
     'moment-update': {operations:['text'],history:8},
     'moment-update-with-image': {operations:['text'],history:8},
     'habit-wake-up': {operations:['text'],history:8,defaultOutput:256},
@@ -46,7 +50,10 @@ export class LanguageScenes {
     'private-chat': {operations: ['text', 'stream'], history: 12, context: z.strictObject({
       responseLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/).optional(),
       reactions: section.max(400).optional(),
-      media: z.enum(['voice','image','voice,image']).optional()
+      media: z.enum(['voice','image','voice,image']).optional(),
+      thought:section.max(240).optional(), perspective:section.max(240).optional(), wish:section.max(240).optional(),
+      texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(),
+      memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()
     })},
     'voice-call-text': {operations: ['text', 'stream'], history: 8},
     'model-test': {operations: ['text', 'stream'], history: 0}
@@ -129,7 +136,8 @@ export class ContextBuilder {
       return true;
     };
 
-    const rules = systemPrompt(name, {maxReplies: params.settings.maxReplies, reactions: Boolean(input.app?.reactions)})+
+    const rules = systemPrompt(name, {maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+      reactions: Boolean(input.app?.reactions), texting: Boolean(input.app?.texting)})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
       return fail(422, 'context_budget_exceeded');

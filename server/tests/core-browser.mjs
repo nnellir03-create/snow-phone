@@ -54,6 +54,9 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
       '合成玩具对话':'Toys reply','合成共读问题':'Book reply','合成通话原文':'Call reply','通话文字测试':'Typed call reply',
       'Synthetic forum reply source':'Forum reply','合成邀请回答':'Invitation reply','这条是用于验证的评论':'Moment reply',
       'Write a new post for Moments.':'Moment post','Write today’s daily invitation.':'Daily invitation',
+      'Write the character’s schedule for the supplied day.':['00','05','08','11','14','17','20','23']
+        .map(hour=>hour+':00 Fixture '+hour).join('\n'),
+      'Write the character’s diary for the supplied day.':'Fixture diary reflection',
       'Send one check-in message about the queued habit records.':'Habit summary',
       'Choose a time and write today’s desktop note.':'{"publishAt":"18:20","text":"合成定时留言"}'
     }[current];
@@ -78,7 +81,11 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
       if(current==='empty'){stream.enqueue(end);stream.close();return;}
       if(current==='broken'){stream.enqueue(payload('{"reply":"未完成'));stream.close();return;}
       stream.enqueue(payload('{"reply":["合成回复甲",'));
-      const finish=()=>{stream.enqueue(payload('"合成回复乙"]}'));stream.enqueue(end);stream.close();};
+      const finish=()=>{
+        stream.enqueue(payload(current==='合成手机消息'?
+          '"合成回复乙"],"insights":{"thought":"合成新想法","perspective":"合成看法","wish":"合成心愿"}}':'"合成回复乙"]}'));
+        stream.enqueue(end);stream.close();
+      };
       if(current===firstMessage){
         complete=finish;began();
       }else if(current==='取消请求'){
@@ -122,7 +129,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   const seed={roles:[{id:'alpha',name:'合成甲',bs:'合成人设'},{id:'beta',name:'合成乙'}],
     messages:[{role:'beta',author:'user',text:'另一个角色独有消息'}],posts:[],
     desktopNotes:[{roleId:'alpha',author:'合成甲',text:'已有留言',createdAt:Date.now()}],
-    settings:{language:'日本語',systemLanguage:'en',maxReplies:2,history:2}};
+    settings:{language:'日本語',systemLanguage:'en',maxReplies:2,history:2,replies2:true}};
   await page.goto(origin+'/model-settings/#'+bootstrap);
   await page.getByText('当前激活 · alpha · model-alpha').waitFor();
   await page.goto(origin+'/?maintenance=1');
@@ -560,11 +567,75 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await phone.locator('#chatForm .chat-send[type=submit]').click();
   await phone.getByText('合成回复乙',{exact:true}).waitFor();
   assert.equal(seen.at(-1).body.messages.at(-1).content,'合成手机消息');
+  await phone.locator('[data-menu=chatInsights]').click();
+  await phone.locator('#chatInsights').getByText('合成新想法',{exact:true}).waitFor();
   await remote.close();
+  assert.equal(seen.length,beforeApps+19+wakeups.length);
+  await page.goto(origin);
+  await page.evaluate(()=>globalThis.sceneFixtures.seedDailyInsights());
+  const daily=hour=>page.evaluate(hour=>globalThis.sceneFixtures.dailyInsights(hour),hour);
+  await page.evaluate(()=>Object.defineProperty(navigator,'onLine',{configurable:true,value:false}));
+  const beforeOffline=seen.length;
+  await daily(19);
+  assert.equal(seen.length,beforeOffline);
+  await page.evaluate(()=>Reflect.deleteProperty(navigator,'onLine'));
+  await daily(19);
+  assert.equal(await page.locator('.chat-diary-notice').count(),0);
+  await daily(20);
+  const notice=page.locator('.chat-diary-notice');
+  await notice.waitFor();
+  const afterDiary=seen.length;
+  await daily(21);
+  assert.equal(seen.length,afterDiary);
+  await notice.click();
+  const diary=page.locator('dialog.character-diary');
+  await diary.getByText(/Fixture diary reflection/).waitFor();
+  await diary.locator('button').click();
+  await page.locator('[data-menu=chatInsights]').click();
+  await page.locator('#chatInsights [data-current-char-schedule]').waitFor();
+  assert.deepEqual(await page.evaluate(()=>[[0,0],[4,59],[5,0],[8,0],[22,59],[23,59]]
+    .map(([hour,minute])=>globalThis.sceneFixtures.currentSchedule(hour,minute))),
+  ['Fixture 00','Fixture 00','Fixture 05','Fixture 08','Fixture 20','Fixture 23 model-beta']);
+  await page.locator('#chatInsights [data-open-character-diary]').click();
+  await diary.getByText(/Fixture diary reflection/).waitFor();
+  await diary.locator('button').click();
+  await page.goto(origin);
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=behavior]').click();
+  const weatherRole=page.locator('[data-weather-role]');
+  const weatherToggle=page.locator('[data-weather-enabled]');
+  await weatherRole.selectOption('alpha');
+  await weatherToggle.check();
+  const city=page.locator('[data-weather-city]');
+  await city.fill('Fixture City');
+  await city.press('Tab');
+  await page.getByText('城市 · Fixture City',{exact:true}).waitFor();
+  await weatherRole.selectOption('beta');
+  assert.equal(await weatherToggle.isChecked(),false);
+  assert.equal(await city.count(),0);
+  await weatherRole.selectOption('alpha');
+  assert.equal(await weatherToggle.isChecked(),true);
+  assert.equal(await city.inputValue(),'Fixture City');
+  await context.grantPermissions(['geolocation'],{origin});
+  await context.setGeolocation({latitude:22.34567,longitude:114.12345,accuracy:25});
+  await page.locator('[data-action=weatherLocate]').click();
+  await page.locator('[data-action=weatherRevoke]').waitFor();
+  const browserSave=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),key);
+  assert.doesNotMatch(JSON.stringify(browserSave),/22\.34567|114\.12345/);
+  await page.locator('[data-action=weatherRevoke]').click();
+  await page.locator('[data-action=weatherRevoke]').waitFor({state:'detached'});
+  assert.equal(await city.inputValue(),'Fixture City');
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator.geolocation,'getCurrentPosition',{
+      value:(_success,denied)=>denied({code:1})
+    });
+  });
+  await page.locator('[data-action=weatherLocate]').click();
+  await page.getByText('未取得设备位置，可填写城市',{exact:true}).waitFor();
+  assert.equal(await city.inputValue(),'Fixture City');
   const active=repository.read();repository.remove(active.activeId,active.revision);
   const {response:rejected}=await submit('Unconfigured');
   assert.equal((await rejected.json()).error,'llm_not_configured');
-  assert.equal(seen.length,beforeApps+19+wakeups.length);
   assert.deepEqual(dialogs,[]);
   assert.deepEqual(blocked,[]);
 });

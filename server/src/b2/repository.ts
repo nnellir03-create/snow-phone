@@ -1,5 +1,6 @@
 import {VoiceRepository} from '../core/voice-repository.ts';
 import {ImageRepository} from '../core/image-repository.ts';
+import {LocationService} from '../core/location.ts';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
@@ -65,6 +66,7 @@ export class ConfigRepository {
   private readonly db:DatabaseSync;
   readonly voice:VoiceRepository;
   readonly image:ImageRepository;
+  readonly location:LocationService;
   constructor(filename:string){
     this.db=new DatabaseSync(filename);
     try {
@@ -78,6 +80,7 @@ export class ConfigRepository {
       this.db.exec('PRAGMA journal_mode=WAL;');
       this.voice=this.transaction(()=>new VoiceRepository(this.db));
       this.image=this.transaction(()=>new ImageRepository(this.db));
+      this.location=this.transaction(()=>new LocationService(this.db));
     }catch(error){this.db.close();throw error;}
   }
   close(){this.db.close();}

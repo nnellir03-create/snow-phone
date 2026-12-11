@@ -1,13 +1,14 @@
 # Snow Phone 分阶段开发计划
 
-## 当前进度 · 2026-12-09
+## 当前进度 · 2026-12-11
 
 - 正式运行采用单一 Fastify 核心和内部 LLM Client。A、B1、B2、C、D1、D2、D2.1 已通过用户验收，独立 Gateway 已退役。详见 [架构决策与迁移审计](MODULAR_MONOLITH_DECISION.md)。
 - D3 工程门禁通过。当前正式版本的 OpenAI Compatible、Gemini Native 和 Anthropic Native 真实非流式及 SSE 联调仍是独立验收待办。见 [D3 验收记录](MONOLITH_BATCH_D3_ACCEPTANCE.md)。
 - D4.1 已部署 ElevenLabs Native TTS 和 STT，语音配置在 SQLite 中独立激活。文字、语音及生图设置从小手机直接进入，语音参数页仅显示稳定性和相似度滑块。最近一次本地完整回归为 31 项通过。真实 ElevenLabs、实际麦克风及手机实机回归仍待验收。见 [D4.1 交付记录](MONOLITH_BATCH_D41.md)。
 - D4.1、D4.2、D4.2.1 已通过用户验收。生图使用独立的全局配置，语音识别支持本地 Qwen3-ASR。见 [生图记录](MONOLITH_BATCH_D42.md)和 [本地 STT 记录](MONOLITH_BATCH_D421.md)。
 - D4.3 已实施并通过本地工程门禁，36 项测试通过。私聊主动语音和配图默认关闭，朋友圈保留手动刷新联动。当前构建的正式环境和实机联调仍待完成。见 [D4.3 验收报告](MONOLITH_BATCH_D43.md)。
-- E、F 尚未开始，按批次批准后实施。
+- D4.4 已接入设备定位与天气感知。已验证本机设备定位、真实天气查询和 41 项本地工程回归。Tailscale 手机定位仍待实机验收。见 [定位报告](MONOLITH_BATCH_D440_LOCATION.md)和 [天气报告](MONOLITH_BATCH_D441A.md)。
+- E、F 尚未开始，按批次批准后实施。运行与维护见 [项目移交说明](PROJECT_HANDOFF.md)。
 
 ## 历史路线与验收门槛
 

@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {createCore} from '../dist/core/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
+import {WeatherService} from '../dist/core/weather.js';
 
 const port=8765, origin='http://127.0.0.1:'+port;
 const bootstrap='synthetic_language_bootstrap_123456';
@@ -30,6 +31,84 @@ async function harness(t, transport, timeouts, configure){
 
 const json=text=>Response.json({choices:[{message:{content:text}}]});
 const bytes=text=>Buffer.from('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');
+const weatherSample={timezone:'Asia/Hong_Kong',current:{time:'2035-05-04T12:15',temperature_2m:22,
+  apparent_temperature:24,relative_humidity_2m:80,wind_speed_10m:7,weather_code:61}};
+
+test('weather preference gates actual outbound context and preserves ordinary chat on lookup failure',async t=>{
+  const supplier=[],outbound=[];
+  const invoke=await harness(t,async(url,request)=>{
+    if(request.method==='GET'){
+      supplier.push(url.href);
+      assert.equal(request.headers.Authorization,undefined);
+      assert.equal(request.body,undefined);
+      if(url.hostname==='geocoding-api.open-meteo.com'){
+        if(url.searchParams.get('name')==='Missing town')return Response.json({});
+        return Response.json({results:[{name:'Fixture City',latitude:22.34567,longitude:114.12345}]});
+      }
+      return Response.json(weatherSample);
+    }
+    outbound.push(JSON.parse(Buffer.from(request.body)));
+    return json('{"reply":"Light rain in the supplied fixture."}');
+  });
+  const chat=weather=>invoke({...input('Is it raining?'),context:{weather}});
+  const enabled={enabled:true,location:{city:'Fixture City'}};
+  assert.equal((await chat(enabled)).statusCode,200);
+  assert.equal((await chat(enabled)).statusCode,200);
+  assert.equal((await chat({...enabled,enabled:false})).statusCode,200);
+  assert.equal((await chat({enabled:true})).statusCode,200);
+  assert.equal(supplier.length,2);
+  assert.equal((await chat({enabled:true,location:{latitude:31.234,longitude:121.567}})).statusCode,200);
+  assert.equal((await chat({enabled:true,location:{city:'Missing town'}})).statusCode,200);
+  assert.equal((await chat({enabled:true,location:{latitude:100,longitude:1}})).statusCode,400);
+  assert.equal(supplier.length,4);
+  assert.match(supplier[2],/latitude=31.23&longitude=121.57/);
+  assert.equal(outbound.length,6);
+  assert.match(JSON.stringify(outbound[0]),/User weather context.*Fixture City.*Light rain/);
+  assert.doesNotMatch(JSON.stringify(outbound[0]),/22\.34567|114\.12345/);
+  for(const index of [2,3,5])assert.doesNotMatch(JSON.stringify(outbound[index]),/User weather context\\n/);
+});
+
+test('weather merges parallel lookups and marks stale data after upstream failure',async()=>{
+  let time=Date.UTC(2035,4,4),calls=0;
+  const service=new WeatherService(async()=>{
+    calls++;
+    return calls===1?Response.json(weatherSample):new Response(null,{status:503});
+  },()=>time);
+  const preference={enabled:true,location:{latitude:22.3,longitude:114.2}};
+  const read=()=>service.context(preference,new AbortController().signal);
+  const results=await Promise.all([read(),read()]);
+  assert.equal(calls,1);
+  assert.equal(results[0].status,'fresh');
+  assert.deepEqual(results[0],results[1]);
+  time+=16*60_000;
+  assert.equal((await read()).status,'stale');
+  assert.equal(calls,2);
+  time+=6*60*60_000;
+  assert.equal(await read(),undefined);
+});
+
+test('private reply options scope forum lookup, SMS style and bubble splitting',async t=>{
+  const requests=[];
+  const invoke=await harness(t,async(url,request)=>{
+    requests.push({url,request});
+    if(request.method==='GET')return Response.json({hits:[{title:'Synthetic forum result',objectID:'123'}]});
+    return json('{"reply":["first","second"]}');
+  });
+  const plain=input('Synthetic private text');
+  plain.input.app={singleBubble:'enabled'};
+  assert.deepEqual((await invoke(plain)).json().reply.bubbles,['first\n\nsecond']);
+  assert.equal(requests.length,1);
+  assert.doesNotMatch(Buffer.from(requests[0].request.body).toString(),/natural, informal style/);
+  const enabled=input('Synthetic private text');
+  enabled.input.app={texting:'enabled',memeSearch:'enabled',phonePreview:'Synthetic authorized preview'};
+  assert.deepEqual((await invoke(enabled)).json().reply.bubbles,['first','second']);
+  assert.equal(requests[1].url.searchParams.get('query'),'meme');
+  assert.equal(requests[1].request.body,undefined);
+  assert.equal(requests[1].request.headers.Authorization,undefined);
+  assert.match(Buffer.from(requests[2].request.body).toString(),/Synthetic forum result/);
+  assert.match(Buffer.from(requests[2].request.body).toString(),/Synthetic authorized preview/);
+  assert.match(Buffer.from(requests[2].request.body).toString(),/natural, informal style/);
+});
 
 test('forum keeps valid posts alongside overlong handles and bios',async t=>{
   const posts=[{name:'Long handle',handle:'a'.repeat(31),text:'First'},

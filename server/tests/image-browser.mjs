@@ -12,6 +12,7 @@ const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCA
 const fixtures=`
 globalThis.imageFixtures={
   async chatMedia(text,voice,image){
+    state.settings.replies2=true;
     const char=state.roles[0];
     roleId=char.id;
     openPage('chat');

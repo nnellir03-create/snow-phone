@@ -2,6 +2,18 @@
 // production page keeps its state private to the main script.
 export const sceneFixtures = `
 globalThis.sceneFixtures={
+  async dailyInsights(hour){
+    const now=new Date(2035,5,4,hour);
+    await refreshCharacterDaily(now);
+  },
+  currentSchedule(hour,minute=0){
+    return currentCharacterSchedule(role(),new Date(2035,5,4,hour,minute));
+  },
+  seedDailyInsights(){
+    roleId='alpha';
+    openPage('chat');
+    state.messages.push({role:roleId,author:'user',text:'Synthetic diary reference',createdAt:new Date(2035,5,4,12).getTime()});
+  },
   async runApps(){
     const char=state.roles.find(role=>role.id==='alpha');
     const note={task:'care',at:Date.now()};
