@@ -2,6 +2,17 @@
 
 本地角色互动应用。提供聊天、角色管理、日历、社交、阅读、音乐、模型配置和可选的角色长期记忆。
 
+## 开源项目致谢
+
+Snow Phone 的以下模块在开发中参考或接入了这些开源项目。感谢各项目作者和贡献者。
+
+| 模块 | 开源项目 | 使用方式 |
+| --- | --- | --- |
+| 后端架构 | [ariaprism/Morrow](https://github.com/ariaprism/Morrow) | 参考其后端架构设计。 |
+| 角色记忆 | [P0luz/Ombre-Brain](https://github.com/P0luz/Ombre-Brain) | 通过 stdio 外接记忆系统，记忆管理界面也参考了该项目的前端架构。 |
+| 语音通话 | [Elisekaiu/companion-voice-runtime](https://github.com/Elisekaiu/companion-voice-runtime) | 参考其语音通话模块的后端架构。 |
+| 音乐 | [Anko3o/Music-Mcp-Netease](https://github.com/Anko3o/Music-Mcp-Netease) | 参考其网易云音乐模块的后端架构。 |
+
 ## 本机启动
 
 使用 Node.js 24.13.0、npm 11.20.0，在全新用户环境中执行以下命令。启动时编译 TypeScript，保留开发依赖。
