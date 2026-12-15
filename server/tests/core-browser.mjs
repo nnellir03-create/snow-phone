@@ -110,7 +110,8 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   }
   const browser=await chromium.launch();
   t.after(()=>browser.close());
-  const context=await browser.newContext();
+  // Fixed Date instances below are constructed in the Node runner time zone.
+  const context=await browser.newContext({timezoneId:Intl.DateTimeFormat().resolvedOptions().timeZone});
   const blocked=[];
   await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
   context.on('request',request=>{if(request.url().includes('/api/v1/ai/'))blocked.push(request.url());});
