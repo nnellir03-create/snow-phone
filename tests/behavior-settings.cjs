@@ -40,8 +40,8 @@ async function serveStatic(t) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-async function seededContext(browser, origin, settings) {
-  const context = await browser.newContext();
+async function seededContext(browser, origin, settings, timezoneId) {
+  const context = await browser.newContext({timezoneId});
   await context.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
   const stored = {...seed, settings: {...(seed.settings || {}), ...settings}};
   await context.addInitScript(({key, stored}) => {
@@ -101,10 +101,10 @@ test('retired schedule switch is gone and the remaining behavior keys keep their
 });
 
 // Time awareness is sent only while behavior2 is on. The server never infers the switch.
-test('private chat carries local time only while the time switch is on', async t => {
+for (const zone of ['UTC','Asia/Hong_Kong']) test('private chat carries local time only while the time switch is on in '+zone, async t => {
   const origin = await serveStatic(t);
   const browser = await launch(t);
-  const context = await seededContext(browser, origin, {behavior2: true});
+  const context = await seededContext(browser, origin, {behavior2: true}, zone);
   await context.route('**/api/v1/b2/private-chat', route => route.fulfill({
     status: 503, contentType: 'application/json', body: JSON.stringify({error: 'synthetic_offline'})
   }));
@@ -132,7 +132,7 @@ test('private chat carries local time only while the time switch is on', async t
   assert.match(time.localDate, /^\d{4}-\d{2}-\d{2}$/);
   assert.match(time.localTime, /^([01]\d|2[0-3]):[0-5]\d$/);
   assert.match(time.weekday, /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)$/);
-  assert.equal(time.utcOffsetMinutes, await page.evaluate(() => -new Date().getTimezoneOffset()));
+  assert.equal(time.utcOffsetMinutes, await page.evaluate(stamp => 0 - new Date(stamp).getTimezoneOffset(), time.capturedAt));
   assert.match(time.capturedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/);
   assert.equal(time.localDate, await page.evaluate(() => {
     const now = new Date();

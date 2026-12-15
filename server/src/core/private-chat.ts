@@ -55,6 +55,8 @@ const forumResults=z.object({hits:z.array(z.unknown()).max(5)});
 const clockSkewLimit=30*60_000;
 // Exported for the unit tests that pin leap-day, DST and boundary behaviour.
 export function sampledTime(value:TimePreference){
+  if(!timePreference.shape.capturedAt.safeParse(value.capturedAt).success||
+     !timePreference.shape.utcOffsetMinutes.safeParse(value.utcOffsetMinutes).success)return;
   const captured=Date.parse(value.capturedAt);
   if(!Number.isFinite(captured))return;
   const shifted=new Date(captured+value.utcOffsetMinutes*60_000);
