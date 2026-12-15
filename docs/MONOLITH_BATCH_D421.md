@@ -5,14 +5,14 @@
 - 现有部署在 `D:\SST`，模型目录为 `models\Qwen3-ASR-1.7B`。推理入口使用 Python 3.12、PyTorch 和 `Qwen3ASRModel.from_pretrained`。服务层为 FastAPI / Uvicorn。实际 GPU/CPU 设备未核验。
 - 启动入口为 `D:\SST\启动-API服务.bat`，执行部署自带 Python 的 `app\server_openai.py`。运行中的 `/health` 报告模型已载入、本机绑定 `127.0.0.1:8000`、已开启 Bearer 鉴权。
 - 小手机语音模型表单选择 **OpenAI Compatible STT**，Base URL 填 `http://127.0.0.1:8000/v1`，Model ID 填 `qwen3-asr-1.7b`。当前实例转写须填部署的 Key。无鉴权实例的配置可以留空。
-- `GET /v1/models` 返回 OpenAI 目录。 `POST /v1/audio/transcriptions` 接收 multipart `file`、`model` 和可选 `language`，返回 JSON `text`。省略语言时由模型自动识别。现有服务是非流式文件转写。部署虽然接受 `model` 字段，实际固定使用已载入模型，因此 Nellie 拒绝其他 Model ID。
+- `GET /v1/models` 返回 OpenAI 目录。 `POST /v1/audio/transcriptions` 接收 multipart `file`、`model` 和可选 `language`，返回 JSON `text`。省略语言时由模型自动识别。现有服务是非流式文件转写。部署虽然接受 `model` 字段，实际固定使用已载入模型，因此 Snow Phone 拒绝其他 Model ID。
 - 同源语音设置可上传短音频测试草稿配置。保存并激活后，现有通话统一走 `/api/v1/b2/voice/stt`，固定当前 STT 配置快照。识别后的语言回复和语音播放沿用全局 LLM 与 TTS。全项目扫描发现正式 STT 业务入口为通话。
 
 ## 安全与存储
 
 - 本地协议仅允许 STT 访问字面地址 `http://127.0.0.1:8000` 的目录与转写端点，保留会话和 CSRF 校验。拒绝任意内网地址和重定向，无自动重试或供应商回退。手机仍通过 Fastify 同源请求。
 - 使用现有 `voice_configs` / `voice_state`，迁移只扩充协议约束并保留已有配置、活动指针和 revision。TTS 与 STT 分别激活。读取 API 只有 `hasKey`。地址或协议变化时不会复用旧 Key。
-- Nellie 限制音频为 10 MiB，校验 MIME 和文件头，取消时中止请求并忽略迟到响应。部署端用 soundfile 解码，需要时调用其自带 FFmpeg。Nellie 直接上传原编码。
+- Snow Phone 限制音频为 10 MiB，校验 MIME 和文件头，取消时中止请求并忽略迟到响应。部署端用 soundfile 解码，需要时调用其自带 FFmpeg。Snow Phone 直接上传原编码。
 
 ## 实际验证
 

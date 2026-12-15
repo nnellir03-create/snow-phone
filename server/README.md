@@ -1,4 +1,6 @@
-# Nellie Fastify 核心
+参阅[项目说明](../README.md)中的安装步骤、运行模式及许可范围。
+
+# Snow Phone Fastify 核心
 
 在仓库根目录用 Node 24.13.0 和 npm 11.20.0 安装两份锁文件依赖并运行 `npm start`。正式服务监听 `127.0.0.1:8765`。用受保护配置目录的 `session-links.txt` 中的完整链接为对应浏览器建立同源会话。接口读取服务端 SQLite 的激活模型配置，再通过内部客户端直接请求 OpenAI Compatible 供应商。
 

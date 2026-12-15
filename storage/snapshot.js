@@ -238,7 +238,7 @@
     };
   }
 
-  const api = {capture, verify, restore, mount};
+  const api = {capture, verify, restore, mount, encode, decode};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.SnowPhoneSnapshot = api;
 })();

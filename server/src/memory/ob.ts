@@ -1,0 +1,250 @@
+import {DatabaseSync} from 'node:sqlite';
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
+import {createHash,randomUUID} from 'node:crypto';
+import {appendFileSync,existsSync,lstatSync,mkdirSync,readFileSync,realpathSync,writeFileSync,readdirSync} from 'node:fs';
+import {cp} from 'node:fs/promises';
+import {dirname,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+type RpcResult={tools?:{name:string}[];content?:{text:string}[]};
+export type RuntimeConfig={approvedImport?:{role:string;space:string;ids:ReadonlySet<string>};root:string;python:string;server:string;domainAliases?:ReadonlyMap<string,typeof import('./jobs.ts').domains[number]>};
+export type Bucket={id:string;title:string;content:string;domain:string[];tags:string[];importance:number;
+  anchor:boolean;pinned:boolean;archived:boolean;created:string;hidden:boolean};
+export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const tools=['hold','grow','breath','breath_search','trace','anchor','release','letter_write','letter_read','pulse'];
+function folder(parent:string,name:string){
+  const path=join(parent,name);
+  mkdirSync(path,{recursive:true,mode:0o700});
+  if(lstatSync(path).isSymbolicLink()||realpathSync(path)!==path)throw Error('Invalid memory directory');
+  return path;
+}
+
+export class OBAdapter {
+  private lease:DatabaseSync;
+  private process?:ReturnType<typeof spawn>;
+  private stopping?:Promise<void>;
+  private neverStarted?:ReturnType<typeof spawn>;
+  private closing?:Promise<void>;
+  private sequence=0;
+  private pending=new Map<number,{resolve:(v:RpcResult)=>void;reject:()=>void}>();
+  private ready?:Promise<void>;
+  private base:string;
+  private vault:string;
+  private env:NodeJS.ProcessEnv;
+  constructor(private config:RuntimeConfig,role:string,space:string){
+    if(!role||readFileSync(join(dirname(config.server),'VERSION'),'utf8').trim()!=='3.6.14')throw Error('Invalid OB configuration');
+    mkdirSync(config.root,{recursive:true,mode:0o700});
+    this.base=folder(realpathSync(config.root),hash(space+'\0'+role));
+    const marker=join(this.base,'owner');
+    const fingerprint=hash('snow-phone-memory-v1:'+JSON.stringify([space,role]));
+    if(!existsSync(marker)){
+      if(readdirSync(this.base).length)throw Error('Unrecognized memory directory');
+      writeFileSync(marker,fingerprint,{flag:'wx',mode:0o600});
+    }
+    if(lstatSync(marker).isSymbolicLink()||![fingerprint,hash('nellie-memory-v1:'+JSON.stringify([space,role]))].includes(readFileSync(marker,'utf8')))throw Error('Invalid memory owner');
+    this.vault=folder(this.base,'vault');
+    const path=join(this.base,'config.yaml');
+    const settings=JSON.stringify({transport:'stdio',buckets_dir:this.vault,embedding:{enabled:false},
+      dehydration:{base_url:'http://127.0.0.1:1/v1',api_key:'',model:'disabled',timeout_seconds:1},
+      github_sync:{},merge_threshold:101,log_level:'ERROR'});
+    if(!existsSync(path))writeFileSync(path,settings,{flag:'wx',mode:0o600});
+    if(lstatSync(path).isSymbolicLink()||readFileSync(path,'utf8')!==settings)throw Error('Memory configuration mismatch');
+    this.env={SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,HOME:this.base,USERPROFILE:this.base,
+      TEMP:this.base,TMP:this.base,LOCALAPPDATA:this.base,APPDATA:this.base,XDG_CACHE_HOME:this.base,
+      OMBRE_CONFIG_PATH:path,OMBRE_BUCKETS_DIR:this.vault,OMBRE_TRANSPORT:'stdio',PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1'};
+    const lock=join(this.base,'writer.sqlite3');
+    if(existsSync(lock)&&(lstatSync(lock).isSymbolicLink()||lstatSync(lock).nlink!==1))throw Error('Invalid lease');
+    this.lease=new DatabaseSync(lock);
+    try{this.lease.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE')}
+    catch{this.lease.close();throw Error('Memory space busy')}
+  }
+  close(){
+    return this.closing??=this.stop().then(()=>this.lease.close());
+  }
+  private rpc(method:string,params:object){
+    if(this.closing||this.stopping||!this.process)return Promise.reject(Error('OB unavailable'));
+    const id=++this.sequence;
+    return new Promise<RpcResult>((resolve,reject)=>{
+      const timer=setTimeout(()=>this.stop(),20000);
+      this.pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value)},reject:()=>{clearTimeout(timer);reject(Error('OB unavailable'))}});
+      this.process!.stdin!.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
+    });
+  }
+  private async start(){
+    const child=spawn(this.config.python,['-B','-u',resolve(this.config.server)],{cwd:this.base,env:this.env,windowsHide:true});
+    this.process=child;
+    const fail=()=>{if(child===this.process)void this.stop()};
+    child.on('error',()=>{
+      if(child===this.process&&child.pid===undefined)this.neverStarted=child;
+      fail();
+    });
+    child.once('exit',()=>this.exited(child));
+    // Failed spawn has no PID and emits close without exit.
+    child.once('close',()=>{if(this.neverStarted===child)this.exited(child)});
+    child.stdin.on('error',fail);
+    child.stderr.resume();
+    createInterface({input:child.stdout}).on('line',line=>{
+      if(child!==this.process||this.stopping)return;
+      try{
+        const response=JSON.parse(line);
+        const request=this.pending.get(response.id);
+        if(!request)return;
+        this.pending.delete(response.id);
+        if(response.error||response.result?.isError)request.reject();
+        else request.resolve(response.result);
+      }catch{fail()}
+    });
+    await this.rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'Snow Phone',version:'1'}});
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
+    const list=await this.rpc('tools/list',{});
+    if(!tools.every(name=>list.tools?.some((tool:{name:string})=>tool.name===name)))throw Error('Unsupported OB tools');
+  }
+  async health(){
+    if(this.closing)throw Error('OB closed');
+    if(this.stopping)throw Error('OB stopping');
+    if(!this.ready){
+      const start=this.start();
+      this.ready=start;
+      void start.catch(()=>{if(this.ready===start)void this.stop()});
+    }
+    await this.ready;
+    await this.rpc('ping',{});
+  }
+  private disconnect(){
+    this.ready=undefined;
+    for(const request of this.pending.values())request.reject();
+    this.pending.clear();
+  }
+  private exited(child:ReturnType<typeof spawn>){
+    if(this.process!==child)return;
+    this.process=undefined;
+    this.neverStarted=undefined;
+    this.disconnect();
+  }
+  stop():Promise<void>{
+    if(this.stopping)return this.stopping;
+    const child=this.process;
+    this.disconnect();
+    if(!child)return Promise.resolve();
+    // Register before signalling. A return value from kill is never proof of exit.
+    const stopped=new Promise<void>(resolve=>{
+      const finish=()=>{
+        if(this.stopping!==stopped)return;
+        this.exited(child);
+        this.stopping=undefined;
+        resolve();
+      };
+      child.once('exit',finish);
+      if(child.pid===undefined)child.once('close',()=>{if(this.process!==child)finish()});
+    });
+    this.stopping=stopped;
+    try{child.kill()}catch{/* Retain the lease until exit is confirmed. */}
+    return stopped;
+  }
+  async backup(){
+    await this.stop();
+    const target=join(folder(this.base,'backups'),randomUUID());
+    await cp(this.vault,target,{recursive:true,errorOnExist:true,force:false,filter:path=>{
+      if(lstatSync(path).isSymbolicLink())throw Error('Invalid memory backup source');
+      return true;
+    }});
+  }
+  private async call(name:string,args:object,beforeDispatch?:()=>void){
+    await this.health();
+    beforeDispatch?.();
+    const result=await this.rpc('tools/call',{name,arguments:args});
+    if(!Array.isArray(result.content))throw Error('Missing OB result');
+    return result.content.map(part=>part.text).join('\n');
+  }
+  hold(content:string,title:string,domain:string,importance:number,tag:string,beforeDispatch?:()=>void){
+    return this.call('hold',{content,title,domain,importance,tags:tag,valence:0.5,arousal:0.3,why_remembered:'Saved from this conversation.'},beforeDispatch);
+  }
+  grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
+  breath(query:string){return this.call('breath',{query,max_results:6})}
+  async search(query:string,mode:'automatic'|'manual'='manual'){
+    const response=await this.call('breath_search',{query,mode,with_ids:true,max_results:30});
+    const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
+    if(!trailer)return [];
+    const ids:string[]=JSON.parse(trailer[1]).bucket_ids;
+    const rows=(await this.list()).filter(row=>!row.archived&&!row.hidden);
+    const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
+    return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
+  }
+  update(bucket_id:string,fields:{content?:string;title?:string;importance?:number;domain?:string;dont_surface?:number;pinned?:number;tags?:string}){
+    return this.call('trace',{bucket_id,...fields});
+  }
+  archive(bucket_id:string){return this.call('trace',{bucket_id,delete:true})}
+  restore(bucket_id:string){return this.call('trace',{bucket_id,restore:true})}
+  anchor(bucket_id:string,value:boolean){return this.call(value?'anchor':'release',{bucket_id})}
+  letterWrite(content:string,title:string){return this.call('letter_write',{author:'user',content,title})}
+  letterRead(query:string){return this.call('letter_read',{query})}
+  async get(id:string){return (await this.list()).find(item=>item.id===id)}
+  async list():Promise<Bucket[]>{
+    await this.health();
+    const script=fileURLToPath(new URL('../../src/memory/list.py',import.meta.url));
+    return new Promise((resolve,reject)=>{
+      const child=spawn(this.config.python,['-B',script],{cwd:this.base,env:this.env,windowsHide:true,timeout:15000});
+      let data='';
+      child.stdout.setEncoding('utf8').on('data',part=>data+=part);
+      child.stderr.resume();
+      child.on('error',reject);
+      child.on('close',code=>{
+        try{if(code)throw Error();resolve(JSON.parse(data))}
+        catch{reject(Error('Invalid memory snapshot'))}
+      });
+    });
+  }
+}
+
+export class CharacterMemoryManager {
+  private runtimes=new Map<string,OBAdapter>();
+  private queues=new Map<string,Promise<unknown>>();
+  private closing?:Promise<void>;
+  private shutdownRequested=false;
+  private retiring=new Map<string,Promise<void>>();
+  private idle=new Map<string,NodeJS.Timeout>();
+  constructor(private config:RuntimeConfig,private active:(role:string)=>boolean,private space:(role:string)=>string){}
+  run<T>(role:string,job:string,action:(adapter:OBAdapter)=>Promise<T>):Promise<T>{
+    if(this.closing||this.shutdownRequested)return Promise.reject(Error('Memory manager closed'));
+    const task=(this.queues.get(role)??Promise.resolve()).catch(()=>{}).then(async()=>{
+      if(this.retiring.has(role))await this.retiring.get(role);
+      if(!this.active(role))throw Error('Inactive character');
+      clearTimeout(this.idle.get(role));
+      let adapter=this.runtimes.get(role);
+      if(!adapter){
+        adapter=new OBAdapter(this.config,role,this.space(role));
+        this.runtimes.set(role,adapter);
+      }
+      appendFileSync(join(this.config.root,hash(this.space(role)+'\0'+role),'runtime.log'),JSON.stringify({time:Date.now(),role:hash(role),job:hash(job)})+'\n');
+      return action(adapter);
+    });
+    this.queues.set(role,task);
+    return task.finally(()=>{
+      if(this.queues.get(role)!==task)return;
+      this.queues.delete(role);
+      if(this.closing)return;
+      this.idle.set(role,setTimeout(()=>{
+        this.idle.delete(role);
+        const adapter=this.runtimes.get(role);
+        if(!adapter)return;
+        this.runtimes.delete(role);
+        this.retiring.set(role,adapter.close().finally(()=>this.retiring.delete(role)));
+      },300000).unref());
+    });
+  }
+  shutdown(){
+    this.shutdownRequested=true;
+    return this.close();
+  }
+  close(){
+    return this.closing??=this.drain().finally(()=>{this.closing=undefined});
+  }
+  private async drain(){
+    for(const timer of this.idle.values())clearTimeout(timer);
+    this.idle.clear();
+    await Promise.allSettled(this.queues.values());
+    await Promise.all([...this.retiring.values(),...Array.from(this.runtimes.values(),adapter=>adapter.close())]);
+    this.runtimes.clear();
+  }
+}

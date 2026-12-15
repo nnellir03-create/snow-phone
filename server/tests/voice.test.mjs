@@ -8,7 +8,7 @@ import {createCore} from '../dist/core/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 
 test('voice configuration and native STT/TTS use independent snapshots, credentials and validation',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'nellie-voice-'));
+  const dir=mkdtempSync(join(tmpdir(),'snow-phone-voice-'));
   const file=join(dir,'synthetic.sqlite3'),repo=new ConfigRepository(file);
   const port=8765,origin='http://127.0.0.1:'+port,prefix='/api/v1/b2/voice';
   const bootstrap='synthetic_voice_session_1234567890';

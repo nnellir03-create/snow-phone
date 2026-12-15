@@ -1,3 +1,8 @@
+import {MemoryService} from '../memory/service.ts';
+import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
+import type {RuntimeConfig} from '../memory/ob.ts';
+import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
+import {registerAppToolPolicy} from './app-tool-policy.ts';
 import {registerVoice} from './voice.ts';
 import {registerImage} from './image.ts';
 import {registerLocation} from './location.ts';
@@ -6,36 +11,95 @@ import {createServer} from 'node:http';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {fail} from '../contracts.ts';
+import {registerPageRoutes} from '../business/page-routes.ts';
+import type {openAuthority} from '../business/authority.ts';
+import {registerBusinessProfiles} from '../business/profile-routes.ts';
+import type {ProfileRepository} from '../business/profile-repository.ts';
 import {createB2} from '../b2/app.ts';
 import {registerPrivateChat} from './private-chat.ts';
 import type {TailnetAccess} from '../security.ts';
 
 const require=createRequire(import.meta.url);
-const legacyFile=new URL('../../../nellie-music.cjs',import.meta.url);
+const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({tailnet,timeouts,voiceTimeout,imageTimeout,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
-  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number
+export function createCore({memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  memoryConfig?:RuntimeConfig;
+  authority?:Awaited<ReturnType<typeof openAuthority>>;
+  businessProfiles?:ProfileRepository;
+  syntheticCharacterLife?:boolean;
+  syntheticSocial?:boolean;
+  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
+  if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
+  if((syntheticCharacterLife||syntheticSocial)&&(!businessProfiles||!options.transport))
+    throw new Error('Synthetic character life requires an isolated repository and transport');
+  // Sealed E3 imports have no provider consent. Only the synthetic host injects a transport.
+  if(memoryConfig&&authority&&!options.transport&&authority.repo.conversations.hasImportedHistory()){
+    options.transport=async()=>{throw Error('memory_external_access_disabled')};
+  }
   const {handleLegacyRequest}=require(fileURLToPath(legacyFile)) as {
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
-  return createB2({...options,core:{tailnet,register(app,access,headers){
+  return createB2({...options,core:{tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
+    const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
+      new MemoryExtractor(options.repository,options.transport))):undefined;
+    if(authority){
+      if(businessProfiles!==authority.repo)throw Error('Inconsistent business generation');
+      app.addHook('onRequest',async req=>{
+        authority.guard();
+        if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/')&&req.headers['x-snow-phone-generation']!==authority.generation)
+          return fail(409,'business_generation_conflict');
+        if(/(?:\/|-)import$/.test(req.routeOptions.url??''))throw Error('Active generation is sealed');
+      });
+      registerPageRoutes(app,access,authority.repo);
+
+      for(const file of ['legacy-store.js','snapshot.js'])app.get('/storage/'+file,(_req,reply)=>
+        reply.type('text/javascript; charset=utf-8').send(readFileSync(new URL('../../../storage/'+file,import.meta.url))));
+      app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
+        .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
+    }
+    const policy=registerAppToolPolicy(app,access);
+    const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs);
+    if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
+    memory?.register(app,access);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
-      .send(readFileSync(clientFile,'utf8')));
-    app.get('/nellie',(_req,reply)=>reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8')
-      .send(readFileSync(phoneFile)));
+      .send(readFileSync(clientFile,'utf8')+(syntheticCharacterLife
+        ?'\nSnowPhoneModelClient.isolatedCharacterLife=SnowPhoneModelClient.characterLifeStore({source:"sqlite"});\n':'')
+        +(syntheticSocial?'\nSnowPhoneModelClient.isolatedSocial=SnowPhoneModelClient.socialStore({source:"sqlite"});\n':'')));
+    for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
+      app.get(path,(_req,reply)=>{
+        let html=readFileSync(phoneFile,'utf8');
+        if(authority){
+          const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';
+          if(!html.includes(marker))throw Error('Storage entry missing');
+          const start=html.lastIndexOf('<script>',html.indexOf(marker));
+          if(start<0)throw Error('Storage script missing');
+          html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
+            (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+
+            html.slice(start+8).replace(marker,'const legacyStore=await globalThis.openSnowPhonePage("'+authority.generation+'");');
+        }
+        return reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8').send(html);
+      });
+    }
     registerVoice(app,access,options.repository.voice,options.transport,options.approveAddress,voiceTimeout);
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts);
+    registerBrowserToolBridge(app,access,bridge);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory);
   },serverFactory(handler){
     return createServer((req,res)=>{
       const route=req.url?.split('?')[0];
-      if(route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/nellie'||route==='/ai/core-client.js'){
+      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'){
         handler(req,res);return;
+      }
+      if(authority){
+        try{
+          if(new URL(req.url??'','http://127.0.0.1').pathname==='/'){res.writeHead(404).end();return;}
+        }catch{res.writeHead(400).end();return;}
       }
       void handleLegacyRequest(req,res).catch(()=>{
         if(!res.headersSent)res.writeHead(500).end();else res.destroy();

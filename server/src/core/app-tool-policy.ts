@@ -1,0 +1,293 @@
+import {randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import type {FastifyInstance} from 'fastify';
+import type {LocalAccess} from '../security.ts';
+import {fail, parse} from '../contracts.ts';
+
+const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','notes.read','book.annotate','forum.use']);
+type Permission = z.infer<typeof permission>;
+const page = z.uuid();
+const role = z.string().min(1).max(128);
+const identity = {clientInstanceId:page, roleRef:role};
+export const appToolReference = z.strictObject({bindingId:z.uuid(),revision:z.number().int().nonnegative(),...identity});
+type Reference = z.infer<typeof appToolReference>;
+type Owner = {id:string;expiresAt:number};
+
+const empty=z.strictObject({});
+const date=(description:string)=>z.iso.date().describe(description);
+const limit=(maximum:number)=>z.number().int().min(1).max(maximum).optional().describe('Maximum number of authorized records.');
+const calendarRange=z.strictObject({startDate:date('First browser-local date, inclusive.'),endDate:date('Last browser-local date, inclusive.'),limit:limit(10)})
+  .refine(({startDate,endDate})=>startDate<=endDate&&Date.parse(endDate)-Date.parse(startDate)<=30*86400000);
+const upcoming=z.strictObject({days:z.number().int().min(1).max(14).optional().describe('Number of browser-local days including today.'),limit:limit(5)});
+const event=z.strictObject({date:z.iso.date(),time:z.union([z.literal(''),z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]),title:z.string().min(1).max(60)});
+const eventList=(max:number)=>z.strictObject({status:z.enum(['ok','empty']),data:z.strictObject({events:z.array(event).max(max)}),truncated:z.boolean()});
+const schedule=z.union([
+  z.strictObject({status:z.literal('ok'),data:z.strictObject({activity:z.string().min(1).max(240)})}),
+  z.strictObject({status:z.literal('unavailable'),data:empty})
+]);
+const plant=z.union([
+  z.strictObject({status:z.literal('ok'),data:z.strictObject({species:z.string().regex(/^[a-z]{1,32}$/),health:z.number().min(0).max(100),
+    care:z.number().min(0).max(8),careGoal:z.literal(8),source:z.literal('saved_state')})}),
+  z.strictObject({status:z.literal('empty'),data:z.strictObject({plant:z.null()})})
+]);
+const tasks=z.strictObject({status:z.enum(['ok','empty']),data:z.strictObject({tasks:z.array(z.strictObject({
+  task:z.enum(['water','sun','dust','prune']),goal:z.number().int().min(1).max(2),completed:z.number().int().min(0).max(2)
+}).refine(task=>task.completed<=task.goal)).max(3)})});
+const musicArgs=z.discriminatedUnion('action',[
+  z.strictObject({action:z.enum(['list','next','previous'])}),
+  z.strictObject({action:z.literal('create'),title:z.string().trim().min(1).max(60)}),
+  z.strictObject({action:z.literal('add'),queueIndex:z.number().int().min(0).max(299).optional()}),
+  z.strictObject({action:z.literal('replace'),playlistIndex:z.number().int().min(0).max(49),queueIndex:z.number().int().min(0).max(299).optional()})
+]).describe('List or switch the playback queue, or edit the local playlist for the current listening partner. Indices are zero-based.');
+const musicTrack=z.strictObject({index:z.number().int().min(0).max(299),title:z.string().min(1).max(60)});
+const musicResult=z.strictObject({
+  status:z.enum(['ok','unavailable']),
+  queue:z.array(musicTrack).max(6).optional(),
+  playlist:z.array(musicTrack).max(6).optional(),
+  title:z.string().max(60).optional(),
+  count:z.number().int().min(0).max(50).optional(),playing:z.boolean().optional()
+});
+const giftArgs=z.strictObject({cents:z.number().int().min(1).max(100000).describe('Simulated amount in fen, at most 1000 yuan.'),
+  note:z.string().max(48).optional().describe('Optional short note in the character’s voice.')});
+const giftResult=z.strictObject({status:z.enum(['ok','already_recorded']),cents:z.number().int().min(1).max(100000)});
+
+const inspectArgs=z.strictObject({app:z.enum(['takeout','peek','shopping','worldbook','games','toys'])
+  .describe('Select one passive app to inspect. Existing phone-inspection scope still applies.')});
+const inspectResult=z.union([
+  z.strictObject({status:z.literal('unavailable')}),
+  z.strictObject({status:z.literal('ok'),summary:z.string().max(150)})
+]);
+const noteArgs=z.strictObject({query:z.string().max(60).optional().describe('Optional title or body search text.'),
+  index:z.number().int().min(0).max(199).optional().describe('Zero-based index in the filtered notes. Omit to preview the first two.'),
+  offset:z.number().int().min(0).max(20000).optional().describe('Character offset into the selected note.')});
+const notesResult=z.strictObject({notes:z.array(z.strictObject({title:z.string().max(36),excerpt:z.string().max(160),nextOffset:z.number().int().optional()})).max(2)});
+const bookArgs=z.strictObject({text:z.string().trim().min(1).max(160).describe('The reading bubble to leave at the saved reading position.')});
+const bookResult=z.strictObject({status:z.enum(['ok','unavailable','already_recorded']),title:z.string().max(60).optional()});
+const forumId=z.string().min(1).max(96);
+const forumArgs=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('browse'),tab:z.enum(['recommended','following','own']).optional(),query:z.string().max(40).optional()}),
+  z.strictObject({action:z.literal('view_profile'),authorId:forumId}),
+  z.strictObject({action:z.enum(['inbox','refresh'])}),
+  z.strictObject({action:z.literal('thread'),postId:forumId}),
+  z.strictObject({action:z.literal('publish'),text:z.string().trim().max(500).optional(),
+    poll:z.array(z.string().trim().min(1).max(50)).min(2).max(4).optional(),
+    stickerIndex:z.number().int().min(0).max(99).optional(),location:z.string().trim().max(60).optional(),imageDescription:z.string().trim().min(1).max(240).optional()}),
+  z.strictObject({action:z.literal('reply'),postId:forumId,text:z.string().trim().max(500).optional(),
+    stickerIndex:z.number().int().min(0).max(99).optional(),imageDescription:z.string().trim().min(1).max(240).optional()}),
+  z.strictObject({action:z.enum(['like','repost']),postId:forumId,enabled:z.boolean()}),
+  z.strictObject({action:z.literal('follow'),authorId:forumId,enabled:z.boolean()}),
+  z.strictObject({action:z.literal('vote'),postId:forumId,option:z.number().int().min(0).max(3)}),
+  z.strictObject({action:z.enum(['share','delete_own']),postId:forumId}),
+  z.strictObject({action:z.literal('profile'),name:z.string().trim().min(1).max(30),bio:z.string().trim().max(80),
+    handle:z.string().regex(/^[A-Za-z0-9_]{1,24}$/).optional()}),
+  z.strictObject({action:z.literal('configure_feed'),posts:z.number().int().min(0).max(2),comments:z.number().int().min(0).max(2),
+    countries:z.array(z.string().regex(/^[A-Z]{2}$/)).max(8)})
+]).describe('Use the local fictional forum as the current character. Reply to a post or comment by its ID. Locations are fictional labels.');
+const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_recorded']),id:forumId.optional(),
+  name:z.string().max(30).optional(),bio:z.string().max(80).optional(),posts:z.array(z.strictObject({id:forumId,authorId:forumId,text:z.string().max(55),
+    poll:z.array(z.string().max(16)).max(4).optional()})).max(3).optional()});
+
+const registry = [
+  {name:'read_notes',permission:'notes.read',description:'Read short excerpts from saved notes explicitly shared through this permission. This tool cannot change notes.',input:noteArgs,output:notesResult},
+  {name:'leave_reading_bubble',permission:'book.annotate',description:'Leave one character bubble at the saved reading position in the current shared book.',input:bookArgs,output:bookResult},
+  {name:'use_x_forum',permission:'forum.use',description:'Browse, search, refresh, open a thread, read replies to your posts, view or edit your profile, set your feed preferences, publish, reply, comment, vote, follow, like, repost, share into chat, or delete your own post without other authors’ replies. Refresh makes a separate local forum generation request. Use the local fictional forum only. Generated pictures require the separate automatic-image setting.',input:forumArgs,output:forumResult},
+  {name:'inspect_phone_app',permission:'phone.inspect',description:'Request a read-only summary of one passive app within the user-approved phone-inspection scope.',
+    input:inspectArgs,output:inspectResult},
+  {name:'manage_shared_music',permission:'music.control',description:'Manage playback and the local shared playlist while listening with the current character. Do not edit the external music account.',
+    input:musicArgs,output:musicResult},
+  {name:'give_user_simulated_money',permission:'wallet.gift',description:'Send one authorized simulated gift to the user. This changes the local fictional wallet only.',
+    input:giftArgs,output:giftResult},
+  {name:'get_calendar_events',permission:'calendar.read',description:'Read authorized calendar events over at most 31 browser-local dates.',
+    input:calendarRange,output:eventList(10),defaultLimit:5},
+  {name:'get_upcoming_events',permission:'calendar.read',description:'Read upcoming calendar events visible to the current character.',
+    input:upcoming,output:eventList(5),defaultLimit:3},
+  {name:'get_character_schedule',permission:'character.schedule.read',description:'Read only the current character activity for the unlocked schedule period.',input:empty,output:schedule},
+  {name:'get_garden_status',permission:'garden.read',description:'Read saved shared plant status without advancing growth.',input:empty,output:plant},
+  {name:'get_garden_tasks',permission:'garden.read',description:'Read recorded progress for today in the shared garden without changing plant state.',input:empty,output:tasks}
+] as const;
+
+export function validateAppToolResult(name:string,args:Record<string,unknown>,value:unknown){
+  const tool=registry.find(item=>item.name===name);
+  if(!tool||!tool.output.safeParse(value).success)return false;
+  if('defaultLimit' in tool){
+    const events=(value as {data:{events:{date:string}[]}}).data.events;
+    const max=typeof args.limit==='number'?args.limit:tool.defaultLimit;
+    return events.length<=max&&events.every(({date})=>name!=='get_calendar_events'||
+      (typeof args.startDate==='string'&&typeof args.endDate==='string'&&date>=args.startDate&&date<=args.endDate));
+  }
+  return true;
+}
+
+
+
+type Binding = Reference & {permissions:Map<Permission,number>; suspended?:boolean};
+type Challenge = {reference:Reference; permission:Permission; expiresAt:number};
+type Session = {enabled:boolean;expiresAt:number;pages:Map<string,Binding>;challenges:Map<string,Challenge>};
+
+export class AppToolPolicy {
+  private readonly sessions=new Map<string,Session>();
+  constructor(private readonly clock=Date.now){}
+
+  private session(owner:Owner,create=false){
+    const now=this.clock();
+    for(const [id,session] of this.sessions)if(session.expiresAt<=now)this.sessions.delete(id);
+    if(owner.expiresAt<=now) return;
+    let session=this.sessions.get(owner.id);
+    if(!session&&create){
+      session={enabled:false,expiresAt:owner.expiresAt,pages:new Map(),challenges:new Map()};
+      this.sessions.set(owner.id,session);
+    }
+    return session;
+  }
+
+  setEnabled(owner:Owner,enabled:boolean){
+    const session=this.session(owner,true);
+    if(!session)return fail(401,'session_required');
+    session.enabled=enabled;
+    if(!enabled){session.pages.clear();session.challenges.clear();}
+  }
+
+  bind(owner:Owner,clientInstanceId:string,roleRef:string):Reference {
+    const session=this.session(owner);
+    if(!session?.enabled)return fail(403,'app_tools_disabled');
+    for(const [id,page] of session.pages)if(page.suspended&&[...page.permissions.values()].every(expiry=>expiry<=this.clock()))session.pages.delete(id);
+    if(!session.pages.has(clientInstanceId)&&session.pages.size>=32)return fail(429,'app_tool_binding_limit');
+    for(const [id,challenge] of session.challenges)if(challenge.reference.clientInstanceId===clientInstanceId)session.challenges.delete(id);
+    const ref={bindingId:randomUUID(),clientInstanceId,roleRef,revision:0};
+    session.pages.set(clientInstanceId,{...ref,permissions:new Map()});
+    return ref;
+  }
+
+  suspend(owner:Owner,ref:Reference){
+    const session=this.session(owner);
+    const binding=session?.pages.get(ref.clientInstanceId);
+    if(!session?.enabled||binding?.bindingId!==ref.bindingId||binding.roleRef!==ref.roleRef||binding.suspended)return;
+    binding.suspended=true;
+    for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
+  }
+
+  resume(owner:Owner,clientInstanceId:string,roleRef:string){
+    const session=this.session(owner);
+    const previous=session?.pages.get(clientInstanceId);
+    if(!session?.enabled||previous?.roleRef!==roleRef)return {reference:null,permissions:{}};
+    const now=this.clock();
+    const permissions=new Map([...previous.permissions].filter(([,expiry])=>expiry>now));
+    if(!permissions.size){this.unbind(owner,previous);return {reference:null,permissions:{}};}
+    const ref=this.bind(owner,clientInstanceId,roleRef);
+    session.pages.set(clientInstanceId,{...ref,permissions});
+    return {reference:ref,permissions:Object.fromEntries(permissions)};
+  }
+
+  private binding(owner:Owner,ref:Reference){
+    const session=this.session(owner);
+    const binding=session?.pages.get(ref.clientInstanceId);
+    if(session?.enabled&&!binding?.suspended&&binding?.bindingId===ref.bindingId&&binding.roleRef===ref.roleRef&&binding.revision===ref.revision)return binding;
+  }
+
+  challenge(owner:Owner,ref:Reference,scope:Permission){
+    const binding=this.binding(owner,ref);
+    const session=this.session(owner);
+    if(!binding||!session)return fail(403,'app_tool_binding_invalid');
+    const now=this.clock();
+    for(const [id,value] of session.challenges)if(value.expiresAt<=now)session.challenges.delete(id);
+    if(session.challenges.size>=64)return fail(429,'app_tool_challenge_limit');
+    const challengeId=randomUUID();
+    const expiresAt=Math.min(now+60_000,session.expiresAt);
+    session.challenges.set(challengeId,{reference:{...ref},permission:scope,expiresAt});
+    return {challengeId,expiresAt};
+  }
+
+  confirm(owner:Owner,challengeId:string){
+    const session=this.session(owner);
+    const challenge=session?.challenges.get(challengeId);
+    if(!challenge||!session)return fail(403,'app_tool_challenge_invalid');
+    session.challenges.delete(challengeId);
+    const binding=this.binding(owner,challenge.reference);
+    const now=this.clock();
+    if(!binding||challenge.expiresAt<=now)return fail(403,'app_tool_challenge_invalid');
+    const expiresAt=Math.min(now+15*60_000,session.expiresAt);
+    binding.permissions.set(challenge.permission,expiresAt);
+    return {reference:{...challenge.reference,revision:++binding.revision},expiresAt};
+  }
+
+  unbind(owner:Owner,ref:Reference){
+    const session=this.session(owner);
+    const current=session?.pages.get(ref.clientInstanceId);
+    if(!session||current?.bindingId!==ref.bindingId||current.roleRef!==ref.roleRef)return;
+    session.pages.delete(ref.clientInstanceId);
+    for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
+  }
+
+  revoke(owner:Owner,ref:Reference,scope?:Permission){
+    const binding=this.binding(owner,ref);
+    if(!binding)return fail(403,'app_tool_binding_invalid');
+    if(scope)binding.permissions.delete(scope);
+    else binding.permissions.clear();
+    return {...ref,revision:++binding.revision};
+  }
+
+  definitions(owner:Owner,ref?:Reference){
+    const binding=ref&&this.binding(owner,ref);
+    const now=this.clock();
+    return registry.filter(tool=>(binding?.permissions.get(tool.permission)??0)>now)
+      .map(({name,description,input})=>{
+        const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
+        return {name,description,inputSchema};
+      });
+  }
+
+  validateArguments(name:string,value:unknown){
+    return registry.find(tool=>tool.name===name)?.input.safeParse(value).success===true;
+  }
+
+  requireAllowed(owner:Owner,ref:Reference,names:readonly string[]){
+    if(!this.binding(owner,ref))return fail(403,'app_tool_binding_invalid');
+    const allowed=new Set<string>(this.definitions(owner,ref).map(tool=>tool.name));
+    if(!names.length||names.some(name=>!allowed.has(name)))return fail(403,'app_tool_permission_denied');
+  }
+}
+
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess){
+  const policy=new AppToolPolicy();
+  const prefix='/api/v1/b2/app-tools';
+  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true}));
+  app.put(prefix+'/enabled',req=>{
+    const owner=access.authorizedSession(req);
+    policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);
+    return {ok:true};
+  });
+  app.post(prefix+'/bindings',req=>{
+    const owner=access.authorizedSession(req);
+    const body=parse(z.strictObject(identity),req.body);
+    return policy.bind(owner,body.clientInstanceId,body.roleRef);
+  });
+  app.post(prefix+'/bindings/resume',req=>{
+    const owner=access.authorizedSession(req);
+    const body=parse(z.strictObject(identity),req.body);
+    return policy.resume(owner,body.clientInstanceId,body.roleRef);
+  });
+  app.post(prefix+'/bindings/suspend',req=>{
+    policy.suspend(access.authorizedSession(req),parse(appToolReference,req.body));
+    return {ok:true};
+  });
+  app.post(prefix+'/permissions/challenges',req=>{
+    const owner=access.authorizedSession(req);
+    const body=parse(z.strictObject({reference:appToolReference,permission}),req.body);
+    return policy.challenge(owner,body.reference,body.permission);
+  });
+  app.put(prefix+'/permissions',req=>{
+    const owner=access.authorizedSession(req);
+    return policy.confirm(owner,parse(z.strictObject({challengeId:z.uuid()}),req.body).challengeId);
+  });
+  app.post(prefix+'/bindings/release',req=>{
+    const owner=access.authorizedSession(req);
+    policy.unbind(owner,parse(appToolReference,req.body));
+    return {ok:true};
+  });
+  app.post(prefix+'/permissions/revoke',req=>{
+    const owner=access.authorizedSession(req);
+    const body=parse(z.strictObject({reference:appToolReference,permission:permission.optional()}),req.body);
+    return policy.revoke(owner,body.reference,body.permission);
+  });
+  return policy;
+}

@@ -224,3 +224,68 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
 });
+
+test('home recent card shows the last spoken line from Char without editing messages',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',route=>route.request().url().startsWith('file:')?route.continue():route.abort());
+  const cases=[
+    ['旁白。\n「第一句。」\n他转过身。\n「最后一句？」\n他笑了。','「最后一句？」'],
+    ['轻声说：“晚安。”','“晚安。”'],
+    ['早安。今天好吗？','今天好吗？'],
+    ['明天见','明天见']
+  ];
+  await page.goto(fileUrl+'?maintenance=1');
+  for(const [text,expected] of cases){
+    const messages=[{role:'a',author:'char',text,createdAt:20},{role:'a',author:'user',text:'用户回复',createdAt:30},
+      {role:'b',author:'char',text:'较早的话',createdAt:10}];
+    await page.evaluate(({key,messages})=>localStorage.setItem(key,JSON.stringify({
+      roles:[{id:'a',name:'甲'},{id:'b',name:'乙'}],messages,settings:{},wallet:{ledger:[],nextSalaryMonth:25000}
+    })),{key,messages});
+    await page.goto(fileUrl);
+    const card=page.locator('[data-card="recent"]');
+    assert.equal(await card.locator('p').textContent({timeout:5000}),expected);
+    assert.equal(await card.locator('[data-go="chat"]').getAttribute('data-role'),'a');
+    assert.deepEqual(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).messages,key),messages);
+  }
+});
+
+test('Our Days follows the accepted couple and ignores unrelated dates and desktop selections',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.route('**/*',route=>route.request().url().startsWith('file:')?route.continue():route.abort());
+  await page.goto(fileUrl+'?maintenance=1');
+  const date=await page.evaluate(()=>{
+    const d=new Date();
+    d.setDate(d.getDate()-3);
+    return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+  });
+  const card=page.locator('[data-card="ourDays"]');
+  for(const [fields,days] of [
+    [{},null],
+    [{date,togetherRoleId:'b',couples:{b:{}}},null],
+    [{date,togetherRoleId:'removed',couples:{removed:{acceptedAt:1}}},null],
+    [{togetherRoleId:'b',couples:{b:{acceptedAt:1}}},0],
+    [{date,togetherRoleId:'b',couples:{b:{acceptedAt:1}}},3]
+  ]){
+    await page.evaluate(({key,fields})=>localStorage.setItem(key,JSON.stringify({
+      roles:[{id:'a',name:'甲'},{id:'b',name:'乙'}],settings:{systemLanguage:'zh-CN'},coupleDesktopRoleId:'a',
+      wallet:{ledger:[],nextSalaryMonth:25000},...fields
+    })),{key,fields});
+    await page.goto(fileUrl);
+    if(days===null){
+      assert.equal(await card.locator('.desktop-card-content').innerText(),'Not yet');
+      assert.equal(await card.locator('.avatar').count(),0);
+    }else{
+      assert.equal(await card.locator('.our-days-person b').first().textContent(),'乙');
+      assert.equal(await card.locator('.our-days-count strong').textContent(),String(days));
+    }
+    await card.locator('[data-go="情侣空间"]').click();
+    if(days===null)await page.locator('[data-action="startTogether"]').waitFor();
+    else assert.match(await page.locator('[data-together-stat="date"] small').textContent(),new RegExp('相伴 '+days+' 天'));
+    await page.goto(fileUrl+'?maintenance=1');
+  }
+});

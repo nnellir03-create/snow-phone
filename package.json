@@ -1,13 +1,16 @@
 {
-  "name": "nellie-local-music",
+  "name": "snow-phone-local-music",
   "version": "1.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "Nellie",
   "scripts": {
     "start": "npm --prefix server run core",
     "test": "node --test tests/*.test.cjs",
-    "test:browser": "node --test tests/storage-browser.cjs",
+    "test:browser": "node --test tests/storage-browser.cjs tests/behavior-settings.cjs",
     "lint": "eslint . 小手机.html netease-challenge.html",
-    "test:all": "node scripts/test-all.mjs",
+    "test:all": "node scripts/isolated-suite.mjs all",
+    "test:memory": "npm --prefix server run build && node scripts/isolated-suite.mjs memory",
     "test:browser:install": "playwright install chromium"
   },
   "engines": {

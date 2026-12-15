@@ -1,0 +1,294 @@
+import {randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import {callModel,target} from '../b1/client.ts';
+import type {ConfigRepository} from '../b2/repository.ts';
+import type {Transport} from '../upstream.ts';
+import {memoryPromptsV1} from '../prompts.ts';
+import type {ProfileRepository} from '../business/profile-repository.ts';
+import {CharacterMemoryManager,hash,type RuntimeConfig,type Bucket,type OBAdapter} from './ob.ts';
+
+export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
+  idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
+  budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean()});
+const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:false,budget:1200,review:true,retry:false};
+export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;
+const candidates=z.array(z.strictObject({title:z.string().trim().min(1).max(20),content:z.string().min(1).max(4000),
+  domain:z.enum(domains),importance:z.int().min(1).max(10),sources:z.array(z.string()).min(1).max(40)})).max(6);
+type Source={id:string;revision:number;text:string;author:string};
+type Candidate=z.infer<typeof candidates>[number];
+
+const inputLimit=20000;
+const serialize=(messages:Source[])=>JSON.stringify({messages});
+const fits=(messages:Source[])=>Buffer.byteLength(serialize(messages),'utf8')<=inputLimit;
+class ReviewRequired extends Error {}
+export class MemoryExtractor {
+  constructor(private repository:ConfigRepository,private transport?:Transport){}
+  async extract(messages:Source[]){
+    if(!fits(messages))throw Error('Memory input exceeds its byte budget');
+    const snapshot=this.repository.snapshot();
+    const {protocol,model,key,base,parameters}=snapshot;
+    const output=await callModel({protocol,model,key,url:target(base,protocol,model,false),stream:false,
+      signal:AbortSignal.timeout(30000),transport:this.transport,onHeaders(){},onProgress(){},
+      messages:[{role:'system',content:memoryPromptsV1.extract},{role:'user',content:serialize(messages)}],
+      nativeParameters:{top_k:parameters.topK,stop:parameters.stop},
+      parameters:{temperature:parameters.temperature,max_tokens:Math.min(parameters.tokens??2000,2000),
+        top_p:parameters.topP,frequency_penalty:parameters.frequency,presence_penalty:parameters.presence}});
+    return candidates.parse(JSON.parse(output));
+  }
+}
+
+export class MemoryWriter{
+  readonly db;
+  readonly manager;
+  // Explicit host aliases are local to the installation, never inferred from a suffix.
+  domainAlias(domain:string){
+    return this.aliases.get(domain)??domain;
+  }
+  private initializing=new Set<Promise<void>>();
+  private waiting:string[]=[];
+  private warm(){
+    while(this.waiting.length&&this.initializing.size<3){
+      const role=this.waiting.shift()!;
+      const task=this.manager.run(role,randomUUID(),async ob=>{
+        await ob.health();
+        if(this.waiting.length)await ob.stop();
+      }).catch(()=>{}).finally(()=>{
+        this.initializing.delete(task);
+        this.warm();
+      });
+      this.initializing.add(task);
+    }
+  }
+  async shutdown(){
+    this.waiting=[];
+    await Promise.allSettled(this.initializing);
+    await this.manager.shutdown();
+  }
+  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>,private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map()){
+    this.db=repo.enableMemory();
+    // A restarted server cannot resume a browser's expired permission.
+    repo.transaction(()=>{
+      this.db.exec("UPDATE memory_jobs SET state='cancelled' WHERE mode='manual' AND state='pending'");
+      this.db.exec("UPDATE memory_jobs SET state='failed' WHERE mode='manual' AND state='dispatched'");
+    });
+    this.manager=new CharacterMemoryManager(config,role=>this.active(role),role=>{
+      const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=?').get(role)?.space;
+      if(typeof space!=='string'||!space)throw Error('Missing memory space');
+      return space;
+    });
+  }
+  active(role:string){
+    return !!this.db.prepare("SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND archived=0").get(role);
+  }
+  initialize(){
+    const rows=this.db.prepare("SELECT id FROM profiles WHERE kind='char' AND id NOT IN (SELECT role_id FROM memory_runtime_registry)").all();
+    for(const row of rows){
+      const role=String(row.id);
+      this.repo.transaction(()=>{
+        this.db.prepare("INSERT INTO memory_runtime_registry(role_id,space) VALUES(?,?)").run(role,randomUUID());
+        this.db.prepare("INSERT INTO memory_settings VALUES(?,?)").run(role,JSON.stringify(defaults));
+      });
+      this.waiting.push(role);
+    }
+    this.warm();
+  }
+  permissions(role:string){
+    if(!this.active(role))throw Error('Inactive character');
+    const row=this.db.prepare('SELECT value FROM memory_settings WHERE role_id=?').get(role);
+    const global=this.db.prepare("SELECT payload FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0").get();
+    const flags=JSON.parse(String(global?.payload??'{}'));
+    const value=settings.parse(JSON.parse(String(row?.value)));
+    return {value,read:value.read&&flags.behavior0===true,auto:value.organize&&flags.behavior1===true};
+  }
+  // Scope approvals to this database, the current space and the exact reviewed record.
+  digest(role:string,row:Bucket){
+    const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=? AND archived=0').get(role)?.space;
+    if(!space)throw Error('Inactive character');
+    return hash(JSON.stringify([space,role,row.id,row.title,row.content,row.domain,row.tags]));
+  }
+  reviewed(role:string,id:string){
+    const approval=this.config.approvedImport;
+    return approval?.role===role&&approval.ids.has(id)&&!!this.db.prepare('SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,approval.space);
+  }
+  clearance(role:string,row:Bucket){
+    return this.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=?')
+      .get(role,row.id,this.digest(role,row))?.decision;
+  }
+  recordDecision(role:string,row:Bucket,decision:'native'|'local'|'excluded'){
+    this.db.prepare('INSERT INTO memory_clearance VALUES(?,?,?,?) ON CONFLICT(role_id,bucket) DO UPDATE SET digest=excluded.digest,decision=excluded.decision').run(role,row.id,this.digest(role,row),decision);
+  }
+  // Host-only review. No browser request can supply a vault or promote an import to model input.
+  async reviewLegacy(role:string,id:string,expected:string,decision:'local'|'excluded'){
+    if(!['local','excluded'].includes(decision))throw Error('Invalid review');
+    await this.manager.run(role,randomUUID(),async ob=>{
+      const row=await ob.get(id);
+      if(!row||this.digest(role,row)!==expected)throw Error('Review mismatch');
+      this.repo.transaction(()=>this.recordDecision(role,row,decision));
+    });
+  }
+  source(role:string,id:string){
+    return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages
+      WHERE role_id=? AND id=? AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
+  }
+  pending(role:string,countOnly=false){
+    return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE role_id=? AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+      AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
+      AND coalesce(json_extract(payload,'$.kind'),'') IN ('','voiceMessage')
+      AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
+        WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled')
+      ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role);
+  }
+  enqueue(role:string,message?:string){
+    const {auto,value}=this.permissions(role);
+    if(message&&!this.source(role,message))throw Error('Invalid source');
+    if(!message&&!auto)throw Error('Automatic writing disabled');
+    const record=(sources:Source[],state:string)=>{
+      const job=randomUUID();
+      this.db.prepare('INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES(?,?,?,?,?)')
+        .run(role,job,message?'manual':'auto',state,Date.now());
+      for(const source of sources){
+        this.db.prepare('INSERT INTO memory_source_map VALUES(?,?,?,?)').run(role,job,source.id,source.revision);
+      }
+      return job;
+    };
+    return this.repo.transaction(()=>{
+      const batch:Source[]=[];
+      const rows=message?[{id:message}]:this.pending(role);
+      for(const row of rows){
+        const source=this.source(role,String(row.id));
+        if(!source)throw Error('Invalid source');
+        if(!message&&!fits([source])){
+          record([source],'oversize');
+          continue;
+        }
+        if(!message&&!fits([...batch,source]))break;
+        batch.push(source);
+        if(batch.length>=value.interval)break;
+      }
+      return batch.length?record(batch,'pending'):undefined;
+    });
+  }
+  private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void){
+    const fingerprint=hash(item.content.normalize().toLowerCase().replace(/\s+/g,' ').trim());
+    // A durable random intent permits recovery after hold, never adoption by text alone.
+    const tag=this.repo.transaction(()=>{
+      this.db.prepare('INSERT OR IGNORE INTO memory_intents VALUES(?,?,?)').run(role,fingerprint,'n'+hash(randomUUID()).slice(0,16));
+      return String(this.db.prepare('SELECT nonce FROM memory_intents WHERE role_id=? AND fingerprint=?').get(role,fingerprint)?.nonce);
+    });
+    if(this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?').get(role,job,fingerprint))return;
+    const find=async()=>(await ob.list()).find(row=>!row.archived&&!row.hidden&&
+      (this.clearance(role,row)==='native'||(row.tags.includes(tag)&&!this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))&&
+      hash(row.content.normalize().toLowerCase().replace(/\s+/g,' ').trim())===fingerprint);
+    let bucket=await find();
+    if(!bucket){
+      check();
+      await ob.hold(item.content,item.title,item.domain,item.importance,tag,()=>check(true));
+      bucket=await find();
+    }
+    if(!bucket)throw Error('Write not confirmed');
+    check();
+    this.repo.transaction(()=>{
+      this.db.prepare('INSERT OR IGNORE INTO memory_write_records VALUES(?,?,?,?,?)').run(role,job,fingerprint,bucket.id,JSON.stringify(item.sources));
+      this.recordDecision(role,bucket,'native');
+    });
+  }
+  async execute(role:string,job:string,approved=false,authorize?:()=>void){
+    let entered=false;
+    return this.manager.run(role,job,async ob=>{
+      entered=true;
+      const row=this.db.prepare('SELECT * FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
+      if(!row||!(approved?row.state==='review':['pending','failed'].includes(String(row.state))))return;
+      let invalidBinding=false;
+      let dispatched=false;
+      const verifyBinding=()=>{
+        if(dispatched&&row.mode==='manual')return;
+        try{authorize?.()}catch(error){invalidBinding=true;throw error}
+      };
+      const sources=this.db.prepare('SELECT * FROM memory_source_map WHERE role_id=? AND job=? ORDER BY rowid').all(role,job);
+      let stale=false;
+      const check=()=>{
+        verifyBinding();
+        if(!this.active(role)||row.mode==='auto'&&!this.permissions(role).auto)throw Error('Disabled');
+        if(!sources.length){stale=true;throw Error('Missing evidence')}
+        return sources.map(s=>{
+          const source=this.source(role,String(s.message));
+          if(!source||source.revision!==s.revision){
+            stale=true;
+            throw Error('Source changed');
+          }
+          return source;
+        });
+      };
+      const state=(status:string)=>this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET state=? WHERE role_id=? AND id=?').run(status,role,job));
+      try{
+        verifyBinding();
+        this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET attempts=attempts+1,retry_at=? WHERE role_id=? AND id=?')
+          .run(Date.now()+60000*2**Math.min(6,Number(row.attempts)),role,job));
+        const messages=check();
+        if(row.mode==='auto'&&!row.candidates&&!fits(messages)){
+          state(messages.length===1?'oversize':'cancelled');
+          return;
+        }
+        await ob.health();
+        check();
+        const first=messages[0];
+        const items:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
+          [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
+          candidates.parse(await this.extractor.extract(messages));
+        check();
+        if(items.some(item=>item.sources.some(id=>!messages.some(m=>m.id===id))))throw Error('Invalid evidence');
+        this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?').run(JSON.stringify(items),role,job));
+        const checkWrite=(dispatch=false)=>{
+          check();
+          const policy=this.permissions(role).value;
+          if(row.mode==='auto'&&!approved&&(!policy.write||policy.review||items.some(i=>i.domain==='inference')))
+            throw new ReviewRequired();
+          if(dispatch&&row.mode==='manual'){
+            state('dispatched');
+            dispatched=true;
+          }
+        };
+        for(const item of items){
+          checkWrite();
+          await this.write(role,job,ob,item,checkWrite);
+        }
+        state('done');
+      }catch(error){
+        if(error instanceof ReviewRequired){state('review');return}
+        if(stale||invalidBinding&&row.state==='pending')state('cancelled');
+        else if(!invalidBinding)state('failed');
+        throw error;
+      }
+    }).catch(error=>{
+      if(!entered&&this.active(role)){
+        this.repo.transaction(()=>this.db.prepare(`UPDATE memory_jobs SET attempts=attempts+1,retry_at=?,state='failed'
+          WHERE role_id=? AND id=? AND state IN ('pending','failed')`).run(Date.now()+60000,role,job));
+      }
+      throw error;
+    });
+  }
+}
+
+export class MemoryScheduler{
+  private running=new Set<string>();
+  constructor(private writer:MemoryWriter){}
+  tick(){
+    const w=this.writer;
+    w.initialize();
+    for(const row of w.db.prepare('SELECT role_id FROM memory_runtime_registry WHERE archived=0').all()){
+      const role=String(row.role_id);
+      if(this.running.has(role))continue;
+      const {auto,value}=w.permissions(role);
+      const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto' AND ?
+        AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?)) ORDER BY created LIMIT 1`).get(role,+auto,+value.retry,Date.now());
+      const pending=auto?w.pending(role):[];
+      const stamp=pending.at(-1)?.created_at;
+      const last=Number(stamp)||Date.parse(String(stamp))||0;
+      const due=pending.length>=value.interval||(pending.length&&Date.now()-last>=value.idle*60000);
+      const job=previous?String(previous.id):due?w.enqueue(role):undefined;
+      if(!job)continue;
+      this.running.add(role);
+      void w.execute(role,job).catch(()=>{}).finally(()=>this.running.delete(role));
+    }
+  }
+}

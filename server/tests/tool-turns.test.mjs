@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runToolTurns} from '../dist/b1/tool-turns.js';
+
+const protocols=['openai-compatible','gemini-native','anthropic-native'];
+const tools=[{name:'lookup',description:'Look up a synthetic record.',
+  inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false},
+  validateArguments:value=>typeof value.query==='string'&&Object.keys(value).length===1}];
+const queries=['中文甲','中文乙'];
+const inputs=queries.map(query=>({query}));
+const stats={input:7,output:3,total:10};
+const openStats={prompt_tokens:7,completion_tokens:3,total_tokens:10};
+const geminiStats={promptTokenCount:7,candidatesTokenCount:3,totalTokenCount:10};
+const anthropicStats={input_tokens:7,output_tokens:3};
+
+function sse(frames){
+  const bytes=Buffer.from(frames.map(frame=>'data: '+(frame==='[DONE]'?frame:JSON.stringify(frame))+'\n\n').join(''));
+  let index=0;
+  return new Response(new ReadableStream({pull(controller){
+    if(index===bytes.length)controller.close();
+    else controller.enqueue(bytes.subarray(index,++index));
+  }}),{headers:{'content-type':'text/event-stream'}});
+}
+const openCall=(id,args)=>({id,type:'function',function:{name:'lookup',arguments:args}});
+function toolResponse(protocol,stream,{bad=false,duplicate=false,prefix='id',cut=false}={}){
+  const ids=[prefix+'-0',prefix+(duplicate?'-0':'-1')];
+  if(protocol==='openai-compatible'){
+    const args=inputs.map(value=>JSON.stringify(value));
+    if(bad)args[1]='{';
+    if(!stream)return Response.json({choices:[{finish_reason:'tool_calls',message:{content:null,tool_calls:ids.map((id,i)=>openCall(id,args[i]))}}],usage:openStats});
+    return sse([
+      {choices:[{delta:{tool_calls:ids.map((id,index)=>({...openCall(id,args[index].slice(0,12)),index}))}}]},
+      {choices:[{delta:{tool_calls:[1,0].map(index=>({index,function:{arguments:args[index].slice(12)}}))}}]},
+      ...cut?[]:[{choices:[{finish_reason:'tool_calls'}]},{choices:[],usage:openStats},'[DONE]']
+    ]);
+  }
+  if(protocol==='gemini-native'){
+    const parts=ids.map((id,index)=>({functionCall:{id,name:'lookup',args:bad?[]:inputs[index]},...(index===0?{thoughtSignature:'synthetic-signature'}:{})}));
+    const frame={candidates:[{content:{parts},finishReason:'STOP'}],usageMetadata:geminiStats};
+    return stream?sse(cut?[{candidates:[{content:{parts}}]}]:[frame]):Response.json(frame);
+  }
+  const content=ids.map((id,index)=>({type:'tool_use',id,name:'lookup',input:bad?[]:inputs[index]}));
+  if(!stream)return Response.json({content,stop_reason:'tool_use',usage:anthropicStats});
+  const args=inputs.map(value=>JSON.stringify(value));
+  if(bad)args[1]='{';
+  return sse([
+    {type:'message_start',message:{usage:{input_tokens:7}}},
+    ...content.map((block,index)=>({type:'content_block_start',index,content_block:{...block,input:{}}})),
+    ...[0,1].flatMap(part=>[1,0].map(index=>({type:'content_block_delta',index,delta:{type:'input_json_delta',
+      partial_json:part===0?args[index].slice(0,12):args[index].slice(12)}}))),
+    ...cut?[]:[...content.map((_,index)=>({type:'content_block_stop',index})),
+      {type:'message_delta',delta:{stop_reason:'tool_use'},usage:{output_tokens:3}},{type:'message_stop'}]
+  ]);
+}
+
+function finalResponse(protocol,stream,withUsage){
+  if(protocol==='openai-compatible')return stream?sse([{choices:[{delta:{content:'完成'},finish_reason:'stop'}],usage:withUsage?openStats:undefined},'[DONE]'])
+    :Response.json({choices:[{message:{content:'完成'}}],usage:withUsage?openStats:undefined});
+  if(protocol==='gemini-native'){
+    const frame={candidates:[{content:{parts:[{text:'完成'}]},finishReason:'STOP'}],usageMetadata:withUsage?geminiStats:undefined};
+    return stream?sse([frame]):Response.json(frame);
+  }
+  return stream?sse([{type:'content_block_start',index:0,content_block:{type:'text',text:'完成'}},
+    {type:'message_stop',usage:withUsage?anthropicStats:undefined}])
+    :Response.json({content:[{type:'text',text:'完成'}],stop_reason:'end_turn',usage:withUsage?anthropicStats:undefined});
+}
+
+function harness(protocol,stream,respond,options={}){
+  const controller=new AbortController(), requests=[];
+  let metrics, resolutions=0;
+  const request={protocol,stream,signal:controller.signal,url:new URL('https://fixture.invalid/v1'),model:'fixture-original',key:'fixture-key',
+    transport:async(url,init)=>{
+      requests.push({url:url.href,body:JSON.parse(init.body),headers:init.headers});
+      return respond(requests.length);
+    }};
+  return {requests,controller,request,get metrics(){return metrics;},get resolutions(){return resolutions;},run:()=>runToolTurns(request,tools,async calls=>{
+    resolutions++;
+    assert.deepEqual(calls.map(call=>call.arguments),inputs);
+    return options.resolve?options.resolve(calls):[...calls].reverse().map(call=>({callId:call.callId,value:{query:call.arguments.query}}));
+  },value=>{metrics=value;})};
+}
+
+for(const protocol of protocols)for(const stream of [false,true]){
+  test(protocol+' '+(stream?'SSE':'JSON')+' maps two calls, preserves the snapshot and reports usage',async()=>{
+    const h=harness(protocol,stream,n=>n===1?toolResponse(protocol,stream):finalResponse(protocol,stream,!stream),
+      {resolve(calls){
+        h.request.model='fixture-changed';
+        h.request.key='changed';
+        h.request.url.pathname='/changed';
+        return [...calls].reverse().map(call=>({callId:call.callId,value:{query:call.arguments.query}}));
+      }});
+    assert.equal(await h.run(),'完成');
+    assert.equal(h.resolutions,1);
+    const [first,second]=h.requests;
+    assert.equal(second.url,first.url);
+    assert.deepEqual(second.headers.Authorization,first.headers.Authorization);
+    assert.equal(second.body.model,first.body.model);
+    assert.equal(h.metrics.calls,2);
+    assert.equal(h.metrics.rounds.length,2);
+    assert.ok(h.metrics.durationMs>=0);
+    const expected=protocol==='anthropic-native'?{input:7,output:3}:stats;
+    assert.equal(h.metrics.rounds[0].usage.input,expected.input);
+    assert.equal(h.metrics.rounds[0].usage.output,expected.output);
+    assert.deepEqual(h.metrics.actualUsage,stream?undefined:Object.fromEntries(Object.entries(expected).map(([k,v])=>[k,v*2])));
+    let returned;
+    if(protocol==='openai-compatible'){
+      assert.equal(first.body.tools[0].function.name,'lookup');
+      returned=second.body.messages.slice(-2).map(item=>[item.tool_call_id,JSON.parse(item.content).query]);
+    }else if(protocol==='gemini-native'){
+      assert.equal(first.body.tools[0].functionDeclarations[0].name,'lookup');
+      assert.equal(second.body.contents.at(-2).parts[0].thoughtSignature,'synthetic-signature');
+      returned=second.body.contents.at(-1).parts.map(({functionResponse:r})=>[r.id,r.response.query]);
+    }else{
+      assert.equal(first.body.tools[0].name,'lookup');
+      returned=second.body.messages.at(-1).content.map(item=>[item.tool_use_id,JSON.parse(item.content).query]);
+    }
+    assert.deepEqual(returned,queries.map((query,i)=>['id-'+i,query]));
+  });
+  test(protocol+' rejects invalid arguments and duplicate IDs before execution ('+stream+')',async()=>{
+    for(const options of [{bad:true},{duplicate:true}]){
+      const h=harness(protocol,stream,()=>toolResponse(protocol,stream,options));
+      await assert.rejects(h.run());
+      assert.equal(h.resolutions,0);
+      assert.equal(h.metrics.calls,1);
+    }
+  });
+}
+
+for(const protocol of protocols){
+  test(protocol+' cancels before continuation and rejects incomplete SSE',async()=>{
+    const h=harness(protocol,true,()=>toolResponse(protocol,true),{resolve(){
+      h.controller.abort(new Error('synthetic cancellation'));
+      return [];
+    }});
+    await assert.rejects(h.run(),/synthetic cancellation/);
+    assert.equal(h.metrics.calls,1);
+    const cut=harness(protocol,true,()=>toolResponse(protocol,true,{cut:true}));
+    await assert.rejects(cut.run());
+    assert.equal(cut.resolutions,0);
+    assert.equal(cut.metrics.calls,1);
+  });
+  test(protocol+' applies the three-request limit and keeps both previous rounds',async()=>{
+    const h=harness(protocol,false,n=>toolResponse(protocol,false,{prefix:'round'+n}));
+    await assert.rejects(h.run(),{code:'tool_round_limit'});
+    assert.equal(h.resolutions,2);
+    assert.equal(h.metrics.calls,3);
+    const last=h.requests.at(-1).body;
+    assert.equal(last.tools,undefined);
+    const history=last.contents??last.messages;
+    assert.equal(history.length,protocol==='openai-compatible'?7:5);
+  });
+}
+
+test('Gemini preserves a single ID-less call without inventing a provider ID',async()=>{
+  let sent=0;
+  const request={protocol:'gemini-native',stream:true,signal:new AbortController().signal,
+    url:new URL('https://fixture.invalid/v1'),model:'fixture',key:'fixture-key',transport:async(_url,init)=>{
+      if(++sent===1)return sse([{candidates:[{content:{parts:[{functionCall:{name:'lookup',args:{query:'中文'}}}]},finishReason:'STOP'}]}]);
+      const result=JSON.parse(init.body).contents.at(-1).parts[0].functionResponse;
+      assert.deepEqual(result,{name:'lookup',response:{ok:true}});
+      return finalResponse('gemini-native',true,false);
+    }};
+  const reply=await runToolTurns(request,tools,async ([call])=>{
+    assert.equal(call.id,undefined);
+    return [{callId:call.callId,value:{ok:true}}];
+  },()=>{});
+  assert.equal(reply,'完成');
+  assert.equal(sent,2);
+});
+
+test('rejects mismatched result IDs without starting the next request',async()=>{
+  const h=harness('openai-compatible',false,()=>toolResponse('openai-compatible',false),{
+    resolve:()=>[{callId:'unknown',value:{}}]
+  });
+  await assert.rejects(h.run(),{code:'invalid_tool_results'});
+  assert.equal(h.metrics.calls,1);
+});

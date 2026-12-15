@@ -1,4 +1,4 @@
-# Nellie 后端架构
+# Snow Phone 后端架构
 
 ## 当前架构
 

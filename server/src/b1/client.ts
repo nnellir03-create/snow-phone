@@ -63,14 +63,17 @@ function safeMessage(message:string, key:string) {
     .replace(/[\p{Cc}\p{Cf}<>]/gu,' ').replace(/\s+/g,' ').trim();
   return Array.from(clean).slice(0,240).join('')||undefined;
 }
+const openAIWireCall=z.object({id:z.string().min(1),type:z.literal('function'),function:z.object({name:z.string().min(1),arguments:z.string()})});
+const fragment=z.object({index:z.number().int().min(0).max(31),id:z.string().optional(),type:z.literal('function').optional(),function:z.object({name:z.string().optional(),arguments:z.string().optional()}).optional()});
 const completion = z.object({choices:z.array(z.object({
-  message:z.object({content:z.string()}),finish_reason:z.string().nullable().optional()
+  message:z.object({content:z.string().nullable().optional(),tool_calls:z.array(openAIWireCall).max(32).nullish()}),finish_reason:z.string().nullable().optional()
 })).min(1),usage:z.unknown().optional()});
 
-export async function callModel({url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn}: {
+export async function callModel({url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
   messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
+  onDispatch?:()=>void;
   onUsage?: (value:Usage) => void;
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
 }) {
@@ -87,7 +90,12 @@ export async function callModel({url, model, key, stream, signal, transport, onH
   }):turns;
   const body = Buffer.from(JSON.stringify(protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{temperature:parameters?.temperature,top_p:parameters?.top_p,
     frequency_penalty:parameters?.frequency_penalty,presence_penalty:parameters?.presence_penalty,max_tokens:parameters?.max_tokens,
-    model, messages:openAIMessages,stream}));
+    model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
+      ...turn.assistant,...turn.results.map(result=>({role:'tool',tool_call_id:result.id,content:JSON.stringify(result.value)}))
+    ])],stream,tools:nativeFeatures?.tools?.length?nativeFeatures.tools.map(tool=>({type:'function',function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})):undefined,
+    stream_options:stream&&nativeFeatures?.tools?.length?{include_usage:true}:undefined}));
+  signal.throwIfAborted();
+  onDispatch?.();
   const response = await send(url,{method:'POST',headers:{
     ...(protocol==='openai-compatible'?{Authorization:'Bearer '+key}:nativeHeaders(protocol,key)),'Content-Type':'application/json','Content-Length':String(body.length)
   },body,signal});
@@ -140,6 +148,8 @@ export async function callModel({url, model, key, stream, signal, transport, onH
     }else if(!reply.trim())throw new DirectFailure('empty_upstream_reply');
     return redact(reply,key);
   }
+  let wireCalls:z.infer<typeof openAIWireCall>[]=[];
+  let finish:string|null|undefined;
   if (stream) {
     if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
       void response.body?.cancel().catch(()=>{});
@@ -148,6 +158,17 @@ export async function callModel({url, model, key, stream, signal, transport, onH
     let done = false;
     for await (const event of parseOpenAIStream(response,signal)) {
       if ('done' in event) done = true;
+      if ('finish' in event) finish=event.finish;
+      if ('toolFragments' in event) {
+        const parts=z.array(fragment).min(1).max(32).safeParse(event.toolFragments);
+        if(!parts.success||finish)throw new DirectFailure('invalid_upstream_reply');
+        for(const part of parts.data){
+          const call=wireCalls[part.index]??={id:'',type:'function',function:{name:'',arguments:''}};
+          call.id+=part.id??'';
+          call.function.name+=part.function?.name??'';
+          call.function.arguments+=part.function?.arguments??'';
+        }
+      }
       if ('delta' in event) { reply += event.delta; await onProgress(event.delta); }
       if ('usage' in event) onUsage?.(event.usage);
     }
@@ -158,7 +179,16 @@ export async function callModel({url, model, key, stream, signal, transport, onH
     if (result.data.choices[0].finish_reason === 'length') throw new DirectFailure('upstream_output_truncated');
     const totals=usage(result.data.usage);
     if(totals)onUsage?.(totals);
-    reply = result.data.choices[0].message.content;
+    const choice=result.data.choices[0];
+    reply=choice.message.content??'';
+    wireCalls=choice.message.tool_calls??[];
+    finish=choice.finish_reason;
+  }
+  if(wireCalls.length||finish==='tool_calls'){
+    if(finish!=='tool_calls'||!z.array(openAIWireCall).min(1).safeParse(Array.from(wireCalls)).success)throw new DirectFailure('invalid_upstream_reply');
+    if(!onToolTurn)throw new DirectFailure('unexpected_tool_call');
+    onToolTurn([{role:'assistant',content:reply||null,tool_calls:wireCalls}]);
+    return redact(reply,key);
   }
   if (!reply.trim()) throw new DirectFailure('empty_upstream_reply');
   return redact(reply,key);

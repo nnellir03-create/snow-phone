@@ -3,7 +3,7 @@ import {fail, ServiceError} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
 import {abortable} from '../upstream.ts';
 
-export type StreamEvent = {delta: string} | {usage: Usage} | {done: true};
+export type StreamEvent = {delta: string} | {usage: Usage} | {done: true} | {toolFragments: unknown} | {finish: string};
 
 const usageValues = z.object({
   prompt_tokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -43,7 +43,10 @@ export async function* parseOpenAIStream(response: Response, signal: AbortSignal
         const event = JSON.parse(payload);
         if (!event || typeof event !== 'object' || event.error) return fail(502, 'invalid_provider_stream');
         if (event.choices?.[0]?.finish_reason === 'length') return fail(502, 'provider_output_truncated');
-        const delta = event.choices?.[0]?.delta?.content;
+        const choice = event.choices?.[0];
+        if (choice?.delta?.tool_calls !== undefined) yield {toolFragments: choice.delta.tool_calls};
+        if (choice?.finish_reason === 'tool_calls') yield {finish: choice.finish_reason};
+        const delta = choice?.delta?.content;
         if (typeof delta === 'string' && delta) yield {delta};
         const totals = usage(event.usage);
         if (totals) yield {usage: totals};

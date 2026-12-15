@@ -11,9 +11,9 @@ test('existing music entry serves approved scripts and keeps localhost challenge
   const {port} = probe.address();
   await new Promise(resolve => probe.close(resolve));
 
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'nellie-music.cjs')], {
-    env: {...process.env, NELLIE_MUSIC_PORT: String(port),
-      NELLIE_MUSIC_TAILNET_ORIGIN: '', NELLIE_MUSIC_TAILNET_LOGIN: ''},
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'snow-phone-music.cjs')], {
+    env: {...process.env, SNOW_PHONE_MUSIC_PORT: String(port),
+      SNOW_PHONE_MUSIC_TAILNET_ORIGIN: '', SNOW_PHONE_MUSIC_TAILNET_LOGIN: ''},
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });

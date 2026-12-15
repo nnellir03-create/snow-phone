@@ -4,6 +4,8 @@ import {test} from 'node:test';
 import {createCore} from '../dist/core/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {WeatherService} from '../dist/core/weather.js';
+import {sampledTime} from '../dist/core/private-chat.js';
+import {ContextBuilder,LanguageScenes} from '../dist/context.js';
 
 const port=8765, origin='http://127.0.0.1:'+port;
 const bootstrap='synthetic_language_bootstrap_123456';
@@ -12,11 +14,11 @@ const pre='/api/v1/b2';
 const base='https://provider.example/custom/';
 const input=text=>({turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text},history:[]},context:{}});
 
-async function harness(t, transport, timeouts, configure){
+async function harness(t, transport, timeouts, configure, protocol='openai-compatible'){
   const repository=new ConfigRepository(':memory:');
   repository.approve(base,0);
-  const id=repository.save({base,key,label:'Fixture',model:'fixture-model',protocol:'openai-compatible',
-    parameters:{temperature:0,topP:0}},1);
+  const id=repository.save({base,key,label:'Fixture',model:'fixture-model',protocol,
+    parameters:protocol==='anthropic-native'?{temperature:0}:{temperature:0,topP:0}},1);
   repository.activate(id,2);
   const app=createCore({port,bootstrap,repository,transport,timeouts});
   configure?.(app);
@@ -29,6 +31,99 @@ async function harness(t, transport, timeouts, configure){
     headers:{...headers,...override},payload});
 }
 
+test('private chat keeps array bubbles or splits plain lines only when requested',async t=>{
+  const outbound=[];
+  const invoke=await harness(t,async(_url,request)=>{
+    outbound.push(JSON.parse(request.body));
+    return json(JSON.stringify({reply:'第一段\n第二段'}));
+  });
+  const enabled=input('拆开显示');
+  enabled.input.app={splitBubbles:'enabled',habitStatus:'{"waterCups":2,"mealsLogged":1,"steps":1200}'};
+  assert.deepEqual((await invoke(enabled)).json().reply.bubbles,['第一段','第二段']);
+  assert.match(outbound[0].messages[0].content,/each bubble in its own string/);
+  assert.match(JSON.stringify(outbound[0]),/waterCups/);
+  const disabled=input('合并显示');
+  disabled.input.app={singleBubble:'enabled'};
+  assert.deepEqual((await invoke(disabled)).json().reply.bubbles,['第一段\n第二段']);
+});
+
+test('Moments and X accept text completions with no calls from a compatible provider',async t=>{
+  let sends=0;
+  const invoke=await harness(t,async(_url,request)=>{
+    const body=JSON.parse(request.body);
+    sends++;
+    const content=body.messages.at(-1).content==='Synthetic Moment'?
+      JSON.stringify({text:'合成动态'}):JSON.stringify([{name:'Synthetic',handle:'fixture',bio:'Synthetic bio',text:'合成帖子',comments:[]}]);
+    return Response.json({choices:[{finish_reason:'stop',message:{content,tool_calls:sends===1?[]:null}}]});
+  });
+  const moments=await invoke(input('Synthetic Moment'),'moment-update-with-image');
+  assert.equal(moments.statusCode,200,moments.body);
+  assert.equal(JSON.parse(moments.json().text).text,'合成动态');
+  const forum=input('Synthetic X');
+  forum.input.app={postCount:'1',replyCount:'0'};
+  const refreshed=await invoke(forum,'forum-generate');
+  assert.equal(refreshed.statusCode,200,refreshed.body);
+  assert.equal(JSON.parse(refreshed.json().text)[0].text,'合成帖子');
+  assert.equal(sends,2);
+});
+
+test('private chat preserves long persona fields that fit and skips whole oversized fields',async t=>{
+  const outbound=[];
+  const invoke=await harness(t,async(_url,request)=>{
+    outbound.push(JSON.parse(request.body));
+    return json('{"reply":"Synthetic reply."}');
+  });
+  const request=input('Synthetic persona');
+  const long='长'.repeat(5000);
+  request.input.persona={name:'合成角色',background:'过'.repeat(16000),prompt:long};
+  request.input.app={texting:'enabled'};
+  const response=await invoke(request);
+  assert.equal(response.statusCode,200,response.body);
+  const persona=outbound[0].messages.find(row=>row.content.startsWith('Persona\n'));
+  assert.deepEqual(JSON.parse(persona.content.slice(8)),{name:'合成角色',prompt:long});
+});
+
+test('private chat validates activity limits and omits only the activity when app budget is tight',()=>{
+  const scene=new LanguageScenes().get('private-chat','text');
+  const builder=new ContextBuilder();
+  const baseline={current:{text:'Synthetic question'},history:[],app:{texting:'enabled'}};
+  const build=(input,budget=24000)=>builder.build('private-chat',scene,input,{input:budget,settings:{}});
+  const add=characterActivity=>({...baseline,app:{...baseline.app,characterActivity}});
+  const activity=' '+ '日'.repeat(510)+' ';
+  const sufficient=build(add(activity));
+  assert.equal(JSON.parse(sufficient.messages.find(row=>row.content.startsWith('Application context\n')).content.split('\n')[1]).characterActivity,activity);
+  for(const invalid of ['', ' \t ', activity+'日'])assert.throws(()=>build(add(invalid)),{code:'invalid_scene_context'});
+  const without=build(baseline);
+  const exact=4+Object.values(without.tokens).reduce((sum,count)=>sum+count,0);
+  assert.deepEqual(build(add(activity),exact),without);
+  assert.throws(()=>build(add(activity),exact-1),{code:'context_budget_exceeded'});
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' gates a strict optional avatar action on the original private chat turn',async t=>{
+    const action={type:'change_avatar',imagePrompt:'A painted portrait with a blue scarf.'};
+    const outbound=[];
+    const invoke=await harness(t,async(_url,request)=>{
+      const body=JSON.parse(request.body);
+      outbound.push(body);
+      const content=JSON.stringify({reply:'Synthetic reply.',avatarAction:outbound.length===3?{...action,roleId:'other'}:action});
+      if(protocol==='gemini-native')return Response.json({candidates:[{content:{parts:[{text:content}]},finishReason:'STOP'}]});
+      if(protocol==='anthropic-native')return Response.json({content:[{type:'text',text:content}],stop_reason:'end_turn'});
+      return json(content);
+    },undefined,undefined,protocol);
+    for(const [index,enabled] of [true,false,true].entries()){
+      const request=input('Synthetic avatar turn');
+      if(enabled)request.input.app={avatarChange:'enabled'};
+      const response=await invoke(request);
+      assert.equal(response.statusCode,200,response.body);
+      assert.deepEqual(response.json().reply.bubbles,['Synthetic reply.']);
+      assert.deepEqual(response.json().reply.avatarAction,index===0?action:undefined);
+    }
+    assert.equal(outbound.length,3);
+    assert.match(JSON.stringify(outbound[0]),/change_avatar/);
+    assert.doesNotMatch(JSON.stringify(outbound[1]),/change_avatar/);
+  });
+}
 const json=text=>Response.json({choices:[{message:{content:text}}]});
 const bytes=text=>Buffer.from('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');
 const weatherSample={timezone:'Asia/Hong_Kong',current:{time:'2035-05-04T12:15',temperature_2m:22,
@@ -261,4 +356,146 @@ test('concurrency rejection leaves a fresh attempt available after the active ca
   assert.equal(pending.length,1);
   pending[0](json('{"reply":"OK"}'));
   assert.equal((await retry).statusCode,200);
+});
+
+const weekdayNames=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const shiftedWeekday=(capturedAt,offsetMinutes)=>weekdayNames[new Date(Date.parse(capturedAt)+offsetMinutes*60_000).getUTCDay()];
+const timeSample=(instant,offsetMinutes,timeZone)=>{
+  const shifted=new Date(instant+offsetMinutes*60_000),iso=shifted.toISOString();
+  return {localDate:iso.slice(0,10),localTime:iso.slice(11,16),weekday:weekdayNames[shifted.getUTCDay()],
+    ...(timeZone?{timeZone}:{}),utcOffsetMinutes:offsetMinutes,capturedAt:new Date(instant).toISOString()};
+};
+
+test('time awareness injects one validated English context and never substitutes server time',async t=>{
+  const outbound=[];
+  const invoke=await harness(t,async(url,request)=>{
+    if(request.method==='GET'){
+      if(url.hostname==='geocoding-api.open-meteo.com')
+        return Response.json({results:[{name:'Fixture City',latitude:22.3,longitude:114.1}]});
+      return Response.json(weatherSample);
+    }
+    outbound.push(JSON.parse(Buffer.from(request.body)));
+    return json('{"reply":"ok"}');
+  });
+  const now=Date.now();
+  const chat=(time,extra={})=>invoke({...input('现在几点了？'),context:{...(time?{time}:{}),...extra}});
+
+  // Switch off: nothing new is added to the request.
+  assert.equal((await chat()).statusCode,200);
+  assert.doesNotMatch(JSON.stringify(outbound[0]),/\[User Local Time Context\]/);
+
+  // Switch on: exactly one model request, one English block, placed before the current message.
+  const sample=timeSample(now,540,'Asia/Tokyo');
+  const response=await chat(sample);
+  assert.equal(response.statusCode,200);
+  const result=response.json();
+  assert.equal(result.calls,1);
+  assert.equal(result.timeContext,'injected');
+  assert.equal(outbound.length,2);
+  const messages=outbound[1].messages;
+  assert.equal(messages.at(-1).content,'现在几点了？');
+  const block=messages.at(-2).content;
+  assert.match(block,/^\[User Local Time Context\]\n\nCurrent date: \d{4}-\d{2}-\d{2}/);
+  assert.ok(block.includes('Current weekday: '+sample.weekday));
+  assert.ok(block.includes('Current local time: '+sample.localTime));
+  assert.ok(block.includes('Time zone: Asia/Tokyo'));
+  assert.ok(block.includes('UTC offset: +09:00'));
+  assert.ok(block.includes('Captured at: '+sample.capturedAt));
+  assert.ok(block.includes('Do not assume the character is in the same physical location as the user.'));
+  assert.ok(block.includes('Do not mention the time in every reply.'));
+  assert.ok(block.includes('Do not invent timestamps for historical messages.'));
+
+  // Choose an offset that crosses the UTC date at the current test instant.
+  const crossesWest=new Date(now).getUTCHours()<14;
+  const crossed=timeSample(now,crossesWest?-840:840,crossesWest?'Pacific/Honolulu':'Pacific/Kiritimati');
+  assert.equal((await chat(crossed)).statusCode,200);
+  assert.notEqual(crossed.localDate,crossed.capturedAt.slice(0,10));
+  assert.ok(outbound.at(-1).messages.at(-2).content.includes('Current date: '+crossed.localDate));
+
+  // A daylight-saving shaped offset is rendered from the supplied offset, not a zone rule.
+  const dst=timeSample(now,120,'Europe/Berlin');
+  assert.equal((await chat(dst)).statusCode,200);
+  assert.ok(outbound.at(-1).messages.at(-2).content.includes('UTC offset: +02:00'));
+
+  // Invalid or self-contradicting data is rejected; server time is never substituted.
+  assert.equal((await chat({...sample,weekday:'Funday'})).statusCode,400);
+  assert.equal((await chat({...sample,localDate:'1999-01-01'})).statusCode,400);
+  assert.equal((await chat({...sample,utcOffsetMinutes:841})).statusCode,400);
+  assert.equal((await chat({...sample,capturedAt:'2035-06-04 14:40'})).statusCode,400);
+  const {capturedAt,...withoutCaptured}=sample;
+  assert.equal((await chat(withoutCaptured)).statusCode,400);
+  const beforeSkew=outbound.length;
+
+  // A clock far from the server keeps the conversation but loses the context.
+  const skewed=timeSample(now-2*60*60_000,540,'Asia/Tokyo');
+  const skewedResponse=await chat(skewed);
+  assert.equal(skewedResponse.statusCode,200);
+  assert.equal(skewedResponse.json().timeContext,'skipped_clock_skew');
+  assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/\[User Local Time Context\]/);
+  assert.equal(outbound.length,beforeSkew+1);
+
+  // Time and weather remain independent switches: all four combinations behave.
+  assert.equal((await chat(sample,{weather:{enabled:false}})).statusCode,200);
+  assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/User weather context\n/);
+  assert.match(JSON.stringify(outbound.at(-1)),/\[User Local Time Context\]/);
+  assert.equal((await chat(undefined,{weather:{enabled:false}})).statusCode,200);
+  assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/\[User Local Time Context\]/);
+
+  const both=await chat(sample,{weather:{enabled:true,location:{city:'Fixture City'}}});
+  assert.equal(both.statusCode,200);
+  const bothText=JSON.stringify(outbound.at(-1));
+  assert.match(bothText,/User weather context.*Fixture City/);
+  assert.match(bothText,/\[User Local Time Context\]/);
+  assert.ok(bothText.indexOf('User weather context')<bothText.indexOf('[User Local Time Context]'),
+    'weather stays before time in the request order');
+
+  const weatherOnly=await chat(undefined,{weather:{enabled:true,location:{city:'Fixture City'}}});
+  assert.equal(weatherOnly.statusCode,200);
+  assert.match(JSON.stringify(outbound.at(-1)),/User weather context/);
+  assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/\[User Local Time Context\]/);
+});
+
+test('sampledTime pins leap days, weekday agreement and offset boundaries',()=>{
+  const leapCaptured='2036-02-29T14:59:00Z',leapOffset=540;
+  const leap={localDate:'2036-02-29',localTime:'23:59',weekday:shiftedWeekday(leapCaptured,leapOffset),
+    utcOffsetMinutes:leapOffset,capturedAt:leapCaptured};
+  assert.equal(sampledTime(leap),Date.parse(leapCaptured));
+  assert.equal(sampledTime({...leap,weekday:'Sunday'}),undefined);
+  assert.equal(sampledTime({...leap,localDate:'2035-02-29'}),undefined);
+  assert.equal(sampledTime({...leap,localTime:'23:58'}),undefined);
+  assert.equal(sampledTime({...leap,localDate:'2036-03-01'}),undefined);
+
+  const westCaptured='2036-02-29T13:00:00Z',westOffset=-720;
+  const west={localDate:'2036-02-29',localTime:'01:00',weekday:shiftedWeekday(westCaptured,westOffset),
+    utcOffsetMinutes:westOffset,capturedAt:westCaptured};
+  assert.equal(sampledTime(west),Date.parse(westCaptured));
+  assert.equal(sampledTime({...west,utcOffsetMinutes:-841}),undefined);
+  assert.equal(sampledTime({...west,capturedAt:'2036-02-29T13:00:00'}),undefined);
+});
+
+test('music share accepts only a decision for an offered song and comment',async()=>{
+  const {parseMusicShare,parseMusicOffer}=await import('../dist/context.js');
+  const offer=parseMusicOffer(JSON.stringify({songId:'123',title:'Fixture song',comments:[{id:'1',text:'Original comment.'}]}));
+  assert.ok(offer);
+  const share={decision:'share',songId:'123',commentId:'1',reflection:'这段旋律让我想起雨天。'};
+  assert.deepEqual(parseMusicShare(offer,share),share);
+  assert.deepEqual(parseMusicShare(offer,{decision:'skip',songId:'123'}),{decision:'skip',songId:'123'});
+  for(const invalid of [{...share,songId:'124'},{...share,commentId:'2'},{...share,reflection:' '},{...share,roleId:'other'},
+    {decision:'skip',songId:'123',reflection:'Unexpected.'}])assert.equal(parseMusicShare(offer,invalid),undefined);
+  assert.equal(parseMusicOffer(JSON.stringify({...offer,comments:[]})),undefined);
+  assert.equal(parseMusicShare(undefined,share),undefined);
+});
+
+test('over-budget optional music preserves exactly the original private chat context',()=>{
+  const scene=new LanguageScenes().get('private-chat','text');
+  const builder=new ContextBuilder();
+  const input={current:{text:'x'.repeat(15000)},history:[{role:'assistant',text:'Prior reply.'}],
+    persona:{prompt:'Original character profile.'},app:{phonePreview:'日'.repeat(1800)}};
+  const options={input:24000,settings:{}};
+  const baseline=builder.build('private-chat',scene,input,options);
+  const musicComments=JSON.stringify({songId:'123',title:'Synthetic song',comments:Array.from({length:4},(_,i)=>({id:String(i+1),text:'歌'.repeat(240)}))});
+  const result=builder.build('private-chat',scene,{...input,app:{...input.app,musicComments}},options);
+  assert.deepEqual(result.messages,baseline.messages);
+  assert.deepEqual(result.tokens,baseline.tokens);
+  assert.equal(result.musicIncluded,false);
 });

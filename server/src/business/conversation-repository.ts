@@ -1,0 +1,289 @@
+import type {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {fail} from '../contracts.ts';
+import {field,type ConversationImport,type SourceRow} from './conversation-import.ts';
+import type {Profile} from './profile-repository.ts';
+
+type MessageRow={source_ordinal:number|null;id:string;role_id:string;ordinal:number;bubble:number;revision:number;payload:string;turn_id:string|null;attempt_id:string|null;author:string|null};
+type CallRow={source_ordinal:number|null;id:string;role_id:string;ordinal:number;revision:number;payload:string;end_message_id:string|null};
+type Ref={id:string;revision:number};
+type MessageInput={id:string;profile:Profile};
+type MessageCommand=
+  |{action:'append';messages:MessageInput[];source?:Ref}
+  |{action:'regenerate';source:Ref;replaces:Ref[];messages:MessageInput[]}
+  |{action:'edit';target:Ref;patch:Profile}
+  |{action:'delete';target:Ref}
+  |{action:'remember';target:Ref;remembered:boolean};
+export type MessageCursor={ordinal:number;bubble:number;id:string};
+export type CallCursor={ordinal:number;id:string};
+
+const message=(row:MessageRow)=>({id:row.id,role:row.role_id,revision:row.revision,
+  profile:JSON.parse(row.payload) as Profile});
+const stringOrNull=(value:unknown)=>JSON.stringify(value)??null;
+
+export function canonical(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(canonical);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0)
+    .map(([key,item])=>[key,canonical(item)]));
+  return value;
+}
+
+export class ConversationRepository{
+  constructor(private readonly db:DatabaseSync,private readonly transaction:<T>(run:()=>T)=>T){}
+
+  import(digest:string,plan:ConversationImport){
+    const existing=this.db.prepare('SELECT conversation_summary FROM imports WHERE digest=?').get(digest);
+    if(typeof existing?.conversation_summary==='string')return {summary:JSON.parse(existing.conversation_summary),replayed:true};
+    for(const row of plan.messages)this.insertMessage(row.role,row.id,row.ordinal,0,row.payload,row.ordinal,row.legacyId);
+    for(const call of plan.calls)this.insertCall(call.role,call.id,call.ordinal,call.payload,call.turns,
+      call.endMessageId,call.ordinal,call.legacyId);
+    const issue=this.db.prepare('INSERT INTO import_issues VALUES(?,?,?,?,?)');
+    for(const row of plan.issues)issue.run(digest,row.kind,row.ordinal,row.code,JSON.stringify(row.payload));
+    this.db.prepare('UPDATE imports SET conversation_summary=? WHERE digest=?').run(JSON.stringify(plan.summary),digest);
+    return {summary:plan.summary,replayed:false};
+  }
+
+  private ready(role:string){
+    if(!this.db.prepare('SELECT 1 FROM imports WHERE conversation_summary IS NOT NULL').get())return fail(409,'business_conversation_legacy');
+    if(!this.db.prepare("SELECT 1 FROM profiles WHERE kind='char' AND id=?").get(role))return fail(404,'business_role_missing');
+  }
+
+  private readMessage(role:string,id:string){
+    const row=this.db.prepare('SELECT * FROM messages WHERE role_id=? AND id=? AND deleted=0').get(role,id) as MessageRow|undefined;
+    if(!row)return fail(404,'business_message_missing');
+    return row;
+  }
+
+  get(role:string,id:string){
+    this.ready(role);
+    return message(this.readMessage(role,id));
+  }
+
+  list(role:string,limit:number,after?:MessageCursor){
+    this.ready(role);
+    const rows=(after
+      ?this.db.prepare(`SELECT * FROM messages WHERE role_id=? AND deleted=0 AND (ordinal,bubble,id)>(?,?,?)
+          ORDER BY ordinal,bubble,id LIMIT ?`).all(role,after.ordinal,after.bubble,after.id,limit+1)
+      :this.db.prepare('SELECT * FROM messages WHERE role_id=? AND deleted=0 ORDER BY ordinal,bubble,id LIMIT ?')
+        .all(role,limit+1)) as MessageRow[];
+    const items=rows.slice(0,limit);
+    const last=items.at(-1);
+    return {items:items.map(row=>row.source_ordinal==null?message(row):{...message(row),historyOnly:true}),next:rows.length>limit&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null};
+  }
+
+  private call(row:CallRow){
+    const turns=this.db.prepare('SELECT id,payload FROM call_turns WHERE call_id=? ORDER BY ordinal')
+      .all(row.id).map(turn=>({id:turn.id,profile:JSON.parse(String(turn.payload))}));
+    return {...(row.source_ordinal==null?{}:{historyOnly:true}),id:row.id,role:row.role_id,revision:row.revision,endMessageId:row.end_message_id,profile:JSON.parse(row.payload),turns};
+  }
+
+  calls(role:string,limit:number,after?:CallCursor){
+    this.ready(role);
+    this.db.exec('BEGIN');
+    try{
+      const rows=(after
+        ?this.db.prepare('SELECT * FROM call_sessions WHERE role_id=? AND (ordinal,id)>(?,?) ORDER BY ordinal,id LIMIT ?')
+          .all(role,after.ordinal,after.id,limit+1)
+        :this.db.prepare('SELECT * FROM call_sessions WHERE role_id=? ORDER BY ordinal,id LIMIT ?').all(role,limit+1)) as CallRow[];
+      const items=rows.slice(0,limit);
+      const last=items.at(-1);
+      return {items:items.map(row=>this.call(row)),next:rows.length>limit&&last?{ordinal:last.ordinal,id:last.id}:null};
+    }finally{this.db.exec('ROLLBACK');}
+  }
+
+  private mutate<T>(role:string,operationId:string,command:unknown,apply:()=>T){
+    const digest=createHash('sha256').update(JSON.stringify(canonical({role,command}))).digest('hex');
+    return this.transaction(()=>{
+      this.ready(role);
+      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
+      if(receipt){
+        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
+        return {result:JSON.parse(String(receipt.result)) as T,replayed:true};
+      }
+      const result=apply();
+      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
+      return {result,replayed:false};
+    });
+  }
+
+  private setMessageMemory(role:string,id:string,remembered:unknown){
+    this.db.prepare('DELETE FROM memory_links WHERE role_id=? AND message_id=?').run(role,id);
+    if(remembered)this.db.prepare('INSERT INTO memory_links(role_id,message_id) VALUES(?,?)').run(role,id);
+  }
+
+  private insertMessage(role:string,id:string,ordinal:number,bubble:number,payload:Profile,source:number|null,legacyId:string|null){
+    if(this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id))return fail(409,'business_message_exists');
+    this.db.prepare(`INSERT INTO messages(id,role_id,ordinal,bubble,revision,payload,author,turn_id,attempt_id,source_ordinal,legacy_id)
+      VALUES(?,?,?,?,1,?,?,?,?,?,?)`).run(id,role,ordinal,bubble,JSON.stringify(payload),field(payload.author),
+      field(payload.turnId),field(payload.attemptId),source,legacyId);
+    this.setMessageMemory(role,id,payload.remembered);
+  }
+
+  private insertCall(role:string,id:string,ordinal:number,payload:Profile,turns:SourceRow[],end:string|null,source:number|null,legacyId:string|null){
+    this.db.prepare(`INSERT INTO call_sessions(id,role_id,ordinal,revision,payload,end_message_id,source_ordinal,legacy_id)
+      VALUES(?,?,?,1,?,?,?,?)`).run(id,role,ordinal,JSON.stringify(payload),end,source,legacyId);
+    const insert=this.db.prepare('INSERT INTO call_turns(call_id,id,ordinal,legacy_id,payload) VALUES(?,?,?,?,?)');
+    for(const turn of turns){
+      insert.run(id,turn.id,turn.ordinal,turn.legacyId,JSON.stringify(turn.payload));
+      if(turn.payload.remembered)this.db.prepare('INSERT INTO memory_links(role_id,call_id,call_turn_id) VALUES(?,?,?)')
+        .run(role,id,turn.id);
+    }
+  }
+
+  private nextOrdinal(table:'messages'|'call_sessions',role:string){
+    return Number(this.db.prepare(`SELECT COALESCE(MAX(ordinal),-1)+1 AS next FROM ${table} WHERE role_id=?`).get(role)?.next);
+  }
+
+  private checkRevision(role:string,ref:Ref){
+    const row=this.readMessage(role,ref.id);
+    if(ref.revision!==row.revision)return fail(409,'business_revision_conflict');
+    return row;
+  }
+
+  hasImportedHistory(){
+    return !!this.db.prepare('SELECT 1 FROM messages WHERE source_ordinal IS NOT NULL LIMIT 1').get()||
+      !!this.db.prepare('SELECT 1 FROM call_sessions WHERE source_ordinal IS NOT NULL LIMIT 1').get();
+  }
+
+  appendHabitReport(role:string,id:string,profile:Profile){
+    return this.appendLinkedMessage(role,id,profile);
+  }
+
+  appendLinkedMessage(role:string,id:string,profile:Profile){
+    this.ready(role);
+    return this.saveBatch(role,{action:'append',messages:[{id,profile}]})[0];
+  }
+
+  bindUserTurn(role:string,operationId:string,target:Ref,turnId:string){
+    return this.mutate(role,operationId,{kind:'bind-user-turn',target,turnId},()=>{
+      const row=this.checkRevision(role,target);
+      if(row.author!=='user'||row.turn_id||this.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND turn_id=?').get(role,turnId))
+        return fail(409,'business_message_source_mismatch');
+      this.db.prepare('UPDATE messages SET turn_id=?,payload=?,revision=revision+1 WHERE id=? AND role_id=?')
+        .run(turnId,JSON.stringify({...JSON.parse(row.payload),turnId}),target.id,role);
+      return {id:target.id,revision:row.revision+1};
+    });
+  }
+
+  saveMessages(role:string,operationId:string,command:MessageCommand){
+    return this.mutate(role,operationId,{kind:'messages',...command},()=>{
+      if(command.action==='append'||command.action==='regenerate')return this.saveBatch(role,command);
+      const row=this.checkRevision(role,command.target);
+      if(command.action==='delete'){
+        this.db.prepare('UPDATE messages SET deleted=1,revision=revision+1 WHERE id=?').run(row.id);
+        this.setMessageMemory(role,row.id,false);
+        return {id:row.id,revision:row.revision+1,deleted:true};
+      }
+      const patch=command.action==='remember'?{remembered:command.remembered}:command.patch;
+      for(const key of ['id','role','author','turnId','attemptId','createdAt'])
+        if(Object.hasOwn(patch,key))return fail(400,'business_message_identity_immutable');
+      const payload={...JSON.parse(row.payload),...patch};
+      this.db.prepare('UPDATE messages SET payload=?,revision=revision+1 WHERE id=?').run(JSON.stringify(payload),row.id);
+      this.setMessageMemory(role,row.id,payload.remembered);
+      return message(this.readMessage(role,row.id));
+    });
+  }
+
+  private legacyReplySource(role:string,reply:MessageRow){
+    return this.db.prepare(`SELECT id FROM messages
+      WHERE role_id=? AND deleted=0 AND author='user'
+      AND json_type(payload,'$.text')='text' AND json_extract(payload,'$.text')<>''
+      AND (ordinal,bubble,id)<(?,?,?)
+      ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`)
+      .get(role,reply.ordinal,reply.bubble,reply.id)?.id;
+  }
+
+  private saveBatch(role:string,command:Extract<MessageCommand,{action:'append'|'regenerate'}>){
+    const source=command.source&&this.checkRevision(role,command.source);
+    const first=command.messages[0]?.profile;
+    if(!first)return fail(400,'business_empty_message_batch');
+    if(!source&&command.messages.length!==1)return fail(400,'business_message_source_required');
+    if(command.messages.some(({profile})=>!['user','char'].includes(profile.author as string)
+      ||(profile.role!==undefined&&profile.role!==role)))return fail(400,'business_message_identity_mismatch');
+    if(source&&(source.author!=='user'||!field(first.turnId)||!field(first.attemptId)||
+        (source.turn_id&&source.turn_id!==first.turnId)||command.messages.some(({profile})=>
+          profile.author!=='char'||profile.turnId!==first.turnId||profile.attemptId!==first.attemptId)))
+      return fail(409,'business_message_source_mismatch');
+    let ordinal=this.nextOrdinal('messages',role);
+    let previousAttempt:string|null=null;
+    const provenance=(row:MessageRow)=>this.db.prepare('SELECT source_ordinal FROM messages WHERE role_id=? AND id=?').get(role,row.id)?.source_ordinal;
+    let imported=source?provenance(source):null;
+    let retained=new Map<string,MessageRow>();
+    if(source&&this.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND attempt_id=?').get(role,String(first.attemptId)))
+      return fail(409,'business_attempt_already_saved');
+    if(command.action==='regenerate'){
+      const targets=command.replaces.map(ref=>this.checkRevision(role,ref));
+      const original=targets[0];
+      if(!source||!original||targets.some(row=>row.author!=='char'||row.turn_id!==original.turn_id||row.attempt_id!==original.attempt_id)
+        ||(original.turn_id&&source.turn_id!==original.turn_id)||source.ordinal>=original.ordinal
+        ||original.attempt_id===first.attemptId)return fail(409,'business_regenerate_mismatch');
+      if(!original.turn_id&&targets.some(row=>this.legacyReplySource(role,row)!==source.id))
+        return fail(409,'business_regenerate_source_mismatch');
+      const members=original.attempt_id?this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND attempt_id=? AND deleted=0`)
+        .all(role,original.attempt_id):[{id:original.id}];
+      const ids=new Set(targets.map(row=>row.id));
+      if(ids.size!==members.length||members.some(row=>!ids.has(String(row.id))))return fail(409,'business_regenerate_conflict');
+      ordinal=Math.min(...targets.map(row=>row.ordinal));
+      previousAttempt=original.attempt_id;
+      for(const target of targets)imported??=provenance(target);
+      retained=new Map(targets.map(row=>[row.id,row]));
+      const replacements=new Set(command.messages.map(row=>row.id));
+      for(const row of targets){
+        if(replacements.has(row.id))continue;
+        this.db.prepare('UPDATE messages SET deleted=1,revision=revision+1,replaced_by_attempt=? WHERE id=?').run(String(first.attemptId),row.id);
+        this.setMessageMemory(role,row.id,false);
+      }
+    }
+    if(source&&!source.turn_id){
+      const payload={...JSON.parse(source.payload),turnId:first.turnId};
+      this.db.prepare('UPDATE messages SET payload=?,turn_id=?,revision=revision+1 WHERE id=?')
+        .run(JSON.stringify(payload),String(first.turnId),source.id);
+    }
+    return command.messages.map(({id,profile},bubble)=>{
+      if(profile.id!==undefined&&profile.id!==id)return fail(400,'business_message_identity_mismatch');
+      const target=retained.get(id);
+      const payload={...profile,role,id};
+      if(target){
+        const previous=JSON.parse(target.payload) as Profile;
+        if(previous.charMedia&&typeof previous.charMedia==='object'&&'kind' in previous.charMedia&&previous.charMedia.kind==='image')
+          delete previous.photo;
+        delete previous.charMedia;
+        delete previous.generatedVoice;
+        const replacement:Profile={...previous,...payload,...(Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};
+        this.db.prepare(`UPDATE messages SET payload=?,ordinal=?,bubble=?,revision=revision+1,turn_id=?,attempt_id=?,
+           replaces_attempt=? WHERE id=?`).run(JSON.stringify(replacement),ordinal,bubble,field(profile.turnId),field(profile.attemptId),
+          previousAttempt,id);
+        this.setMessageMemory(role,id,replacement.remembered);
+        if(typeof imported==='number')this.db.prepare('UPDATE messages SET source_ordinal=? WHERE role_id=? AND id=? AND source_ordinal IS NULL').run(imported,role,id);
+        retained.delete(id);
+      }else{
+        this.insertMessage(role,id,ordinal,bubble,payload,typeof imported==='number'?imported:null,null);
+        if(previousAttempt)this.db.prepare('UPDATE messages SET replaces_attempt=? WHERE id=?').run(previousAttempt,id);
+      }
+      return message(this.readMessage(role,id));
+    });
+  }
+
+  saveCall(role:string,operationId:string,id:string,profile:Profile,turns:{id:string;profile:Profile}[],endMessage?:MessageInput){
+    return this.mutate(role,operationId,{kind:'call',id,profile,turns,endMessage},()=>{
+      if(new Set(turns.map(turn=>turn.id)).size!==turns.length||turns.some(({id,profile})=>
+        (profile.id!==undefined&&profile.id!==id)||!['user','char'].includes(profile.author as string)))
+        return fail(400,'business_invalid_call_turns');
+      if(this.db.prepare('SELECT 1 FROM call_sessions WHERE id=?').get(id))return fail(409,'business_call_exists');
+      if((profile.id!==undefined&&profile.id!==id)||(profile.role!==undefined&&profile.role!==role)||Object.hasOwn(profile,'turns'))
+        return fail(400,'business_call_identity_mismatch');
+      if(endMessage){
+        if(endMessage.id!==id||endMessage.profile.kind!=='voiceCall'||endMessage.profile.author!=='user'
+          ||(endMessage.profile.id!==undefined&&endMessage.profile.id!==id)
+          ||(endMessage.profile.role!==undefined&&endMessage.profile.role!==role))return fail(400,'business_call_end_mismatch');
+        this.insertMessage(role,id,this.nextOrdinal('messages',role),0,{...endMessage.profile,role,id},null,null);
+      }
+      const existing=this.db.prepare("SELECT id FROM messages WHERE role_id=? AND id=? AND deleted=0 AND json_extract(payload,'$.kind')='voiceCall'")
+        .get(role,id);
+      this.insertCall(role,id,this.nextOrdinal('call_sessions',role),{...profile,role,id},
+        turns.map((turn,ordinal)=>({id:turn.id,ordinal,payload:turn.profile,legacyId:stringOrNull(turn.profile.id)})),
+        existing?id:null,null,null);
+      return this.call(this.db.prepare('SELECT * FROM call_sessions WHERE id=?').get(id) as CallRow);
+    });
+  }
+}

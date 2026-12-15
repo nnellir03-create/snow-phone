@@ -1,8 +1,8 @@
-# Nellie 项目移交说明
+# Snow Phone 项目移交说明
 
 ## 当前交付
 
-Nellie 是运行于本机的手机浏览器角色互动应用。当前源码包含 D4.3 多模态联动，角色动态、每日角色日程与日记，私聊短信风格与气泡设置，以及 D4.4.0 设备定位和 D4.4.1A 天气感知。正式功能的供应商、实机和工程验收状态分别见下文。
+Snow Phone 是运行于本机的手机浏览器角色互动应用。当前源码包含 D4.3 多模态联动，角色动态、每日角色日程与日记，私聊短信风格与气泡设置，以及 D4.4.0 设备定位和 D4.4.1A 天气感知。正式功能的供应商、实机和工程验收状态分别见下文。
 
 ## 从源码启动
 
@@ -16,9 +16,9 @@ npm.cmd --prefix server ci
 npm.cmd start
 ```
 
-默认地址为 [小手机首页](http://127.0.0.1:8765/)。启动命令先编译 TypeScript，再启动 Fastify。遇到 `EADDRINUSE`，先检查 8765 的监听进程。更新服务端源码后，需重启已确认身份的 Nellie 进程。单独改动首页 HTML 时，可直接刷新浏览器。
+默认地址为 [小手机首页](http://127.0.0.1:8765/)。启动命令先编译 TypeScript，再启动 Fastify。遇到 `EADDRINUSE`，先检查 8765 的监听进程。更新服务端源码后，需重启已确认身份的 Snow Phone 进程。单独改动首页 HTML 时，可直接刷新浏览器。
 
-在「设置 → 模型与连接」配置并激活文字、语音、生图模型。文字模型支持 OpenAI Compatible、Gemini Native 和 Anthropic Native。使用本地 Qwen3-ASR 时，需在主机上运行现有 ASR 服务，Nellie 从回环接口调用。移动端通过现有私有 Tailscale Serve 入口访问 Fastify。Tailscale、模型会话与音乐入口见 [README](../README.md)。
+在「设置 → 模型与连接」配置并激活文字、语音、生图模型。文字模型支持 OpenAI Compatible、Gemini Native 和 Anthropic Native。使用本地 Qwen3-ASR 时，需在主机上运行现有 ASR 服务，Snow Phone 从回环接口调用。移动端通过现有私有 Tailscale Serve 入口访问 Fastify。Tailscale、模型会话与音乐入口见 [README](../README.md)。
 
 ## 代码入口
 
@@ -34,7 +34,7 @@ npm.cmd start
 
 ## 数据和权限
 
-- 模型配置与设备定位保存在后端受保护的 SQLite，Windows 默认目录为 `%LOCALAPPDATA%\Nellie\config`。模型凭据、会话链接、数据库及 WAL 文件由部署负责人在本机管理。
+- 模型配置与设备定位保存在后端受保护的 SQLite，Windows 默认目录为 `%LOCALAPPDATA%\Snow Phone\config`。模型凭据、会话链接、数据库及 WAL 文件由部署负责人在本机管理。
 - 浏览器聊天存档按访问地址隔离。迁移设备前，从原访问地址导出业务备份，再在目标地址恢复。业务备份与后端配置库分别移交。
 - 角色天气开关随浏览器业务设置保存。地点按浏览器标识在后端保存，设备位置可在天气感知区撤销。定位缓存 30 分钟，天气缓存 15 分钟。精确坐标用于天气供应商查询，模型上下文仅包含天气及位置说明。
 - 热梗辅助使用固定公开查询，从 Hacker News 取得参考资料。测试和移交使用合成存档与合成模型配置。

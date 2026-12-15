@@ -15,7 +15,7 @@ test('B2 browser settings persist after refresh and a fresh browser context', {t
   await new Promise(resolve=>probe.close(resolve));
   const seen=[];
   const bootstrap='synthetic_browser_b2_bootstrap_123456789';
-  const filename=join(mkdtempSync(join(tmpdir(),'nellie-b2-browser-')),'cfg.sqlite3');
+  const filename=join(mkdtempSync(join(tmpdir(),'snow-phone-b2-browser-')),'cfg.sqlite3');
   const app=createB2({port,bootstrap,repository:new ConfigRepository(filename),approveAddress:async()=>{},
     transport:async(_url,request)=>{
       seen.push(request.headers.Authorization);

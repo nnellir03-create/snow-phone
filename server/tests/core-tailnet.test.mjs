@@ -5,7 +5,7 @@ import {createCore} from '../dist/core/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 
 test('private HTTPS Tailnet uses the same core with identity, origin and separate session checks',async t=>{
-  const port=8765,origin='https://nellie.fixture.ts.net',local='http://127.0.0.1:'+port;
+  const port=8765,origin='https://snow-phone.fixture.ts.net',local='http://127.0.0.1:'+port;
   const bootstrap='synthetic_loopback_bootstrap_123456789';
   const tailnet={origin,login:'owner@example.test',bootstrap:'synthetic_tailnet_bootstrap_1234567890'};
   const repository=new ConfigRepository(':memory:');
@@ -24,13 +24,13 @@ test('private HTTPS Tailnet uses the same core with identity, origin and separat
   const inject=(method,url,withHeaders=headers,payload)=>app.inject({method,url,headers:withHeaders,payload});
   const pre='/api/v1/b2';
   const sessionHeaders={...headers,origin};
-  assert.equal((await inject('GET','/nellie')).statusCode,200);
-  assert.match((await inject('GET','/ai/core-client.js')).body,/NellieModelClient/);
+  assert.equal((await inject('GET','/snow-phone')).statusCode,200);
+  assert.match((await inject('GET','/ai/core-client.js')).body,/SnowPhoneModelClient/);
   assert.equal((await inject('GET','/model-settings/')).statusCode,200);
   assert.equal((await inject('GET','/ai/core-client.js',{...headers,'tailscale-user-login':'other@example.test'})).statusCode,403);
-  assert.equal((await inject('GET','/nellie',{...headers,'x-forwarded-proto':'http'})).statusCode,403);
+  assert.equal((await inject('GET','/snow-phone',{...headers,'x-forwarded-proto':'http'})).statusCode,403);
   assert.equal((await inject('GET',pre+'/settings')).statusCode,401);
-  const autoHeaders={...sessionHeaders,'x-nellie-settings':'1','sec-fetch-site':'same-origin',
+  const autoHeaders={...sessionHeaders,'x-snow-phone-settings':'1','sec-fetch-site':'same-origin',
     'sec-fetch-mode':'same-origin','sec-fetch-dest':'empty'};
   assert.equal((await inject('POST',pre+'/settings-session',{...autoHeaders,'tailscale-user-login':'other@example.test'})).statusCode,403);
   const automatic=await inject('POST',pre+'/settings-session',autoHeaders);

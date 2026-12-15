@@ -1,0 +1,131 @@
+import {z} from 'zod';
+import {abortable} from '../upstream.ts';
+import type {Usage} from '../contracts.ts';
+import {callModel, DirectFailure} from './client.ts';
+import type {Continuation, NativeFeatures, Protocol} from './native.ts';
+
+const object = z.record(z.string(), z.unknown());
+const callShape = z.object({
+  id: z.string().min(1).max(256).optional(),
+  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/),
+  arguments: object
+});
+export type ToolCall = z.infer<typeof callShape> & {callId: string};
+type ToolResult = {callId: string; value: z.infer<typeof object>};
+type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
+type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'>;
+
+function parseArguments(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); }
+  catch { throw new DirectFailure('invalid_tool_arguments'); }
+}
+
+function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number): ToolCall[] {
+  const raw = protocol === 'openai-compatible'
+    ? z.array(z.object({id:z.string(),function:z.object({name:z.string(),arguments:z.string()})})).parse(assistant[0]?.tool_calls)
+      .map(item => ({id:item.id,name:item.function.name,arguments:parseArguments(item.function.arguments)}))
+    : assistant.flatMap(block => {
+      if (protocol === 'gemini-native' && 'functionCall' in block) {
+        const call = object.safeParse(block.functionCall);
+        if (!call.success) throw new DirectFailure('invalid_tool_arguments');
+        return [{id:call.data.id,name:call.data.name,arguments:call.data.args===undefined?{}:call.data.args}];
+      }
+      return block.type === 'tool_use' ? [{id:block.id,name:block.name,arguments:block.input}] : [];
+    });
+  if (!raw.length || raw.length > 3) throw new DirectFailure('tool_call_limit');
+
+  return raw.map((item, index) => {
+    const parsed = callShape.safeParse(item);
+    if (!parsed.success) throw new DirectFailure('invalid_tool_arguments');
+    const call = parsed.data;
+    if (call.id) {
+      if (ids.has(call.id)) throw new DirectFailure('duplicate_tool_call_id');
+      ids.add(call.id);
+    } else {
+      if (protocol !== 'gemini-native' || raw.filter(other => other.name === call.name).length > 1) {
+        throw new DirectFailure('ambiguous_tool_call_id');
+      }
+
+    }
+    const tool = tools.get(call.name);
+    if (!tool) throw new DirectFailure('tool_not_registered');
+    if (!tool.validateArguments(call.arguments)) throw new DirectFailure('invalid_tool_arguments');
+    return {...call,callId:round+':'+index};
+  });
+}
+
+type RequestMetrics = {durationMs:number; usage?:Usage};
+export type ToolMetrics = {calls:number; durationMs:number; rounds:RequestMetrics[]; actualUsage?:Usage};
+function aggregate(rounds: RequestMetrics[]): Usage|undefined {
+  const usage: Usage = {};
+  for (const field of ['input','output','total'] as const) {
+    const sum = rounds.reduce<number|undefined>((total, round) => {
+      const value = round.usage?.[field];
+      return total === undefined || value === undefined ? undefined : total + value;
+    }, 0);
+    if (sum !== undefined && Number.isSafeInteger(sum)) usage[field]=sum;
+  }
+  return rounds.length && Object.keys(usage).length ? usage : undefined;
+}
+
+/** The callback is supplied by the caller. This module has no App tools or execution policy. */
+export async function runToolTurns(
+  request: Request,
+  definitions: readonly Tool[],
+  resolveResults: (calls: readonly ToolCall[], signal: AbortSignal) => Promise<readonly ToolResult[]>,
+  onMetrics: (metrics: ToolMetrics) => void,
+  features: Omit<NativeFeatures,'continuation'|'history'|'tools'> = {},
+  beforeRound?: () => readonly string[]
+): Promise<string> {
+  const {signal}=request;
+  const snapshot={...request,url:new URL(request.url),parameters:structuredClone(request.parameters),
+    nativeParameters:structuredClone(request.nativeParameters),messages:structuredClone(request.messages)};
+  const featureSnapshot=structuredClone(features);
+  const tools=new Map(definitions.map(tool=>[tool.name,tool]));
+  const wireTools=definitions.map(({name,description,inputSchema})=>({name,description,inputSchema:structuredClone(inputSchema)}));
+  if (tools.size!==definitions.length) throw new DirectFailure('duplicate_tool_definition');
+  const history: Continuation[]=[];
+  const ids=new Set<string>();
+  const rounds: RequestMetrics[]=[];
+  const started=performance.now();
+  try {
+    for(let round=0;round<=2;round++){
+      signal.throwIfAborted();
+      const allowed=beforeRound?.();
+      signal.throwIfAborted();
+      let dispatched=false;
+      let usage:Usage|undefined;
+      let assistant:Continuation['assistant']|undefined;
+      const sentAt=performance.now();
+      let reply:string;
+      try{
+        reply=await abortable(callModel({...snapshot,onHeaders:()=>{},onProgress:()=>{},
+          nativeFeatures:{...featureSnapshot,history,tools:round<2?wireTools.filter(tool=>!allowed||allowed.includes(tool.name)):undefined},
+          onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
+          onToolTurn:parts=>{assistant=parts;}
+        }),signal);
+      }finally{
+        if(dispatched)rounds.push({durationMs:Math.round(performance.now()-sentAt),usage});
+      }
+      signal.throwIfAborted();
+      if(!assistant)return reply;
+      if(round===2)throw new DirectFailure('tool_round_limit');
+      const calls=normalize(snapshot.protocol??'openai-compatible',assistant,tools,ids,round);
+      const expected=structuredClone(calls);
+      signal.throwIfAborted();
+      const results=await abortable(resolveResults(calls,signal),signal);
+      signal.throwIfAborted();
+      const byId=new Map(results.map(result=>[result.callId,result.value]));
+      if(byId.size!==expected.length||results.length!==expected.length)throw new DirectFailure('invalid_tool_results');
+      history.push({assistant,results:expected.map(call=>{
+        const result=object.safeParse(byId.get(call.callId));
+        if(!result.success)throw new DirectFailure('invalid_tool_results');
+        return {id:call.id,name:call.name,value:structuredClone(result.data)};
+      })});
+    }
+    throw new DirectFailure('tool_round_limit');
+  } finally {
+    onMetrics({calls:rounds.length,durationMs:Math.round(performance.now()-started),rounds,actualUsage:aggregate(rounds)});
+  }
+}

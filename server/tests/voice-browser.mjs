@@ -12,7 +12,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
   const {port}=socket.address();
   await new Promise(resolve=>socket.close(resolve));
-  process.env.NELLIE_MUSIC_PORT=String(port);
+  process.env.SNOW_PHONE_MUSIC_PORT=String(port);
   const origin='http://127.0.0.1:'+port;
   const bootstrap='synthetic_voice_browser_token_123456';
   const repository=new ConfigRepository(':memory:');
@@ -49,10 +49,10 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await app.listen({host:'127.0.0.1',port});
   t.after(()=>{app.server.closeAllConnections();return app.close();});
   const sessionUrl='/api/v1/b2/settings-session';
-  const headers={host:new URL(origin).host,origin,'x-nellie-settings':'1',
+  const headers={host:new URL(origin).host,origin,'x-snow-phone-settings':'1',
     'sec-fetch-site':'same-origin','sec-fetch-mode':'same-origin','sec-fetch-dest':'empty'};
   for(const invalid of [{origin:'https://outside.example.test'},{'sec-fetch-site':'cross-site'},{'sec-fetch-mode':'navigate'},
-    {'x-nellie-settings':'0'},{'x-forwarded-host':'outside.example.test'}]){
+    {'x-snow-phone-settings':'0'},{'x-forwarded-host':'outside.example.test'}]){
     const response=await app.inject({method:'POST',url:sessionUrl,headers:{...headers,...invalid}});
     assert.equal(response.statusCode,403);
     assert.equal(response.headers['set-cookie'],undefined);
@@ -63,7 +63,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   context.setDefaultTimeout(5000);
   await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
   const page=await context.newPage();
-  const artifacts=process.env.NELLIE_VOICE_SHOTS;
+  const artifacts=process.env.SNOW_PHONE_VOICE_SHOTS;
   if(artifacts)mkdirSync(artifacts,{recursive:true});
   async function shot(name,target=page){if(artifacts)await target.screenshot({path:join(artifacts,name+'.png'),animations:'disabled'});}
   async function settings(target,name){
@@ -73,7 +73,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   let useLegacyTemplate=false;
   await page.route(origin+'/',async route=>{
     const response=await route.fetch();
-    const html=useLegacyTemplate?readFileSync(process.env.NELLIE_TEXT_UI_BASELINE,'utf8'):await response.text();
+    const html=useLegacyTemplate?readFileSync(process.env.SNOW_PHONE_TEXT_UI_BASELINE,'utf8'):await response.text();
     const marker=/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/;
     assert.match(html,marker);
     await route.fulfill({response,body:html.replace(marker,matched=>`
@@ -86,7 +86,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   });
   await page.goto(origin+'/model-settings/');
   await page.getByText(/当前激活 .* Synthetic language/).waitFor();
-  if(artifacts&&process.env.NELLIE_TEXT_UI_BASELINE){
+  if(artifacts&&process.env.SNOW_PHONE_TEXT_UI_BASELINE){
     useLegacyTemplate=true;await page.goto(origin);await settings(page,'textModel');
     await page.getByText('Synthetic language',{exact:true}).waitFor();
     await shot('text-before');useLegacyTemplate=false;
@@ -98,7 +98,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await context.clearCookies();
   await page.goto(origin);await settings(page,'imageModel');
   await page.locator('.model-add[data-image-model=new]').waitFor({timeout:5000});
-  assert.equal((await context.cookies()).some(cookie=>cookie.name==='nellie_b2_session'),true);
+  assert.equal((await context.cookies()).some(cookie=>cookie.name==='snow_phone_b2_session'),true);
   await page.goto(origin);await settings(page,'voiceModel');
   await page.locator('[data-voice-model=new]').click();
   const form=page.locator('#voiceModelForm');
@@ -216,6 +216,27 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await voiceMessage.click();
   await page.waitForFunction(()=>Boolean(globalThis.playedRecording));
   assert.equal(await page.evaluate(()=>globalThis.playedRecording),original);
+  await page.evaluate(()=>{
+    let loudSamples=0;
+    globalThis.AnalyserNode.prototype.getFloatTimeDomainData=function(samples){
+      samples.fill(loudSamples++<5?0.1:0);
+    };
+    globalThis.go('chat','demo');
+    const extra=globalThis.document.querySelector('[data-action=extras]');
+    extra.click();
+  });
+  const beforeCall=recordings.length;
+  await page.locator('[data-extra="语音通话"]').click();
+  await page.locator('[data-call-start]').click();
+  const mic=page.locator('.voice-call [data-talk]');
+  await mic.click();
+  await page.waitForResponse(response=>response.url().endsWith('/voice/stt')&&response.ok());
+  assert.equal(recordings.length,beforeCall+1);
+  assert.equal(chatRequests.length,1);
+  await mic.click();
+  assert.equal(await mic.getAttribute('aria-pressed'),'false');
+  await page.locator('.voice-call [data-end]').click();
+  assert.equal(recordings.length,beforeCall+1);
   await page.goto(origin);
   await settings(page,'voiceModel');
   assert.equal(speech.at(-1).body.text,'原始语音文字');

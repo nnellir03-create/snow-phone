@@ -29,7 +29,7 @@ export type ModelParams = z.infer<typeof modelParams>;
 export const section = z.string().max(16000);
 export const textInput = z.strictObject({
   current: z.strictObject({id: id.optional(), text: section.min(1)}),
-  persona: z.record(id, z.string().max(4000)).optional(),
+  persona: z.record(id, section).optional(),
   userAvatar: z.string().max(65536).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
   history: z.array(z.strictObject({id: id.optional(), role: z.enum(['user', 'assistant']), text: section})).max(100),
   worldbook: section.optional(),

@@ -22,7 +22,7 @@ async function harness(filename,transport){
   const auth=await request('POST','/session',undefined,{authorization:'Bearer '+bootstrap});
   assert.equal(auth.statusCode,200);
   const cookie=auth.headers['set-cookie'].split(';')[0];
-  assert.match(cookie,/^nellie_b2_session=/);
+  assert.match(cookie,/^snow_phone_b2_session=/);
   const invoke=(method,path,payload)=>request(method,path,payload,{cookie,'x-snow-csrf':auth.json().csrf});
   return {app,request,invoke};
 }
@@ -33,7 +33,7 @@ async function ok(invoke,method,path,value){
 }
 
 test('B2 persisted revision, rotation protection, snapshot routing, list failure, and no fallback',async()=>{
-  const folder=mkdtempSync(join(tmpdir(),'nellie-b2-')),db=join(folder,'profiles.sqlite3');
+  const folder=mkdtempSync(join(tmpdir(),'snow-phone-b2-')),db=join(folder,'profiles.sqlite3');
   const outbound=[];
   const transport=async(url,request)=>{
     const body=request.body?JSON.parse(Buffer.from(request.body).toString()):undefined;

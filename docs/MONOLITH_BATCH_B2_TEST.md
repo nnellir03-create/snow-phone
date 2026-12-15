@@ -1,4 +1,4 @@
-# Nellie B2 全局 API 配置验收
+# Snow Phone B2 全局 API 配置验收
 
 B2 的工程实现使用隔离 Fastify 入口。生产小手机、8765、8766、旧 Gateway、浏览器旧凭据库、真实业务存档及 C 批次均保持原状。**用户已用 SQLite 保存并激活的配置完成真实非流式及 SSE 生成。**
 
@@ -22,7 +22,7 @@ npm --prefix server run b2
 
 ## 配置数据库
 
-默认 Windows 路径 `%LOCALAPPDATA%\Nellie\config\language-model.sqlite3`。该目录由启动器收紧 ACL 到当前运行用户、SYSTEM 与 Administrators；已存在的同名数据库及 SQLite sidecar 文件也检查链接并限制权限。POSIX 目录 0700、文件 0600。SQLite 由锁定 Node 的 `node:sqlite` 提供，Windows 不需构建原生 npm 模块。
+默认 Windows 路径 `%LOCALAPPDATA%\Snow Phone\config\language-model.sqlite3`。该目录由启动器收紧 ACL 到当前运行用户、SYSTEM 与 Administrators；已存在的同名数据库及 SQLite sidecar 文件也检查链接并限制权限。POSIX 目录 0700、文件 0600。SQLite 由锁定 Node 的 `node:sqlite` 提供，Windows 不需构建原生 npm 模块。
 
 | 表 | 字段及约束 |
 |---|---|

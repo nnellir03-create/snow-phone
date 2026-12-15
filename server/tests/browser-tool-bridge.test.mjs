@@ -1,0 +1,968 @@
+import {fileURLToPath} from 'node:url';
+import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
+import test from 'node:test';
+import {createCore} from '../dist/core/app.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {ProfileRepository} from '../dist/business/profile-repository.js';
+
+import {createServer} from 'node:net';
+import {once} from 'node:events';
+import {chromium} from 'playwright';
+const bootstrap='synthetic_bridge_bootstrap_123456';
+const root='/api/v1/b2';
+const bridge='/app-tools/bridge';
+const base='https://provider.example/custom/';
+const text=JSON.stringify({reply:'完成'});
+const names=['test_echo','test_delay'];
+
+function sse(frames){
+  return new Response(frames.map(frame=>'data: '+(frame==='[DONE]'?frame:JSON.stringify(frame))+'\n\n').join(''),{
+    headers:{'content-type':'text/event-stream'}
+  });
+}
+
+function responses(protocol,round,batches,textReply=text){
+  const calls=batches?batches[round]:round?undefined:names.map((name,i)=>({name,args:{text:String(i)}}));
+  const complete=!calls;
+  if(protocol==='gemini-native'){
+    const parts=complete?[{text:textReply}]:calls.map(({name,args},i)=>({functionCall:{name,id:'id-'+round+'-'+i,args}}));
+    return sse([{candidates:[{content:{parts},finishReason:'STOP'}]}]);
+  }
+  if(protocol==='anthropic-native'){
+    if(complete)return sse([{type:'content_block_start',index:0,content_block:{type:'text',text:textReply}},{type:'message_stop'}]);
+    return sse([...calls.flatMap(({name,args},index)=>[
+      {type:'content_block_start',index,content_block:{type:'tool_use',name,id:'id-'+round+'-'+index,input:args}},
+      {type:'content_block_stop',index}
+    ]),{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}]);
+  }
+  return sse(complete?[{choices:[{delta:{content:textReply},finish_reason:'stop'}]},'[DONE]']:[
+    {choices:[{delta:{tool_calls:calls.map(({name,args},index)=>({index,type:'function',id:'id-'+round+'-'+index,function:{name,arguments:JSON.stringify(args)}}))}}]},
+    {choices:[{finish_reason:'tool_calls'}]},'[DONE]'
+  ]);
+}
+
+async function fixture(t,protocol='openai-compatible',options={}){
+  const reservation=createServer().listen(0,'127.0.0.1');
+  await once(reservation,'listening');
+  const {port}=reservation.address();
+  await new Promise((resolve,reject)=>reservation.close(error=>error?reject(error):resolve()));
+  const repository=new ConfigRepository(':memory:');
+  repository.approve(base,0);
+  const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
+  repository.activate(id,2);
+  const outbound=[];
+  const app=createCore({port,bootstrap,repository,
+    ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
+      syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
+    transport:async(_url,request)=>{
+      outbound.push(JSON.parse(request.body));
+      return options.respond?options.respond(outbound.at(-1)):responses(protocol,outbound.length-1,options.batches);
+    },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:{first:1000,idle:1000,total:options.batches?7000:2500}});
+  let observeClose;
+  const chatClosed=new Promise(resolve=>{observeClose=resolve;});
+  app.addHook('onRequest',async(req,reply)=>{
+    if(req.url===root+'/private-chat')reply.raw.once('close',()=>{if(!reply.raw.writableEnded)observeClose();});
+  });
+  const address=await app.listen({host:'127.0.0.1',port});
+  t.after(async()=>{await app.close();});
+  const common={origin:address,'content-type':'application/json'};
+  const open=await fetch(address+root+'/session',{method:'POST',headers:{...common,authorization:'Bearer '+bootstrap},body:'{}'});
+  assert.equal(open.status,200);
+  const authentication={cookie:open.headers.get('set-cookie').split(';')[0],'x-snow-csrf':(await open.json()).csrf};
+  const request=(path,data,method='POST',overrides={},signal)=>fetch(address+root+path,{
+    method,headers:{...common,...authentication,...overrides},body:JSON.stringify(data),signal
+  });
+  const json=async(...args)=>{
+    const response=await request(...args);
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  await json('/app-tools/enabled',{enabled:true},'PUT');
+  const clientInstanceId=randomUUID();
+  const empty=await json('/app-tools/bindings',{clientInstanceId,roleRef:'a'});
+  assert.equal((await request(bridge+'/connections',empty)).status,403);
+  const {challengeId}=await json('/app-tools/permissions/challenges',{reference:empty,permission:'calendar.read'});
+  const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+  const {connectionId}=await json(bridge+'/connections',reference);
+  const body={toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),stream:true,input:{current:{text:'Test'},history:[]},context:{}};
+  return {request,json,body,reference,outbound,app,address,common,authentication,chatClosed};
+}
+
+async function* events(response){
+  assert.equal(response.status,200,response.ok?undefined:await response.text());
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer='';
+  try{
+    while(true){
+      const chunk=await reader.read();
+      if(chunk.done)return;
+      buffer+=chunk.value;
+      let end;
+      while((end=buffer.indexOf('\n\n'))>=0){
+        const frame=buffer.slice(0,end);
+        buffer=buffer.slice(end+2);
+        const [event,data]=frame.split('\n');
+        yield {event:event.slice(7),data:JSON.parse(data.slice(6))};
+      }
+    }
+  }finally{await reader.cancel().catch(()=>{});}
+}
+function receipt(event){
+  const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event.data;
+  return {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result:{status:'success',value:{text:event.data.arguments.text}}};
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' bridge resolves out-of-order results with correct continuation IDs',async t=>{
+    const {request,body,outbound}=await fixture(t,protocol);
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const first=receipt((await flow.next()).value),second=receipt((await flow.next()).value);
+    assert.equal((await request('/private-chat',body)).status,409);
+    for(const credentials of [{'x-snow-csrf':'wrong'},{origin:'https://wrong.example'},{cookie:''}]){
+      assert.ok([401,403].includes((await request(bridge+'/results',second,'POST',credentials)).status));
+    }
+    assert.equal((await request(bridge+'/results',{...second,result:{status:'success',value:{private:true}}})).status,400);
+    assert.equal((await request(bridge+'/results',{...second,toolCallId:first.toolCallId})).status,409);
+    assert.equal((await request(bridge+'/results',second)).status,200);
+    assert.equal((await request(bridge+'/results',second)).status,409);
+    assert.equal((await request(bridge+'/results',first)).status,200);
+    const done=(await flow.next()).value;
+    assert.equal(done.event,'done');
+    assert.deepEqual(done.data.reply.bubbles,['完成']);
+    assert.equal(done.data.calls,2);
+    assert.equal(outbound.length,2);
+    const last=outbound[1];
+    const results=protocol==='openai-compatible'?last.messages.slice(-2).map(m=>m.tool_call_id)
+      :protocol==='gemini-native'?last.contents.at(-1).parts.map(p=>p.functionResponse.id)
+      :last.messages.at(-1).content.map(p=>p.tool_use_id);
+    assert.deepEqual(results,['id-0-0','id-0-1']);
+    await flow.return();
+    assert.equal((await request(bridge+'/results',first)).status,410);
+  });
+}
+
+for(const mode of ['revoke','switch','refresh','cancel','disconnect','timeout','failure','restart']){
+  test('bridge terminates pending work on '+mode,async t=>{
+    const {request,body,reference,outbound,app,chatClosed}=await fixture(t,'openai-compatible',{timeout:mode==='timeout'?80:1500});
+    const abort=new AbortController();
+    const flow=events(await request('/private-chat',body,'POST',{},abort.signal));
+    await flow.next();
+    const first=receipt((await flow.next()).value);
+    await flow.next();
+    if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+    if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+    if(mode==='refresh')await request(bridge+'/connections',reference);
+    if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+    if(mode==='failure')await request(bridge+'/results',{...first,result:{status:'failure',code:'tool_failed'}});
+    if(mode==='disconnect'){
+      abort.abort();
+      await flow.return();
+      const timeout=AbortSignal.timeout(2000);
+      await Promise.race([chatClosed,new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(timeout.reason),{once:true}))]);
+    }
+    if(mode==='restart'){
+      await app.close();
+      const replacement=await fixture(t);
+      assert.equal((await replacement.request(bridge+'/results',first)).status,410);
+    }
+    if(mode!=='disconnect'){
+      assert.equal((await flow.next()).value.event,'error');
+      await flow.return();
+    }
+    if(mode!=='restart')assert.ok([403,409,410].includes((await request(bridge+'/results',first)).status));
+    assert.equal(outbound.length,1);
+  });
+}
+
+test('real browser client cancels a pending synthetic handler when backgrounded despite phone clock skew',async t=>{
+  const {address,outbound}=await fixture(t);
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route(address+'/bridge-fixture',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Bridge fixture</title>'}));
+  await page.goto(address+'/bridge-fixture');
+  await page.addScriptTag({url:address+'/ai/core-client.js'});
+  await page.evaluate(async bootstrap=>{
+    const now=Date.now.bind(Date);
+    Date.now=()=>now()+60_000;
+    const client=globalThis.SnowPhoneModelClient;
+    await client.connectCore(bootstrap);
+    const post=(path,body,method='POST')=>client.modelSettings('/app-tools'+path,{method,body});
+    await post('/enabled',{enabled:true},'PUT');
+    const binding=await post('/bindings',{clientInstanceId:crypto.randomUUID(),roleRef:'fixture'});
+    const {challengeId}=await post('/permissions/challenges',{reference:binding,permission:'calendar.read'});
+    const {reference}=await post('/permissions',{challengeId},'PUT');
+    const handler=(_args,signal)=>new Promise(resolve=>{
+      globalThis.handlerStarted=true;
+      signal.addEventListener('abort',()=>{globalThis.handlerCancelled=true;resolve({text:'late'});},{once:true});
+    });
+    const handlers=new Map([['test_echo',handler],['test_delay',handler]]);
+    globalThis.bridgeRun=client.privateChatWithTools({turnId:crypto.randomUUID(),attemptId:crypto.randomUUID(),
+      input:{current:{text:'Synthetic'},history:[]},context:{}},reference,new AbortController().signal,handlers)
+      .then(()=>false,()=>true);
+  },bootstrap);
+  await page.waitForFunction(()=>globalThis.handlerStarted,{},{timeout:3500});
+  await page.evaluate(()=>{
+    Object.defineProperty(globalThis.document,'visibilityState',{configurable:true,value:'hidden'});
+    globalThis.document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.evaluate(()=>globalThis.bridgeRun),true);
+  assert.equal(await page.evaluate(()=>globalThis.handlerCancelled),true);
+  assert.equal(outbound.length,1);
+});
+
+const browserDate=new Date(Date.now()+8*3600000);
+const fixtureDate=offset=>new Date(browserDate.getTime()+offset*86400000).toISOString().slice(0,10);
+const activityHour=['00','05','08','11','14','17','20','23'].findLast(hour=>Number(hour)<=browserDate.getUTCHours());
+const businessBatches=[
+  [{name:'get_calendar_events',args:{startDate:fixtureDate(0),endDate:fixtureDate(3),limit:1}},
+   {name:'get_upcoming_events',args:{days:4,limit:2}},
+   {name:'get_character_schedule',args:{}}],
+  [{name:'get_garden_status',args:{}},{name:'get_garden_tasks',args:{}}]
+];
+const fixtureSeed={
+  roles:[{id:'a',name:'Synthetic A',chatDaily:{schedule:{day:fixtureDate(0),text:
+    ['00','05','08','11','14','17','20','23'].map(hour=>hour+':00 合成活动'+hour).join('\n')}}},
+    {id:'b',name:'Synthetic B'}],
+  messages:[],posts:[],settings:{behavior4:true},desktopNotes:[{roleId:'a',createdAt:Date.now(),text:'Synthetic daily baseline'}],
+  date:'2026-12-31',
+  events:[
+    {id:'a1',role:'a',title:'合成日程甲',date:fixtureDate(1),time:'13:00',note:'PRIVATE_NOTE'},
+    {id:'a2',role:'a',title:'跨月日程乙',date:fixtureDate(2),time:''},
+    {id:'b1',role:'b',title:'OTHER_ROLE',date:'2026-12-30',time:'12:00'},
+    {id:'unowned',title:'UNOWNED',date:'2026-12-30',time:''}
+  ],
+  couples:{a:{garden:{active:{species:'lemon',health:83,care:3}}},b:{garden:{active:{species:'rose',health:12,care:2}}}}
+};
+
+function providerResults(protocol,body){
+  if(protocol==='openai-compatible')return body.messages.filter(message=>message.role==='tool').map(message=>[message.tool_call_id,JSON.parse(message.content)]);
+  if(protocol==='gemini-native')return body.contents.flatMap(item=>item.parts.filter(part=>part.functionResponse)
+    .map(({functionResponse:r})=>[r.id,r.response]));
+  return body.messages.flatMap(item=>Array.isArray(item.content)?item.content.filter(part=>part.type==='tool_result')
+    .map(part=>[part.tool_use_id,JSON.parse(part.content)]):[]);
+}
+
+test('a browser reload restores all nine checkboxes without another confirmation',async t=>{
+  const {address,outbound}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const ctx=await browser.newContext();
+  await ctx.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript; charset=utf-8'});
+    return route.continue();
+  });
+  await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  const page=await ctx.newPage();
+  let confirmations=0;
+  page.on('request',request=>{
+    if(new URL(request.url()).pathname===root+'/app-tools/permissions'&&request.method()==='PUT')confirmations++;
+  });
+  const openPermissions=async()=>{
+    await page.evaluate(()=>globalThis.go('profile','a'));
+    await page.locator('[data-app-permission]').first().evaluate(el=>{el.closest('details').open=true;});
+  };
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  await page.evaluate(bootstrap=>globalThis.SnowPhoneModelClient.connectCore(bootstrap),bootstrap);
+  await openPermissions();
+  const controls=page.locator('[data-app-permission]');
+  assert.equal(await controls.count(),9);
+  for(const input of await controls.all()){
+    const confirmed=page.waitForResponse(response=>new URL(response.url()).pathname===root+'/app-tools/permissions'&&
+      response.request().method()==='PUT');
+    await input.click();
+    assert.equal((await confirmed).status(),200);
+    await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,
+      await input.getAttribute('data-app-permission'));
+  }
+  await page.reload({waitUntil:'domcontentloaded'});
+  await openPermissions();
+  await page.waitForFunction(()=>globalThis.document.querySelectorAll('[data-app-permission]:checked').length===9);
+  assert.equal(confirmations,9);
+  assert.equal(outbound.length,0);
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' calls all five business tools from private chat with isolated saved data',async t=>{
+    const {address,outbound}=await fixture(t,protocol,{production:true,batches:businessBatches});
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
+    const readSnapshots=[];
+    await ctx.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==address||url.pathname.startsWith('/api/v1/b2/language/'))return route.abort();
+      if(url.pathname===root+bridge+'/results'){
+        readSnapshots.push(await route.request().frame().evaluate(()=>globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
+      }
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname)){
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript; charset=utf-8'});
+      }
+      return route.continue();
+    });
+    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+    const page=await ctx.newPage();
+
+    const pageErrors=[];
+    page.on('pageerror',error=>pageErrors.push(error.message));
+    await page.clock.setFixedTime(new Date(browserDate.getTime()-8*3600000));
+    await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+    assert.deepEqual(pageErrors,[]);
+    await page.evaluate(async bootstrap=>{
+      await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+      globalThis.go('profile','a');
+    },bootstrap);
+    const permissions=page.locator('[data-app-permission="calendar.read"],[data-app-permission="character.schedule.read"],[data-app-permission="garden.read"]');
+    await permissions.first().evaluate(el=>{el.closest('details').open=true;});
+    for(const input of await permissions.all()){
+      await input.click();
+      await input.evaluate(el=>new Promise((resolve,reject)=>{
+        let tries=0;
+        const timer=setInterval(()=>{
+          if(el.checked||++tries>100){clearInterval(timer);if(el.checked)resolve();else reject(new Error('Permission confirmation failed'));}
+        },10);
+      }));
+    }
+    await page.evaluate(()=>globalThis.go('chat','a'));
+    const stored=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
+    const before=await stored();
+    const field=page.locator('#chatForm textarea[name=message]');
+    await field.fill('查一下合成日程和花园');
+    const diagnostics=[];
+    page.on('response',response=>{
+      if(response.url().includes('/api/v1/b2/')){
+        const entry={url:new URL(response.url()).pathname,status:response.status()};
+        diagnostics.push(entry);
+        void response.text().then(body=>{entry.body=body.slice(-480);}).catch(()=>{});
+      }
+    });
+    await page.locator('#chatForm button[type=submit]').click();
+    await page.waitForFunction(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')).messages
+      .some(message=>message.text==='完成'),{},{timeout:8500}).catch(async error=>{
+        throw new Error(JSON.stringify({diagnostics,pageErrors,calls:outbound.length,thread:await page.locator('#thread').innerText()}),{cause:error});
+      });
+    const after=await stored();
+    for(const key of ['events','couples','date','roles'])assert.deepEqual(after[key],before[key]);
+    assert.equal(outbound.length,3);
+    assert.equal(readSnapshots.length,5);
+    assert.equal(new Set(readSnapshots).size,1);
+    assert.equal(JSON.parse(readSnapshots[0]).messages.length,before.messages.length+1);
+    assert.deepEqual(providerResults(protocol,outbound[2]).map(([id])=>id),['id-0-0','id-0-1','id-0-2','id-1-0','id-1-1']);
+    const results=providerResults(protocol,outbound[2]).map(([,value])=>value);
+    assert.deepEqual(results[0],{status:'ok',data:{events:[{date:fixtureDate(1),time:'13:00',title:'合成日程甲'}]},truncated:true});
+    assert.equal(results[1].data.events[1].title,'跨月日程乙');
+    assert.equal(results[2].data.activity,'合成活动'+activityHour);
+    assert.equal(results[3].data.species,'lemon');
+    assert.equal(results[3].data.health,83);
+    assert.equal(results[4].data.tasks.length,3);
+    assert.ok(results[4].data.tasks.every(task=>task.completed===0));
+    assert.doesNotMatch(JSON.stringify(results),/PRIVATE_NOTE|OTHER_ROLE|UNOWNED|纪念日/);
+  });
+}
+
+test('SQLite character life feeds the existing private chat and authorized calendar and activity tools',async t=>{
+  const {address,outbound}=await fixture(t,'openai-compatible',{production:true,characterLife:true,batches:{
+    0:businessBatches[0]
+  }});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
+  await ctx.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    if(url.pathname==='/snow-phone'){
+      const response=await route.fetch();
+      const html=await response.text();
+      const check=`
+        globalThis.checkLifeCalendar=async()=>{
+          const repo=SnowPhoneModelClient.isolatedCharacterLife;
+          const all=await repo.read();
+          const date=all.collections['relationship-date'][0].payload.date;
+          const events=repo.projectEvents(all);
+          const selected=await repo.read('a',{view:'activity'});
+          const active=repo.projectRole(state.roles.find(item=>item.id==='a'),selected);
+          const end=new Date('${fixtureDate(0)}T23:59:00');
+          const next=new Date('${fixtureDate(1)}T00:00:00');
+          return {anniversaries:calendarEntries('2035-12',{date,events}).filter(item=>item.id==='anniversary'&&item.date.startsWith('2035-12')).map(item=>item.date),
+            storedAnniversary:events.some(item=>item.id==='anniversary'),
+            dates:[sampleLocalTime(end).localDate,sampleLocalTime(next).localDate],
+            period:readCharacterActivity(active,end),next:readCharacterActivity(active,next)??null};
+        };
+      `;
+      return route.fulfill({response,body:html.replace('function calendarScreen(){',check+'\nfunction calendarScreen(){')});
+    }
+    return route.continue();
+  });
+  const seed=structuredClone(fixtureSeed);
+  seed.settings.behavior2=true;
+  await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
+  seed.roles[0].chatDaily.schedule.text=seed.roles[0].chatDaily.schedule.text.replaceAll('合成活动','SQLite 活动');
+  seed.roles[0].chatInsights={thought:'SQLite 角色动态'};
+  seed.events[0].title='SQLite 日历甲';
+  const payload=JSON.stringify({source:'synthetic',createdAt:new Date().toISOString(),raw:JSON.stringify(seed),books:['array',0,[]]});
+  const backup={format:'snow-phone-backup',version:1,payload,sha256:createHash('sha256').update(payload).digest('hex')};
+  const page=await ctx.newPage();
+  await page.clock.setFixedTime(new Date(browserDate.getTime()-8*3600000));
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  const evidence=await page.evaluate(async({bootstrap,backup})=>{
+    await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+    const repo=globalThis.SnowPhoneModelClient.isolatedCharacterLife;
+    await repo.importBackup(backup);
+    const saved=await repo.save({operationId:crypto.randomUUID(),changes:[
+      {domain:'calendar',id:'a1',role:'a',expectedRevision:1,action:'save',payload:{title:'SQLite 保存日历甲'}}
+    ]});
+    if(saved.replayed||saved.result.changes[0].revision!==2)throw Error('Unexpected calendar write receipt');
+    const evidence=await globalThis.checkLifeCalendar();
+    globalThis.go('profile','a');
+    return evidence;
+  },{bootstrap,backup});
+  assert.deepEqual(evidence,{anniversaries:['2035-12-31'],storedAnniversary:false,
+    dates:[fixtureDate(0),fixtureDate(1)],period:'SQLite 活动23',next:null});
+  assert.equal(outbound.length,0);
+  const controls=page.locator('[data-app-permission="calendar.read"],[data-app-permission="character.schedule.read"]');
+  await controls.first().evaluate(el=>{el.closest('details').open=true;});
+  for(const control of await controls.all()){
+    const confirmed=page.waitForResponse(response=>new URL(response.url()).pathname===root+'/app-tools/permissions'&&
+      response.request().method()==='PUT');
+    await control.click();
+    assert.equal((await confirmed).status(),200);
+    const scope=await control.getAttribute('data-app-permission');
+    await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,scope);
+  }
+  await page.evaluate(()=>globalThis.go('chat','a'));
+  await page.locator('#chatForm textarea[name=message]').fill('使用 SQLite 的角色日程');
+  const request=page.waitForRequest(item=>item.url()===address+root+'/private-chat');
+  await page.locator('#chatForm button[type=submit]').click();
+  const sent=(await request).postDataJSON();
+  assert.equal(sent.context.time.localDate,fixtureDate(0));
+  assert.equal(sent.input.app.characterActivity,'SQLite 活动'+activityHour);
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages.some(message=>message.text==='完成'),
+    {},{timeout:8500});
+  assert.equal(outbound.length,2);
+  assert.match(JSON.stringify(outbound[0]),/SQLite 活动/);
+  assert.match(JSON.stringify(outbound[0]),/SQLite 角色动态/);
+  assert.doesNotMatch(JSON.stringify(outbound[0]),/合成活动/);
+  const results=providerResults('openai-compatible',outbound[1]).map(([,value])=>value);
+  assert.equal(results[0].data.events[0].title,'SQLite 保存日历甲');
+  assert.equal(results[1].data.events[0].title,'SQLite 保存日历甲');
+  assert.equal(results[2].data.activity,'SQLite 活动'+activityHour);
+  assert.doesNotMatch(JSON.stringify(results),/PRIVATE_NOTE|OTHER_ROLE|UNOWNED|纪念日/);
+
+  const nextDay=fixtureDate(1);
+  await page.evaluate(async({nextDay,text})=>{
+    await globalThis.SnowPhoneModelClient.isolatedCharacterLife.save({operationId:crypto.randomUUID(),changes:[
+      {domain:'schedule',id:'a',role:'a',expectedRevision:1,action:'save',payload:{day:nextDay,text}},
+      {domain:'habit-checkin',id:nextDay,role:null,expectedRevision:0,action:'save',payload:{'habit-water':7}}
+    ]});
+  },{nextDay,text:seed.roles[0].chatDaily.schedule.text.replaceAll('SQLite 活动','次日活动')});
+  await page.clock.setFixedTime(new Date(fixtureDate(0)+'T23:59:59+08:00'));
+  const chatView=url=>url.pathname==='/api/v1/business/character-life'&&url.searchParams.get('view')==='chat';
+  let release;
+  const hold=new Promise(resolve=>{release=resolve;});
+  await page.route(chatView,async route=>{await hold;await route.continue();},{times:1});
+  const read=page.waitForRequest(item=>chatView(new URL(item.url())));
+  const afterMidnight=page.waitForRequest(item=>item.url()===address+root+'/private-chat');
+  await page.locator('#chatForm textarea[name=message]').fill('跨午夜后的角色日程');
+  await page.locator('#chatForm button[type=submit]').click();
+  try{
+    await read;
+    await page.clock.setFixedTime(new Date(nextDay+'T00:00:01+08:00'));
+  }finally{release();}
+  const body=(await afterMidnight).postDataJSON();
+  assert.deepEqual([body.context.time.localDate,body.context.time.localTime,body.input.app.characterActivity,
+    JSON.parse(body.input.app.habitStatus)], [nextDay,'00:00','次日活动00',{waterCups:7}]);
+});
+
+test('E2.4 authorized garden and X tools use the isolated social repository',async t=>{
+  const batches=[
+    [{name:'get_garden_status',args:{}},{name:'get_garden_tasks',args:{}},
+      {name:'use_x_forum',args:{action:'publish',text:'SQLite 角色发帖'}}],
+    [{name:'use_x_forum',args:{action:'share',postId:'root'}}]
+  ];
+  const {address,outbound}=await fixture(t,'openai-compatible',{production:true,social:true,batches});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
+  await ctx.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    return route.continue();
+  });
+  await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  const seed=structuredClone(fixtureSeed);
+  seed.couples.a.garden.active.health=97;
+  seed.forum={profile:{name:'合成用户'},people:{},posts:[{id:'root',author:'self',text:'用于分享的帖子'},
+    {id:'other-target',author:'self',text:'不可替换的目标'}],
+    following:[],likes:{},reposts:{}};
+  const payload=JSON.stringify({source:'synthetic',createdAt:new Date().toISOString(),raw:JSON.stringify(seed),books:['array',0,[]]});
+  const backup={format:'snow-phone-backup',version:1,payload,sha256:createHash('sha256').update(payload).digest('hex')};
+  const page=await ctx.newPage();
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  await page.evaluate(async({bootstrap,backup})=>{
+    await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+    await globalThis.SnowPhoneModelClient.isolatedSocial.importBackup(backup);
+    globalThis.go('profile','a');
+  },{bootstrap,backup});
+  assert.equal(outbound.length,0);
+  const controls=page.locator('[data-app-permission="garden.read"],[data-app-permission="forum.use"]');
+  await controls.first().evaluate(el=>{el.closest('details').open=true;});
+  for(const control of await controls.all()){
+    const confirmed=page.waitForResponse(response=>new URL(response.url()).pathname===root+'/app-tools/permissions'&&
+      response.request().method()==='PUT');
+    await control.click();
+    assert.equal((await confirmed).status(),200);
+    const scope=await control.getAttribute('data-app-permission');
+    await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,scope);
+  }
+  await page.evaluate(()=>globalThis.go('chat','a'));
+  const denied=[];
+  await page.route('**/api/v1/business/social-forum-tool',async route=>{
+    const body=route.request().postDataJSON();
+    const forged=structuredClone(body);
+    if(body.share)forged.share.message.forumPostId='other-target';
+    else forged.value.charActors['char:a'].operations['forged-receipt']='unexpected';
+    const response=await route.fetch({postData:forged});
+    denied.push(response.status());
+    await route.continue();
+  });
+  await page.locator('#chatForm textarea[name=message]').fill('看看合成花园，发帖并分享');
+  await page.locator('#chatForm button[type=submit]').click();
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages.some(message=>message.text==='完成'),
+    {},{timeout:8500});
+  assert.equal(outbound.length,3);
+  const result=providerResults('openai-compatible',outbound[2]).map(([,value])=>value);
+  assert.equal(result[0].data.health,97);
+  assert.equal(result[1].data.tasks.length,3);
+  assert.equal(result[2].status,'ok');
+  assert.equal(result[3].status,'ok');
+  const stored=await page.evaluate(async()=>{
+    const client=globalThis.SnowPhoneModelClient;
+    return {social:await client.isolatedSocial.read('a'),chat:await client.conversationStore({source:'sqlite'}).messages('a'),
+      legacy:JSON.parse(localStorage.getItem('xiaoshouji-demo-v1'))};
+  });
+  assert.deepEqual(denied,[403,403]);
+  assert.equal(stored.social.forum.revision,3);
+  assert.equal(stored.social.forum.value.charActors['char:a'].operations['forged-receipt'],undefined);
+  assert.equal(stored.social.forum.value.posts[0].author,'char:a');
+  assert.equal(stored.social.forum.value.posts[0].text,'SQLite 角色发帖');
+  assert.equal(stored.chat.items.find(row=>row.id===result[3].id).profile.forumPostId,'root');
+  assert.equal(stored.legacy.forum,undefined);
+  assert.equal(stored.legacy.couples.a.garden.active.health,83);
+  const revoke=await page.evaluate(async()=>{
+    const client=globalThis.SnowPhoneModelClient;
+    const base='/app-tools';
+    const api=(path,method,body)=>client.modelSettings(base+path,{method,body});
+    const scope='forum.use';
+    const binding=await api('/bindings','POST',{clientInstanceId:crypto.randomUUID(),roleRef:'a'});
+    const challenge=await api('/permissions/challenges','POST',{reference:binding,permission:scope});
+    const confirmed=await api('/permissions','PUT',{challengeId:challenge.challengeId});
+    await api('/permissions/revoke','POST',{reference:confirmed.reference,permission:scope});
+    try{await client.isolatedSocial.toolRead(confirmed.reference,'use_x_forum');return 'unexpected';}
+    catch(error){return error.message;}
+  });
+  assert.match(revoke,/app_tool_binding_invalid|app_tool_permission_denied/);
+});
+
+test('all five saved-data handlers cover empty, validation, cancellation and role isolation',async t=>{
+  const {address}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({timezoneId:'Asia/Hong_Kong'});
+  // The fixture exposes closures only in the test response, with no production hook.
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith('/api/v1/b2/'))return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname)){
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    }
+    if(url.pathname==='/snow-phone'){
+      const response=await route.fetch();
+      const html=await response.text();
+      const injection=`globalThis.toolFixtureReady=()=>outstandingSaves===0&&!pendingStateSave;
+      globalThis.exerciseReads=async function(cases){
+        const original=saveVersion;
+        const reference={bindingId:'test',revision:1,roleRef:'a'};
+        appToolBinding=reference;
+        roleId='a';
+        for(const [,scope] of cases)appToolGranted.set(scope,Infinity);
+        const success=new AbortController().signal;
+        const valid=()=>true;
+        const exact=(name,args)=>appToolHandlers('a',reference,valid).get(name)(args,success);
+        const rejected=async run=>{try{await run();return false;}catch{return true;}};
+        const after=[];
+        for(const [name,scope,args,invalid] of cases){
+          const previous=legacyStore.readVersion().raw;
+          const handler=appToolHandlers('a',reference,valid).get(name);
+          const normal=await handler(args,success);
+          const bad=await rejected(()=>exact(name,invalid));
+          const abort=new AbortController();
+          const work=handler(args,abort.signal);
+          abort.abort(Error('cancelled'));
+          const cancelled=await rejected(()=>work);
+          appToolGranted.delete(scope);
+          const missingGrant=!appToolHandlers('a',reference,valid).has(name)&&await rejected(()=>handler(args,success));
+          appToolGranted.set(scope,Infinity);
+          state.settings.behavior4=false;
+          const disabled=await rejected(()=>handler(args,success));
+          state.settings.behavior4=true;
+          roleId='b';
+          const switched=await rejected(()=>handler(args,success));
+          roleId='a';
+          appToolBinding={...reference,revision:2};
+          const revoked=await rejected(()=>handler(args,success));
+          appToolBinding=reference;
+          after.push({normal,bad,cancelled,missingGrant,disabled,switched,revoked,unchanged:previous===legacyStore.readVersion().raw});
+        }
+        const snapshot=JSON.parse(original.raw);
+        snapshot.events=[];
+        snapshot.couples={};
+        delete snapshot.roles[0].chatDaily;
+        const raw=JSON.stringify(snapshot);
+        saveVersion=legacyStore.commitRaw(raw,original);
+        const empty=await Promise.all(cases.map(([name,,args])=>exact(name,args)));
+        delete snapshot.events;
+        delete snapshot.couples;
+        saveVersion=legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion);
+        const missing=await Promise.all(cases.map(([name,,args])=>exact(name,args)));
+        const repeated=readCalendarForTool([
+          {id:'repeat',role:'a',title:'月底重复',date:'2026-01-31',repeat:'monthly'},
+          {id:'leap',role:'a',title:'闰日',date:'2024-02-29',repeat:'yearly'},
+          {id:'j',role:'a',title:'跨月',date:'2028-03-01'}
+        ],'a',{startDate:'2028-02-28',endDate:'2028-03-02'},new Date(),false);
+        const bounded=readCalendarForTool(Array.from({length:11},(_,index)=>({
+          id:String(index),role:'a',title:'雪'.repeat(140)+index,date:'2028-02-29'
+        })),'a',{startDate:'2028-02-29',endDate:'2028-02-29',limit:10},new Date(),false);
+        return {after,empty,missing,repeated,bounded};
+      };\n`;
+      const isolated=html.replace(/\r?\ncompleteDeliveries\(\);\r?\ncompleteShopDeliveries\(\);/,'')
+        .replace(/\r?\nsetInterval\(\(\)=>\{const now=Date\.now\(\);completeDeliveries\(now\);[^\n]+/,'');
+      return route.fulfill({response,body:isolated.replace('async function changeAppToolPermission(input){',injection+'async function changeAppToolPermission(input){')});
+    }
+    return route.continue();
+  });
+  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  const cases=[
+    ['get_calendar_events','calendar.read',businessBatches[0][0].args,{startDate:'2026-02-30',endDate:'2026-03-02'}],
+    ['get_upcoming_events','calendar.read',businessBatches[0][1].args,{days:15}],
+    ['get_character_schedule','character.schedule.read',{},{limit:500}],
+    ['get_garden_status','garden.read',{},{limit:500}],
+    ['get_garden_tasks','garden.read',{},{limit:500}]
+  ];
+  await page.waitForFunction(()=>globalThis.toolFixtureReady());
+  const output=await page.evaluate(cases=>globalThis.exerciseReads(cases),cases);
+  assert.deepEqual(output.empty,output.missing);
+  assert.deepEqual(output.repeated.data.events.map(event=>event.title),['闰日','跨月']);
+  assert.equal(output.bounded.truncated,true);
+  assert.ok(output.bounded.data.events.every(event=>event.title.length<=60));
+  assert.ok(output.bounded.data.events.length>0&&output.bounded.data.events.length<=10);
+  assert.deepEqual(output.empty.map(item=>item.status),['empty','empty','unavailable','empty','empty']);
+  for(const row of output.after){
+    assert.equal(row.normal.status,'ok');
+    for(const flag of ['bad','cancelled','missingGrant','disabled','switched','revoked','unchanged'])assert.equal(row[flag],true,flag);
+  }
+});
+
+test('authorized local wallet gifts are idempotent and share the chat and ledger ID',async t=>{
+  const {address}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith('/api/v1/b2/'))return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname)){
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    }
+    if(url.pathname==='/snow-phone'){
+      const response=await route.fetch();
+      const html=await response.text();
+      return route.fulfill({response,body:html.replace('function showChatTransfer(container,recipientId){',
+        `globalThis.toolFixtureReady=()=>outstandingSaves===0&&!pendingStateSave;
+         globalThis.giftFixture=giveSimulatedGift;
+         globalThis.musicFixture=async()=>{
+           musicInviteRole='a';
+           state.musicImport=[{title:'合成曲目甲',artist:'合成作者'},{title:'合成曲目乙',artist:'合成作者'}];
+           const signal=new AbortController().signal;
+           const call=args=>applySharedMusic('a',args,signal);
+           const create=await call({action:'create',title:'合成共创歌单'});
+           const add=await call({action:'add',queueIndex:0});
+           const replace=await call({action:'replace',playlistIndex:0,queueIndex:1});
+           const list=await call({action:'list'});
+           const next=await call({action:'next'});
+           const forbidden=await applySharedMusic('b',{action:'add',queueIndex:0},signal);
+           return {create,add,replace,list,next,forbidden};
+         };
+         function showChatTransfer(container,recipientId){`)});
+    }
+    return route.continue();
+  });
+  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>globalThis.toolFixtureReady());
+  const evidence=await page.evaluate(async()=>{
+    const signal=new AbortController().signal;
+    const first=await globalThis.giftFixture('a','synthetic-turn',{cents:250,note:'合成赠款'},signal);
+    const second=await globalThis.giftFixture('a','synthetic-turn',{cents:490},signal);
+    const abort=new AbortController();
+    let release;
+    let entered;
+    const ready=new Promise(resolve=>{entered=resolve;});
+    const lock=globalThis.navigator.locks.request('xiaoshouji-demo-v1',()=>new Promise(resolve=>{release=resolve;entered();}));
+    await ready;
+    const pending=globalThis.giftFixture('a','cancelled-turn',{cents:700},abort.signal).then(()=>false,()=>true);
+    abort.abort();
+    release();
+    await lock;
+    const cancelled=await pending;
+    const save=JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1'));
+    return {first,second,cancelled,gifts:save.messages.filter(m=>m.kind==='transfer'),
+      ledger:save.wallet.ledger.filter(row=>row.kind==='transfer')};
+  });
+  assert.deepEqual(evidence.first,{status:'ok',cents:250});
+  assert.deepEqual(evidence.second,{status:'already_recorded',cents:250});
+  assert.equal(evidence.cancelled,true);
+  assert.equal(evidence.gifts.length,1);
+  assert.equal(evidence.ledger.length,1);
+  assert.equal(evidence.ledger[0].id,'transfer:'+evidence.gifts[0].transferId);
+  assert.equal(evidence.gifts[0].author,'char');
+  assert.equal(evidence.ledger[0].cents,250);
+  const music=await page.evaluate(()=>globalThis.musicFixture());
+  assert.deepEqual([music.create.count,music.add.count,music.replace.count],[0,1,1]);
+  assert.equal(music.list.playlist[0].title,'合成曲目乙');
+  assert.deepEqual(music.next,{status:'ok',title:'合成曲目乙',playing:false});
+  assert.equal(music.forbidden.status,'unavailable');
+});
+
+test('notes read, anchored book bubbles and local forum operations use isolated synthetic records',async t=>{
+  const {address}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith('/api/v1/b2/'))return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname)){
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    }
+    if(url.pathname==='/snow-phone'){
+      const response=await route.fetch(),html=await response.text();
+      return route.fulfill({response,body:html.replace('function forumPost(post,showRepost=false,detail=false,reply=false){',`
+        globalThis.testAppScopes=async()=>{
+          const signal=new AbortController().signal,guard=()=>signal.throwIfAborted();
+          const read=appToolReads.get('read_notes')[1];
+          const before=legacyStore.readVersion().raw;
+          const notes=read(legacyStore.readState(),'a',{query:'合成'});
+          const notesUnchanged=before===legacyStore.readVersion().raw;
+          const book={id:'synthetic-book',title:'合成书',charId:'a',openedAt:Date.now()};
+          bookShelf=[book];
+          await useBookStore('readwrite',store=>store.put({id:bookProgressKey(book),readingState:{charId:'a',anchor:7,discussion:[]}}));
+          const bubble=await leaveReadingBubble('a','book-turn',{text:'合成气泡'},signal,guard);
+          const repeated=await leaveReadingBubble('a','book-turn',{text:'重复气泡'},signal,guard);
+          const denied=await leaveReadingBubble('b','other-turn',{text:'其他角色'},signal,guard);
+          const bookProgress=(await useBookStore('readonly',store=>store.get(bookProgressKey(book)))).readingState;
+          const forum=(role,turn,args)=>applyForumTool(role,turn,args,signal,guard);
+          const created=await forum('a','post',{action:'publish',text:'合成帖子',poll:['甲','乙']});
+          const comment=await forum('b','reply',{action:'reply',postId:created.id,text:'合成回复'});
+          const repeatedComment=await forum('b','reply',{action:'reply',postId:created.id,text:'合成回复'});
+          const vote=await forum('b','vote',{action:'vote',postId:created.id,option:1});
+          const unable=await forum('a','delete',{action:'delete_own',postId:created.id});
+          const thread=await forum('a','read',{action:'thread',postId:created.id});
+          const inbox=await forum('a','inbox',{action:'inbox'});
+          return {notes,notesUnchanged,bubble,repeated,denied,bookProgress,created,comment,repeatedComment,vote,unable,thread,inbox};
+        };
+        function forumPost(post,showRepost=false,detail=false,reply=false){`)});
+    }
+    return route.continue();
+  });
+  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),
+    {...fixtureSeed,notes:[{title:'合成备忘录',body:'合成正文'},{title:'其他',body:'排除'}]});
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  const result=await page.evaluate(()=>globalThis.testAppScopes());
+  assert.deepEqual(result.notes,{notes:[{title:'合成备忘录',excerpt:'合成正文'}]});
+  assert.equal(result.notesUnchanged,true);
+  assert.equal(result.bubble.status,'ok');
+  assert.equal(result.repeated.status,'already_recorded');
+  assert.equal(result.denied.status,'unavailable');
+  assert.deepEqual(result.bookProgress.discussion.map(({anchor,answer})=>({anchor,answer})),[{anchor:7,answer:'合成气泡'}]);
+  assert.equal(result.vote.status,'ok');
+  assert.equal(result.repeatedComment.id,result.comment.id);
+  assert.equal(result.unable.status,'unavailable');
+  assert.deepEqual(result.thread.posts.map(post=>post.authorId),['char:a','char:b']);
+  assert.equal(result.inbox.posts[0].text,'合成回复');
+});
+
+test('normal bridge filters real definitions and rejects synthetic tool names',async t=>{
+  const {request,body,outbound}=await fixture(t,'openai-compatible',{production:true});
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const error=(await flow.next()).value;
+  assert.equal(error.event,'error');
+  assert.equal(error.data.code,'tool_not_registered');
+  assert.deepEqual(outbound[0].tools.map(tool=>tool.function.name),['get_calendar_events','get_upcoming_events']);
+  await flow.return();
+  assert.equal(outbound.length,1);
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' shares music comments in the existing private chat and discards stale results',async t=>{
+    let output, hold, started, commentMode='normal', reads=0;
+    const {address,outbound}=await fixture(t,protocol,{production:true,respond:async body=>{
+      const action=output;
+      if(hold){started();await hold;}
+      return responses(protocol,1,undefined,JSON.stringify({reply:'Synthetic conversation reply.',musicShare:action}));
+    }});
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext();
+    await ctx.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+      if(url.pathname==='/api/music/comments'){
+        reads++;
+        if(commentMode==='failure')return route.fulfill({status:503,json:{}});
+        return route.fulfill({json:{comments:commentMode==='empty'?[]:[{author:'Synthetic reviewer',text:'A quiet melody.'}]}});
+      }
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+      if(url.pathname==='/snow-phone'){
+        const response=await route.fetch(),html=await response.text();
+        const marker='async function changeAppToolPermission(input){';
+        const expose=`globalThis.musicShareFixture={
+          play(id,master=true,enabled=true,playing=true){
+            roleId='a';openPage('chat');state.settings.behavior4=master;state.settings.behavior7=enabled;
+            musicInviteRole='a';neteaseQueue=[{originalId:id,title:'Synthetic song'}];musicIndex=0;
+            musicAudio={paused:!playing,ended:false,pause(){this.paused=true;}};musicRequest++;
+          },
+          cancel(type){
+            if(type==='song')musicRequest++;
+            if(type==='role')roleId='b';
+            if(type==='revoke')appToolGranted.delete('music.control');
+          },
+          async reply(text,failSave){
+            const message={role:'a',author:'user',text,turnId:uuid(),createdAt:Date.now()};
+            state.messages.push(message);
+            const original=commitAppToolFields;
+            if(failSave)commitAppToolFields=async()=>{throw Error('Synthetic save failure.');};
+            try{await replyToPrivateMessage(message);}finally{commitAppToolFields=original;}
+          },
+          ready:()=>!outstandingSaves&&!pendingStateSave,
+          saved:()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages.filter(row=>row.id?.startsWith('music-comment:'))
+        };\n`;
+        return route.fulfill({response,body:html.replace(marker,expose+marker)});
+      }
+      return route.continue();
+    });
+    await ctx.addInitScript(seed=>{
+      if(!globalThis.localStorage.getItem('xiaoshouji-demo-v1'))globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
+    },fixtureSeed);
+    const page=await ctx.newPage();
+    await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>globalThis.musicShareFixture.ready());
+    await page.evaluate(bootstrap=>globalThis.SnowPhoneModelClient.connectCore(bootstrap),bootstrap);
+    const play=(...args)=>page.evaluate(args=>globalThis.musicShareFixture.play(...args),args);
+    const reply=(label,failSave=false)=>page.evaluate(([text,fail])=>globalThis.musicShareFixture.reply(text,fail),[label,failSave]);
+    const saved=()=>page.evaluate(()=>globalThis.musicShareFixture.saved());
+    await play('100');
+    assert.equal(outbound.length,0);
+    await reply('No permission');
+    assert.equal(reads,0);
+    await page.evaluate(()=>globalThis.go('profile','a'));
+    const control=page.locator('[data-app-permission="music.control"]');
+    await control.evaluate(el=>{el.closest('details').open=true;});
+    await control.click();
+    await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="music.control"]').checked);
+    for(const [master,enabled,playing] of [[false,false,true],[false,true,true],[true,false,true],[true,true,false]]){
+      await play('101',master,enabled,playing);
+      await reply('Ineligible song');
+    }
+    assert.equal(reads,0);
+    assert.ok(outbound.every(body=>!JSON.stringify(body).includes('musicComments')));
+    for(const mode of ['empty','failure']){
+      commentMode=mode;
+      await play(mode==='empty'?'102':'103');
+      await reply(mode);
+      assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
+    }
+    commentMode='normal';
+    await play('104');
+    output={decision:'skip',songId:'104'};
+    const beforeSkip=outbound.length;
+    await reply('Skip music');
+    assert.equal(outbound.length-beforeSkip,1);
+    assert.match(JSON.stringify(outbound.at(-1)),/A quiet melody/);
+    assert.deepEqual(await saved(),[]);
+    await play('105');
+    output={decision:'share',songId:'105',commentId:'1',reflection:'这段旋律让我想起雨天。'};
+    const beforeShare=outbound.length;
+    await reply('Share music');
+    assert.equal(outbound.length-beforeShare,1);
+    assert.deepEqual((await saved()).map(({role,author,text})=>({role,author,text})),[{role:'a',author:'char',text:output.reflection}]);
+    await reply('Repeat the same song');
+    assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
+    await play('106');
+    output={...output,songId:'106'};
+    await reply('Persistence fails',true);
+    assert.equal((await saved()).length,1);
+    for(const [index,kind] of ['song','role','revoke'].entries()){
+      const song=String(107+index);
+      await play(song);
+      output={...output,songId:song};
+      let release;
+      const ready=new Promise(resolve=>{started=resolve;});
+      hold=new Promise(resolve=>{release=resolve;});
+      const pending=reply('Stale '+kind);
+      await ready;
+      await page.evaluate(kind=>globalThis.musicShareFixture.cancel(kind),kind);
+      release();
+      await pending;
+      hold=undefined;
+      assert.equal((await saved()).length,1);
+    }
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>globalThis.musicShareFixture.ready());
+    for(const song of ['104','105','106']){
+      await play(song);
+      await reply('Reloaded song '+song);
+      assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
+    }
+    assert.equal((await saved()).length,1);
+  });
+}
+
+test('late time context keeps priority over optional music in the actual outbound request',async t=>{
+  const {request,json,body,reference,outbound}=await fixture(t,'openai-compatible',{production:true,respond:()=>
+    responses('openai-compatible',1,undefined,JSON.stringify({reply:'Synthetic reply',musicShare:{decision:'share',songId:'123',reflection:'Synthetic reaction.'}}))});
+  const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission:'music.control'});
+  const grant=await json('/app-tools/permissions',{challengeId},'PUT');
+  const {connectionId}=await json(bridge+'/connections',grant.reference);
+  const {ContextBuilder,LanguageScenes}=await import('../dist/context.js');
+  const builder=new ContextBuilder(),scene=new LanguageScenes().get('private-chat','stream');
+  const musicComments=JSON.stringify({songId:'123',title:'Synthetic song',comments:Array.from({length:4},(_,i)=>({id:String(i+1),text:'歌'.repeat(240)}))});
+  const input={current:{text:'x'.repeat(15000)},history:[],app:{phonePreview:'',musicComments}};
+  const opts={input:24000,settings:{}};
+  const estimated=Object.values(builder.build('private-chat',scene,input,opts).tokens).reduce((a,b)=>a+b,0);
+  input.app.phonePreview='x'.repeat(23985-estimated);
+  assert.equal(builder.build('private-chat',scene,input,opts).musicIncluded,true);
+  const now=new Date(), represented=now.toISOString();
+  const time={localDate:represented.slice(0,10),localTime:represented.slice(11,16),utcOffsetMinutes:0,timeZone:'UTC',
+    capturedAt:represented,weekday:new Intl.DateTimeFormat('en-US',{timeZone:'UTC',weekday:'long'}).format(now)};
+  const response=await request('/private-chat',{...body,toolConnectionId:connectionId,input,context:{time}});
+  const frames=[];
+  for await(const frame of events(response))frames.push(frame);
+  const done=frames.find(frame=>frame.event==='done').data;
+  assert.equal(outbound.length,1);
+  assert.match(JSON.stringify(outbound[0]),/Local time context|Time context|Current local time|capturedAt/);
+  assert.doesNotMatch(JSON.stringify(outbound[0]),/musicComments/);
+  assert.equal(done.musicJudgmentCalls,undefined);
+  assert.equal(done.reply.musicShare,undefined);
+});

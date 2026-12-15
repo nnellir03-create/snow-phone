@@ -5,6 +5,7 @@ import {fail} from './contracts.ts';
 const hash = (value: string) => createHash('sha256').update(value).digest();
 const same = (left: string, right: string) => timingSafeEqual(hash(left), hash(right));
 const token = () => randomBytes(32).toString('base64url');
+export const sessionBinding=(id:string)=>hash('avatar-session:'+id).toString('hex');
 const lifetime = 60 * 60 * 1000;
 const loopback = /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/;
 export type TailnetAccess = {origin:string;login:string;bootstrap:string};
@@ -49,7 +50,7 @@ export class LocalAccess {
     this.checkTransport(request);
     const headers=request.headers;
     if(headers['sec-fetch-site']!=='same-origin'||headers['sec-fetch-mode']!=='same-origin'||
-       headers['sec-fetch-dest']!=='empty'||headers['x-nellie-settings']!=='1'){
+       headers['sec-fetch-dest']!=='empty'||headers['x-snow-phone-settings']!=='1'){
       return fail(403,'origin_forbidden');
     }
     return this.resumeOrIssue(request,reply);
@@ -92,8 +93,14 @@ export class LocalAccess {
     return key;
   }
 
+  authorizedSession(request: FastifyRequest) {
+    const id=this.authorize(request);
+    return {id,expiresAt:this.sessions.get(id)!.expiry};
+  }
+
   resume(request: FastifyRequest) {
-    const session = this.sessions.get(this.authorize(request))!;
-    return {csrf: session.csrf};
+    const id=this.authorize(request);
+    const session=this.sessions.get(id)!;
+    return {csrf:session.csrf,sessionBinding:sessionBinding(id)};
   }
 }

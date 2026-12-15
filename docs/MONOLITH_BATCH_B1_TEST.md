@@ -38,6 +38,6 @@ npm --prefix server run b1
 ## 自动化验证与回滚
 
 - 复审时原门禁因 B1 浏览器测试的 `document` 未纳入 ESLint globals 报错，用户实跑总退出 1。修复后，以 Node 24.13.0、npm 11.20.0 和锁定 Chromium 在隔离副本重跑 `npm run test:all`，**29 项通过、五道检查和总门禁均退出 0**。分项为根测试 6、服务端 20、存档浏览器 1、服务端浏览器 2（含 B1）。测试覆盖一次性 SSE 凭证重放、响应头、模式、401/402/403/404/429/521、上游消息脱敏截断、超时和断流。单独验证 Node 26.13.0 在启动监听前退出 1。CI 未运行。
-- 源码回滚优先在独立目录恢复 B1 前验证过的检查点 `nellie-b1-before-1796652016832`。仅停用实验入口则 Ctrl+C 即可，原有 `npm start` 和 Gateway 可继续按原方式启动。B1 未触及真实业务存档、浏览器凭据库或 SQLite。
+- 源码回滚优先在独立目录恢复 B1 前验证过的检查点 `snow-phone-b1-before-1796652016832`。仅停用实验入口则 Ctrl+C 即可，原有 `npm start` 和 Gateway 可继续按原方式启动。B1 未触及真实业务存档、浏览器凭据库或 SQLite。
 - 为保持整个进程生命周期内的 attempt 防重语义，1000 个 attempt 上限继续保留；超过返回 503，由操作者重启测试进程。过期 SSE 凭证会清理。未修复旧链的历史 P0-1，也未清理其它监听进程。
 - 修改范围为 `server/src/b1/`（CLI、Fastify 与内部 Client）、`server/b1/`（测试页资源）、`server/tests/b1.test.mjs`、`server/tests/b1-browser.mjs`、`server/package.json`（新增启动脚本）及本文档。

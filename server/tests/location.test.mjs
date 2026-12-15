@@ -10,7 +10,7 @@ import {createCore} from '../dist/core/app.js';
 import {LocationService} from '../dist/core/location.js';
 
 test('location is private, device scoped, persistent and used for enabled weather only',async t=>{
-  const folder=mkdtempSync(join(tmpdir(),'nellie-location-'));
+  const folder=mkdtempSync(join(tmpdir(),'snow-phone-location-'));
   const filename=join(folder,'config.sqlite3');
   const repository=new ConfigRepository(filename),base='https://location-provider.example/v1/';
   repository.approve(base,0);

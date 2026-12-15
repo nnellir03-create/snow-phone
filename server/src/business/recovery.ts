@@ -1,0 +1,175 @@
+import {memorySchema,memoryTables} from '../memory/schema.ts';
+import {createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {join} from 'node:path';
+import {createReadStream} from 'node:fs';
+import {MediaFiles,type MediaObject} from './media-files.ts';
+import {restoreLibraryBackup} from './library-backup.ts';
+
+type Head={generation:string;sequence:number;digest:string};
+type Delta={entity:string;prior:string|null;after:string|null};
+const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const identifier=(value:string)=>{
+  if(!/^[a-z][a-z_0-9]*$/i.test(value))throw Error('Invalid recovery identifier');
+  return '"'+value+'"';
+};
+function schema(db:DatabaseSync){
+  const result=new Map<string,string[]>();
+  for(const row of db.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='recovery_head'").all()){
+    const name=String(row.name);
+    const columns=db.prepare('PRAGMA main.table_info('+identifier(name)+')').all().map(field=>String(field.name));
+    result.set(name,columns);
+  }
+  return result;
+}
+function head(db:DatabaseSync,scope:'main'|'history'){
+  const row=db.prepare('SELECT generation,sequence,digest FROM '+scope+'.recovery_head WHERE singleton=1').get();
+  if(!row)throw Error('Recovery watermark missing');
+  return row as Head;
+}
+function equal(actual:Head,expected:Head){
+  if(actual.generation!==expected.generation||actual.sequence!==expected.sequence||actual.digest!==expected.digest)
+    throw Error('Recovery watermark mismatch');
+}
+const headDDL='recovery_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,sequence INTEGER NOT NULL,digest TEXT NOT NULL) STRICT';
+
+// Attached rollback journals commit the main rows, receipts and independent history together.
+export class RecoveryLog{
+  constructor(private db:DatabaseSync,path:string,generation:string,initialize=false){
+    db.prepare('ATTACH DATABASE ? AS history').run(path);
+    for(const scope of ['main','history']){
+      if(db.prepare('PRAGMA '+scope+'.journal_mode=DELETE').get()?.journal_mode!=='delete')throw Error('Rollback journal required');
+      db.exec('PRAGMA '+scope+'.synchronous=FULL');
+    }
+    if(initialize){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        db.exec('CREATE TABLE main.'+headDDL+'; CREATE TABLE history.'+headDDL+
+          '; CREATE TABLE history.envelopes(sequence INTEGER PRIMARY KEY,prior TEXT NOT NULL,digest TEXT NOT NULL,body TEXT NOT NULL) STRICT');
+        for(const scope of ['main','history'])db.prepare('INSERT INTO '+scope+'.recovery_head VALUES(1,?,0,?)').run(generation,hash(generation));
+        db.exec('COMMIT');
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    }
+    if(head(db,'main').generation!==generation)throw Error('Recovery generation mismatch');
+    const current=this.check();
+    let previous=hash(generation);
+    for(const row of db.prepare('SELECT * FROM history.envelopes ORDER BY sequence').iterate()){
+      if(row.prior!==previous||row.digest!==hash([generation,row.sequence,previous,row.body]))throw Error('Recovery chain corrupt');
+      previous=String(row.digest);
+    }
+    if(previous!==current.digest)throw Error('Recovery tip mismatch');
+    db.exec('CREATE TEMP TABLE pending_changes(entity TEXT,prior TEXT,after TEXT)');
+    this.watch();
+  }
+  watch(onlyMemory=false){
+    const db=this.db;
+    for(const [table,columns] of schema(db)){
+      if(onlyMemory&&!memoryTables.includes(table))continue;
+      const image=(prefix:string)=>'json_array('+columns.map(name=>prefix+'.'+identifier(name)).join(',')+')';
+      for(const action of ['INSERT','UPDATE','DELETE']){
+        const prior=action==='INSERT'?'NULL':image('OLD');
+        const after=action==='DELETE'?'NULL':image('NEW');
+        db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${identifier('record_'+action+'_'+table)} AFTER ${action} ON main.${identifier(table)}
+          BEGIN INSERT INTO pending_changes VALUES('${table}',${prior},${after}); END`);
+      }
+    }
+  }
+  check(){
+    const current=head(this.db,'main');
+    equal(current,head(this.db,'history'));
+    const status=this.db.prepare('SELECT count(*) AS n,max(sequence) AS last FROM history.envelopes').get();
+    if(status?.n!==current.sequence||Number(status.last)!==current.sequence)throw Error('Recovery sequence gap');
+    return current;
+  }
+  flush(){
+    const current=this.check();
+    const changes=this.db.prepare('SELECT * FROM pending_changes ORDER BY rowid').all();
+    if(!changes.length)return;
+    const sequence=current.sequence+1;
+    const body=JSON.stringify(changes);
+    const digest=hash([current.generation,sequence,current.digest,body]);
+    this.db.prepare('INSERT INTO history.envelopes VALUES(?,?,?,?)').run(sequence,current.digest,digest,body);
+    for(const scope of ['main','history'])this.db.prepare('UPDATE '+scope+'.recovery_head SET sequence=?,digest=?').run(sequence,digest);
+    this.db.exec('DELETE FROM pending_changes');
+  }
+}
+
+function replayRow(db:DatabaseSync,tables:Map<string,string[]>,change:Delta){
+  const columns=tables.get(change.entity)?.map(identifier);
+  if(!columns)throw Error('Unknown recovery table');
+  const table=identifier(change.entity);
+  if(change.prior!==null){
+    const prior=JSON.parse(change.prior);
+    const where=columns.map(column=>column+' IS ?').join(' AND ');
+    if(change.after!==null){
+      const next=JSON.parse(change.after);
+      const set=columns.map(column=>column+'=?').join(',');
+      if(db.prepare('UPDATE '+table+' SET '+set+' WHERE '+where).run(...next,...prior).changes!==1)
+        throw Error('Recovery preimage conflict');
+      return;
+    }
+    if(db.prepare('DELETE FROM '+table+' WHERE '+where).run(...prior).changes!==1)throw Error('Recovery preimage conflict');
+  }
+  if(change.after!==null){
+    db.prepare('INSERT INTO '+table+'('+columns.join(',')+') VALUES('+columns.map(()=>'?').join(',')+')')
+      .run(...JSON.parse(change.after));
+  }
+}
+
+// The caller freezes writes and retains the independently recorded final watermark.
+export async function replayFrozen(target:string,history:string,media:string,expected:Head){
+  const db=new DatabaseSync(join(target,'snow-phone-business.sqlite3'),{open:true});
+  const archive=new DatabaseSync(history,{readOnly:true});
+  try{
+    db.exec('PRAGMA foreign_keys=ON');
+    let tables=schema(db);
+    const source=new MediaFiles(media),destination=new MediaFiles(join(target,'media'));
+    const last=archive.prepare('SELECT generation,sequence,digest FROM recovery_head WHERE singleton=1').get() as Head;
+    equal(last,expected);
+    let current=head(db,'main');
+    if(current.generation!==expected.generation||current.sequence>expected.sequence)throw Error('Recovery generation mismatch');
+    const initial=current.sequence;
+    let prefix=hash(current.generation);
+    for(let sequence=1;sequence<=initial;sequence++){
+      const row=archive.prepare('SELECT * FROM envelopes WHERE sequence=?').get(sequence);
+      if(!row||row.prior!==prefix||row.digest!==hash([current.generation,sequence,prefix,row.body]))throw Error('Recovery prefix gap');
+      prefix=String(row.digest);
+    }
+    if(prefix!==current.digest)throw Error('Recovery prefix mismatch');
+    for(let sequence=initial+1;sequence<=expected.sequence;sequence++){
+      const row=archive.prepare('SELECT * FROM envelopes WHERE sequence=?').get(sequence);
+      if(!row||row.prior!==current.digest||typeof row.body!=='string'||row.digest!==hash([current.generation,sequence,current.digest,row.body]))
+        throw Error('Recovery chain gap or digest mismatch');
+      const changes=JSON.parse(row.body) as Delta[];
+      for(const change of changes){
+        if(change.entity!=='media_objects'||!change.after)continue;
+        const [id,sha256,mime,bytes]=JSON.parse(change.after);
+        const file:MediaObject={id,sha256,mime,bytes};
+        const copied=await destination.publish(createReadStream(await source.verify(file)),mime,{sha256,bytes});
+        if(copied.id!==id)throw Error('Recovery media mismatch');
+      }
+      db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
+      try{
+        equal(head(db,'main'),current);
+        if(changes.some(change=>memoryTables.includes(change.entity)&&!tables.has(change.entity))){
+          db.exec(memorySchema);
+          tables=schema(db);
+        }
+        for(const change of changes)replayRow(db,tables,change);
+        db.prepare('UPDATE recovery_head SET sequence=?,digest=?').run(sequence,String(row.digest));
+        db.exec('COMMIT');
+      }catch(error){db.exec('ROLLBACK');throw error;}
+      current=head(db,'main');
+    }
+    equal(current,expected);
+    if(db.prepare('PRAGMA integrity_check').get()?.integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length)
+      throw Error('Recovered database failed validation');
+    for(const item of db.prepare('SELECT * FROM media_objects').all())await destination.verify(item as MediaObject);
+    return current.sequence-initial;
+  }finally{archive.close();db.close();}
+}
+
+export async function recoverGeneration(backup:string,target:string,history:string,media:string,expected:Head){
+  await restoreLibraryBackup(backup,target);
+  return replayFrozen(target,history,media,expected);
+}

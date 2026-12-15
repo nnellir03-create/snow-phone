@@ -1,8 +1,8 @@
-# Nellie D1 语言模型迁移
+# Snow Phone D1 语言模型迁移
 
 ## 基线与恢复
 
-已验收 C 工作树含 B1、B2、Fastify 核心、私聊以及后续聊天界面修正。Git HEAD 为 `bbb9c24a35fc0576809dbd72e338da6c8afdb850`，已验收实现当时位于工作树。持久检查点位于 `%USERPROFILE%\Documents\Nellie-Recovery\pre-d1-26504`。
+已验收 C 工作树含 B1、B2、Fastify 核心、私聊以及后续聊天界面修正。Git HEAD 为 `bbb9c24a35fc0576809dbd72e338da6c8afdb850`，已验收实现当时位于工作树。持久检查点位于 `%USERPROFILE%\Documents\Snow Phone-Recovery\pre-d1-26504`。
 
 | 文件 | SHA-256 |
 | --- | --- |
@@ -49,18 +49,18 @@
 
 ## 修改、D2 清单与回滚
 
-- `小手机.html`、`ai/gateway-client.js` 迁移前端场景、设置入口和客户端发起方式。`server/src/core/private-chat.ts` 为业务场景复用私聊运行能力，`server/src/core/app.ts` 区分核心路径与遗留兼容入口。`server/src/b2/app.ts`、`server/b2/client.js` 移除核心连接测试的费用 gate，SQLite schema 与 B1 请求协议未变化。`nellie-music.cjs` 在核心入口退役旧文字转发。测试变更位于 `server/tests/core-browser.mjs`、`server/tests/private-chat-browser.mjs` 与共享合成夹具 `server/tests/app-browser-fixtures.mjs`。
-- D2 待清理或拆分的候选包括 `server/src/index.ts`、`server/src/app.ts` 旧 Gateway 入口，Registry 中旧语言 Profile、场景绑定与旧凭据契约，`nellie-music.cjs` 的 `proxyGateway` 与 `SNOW_AI_PORT`，`小手机.html` 和 `ai/gateway-client.js` 的旧文字设置、Profile 和 IndexedDB 路径，独立 B1/B2 试验费用 grant 及旧启动脚本、过渡文档和旧测试。旧代码仍存以便回滚。`providers.ts`、`context.ts`、`prompts.ts`、`security.ts`、`upstream.ts` 有核心共享逻辑，删除前须拆清调用方。Tailscale 根代理仍指向旧端口，需独立验收后才能退役。
+- `小手机.html`、`ai/gateway-client.js` 迁移前端场景、设置入口和客户端发起方式。`server/src/core/private-chat.ts` 为业务场景复用私聊运行能力，`server/src/core/app.ts` 区分核心路径与遗留兼容入口。`server/src/b2/app.ts`、`server/b2/client.js` 移除核心连接测试的费用 gate，SQLite schema 与 B1 请求协议未变化。`snow-phone-music.cjs` 在核心入口退役旧文字转发。测试变更位于 `server/tests/core-browser.mjs`、`server/tests/private-chat-browser.mjs` 与共享合成夹具 `server/tests/app-browser-fixtures.mjs`。
+- D2 待清理或拆分的候选包括 `server/src/index.ts`、`server/src/app.ts` 旧 Gateway 入口，Registry 中旧语言 Profile、场景绑定与旧凭据契约，`snow-phone-music.cjs` 的 `proxyGateway` 与 `SNOW_AI_PORT`，`小手机.html` 和 `ai/gateway-client.js` 的旧文字设置、Profile 和 IndexedDB 路径，独立 B1/B2 试验费用 grant 及旧启动脚本、过渡文档和旧测试。旧代码仍存以便回滚。`providers.ts`、`context.ts`、`prompts.ts`、`security.ts`、`upstream.ts` 有核心共享逻辑，删除前须拆清调用方。Tailscale 根代理仍指向旧端口，需独立验收后才能退役。
 - 回滚停 D1 核心后从上述检查点的 `source` 恢复 C，再按两份锁文件安装并启动。沿用原 `8765` Origin 和 SQLite 路径。旧业务若仍依赖 Gateway，按 C 的 `SNOW_AI_PORT` 恢复。避免覆盖真实聊天、书架、凭据或 SQLite。
 
 ## D1 复审修正
 
-- **私有 Tailnet。** 核心监听仍为 `127.0.0.1:8765`。启用时设置 `NELLIE_CORE_TAILNET=1`，复用 `NELLIE_MUSIC_TAILNET_ORIGIN` 的精确 HTTPS 域名（无尾斜杠）和 `NELLIE_MUSIC_TAILNET_LOGIN` 的允许身份。核心检查环回来源、Host、Tailscale Serve 注入的登录身份、`X-Forwarded-Proto: https`、Origin、会话和 CSRF。手机使用独立的启动链接和 `Secure` Cookie；电脑和手机会话按 Host 隔离。保留 `trustProxy=false`。该部署信任本机进程和私有 Serve，不使用 Funnel。 [Tailscale Serve 身份头说明](https://tailscale.com/docs/features/tailscale-serve)
-- **预览切换所需路径。** 保留同一 HTTPS 域名和 `/nellie` 路径。将私有 Serve 的 `/nellie`、`/ai/gateway-client.js`、`/model-settings/` 和 `/api/v1/b2/` 路由到核心的对应路径。保留存档脚本、阅读、音乐和独立 `:8443` 验证码映射。验收时用核心打印的 Tailnet 完整链接初始化手机会话，再从 `/nellie` 打开 Ghost。实际 Serve 配置本轮未修改，真实手机及模型验收仍待执行。
+- **私有 Tailnet。** 核心监听仍为 `127.0.0.1:8765`。启用时设置 `SNOW_PHONE_CORE_TAILNET=1`，复用 `SNOW_PHONE_MUSIC_TAILNET_ORIGIN` 的精确 HTTPS 域名（无尾斜杠）和 `SNOW_PHONE_MUSIC_TAILNET_LOGIN` 的允许身份。核心检查环回来源、Host、Tailscale Serve 注入的登录身份、`X-Forwarded-Proto: https`、Origin、会话和 CSRF。手机使用独立的启动链接和 `Secure` Cookie；电脑和手机会话按 Host 隔离。保留 `trustProxy=false`。该部署信任本机进程和私有 Serve，不使用 Funnel。 [Tailscale Serve 身份头说明](https://tailscale.com/docs/features/tailscale-serve)
+- **预览切换所需路径。** 保留同一 HTTPS 域名和 `/snow-phone` 路径。将私有 Serve 的 `/snow-phone`、`/ai/gateway-client.js`、`/model-settings/` 和 `/api/v1/b2/` 路由到核心的对应路径。保留存档脚本、阅读、音乐和独立 `:8443` 验证码映射。验收时用核心打印的 Tailnet 完整链接初始化手机会话，再从 `/snow-phone` 打开 测试角色。实际 Serve 配置本轮未修改，真实手机及模型验收仍待执行。
 - **输出预算。** 已配置的 B2 `tokens` 优先。未配置时，外卖使用 `3072`，购物使用 `2048`，有既有场景默认值时按该值，其余使用 `4096`。同一有效预算用于上下文构建和上游 `max_tokens`。继续使用 B2 的参数范围校验。兼容协议没有可靠的逐模型上限元数据，服务端不按模型名推测上限，供应商拒绝时保留上游错误诊断。
 - **revision 与并发。** 业务提交以服务端实际接收时的激活项为准，响应带实际 revision。客户端未提供预期 revision，因此无法检测用户打开设置后看到较早模型的竞态。模型探针仍检查 revision。四路并发为全场景共享，已启用的查手机后台同步也可能占用一个名额。
 - **D2 兼容面。** 旧 `/api/v1/ai/text`、`/api/v1/ai/text/stream` 在核心已返回 `410`。其余仍可经 `proxyGateway` 和 `SNOW_AI_PORT` 到旧 Gateway，包含 `/api/v1/ai/models`、`/models/:profileId/validate`、`/models/:profileId/list`、`/models/:profileId/test`、`/images`、`/voice/transcriptions`、`/voice/speech`、`/health`、`/session`、`/requests/:requestId` 和 `/requests/:requestId/cancel`（各自省略公共前缀时均在 `/api/v1/ai` 下）。旧设置里的供应商测试确认及 `/language/model-test` 的额外可达性也列入 D2 审核。
-- **复审门禁。** `npm run test:all` 共 `33/33`，五道检查及总退出码均 `0`，CI 未运行。移动 Chromium 通过合成 HTTPS Tailnet 转发打开现有 `/nellie`，完成独立会话和私聊。拒绝测试覆盖错误身份、明文转发、跨 Origin、本机令牌用于远程、跨 Host Cookie、无 CSRF 和重复提交。双配置测试断言默认预算及显式全局配置覆盖。未请求真实供应商。
+- **复审门禁。** `npm run test:all` 共 `33/33`，五道检查及总退出码均 `0`，CI 未运行。移动 Chromium 通过合成 HTTPS Tailnet 转发打开现有 `/snow-phone`，完成独立会话和私聊。拒绝测试覆盖错误身份、明文转发、跨 Origin、本机令牌用于远程、跨 Host Cookie、无 CSRF 和重复提交。双配置测试断言默认预算及显式全局配置覆盖。未请求真实供应商。
 
 ## 本机切换
 
