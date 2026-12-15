@@ -35,6 +35,8 @@ globalThis.sceneFixtures={
     };
   },
   async seedNotesForActivityClock(){
+    // The earlier invitation scenario must not schedule a provider call during the 23:59 clock jump.
+    state.togetherRoleId=null;
     const dated=[new Date(2035,5,4,0),new Date(2035,5,5,0)];
     state.desktopNotes=[...dated.map(date=>({roleId:'alpha',author:'合成甲',text:'已有留言',createdAt:date.getTime()})),
       ...(state.desktopNotes||[])].slice(0,30);
