@@ -28,7 +28,7 @@ async function settingsSession(){
   catch(error){
     if(error.message!=='session_required'||location.pathname!=='/model-settings/')throw error;
     const response=await fetch(prefix+'/settings-session',{
-      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Nellie-Settings':'1'}
+      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Snow-Phone-Settings':'1'}
     });
     if(!response.ok)throw error;
     return response.json();

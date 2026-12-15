@@ -19,11 +19,11 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
   const {port}=socket.address();
   await new Promise(resolve=>socket.close(resolve));
-  process.env.NELLIE_MUSIC_PORT=String(port);
+  process.env.SNOW_PHONE_MUSIC_PORT=String(port);
   const origin='http://127.0.0.1:'+port,base=origin+'/api/v1/b2';
   const repository=new ConfigRepository(':memory:');
   const bootstrap='synthetic_core_browser_bootstrap_12345678';
-  const tailnet={origin:'https://nellie.browser.ts.net',login:'owner@example.test',bootstrap:'synthetic_browser_tailnet_12345678901'};
+  const tailnet={origin:'https://snow-phone.browser.ts.net',login:'owner@example.test',bootstrap:'synthetic_browser_tailnet_12345678901'};
   const seen=[],modelLists=[],speech=[];
   let complete, began, cancelled, holdTranscription;
   const app=createCore({port,bootstrap,tailnet,repository,approveAddress:async url=>{
@@ -126,8 +126,12 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   const dialogs=[];
   page.on('dialog',dialog=>{dialogs.push(dialog.type());return dialog.dismiss();});
   const key='xiaoshouji-demo-v1';
-  const seed={roles:[{id:'alpha',name:'合成甲',bs:'合成人设'},{id:'beta',name:'合成乙'}],
+  const seed={roles:[{id:'alpha',name:'合成甲',gender:'女',bs:'合成人设',prompt:'角色原始提示'},{id:'beta',name:'合成乙'}],
     messages:[{role:'beta',author:'user',text:'另一个角色独有消息'}],posts:[],
+    worldbooks:[{id:'fixture-lore',name:'合成世界书',enabled:true,scenes:['chat'],roles:['alpha'],depth:10,budget:1500,entries:[
+      {id:'always',name:'Always',content:'匹配常驻原文',enabled:true,mode:'always',keywords:[]},
+      {id:'match',name:'Matched',content:'匹配关键词原文',enabled:true,mode:'keyword',keywords:['首轮']},
+      {id:'miss',name:'Unmatched',content:'未触发条目',enabled:true,mode:'keyword',keywords:['未命中']}]}],
     desktopNotes:[{roleId:'alpha',author:'合成甲',text:'已有留言',createdAt:Date.now()}],
     settings:{language:'日本語',systemLanguage:'en',maxReplies:2,history:2,replies2:true}};
   await page.goto(origin+'/model-settings/#'+bootstrap);
@@ -199,6 +203,21 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.getByText('合成回复乙',{exact:true}).waitFor();
   assert.equal((await messages()).filter(message=>message.text===firstMessage).length,1);
   assert.equal(await page.locator('.chat-staged .bubble').count(),0);
+  assert.deepEqual((await messages()).find(message=>message.text===firstMessage).bubbleParts,['首轮','补充一行']);
+  assert.deepEqual(await page.locator('#thread .bubble.mine .bubble-text').allTextContents(),['首轮','补充一行']);
+  const chatMessages=seen[0].body.messages;
+  const worldbook=chatMessages.find(row=>row.content.startsWith('Worldbook entries\n'))?.content;
+  assert.match(worldbook??'',/匹配常驻原文/);
+  assert.match(worldbook,/匹配关键词原文/);
+  assert.doesNotMatch(worldbook,/未触发条目/);
+  const persona=JSON.parse(chatMessages.find(row=>row.content.startsWith('Persona\n')).content.slice(8));
+  assert.equal(persona.gender,'女');
+  assert.equal(persona.prompt,'角色原始提示');
+  const gap=await page.locator('#thread .bubble.mine').evaluateAll(([first,second])=>({
+    actual:second.getBoundingClientRect().top-first.getBoundingClientRect().bottom,
+    expected:parseFloat(globalThis.getComputedStyle(first.closest('.thread')).rowGap)
+  }));
+  assert.equal(gap.actual,gap.expected);
   assert.match(await page.locator('[data-bubble] + .chat-delivery-status').innerText(),/^(已读|Read)$/);
   assert.equal(await page.locator('[data-action=chatUsage]').count(),0);
   await send('次轮');
@@ -324,7 +343,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
     assert.equal(await page.locator('dialog.voice-call').count(),0);
     assert.equal(await page.locator('.voice-call [data-call-active]').isVisible(),false);
   };
-  const callShots=process.env.NELLIE_CALL_SHOTS;
+  const callShots=process.env.SNOW_PHONE_CALL_SHOTS;
   if(callShots)mkdirSync(callShots,{recursive:true});
   const callShot=async name=>{if(callShots)await page.locator('.voice-call').screenshot({
     path:join(callShots,name+'.png'),animations:'disabled'
@@ -558,9 +577,9 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   phone.setDefaultTimeout(5000);
   await phone.goto(tailnet.origin+'/model-settings/#'+tailnet.bootstrap);
   await phone.getByText('当前激活 · beta · model-beta').waitFor();
-  await phone.goto(tailnet.origin+'/nellie?maintenance=1');
+  await phone.goto(tailnet.origin+'/snow-phone?maintenance=1');
   await phone.evaluate(({key,seed})=>localStorage.setItem(key,JSON.stringify(seed)),{key,seed});
-  await phone.goto(tailnet.origin+'/nellie');
+  await phone.goto(tailnet.origin+'/snow-phone');
   await phone.locator('#dock [data-go=messages]').click();
   await phone.locator('[data-go=chat][data-role=alpha]').click();
   await phone.locator('#chatForm textarea[name=message]').fill('合成手机消息');
@@ -593,15 +612,71 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await diary.locator('button').click();
   await page.locator('[data-menu=chatInsights]').click();
   await page.locator('#chatInsights [data-current-char-schedule]').waitFor();
-  assert.deepEqual(await page.evaluate(()=>[[0,0],[4,59],[5,0],[8,0],[22,59],[23,59]]
+  assert.deepEqual(await page.evaluate(()=>[[0,0],[4,59],[5,0],[7,59],[8,0],[10,59],[11,0],[13,59],[14,0],[16,59],[17,0],[19,59],[20,0],[22,59],[23,0]]
     .map(([hour,minute])=>globalThis.sceneFixtures.currentSchedule(hour,minute))),
-  ['Fixture 00','Fixture 00','Fixture 05','Fixture 08','Fixture 20','Fixture 23 model-beta']);
+  ['Fixture 00','Fixture 00','Fixture 05','Fixture 05','Fixture 08','Fixture 08','Fixture 11','Fixture 11',
+    'Fixture 14','Fixture 14','Fixture 17','Fixture 17','Fixture 20','Fixture 20','Fixture 23 model-beta']);
   await page.locator('#chatInsights [data-open-character-diary]').click();
   await diary.getByText(/Fixture diary reflection/).waitFor();
   await diary.locator('button').click();
+  // A failed generation is recorded, never retried without bound and never marked done.
+  const failureRuns=[];
+  for(let index=0;index<4;index+=1)
+    failureRuns.push(await page.evaluate(()=>globalThis.sceneFixtures.dailyFailurePass('2035-06-05')));
+  assert.deepEqual(failureRuns.map(item=>item.calls),[1,1,1,0]);
+  assert.deepEqual(failureRuns.map(item=>item.attempts),[1,2,3,3]);
+  assert.equal(failureRuns.at(-1).done,false);
+  // Keep the automatic desktop-note planner out of this exact private-chat request count.
+  await page.evaluate(()=>globalThis.sceneFixtures.seedNotesForActivityClock());
+  const wallClock=new Date();
+  await page.clock.setFixedTime(new Date(2035,5,4,8));
+  const beforeActivity=seen.length;
+  const activityRequest=async text=>{
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+    await page.waitForFunction(text=>[...document.querySelectorAll('#chatForm textarea')].every(node=>node.value!==text),text);
+    await page.locator('[data-chat-pending]').waitFor({state:'hidden'});
+    const messages=seen.find(item=>item.body.messages.at(-1).content===text)?.body.messages;
+    assert.ok(messages,'Ordinary private chat reached the provider');
+    return JSON.parse(messages.find(message=>message.content.startsWith('Application context\n')).content.split('\n')[1]);
+  };
+  assert.equal((await activityRequest('合成当日日程查询')).characterActivity,'Fixture 08');
+  await page.clock.setFixedTime(new Date(2035,5,5,0));
+  assert.equal((await activityRequest('合成跨日查询')).characterActivity,undefined);
+  const delayedActivity=async (text,start,finish,timeEnabled=true)=>{
+    await page.clock.setFixedTime(start);
+    await page.evaluate(enabled=>globalThis.sceneFixtures.delayNextChatWeather(enabled),timeEnabled);
+    const request=page.waitForRequest(item=>item.url()===base+'/private-chat'&&item.postDataJSON()?.input?.current?.text===text);
+    const activity=activityRequest(text);
+    await page.evaluate(()=>globalThis.chatWeatherStarted);
+    await page.clock.setFixedTime(finish);
+    await page.evaluate(()=>globalThis.finishChatWeather());
+    const body=(await request).postDataJSON();
+    const context=await activity;
+    await page.evaluate(()=>globalThis.restoreChatTimePreference());
+    return [context.characterActivity,body.context.time?.localDate,body.context.time?.localTime];
+  };
+  const acrossSlot=await delayedActivity('合成异步跨八点',new Date(2035,5,4,7,59,59),new Date(2035,5,4,8));
+  const acrossMidnight=await delayedActivity('合成异步跨午夜',new Date(2035,5,4,23,59,59),new Date(2035,5,5,0));
+  assert.deepEqual([acrossSlot,acrossMidnight],[['Fixture 08','2035-06-04','08:00'],[undefined,'2035-06-05','00:00']]);
+  const timeOff=await delayedActivity('合成时间关闭跨十一点',new Date(2035,5,4,10,59,59),new Date(2035,5,4,11),false);
+  assert.deepEqual(timeOff,['Fixture 11',undefined,undefined]);
+  await page.clock.setFixedTime(new Date(2035,5,4,8));
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').click();
+  await page.locator('[data-go=chat][data-role=beta]').click();
+  assert.equal((await activityRequest('合成其他角色查询')).characterActivity,undefined);
+  assert.equal(seen.length,beforeActivity+6,JSON.stringify(seen.slice(beforeActivity).map(item=>item.body.messages.at(-1).content)));
+  await page.clock.setFixedTime(wallClock);
   await page.goto(origin);
   await page.locator('#dock [data-go=settings]').click();
   await page.locator('[data-go=behavior]').click();
+  // The retired schedule switch must be gone, and the remaining switches keep their keys.
+  assert.deepEqual(await page.locator('[data-setting^="behavior"]')
+    .evaluateAll(nodes=>nodes.map(node=>node.dataset.setting)),
+  ['behavior0','behavior1','behavior2','behavior4','behavior6','behavior7','behavior8']);
+  assert.equal(await page.locator('[data-setting="behavior3"]').count(),0);
+  assert.equal(await page.locator('[data-weather-enabled]').count(),1);
   const weatherRole=page.locator('[data-weather-role]');
   const weatherToggle=page.locator('[data-weather-enabled]');
   await weatherRole.selectOption('alpha');

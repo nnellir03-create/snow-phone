@@ -2,15 +2,17 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<title>Snow phone</title>
+<title>Snow Phone</title>
+<link rel="license" href="https://www.gnu.org/licenses/agpl-3.0.html">
+<link rel="source" href="https://github.com/nnellir03-create/snow-phone">
 <meta name="theme-color" content="#ffffff">
 <script>
-let nellieInstallPrompt=null;
+let snowPhoneInstallPrompt=null;
 window.addEventListener('beforeinstallprompt',event=>{
   event.preventDefault();
-  nellieInstallPrompt=event;
+  snowPhoneInstallPrompt=event;
 });
-window.addEventListener('appinstalled',()=>{nellieInstallPrompt=null;});
+window.addEventListener('appinstalled',()=>{snowPhoneInstallPrompt=null;});
 if(/^https?:$/.test(location.protocol)){
   const start=new URL(location.pathname,location.origin);
   const icons=[192,512].map(size=>{
@@ -29,7 +31,7 @@ if(/^https?:$/.test(location.protocol)){
   const manifest=document.createElement('link');
   manifest.rel='manifest';
   manifest.href='data:application/manifest+json,'+encodeURIComponent(JSON.stringify({
-    id:start.href,name:'Snow phone',short_name:'Snow phone',start_url:start.href,
+    id:start.href,name:'Snow Phone',short_name:'Snow Phone',start_url:start.href,
     scope:new URL('./',start).href,display:'standalone',theme_color:'#ffffff',background_color:'#ffffff',icons
   }));
   document.head.append(manifest);
@@ -49,6 +51,7 @@ if(/^https?:$/.test(location.protocol)){
   --ink-muted:#71717A;
   --accent:#18181B;
   --charcoal:#18181B;
+  --neutral-bubble:#fff;
   --pill-gray:#E7E6E3;
   --shadow-float:0 12px 22px -12px rgb(24 24 27 / .13),0 4px 10px -7px rgb(24 24 27 / .07);
   --shadow-card:0 9px 19px -11px rgb(24 24 27 / .11);
@@ -69,11 +72,11 @@ body{
   padding:20px;
 }
 button,input,textarea,select{font:inherit;color:inherit}
-@font-face{font-family:"Nellie Numerals";font-style:normal;font-weight:200 800;font-display:swap;src:url("https://fonts.gstatic.com/l/font?kit=xn7gYHE41ni1AdIRsgWjRO3tTu26U3gCb_b_&skey=c397ded15edc0853&v=v23") format("woff2");unicode-range:U+0030-003A}
-:root{--system-font:"Nellie Numerals","Noto Sans SC","Inter","Segoe UI",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
-:root[data-system-font=serif]{--system-font:"Nellie Numerals","Noto Serif SC","Songti SC",SimSun,Georgia,serif}
-:root[data-system-font=kai]{--system-font:"Nellie Numerals","LXGW WenKai TC","Kaiti SC",KaiTi,Georgia,serif}
-:root[data-system-font=manrope]{--system-font:"Nellie Numerals","Manrope","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif}
+@font-face{font-family:"Snow Phone Numerals";font-style:normal;font-weight:200 800;font-display:swap;src:url("https://fonts.gstatic.com/l/font?kit=xn7gYHE41ni1AdIRsgWjRO3tTu26U3gCb_b_&skey=c397ded15edc0853&v=v23") format("woff2");unicode-range:U+0030-003A}
+:root{--system-font:"Snow Phone Numerals","Noto Sans SC","Inter","Segoe UI",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+:root[data-system-font=serif]{--system-font:"Snow Phone Numerals","Noto Serif SC","Songti SC",SimSun,Georgia,serif}
+:root[data-system-font=kai]{--system-font:"Snow Phone Numerals","LXGW WenKai TC","Kaiti SC",KaiTi,Georgia,serif}
+:root[data-system-font=manrope]{--system-font:"Snow Phone Numerals","Manrope","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif}
 button{cursor:pointer;border:0;transition:transform .14s ease,background-color .18s ease,box-shadow .18s ease,opacity .16s ease}
 button:active:not(:disabled){transform:scale(.97)}
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -106,7 +109,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
   -webkit-backdrop-filter:blur(22px);
   box-shadow:var(--shadow-card);
 }
-.pill{border-radius:var(--radius-pill);display:inline-flex;align-items:center;gap:6px;padding:6px 14px;margin-top:8px;font-size:13px;font-weight:500;color:var(--ink-secondary);box-shadow:0 4px 14px rgba(15,23,42,0.05)}
+.pill{background:var(--neutral-bubble);border-radius:var(--radius-pill);display:inline-flex;align-items:center;gap:6px;padding:6px 14px;margin-top:8px;font-size:13px;font-weight:500;color:var(--ink-secondary);box-shadow:0 4px 14px rgba(15,23,42,0.05)}
 
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:11px}
 .glass{border-radius:var(--radius-card);padding:14px;min-width:0}
@@ -144,9 +147,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 
 .selected{background:var(--accent)!important;color:#fff!important;border-radius:var(--radius-pill)}
 .primary{background:var(--accent)!important;color:var(--accent-contrast,#fff)!important;border-radius:var(--radius-pill);padding:10px 18px;font-weight:600;box-shadow:0 4px 14px rgba(24,24,27,0.16)}
-.soft{background:var(--pill-gray);color:var(--ink);padding:8px 14px;border-radius:var(--radius-pill);font-weight:500}
-.soft:hover{background:#DDDCD8}
-.pill-btn{background:var(--pill-gray);color:var(--ink);padding:7px 14px;border-radius:var(--radius-pill);font-size:.88em;font-weight:550}
+.soft{background:var(--neutral-bubble);color:var(--ink);padding:8px 14px;border-radius:var(--radius-pill);font-weight:500}
+.soft:hover{box-shadow:inset 0 0 0 1px rgba(15,23,42,.12)}
+.pill-btn{background:var(--neutral-bubble);color:var(--ink);padding:7px 14px;border-radius:var(--radius-pill);font-size:.88em;font-weight:550}
 
 .screen{display:grid;gap:12px;margin:10px 0 12px;align-content:start}
 .screen h1,.screen h2{margin:0;color:var(--ink)}
@@ -192,7 +195,7 @@ textarea{resize:vertical}
 .search-capsule input{background:transparent!important;padding:7px 4px!important;box-shadow:none!important}
 
 .thread{display:grid;gap:10px;max-height:340px;overflow:auto;padding:4px 2px}
-.bubble{max-width:82%;padding:10px 14px;border-radius:20px 20px 20px 6px;background:var(--surface);color:var(--ink);overflow-wrap:anywhere;box-shadow:0 2px 10px rgba(15,23,42,0.05)}
+.bubble{max-width:82%;padding:10px 14px;border-radius:20px 20px 20px 6px;background:var(--neutral-bubble);color:var(--ink);overflow-wrap:anywhere;box-shadow:0 2px 10px rgba(15,23,42,0.05)}
 .mine{justify-self:end;background:var(--accent);color:#fff;border-radius:20px 20px 6px 20px;box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 22%,transparent)}
 .photo{max-width:100%;max-height:220px;border-radius:16px}
 .error{color:#DC2626;font-size:13px}
@@ -350,7 +353,7 @@ audio{width:100%}
   transition:transform .24s cubic-bezier(.22,.7,.3,1);
   pointer-events:none;
 }
-.comm-phone .dock.is-sliding::before,body[data-nellie-motion=off] .dock::before{transition:none}
+.comm-phone .dock.is-sliding::before,body[data-snow-phone-motion=off] .dock::before{transition:none}
 @media(prefers-reduced-motion:reduce){.comm-phone .dock::before{transition:none}}
 .comm-phone .dock button{
   position:relative;min-width:0;user-select:none;
@@ -388,7 +391,7 @@ audio{width:100%}
 }
 .chat-screen .thread{gap:12px;padding:9px 6px 12px}
 .chat-screen .bubble:not(.mine){
-  background:var(--surface);
+  background:var(--neutral-bubble);
   color:var(--ink);
   box-shadow:0 2px 12px rgba(15,23,42,0.06);
 }
@@ -422,7 +425,7 @@ audio{width:100%}
   padding:0!important;font-size:19px;
   display:grid;place-items:center;
 }
-.chat-screen .composer .soft.round-button{background:var(--surface-soft);color:var(--ink)}
+.chat-screen .composer .soft.round-button{background:var(--neutral-bubble);color:var(--ink)}
 
 .extras{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px 4px;padding:8px}
 .extras[hidden]{display:none}
@@ -583,7 +586,7 @@ audio{width:100%}
 .message-saved-heart.just-saved{animation:saved-heart-pop .24s ease-out}
 @keyframes saved-heart-pop{from{transform:translateY(-50%) scale(.45);opacity:0}to{transform:translateY(-50%) scale(1);opacity:1}}
 @media(prefers-reduced-motion:reduce){.message-saved-heart.just-saved{animation:none}}
-body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
+body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .voice-wave i{width:2px;border-radius:3px;background:var(--ink-muted);opacity:.6}
 .reaction-badge{display:block;width:max-content;margin:4px 0 -4px auto;background:var(--surface);color:var(--ink);border-radius:var(--radius-pill);padding:2px 8px;box-shadow:0 2px 6px rgba(15,23,42,0.10);font-size:13px}
 
@@ -730,7 +733,7 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .delivery h1,.delivery h2,.delivery h3,.delivery p{margin:0}
 .delivery h1{font-size:18px;font-weight:700}.delivery h2{font-size:15px;font-weight:650}.delivery h3{font-size:14px;font-weight:650}
 .delivery small,.delivery .muted{font-size:12px;color:var(--ink-muted)}
-.delivery button{border-radius:var(--radius-pill);background:var(--pill-gray);color:var(--ink);padding:8px 14px;font-weight:550}
+.delivery button{border-radius:var(--radius-pill);background:var(--neutral-bubble);color:var(--ink);padding:8px 14px;font-weight:550}
 .delivery .takeout-primary,.delivery .takeout-add{background:var(--charcoal);font-weight:650;color:#fff}
 .delivery button:disabled{opacity:.45;cursor:default}
 .takeout-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 2px 12px}
@@ -778,11 +781,11 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .takeout-choice .avatar{width:36px;height:36px;flex:0 0 36px}
 .takeout-choice span:last-child{overflow-wrap:anywhere}
 .takeout-empty{padding:20px 12px;text-align:center}
-.takeout-chat-card{align-self:flex-end;max-width:min(95%,310px);width:100%;border:0;border-radius:22px;background:var(--surface);color:var(--ink);padding:14px;box-shadow:var(--shadow-card)}
+.takeout-chat-card{align-self:flex-end;max-width:min(95%,310px);width:100%;border:0;border-radius:22px;background:var(--neutral-bubble);color:var(--ink);padding:14px;box-shadow:var(--shadow-card)}
 .takeout-chat-card p{margin:4px 0;overflow-wrap:anywhere}
 .takeout-chat-card small{color:var(--ink-muted)}
 .takeout-chat-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.takeout-chat-actions button{background:var(--pill-gray);color:var(--ink);border:0;border-radius:var(--radius-pill);padding:6px 12px;font-size:12.5px;font-weight:550}
+.takeout-chat-actions button{background:var(--neutral-bubble);color:var(--ink);border:0;border-radius:var(--radius-pill);padding:6px 12px;font-size:12.5px;font-weight:550}
 .takeout-chat-actions button[data-delivery-decision="paid"]{background:var(--accent);color:#fff}
 .takeout-status{font-weight:650;color:var(--accent)}
 .delivery .takeout-tabs{
@@ -805,7 +808,7 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .takeout-history .takeout-panel{margin:0}
 .takeout-history .takeout-total{align-items:flex-start}
 .takeout-review{margin-top:9px;padding:10px 12px;border-radius:16px;background:var(--surface-soft);overflow-wrap:anywhere}
-.takeout-history button{margin-top:8px;background:var(--pill-gray)}
+.takeout-history button{margin-top:8px;background:var(--neutral-bubble)}
 .takeout-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
 .takeout-stats div{padding:12px;border-radius:20px;background:var(--surface);box-shadow:var(--shadow-card)}
 .takeout-stats strong{font-size:18px;display:block;overflow-wrap:anywhere}
@@ -818,7 +821,7 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .inspect h1,.inspect h2,.inspect h3,.inspect p{margin:0;overflow-wrap:anywhere}
 .inspect h1{font-size:18px;font-weight:700}.inspect h2{font-size:15px;font-weight:650}.inspect h3{font-size:14px}
 .inspect small{color:var(--muted);font-size:12px}
-.inspect button,.inspect-link{padding:8px 14px;border-radius:var(--radius-pill);background:var(--pill-gray);color:var(--ink);text-decoration:none;font-weight:550}
+.inspect button,.inspect-link{padding:8px 14px;border-radius:var(--radius-pill);background:var(--neutral-bubble);color:var(--ink);text-decoration:none;font-weight:550}
 .inspect button:disabled{opacity:.5;cursor:default}
 .inspect .inspect-primary{background:var(--charcoal);color:#fff}
 .inspect-head{
@@ -907,7 +910,7 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .inspect-chat-entry:hover{background:var(--surface-soft)!important}
 .inspect-chat-entry span:last-child{min-width:0;overflow-wrap:anywhere}
 .inspect-chat-shell .inspect-conversation{display:grid;gap:10px;padding:14px;min-height:270px;background:linear-gradient(180deg,#F3F6FB 0%,#FFFFFF 100%)}
-.inspect-chat-shell .inspect-conversation p{margin:0;max-width:85%;justify-self:start;background:var(--surface);color:var(--ink);border-radius:20px 20px 20px 6px;padding:10px 14px;box-shadow:0 2px 10px rgba(15,23,42,0.05)}
+.inspect-chat-shell .inspect-conversation p{margin:0;max-width:85%;justify-self:start;background:var(--neutral-bubble);color:var(--ink);border-radius:20px 20px 20px 6px;padding:10px 14px;box-shadow:0 2px 10px rgba(15,23,42,0.05)}
 .inspect-chat-shell .inspect-conversation p.outgoing{justify-self:end;background:var(--accent);color:#fff;border-radius:20px 20px 6px 20px}
 .inspect-chat-empty{padding:14px}
 
@@ -959,7 +962,7 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .music-page [data-music-like][aria-busy=true]{opacity:.65;cursor:progress}
 @keyframes music-like-wait{50%{transform:scale(.78);opacity:.45}}
 @media(prefers-reduced-motion:no-preference){
-  body:not([data-nellie-motion=off]) [data-music-like][aria-busy=true] .ui-icon{animation:music-like-wait .8s ease-in-out infinite}
+  body:not([data-snow-phone-motion=off]) [data-music-like][aria-busy=true] .ui-icon{animation:music-like-wait .8s ease-in-out infinite}
 }
 .music-times{display:flex;justify-content:space-between;color:var(--ink-secondary);font-variant-numeric:tabular-nums;font-size:.82rem}
 .music-hero>#musicStatus:empty{display:none}
@@ -984,14 +987,14 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
   padding:10px 0 0;
 }
 .music-comment-sheet .sheet-handle{background:#d4d4d4;margin-bottom:8px}
-.music-comment-sheet .sheet-close{background:var(--surface-soft);color:var(--ink)}
+.music-comment-sheet .sheet-close{background:var(--neutral-bubble);color:var(--ink)}
 .music-comment-sheet[open]{display:flex;flex-direction:column}
 .music-comment-head{flex:none;padding:0 18px 10px}
 .music-comment-head h2{margin:0;font-size:17px;color:var(--ink)}
 .music-comment-head form{margin:0}
 .music-comment-scroll{min-height:0;padding:4px 18px 18px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .music-comment-scroll small{color:var(--ink-secondary)}
-.music-library-sheet .soft,.music-track-sheet .soft,.music-comment-sheet .soft{background:var(--surface-soft);color:var(--ink)}
+.music-library-sheet .soft,.music-track-sheet .soft,.music-comment-sheet .soft{background:var(--neutral-bubble);color:var(--ink)}
 .music-library-sheet input{background:var(--surface-soft)!important;color:var(--ink)!important}
 .music-library-sheet summary{cursor:pointer;padding:8px 0}
 .music-track-sheet [aria-current=true]{background:color-mix(in srgb,var(--accent) 35%,transparent)}
@@ -1066,7 +1069,7 @@ body[data-nellie-motion=off] .message-saved-heart.just-saved{animation:none}
 .shop-primary:disabled{opacity:.45}
 .shop-tools,.shop-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .shop-tools{margin:10px 0 4px}
-.shop-tools button,.shop-qty button{border-radius:var(--radius-pill);padding:8px 14px;background:var(--pill-gray);color:var(--ink);font-weight:550}
+.shop-tools button,.shop-qty button{border-radius:var(--radius-pill);padding:8px 14px;background:var(--neutral-bubble);color:var(--ink);font-weight:550}
 .shop-note{margin:6px 0;font-size:13px;color:var(--accent)}
 .shop-note:empty{display:none}
 .shop-cart-row{position:relative;overflow:hidden;background:#EF4444;border-radius:20px;margin-bottom:10px;touch-action:pan-y;box-shadow:var(--shadow-card)}
@@ -1142,7 +1145,7 @@ body>.desktop-icon-editor{
 .chat-gifts button{display:grid;justify-items:center;gap:5px;padding:6px;background:var(--surface);color:var(--ink);border-radius:14px;overflow-wrap:anywhere}
 .chat-gift-media{display:grid;place-items:center;width:54px;height:54px;background:var(--surface-soft);border-radius:10px;overflow:hidden}
 .chat-gift-media img{width:100%;height:100%;object-fit:cover}
-.chat-screen .bubble.mine.chat-gift-card{display:flex;align-items:center;gap:10px;background:var(--surface);color:var(--ink)}
+.chat-screen .bubble.mine.chat-gift-card{display:flex;align-items:center;gap:10px;background:var(--neutral-bubble);color:var(--ink)}
 .chat-gift-card small{display:block;color:var(--ink-secondary)}
 .chat-screen .thread .bubble{max-width:min(82%,34rem)}
 .chat-screen .extra-status:not(:empty){max-height:30dvh;overflow:auto}
@@ -1174,7 +1177,7 @@ body>.desktop-icon-editor{
 .chat-virtual-location-field output{color:var(--ink-secondary);font-variant-numeric:tabular-nums}
 .chat-virtual-location .primary{width:100%;border-radius:13px}
 .chat-virtual-location .primary:disabled{opacity:.45}
-.chat-screen .bubble.mine.virtual-location-card{background:var(--surface);color:var(--ink);overflow-wrap:anywhere}
+.chat-screen .bubble.mine.virtual-location-card{background:var(--neutral-bubble);color:var(--ink);overflow-wrap:anywhere}
 .chat-location-manual form{display:grid;gap:8px;margin-top:8px}
 .chat-location-manual [role=status]:empty{display:none}
 .chat-screen .composer .chat-send{
@@ -1185,17 +1188,17 @@ body>.desktop-icon-editor{
 @keyframes desktop-app-open{from{opacity:.48;transform:scale(.84);border-radius:24px}to{opacity:1;transform:none}}
 @keyframes disclosure-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 #view.app-opening{transform-origin:var(--app-origin-x,50%) var(--app-origin-y,50%);animation:desktop-app-open .31s cubic-bezier(.2,.8,.25,1) both}
-body:not([data-nellie-motion=off]) :is(.extras,.overflow-menu):not([hidden]){animation:disclosure-reveal .23s ease both}
+body:not([data-snow-phone-motion=off]) :is(.extras,.overflow-menu):not([hidden]){animation:disclosure-reveal .23s ease both}
 @supports (interpolate-size:allow-keywords){
   details{interpolate-size:allow-keywords}
   details::details-content{block-size:0;opacity:0;overflow:clip;transition:block-size .25s ease,opacity .2s ease,content-visibility .25s allow-discrete}
   details[open]::details-content{block-size:auto;opacity:1}
 }
 @supports not (interpolate-size:allow-keywords){
-  body:not([data-nellie-motion=off]) details[open]>:not(summary){animation:disclosure-reveal .23s ease both}
+  body:not([data-snow-phone-motion=off]) details[open]>:not(summary){animation:disclosure-reveal .23s ease both}
 }
-body[data-nellie-motion=off] details::details-content{transition:none}
-body[data-nellie-motion=off] :is(#view.app-opening,.extras,.overflow-menu){animation:none}
+body[data-snow-phone-motion=off] details::details-content{transition:none}
+body[data-snow-phone-motion=off] :is(#view.app-opening,.extras,.overflow-menu){animation:none}
 .phone>#view.desktop-view{overflow-x:hidden;overflow-y:auto;display:flex;flex-direction:column;gap:16px;margin-bottom:8px;padding-bottom:12px;touch-action:pan-y}
 .desktop-view .clock{flex:none;margin:0;padding:18px 0 6px}
 .desktop-view .clock strong{font-size:clamp(64px,12dvh,104px);line-height:1;letter-spacing:-.048em;font-variant-numeric:proportional-nums}
@@ -1206,7 +1209,7 @@ body[data-nellie-motion=off] :is(#view.app-opening,.extras,.overflow-menu){anima
   box-shadow:0 2px 5px -2px rgb(24 24 27 / .09),0 9px 20px -10px rgb(24 24 27 / .14);
   transition:box-shadow .24s ease,background-color .24s ease
 }
-body[data-nellie-motion=off] .desktop-cards .card{transition:none}
+body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 @media(prefers-reduced-motion:reduce){.desktop-cards .card{transition:none}}
 .desktop-cards .card>.row:first-child{align-items:start}
 .desktop-card-content{display:grid;align-content:center;min-width:0;text-align:start}
@@ -1249,6 +1252,7 @@ body[data-nellie-motion=off] .desktop-cards .card{transition:none}
 .our-days .avatar{width:46px;height:46px;border-radius:50%;object-fit:cover}
 .our-days-count{display:grid;line-height:1.15}
 .our-days-count strong{font-size:1.7rem;color:var(--accent);font-variant-numeric:tabular-nums}
+.our-days-empty{min-height:68px;place-items:center;color:var(--ink-secondary)}
 .our-days-count small{color:var(--ink-secondary)}
 .desktop-application-space{display:flex;flex:none;flex-direction:column;gap:10px;touch-action:pan-y}
 .desktop-application-space .apps{margin:0;gap:12px 8px;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(68px,auto)}
@@ -1298,7 +1302,7 @@ body[data-nellie-motion=off] .desktop-cards .card{transition:none}
 .desktop-slide-next{--desktop-slide-offset:26%}
 .desktop-slide-previous{--desktop-slide-offset:-26%}
 @media(prefers-reduced-motion:no-preference){
-  body:not([data-nellie-motion=off]) .desktop-view:is(.desktop-slide-next,.desktop-slide-previous)>*{
+  body:not([data-snow-phone-motion=off]) .desktop-view:is(.desktop-slide-next,.desktop-slide-previous)>*{
     animation:desktop-page-slide .29s cubic-bezier(.22,.72,.25,1);
   }
 }
@@ -1498,7 +1502,7 @@ body>.notes-editor,body .saved-collection{
 .saved-flip-inner .saved-back{transform:rotateY(180deg);border-radius:17px;background:#f6f6f7}
 .saved-flip[aria-pressed=true] .saved-flip-inner{transform:rotateY(180deg)}
 @media(prefers-reduced-motion:reduce){.saved-flip-inner{transition:none}}
-body[data-nellie-motion=off] .saved-flip-inner{transition:none}
+body[data-snow-phone-motion=off] .saved-flip-inner{transition:none}
 .saved-carousel{touch-action:pan-y pinch-zoom;min-width:0}
 .saved-carousel [data-saved-slide][hidden]{display:none}
 .saved-carousel-nav{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -1577,7 +1581,7 @@ input[type=range]::-moz-range-thumb{width:17px;height:17px;border:0;border-radiu
 .forum-author{font-weight:700}
 .forum-post-text{display:block;width:100%;margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .forum-post-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:3px}
-.forum-post-actions button,.forum-chip{min-height:42px;padding:5px 11px;border-radius:999px;background:var(--surface-soft);color:var(--ink-secondary)}
+.forum-post-actions button,.forum-chip{min-height:42px;padding:5px 11px;border-radius:999px;background:var(--neutral-bubble);color:var(--ink-secondary)}
 .forum-post-actions button.forum-selected{color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,var(--surface))}
 .forum-post-actions button span{font-size:1.2em}
 .forum-reposted{display:block;margin:0 0 6px 51px}
@@ -1764,8 +1768,8 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .worldbook-choice::after{content:"✓";font-size:.9em;line-height:1;opacity:0}
 .worldbook-choice:has(input:checked)::after{opacity:1}
 @media(prefers-reduced-motion:no-preference){
-  body:not([data-nellie-motion=off]) .worldbook-choice{transition:background-color .18s,border-color .18s,color .18s}
-  body:not([data-nellie-motion=off]) .worldbook-choice:has(input:checked)::after{animation:menu-in .18s ease-out}
+  body:not([data-snow-phone-motion=off]) .worldbook-choice{transition:background-color .18s,border-color .18s,color .18s}
+  body:not([data-snow-phone-motion=off]) .worldbook-choice:has(input:checked)::after{animation:menu-in .18s ease-out}
 }
 .worldbook-choice:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .worldbook-choice .avatar{width:28px;height:28px}
@@ -1776,7 +1780,7 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .worldbook-toggle::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff}
 .worldbook-toggle:checked{background:var(--accent)}
 .worldbook-toggle:checked::after{transform:translateX(18px)}
-@media(prefers-reduced-motion:no-preference){body:not([data-nellie-motion=off]) .worldbook-toggle::after{transition:transform .2s ease}}
+@media(prefers-reduced-motion:no-preference){body:not([data-snow-phone-motion=off]) .worldbook-toggle::after{transition:transform .2s ease}}
 .book-shelf{display:grid;gap:12px;padding:4px}
 .book-shelf-list{display:grid;gap:12px}
 .book-shelf-tabs{position:relative;isolation:isolate;display:grid;grid-template-columns:1fr 1fr;padding:3px;background:#fff;border-radius:999px;box-shadow:var(--shadow-card)}
@@ -1828,7 +1832,7 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .select-float .select-float-option:focus-visible{outline-offset:-3px}
 .select-float .select-float-option:disabled{opacity:.48;cursor:default}
 @media(prefers-reduced-motion:no-preference){
-  body:not([data-nellie-motion=off]) .select-float:popover-open{animation:menu-in .15s ease-out}
+  body:not([data-snow-phone-motion=off]) .select-float:popover-open{animation:menu-in .15s ease-out}
 }
 .book-reader-progress{flex:1;min-width:90px;margin:0}
 .book-pages{position:relative;flex:1;min-height:0;overflow:hidden;border-radius:14px;background:var(--book-paper,#fff);color:var(--book-ink,#18181b);touch-action:pan-y}
@@ -1844,7 +1848,7 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .book-chat p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .book-chat .book-chat-hint{font-size:.95em;opacity:.75;margin:6px 0 10px}
 @media(prefers-reduced-motion:no-preference){
-  body:not([data-nellie-motion=off]) .book-chat:not([hidden]){animation:book-chat-enter .22s ease-out both}
+  body:not([data-snow-phone-motion=off]) .book-chat:not([hidden]){animation:book-chat-enter .22s ease-out both}
 }
 @keyframes book-chat-enter{from{opacity:0;transform:translateY(-7px)}to{opacity:1;transform:translateY(0)}}
 .book-discussion{display:grid;gap:6px;max-height:20dvh;overflow:auto;overscroll-behavior:contain}
@@ -1926,6 +1930,44 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .call-setting-row output{font-variant-numeric:tabular-nums;white-space:nowrap}
 @media(max-width:480px){.voice-call{width:100%;height:100dvh;border-radius:0}}
 @media(prefers-reduced-motion:reduce){.call-settings-panel{animation:none}}
+.memory-ui{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere;color:var(--ink);font-size:var(--font-size)}
+.memory-ui button,.memory-ui input,.memory-ui select,.memory-ui textarea{font:inherit;color:inherit}
+.memory-ui button{font-weight:550}
+.memory-ui .primary,.memory-ui [aria-pressed=true]{background:var(--accent);color:var(--accent-contrast,#fff)}
+.memory-ui .mem-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:12px 0;text-align:left}
+.memory-ui .mem-row+.mem-row{border-top:1px solid var(--pill-gray)}
+.memory-ui .mem-row select{width:auto;max-width:55%}
+.memory-ui .mem-row input[type=number]{width:42%}
+.memory-ui .mem-row input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:44px;height:26px;padding:3px;border:0;border-radius:99px;background:var(--pill-gray)}
+.memory-ui input[type=checkbox]:checked{background:var(--accent)}
+.memory-ui input[type=checkbox]::before{content:"";display:block;width:20px;height:20px;border-radius:50%;background:white;box-shadow:var(--shadow-card)}
+.memory-ui input[type=checkbox]:checked::before{margin-left:auto}
+.memory-ui .mem-card{display:grid;text-align:left;gap:8px;white-space:pre-wrap}
+.memory-ui .mem-card strong{font-size:1.09em}
+.memory-ui small{color:var(--ink-secondary);font-size:.83em;display:block;font-weight:400}
+.memory-ui .mem-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));text-align:center;margin-top:14px}
+.memory-ui .mem-stats>*+*{border-left:1px solid var(--pill-gray)}
+.memory-ui .mem-stats button,.memory-ui button.mem-row{background:transparent}
+.memory-ui .mem-stats>*{display:grid;align-content:start;justify-items:center;padding:0;min-width:0;line-height:1.35}
+.memory-ui .mem-card span{font-weight:400}
+.memory-ui .mem-card,.memory-ui .glass,.memory-ui .search-capsule{border-color:color-mix(in srgb,var(--ink) 6%,transparent)}
+.memory-ui .mem-stats b{font-size:1.3em}
+.memory-ui .mem-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.memory-ui .mem-grid button{display:grid;place-items:center;align-content:center;text-align:center;gap:8px}
+.memory-ui .ui-icon{width:1.35em;height:1.35em;vertical-align:middle}
+.memory-ui .mem-filters{display:flex;overflow:auto;gap:6px;scrollbar-width:none}
+.memory-ui .mem-filters button{flex:1 0 auto;text-align:center;line-height:1.4;white-space:nowrap;font-size:.9em}
+.memory-ui .mem-filters button[aria-pressed=false]{box-shadow:inset 0 0 0 1px rgba(15,23,42,.09)}
+.memory-ui .mem-stack{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.memory-ui footer,.memory-ui [role=status]{text-align:center;color:var(--ink-secondary);font-size:.85em;padding:8px}
+.memory-ui textarea{min-height:9em}
+.memory-ui .mem-danger{color:#b42318}
+.memory-ui button:disabled{opacity:.6}
+.memory-ui .mem-person{display:flex;align-items:center;gap:14px}
+.memory-ui .mem-person .avatar{width:64px;height:64px}
+.memory-ui .mem-person strong{font-size:1.3em}
+.memory-ui .mem-summary{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+
 </style>
 <main class="phone">
 <div id="view"></div>
@@ -2630,11 +2672,15 @@ function chatExtras(){
 const colors=[['炭黑','#18181B'],['钴蓝','#2255F1'],['靛紫','#5856D6'],['森绿','#2E8B57'],['珊瑚','#E1495E']];
 const optionGroups={
   replies:['热梗辅助','拟真的短讯对话','RP 拆气泡'],
-  behavior:['唤起回忆','主动写入回忆','时间感知','自动生成角色日程','允许发起 App 功能','天气功能','自主换头像','分享歌曲热评','AI 表情回应']
+  // Keys stay stable per switch; the retired schedule switch (behavior3) is intentionally absent
+  // so existing saves keep their stored values for the remaining switches.
+  behavior:[['behavior0','唤起回忆'],['behavior1','主动写入回忆'],['behavior2','时间感知'],
+    ['behavior4','允许发起 App 功能'],['behavior5','天气功能'],['behavior6','自主换头像'],
+    ['behavior7','分享歌曲热评'],['behavior8','AI 表情回应']]
 };
 const view=document.querySelector('#view'), dock=document.querySelector('#dock');
 const esc=(s='')=>String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const pic=(s)=>/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(s || '') ? esc(s) : '';
+const pic=(s)=>legacyStore.readBook&&/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(s)?modelClient().libraryStore({source:'sqlite'}).mediaUrl(s.slice(s.indexOf(':')+1)):/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(s || '') ? esc(s) : '';
 const role=()=>state.roles.find(r=>r.id===roleId);
 const name=r=>r?.remark || r?.nickname || r?.name || 'Char';
 const avatar=r=>pic(r?.avatar) ? '<img class="avatar" alt="" src="'+pic(r.avatar)+'">' : '<span class="avatar" aria-hidden="true">✿</span>';
@@ -2649,8 +2695,11 @@ const menuKey=(id,label)=>'<button type="button" class="soft icon-key heading-en
 const roleMenu=()=>'<div id="roleMenu" class="glass overflow-menu" hidden>'+button('Char 角色设定','editRole')+button('语音配置','roleVoice')+'<button type="button" class="soft" data-action="exportRole">导出角色</button></div>';
 const messages=id=>state.messages.filter(m=>m.role===id&&
   (!m.shopOrderId||!isSelfShopOrder(state.shopping?.orders?.find(order=>order.id===m.shopOrderId))));
+function eligibleChatContext(item){
+  return item.author!=='system'&&!item.revoked&&!(globalThis.SnowPhoneModelClient?.memoryEnabled&&legacyStore.isHistoryOnly?.(item.role??roleId,item.id));
+}
 function modelConversation(id){
-  return [...messages(id),...(state.callHistory||[]).filter(call=>call.role===id).flatMap(call=>call.turns)]
+  return [...messages(id),...(state.callHistory||[]).filter(call=>call.role===id).flatMap(call=>call.turns)].filter(eligibleChatContext)
     .sort((first,second)=>(first.createdAt||0)-(second.createdAt||0));
 }
 async function archiveModelOutput(feature,kind,output,requestId){
@@ -2734,17 +2783,27 @@ function localizeUI(root){
   const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
   while(walker.nextNode())localizeTextNode(walker.currentNode);
 }
-async function save(){
+async function save(avatarUpdate){
   outstandingSaves++;
   try {
-    const raw=JSON.stringify(state);
-    await legacyStore.withSaveLock(()=>{
-      saveVersion=legacyStore.commitRaw(raw,saveVersion);
+    legacyStore.prepare?.(state);
+    const raw=avatarUpdate?undefined:JSON.stringify(state);
+    await legacyStore.withSaveLock(async()=>{
+      if(!avatarUpdate){saveVersion=await legacyStore.commitRaw(raw,saveVersion);return;}
+      const {char,image,guard,verifySession}=avatarUpdate;
+      guard();
+      await verifySession();
+      guard();
+      if(outstandingSaves!==1||pendingStateSave)throw Error('avatar_save_conflict');
+      const roles=state.roles.map(role=>role===char?{...role,avatar:image}:role);
+      saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,roles}),saveVersion);
+      char.avatar=image;
     });
     lastSaveFailure='';
     pendingStateSave=false;
     return true;
   }catch(error){
+    if(avatarUpdate)return false;
     pendingStateSave=true;
     reportSaveFailure(error);
     return false;
@@ -2770,15 +2829,26 @@ function tick(){
 }
 
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+// Time awareness (behavior2). Every field comes from one Date sample so the date, clock,
+// weekday and offset cannot disagree across midnight or a DST boundary.
+const localWeekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+function sampleLocalTime(now=new Date()){
+  const pad=value=>String(value).padStart(2,'0');
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return {localDate:localDay(now),localTime:pad(now.getHours())+':'+pad(now.getMinutes()),
+    weekday:localWeekdays[now.getDay()],timeZone:typeof zone==='string'&&zone?zone:undefined,
+    utcOffsetMinutes:-now.getTimezoneOffset(),capturedAt:now.toISOString()};
+}
 const walletOpening=1100000,walletSalary=600000;
 const walletMonth=date=>date.getFullYear()*12+date.getMonth();
 let walletSalaryPending=false,walletSalaryRetry=0,walletCategory='expense';
 function settleWallet(now=new Date()){
-  if(!state.wallet){
-    state.wallet={nextSalaryMonth:walletMonth(now)+(now.getDate()>5?1:0),
-      ledger:[{id:'opening',kind:'opening',cents:walletOpening,createdAt:now.getTime()}]};
-  }
-  const wallet=state.wallet;
+  state.wallet=settleWalletRecord(state.wallet,now);
+  return state.wallet;
+}
+function settleWalletRecord(wallet,now){
+  wallet??={nextSalaryMonth:walletMonth(now)+(now.getDate()>5?1:0),
+    ledger:[{id:'opening',kind:'opening',cents:walletOpening,createdAt:now.getTime()}]};
   const due=walletMonth(now)-(now.getDate()<5?1:0);
   const paid=new Set(wallet.ledger.map(entry=>entry.id));
   while(wallet.nextSalaryMonth<=due){
@@ -2808,7 +2878,7 @@ function runWalletTask(task){
     return task();
   };
   try{
-    return (navigator.locks?navigator.locks.request('nellie-wallet',run):Promise.resolve(run()))
+    return (navigator.locks?navigator.locks.request('snow-phone-wallet',run):Promise.resolve(run()))
       .catch(error=>{console.error('Wallet operation failed',error);alert(systemText('钱包暂时无法更新。'));});
   }catch(error){
     console.error('Wallet operation failed',error);alert(systemText('钱包暂时无法更新。'));
@@ -2878,14 +2948,16 @@ function calendarOccurrence(event,month){
   const date=month+event.date.slice(7);
   return localDay(new Date(date+'T12:00:00'))===date?{...event,date}:null;
 }
-function calendarEntries(month=visibleMonth){
-  const entries=[...(state.events||[])];
-  entries.push(...entries.map(event=>calendarOccurrence(event,month)).filter(Boolean));
-  if(state.date){
+function calendarMonthEvents(events,month){
+  return [...events,...events.map(event=>calendarOccurrence(event,month)).filter(Boolean)];
+}
+function calendarEntries(month=visibleMonth,source=state){
+  const entries=calendarMonthEvents(source.events||[],month);
+  if(source.date){
     // Show the shared anniversary on its original date and annually thereafter.
     for(let year=+month.slice(0,4)-1;year<=+month.slice(0,4)+1;year++){
-      const date=year+state.date.slice(4);
-      if(date>=state.date&&localDay(new Date(date+'T12:00:00'))===date)entries.push({id:'anniversary',date,title:'纪念日',time:''});
+      const date=year+source.date.slice(4);
+      if(date>=source.date&&localDay(new Date(date+'T12:00:00'))===date)entries.push({id:'anniversary',date,title:'纪念日',time:''});
     }
   }
   return entries.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
@@ -3076,6 +3148,10 @@ for(const event of ['pointerdown','keydown']){
 function habitRecord(day=localDay()){
   return state.habitCheckins?.[day]||{};
 }
+function habitChatContext(values=habitRecord()){
+  const entries=Object.entries(habitModelFields).filter(([key])=>Number.isFinite(values[key])).map(([key,label])=>[label,values[key]]);
+  return entries.length?JSON.stringify(Object.fromEntries(entries)):undefined;
+}
 function habitRingPng(widget,value){
   const progress=Math.min(1,value/widget.goal);
   const cached=habitRingCache.get(widget);
@@ -3175,7 +3251,7 @@ async function flushHabitWakeup(now=Date.now()){
 function openHabitSteps(){
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog habit-steps-sheet';
-  const sample=location.origin+location.pathname+'#nellie-steps=1234&date='+localDay();
+  const sample=location.origin+location.pathname+'#snow-phone-steps=1234&date='+localDay();
   dialog.innerHTML='<form><h2>今日步数</h2><label class="line">步数<input name="steps" type="number" inputmode="numeric" min="0" max="999999" step="1" required value="'+
     (habitRecord()['habit-steps']??'')+'"></label>'+
     '<details><summary>快捷指令导入格式</summary><p>用今天的日期和步数替换链接里的示例，再用本浏览器打开。</p><p style="overflow-wrap:anywhere">'+esc(sample)+'</p></details>'+
@@ -3195,24 +3271,44 @@ function openHabitSteps(){
 }
 function importHabitSteps(){
   const values=new URLSearchParams(location.hash.slice(1));
-  const count=values.get('nellie-steps');
+  const count=values.get('snow-phone-steps')??values.get('nellie-steps');
   if(count===null)return false;
   if(values.get('date')!==localDay()||!/^\d{1,6}$/.test(count))return false;
   history.replaceState(history.state,'',location.pathname+location.search);
   return recordHabit('habit-steps',Number(count));
 }
+function recentDialogue(text){
+  const lines=text.trim().split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+  const quoted=text.match(/「[^「」]+」|『[^『』]+』|“[^“”]+”|"[^"\n]+"/gu)?.at(-1);
+  const line=quoted?quoted.slice(1,-1).trim():lines.at(-1);
+  if(!line)return '';
+  const sentence=Array.from(new Intl.Segmenter('zh',{granularity:'sentence'}).segment(line)).at(-1).segment.trim();
+  return quoted?quoted[0]+sentence+quoted.at(-1):sentence;
+}
+function activePartner(){
+  const id=state.togetherRoleId;
+  return id&&state.couples?.[id]?.acceptedAt?state.roles.find(char=>char.id===id):undefined;
+}
+function daysTogether(){
+  return state.date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(state.date))/86400000)):0;
+}
 function home(){
   habitDisplayDay=localDay();
-  const latest=state.messages.at(-1), recent=state.roles.find(r=>r.id===latest?.role);
-  const char=desktopChar(), user=state.user||{name:'User'};
+  const roles=new Map(state.roles.map(r=>[r.id,r]));
+  let latest;
+  for(const message of state.messages){
+    if(message.author!=='char'||!roles.has(message.role)||typeof message.text!=='string'||!message.text.trim())continue;
+    if(message.kind&&!['text','voiceMessage'].includes(message.kind))continue;
+    if(!latest||(message.createdAt||0)>=(latest.createdAt||0))latest=message;
+  }
+  const recent=roles.get(latest?.role), preview=latest?recentDialogue(latest.text):'';
+  const char=activePartner(), user=state.user||{name:'User'};
   const userName=user.name||user.nickname||'User';
-  const date=state.date||'';
-  const days=date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(date))/86400000)):null;
   const cards={
-    ourDays:['Our Days','情侣空间','<div class="our-days"><div class="our-days-person">'+avatar(char)+'<b>'+esc(name(char))+'</b></div>'+
-      '<div class="our-days-count"><strong>'+esc(Number.isFinite(days)?days:'—')+'</strong><small>相伴天数</small></div>'+
-      '<div class="our-days-person">'+avatar(user)+'<b>'+esc(userName)+'</b></div></div>'],
-    recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?avatar(recent):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(latest?.text||(latest?.photo?'发来一张图片':'打开通讯开始聊天'))+'</p></div>',recent],
+    ourDays:['Our Days','情侣空间',char?'<div class="our-days"><div class="our-days-person">'+avatar(char)+'<b>'+esc(name(char))+'</b></div>'+
+      '<div class="our-days-count"><strong>'+esc(daysTogether())+'</strong><small>相伴天数</small></div>'+
+      '<div class="our-days-person">'+avatar(user)+'<b>'+esc(userName)+'</b></div></div>':'<div class="our-days-count our-days-empty" data-keep-language>Not yet</div>'],
+    recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?avatar(recent):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
     board:['留言板',null,desktopNotePreview()]
   };
   const slots=orderedApps(),count=desktopPageCount(slots);
@@ -3286,7 +3382,7 @@ async function refreshPlannedDesktopNote(now){
     if(preview)preview.outerHTML=desktopNotePreview();
   };
   try{
-    if(navigator.locks)await navigator.locks.request('nellie-desktop-note:'+day,update);
+    if(navigator.locks)await navigator.locks.request('snow-phone-desktop-note:'+day,update);
     else await update();
   }catch(error){desktopPlanRetryAt=now+60000;desktopBoardStatus=textRequestFailure(error);if(page==='desktopBoard')render();}
   finally{desktopPlanBusy=false;}
@@ -3297,7 +3393,7 @@ async function createDesktopNote(automatic=false){
   desktopBoardBusy=true;desktopBoardStatus='';
   if(!automatic)render();
   try{
-    const history=messages(char.id).filter(entry=>typeof entry.text==='string'&&entry.text.trim()).slice(-8)
+    const history=messages(char.id).filter(eligibleChatContext).filter(entry=>typeof entry.text==='string'&&entry.text.trim()).slice(-8)
       .map(entry=>({role:entry.author==='user'?'user':'assistant',text:entry.text.slice(0,400)}));
     const content=await requestGlobalText('desktop-note',{
       current:{text:'Write a desktop note.'},history,
@@ -3392,12 +3488,15 @@ function parseCharacterSchedule(text){
   });
   if(activities.every(Boolean))return activities;
 }
-function currentCharacterSchedule(char,now=new Date()){
+function readCharacterActivity(char,now){
   const schedule=char.chatDaily?.schedule;
-  if(schedule?.day!==localDay(now))return '暂无';
+  if(schedule?.day!==localDay(now)||typeof schedule.text!=='string')return;
   const activities=parseCharacterSchedule(schedule.text);
   const index=characterScheduleHours.findLastIndex(hour=>hour<=now.getHours());
-  return activities?.[index]||'暂无';
+  return activities?.[index];
+}
+function currentCharacterSchedule(char,now=new Date()){
+  return readCharacterActivity(char,now)||'暂无';
 }
 function chatInsights(){
   const r=role(), updates=r.chatInsights||{},daily=r.chatDaily||{};
@@ -3406,18 +3505,39 @@ function chatInsights(){
     ['怎么看你',updates.perspective||'暂无'],
     ['心愿',updates.wish||'暂无']
   ];
-  const entry=daily.diaries?.at(-1);
+  const entry=daily.diaries?.slice().sort((a,b)=>diaryTime(a)-diaryTime(b)).at(-1);
   return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p data-keep-language>'+esc(text)+'</p></div>').join('')+
     '<div class="insight"><b>日程</b><p data-current-char-schedule data-keep-language>'+esc(currentCharacterSchedule(r))+'</p></div>'+
+    '<button type="button" class="insight diary-menu" data-mem="memory"><b>'+(systemLocale()==='en'?'Memory':'记忆中心')+'</b></button>'+
     '<button type="button" class="insight diary-menu" data-open-character-diary="'+esc(entry?.day||'')+'"><b>日记</b><p>'+esc(entry?.day||'暂无角色日记。')+'</p></button></section>';
 }
+function showChatSource(source){
+    // Session links retain the original object, even when legacy IDs collide.
+    const index=state.messages.indexOf(source);
+    if(index<0){alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
+    go('chat',source.role);
+    const bubble=view.querySelector('[data-bubble="'+index+'"]');
+    if(bubble){bubble.classList.add('source-flash');bubble.scrollIntoView({block:'nearest'});}
+}
+function diaryTime(entry){
+  // Backfilled diaries belong at the end of their recorded day.
+  const end=Date.parse(entry.day+'T23:59:59.999+08:00');
+  return Array.isArray(entry.periods)&&Number.isFinite(end)?Math.min(end,entry.createdAt):entry.createdAt;
+}
 function chatTimeline(id){
-  const entries=(role().chatDaily?.diaries||[]).slice();
+  const entries=(role().chatDaily?.diaries||[]).slice().sort((a,b)=>diaryTime(a)-diaryTime(b));
   const notice=entry=>'<button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">对方更新了日记</button>';
-  let index=0;
-  return messages(id).map(message=>{
+  const chat=messages(id);
+  let index=0,earlier='';
+  while(index<entries.length&&diaryTime(entries[index])<chat[0]?.createdAt)index++;
+  if(index>1){
+    const label=systemLocale()==='en'?'Earlier diaries':'更早的日记';
+    earlier='<details style="align-self:center;text-align:center"><summary class="chat-diary-notice">'+label+' ('+index+')</summary>'+
+      entries.slice(0,index).map(entry=>'<div><button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">'+esc(entry.day)+'</button></div>').join('')+'</details>';
+  }else index=0;
+  return earlier+chat.map(message=>{
     let before='';
-    while(entries[index]&&entries[index].createdAt<=message.createdAt)before+=notice(entries[index++]);
+    while(entries[index]&&diaryTime(entries[index])<=message.createdAt)before+=notice(entries[index++]);
     return before+renderBubble(message)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
   }).join('')+entries.slice(index).map(notice).join('');
 }
@@ -3436,7 +3556,7 @@ function openCharacterDiary(day){
 }
 const dailyCharacterRuns=new Set(),dailyCharacterFailures=new Set();
 async function refreshCharacterDaily(now=new Date()){
-  if(!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.NellieModelClient)return;
+  if(!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.SnowPhoneModelClient)return;
   const today=localDay(now),diaryDate=new Date(now);
   if(now.getHours()<20)diaryDate.setDate(diaryDate.getDate()-1);
   const diaryDay=localDay(diaryDate);
@@ -3449,13 +3569,29 @@ async function refreshCharacterDaily(now=new Date()){
     if(diaryHistory.length)await updateCharacterDaily(char,'diary',diaryDay,diaryHistory.slice(-40));
   }
 }
+const dailyGenAttemptLimit=3;
+// Failure state is persisted per role, task and local day so a page refresh cannot
+// retry without bound. It never marks the task as done and never fakes a result.
+async function recordDailyFailure(attemptKey,error){
+  const previous=state.settings.dailyGenAttempts||{};
+  const next={...previous,[attemptKey]:{attempts:(Number(previous[attemptKey]?.attempts)||0)+1,
+    code:String(error?.message||error?.code||'failed').slice(0,80),at:Date.now()}};
+  const keys=Object.keys(next);
+  for(const stale of keys.slice(0,Math.max(0,keys.length-120)))delete next[stale];
+  state.settings.dailyGenAttempts=next;
+  // When the browser cannot persist, the in-memory block still stops retries for this
+  // session and the task keeps its not-done state.
+  await save();
+}
 async function updateCharacterDaily(char,kind,day,history){
   const key=JSON.stringify([char.id,kind,day]);
+  const attemptKey=char.id+'|'+kind+'|'+day;
+  const attempts=Number(state.settings.dailyGenAttempts?.[attemptKey]?.attempts)||0;
   const done=role=>{
     const data=role?.chatDaily;
     return kind==='schedule'?data?.schedule?.day>=day&&Boolean(parseCharacterSchedule(data.schedule.text)):data?.diaries?.some(entry=>entry.day===day);
   };
-  if(done(char)||dailyCharacterRuns.has(key)||dailyCharacterFailures.has(key))return;
+  if(done(char)||attempts>=dailyGenAttemptLimit||dailyCharacterRuns.has(key)||dailyCharacterFailures.has(key))return;
   dailyCharacterRuns.add(key);
   const run=async lock=>{
     if(!lock||!navigator.onLine||done(legacyStore.readState()?.roles?.find(item=>item.id===char.id)))return;
@@ -3484,23 +3620,782 @@ async function updateCharacterDaily(char,kind,day,history){
     }
   };
   try{
-    if(navigator.locks)await navigator.locks.request('nellie-character-daily:'+key,{ifAvailable:true},run);
+    if(navigator.locks)await navigator.locks.request('snow-phone-character-daily:'+key,{ifAvailable:true},run);
     else await run(true);
-  }catch{dailyCharacterFailures.add(key);}
+  }catch(error){
+    dailyCharacterFailures.add(key);
+    await recordDailyFailure(attemptKey,error);
+  }
   finally{dailyCharacterRuns.delete(key);}
 }
+// F1 preview. Keep all simulated records outside the business archive.
+const memoryPreview=(()=>{
+  const sessions=new Map();
+  const live=Boolean(globalThis.SnowPhoneModelClient?.memoryEnabled);
+  const preview=!live&&location.protocol==='file:'&&globalThis.snowPhoneTestPreview===true;
+  const unavailable=()=>tr('长期记忆未配置','Long-term memory not configured');
+  const channel=live?crypto.randomUUID():null;
+  let selection,activeRole,order=0;
+  function selectMemoryRole(id){
+    if(preview||selection&&selection.role===id)return;
+    if(activeRole!==id){
+      sessions.clear();
+      for(const entry of historyStack)delete entry.memoryScreen;
+      activeRole=id;
+    }
+    if(!live)return;
+    selection={role:id,order:++order};
+    const current=selection;
+    current.promise=modelClient().memoryRequest('bind',{role:id,channel,order})
+      .catch(()=>{if(selection===current)selection=undefined;return null;});
+  }
+  async function binding(id){
+    selectMemoryRole(id);
+    const current=selection;
+    const ref=await current.promise;
+    if(!ref||selection!==current||id!==roleId)throw Error('memory_stale');
+    return ref;
+  }
+  async function sync(s,operation={action:'view'},back=false){
+    if(s.busy)return false;
+    const id=roleId;
+    const originalScreen=s.screen;
+    s.busy=true;
+    try{
+      const ref=await binding(id);
+      const request=operation=>modelClient().memoryRequest('action',{ref,operation});
+      let data,failure='';
+      try{data=await request(operation);}
+      catch(error){
+        if(operation.action==='view'||sessions.get(id)!==s||id!==roleId)throw error;
+        failure=error.message==='memory_flag_conflict'?tr('置顶和锚点不能同时开启','Pinned and anchor are mutually exclusive'):
+          tr('操作未确认，请核对记录。','Operation unconfirmed. Check activity.');
+        data=await request({action:'view'});
+      }
+      if(id!==roleId||sessions.get(id)!==s)return false;
+      if(data.state==='done'&&data.job)return true;
+      for(const item of data.items){
+        item.originals=(item.sourceIds||[]).flatMap(key=>{
+          const matches=messages(id).filter(m=>m.id===key&&m.role===id);
+          return matches.length===1?matches:[];
+        });
+      }
+      const turn=log=>({tokens:log?.tokens??0,injected:log?.injected||[]});
+      const logs=data.logs.map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
+      Object.assign(s,data,{logs,turn:turn(data.logs.find(l=>l.type==='recall')),last:logs.find(l=>l.type==='done')?.time||'—',
+        result:failure,testResult:tr('已连接','Connected')});
+      if(failure)return false;
+      if(back&&page==='memory'&&s.screen===originalScreen)navigateBack();
+      return true;
+    }catch(error){
+      if(id!==roleId||sessions.get(id)!==s)return false;
+      if(error.message==='memory_forbidden')selection=undefined;
+      s.online=false;
+      s.testResult=s.result=tr('操作失败，请检查权限和服务。','Check permissions and service availability.');
+      return false;
+    }finally{
+      s.ready=true;s.loading=false;s.busy=false;
+      refresh(s);
+    }
+  }
+  const tr=(zh,en)=>systemLocale()==='en'?en:zh;
+  const titles={
+    memory:['记忆中心','Memory'],library:['记忆库','Memories'],history:['记忆搜索','Memory search'],
+    journal:['记忆日志','Memory activity'],preferences:['记忆设置','Memory settings'],
+    service:['服务信息','Service information'],advanced:['高级设置','Advanced settings'],
+    recalled:['本轮召回','This turn'],saved:['消息收藏','Saved messages'],
+    detail:['记忆详情','Memory details'],editor:['编辑记忆','Edit memory']
+  };
+  const categories=[['全部','All'],['偏好','Preferences'],['事件','Events'],['关系','Relationships'],
+    ['人物','People'],['角色自身','Character'],['持续事项','Ongoing']];
+  if(live)categories.push(['虚构','Fiction'],['推测','Inference']);
+  const title=key=>tr(...titles[key]);
+  const label=index=>tr(...categories[index]);
+  function session(){
+    if(!preview&&!sessions.has(roleId)){
+      selectMemoryRole(roleId);
+      sessions.set(roleId,{items:[],logs:[],turn:{injected:[],tokens:0},settings:{},online:false,ready:!live,pending:0,last:'—',screen:screen('memory')});
+    }
+    if(!sessions.has(roleId)){
+      const items=[
+        {id:1,title:'靠窗的位置',text:'喜欢坐在靠窗的位置，看街上的人来人往。',category:1,date:'2026-12-14',pin:true},
+        {id:2,title:'冬天的海',text:'约好下次一起坐火车去看海。',category:2,date:'2026-12-10',anchor:true,quote:'冬天一起去看海吧。'},
+        {id:3,title:'咖啡不加糖',text:'常点热拿铁，不加糖。',category:1,date:'2026-12-08'},
+        {id:4,title:'周五的电影',text:'每周五一起选一部电影。',category:6,date:'2026-12-06'}
+      ];
+      sessions.set(roleId,{
+        items,turn:{injected:items.map(item=>({...item})),tokens:164},
+        settings:{read:true,organize:true,interval:20,idle:10,count:6,retrieve:true,write:false,budget:1200,review:true,retry:true},
+        online:true,simulateFailure:false,logs:[{type:'recall',time:'14:08'},{type:'failed',time:'12:30'}],
+        pending:8,last:'—',screen:{},ready:false
+      });
+    }
+    return sessions.get(roleId);
+  }
+  function screen(key,extra={}){
+    return {key,query:'',filter:0,mode:0,limit:20,scroll:0,...extra};
+  }
+  function open(key,extra={}){
+    const s=session();
+    if(page==='memory'){
+      s.screen.scroll=view.scrollTop;
+      historyStack.push({page,roleId,back,appName,editing,memoryScreen:s.screen});
+    }
+    if(live&&(page!=='memory'||['journal','library'].includes(key)))s.ready=false;
+    s.screen=screen(key,extra);
+    if(page==='memory')openPage('memory');
+    else go('memory');
+  }
+  function leave(){
+    if(page==='memory')session().screen.scroll=view.scrollTop;
+    return page==='memory'?session().screen:undefined;
+  }
+  function restore(previous){
+    if(previous.memoryScreen)session().screen=previous.memoryScreen;
+    else if(previous.page==='memory')session().screen=screen('memory');
+  }
+  function refresh(s){
+    if(page!=='memory'||sessions.get(roleId)!==s)return;
+    const position=view.scrollTop;
+    render();
+    view.scrollTop=position;
+  }
+  const btn=(action,content,cls='soft',attrs='')=>'<button type="button" class="'+cls+'" data-mem="'+action+'" '+attrs+'>'+content+'</button>';
+  const nav=(key,icon)=>btn(key,uiIcon(icon)+'<span>'+title(key)+'</span>','glass');
+  const group=html=>'<section class="glass">'+html+'</section>';
+  const row=(key,value)=>'<div class="mem-row"><span>'+key+'</span><small>'+value+'</small></div>';
+  const status=text=>'<div role="status">'+text+'</div>';
+  const link=(key,text=title(key))=>btn(key,text+'<span>›</span>','mem-row');
+  const saved=m=>messageSavedByUser(m)||m.remembered;
+  const active=s=>s.items.filter(item=>!item.archived);
+  const time=()=>new Date().toTimeString().slice(0,5);
+  const connection=s=>s.online?tr('已连接','Connected'):tr('连接失败','Connection failed');
+  function organizeButton(s){
+    return btn('run',s.busy?tr('整理中…','Organizing…'):tr('立即整理','Organize now'),'primary',s.busy||s.effective?.auto===false?'disabled':'');
+  }
+  function homePage(s){
+    const items=active(s);
+    const stat=(n,text)=>'<div><b>'+n+'</b><small>'+text+'</small></div>';
+    const flag=on=>on?tr('已开启','On'):tr('已关闭','Off');
+    return group('<div class="mem-person">'+avatar(role())+'<div><strong data-keep-language>'+esc(name(role()))+'</strong><small>Ombre-Brain · '+connection(s)+'</small></div></div>'+
+      '<div class="mem-stats">'+stat(items.length,tr('长期记忆','Memories'))+stat(items.filter(i=>i.anchor).length,tr('锚点','Anchors'))+
+      btn('saved','<b>'+messages(roleId).filter(saved).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
+      '<div class="mem-grid">'+nav('library','layers')+nav('history','search')+nav('journal','notesFile')+nav('preferences','tune')+'</div>'+
+      group(row(tr('自动读取','Auto read'),flag(s.effective?.read??s.settings.read))+row(tr('自动整理','Auto organize'),flag(s.effective?.auto??s.settings.organize))+
+        row(tr('上次整理','Last run'),s.last)+row(tr('待处理','Pending'),s.pending))+
+      organizeButton(s)+(s.result?status(s.result):'');
+  }
+  function chips(action,labels,current){
+    return '<div class="mem-filters">'+labels.map((text,i)=>btn(action+':'+i,text,'soft','aria-pressed="'+(i===current)+'"')).join('')+'</div>';
+  }
+  function card(item){
+    const marker=[item.pin?tr('置顶','Pinned'):'',item.anchor?tr('锚点','Anchor'):''].filter(Boolean);
+    return btn('detail:'+item.id,'<strong data-keep-language>'+esc(item.title)+'</strong><span class="mem-summary" data-keep-language>'+esc(item.text)+'</span><small>'+
+      [label(item.category),esc(item.date)||tr('日期未知','Unknown date'),...marker].join(' · ')+'</small>','glass mem-card');
+  }
+  function sourceKey(m){
+    const sources=session().screen.sources??=[];
+    return 'source:'+(sources.push(m)-1);
+  }
+  function original(m){
+    const author=m.author==='system'?tr('系统','System'):m.author==='user'?tr('我','Me'):esc(name(role()));
+    const date=m.createdAt?new Date(m.createdAt).toLocaleString():'—';
+    return btn(sourceKey(m),'<strong data-keep-language>'+author+'</strong><small>'+esc(date)+'</small><span data-keep-language class="mem-summary">'+esc(m.text||m.kind||'…')+'</span>','glass mem-card');
+  }
+  function searchLongTerm(s,p){
+    clearTimeout(s.searchTimer);
+    p.hits=undefined;
+    const query=p.query.trim(),id=roleId;
+    if(!live||p.key!=='history'||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
+    s.searchTimer=setTimeout(async()=>{
+      if(sessions.get(id)!==s||id!==roleId||s.screen!==p)return;
+      try{
+        const ref=await binding(id);
+        const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}});
+        if(id!==roleId||sessions.get(id)!==s||page!=='memory'||s.screen!==p||p.mode!==0||p.query.trim()!==query)return;
+        p.hits=new Set(data.items.map(item=>item.id));
+        const target=view.querySelector('[data-mem-results]');
+        if(target)target.innerHTML=results(s);
+      }catch{/* Keep local title and text matches when the runtime is unavailable. */}
+    },280);
+  }
+  function results(s){
+    const p=s.screen;
+    p.sources=[];
+    const matches=value=>String(value||'').toLowerCase().includes(p.query.trim().toLowerCase());
+    let list,display;
+    if(p.key==='saved'){
+      list=messages(roleId).filter(m=>saved(m)&&matches(m.text)).reverse();
+      display=original;
+    }else{
+      if(!s.online)return offline();
+      list=s.items.filter(i=>Boolean(i.archived)===(p.mode===3)&&(!p.filter||i.category===p.filter)&&
+        (p.mode!==1||i.pin)&&(p.mode!==2||i.anchor)&&(matches(i.title)||matches(i.text)||p.hits?.has(i.id)))
+        .sort((a,b)=>Number(!!b.pin)-Number(!!a.pin));
+      display=card;
+    }
+    if(!list.length)return status(tr('暂无匹配内容','No matching entries'));
+    return list.slice(0,p.limit).map(display).join('')+(list.length>p.limit?btn('more',tr('加载更多','Load more')):'');
+  }
+  function browse(s){
+    const p=s.screen;
+    const search='<label class="search-capsule">'+uiIcon('search')+'<input type="search" data-mem-query placeholder="'+tr('搜索','Search')+'" value="'+esc(p.query)+'"></label>';
+    let filters='';
+    if(p.key==='library')filters=chips('filter',categories.map((_,i)=>label(i)),p.filter)+
+      (p.filters||p.mode?chips('mode',[label(0),tr('置顶','Pinned'),tr('锚点','Anchors'),tr('已归档','Archived')],p.mode):'');
+
+    return search+filters+'<div class="mem-stack" data-mem-results>'+results(s)+'</div>';
+  }
+  function toggle(key,text,on,hint=''){
+    return '<label class="mem-row"><span>'+text+(hint?'<small>'+hint+'</small>':'')+'</span><input type="checkbox" role="switch" data-mem-field="'+key+'" '+(on?'checked':'')+'></label>';
+  }
+  function select(key,text,value,choices){
+    return '<label class="mem-row">'+text+'<select data-mem-field="'+key+'">'+choices.map(([id,caption])=>
+      '<option value="'+id+'" '+(id===value?'selected':'')+'>'+caption+'</option>').join('')+'</select></label>';
+  }
+  function settingsPage(s){
+    const p=s.screen,d=p.draft??={...s.settings};
+    const option=(key,text,presets)=>{
+      const current=d[key];
+      const values=presets.includes(current)?presets:[...presets,current].sort((a,b)=>a-b);
+      return select(key,text,current,values.map(v=>[v,v]));
+    };
+    const saveButton=btn('apply',tr('保存','Save'),'primary');
+    if(p.key==='advanced')return group(toggle('retrieve',tr('扩展记忆检索','Extended memory search'),d.retrieve)+toggle('write',tr('允许免审核写入','Allow direct writes'),d.write)+
+      '<label class="mem-row">'+tr('记忆 Token 预算','Memory token budget')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
+      toggle('review',tr('写入审核','Review writes'),d.review)+toggle('retry',tr('失败重试','Retry failures'),d.retry))+saveButton;
+    return group(toggle('read',tr('自动读取','Auto read'),d.read,tr('回复前查找相关记忆','Find memories before replying'))+
+      toggle('organize',tr('自动整理','Auto organize'),d.organize,tr('从聊天中提取长期记忆','Extract memories from chat')))+
+      group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
+        option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('service')+link('advanced'))+saveButton;
+  }
+  function detailPage(s){
+    const p=s.screen,item=s.items.find(i=>i.id===p.id);
+    if(!item)return status(tr('记忆已删除','Memory deleted'));
+    if(p.key==='editor'){
+      const d=p.draft??={...item};
+      return group('<label class="line">'+tr('标题','Title')+'<input required data-mem-field="title" value="'+esc(d.title)+'"></label>'+
+        '<label class="line">'+tr('正文','Text')+'<textarea required data-mem-field="text" data-keep-language>'+esc(d.text)+'</textarea></label>'+
+        select('category',tr('分类','Category'),d.category,categories.slice(1).map((_,i)=>[i+1,label(i+1)]))+
+        '<label class="line">'+tr('日期','Date')+'<input type="date" data-mem-field="date" value="'+esc(d.date)+'"></label>')+
+        btn('apply',tr('保存','Save'),'primary');
+    }
+    p.sources=[];
+    const message=item.source&&messages(roleId).includes(item.source)?item.source:null;
+    let source='';
+    if(live&&item.originals?.length)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+
+      item.originals.filter(m=>m.role===roleId&&messages(roleId).includes(m)).map(original).join(''));
+    else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
+    else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
+    return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+'</strong><small>'+label(item.category)+' · '+(esc(item.date)||tr('日期未知','Unknown date'))+
+      '</small><span data-keep-language>'+esc(item.text)+'</span></section>'+
+      (item.localOnly?group(status(tr('仅本地查阅，不参与自动召回','Local only. Excluded from automatic recall.'))+row(tr('锚点','Anchor'),item.anchor?'✓':'—')):
+      group(toggle('pin',tr('置顶','Pinned'),item.pin)+toggle('anchor',tr('锚点','Anchor'),item.anchor)))+source+(item.localOnly?'':
+      '<div class="mem-grid">'+btn('archive',item.archived?tr('恢复','Restore'):tr('归档','Archive'),'glass')+
+      btn('delete',tr('删除','Delete'),'glass mem-danger')+'</div>');
+  }
+  function servicePage(s){
+    return group(row(tr('记忆服务','Service'),'Ombre-Brain')+row(tr('当前角色','Character'),'<span data-keep-language>'+esc(name(role()))+'</span>')+
+      row(tr('连接状态','Status'),connection(s)))+
+      (live?'':group(toggle('simulateFailure',tr('模拟连接失败','Simulate failure'),s.simulateFailure)))+
+      btn('test',s.testing?tr('测试中…','Testing…'):tr('测试连接','Test connection'),'primary',s.testing?'disabled':'')+
+      status(s.testResult||(live?'':tr('仅模拟测试，不连接真实服务','Simulated test only')));
+  }
+  function offline(){
+    return group(status(tr('连接失败，请检查服务信息','Connection failed. Check service information.'))+link('service')+btn('test',session().testing?tr('测试中…','Testing…'):tr('重试','Retry'),'soft',session().testing?'disabled':''));
+  }
+  function recallPage(s){
+    const {injected,tokens}=s.turn;
+    return group(row(tr('实际注入','Injected'),injected.length)+row(live?tr('Token 估算','Estimated tokens'):tr('Token 消耗','Tokens used'),tokens??'—'))+
+      injected.map(i=>'<article class="glass mem-card" data-keep-language><strong>'+esc(i.title)+'</strong>'+esc(i.text)+'</article>').join('')+
+      (live?'':status(tr('示例轮次没有关联原消息','This sample turn has no linked chat message')));
+  }
+  function journalPage(s){
+    const p=s.screen;
+    const filters=chips('filter',[label(0),tr('整理','Organize'),tr('召回','Recall'),tr('失败','Failed')],p.filter);
+    const entries=s.logs.filter(l=>!p.filter||l.type===['','done','recall','failed'][p.filter]);
+    return filters+(entries.map(log=>{
+      if(log.type==='recall')return group(link(live?'turn:'+s.logs.indexOf(log):'recalled',title('recalled')+' · '+log.time)+row(tr('实际注入','Injected'),(log.turn||s.turn).injected.length));
+      if(log.type==='review')return group(log.review.map(i=>'<p data-keep-language>'+esc(i.content)+'</p>').join('')+
+        btn('approve:'+s.logs.indexOf(log),tr('确认写入','Approve'),'soft')+btn('reject:'+s.logs.indexOf(log),tr('忽略','Dismiss'),'soft'));
+      if(log.type==='oversize')return group(row(tr('超出 20,000 字节，已跳过自动提取','Skipped automatic extraction above 20,000 bytes'),log.time));
+      if(log.type==='cancelled')return group(row(tr('任务已取消','Task cancelled'),log.time));
+      if(log.type==='pending'||log.type==='rejected')return group(row(log.type==='pending'?tr('待处理','Pending'):tr('已忽略','Dismissed'),log.time));
+      if(log.type==='failed')return group(row(tr('整理失败','Failed'),log.time)+btn('retry:'+s.logs.indexOf(log),tr('重试','Retry'),'soft',s.busy?'disabled':''));
+      if(log.type==='saved')return group(row(tr('已保存长期记忆','Memory saved'),log.time));
+      return group(row(tr('整理完成','Organized'),log.time)+row(tr('已处理消息','Messages processed'),log.count));
+    }).join('')||status(tr('暂无记录','No activity')))+(s.busy?status(tr('整理中…','Organizing…')):'');
+  }
+  function pageHTML(){
+    const s=session(),p=s.screen;
+    let end='';
+    if(p.key==='memory')end=btn('preferences',uiIcon('tune'),'heading-end model-add','aria-label="'+title('preferences')+'"');
+    if(p.key==='library')end=btn('filters',uiIcon('tune'),'heading-end model-add','aria-label="'+tr('筛选','Filter')+'" aria-expanded="'+Boolean(p.filters||p.mode)+'"');
+    if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id)?.localOnly)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
+    const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
+      service:servicePage,journal:journalPage,recalled:recallPage,detail:detailPage,editor:detailPage};
+    let body;
+    if(!s.ready){
+      body=status(tr('加载中…','Loading…'));
+      if(!s.loading){
+        s.loading=true;
+        if(live)void sync(s);
+        else setTimeout(()=>{s.ready=true;refresh(s);},300);
+      }
+    }else if(!preview&&!s.online){
+      end='';
+      const notice=live?offline():group(status(unavailable()));
+      if(['saved','history'].includes(p.key))body=browse(s);
+      else if(p.key==='service'&&live)body=servicePage(s);
+      else body=notice+'<div class="mem-grid">'+nav('history','search')+nav('saved','layers')+'</div>';
+    }else if(!s.online&&['detail','editor','recalled'].includes(p.key))body=offline();
+    else body=pages[p.key](s)+(live&&s.result&&p.key!=='memory'?status(s.result):'');
+    return headingAction(title(p.key),end)+'<div class="memory-ui">'+body+(!preview?'':'<footer>'+tr('示例数据 · 仅本次预览','Sample data · Session only')+'</footer>')+'</div>';
+  }
+  function testConnection(s){
+    if(s.testing)return;
+    s.testing=true;
+    s.testResult=tr('正在测试…','Testing…');
+    refresh(s);
+    setTimeout(()=>{
+      s.testing=false;
+      s.online=!s.simulateFailure;
+      s.testResult=s.online?tr('连接测试成功','Test passed'):tr('测试失败，请关闭模拟故障后重试','Test failed. Disable simulated failure and retry.');
+      s.result='';
+      refresh(s);
+    },850);
+  }
+  function organize(s,failed){
+    if(s.busy)return;
+    s.busy=true;
+    s.result='';
+    refresh(s);
+    setTimeout(()=>{
+      s.busy=false;
+      if(s.online){
+        s.last=time();
+        if(failed)s.logs.splice(s.logs.indexOf(failed),1);
+        s.logs.unshift({type:'done',time:s.last,count:s.pending});
+        s.pending=0;
+        s.result=tr('整理完成','Organized');
+      }else{
+        if(!failed)s.logs.unshift({type:'failed',time:time()});
+        s.result=tr('整理失败，请检查服务连接','Failed. Check the connection.');
+      }
+      refresh(s);
+    },1300);
+  }
+  function apply(s,item){
+    const p=s.screen;
+    for(const input of view.querySelectorAll('.memory-ui [required]')){
+      if(!input.reportValidity())return;
+      if(!input.value.trim()){input.focus();return;}
+    }
+    if(p.key==='editor'){
+      const {id,title,text,date,category}=p.draft;
+      if(live)return sync(s,{action:'edit',item:{id,title,text,date,category}},true);
+      Object.assign(item,p.draft);
+    }else{
+      const value={...s.settings};
+      const fields=p.key==='advanced'?['retrieve','write','budget','review','retry']:['read','organize','interval','idle','count'];
+      for(const key of fields)value[key]=p.draft[key];
+      if(live)return sync(s,{action:'settings',value},true);
+      s.settings=value;
+    }
+    navigateBack();
+  }
+  function click(button){
+    const [action,value]=button.dataset.mem.split(':');
+    const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
+    if(Object.hasOwn(titles,action))return open(action,{id:live?(value||p.id):Number(value)||p.id});
+    if(live){
+      if(action==='turn'){s.turn=s.logs[Number(value)].turn;return open('recalled');}
+      if(action==='test')return sync(s);
+      if(action==='run')return sync(s,{action:'run'});
+      if(['approve','reject','retry'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});
+      if(action==='delete'){
+        if(item.archived||!confirm(tr('删除会移入归档，可恢复。原消息和收藏将保留。','Move to the archive? You can restore it later. Messages and favorites are kept.')))return;
+        return sync(s,{action:'archive',id:item.id,value:true},true);
+      }
+      if(action==='archive')return sync(s,{action:'archive',id:item.id,value:!item.archived},true);
+    }
+    switch(action){
+      case 'source':{
+        const message=p.sources[Number(value)];
+        if(message?.role===roleId)showChatSource(message);
+        return;
+      }
+      case 'filters':
+        p.filters=!p.filters;
+        if(!p.filters)p.mode=0;
+        break;
+      case 'mode':
+      case 'filter':
+        p[action]=Number(value);
+        searchLongTerm(s,p);
+        p.limit=20;
+        break;
+      case 'more':p.limit+=20;break;
+      case 'apply':return apply(s,item);
+      case 'test':return testConnection(s);
+      case 'run':return organize(s);
+      case 'retry':return organize(s,s.logs[Number(value)]);
+      case 'archive':
+        item.archived=!item.archived;
+        navigateBack();
+        return;
+      case 'delete':
+        if(confirm(tr('删除这条示例记忆？聊天原文和收藏会保留。','Delete this sample memory? Chat and favorites will be kept.'))){
+          s.items.splice(s.items.indexOf(item),1);
+          navigateBack();
+        }
+        return;
+    }
+    refresh(s);
+    if(action==='filter'||action==='mode')view.querySelector('[data-mem="'+button.dataset.mem+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+  view.addEventListener('input',event=>{
+    const input=event.target;
+    if(page!=='memory'||!input.closest('.memory-ui'))return;
+    const s=session(),p=s.screen;
+    if(input.hasAttribute('data-mem-query')){
+      p.query=input.value;
+      searchLongTerm(s,p);
+      p.limit=20;
+      view.querySelector('[data-mem-results]').innerHTML=results(s);
+      return;
+    }
+    const key=input.dataset.memField;
+    if(!key)return;
+    if(key==='simulateFailure'){s.simulateFailure=input.checked;return;}
+    if(p.key==='detail'){
+      if(live)return sync(s,{action:key,id:p.id,value:input.checked});
+      s.items.find(i=>i.id===p.id)[key]=input.checked;
+      return;
+    }
+    if(input.type==='checkbox')p.draft[key]=input.checked;
+    else if(input.type==='number'||input.tagName==='SELECT')p.draft[key]=Number(input.value);
+    else p.draft[key]=input.value;
+  });
+  function fromMessage(m,statusNode){
+    const s=session();
+    if(m.role!==roleId||!state.messages.includes(m)||!m.text?.trim()){
+      statusNode.textContent=tr('没有可保存的文字','No text to save');
+      return;
+    }
+    if(legacyStore.isHistoryOnly?.(m.role,m.id)||m.author==='system'||m.revoked){
+      statusNode.textContent=tr('此消息仅供查阅，不写入长期记忆','Read-only message. Memory saving is disabled.');
+      return;
+    }
+    if(!live&&!preview){statusNode.textContent=unavailable();return;}
+    if(live){
+      if(!m.id||messages(roleId).filter(entry=>entry.id===m.id).length!==1){
+        statusNode.textContent=tr('无法唯一定位原文','Cannot identify the original message');
+        return;
+      }
+      if(!confirm(tr('保存为长期记忆？','Save as long-term memory?')))return;
+      return sync(s,{action:'save',message:m.id}).then(ok=>{
+        statusNode.textContent=ok?tr('已保存','Saved'):tr('保存失败','Save failed');
+      });
+    }
+    if(!s.online){statusNode.textContent=tr('连接失败','Connection failed');return;}
+    if(s.items.some(i=>i.source===m)){
+      statusNode.textContent=tr('已在示例记忆库中','Already in sample memories');
+      return;
+    }
+    if(!confirm(tr('保存为长期记忆？仅本次预览有效。','Save as long-term memory for this preview?')))return;
+    s.items.unshift({id:Date.now(),title:Array.from(m.text).slice(0,22).join(''),text:m.text,category:2,
+      date:m.createdAt?localDay(new Date(m.createdAt)):'',source:m});
+    s.logs.unshift({type:'saved',time:time()});
+    statusNode.textContent=tr('已保存为长期记忆（示例）','Saved to sample memories');
+  }
+  return {pageHTML,open,leave,restore,click,fromMessage,select:selectMemoryRole,binding,live,scroll:()=>session().screen.scroll};
+})();
+
+
 function profile(){
   const r=role();
   const posts=state.posts.filter(p=>p.author===r.id).slice(-3).reverse();
-  const memories=messages(r.id).filter(m=>m.remembered);
+
   return headingAction('角色主页',menuKey('roleMenu','角色菜单'))+roleMenu()+'<section class="profile-hero">'+avatar(r)+'<div><h1>'+esc(name(r))+'</h1><small>昵称 · '+esc(r.nickname||r.name)+'</small>'+(r.remark?'<br><small>备注 · '+esc(r.remark)+'</small>':'')+'</div></section>'+
   '<section class="profile-rows"><div class="profile-row"><details><summary>朋友资料</summary><form id="remarkForm">'+field('备注','remark',r.remark)+'<button class="soft">保存备注</button> '+button('编辑角色','editRole')+'</form></details>'+(r.relation?'<p>'+esc(r.relation)+'</p>':'')+'</div>'+
   '<div class="profile-row"><button class="link" data-go="charFeed">朋友圈 ›</button><div class="post-preview">'+(posts.length?posts.map(p=>pic(p.photo)?'<img alt="动态预览" src="'+pic(p.photo)+'">':'<span>'+esc(p.text)+'</span>').join(''):'<small>暂无动态</small>')+'</div></div>'+
   '<div class="profile-row">'+button('发消息','chat','profile-action')+'</div>'+
-  '<details class="profile-row"><summary>记忆</summary>'+(memories.length?memories.map(m=>'<p>'+esc(m.text)+'</p>').join(''):'<small>暂无收藏的记忆</small>')+'</details>'+ 
+  '<button class="profile-row row" data-mem="memory"><strong>'+systemText('记忆')+'</strong><span>›</span></button>'+
   '<details class="profile-row"><summary>查找聊天内容</summary>'+field('关键词','search')+'<div id="results"></div></details>'+
-  '<details class="profile-row"><summary>角色权限</summary>'+permissionNames.map((label,i)=>i===3||i===7?'':'<label class="check"><input type="checkbox" data-permission="'+i+'" '+(r.permissions?.[i]?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>').join('')+'</details></section>';
+  '<details class="profile-row"><summary>角色权限</summary>'+permissionNames.map((label,i)=>i===3||i===7?'':'<label class="check"><input type="checkbox" data-permission="'+i+'" '+(r.permissions?.[i]?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>').join('')+appToolPermissionRows(r)+'</details></section>';
 }
+const appToolPermissions=[
+  ['calendar.read','查看关联日历','Read linked calendar events'],
+  ['character.schedule.read','查看自己的当前日程','Read current character activity'],
+  ['garden.read','查看共同花园','Read shared garden'],
+  ['music.control','管理两人共创歌单及切歌','Manage shared playlist and playback'],
+  ['wallet.gift','允许 Char 发送模拟赠款','Allow simulated wallet gifts'],
+  ['phone.inspect','允许 Char 按现有授权申请反查','Allow phone inspection requests within the existing scope'],
+  ['notes.read','查看备忘录','Read notes'],['book.annotate','在共读时留下气泡','Leave reading bubbles'],['forum.use','以 Char 身份使用 X 论坛','Use X Forum as Char']
+];
+let appToolBinding, appToolClientId, appToolRestore, appToolPending=false, appToolEpoch=0;
+const appToolPageKey='snow-phone-app-tool-page-v1';
+try{appToolClientId=sessionStorage.getItem(appToolPageKey)||sessionStorage.getItem('nellie-app-tool-page-v1')||undefined;}catch{}
+function ensureAppToolClientId(){
+  if(!appToolClientId){
+    appToolClientId=uuid();
+    try{sessionStorage.setItem(appToolPageKey,appToolClientId);}catch{}
+  }
+  return appToolClientId;
+}
+const appToolGranted=new Map();
+let appFeatureCapabilities;
+function readAppFeatureCapabilities(){
+  appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
+    signal:AbortSignal.timeout(2000),autoConnect:false
+  }).catch(()=>({}));
+  return appFeatureCapabilities;
+}
+function appToolRequest(path,method,body){
+  return modelClient().modelSettings('/app-tools'+path,{method,body});
+}
+function restoreAppToolBinding(id){
+  if(!id||!appToolClientId||state.settings.behavior4!==true||appToolBinding?.roleRef===id)return;
+  if(appToolRestore?.id===id)return appToolRestore.promise;
+  const epoch=appToolEpoch;
+  const promise=modelClient().modelSettings('/app-tools/bindings/resume',{
+    method:'POST',body:{clientInstanceId:appToolClientId,roleRef:id},autoConnect:false,signal:AbortSignal.timeout(2000)
+  }).then(({reference,permissions})=>{
+    if(!reference)return;
+    if(epoch!==appToolEpoch||roleId!==id||state.settings.behavior4!==true){
+      void appToolRequest('/bindings/release','POST',reference).catch(()=>{});
+      return;
+    }
+    appToolBinding=reference;
+    appToolGranted.clear();
+    for(const [scope] of appToolPermissions)if(permissions[scope]>Date.now())appToolGranted.set(scope,permissions[scope]);
+    for(const control of view.querySelectorAll('[data-app-permission]'))
+      control.checked=appToolGranted.get(control.dataset.appPermission)>Date.now();
+  }).catch(()=>{
+    if(appToolRestore?.promise===promise)appToolRestore=undefined;
+  });
+  appToolRestore={id,promise};
+  return promise;
+}
+function invalidateAppToolBinding(suspend=false){
+  appToolEpoch++;
+  appToolRestore=undefined;
+  const previous=appToolBinding;
+  appToolBinding=undefined;
+  appToolGranted.clear();
+  if(suspend)for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+  if(previous&&suspend)void modelClient().modelSettings('/app-tools/bindings/suspend',{
+    method:'POST',body:previous,autoConnect:false,keepalive:true
+  }).catch(()=>{});
+  else if(previous)void appToolRequest('/bindings/release','POST',previous).catch(()=>{});
+}
+function appToolPermissionRows(r){
+  return appToolPermissions.map(([permission,zh,en])=>{
+    const checked=appToolBinding?.roleRef===r.id&&appToolGranted.get(permission)>Date.now();
+    return '<label class="check"><input type="checkbox" data-app-permission="'+permission+'" '+
+      (checked?'checked ':'')+(state.settings.behavior4===true?'':'disabled')+'><span class="check-label">'+esc(systemLocale()==='en'?en:zh)+'</span></label>';
+  }).join('')+'<small data-app-permission-status role="status"></small>';
+}
+function appToolText(text,max){
+  return Array.from(text.trim()).slice(0,max).join('').slice(0,max).replace(/[\uD800-\uDBFF]$/u,'');
+}
+function appToolLocalDate(date){
+  return typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&
+    !Number.isNaN(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
+}
+function readCalendarForTool(events,id,args,now,upcoming){
+  const today=localDay(now);
+  const end=new Date(now.getTime());
+  const minDate=upcoming?today:args.startDate;
+  if(upcoming)end.setDate(end.getDate()+(args.days??7)-1);
+  const maxDate=upcoming?localDay(end):args.endDate;
+  if(!appToolLocalDate(minDate)||!appToolLocalDate(maxDate)||minDate>maxDate||
+    Date.parse(maxDate)-Date.parse(minDate)>30*86400000)throw Error('invalid_tool_arguments');
+  const options=upcoming?['days','limit']:['startDate','endDate','limit'];
+  const limit=args.limit??(upcoming?3:5);
+  if(Object.keys(args).some(key=>!options.includes(key))||
+    !Number.isInteger(limit)||limit<1||limit>(upcoming?5:10)||
+    (args.days!==undefined&&(!Number.isInteger(args.days)||args.days<1||args.days>14)))throw Error('invalid_tool_arguments');
+  const own=(Array.isArray(events)?events:[]).filter(e=>e?.role===id&&e.id!=='anniversary'&&appToolLocalDate(e.date)&&
+    typeof e.title==='string'&&e.title.trim());
+  const monthOf=date=>+date.slice(0,4)*12+(+date.slice(5,7)-1);
+  const first=monthOf(minDate),last=monthOf(maxDate);
+  const matches=new Map();
+  const localTime=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
+  for(let month=first;month<=last;month++){
+    const label=String(Math.floor(month/12)).padStart(4,'0')+'-'+String(month%12+1).padStart(2,'0');
+    for(const event of calendarMonthEvents(own,label)){
+      const date=event.date;
+      if(date.slice(0,7)!==label||date<minDate||date>maxDate)continue;
+      const time=/^([01]\d|2[0-3]):[0-5]\d$/.test(event.time)?event.time:'';
+      if(upcoming&&date===today&&time&&time<localTime)continue;
+      const title=appToolText(event.title,60);
+      if(title)matches.set(JSON.stringify([event.id??null,date,time,title]),{date,time,title});
+    }
+  }
+  const entries=[...matches.values()].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  let selected=entries.slice(0,limit);
+  while(new TextEncoder().encode(JSON.stringify(selected)).length>600)selected=selected.slice(0,-1);
+  return {status:selected.length?'ok':'empty',data:{events:selected},truncated:selected.length<entries.length};
+}
+const appToolReads=new Map([
+  ['read_notes',['notes.read',(snapshot,_id,args)=>{
+    const query=typeof args.query==='string'?args.query.trim().toLowerCase():'';
+    const filtered=notesEntries(snapshot).filter(note=>typeof note?.body==='string'&&
+      (!query||String(note.title||'').toLowerCase().includes(query)||note.body.toLowerCase().includes(query)));
+    if(Number.isInteger(args.index)){
+      const selected=filtered[args.index];
+      if(!selected)return {notes:[]};
+      const source=Array.from(selected.body);
+      const start=args.offset??0;
+      const end=start+80;
+      return {notes:[{title:appToolText(String(selected.title||''),36),excerpt:source.slice(start,end).join(''),
+        ...(end<source.length?{nextOffset:end}:{})}]};
+    }
+    return {notes:filtered.slice(0,2).map(note=>({title:appToolText(String(note.title||''),36),excerpt:appToolText(note.body,60)}))};
+  }]],
+  ['inspect_phone_app',['phone.inspect',(snapshot,id,args)=>readPassivePhoneApp(snapshot,id,args)]],
+  ['get_calendar_events',['calendar.read',(snapshot,id,args,now)=>readCalendarForTool(snapshot.events,id,args,now,false)]],
+  ['get_upcoming_events',['calendar.read',(snapshot,id,args,now)=>readCalendarForTool(snapshot.events,id,args,now,true)]],
+  ['get_character_schedule',['character.schedule.read',(snapshot,id,_args,now)=>{
+    const activity=readCharacterActivity(snapshot.roles.find(item=>item.id===id),now);
+    return activity?{status:'ok',data:{activity:appToolText(activity,240)}}:{status:'unavailable',data:{}};
+  }]],
+  ['get_garden_status',['garden.read',(snapshot,id)=>{
+    const plant=gardenPlant(snapshot.couples?.[id]?.garden);
+    if(!plant||!Object.hasOwn(gardenPlants,plant.species)||!Number.isFinite(plant.health)||!Number.isFinite(plant.care)){
+      return {status:'empty',data:{plant:null}};
+    }
+    return {status:'ok',data:{species:plant.species,health:Math.max(0,Math.min(100,plant.health)),
+      care:Math.max(0,Math.min(gardenGoal,plant.care)),careGoal:gardenGoal,source:'saved_state'}};
+  }]],
+  ['get_garden_tasks',['garden.read',(snapshot,id,_args,now)=>{
+    const garden=snapshot.couples?.[id]?.garden;
+    const tasks=gardenPlant(garden)?readGardenTasks(garden,now.getTime()):[];
+    return {status:tasks.length?'ok':'empty',data:{tasks}};
+  }]]
+]);
+function appToolHandlers(id,reference,valid,turnId){
+  const actions=new Map([
+    ['leave_reading_bubble',['book.annotate',(args,signal,guard)=>leaveReadingBubble(id,turnId,args,signal,guard)]],
+    ['use_x_forum',['forum.use',(args,signal,guard,event)=>applyForumTool(id,turnId,args,signal,guard,reference,event)]],
+    ['manage_shared_music',['music.control',(args,signal,guard)=>applySharedMusic(id,args,signal,guard)]],
+    ['give_user_simulated_money',['wallet.gift',(args,signal,guard)=>giveSimulatedGift(id,turnId,args,signal,guard)]]
+  ]);
+  const epoch=appToolEpoch;
+  const check=(permission,signal)=>{
+    signal.throwIfAborted();
+    if(!valid()||epoch!==appToolEpoch||appToolBinding?.bindingId!==reference.bindingId||
+      appToolBinding.revision!==reference.revision||roleId!==id||state.settings.behavior4!==true||
+      !(appToolGranted.get(permission)>Date.now()))throw Error('tool_permission_denied');
+  };
+  const reads=[...appToolReads].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
+    .map(([name,[permission,read]])=>[name,async(args,signal)=>{
+      check(permission,signal);
+      if(!args||typeof args!=='object'||Array.isArray(args)||(!name.includes('events')&&!['inspect_phone_app','read_notes'].includes(name)&&Object.keys(args).length)){
+        throw Error('invalid_tool_arguments');
+      }
+      const version=saveVersion;
+      if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
+      legacyStore.requireVersion(version);
+      let snapshot=SnowPhoneLegacyStore.parseState(version.raw);
+      if(!snapshot?.roles?.some(item=>item.id===id)||snapshot.settings?.behavior4!==true)throw Error('tool_permission_denied');
+      const life=globalThis.SnowPhoneModelClient?.isolatedCharacterLife;
+      if(life&&['calendar.read','character.schedule.read'].includes(permission)){
+        const calendar=permission==='calendar.read';
+        const data=await life.read(id,{view:calendar?'calendar':'activity',signal});
+        check(permission,signal);
+        legacyStore.requireVersion(version);
+        snapshot=calendar?{...snapshot,events:life.projectEvents(data)}:
+          {...snapshot,roles:snapshot.roles.map(item=>item.id===id?life.projectRole(item,data):item)};
+      }
+      const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
+      if(social&&permission==='garden.read'){
+        const data=await social.toolRead(reference,name,signal);
+        check(permission,signal);
+        legacyStore.requireVersion(version);
+        snapshot={...snapshot,couples:{[id]:data.couples[0]?.payload}};
+      }
+      const result=read(snapshot,id,args,new Date());
+      await Promise.resolve();
+      legacyStore.requireVersion(version);
+      check(permission,signal);
+      return result;
+    }]);
+  const writes=[...actions].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
+    .map(([name,[permission,run]])=>[name,async(args,signal,event)=>{
+      check(permission,signal);
+      return run(args,signal,()=>check(permission,signal),event);
+    }]);
+  return new Map([...reads,...writes]);
+}
+async function changeAppToolPermission(input){
+  const scope=input.dataset.appPermission, selectedRole=role()?.id;
+  const enabled=input.checked;
+  input.checked=appToolGranted.get(scope)>Date.now();
+  if(appToolPending||!selectedRole||state.settings.behavior4!==true)return;
+  appToolPending=true;
+  const epoch=appToolEpoch;
+  const stillCurrent=()=>epoch===appToolEpoch&&role()?.id===selectedRole&&state.settings.behavior4===true;
+  try{
+    if(enabled&&['music.control','wallet.gift','phone.inspect','notes.read','book.annotate','forum.use'].includes(scope)){
+      const capabilities=await readAppFeatureCapabilities();
+      const feature=['notes.read','book.annotate','forum.use'].includes(scope)?'readingForum':'localActions';
+      if(!capabilities[feature])throw Error('app_feature_unavailable');
+      if(!stillCurrent())return;
+    }
+    await restoreAppToolBinding(selectedRole);
+    if(!stillCurrent())return;
+    if(enabled&&!appToolBinding){
+      await appToolRequest('/enabled','PUT',{enabled:true});
+      if(!stillCurrent())return;
+      const binding=await appToolRequest('/bindings','POST',{clientInstanceId:ensureAppToolClientId(),roleRef:selectedRole});
+      if(!stillCurrent()){
+        await appToolRequest('/bindings/release','POST',binding).catch(()=>{});
+        return;
+      }
+      appToolBinding=binding;
+    }
+    if(!appToolBinding)return;
+    if(enabled){
+      const {challengeId}=await appToolRequest('/permissions/challenges','POST',{reference:appToolBinding,permission:scope});
+      if(!stillCurrent())return;
+      const grant=await appToolRequest('/permissions','PUT',{challengeId});
+      if(!stillCurrent()){
+        await appToolRequest('/bindings/release','POST',grant.reference).catch(()=>{});
+        return;
+      }
+      appToolBinding=grant.reference;
+      appToolGranted.set(scope,grant.expiresAt);
+    }else{
+      appToolGranted.delete(scope);
+      input.checked=false;
+      const next=await appToolRequest('/permissions/revoke','POST',{reference:appToolBinding,permission:scope});
+      if(!stillCurrent())return;
+      appToolBinding=next;
+    }
+    input.checked=appToolGranted.get(scope)>Date.now();
+  }catch(error){
+    invalidateAppToolBinding();
+    for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+    const status=view.querySelector('[data-app-permission-status]');
+    if(status){
+      const hint=error.message==='app_feature_unavailable'?['此功能需要更新小手机服务。','Update the phone service to use this feature.']:
+        ['授权失效，请重新选择。','Authorization expired. Select again to grant access.'];
+      status.textContent=hint[systemLocale()==='en'?1:0];
+    }
+  }finally{appToolPending=false;}
+}
+window.addEventListener('pagehide',()=>invalidateAppToolBinding(true));
+window.addEventListener('pageshow',event=>{if(event.persisted&&(page==='chat'||page==='profile'))void restoreAppToolBinding(roleId);});
+window.addEventListener('storage',event=>{
+  if(event.key==='xiaoshouji-demo-v1'||event.key==='xiaoshouji-demo-v1:restore-generation'){
+    invalidateAppToolBinding();
+    for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+  }
+});
+
 function userProfile(){
   const user=state.user||{};
   return heading('我的')+'<section class="profile-hero">'+avatar(user)+'<h1>'+esc(user.name||'User')+'</h1></section><form class="user-form" id="userForm">'+
@@ -3519,8 +4414,11 @@ function savedHeart(fresh=false){
 function renderBubble(m){
   const isChar=m.author==='char',index=state.messages.indexOf(m);
   const controls=' data-bubble="'+index+'" tabindex="0" aria-label="'+esc(systemText('消息操作'))+'"';
+  if(m.author==='system')return '<div class="chat-status-item"'+controls+'><span data-keep-language>'+esc(m.text||'')+'</span></div>';
   const badges=(messageSavedByUser(m)?savedHeart():'')+(m.reaction?'<span class="reaction-badge">'+esc(m.reaction)+'</span>':'')+
     (m.aiReaction?'<span class="reaction-badge" aria-label="'+(systemLocale()==='en'?'Char reacted':'Char 的表情回应')+'">'+esc(m.aiReaction)+'</span>':'');
+  const textParts=Array.isArray(m.bubbleParts)&&m.bubbleParts.length?m.bubbleParts:[m.text];
+  const userParts=parts=>parts.map(text=>'<div class="bubble mine"'+controls+'><span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
   const photo=pic(m.photo)?'<img class="photo" alt="聊天图片" src="'+pic(m.photo)+'">':'';
   if(m.kind==='voiceCall'&&Number.isFinite(m.durationSeconds)){
     return '<div class="bubble mine"'+controls+'>'+esc(systemText('语音通话'))+' · '+formatCallDuration(m.durationSeconds)+'</div>';
@@ -3530,7 +4428,7 @@ function renderBubble(m){
     const clip='<div class="bubble mine recorded-voice"'+controls+'><button type="button" data-play-voice="'+index+
       '" aria-label="播放录音" aria-pressed="false">'+sttMicIcon()+'<span class="recorded-voice-wave" aria-hidden="true"></span>'+
       '<span>'+duration+'″</span></button>'+badges+'</div>';
-    const caption=m.voiceCaption?'<div class="bubble mine"><span class="bubble-text">'+esc(m.voiceCaption)+'</span></div>':'';
+    const caption=m.voiceCaption?userParts(Array.isArray(m.bubbleParts)?textParts:[m.voiceCaption]):'';
     return caption+'<div class="chat-status-item">'+clip+chatDeliveryStatus(true)+'</div>';
   }
   if(m.kind==='shopGift'&&m.gift?.title){
@@ -3544,17 +4442,20 @@ function renderBubble(m){
       systemText('位置')+'</small>'+photo+'</div>'+badges+'</div>';
   }
   if(m.kind==='transfer'&&Number.isSafeInteger(m.transferCents)&&m.transferCents>0){
-    return '<div class="bubble mine chat-transfer-message"'+controls+'><strong>'+walletMoney(m.transferCents)+'</strong>'+
+    return '<div class="bubble '+(isChar?'char-bubble':'mine')+' chat-transfer-message"'+controls+'><strong>'+walletMoney(m.transferCents)+'</strong>'+
       (m.transferNote?'<span class="transfer-note" data-keep-language>'+esc(m.transferNote)+'</span>':'')+
       photo+'<small>'+systemText('转账')+'</small>'+badges+'</div>';
   }
-  if(m.forumPostId)return '<div class="bubble mine"'+controls+'><button type="button" class="forum-chat-share" data-forum-shared="'+esc(m.forumPostId)+'"><strong>X Forum</strong><span data-keep-language>'+esc(m.text)+'</span></button>'+
+  if(m.forumPostId)return '<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+controls+'><button type="button" class="forum-chat-share" data-forum-shared="'+esc(m.forumPostId)+'"><strong>X Forum</strong><span data-keep-language>'+esc(m.text)+'</span></button>'+
     photo+badges+'</div>';
 
   if(m.deliveryOrderId&&deliveryOrder(m.deliveryOrderId))return deliveryChatCard(deliveryOrder(m.deliveryOrderId),m.kind==='deliveryArrived');
   if(m.shopOrderId){
     const order=shopData().orders.find(entry=>entry.id===m.shopOrderId);
     if(order)return shopChatCard(order);
+  }
+  if(!isChar&&!m.kind&&!photo&&textParts.length>1){
+    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'><span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>';
   }
   const wave=[5,8,11,6,9,12,7,10,5,9,12,8,10,6].map(height=>'<i style="height:'+height+'px"></i>').join('');
   const bubble='<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+controls+'>'+
@@ -3569,6 +4470,10 @@ function reactionButtons(m){
   return savedReactions().map((emoji,i)=>'<button data-reaction="'+i+'" aria-pressed="'+(m.reaction===emoji)+'">'+esc(emoji)+'</button>').join('');
 }
 const chatJobs=new Map(), chatResults=new Map();
+const avatarAttempts=new WeakSet();
+function avatarChangeEnabled(){return state.settings.behavior4===true&&state.settings.behavior6===true;}
+function cancelAvatarChanges(){for(const job of chatJobs.values())job.avatarController?.abort();}
+window.addEventListener('pagehide',cancelAvatarChanges);
 const chatStaged=new Map();
 function chatDeliveryStatus(read){
   const labels=read?['已读','Read']:['已发送','Sent'];
@@ -3588,8 +4493,8 @@ function stageChatText(input){
   thread.scrollTop=thread.scrollHeight;
 }
 function modelClient(){
-  if(!globalThis.NellieModelClient)throw Error('model_client_missing');
-  return globalThis.NellieModelClient;
+  if(!globalThis.SnowPhoneModelClient)throw Error('model_client_missing');
+  return globalThis.SnowPhoneModelClient;
 }
 async function requestGlobalText(scene,input,signal){
   signal.throwIfAborted();
@@ -3671,9 +4576,9 @@ function textRequestFailure(error){
     voice_empty_transcript:['没有识别到有效语音。','No speech was transcribed.'],
     voice_upstream_body_timeout:['供应商已响应，但未能在时限内传完语音数据。','The speech provider responded, but its response did not finish in time.'],
     voice_rate_limited:['语音供应商请求过多，请稍后再试。','The speech provider rate limit was reached. Try again later.'],
-    model_local_page_required:['请从本机或已配置的 Tailscale 小手机地址打开页面。','Open Nellie at its local or configured Tailnet address.'],
+    model_local_page_required:['请从本机或已配置的 Tailscale 小手机地址打开页面。','Open Snow Phone at its local or configured Tailnet address.'],
     model_client_missing:['模型客户端未加载。请检查本机服务并刷新。','The model client did not load. Check the local service and refresh.'],
-    model_connection_failed:['无法连接本机服务，请检查服务后重试。','Could not reach Nellie. Check the service and try again.'],
+    model_connection_failed:['无法连接本机服务，请检查服务后重试。','Could not reach Snow Phone. Check the service and try again.'],
     session_required:['请用配置目录 session-links.txt 的完整链接建立会话。','Open the full link in session-links.txt to establish a session.'],
     csrf_invalid:['本机会话已变更，请重试。','The local session changed. Try again.'],
     endpoint_forbidden:['此 API 地址不符合出站规则。','The API address is blocked by the outbound policy.'],
@@ -3730,9 +4635,9 @@ async function replyToPrivateMessage(message, replaced){
     const char=state.roles.find(entry=>entry.id===id);
     if(!char)throw Error('角色不存在。');
     const conversation=messages(id);
-    const preceding=conversation.slice(0,conversation.indexOf(message));
+    const preceding=conversation.slice(0,conversation.indexOf(message)).filter(eligibleChatContext);
     const hidden=(state.callHistory||[]).filter(call=>call.role===id).flatMap(call=>call.turns)
-      .filter(item=>!message.createdAt||item.createdAt<=message.createdAt);
+      .filter(eligibleChatContext).filter(item=>!message.createdAt||item.createdAt<=message.createdAt);
     const prior=[...preceding,...hidden].sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
       .filter(item=>item.text&&(!item.kind||item.kind==='voiceMessage')&&String(item.text).length<=16000).slice(-100);
     const recent=new Set(prior.slice(-12));
@@ -3747,14 +4652,23 @@ async function replyToPrivateMessage(message, replaced){
       message.turnId=turnId;
       if(!await save()){delete message.turnId;throw Error('消息尚未落盘。');}
     }
+    if(avatarChangeEnabled()&&!avatarAttempts.has(message))job.avatarController=new AbortController();
     const media=[state.settings.charAutoVoice===true&&'voice',state.settings.charAutoImage===true&&'image'].filter(Boolean);
     const {thought,perspective,wish}=char.chatInsights||{};
+    const [capabilities]=await Promise.all([readAppFeatureCapabilities(),restoreAppToolBinding(id)]);
+    if(!valid())throw Error('request_cancelled');
+    const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
-        text:String(item.text)})),persona:projection({name:name(char),personality:char.personality,
-        background:char.bs,relation:char.relation,prompt:char.prompt,...userPersona()}),
+        text:String(item.text)})),persona:Object.fromEntries(Object.entries({name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,
+        background:char.bs,relation:char.relation,prompt:char.prompt,foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview,...userPersona()})
+        .filter(([,value])=>typeof value==='string'&&value.length<=16000)),worldbook:worldbook||undefined,
         userAvatar:await userAvatarForModel(),memories,app:projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
           reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
+          avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
           texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
+          splitBubbles:capabilities.chatContext&&state.settings.replies2?'enabled':undefined,habitStatus:capabilities.chatContext?habitChatContext():undefined,
+          readingPosition:capabilities.readingForum&&state.settings.behavior4===true&&appToolBinding?.roleRef===id&&
+            appToolGranted.get('book.annotate')>Date.now()?sharedReadingContext(id):undefined,
           memeSearch:state.settings.replies0?'enabled':undefined,phonePreview:authorizedPhonePreview(id)})};
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
@@ -3768,9 +4682,39 @@ async function replyToPrivateMessage(message, replaced){
         }
     };
     const weather=await prepareCharacterWeather(id,controller.signal);
+    const music=await prepareMusicShare(id,valid);
+    if(music?.current()){input.app.musicComments=JSON.stringify(music.offer);musicShareAttempts.add(music.key);}
     if(!valid())throw Error('request_cancelled');
-    const result=await modelClient().privateChat({turnId,attemptId,input,
-      context:{history:parameters.history,maxReplies:parameters.maxReplies,weather}},controller.signal,onEvent);
+    const life=globalThis.SnowPhoneModelClient?.isolatedCharacterLife;
+    const lifeData=life?await life.read(id,{view:'chat',signal:controller.signal}):undefined;
+    if(lifeData&&!valid())throw Error('request_cancelled');
+    const now=new Date();
+    const activeChar=lifeData?life.projectRole(char,lifeData):char;
+    if(lifeData){
+      for(const key of ['thought','perspective','wish','habitStatus'])delete input.app[key];
+      const {thought,perspective,wish}=activeChar.chatInsights||{};
+      Object.assign(input.app,projection({thought,perspective,wish,
+        habitStatus:capabilities.chatContext?habitChatContext(lifeData.collections['habit-checkin']
+          .find(entry=>entry.id===localDay(now))?.payload??{}):undefined}));
+    }
+    const activity=capabilities.chatContext?readCharacterActivity(activeChar,now):undefined;
+    if(activity&&activity.length<=512)input.app.characterActivity=activity;
+    // Only send time data while the per-role time switch is on; the server never infers it.
+    const time=state.settings.behavior2===true?sampleLocalTime(now):undefined;
+    const body={turnId,attemptId,input,context:{history:parameters.history,maxReplies:parameters.maxReplies,weather,time}};
+    if(memoryPreview.live&&message.id){
+      try{body.memory={...await memoryPreview.binding(id),message:message.id};}catch{}
+      if(!valid())throw Error('request_cancelled');
+    }
+    const reference=appToolBinding;
+    const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId):undefined;
+    const client=modelClient();
+    const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):
+      await client.privateChat(body,controller.signal,onEvent);
+    if(music){
+      if(result.musicJudgmentCalls===1)rememberMusicJudgment(music.key);
+      else musicShareAttempts.delete(music.key);
+    }
     if(!valid())throw Error('request_cancelled');
     if(result.turnId!==turnId||result.attemptId!==attemptId||!result.reply?.bubbles?.length)throw Error('invalid_provider_output');
     await archiveModelOutput('private-chat','text',result.reply,result.requestId);
@@ -3802,13 +4746,15 @@ async function replyToPrivateMessage(message, replaced){
       if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
       throw Error('回复未落盘，请重试。');
     }
-    const {reply:completedReply,...detail}=result;
+    const {reply:completedReply,avatarSession,...detail}=result;
     if(mediaMessage?.charMedia&&!controller.signal.aborted&&page==='chat'&&id===roleId){
       job.media=mediaMessage.charMedia.kind;
       render();
     }
     const mediaError=mediaMessage?.charMedia?await completeCharMedia(mediaMessage,char,controller.signal):undefined;
-    chatResults.set(id,{requestId:result.requestId,message,replaced,detail:completedReply?detail:undefined,mediaError});
+    if(result.reply.avatarAction&&job.avatarController&&avatarSession)await completeCharAvatar(result.reply.avatarAction,char,job,avatarSession);
+    const musicSaved=music&&result.reply.musicShare?await saveMusicShare(music,result.reply.musicShare):false;
+    chatResults.set(id,{requestId:result.requestId,message,replaced,detail:completedReply?{...detail,...(music&&{musicShareSaved:Number(musicSaved)})}:undefined,mediaError});
   }catch(error){
     chatResults.set(id,{requestId:job.requestId||error.requestId,message,replaced,detail:error.detail,
       error:controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':'回复失败 · '+textRequestFailure(error)});
@@ -3816,6 +4762,36 @@ async function replyToPrivateMessage(message, replaced){
     chatJobs.delete(id);pending.delete(id);
     if(page==='chat'&&id===roleId)render();
   }
+}
+async function completeCharAvatar(action,char,job,avatarSession){
+  if(action.type!=='change_avatar'||avatarAttempts.has(job.message))return;
+  const signal=AbortSignal.any([job.controller.signal,job.avatarController.signal]);
+  const version=saveVersion, previous=char.avatar;
+  const guard=()=>{
+    signal.throwIfAborted();
+    if(!avatarChangeEnabled()||page!=='chat'||roleId!==char.id||chatJobs.get(char.id)!==job||
+      !state.roles.includes(char)||!state.messages.includes(job.message)||char.avatar!==previous||saveVersion!==version)
+      throw Error('request_cancelled');
+    legacyStore.requireVersion(version);
+  };
+  const verifySession=async()=>{
+    const session=await modelClient().modelSettings('/session',{signal:AbortSignal.any([signal,AbortSignal.timeout(2000)]),autoConnect:false});
+    if(session.sessionBinding!==avatarSession)throw Error('avatar_session_changed');
+  };
+  try{
+    guard();
+    if(outstandingSaves||pendingStateSave)return;
+    avatarAttempts.add(job.message);
+    await verifySession();
+    guard();
+    const source=await generateAppImage(action.imagePrompt,signal,'character-avatar',uuid(),{autoConnect:false});
+    guard();
+    const image=await compactAppImage(source,512);
+    if(!pic(image))return;
+    await verifySession();
+    guard();
+    await save({char,image,guard,verifySession});
+  }catch{}
 }
 function charMediaEnabled(kind){
   return kind==='voice'?state.settings.charAutoVoice===true:kind==='image'&&state.settings.charAutoImage===true;
@@ -3863,15 +4839,19 @@ function readReactions(value){
 function messageMenu(m){
   if(!m)return;
   const isChar=m.author==='char';
+  const canClearRemembered=()=>isChar&&m.remembered===true&&m.role===roleId&&state.messages.includes(m)&&
+    !legacyStore.isHistoryOnly?.(m.role,m.id);
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog';
   dialog.setAttribute('aria-label','消息操作');
   dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="sheet-header"><div class="sheet-header-left"><button class="sheet-close" data-message="reactions" aria-controls="reactionPanel" aria-expanded="false" aria-label="表情回应">☺</button></div><b>消息操作</b><button class="sheet-close" data-message="close" aria-label="关闭">×</button></div>'+
     '<div class="reaction-picker" id="reactionPanel" hidden><div class="reaction-input"><div class="reaction-picker" data-reaction-buttons>'+reactionButtons(m)+'</div><details class="emoji-preference"><summary>自选 12 个常用表情</summary><label class="line">用设备表情键盘输入 12 个不同的表情<input data-emoji-input value="'+esc(savedReactions().join(' '))+'"></label><button class="soft" data-message="saveReactions">保存常用表情</button></details></div></div>'+
     '<div class="message-actions">'+[
-      ['regen','refresh','重生'],['delete','extraDelete','删除'],['memory','notesFile',m.remembered?'移出记忆':'记忆'],
-      ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏']
-    ].filter(([key])=>isChar||['edit','delete','image','couple'].includes(key)).map(([key,icon,label])=>{
+      ['regen','refresh','重生'],['delete','extraDelete','删除'],['turnMemory','notesFile',systemLocale()==='en'?'Turn memories':'本轮记忆'],
+      ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏'],
+      ...(canClearRemembered()?[['clearRemembered','notesFile',systemLocale()==='en'?'Remove memory flag':'取消记忆标记']]:[]),
+      ['longTerm','layers',systemLocale()==='en'?'Save to long-term memory':'保存为长期记忆']
+    ].filter(([key])=>isChar||['edit','delete','image','couple','longTerm'].includes(key)).map(([key,icon,label])=>{
       const saved=key==='couple'&&messageSavedByUser(m);
       const text=saved?'取消收藏':label;
       return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
@@ -3890,6 +4870,43 @@ function messageMenu(m){
       save();dialog.close();render();return;
     }
     const action=target.dataset.message;
+    if(action==='clearRemembered'){
+      if(!canClearRemembered())return;
+      target.disabled=true;
+      m.remembered=false;
+      if(await save()){dialog.close();return;}
+      m.remembered=true;
+      target.disabled=false;
+      status.textContent=systemLocale()==='en'?'Could not save. Please retry.':'未能保存，请重试。';
+      return;
+    }
+    if(action==='turnMemory'){
+      const en=systemLocale()==='en';
+      const panel=dialog.querySelector('[data-message-edit]');
+      panel.style.cssText='max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left';
+      panel.replaceChildren();
+      if(!m.id||legacyStore.isHistoryOnly?.(m.role,m.id)){
+        status.textContent=en?'No recall log for this message.':'这条消息没有本轮召回记录。';return;
+      }
+      target.disabled=true;
+      status.textContent=en?'Loading…':'正在读取…';
+      try{
+        const ref=await memoryPreview.binding(m.role);
+        const data=await modelClient().memoryRequest('action',{ref,operation:{action:'turn',message:m.id}});
+        if(!dialog.open||roleId!==m.role)return;
+        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):(en?'No memories used.':'本轮未注入长期记忆。');
+        for(const item of data.items){
+          const block=document.createElement('article');
+          block.dataset.turnMemory='';
+          block.className='glass mem-card';
+          block.innerHTML='<strong>'+esc(item.title)+'</strong><p>'+esc(item.text)+'</p>';
+          panel.append(block);
+        }
+      }catch{status.textContent=en?'Recall log unavailable.':'暂时无法读取本轮记忆。';}
+      finally{target.disabled=false;}
+      return;
+    }
+    if(action==='longTerm'){memoryPreview.fromMessage(m,status);return;}
     if(action==='couple'){
       const saved=toggleCoupleMessage(m);
       const bubble=view.querySelector('[data-bubble="'+state.messages.indexOf(m)+'"]');
@@ -3955,7 +4972,7 @@ function messageMenu(m){
       const index=state.messages.indexOf(m);
       if(index>=0)state.messages.splice(index,1);
     }
-    if(action==='memory')m.remembered=!m.remembered;
+
     if(action==='commit'){
       const text=dialog.querySelector('textarea').value.trim();
       if(!text&&m.kind!=='transfer'){status.textContent='请输入消息文字。';return;}
@@ -3968,7 +4985,10 @@ function messageMenu(m){
       }else if(m.kind==='shopGift'&&m.gift){
         m.gift.title=text;
         m.text=systemText('送礼')+' · '+text;
-      }else m.text=text;
+      }else{
+        m.text=text;
+        if(Array.isArray(m.bubbleParts))m.bubbleParts=text.split(/\r?\n/).map(part=>part.trim()).filter(Boolean);
+      }
     }
     if(action==='regen'){
       const index=state.messages.indexOf(m);
@@ -4001,6 +5021,7 @@ async function voiceBlob(message){
     if(!['audio/webm','audio/mp4','audio/ogg','audio/wav','audio/mpeg'].includes(mime)||typeof base64!=='string'){
       throw Error('这条消息的录音无法读取。');
     }
+    if(legacyStore.audio&&/^(?:snow-phone|nellie)-media:/.test(base64))return legacyStore.audio(base64);
     return new Blob([Uint8Array.from(atob(base64),char=>char.charCodeAt(0))],{type:mime});
   }
   if(!message.text)throw Error('这条消息没有可朗读的文字。');
@@ -4063,13 +5084,14 @@ async function generateMessageImage(message,signal){
   if(!prompt)throw Error('需要消息内容或角色生图提示词。');
   return generateAppImage(prompt,signal,'private-chat-image');
 }
-async function generateAppImage(prompt,signal,feature,attemptId){
-  return (await requestAppImage(prompt,signal,feature,attemptId)).image;
+async function generateAppImage(prompt,signal,feature,attemptId,options){
+  return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
 }
-async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID()){
-  await imageAPI('/settings',{signal});
+async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect}={}){
+  await imageAPI('/settings',{signal,autoConnect});
+  signal?.throwIfAborted();
   const result=await imageAPI('/generate',{
-    method:'POST',signal,body:{prompt,attemptId}
+    method:'POST',signal,autoConnect,body:{prompt,attemptId}
   });
   const {image}=result;
   if(!pic(image))throw Error('生图服务没有返回有效图片。');
@@ -4111,6 +5133,7 @@ function chat(){
 
 function uiIcon(key){
   const paths={
+    layers:'<path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
     extraPicks:'<path fill="currentColor" stroke="none" d="M4 10h3v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm5 0 5-6a1.6 1.6 0 0 1 2.7 1.4L16 10h4a2 2 0 0 1 2 2.4l-1.6 6A2 2 0 0 1 18.5 20H9Z"/>',
     extraToys:apps.find(([label])=>label==='玩具')[1],
     togetherPlant:'<path d="M12 21v-8m0 3c-5 0-8-3-8-8 5 0 8 3 8 8Zm0-3c0-5 3-8 8-8 0 5-3 8-8 8Z"/>',
@@ -4252,7 +5275,7 @@ async function requestMomentReply(post,comment,parent){
     showStatus('');
   }catch(error){showStatus(textRequestFailure(error));}
 }
-const recentCharText=(id,count)=>messages(id).filter(item=>!item.kind&&typeof item.text==='string'&&item.text.trim())
+const recentCharText=(id,count)=>messages(id).filter(eligibleChatContext).filter(item=>!item.kind&&typeof item.text==='string'&&item.text.trim())
   .slice(-count).map(item=>({role:item.author==='user'?'user':'assistant',text:item.text.slice(0,1000)}));
 async function refreshMoments(button){
   const char=page==='charFeed'?role():desktopChar()||state.roles[0];
@@ -4352,8 +5375,8 @@ function settings(){
     '<section class="settings-group"><h2 class="section-label settings-section-title">'+title+'</h2><div class="glass settings-list">'+
     items.map(([label,target,badge])=>button('<span class="settings-item-label">'+uiIcon(icons[target]||'info')+'<span>'+label+'</span></span><span class="row-badge">'+badge+'</span>',target,'settings-item')).join('')+
     '</div></section>'
-  ).join('')+(matchMedia('(display-mode: standalone)').matches?'':'<div class="glass settings-list"><button type="button" class="settings-item" data-action="installNellie">'+
-    (systemLocale()==='en'?'Add to Home screen':'添加到手机桌面')+'</button><p id="nellieInstallHelp" role="status" hidden></p></div>');
+  ).join('')+(matchMedia('(display-mode: standalone)').matches?'':'<div class="glass settings-list"><button type="button" class="settings-item" data-action="installSnowPhone">'+
+    (systemLocale()==='en'?'Add to Home screen':'添加到手机桌面')+'</button><p id="snowPhoneInstallHelp" role="status" hidden></p></div>');
 }
 function appearance(kind){
   if(kind==='accent'){
@@ -4379,7 +5402,7 @@ function appearance(kind){
     '<label class="line">精细调节 <output id="fontValue">'+size+' px</output><input type="range" name="fontSize" min="12" max="20" value="'+size+'"></label>'+
     '</div>'+
     '<p class="section-label">效果预览</p>'+
-    '<div class="grouped-card" style="padding:16px"><div class="bubble" style="box-shadow:none;background:var(--surface-soft)">今天有想和我分享的小事吗？</div></div>';
+    '<div class="grouped-card" style="padding:16px"><div class="bubble" style="box-shadow:none">今天有想和我分享的小事吗？</div></div>';
 }
 
 function personalPreference(kind){
@@ -4442,6 +5465,32 @@ function reversePeekAllows(app,scope=reversePeekScope()){
   return scope.mode==='all'||(scope.mode==='communication'&&app==='通讯')||
     (scope.mode==='app'&&scope.app===app);
 }
+function readPassivePhoneApp(snapshot,id,args){
+  const apps={takeout:'外卖',peek:'查手机',shopping:'购物',worldbook:'世界书',games:'游戏大厅',toys:'玩具'};
+  const label=Object.hasOwn(apps,args.app)?apps[args.app]:undefined;
+  if(!label||Object.keys(args).length!==1||!reversePeekAllows(label))return {status:'unavailable'};
+  const orderStates=orders=>orders.slice(-4).map(order=>String(order?.status||'').slice(0,24)).filter(Boolean);
+  let info;
+  switch(args.app){
+    case 'shopping':info={orderStatuses:orderStates((snapshot.shopping?.orders||[]).filter(order=>order.role===id||order.roleId===id))};break;
+    case 'takeout':info={orderStatuses:orderStates(Object.values(snapshot.deliveryOrders||{}).filter(order=>order.role===id||order.roleId===id))};break;
+    case 'worldbook':{
+      const books=Array.isArray(snapshot.worldbooks)?snapshot.worldbooks:[];
+      const allowed=books.filter(book=>book.enabled&&(!Array.isArray(book.roles)||!book.roles.length||book.roles.includes(id)));
+      info={enabledBooks:allowed.length};
+      break;
+    }
+    case 'peek':{
+      const phone=snapshot.inspectedPhones?.[id]?.content;
+      info={saved:Boolean(phone),photos:Array.isArray(phone?.photos)?phone.photos.length:0,
+        posts:Array.isArray(phone?.posts)?phone.posts.length:0};
+      break;
+    }
+    case 'games':info={implemented:false};break;
+    case 'toys':info={manualConnectionRequired:true};break;
+  }
+  return {status:'ok',summary:JSON.stringify(info)};
+}
 function authorizedPhonePreview(id){
   const scope=reversePeekScope();
   if(!scope.mode)return;
@@ -4450,14 +5499,12 @@ function authorizedPhonePreview(id){
       moments:state.posts.filter(post=>canViewMoment(post,id)).slice(-3).map(post=>String(post.text||'').slice(0,140))})],
     ['日历','calendar',()=>upcomingCalendar(id).slice(0,5).map(({date,time,title})=>({date,time,title}))],
     ['备忘录','notes',()=>notesEntries().slice(0,4).map(note=>String(note.body||'').slice(0,160))],
-    ['购物','shopping',()=> (state.shopping?.orders||[]).slice(-4).map(order=>({status:order.status}))],
-    ['外卖','delivery',()=>deliveryOrders().slice(0,4).map(order=>({status:order.status}))],
     ['钱包','wallet',()=>({balanceCents:walletBalance()})],
     ['X 论坛','forum',()=> (state.forum?.posts||[]).slice(0,3).map(post=>String(post.text||'').slice(0,120))]
   ];
   const allowed=previews.filter(([label])=>reversePeekAllows(label,scope));
   const data=Object.fromEntries(allowed.map(([,key,read])=>[key,read()]));
-  return JSON.stringify({scope:scope.mode,availableApps:apps.filter(([label])=>reversePeekAllows(label,scope)).map(([label])=>label),data}).slice(0,4000);
+  return JSON.stringify({scope:scope.mode,availableApps:allowed.map(([label])=>label),data}).slice(0,4000);
 }
 function reversePeekSettings(){
   const scope=reversePeekScope();
@@ -4490,10 +5537,10 @@ function characterWeatherPreference(id){
     state.settings.weatherByRole[id]:state.settings.behavior5)===true;
 }
 function weatherDeviceId(){
-  const key='nellie-location-device';
+  const key='snow-phone-location-device';
   let id=localStorage.getItem(key);
   if(!id){
-    id=uuid();
+    id=localStorage.getItem('nellie-location-device')||uuid();
     localStorage.setItem(key,id);
   }
   return id;
@@ -4527,7 +5574,7 @@ function locationStatusText(location){
   return city?'城市 · '+city:'请填写城市或授权定位';
 }
 function getWeatherDevicePosition(isAllowed,{timeout=5000,maximumAge=0}={}){
-  if(!navigator.geolocation)return Promise.reject(Error('设备定位不可用，请填写城市'));
+  if(!window.isSecureContext||!navigator.geolocation)return Promise.reject(Error('此页面无法使用设备定位，请通过 HTTPS 打开或填写城市'));
   weatherPositionRequest??=new Promise((resolve,reject)=>{
     const generation=weatherLocationGeneration;
     navigator.geolocation.getCurrentPosition(({coords,timestamp})=>{
@@ -4605,7 +5652,6 @@ async function locateForWeather(button){
   status.textContent='正在请求定位授权…';
   const id=view.querySelector('[data-weather-enabled]')?.dataset.weatherEnabled;
   try{
-    await weatherLocationLoad;
     await getWeatherDevicePosition(()=>button.isConnected&&id&&characterWeatherPreference(id),{
       timeout:25000,maximumAge:300000
     });
@@ -4619,7 +5665,7 @@ async function locateForWeather(button){
       if(error?.code===1)activeStatus.textContent='未取得设备位置，可填写城市';
       else if(error?.code===2)activeStatus.textContent='设备定位暂不可用，请检查系统定位服务或填写城市';
       else if(error?.code===3)activeStatus.textContent='设备定位超时，请重试或填写城市';
-      else activeStatus.textContent=error?.message==='设备定位不可用，请填写城市'?error.message:
+      else activeStatus.textContent=error?.message==='此页面无法使用设备定位，请通过 HTTPS 打开或填写城市'?error.message:
         '位置未保存 · '+textRequestFailure(error);
     }
   }finally{button.disabled=false;}
@@ -4637,8 +5683,7 @@ function behavior(kind){
     'Let Char draw on saved memories while replying in private chat.',
     'Allow Char to form long-term memories and update what it has learned from conversations.',
     'Let Char use the current date, time and message timestamps when replying.',
-    'Allow Char to generate its own schedule.',
-    'Allow Char to proactively use features across all Snow phone apps.',
+    'Allow Char to proactively use features across all Snow Phone apps.',
     'Allow Char to use current weather information in conversation.',
     'Allow Char to change its own avatar.',
     'While listening together, Char may share popular song comments in private chat. The decision can use a model call even when nothing is shared.',
@@ -4647,15 +5692,14 @@ function behavior(kind){
     '允许 Char 在私聊回复时参考已保存的记忆。',
     '允许 Char 从对话中形成长期记忆，并更新已经记住的内容。',
     '让 Char 在聊天时参考当前日期、时间和消息发送时间。',
-    '允许 Char 自动生成自己的日程。',
-    '允许 Char 主动使用 Snow phone 各个 App 的功能。',
+    '允许 Char 主动使用 Snow Phone 各个 App 的功能。',
     '允许 Char 在聊天中参考当前天气。',
     '允许 Char 自行更换自己的头像。',
     '一起听歌时，Char 偶尔会把歌曲热评和感想发到私聊。判断是否分享也可能调用模型。',
     '允许 Char 偶尔给你的消息贴表情。关闭后会保留已有回应，你也仍可手动贴表情。'
   ];
-  return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map((label,i)=>
-    i===5?weatherSetting():explainedToggle(label,'behavior'+i,descriptions[i])).join('')+
+  return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map(([key,label],i)=>
+    key==='behavior5'?weatherSetting():explainedToggle(label,key,descriptions[i])).join('')+
     explainedToggle(en?'Proactive voice':'主动语音','charAutoVoice',en?'Let Char occasionally send audio in private chat.':'允许 Char 偶尔在私聊中使用角色音色发语音。')+
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
     explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
@@ -5263,13 +6307,16 @@ function gardenDailyTasks(at){
   const omitted=gardenRandom(day)%gardenTaskIds.length;
   return gardenTaskIds.filter((_,index)=>index!==omitted).map(task=>({task,goal:1+gardenRandom(day+task)%2}));
 }
-function gardenDaily(garden,now){
+function readGardenTasks(garden,now){
   const today=localDay(new Date(now));
   const recent=(garden.careHistory||garden.active?.careLog||[]).filter(entry=>localDay(new Date(entry.at))===today);
-  const tasks=gardenDailyTasks(now).map(({task,goal})=>{
-    const count=recent.filter(entry=>entry.task===task).length;
-    return '<li><span>'+gardenText(...gardenTasks[task])+'</span><strong>'+Math.min(count,goal)+' / '+goal+'</strong></li>';
-  }).join('');
+  return gardenDailyTasks(now).map(({task,goal})=>({
+    task,goal,completed:Math.min(recent.filter(entry=>entry.task===task).length,goal)
+  }));
+}
+function gardenDaily(garden,now){
+  const tasks=readGardenTasks(garden,now).map(({task,goal,completed})=>
+    '<li><span>'+gardenText(...gardenTasks[task])+'</span><strong>'+completed+' / '+goal+'</strong></li>').join('');
   const deadline=gardenDeadline(now);
   return '<div class="garden-task garden-daily"><div class="row"><b>'+gardenText('每日任务','Daily tasks')+'</b><small data-garden-countdown="'+deadline+'">'+gardenCountdown(deadline-now)+'</small></div><ul>'+tasks+'</ul></div>';
 }
@@ -5284,8 +6331,9 @@ function recordGardenCare(garden,who,task,at){
   history.push(record);
   (plant.careLog??=[]).push(record);
 }
+function gardenPlant(garden){return garden?.active;}
 function gardenScreen(space,char,now=Date.now()){
-  const garden=space.garden||{}, plant=garden.active, species=plant?.species;
+  const garden=space.garden||{}, plant=gardenPlant(garden), species=plant?.species;
   const wilted=plant&&plant.health<20, ripe=plant&&plant.care>=gardenGoal;
   const words=pair=>gardenText(...pair);
   const task=plant&&gardenNeed(plant);
@@ -5324,6 +6372,8 @@ function refreshGarden(now){
   if(!space)return;
   if(growGarden(space.garden,now))save();
   const char=state.roles.find(role=>role.id===state.togetherRoleId);
+  const current=space.garden?.active;
+  if(char&&current?.note)void writeGardenText(char,current,current.note);
   const panel=view.querySelector('[data-garden-screen]');
   if(!panel||!char)return;
   const plant=space.garden?.active;
@@ -5345,7 +6395,6 @@ function gardenAction(button){
   if(growGarden(garden,now))save();
   const plant=garden.active;
   const action=button.dataset.gardenAction, char=state.roles.find(role=>role.id===state.togetherRoleId);
-  if(action==='note'&&plant?.note&&char){writeGardenText(char,plant,plant.note);return;}
   if(action==='touch'&&plant){touchGarden(button,plant,now);return;}
   if(button.dataset.gardenGenerate&&char){
     const entry=garden.journal?.[button.dataset.gardenGenerate];
@@ -5394,7 +6443,7 @@ function gardenAction(button){
 }
 function gardenNoteOutput(note){
   return note.text?'<p data-keep-language>'+esc(note.text)+'</p>':
-    '<button type="button" class="soft" data-garden-action="note">'+gardenText('请 Char 写便签','Ask Char for a note')+'</button>';
+    '<p>'+gardenText('暂无留言','No note yet')+'</p>';
 }
 function gardenJournalOutput(id,entry,char){
   const image=pic(entry.image);
@@ -5426,13 +6475,17 @@ async function gardenModelText(char,context){
   return text.trim().slice(0,400);
 }
 async function writeGardenText(char,plant,note){
-  if(gardenJobs.has(note)||note.text)return;
+  if(gardenJobs.has(note)||note.text||note.requestedAt)return;
+  note.requestedAt=Date.now();
   gardenJobs.add(note);
   updateGardenNote(note,gardenText('Char 正在写便签…','Char is writing…'));
   try{
+    if(!await save())return;
     const task=gardenTasks[note.task]||['轻抚叶片','Stroke the leaves'];
-    note.text=await gardenModelText(char,{purpose:'Care note',species:gardenPlants[plant.species]?.[1],health:plant.health,
+    const text=await gardenModelText(char,{purpose:'Care note',species:gardenPlants[plant.species]?.[1],health:plant.health,
       completedTask:task[1],completedAt:new Date(note.at).toISOString()});
+    if(state.couples?.[char.id]?.garden?.active?.note!==note)return;
+    note.text=text;
     save();updateGardenNote(note);
   }catch(error){updateGardenNote(note,error.message);}
   finally{gardenJobs.delete(note);}
@@ -5509,7 +6562,7 @@ function coupleAwards(space,interaction,elapsed){
   const photos=sent.filter(m=>m.photo&&m.kind!=='sticker').length;
   const stickers=sent.filter(m=>m.kind==='sticker').length;
   const texts=sent.filter(m=>m.text&&!m.kind).length;
-  const records=Object.values(space.keepsakes);
+  const records=Object.values(space.keepsakes||{});
   const plant=space.plant||{};
   const cared=space.garden?.cared||{};
   const fruit=(plant.fruit||0)+Object.values(space.garden?.journal||{}).reduce((total,entry)=>total+entry.count,0);
@@ -5677,7 +6730,7 @@ async function refreshDailyInvitation(now=Date.now()){
       if(space.invitation!==invitation)return;
       invitation.question=text.trim().slice(0,500);save();
     };
-    if(navigator.locks)await navigator.locks.request('nellie-invite:'+char.id+':'+day,generate);
+    if(navigator.locks)await navigator.locks.request('snow-phone-invite:'+char.id+':'+day,generate);
     else await generate();
   }catch(error){
     dailyInvitationRetryAt=now+60000;
@@ -5764,7 +6817,7 @@ async function sendTogetherReply(form){
 }
 function savedTogetherCollections(space){
   const collections=[['user','我的收藏'],['char','Char 的收藏']].map(([owner,label])=>{
-    const entries=Object.values(space.keepsakes).filter(item=>item.by===owner||item.by==='both').reverse();
+    const entries=Object.values(space.keepsakes||{}).filter(item=>item.by===owner||item.by==='both').reverse();
     if(owner==='user')entries.sort((a,b)=>(b.savedByUserAt||0)-(a.savedByUserAt||0));
     const selector='<button type="button" class="saved-person" data-couple-panel="saved-'+owner+'" aria-haspopup="dialog" aria-label="'+esc(systemText(label))+'">'+
       '<span class="saved-person-preview" data-keep-language>'+esc(entries[0]?.text||'')+'</span></button>';
@@ -5853,14 +6906,14 @@ function flipTogetherKeepsake(button){
   button.querySelector('.saved-back').setAttribute('aria-hidden',String(!show));
 }
 function coupleScreen(){
-  const char=state.roles.find(role=>role.id===state.togetherRoleId);
-  if(!char||!state.couples?.[char.id]?.acceptedAt)return heading('情侣空间')+
+  const char=activePartner();
+  if(!char)return heading('情侣空间')+
     '<div class="together-intro"><button type="button" class="together-start" data-action="startTogether">开启 Now</button></div>';
   coupleRoleId=char.id;
   const space=coupleData();
   if(growGarden(space.garden,Date.now()))save();
   const interaction=messages(coupleRoleId);
-  const elapsed=state.date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(state.date))/86400000)):0;
+  const elapsed=daysTogether();
   const awards=coupleAwards(space,interaction,elapsed);
   const unlocked=awards.filter(([, , ,count,goal])=>count>=goal).length;
   const heat=togetherHeat(interaction);
@@ -6282,7 +7335,7 @@ const phoneScenes=[
 ];
 function phoneContext(role){
   const today=localDay();
-  const chat=messages(role.id).filter(m=>m.text||pic(m.photo)).slice(-6);
+  const chat=messages(role.id).filter(eligibleChatContext).filter(m=>m.text||pic(m.photo)).slice(-6);
   const events=calendarEntries(today.slice(0,7)).filter(e=>e.date===today&&(!e.role||e.role===role.id)).slice(0,5);
   const refs=[...events.map((e,i)=>({id:'e'+i,kind:'日程',text:phoneText([e.time,e.title,e.note].filter(Boolean).join(' · '),130),time:e.time})),
     ...chat.map((m,i)=>({id:'m'+i,kind:m.author==='char'?'自己的消息':'与 User 的聊天',text:phoneText(m.text,130)||'聊天里的照片',
@@ -6832,7 +7885,7 @@ const musicOnline=()=>location.protocol==='http:'&&location.hostname==='127.0.0.
   location.protocol==='https:'&&location.hostname.endsWith('.ts.net');
 async function musicAPI(route,post=false,body){
   const response=await fetch('/api/music/'+route,post?{
-    method:'POST',headers:{'X-Nellie-Control':'1',...(body?{'Content-Type':'application/json'}:{})},
+    method:'POST',headers:{'X-Snow-Phone-Control':'1',...(body?{'Content-Type':'application/json'}:{})},
     body:body?JSON.stringify(body):undefined
   }:undefined);
   if(!response.ok){
@@ -6885,7 +7938,7 @@ async function toggleMusicLike(){
   if(musicTracks()[musicIndex]?.originalId!==id)return;
   if(errorMessage){
     musicStatus=errorMessage;updateMusicStatus();
-  }else if(document.body.dataset.nellieMotion!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+  }else if(document.body.dataset.snowPhoneMotion!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
     view.querySelector('[data-music-like]:not([aria-busy=true]) .ui-icon')?.animate(
       [{transform:'scale(.85)'},{transform:'scale(1.22)',offset:.55},{transform:'scale(1)'}],
       {duration:240,easing:'ease-out'});
@@ -6894,6 +7947,7 @@ async function toggleMusicLike(){
 function playNeteaseTracks(dialog,tracks,index){
   if(!tracks[index])return;
   stopMusic();
+  sharedMusicQueue=[];
   neteaseQueue=tracks.slice();
   musicIndex=index;
   musicStatus='';
@@ -7053,7 +8107,7 @@ function setupNeteaseAccount(dialog){
           close.className='soft';
           close.textContent='关闭验证';
           const receive=event=>{
-            if(event.source!==frame.contentWindow||event.origin!==challengeOrigin||event.data?.source!=='nellie-netease-challenge')return;
+            if(event.source!==frame.contentWindow||event.origin!==challengeOrigin||event.data?.source!=='snow-phone-netease-challenge')return;
             if(event.data.ready){clearTimeout(frameTimer);return;}
             if(event.data.closed){disposeChallenge();offerChallenge(label);return;}
             if(event.data.failed){
@@ -7177,9 +8231,50 @@ async function loadNetease(force=false){
   refreshMusicLibrary();
 }
 const musicFiles=[];
-let neteaseQueue=[];
+let neteaseQueue=[],sharedMusicQueue=[];
 let musicRequest=0;
-const musicTracks=()=>neteaseQueue.length?neteaseQueue:[...(state.musicImport||[]),...musicFiles];
+const musicTracks=()=>neteaseQueue.length?neteaseQueue:sharedMusicQueue.length?sharedMusicQueue:[...(state.musicImport||[]),...musicFiles];
+const musicShareAttempts=new Set(),musicCommentReads=new WeakMap();
+let musicShareEpoch=0;
+const musicJudgmentKey=key=>'snow-phone:judged:'+key;
+function hasMusicJudgment(key){try{return (sessionStorage.getItem(musicJudgmentKey(key))??sessionStorage.getItem('nellie:judged:'+key))==='1';}catch{return false;}}
+function rememberMusicJudgment(key){try{sessionStorage.setItem(musicJudgmentKey(key),'1');}catch{}}
+async function prepareMusicShare(id,valid){
+  const track=musicTracks()[musicIndex],audio=musicAudio,revision=musicRequest,reference=appToolBinding,epoch=musicShareEpoch;
+  const songId=String(track?.originalId||track?.id||'');
+  const key='music-comment:'+id+':'+songId;
+  const current=()=>valid()&&state.settings.behavior4===true&&state.settings.behavior7===true&&
+    reference?.roleRef===id&&appToolBinding===reference&&appToolGranted.get('music.control')>Date.now()&&
+    musicInviteRole===id&&musicAudio===audio&&Boolean(audio&&!audio.paused&&!audio.ended)&&
+    musicShareEpoch===epoch&&musicRequest===revision&&musicTracks()[musicIndex]===track&&String(track?.originalId||track?.id||'')===songId;
+  if(!/^\d{1,20}$/.test(songId)||!current()||musicShareAttempts.has(key)||hasMusicJudgment(key)||state.messages.some(row=>row.id===key))return;
+  try{
+    let hot=musicCommentReads.get(track);
+    if(!hot){
+      hot=track.originalId?musicAPI('comments?id='+encodeURIComponent(songId)):getNeteaseSong(track);
+      musicCommentReads.set(track,hot);
+    }
+    let timer;
+    const details=await Promise.race([hot,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1500);})])
+      .finally(()=>clearTimeout(timer));
+    if(!current()||details?.commentsError||!Array.isArray(details?.comments))return;
+    const comments=details.comments.filter(row=>typeof row?.text==='string'&&row.text.trim()).slice(0,4)
+      .map((row,index)=>({id:String(index+1),text:appToolText(row.text,240)})).filter(row=>row.text);
+    if(comments.length)return {id,key,current,offer:{songId,title:appToolText(String(track.title||''),120),comments}};
+  }catch{}
+}
+async function saveMusicShare(music,action){
+  if(action.decision!=='share'||action.songId!==music.offer.songId||!music.current())return false;
+  const guard=()=>{
+    if(!music.current()||state.messages.some(row=>row.id===music.key))throw Error('music_share_cancelled');
+  };
+  try{
+    guard();
+    const message={id:music.key,role:music.id,author:'char',text:action.reflection,createdAt:Date.now()};
+    await commitAppToolFields({messages:[...state.messages,message]},guard);
+    return true;
+  }catch{return false;}
+}
 async function getNeteaseSong(track){
   if(track.detailsPromise)return track.detailsPromise;
   track.detailsPromise=fetch('/api/music/song?id='+encodeURIComponent(track.id)).then(response=>{
@@ -7272,6 +8367,9 @@ function openMusicPanel(kind,returnToLibrary=false){
   dialog.className='message-dialog music-panel'+(sheet?' music-comment-sheet':'')+(kind==='library'?' music-library-sheet':'')+(kind==='queue'?' music-track-sheet':'');
   dialog.setAttribute('aria-label',title);
   const options=state.roles.map(role=>'<button class="soft event-row" type="button" data-listen-role="'+esc(role.id)+'">'+avatar(role)+' '+esc(name(role))+'</button>').join('');
+  const sharedRole=state.roles.find(char=>char.id===musicInviteRole);
+  const shared=sharedRole&&state.sharedMusicPlaylists?.[sharedRole.id];
+  const sharedLibrary=shared?'<details class="profile-row"><summary>'+esc(shared.title)+'</summary><button type="button" class="soft" data-shared-music-add>'+systemText('添加当前歌曲')+'</button><ul>'+shared.tracks.map((song,index)=>'<li><button type="button" class="link" data-shared-music-track="'+index+'">'+esc(song.title)+'</button></li>').join('')+'</ul></details>':'';
   const content=kind==='account'?(musicOnline()?'<div data-music-qr role="status">正在检查登录状态…</div>'+
     '<button type="button" class="soft" data-qr-login hidden>网易云扫码登录</button>'+
     '<button type="button" class="soft" data-qr-logout hidden>退出登录</button>':'<p>请运行本地服务后打开小手机，使用网易云账号功能。</p>'):
@@ -7283,7 +8381,7 @@ function openMusicPanel(kind,returnToLibrary=false){
     ).join('')||'<p>播放队列为空。</p>')+'</div>'):
     (musicOnline()?'<form class="row" data-music-search><input name="q" type="search" aria-label="歌曲或歌手" placeholder="搜索歌曲或歌手" maxlength="120" required>'+
       '<button class="soft" type="submit">搜索</button></form><div class="music-playlist" data-music-results aria-live="polite"></div>'+
-      '<section data-netease-library>'+accountMusicHTML()+'</section>':'<p>请运行本地服务后打开小手机，使用网易云扫码与搜索。</p>');
+      sharedLibrary+'<section data-netease-library>'+accountMusicHTML()+'</section>':sharedLibrary+'<p>请运行本地服务后打开小手机，使用网易云扫码与搜索。</p>');
 
   const account=kind==='library'?'<button type="button" class="sheet-close music-library-account" data-library-account aria-label="网易云账号">'+musicIcon('person')+'</button>':'';
   const header='<div class="sheet-handle" aria-hidden="true"></div><div class="sheet-header '+(sheet?'music-comment-head':'')+'">'+account+'<h2>'+title+'</h2><form method="dialog"><button class="sheet-close" aria-label="关闭">×</button></form></div>';
@@ -7308,6 +8406,20 @@ function openMusicPanel(kind,returnToLibrary=false){
       document.body.append(sheet);neteaseDialog(sheet,playlist);return;
     }
     if(button?.hasAttribute('data-retry-netease')){loadNetease(true);return;}
+    if(button?.hasAttribute('data-shared-music-add')&&sharedRole){
+      void applySharedMusic(sharedRole.id,{action:'add'},new AbortController().signal).then(result=>{
+        if(result.status==='ok'){dialog.close();openMusicPanel('library');}
+      }).catch(()=>{});
+      return;
+    }
+    if(button?.dataset.sharedMusicTrack!==undefined&&shared?.tracks[Number(button.dataset.sharedMusicTrack)]){
+      const selected=Number(button.dataset.sharedMusicTrack);
+      sharedMusicQueue=shared.tracks.slice();
+      neteaseQueue=[];
+      dialog.close();
+      void performMusicAction('track',selected);
+      return;
+    }
     if(button?.dataset.listenRole){
       const role=state.roles.find(r=>r.id===button.dataset.listenRole);
       if(!role||state.roles.some(char=>char.id===musicInviteRole))return;
@@ -7337,7 +8449,7 @@ async function desktopControl(action,track,seconds){
   const params=new URLSearchParams({action});
   if(track){params.set('id',track.id);params.set('original',track.originalId);}
   if(seconds!==undefined)params.set('seconds',seconds);
-  const response=await fetch('/api/music/local?'+params,{method:'POST',headers:{'X-Nellie-Control':'1'}});
+  const response=await fetch('/api/music/local?'+params,{method:'POST',headers:{'X-Snow-Phone-Control':'1'}});
   if(!response.ok)throw Error('本机播放器暂时无法执行。');
   return response.json();
 }
@@ -7374,7 +8486,68 @@ function updateMusic(){
   });
 }
 async function musicAction(button){
-  const action=button.dataset.music, tracks=musicTracks();
+  return performMusicAction(button.dataset.music,Number(button.dataset.track),button);
+}
+async function commitAppToolFields(fields,guard){
+  if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
+  const expected=saveVersion;
+  const before=JSON.stringify(state);
+  legacyStore.prepare?.({...state,...fields});
+  const raw=JSON.stringify({...state,...fields});
+  outstandingSaves++;
+  try{
+    await legacyStore.withSaveLock(async()=>{
+      guard();
+      if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
+      saveVersion=await legacyStore.commitRaw(raw,expected);
+      Object.assign(state,fields);
+    });
+  }finally{outstandingSaves--;}
+}
+async function applySharedMusic(id,args,signal,guard=()=>signal.throwIfAborted()){
+  signal.throwIfAborted();
+  if(musicInviteRole!==id)return {status:'unavailable'};
+  const tracks=musicTracks(), playlist=state.sharedMusicPlaylists?.[id];
+  const shortTitle=track=>appToolText(String(track?.title||'Unknown track'),60);
+  const summarize=items=>items.slice(0,4).map((track,index)=>({index,title:appToolText(shortTitle(track),22)}));
+  if(args.action==='list')return {status:'ok',queue:summarize(tracks),playlist:summarize(playlist?.tracks||[])};
+  if(args.action==='next'||args.action==='previous'){
+    if(tracks.length<2)return {status:'unavailable'};
+    await performMusicAction(args.action==='previous'?'prev':'next',undefined,undefined,signal);
+    signal.throwIfAborted();
+    return {status:'ok',title:shortTitle(tracks[musicIndex]),playing:Boolean(musicAudio&&!musicAudio.paused)};
+  }
+  if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
+  legacyStore.requireVersion(saveVersion);
+  const previous=state.sharedMusicPlaylists;
+  let value;
+  if(args.action==='create'){
+    if(playlist||typeof args.title!=='string'||!args.title.trim()||args.title.trim().length>60)return {status:'unavailable'};
+    value={title:args.title.trim(),tracks:[]};
+  }else{
+    const index=args.queueIndex??musicIndex;
+    const track=Number.isInteger(index)&&index>=0&&index<300?tracks[index]:undefined;
+    if(!playlist||!track||!['add','replace'].includes(args.action))return {status:'unavailable'};
+    const selection={title:shortTitle(track),artist:appToolText(String(track.artist||''),60),
+      originalId:track.originalId,id:track.id,url:track.url};
+    const updated=[...playlist.tracks];
+    if(args.action==='add'){
+      if(updated.length>=50||updated.some(item=>item.title===selection.title&&item.artist===selection.artist))return {status:'unavailable'};
+      updated.push(selection);
+    }else{
+      if(!Number.isInteger(args.playlistIndex)||args.playlistIndex<0||args.playlistIndex>=updated.length)return {status:'unavailable'};
+      updated[args.playlistIndex]=selection;
+    }
+    value={...playlist,tracks:updated};
+  }
+  signal.throwIfAborted();
+  const next={...previous,[id]:value};
+  await commitAppToolFields({sharedMusicPlaylists:next},guard);
+  return {status:'ok',title:value.title,count:value.tracks.length};
+}
+async function performMusicAction(action,index,button,signal){
+  signal?.throwIfAborted();
+  const tracks=musicTracks();
   if(action==='mode'){
     musicMode=(musicMode+1)%musicModes.length;
     if(musicAudio)musicAudio.loop=musicModes[musicMode].icon==='repeatOne';
@@ -7386,7 +8559,7 @@ async function musicAction(button){
   if(!tracks.length)return;
   if(action!=='play'){
     let next=(musicIndex+(action==='prev'?-1:1)+tracks.length)%tracks.length;
-    if(action==='track')next=Number(button.dataset.track);
+    if(action==='track')next=index;
     else if(action==='next'&&musicModes[musicMode].icon==='shuffle'&&tracks.length>1){
       next=(musicIndex+1+Math.floor(Math.random()*(tracks.length-1)))%tracks.length;
     }
@@ -7401,8 +8574,9 @@ async function musicAction(button){
     let url=track.url||'';
     const request=++musicRequest;
     let unavailableMessage='这首歌没有可播放音源。';
-    if(neteaseQueue.length)applyNeteaseLyrics(track);
-    if(neteaseQueue.length&&!track.id){
+    const cloudTrack=neteaseQueue.length||sharedMusicQueue.length&&track.originalId;
+    if(cloudTrack)applyNeteaseLyrics(track);
+    if(cloudTrack&&!track.id){
       musicStatus='正在获取网易云音源…';updateMusicStatus();
       try{
         const result=await musicAPI('netease-audio?id='+encodeURIComponent(track.originalId));
@@ -7412,7 +8586,7 @@ async function musicAction(button){
         unavailableMessage=result.reason==='login'?'请在「搜索与歌单」中扫码登录网易云。':'网易云没有为当前账号返回这首歌的可播放音源。';
       }catch(error){unavailableMessage=error.message;}
       if(request!==musicRequest)return;
-    }else if(neteaseQueue.length){
+    }else if(cloudTrack){
       musicStatus='正在检查播放音源…';updateMusicStatus();
       unavailableMessage='这首歌没有可用的公开音源。可以用「下一曲」切换，或点评论图标查看评论。';
       try{
@@ -7431,14 +8605,14 @@ async function musicAction(button){
       }catch{unavailableMessage='本地音源服务连接失败，请确认联网小手机仍在运行。';}
       if(request!==musicRequest)return;
     }
-    if(!url&&neteaseQueue.length&&track.id&&track.originalId){
+    if(!url&&cloudTrack&&track.id&&track.originalId){
       musicStatus='正在获取网易云授权音源…';updateMusicStatus();
       try{
         const result=await desktopControl('play',track);
         if(request!==musicRequest)return;
         url=result.url||'';
         if(!url){
-          musicStatus=result.reason==='unavailable'?'网易云没有为这首歌返回可在 Nellie 内播放的授权音源。':result.reason==='login'?'网易云授权已失效，请重新运行「网易云配置」扫码。':'网易云授权音源请求超时，已自动重试。';
+          musicStatus=result.reason==='unavailable'?'网易云没有为这首歌返回可在 Snow Phone 内播放的授权音源。':result.reason==='login'?'网易云授权已失效，请重新运行「网易云配置」扫码。':'网易云授权音源请求超时，已自动重试。';
           updateMusicStatus();return;
         }
         track.isTrial=Boolean(result.trial);
@@ -7448,6 +8622,7 @@ async function musicAction(button){
       }
     }
     if(!url){musicStatus=unavailableMessage;updateMusicStatus();return;}
+    signal?.throwIfAborted();
     const audio=new Audio(url);
     audio.loop=musicModes[musicMode].icon==='repeatOne';
     musicAudio=audio;
@@ -7763,7 +8938,7 @@ function shopScreen(){
 async function shopRecommend({withImages=false}={}){
   if(shop.busy)return;
   const char=shopRole();
-  const context=char?messages(char.id).filter(row=>typeof row.text==='string'&&row.text.trim()).slice(-16)
+  const context=char?messages(char.id).filter(eligibleChatContext).filter(row=>typeof row.text==='string'&&row.text.trim()).slice(-16)
     .map(row=>({speaker:row.author==='user'?'User':'Char',text:row.text.slice(0,500)})):[];
   if(!context.length){
     shop.note='这段聊天暂无文字内容可用于推荐。';
@@ -7870,9 +9045,9 @@ async function shopPlaceOrder(form){
   shop.screen='orders';
   shopRefresh();
 }
-function notesEntries(){
-  if(Array.isArray(state.notes))return state.notes;
-  const old=typeof state.note==='string'?state.note.trim():'';
+function notesEntries(source=state){
+  if(Array.isArray(source.notes))return source.notes;
+  const old=typeof source.note==='string'?source.note.trim():'';
   return old?[{id:'legacy-note',body:old}]:[];
 }
 function notesScreen(){
@@ -8109,24 +9284,32 @@ const forumPeople={
   'window-seat':{name:'Window Seat',handle:'windowseat',bio:['书、咖啡和靠窗的位置。','Books, coffee, and a seat by the window.']},
   'slow-walk':{name:'慢走的人',handle:'slowwalk',bio:['走慢一点，多看几眼。','Walking slowly and looking twice.']}
 };
-function forumData(){
-  if(state.forum)return state.forum;
+function createForumData(){
   const now=Date.now();
   const posts=[
     {id:'forum-welcome',author:'snow-studio',at:now-1800000,demo:['把今天想记住的一件小事写下来吧。可以是一首歌，也可以是刚好看见的一片云。','What’s one small thing you want to remember today? A song counts. So does a cloud you happened to notice.']},
     {id:'forum-window',author:'window-seat',at:now-3600000,demo:['今天换了个靠窗的位置读书。光线刚好，读完了拖了很久的那一章。','Moved to the window to read today. The light was just right, and I finally finished the chapter I’d been putting off.']},
     {id:'forum-walk',author:'slow-walk',at:now-7200000,demo:['散步时发现街角那家花店换了新招牌。下次路过想进去看看。','The flower shop on the corner has a new sign. I think I’ll stop in next time.']}
   ];
-  const data=state.forum={posts,following:['snow-studio'],likes:{},reposts:{},profile:{}};
-  save();
-  return data;
+  return {posts,following:['snow-studio'],likes:{},reposts:{},profile:{}};
 }
-function forumPerson(id){
+function forumData(){
+  if(state.forum)return state.forum;
+  state.forum=createForumData();
+  save();
+  return state.forum;
+}
+function forumPerson(id,data=forumData()){
   if(id==='self'){
-    const profile=forumData().profile;
+    const profile=data.profile||{};
     return {name:profile.name||state.user?.name||'User',handle:profile.handle||'you',bio:profile.bio||'',avatar:state.user?.avatar,cover:profile.cover};
   }
-  const generated=forumData().people?.[id];
+  if(id.startsWith('char:')){
+    const char=state.roles.find(item=>id==='char:'+item.id);
+    const profile=data.charActors?.[id]?.profile;
+    if(char)return {name:profile?.name||name(char),handle:profile?.handle||('char_'+String(char.id).replace(/[^a-z0-9]/gi,'').slice(0,12)),bio:profile?.bio||'',avatar:char.avatar};
+  }
+  const generated=data.people?.[id];
   if(generated)return generated;
   const demo=forumPeople[id];
   return demo?{...demo,bio:forumText(...demo.bio)}:{name:'?',handle:'',bio:''};
@@ -8140,9 +9323,148 @@ function forumButton(action,label,id='',className='',body=''){
 function forumDate(at){
   return new Date(at).toLocaleDateString(systemLocale(),{month:'short',day:'numeric'});
 }
+async function applyForumTool(id,turnId,args,signal,guard,reference,event){
+  signal.throwIfAborted();
+  if(!state.roles.some(item=>item.id===id))return {status:'unavailable'};
+  const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
+  const persisted=social?await social.toolRead(reference,'use_x_forum',signal):undefined;
+  guard();
+  const current=persisted?persisted.forum.value:state.forum;
+  const currentVersion=JSON.stringify(current);
+  const commit=async(data,share)=>{
+    if(!social)return commitAppToolFields(share?{forum:data,messages:[...state.messages,share]}:{forum:data},guard);
+    guard();
+    await social.saveForumTool({operationId:event.operationId,connectionId:event.connectionId,reference,expectedRevision:persisted.forum.revision,value:data,
+      ...(share&&{share:{id:share.id,role:id,message:share}})},signal);
+  };
+  const actor='char:'+id;
+  const effects=current?.charActors?.[actor];
+  const describe=post=>({id:post.id,authorId:post.author,text:appToolText(post.demo?forumText(...post.demo):String(post.text||''),55),
+    ...(post.poll?{poll:post.poll.options.map(option=>appToolText(option,16)).slice(0,4)}:{})});
+  const output=posts=>{
+    const selected=posts.slice(0,3).map(describe);
+    while(new TextEncoder().encode(JSON.stringify(selected)).length>630)selected.pop();
+    return {status:'ok',posts:selected};
+  };
+  if(args.action==='browse'){
+    const query=args.query?.trim().toLowerCase();
+    const posts=(current?.posts||[]).filter(post=>!post.parent&&(
+      args.tab==='own'?post.author===actor:args.tab==='following'?effects?.following?.[post.author]:true)&&
+      (!query||String(post.demo?forumText(...post.demo):post.text||'').toLowerCase().includes(query)));
+    return output(posts);
+  }
+  if(args.action==='inbox'){
+    const owned=new Set((current?.posts||[]).filter(post=>post.author===actor).map(post=>post.id));
+    return output((current?.posts||[]).filter(post=>owned.has(post.parent)));
+  }
+  if(args.action==='view_profile'){
+    if(!current?.posts.some(post=>post.author===args.authorId)&&!forumPeople[args.authorId])return {status:'unavailable'};
+    const person=forumPerson(args.authorId,current??(social?{}:forumData()));
+    const summary=output((current?.posts||[]).filter(post=>post.author===args.authorId));
+    const name=appToolText(person.name,30),bio=appToolText(person.bio||'',80);
+    while(new TextEncoder().encode(JSON.stringify({summary,name,bio})).length>740&&summary.posts.length)summary.posts.pop();
+    return {...summary,name,bio};
+  }
+  const existing=current?.posts.find(item=>item.id===args.postId);
+  if(args.action==='thread')return existing?output([existing,...current.posts.filter(post=>post.parent===existing.id)]):{status:'unavailable'};
+  const data=current?structuredClone(current):social?{posts:[],following:[],likes:{},reposts:{}}:createForumData();
+  const accounts=data.charActors??={};
+  const local=accounts[actor]??={following:{},likes:{},reposts:{},votes:{},operations:{},profile:{}};
+  const post=data.posts.find(item=>item.id===args.postId);
+  const op=turnId+'|'+JSON.stringify(Object.fromEntries(Object.entries(args).sort(([a],[b])=>a.localeCompare(b))));
+  const applied=Object.hasOwn(local.operations,op);
+  if(applied)return {status:'already_recorded',...(local.operations[op]?{id:local.operations[op]}:{})};
+  let outputId, share;
+  switch(args.action){
+    case 'refresh':{
+      const prefs=local.preferences||current?.preferences||{};
+      const generated=await requestForumRecords(prefs,signal);
+      signal.throwIfAborted();
+      guard();
+      if(!social&&(state.forum!==current||JSON.stringify(state.forum)!==currentVersion))throw Error('tool_state_conflict');
+      const added=collectForumRecords(data,generated);
+      local.operations[op]='';
+      await commit(data);
+      return output(added.map(item=>item.post));
+    }
+    case 'publish':
+    case 'reply':{
+      if(args.action==='reply'&&!post)return {status:'unavailable'};
+      if(args.poll&&new Set(args.poll).size!==args.poll.length)throw Error('invalid_tool_arguments');
+      let image=Number.isInteger(args.stickerIndex)?state.settings.stickers?.[args.stickerIndex]:undefined;
+      if(args.stickerIndex!==undefined&&!pic(image))return {status:'unavailable'};
+      if(!image&&args.imageDescription){
+        if(state.settings.charAutoImage!==true)return {status:'unavailable'};
+        try{
+          image=await compactAppImage(await generateAppImage(
+            'Create an original fictional forum illustration. Do not add text. Visual description: '+args.imageDescription,
+            signal,'forum-image'),720);
+        }catch{signal.throwIfAborted();}
+        guard();
+        if(!social&&(state.forum!==current||JSON.stringify(state.forum)!==currentVersion))throw Error('tool_state_conflict');
+      }
+      const text=args.text?.trim()||'';
+      if(!text&&!image&&!args.poll)return {status:'unavailable'};
+      outputId=uuid();
+      data.posts.unshift({id:outputId,author:actor,text,at:Date.now(),
+        ...(image?{image}:{}),...(args.action==='reply'?{parent:post.id}:{}),
+        ...(args.poll?{poll:{options:args.poll}}:{}),...(args.location?{location:args.location}:{})});
+      break;
+    }
+    case 'like':
+    case 'repost':
+      if(!post)return {status:'unavailable'};
+      if(args.enabled)local[args.action==='like'?'likes':'reposts'][post.id]=Date.now();
+      else delete local[args.action==='like'?'likes':'reposts'][post.id];
+      break;
+    case 'follow':
+      if(args.authorId===actor||!data.posts.some(item=>item.author===args.authorId))return {status:'unavailable'};
+      if(args.enabled)local.following[args.authorId]=true;
+      else delete local.following[args.authorId];
+      break;
+    case 'vote':
+      if(!post?.poll?.options[args.option]||Object.hasOwn(local.votes,post.id))return {status:'unavailable'};
+      local.votes[post.id]=args.option;
+      break;
+    case 'share':
+      if(!post)return {status:'unavailable'};
+      outputId=uuid();
+      share={id:outputId,role:id,author:'char',forumPostId:post.id,
+        text:describe(post).text,photo:post.image,createdAt:Date.now()};
+      break;
+    case 'delete_own':
+      if(post?.author!==actor||data.posts.some(item=>item.parent===post.id))return {status:'unavailable'};
+      deleteForumPost(data,post.id);
+      break;
+    case 'profile':{
+      const handle=args.handle?.toLowerCase()||local.profile.handle;
+      const otherHandles=[data.profile?.handle||'you',...Object.values(data.people||{}).map(person=>person.handle),
+        ...Object.values(forumPeople).map(person=>person.handle),
+        ...state.roles.filter(char=>char.id!==id).map(char=>data.charActors?.['char:'+char.id]?.profile?.handle||
+          'char_'+String(char.id).replace(/[^a-z0-9]/gi,'').slice(0,12))];
+      if(handle&&otherHandles.some(name=>name?.toLowerCase()===handle))return {status:'unavailable'};
+      local.profile={name:args.name.trim(),bio:args.bio.trim(),...(handle?{handle}:{})};
+      break;
+    }
+    case 'configure_feed':
+      if(args.countries.some(code=>!forumCountries.includes(code)))throw Error('invalid_tool_arguments');
+      local.preferences={posts:args.posts,comments:args.comments,countries:[...new Set(args.countries)]};
+      break;
+    default:return {status:'unavailable'};
+  }
+  local.operations[op]=outputId??'';
+  const operations=Object.keys(local.operations);
+  if(operations.length>128)delete local.operations[operations[0]];
+  await commit(data,share);
+  return {status:'ok',...(outputId?{id:outputId}:{})};
+}
 function forumPost(post,showRepost=false,detail=false,reply=false){
   const data=forumData(), person=forumPerson(post.author);
   const liked=Boolean(data.likes[post.id]), reposted=Boolean(data.reposts[post.id]);
+  const actors=Object.values(data.charActors||{});
+  const likeCount=Number(liked)+actors.filter(actor=>actor.likes?.[post.id]).length;
+  const repostCount=Number(reposted)+actors.filter(actor=>actor.reposts?.[post.id]).length;
+  const votes=[post.poll?.vote,...actors.map(actor=>actor.votes?.[post.id])].filter(Number.isInteger);
   const replies=data.posts.filter(item=>item.parent===post.id).length;
   const parent=post.parent&&data.posts.find(item=>item.id===post.parent);
   const body=post.demo?forumText(...post.demo):post.text;
@@ -8159,11 +9481,11 @@ function forumPost(post,showRepost=false,detail=false,reply=false){
       const voted=post.poll.vote!=null,selected=post.poll.vote===index;
       return '<button type="button" data-forum="vote" data-forum-id="'+esc(post.id)+'" value="'+index+'" aria-pressed="'+selected+'" '+(voted?'disabled':'')+
         '><strong data-keep-language>'+esc(option)+'</strong>'+(voted?'<span class="forum-poll-result">'+
-          (selected?uiIcon('forumCheck'):'')+(selected?'100%':'0%')+'</span>':'')+'</button>';
-    }).join('')+(post.poll.vote!=null?'<small>'+forumText('1 票 · 已投票','1 vote · Voted')+'</small>':'')+'</div>':'')+
+          (selected?uiIcon('forumCheck'):'')+Math.round(100*votes.filter(value=>value===index).length/Math.max(1,votes.length))+'%'+'</span>':'')+'</button>';
+    }).join('')+(votes.length?'<small>'+esc(forumText(votes.length+' 票',votes.length+' votes'))+'</small>':'')+'</div>':'')+
     '<div class="forum-post-actions">'+forumButton('reply',forumText('评论','Reply')+' '+replies,post.id,'',uiIcon('messages')+' '+(reply?forumText('回复','Reply'):replies))+
-    (reply?'':forumButton('repost',reposted?forumText('取消转发','Undo repost'):forumText('转发','Repost'),post.id,reposted?'forum-selected':'',uiIcon('forumRepost')+' '+Number(reposted)))+
-    forumButton('like',liked?forumText('取消点赞','Unlike'):forumText('点赞','Like'),post.id,liked?'forum-liked':'',uiIcon(liked?'extraHeart':'extraHeartOutline')+' '+Number(liked))+
+    (reply?'':forumButton('repost',reposted?forumText('取消转发','Undo repost'):forumText('转发','Repost'),post.id,reposted?'forum-selected':'',uiIcon('forumRepost')+' '+repostCount))+
+    forumButton('like',liked?forumText('取消点赞','Unlike'):forumText('点赞','Like'),post.id,liked?'forum-liked':'',uiIcon(liked?'extraHeart':'extraHeartOutline')+' '+likeCount)+
     (reply?'':'<small class="forum-views" aria-label="'+forumText('本地浏览次数','Local views')+'">'+uiIcon('forumViews')+' '+(post.views||0)+'</small>'+
     forumButton('share',forumText('发送给 Char','Send to Char'),post.id,'',uiIcon('forumShare')))+
     '</div></div></div></article>';
@@ -8658,26 +9980,23 @@ function forumWorldbookMessages(data,post){
   }
   return recent.reverse();
 }
-async function generateForumPosts(){
-  if(forumGenerating)return;
-  const prefs=forumPreferences();
-  const [min,max]=forumRanges.posts[prefs.posts];
+async function requestForumRecords(prefs,signal){
+  const [min,max]=forumRanges.posts[prefs.posts]||forumRanges.posts[0]||[3,3];
   const postCount=min+Math.floor(Math.random()*(max-min+1));
-  const [replyMin,replyMax]=forumRanges.comments[prefs.comments];
-  let remainingReplies=replyMin+Math.floor(Math.random()*(replyMax-replyMin+1));
-  forumGenerating=true;
-  forumGenerationStatus=forumText('正在生成路人动态…','Generating new posts…');
-  if(forumActive())redrawForum(true);
-  try{
-    const app={variation:uuid(),postCount:String(postCount),replyCount:String(remainingReplies),countries:JSON.stringify(prefs.countries)};
-    const responseLanguage=chatReplyLanguages.get(state.settings.language);
-    if(responseLanguage)app.responseLanguage=responseLanguage;
-    const payload=await requestGlobalText('forum-generate',
-      {current:{text:'Generate the requested fictional forum posts.'},history:[],app},AbortSignal.timeout(45000));
-    const records=JSON.parse(String(payload||'').trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
-    if(!Array.isArray(records))throw Error('Invalid response');
-    const data=forumData(),people=data.people??={};
-    const handles=new Set([...Object.values(people),...Object.values(forumPeople),forumPerson('self')].map(person=>person.handle.toLowerCase()));
+  const [replyMin,replyMax]=forumRanges.comments[prefs.comments]||forumRanges.comments[0]||[0,0];
+  const remainingReplies=replyMin+Math.floor(Math.random()*(replyMax-replyMin+1));
+  const app={variation:uuid(),postCount:String(postCount),replyCount:String(remainingReplies),countries:JSON.stringify(prefs.countries||[])};
+  const responseLanguage=chatReplyLanguages.get(state.settings.language);
+  if(responseLanguage)app.responseLanguage=responseLanguage;
+  const payload=await requestGlobalText('forum-generate',
+    {current:{text:'Generate the requested fictional forum posts.'},history:[],app},signal);
+  const records=JSON.parse(String(payload||'').trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''));
+  if(!Array.isArray(records))throw Error('invalid_structured_output');
+  return {records,postCount,remainingReplies};
+}
+function collectForumRecords(data,{records,postCount,remainingReplies}){
+    const people=data.people??={};
+    const handles=new Set([...Object.values(people),...Object.values(forumPeople),{handle:data.profile?.handle||'you'}].map(person=>person.handle.toLowerCase()));
     let count=0;
     const newPosts=[];
     for(const record of records.slice(0,postCount)){
@@ -8704,6 +10023,17 @@ async function generateForumPosts(){
         remainingReplies--;
       }
     }
+    return newPosts;
+}
+async function generateForumPosts(){
+  if(forumGenerating)return;
+  const prefs=forumPreferences();
+  forumGenerating=true;
+  forumGenerationStatus=forumText('正在生成路人动态…','Generating new posts…');
+  if(forumActive())redrawForum(true);
+  try{
+    const generated=await requestForumRecords(prefs,AbortSignal.timeout(45000));
+    const newPosts=collectForumRecords(forumData(),generated);
     await save();
     if(prefs.images&&Math.random()<.4){
       try{const post=newPosts[0].post;
@@ -8833,8 +10163,9 @@ function worldbookTokens(value){
   const wide=(value.match(/[\u2e80-\u9fff\uac00-\ud7af]/gu)||[]).length;
   return wide+Math.ceil((Array.from(value).length-wide)/4);
 }
-function worldbookContext(scene,charId,messages){
+function worldbookContext(scene,charId,messages,maxLength=Infinity){
   const blocks=[];
+  let usedLength=0;
   const normalize=text=>text.normalize('NFKC').toLowerCase();
   const history=messages.map(normalize);
   for(const book of worldbooks()){
@@ -8848,11 +10179,14 @@ function worldbookContext(scene,charId,messages){
       if(entry.mode==='keyword'&&!entry.keywords.some(keyword=>recent.some(message=>message.includes(normalize(keyword)))))continue;
       const text='\n'+entry.name+'\n'+entry.content;
       const cost=worldbookTokens(text);
-      if(used+cost>book.budget)continue;
+      if(used+cost>book.budget||usedLength+(blocks.length?2:0)+block.length+text.length>maxLength)continue;
       used+=cost;
       block+=text;
     }
-    if(block!==title)blocks.push(block);
+    if(block!==title){
+      usedLength+=(blocks.length?2:0)+block.length;
+      blocks.push(block);
+    }
   }
   return blocks.join('\n\n');
 }
@@ -9176,6 +10510,44 @@ function renderBookView(){
   localizeUI(view);
 }
 const bookProgressKey=book=>'progress:'+book.id;
+function sharedBookForRole(id){
+  return bookCurrent?.charId===id?bookCurrent:bookShelf?.find(item=>item.charId===id&&item.openedAt);
+}
+function sharedReadingContext(id){
+  const book=sharedBookForRole(id);
+  if(!book||deletingBooks.has(book.id))return;
+  const chapter=book.chapters?.findLast(item=>item.offset<=book.anchor)?.title;
+  return JSON.stringify({title:appToolText(book.title,60),
+    ...(chapter?{chapter:appToolText(chapter,40)}:{})});
+}
+async function leaveReadingBubble(id,turnId,args,signal,guard){
+  const book=sharedBookForRole(id);
+  if(!book||deletingBooks.has(book.id))return {status:'unavailable'};
+  const text=appToolText(args.text,160);
+  if(!text)throw Error('invalid_tool_arguments');
+  const key=bookProgressKey(book),title=appToolText(book.title,60);
+  const operation='char-bubble:'+turnId;
+  let outcome='unavailable',next;
+  await useBookStore('readwrite',(store,tx)=>{
+    const request=store.get(key);
+    request.onsuccess=()=>{
+      try{
+        signal.throwIfAborted();
+        guard();
+        const progress=request.result?.readingState;
+        if(!progress||progress.charId!==id||deletingBooks.has(book.id))return;
+        const discussion=Array.isArray(progress.discussion)?progress.discussion:[];
+        if(discussion.some(item=>item.operation===operation)){outcome='already_recorded';return;}
+        next=[...discussion,{charId:id,anchor:progress.anchor,question:'',answer:text,at:Date.now(),operation}];
+        store.put({id:key,readingState:{...progress,discussion:next}});
+        outcome='ok';
+      }catch{tx.abort();}
+    };
+    return request;
+  });
+  if(next)book.discussion=next;
+  return {status:outcome,title};
+}
 function saveCurrentBook(book){
   if(!bookShelf?.includes(book)||deletingBooks.has(book.id))return;
   useBookStore('readwrite',store=>{
@@ -9335,7 +10707,7 @@ function bookDialog(title,markup,submit){
   document.body.append(dialog);dialog.showModal();
   return dialog;
 }
-function bookAction(button){
+async function bookAction(button){
   const t=bookText,b=bookCurrent;
   const menu=button.closest('.book-menu');
   if(menu)menu.open=false;
@@ -9389,6 +10761,11 @@ function bookAction(button){
     case 'open':{
       const found=bookShelf?.find(item=>item.id===button.dataset.bookId);
       if(!found)return;
+      if(legacyStore.readBook&&found.text===undefined){
+        const content=await legacyStore.readBook(found.id);
+        if(!bookActive()||!bookShelf?.includes(found)||deletingBooks.has(found.id))return;
+        Object.assign(found,content);
+      }
       bookCurrent=found;found.openedAt=Date.now();saveCurrentBook(found);
       bookShelf.sort((a,b)=>b.openedAt-a.openedAt);renderBookView();break;
     }
@@ -9451,7 +10828,7 @@ function showBookDiscussion(book){
   const form=panel.querySelector('form'),log=panel.querySelector('[role=log]'),status=panel.querySelector('[role=status]'),send=form.querySelector('button');
   const history=()=>book.discussion.filter(item=>item.charId===char.id);
   const showReplies=()=>{
-    log.innerHTML=history().slice(-12).map(item=>'<article data-keep-language><p>'+esc(item.question)+'</p><b>'+charName+'</b><p>'+esc(item.answer)+'</p></article>').join('');
+    log.innerHTML=history().slice(-12).map(item=>'<article data-keep-language>'+(item.question?'<p>'+esc(item.question)+'</p>':'')+'<b>'+charName+'</b><p>'+esc(item.answer)+'</p></article>').join('');
     log.scrollTop=log.scrollHeight;
   };
   showReplies();
@@ -9470,7 +10847,7 @@ function showBookDiscussion(book){
         status.textContent=t('正在回复…','Replying…');
         const worldbook=worldbookContext('book',char.id,[...recent.flatMap(item=>[item.question,item.answer]),excerpt,question]);
         const answer=(await requestGlobalText('book-discussion',{
-          current:{text:question},history:recent.flatMap(item=>[{role:'user',text:item.question},{role:'assistant',text:item.answer}])
+          current:{text:question},history:recent.flatMap(item=>[...(item.question?[{role:'user',text:item.question}]:[]),{role:'assistant',text:item.answer}])
             .filter(item=>item.text.length<=16000),
           persona:textPersona({name:name(char),personality:char.personality,background:char.bs,relation:char.relation}),
           app:{book:book.title,chapter,excerpt,...textResponseLanguage()},
@@ -9639,14 +11016,14 @@ function render(){
     chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage,
     contacts:()=>headingAction('通讯录','<button class="soft icon-key heading-end" data-menu="contactMenu" aria-label="添加角色" aria-controls="contactMenu" aria-expanded="false">＋</button>')+
       '<div id="contactMenu" class="glass overflow-menu" hidden>'+button('创建自定义角色','newRole')+'<button class="soft" data-action="importRole">导入角色</button><input type="file" id="import" accept=".json,application/json" hidden></div>'+roleList('profile'),
-    form:characterForm, profile, roleVoice, chat, desktopBoard, calendarEvent:eventScreen, feed, charFeed:feed, composeMoment, me:userProfile, settings, app:appScreen
+    memory:memoryPreview.pageHTML, form:characterForm, profile, roleVoice, chat, desktopBoard, calendarEvent:eventScreen, feed, charFeed:feed, composeMoment, me:userProfile, settings, app:appScreen
   };
   if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl='';}
   const phone=document.querySelector('.phone');
   document.documentElement.lang=systemLocale();
   applySystemFont();
-  document.title='Snow phone';
-  document.body.dataset.nellieMotion=state.settings.interfaceMotion===false?'off':'on';
+  document.title='Snow Phone';
+  document.body.dataset.snowPhoneMotion=state.settings.interfaceMotion===false?'off':'on';
   applyAccent(state.settings.accent||colors[0][1]);
   phone.style.setProperty('--font-size',systemFontSize()+'px');
   applyTransparency(state.settings.transparency??28);
@@ -9719,8 +11096,10 @@ function render(){
 function go(target,id,source){
   const launching=apps.some(([label])=>label===target);
   const sourceRect=source?.getBoundingClientRect();
-  if(target!==page) historyStack.push({page,roleId,back,appName,editing});
+  if(target!==page) historyStack.push({page,roleId,back,appName,editing,memoryScreen:memoryPreview.leave()});
+  if(id&&id!==roleId)invalidateAppToolBinding();
   if(id) roleId=id;
+  if(role())memoryPreview.select(roleId);
   if(target==='profile') back='contacts';
   if(target==='profileFromChat'){back='chat';target='profile';return openPage(target);}
   if(target==='newRole'||target==='editRole'){
@@ -9750,7 +11129,7 @@ function go(target,id,source){
     view.classList.add('app-opening');
   }
 }
-function openPage(target){imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelChoices=[];coreModelError='';void loadCoreModels();}for(const [id] of chatJobs)if(target!=='chat'||roleId!==id)stopChatJob(id);if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();view.scrollTop=0;}
+function openPage(target){if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelChoices=[];coreModelError='';void loadCoreModels();}for(const [id] of chatJobs)if(target!=='chat'||roleId!==id)stopChatJob(id);if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId);view.scrollTop=0;}
 function navigateBack(){
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
@@ -9767,7 +11146,13 @@ function navigateBack(){
   if(page==='app'&&appName==='听歌'&&returnToMusicChat())return;
   if(['contacts','settings'].includes(page)){historyStack.length=0;openPage('home');return;}
   const last=historyStack.pop();
-  if(last){({page,roleId,back,appName,editing}=last);openPage(page);}
+  if(last){
+    ({page,roleId,back,appName,editing}=last);
+    memoryPreview.select(roleId);
+    memoryPreview.restore(last);
+    openPage(page);
+    if(page==='memory')view.scrollTop=memoryPreview.scroll();
+  }
   else if(page!=='home')openPage('home');
 }
 function returnToMusicChat(){
@@ -10105,6 +11490,7 @@ document.addEventListener('click',e=>{
     return;
   }
   const b=e.target.closest('button');
+  if(b?.dataset.mem){memoryPreview.click(b);return;}
   if(b?.dataset.voiceModel){void voiceModelAction(b);return;}
   if(b?.dataset.imageModel){void imageModelAction(b);return;}
   if(b?.dataset.coreModel){void coreModelAction(b);return;}
@@ -10246,11 +11632,9 @@ document.addEventListener('click',e=>{
   }
   if(action==='calendarSource'){
     const source=eventDraft.source;
-    const index=state.messages.findIndex(m=>m.id===source.id&&m.role===source.role);
-    if(index<0){alert('这条原消息已删除。');return;}
-    go('chat',source.role);
-    const bubble=view.querySelector('[data-bubble="'+index+'"]');
-    if(bubble){bubble.classList.add('source-flash');bubble.scrollIntoView({block:'nearest'});}
+    const matches=state.messages.filter(m=>m.role===source.role&&source.id&&m.id===source.id);
+    if(matches.length>1){alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
+    showChatSource(matches[0]);
     return;
   }
   if(action==='clearWallpaper'){delete state.settings.chatWallpaper;save();render();return;}
@@ -10304,7 +11688,7 @@ document.addEventListener('click',e=>{
   if(action==='back'){navigateBack();return;}
   if(b.dataset.toys){toysAction(b.dataset.toys);return;}
   if(b.dataset.worldbook&&activeWorldbook()){worldbookAction(b);return;}
-  if(b.dataset.book&&bookActive()){bookAction(b);return;}
+  if(b.dataset.book&&bookActive()){void bookAction(b).catch(reportSaveFailure);return;}
   if(action==='peekPicker'){openPeekPicker();return;}
   if(action==='extras'){
     const menu=document.querySelector('#extras');
@@ -10313,14 +11697,14 @@ document.addEventListener('click',e=>{
     return;
   }
   if(b.dataset.extra){openChatExtra(b.dataset.extra);return;}
-  if(action==='installNellie'){
-    const help=view.querySelector('#nellieInstallHelp');
+  if(action==='installSnowPhone'){
+    const help=view.querySelector('#snowPhoneInstallHelp');
     const showHelp=()=>{
       help.hidden=false;
       help.textContent=systemLocale()==='en'?'In Chrome, open ⋮ and choose Install app, Install and create shortcut, or Add to Home screen.':'在安卓 Chrome 点右上角 ⋮，选择「安装应用」「安装并创建快捷方式」或「添加到主屏幕」。';
     };
-    const prompt=nellieInstallPrompt;
-    nellieInstallPrompt=null;
+    const prompt=snowPhoneInstallPrompt;
+    snowPhoneInstallPrompt=null;
     if(prompt)prompt.prompt().catch(showHelp);
     else showHelp();
     return;
@@ -10468,7 +11852,7 @@ function openVoiceCall(char){
   const composer=find('.call-composer'),send=composer.querySelector('button'),sheet=find('.call-settings-shade'),gear=find('[data-call-settings]');
   const lifetime=new AbortController(),sessionTurns=[];
   const maxAudioBytes=10*1024*1024;
-  let voiceSettings,voiceReady,live=false,muted=true,micRevision=0,micCapture,micRelease,buffered=[],lastSpeech=0,
+  let voiceSettings,voiceReady,live=false,muted=true,micRevision=0,micCapture,micRelease,recognition,recognitionQueue=Promise.resolve(),recognized=[],lastSpeech=0,
     silenceTimer,callClock,callStarted,audioUrl,busy=false,playing=false;
   const updateMic=()=>{
     mic.setAttribute('aria-pressed',String(!muted));
@@ -10512,9 +11896,27 @@ function openVoiceCall(char){
     capture.recorder.stop();
     return done;
   }
-  function bufferRecording(capture,blob){
-    if(!lifetime.signal.aborted&&capture.detected&&blob.size&&blob.size<=maxAudioBytes&&
-       buffered.reduce((sum,item)=>sum+item.size,0)+blob.size<=maxAudioBytes)buffered.push(blob);
+  function queueRecognition(capture,blob){
+    const session=recognition;
+    if(muted||!session||session.signal.aborted||!capture.detected||!blob.size||blob.size>maxAudioBytes)return;
+    const language=languages.find(([id])=>id===preferences.language)?.[1]||undefined;
+    recognitionQueue=recognitionQueue.then(async()=>{
+      const signal=AbortSignal.any([session.signal,AbortSignal.timeout(90000)]);
+      signal.throwIfAborted();
+      const speech=(await transcribeVoice(blob,signal,voiceSettings.revision,language)).text.trim();
+      signal.throwIfAborted();
+      if(speech){recognized.push(speech);scheduleSpeech();}
+    }).catch(error=>{
+      if(!session.signal.aborted&&!lifetime.signal.aborted)status.textContent=textRequestFailure(error);
+    });
+  }
+  function stopRecognition(){
+    recognition?.abort();
+    recognition=undefined;
+    recognitionQueue=Promise.resolve();
+    recognized=[];
+    lastSpeech=0;
+    clearTimeout(silenceTimer);
   }
   async function releaseMic(keep){
     const capture=micCapture;
@@ -10529,31 +11931,26 @@ function openVoiceCall(char){
   }
   function scheduleSpeech(){
     clearTimeout(silenceTimer);
-    if(!live||!lastSpeech)return;
+    if(!live||muted||!lastSpeech)return;
     // This timer measures time since actual input audio crossed the local speech gate.
     const delay=Math.max(0,lastSpeech+preferences.pause*60000-Date.now());
     silenceTimer=setTimeout(()=>void deliverSpeech(),delay);
   }
   async function deliverSpeech(){
-    if(!live||lifetime.signal.aborted||!lastSpeech)return;
+    if(!live||muted||lifetime.signal.aborted||!lastSpeech)return;
     if(busy||playing){silenceTimer=setTimeout(()=>void deliverSpeech(),1000);return;}
-    lastSpeech=0;
+    const session=recognition;
     busy=true;
     send.disabled=true;
     try{
-      await micRelease;
       await stopRecorder(micCapture);
-      const clips=buffered;buffered=[];
-      if(!clips.length||!voiceSettings?.active.stt)return;
-      const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(90000)]);
-      status.textContent='';
-      const recognized=[];
-      const language=languages.find(([id])=>id===preferences.language)?.[1]||undefined;
-      for(const clip of clips){
-        const speech=(await transcribeVoice(clip,signal,voiceSettings.revision,language)).text.trim();
-        if(speech)recognized.push(speech);
-      }
-      if(recognized.length)await respond(recognized.join('\n'),signal);
+      await recognitionQueue;
+      if(muted||!session||session!==recognition||session.signal.aborted)return;
+      clearTimeout(silenceTimer);
+      lastSpeech=0;
+      const text=recognized.join('\n');
+      recognized=[];
+      if(text)await respond(text,AbortSignal.any([lifetime.signal,AbortSignal.timeout(90000)]));
     }catch(error){if(!lifetime.signal.aborted)status.textContent=textRequestFailure(error);}
     finally{busy=false;send.disabled=false;}
   }
@@ -10622,12 +12019,15 @@ function openVoiceCall(char){
       capture.detected=true;lastSpeech=now;scheduleSpeech();
       if(capture.recorder.state==='inactive'&&!capture.onStop)capture.recorder.start(500);
       else if(capture.recorder.state==='paused')capture.recorder.resume();
-    }else if(capture.recorder.state==='recording'&&now-lastSpeech>=650)capture.recorder.pause();
+    }else if(capture.recorder.state==='recording'&&now-lastSpeech>=650&&!capture.onStop){
+      void stopRecorder(capture).catch(()=>{});
+    }
   }
   mic.onclick=async()=>{
     const revision=++micRevision;
     muted=!muted;updateMic();
-    if(muted){micRelease=releaseMic(true).catch(()=>{});return;}
+    if(muted){stopRecognition();micRelease=releaseMic(false).catch(()=>{});return;}
+    await micRelease;
     await voiceReady;
     if(muted||revision!==micRevision||lifetime.signal.aborted)return;
     if(!voiceSettings?.active.stt||!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder||!window.AudioContext)return;
@@ -10641,6 +12041,7 @@ function openVoiceCall(char){
       await context.resume();
       if(revision!==micRevision||lifetime.signal.aborted){stream.getTracks().forEach(track=>track.stop());await context.close();return;}
       const recorder=new MediaRecorder(stream,{audioBitsPerSecond:24000});
+      recognition=new AbortController();
       const capture={stream,context,analyser,recorder,samples:new Float32Array(analyser.fftSize),chunks:[],bytes:0,detected:false,keep:true};
       recorder.ondataavailable=event=>{
         if(!event.data.size)return;
@@ -10650,7 +12051,7 @@ function openVoiceCall(char){
       };
       recorder.onstop=()=>{
         const blob=new Blob(capture.chunks,{type:recorder.mimeType||capture.chunks[0]?.type});
-        if(capture.keep&&capture.bytes<=maxAudioBytes)bufferRecording(capture,blob);
+        if(capture.keep&&capture.bytes<=maxAudioBytes)queueRecognition(capture,blob);
         capture.chunks=[];capture.bytes=0;capture.detected=false;
         capture.onStop?.();capture.onStop=undefined;
       };
@@ -10685,7 +12086,7 @@ function openVoiceCall(char){
     if(lifetime.signal.aborted)return;
     if(sheet.contains(floatingSelect?.select))closeFloatingSelect();
     live=false;lifetime.abort();clearTimeout(silenceTimer);clearInterval(callClock);
-    buffered=[];void releaseMic(false).catch(()=>{});clearAudio();dialog.remove();phone.inert=false;
+    stopRecognition();void releaseMic(false).catch(()=>{});clearAudio();dialog.remove();phone.inert=false;
     if(callStarted){
       const now=Date.now(),id=uuid(),durationSeconds=Math.floor((now-callStarted)/1000);
       state.messages.push({id,role:char.id,author:'user',kind:'voiceCall',text:t('语音通话','Voice call'),durationSeconds,createdAt:now});
@@ -10819,6 +12220,27 @@ function chatTransferCents(value){
   const cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
   return Number.isSafeInteger(cents)?cents:0;
 }
+async function giveSimulatedGift(id,turnId,args,signal,guard=()=>signal.throwIfAborted()){
+  if(typeof turnId!=='string'||!turnId||!Number.isSafeInteger(args.cents)||args.cents<1||args.cents>100000||
+    Object.keys(args).some(key=>!['cents','note'].includes(key))||
+    (args.note!==undefined&&(typeof args.note!=='string'||args.note.length>48)))throw Error('invalid_tool_arguments');
+  signal.throwIfAborted();
+  if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
+  legacyStore.requireVersion(saveVersion);
+  const sender=state.roles.find(char=>char.id===id);
+  if(!sender)throw Error('tool_permission_denied');
+  const transferId='char-gift:'+id+':'+turnId;
+  const entryId='transfer:'+transferId;
+  const old=state.wallet?.ledger.find(entry=>entry.id===entryId);
+  if(old)return {status:'already_recorded',cents:old.cents};
+  const createdAt=Date.now(),text=systemText('转账')+' · '+walletMoney(args.cents);
+  const wallet=settleWalletRecord(state.wallet?structuredClone(state.wallet):undefined,new Date(createdAt));
+  const entry={id:entryId,kind:'transfer',title:text+' · '+name(sender),cents:args.cents,createdAt};
+  const message={role:id,author:'char',kind:'transfer',text,transferId,transferCents:args.cents,transferNote:args.note?.trim(),createdAt};
+  wallet.ledger.push(entry);
+  await commitAppToolFields({wallet,messages:[...state.messages,message]},guard);
+  return {status:'ok',cents:args.cents};
+}
 function showChatTransfer(container,recipientId){
   const t=(zh,en)=>systemLocale()==='en'?en:zh;
   container.innerHTML='<form id="chatTransfer" class="chat-transfer" aria-label="'+t('转账','Transfer')+'">'+
@@ -10848,13 +12270,14 @@ function showChatTransfer(container,recipientId){
         }
         const previousWallet=structuredClone(state.wallet),createdAt=Date.now();
         const text=t('转账','Transfer')+' · '+walletMoney(cents);
-        if(!walletDebit(uuid(),'transfer',text+' · '+name(recipient),cents,createdAt)){
+        const transferId=uuid();
+        if(!walletDebit(transferId,'transfer',text+' · '+name(recipient),cents,createdAt)){
           state.wallet=previousWallet;
           status.textContent=t('钱包余额不足。','Insufficient wallet balance.');
           return;
         }
         state.messages.push({role:recipientId,text:text+(description?'\n'+description:''),kind:'transfer',
-          transferCents:cents,transferNote:description,author:'user',createdAt});
+          transferId,transferCents:cents,transferNote:description,author:'user',createdAt});
         if(!await save()){
           state.wallet=previousWallet;
           state.messages.pop();
@@ -10990,7 +12413,13 @@ view.addEventListener('change',async e=>{
   if(t.dataset.setting!==undefined){
     if(t.checkValidity()){
       state.settings[t.dataset.setting]=t.type==='checkbox'?t.checked:(t.type==='number'||t.type==='range')?t.valueAsNumber:t.value;
-      if(t.dataset.setting==='interfaceMotion')document.body.dataset.nellieMotion=t.checked?'on':'off';
+      if(['behavior4','behavior6'].includes(t.dataset.setting)&&!t.checked)cancelAvatarChanges();
+      if(['behavior4','behavior7'].includes(t.dataset.setting)&&!t.checked)musicShareEpoch++;
+      if(t.dataset.setting==='behavior4'&&!t.checked){
+        invalidateAppToolBinding();
+        void appToolRequest('/enabled','PUT',{enabled:false}).catch(()=>{});
+      }
+      if(t.dataset.setting==='interfaceMotion')document.body.dataset.snowPhoneMotion=t.checked?'on':'off';
       save();
       if(t.dataset.setting==='systemLanguage')render();
     }
@@ -11012,6 +12441,7 @@ view.addEventListener('change',async e=>{
     t.value='';
     return;
   }
+  if(t.dataset.appPermission!==undefined){if(e.isTrusted)await changeAppToolPermission(t);return;}
   if(t.dataset.permission!==undefined){role().permissions[t.dataset.permission]=t.checked;save();}
   if(t.id==='import'&&t.files[0]){
     try{
@@ -11246,12 +12676,14 @@ view.addEventListener('submit',async e=>{
     if(f.id==='chatForm'){
       const id=roleId;
       const staged=chatStaged.get(id)||[];
-      const caption=[...staged,data.get('message').trim()].filter(Boolean).join('\n');
+      const parts=[...staged,data.get('message').trim()].filter(Boolean);
+      const caption=parts.join('\n');
       const msg=[caption,data.get('dictation').trim()].filter(Boolean).join('\n');
       const recording=chatRecordingDrafts.get(f);
       if(!msg||pending.has(id)||f.dataset.saving)return;
       f.dataset.saving='true';
       const message={role:id,text:msg,author:'user',createdAt:Date.now(),turnId:uuid()};
+      if(parts.length>1)message.bubbleParts=parts;
       if(recording)Object.assign(message,{kind:'voiceMessage',recording,voiceCaption:caption});
       state.messages.push(message);
       try{

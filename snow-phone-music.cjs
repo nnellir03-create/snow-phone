@@ -10,11 +10,11 @@ const netease = require('./netease.cjs');
 
 const run = promisify(execFile);
 const host = '127.0.0.1';
-const port = Number(process.env.NELLIE_MUSIC_PORT || 8765);
+const port = Number((process.env.SNOW_PHONE_MUSIC_PORT??process.env.NELLIE_MUSIC_PORT) || 8765);
 const address = host + ':' + port;
 const localOrigin = 'http://' + address;
-const tailnetOrigin = process.env.NELLIE_MUSIC_TAILNET_ORIGIN ? new URL(process.env.NELLIE_MUSIC_TAILNET_ORIGIN) : null;
-const tailnetLogin = process.env.NELLIE_MUSIC_TAILNET_LOGIN;
+const tailnetOrigin = (process.env.SNOW_PHONE_MUSIC_TAILNET_ORIGIN??process.env.NELLIE_MUSIC_TAILNET_ORIGIN) ? new URL((process.env.SNOW_PHONE_MUSIC_TAILNET_ORIGIN??process.env.NELLIE_MUSIC_TAILNET_ORIGIN)) : null;
+const tailnetLogin = (process.env.SNOW_PHONE_MUSIC_TAILNET_LOGIN??process.env.NELLIE_MUSIC_TAILNET_LOGIN);
 const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js');
 
 const html = path.join(__dirname, '小手机.html');
@@ -293,7 +293,7 @@ async function handleLegacyRequest(req, res) {
   const statusRequest=route==='/api/music/account/status';
   const requiresPost=control||qrRequest||likeRequest||logoutRequest;
   const validMethod=requiresPost
-    ? req.method==='POST'&&req.headers.origin===expectedOrigin&&req.headers['x-nellie-control']==='1'
+    ? req.method==='POST'&&req.headers.origin===expectedOrigin&&req.headers['x-snow-phone-control']==='1'
     : req.method==='GET';
   const asset=scriptAssets.get(route);
   const webAsset=route==='/'||Boolean(asset);
@@ -374,7 +374,7 @@ async function handleLegacyRequest(req, res) {
       res.end(JSON.stringify(result));
     }catch(error){
       const detail=verifyRequest?error.name:(error.cause?.code||error.message);
-      console.warn('Nellie music:',route,detail);
+      console.warn('Snow Phone music:',route,detail);
       const message=error instanceof netease.LoginError?error.message:
         statusRequest?'暂时无法读取本地登录状态。':
         logoutRequest?'无法清除本地登录凭证，请重试。':
@@ -418,12 +418,12 @@ module.exports = {handleLegacyRequest};
 if (require.main === module) {
 const server = http.createServer(handleLegacyRequest);
 server.on('error', error => {
-  console.error('Nellie music:', error.code || error.name);
+  console.error('Snow Phone music:', error.code || error.name);
   process.exitCode = 1;
 });
 server.listen(port, host, () => {
   const url = 'http://' + address + '/';
-  console.log('Nellie: ' + url);
+  console.log('Snow Phone: ' + url);
   if (process.argv.includes('--open')) execFile('explorer.exe', [url], () => {});
 });
 }

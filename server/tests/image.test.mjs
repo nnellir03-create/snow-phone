@@ -18,7 +18,7 @@ async function session(app){
 }
 
 test('image configuration, outbound snapshots, trusted transport, format validation and redacted diagnostics',async t=>{
-  const folder=mkdtempSync(join(tmpdir(),'nellie-image-')),file=join(folder,'synthetic.sqlite3');
+  const folder=mkdtempSync(join(tmpdir(),'snow-phone-image-')),file=join(folder,'synthetic.sqlite3');
   const repository=new ConfigRepository(file),calls=[];
   let result=()=>Response.json({data:[{b64_json:png}],usage:{total_tokens:8}}),switchTo;
   const app=createCore({port:8765,bootstrap,repository,approveAddress:async()=>{},transport:async(url,request)=>{

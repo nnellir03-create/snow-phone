@@ -80,7 +80,7 @@ async function kill(child){
   await exited;
 }
 
-const impostor=spawn(process.env.NELLIE_PROBE_PYTHON||'python',['-u','-c',`
+const impostor=spawn(process.env.SNOW_PHONE_PROBE_PYTHON||'python',['-u','-c',`
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Empty404(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -95,9 +95,9 @@ server.serve_forever()
 try{
   const [ready]=await once(impostor.stdout,'data');
   const occupied=Number(String(ready).trim()), bridgePort=await port();
-  const bridge=spawn(process.execPath,['nellie-music.cjs'],{stdio:['ignore','pipe','inherit'],windowsHide:true,
-    env:{...process.env,NELLIE_MUSIC_PORT:String(bridgePort),SNOW_AI_PORT:String(occupied),
-      NELLIE_MUSIC_TAILNET_ORIGIN:'',NELLIE_MUSIC_TAILNET_LOGIN:''}});
+  const bridge=spawn(process.execPath,['snow-phone-music.cjs'],{stdio:['ignore','pipe','inherit'],windowsHide:true,
+    env:{...process.env,SNOW_PHONE_MUSIC_PORT:String(bridgePort),SNOW_AI_PORT:String(occupied),
+      SNOW_PHONE_MUSIC_TAILNET_ORIGIN:'',SNOW_PHONE_MUSIC_TAILNET_LOGIN:''}});
   try{
     await once(bridge.stdout,'data');
     const address='http://127.0.0.1:'+bridgePort;

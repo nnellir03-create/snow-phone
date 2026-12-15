@@ -12,7 +12,7 @@ body{margin:0;display:grid;justify-items:center;padding:12px;font:15px system-ui
 <script>
 const status=document.querySelector('#status');
 const parentOrigin=location.protocol==='https:'?'https://'+location.hostname:'http://127.0.0.1:'+location.port;
-function notify(message){parent.postMessage({source:'nellie-netease-challenge',...message},parentOrigin);}
+function notify(message){parent.postMessage({source:'snow-phone-netease-challenge',...message},parentOrigin);}
 notify({ready:true});
 function failure(reason,error){
   const value=String(error?.code||error?.name||'');

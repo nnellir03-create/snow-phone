@@ -1,0 +1,114 @@
+import {createHash} from 'node:crypto';
+import {fingerprint,mediaSlots,prepareCandidate,type MediaCandidate} from './library-import.ts';
+import {bookMime,type MediaObject} from './media-files.ts';
+import {z} from 'zod';
+import type {FastifyInstance} from 'fastify';
+import type {LocalAccess} from '../security.ts';
+import {fail,parse} from '../contracts.ts';
+import {command} from './apps-routes.ts';
+import {write,call} from './conversation-routes.ts';
+import {moment,forum,interaction} from './social-routes.ts';
+import {mutation} from './life-routes.ts';
+import {ProfileService,validLegacyId} from './profile-service.ts';
+import type {ProfileRepository} from './profile-repository.ts';
+
+const profile=z.strictObject({id:z.string().refine(validLegacyId),kind:z.enum(['user','char']),
+  expectedRevision:z.number().int().nonnegative(),profile:z.record(z.string(),z.unknown()),operationId:z.uuid()});
+const changes=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('archive'),body:z.strictObject({operationId:z.uuid(),value:z.record(z.string(),z.unknown())})}),
+  z.strictObject({type:z.literal('book'),body:z.strictObject({operationId:z.uuid(),id:z.string().refine(validLegacyId),text:z.string().min(1),book:z.record(z.string(),z.unknown())})}),
+  z.strictObject({type:z.literal('profile'),body:profile}),
+  z.strictObject({type:z.literal('turn'),body:z.strictObject({operationId:z.uuid(),role:z.string().min(1),turnId:z.string().min(1).max(256),
+    target:z.strictObject({id:z.string().min(1),revision:z.number().int().positive()})})}),
+  z.strictObject({type:z.literal('messages'),body:write}),
+  z.strictObject({type:z.literal('call'),body:call}),
+  z.strictObject({type:z.literal('life'),body:mutation}),
+  z.strictObject({type:z.literal('moment'),body:moment}),
+  z.strictObject({type:z.literal('forum'),body:forum}),
+  z.strictObject({type:z.literal('interaction'),body:interaction}),
+  z.strictObject({type:z.literal('note-order'),body:z.strictObject({operationId:z.uuid(),ids:z.array(z.string())})}),
+  z.strictObject({type:z.literal('app'),body:z.strictObject({operationId:z.uuid(),command})})
+]);
+const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),
+  changes:z.array(changes).min(1).max(500)});
+
+export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository){
+  const service=new ProfileService(repo);
+  const route='/api/v1/business/page';
+  app.get(route,req=>{access.authorize(req);return repo.pageHead();});
+  app.get(route+'-receipt',req=>{
+    access.authorize(req);
+    const {id}=parse(z.strictObject({id:z.uuid()}),req.query);
+    return {receipt:repo.pageReceipt(id)};
+  });
+  app.put(route,{bodyLimit:32*1024*1024},async (req,reply)=>{
+    access.authorize(req);
+    const batch=parse(envelope,req.body);
+    if(repo.watermark()?.generation!==batch.generation)return fail(409,'business_generation_conflict');
+    const key=batch.changes[0]!.body.operationId;
+    const digest=createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
+    const replay=()=>{
+      const receipt=repo.pageReceipt(key);
+      if(receipt&&receipt.digest!==digest)return fail(409,'business_operation_conflict');
+      return receipt;
+    };
+    const prior=replay();
+    if(prior)return prior;
+    const library=repo.library!;
+    const staged=new Map<string,MediaCandidate>();
+    const books=new Map<string,MediaObject>();
+    for(const item of batch.changes){
+      if(item.type==='book'){
+        if(typeof item.body.book.title!=='string'||!item.body.book.title.trim()||Object.hasOwn(item.body.book,'text'))
+          return fail(400,'business_book_metadata_invalid');
+        books.set(item.body.operationId,await library.files.publishBytes(Buffer.from(item.body.text,'utf16le'),bookMime));
+      }
+      for(const slot of mediaSlots(item.body)){
+        if(typeof slot.value==='string'&&!slot.value.startsWith('data:'))continue;
+        if(typeof slot.value==='object'&&/^(?:snow-phone|nellie)-media:/.test(String((slot.value as {base64:string}).base64)))continue;
+        const candidate=await prepareCandidate(library.files,slot.value);
+        if(!candidate.file)return fail(400,'business_media_type_invalid');
+        staged.set(fingerprint(slot.value),candidate);
+      }
+    }
+    access.authorize(req);
+    return repo.transaction(()=>{
+      const existing=replay();
+      if(existing)return existing;
+      const head=repo.pageHead();
+      if(!head||head.generation!==batch.generation||head.sequence!==batch.sequence)
+        return fail(409,'business_generation_conflict');
+      for(const item of batch.changes){
+        const id=item.body.operationId;
+        switch(item.type){
+          case 'archive':library.appendArchive(id,item.body.value);break;
+          case 'book':library.createBook(id,item.body.id,item.body.book,books.get(id)!);break;
+          case 'profile':{
+            const body=item.body;
+            if(body.kind==='user'&&body.id!=='user')return fail(400,'business_profile_invalid');
+            service.save(body.kind,body.id,body.expectedRevision,body.profile,id);
+            break;
+          }
+          case 'note-order':repo.apps.orderNotes(item.body.ids);break;
+          case 'app':repo.apps.apply(id,item.body.command);break;
+          case 'turn':repo.conversations.bindUserTurn(item.body.role,id,item.body.target,item.body.turnId);break;
+          case 'messages':repo.conversations.saveMessages(item.body.role,id,item.body.command);break;
+          case 'call':{
+            const {role,profile,turns,endMessage}=item.body;
+            repo.conversations.saveCall(role,id,item.body.id,profile,turns,endMessage);
+            break;
+          }
+          case 'life':repo.life.mutate(id,item.body.changes,item.body.habitReport);break;
+          case 'moment':repo.social.saveMoment(id,item.body);break;
+          case 'forum':repo.social.saveForum(id,item.body);break;
+          case 'interaction':repo.social.saveRecord(id,item.body);break;
+        }
+      }
+      access.authorize(req);
+      if(req.raw.aborted||reply.raw.destroyed)return fail(409,'business_page_cancelled');
+      library.attachPageMedia(staged);
+      repo.recordPage(key,digest,head.sequence+1);
+      return {sequence:head.sequence+1,digest};
+    });
+  });
+}

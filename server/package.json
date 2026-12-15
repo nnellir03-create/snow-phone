@@ -1,7 +1,9 @@
 {
-  "name": "nellie-core",
+  "name": "snow-phone-core",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "Nellie",
   "type": "module",
   "engines": {
     "node": "24.13.0",

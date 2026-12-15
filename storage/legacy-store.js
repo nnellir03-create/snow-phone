@@ -41,6 +41,30 @@
       return locks.request(stateKey, action);
     };
 
+    const frozenPrefix = 'migration-frozen:';
+    function requireWritable() {
+      if (environment.localStorage.getItem(restoreKey)?.startsWith(frozenPrefix)) {
+        throw new Error('Legacy save is frozen for migration', {cause: 'conflict'});
+      }
+    }
+    function freezeMigration(expected) {
+      return withSaveLock(() => {
+        requireWritable();
+        requireVersion(expected);
+        const token = environment.crypto.randomUUID();
+        environment.localStorage.setItem(restoreKey, frozenPrefix + token);
+        return token;
+      });
+    }
+    function releaseMigration(token) {
+      return withSaveLock(() => {
+        if (!token || environment.localStorage.getItem(restoreKey) !== frozenPrefix + token) {
+          throw new Error('Migration freeze mismatch', {cause: 'conflict'});
+        }
+        environment.localStorage.setItem(restoreKey, environment.crypto.randomUUID());
+      });
+    }
+
     function requireVersion(expected) {
       const current = readVersion();
       if (current.generation !== expected?.generation || current.raw !== expected?.raw) {
@@ -49,6 +73,7 @@
     }
 
     function replaceRaw(raw) {
+      requireWritable();
       if (raw === null) environment.localStorage.removeItem(stateKey);
       else environment.localStorage.setItem(stateKey, raw);
     }
@@ -98,7 +123,9 @@
     }
 
     async function books(mode, action) {
+      if (mode !== 'readonly') requireWritable();
       const db = await openBooks();
+      if (mode !== 'readonly') requireWritable();
       return new Promise((resolve, reject) => {
         const tx = db.transaction(bookStore, mode);
         tx.onabort = () => reject(tx.error || new Error('Book transaction aborted'));
@@ -119,7 +146,12 @@
       withSaveLock,
       requireVersion,
       commitRaw,
-      markRestore: () => environment.localStorage.setItem(restoreKey, environment.crypto.randomUUID()),
+      freezeMigration,
+      releaseMigration,
+      markRestore() {
+        requireWritable();
+        environment.localStorage.setItem(restoreKey, environment.crypto.randomUUID());
+      },
       readState: () => parseState(readRaw()),
       replaceRaw,
       writeState,

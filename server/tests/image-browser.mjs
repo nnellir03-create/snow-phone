@@ -24,6 +24,52 @@ globalThis.imageFixtures={
     const replies=state.messages.filter(item=>item.author==='char'&&item.turnId===message.turnId);
     return replies.map(item=>({text:item.text,media:item.charMedia,photo:Boolean(pic(item.photo)),voice:Boolean(item.generatedVoice)}));
   },
+  async seedAvatars(){
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=3;
+    const frame=canvas.getContext('2d');
+    frame.fillStyle='#ff2200';frame.fillRect(0,0,3,3);
+    const source=canvas.toDataURL('image/png');
+    state.roles.push({id:'synthetic-other-role',name:'Other fixture role',avatar:source});
+    state.messages.push({role:state.roles[0].id,author:'char',text:'Historical photo fixture',photo:source});
+    await save();
+    return source.split(',')[1];
+  },
+  avatarState(){
+    return {avatar:state.roles[0].avatar,others:state.roles.slice(1).map(role=>role.avatar),
+      user:state.user?.avatar,photos:state.messages.filter(message=>message.photo).map(message=>message.photo)};
+  },
+  async avatarChat(text,master=true,enabled=true,reuse=false){
+    const char=state.roles[0];
+    roleId=char.id;
+    openPage('chat');
+    state.settings.behavior4=master;
+    state.settings.behavior6=enabled;
+    state.settings.charAutoImage=false;
+    const setItem=Storage.prototype.setItem;
+    if(text.endsWith('save-failure'))Storage.prototype.setItem=function(key,raw){
+      if(key==='xiaoshouji-demo-v1'&&JSON.parse(raw).roles.find(role=>role.id===char.id)?.avatar!==char.avatar){
+        globalThis.avatarQuotaFailures=(globalThis.avatarQuotaFailures||0)+1;
+        throw new DOMException('Synthetic avatar quota failure.','QuotaExceededError');
+      }
+      return setItem.call(this,key,raw);
+    };
+    let message=state.messages.find(item=>item.role===char.id&&item.author==='user'&&item.text===text);
+    if(!reuse||!message){
+      message={role:char.id,author:'user',text,turnId:uuid(),createdAt:Date.now()};
+      state.messages.push(message);
+    }
+    try{await replyToPrivateMessage(message);}
+    finally{Storage.prototype.setItem=setItem;}
+    return globalThis.imageFixtures.avatarState();
+  },
+  disableAvatar(){state.settings.behavior6=false;cancelAvatarChanges();},
+  switchAvatarRole(){
+    const char=state.roles[0];
+    roleId='synthetic-other-role';
+    stopChatJob(char.id);
+  },
+  conflictAvatar(){localStorage.setItem('xiaoshouji-demo-v1:restore-generation',uuid());},
   async run(){
     const char=state.roles[0];
     const message={id:uuid(),role:char.id,author:'char',text:'合成聊天原文',createdAt:Date.now()};
@@ -77,7 +123,7 @@ test('image settings, visual compatibility and all apps use the active image mod
   const {port}=listener.address();
   await new Promise(resolve=>listener.close(resolve));
   const origin='http://127.0.0.1:'+port,repository=new ConfigRepository(':memory:');
-  process.env.NELLIE_MUSIC_PORT=String(port);
+  process.env.SNOW_PHONE_MUSIC_PORT=String(port);
   const base='https://language.example.test/v1/';
   repository.approve(base,0);
   const language=repository.save({label:'Synthetic language',base,key:'synthetic-text-key',model:'text-model',protocol:'openai-compatible',parameters:{}},1);
@@ -86,7 +132,7 @@ test('image settings, visual compatibility and all apps use the active image mod
     model:'voice-model',protocol:'elevenlabs-native',capability:'tts',voiceId:'fixture-voice',parameters:{}});
   repository.voice.activate(speech,1);
   const calls=[],languageCalls=[],voiceCalls=[];
-  let failImage=false,holdPreview;
+  let failImage=false,invalidAvatarImage=false,holdPreview,avatarPng;
   const app=createCore({port,bootstrap:'synthetic_image_browser_access_1234',repository,approveAddress:async()=>{},
     transport:async(url,request)=>{
       if(request.method==='GET')return Response.json({data:[{id:'fixture-image-a'}]});
@@ -98,11 +144,16 @@ test('image settings, visual compatibility and all apps use the active image mod
       if(url.pathname.endsWith('/images/generations')){
         calls.push({url:url.href,body,key:request.headers.Authorization,revision:repository.image.snapshot().revision});
         if(holdPreview)return holdPreview(request.signal);
-        return failImage?Response.json({error:{code:'content_policy_violation'}},{status:400}):Response.json({data:[{b64_json:png}]});
+        return failImage?Response.json({error:{code:'content_policy_violation'}},{status:400}):Response.json({data:[{b64_json:invalidAvatarImage?'aW52YWxpZA==':avatarPng??png}]});
       }
       languageCalls.push(body);
       const last=body.messages.at(-1).content;
       const current=typeof last==='string'?last:last.find(part=>part.type==='text')?.text??'';
+      if(body.stream&&current.startsWith('avatar fixture ')){
+        const avatarAction=current.endsWith('none')?undefined:{type:'change_avatar',imagePrompt:'A portrait in a blue scarf.'};
+        const event=JSON.stringify({choices:[{delta:{content:JSON.stringify({reply:'Avatar fixture reply.',avatarAction})}}]});
+        return new Response('data: '+event+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+      }
       if(body.stream&&current.startsWith('multimodal fixture ')){
         const kind=current.endsWith('voice')?'voice':'image';
         const media=kind==='voice'?{kind,bubbleIndex:1}:{kind,bubbleIndex:1,description:'Original green cup on a table'};
@@ -129,7 +180,7 @@ test('image settings, visual compatibility and all apps use the active image mod
   context.setDefaultTimeout(6000);
   await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
   const page=await context.newPage();
-  const shots=process.env.NELLIE_IMAGE_SHOTS,baseline=process.env.NELLIE_IMAGE_BASELINE;
+  const shots=process.env.SNOW_PHONE_IMAGE_SHOTS,baseline=process.env.SNOW_PHONE_IMAGE_BASELINE;
   if(shots)mkdirSync(shots,{recursive:true});
   let old=false;
   await page.route(origin+'/',async route=>{
@@ -321,6 +372,94 @@ test('image settings, visual compatibility and all apps use the active image mod
   assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.savedMedia()),['done','done','failed','cancelled']);
   assert.equal(voiceCalls.length,beforeReload.voice);
   assert.equal(calls.length,beforeReload.image);
+  const avatar=(text,master=true,enabled=true,reuse=false)=>page.evaluate(args=>
+    globalThis.imageFixtures.avatarChat(...args),['avatar fixture '+text,master,enabled,reuse]);
+  const differentPng=await page.evaluate(()=>globalThis.imageFixtures.seedAvatars());
+  const originalAvatar=await page.evaluate(()=>globalThis.imageFixtures.avatarState());
+  const imageBeforeAvatar=calls.length, languageBeforeAvatar=languageCalls.length;
+  assert.deepEqual(await avatar('master-off',false,true),originalAvatar);
+  assert.deepEqual(await avatar('avatar-off',true,false),originalAvatar);
+  assert.deepEqual(await avatar('none'),originalAvatar);
+  assert.equal(calls.length,imageBeforeAvatar);
+  const changedAvatar=await avatar('success');
+  assert.match(changedAvatar.avatar,/^data:image\/webp;base64,/);
+  assert.notEqual(changedAvatar.avatar,originalAvatar.avatar);
+  assert.deepEqual({...changedAvatar,avatar:originalAvatar.avatar},originalAvatar);
+  assert.equal(calls.length,imageBeforeAvatar+1);
+  assert.equal(languageCalls.length-languageBeforeAvatar,4);
+  assert.deepEqual(await avatar('success',true,true,true),changedAvatar);
+  assert.equal(calls.length,imageBeforeAvatar+1);
+  failImage=true;
+  assert.deepEqual(await avatar('provider-failure'),changedAvatar);
+  failImage=false;
+  invalidAvatarImage=true;
+  assert.deepEqual(await avatar('invalid-image'),changedAvatar);
+  invalidAvatarImage=false;
+  avatarPng=differentPng;
+  assert.deepEqual(await avatar('save-failure'),changedAvatar);
+  assert.equal(await page.evaluate(()=>globalThis.avatarQuotaFailures),1);
+  avatarPng=undefined;
+  for(const [text,interrupt] of [['disabled','disableAvatar'],['switch','switchAvatarRole'],['conflict','conflictAvatar']]){
+    let started,late;
+    const ready=new Promise(resolve=>{started=resolve;});
+    holdPreview=()=>new Promise(resolve=>{late=resolve;started();});
+    const pending=avatar(text);
+    await ready;
+    if(text==='disabled'){
+      const before=languageCalls.length;
+      assert.deepEqual(await avatar(text,true,true,true),changedAvatar);
+      assert.equal(languageCalls.length,before);
+    }
+    await page.evaluate(method=>globalThis.imageFixtures[method](),interrupt);
+    late(Response.json({data:[{b64_json:differentPng}]}));
+    assert.deepEqual(await pending,changedAvatar);
+    holdPreview=undefined;
+  }
+  await page.reload();
+  assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.avatarState()),changedAvatar);
+  for(const mode of ['expired','replaced']){
+    let imageStarted,sendImage;
+    const ready=new Promise(resolve=>{imageStarted=resolve;});
+    holdPreview=()=>new Promise(resolve=>{sendImage=resolve;imageStarted();});
+    const pending=avatar('session-'+mode);
+    await ready;
+    const sessionUrl=origin+'/api/v1/b2/session';
+    await page.route(sessionUrl,async route=>{
+      const response=await route.fetch();
+      await page.evaluate(async()=>{
+        let mark;
+        const held=new Promise(resolve=>{mark=resolve;});
+        void globalThis.navigator.locks.request('xiaoshouji-demo-v1',()=>new Promise(resolve=>{
+          globalThis.releaseAvatarWriteLock=resolve;mark();
+        }));
+        await held;
+      });
+      await route.fulfill({response});
+    },{times:1});
+    const verified=page.waitForResponse(response=>response.url()===sessionUrl&&response.request().method()==='GET');
+    sendImage(Response.json({data:[{b64_json:differentPng}]}));
+    assert.equal((await verified).status(),200);
+    await page.waitForFunction(async()=> (await globalThis.navigator.locks.query()).pending.some(lock=>lock.name==='xiaoshouji-demo-v1'));
+    const expired=route=>route.fulfill({status:401,json:{error:'session_required'}});
+    if(mode==='expired')await page.route(sessionUrl,expired);
+    else await page.evaluate(()=>globalThis.SnowPhoneModelClient.connectCore('synthetic_image_browser_access_1234'));
+    await page.evaluate(()=>globalThis.releaseAvatarWriteLock());
+    assert.deepEqual(await pending,changedAvatar,mode);
+    if(mode==='expired')await page.unroute(sessionUrl,expired);
+    holdPreview=undefined;
+  }
+  let reloadStarted,lateReload;
+  const reloadReady=new Promise(resolve=>{reloadStarted=resolve;});
+  holdPreview=()=>new Promise(resolve=>{lateReload=resolve;reloadStarted();});
+  const beforeAvatarReload=calls.length;
+  const avatarReload=avatar('reload').catch(()=>{});
+  await reloadReady;
+  await page.reload();
+  lateReload(Response.json({data:[{b64_json:differentPng}]}));
+  await avatarReload;
+  holdPreview=undefined;
+  assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.avatarState()),changedAvatar);
+  assert.equal(calls.length,beforeAvatarReload+1);
   await settings('imageModel');
   await cards[1].locator('.model-current').waitFor();
   const box=await cards[1].boundingBox();

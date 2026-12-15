@@ -32,7 +32,7 @@
 |---|---|
 |`小手机.html`|适配启动、保存、钱包及朋友圈读取、阅读 IDB，增加存储失败提示及维护模式。|
 |`storage/legacy-store.js`、`storage/snapshot.js`|兼容读写、备份校验、恢复与失败补偿。|
-|`nellie-music.cjs`、`package.json`、`package-lock.json`|新增精确静态路径与测试入口，固定既有依赖解析。|
+|`snow-phone-music.cjs`、`package.json`、`package-lock.json`|新增精确静态路径与测试入口，固定既有依赖解析。|
 |`.gitignore`、`README.md`、`tests/`|维护导出忽略规则、操作说明与合成存档测试。|
 
 ## 阶段 2 实施单

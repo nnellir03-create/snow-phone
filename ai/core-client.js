@@ -1,5 +1,5 @@
 (() => {
-  let csrf;
+  let csrf,businessGeneration;
   let openingSettings;
   const prefix = '/api/v1/b2';
   const localPage = () => location.protocol === 'http:' && location.hostname === '127.0.0.1';
@@ -10,18 +10,20 @@
     if(detail?.revision!==undefined)error.detail=detail;
     return error;
   }
-  async function send(path, {method='GET', body, signal, token}={}) {
+  async function send(path, {method='GET', body, signal, token, keepalive, binary, range, base=prefix}={}) {
     if (!localPage()&&!(location.protocol==='https:'&&location.hostname.endsWith('.ts.net'))) {
       throw new Error('model_local_page_required');
     }
     const headers = {};
+    if(businessGeneration&&base==='/api/v1/business')headers['X-Snow-Phone-Generation']=businessGeneration;
     if (csrf) headers['X-Snow-CSRF'] = csrf;
     if (token) headers.Authorization = 'Bearer ' + token;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (body !== undefined) headers['Content-Type'] = binary?'application/octet-stream':'application/json';
+    if(range)headers.Range=range;
     let response;
     try {
-      response = await fetch(prefix + path,{method,headers,signal,redirect:'error',
-        body:body === undefined ? undefined : JSON.stringify(body)});
+      response = await fetch(base + path,{method,headers,signal,keepalive,redirect:'error',
+        body:body === undefined || binary ? body : JSON.stringify(body)});
     } catch (error) {
       if (signal?.aborted) throw error;
       throw new Error('model_connection_failed');
@@ -37,7 +39,7 @@
   }
   async function openSession(original){
     openingSettings??=fetch(prefix+'/settings-session',{
-      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Nellie-Settings':'1'}
+      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Snow-Phone-Settings':'1'}
     }).then(async response=>{
       if(!response.ok)throw original;
       csrf=(await response.json()).csrf;
@@ -45,7 +47,7 @@
     return openingSettings;
   }
   async function request(path,options={}){
-    const {method='GET',signal,token,autoConnect=true}=options;
+    const {method='GET',signal,token,autoConnect=!(businessGeneration&&options.base==='/api/v1/business')}=options;
     if(path==='/session'||token)return send(path,options);
     if(method!=='GET'&&!csrf){
       try{csrf=(await (await send('/session',{signal})).json()).csrf;}
@@ -90,7 +92,318 @@
     }
   }
 
-  globalThis.NellieModelClient = {
+  async function privateChatWithTools(body,reference,signal,handlers,onEvent){
+    const controller=new AbortController();
+    const linked=AbortSignal.any([signal,controller.signal]);
+    const stop=()=>controller.abort(new Error('tool_cancelled'));
+    const visibility=()=>{if(document.visibilityState==='hidden')stop();};
+    const bridgePost=(path,body,signal)=>request('/app-tools/bridge'+path,{method:'POST',body,signal,autoConnect:false});
+    const operations=new Set(), calls=new Set();
+    let connection;
+    let failure;
+    const receive=async(event)=>{
+      linked.throwIfAborted();
+      if(event.connectionId!==connection.connectionId||event.turnId!==body.turnId||event.attemptId!==body.attemptId||
+         event.permissionRevision!==reference.revision||!Number.isFinite(event.deadline)||
+         operations.has(event.operationId)||calls.has(event.toolCallId))throw new Error('tool_request_invalid');
+      const remainingMs=event.remainingMs===undefined?event.deadline-Date.now():event.remainingMs;
+      if(!Number.isSafeInteger(remainingMs)||remainingMs>60_000)throw new Error('tool_request_invalid');
+      if(remainingMs<=0)throw new Error('tool_timed_out');
+      const localDeadline=performance.now()+remainingMs;
+      const handler=handlers.get(event.toolName);
+      if(!handler)throw new Error('tool_not_registered');
+      operations.add(event.operationId);
+      calls.add(event.toolCallId);
+      const deadline=AbortSignal.timeout(remainingMs);
+      const operationSignal=AbortSignal.any([linked,deadline]);
+      let result;
+      try{
+        result={status:'success',value:await handler(event.arguments,operationSignal,event)};
+      }catch{
+        operationSignal.throwIfAborted();
+        result={status:'failure',code:'tool_failed'};
+      }
+      operationSignal.throwIfAborted();
+      if(performance.now()>=localDeadline)throw new Error('tool_timed_out');
+      const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
+      await bridgePost('/results',{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result},operationSignal);
+    };
+    window.addEventListener('pagehide',stop);
+    window.addEventListener('offline',stop);
+    document.addEventListener('visibilitychange',visibility);
+    document.addEventListener('freeze',stop);
+    try{
+      visibility();
+      connection=await (await bridgePost('/connections',reference,linked)).json();
+      return await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
+        if(event==='tool_request')void receive(value).catch(error=>{failure=error;stop();});
+        else onEvent?.(event,value);
+      },false);
+    }catch(error){
+      throw failure??error;
+    }finally{
+      stop();
+      window.removeEventListener('pagehide',stop);
+      window.removeEventListener('offline',stop);
+      document.removeEventListener('visibilitychange',visibility);
+      document.removeEventListener('freeze',stop);
+      if(connection)void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
+    }
+  }
+
+  function profileStore({source='browser',legacy}={}){
+    if(source==='browser'){
+      if(!legacy)throw new Error('browser_profile_store_required');
+      return legacy;
+    }
+    if(source!=='sqlite')throw new Error('invalid_profile_source');
+    const call=async(path,options)=> (await request(path,{...options,base:'/api/v1/business'})).json();
+    return {
+      read:()=>call('/profiles'),
+      importBackup:backup=>call('/import',{method:'POST',body:backup}),
+      saveUser:body=>call('/user',{method:'PUT',body}),
+      saveRole:(id,body)=>call('/roles',{method:'PUT',body:{...body,id}})
+    };
+  }
+
+  function conversationStore({source='browser',legacy}={}){
+    if(source==='browser'){
+      if(!legacy)throw new Error('browser_conversation_store_required');
+      return legacy;
+    }
+    if(source!=='sqlite')throw new Error('invalid_conversation_source');
+    const call=async(path,options)=> (await request(path,{...options,base:'/api/v1/business'})).json();
+    const query=(path,role,params)=>{
+      const values=new URLSearchParams({role});
+      for(const [key,value] of Object.entries(params))if(value!==undefined)values.set(key,key==='after'?JSON.stringify(value):value);
+      return path+'?'+values;
+    };
+    const saveMessages=(body,signal)=>call('/messages',{method:'PUT',body,signal});
+    return {
+      importBackup:(backup,signal)=>call('/conversation-import',{method:'POST',body:backup,signal}),
+      messages:(role,{limit,after,signal}={})=>call(query('/messages',role,{limit,after}),{signal}),
+      message:(role,id,signal)=>call(query('/message',role,{id}),{signal}),
+      calls:(role,{limit,after,signal}={})=>call(query('/calls',role,{limit,after}),{signal}),
+      saveMessages,
+      savePrivateReply({role,source,operationId,turnId,attemptId,replaces,createdAt},result,signal){
+        signal?.throwIfAborted();
+        const bubbles=result?.reply?.bubbles;
+        if(result?.turnId!==turnId||result?.attemptId!==attemptId||!Array.isArray(bubbles)||!bubbles.length||
+            bubbles.some(text=>typeof text!=='string'))throw new Error('invalid_terminal_reply');
+        const messages=bubbles.map((text,index)=>({id:replaces?.[index]?.id??operationId+':'+index,
+          profile:{author:'char',text,turnId,attemptId,createdAt:createdAt+index}}));
+        const command=replaces?{action:'regenerate',source,replaces,messages}:{action:'append',source,messages};
+        return saveMessages({role,operationId,command},signal);
+      },
+      saveCall:(body,signal)=>call('/calls',{method:'PUT',body,signal})
+    };
+  }
+
+  function characterLifeStore({source='browser',legacy}={}){
+    if(source==='browser'){
+      if(!legacy)throw new Error('browser_character_life_store_required');
+      return legacy;
+    }
+    if(source!=='sqlite')throw new Error('invalid_character_life_source');
+    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
+    return {
+      importBackup:(backup,signal)=>call('/character-life-import',{method:'POST',body:backup,signal}),
+      read:(role,{view='all',signal}={})=>{
+        const params=new URLSearchParams({view});
+        if(role!==undefined)params.set('role',role);
+        return call('/character-life?'+params,{signal});
+      },
+      save:(body,signal)=>call('/character-life',{method:'PUT',body,signal}),
+      projectRole:(role,{collections,insights})=>{
+        const chatDaily={...role.chatDaily};
+        if(collections.schedule){
+          delete chatDaily.schedule;
+          const current=collections.schedule[0];
+          if(current)chatDaily.schedule=current.payload;
+        }
+        if(collections.diary)chatDaily.diaries=collections.diary.map(entry=>entry.payload);
+        return {...role,chatDaily,...(insights&&{chatInsights:insights.payload})};
+      },
+      projectEvents:({collections})=>(collections.calendar??[])
+        .map(row=>({...row.payload,id:row.id,role:row.role??''}))
+    };
+  }
+
+  function socialStore({source='browser',legacy}={}){
+    if(source==='browser'){
+      if(!legacy)throw new Error('browser_social_store_required');
+      return legacy;
+    }
+    if(source!=='sqlite')throw new Error('invalid_social_source');
+    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
+    const put=(path,body,signal)=>call(path,{method:'PUT',body,signal});
+    return {
+      importBackup:(backup,signal)=>call('/social-import',{method:'POST',body:backup,signal}),
+      read:(role,signal)=>call('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
+      saveMoment:(body,signal)=>put('/social-moment',body,signal),
+      saveForum:(body,signal)=>put('/social-forum',body,signal),
+      saveInteraction:(body,signal)=>put('/social-interaction',body,signal),
+      toolRead:(reference,tool,signal)=>call('/social-tool-read',{method:'POST',body:{reference,tool},signal}),
+      saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
+      project:({forum,moments,couples,keepsakes,settings,reels})=>({
+        posts:(moments??[]).map(row=>row.payload),forum:forum?.value,
+        couples:Object.fromEntries((couples??[]).map(row=>[row.id,{...row.payload,
+          keepsakes:Object.fromEntries((keepsakes??[]).filter(item=>item.role===row.id).map(item=>[item.id,item.payload]))}])),
+        togetherRoleId:settings?.payload.togetherRoleId,coupleDesktopRoleId:settings?.payload.coupleDesktopRoleId,
+        reelSaves:Object.fromEntries((reels??[]).map(item=>[item.id,item.payload.saved]))
+      })
+    };
+  }
+
+  function libraryStore({source='browser',legacy}={}){
+    if(source==='browser'){
+      if(!legacy)throw new Error('browser_library_store_required');
+      return legacy;
+    }
+    if(source!=='sqlite')throw new Error('invalid_library_source');
+    const call=(path,options)=>request(path,{...options,base:'/api/v1/business'});
+    const query=(path,fields)=>path+'?'+new URLSearchParams(fields);
+    const json=async(path,options)=>(await call(path,options)).json();
+    const put=(path,body,signal)=>json(path,{method:'PUT',body,signal});
+    const upload=async(bytes,kind,mime,signal)=>{
+      const digest=await crypto.subtle.digest('SHA-256',bytes);
+      const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+      signal?.throwIfAborted();
+      return json(query('/media-upload',{kind,mime,bytes:bytes.byteLength,sha256}),
+        {method:'PUT',body:bytes,binary:true,signal});
+    };
+    return {
+      importBackup:(body,signal)=>json('/library-import',{method:'POST',body,signal}),
+      shelf:(after=-1,limit=30,signal)=>json(query('/books',{after,limit}),{signal}),
+      book:(id,signal)=>json(query('/book',{id}),{signal}),
+      async body(id,version,signal){
+        const bytes=await (await call(query('/book-body',{id,version}),{signal})).arrayBuffer();
+        const view=new DataView(bytes),parts=[];
+        for(let offset=0;offset<bytes.byteLength;offset+=16384){
+          const codes=[];
+          for(let at=offset;at<Math.min(offset+16384,bytes.byteLength);at+=2)codes.push(view.getUint16(at,true));
+          parts.push(String.fromCharCode(...codes));
+        }
+        return parts.join('');
+      },
+      async createBook({operationId,id,book,text},signal){
+        const bytes=new ArrayBuffer(text.length*2),view=new DataView(bytes);
+        for(let i=0;i<text.length;i++)view.setUint16(i*2,text.charCodeAt(i),true);
+        const body=await upload(bytes,'book','text/plain',signal);
+        return put('/book',{operationId,id,book,bodyId:body.id},signal);
+      },
+      saveReading:(body,signal)=>put('/reading',body,signal),
+      deleteBook:(body,signal)=>json('/book',{method:'DELETE',body,signal}),
+      uploadMedia:(bytes,mime,signal)=>upload(bytes,'media',mime,signal),
+      saveReference:(body,signal)=>put('/media-reference',body,signal),
+      references:(owner,signal)=>json(query('/media-references',owner),{signal}),
+      reference:(id,signal)=>json(query('/media-reference',{id}),{signal}),
+      archive:(after=-1,limit=30,signal)=>json(query('/library-archive',{after,limit}),{signal}),
+      annotations:(role,after=-1,limit=30,signal)=>json(query('/reading-annotations',{role,after,limit}),{signal}),
+      mediaUrl:id=>query('/api/v1/business/media',{id}),
+      media:(id,{range,signal}={})=>call(query('/media',{id}),{range,signal})
+    };
+  }
+
+  function remainingAppsStore({source='browser',legacy}={}){
+    if(source==='browser'){
+      if(!legacy)throw new Error('browser_remaining_apps_store_required');
+      return legacy;
+    }
+    if(source!=='sqlite')throw new Error('invalid_remaining_apps_source');
+    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
+    return {
+      importBackup:(body,signal)=>call('/apps-import',{method:'POST',body,signal}),
+      read:signal=>call('/remaining-apps',{signal}),
+      save:(body,signal)=>call('/remaining-apps',{method:'PUT',body,signal}),
+      project:({apps,notes,worldbooks,playlists,orders,wallet})=>{
+        const fields=Object.fromEntries(apps.map(row=>[row.id,row.value]));
+        const notesPresent=fields['notes-present'];
+        delete fields['notes-present'];
+        return {...fields,...(notesPresent&&{notes:notes.map(row=>row.value)}),
+          worldbooks:worldbooks.map(row=>row.value),
+          musicImport:playlists.find(row=>row.role_id===null)?.value.tracks,
+          sharedMusicPlaylists:Object.fromEntries(playlists.filter(row=>row.role_id!==null).map(row=>[row.role_id,row.value])),
+          ...(fields.shopping&&{shopping:{...fields.shopping,orders:orders.filter(row=>row.domain==='shopping').map(row=>row.value)}}),
+          deliveryOrders:Object.fromEntries(orders.filter(row=>row.domain==='takeout').map(row=>[row.id,row.value])),
+          ...(wallet&&{wallet:{...wallet.value,ledger:wallet.ledger}})};
+      }
+    };
+  }
+
+  const ackPrefix=generation=>'snow-phone-page-ack:'+generation+':';
+  async function lookupReceipt(id,expected,signal){
+    const {receipt}=await (await request('/page-receipt?id='+encodeURIComponent(id),
+      {base:'/api/v1/business',signal,autoConnect:false})).json();
+    if(receipt&&(receipt.digest!==expected.digest||receipt.sequence!==expected.sequence))throw Error('business_operation_conflict');
+    return receipt;
+  }
+  async function reconcile(generation,signal){
+    const prefixes=[ackPrefix(generation),'nellie-page-ack:'+generation+':'];
+    for(const key of Object.keys(localStorage)){
+      const prefix=prefixes.find(value=>key.startsWith(value));
+      if(!prefix)continue;
+      const id=key.slice(prefix.length);
+      const raw=localStorage.getItem(key);
+      if(!raw)continue;
+      const expected=JSON.parse(raw);
+      if(!/^[0-9a-f-]{36}$/.test(id)||!Number.isSafeInteger(expected.sequence)||expected.sequence<1||
+        !/^[0-9a-f]{64}$/.test(expected.digest))throw Error('business_receipt_invalid');
+      // Reload authoritative state, never recreate the business action from a marker.
+      const receipt=await lookupReceipt(id,expected,signal);
+      if(receipt){
+        const head=await globalThis.SnowPhoneModelClient.pageTransaction(undefined,signal);
+        if(head.generation!==generation||head.sequence<receipt.sequence)throw Error('business_generation_conflict');
+      }
+      if(localStorage.getItem(key)===raw)localStorage.removeItem(key);
+    }
+  }
+
+  globalThis.SnowPhoneModelClient = {
+    reconcile,
+    async memoryRequest(path,body,signal){
+      const response=await request('/memory/'+path,{method:'POST',base:'/api/v1/business',body,signal});
+      return response.json();
+    },
+    async startBusinessPage(generation){
+      if(businessGeneration&&businessGeneration!==generation)throw Error('business_generation_conflict');
+      businessGeneration=generation;
+      await openSession(Error('session_required'));
+    },
+    async pageTransaction(body,signal){
+      const options={base:'/api/v1/business',signal,autoConnect:false};
+      if(!body)return (await request('/page',options)).json();
+      const id=body.changes[0].body.operationId;
+      const key=ackPrefix(body.generation)+id;
+      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body)));
+      const digest=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+      const expected={digest,sequence:body.sequence+1};
+      const marker=JSON.stringify(expected);
+      const old=localStorage.getItem(key);
+      if(old&&old!==marker)throw Error('business_operation_conflict');
+      localStorage.setItem(key,marker);
+      let result;
+      try{result=await (await request('/page',{...options,method:'PUT',body})).json();}
+      catch(error){
+        if(signal?.aborted)throw error;
+        if(!(error.message==='model_connection_failed'||error instanceof SyntaxError||error instanceof TypeError)){
+          if(!old&&localStorage.getItem(key)===marker)localStorage.removeItem(key);
+          throw error;
+        }
+        result=await lookupReceipt(id,expected,signal);
+        if(!result)throw error;
+      }
+      if(result.digest!==digest||result.sequence!==expected.sequence)throw Error('business_operation_conflict');
+      if(localStorage.getItem(key)===marker)localStorage.removeItem(key);
+      return result;
+    },
+    remainingAppsStore,
+    libraryStore,
+    socialStore,
+    characterLifeStore,
+    conversationStore,
+    profileStore,
+    privateChatWithTools,
     async modelSettings(path,options){
       return (await request(path,options)).json();
     },

@@ -6,7 +6,7 @@
 
 - `小手机.html` 包含样式、DOM、国际化、路由、领域逻辑、存储与供应商调用。应用共享 `state`，事件直接改对象并调用 `save()`，渲染路径也可能初始化状态。每秒定时器补发工资、推进订单和花园、刷新便签，另一个每 15 秒刷新模拟手机与新闻。浏览器睡眠、页面关闭、多个标签页均影响任务执行。见 1842–1865、2594–2688、9894–9901。
 - `package.json` 为私有包，只有 `npm start`，声明 Node >=22。二维码依赖 `qrcode-generator@1.4.4`，可选 CLI 为 `@music163/ncm-cli@0.1.7`。仓库无跟踪的 lockfile、数据库迁移、构建和自动测试脚本。
-- `nellie-music.cjs` 用原生 HTTP 在 127.0.0.1:8765 提供静态白名单与音乐接口，端口可配置。Tailscale HTTPS 分支匹配 Host 和指定身份，修改操作还核对 Origin 与控制请求头。现有身份检查适用于受信代理和单人部署，无法直接充当应用账户体系。远程分支禁用本机播放控制。独立来源的 `netease-challenge.html` 加载验证码组件并通过 postMessage 回传，见服务 251–314。
+- `snow-phone-music.cjs` 用原生 HTTP 在 127.0.0.1:8765 提供静态白名单与音乐接口，端口可配置。Tailscale HTTPS 分支匹配 Host 和指定身份，修改操作还核对 Origin 与控制请求头。现有身份检查适用于受信代理和单人部署，无法直接充当应用账户体系。远程分支禁用本机播放控制。独立来源的 `netease-challenge.html` 加载验证码组件并通过 postMessage 回传，见服务 251–314。
 - `netease.cjs` 实现扫码、登录确认、退出、账号资源与客户端接口。服务暴露 `/api/music/` 下的 qr/new、qr/check、qr/verify、qr/challenge、account/status、account/logout、search、netease-audio、lyrics、comments、daily、likes、like、playlists、tracks、song、audio 与本机控制。登录 Cookie 为服务目录单份 `.netease_cred`，临时文件替换落盘。扫码会话、播放授权、媒体代理会话和部分歌单缓存驻进程。可选 CLI 依赖用户目录配置和日志、`mpv/` 以及 `mpv-config/mpv.conf`、`scripts/netease-https.lua`。见服务 20–249、316–407 与 `netease.cjs` 16–171。多人服务上线前须隔离凭据、队列和媒体授权。
 - `book-engine/foliate.mjs` 是 Foliate JS 与 zip.js 的浏览器 bundle，由页面动态导入 `makeBook`。页面提取 EPUB 正文、章节偏移与封面，再按 TXT/EPUB 统一重排。保存的是提取结果，导入文件上限 32 MB，数据库中无法恢复完整原始 EPUB。见 7750–7847、7892–8028。NOTICE 与两份许可证随包保留。独立阅读服务若未来加入，应先校验解压展开大小并保持正文和锚点一致。
 - `voice-runtime/speech-segmenter.mjs` 及许可证为独立语音分段组件，通过动态导入供语音通话使用。`README.md` 提供功能与启动说明。`.gitignore` 覆盖本机凭据、临时凭据、.env、日志、ZIP、依赖与 mpv。

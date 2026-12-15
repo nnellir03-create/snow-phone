@@ -114,11 +114,19 @@ test('core switches actual outbound formats through all configured protocols',as
   assert.equal(session.status,200);
   headers.cookie=session.headers.get('set-cookie').split(';')[0];
   headers['x-snow-csrf']=(await session.json()).csrf;
+  const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const localTimeSample=()=>{
+    const now=new Date(),offset=-now.getTimezoneOffset(),shifted=new Date(now.getTime()+offset*60_000),iso=shifted.toISOString();
+    return {localDate:iso.slice(0,10),localTime:iso.slice(11,16),
+      weekday:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][shifted.getUTCDay()],
+      timeZone,utcOffsetMinutes:offset,capturedAt:now.toISOString()};
+  };
   for(const i of [0,1,2,0]){
     if(repo.read().activeId!==ids[i])repo.activate(ids[i],repo.read().revision);
     const response=await fetch(origin+'/api/v1/b2/private-chat',{method:'POST',headers,body:JSON.stringify({
       turnId:randomUUID(),attemptId:randomUUID(),stream:false,
-      context:{weather:{enabled:true,location:{latitude:22.32,longitude:114.17}}},input:{current:{text:'你好'},history:[]}
+      context:{weather:{enabled:true,location:{latitude:22.32,longitude:114.17}},time:localTimeSample()},
+      input:{current:{text:'你好'},history:[]}
     })});
     const result=await response.json();
     assert.equal(response.status,200,JSON.stringify(result));
@@ -128,13 +136,15 @@ test('core switches actual outbound formats through all configured protocols',as
     assert.equal(outbound.headers[['Authorization','x-goog-api-key','x-api-key'][i]],(i===0?'Bearer ':'')+'fixture-key-'+i);
     assert.ok(outbound.body[['messages','contents','messages'][i]]);
     assert.match(JSON.stringify(outbound.body),/User weather context.*Light rain/);
+    assert.match(JSON.stringify(outbound.body),/\[User Local Time Context\]/);
+    assert.match(JSON.stringify(outbound.body),/Current weekday: (Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)/);
   }
   assert.equal(switchedDuringGemini,true);
   assert.equal(seen.length,4);
 });
 
 test('schema v1 upgrades while retaining the existing active OpenAI configuration',()=>{
-  const folder=mkdtempSync(join(tmpdir(),'nellie-d21-'));
+  const folder=mkdtempSync(join(tmpdir(),'snow-phone-d21-'));
   const file=join(folder,'config.sqlite3');
   try{
     const db=new DatabaseSync(file);

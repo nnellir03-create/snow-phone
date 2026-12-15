@@ -5,7 +5,7 @@ import {join} from 'node:path';
 
 const WINDOWS_ACL=String.raw`
 $ErrorActionPreference = 'Stop'
-$directory = $env:NELLIE_CONFIG_DIR
+$directory = $env:SNOW_PHONE_CONFIG_DIR
 $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
@@ -34,13 +34,16 @@ foreach($name in 'language-model.sqlite3','language-model.sqlite3-wal','language
 `;
 const filename='language-model.sqlite3';
 export function privateLocation(){
-  const folder=process.platform==='win32'?join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Nellie','config')
+  const preferred=process.platform==='win32'?join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Snow Phone','config')
+    :join(homedir(),'.local','share','snow-phone','config');
+  const previous=process.platform==='win32'?join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Nellie','config')
     :join(homedir(),'.local','share','nellie','config');
+  const folder=!existsSync(preferred)&&existsSync(join(previous,filename))?previous:preferred;
   mkdirSync(folder,{recursive:true,mode:0o700});
   if(lstatSync(folder).isSymbolicLink())throw Error('Unsafe directory');
   if(process.platform==='win32'){
     execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(WINDOWS_ACL,'utf16le').toString('base64')],{
-      env:{...process.env,NELLIE_CONFIG_DIR:folder},stdio:'ignore',windowsHide:true,timeout:10000
+      env:{...process.env,SNOW_PHONE_CONFIG_DIR:folder},stdio:'ignore',windowsHide:true,timeout:10000
     });
   }else{
     process.umask(0o077);

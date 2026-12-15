@@ -1,14 +1,14 @@
-# Nellie 单体迁移 A 批次验收
+# Snow Phone 单体迁移 A 批次验收
 
 日期 2026-12-07（香港时间）。仅验证旧基线、保护数据和形成 B 规格。源基线为 `bbb9c24a35fc0576809dbd72e338da6c8afdb850` 加先前验证过的工作树快照。旧 3B.1 B–F 继续暂停。A 不修补旧 Gateway，不执行新架构代码或数据迁移。
 
 ## A1 固定工具链
 
-从已验证的本地检查点恢复源文件到独立目录 `%TEMP%\nellie-a-20261207\repo`。运行环境只在当前 PowerShell 进程设置 PATH 和 PLAYWRIGHT_BROWSERS_PATH。原项目、全局 PATH 和原版门禁保持原状。
+从已验证的本地检查点恢复源文件到独立目录 `%TEMP%\snow-phone-a-20261207\repo`。运行环境只在当前 PowerShell 进程设置 PATH 和 PLAYWRIGHT_BROWSERS_PATH。原项目、全局 PATH 和原版门禁保持原状。
 
 | 项目 | 实际值与结果 |
 |---|---|
-| Node | `%TEMP%\nellie-a-20261207\package\bin\node.exe`，`v24.13.0`。来自 npm 固定版本 node-win-x64。 |
+| Node | `%TEMP%\snow-phone-a-20261207\package\bin\node.exe`，`v24.13.0`。来自 npm 固定版本 node-win-x64。 |
 | npm | `D:\Node\node_modules\npm\bin\npm-cli.js`，由上述 Node 启动，`11.20.0`。 |
 | 根目录及服务端依赖 | `npm ci --no-audit --no-fund` 退出 0，152 个包；`npm --prefix server ci --no-audit --no-fund` 退出 0，52 个包。已有可选依赖出现弃用警告。 |
 | 浏览器 | 锁定 Playwright 1.58.2，`npm run test:browser:install` 退出 0，Chromium v1208 / Chrome for Testing 145.0.7632.6，包含同版 Headless Shell。未用系统 Chrome 或 Playwright 模块替换。 |
@@ -55,7 +55,7 @@
 |---|---|
 | 历史代码缺陷 | 旧的 `confirm(t(...))` 可在授权前因 t 未定义而失败。当前 `小手机.html:3399` 调用 `authorizeTextRequest`，辅助函数在 3314 使用 `systemLocale` 与原生 confirm。旧 3349 行的调用已消失。探针直接断言当前函数含新调用、无旧写法，合成真实模式合同通过。该特定缺陷不在当前基线，本次无代码修复。 |
 | 当前真实模式故障 | 没有会话在 `security.ts` 授权阶段返回 401，CSRF 不匹配返回 403，探针验证两者均零上游调用。`小手机.html:3295–3308` 先按配置 ID 和精确原 API 取 Key，`ai/gateway-client.js` 在地址不匹配时返回缺失，所以改地址不补 Key 可在发请求前失败；这项为源码条件，未使用真实凭据复现。随后白名单拒绝为 422，目标路径错误可产生上游 404，正确路径也可能收到 521。探针已复现 422、上游 404 和 521，不能据此推断其他真实用户失败的根因。 |
-| 环境故障 | 用户报告当时 8766 由 Python 服务响应。`nellie-music.cjs:266–286` 向配置端口转发并透传 HTTP 状态。探针通过动态环回端口启动 Python 空响应服务，再让未修改的桥接器指向它，复现相同的 404、无 Gateway JSON 和无请求 ID。该复现验证因果机制，没有检查或占用现用 8766，也没有还原历史端口状态。 |
+| 环境故障 | 用户报告当时 8766 由 Python 服务响应。`snow-phone-music.cjs:266–286` 向配置端口转发并透传 HTTP 状态。探针通过动态环回端口启动 Python 空响应服务，再让未修改的桥接器指向它，复现相同的 404、无 Gateway JSON 和无请求 ID。该复现验证因果机制，没有检查或占用现用 8766，也没有还原历史端口状态。 |
 
 本机路由 404、上游 404 和代理错误进程的 404 现有证据可区分。B 验收用新链的实际证据逐项关闭现象；旧链仍保留用于回滚。
 
@@ -66,7 +66,7 @@
 
 ```powershell
 $project = '<local-repo>'
-$base = Join-Path $env:LOCALAPPDATA 'Temp/nellie-a-20261207'
+$base = Join-Path $env:LOCALAPPDATA 'Temp/snow-phone-a-20261207'
 $node = Join-Path $base 'package/bin/node.exe'
 $probe = Join-Path $project 'docs/evidence/batch-a-probe.mjs'
 Get-FileHash -Algorithm SHA256 $probe

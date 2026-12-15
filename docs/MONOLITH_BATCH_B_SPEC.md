@@ -1,4 +1,4 @@
-# Nellie B 批次实施规格
+# Snow Phone B 批次实施规格
 
 状态为 A 批次设计交付，待批准。独立 Gateway 仅用于回归和回滚。B 的模型调用必须在 Fastify 核心进程内部执行，不通过 8766、旧代理、旧 Registry 或浏览器直连。保持 127.0.0.1:8765 和浏览器 Origin。网易云验证码继续隔离，允许必要的受限辅助来源。SQLite 的业务持久化与 Ombre-Brain 均留待后续批次。
 
@@ -28,7 +28,7 @@
 
 ## 4. 模型配置 SQLite 实施约束
 
-- 驱动固定使用 Node 24.13.0 内建 `node:sqlite` 的 `DatabaseSync`，无新增 npm/Windows 原生构建依赖，现有锁文件与版本门禁照用。B1 验证锁定版本的 Windows 模块可用性，SQLite 调用只持短事务，禁在事务内 await 或联网。服务端默认 Windows 路径 `%LOCALAPPDATA%\Nellie\config\language-model.sqlite3`，测试显式用临时目录。新目录及 DB/WAL/SHM 限当前运行用户与系统管理员，禁将目录指向 Git 工作树。启动前核查 ACL，目录安全性未验证时拒绝运行配置写入。
+- 驱动固定使用 Node 24.13.0 内建 `node:sqlite` 的 `DatabaseSync`，无新增 npm/Windows 原生构建依赖，现有锁文件与版本门禁照用。B1 验证锁定版本的 Windows 模块可用性，SQLite 调用只持短事务，禁在事务内 await 或联网。服务端默认 Windows 路径 `%LOCALAPPDATA%\Snow Phone\config\language-model.sqlite3`，测试显式用临时目录。新目录及 DB/WAL/SHM 限当前运行用户与系统管理员，禁将目录指向 Git 工作树。启动前核查 ACL，目录安全性未验证时拒绝运行配置写入。
 - schema v1 由有序 SQL migrations 管理，以 SQLite `PRAGMA user_version` 记录已提交版本；未知更高版本拒绝打开写入，迁移先做一致性安全备份，`BEGIN IMMEDIATE` 同事务执行 DDL 和版本更新。每个连接 `foreign_keys=ON`、`busy_timeout=1000`，本地库启用 `journal_mode=WAL`。写入锁超时返回明确的可重试错误，模型调用不重试。状态变更只在 `BEGIN IMMEDIATE` 的事务中 CAS revision。
 - `approved_llm_upstreams` 用 canonical_base_url 主键，保存 approved_at；撤销/删除时事务内同步处理引用、清空活动配置及修订号。`language_model_configs` 包含稳定 id、label、base_url 外键、protocol（首批 CHECK 为 openai-compatible）、非空 model_id、当前明文 api_key、合法 parameters_json、created_at/updated_at/key_updated_at。禁空字符串 Key，未配置用 NULL；新地址不复用旧 Key。单例 `language_model_state` 使用 `CHECK(id = 1)`、可空 `active_config_id` 外键及非负 revision，事务校验并以 SQL trigger 防止激活项无 Key、缺批准、删除仍被引用。清除激活项 Key 须先在同一事务停用。首次状态为空选择。发布验收对驱动、约束和 busy 行为做故障注入。
 - 同一配置只保留当前 Key，无历史列、审计快照或 revision Key 回滚。覆盖后的旧页可能保留于 WAL、备份或 SQLite 空闲页，普通覆盖不作为物理擦除承诺。回滚配置值时用户重新输入 Key 或经授权恢复独立凭据备份。DB 备份使用节点 SQLite 一致快照能力或停写并完结 WAL 后安全复制，禁止运行时仅复制主库文件；在独立目录恢复后验 user_version、integrity_check、foreign_key_check、激活、revision、已配置状态及重启。普通聊天/阅读导出以 schema 白名单隔离 DB、配置表及 Key，并用合成标记断言不出现。

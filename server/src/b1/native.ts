@@ -35,7 +35,9 @@ type Parameters={
   temperature?:number; top_p?:number; max_tokens?:number; top_k?:number; stop?:string[];
 };
 type JsonObject=Record<string,unknown>;
+export type Continuation = {assistant:JsonObject[];results:{id?:string;name:string;value:JsonObject}[]};
 export type NativeFeatures={
+  history?:Continuation[];
   responseSchema?:JsonObject;
   tools?:{name:string;description:string;inputSchema:JsonObject}[];
   images?:{messageIndex:number;mimeType:'image/png'|'image/jpeg'|'image/webp'|'image/gif';base64:string}[];
@@ -48,13 +50,14 @@ export function nativeBody(protocol:Native,model:string,messages:Message[],p:Par
   const turns=messages.filter(message=>message.role!=='system');
   const images=(index:number)=>features.images?.filter(image=>image.messageIndex===index)??[];
   const {continuation,tools,responseSchema,thinking}=features;
+  const history=features.history??(continuation?[continuation]:[]);
   if(protocol==='gemini-native')return {
     systemInstruction:system?{parts:[{text:system}]}:undefined,
     contents:[...turns.map(({role,content},index)=>({role:role==='assistant'?'model':'user',
       parts:[{text:content},...images(index).map(image=>({inlineData:{mimeType:image.mimeType,data:image.base64}}))]})),
-      ...(continuation?[{role:'model',parts:continuation.assistant},{role:'user',parts:continuation.results.map(result=>({
+      ...history.flatMap(continuation=>[{role:'model',parts:continuation.assistant},{role:'user',parts:continuation.results.map(result=>({
         functionResponse:{id:result.id,name:result.name,response:result.value}
-      }))}]:[])],
+      }))}])],
     tools:tools?.length?[{functionDeclarations:tools.map(tool=>({name:tool.name,description:tool.description,parametersJsonSchema:tool.inputSchema}))}]:undefined,
     generationConfig:{temperature:p.temperature,topP:p.top_p,topK:p.top_k,maxOutputTokens:p.max_tokens,stopSequences:p.stop,
       responseMimeType:responseSchema?'application/json':undefined,responseJsonSchema:responseSchema,
@@ -65,9 +68,9 @@ export function nativeBody(protocol:Native,model:string,messages:Message[],p:Par
   return {model,system:system||undefined,messages:[
     ...turns.map(({role,content},index)=>({role,content:images(index).length?[{type:'text',text:content},
       ...images(index).map(image=>({type:'image',source:{type:'base64',media_type:image.mimeType,data:image.base64}}))]:content})),
-    ...(continuation?[{role:'assistant',content:continuation.assistant},{role:'user',content:continuation.results.map(result=>({
+    ...history.flatMap(continuation=>[{role:'assistant',content:continuation.assistant},{role:'user',content:continuation.results.map(result=>({
       type:'tool_result',tool_use_id:result.id,content:JSON.stringify(result.value)
-    }))}]:[])],max_tokens:p.max_tokens??4096,temperature:p.temperature,
+    }))}])],max_tokens:p.max_tokens??4096,temperature:p.temperature,
     top_p:p.top_p,top_k:p.top_k,stop_sequences:p.stop,stream,
     tools:tools?.map(tool=>({name:tool.name,description:tool.description,input_schema:tool.inputSchema})),
     output_config:responseSchema?{format:{type:'json_schema',schema:responseSchema}}:undefined,
@@ -88,6 +91,7 @@ export function nativeResponse(protocol:Native,stream:boolean,onText:(text:strin
   let result:Usage={}, done=false;
   const assistant:Part[]=[];
   const argumentsByIndex=new Map<number,string>();
+  const openToolBlocks=new Set<number>();
   function frame(data:Frame){
     if(!data||typeof data!=='object'||data.error||data.type==='error')return fail(502,'upstream_stream_error');
     if(protocol==='gemini-native'){
@@ -109,7 +113,9 @@ export function nativeResponse(protocol:Native,stream:boolean,onText:(text:strin
         if(p.type==='text'&&typeof p.text==='string')onText(p.text);
       }
       const index=data.index??-1;
-      if(data.content_block&&index>=0&&index<1024){
+      if(data.content_block&&Number.isInteger(index)&&index>=0&&index<1024){
+        if(assistant[index])return fail(502,'invalid_upstream_reply');
+        if(data.content_block.type==='tool_use')openToolBlocks.add(index);
         assistant[index]={...data.content_block};
         if(data.content_block.type==='text'&&typeof data.content_block.text==='string')onText(data.content_block.text);
       }
@@ -120,14 +126,21 @@ export function nativeResponse(protocol:Native,stream:boolean,onText:(text:strin
         onText(delta.text);
       }
       if(block&&delta?.type==='thinking_delta')block.thinking=String(block.thinking??'')+(delta.thinking??'');
-      if(block&&delta?.type==='signature_delta')block.signature=delta.signature;
-      if(block&&delta?.type==='input_json_delta')argumentsByIndex.set(index,(argumentsByIndex.get(index)??'')+(delta.partial_json??''));
+      if(block&&delta?.type==='signature_delta')block.signature=String(block.signature??'')+(delta.signature??'');
+      if(delta?.type==='input_json_delta'){
+        if(!openToolBlocks.has(index)||typeof delta.partial_json!=='string')return fail(502,'invalid_upstream_reply');
+        argumentsByIndex.set(index,(argumentsByIndex.get(index)??'')+delta.partial_json);
+      }
+      if(data.type==='content_block_stop')openToolBlocks.delete(index);
       if(block&&data.type==='content_block_stop'&&argumentsByIndex.has(index)){
         try{block.input=JSON.parse(argumentsByIndex.get(index)!);}
         catch{return fail(502,'invalid_upstream_reply');}
         argumentsByIndex.delete(index);
       }
-      if(data.type==='message_stop'||(!stream&&typeof reason==='string'))done=true;
+      if(data.type==='message_stop'||(!stream&&typeof reason==='string')){
+        if(argumentsByIndex.size||openToolBlocks.size)return fail(502,'invalid_upstream_reply');
+        done=true;
+      }
     }
     const usage=protocol==='gemini-native'?data.usageMetadata:data.usage??data.message?.usage;
     if(usage){
@@ -139,7 +152,7 @@ export function nativeResponse(protocol:Native,stream:boolean,onText:(text:strin
       if(input!==undefined||output!==undefined||total!==undefined)onUsage?.(result);
     }
   }
-  return {frame, complete:()=>done, toolTurn:()=>assistant.some(part=>part?.functionCall||part?.type==='tool_use')?assistant:undefined};
+  return {frame, complete:()=>done, toolTurn:()=>assistant.some(part=>part?.functionCall||part?.type==='tool_use')?assistant.filter(Boolean):undefined};
 }
 
 export async function readNativeStream(response:Response, signal:AbortSignal, frame:(data:Frame)=>void|Promise<void>, complete:()=>boolean, stopAtTerminal:boolean){

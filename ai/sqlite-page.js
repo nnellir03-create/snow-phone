@@ -1,0 +1,328 @@
+(() => {
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const uuid=()=>crypto.randomUUID();
+  const keyed=values=>new Map((values||[]).map(row=>[row.id,row]));
+  const conflict=()=>{throw new Error('business_revision_conflict',{cause:'conflict'});};
+  const entries=object=>Object.entries(object||{});
+  const indexed=object=>entries(object).map(([id,value])=>({id,value}));
+  function diff(before,after,apply){
+    const old=keyed(before),next=keyed(after);
+    if(old.size!==(before||[]).length||next.size!==(after||[]).length)conflict();
+    for(const [id,row] of next)if(!same(row,old.get(id)))apply(id,row,old.get(id));
+    for(const [id,row] of old)if(!next.has(id))apply(id,undefined,row);
+  }
+  async function load(client){
+    const mode={source:'sqlite'};
+    const profiles=await client.profileStore(mode).read();
+    const chat=client.conversationStore(mode);
+    const life=client.characterLifeStore(mode);
+    const social=client.socialStore(mode);
+    const apps=client.remainingAppsStore(mode);
+    const library=client.libraryStore(mode);
+    const socialRows=await social.read();
+    const appRows=await apps.read();
+    const shared=await life.read();
+    const collections=shared.collections;
+    const data={...apps.project(appRows),...social.project(socialRows),user:profiles.user?.profile,
+      roles:[],messages:[],callHistory:[],events:life.projectEvents(shared),
+      desktopNotes:collections['desktop-note'].map(row=>({...row.payload,id:row.id})),
+      date:collections['relationship-date'][0]?.payload.date,desktopNotePlan:collections['desktop-note-plan'][0]?.payload,
+      habitCheckins:Object.fromEntries(collections['habit-checkin'].map(row=>[row.id,row.payload])),habitWakeups:{}};
+    if(data.shopping){
+      data.shopping.cart??=[];
+      data.shopping.addresses??={};
+      data.shopping.recommendations??={};
+    }
+    data.settings??={};
+    data.settings.dailyGenAttempts={};
+    const messages=[],daily=new Map(),historyOnly=new Set();
+    for(const role of profiles.roles){
+      const details=await life.read(role.id);
+      daily.set(role.id,details.collections);
+      const char=life.projectRole(role.profile,details);
+      char.chatDaily.diaries=details.collections.diary.map(row=>({...row.payload,id:row.id}));
+      data.roles.push(char);
+      for(const row of details.collections['habit-wakeup'])data.habitWakeups[row.id]=row.payload;
+      for(const row of details.collections['daily-attempt'])data.settings.dailyGenAttempts[row.id]=row.payload;
+      for(const group of ['messages','calls']){
+        let after;
+        do{
+          const result=await chat[group](role.id,{limit:100,after});
+          for(const row of result.items){
+            const value={...row.profile,id:row.id,role:role.id};
+            if(group==='messages'){
+              if(row.historyOnly)historyOnly.add(JSON.stringify([role.id,row.id]));
+              messages.push(row);
+              data.messages.push(value);
+            }else{
+              if(row.historyOnly)for(const turn of row.turns)historyOnly.add(JSON.stringify([role.id,turn.id]));
+              data.callHistory.push({...value,turns:row.turns.map(turn=>({...turn.profile,id:turn.id}))});
+            }
+          }
+          after=result.next;
+        }while(after);
+      }
+    }
+    return {data,profiles,messages,historyOnly,daily,collections,socialRows,appRows,library};
+  }
+  function plan(view,before,after){
+    const changes=[];
+    const add=(type,body)=>changes.push({type,body:{...body,operationId:uuid()}});
+    const app=command=>add('app',{command});
+    const edit=(kind,id,value,rows,role)=>app({action:'edit',kind,id,role,revision:keyed(rows).get(id)?.revision??0,
+      value:value??{},remove:value===undefined});
+    const life=(domain,role,id,payload,rows)=>add('life',{changes:[{domain,id,role,expectedRevision:keyed(rows).get(id)?.revision??0,
+      action:payload===undefined?'delete':'save',payload}]});
+    const {profiles,collections,daily,socialRows,appRows}=view;
+    if(!same(before.user,after.user))add('profile',{kind:'user',id:'user',expectedRevision:profiles.user?.revision??0,profile:after.user});
+    diff(before.roles,after.roles,(id,value,old)=>{
+      if(!value)conflict();
+      const {chatDaily,...profile}=value;
+      const previous={...old};
+      delete previous.chatDaily;
+      if(!same(previous,profile))add('profile',{kind:'char',id,expectedRevision:keyed(profiles.roles).get(id)?.revision??0,profile});
+      if(!same(old?.chatDaily?.schedule,chatDaily?.schedule))life('schedule',id,id,chatDaily?.schedule,daily.get(id)?.schedule);
+      diff(old?.chatDaily?.diaries,chatDaily?.diaries,(key,row)=>life('diary',id,key,row,daily.get(id)?.diary));
+    });
+    for(const [key,domain] of [['events','calendar'],['desktopNotes','desktop-note']]){
+      diff(before[key],after[key],(id,value,old)=>{
+        const item=value||old;
+        life(domain,(domain==='calendar'?item.role:item.roleId)||null,id,value,collections[domain]);
+      });
+    }
+    if(before.date!==after.date)life('relationship-date',null,'date',{date:after.date},collections['relationship-date']);
+    if(!same(before.desktopNotePlan,after.desktopNotePlan))life('desktop-note-plan',(after.desktopNotePlan||before.desktopNotePlan).roleId,
+      'plan',after.desktopNotePlan??undefined,collections['desktop-note-plan']);
+    for(const [key,domain] of [['habitCheckins','habit-checkin'],['habitWakeups','habit-wakeup'],['dailyGenAttempts','daily-attempt']]){
+      const field=state=>key==='dailyGenAttempts'?state.settings[key]:state[key];
+      diff(indexed(field(before)),indexed(field(after)),(id,row)=>{
+        const role=key==='habitCheckins'?null:key==='habitWakeups'?id:id.split('|')[0];
+        life(domain,role,id,row?.value,role?daily.get(role)?.[domain]:collections[domain]);
+      });
+    }
+    for(const [key,kind] of [['notes','note'],['worldbooks','worldbook']]){
+      diff(before[key],after[key],(id,value)=>edit(kind,id,value,appRows[key]));
+    }
+    const order=rows=>(rows||[]).map(row=>row.id);
+    if(!same(order(before.notes),order(after.notes)))add('note-order',{ids:order(after.notes)});
+    for(const key of ['settings','note','inspectedPhones','inspectCards','inspectLikes','inspectSent','deliveryNames','generatedDeliveryShops']){
+      if(!same(before[key],after[key])&&after[key]!==undefined)edit('app',key,after[key],appRows.apps);
+    }
+    if(!same(before.musicImport,after.musicImport))edit('playlist','musicImport',{tracks:after.musicImport},appRows.playlists);
+    diff(indexed(before.sharedMusicPlaylists),indexed(after.sharedMusicPlaylists),(role,row)=>
+      edit('playlist','shared:'+role,row?.value,appRows.playlists,role));
+    if(!same(before.forum,after.forum))add('forum',{expectedRevision:socialRows.forum?.revision??0,value:after.forum});
+    diff(before.posts,after.posts,(id,value,old)=>{
+      let revision=keyed(socialRows.moments).get(id)?.revision??0;
+      const save=command=>add('moment',{...command,id,expectedRevision:revision++});
+      if(!value)return save({action:'delete'});
+      const {comments,...post}=value;
+      save({action:'save',value:post});
+      diff(old?.comments,comments,(commentId,comment,existing)=>{
+        if(existing&&comment)conflict();
+        save({action:comment?'comment':'remove-comment',commentId,role:comment?.author||undefined,
+          parentId:comment?.replyTo||undefined,value:comment});
+      });
+    });
+    const interaction=(domain,id,role,value,row)=>add('interaction',{domain,id,role,value,remove:value===undefined,expectedRevision:row?.revision??0});
+    diff(indexed(before.couples),indexed(after.couples),(role,item,old)=>{
+      const {keepsakes,...value}=item?.value||{};
+      interaction('couple',role,role,item?value:undefined,keyed(socialRows.couples).get(role));
+      diff(indexed(old?.value.keepsakes),indexed(keepsakes),(id,row)=>interaction('keepsake',id,role,row?.value,
+        socialRows.keepsakes.find(entry=>entry.role===role&&entry.id===id)));
+    });
+    diff(indexed(before.reelSaves),indexed(after.reelSaves),(id,row)=>interaction('reel-save',id,null,row?{saved:row.value}:undefined,keyed(socialRows.reels).get(id)));
+    if(before.togetherRoleId!==after.togetherRoleId||before.coupleDesktopRoleId!==after.coupleDesktopRoleId)
+      interaction('social-settings','selection',null,{togetherRoleId:after.togetherRoleId,coupleDesktopRoleId:after.coupleDesktopRoleId},socialRows.settings);
+    const prior=keyed(view.messages);
+    const linked=new Set();
+    const links=predicate=>after.messages.filter(row=>!prior.has(row.id)&&predicate(row)).map(value=>{
+      linked.add(value.id);
+      return {id:value.id,role:value.role,value};
+    });
+    let walletRevision=appRows.wallet?.revision??0;
+    const oldLedger=before.wallet?.ledger||[],ledger=after.wallet?.ledger||[];
+    if(!same(oldLedger,ledger.slice(0,oldLedger.length)))conflict();
+    const fresh=ledger.slice(oldLedger.length);
+    if(fresh.some(entry=>['opening','salary'].includes(entry.kind))||before.wallet?.nextSalaryMonth!==after.wallet?.nextSalaryMonth)
+      app({action:'settle-salary',revision:walletRevision++});
+    let checkedOut=false;
+    for(const domain of ['shopping','takeout']){
+      const list=state=>domain==='shopping'?state.shopping?.orders:Object.values(state.deliveryOrders||{});
+      const field=domain==='shopping'?'shopOrderId':'deliveryOrderId';
+      diff(list(before),list(after),(id,value,old)=>{
+        if(!value)conflict();
+        const messages=links(row=>row[field]===id);
+        if(old){
+          const patch=Object.fromEntries(entries(value).filter(([key,item])=>!same(item,old[key])));
+          app({action:'order',id,revision:keyed(appRows.orders).get(id).revision,value:patch,messages});
+        }else{
+          const command={action:'checkout',id,role:value.roleId,domain,value,walletRevision,messages};
+          if(domain==='shopping'){
+            checkedOut=true;
+            command.cart={revision:keyed(appRows.apps).get('shopping').revision,ids:value.lines.map(line=>line.id)};
+          }
+          if(domain==='shopping'||value.payment==='self')walletRevision++;
+          app(command);
+        }
+      });
+    }
+    const cart=state=>{const value={...state.shopping};delete value.orders;return value;};
+    if(!checkedOut&&!same(cart(before),cart(after)))edit('app','shopping',cart(after),appRows.apps);
+    for(const entry of fresh)if(entry.kind==='transfer')app({action:'ledger',revision:walletRevision++,value:entry,
+      messages:links(row=>row.transferId===entry.id.slice('transfer:'.length))});
+    const reference=row=>({id:row.id,revision:prior.get(row.id)?.revision});
+    for(const row of after.messages){
+      if(linked.has(row.id)||row.author!=='char'||!row.turnId||!row.attemptId||prior.get(row.id)?.profile.attemptId===row.attemptId)continue;
+      const matches=item=>item.role===row.role&&item.turnId===row.turnId;
+      const source=before.messages.find(item=>matches(item)&&item.author==='user');
+      if(!source)continue;
+      const group=after.messages.filter(item=>matches(item)&&item.author==='char'&&item.attemptId===row.attemptId);
+      const messages=group.map(profile=>({id:profile.id,profile}));
+      const original=prior.get(row.id)?.profile;
+      const old=original?before.messages.filter(item=>item.id===row.id||
+        (original.attemptId&&item.role===row.role&&item.attemptId===original.attemptId&&item.author==='char')):[];
+      for(const item of [...group,...old])linked.add(item.id);
+      add('messages',{role:row.role,command:{source:reference(source),messages,...(old.length?
+        {action:'regenerate',replaces:old.map(reference)}:{action:'append'})}});
+    }
+    diff(before.messages,after.messages,(id,value,old)=>{
+      if(linked.has(id))return;
+      const role=(value||old).role;
+      const target={id,revision:prior.get(id)?.revision};
+      if(!old)add('messages',{role,command:{action:'append',messages:[{id,profile:value}]}});
+      else if(!value)add('messages',{role,command:{action:'delete',target}});
+      else{
+        const patch=Object.fromEntries(entries(value).filter(([key,item])=>!same(item,old[key])));
+        if(old.author==='user'&&!old.turnId&&patch.turnId&&Object.keys(patch).length===1)
+          add('turn',{role,target,turnId:patch.turnId});
+        else add('messages',{role,command:{action:'edit',target,patch}});
+      }
+    });
+    diff(before.callHistory,after.callHistory,(id,value,old)=>{
+      if(!value||old)conflict();
+      const {turns,...profile}=value;
+      add('call',{id,role:value.role,profile,turns:(turns||[]).map(row=>({id:row.id||uuid(),profile:row}))});
+    });
+    return changes;
+  }
+  globalThis.openSnowPhonePage=async generation=>{
+    const client=globalThis.SnowPhoneModelClient;
+    const controller=new AbortController();
+    globalThis.addEventListener('pagehide',()=>controller.abort(),{once:true});
+    const head=()=>client.pageTransaction(undefined,controller.signal);
+    await client.startBusinessPage(generation);
+    await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
+    let stamp=await head();
+    if(stamp.generation!==generation)conflict();
+    let view=await load(client);
+    if(!same(stamp,await head()))conflict();
+    let current={generation,raw:JSON.stringify(view.data)};
+    let stale=false,unconfirmed;
+    const requireVersion=expected=>{if(stale||expected!==current||controller.signal.aborted)conflict();};
+    const library=view.library;
+    const shelf=new Map();
+    async function refresh(){
+      const next=await head();
+      if(next.sequence!==stamp.sequence+1||next.generation!==generation)conflict();
+      const updated=await load(client);
+      if(!same(next,await head()))conflict();
+      view=updated;
+      stamp=next;
+    }
+    async function books(mode,action){
+      const signal=controller.signal;
+      signal.throwIfAborted();
+      if(mode==='readonly'){
+        const records=[];
+        let after=-1;
+        for(;;){
+          const rows=await library.shelf(after,30,signal);
+          for(const row of rows){
+            shelf.set(row.id,row);
+            records.push({...row.book,...row.progress,id:row.id});
+            after=row.ordinal;
+          }
+          if(rows.length<30)return records;
+        }
+      }
+      if(!same(stamp,await head()))conflict();
+      let pending,request,readKey;
+      const store={
+        put(value){pending={value};},
+        delete(id){pending={id};},
+        get(key){readKey=key;request={};return request;}
+      };
+      action(store,{abort:conflict});
+      if(request){
+        const row=await library.book(readKey.slice(9),signal);
+        request.result={readingState:{...row.progress,discussion:row.discussion}};
+        request.onsuccess();
+      }
+      if(!pending)return;
+      const operationId=uuid();
+      const value=pending.value;
+      if(!value){
+        const id=pending.id;
+        await library.deleteBook({id,operationId,expectedRevision:shelf.get(id).revision},signal);
+        shelf.delete(id);
+      }else if(value.readingState){
+        const id=value.id.slice(9),row=shelf.get(id);
+        const {discussion,...position}=value.readingState;
+        const saved=await library.saveReading({id,operationId,expectedRevision:row.revision,version:row.version,position,discussion},signal);
+        shelf.set(id,saved.result);
+      }else if(value.recordType==='model-output'){
+        await client.pageTransaction({generation,sequence:stamp.sequence,changes:[{type:'archive',body:{operationId,value}}]},signal);
+      }else{
+        const {id,text,...book}=value;
+        if(shelf.has(id)){
+          const owner={kind:'book',id,sub:''};
+          const refs=await library.references(owner,signal);
+          const ref=refs.find(row=>same(row.field,['cover']));
+          const bytes=Uint8Array.from(atob(book.cover.split(',')[1]),char=>char.charCodeAt(0));
+          const file=await library.uploadMedia(bytes,book.cover.split(';')[0].slice(5),signal);
+          await refresh();
+          await library.saveReference({owner,operationId,field:['cover'],objectId:file.id,expectedRevision:ref?.revision??0},signal);
+        }else await client.pageTransaction({generation,sequence:stamp.sequence,changes:[{type:'book',body:{id,operationId,book,text}}]},signal);
+        shelf.set(id,await library.book(id,signal));
+      }
+      await refresh();
+    }
+    return {
+      books,
+      async audio(marker){
+        if(!/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(marker))throw Error('business_media_invalid');
+        return (await library.media(marker.slice(marker.indexOf(':')+1),{signal:controller.signal})).blob();
+      },
+      async readBook(id){
+        const row=await library.book(id,controller.signal);
+        const text=await library.body(id,row.version,controller.signal);
+        shelf.set(id,row);
+        return {...row.progress,discussion:row.discussion,text};
+      },
+      prepare(state){
+        for(const rows of [state.messages,state.events,state.desktopNotes,state.posts,state.callHistory,
+          ...state.roles.map(role=>role.chatDaily?.diaries),...state.posts.map(post=>post.comments)]){
+          for(const row of rows||[])if(row&&typeof row==='object'&&!row.id)row.id=uuid();
+        }
+      },
+      isHistoryOnly:(role,id)=>view.historyOnly.has(JSON.stringify([role,id])),
+      readVersion:()=>current,readState:()=>JSON.parse(current.raw),requireVersion,
+      withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
+      removeOldLocationPassword(){},
+      async commitRaw(raw,expected){
+        requireVersion(expected);
+        const changes=unconfirmed?.raw===raw?unconfirmed.changes:plan(view,JSON.parse(current.raw),JSON.parse(raw));
+        if(changes.length){
+          unconfirmed={raw,changes};
+          await client.pageTransaction({generation,sequence:stamp.sequence,changes},controller.signal);
+          unconfirmed=undefined;
+          // A committed operation remains successful if a later writer invalidates our view.
+          try{await refresh();}catch{stale=true;}
+        }else if(!same(stamp,await head()))conflict();
+        current={generation,raw};
+        return current;
+      }
+    };
+  };
+})();

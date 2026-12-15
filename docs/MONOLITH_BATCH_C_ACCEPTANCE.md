@@ -1,12 +1,12 @@
-# Nellie C 批次实施与验收记录
+# Snow Phone C 批次实施与验收记录
 
 ## 基线与恢复
 
-已验收的 B2 实现在 `Nellie` 工作树中，包含 `server/src/b1/`、`server/src/b2/`、B1/B2 测试及 `scripts/test-all.mjs`。Git HEAD 为 `bbb9c24a35fc0576809dbd72e338da6c8afdb850`。B1/B2 实现随工作树快照保存。
+已验收的 B2 实现在 `Snow Phone` 工作树中，包含 `server/src/b1/`、`server/src/b2/`、B1/B2 测试及 `scripts/test-all.mjs`。Git HEAD 为 `bbb9c24a35fc0576809dbd72e338da6c8afdb850`。B1/B2 实现随工作树快照保存。
 
-- 持久检查点 `%USERPROFILE%\Documents\Nellie-Recovery\nellie-c-b2-checkpoint-9912`。`history.bundle` SHA-256 为 `BA449FC337A8F97832E55DAE97830373E542A95E6E5A52A8A441236A5C137791`，`sha256.txt` SHA-256 为 `CFB7B18F462C578621F9CF7FEE04D6EC769CC0A972A8C91497D5E0EE401275F7`。已复核复制后的 78 个源码文件、index/工作树差异、状态及 bundle HEAD。
+- 持久检查点 `%USERPROFILE%\Documents\Snow Phone-Recovery\snow-phone-c-b2-checkpoint-9912`。`history.bundle` SHA-256 为 `BA449FC337A8F97832E55DAE97830373E542A95E6E5A52A8A441236A5C137791`，`sha256.txt` SHA-256 为 `CFB7B18F462C578621F9CF7FEE04D6EC769CC0A972A8C91497D5E0EE401275F7`。已复核复制后的 78 个源码文件、index/工作树差异、状态及 bundle HEAD。
 - 从 bundle 恢复独立 Git 副本并核对 HEAD。独立 `source` 副本用 Node 24.13.0、npm 11.20.0，按根和 `server/` 的两份锁文件执行 `npm ci`，均退出 `0`。锁定 Chromium 初次缺失，安装后在恢复副本单独运行 B1/B2 原合同和浏览器测试，7/7，退出 `0`。事先已有的 CI 结果未纳入本轮验收，CI 未运行。
-- 备份范围为源码和 Git 状态。浏览器用户聊天、世界书、基于 Origin 的存档和书架、旧 IndexedDB 凭据、网易云登录凭据与 B2 SQLite 均沿用原边界。真实配置库位于 `%LOCALAPPDATA%\Nellie\config\language-model.sqlite3`，连接测试使用内存或独立临时库，未导入、读取或覆盖真实业务数据。
+- 备份范围为源码和 Git 状态。浏览器用户聊天、世界书、基于 Origin 的存档和书架、旧 IndexedDB 凭据、网易云登录凭据与 B2 SQLite 均沿用原边界。真实配置库位于 `%LOCALAPPDATA%\Snow Phone\config\language-model.sqlite3`，连接测试使用内存或独立临时库，未导入、读取或覆盖真实业务数据。
 
 ## 架构与接线
 
@@ -20,7 +20,7 @@
 
 B1 的 URL 拼接、TLS/出站限制和 SSE 解析复用原实现。流式取消通过连接关闭传递到上游。前端仅在收到有效终态时写入完整消息组。请求详情记录脱敏目标、模型、耗时、实际状态和估算 Token。供应商提供 usage 时单独显示。取消或断流发生后可能无法确认计费。
 
-旧依赖包括桌面留言、论坛生成与互动、共读、花园便签、外卖店铺、查手机、购物推荐、Toys、语音通话文字生成、语音转写和合成、生图以及旧设置页的模型测试。部分入口受独立功能开关控制。网易云登录验证码沿用原 `localhost` 与 Tailscale `:8443` 独立 Origin。Tailscale 沿用已有 `/nellie` 入口，本轮仅复查页面与三个启动脚本响应均 `200`。
+旧依赖包括桌面留言、论坛生成与互动、共读、花园便签、外卖店铺、查手机、购物推荐、Toys、语音通话文字生成、语音转写和合成、生图以及旧设置页的模型测试。部分入口受独立功能开关控制。网易云登录验证码沿用原 `localhost` 与 Tailscale `:8443` 独立 Origin。Tailscale 沿用已有 `/snow-phone` 入口，本轮仅复查页面与三个启动脚本响应均 `200`。
 
 ## 回归与实际启动
 
@@ -43,14 +43,14 @@ B1 的 URL 拼接、TLS/出站限制和 SSE 解析复用原实现。流式取消
 ## 修改与回滚
 
 - `server/src/core/` 增加核心进程、入口和私聊处理器。`server/src/b2/` 复用设置路由、ACL 和仓库，配置表未迁移。`server/src/b1/client.ts` 增加可选消息及 usage 回调，`server/src/providers.ts` 共享既有 usage 解析。
-- `nellie-music.cjs` 提取原请求处理器，保留直接启动。`package.json`、`server/package.json` 接入核心与保留的旧入口。`server/b2/index.html` 允许设置页挂载在子路径。
+- `snow-phone-music.cjs` 提取原请求处理器，保留直接启动。`package.json`、`server/package.json` 接入核心与保留的旧入口。`server/b2/index.html` 允许设置页挂载在子路径。
 - `小手机.html`、`ai/gateway-client.js` 接入私聊同源接口。`server/tests/core-browser.mjs` 和 `eslint.config.mjs` 纳入新回归。`README.md` 记录启动方式。
 - 回滚时停止 C 核心进程，执行 `npm run start:legacy`。需要完整 B2 源码时，从检查点恢复到独立目录并按两份锁文件安装。必要时按原方式启动旧 Gateway。保留原浏览器 Origin 与 SQLite 文件，不清除浏览器存档或凭据。
 
 ## 生产切换结果
 
-- 核对旧 `8765` 进程 PID `12960` 的入口为 `nellie-music.cjs`，可用旧检查点的 `restored` 目录回滚。核对持久 bundle 的 SHA-256 后，在 SQLite 原受限配置目录创建一致性备份，并验证 `PRAGMA quick_check` 返回 `ok`。
-- 仅停止核对过的旧 PID。用 Node `24.13.0` 构建并执行 `node server/dist/core/index.js`，保留 `NELLIE_MUSIC_PORT=8765`、`SNOW_AI_PORT=8767` 及私有 Tailscale 音乐 Origin 配置。第一次核心 PID `29912`，重启后 PID `40456`，均直接监听 `127.0.0.1:8765`。根 `npm start` 指向同一个核心入口。
+- 核对旧 `8765` 进程 PID `12960` 的入口为 `snow-phone-music.cjs`，可用旧检查点的 `restored` 目录回滚。核对持久 bundle 的 SHA-256 后，在 SQLite 原受限配置目录创建一致性备份，并验证 `PRAGMA quick_check` 返回 `ok`。
+- 仅停止核对过的旧 PID。用 Node `24.13.0` 构建并执行 `node server/dist/core/index.js`，保留 `SNOW_PHONE_MUSIC_PORT=8765`、`SNOW_AI_PORT=8767` 及私有 Tailscale 音乐 Origin 配置。第一次核心 PID `29912`，重启后 PID `40456`，均直接监听 `127.0.0.1:8765`。根 `npm start` 指向同一个核心入口。
 - 两次探针的退出码均为 `0`。首页、设置页、设置 CSS、存档脚本、授权设置读取及旧代理健康检查均返回 `200`；无会话设置读取返回 `401`。数据库配置、审批记录及激活状态逐表与切换前备份一致，保留 1 套配置、revision `11` 与激活项。日志未记录供应商凭据。
-- 本机验证码 Origin 探针为 `localhost:8765` 返回 `200`、`127.0.0.1:8765` 返回 `404`。切换后现有私有 Tailnet 的 `/nellie` 与 `:8443` 验证码路由均返回 `200`。未清理浏览器数据。本轮未重跑完整门禁，原 C 门禁为 32/32、退出 `0`。
-- `8766` 无监听，现有旧业务兼容 Gateway 保留在 `8767`。C 自动化已在旧代理不可用条件下验证私聊直连。生产环境 Ghost 实际回复、刷新恢复、手机及旧业务人工功能验收仍待完成。本轮未调用供应商。
+- 本机验证码 Origin 探针为 `localhost:8765` 返回 `200`、`127.0.0.1:8765` 返回 `404`。切换后现有私有 Tailnet 的 `/snow-phone` 与 `:8443` 验证码路由均返回 `200`。未清理浏览器数据。本轮未重跑完整门禁，原 C 门禁为 32/32、退出 `0`。
+- `8766` 无监听，现有旧业务兼容 Gateway 保留在 `8767`。C 自动化已在旧代理不可用条件下验证私聊直连。生产环境 测试角色 实际回复、刷新恢复、手机及旧业务人工功能验收仍待完成。本轮未调用供应商。

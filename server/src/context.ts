@@ -1,10 +1,11 @@
 import {Buffer} from 'node:buffer';
 import {z} from 'zod';
-import {fail, section, textInput} from './contracts.ts';
+import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import {systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
+type BuildOptions = {input:number; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
 const forumHandleLimit = 30;
 const forumBioLimit = 200;
 const generatedPosts = z.array(z.object({
@@ -18,6 +19,31 @@ type Scene = {
 };
 const locale = section.max(40).optional();
 const responseLanguage = z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/).optional();
+
+const musicSongId=z.string().regex(/^\d{1,20}$/);
+const musicCommentId=z.string().regex(/^[1-4]$/);
+const musicOfferSchema=z.strictObject({songId:musicSongId,title:z.string().max(120),
+  comments:z.array(z.strictObject({id:musicCommentId,text:z.string().min(1).max(240).refine(value=>Boolean(value.trim()))})).min(1).max(4)});
+const musicShareSchema=z.discriminatedUnion('decision',[
+  z.strictObject({decision:z.literal('skip'),songId:musicSongId}),
+  z.strictObject({decision:z.literal('share'),songId:musicSongId,commentId:musicCommentId.optional(),
+    reflection:z.string().trim().min(1).max(500)})
+]);
+export function parseMusicOffer(value:string|undefined){
+  if(!value||value.length>3000)return;
+  try{
+    const offer=musicOfferSchema.safeParse(JSON.parse(value));
+    if(offer.success&&new Set(offer.data.comments.map(comment=>comment.id)).size===offer.data.comments.length)return offer.data;
+  }catch{}
+}
+export function parseMusicShare(offer:ReturnType<typeof parseMusicOffer>,value:unknown){
+  if(!offer)return;
+  const parsed=musicShareSchema.safeParse(value);
+  if(!parsed.success||parsed.data.songId!==offer.songId)return;
+  const decision=parsed.data;
+  if(decision.decision==='share'&&decision.commentId&&!offer.comments.some(comment=>comment.id===decision.commentId))return;
+  return decision;
+}
 
 export class LanguageScenes {
   private readonly scenes = new Map<string, Scene>(Object.entries({
@@ -47,12 +73,13 @@ export class LanguageScenes {
       context: z.strictObject({locale, responseLanguage, actorKind: z.enum(['character','stranger']).optional(), parent: section.optional(), post: section.optional()})},
     'book-discussion': {operations: ['text', 'stream'], history: 5, worldbook: true,
       context: z.strictObject({locale, responseLanguage, book: section.optional(), chapter: section.optional(), excerpt: section.max(2400).optional()})},
-    'private-chat': {operations: ['text', 'stream'], history: 12, context: z.strictObject({
+    'private-chat': {operations: ['text', 'stream'], history: 12, worldbook: true, context: z.strictObject({
       responseLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/).optional(),
       reactions: section.max(400).optional(),
       media: z.enum(['voice','image','voice,image']).optional(),
+      avatarChange:z.literal('enabled').optional(),musicComments:z.string().refine(value=>Boolean(parseMusicOffer(value))).optional(),
       thought:section.max(240).optional(), perspective:section.max(240).optional(), wish:section.max(240).optional(),
-      texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(),
+      texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(), splitBubbles:z.literal('enabled').optional(),habitStatus:z.string().max(256).optional(),characterActivity:z.string().max(512).refine(value=>value.trim().length>0).optional(),readingPosition:z.string().max(512).optional(),
       memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()
     })},
     'voice-call-text': {operations: ['text', 'stream'], history: 8},
@@ -120,9 +147,53 @@ const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
 export class ContextBuilder {
+  addCharacterMemories(context:{tokens:TokenSections;messages:Message[]},rows:{id:string;content:string;domain:string[]}[],
+    budget:number,count:number,instruction:string){
+    const selected:typeof rows=[];
+    const existing=context.messages.map(m=>m.content).join('\n');
+    let remaining=Math.min(budget,24000-Object.values(context.tokens).reduce((n,cost)=>n+cost,0));
+    let tokens=0;
+    for(const row of rows){
+      if(selected.length>=count)break;
+      if(!row.content.trim()||existing.includes(row.content)||existing.includes(JSON.stringify(row.content).slice(1,-1))||
+        selected.some(other=>other.content===row.content))continue;
+      const content=instruction+'\n'+JSON.stringify({domains:row.domain,memory:row.content});
+      const cost=estimate(content);
+      if(cost>remaining)continue;
+      context.messages.splice(context.messages.length-1,0,{role:'user',content});
+      remaining-=cost;
+      tokens+=cost;
+      selected.push(row);
+    }
+    context.tokens.memory+=tokens;
+    return {selected,tokens};
+  }
   constructor(private readonly worldbooks = legacyWorldbookSource) {}
 
-  build(name: string, scene: Scene, input: TextInput, params: {input: number; settings: Pick<ModelParams, 'history' | 'callHistory' | 'maxReplies'>}) {
+  build(name:string,scene:Scene,input:TextInput,params:BuildOptions){
+    const {musicComments,...app}=input.app??{};
+    if(name!=='private-chat'||musicComments===undefined)return {...this.buildCore(name,scene,input,params),musicIncluded:false};
+    if(!parseMusicOffer(musicComments))return fail(400,'invalid_scene_context');
+    const baseline=this.buildCore(name,scene,{...input,app},params);
+    try{
+      const candidate=this.buildCore(name,scene,input,params);
+      const appIndex=candidate.messages.findIndex(message=>message.content.startsWith('Application context\n'));
+      const withoutMusic=candidate.messages.slice(1).map((message,index)=>{
+        const prefix='Application context\n';
+        if(index+1!==appIndex)return message;
+        const fields=JSON.parse(message.content.slice(prefix.length));
+        delete fields.musicComments;
+        return {...message,content:prefix+JSON.stringify(fields)};
+      });
+      if(JSON.stringify(withoutMusic)===JSON.stringify(baseline.messages.slice(1)))
+        return {...candidate,musicIncluded:true};
+    }catch(error){
+      if(!(error instanceof ServiceError)||error.code!=='context_budget_exceeded')throw error;
+    }
+    return {...baseline,musicIncluded:false};
+  }
+
+  private buildCore(name:string,scene:Scene,input:TextInput,params:BuildOptions){
     if (scene.context && input.app && !scene.context.safeParse(input.app).success) return fail(400, 'invalid_scene_context');
     const tokens: TokenSections = {system: 0, persona: 0, history: 0, worldbook: 0, memory: 0, app: 0, current: 0};
     const messages: Message[] = [];
@@ -137,14 +208,31 @@ export class ContextBuilder {
     };
 
     const rules = systemPrompt(name, {maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
-      reactions: Boolean(input.app?.reactions), texting: Boolean(input.app?.texting)})+
+      reactions: Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:input.app?.avatarChange==='enabled', musicShare:Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
       return fail(422, 'context_budget_exceeded');
     }
     const current = messages.pop()!;
-    if (input.persona) take('persona', 'user', 'Persona\n' + JSON.stringify(input.persona));
-    if (input.app && !take('app', 'user', 'Application context\n' + JSON.stringify(input.app))) {
+    const appContent=input.app?'Application context\n'+JSON.stringify(input.app):undefined;
+    const {characterActivity,...baseApp}=input.app??{};
+    const optionalActivity=name==='private-chat'&&characterActivity!==undefined;
+    const requiredApp=optionalActivity?'Application context\n'+JSON.stringify(baseApp):appContent;
+    if (input.persona) {
+      const personaContent='Persona\n'+JSON.stringify(input.persona);
+      const personaBudget=remaining-(name==='private-chat'&&requiredApp?estimate(requiredApp):0);
+      if (estimate(personaContent)<=personaBudget) take('persona','user',personaContent);
+      else if (name==='private-chat') {
+        const selected: Record<string,string> = Object.create(null);
+        for (const [field,value] of Object.entries(input.persona)) {
+          selected[field]=value;
+          if (estimate('Persona\n'+JSON.stringify(selected))>personaBudget) delete selected[field];
+        }
+        if (Object.keys(selected).length) take('persona','user','Persona\n'+JSON.stringify(selected));
+      }
+    }
+    if (appContent && !take('app', 'user', appContent) &&
+        !(optionalActivity&&requiredApp&&take('app','user',requiredApp))) {
       return fail(422, 'context_budget_exceeded');
     }
     if (scene.worldbook) {

@@ -32,11 +32,11 @@ const headers={
 export function createB2({port,bootstrap,repository,transport,approveAddress,core}:{
   port:number;bootstrap:string;repository:ConfigRepository;transport?:Transport;
   approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>;
-  core?: {serverFactory: FastifyServerOptions['serverFactory'];tailnet?:TailnetAccess;
+  core?: {serverFactory: FastifyServerOptions['serverFactory'];tailnet?:TailnetAccess;businessProfiles?:boolean;
     register(app:FastifyInstance,access:LocalAccess,headers:Record<string,string>):void};
 }){
   const app=Fastify({serverFactory:core?.serverFactory,logger:false,bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:()=>randomUUID()});
-  const access=new LocalAccess('http://127.0.0.1:'+port,bootstrap,{name:'nellie_b2_session',path:pre},core?.tailnet);
+  const access=new LocalAccess('http://127.0.0.1:'+port,bootstrap,{name:'snow_phone_b2_session',path:core?.businessProfiles?'/api/v1':pre},core?.tailnet);
   const outbound=new EndpointPolicy();
   const probes=new Map<string,number>();
   let busy=false;

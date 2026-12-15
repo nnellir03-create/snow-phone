@@ -6,6 +6,40 @@ globalThis.sceneFixtures={
     const now=new Date(2035,5,4,hour);
     await refreshCharacterDaily(now);
   },
+  // Drives one failing generation pass for a specific day and clears the in-memory
+  // block afterwards, so each call behaves like a fresh page load.
+  async dailyFailurePass(day){
+    const original=requestGlobalText;
+    let calls=0;
+    requestGlobalText=async()=>{calls+=1;throw new Error('synthetic_daily_failure')};
+    try{await refreshCharacterDaily(new Date(day+'T10:00:00'));}
+    finally{requestGlobalText=original;dailyCharacterFailures.clear();}
+    const schedule=state.roles.find(item=>item.id==='alpha')?.chatDaily?.schedule;
+    const attempts=state.settings.dailyGenAttempts?.['alpha|schedule|'+day]?.attempts;
+    return {calls,attempts:Number(attempts)||0,done:Boolean(schedule&&schedule.day>=day)};
+  },
+  delayNextChatWeather(enabled){
+    const weather=prepareCharacterWeather;
+    const timeEnabled=state.settings.behavior2;
+    state.settings.behavior2=enabled;
+    let mark,release;
+    globalThis.chatWeatherStarted=new Promise(resolve=>{mark=resolve;});
+    const waiting=new Promise(resolve=>{release=resolve;});
+    globalThis.finishChatWeather=release;
+    globalThis.restoreChatTimePreference=()=>{state.settings.behavior2=timeEnabled;};
+    prepareCharacterWeather=async(...args)=>{
+      prepareCharacterWeather=weather;
+      mark();
+      await waiting;
+      return weather(...args);
+    };
+  },
+  async seedNotesForActivityClock(){
+    const dated=[new Date(2035,5,4,0),new Date(2035,5,5,0)];
+    state.desktopNotes=[...dated.map(date=>({roleId:'alpha',author:'合成甲',text:'已有留言',createdAt:date.getTime()})),
+      ...(state.desktopNotes||[])].slice(0,30);
+    if(!await save())throw Error('Could not persist the desktop-note fixture.');
+  },
   currentSchedule(hour,minute=0){
     return currentCharacterSchedule(role(),new Date(2035,5,4,hour,minute));
   },
@@ -18,7 +52,9 @@ globalThis.sceneFixtures={
     const char=state.roles.find(role=>role.id==='alpha');
     const note={task:'care',at:Date.now()};
     await createDesktopNote();
-    await writeGardenText(char,{species:'lemon',health:80},note);
+    const plant={species:'lemon',health:80,note};
+    (state.couples??={})[char.id]={garden:{active:plant}};
+    await writeGardenText(char,plant,note);
     await refreshDeliveryShops();
     await syncPhone(char);
     await shopRecommend();

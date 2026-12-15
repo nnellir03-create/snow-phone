@@ -1,0 +1,184 @@
+import {createHash} from 'node:crypto';
+import {memoryTables,memorySchema} from '../memory/schema.ts';
+import {RecoveryLog} from './recovery.ts';
+import {DatabaseSync} from 'node:sqlite';
+import {ConversationRepository} from './conversation-repository.ts';
+import {conversationMigration} from './conversation-schema.ts';
+import type {ConversationImport} from './conversation-import.ts';
+import {LifeRepository} from './life-repository.ts';
+import {lifeMigration} from './life-schema.ts';
+import type {LifeImport} from './life-import.ts';
+import {SocialRepository} from './social-repository.ts';
+import {socialMigration} from './social-schema.ts';
+import type {SocialPlan} from './social-import.ts';
+import {LibraryRepository} from './library-repository.ts';
+import {libraryMigration} from './library-schema.ts';
+import type {LibraryImport} from './library-import.ts';
+import {AppsRepository} from './apps-repository.ts';
+import {appsMigration} from './apps-schema.ts';
+import type {AppPlan} from './apps-import.ts';
+import {fail} from '../contracts.ts';
+
+export type Profile = Record<string, unknown>;
+export type ProfileKind = 'user' | 'char';
+export type ProfileRow = {kind:ProfileKind; id:string; ordinal:number; revision:number; payload:string};
+export type ImportRow = {row:ProfileRow; legacyId:string|null};
+export type ImportIssue = {kind:ProfileKind; ordinal:number; code:string; payload:unknown};
+const migrations=[
+  `CREATE TABLE profiles (
+     kind TEXT NOT NULL CHECK(kind IN ('user','char')), id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+     revision INTEGER NOT NULL CHECK(revision>0), payload TEXT NOT NULL CHECK(json_valid(payload)),
+     PRIMARY KEY(kind,id), CHECK(kind<>'user' OR id='user')
+   ) STRICT;
+   CREATE INDEX profiles_order ON profiles(kind,ordinal,id);
+   CREATE TABLE imports (digest TEXT PRIMARY KEY, summary TEXT NOT NULL CHECK(json_valid(summary))) STRICT;
+   CREATE TABLE legacy_map (
+     digest TEXT NOT NULL REFERENCES imports(digest), kind TEXT NOT NULL, ordinal INTEGER NOT NULL,
+     legacy_id TEXT CHECK(legacy_id IS NULL OR json_valid(legacy_id)), id TEXT NOT NULL, PRIMARY KEY(digest,kind,ordinal),
+     FOREIGN KEY(kind,id) REFERENCES profiles(kind,id)
+   ) STRICT;
+   CREATE TABLE import_issues (
+     digest TEXT NOT NULL REFERENCES imports(digest), kind TEXT NOT NULL, ordinal INTEGER NOT NULL,
+     code TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), PRIMARY KEY(digest,kind,ordinal)
+   ) STRICT;`,
+  `CREATE TABLE operations (
+     id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL CHECK(json_valid(result))
+   ) STRICT;`,
+  conversationMigration,
+  lifeMigration,
+  socialMigration,
+  libraryMigration,
+  appsMigration
+];
+
+export class ProfileRepository {
+  private readonly db:DatabaseSync;
+  readonly conversations:ConversationRepository;
+  readonly life:LifeRepository;
+  readonly social:SocialRepository;
+  readonly apps:AppsRepository;
+  readonly library?:LibraryRepository;
+  private recovery?:RecoveryLog;
+  constructor(filename:string,mediaRoot?:string,recovery?:{path:string;generation:string;initialize?:boolean}){
+    this.db=new DatabaseSync(filename);
+    try{
+      this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;');
+      this.transaction(()=>{
+        const version=Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+        if(version>migrations.length)throw Error('Unsupported business database version.');
+        for(let index=version;index<migrations.length;index++){
+          this.db.exec(migrations[index]);
+          this.db.exec('PRAGMA user_version='+String(index+1));
+        }
+      });
+    }catch(error){this.db.close();throw error;}
+    try{
+      if(recovery)this.recovery=new RecoveryLog(this.db,recovery.path,recovery.generation,recovery.initialize);
+      else if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovery_head'").get())throw Error('Recovery log required');
+    }catch(error){this.db.close();throw error;}
+    this.conversations=new ConversationRepository(this.db,run=>this.transaction(run));
+    this.life=new LifeRepository(this.db,run=>this.transaction(run),this.conversations);
+    this.social=new SocialRepository(this.db,run=>this.transaction(run),this.conversations);
+    this.apps=new AppsRepository(this.db,run=>this.transaction(run),this.conversations);
+    if(mediaRoot!==undefined)this.library=new LibraryRepository(this.db,run=>this.transaction(run),mediaRoot);
+  }
+  private checkWrite?:()=>void;
+  guardWrites(guard:()=>void){this.checkWrite=guard;}
+  pageReceipt(id:string){
+    const row=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get('page:'+id);
+    return row?{digest:String(row.digest),sequence:Number(JSON.parse(String(row.result)).sequence)}:null;
+  }
+  recordPage(id:string,digest:string,sequence:number){
+    if(!this.db.isTransaction)throw Error('Page transaction required');
+    this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run('page:'+id,digest,JSON.stringify({sequence}));
+  }
+  enableMemory(){
+    this.transaction(()=>this.db.exec(memorySchema));
+    this.recovery?.watch(true);
+    return this.db;
+  }
+  private pageCursor=0;
+  private pageSequence=0;
+  private pageDigest?:string;
+  pageHead(){
+    const head=this.watermark();
+    if(!head)return;
+    // Only memory-only transactions can be invisible to the page snapshot.
+    for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
+      const changes=JSON.parse(String(row.body)) as {entity:string}[];
+      if(changes.some(change=>!memoryTables.includes(change.entity))){
+        this.pageSequence++;
+        this.pageDigest=String(row.digest);
+      }
+      this.pageCursor=Number(row.sequence);
+    }
+    return {generation:head.generation,sequence:this.pageSequence,digest:this.pageDigest??createHash('sha256').update(JSON.stringify(head.generation)).digest('hex')};
+  }
+  watermark(){return this.recovery?.check();}
+  close(){this.db.close();}
+  backupTo(filename:string){this.db.prepare('VACUUM INTO ?').run(filename);}
+  transaction<T>(run:()=>T):T{
+    this.checkWrite?.();
+    if(this.db.isTransaction)return run();
+    this.db.exec('BEGIN IMMEDIATE');
+    try{const result=run();this.recovery?.flush();this.checkWrite?.();this.db.exec('COMMIT');return result;}
+    catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
+  source(){return this.db.prepare('SELECT digest FROM imports LIMIT 1').get()?'sqlite':'legacy';}
+  snapshot(){
+    this.db.exec('BEGIN');
+    try{return {source:this.source(),rows:this.all()};}
+    finally{this.db.exec('ROLLBACK');}
+  }
+  private all(){return this.db.prepare('SELECT * FROM profiles ORDER BY kind,ordinal,id').all() as ProfileRow[];}
+  get(kind:ProfileKind,id:string){
+    return this.db.prepare('SELECT * FROM profiles WHERE kind=? AND id=?').get(kind,id) as ProfileRow|undefined;
+  }
+  import(digest:string,rows:ImportRow[],issues:ImportIssue[],summary:object,conversation?:ConversationImport,life?:LifeImport,social?:SocialPlan,library?:LibraryImport,apps?:AppPlan){
+    return this.transaction(()=>{
+      const existing=this.db.prepare('SELECT summary FROM imports WHERE digest=?').get(digest);
+      if(existing)return {summary:JSON.parse(String(existing.summary)),replayed:true,
+        ...(conversation&&{conversation:this.conversations.import(digest,conversation)}),
+        ...(life&&{life:this.life.import(digest,life)}),...(social&&{social:this.social.import(digest,social)}),
+        ...(apps&&this.importApps(digest,apps,library)),
+        ...(library&&this.library&&{library:this.library.import(digest,library)})};
+      if(this.source()==='sqlite')return fail(409,'business_source_already_imported');
+      this.db.prepare('INSERT INTO imports(digest,summary) VALUES(?,?)').run(digest,JSON.stringify(summary));
+      const insert=this.db.prepare('INSERT INTO profiles VALUES(?,?,?,?,?)');
+      const map=this.db.prepare('INSERT INTO legacy_map VALUES(?,?,?,?,?)');
+      const issue=this.db.prepare('INSERT INTO import_issues VALUES(?,?,?,?,?)');
+      for(const {row,legacyId} of rows){
+        insert.run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+        map.run(digest,row.kind,row.ordinal,legacyId,row.id);
+      }
+      for(const item of issues)issue.run(digest,item.kind,item.ordinal,item.code,JSON.stringify(item.payload));
+      return {summary,replayed:false,...(conversation&&{conversation:this.conversations.import(digest,conversation)}),
+        ...(life&&{life:this.life.import(digest,life)}),...(social&&{social:this.social.import(digest,social)}),
+        ...(apps&&this.importApps(digest,apps,library)),
+        ...(library&&this.library&&{library:this.library.import(digest,library)})};
+    });
+  }
+  private importApps(digest:string,plan:AppPlan,library?:LibraryImport){
+    const apps=this.apps.import(digest,plan);
+    return {apps,...(!apps.replayed&&library&&this.library&&{appMedia:this.library.importAppMedia(library)})};
+  }
+  save(kind:ProfileKind,id:string,revision:number,patch:Profile,operationId:string,digest:string){
+    return this.transaction(()=>{
+      if(this.source()!=='sqlite')return fail(409,'business_source_legacy');
+      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
+      if(receipt){
+        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
+        return {row:JSON.parse(String(receipt.result)) as ProfileRow,replayed:true};
+      }
+      const existing=this.get(kind,id);
+      if((existing?.revision??0)!==revision)return fail(409,'business_revision_conflict');
+      const ordinal=existing?.ordinal??Number(this.db.prepare('SELECT COALESCE(MAX(ordinal),-1)+1 AS next FROM profiles WHERE kind=?').get(kind)?.next);
+      const row={kind,id,ordinal,revision:revision+1,payload:JSON.stringify({...JSON.parse(existing?.payload??'{}'),...patch,...(kind==='char'&&{id})})};
+      this.db.prepare(`INSERT INTO profiles VALUES(?,?,?,?,?)
+        ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
+        .run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(row));
+      return {row,replayed:false};
+    });
+  }
+}

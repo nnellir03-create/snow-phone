@@ -1,4 +1,4 @@
-# Nellie 架构决策与迁移审计
+# Snow Phone 架构决策与迁移审计
 
 日期 2026-12-07（香港时间）。本文保留决策时的历史审计。D2 已完成工程改造和生产切换，真实业务联调仍待验收。现行状态见 [D2 验证记录](MONOLITH_BATCH_D2_STATUS.md)。本报告的目标架构优先于旧 Gateway 设计及原开发批次。3B.1 B–F 暂停，3C 和其他正式迁移均等待验收。实际代码以本地 `bbb9c24a35fc0576809dbd72e338da6c8afdb850` 加当前未提交工作树为准。
 
@@ -8,13 +8,13 @@
 
 ## 1. 保护检查点
 
-已在仓库外创建 `nellie-checkpoint-2026-12-07T12-47-14-480Z`。目录包含 `repository.bundle`、`git-index`、`worktree/` 和 `manifest.json`，清单包含提交、55 个工作树条目与 SHA-256。Git bundle 检查成功；在独立临时目录从 bundle 检出原 HEAD、复制暂存索引并回放源文件，校验文件字节、Git porcelain 状态、暂存差异和未暂存差异均通过，原工作树在采集过程中一致。采集时暂存差异为空。原有未跟踪笔记仍在本机原位，未把其内容写进报告。检查点保留被跟踪与非忽略源文件；浏览器存档、凭据、忽略的日志、依赖及编译输出不属于源代码检查点。
+已在仓库外创建 `snow-phone-checkpoint-2026-12-07T12-47-14-480Z`。目录包含 `repository.bundle`、`git-index`、`worktree/` 和 `manifest.json`，清单包含提交、55 个工作树条目与 SHA-256。Git bundle 检查成功；在独立临时目录从 bundle 检出原 HEAD、复制暂存索引并回放源文件，校验文件字节、Git porcelain 状态、暂存差异和未暂存差异均通过，原工作树在采集过程中一致。采集时暂存差异为空。原有未跟踪笔记仍在本机原位，未把其内容写进报告。检查点保留被跟踪与非忽略源文件；浏览器存档、凭据、忽略的日志、依赖及编译输出不属于源代码检查点。
 
 恢复须选用独立空目录。先验证 bundle、索引和源文件摘要，再从 bundle 克隆并检出清单 HEAD，将 git-index 放入恢复目录的 .git/index，按清单覆盖工作树以及处理明确记录的缺失条目。最后核对清单中的状态与差异摘要。原项目目录无需重置或清理。浏览器数据回滚按第 8 节单独实施。
 
 ## 2. 当前实际架构与语言模型调用
 
-`npm start → nellie-music.cjs` 提供 HTML、静态脚本、网易云/验证码、本机控制和 Tailscale 入口。AI 路径仅接受本机同源请求，再转发至独立 Fastify 进程 `server/src/index.ts`，默认 8766。浏览器原主站默认为 `127.0.0.1:8765`。请求链为：
+`npm start → snow-phone-music.cjs` 提供 HTML、静态脚本、网易云/验证码、本机控制和 Tailscale 入口。AI 路径仅接受本机同源请求，再转发至独立 Fastify 进程 `server/src/index.ts`，默认 8766。浏览器原主站默认为 `127.0.0.1:8765`。请求链为：
 
 `HTML 业务 → globalTextSelection / authorizeTextRequest → ai/gateway-client.js → 本机同源 HTTP 代理 → Fastify app.ts → ContextBuilder + Prompt Registry + provider 适配 → upstream.ts + 外部 API → JSON/SSE → 业务解析和写入`。
 
@@ -49,13 +49,13 @@
 
 源码检出 `c496d20df70f0ba5e32556d2eb69045f56b63bf5`，本次只阅读，未运行 Morrow 或调用模型。
 
-| 主题 | 实际实现及 Nellie 取舍 |
+| 主题 | 实际实现及 Snow Phone 取舍 |
 |---|---|
-| LLM 与编排 | `chat_engine.py` 的 `stream_chat` 从 provider 或 env 选模型与协议，构造上下文后按协议进入内部 OpenAI / Anthropic 流和工具循环。`app.py::_stream_reply_impl` 持有业务终态。可借鉴内部调用与终态分工；Morrow 有请求级 provider/model 覆盖、DeepSeek 缺省和 env 回退，均与 Nellie 决策不符。 [chat_engine.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/chat_engine.py#L1071) |
-| SQLite 与恢复 | `app.py::get_db/init_db` 使用 Flask 请求作用域连接、外键及兼容迁移。`backup_service.py` 校验目标并在恢复前建立安全备份，恢复写采用事务。Nellie 保留 Fastify，用版本化 schema、事务、独立恢复演练；服务端密钥与普通导出隔离。 [app.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/app.py#L717) · [backup_service.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/backup_service.py#L409) |
-| 上下文 | `build_system_sections` 划分稳定人设/固定记忆与动态召回/时间。`_window_plan` 使用已覆盖消息 ID 和可见历史选择摘要边界，另有摘要失效处理。可借鉴来源、覆盖水位及编辑时失效；原中文系统说明须用 Nellie 的英文模板，避免引入当前未授权的自动压缩模型调用。 [chat_engine.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/chat_engine.py#L447) · [app.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/app.py#L2139) |
-| 记忆召回 | `recall_sync.py::fetch_snapshot` 检查游标、hash、容量及重复，`replace_snapshot` 按 server 事务切换快照。聊天对本地镜像按关键词评分，可补远端语义候选并限制条数。借鉴限额及原子切换；Nellie 额外要求角色命名空间、删除/撤回失效和诊断无 query 原文，不能直接照搬其召回日志。 [recall_sync.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/recall_sync.py#L125) · [chat_engine.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/chat_engine.py#L224) |
-| 后台调度 | `wsgi.py` 在单 worker 启动内部调度器。`app.py` 每 30 秒检查夜间、闹钟、主动联系、备份与 Ombre 同步；独立 tick 可注入时钟，SQLite记录到期与状态，并回收过期运行。可借鉴内部调度模块、确定性 tick、作业租约和失败恢复。Nellie 先保持禁用，批准后先迁确定性任务。 [wsgi.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/wsgi.py) · [app.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/app.py#L7077) |
+| LLM 与编排 | `chat_engine.py` 的 `stream_chat` 从 provider 或 env 选模型与协议，构造上下文后按协议进入内部 OpenAI / Anthropic 流和工具循环。`app.py::_stream_reply_impl` 持有业务终态。可借鉴内部调用与终态分工；Morrow 有请求级 provider/model 覆盖、DeepSeek 缺省和 env 回退，均与 Snow Phone 决策不符。 [chat_engine.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/chat_engine.py#L1071) |
+| SQLite 与恢复 | `app.py::get_db/init_db` 使用 Flask 请求作用域连接、外键及兼容迁移。`backup_service.py` 校验目标并在恢复前建立安全备份，恢复写采用事务。Snow Phone 保留 Fastify，用版本化 schema、事务、独立恢复演练；服务端密钥与普通导出隔离。 [app.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/app.py#L717) · [backup_service.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/backup_service.py#L409) |
+| 上下文 | `build_system_sections` 划分稳定人设/固定记忆与动态召回/时间。`_window_plan` 使用已覆盖消息 ID 和可见历史选择摘要边界，另有摘要失效处理。可借鉴来源、覆盖水位及编辑时失效；原中文系统说明须用 Snow Phone 的英文模板，避免引入当前未授权的自动压缩模型调用。 [chat_engine.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/chat_engine.py#L447) · [app.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/app.py#L2139) |
+| 记忆召回 | `recall_sync.py::fetch_snapshot` 检查游标、hash、容量及重复，`replace_snapshot` 按 server 事务切换快照。聊天对本地镜像按关键词评分，可补远端语义候选并限制条数。借鉴限额及原子切换；Snow Phone 额外要求角色命名空间、删除/撤回失效和诊断无 query 原文，不能直接照搬其召回日志。 [recall_sync.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/recall_sync.py#L125) · [chat_engine.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/chat_engine.py#L224) |
+| 后台调度 | `wsgi.py` 在单 worker 启动内部调度器。`app.py` 每 30 秒检查夜间、闹钟、主动联系、备份与 Ombre 同步；独立 tick 可注入时钟，SQLite记录到期与状态，并回收过期运行。可借鉴内部调度模块、确定性 tick、作业租约和失败恢复。Snow Phone 先保持禁用，批准后先迁确定性任务。 [wsgi.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/wsgi.py) · [app.py](https://github.com/ariaprism/Morrow/blob/c496d20df70f0ba5e32556d2eb69045f56b63bf5/app.py#L7077) |
 
 ## 5. 新旧边界与目标配置
 
@@ -78,7 +78,7 @@
 | `server/src/context.ts`, `prompts.ts` | Scene 输入约束、历史去重/预算、English Prompt Registry、WorldbookSource/MemorySource/ToolPolicy | 按引擎组织，独立模型配置；审计旧中文业务目的值和世界书包装文案，仅原始条目保留原文。 |
 | `server/src/providers.ts`, `upstream.ts` | OpenAI-compatible、ElevenLabs、Mock、UTF-8/SSE、失败/媒体约束、DNS/TLS/重定向限制及秘密引用 | 用显式协议选择和内部接口。移除请求体中的 inline Key；添加协议能力需单独合同，无连接失败切换。 |
 | `server/src/security.ts`, `usage.ts` | Host/Origin/CSRF、会话隔离、授权、请求限额、摘要和取消 | 单一来源边界，继续拒绝远程 AI；将统计归于核心。防重暂为进程内；后续 SQLite 可记已接受尝试，仍不能证明上游未计费。 |
-| `nellie-music.cjs`, `netease.cjs`, `netease-challenge.html` | 白名单资源、音乐会话和控制约束、独立验证码 origin、现有音乐功能 | 先提取服务逻辑，再将 HTTP 路由挂在 Fastify。迁移后移除 proxyGateway 和旧监听入口；验证码独立 origin 如何兼容须先做原型与验收。 |
+| `snow-phone-music.cjs`, `netease.cjs`, `netease-challenge.html` | 白名单资源、音乐会话和控制约束、独立验证码 origin、现有音乐功能 | 先提取服务逻辑，再将 HTTP 路由挂在 Fastify。迁移后移除 proxyGateway 和旧监听入口；验证码独立 origin 如何兼容须先做原型与验收。 |
 | `ai/gateway-client.js`, `小手机.html` | 现有组件与交互、SSE 预览、取消、聊天重生和落盘、原 profile 非秘密字段兼容 | 浏览器同源 session/SSE 客户端改用业务 API。去掉运行时 URL/Key/profile 选择、直连语言模型列表；旧 IDB 仅在授权兼容期可读。 |
 | `storage/*`, `book-engine/*`, `voice-runtime/*`, `mpv-config/*` | 浏览器快照及恢复、阅读引擎、语音分段和本机媒体辅助 | 持久化阶段再接仓库接口，保留原 origin 与兼容测试。 |
 | 根与 server 的 package/lock/tsconfig、`.github/workflows/quality.yml`、`scripts/test-all.mjs` | 锁定工具链与测试门禁 | 将 `npm start` 指向唯一入口；是否合并包与锁文件留到独立批次，CI 只在等价测试通过后调整编排。 |

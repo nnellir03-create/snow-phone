@@ -17,6 +17,25 @@ function localStorage(initial) {
   return storage;
 }
 
+test('E3 freeze blocks old and new tabs, restore and IDB writes until explicit release', async () => {
+  const storage = localStorage(raw);
+  const env = {localStorage: storage, crypto, navigator: {locks: {request: (_, run) => run()}}};
+  const old = createStore(env);
+  const initial = old.readVersion();
+  const owner = createStore(env);
+  const token = await owner.freezeMigration(initial);
+  const fresh = createStore(env);
+  assert.throws(() => old.commitRaw(raw, initial));
+  assert.throws(() => fresh.writeState({}));
+  assert.throws(() => fresh.markRestore());
+  await assert.rejects(fresh.books('readwrite', () => {}), /frozen/);
+  await assert.rejects(owner.releaseMigration('wrong'));
+  assert.equal(fresh.readRaw(), raw);
+  await owner.releaseMigration(token);
+  assert.throws(() => old.commitRaw(raw, initial));
+  fresh.commitRaw(raw, fresh.readVersion());
+});
+
 test('legacy reads and writes preserve duplicate messages, Data URLs, missing IDs and unknown fields', () => {
   const storage = localStorage(raw);
   const store = createStore({localStorage: storage});
