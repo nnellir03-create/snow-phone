@@ -1,4 +1,4 @@
-import {BackgroundQueue,registerBackground,type BackgroundDispatch} from './background.ts';
+import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
@@ -27,7 +27,7 @@ const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
 export function createCore({backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
-  backgroundDispatch?:BackgroundDispatch;
+  backgroundDispatch?:BackgroundRegistry;
   memoryConfig?:RuntimeConfig;
   authority?:Awaited<ReturnType<typeof openAuthority>>;
   businessProfiles?:ProfileRepository;
@@ -35,7 +35,10 @@ export function createCore({backgroundDispatch,memoryConfig,tailnet,timeouts,voi
   syntheticSocial?:boolean;
   tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
-  if(backgroundDispatch&&!authority)throw Error('Background jobs require a business authority');
+  if(backgroundDispatch){
+    if(!authority||businessProfiles!==authority.repo)throw Error('Background jobs require a business authority');
+    authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
+  }
   if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
   if((syntheticCharacterLife||syntheticSocial)&&(!businessProfiles||!options.transport))
     throw new Error('Synthetic character life requires an isolated repository and transport');

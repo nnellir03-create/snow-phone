@@ -84,7 +84,16 @@ export class ProfileRepository {
     if(mediaRoot!==undefined)this.library=new LibraryRepository(this.db,run=>this.transaction(run),mediaRoot);
   }
   private checkWrite?:()=>void;
-  guardWrites(guard:()=>void){this.checkWrite=guard;}
+  guardWrites(guard:()=>void){
+    if(this.checkWrite&&this.checkWrite!==guard)throw Error('Cannot replace business write guard');
+    this.checkWrite=guard;
+  }
+  assertActive(){this.checkWrite?.();}
+  assertBackgroundAuthority(guard:()=>void,generation:string){
+    if(!this.checkWrite||this.checkWrite!==guard)throw Error('Background authority guard mismatch');
+    this.assertActive();
+    if(this.watermark()?.generation!==generation)throw Error('Background generation mismatch');
+  }
   pageReceipt(id:string){
     const row=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get('page:'+id);
     return row?{digest:String(row.digest),sequence:Number(JSON.parse(String(row.result)).sequence)}:null;

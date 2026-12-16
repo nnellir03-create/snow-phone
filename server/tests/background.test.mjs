@@ -13,6 +13,16 @@ import {createCore} from '../dist/core/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {randomUUID} from 'node:crypto';
 
+// Preserve the original queue scenarios with trusted, role-bound synthetic commands.
+function queue(repo,run){
+  const handler={enabled:()=>true,allows:()=>true,run};
+  const q=new BackgroundQueue(repo,new Map([['reminder',handler],['other',handler]]));
+  return {
+    schedule:({role,...input})=>q.forRole(role).schedule(input),
+    cancel:({role,...input})=>q.forRole(role).cancel(input),
+    tick:now=>q.tick(now)
+  };
+}
 const key = {role:'a',kind:'reminder',event:'once'};
 const task = {...key,due:10};
 function fixture(t, dispatch) {
@@ -20,7 +30,7 @@ function fixture(t, dispatch) {
   const db=repo.db;
   db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}'),('char','b',1,1,'{}')");
   t.after(()=>repo.close());
-  return {db, q:new BackgroundQueue(repo,dispatch)};
+  return {db, q:queue(repo,dispatch)};
 }
 
 test('deduplicates within scope and cancels only the specified role', t=>{
@@ -80,13 +90,13 @@ test('restart and two Fastify hosts process a persisted event once without a bro
   const path=join(dir,'queue.db');
   const seed=new ProfileRepository(path);
   seed.db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')");
-  new BackgroundQueue(seed,()=>'done').schedule(task);
+  queue(seed,()=>'done').schedule(task);
   seed.close();
   let count=0;
   const hosts=[1,2].map(()=>{
     const repo=new ProfileRepository(path);
     const app=Fastify();
-    registerBackground(app,new BackgroundQueue(repo,()=>{count++;return 'done'}));
+    registerBackground(app,queue(repo,()=>{count++;return 'done'}));
     return {app,repo};
   });
   t.after(async()=>{
@@ -115,7 +125,7 @@ test('E3: stopped generations must not schedule or dispatch',t=>{
   const db=repo.db;
   db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')");
   let count=0;
-  const q=new BackgroundQueue(repo,()=>{count++;return 'done'});
+  const q=queue(repo,()=>{count++;return 'done'});
   q.schedule(task);
   repo.guardWrites(()=>{throw Error('inactive')});
   assert.throws(()=>q.schedule({...task,event:'second'}),/inactive/);
@@ -135,7 +145,7 @@ test('E3: replay from a pre-F2 snapshot includes jobs and effects, never repeats
     repo.transaction(()=>db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')"));
     await backupLibrary(repo,base);
     const before=repo.watermark(),page=repo.pageHead();
-    const q=new BackgroundQueue(repo,()=>{
+    const q=queue(repo,()=>{
       db.exec("UPDATE profiles SET revision=revision+1 WHERE id='a'");
       return 'done';
     });
@@ -192,7 +202,7 @@ test('authority change before commit rolls back the entire job',t=>{
   db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')");
   let active=true;
   repo.guardWrites(()=>{if(!active)throw Error('inactive')});
-  const q=new BackgroundQueue(repo,()=>{
+  const q=queue(repo,()=>{
     db.exec('UPDATE profiles SET revision=2');
     active=false;
     return 'done';
@@ -204,16 +214,19 @@ test('authority change before commit rolls back the entire job',t=>{
 });
 
 test('createCore requires authority and runs an explicitly supplied local handler on ready',async t=>{
-  const repo=new ProfileRepository(':memory:');
+  const root=mkdtempSync(join(tmpdir(),'snow-f2-core-'));
+  const generation=randomUUID(),guard=()=>{};
+  const repo=new ProfileRepository(join(root,'db'),undefined,{generation,path:join(root,'history'),initialize:true});
+  repo.guardWrites(guard);
   repo.db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')");
   const config=new ConfigRepository(':memory:');
   let calls=0;
   const options={port:8765,repository:config,bootstrap:randomUUID(),transport:()=>assert.fail('Unexpected provider'),
-    backgroundDispatch:()=>{calls++;return 'done'}};
+    backgroundDispatch:new Map([['reminder',{enabled:()=>true,allows:()=>true,run:()=>{calls++;return 'done'}}]])};
   assert.throws(()=>createCore(options),/authority/);
-  new BackgroundQueue(repo,options.backgroundDispatch).schedule(task);
-  const app=createCore({...options,authority:{repo,guard:()=>{},generation:randomUUID()}});
-  t.after(()=>app.close());
+  new BackgroundQueue(repo,options.backgroundDispatch).forRole('a').schedule({kind:key.kind,event:key.event,due:10});
+  const app=createCore({...options,authority:{repo,guard,generation}});
+  t.after(async()=>{await app.close();rmSync(root,{recursive:true,force:true})});
   await app.ready();
   assert.equal(calls,1);
 });
@@ -235,7 +248,7 @@ test('cancel then throw stays terminal through ticks, restart and frozen replay'
   };
   try{
     repo.transaction(()=>repo.db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')"));
-    const q=new BackgroundQueue(repo,()=>{
+    const q=queue(repo,()=>{
       repo.db.exec('UPDATE profiles SET revision=revision+1');
       if(++calls===1){
         cancelled=q.cancel(key);
@@ -257,7 +270,7 @@ test('cancel then throw stays terminal through ticks, restart and frozen replay'
   function restart(filename){
     const r=new ProfileRepository(filename,media,options);
     try{
-      new BackgroundQueue(r,()=>{calls++;return 'done'}).tick(999999);
+      queue(r,()=>{calls++;return 'done'}).tick(999999);
       check(r);
     }finally{r.close()}
   }
@@ -272,7 +285,7 @@ test('generation loss also rolls back cancel followed by an exception',t=>{
   repo.db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')");
   let active=true,cancelled;
   repo.guardWrites(()=>{if(!active)throw Error('inactive')});
-  const q=new BackgroundQueue(repo,()=>{
+  const q=queue(repo,()=>{
     repo.db.exec('UPDATE profiles SET revision=2');
     cancelled=q.cancel(key);
     active=false;
