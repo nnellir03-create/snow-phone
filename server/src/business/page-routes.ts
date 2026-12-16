@@ -1,3 +1,4 @@
+import type {CheckinSources} from './wake-repository.ts';
 import {createHash} from 'node:crypto';
 import {fingerprint,mediaSlots,prepareCandidate,type MediaCandidate} from './library-import.ts';
 import {bookMime,type MediaObject} from './media-files.ts';
@@ -78,6 +79,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       const head=repo.pageHead();
       if(!head||head.generation!==batch.generation||head.sequence!==batch.sequence)
         return fail(409,'business_generation_conflict');
+      const sources:CheckinSources=new Map();
       for(const item of batch.changes){
         const id=item.body.operationId;
         switch(item.type){
@@ -101,7 +103,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
             repo.conversations.saveCall(role,id,item.body.id,profile,turns,endMessage);
             break;
           }
-          case 'life':repo.life.fromPage(id,item.body.changes,item.body.habitReport);break;
+          case 'life':repo.life.fromPage(id,item.body.changes,item.body.habitReport,sources);break;
           case 'moment':repo.social.saveMoment(id,item.body);break;
           case 'forum':repo.social.saveForum(id,item.body);break;
           case 'interaction':repo.social.saveRecord(id,item.body);break;

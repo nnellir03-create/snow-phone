@@ -69,10 +69,21 @@ const completion = z.object({choices:z.array(z.object({
   message:z.object({content:z.string().nullable().optional(),tool_calls:z.array(openAIWireCall).max(32).nullish()}),finish_reason:z.string().nullable().optional()
 })).min(1),usage:z.unknown().optional()});
 
-export async function callModel({url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
+const strictResponse=(protocol:Protocol,value:unknown)=>{
+  const text=z.object({text:z.string()}).strict();
+  const schema=protocol==='openai-compatible'?z.object({choices:z.array(z.object({
+    message:z.object({role:z.literal('assistant').optional(),content:z.string(),refusal:z.null().optional()}).strict(),
+    finish_reason:z.literal('stop').optional()})).length(1)}):
+    protocol==='gemini-native'?z.object({candidates:z.array(z.object({
+      content:z.object({parts:z.array(text).length(1)}),finishReason:z.literal('STOP').optional()})).length(1)}):
+    z.object({content:z.array(text.extend({type:z.literal('text')})).length(1),stop_reason:z.literal('end_turn').optional()});
+  if(!schema.safeParse(value).success)throw new DirectFailure('invalid_upstream_reply');
+};
+export async function callModel({strictSingle,url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
   messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
+  strictSingle?:boolean;
   onDispatch?:()=>void;
   onUsage?: (value:Usage) => void;
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
@@ -138,7 +149,9 @@ export async function callModel({url, model, key, stream, signal, transport, onH
         deltas.length=0;
       },reader.complete,protocol==='anthropic-native');
     }else{
-      reader.frame(await payload(response,signal) as Parameters<typeof reader.frame>[0]);
+      const data=await payload(response,signal);
+      if(strictSingle)strictResponse(protocol,data);
+      reader.frame(data as Parameters<typeof reader.frame>[0]);
       if(!reader.complete())throw new DirectFailure('invalid_upstream_reply');
     }
     const toolTurn=reader.toolTurn();
@@ -174,7 +187,9 @@ export async function callModel({url, model, key, stream, signal, transport, onH
     }
     if (!done) throw new DirectFailure('upstream_stream_incomplete');
   } else {
-    const result = completion.safeParse(await payload(response,signal));
+    const data=await payload(response,signal);
+    if(strictSingle)strictResponse(protocol,data);
+    const result = completion.safeParse(data);
     if (!result.success) throw new DirectFailure('invalid_upstream_reply');
     if (result.data.choices[0].finish_reason === 'length') throw new DirectFailure('upstream_output_truncated');
     const totals=usage(result.data.usage);

@@ -1,3 +1,4 @@
+import {userActivity} from './wake-repository.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
@@ -167,6 +168,9 @@ export class ConversationRepository{
 
   saveMessages(role:string,operationId:string,command:MessageCommand){
     return this.mutate(role,operationId,{kind:'messages',...command},()=>{
+      if(command.action==='append'&&!command.source){
+        for(const {id,profile} of command.messages)userActivity(this.db,role,id,profile);
+      }
       if(command.action==='append'||command.action==='regenerate')return this.saveBatch(role,command);
       const row=this.checkRevision(role,command.target);
       if(command.action==='delete'){

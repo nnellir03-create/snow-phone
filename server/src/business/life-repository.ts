@@ -1,3 +1,4 @@
+import {hosts,habitChange,type CheckinSources} from './wake-repository.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
@@ -80,7 +81,7 @@ export class LifeRepository{
     }finally{this.db.exec('ROLLBACK');}
   }
 
-  fromPage(operationId:string,changes:LifeChange[],report?:HabitReport){
+  fromPage(operationId:string,changes:LifeChange[],report?:HabitReport,sources?:CheckinSources){
     return this.write(()=>{
       if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='daily_control'").get()){
         for(const {domain,id} of changes){
@@ -89,11 +90,12 @@ export class LifeRepository{
             return fail(409,'daily_managed');
         }
       }
-      return this.mutate(operationId,changes,report);
+      if(report&&hosts.has(this.db))return fail(409,'wake_managed');
+      return this.mutate(operationId,changes,report,sources);
     });
   }
 
-  mutate(operationId:string,changes:LifeChange[],report?:HabitReport){
+  mutate(operationId:string,changes:LifeChange[],report?:HabitReport,sources:CheckinSources=new Map()){
     const digest=createHash('sha256').update(JSON.stringify(canonical({kind:'character-life',changes,report}))).digest('hex');
     return this.write(()=>{
       this.ready();
@@ -102,7 +104,7 @@ export class LifeRepository{
         if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
         return {result:JSON.parse(String(receipt.result)),replayed:true};
       }
-      const results=changes.map(change=>this.change(change));
+      const results=changes.map(change=>this.change(change,sources));
       const message=report?this.consumeHabitReport(report,changes):null;
       const result={changes:results,message};
       this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
@@ -135,7 +137,7 @@ export class LifeRepository{
     return this.conversations.appendHabitReport(role,id,message);
   }
 
-  private change(change:LifeChange){
+  private change(change:LifeChange,sources:CheckinSources){
     const {domain,id,role,expectedRevision,action}=change;
     if(role!==null)this.profile(role);
     if(domain==='insights'){
@@ -162,6 +164,9 @@ export class LifeRepository{
       return fail(404,'business_life_record_missing');
     if((row?.revision??0)!==expectedRevision)return fail(409,'business_revision_conflict');
 
+    if(domain==='habit-checkin'&&hosts.has(this.db)&&!sources.has(id))
+      sources.set(id,row&&!row.deleted?JSON.parse(row.payload):{});
+    if(domain==='habit-wakeup'&&role)habitChange(this.db,role,sources,action==='save'?change.payload:undefined);
     if(action==='delete'){
       if(!row||row.deleted||row.role_id!==role)return fail(404,'business_life_record_missing');
       this.db.prepare(`UPDATE ${table} SET deleted=1,revision=revision+1 WHERE ${key}`).run(...params);

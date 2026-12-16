@@ -3204,7 +3204,7 @@ function recordHabit(id,value){
   return true;
 }
 async function flushHabitWakeup(now=Date.now()){
-  if(!state.settings.toggle0||habitWakeJob)return;
+  if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
   const interval=Math.min(1440,Math.max(1,Number(state.settings.interval)||60))*60000;
   if(now-lastHabitActivity<interval)return;
   const char=desktopChar(),queue=char&&state.habitWakeups?.[char.id];

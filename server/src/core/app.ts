@@ -1,3 +1,4 @@
+import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
 import {MemoryService} from '../memory/service.ts';
@@ -27,7 +28,8 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
   memoryConfig?:RuntimeConfig;
@@ -39,7 +41,9 @@ export function createCore({daily,backgroundDispatch,memoryConfig,tailnet,timeou
 }){
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
-  if(daily||backgroundDispatch){
+  if(wake&&(!authority||!options.transport))throw Error('Wake requires isolated authority and transport');
+  if(!wake&&authority?.repo.wakeManaged())throw Error('Wake ownership must be explicitly retained');
+  if(wake||daily||backgroundDispatch){
     if(!authority||businessProfiles!==authority.repo)throw Error('Background jobs require a business authority');
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
@@ -64,6 +68,14 @@ export function createCore({daily,backgroundDispatch,memoryConfig,tailnet,timeou
           return fail(409,'business_generation_conflict');
         if(/(?:\/|-)import$/.test(req.routeOptions.url??''))throw Error('Active generation is sealed');
       });
+      if(wake){
+        const worker=new CharacterWake(authority.repo,options.repository,options.transport!,wake);
+        worker.register(app);
+        app.addHook('preHandler',async req=>{
+          if(req.routeOptions.url==='/api/v1/b2/language/:scene'&&(req.params as {scene:string}).scene==='habit-wake-up')
+            return fail(409,'wake_managed');
+        });
+      }
       if(daily){
         const worker=new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memory));
         worker.register(app,access);
@@ -100,6 +112,7 @@ export function createCore({daily,backgroundDispatch,memoryConfig,tailnet,timeou
           const start=html.lastIndexOf('<script>',html.indexOf(marker));
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
+            (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
             (daily?'SnowPhoneModelClient.dailyManaged='+JSON.stringify(Object.keys(daily.modes))+';':'')+
             (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+
             html.slice(start+8).replace(marker,'const legacyStore=await globalThis.openSnowPhonePage("'+authority.generation+'");');

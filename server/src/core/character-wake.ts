@@ -1,0 +1,177 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import type {FastifyInstance} from 'fastify';
+import type {ProfileRepository} from '../business/profile-repository.ts';
+import {hosts,settings,readControl,saveControl,confirmed,pending,type WakeHost} from '../business/wake-repository.ts';
+import type {ConfigRepository} from '../b2/repository.ts';
+import {callModel,target,DirectFailure} from '../b1/client.ts';
+import {abortable,type Transport} from '../upstream.ts';
+import {wakePromptV1} from '../prompts.ts';
+import {calendar} from './daily-input.ts';
+
+export type WakeOptions=WakeHost&{
+  zone:string;drained:boolean;verifiedHead?:ReturnType<ProfileRepository['watermark']>;
+  // Grant changes on every disable/re-enable, ownership transfer and role replacement.
+  grant:(role:string)=>string|undefined;
+  activity?:(role:string)=>{observed:number;until:number}|undefined;
+  attach?:(worker:CharacterWake)=>void;
+};
+const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const decision=z.discriminatedUnion('decision',[
+  z.strictObject({decision:z.literal('skip')}),
+  z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
+    .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))})
+]);
+const plain=(v:unknown)=>typeof v==='string'?v:undefined;
+
+export class CharacterWake{
+  private db;
+  private verified=false;
+  private stop=new AbortController();
+  private running?:Promise<void>;
+  constructor(private repo:ProfileRepository,private models:ConfigRepository,private transport:Transport,private host:WakeOptions){
+    const tip=repo.watermark(),proof=host.verifiedHead;
+    this.verified=!!(host.drained&&tip&&proof&&tip.generation===proof.generation&&
+      tip.sequence===proof.sequence&&tip.digest===proof.digest);
+    this.db=repo.enableWake();
+    hosts.set(this.db,host);
+    if(this.verified)repo.transaction(()=>this.db.exec("UPDATE wake_runs SET state='unknown' WHERE state='sent'"));
+  }
+
+  private select(role:string,prior?:{s:ReturnType<typeof readControl>}){
+    const host=this.host,now=host.now(),s=readControl(this.db,role),prefs=settings(this.db);
+    if(!this.verified||this.stop.signal.aborted||!prefs.enabled||!Number.isSafeInteger(now)||now<s.high||
+      !prior&&now<s.cool||!host.zone||!/^[a-z]/i.test(host.zone))return;
+    const today=calendar(host.zone)(now).schedule;
+    const row=this.repo.get('char',role),grant=host.grant(role);
+    if(!row||!grant||typeof grant!=='string')return;
+    const lease=host.activity?.(role);
+    if(lease&&lease.observed<=now&&lease.until>now&&lease.until-lease.observed<=90000)return;
+    if(prior){
+      // Reconstruct the occupied candidate only for commit validation. New input invalidates the response.
+      if(s.idle||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
+      s.idle=prior.s.idle;s.habit=prior.s.habit;
+    }
+    const h=s.habit;
+    const habit=h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
+    const candidate=habit??s.idle;
+    if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
+    if(habit){
+      const queue=pending(this.db,role);
+      if(!habit.items.every(i=>queue.updates?.[i.day]?.[i.field]===i.value&&confirmed(this.db,i.day,i.field,i.value)))return;
+    }else if(!s.idle||!this.db.prepare("SELECT 1 FROM messages WHERE id=? AND role_id=? AND author='user' AND deleted=0 AND NOT COALESCE(json_extract(payload,'$.revoked'),0)")
+      .get(s.idle.id,role))return;
+    const p=JSON.parse(row.payload);
+    const history=[];
+    const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
+      AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
+    for(const r of rows){
+      const m=JSON.parse(String(r.payload));
+      if(m.revoked||!plain(m.text)||m.kind&&!['voiceMessage','text','habitCheckin','proactive'].includes(m.kind))continue;
+      history.push({author:m.author,text:m.text});
+      if(history.length===8)break;
+    }
+    if(!habit&&!history.length)return;
+    const data={character:{name:plain(p.name),personality:plain(p.personality),background:plain(p.bs),
+      relationship:plain(p.relation),prompt:plain(p.prompt)},today,responseLanguage:plain(prefs.language),
+      trigger:habit?'habit':'idle',records:habit?.items,history:history.reverse()};
+    while(history.length&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
+    const content=JSON.stringify(data);
+    if(Buffer.byteLength(content)>16384||!habit&&!history.length)return;
+    const fingerprint=digest([role,grant,host.zone,prefs.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    return {candidate,habit,content,fingerprint,s,now,interval:prefs.interval};
+  }
+
+  private async run(role:string){
+    const before=this.select(role);
+    if(!before)return;
+    const {candidate,habit,content,fingerprint}=before;
+    const token=candidate.token,id='wake-'+digest([role,token]);
+    const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
+    let sent=false,output:string;
+    const finish=(state:string)=>this.db.prepare("UPDATE wake_runs SET state=? WHERE role=? AND token=? AND state='sent'")
+      .run(state,role,token);
+    try{
+      const snap=this.models.snapshot(),p=snap.parameters;
+      output=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),
+        model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,transport:this.transport,strictSingle:true,
+        messages:[{role:'system',content:wakePromptV1},{role:'user',content}],
+        nativeParameters:{top_k:p.topK,stop:p.stop},
+        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
+        onHeaders(){},onProgress(){},onDispatch:()=>{
+          if(this.db.isTransaction)throw Error('Nested wake dispatch');
+          this.repo.transaction(()=>{
+            const cur=this.select(role);
+            if(!cur||cur.fingerprint!==fingerprint||signal.aborted)throw Error('Inactive wake');
+            const {s,now,interval}=cur;
+            this.db.prepare("INSERT INTO wake_runs VALUES(?,?,'sent',?,?,?)")
+              .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':'idle',idle:s.idle?.token,items:habit?.items}));
+            s.high=now;s.cool=now+interval;
+            delete s.idle;
+            if(habit)delete s.habit;
+            saveControl(this.db,role,s);
+          });
+          sent=true;
+        }}),signal);
+    }catch(error){
+      this.repo.transaction(()=>{
+        if(sent){finish(error instanceof DirectFailure?'failed':'unknown');return}
+        const cur=this.select(role);
+        if(cur?.fingerprint!==fingerprint)return;
+        cur.candidate.tries++;
+        cur.candidate.retry=cur.now+60000;
+        cur.s.high=cur.now;
+        saveControl(this.db,role,cur.s);
+      });
+      return;
+    }
+    try{
+      this.repo.transaction(()=>{
+        if(!this.db.prepare("SELECT 1 FROM wake_runs WHERE role=? AND token=? AND state='sent'").get(role,token))return;
+        let result;
+        try{result=decision.parse(JSON.parse(output))}catch{finish('failed');return}
+        if(result.decision==='skip'){finish('skip');return}
+        const now=this.host.now();
+        if(signal.aborted||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
+        const message={id,role,author:'char',kind:habit?'habitCheckin':'proactive',text:result.text,createdAt:now};
+        if(habit)this.repo.life.mutate(randomUUID(),[],{role,id,message,consumed:habit.items});
+        else this.repo.conversations.appendLinkedMessage(role,id,message);
+        finish('saved');
+      });
+    }catch{this.repo.transaction(()=>finish('discarded'))}
+  }
+
+  private expire(role:string){
+    const now=this.host.now(),s=readControl(this.db,role);
+    if(!Number.isSafeInteger(now)||now<s.high||!s.habit&&!s.idle||now===s.high)return;
+    this.repo.transaction(()=>{
+      const current=readControl(this.db,role);
+      if(now<=current.high)return;
+      if(current.habit&&now>=current.habit.until)delete current.habit;
+      if(current.idle&&now>=current.idle.until)delete current.idle;
+      current.high=now;
+      saveControl(this.db,role,current);
+    });
+  }
+
+  tick(){
+    if(this.running)return this.running;
+    this.running=Promise.resolve().then(async()=>{
+      if(!this.verified||this.stop.signal.aborted)return;
+      this.repo.assertActive();
+      for(const row of this.db.prepare("SELECT role FROM wake_control ORDER BY role").all()){
+        if(this.stop.signal.aborted)return;
+        this.repo.assertActive();
+        try{this.expire(String(row.role));await this.run(String(row.role))}catch{this.repo.assertActive()}
+      }
+    }).finally(()=>{this.running=undefined});
+    return this.running;
+  }
+  register(app:FastifyInstance){
+    let timer:NodeJS.Timeout|undefined;
+    const poll=()=>{void this.tick().catch(()=>app.log.warn('Wake polling paused'))};
+    app.addHook('onReady',async()=>{poll();timer=setInterval(poll,60000).unref()});
+    app.addHook('preClose',async()=>{clearInterval(timer);this.stop.abort();await this.running});
+    this.host.attach?.(this);
+  }
+}
