@@ -11,7 +11,7 @@ import {createCore} from '../dist/core/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {importCandidate,auditCandidate} from '../dist/business/migration-audit.js';
-import {openAuthority,publishCandidate} from '../dist/business/authority.js';
+import {openAuthority,publishCandidate,publishRecovery} from '../dist/business/authority.js';
 import {backupLibrary} from '../dist/business/library-backup.js';
 
 import {createServer} from 'node:net';
@@ -56,6 +56,12 @@ async function setup(t,custom={}){
     let body='';
     for await(const chunk of req)body+=chunk;
     seen.push(JSON.parse(body));
+    if(custom.joint&&!body.includes('trigger')){
+      const schedule=['00','05','08','11','14','17','20','23'].map(h=>h+':00 walk '+h).join('\n');
+      res.setHeader('content-type','application/json');
+      res.end(JSON.stringify({choices:[{message:{content:body.includes('00:00')?schedule:'Diary test'}}]}));
+      return;
+    }
     if(clock.block)await clock.block;
     if(clock.response===null){res.destroy();return}
     res.setHeader('content-type','application/json');
@@ -74,9 +80,9 @@ async function setup(t,custom={}){
   let app,worker,repo,authority;
   const port=await freePort();
   t.after(async()=>{await app?.close();await rm(root,{recursive:true,force:true})});
-  async function start(extra={}){
+  async function start(extra={},location=live){
     await app?.close();
-    authority=await openAuthority(live);repo=authority.repo;
+    authority=await openAuthority(location);repo=authority.repo;
     const repository=new ConfigRepository(':memory:');
     const base='https://wake.example/';
     repository.approve(base,0);
@@ -85,7 +91,10 @@ async function setup(t,custom={}){
     if(!extra.unconfigured)repository.activate(id,2);
     const wake={protection:custom.events?{...fixtureBudget(repo),legacyFixture:false}:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
       desktop:()=>clock.desktop,now:()=>clock.ms,activity:()=>clock.lease,attach:w=>{worker=w},...custom,...extra};
-    app=createCore({authority,port,repository,bootstrap:(clock.bootstrap=randomUUID()),wake,transport:(_url,request)=>{
+    const daily=custom.joint?{zone:'UTC',modes:{schedule:'server',diary:'server'},drained:true,
+      verifiedHead:wake.verifiedHead,permission:r=>r==='a'?'v1':undefined,now:()=>clock.ms,attach:w=>clock.daily=w}:undefined;
+    const memoryConfig=custom.memory?{root:join(root,'vault'),python:process.env.SNOW_PHONE_OB_PYTHON,server:process.env.SNOW_PHONE_OB_SERVER}:undefined;
+    app=createCore({daily,memoryConfig,authority,port,repository,bootstrap:(clock.bootstrap=randomUUID()),wake,transport:(_url,request)=>{
       assert.equal(repo.db.isTransaction,false);
       return fetch('http://127.0.0.1:'+server.address().port,{method:'POST',body:request.body,signal:request.signal});
     }});
@@ -485,4 +494,38 @@ test('synthetic event runs after Chromium closes and original page reloads one p
   const page=await openPage(browser,origin);
   await page.evaluate(()=>globalThis.wakeFixture.go('chat','a'));
   assert.deepEqual(await page.evaluate(()=>globalThis.wakeFixture.state.messages.filter(m=>m.author==='char').map(m=>[m.role,m.text])),[['a','你好']]);
+});
+
+for(const memory of [false,true]){
+  test('F207 first joint boot after browser close, no redispatch, memory='+memory,async t=>{
+    const a=await setup(t,{joint:true,memory});
+    const browser=await chromium.launch();
+    try{await openPage(browser,await a.app.listen({host:'127.0.0.1',port:a.port}))}
+    finally{await browser.close()}
+    const backup=join(a.root,'joint-backup');
+    await backupLibrary(a.repo,backup);
+    a.user();a.habit();await a.tick(minute);await a.clock.daily.tick();
+    const check=()=>{
+      const db=a.repo.db;
+      assert.deepEqual(db.prepare("SELECT kind FROM daily_runs WHERE state='done' ORDER BY kind").all().map(r=>r.kind),['diary','schedule']);
+      assert.equal(db.prepare('SELECT count(*) n FROM library_archive').get().n,2);
+      assert.equal(a.seen.length,3);
+      assert.deepEqual(a.stats().slice(1),[1,['saved'],0]);
+    };
+    check();await a.start();await a.clock.daily.tick();await a.tick(minute);check();
+    const tip=a.repo.watermark(),dir=join(a.live,tip.generation),restored=join(a.root,'joint-restore');
+    const seal=wakeSeal(a.repo.db);
+    await a.app.close();
+    await publishRecovery(restored,backup,join(dir,'history.sqlite3'),join(dir,'recovery-media'),tip);
+    await a.start({protection:{legacyFixture:true,enabled:true,tariff:'mock-v1',seal}},restored);
+    assert.notEqual(a.repo.watermark().generation,tip.generation);
+    await a.clock.daily.tick();await a.tick(minute);check();
+  });
+}
+test('F207 stale joint proofs remain paused after intervening write',async t=>{
+  const a=await setup(t,{joint:true});
+  const stale=a.repo.watermark();
+  a.user();await a.start({verifiedHead:stale});await a.clock.daily.tick();await a.tick(minute);
+  assert.equal(a.repo.db.prepare("SELECT count(*) n FROM daily_control WHERE owner='paused'").get().n,2);
+  assert.equal(a.seen.length,0);
 });

@@ -483,3 +483,104 @@ test('legacy reply flag can be removed independently and stays off after reload'
   assert.deepEqual(await send(),[]);
   assert.deepEqual(errors,[]);
 });
+
+import {wakeSeal} from '../dist/business/wake-budget.js';
+
+for(const mode of ['bound','retyped','optional','latebind']){
+  const retyped=mode==='retyped',omit=mode==='optional'||mode==='latebind';
+  test('F207 authenticated event history cannot relay into OB: '+mode,async t=>{
+    const root=await mkdtemp(join(tmpdir(),'snow-relay-')),generation=randomUUID(),guard=()=>{};
+    const repo=new ProfileRepository(join(root,'db'),join(root,'media'),{generation,path:join(root,'log'),initialize:true});
+    const initial={roles:[{id:'a',name:'A'}],user:{name:'U'},notes:[],messages:[],
+      settings:{behavior0:true,behavior1:true,toggle0:true,interval:1},wallet:{nextSalaryMonth:25000,ledger:[{id:'opening',cents:1000}]}};
+    await importCandidate(repo,await snapshot.capture({readRaw:()=>JSON.stringify(initial),books:async()=>[]},'synthetic'),()=>{});
+    repo.guardWrites(guard);
+    const repository=new ConfigRepository(':memory:'),base='https://wake.example/';
+    repository.approve(base,0);
+    repository.activate(repository.save({base,key:'synthetic',label:'Mock',model:'mock',protocol:'openai-compatible',
+      parameters:{temperature:0}},1),2);
+    const cap=Symbol(),now=Date.parse('2026-06-01T20:01:00Z'),bootstrap=randomUUID(),port=18767;
+    const mark='E'+randomUUID().replaceAll('-',''),requests=[],batch=[];
+    let worker;
+    const app=createCore({authority:{repo,guard,generation},port,repository,bootstrap,
+      memoryConfig:{root:join(root,'vault'),python:process.env.SNOW_PHONE_OB_PYTHON,server:process.env.SNOW_PHONE_OB_SERVER},
+      wake:{verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=> 'one',desktop:()=> 'a',now:()=>now,
+        protection:{seal:wakeSeal(repo.db),enabled:true,tariff:'mock-v1'},attach:w=>worker=w,
+        events:{adapters:new Map([[cap,'alpha']]),binding:()=>({scope:'lab',object:'one',roles:['a'],sourceEpoch:'one',typeEpoch:'one',version:1})}},
+      transport:async(_url,req)=>{
+        assert.equal(repo.db.isTransaction,false);
+        const messages=JSON.parse(req.body).messages;
+        let result;
+        if(messages[0].content.startsWith('Read the saved messages')){
+          const items=JSON.parse(messages[1].content).messages;batch.push(...items);
+          result=items.map(m=>({content:m.text,title:'Example',importance:6,domain:'event',sources:[m.id]}));
+        }else if(messages[0].content.startsWith('Reply in character.')){
+          requests.push(JSON.stringify(messages));
+          result={reply:requests.at(-1).includes(mark)?'Echo '+mark:'Neutral'};
+        }else result={decision:'send',text:mark};
+        return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
+      }});
+    t.after(()=>app.close());await app.ready();await worker.tick();
+    const append=(id,author,text,turnId=randomUUID())=>repo.conversations.saveMessages('a',randomUUID(),
+      {action:'append',messages:[{id,profile:{role:'a',author,text,createdAt:now,turnId,...author==='char'?{attemptId:randomUUID()}:{}}}]});
+    append('A','user','ordinary');
+    assert.equal(worker.receive(cap,JSON.stringify({id:'alpha-only',type:'pulse',at:now})),'waiting');
+    await worker.tick();
+    const b=repo.db.prepare("SELECT id,payload FROM messages WHERE author='char'").get();
+    assert.equal(JSON.parse(b.payload).text,mark);
+    repo.conversations.saveMessages('a',randomUUID(),{action:'remember',target:{id:b.id,revision:1},remembered:true});
+    const origin='http://127.0.0.1:'+port,same={host:new URL(origin).host,origin};
+    const session=await app.inject({method:'POST',url:'/api/v1/b2/session',headers:{...same,authorization:'Bearer '+bootstrap}});
+    const headers={...same,cookie:session.headers['set-cookie'].split(';')[0],'x-snow-csrf':session.json().csrf,'x-snow-phone-generation':generation};
+    const post=(url,payload)=>app.inject({method:'POST',url:'/api/v1/'+url,headers,payload});
+    const bind=async()=>{const res=await post('business/memory/bind',{role:'a',channel:randomUUID(),order:1});
+      assert.equal(res.statusCode,200);return res.json()};
+    let ref=mode==='latebind'?undefined:await bind();
+    const act=operation=>post('business/memory/action',{ref,operation});
+    async function chat(id,text,history,withRef=true){
+      const turnId=randomUUID();append(id,'user',text,turnId);
+      const answer=await post('b2/language/private-chat',{turnId,attemptId:randomUUID(),stream:false,
+        input:{persona:{name:'A'},current:{id:turnId,text},history,memories:[mark]},memory:withRef?{...ref,message:id}:undefined,context:{}});
+      assert.equal(answer.statusCode,200);
+      return {turnId,reply:answer.json().reply.bubbles[0]};
+    }
+    const c=await chat('C',retyped?mark:'Tell me more',[{id:'prior-0',role:'user',text:'ordinary'},
+      {role:'assistant',text:mark},{id:'prior-2',role:'assistant',text:mark}],!omit);
+    append('D','char',c.reply,c.turnId);
+    if(!ref)ref=await bind();
+    const view=(await act({action:'view'})).json();
+    assert.equal((await act({action:'save',message:b.id})).statusCode,403);
+    assert.equal((await act({action:'settings',value:{...view.settings,organize:true,write:true,review:false}})).statusCode,200);
+    const result=await act({action:'run'});assert.equal(result.statusCode,200);
+    const found=await act({action:'search',query:mark});assert.equal(found.statusCode,200);
+    const next=await chat('E','Echo',[]);
+    const log=repo.db.prepare('SELECT injected FROM memory_recall_logs WHERE turn=?').get(next.turnId);
+    assert.ok(log);
+    if(!omit)assert.match(requests[0],/ordinary/);
+    assert.equal(c.reply.includes(mark),retyped);
+    assert.deepEqual(batch.map(m=>m.id).sort(),['A','C','D']);
+    assert.equal(requests[0].includes(mark),retyped);
+    assert.equal(batch.some(m=>m.text.includes(mark)),retyped);
+    assert.equal(result.json().items.some(m=>m.text.includes(mark)),retyped);
+    assert.equal(found.json().items.some(m=>m.text.includes(mark)),retyped);
+    if(!retyped){
+      assert.ok(!log.injected.includes(mark));assert.ok(!requests[1].includes(mark));
+      // An independent, ordinary assistant message with identical text remains eligible.
+      append('ordinary-copy','char',mark);
+      await chat('follow','Continue',[{role:'assistant',text:mark},{role:'assistant',text:mark}]);
+      assert.equal(requests[2].split(mark).length-1,1);
+      if(omit){
+        assert.equal((await act({action:'settings',value:{...view.settings,read:false,organize:false,write:false}})).statusCode,200);
+        await chat('plain','Current input only',[],false);
+        assert.match(requests[3],/Current input only/);
+        assert.ok(!requests[3].includes(mark));
+        await chat('off','Reading disabled',[{role:'assistant',text:mark}],false);
+        assert.match(requests[4],/Reading disabled/);
+        assert.ok(!requests[4].includes(mark));
+        await chat('explicit','Retyped '+mark,[],false);
+        assert.match(requests[5],/Retyped /);
+        assert.equal(requests[5].split(mark).length-1,1);
+      }
+    }
+  });
+}

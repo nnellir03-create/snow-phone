@@ -130,7 +130,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
     const reference=name==='private-chat'?body.memory:undefined;
     const memoryRole=memory&&reference?memory.prepare(owner,reference,body.turnId,body.input):undefined;
-    if(memory&&name==='private-chat'&&!reference)body.input.memories=[];
+    if(memory&&name==='private-chat'&&!reference){
+      // Without a turn binding, neither role ownership nor event provenance can
+      // be verified. Keep the current input, never infer a role from the session.
+      body.input.history=[];
+      body.input.memories=[];
+    }
     const validateMemory=()=>{
       if(memory&&reference){
         memory.current(owner,reference);

@@ -69,13 +69,28 @@ export class MemoryService{
     for(const [field,value] of Object.entries(projection)){
       if(input.persona?.[field]!==undefined&&input.persona[field]!==value)return fail(403,'memory_profile_mismatch');
     }
-    const history=db.prepare(`SELECT author,json_extract(payload,'$.text') text,json_extract(payload,'$.remembered') remembered,created_at FROM messages
+    const history=db.prepare(`SELECT author,json_extract(payload,'$.text') text,json_extract(payload,'$.remembered') remembered,created_at,${this.writer.eventSourceSql()} AS event_source FROM messages
       WHERE role_id=? AND source_ordinal IS NULL AND author IN ('user','assistant','char') AND ordinal<? AND deleted=0 AND replaced_by_attempt IS NULL
-      UNION ALL SELECT t.author,json_extract(t.payload,'$.text'),json_extract(t.payload,'$.remembered'),t.created_at
+      UNION ALL SELECT t.author,json_extract(t.payload,'$.text'),json_extract(t.payload,'$.remembered'),t.created_at,0
       FROM call_turns t JOIN call_sessions c ON c.id=t.call_id WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.author IN ('user','assistant','char') ORDER BY created_at DESC`).all(role,source.ordinal,role);
-    const allowed=new Set(history.map(m=>JSON.stringify([m.author==='user'?'user':'assistant',m.text])));
-    if(input.history.some(m=>!allowed.has(JSON.stringify([m.role,m.text]))))return fail(403,'memory_history_mismatch');
-    const saved=new Set(history.filter(m=>m.remembered).map(m=>m.text));
+    // Browser history ids are positional. Authorize by persisted source first;
+    // an event cannot supply a history slot, even if the client repeats it.
+    const allowed=new Map<string,number>(),events=new Set<string>(),saved=new Set<unknown>();
+    for(const row of history){
+      const key=JSON.stringify([row.author==='user'?'user':'assistant',row.text]);
+      if(row.event_source){events.add(key);continue}
+      allowed.set(key,(allowed.get(key)??0)+1);
+      if(row.remembered)saved.add(row.text);
+    }
+    input.history=input.history.filter(item=>{
+      const key=JSON.stringify([item.role,item.text]);
+      if(!allowed.has(key)&&!events.has(key))return fail(403,'memory_history_mismatch');
+      if(!events.has(key))return true;
+      const remaining=allowed.get(key)??0;
+      if(!remaining)return false;
+      allowed.set(key,remaining-1);
+      return true;
+    });
     input.memories=this.writer.permissions(role).read?input.memories?.filter(text=>saved.has(text)):[];
     return role;
   }

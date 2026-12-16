@@ -58,8 +58,17 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
   return createB2({...options,core:{tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
-    const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-      new MemoryExtractor(options.repository,options.transport))):undefined;
+    // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
+    // so each constructor still checks its own proof against the same pre-boot head.
+    // Register hooks and invoke host callbacks only after the transaction commits.
+    const initialize=()=>({
+      memory:memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
+        new MemoryExtractor(options.repository,options.transport))):undefined,
+      wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake):undefined,
+      dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
+    });
+    const {memory,wakeWorker,dailyWorker}=authority&&(wake||daily)
+      ?authority.repo.transaction(initialize):initialize();
     if(authority){
       if(businessProfiles!==authority.repo)throw Error('Inconsistent business generation');
       app.addHook('onRequest',async req=>{
@@ -68,17 +77,15 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
           return fail(409,'business_generation_conflict');
         if(/(?:\/|-)import$/.test(req.routeOptions.url??''))throw Error('Active generation is sealed');
       });
-      if(wake){
-        const worker=new CharacterWake(authority.repo,options.repository,options.transport!,wake);
-        worker.register(app);
+      if(wakeWorker){
+        wakeWorker.register(app);
         app.addHook('preHandler',async req=>{
           if(req.routeOptions.url==='/api/v1/b2/language/:scene'&&(req.params as {scene:string}).scene==='habit-wake-up')
             return fail(409,'wake_managed');
         });
       }
-      if(daily){
-        const worker=new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memory));
-        worker.register(app,access);
+      if(dailyWorker){
+        dailyWorker.register(app,access);
         app.addHook('preHandler',async req=>{
           if(req.routeOptions.url==='/api/v1/b2/language/:scene'){
             const {scene}=req.params as {scene:string};
