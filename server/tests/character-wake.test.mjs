@@ -1,3 +1,5 @@
+import {wakeSeal} from '../dist/business/wake-budget.js';
+const fixtureBudget=repo=>({seal:wakeSeal(repo.db),enabled:true,legacyFixture:true,tariff:'mock-v1'});
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -81,7 +83,7 @@ async function setup(t,custom={}){
     const id=repository.save({base,key:'mock-only',label:'Mock',model:'mock',protocol:clock.protocol??'openai-compatible',
       parameters:{temperature:0}},1);
     if(!extra.unconfigured)repository.activate(id,2);
-    const wake={verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
+    const wake={protection:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
       desktop:()=>clock.desktop,now:()=>clock.ms,activity:()=>clock.lease,attach:w=>{worker=w},...custom,...extra};
     app=createCore({authority,port,repository,bootstrap:(clock.bootstrap=randomUUID()),wake,transport:(_url,request)=>{
       assert.equal(repo.db.isTransaction,false);
@@ -253,7 +255,7 @@ test('earlier backup pauses without final proof and replay never resends',async 
   const models=configured();
   const probe=async repo=>{
     const worker=new CharacterWake(repo,models,async()=>{a.seen.push('unexpected');throw Error('unexpected')},
-      {verifiedHead:tip,drained:true,zone:'UTC',grant:()=> 'v1',desktop:()=> 'a',now:()=>now+minute*2});
+      {protection:fixtureBudget(repo),verifiedHead:tip,drained:true,zone:'UTC',grant:()=> 'v1',desktop:()=> 'a',now:()=>now+minute*2});
     await worker.tick();
   };
   try{await probe(before.repo)}finally{before.repo.close()}
@@ -289,7 +291,7 @@ test('separate active connections race on a single persistent slot',async t=>{
   const models=configured();
   try{
     const b=new CharacterWake(second.repo,models,(_url,req)=>fetch(a.clock.url,{method:'POST',body:req.body}),
-      {drained:true,verifiedHead:second.repo.watermark(),now:()=>a.clock.ms,grant:()=> 'v1',zone:'UTC',desktop:()=> 'a'});
+      {protection:fixtureBudget(second.repo),drained:true,verifiedHead:second.repo.watermark(),now:()=>a.clock.ms,grant:()=> 'v1',zone:'UTC',desktop:()=> 'a'});
     a.clock.ms+=minute;
     await Promise.all([a.tick(),b.tick()]);
     assert.deepEqual(a.stats(),[1,1,['saved'],0]);
@@ -302,7 +304,8 @@ test('read-only and global freeze prevent dispatch and a write failure rolls bac
   try{await a.tick(minute);assert.deepEqual(a.stats(),[0,0,[],1])}finally{a.repo.db.exec('PRAGMA query_only=OFF')}
   a.repo.db.exec("CREATE TEMP TRIGGER stop_message BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'mock'); END");
   await a.tick();
-  assert.deepEqual(a.stats(),[1,0,['discarded'],1]);
+  assert.deepEqual(a.stats(),[1,0,['failed'],1]);
+  assert.equal(a.repo.db.prepare('SELECT failures FROM wake_guard').get().failures,1);
   a.repo.db.exec('DROP TRIGGER stop_message');a.user();await writeFile(join(a.live,'switch.pending'),'{}');
   await assert.rejects(a.tick(minute),/business_generation_inactive/);
   assert.equal(a.seen.length,1);

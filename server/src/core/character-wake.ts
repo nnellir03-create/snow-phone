@@ -1,3 +1,5 @@
+import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
+import type {Usage} from '../contracts.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
@@ -5,11 +7,12 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import {hosts,settings,readControl,saveControl,confirmed,pending,type WakeHost} from '../business/wake-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {callModel,target,DirectFailure} from '../b1/client.ts';
-import {abortable,type Transport} from '../upstream.ts';
+import {abortable,readBody,type Transport} from '../upstream.ts';
 import {wakePromptV1} from '../prompts.ts';
 import {calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
+  protection?:Protection;
   zone:string;drained:boolean;verifiedHead?:ReturnType<ProfileRepository['watermark']>;
   // Grant changes on every disable/re-enable, ownership transfer and role replacement.
   grant:(role:string)=>string|undefined;
@@ -27,6 +30,7 @@ const plain=(v:unknown)=>typeof v==='string'?v:undefined;
 export class CharacterWake{
   private db;
   private verified=false;
+  private budget?:WakeBudget;
   private stop=new AbortController();
   private running?:Promise<void>;
   constructor(private repo:ProfileRepository,private models:ConfigRepository,private transport:Transport,private host:WakeOptions){
@@ -35,13 +39,17 @@ export class CharacterWake{
       tip.sequence===proof.sequence&&tip.digest===proof.digest);
     this.db=repo.enableWake();
     hosts.set(this.db,host);
-    if(this.verified)repo.transaction(()=>this.db.exec("UPDATE wake_runs SET state='unknown' WHERE state='sent'"));
+    if(this.verified&&host.protection)this.budget=new WakeBudget(repo,this.db,host.protection);
   }
+  setEnabled(enabled:boolean){this.budget?.switch(enabled)}
+  resume(){this.budget?.resume()}
 
   private select(role:string,prior?:{s:ReturnType<typeof readControl>}){
     const host=this.host,now=host.now(),s=readControl(this.db,role),prefs=settings(this.db);
     if(!this.verified||this.stop.signal.aborted||!prefs.enabled||!Number.isSafeInteger(now)||now<s.high||
       !prior&&now<s.cool||!host.zone||!/^[a-z]/i.test(host.zone))return;
+    const epoch=this.budget?.epoch(now,host.zone,role,!!prior);
+    if(epoch===undefined)return;
     const today=calendar(host.zone)(now).schedule;
     const row=this.repo.get('char',role),grant=host.grant(role);
     if(!row||!grant||typeof grant!=='string')return;
@@ -78,7 +86,7 @@ export class CharacterWake{
     while(history.length&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
     const content=JSON.stringify(data);
     if(Buffer.byteLength(content)>16384||!habit&&!history.length)return;
-    const fingerprint=digest([role,grant,host.zone,prefs.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    const fingerprint=digest([epoch,role,grant,host.zone,prefs.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
     return {candidate,habit,content,fingerprint,s,now,interval:prefs.interval};
   }
 
@@ -89,16 +97,19 @@ export class CharacterWake{
     const token=candidate.token,id='wake-'+digest([role,token]);
     const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
     let sent=false,output:string;
-    const finish=(state:string)=>this.db.prepare("UPDATE wake_runs SET state=? WHERE role=? AND token=? AND state='sent'")
-      .run(state,role,token);
+    let usage:Usage|undefined,validTotal=true;
+    const finish=(state:string)=>{
+      if(this.db.prepare("UPDATE wake_runs SET state=? WHERE role=? AND token=? AND state='sent'")
+          .run(state,role,token).changes)this.budget!.finish(token,state,usage);
+    };
     try{
       const snap=this.models.snapshot(),p=snap.parameters;
       output=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),
-        model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,transport:this.transport,strictSingle:true,
+        model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
         messages:[{role:'system',content:wakePromptV1},{role:'user',content}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-        onHeaders(){},onProgress(){},onDispatch:()=>{
+        onHeaders(){},onProgress(){},transport:async(url,request)=>{
           if(this.db.isTransaction)throw Error('Nested wake dispatch');
           this.repo.transaction(()=>{
             const cur=this.select(role);
@@ -106,12 +117,20 @@ export class CharacterWake{
             const {s,now,interval}=cur;
             this.db.prepare("INSERT INTO wake_runs VALUES(?,?,'sent',?,?,?)")
               .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':'idle',idle:s.idle?.token,items:habit?.items}));
+            this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);
             s.high=now;s.cool=now+interval;
             delete s.idle;
             if(habit)delete s.habit;
             saveControl(this.db,role,s);
           });
           sent=true;
+          const response=await this.transport(url,request);
+          if(!response.ok||!response.body||snap.protocol==='openai-compatible')return response;
+          // Inspect the original non-streaming envelope under the same limit as callModel.
+          // Forward the exact bytes without a second upstream request.
+          const bytes=await readBody(response,256*1024,signal);
+          validTotal=nativeTotalValid(snap.protocol,bytes);
+          return new Response(Uint8Array.from(bytes),{status:response.status,headers:response.headers});
         }}),signal);
     }catch(error){
       this.repo.transaction(()=>{
@@ -128,17 +147,22 @@ export class CharacterWake{
     try{
       this.repo.transaction(()=>{
         if(!this.db.prepare("SELECT 1 FROM wake_runs WHERE role=? AND token=? AND state='sent'").get(role,token))return;
+        const now=this.host.now();
+        if(signal.aborted||!this.budget?.observe(now,this.host.zone)||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
         let result;
         try{result=decision.parse(JSON.parse(output))}catch{finish('failed');return}
         if(result.decision==='skip'){finish('skip');return}
-        const now=this.host.now();
-        if(signal.aborted||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
         const message={id,role,author:'char',kind:habit?'habitCheckin':'proactive',text:result.text,createdAt:now};
         if(habit)this.repo.life.mutate(randomUUID(),[],{role,id,message,consumed:habit.items});
         else this.repo.conversations.appendLinkedMessage(role,id,message);
         finish('saved');
       });
-    }catch{this.repo.transaction(()=>finish('discarded'))}
+    }catch{
+      // The message transaction rolled back. Retain the full reservation and
+      // count the storage failure, unlike an explicit policy discard.
+      usage=undefined;
+      this.repo.transaction(()=>finish('failed'));
+    }
   }
 
   private expire(role:string){
@@ -159,6 +183,7 @@ export class CharacterWake{
     this.running=Promise.resolve().then(async()=>{
       if(!this.verified||this.stop.signal.aborted)return;
       this.repo.assertActive();
+      if(!this.budget?.observe(this.host.now(),this.host.zone))return;
       for(const row of this.db.prepare("SELECT role FROM wake_control ORDER BY role").all()){
         if(this.stop.signal.aborted)return;
         this.repo.assertActive();
