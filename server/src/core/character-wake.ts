@@ -1,3 +1,4 @@
+import {WakeEvents,type EventHost} from '../business/wake-events.ts';
 import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
 import type {Usage} from '../contracts.ts';
 import {createHash,randomUUID} from 'node:crypto';
@@ -12,6 +13,7 @@ import {wakePromptV1} from '../prompts.ts';
 import {calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
+  events?:EventHost;
   protection?:Protection;
   zone:string;drained:boolean;verifiedHead?:ReturnType<ProfileRepository['watermark']>;
   // Grant changes on every disable/re-enable, ownership transfer and role replacement.
@@ -30,6 +32,7 @@ const plain=(v:unknown)=>typeof v==='string'?v:undefined;
 export class CharacterWake{
   private db;
   private verified=false;
+  private events?:WakeEvents;
   private budget?:WakeBudget;
   private stop=new AbortController();
   private running?:Promise<void>;
@@ -40,11 +43,19 @@ export class CharacterWake{
     this.db=repo.enableWake();
     hosts.set(this.db,host);
     if(this.verified&&host.protection)this.budget=new WakeBudget(repo,this.db,host.protection);
+    if(this.budget&&host.events&&!host.protection?.legacyFixture)
+      this.events=new WakeEvents(repo,this.db,host.events,r=>host.grant(r));
+  }
+  receive(cap:symbol,raw:string){
+    const now=this.host.now();
+    if(!this.host.events?.adapters.has(cap))return 'denied';
+    if(!this.events||this.stop.signal.aborted||this.db.isTransaction||!this.budget?.observe(now,this.host.zone))return 'paused';
+    return this.events.accept(cap,raw,now);
   }
   setEnabled(enabled:boolean){this.budget?.switch(enabled)}
   resume(){this.budget?.resume()}
 
-  private select(role:string,prior?:{s:ReturnType<typeof readControl>}){
+  private select(role:string,prior?:{event?:{token:string};s:ReturnType<typeof readControl>}){
     const host=this.host,now=host.now(),s=readControl(this.db,role),prefs=settings(this.db);
     if(!this.verified||this.stop.signal.aborted||!prefs.enabled||!Number.isSafeInteger(now)||now<s.high||
       !prior&&now<s.cool||!host.zone||!/^[a-z]/i.test(host.zone))return;
@@ -62,13 +73,15 @@ export class CharacterWake{
     }
     const h=s.habit;
     const habit=h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
-    const candidate=habit??s.idle;
+    const event=habit||prior&&!prior.event?undefined:this.events?.pick(role,now,prior?.event?.token);
+    if(this.events?.blocked(role)||prior?.event&&!event)return;
+    const candidate=habit??event??s.idle;
     if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
     if(habit){
       const queue=pending(this.db,role);
       if(!habit.items.every(i=>queue.updates?.[i.day]?.[i.field]===i.value&&confirmed(this.db,i.day,i.field,i.value)))return;
-    }else if(!s.idle||!this.db.prepare("SELECT 1 FROM messages WHERE id=? AND role_id=? AND author='user' AND deleted=0 AND NOT COALESCE(json_extract(payload,'$.revoked'),0)")
-      .get(s.idle.id,role))return;
+    }else if(!event&&(!s.idle||!this.db.prepare("SELECT 1 FROM messages WHERE id=? AND role_id=? AND author='user' AND deleted=0 AND NOT COALESCE(json_extract(payload,'$.revoked'),0)")
+      .get(s.idle.id,role)))return;
     const p=JSON.parse(row.payload);
     const history=[];
     const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
@@ -79,28 +92,31 @@ export class CharacterWake{
       history.push({author:m.author,text:m.text});
       if(history.length===8)break;
     }
-    if(!habit&&!history.length)return;
+    if(!habit&&!event&&!history.length)return;
     const data={character:{name:plain(p.name),personality:plain(p.personality),background:plain(p.bs),
       relationship:plain(p.relation),prompt:plain(p.prompt)},today,responseLanguage:plain(prefs.language),
-      trigger:habit?'habit':'idle',records:habit?.items,history:history.reverse()};
+      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history:history.reverse()};
     while(history.length&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
     const content=JSON.stringify(data);
-    if(Buffer.byteLength(content)>16384||!habit&&!history.length)return;
-    const fingerprint=digest([epoch,role,grant,host.zone,prefs.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
-    return {candidate,habit,content,fingerprint,s,now,interval:prefs.interval};
+    if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
+    const fingerprint=digest([epoch,role,grant,host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    return {candidate,event,habit,content,fingerprint,s,now,interval:prefs.interval};
   }
 
   private async run(role:string){
     const before=this.select(role);
     if(!before)return;
-    const {candidate,habit,content,fingerprint}=before;
+    const {candidate,event,habit,content,fingerprint}=before;
     const token=candidate.token,id='wake-'+digest([role,token]);
     const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
     let sent=false,output:string;
     let usage:Usage|undefined,validTotal=true;
     const finish=(state:string)=>{
       if(this.db.prepare("UPDATE wake_runs SET state=? WHERE role=? AND token=? AND state='sent'")
-          .run(state,role,token).changes)this.budget!.finish(token,state,usage);
+          .run(state,role,token).changes){
+        if(event)this.events!.finish(token,state);
+        this.budget!.finish(token,state,usage);
+      }
     };
     try{
       const snap=this.models.snapshot(),p=snap.parameters;
@@ -116,7 +132,8 @@ export class CharacterWake{
             if(!cur||cur.fingerprint!==fingerprint||signal.aborted)throw Error('Inactive wake');
             const {s,now,interval}=cur;
             this.db.prepare("INSERT INTO wake_runs VALUES(?,?,'sent',?,?,?)")
-              .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':'idle',idle:s.idle?.token,items:habit?.items}));
+              .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':event?'event':'idle',idle:s.idle?.token,items:habit?.items}));
+            if(event)this.events!.occupy(token);
             this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);
             s.high=now;s.cool=now+interval;
             delete s.idle;
@@ -135,6 +152,7 @@ export class CharacterWake{
     }catch(error){
       this.repo.transaction(()=>{
         if(sent){finish(error instanceof DirectFailure?'failed':'unknown');return}
+        if(event)return;
         const cur=this.select(role);
         if(cur?.fingerprint!==fingerprint)return;
         cur.candidate.tries++;
@@ -184,9 +202,23 @@ export class CharacterWake{
       if(!this.verified||this.stop.signal.aborted)return;
       this.repo.assertActive();
       if(!this.budget?.observe(this.host.now(),this.host.zone))return;
-      for(const row of this.db.prepare("SELECT role FROM wake_control ORDER BY role").all()){
+      const now=this.host.now();
+      this.events?.sweep(now);
+      const rows=this.db.prepare("SELECT role FROM wake_control ORDER BY role").all();
+      if(this.events){
+        const priority=(role:string)=>{
+          const habit=readControl(this.db,role).habit;
+          if(habit&&habit.due<=now&&habit.until>now&&this.events!.desktopPriority(role,()=>this.host.desktop()))return 0;
+          return this.events!.pick(role,now)?.until??Infinity;
+        };
+        // Evaluate permissions once per role here, never inside the sort comparator.
+        const ranks=new Map(rows.map(row=>[row.role,priority(String(row.role))]));
+        rows.sort((a,b)=>ranks.get(a.role)!-ranks.get(b.role)!);
+      }
+      for(const row of rows){
         if(this.stop.signal.aborted)return;
         this.repo.assertActive();
+        if(this.events?.blocked(String(row.role)))continue;
         try{this.expire(String(row.role));await this.run(String(row.role))}catch{this.repo.assertActive()}
       }
     }).finally(()=>{this.running=undefined});

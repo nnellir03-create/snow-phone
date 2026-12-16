@@ -83,7 +83,7 @@ async function setup(t,custom={}){
     const id=repository.save({base,key:'mock-only',label:'Mock',model:'mock',protocol:clock.protocol??'openai-compatible',
       parameters:{temperature:0}},1);
     if(!extra.unconfigured)repository.activate(id,2);
-    const wake={protection:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
+    const wake={protection:custom.events?{...fixtureBudget(repo),legacyFixture:false}:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
       desktop:()=>clock.desktop,now:()=>clock.ms,activity:()=>clock.lease,attach:w=>{worker=w},...custom,...extra};
     app=createCore({authority,port,repository,bootstrap:(clock.bootstrap=randomUUID()),wake,transport:(_url,request)=>{
       assert.equal(repo.db.isTransaction,false);
@@ -107,7 +107,7 @@ async function setup(t,custom={}){
   const runs=()=>repo.db.prepare('SELECT * FROM wake_runs ORDER BY attempted').all();
   const stats=()=>[seen.length,repo.db.prepare("SELECT COUNT(*) n FROM messages WHERE author='char'").get().n,
     runs().map(r=>r.state),Object.keys(pending(repo.db,'a').updates??{}).length];
-  return {clock,seen,root,live,start,habit,user,runs,stats,port,get authority(){return authority},get app(){return app},
+  return {get worker(){return worker},clock,seen,root,live,start,habit,user,runs,stats,port,get authority(){return authority},get app(){return app},
     get repo(){return repo},tick:(ms=0)=>{clock.ms+=ms;return worker.tick()}};
 }
 
@@ -462,4 +462,27 @@ test('P2 page split life commands arm only fields actually changed in this trans
   assert.equal(a.seen.length,2);
   assert.deepEqual(JSON.parse(a.seen[1].messages.at(-1).content).records,[{day,field:'mealsLogged',value:2}]);
   assert.deepEqual(pending(a.repo.db,'a').updates,{[day]:{waterCups:2}});
+});
+
+test('synthetic event runs after Chromium closes and original page reloads one private message',async t=>{
+  const cap=Symbol();
+  const a=await setup(t,{events:{adapters:new Map([[cap,'alpha']]),binding:()=>({
+    scope:'test',object:'one',roles:['a'],sourceEpoch:'v1',typeEpoch:'v1',version:1})}});
+  const origin=await a.app.listen({host:'127.0.0.1',port:a.port});
+  let browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const first=await openPage(browser,origin);
+  assert.equal(await first.evaluate(()=>globalThis.SnowPhoneModelClient.wakeManaged),true);
+  await browser.close();
+  assert.equal(browser.isConnected(),false);
+  assert.equal(a.worker.receive(cap,JSON.stringify({id:'alpha-test',type:'pulse',at:now})),'waiting');
+  await a.tick();
+  assert.equal(a.repo.db.prepare('SELECT charged FROM wake_cost').get().charged,34816);
+  const end=Date.now()+70000;
+  while(!a.stats()[1]&&Date.now()<end)await delay(250);
+  assert.deepEqual(a.stats(),[1,1,['saved'],0]);
+  browser=await chromium.launch();
+  const page=await openPage(browser,origin);
+  await page.evaluate(()=>globalThis.wakeFixture.go('chat','a'));
+  assert.deepEqual(await page.evaluate(()=>globalThis.wakeFixture.state.messages.filter(m=>m.author==='char').map(m=>[m.role,m.text])),[['a','你好']]);
 });

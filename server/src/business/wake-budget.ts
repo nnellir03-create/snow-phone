@@ -19,7 +19,7 @@ export type Protection={
 };
 export function wakeSeal(db:DatabaseSync){
   const hash=createHash('sha256');
-  for(const [table,key] of [['wake_guard','id'],['wake_cost','token'],['wake_runs','role,token'],['wake_control','role']] as const){
+  for(const [table,key] of [['wake_guard','id'],['wake_cost','token'],['wake_runs','role,token'],['wake_control','role'],['wake_events','id'],['wake_states','object'],['wake_receipts','id']] as const){
     hash.update(table);
     if(db.prepare('SELECT 1 FROM sqlite_schema WHERE type=\'table\' AND name=?').get(table))
       for(const row of db.prepare('SELECT * FROM '+table+' ORDER BY '+key).iterate())hash.update(JSON.stringify(row));
