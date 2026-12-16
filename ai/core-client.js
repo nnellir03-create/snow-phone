@@ -361,6 +361,9 @@
 
   globalThis.SnowPhoneModelClient = {
     reconcile,
+    async refreshDaily(zone,signal){
+      return (await request('/character-daily',{method:'POST',body:{zone},signal,base:'/api/v1/business'})).json();
+    },
     async memoryRequest(path,body,signal){
       const response=await request('/memory/'+path,{method:'POST',base:'/api/v1/business',body,signal});
       return response.json();

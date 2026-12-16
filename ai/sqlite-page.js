@@ -307,6 +307,46 @@
         }
       },
       isHistoryOnly:(role,id)=>view.historyOnly.has(JSON.stringify([role,id])),
+      async dailyRefresh(expected,state,canApply){
+        requireVersion(expected);
+        const next=await head();
+        if(same(next,stamp))return expected;
+        if(unconfirmed||next.generation!==generation)conflict();
+        const updated=await load(client);
+        if(!same(next,await head())||!canApply())conflict();
+        requireVersion(expected);
+        // Only adopt authoritative daily fields. Leave unrelated concurrent changes to normal conflict handling.
+        const managed=client.dailyManaged;
+        const fields=managed.map(k=>k==='diary'?'diaries':'schedule');
+        const projection=data=>({...data,roles:data.roles.map(role=>{
+          const daily={...role.chatDaily};
+          for(const field of fields)delete daily[field];
+          return {...role,chatDaily:daily};
+        })});
+        if(!same(projection(view.data),projection(updated.data)))conflict();
+        const raw=JSON.parse(current.raw);
+        const changes=[];
+        for(const role of updated.data.roles){
+          const previous=view.data.roles.find(r=>r.id===role.id);
+          const actual=state.roles.find(r=>r.id===role.id);
+          const saved=raw.roles.find(r=>r.id===role.id);
+          if(!actual||!saved||!previous)conflict();
+          for(const field of fields){
+            const value=role.chatDaily?.[field];
+            if(same(previous.chatDaily?.[field],value))continue;
+            if(!same(actual.chatDaily?.[field],saved.chatDaily?.[field]))conflict();
+            changes.push({actual,saved,field,value});
+          }
+        }
+        for(const {actual,saved,field,value} of changes){
+          (saved.chatDaily??={})[field]=value;
+          (actual.chatDaily??={})[field]=structuredClone(value);
+        }
+        current={generation,raw:JSON.stringify(raw)};
+        view=updated;
+        stamp=next;
+        return current;
+      },
       readVersion:()=>current,readState:()=>JSON.parse(current.raw),requireVersion,
       withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
       removeOldLocationPassword(){},

@@ -1,3 +1,4 @@
+import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
 import {memoryTables,memorySchema} from '../memory/schema.ts';
@@ -102,6 +103,15 @@ export class ProfileRepository {
     if(!this.db.isTransaction)throw Error('Page transaction required');
     this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run('page:'+id,digest,JSON.stringify({sequence}));
   }
+  dailyManaged(kind?:string){
+    return Boolean(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='daily_control'").get()&&
+      (kind===undefined||this.db.prepare('SELECT 1 FROM daily_control WHERE kind=?').get(kind)));
+  }
+  enableDaily(){
+    this.transaction(()=>this.db.exec(dailySchema));
+    this.recovery?.watch();
+    return this.db;
+  }
   enableBackground(){
     this.transaction(()=>this.db.exec(backgroundSchema));
     this.recovery?.watch();
@@ -121,7 +131,7 @@ export class ProfileRepository {
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
       const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
+      if(changes.some(change=>!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }

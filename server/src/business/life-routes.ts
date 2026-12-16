@@ -35,6 +35,6 @@ export function registerLifeRoutes(app:FastifyInstance,access:LocalAccess,profil
   app.put(prefix+'/character-life',{bodyLimit:8*1024*1024},req=>{
     access.authorize(req);
     const {operationId,changes,habitReport}=parse(mutation,req.body);
-    return repo.mutate(operationId,changes,habitReport);
+    return repo.fromPage(operationId,changes,habitReport);
   });
 }

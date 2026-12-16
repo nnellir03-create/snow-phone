@@ -1,3 +1,4 @@
+import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {memorySchema,memoryTables} from '../memory/schema.ts';
 import {createHash} from 'node:crypto';
@@ -152,6 +153,10 @@ export async function replayFrozen(target:string,history:string,media:string,exp
       db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
       try{
         equal(head(db,'main'),current);
+        if(changes.some(change=>dailyTables.includes(change.entity)&&!tables.has(change.entity))){
+          db.exec(dailySchema);
+          tables=schema(db);
+        }
         if(!tables.has('background_jobs')&&changes.some(change=>change.entity==='background_jobs')){
           db.exec(backgroundSchema);
           tables=schema(db);

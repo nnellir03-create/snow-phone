@@ -81,7 +81,10 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       for(const item of batch.changes){
         const id=item.body.operationId;
         switch(item.type){
-          case 'archive':library.appendArchive(id,item.body.value);break;
+          case 'archive':
+            if(typeof item.body.value.feature==='string'&&item.body.value.feature.startsWith('character-')&&
+              repo.dailyManaged(item.body.value.feature.slice(10)))return fail(409,'daily_managed');
+            library.appendArchive(id,item.body.value);break;
           case 'book':library.createBook(id,item.body.id,item.body.book,books.get(id)!);break;
           case 'profile':{
             const body=item.body;
@@ -98,7 +101,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
             repo.conversations.saveCall(role,id,item.body.id,profile,turns,endMessage);
             break;
           }
-          case 'life':repo.life.mutate(id,item.body.changes,item.body.habitReport);break;
+          case 'life':repo.life.fromPage(id,item.body.changes,item.body.habitReport);break;
           case 'moment':repo.social.saveMoment(id,item.body);break;
           case 'forum':repo.social.saveForum(id,item.body);break;
           case 'interaction':repo.social.saveRecord(id,item.body);break;

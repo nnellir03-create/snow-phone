@@ -80,6 +80,19 @@ export class LifeRepository{
     }finally{this.db.exec('ROLLBACK');}
   }
 
+  fromPage(operationId:string,changes:LifeChange[],report?:HabitReport){
+    return this.write(()=>{
+      if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='daily_control'").get()){
+        for(const {domain,id} of changes){
+          const kind=domain==='daily-attempt'?id.split('|').at(-2):domain;
+          if(kind&&this.db.prepare('SELECT 1 FROM daily_control WHERE kind=?').get(kind))
+            return fail(409,'daily_managed');
+        }
+      }
+      return this.mutate(operationId,changes,report);
+    });
+  }
+
   mutate(operationId:string,changes:LifeChange[],report?:HabitReport){
     const digest=createHash('sha256').update(JSON.stringify(canonical({kind:'character-life',changes,report}))).digest('hex');
     return this.write(()=>{

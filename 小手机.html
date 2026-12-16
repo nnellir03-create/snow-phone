@@ -3557,6 +3557,30 @@ function openCharacterDiary(day){
 const dailyCharacterRuns=new Set(),dailyCharacterFailures=new Set();
 async function refreshCharacterDaily(now=new Date()){
   if(!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.SnowPhoneModelClient)return;
+  const client=globalThis.SnowPhoneModelClient;
+  const managed=client.dailyManaged||[];
+  if(managed.length){
+    try{
+      await client.refreshDaily(Intl.DateTimeFormat().resolvedOptions().timeZone||'',AbortSignal.timeout(75000));
+      const safe=()=>!pendingStateSave&&!outstandingSaves;
+      if(safe())await legacyStore.withSaveLock(async()=>{
+        const prior=saveVersion;
+        saveVersion=await legacyStore.dailyRefresh(prior,state,safe);
+        if(prior===saveVersion||page!=='chat'||chatJobs.has(roleId))return;
+        const panel=view.querySelector('#chatInsights');
+        if(panel){
+          const hidden=panel.hidden;
+          panel.outerHTML=chatInsights();
+          view.querySelector('#chatInsights').hidden=hidden;
+        }
+        const staged=view.querySelector('#thread .chat-staged');
+        for(const entry of role()?.chatDaily?.diaries||[]){
+          if(/^\d{4}-\d{2}-\d{2}$/.test(entry.day)&&!view.querySelector('[data-open-character-diary="'+entry.day+'"]'))
+            staged?.insertAdjacentHTML('beforebegin','<button type="button" class="chat-diary-notice" data-open-character-diary="'+entry.day+'">对方更新了日记</button>');
+        }
+      });
+    }catch{/* Managed generation never falls back to a stale tab. */}
+  }
   const today=localDay(now),diaryDate=new Date(now);
   if(now.getHours()<20)diaryDate.setDate(diaryDate.getDate()-1);
   const diaryDay=localDay(diaryDate);
@@ -3584,6 +3608,7 @@ async function recordDailyFailure(attemptKey,error){
   await save();
 }
 async function updateCharacterDaily(char,kind,day,history){
+  if(globalThis.SnowPhoneModelClient?.dailyManaged?.includes(kind))return;
   const key=JSON.stringify([char.id,kind,day]);
   const attemptKey=char.id+'|'+kind+'|'+day;
   const attempts=Number(state.settings.dailyGenAttempts?.[attemptKey]?.attempts)||0;
