@@ -1,3 +1,4 @@
+import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
 import {memoryTables,memorySchema} from '../memory/schema.ts';
 import {RecoveryLog} from './recovery.ts';
@@ -92,6 +93,11 @@ export class ProfileRepository {
     if(!this.db.isTransaction)throw Error('Page transaction required');
     this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run('page:'+id,digest,JSON.stringify({sequence}));
   }
+  enableBackground(){
+    this.transaction(()=>this.db.exec(backgroundSchema));
+    this.recovery?.watch();
+    return this.db;
+  }
   enableMemory(){
     this.transaction(()=>this.db.exec(memorySchema));
     this.recovery?.watch(true);
@@ -103,10 +109,10 @@ export class ProfileRepository {
   pageHead(){
     const head=this.watermark();
     if(!head)return;
-    // Only memory-only transactions can be invisible to the page snapshot.
+    // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
       const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>!memoryTables.includes(change.entity))){
+      if(changes.some(change=>change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }

@@ -1,3 +1,4 @@
+import {BackgroundQueue,registerBackground,type BackgroundDispatch} from './background.ts';
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
@@ -25,7 +26,8 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  backgroundDispatch?:BackgroundDispatch;
   memoryConfig?:RuntimeConfig;
   authority?:Awaited<ReturnType<typeof openAuthority>>;
   businessProfiles?:ProfileRepository;
@@ -33,6 +35,7 @@ export function createCore({memoryConfig,tailnet,timeouts,voiceTimeout,imageTime
   syntheticSocial?:boolean;
   tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
+  if(backgroundDispatch&&!authority)throw Error('Background jobs require a business authority');
   if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
   if((syntheticCharacterLife||syntheticSocial)&&(!businessProfiles||!options.transport))
     throw new Error('Synthetic character life requires an isolated repository and transport');
@@ -55,6 +58,7 @@ export function createCore({memoryConfig,tailnet,timeouts,voiceTimeout,imageTime
         if(/(?:\/|-)import$/.test(req.routeOptions.url??''))throw Error('Active generation is sealed');
       });
       registerPageRoutes(app,access,authority.repo);
+      if(backgroundDispatch)registerBackground(app,new BackgroundQueue(authority.repo,backgroundDispatch));
 
       for(const file of ['legacy-store.js','snapshot.js'])app.get('/storage/'+file,(_req,reply)=>
         reply.type('text/javascript; charset=utf-8').send(readFileSync(new URL('../../../storage/'+file,import.meta.url))));

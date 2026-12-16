@@ -1,3 +1,4 @@
+import {backgroundSchema} from './background-schema.ts';
 import {memorySchema,memoryTables} from '../memory/schema.ts';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -151,6 +152,10 @@ export async function replayFrozen(target:string,history:string,media:string,exp
       db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
       try{
         equal(head(db,'main'),current);
+        if(!tables.has('background_jobs')&&changes.some(change=>change.entity==='background_jobs')){
+          db.exec(backgroundSchema);
+          tables=schema(db);
+        }
         if(changes.some(change=>memoryTables.includes(change.entity)&&!tables.has(change.entity))){
           db.exec(memorySchema);
           tables=schema(db);
