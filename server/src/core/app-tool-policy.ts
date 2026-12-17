@@ -227,7 +227,7 @@ const parameterDescriptions=new Map<string,string>([
   ['comments','Preset for the number of comments.'],['countries','Two-letter country codes for the feed.']
 ]);
 
-function projectInput(name:string,variant?:string):{input:z.ZodType;description:string}{
+function projectInput(name:string,variant?:string,textOnly=false):{input:z.ZodType;description:string}{
   const entry=registry.find(item=>item.name===name);
   if(!entry)return fail(403,'app_tool_permission_denied');
   if(entry.name==='inspect_phone_app'){
@@ -249,7 +249,10 @@ function projectInput(name:string,variant?:string):{input:z.ZodType;description:
     if(field==='action'||field==='imageDescription')continue;
     const help=parameterDescriptions.get(field);
     if(!help)return fail(403,'app_tool_permission_denied');
-    shape[field]=schema.describe(help);
+    if(textOnly&&['publish','reply'].includes(variant)){
+      if(field==='text')shape.text=z.string().trim().min(1).max(500).describe(help);
+      else if(field==='postId')shape.postId=schema.describe(help);
+    }else shape[field]=schema.describe(help);
   }
   return {description,input:z.strictObject(shape)};
 }
@@ -472,9 +475,9 @@ export class AppToolPolicy {
   }
 
   // A projection narrows an existing grant. It cannot create a new permission.
-  contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string){
+  contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string,textOnly=false){
     this.requireAllowed(owner,ref,[name]);
-    const {input,description}=projectInput(name,variant);
+    const {input,description}=projectInput(name,variant,textOnly);
     const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
     return {name,description,inputSchema,validateArguments:(value:unknown)=>{
       this.requireAllowed(owner,ref,[name]);

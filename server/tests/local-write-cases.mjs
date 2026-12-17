@@ -8,10 +8,16 @@ import {chromium} from 'playwright';
 const role='synthetic-f3-write';
 const tracks=['First','Second','Third'].map((title,i)=>({id:'track-'+i,title,artist:'PRIVATE_ARTIST'}));
 import {TrialPlayer,playback} from '../dist/core/local-write.js';
-const forum=action=>['like','follow','configure_feed'].includes(action);
-const batch=action=>forum(action)||playback(action)?'F304D2':'F304D1';
+import {sensitive} from '../dist/core/sensitive-write.js';
+const forum=action=>sensitive(action)?action!=='gift':['like','follow','configure_feed'].includes(action);
+const batch=action=>sensitive(action)?'F304E1':forum(action)||playback(action)?'F304D2':'F304D1';
 const posts=[{id:'post',author:'author',text:'PRIVATE_FORUM'}];
 const actions={
+  gift:{cents:12345,note:'合成赠礼'},
+  publish:{action:'publish',text:'合成发布'},reply:{action:'reply',postId:'post',text:'合成回复'},
+  vote:{action:'vote',postId:'post',option:1},repost:{action:'repost',postId:'second',enabled:true},
+  share:{action:'share',postId:'post'},profile:{action:'profile',name:'Test name',bio:'合成简介',handle:'demo_2'},
+  delete_own:{action:'delete_own',postId:'mine'},
   next:{action:'next'},previous:{action:'previous'},
   like:{action:'like',postId:'post',enabled:true},follow:{action:'follow',authorId:'author',enabled:true},
   configure_feed:{action:'configure_feed',posts:1,comments:2,countries:['CN']},
@@ -20,7 +26,7 @@ const actions={
   add:{action:'add',queueIndex:1},
   replace:{action:'replace',queueIndex:2,playlistIndex:0}
 };
-const options=action=>forum(action)?['use_x_forum','forum.use']:action==='bubble'?['leave_reading_bubble','book.annotate']:['manage_shared_music','music.control'];
+const options=action=>action==='gift'?['give_user_simulated_money','wallet.gift']:forum(action)?['use_x_forum','forum.use']:action==='bubble'?['leave_reading_bubble','book.annotate']:['manage_shared_music','music.control'];
 const decide=c=>({approved:true,id:c.id,digest:c.digest});
 const exposure=`
 globalThis.writeProbe={
@@ -34,6 +40,7 @@ globalThis.writeProbe={
   },
   snapshot:localWriteSnapshot,
   run(event,ref,permission){
+    if(event.writeDigest&&globalThis.directPermit)appToolRequest=(_path,_method,body)=>globalThis.directPermit(body);
     roleId=ref.roleRef;
     appToolBinding=ref;
     appToolGranted.set(permission,Date.now()+60000);
@@ -45,6 +52,32 @@ globalThis.writeProbe={
 `;
 
 export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,responses,providerResults,events,receipt}){
+  for(const [action,invalid] of Object.entries({
+    gift:[{cents:0},{cents:100001},{cents:100,recipient:'b'}],
+    delete_own:[{postId:'post'},{postId:'other'},{postId:'parent'}],
+    publish:[{text:' '},{text:'x',imageDescription:'Do not generate'},{text:'x',stickerIndex:0},{poll:['Yes','No']}],
+    reply:[{text:'x',postId:'other'},{text:'x',postId:'post',imageDescription:'Do not generate'}],
+    share:[{postId:'other'}],vote:[{postId:'post',option:3}],repost:[{postId:'other',enabled:true}],
+    profile:[{name:'abc',bio:'bio',role:'b'}]
+  })){
+    test('F304E1 rejects invalid target or scope '+action,async t=>{
+      const host=await setup(t,action);
+      const before=await host.read();
+      for(const fields of invalid){
+        host.state.args=action==='gift'?fields:{action,...fields};
+        const {connectionId}=await host.json(bridge+'/connections',host.reference);
+        const response=await host.request('/private-chat',{...host.body,toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID()});
+        const flow=events(response);
+        assert.equal((await flow.next()).value.event,'start');
+        assert.equal((await flow.next()).value.event,'error');
+        await flow.return();
+        assert.deepEqual(await host.read(),before);
+      }
+      assert.equal(host.confirmations.length,0);
+      assert.equal(host.received.length,invalid.length);
+      assert.deepEqual(host.extra,[]);
+    });
+  }
   for(const args of [{action:'like',postId:'other',enabled:true},{action:'follow',authorId:'char:b',enabled:true},
     {action:'configure_feed',posts:1,comments:1,countries:['XX']}]){
     test('F304D2 isolated target '+args.action,async t=>{
@@ -184,6 +217,16 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     seed.settings.reversePeek={mode:'all'};
     seed.sharedMusicPlaylists={b:{title:'PRIVATE_OTHER',tracks:[]}};
     if(action!=='create')seed.sharedMusicPlaylists[role]={title:'Shared',tracks:[tracks[0]]};
+    if(sensitive(action)&&forum(action)){
+      seed.forum.posts[0]={id:'post',author:'author',text:'Synthetic share',poll:{options:['Yes','No']}};
+      for(const id of ['mine','mine2'])seed.forum.posts.push({id,author:'char:'+role,text:'Own'});
+      seed.forum.posts.push({id:'second',author:'author',text:'Vote',poll:{options:['Yes','No']}});
+    }
+    if(action==='delete_own'){
+      seed.forum.posts.push({id:'parent',author:'char:'+role,text:'Not a leaf'},
+        {id:'child',parent:'parent',author:'char:b',text:'PRIVATE_CHILD'});
+    }
+    if(action==='gift')seed.wallet={nextSalaryMonth:99999,ledger:[{id:'opening',kind:'opening',cents:100,createdAt:1}]};
     await ctx.addInitScript(value=>{
       if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
     },seed);
@@ -206,6 +249,10 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     });
     const load=async(seed=false)=>{
       page=await ctx.newPage();
+      if(sensitive(action))await page.exposeFunction('directPermit',async value=>{
+        const reply=await host.request(bridge+'/permit',value);
+        return {ok:reply.status===200};
+      });
       page.on('pageerror',error=>t.diagnostic(error.message));
       await page.goto(host.address+'/snow-phone',{waitUntil:'domcontentloaded'});
       await page.waitForFunction(()=>globalThis.writeProbe.ready());
@@ -245,7 +292,14 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         assert.equal(received[0].tools.length,1);
         const def=received[0].tools[0],wire=def.function??def.functionDeclarations?.[0]??def;
         assert.equal(wire.name,name);
-        if(action!=='bubble')assert.equal((wire.parameters??wire.parametersJsonSchema??wire.input_schema).properties.action.const,action);
+        if(sensitive(action)){
+          assert.equal(confirmations[0].risk,4);
+          if(action==='gift')assert.equal(confirmations[0].recipient,'user');
+          assert.doesNotMatch(JSON.stringify(audit),/PRIVATE_|合成|12345|demo_2|Synthetic share|char-gift|char:|targetDigest/);
+          assert.deepEqual(confirmations[0].args,actions[action]);
+          assert.doesNotMatch(JSON.stringify(wire),/stickerIndex|imageDescription|location|poll"/);
+        }
+        if(action!=='bubble'&&action!=='gift')assert.equal((wire.parameters??wire.parametersJsonSchema??wire.input_schema).properties.action.const,action);
         assert.equal(received[1].tools,undefined);
         assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',playback(action)?
           {status:'ok',title:action==='next'?'Second':'Third',playing:action==='next'}:receipts[0].result.value]]);
@@ -256,7 +310,23 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         assert.notDeepEqual(after,before);
         if(playback(action))assert.deepEqual(after,{role,index:action==='next'?1:2,revision:1,
           title:action==='next'?'Second':'Third',playing:action==='next'});
-        else if(forum(action)){
+        else if(action==='gift'){
+          const transfer='char-gift:'+role+':'+submissions[0].turnId;
+          assert.equal(after.ledger.length,2);
+          assert.equal(after.ledger[1].id,'transfer:'+transfer);
+          assert.equal(after.ledger[1].cents,12345);
+          assert.deepEqual(after.transfers,[{id:transfer,cents:12345,note:actions.gift.note,at:after.ledger[1].at}]);
+        }else if(sensitive(action)){
+          assert.equal(after.operations.length,1);
+          const id=receipts[0].result.value.id;
+          if(action==='publish'||action==='reply')assert.deepEqual(after.posts[0],{id,author:'char:'+role,
+            text:actions[action].text,parent:actions[action].postId??null,options:[]});
+          if(action==='share')assert.deepEqual(after.shares,[{id,post:'post',text:'Synthetic share'}]);
+          if(action==='profile')assert.deepEqual(after.profile,{name:'Test name',bio:'合成简介',handle:'demo_2'});
+          if(action==='delete_own')assert.deepEqual(after.posts,before.posts.filter(p=>p.id!=='mine'));
+          if(action==='vote')assert.deepEqual(after.votes,[['post',1]]);
+          if(action==='repost')assert.deepEqual(after.reposts,['second']);
+        }else if(forum(action)){
           assert.equal(after.operations.length,1);
           assert.deepEqual(after.likes,action==='like'?['post']:[]);
           assert.deepEqual(after.following,action==='follow'?['author']:[]);
@@ -302,11 +372,16 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
           await json('/app-tools/permissions/revoke',{reference:ref,permission});
         }
         const next=(await flow.next()).value;
-        if(['lost','ok','forged','drift'].includes(mode)){
+        if(mode==='late-revoke'){
+          assert.equal(next.event,'tool_request');
+          await json('/app-tools/permissions/revoke',{reference:ref,permission});
+          await assert.rejects(page.evaluate(data=>globalThis.writeProbe.run(...data),[next.data,ref,permission]),/tool_confirmation_stale/);
+          assert.equal((await flow.next()).value.event,'error');
+        }else if(['lost','ok','forged','drift'].includes(mode)){
           assert.equal(next.event,'tool_request',JSON.stringify(next));
           const r=receipt(next);
           if(mode==='forged'){
-            r.result.value=forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
+            r.result.value=action==='gift'?{status:'ok',cents:actions.gift.cents}:forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
               {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
           }else if(mode==='drift'){
             const changed=structuredClone(next.data);
@@ -335,6 +410,10 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         await attempt(ref,randomUUID(),mode,host.page);
         assert.deepEqual(await read(),initial);
       }
+      if(sensitive(action)){
+        await attempt(await bind(),randomUUID(),'late-revoke',host.page);
+        assert.deepEqual(await read(),initial);
+      }
       ref=await bind();
       const turn=randomUUID();
       await attempt(ref,turn,'lost',host.page);
@@ -346,7 +425,10 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       await attempt(other,turn,'retry',second);
       assert.equal(confirmations.length,prior);
       assert.deepEqual(await read(),applied);
-      if(forum(action))state.args=action==='configure_feed'?{...actions[action],posts:2}:{...actions[action],enabled:false};
+      if(sensitive(action)){
+        state.args=action==='delete_own'?{action,postId:'mine2'}:action==='vote'?{action,postId:'second',option:0}:
+          action==='profile'?{...actions.profile,bio:'Updated'}:action==='repost'?{...actions.repost,enabled:false}:actions[action];
+      }else if(forum(action))state.args=action==='configure_feed'?{...actions[action],posts:2}:{...actions[action],enabled:false};
       else if(action==='create'){
         // A user removes the synthetic playlist before creating a different one.
         await second.evaluate(role=>{
@@ -361,7 +443,21 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       await attempt(other,randomUUID(),'ok',action==='create'?await load():second);
       assert.equal(confirmations.length,prior+1);
       const final=await read();
-      if(forum(action)){
+      if(sensitive(action)){
+        if(action==='gift'){
+          assert.equal(final.transfers.length,2);
+          assert.equal(final.ledger.length,3);
+          assert.equal(final.transfers[0].id,'char-gift:'+role+':'+turn);
+        }else{
+          assert.equal(final.operations.length,2);
+          if(action==='share')assert.equal(final.shares.length,2);
+          if(action==='delete_own')assert.equal(final.posts.length,initial.posts.length-2);
+          if(['reply','publish'].includes(action))assert.equal(final.posts.length,initial.posts.length+2);
+          if(action==='vote')assert.equal(final.votes.length,2);
+          if(action==='profile')assert.equal(final.profile.bio,'Updated');
+          if(action==='repost')assert.deepEqual(final.reposts,[]);
+        }
+      }else if(forum(action)){
         assert.equal(final.operations.length,2);
         assert.deepEqual(final.likes,[]);
         assert.deepEqual(final.following,[]);
@@ -384,7 +480,11 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       test(batch(action)+' protected '+action+' '+mode,async t=>{
         const [name,permission]=options(action);
         const pending=Promise.withResolvers(),audit=[];
-        const before=forum(action)?{role,posts,preferences:null,likes:[],following:[],operations:[]}:action==='bubble'?{role,bookId:'book-a',title:'Reading',anchor:17,discussion:[]}:
+        const before=action==='gift'?{role,recipient:'user',month:99999,ledger:[],transfers:[]}:
+          sensitive(action)?{role,posts:[{id:'post',author:'author',text:'Hello',parent:null,options:['Yes','No']},
+            {id:'mine',author:'char:'+role,text:'Own',parent:null,options:[]},
+            {id:'second',author:'author',text:'Vote',parent:null,options:[]}],protectedIds:[],reposts:[],votes:[],
+            profile:{name:'',bio:'',handle:''},shares:[],operations:[]}:forum(action)?{role,posts,preferences:null,likes:[],following:[],operations:[]}:action==='bubble'?{role,bookId:'book-a',title:'Reading',anchor:17,discussion:[]}:
           {role,index:0,queue:tracks,playlist:action==='create'?null:{title:'Shared',tracks:[tracks[0]]}};
         let current=structuredClone(before),checks=0,confirmed=0;
         const args=mode==='args'?{...actions[action],approved:true}:actions[action];
@@ -426,9 +526,25 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         }else{
           assert.equal(event.event,'tool_request');
           const r=receipt(event);
-          const result=forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
+          const result=action==='gift'?{status:'ok',cents:actions.gift.cents}:
+            ['share','publish','reply'].includes(action)?{status:'ok',id:randomUUID()}:forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
             {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
           r.result.value=result;
+          if(sensitive(action)){
+            const {result:_,...identity}=r;
+            const permit={...identity,reference,digest:event.data.writeDigest,toolName:name,args};
+            const ask=body=>request(bridge+'/permit',body);
+            assert.equal((await request(bridge+'/results',r)).status,409);
+            assert.equal((await ask({...permit,args:{...args,extra:true}})).status,409);
+            assert.equal((await ask({...permit,turnId:randomUUID()})).status,409);
+            if(mode==='revoke-after'){
+              await json('/app-tools/permissions/revoke',{reference,permission});
+              assert.ok([403,409,410].includes((await ask(permit)).status));
+            }else{
+              assert.equal((await ask(permit)).status,200);
+              assert.equal((await ask(permit)).status,409);
+            }
+          }
           if(mode==='overflow'||mode==='expired'){
             const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:role});
             const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission});
@@ -447,14 +563,15 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
           }else if(mode==='binding'){
             await json('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
           }else if(mode==='revoke-after'){
-            await json('/app-tools/permissions/revoke',{reference,permission});
+            if(!sensitive(action))await json('/app-tools/permissions/revoke',{reference,permission});
           }else if(mode==='cut'){
             await flow.return();
             assert.equal(outbound.length,1);
             return;
           }else{
             if(mode==='forged'||mode==='tamper'){
-              if(mode==='tamper')current=action==='bubble'?{...before,discussion:[{operation:'char-bubble:'+body.turnId,
+              if(mode==='tamper')current=action==='gift'?{...before,ledger:[{id:'transfer:char-gift:'+role+':'+body.turnId,
+                cents:actions.gift.cents,at:1}]}:sensitive(action)?{...before,operations:[['fake','']]}:action==='bubble'?{...before,discussion:[{operation:'char-bubble:'+body.turnId,
                 anchor:18,answer:args.text}]}:{...before,playlist:{title:result.title,tracks:[tracks[1],tracks[0]]}};
               assert.equal((await request(bridge+'/results',r)).status,409);
             }

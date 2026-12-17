@@ -4176,9 +4176,10 @@ function readAppFeatureCapabilities(){
     signal:AbortSignal.timeout(2000),autoConnect:false
   }).then(value=>{
     if(value?.localWrite!==undefined&&(!value.localWrite||value.localWrite.role!=='synthetic-f3-write'||
-      !['bubble','create','add','replace','like','follow','configure_feed','next','previous'].includes(value.localWrite.action)||
+      !['bubble','create','add','replace','like','follow','configure_feed','next','previous','gift',...sensitiveForum].includes(value.localWrite.action)||
       value.localWrite.tool!==(value.localWrite.action==='bubble'?'leave_reading_bubble':
-        ['like','follow','configure_feed'].includes(value.localWrite.action)?'use_x_forum':'manage_shared_music')||
+        value.localWrite.action==='gift'?'give_user_simulated_money':
+        ['like','follow','configure_feed',...sensitiveForum].includes(value.localWrite.action)?'use_x_forum':'manage_shared_music')||
       value.serverCalendar||value.noteRole||value.phonePilot||value.forumPilot||value.musicListRole))throw Error('invalid_app_capabilities');
     if(value?.noteRole!==undefined&&(value.noteRole!=='synthetic-f3-notes'||value.phonePilot!==undefined||
       value.forumPilot!==undefined||value.musicListRole!==undefined))throw Error('invalid_app_capabilities');
@@ -4350,6 +4351,39 @@ const appToolReads=new Map([
     return {status:tasks.length?'ok':'empty',data:{tasks}};
   }]]
 ]);
+const sensitiveForum=['publish','reply','share','repost','vote','profile','delete_own'];
+function sensitiveTarget(role,action){
+  const stored=legacyStore.readState(),actor='char:'+role;
+  const conflict=()=>{throw Error('tool_state_conflict');};
+  if(role!=='synthetic-f3-write'||globalThis.SnowPhoneModelClient?.isolatedSocial)conflict();
+  const messages=stored.messages.filter(m=>m.role===role&&m.author==='char');
+  if(action==='gift'){
+    const wallet=stored.wallet;
+    if(!wallet||wallet.ledger.length>128||JSON.stringify(wallet)!==JSON.stringify(state.wallet)||
+      wallet.nextSalaryMonth<=walletMonth(new Date()))conflict();
+    return {role,recipient:'user',month:wallet.nextSalaryMonth,
+      ledger:wallet.ledger.map(e=>({id:e.id,cents:e.cents,at:e.createdAt})),
+      transfers:messages.filter(m=>m.kind==='transfer'&&m.transferId?.startsWith('char-gift:'+role+':'))
+        .map(m=>({id:m.transferId,cents:m.transferCents,note:m.transferNote??'',at:m.createdAt}))};
+  }
+  const data=stored.forum;
+  if(!data||data.posts.length>32||JSON.stringify(state.forum)!==JSON.stringify(data))conflict();
+  const local=data.charActors?.[actor];
+  const visible=p=>!p.author.startsWith('char:')||p.author===actor;
+  const allowed=data.posts.filter(p=>visible(p)&&!p.demo&&!p.image&&
+    (!p.parent||data.posts.some(parent=>parent.id===p.parent&&!parent.parent&&visible(parent))));
+  if(new Set(data.posts.map(p=>p.id)).size!==data.posts.length)conflict();
+  const posts=allowed.map(p=>({id:p.id,author:p.author,text:p.text,parent:p.parent??null,options:p.poll?.options??[]}));
+  const protectedIds=action!=='delete_own'?[]:posts.filter(p=>data.posts.some(child=>child.parent===p.id&&!allowed.includes(child))||
+    data.likes?.[p.id]||data.reposts?.[p.id]||Object.values(data.charActors||{}).some(a=>
+      a.likes?.[p.id]||a.reposts?.[p.id]||Object.hasOwn(a.votes||{},p.id))||
+    stored.messages.some(m=>m.forumPostId===p.id)).map(p=>p.id);
+  return {role,posts,protectedIds,reposts:Object.keys(local?.reposts||{}).sort(),
+    votes:Object.entries(local?.votes||{}).sort(([a],[b])=>a.localeCompare(b)),
+    profile:{name:local?.profile?.name??'',bio:local?.profile?.bio??'',handle:local?.profile?.handle??''},
+    shares:messages.filter(m=>m.forumPostId).map(m=>({id:m.id,post:m.forumPostId,text:m.text})),
+    operations:Object.entries(local?.operations||{})};
+}
 function forumWriteTarget(role){
   const forum=legacyStore.readState().forum;
   if(!forum||forum.posts.length>32||globalThis.SnowPhoneModelClient?.isolatedSocial||JSON.stringify(state.forum)!==JSON.stringify(forum))
@@ -4361,6 +4395,7 @@ function forumWriteTarget(role){
     following:Object.keys(actor?.following||{}).sort(),operations:Object.keys(actor?.operations||{})};
 }
 async function localWriteSnapshot(role,action){
+  if(action==='gift'||sensitiveForum.includes(action))return sensitiveTarget(role,action);
   if(['like','follow','configure_feed'].includes(action))return forumWriteTarget(role);
   if(['next','previous'].includes(action))throw Error('tool_permission_denied');
   if(action!=='bubble')return playlistTarget(role);
@@ -4387,12 +4422,16 @@ function playlistTarget(role){
     playlist:saved?{title:saved.title,tracks:tracks(saved.tracks)}:null};
 }
 async function verifyLocalTarget(id,name,args,event){
-  const action=name==='leave_reading_bubble'?'bubble':args.action;
+  const action=name==='leave_reading_bubble'?'bubble':name==='give_user_simulated_money'?'gift':args.action;
   const target=JSON.stringify(await localWriteSnapshot(id,action));
   const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(target));
   if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==event.writeDigest)
     throw Error('tool_state_conflict');
   return (progress,book)=>{
+    if(action==='gift'||sensitiveForum.includes(action)){
+      if(JSON.stringify(sensitiveTarget(id,action))!==target)throw Error('tool_state_conflict');
+      return;
+    }
     if(name==='use_x_forum'){
       if(JSON.stringify(forumWriteTarget(id))!==target)throw Error('tool_state_conflict');
       return;
@@ -4454,9 +4493,21 @@ function appToolHandlers(id,reference,valid,turnId,forumRead){
   const writes=[...actions].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
     .map(([name,[permission,run]])=>[name,async(args,signal,event)=>{
       check(permission,signal);
+      if(event?.writeDigest&&name==='use_x_forum'&&['publish','reply'].includes(args.action)&&
+        Object.keys(args).some(field=>!['action','text','postId'].includes(field)))throw Error('invalid_tool_arguments');
       const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
       check(permission,signal);
-      return run(args,signal,(...target)=>{check(permission,signal);verify?.(...target);},event);
+      const guard=(...target)=>{check(permission,signal);verify?.(...target);};
+      if(verify&&(name==='give_user_simulated_money'||sensitiveForum.includes(args.action))){
+        guard.permit=async()=>{
+          const {connectionId,operationId,attemptId,toolCallId,permissionRevision,writeDigest:digest}=event;
+          if(event.turnId!==turnId||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
+          const granted=await appToolRequest('/bridge/permit','POST',{connectionId,operationId,turnId,attemptId,
+            toolCallId,permissionRevision,digest,reference,args,toolName:name});
+          if(granted?.ok!==true||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
+        };
+      }
+      return run(args,signal,guard,event);
     }]);
   return new Map([...reads,...writes]);
 }
@@ -4848,7 +4899,7 @@ async function replyToPrivateMessage(message, replaced){
       const write=handlers.get(tool);
       handlers.clear();
       if(write&&role===id)handlers.set(tool,(args,signal,event)=>{
-        if(!event?.writeDigest||(action==='bubble'?Object.keys(args).some(key=>key!=='text'):args.action!==action))
+        if(!event?.writeDigest||(action==='bubble'?Object.keys(args).some(key=>key!=='text'):action==='gift'?Object.keys(args).some(key=>!['cents','note'].includes(key)):args.action!==action))
           throw Error('tool_permission_denied');
         return write(args,signal,event);
       });
@@ -8684,6 +8735,7 @@ async function commitAppToolFields(fields,guard){
   try{
     await legacyStore.withSaveLock(async()=>{
       guard();
+      if(guard.permit){await guard.permit();guard();}
       if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
       saveVersion=await legacyStore.commitRaw(raw,expected);
       Object.assign(state,fields);
