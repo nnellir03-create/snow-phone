@@ -3171,3 +3171,27 @@ test('F304F04 unassigned legacy date is preserved across independent saves and r
 
 import {registerArchiveTests} from './archive-cases.mjs';
 registerArchiveTests({fixture,fixtureSeed,bridge,events,receipt,providerResults});
+
+for(const scene of ['private-chat','phone-sync'])test('F304F04 legacy '+scene+' excludes anniversaries on the wire',async t=>{
+  const {body,request,outbound,reference}=await fixture(t,'openai-compatible',{production:true,batches:[],
+    respond:()=>Response.json({choices:[{message:{content:text},finish_reason:'stop'}]})});
+  for(const mode of ['calendar-only','revoked','switched']){
+    if(mode==='revoked')await request('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+    if(mode==='switched')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+    const keep='NORMAL_'+mode;
+    const app=scene==='private-chat'?{phonePreview:JSON.stringify({scope:'app',availableApps:['日历'],data:{
+      calendar:[{time:'',title:'纪念日',date:'2035-12-31'},{time:'09:00',title:keep,date:'2035-12-30'}]}})}:
+      {phoneContext:JSON.stringify({today:'2035-12-31',refs:[
+        {id:'e0',kind:'Calendar entry',text:'纪念日',time:''},{id:'e1',kind:'Calendar entry',text:keep,time:'09:00'},
+        {id:'m0',kind:'Character message',text:'Keep this exact message'}]})};
+    const response=await request(scene==='private-chat'?'/private-chat':'/language/phone-sync',
+      {...body,turnId:randomUUID(),attemptId:randomUUID(),stream:false,toolConnectionId:undefined,input:{...body.input,app}});
+    assert.equal(response.status,200,await response.text());
+    const wire=JSON.stringify(outbound.at(-1));
+    assert.ok(wire.includes(keep));
+    assert.doesNotMatch(wire,/纪念日/);
+    if(scene==='phone-sync')assert.match(wire,/Keep this exact message/);
+    else assert.doesNotMatch(wire,/2035-12-31/);
+  }
+  assert.equal(outbound.length,3);
+});

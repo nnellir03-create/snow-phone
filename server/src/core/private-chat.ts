@@ -20,6 +20,12 @@ import {abortable, EndpointPolicy, httpsTransport, readBody} from '../upstream.t
 import {WeatherService, weatherPreference} from './weather.ts';
 
 const prefix='/api/v1/b2/private-chat';
+function legacyAnniversary(value:unknown,field:'title'|'text'){
+  if(!value||typeof value!=='object')return false;
+  const row=value as Record<string,unknown>;
+  return (row.time===''||row.time===undefined)&&row[field]==='纪念日';
+}
+
 const identity={turnId, attemptId:turnId};
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'] as const;
 const timePreference=z.strictObject({
@@ -145,7 +151,25 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       try{
         const data=JSON.parse(preview);
         if('notes' in (data.data??{})||data.availableApps?.includes('备忘录'))delete body.input.app!.phonePreview;
+        else if(Array.isArray(data.data?.calendar)){
+          // Old clients flatten generated anniversaries into ordinary all-day entries.
+          // Never forward that ambiguous shape to a model, even after an earlier grant.
+          const rows=data.data.calendar;
+          data.data.calendar=rows.filter((row:unknown)=>!legacyAnniversary(row,'title'));
+          if(rows.length!==data.data.calendar.length)body.input.app!.phonePreview=JSON.stringify(data);
+        }
       }catch{delete body.input.app!.phonePreview;}
+    }
+    const phoneContext=body.input.app?.phoneContext;
+    if(name==='phone-sync'&&phoneContext?.trimStart().startsWith('{')){
+      try{
+        const context=JSON.parse(phoneContext);
+        if(Array.isArray(context.refs)){
+          const refs=context.refs.filter((ref:{kind?:string})=>
+            !(['Calendar entry','日程'].includes(ref?.kind??'')&&legacyAnniversary(ref,'text')));
+          if(refs.length!==context.refs.length)body.input.app!.phoneContext=JSON.stringify({...context,refs});
+        }
+      }catch{return fail(400,'invalid_phone_context');}
     }
     const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
     if((reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
