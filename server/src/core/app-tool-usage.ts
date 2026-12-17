@@ -12,11 +12,11 @@ import {forumImage} from './image.ts';
 // The trusted mock transport may associate a provider receipt with the exact response.
 // Do not infer a monetary price from token counts or accept model/browser prices.
 const charge=z.strictObject({currency:z.string().regex(/^[A-Z]{3}$/),micros:z.int().nonnegative()});
-type Row={id:string;kind:'primary'|'forum'|'image';revision:number;usage?:Usage;completed:boolean;
+type Row={id:string;kind:'primary'|'forum'|'image'|'garden';revision:number;usage?:Usage;completed:boolean;
   start:number;durationMs?:number;bill?:z.infer<typeof charge>};
 export type Generation={report:(entry:unknown)=>void;receipts?:WeakMap<Response,unknown>;nestedCalls?:0|1};
 export function generationConfig(config:Generation,action:string){
-  if(!config||typeof config.report!=='function'||!['publish','reply','refresh'].includes(action)||
+  if(!config||typeof config.report!=='function'||!['care','publish','reply','refresh'].includes(action)||
     (config.receipts!==undefined&&!(config.receipts instanceof WeakMap))||
     (config.nestedCalls!==undefined&&config.nestedCalls!==0&&config.nestedCalls!==1))
     throw Error('Invalid isolated generation');
@@ -26,7 +26,7 @@ export function generationConfig(config:Generation,action:string){
 const record=z.strictObject({name:z.string().trim().min(1).max(32),handle:z.string().regex(/^[A-Za-z0-9_]{1,15}$/),
   bio:z.string().trim().max(160),text:z.string().trim().min(1).max(500),translation:z.string().max(500).optional(),
   comments:z.array(z.string()).max(0)});
-export type Generated={post:z.infer<typeof record>}|{image:string|null};
+export type Generated={note:string}|{post:z.infer<typeof record>}|{image:string|null};
 const scenes=new LanguageScenes(),builder=new ContextBuilder();
 
 export class GenerationRun{
@@ -39,7 +39,7 @@ export class GenerationRun{
   constructor(private readonly config:Generation,private readonly action:string,
     private readonly snapshot:ReturnType<ConfigRepository['snapshot']>,repository:ConfigRepository,
     private readonly transport:Transport,private readonly budget:AgentBudget){
-    if(action!=='refresh'&&repository.image.read().activeId)this.image=repository.image.snapshot();
+    if(action!=='care'&&action!=='refresh'&&repository.image.read().activeId)this.image=repository.image.snapshot();
   }
   private async sendRow(row:Row,url:URL,req:Parameters<Transport>[1]){
     const response=await this.transport(url,req);
@@ -80,11 +80,11 @@ export class GenerationRun{
     try{return await this.execute(...args);}
     finally{if(this.child)this.child.durationMs=Math.round(performance.now()-this.child.start);}
   }
-  private async execute(args:Record<string,unknown>,signal:AbortSignal,countries:string[],language?:string):Promise<Generated>{
+  private async execute(args:Record<string,unknown>,signal:AbortSignal,countries:string[],language?:string,garden?:{persona:{name:string;personality?:string};record:object}):Promise<Generated>{
     if(this.child||this.ended||this.tool!=='unknown')return fail(409,'tool_duplicate_write');
     signal.throwIfAborted();
-    const forum=this.action==='refresh',snapshot=this.snapshot;
-    const row:Row={id:randomUUID(),kind:forum?'forum':'image',revision:forum?snapshot.revision:this.image?.revision??0,completed:false,start:performance.now()};
+    const forum=this.action==='refresh',care=this.action==='care',snapshot=this.snapshot;
+    const row:Row={id:randomUUID(),kind:care?'garden':forum?'forum':'image',revision:forum||care?snapshot.revision:this.image?.revision??0,completed:false,start:performance.now()};
     const send:Transport=(url,request)=>{
       signal.throwIfAborted();
       if(this.child||this.ended)return fail(409,'tool_duplicate_write');
@@ -93,12 +93,15 @@ export class GenerationRun{
     };
     const observe=(value:Usage)=>{row.usage={...row.usage,...value};};
     let result:Generated;
-    if(forum){
-      const app={postCount:'1',replyCount:'0',countries:JSON.stringify(countries),variation:randomUUID(),
-        ...(language&&{responseLanguage:language})};
-      const scene=scenes.get('forum-generate','text');
-      const {messages}=builder.build('forum-generate',scene,
-        {current:{text:'Generate the requested fictional forum posts.'},history:[],app},{input:24000,settings:{}});
+    if(forum||care){
+      if(care&&(!garden||args.generateNote!==true||args.message))return fail(403,'tool_confirmation_required');
+      const app:Record<string,string>=care?{gardenRecord:JSON.stringify(garden!.record),responseLanguage:language!}:
+        {postCount:'1',replyCount:'0',countries:JSON.stringify(countries),variation:randomUUID(),...(language&&{responseLanguage:language})};
+      const name=care?'garden-note':'forum-generate';
+      const scene=scenes.get(name,'text');
+      const {messages}=builder.build(name,scene,
+        {current:{text:care?'Write a note about the supplied garden record.':'Generate the requested fictional forum posts.'},
+          ...(care&&{persona:garden!.persona}),history:[],app},{input:24000,settings:{}});
       const {temperature,topP,frequency,presence,tokens,topK,stop}=snapshot.parameters;
       const output=await callModel({url:target(snapshot.base,snapshot.protocol,snapshot.model,false),
         model:snapshot.model,protocol:snapshot.protocol,key:snapshot.key,stream:false,strictSingle:true,signal,
@@ -106,10 +109,15 @@ export class GenerationRun{
           presence_penalty:presence,max_tokens:tokens??scene.defaultOutput??4096},messages,agentBudget:this.budget,
         transport:send,onHeaders(){},onProgress(){},onUsage:observe});
       if(output.includes(snapshot.key))return fail(502,'invalid_structured_output');
-      const normalized=scenes.validateOutput(scene,output,app);
-      const parsed=record.safeParse(JSON.parse(normalized!)[0]);
-      if(!parsed.success)return fail(502,'invalid_structured_output');
-      result={post:parsed.data};
+      if(care){
+        if(!output.trim()||output.length>400)return fail(502,'invalid_structured_output');
+        result={note:output};
+      }else{
+        const normalized=scenes.validateOutput(scene,output,app);
+        const parsed=record.safeParse(JSON.parse(normalized!)[0]);
+        if(!parsed.success)return fail(502,'invalid_structured_output');
+        result={post:parsed.data};
+      }
     }else{
       if(!this.image||typeof args.imageDescription!=='string')return fail(422,'image_not_configured');
       try{
@@ -140,7 +148,7 @@ export class GenerationRun{
     const currency=rows[0]?.bill?.currency;
     const sum=rows.reduce((s,r)=>s+(r.bill?.micros??0),0);
     const total=currency&&rows.every(r=>r.bill?.currency===currency)&&Number.isSafeInteger(sum)?{currency,micros:sum}:null;
-    const languageRows=[...this.primary,...(this.child?.kind==='forum'?[this.child]:[])];
+    const languageRows=[...this.primary,...(this.child?.kind==='forum'||this.child?.kind==='garden'?[this.child]:[])];
     const languageUsage=aggregate(languageRows.map(r=>({usage:r.usage,durationMs:r.durationMs??0})))??null;
     const toolDurationMs=this.toolStart===undefined?undefined:this.toolDurationMs??Math.round(performance.now()-this.toolStart);
     try{this.config.report(structuredClone({trace:this.trace,action:this.action,permissionRevision:this.permissionRevision,

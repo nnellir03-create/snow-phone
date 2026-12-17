@@ -107,7 +107,7 @@ export class AgentBudget {
     this.tools+=calls.length;
     if(this.tools>this.limits.toolCalls)throw limit('agent_tool_limit');
     for(const call of calls){
-      if(call.name==='use_x_forum'&&(call.arguments.action==='refresh'||call.arguments.imageDescription!==undefined)){
+      if((call.name==='tend_shared_plant'&&call.arguments.generateNote===true&&!call.arguments.message)||call.name==='use_x_forum'&&(call.arguments.action==='refresh'||call.arguments.imageDescription!==undefined)){
         if(++this.nested>this.nestedLimit)throw limit('agent_nested_limit');
       }
     }

@@ -3248,3 +3248,6 @@ test('F304F07 manual care and refresh never request note generation',async t=>{
   await page.goto(address+'/snow-phone');
   assert.deepEqual(await page.evaluate(()=>globalThis.gardenAudit()),{requests:0,done:'char'});
 });
+
+import {registerCareTests} from './garden-care-cases.mjs';
+registerCareTests({fixture,fixtureSeed,bridge,events,receipt});

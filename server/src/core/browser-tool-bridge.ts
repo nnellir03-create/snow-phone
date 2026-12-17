@@ -112,7 +112,7 @@ export class BrowserToolBridge {
     const local=this.localWrite;
     if(local&&connection.ref.roleRef!==writeRole)return fail(403,'app_tool_permission_denied');
     const projected=local?this.policy.contractDefinition(owner,connection.ref,writeTool(local.action),
-      ['bubble','gift','calendar','append'].includes(local.action)?undefined:local.action,true,Boolean(local.generation)):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
+      ['bubble','gift','calendar','append','care'].includes(local.action)?undefined:local.action,true,Boolean(local.generation)):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
       stamp.roleRead?this.policy.contractDefinition(owner,connection.ref,stamp.roleRead.name):
       stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
@@ -194,7 +194,7 @@ export class BrowserToolBridge {
         let proof:Awaited<ReturnType<typeof prepareWrite>>|undefined;
         audit('requested',call);
         try{
-          const kind=local?.action==='refresh'?'forum':call.arguments.imageDescription!==undefined?'optional_image':undefined;
+          const kind=local?.action==='care'&&call.arguments.generateNote&&!call.arguments.message?'garden':local?.action==='refresh'?'forum':call.arguments.imageDescription!==undefined?'optional_image':undefined;
           if(local){
             if(!this.guard||!decision||decision.risk!==(sensitive(local.action)?4:3))return fail(403,'tool_confirmation_required');
             proof=await abortable(prepareWrite(local,connection.ref.roleRef,connection.ref.bindingId,stamp.turnId,
@@ -232,7 +232,7 @@ export class BrowserToolBridge {
               ticket.verify();
               beforeRound();
               const {countries,language}=proof.settings;
-              operation.generated=await abortable(stamp.accounting.generate(operation.args,waitSignal,countries,language),waitSignal);
+              operation.generated=await abortable(stamp.accounting.generate(operation.args,waitSignal,countries,language,'garden' in proof.settings?proof.settings.garden:undefined),waitSignal);
               await abortable(proof.verify(),waitSignal);
               ticket.verify();
               beforeRound();
@@ -320,7 +320,7 @@ export class BrowserToolBridge {
   }
 
   permit(owner:Owner,body:z.infer<typeof permit>){
-    if(!sensitive(this.localAction)&&!archiveAction(this.localAction))return fail(403,'app_tool_permission_denied');
+    if(this.localAction!=='care'&&!sensitive(this.localAction)&&!archiveAction(this.localAction))return fail(403,'app_tool_permission_denied');
     const {active,operation}=this.socialOperation(owner,body.connectionId,body.operationId,body.reference,body.toolName);
     if(!operation.sentToPage||!isDeepStrictEqual(operation.confirmation,body.confirmation)||!isDeepStrictEqual(operation.generated,body.generated)||operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
       body.attemptId!==active.stamp.attemptId||body.permissionRevision!==body.reference.revision||
@@ -366,7 +366,7 @@ export class BrowserToolBridge {
       return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
-    if((sensitive(this.localAction)||archiveAction(this.localAction))&&result.status==='success'){
+    if((this.localAction==='care'||sensitive(this.localAction)||archiveAction(this.localAction))&&result.status==='success'){
       if(!operation.permitted)return fail(409,'tool_result_invalid');
       operation.verify?.();
     }
@@ -398,7 +398,7 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
-  if(sensitive(bridge.localAction)||archiveAction(bridge.localAction))app.post(prefix+'/permit',{bodyLimit:8192},req=>
+  if(bridge.localAction==='care'||sensitive(bridge.localAction)||archiveAction(bridge.localAction))app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
   app.post(prefix+'/results',{bodyLimit:4096},async req=>{
     await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));

@@ -314,7 +314,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(localAction?localWriteInstruction+(generation?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
@@ -326,9 +326,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const run=selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
-          if(accounting&&calls.some(c=>c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined)&&limits.modelCalls<3)
-            return fail(429,'agent_model_limit');
-          budget!.batch(calls);
+          try{
+            if(accounting&&calls.some(c=>(c.name==='tend_shared_plant'&&c.arguments.generateNote===true&&!c.arguments.message)||
+              c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined)&&limits.modelCalls<3)
+              return fail(429,'agent_model_limit');
+            budget!.batch(calls);
+          }catch(error){
+            // Stop SDK tool-error continuation before it masks the resource denial.
+            if(localAction==='care')controller.abort(error);
+            throw error;
+          }
           return toolTurn!.resolve(calls);
         },metrics=>{
           accounting?.rounds(metrics.rounds);

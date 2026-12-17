@@ -51,9 +51,9 @@ const cases=[
 const text='{"reply":"已收到。"}',id='provider-1';
 function setup([name,scope,risk,args,value]){
   const reader=['relationship.date.read','book.position.read','diary.read','moments.read'].includes(scope)?{name,role:'synthetic-f3-reader-a'}:undefined;
-  const policy=new AppToolPolicy(Date.now,true,reader,scope==='calendar.create'?'calendar':scope==='notes.append'?'append':undefined),owner={id:'fixture',expiresAt:Date.now()+3600000};
+  const policy=new AppToolPolicy(Date.now,true,reader,scope==='garden.care'?'care':scope==='calendar.create'?'calendar':scope==='notes.append'?'append':undefined),owner={id:'fixture',expiresAt:Date.now()+3600000};
   policy.setEnabled(owner,true);
-  const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??(['calendar.create','notes.append'].includes(scope)?'synthetic-f3-write':'synthetic-f3-contract'));
+  const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??(['garden.care','calendar.create','notes.append'].includes(scope)?'synthetic-f3-write':'synthetic-f3-contract'));
   const variant=args.action??args.app;
   assert.throws(()=>policy.contractDefinition(owner,binding,name,variant));
   const ref=policy.confirm(owner,policy.challenge(owner,binding,scope).challengeId).reference;
@@ -144,6 +144,15 @@ async function provider(t,protocol,stream){
   };
 }
 
+const fCases=[
+  ["F304F07 care",['tend_shared_plant','garden.care',3,{task:'water',message:'原文'},{status:'ok',task:'water',care:2,health:85}]],
+  ["F304F05 calendar",['create_calendar_event','calendar.create',3,{title:'约会',date:'2035-01-01',time:'00:00',utcOffsetMinutes:480},{status:'ok',eventId:crypto.randomUUID()}]],
+  ["F304F06 append",['append_shared_note','notes.append',3,{text:'新增'},{status:'ok',noteId:'selected',updatedAt:20}]],
+  ["F304F04 anniversary",['read_relationship_date','relationship.date.read',2,{},{date:'2020-02-29'}]],
+  ["F304F03 position",['read_shared_reading_position','book.position.read',2,{},{anchor:17,chapter:'原文'}]],
+  ["F304F02 moments",['read_visible_moments','moments.read',2,{},{excerpts:['原文']}]],
+  ["F304F01 diary",['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}]]
+];
 const protocols=['openai-compatible','gemini-native','anthropic-native'];
 test('inventory',()=>{
   assert.equal(new Set(cases.map(([n,,,a])=>n+' '+(a.action??a.app??''))).size,35);
@@ -158,12 +167,7 @@ for(const protocol of protocols)for(const stream of [false,true]){
     });
     for(const mode of ['wrong','cancel','invalid','revoke','midRevoke','action','app','image','none','many','foreign','plain','empty','missing'])
       await t.test(mode,()=>invoke(cases[mode==='app'?6:mode==='image'?27:12],runSingleTool,mode));
-    await t.test('F304F05 calendar',()=>invoke(['create_calendar_event','calendar.create',3,{title:'约会',date:'2035-01-01',time:'00:00',utcOffsetMinutes:480},{status:'ok',eventId:crypto.randomUUID()}]));
-    await t.test('F304F06 append',()=>invoke(['append_shared_note','notes.append',3,{text:'新增'},{status:'ok',noteId:'selected',updatedAt:20}]));
-    await t.test('F304F04 anniversary',()=>invoke(['read_relationship_date','relationship.date.read',2,{},{date:'2020-02-29'}]));
-    await t.test('F304F03 position',()=>invoke(['read_shared_reading_position','book.position.read',2,{},{anchor:17,chapter:'原文'}]));
-    await t.test('F304F02 moments',()=>invoke(['read_visible_moments','moments.read',2,{},{excerpts:['原文']}]));
-    await t.test('F304F01 diary',()=>invoke(['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}]));
+    for(const [label,spec] of fCases)await t.test(label,()=>invoke(spec));
     await t.test('calendar boundary',()=>invoke(cases[12],runCalendar,'blocked'));
   });
 }
@@ -185,12 +189,9 @@ if(process.env.SNOW_F304_BENCH)test('F304F benchmark',async t=>{
   const run=process.env.SNOW_F304_BENCH==='sdk'?runSingleTool:runToolTurns;
   for(const protocol of protocols)for(const stream of [false,true]){
     const invoke=await provider(t,protocol,stream);
-    for(let i=0;i<5;i++){
-      samples.push(await invoke(['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}],run));
-      samples.push(await invoke(['read_visible_moments','moments.read',2,{},{excerpts:['原文']}],run));
-    }
+    for(let i=0;i<5;i++)for(const [,spec] of fCases)samples.push(await invoke(spec,run));
   }
-  const memory=process.memoryUsage(),elapsed=samples.map(s=>s.elapsed).sort((a,b)=>a-b);
-  t.diagnostic(JSON.stringify({engine:process.env.SNOW_F304_BENCH,first:samples[0].elapsed,p50:elapsed[29],p95:elapsed[56],
+  const memory=process.memoryUsage(),elapsed=samples.slice(1).map(s=>s.elapsed).sort((a,b)=>a-b);
+  t.diagnostic(JSON.stringify({engine:process.env.SNOW_F304_BENCH,first:samples[0].elapsed,samples:samples.length,p50:elapsed[104],p95:elapsed[198],p99:elapsed[206],
     bytes:samples.reduce((n,s)=>n+s.bytes,0),cpu:process.cpuUsage(cpu),rss:memory.rss-baseline.rss,heap:memory.heapUsed-baseline.heapUsed}));
 });

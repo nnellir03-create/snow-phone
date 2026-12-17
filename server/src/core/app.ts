@@ -1,3 +1,4 @@
+import {gardenTarget} from './garden-write.ts';
 import {archiveAction,archiveTargets} from './archive-write.ts';
 import {roleReads,trialRole} from './role-read.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
@@ -70,12 +71,13 @@ export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServe
     typeof syntheticToolSecurity.confirm!=='function'||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot||
     syntheticNoteRead||syntheticMusicListPilot||syntheticPhoneRead||syntheticForumRead||businessProfiles||memoryConfig))
     throw Error('Local writes require exclusive strict isolation, confirmation and readback');
+  const garden=syntheticLocalWrite?.action==='care'?gardenTarget.parse(syntheticLocalWrite.garden):undefined;
   const target=archiveAction(syntheticLocalWrite?.action)?archiveTargets.parse(syntheticLocalWrite?.target):undefined;
   if(target&&target.kind!==syntheticLocalWrite?.action)throw Error('Mismatched archive target');
   const generation=syntheticLocalWrite?.generation===undefined?undefined:
     generationConfig(syntheticLocalWrite.generation,syntheticLocalWrite.action);
   if(syntheticLocalWrite?.action==='refresh'&&!generation)throw Error('Refresh requires isolated generation');
-  const localWrite=syntheticLocalWrite?Object.freeze({...syntheticLocalWrite,generation,target}):undefined;
+  const localWrite=syntheticLocalWrite?Object.freeze({...syntheticLocalWrite,generation,target,garden}):undefined;
   if(syntheticServerCalendar&&(syntheticServerCalendar!==true||syntheticCalendarPilot!==true||!syntheticToolSecurity||
     !syntheticCharacterLife||!(businessProfiles instanceof CalendarTrialRepository)||syntheticSocial||memoryConfig))
     throw Error('Server calendar requires strict isolated in-memory character life');

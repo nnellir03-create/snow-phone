@@ -6,7 +6,7 @@ import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail, parse} from '../contracts.ts';
 
-const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','calendar.create','notes.append','relationship.date.read','book.position.read','moments.read','diary.read','notes.read','book.annotate','forum.use']);
+const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','garden.care','calendar.create','notes.append','relationship.date.read','book.position.read','moments.read','diary.read','notes.read','book.annotate','forum.use']);
 type Permission = z.infer<typeof permission>;
 const page = z.uuid();
 const role = z.string().min(1).max(128);
@@ -172,6 +172,11 @@ const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_rec
     poll:z.array(z.string().max(16)).max(4).optional()})).max(3).optional()});
 
 const registry = [
+  {name:'tend_shared_plant',permission:'garden.care',description:'Perform the current required care task once as your character. Include your own short message when useful. Do not request separate generation unless explicitly requested.',
+    input:z.strictObject({task:z.enum(['water','sun','dust']).describe('The single currently required care task.'),
+      message:z.string().min(1).max(400).refine(s=>!!s.trim()).optional().describe('Your exact note in your usual voice and reply language.'),
+      generateNote:z.boolean().optional().describe('Request one separately confirmed note generation only when no message is supplied.')}),
+    output:z.strictObject({status:z.literal('ok'),task:z.enum(['water','sun','dust']),health:z.int().min(20).max(100),care:z.int().min(1).max(8)})},
   {name:'create_calendar_event',permission:'calendar.create',description:'Create one non-recurring event for this character after confirmation. Do not set reminders or anniversaries.',
     input:z.strictObject({title:z.string().min(1).max(80).refine(s=>!!s.trim()).describe('The exact event title.'),
       date:date('The local calendar date in YYYY-MM-DD format.'),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).describe('The local start time in 24-hour HH:mm format.'),
@@ -247,6 +252,7 @@ const parameterDescriptions=new Map<string,string>([
 function projectInput(name:string,variant?:string,textOnly=false,generation=false):{input:z.ZodType;description:string}{
   const entry=registry.find(item=>item.name===name);
   if(!entry)return fail(403,'app_tool_permission_denied');
+  if(entry.name==='tend_shared_plant'&&!generation)return {description:'Perform the single required care task as your character. You may include your own short message.',input:entry.input.omit({generateNote:true})};
   if(entry.name==='inspect_phone_app'){
     const app=inspectArgs.shape.app.safeParse(variant);
     if(!app.success)return fail(403,'app_tool_permission_denied');
@@ -280,7 +286,7 @@ function projectInput(name:string,variant?:string,textOnly=false,generation=fals
 export type Risk=1|2|3|4;
 const risks=new Map<string,Risk>([
   ['get_garden_status',1],['get_garden_tasks',1],['get_character_schedule',1],
-  ['get_calendar_events',2],['get_upcoming_events',2],['create_calendar_event',3],['append_shared_note',3],['read_relationship_date',2],['read_shared_reading_position',2],['read_visible_moments',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
+  ['get_calendar_events',2],['get_upcoming_events',2],['tend_shared_plant',3],['create_calendar_event',3],['append_shared_note',3],['read_relationship_date',2],['read_shared_reading_position',2],['read_visible_moments',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
   ['leave_reading_bubble',3],['give_user_simulated_money',4]
 ]);
 const actions=new Map<string,Map<string,Risk>>([
@@ -435,7 +441,7 @@ export class AppToolPolicy {
   }
 
   challenge(owner:Owner,ref:Reference,scope:Permission){
-    if((scope==='calendar.create'||scope==='notes.append')&&(!this.strict||ref.roleRef!==writeRole||!this.localAction||
+    if((scope==='garden.care'||scope==='calendar.create'||scope==='notes.append')&&(!this.strict||ref.roleRef!==writeRole||!this.localAction||
       registry.find(tool=>tool.permission===scope)?.name!==writeTool(this.localAction)))return fail(403,'app_tool_permission_denied');
     if((scope==='relationship.date.read'||scope==='book.position.read'||scope==='diary.read'||scope==='moments.read')&&(!this.strict||this.reader?.role!==ref.roleRef||
       registry.find(tool=>tool.permission===scope)?.name!==this.reader.name))return fail(403,'app_tool_permission_denied');
