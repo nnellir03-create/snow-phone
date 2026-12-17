@@ -106,6 +106,70 @@ const registry = [
   {name:'get_garden_tasks',permission:'garden.read',description:'Read recorded progress for today in the shared garden without changing plant state.',input:empty,output:tasks}
 ] as const;
 
+// Contract projection only. This does not grant permission or register a handler.
+const actionDescriptions=new Map<string,string>([
+  ['list','List tracks shared with the current listening partner.'],
+  ['create','Create a local playlist for the current listening partner.'],
+  ['add','Append a queue track to the shared playlist.'],
+  ['replace','Replace one track in the shared playlist.'],
+  ['next','Move to the next track in the shared queue.'],
+  ['previous','Move to the previous track in the shared queue.'],
+  ['browse','Browse local forum posts visible to the current character.'],
+  ['thread','Read a local forum post and its replies.'],
+  ['inbox','Read replies to the current character’s local forum posts.'],
+  ['view_profile','Read the selected local forum profile.'],
+  ['configure_feed','Set the current character’s local forum feed preferences.'],
+  ['like','Set whether the current character likes a local post.'],
+  ['follow','Set whether the current character follows a local author.'],
+  ['publish','Publish a local forum post as the current character.'],
+  ['reply','Reply to a local forum post as the current character.'],
+  ['repost','Set whether the current character reposts a local post.'],
+  ['share','Share a local forum post in the current chat.'],
+  ['vote','Vote in a local forum poll as the current character.'],
+  ['profile','Edit the current character’s local forum profile.'],
+  ['delete_own','Delete one of your own local forum posts only if it has no replies.'],
+  ['refresh','Request a separate model generation to refresh the local forum.']
+]);
+const parameterDescriptions=new Map<string,string>([
+  ['queueIndex','Zero-based queue position. Omit to use the current track.'],
+  ['playlistIndex','Zero-based position in the shared playlist.'],['title','Title of the shared playlist.'],
+  ['tab','Select the feed to read.'],['query','Filter visible posts by a short search phrase.'],
+  ['authorId','Identifier of the selected local author.'],['postId','Identifier of the selected local post.'],
+  ['text','Text to publish as the current character.'],['poll','Distinct choices for the poll.'],
+  ['stickerIndex','Zero-based index of an existing sticker.'],['location','A fictional place label.'],
+  ['enabled','Whether this interaction should be active.'],['option','Zero-based poll choice.'],
+  ['name','Display name for the current character.'],['bio','Short profile description.'],
+  ['handle','Local account handle.'],['posts','Preset for the number of posts.'],
+  ['comments','Preset for the number of comments.'],['countries','Two-letter country codes for the feed.']
+]);
+
+function projectInput(name:string,variant?:string):{input:z.ZodType;description:string}{
+  const entry=registry.find(item=>item.name===name);
+  if(!entry)return fail(403,'app_tool_permission_denied');
+  if(entry.name==='inspect_phone_app'){
+    const app=inspectArgs.shape.app.safeParse(variant);
+    if(!app.success)return fail(403,'app_tool_permission_denied');
+    return {description:entry.description,input:z.strictObject({
+      app:z.literal(app.data).describe('The single app permitted for this inspection.')
+    })};
+  }
+  if(entry.name!=='manage_shared_music'&&entry.name!=='use_x_forum'){
+    if(variant!==undefined)return fail(403,'app_tool_permission_denied');
+    return entry;
+  }
+  const branch=entry.input.options.find(item=>item.shape.action.safeParse(variant).success);
+  const description=variant&&actionDescriptions.get(variant);
+  if(!branch||!variant||!description)return fail(403,'app_tool_permission_denied');
+  const shape:Record<string,z.ZodType>={action:z.literal(variant).describe('Use only the selected action.')};
+  for(const [field,schema] of Object.entries(branch.shape)){
+    if(field==='action'||field==='imageDescription')continue;
+    const help=parameterDescriptions.get(field);
+    if(!help)return fail(403,'app_tool_permission_denied');
+    shape[field]=schema.describe(help);
+  }
+  return {description,input:z.strictObject(shape)};
+}
+
 export type Risk=1|2|3|4;
 const risks=new Map<string,Risk>([
   ['get_garden_status',1],['get_garden_tasks',1],['get_character_schedule',1],
@@ -314,6 +378,17 @@ export class AppToolPolicy {
         const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
         return {name,description,inputSchema};
       });
+  }
+
+  // Used by the isolated SDK contract tests, never by a route.
+  contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string){
+    this.requireAllowed(owner,ref,[name]);
+    const {input,description}=projectInput(name,variant);
+    const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
+    return {name,description,inputSchema,validateArguments:(value:unknown)=>{
+      this.requireAllowed(owner,ref,[name]);
+      return input.safeParse(value).success&&this.validateArguments(name,value);
+    }};
   }
 
   validateArguments(name:string,value:unknown){

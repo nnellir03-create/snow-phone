@@ -9,28 +9,7 @@ import {runToolTurns} from '../dist/b1/tool-turns.js';
 const name='get_calendar_events',id='provider-1',args={startDate:'2026-12-17',endDate:'2026-12-17'};
 const text='{"reply":"Calendar checked."}';
 const protocols=['openai-compatible','gemini-native','anthropic-native'];
-function mock(protocol,stream,first,missing){
-  const usage=missing?undefined:{input_tokens:7,output_tokens:3};
-  const encode=(json,frames)=>stream?frames.map(x=>'data: '+(x==='[DONE]'?x:JSON.stringify(x))+'\n\n').join(''):JSON.stringify(json);
-  if(protocol==='gemini-native'){
-    const parts=first?[{thoughtSignature:'fixture-signature',functionCall:{name,id,args}}]:[{text}];
-    const frame={candidates:[{content:{parts},finishReason:'STOP'}],
-      usageMetadata:missing?undefined:{promptTokenCount:7,candidatesTokenCount:3,totalTokenCount:10}};
-    return encode(frame,[frame]);
-  }
-  if(protocol==='anthropic-native'){
-    const content=first?[{type:'thinking',thinking:'fixture',signature:'fixture-signature'},{type:'tool_use',id,name,input:args}]:[{type:'text',text}];
-    const stop_reason=first?'tool_use':'end_turn';
-    return encode({content,stop_reason,usage},[...content.flatMap((block,index)=>[
-      {type:'content_block_start',index,content_block:block},{type:'content_block_stop',index}]),
-      {type:'message_delta',delta:{stop_reason},usage},{type:'message_stop'}]);
-  }
-  const call={id,type:'function',function:{name,arguments:JSON.stringify(args)}};
-  const finish_reason=first?'tool_calls':'stop';
-  const stats=missing?undefined:{prompt_tokens:7,completion_tokens:3,total_tokens:10};
-  return encode({choices:[{message:first?{tool_calls:[call]}:{content:text},finish_reason}],usage:stats},
-    [{choices:[{delta:first?{tool_calls:[{...call,index:0}]}:{content:text},finish_reason}]},{choices:[],usage:stats},'[DONE]']);
-}
+import {mock} from './sdk-provider.mjs';
 
 async function harness(t,protocol,stream){
   const policy=new AppToolPolicy(()=>0),owner={id:'fixture',expiresAt:3600000};
@@ -46,7 +25,7 @@ async function harness(t,protocol,stream){
     requests.push({path:req.url,body:JSON.parse(body)});
     if(mode==='timeout')return;
     res.writeHead(mode==='503'?503:200,{'content-type':stream?'text/event-stream':'application/json'});
-    res.end(mock(protocol,stream,mode!=='plain'&&(requests.length===1||mode==='repeat'),mode==='missing'));
+    res.end(mock(protocol,stream,mode!=='plain'&&(requests.length===1||mode==='repeat'),mode==='missing',{name,id,args,text}));
   }).listen(0,'127.0.0.1');
   await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
