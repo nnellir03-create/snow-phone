@@ -44,6 +44,7 @@ export const runSingleTool:typeof runToolTurns=async(request,definitions,resolve
           onDispatch(){rounds.push(round);},onUsage(value){round.usage={...round.usage,...value};},
           onToolTurn(parts){assistant=parts;}
         }),signal);
+        round.completed=true;
       }finally{round.durationMs=Math.round(performance.now()-start);}
       signal.throwIfAborted();
       const usage={inputTokens:{total:round.usage?.input,noCache:undefined,cacheRead:undefined,cacheWrite:undefined},

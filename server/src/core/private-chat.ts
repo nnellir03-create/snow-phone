@@ -1,3 +1,4 @@
+import {GenerationRun} from './app-tool-usage.ts';
 import {playback,writeTool} from './local-write.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
@@ -6,7 +7,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction,localWriteInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -203,8 +204,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(counted)running++;
     let release:(()=>void)|undefined;
     const controller=new AbortController();
-    const limits=notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
-    const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,strict||syntheticCalendarPilot?0:1):undefined;
+    const generation=body.toolConnectionId&&bridge?.generation;
+    const limits=generation?{...agents.limits,toolCalls:1}:notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
+    const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1):undefined;
+    let accounting:GenerationRun|undefined;
+    let succeeded=false;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
     const timer=setTimeout(timeout,timeouts.total);
     let idle=setTimeout(timeout,timeouts.first);
@@ -227,8 +231,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     try{
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
+      if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,transport!,budget);
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        musicListOnly,forumRead,inspection,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
+        accounting,musicListOnly,forumRead,inspection,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       if(toolTurn&&musicOwner&&body.toolConnectionId){
         const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
@@ -277,14 +282,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       const request={url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
-        model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport,
+        model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport:accounting?.send??transport,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
       let output:string;
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(localAction?localWriteInstruction+(playback(localAction)?' '+simulatedPlayerInstruction:''):notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(localAction?localWriteInstruction+(generation?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
@@ -296,9 +301,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const run=selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
+          if(accounting&&calls.some(c=>c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined)&&limits.modelCalls<3)
+            return fail(429,'agent_model_limit');
           budget!.batch(calls);
           return toolTurn!.resolve(calls);
         },metrics=>{
+          accounting?.rounds(metrics.rounds);
           calls=metrics.calls;
           actualUsage=metrics.actualUsage;
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});
@@ -347,7 +355,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       if(!body.stream)return result;
       if(pending)await emit('delta',{text:pending});
-      reply.raw.end(frame('done',result));return;
+      reply.raw.end(frame('done',result));succeeded=true;return;
     }catch(error){
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
@@ -356,6 +364,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
       return;
     }finally{
+      accounting?.finish(succeeded);
       budget?.close();
       release?.();
       toolTurn?.close();

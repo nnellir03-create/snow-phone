@@ -8,8 +8,8 @@ const reasons=new Set(['tool_confirmation_required','tool_confirmation_denied','
   'invalid_tool_result_schema','invalid_tool_arguments','app_tool_permission_denied','tool_connection_expired',
   'tool_cancelled','tool_failed','tool_timed_out','tool_result_too_large','duplicate_or_unknown_tool_call']);
 
-export function auditTrail(sink?:AuditSink){
-  const trace=randomUUID(),start=performance.now();
+export function auditTrail(sink?:AuditSink,trace=randomUUID()){
+  const start=performance.now();
   return (phase:Phase,call?:{name:string;arguments:Record<string,unknown>},reason='ok')=>{
     if(!sink)return;
     let fields;

@@ -4351,8 +4351,8 @@ const appToolReads=new Map([
     return {status:tasks.length?'ok':'empty',data:{tasks}};
   }]]
 ]);
-const sensitiveForum=['publish','reply','share','repost','vote','profile','delete_own'];
-function sensitiveTarget(role,action){
+const sensitiveForum=['refresh','publish','reply','share','repost','vote','profile','delete_own'];
+function sensitiveTarget(role,action,generation=false){
   const stored=legacyStore.readState(),actor='char:'+role;
   const conflict=()=>{throw Error('tool_state_conflict');};
   if(role!=='synthetic-f3-write'||globalThis.SnowPhoneModelClient?.isolatedSocial)conflict();
@@ -4370,16 +4370,24 @@ function sensitiveTarget(role,action){
   if(!data||data.posts.length>32||JSON.stringify(state.forum)!==JSON.stringify(data))conflict();
   const local=data.charActors?.[actor];
   const visible=p=>!p.author.startsWith('char:')||p.author===actor;
-  const allowed=data.posts.filter(p=>visible(p)&&!p.demo&&!p.image&&
+  if(generation&&stored.settings?.charAutoImage!==state.settings.charAutoImage)conflict();
+  const allowed=data.posts.filter(p=>visible(p)&&!p.demo&&(!p.image||generation&&p.author===actor)&&
     (!p.parent||data.posts.some(parent=>parent.id===p.parent&&!parent.parent&&visible(parent))));
   if(new Set(data.posts.map(p=>p.id)).size!==data.posts.length)conflict();
   const posts=allowed.map(p=>({id:p.id,author:p.author,text:p.text,parent:p.parent??null,options:p.poll?.options??[],
-    ...(action==='delete_own'&&{userVoted:p.poll?.vote!=null})}));
+    ...(action==='delete_own'&&{userVoted:p.poll?.vote!=null}),
+    ...(generation&&p.image&&{image:p.image}),
+    ...(action==='refresh'&&Object.hasOwn(data.people||{},p.author)&&{person:{
+      name:data.people[p.author].name,handle:data.people[p.author].handle,bio:data.people[p.author].bio??'',
+      translation:p.translation??''}})}));
   const protectedIds=action!=='delete_own'?[]:posts.filter(p=>p.userVoted||data.posts.some(child=>child.parent===p.id&&!allowed.includes(child))||
     data.likes?.[p.id]||data.reposts?.[p.id]||Object.values(data.charActors||{}).some(a=>
       a.likes?.[p.id]||a.reposts?.[p.id]||Object.hasOwn(a.votes||{},p.id))||
     stored.messages.some(m=>m.forumPostId===p.id)).map(p=>p.id);
-  return {role,posts,protectedIds,reposts:Object.keys(local?.reposts||{}).sort(),
+  const language=chatReplyLanguages.get(state.settings.language);
+  return {role,...(generation&&{generation:{images:stored.settings?.charAutoImage===true,
+    countries:local?.preferences?.countries??data.preferences?.countries??[],...(language&&{language})}}),
+    posts,protectedIds,reposts:Object.keys(local?.reposts||{}).sort(),
     votes:Object.entries(local?.votes||{}).sort(([a],[b])=>a.localeCompare(b)),
     profile:{name:local?.profile?.name??'',bio:local?.profile?.bio??'',handle:local?.profile?.handle??''},
     shares:messages.filter(m=>m.forumPostId).map(m=>({id:m.id,post:m.forumPostId,text:m.text})),
@@ -4395,8 +4403,8 @@ function forumWriteTarget(role){
   return {role,posts,preferences:actor?.preferences??null,likes:Object.keys(actor?.likes||{}).sort(),
     following:Object.keys(actor?.following||{}).sort(),operations:Object.keys(actor?.operations||{})};
 }
-async function localWriteSnapshot(role,action){
-  if(action==='gift'||sensitiveForum.includes(action))return sensitiveTarget(role,action);
+async function localWriteSnapshot(role,action,generation=false){
+  if(action==='gift'||sensitiveForum.includes(action))return sensitiveTarget(role,action,generation);
   if(['like','follow','configure_feed'].includes(action))return forumWriteTarget(role);
   if(['next','previous'].includes(action))throw Error('tool_permission_denied');
   if(action!=='bubble')return playlistTarget(role);
@@ -4424,13 +4432,13 @@ function playlistTarget(role){
 }
 async function verifyLocalTarget(id,name,args,event){
   const action=name==='leave_reading_bubble'?'bubble':name==='give_user_simulated_money'?'gift':args.action;
-  const target=JSON.stringify(await localWriteSnapshot(id,action));
+  const target=JSON.stringify(await localWriteSnapshot(id,action,event.generation));
   const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(target));
   if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==event.writeDigest)
     throw Error('tool_state_conflict');
   return (progress,book)=>{
     if(action==='gift'||sensitiveForum.includes(action)){
-      if(JSON.stringify(sensitiveTarget(id,action))!==target)throw Error('tool_state_conflict');
+      if(JSON.stringify(sensitiveTarget(id,action,event.generation))!==target)throw Error('tool_state_conflict');
       return;
     }
     if(name==='use_x_forum'){
@@ -4495,7 +4503,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead){
     .map(([name,[permission,run]])=>[name,async(args,signal,event)=>{
       check(permission,signal);
       if(event?.writeDigest&&name==='use_x_forum'&&['publish','reply'].includes(args.action)&&
-        Object.keys(args).some(field=>!['action','text','postId'].includes(field)))throw Error('invalid_tool_arguments');
+        Object.keys(args).some(field=>!['action','text','postId'].includes(field)&&!(field==='imageDescription'&&event.generation===true&&event.generated&&Object.hasOwn(event.generated,'image'))))throw Error('invalid_tool_arguments');
       const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
       check(permission,signal);
       const guard=(...target)=>{check(permission,signal);verify?.(...target);};
@@ -4504,7 +4512,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead){
           const {connectionId,operationId,attemptId,toolCallId,permissionRevision,writeDigest:digest}=event;
           if(event.turnId!==turnId||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
           const granted=await appToolRequest('/bridge/permit','POST',{connectionId,operationId,turnId,attemptId,
-            toolCallId,permissionRevision,digest,reference,args,toolName:name});
+            toolCallId,permissionRevision,digest,reference,args,toolName:name,...(event.generated&&{generated:event.generated})});
           if(granted?.ok!==true||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
         };
       }
@@ -4900,6 +4908,7 @@ async function replyToPrivateMessage(message, replaced){
       const write=handlers.get(tool);
       handlers.clear();
       if(write&&role===id)handlers.set(tool,(args,signal,event)=>{
+        if(Boolean(capabilities.localWrite.generation)!==Boolean(event?.generation))throw Error('tool_permission_denied');
         if(!event?.writeDigest||(action==='bubble'?Object.keys(args).some(key=>key!=='text'):action==='gift'?Object.keys(args).some(key=>!['cents','note'].includes(key)):args.action!==action))
           throw Error('tool_permission_denied');
         return write(args,signal,event);
@@ -9641,7 +9650,8 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event,forumR
   switch(args.action){
     case 'refresh':{
       const prefs=local.preferences||current?.preferences||{};
-      const generated=await requestForumRecords(prefs,signal);
+      if(event?.writeDigest&&!event.generated?.post)throw Error('tool_permission_denied');
+      const generated=event?.writeDigest?{records:[event.generated.post],postCount:1,remainingReplies:0}:await requestForumRecords(prefs,signal);
       signal.throwIfAborted();
       guard();
       if(!social&&(state.forum!==current||JSON.stringify(state.forum)!==currentVersion))throw Error('tool_state_conflict');
@@ -9656,7 +9666,18 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event,forumR
       if(args.poll&&new Set(args.poll).size!==args.poll.length)throw Error('invalid_tool_arguments');
       let image=Number.isInteger(args.stickerIndex)?state.settings.stickers?.[args.stickerIndex]:undefined;
       if(args.stickerIndex!==undefined&&!pic(image))return {status:'unavailable'};
-      if(!image&&args.imageDescription){
+      if(event?.writeDigest&&args.imageDescription){
+        if(!event.generation||state.settings.charAutoImage!==true||!event.generated||!Object.hasOwn(event.generated,'image'))
+          throw Error('tool_permission_denied');
+        if(event.generated.image!==null){
+          image=event.generated.image;
+          if(!pic(image)||image.length>3100)throw Error('tool_result_invalid');
+          const decoded=new Image();
+          decoded.src=image;
+          await decoded.decode();
+          guard();
+        }
+      }else if(!image&&args.imageDescription){
         if(state.settings.charAutoImage!==true)return {status:'unavailable'};
         try{
           image=await compactAppImage(await generateAppImage(

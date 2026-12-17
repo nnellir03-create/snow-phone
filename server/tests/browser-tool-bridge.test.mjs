@@ -55,13 +55,18 @@ async function fixture(t,protocol='openai-compatible',options={}){
   repository.approve(base,0);
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
+  if(options.imageFixture){
+    repository.image.save({revision:0,base:'https://image.example/api/',key:'fixture-image-key',
+      protocol:'openai-compatible',label:'Test',model:'synthetic-image',parameters:{size:'auto'}});
+    repository.image.activate(repository.image.read().configs[0].id,1);
+  }
   const outbound=[];
   const app=createCore({port,bootstrap,repository,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:options.calendarRepo??new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
       outbound.push(JSON.parse(request.body));
-      return options.respond?options.respond(outbound.at(-1)):responses(protocol,outbound.length-1,options.batches);
+      return options.respond?options.respond(outbound.at(-1),request.signal,_url):responses(protocol,outbound.length-1,options.batches);
     },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:{first:1000,idle:1000,total:options.batches?7000:2500}});
   let observeClose;
   const chatClosed=new Promise(resolve=>{observeClose=resolve;});

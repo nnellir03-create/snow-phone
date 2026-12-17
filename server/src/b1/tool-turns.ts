@@ -55,7 +55,7 @@ export function normalize(protocol: Protocol, assistant: Continuation['assistant
   });
 }
 
-type RequestMetrics = {durationMs:number; usage?:Usage};
+type RequestMetrics = {durationMs:number; usage?:Usage; completed?:boolean};
 export type ToolMetrics = {calls:number; durationMs:number; rounds:RequestMetrics[]; actualUsage?:Usage};
 export function aggregate(rounds: RequestMetrics[]): Usage|undefined {
   const usage: Usage = {};

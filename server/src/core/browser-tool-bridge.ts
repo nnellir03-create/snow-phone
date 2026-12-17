@@ -1,3 +1,4 @@
+import type {GenerationRun,Generated} from './app-tool-usage.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
 import {playback,prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
@@ -27,11 +28,11 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-const permit=receipt.omit({result:true}).extend({reference:appToolReference,toolName:z.string().max(64),
+const permit=receipt.omit({result:true}).extend({generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
-type Operation = {permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -54,6 +55,7 @@ export class BrowserToolBridge {
     if(security)this.guard=new AppToolGuard(security);
   }
 
+  get generation(){return this.localWrite?.generation;}
   get localAction(){return this.localWrite?.action;}
   get serverCalendar(){return Boolean(this.calendar);}
 
@@ -98,7 +100,7 @@ export class BrowserToolBridge {
   begin(owner:Owner,id:string,stamp:Stamp,signal:AbortSignal,emit:(event:string,value:unknown)=>Promise<void>){
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
-    const audit=auditTrail(this.security?.audit);
+    const audit=auditTrail(this.security?.audit,stamp.accounting?.trace);
     const available=this.policy.definitions(owner,connection.ref).filter(t=>t.name!=='read_notes'||stamp.notes);
     if(!available.length){
       audit('rejected',undefined,'app_tool_permission_denied');
@@ -108,7 +110,7 @@ export class BrowserToolBridge {
     const local=this.localWrite;
     if(local&&connection.ref.roleRef!==writeRole)return fail(403,'app_tool_permission_denied');
     const projected=local?this.policy.contractDefinition(owner,connection.ref,writeTool(local.action),
-      ['bubble','gift'].includes(local.action)?undefined:local.action,true):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
+      ['bubble','gift'].includes(local.action)?undefined:local.action,true,Boolean(local.generation)):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
       stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
       stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
@@ -187,6 +189,7 @@ export class BrowserToolBridge {
         let proof:Awaited<ReturnType<typeof prepareWrite>>|undefined;
         audit('requested',call);
         try{
+          const kind=local?.action==='refresh'?'forum':call.arguments.imageDescription!==undefined?'optional_image':undefined;
           if(local){
             if(!this.guard||!decision||decision.risk!==(sensitive(local.action)?4:3))return fail(403,'tool_confirmation_required');
             proof=await abortable(prepareWrite(local,connection.ref.roleRef,connection.ref.bindingId,stamp.turnId,
@@ -200,13 +203,13 @@ export class BrowserToolBridge {
             const {name,risk,args}=decision;
             const {roleRef:role,bindingId,revision}=connection.ref;
             ticket=await this.guard.reserve({name,risk,args,role,bindingId,revision,connectionId:id,
-              ...(proof&&{targetDigest:proof.digest}),...(local?.action==='gift'&&{recipient:'user' as const}),
+              ...(proof&&{targetDigest:proof.digest}),...(kind&&local?.generation&&{generation:kind}),...(local?.action==='gift'&&{recipient:'user' as const}),
               turnId:stamp.turnId,attemptId:stamp.attemptId,deadline},waitSignal,owner.expiresAt);
             if(proof)await abortable(proof.verify(),waitSignal);
             operation.verify=ticket.verify;
             audit('confirmed',call);
           }
-          const send=Promise.resolve().then(()=>{
+          const send=Promise.resolve().then(async()=>{
             waitSignal.throwIfAborted();
             beforeRound();
             allowed([call.name]);
@@ -216,6 +219,19 @@ export class BrowserToolBridge {
             }
             operation.state='dispatched';
             audit('dispatched',call);
+            stamp.accounting?.dispatched(connection.ref.revision);
+            if(kind&&local){
+              if(!stamp.accounting||!proof||!('attach' in proof)||!proof.settings||!ticket)return fail(403,'tool_confirmation_required');
+              waitSignal.throwIfAborted();
+              ticket.verify();
+              beforeRound();
+              const {countries,language}=proof.settings;
+              operation.generated=await abortable(stamp.accounting.generate(operation.args,waitSignal,countries,language),waitSignal);
+              await abortable(proof.verify(),waitSignal);
+              ticket.verify();
+              beforeRound();
+              proof.attach(operation.generated);
+            }
             if(calendar||(proof&&'move' in proof)){
               // This operation never leaves the server. No browser receipt may settle it.
               waitSignal.throwIfAborted();
@@ -230,10 +246,12 @@ export class BrowserToolBridge {
               operation.finish({status:'success',value});
               return;
             }
+            operation.sentToPage=true;
             return emit('tool_request',{
+              ...(local?.generation&&{generation:true}),
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
-              ...(proof&&{writeDigest:proof.digest}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
+              ...(operation.generated&&{generated:operation.generated}),...(proof&&{writeDigest:proof.digest}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
             });
           });
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
@@ -242,6 +260,7 @@ export class BrowserToolBridge {
           if(proof)verified=true;
           operation.state='succeeded';
           audit('completed',call);
+          stamp.accounting?.verified(operation.generated);
           return {callId:call.callId,value:value.value};
         }catch(error){
           const reason=expiry.signal.aborted?'tool_timed_out':error instanceof ServiceError?error.code:'tool_failed';
@@ -297,7 +316,7 @@ export class BrowserToolBridge {
   permit(owner:Owner,body:z.infer<typeof permit>){
     if(!sensitive(this.localAction))return fail(403,'app_tool_permission_denied');
     const {active,operation}=this.socialOperation(owner,body.connectionId,body.operationId,body.reference,body.toolName);
-    if(operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
+    if(!operation.sentToPage||!isDeepStrictEqual(operation.generated,body.generated)||operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
       body.attemptId!==active.stamp.attemptId||body.permissionRevision!==body.reference.revision||
       body.toolCallId!==operation.toolCallId||!isDeepStrictEqual(operation.args,body.args))return fail(409,'tool_confirmation_stale');
     operation.permitted=true;
@@ -350,7 +369,10 @@ export class BrowserToolBridge {
           .finally(()=>{operation.verifying=false;});
       }
     }
-    if(body.result.status==='success')active.stamp.resultBudget?.(body.result.value);
+    if(result.status==='success'&&operation.generated&&'image' in operation.generated){
+      result={...result,value:{...result.value,illustration:operation.generated.image?'attached':'failed_text_only'}};
+    }
+    if(body.result.status==='success')active.stamp.resultBudget?.(operation.generated&&result.status==='success'?result.value:body.result.value);
     active.audit('accepted',{name:operation.toolName,arguments:operation.args});
     active.operations.delete(body.operationId);
     operation.finish(result);

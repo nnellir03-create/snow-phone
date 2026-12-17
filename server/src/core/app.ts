@@ -4,6 +4,7 @@ import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './back
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
+import {generationConfig} from './app-tool-usage.ts';
 import {TrialPlayer,playback,localActions,type LocalWrite} from './local-write.ts';
 import {CalendarTrialRepository} from './app-tool-executor.ts';
 import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
@@ -66,7 +67,10 @@ export function createCore({syntheticLocalWrite,syntheticServerCalendar,syntheti
     typeof syntheticToolSecurity.confirm!=='function'||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot||
     syntheticNoteRead||syntheticMusicListPilot||syntheticPhoneRead||syntheticForumRead||businessProfiles||memoryConfig))
     throw Error('Local writes require exclusive strict isolation, confirmation and readback');
-  const localWrite=syntheticLocalWrite?Object.freeze({...syntheticLocalWrite}):undefined;
+  const generation=syntheticLocalWrite?.generation===undefined?undefined:
+    generationConfig(syntheticLocalWrite.generation,syntheticLocalWrite.action);
+  if(syntheticLocalWrite?.action==='refresh'&&!generation)throw Error('Refresh requires isolated generation');
+  const localWrite=syntheticLocalWrite?Object.freeze({...syntheticLocalWrite,generation}):undefined;
   if(syntheticServerCalendar&&(syntheticServerCalendar!==true||syntheticCalendarPilot!==true||!syntheticToolSecurity||
     !syntheticCharacterLife||!(businessProfiles instanceof CalendarTrialRepository)||syntheticSocial||memoryConfig))
     throw Error('Server calendar requires strict isolated in-memory character life');
@@ -148,7 +152,7 @@ export function createCore({syntheticLocalWrite,syntheticServerCalendar,syntheti
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
-    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action);
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation));
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs,
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);

@@ -1,3 +1,4 @@
+import {registerGeneration} from './app-tool-usage-cases.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
@@ -224,25 +225,27 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       });
     }
   }
-  async function setup(t,action,protocol='openai-compatible',userVote=null){
+  registerGeneration({setup,bootstrap,providerResults,bridge,events,receipt});
+  async function setup(t,action,protocol='openai-compatible',userVote=null,trial){
     const [name,permission]=options(action);
     const extra=[],audit=[],received=[],confirmations=[],receipts=[],submissions=[];
     let page;
-    const state={args:actions[action],mode:'ok',version:'1'};
+    const state={args:trial?.args??actions[action],mode:'ok',version:'1'};
     const player=playback(action)?new TrialPlayer(action==='next'):undefined;
-    const read=()=>player?player.snapshot():page.evaluate(([role,action])=>globalThis.writeProbe.snapshot(role,action),[role,action]);
+    const read=()=>player?player.snapshot():page.evaluate(([role,action,generate])=>globalThis.writeProbe.snapshot(role,action,generate),[role,action,!!trial]);
     const provider=createServer(async(req,res)=>{
       let raw='';
       for await(const part of req)raw+=part;
       received.push(JSON.parse(raw));
       const batches=state.mode==='plain'?[]:[[{name,args:state.args}]];
+      if(trial)return trial.provider(req,res,received.at(-1),()=>responses(protocol,JSON.parse(raw).tools?0:1,batches).text());
       res.writeHead(200,{'content-type':'text/event-stream'});
       res.end(await responses(protocol,JSON.parse(raw).tools?0:1,batches).text());
     }).listen(0,'127.0.0.1');
     await once(provider,'listening');
     t.after(()=>{provider.closeAllConnections();provider.close();});
     const host=await fixture(t,protocol,{production:true,role,permission,batches:[],
-      localWrite:{action,read,player},
+      imageFixture:!!trial,limits:trial?.limits,localWrite:{action,read,player,generation:trial?.config},
       strict:{audit:row=>audit.push(row),version:()=>state.version,confirm:async(c,signal)=>{
         confirmations.push(c);
         assert.equal(c.role,role);
@@ -256,12 +259,20 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         if(state.mode==='deny')return {...decide(c),approved:false};
         return decide(c);
       }},
-      respond:body=>fetch('http://127.0.0.1:'+provider.address().port,{method:'POST',body:JSON.stringify(body),redirect:'error'})});
+      respond:async(body,signal,url)=>{
+        const child=body.prompt||body.stream===false||url.pathname.endsWith(':generateContent');
+        const response=await fetch('http://127.0.0.1:'+provider.address().port+(child?'/child':'/main'),
+          {method:'POST',body:JSON.stringify(body),redirect:'error',signal});
+        if(trial&&trial.mode!=='missing'&&response.ok)trial.config.receipts.set(response,
+          {currency:trial.mode==='mixed'&&child?'USD':'TST',micros:body.prompt?75:child?34:23});
+        return response;
+      }});
     const browser=await chromium.launch();
     t.after(()=>browser.close());
     const ctx=await browser.newContext();
     const seed=structuredClone(fixtureSeed);
     seed.roles[0].id=role;
+    if(trial)seed.settings.charAutoImage=trial.images;
     if(forum(action))seed.forum={posts:[...posts,{id:'other',author:'char:b',text:'PRIVATE_OTHER'}],
       likes:{post:1},following:['author'],reposts:{},charActors:{'char:b':{likes:{other:1}}}};
     seed.settings.reversePeek={mode:'all'};

@@ -7,7 +7,7 @@ import {fail} from '../contracts.ts';
 export const writeRole='synthetic-f3-write';
 export const localActions=['bubble','create','add','replace','like','follow','configure_feed','next','previous',...sensitiveActions] as const;
 export type LocalAction=typeof localActions[number];
-export type LocalWrite={action:LocalAction;player?:TrialPlayer;read:(role:string,bindingId:string,signal:AbortSignal)=>Promise<unknown>};
+export type LocalWrite={action:LocalAction;generation?:import('./app-tool-usage.ts').Generation;player?:TrialPlayer;read:(role:string,bindingId:string,signal:AbortSignal)=>Promise<unknown>};
 export const writeTool=(action:LocalAction)=>action==='bubble'?'leave_reading_bubble':
   action==='gift'?'give_user_simulated_money':sensitive(action)||['like','follow','configure_feed'].includes(action)?'use_x_forum':'manage_shared_music';
 const id=z.string().min(1).max(128).refine(s=>!!s.trim());

@@ -227,7 +227,7 @@ const parameterDescriptions=new Map<string,string>([
   ['comments','Preset for the number of comments.'],['countries','Two-letter country codes for the feed.']
 ]);
 
-function projectInput(name:string,variant?:string,textOnly=false):{input:z.ZodType;description:string}{
+function projectInput(name:string,variant?:string,textOnly=false,generation=false):{input:z.ZodType;description:string}{
   const entry=registry.find(item=>item.name===name);
   if(!entry)return fail(403,'app_tool_permission_denied');
   if(entry.name==='inspect_phone_app'){
@@ -246,6 +246,9 @@ function projectInput(name:string,variant?:string,textOnly=false):{input:z.ZodTy
   if(!branch||!variant||!description)return fail(403,'app_tool_permission_denied');
   const shape:Record<string,z.ZodType>={action:z.literal(variant).describe('Use only the selected action.')};
   for(const [field,schema] of Object.entries(branch.shape)){
+    if(field==='imageDescription'&&generation&&textOnly){
+      shape.imageDescription=schema.describe('Optional illustration request. Requires separate image permission and a model call. Text may be published alone if image generation fails.');
+    }
     if(field==='action'||field==='imageDescription')continue;
     const help=parameterDescriptions.get(field);
     if(!help)return fail(403,'app_tool_permission_denied');
@@ -475,9 +478,9 @@ export class AppToolPolicy {
   }
 
   // A projection narrows an existing grant. It cannot create a new permission.
-  contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string,textOnly=false){
+  contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string,textOnly=false,generation=false){
     this.requireAllowed(owner,ref,[name]);
-    const {input,description}=projectInput(name,variant,textOnly);
+    const {input,description}=projectInput(name,variant,textOnly,generation);
     const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
     return {name,description,inputSchema,validateArguments:(value:unknown)=>{
       this.requireAllowed(owner,ref,[name]);
@@ -496,11 +499,11 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction,generation=false){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
-    ...(action&&{localWrite:{role:writeRole,tool:writeTool(action),action}}),
+    ...(action&&{localWrite:{role:writeRole,tool:writeTool(action),action,...(generation&&{generation:true})}}),
     ...(serverCalendar&&{serverCalendar:true}),...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
