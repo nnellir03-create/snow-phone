@@ -269,7 +269,9 @@ test('Our Days follows the accepted couple and ignores unrelated dates and deskt
     [{date,togetherRoleId:'b',couples:{b:{}}},null],
     [{date,togetherRoleId:'removed',couples:{removed:{acceptedAt:1}}},null],
     [{togetherRoleId:'b',couples:{b:{acceptedAt:1}}},0],
-    [{date,togetherRoleId:'b',couples:{b:{acceptedAt:1}}},3]
+    [{date,togetherRoleId:'b',couples:{b:{acceptedAt:1}}},0],
+    [{date,togetherRoleId:'b',couples:{a:{acceptedAt:2,anniversary:date},b:{acceptedAt:1}}},0],
+    [{date:'2000-01-01',togetherRoleId:'b',couples:{b:{acceptedAt:1,anniversary:date}}},3]
   ]){
     await page.evaluate(({key,fields})=>localStorage.setItem(key,JSON.stringify({
       roles:[{id:'a',name:'甲'},{id:'b',name:'乙'}],settings:{systemLanguage:'zh-CN'},coupleDesktopRoleId:'a',
