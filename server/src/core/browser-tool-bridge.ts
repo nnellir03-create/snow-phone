@@ -1,3 +1,4 @@
+import {noteScope,type NotePilot} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
@@ -22,10 +23,10 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 type Operation = {localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
-type Active = {audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
+type Active = {notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
 };
@@ -89,13 +90,14 @@ export class BrowserToolBridge {
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
     const audit=auditTrail(this.security?.audit);
-    const available=this.policy.definitions(owner,connection.ref);
+    const available=this.policy.definitions(owner,connection.ref).filter(t=>t.name!=='read_notes'||stamp.notes);
     if(!available.length){
       audit('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
     }
     checkInspection(stamp.inspection,connection.ref.roleRef);
-    const projected=stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
+    const projected=stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
+      stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
       stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
       stamp.musicListOnly?this.policy.contractDefinition(owner,connection.ref,'manage_shared_music','list'):undefined;
     const enabledDefinitions=projected?[projected]:this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
@@ -109,10 +111,12 @@ export class BrowserToolBridge {
     allowed(permitted);
     const cancel=new AbortController();
     const combined=AbortSignal.any([signal,cancel.signal]);
-    const active:Active={audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
+    const notes=stamp.notes?noteScope(stamp.notes,connection.ref.roleRef,connection.ref.bindingId):undefined;
+    const active:Active={notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();
+      notes?.verify();
       checkInspection(stamp.inspection,connection.ref.roleRef);
       this.lookup(owner,id);
       const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref)
@@ -186,7 +190,7 @@ export class BrowserToolBridge {
             return emit('tool_request',{
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
-              arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
+              ...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
             });
           });
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
@@ -264,6 +268,7 @@ export class BrowserToolBridge {
     const operation=active.operations.get(body.operationId);
     if(!operation||operation.state!=='dispatched'||operation.deadline<=Date.now()||operation.toolCallId!==body.toolCallId)return fail(409,'tool_result_invalid');
     this.policy.requireAllowed(owner,connection.ref,[this.synthetic?'get_calendar_events':operation.toolName]);
+    active.notes?.verify();
     checkInspection(active.stamp.inspection,connection.ref.roleRef);
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
     let result=active.stamp.forumRead&&body.result.status==='success'?
@@ -275,6 +280,8 @@ export class BrowserToolBridge {
     }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
+      return fail(400,'invalid_tool_result_schema');
     if(body.result.status==='success')active.stamp.resultBudget?.(body.result.value);
     active.audit('accepted',{name:operation.toolName,arguments:operation.args});
     active.operations.delete(body.operationId);

@@ -28,7 +28,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
@@ -39,6 +39,7 @@ export function createCore({syntheticPhoneRead,syntheticForumRead,syntheticMusic
   syntheticSocial?:boolean;
   agentLimits?:import('./agent-resources.ts').AgentLimits;
   syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticNoteRead?:import('./note-scope.ts').NotePilot;
   syntheticPhoneRead?:Omit<PhonePilot,'role'>;
   syntheticForumRead?:ForumRead;
   syntheticMusicListPilot?:boolean;
@@ -55,6 +56,10 @@ export function createCore({syntheticPhoneRead,syntheticForumRead,syntheticMusic
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticNoteRead!==undefined&&(!syntheticNoteRead||!['legacy','sdk'].includes(syntheticNoteRead.engine)||
+    typeof syntheticNoteRead.scope!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
+    syntheticPhoneRead!==undefined||syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Shared notes require an exclusive strict scoped host');
   if(syntheticPhoneRead!==undefined&&(!syntheticPhoneRead||!phoneApps.includes(syntheticPhoneRead.app)||
     typeof syntheticPhoneRead.allows!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
     syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
@@ -128,7 +133,7 @@ export function createCore({syntheticPhoneRead,syntheticForumRead,syntheticMusic
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
-    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot);
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead));
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs,
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))});
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
@@ -159,7 +164,7 @@ export function createCore({syntheticPhoneRead,syntheticForumRead,syntheticMusic
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead);
   },serverFactory(handler){
     return createServer((req,res)=>{
       const route=req.url?.split('?')[0];

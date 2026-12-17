@@ -4175,6 +4175,8 @@ function readAppFeatureCapabilities(){
   appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
     signal:AbortSignal.timeout(2000),autoConnect:false
   }).then(value=>{
+    if(value?.noteRole!==undefined&&(value.noteRole!=='synthetic-f3-notes'||value.phonePilot!==undefined||
+      value.forumPilot!==undefined||value.musicListRole!==undefined))throw Error('invalid_app_capabilities');
     if(value?.phonePilot!==undefined&&(!value.phonePilot||value.musicListRole!==undefined||value.forumPilot!==undefined||
       value.phonePilot.role!=='synthetic-f3-phone'||typeof value.phonePilot.app!=='string'||!Object.hasOwn(passivePhoneApps,value.phonePilot.app)))
       throw Error('invalid_app_capabilities');
@@ -4279,10 +4281,37 @@ function readCalendarForTool(events,id,args,now,upcoming){
   while(new TextEncoder().encode(JSON.stringify(selected)).length>600)selected=selected.slice(0,-1);
   return {status:selected.length?'ok':'empty',data:{events:selected},truncated:selected.length<entries.length};
 }
+async function sharedNotesForTurn(snapshot,id,event){
+  const scope=event?.noteScope;
+  const denied=()=>{throw Error('tool_permission_denied');};
+  if(id!=='synthetic-f3-notes'||!Array.isArray(scope)||!scope.length||scope.length>32||
+    !Array.isArray(snapshot.notes)||!globalThis.crypto?.subtle)return denied();
+  const selected=new Map();
+  for(const item of scope){
+    if(typeof item?.id!=='string'||!item.id.trim()||item.id==='legacy-note'||selected.has(item.id))return denied();
+    selected.set(item.id,null);
+  }
+  for(const note of snapshot.notes){
+    if(!selected.has(note?.id))continue;
+    if(selected.get(note.id))return denied();
+    selected.set(note.id,note);
+  }
+  return Promise.all(scope.map(async version=>{
+    const note=selected.get(version.id);
+    if(!note||!Number.isSafeInteger(note.updatedAt)||note.updatedAt!==version.updatedAt||
+      typeof note.title!=='string'||note.title.length>120||typeof note.body!=='string'||note.body.length>20000)return denied();
+    const bytes=new TextEncoder().encode(JSON.stringify([note.id,note.updatedAt,note.title,note.body]));
+    const hash=await globalThis.crypto.subtle.digest('SHA-256',bytes);
+    const digest=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+    if(digest!==version.digest)return denied();
+    return note;
+  }));
+}
 const appToolReads=new Map([
-  ['read_notes',['notes.read',(snapshot,_id,args)=>{
+  ['read_notes',['notes.read',async(snapshot,id,args,_now,event)=>{
+    const shared=await sharedNotesForTurn(snapshot,id,event);
     const query=typeof args.query==='string'?args.query.trim().toLowerCase():'';
-    const filtered=notesEntries(snapshot).filter(note=>typeof note?.body==='string'&&
+    const filtered=shared.filter(note=>typeof note?.body==='string'&&
       (!query||String(note.title||'').toLowerCase().includes(query)||note.body.toLowerCase().includes(query)));
     if(Number.isInteger(args.index)){
       const selected=filtered[args.index];
@@ -4357,7 +4386,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead){
         legacyStore.requireVersion(version);
         snapshot={...snapshot,couples:{[id]:data.couples[0]?.payload}};
       }
-      const result=read(snapshot,id,args,new Date());
+      const result=name==='read_notes'?await read(snapshot,id,args,new Date(),event):read(snapshot,id,args,new Date());
       await Promise.resolve();
       legacyStore.requireVersion(version);
       check(permission,signal);
@@ -4699,7 +4728,7 @@ async function replyToPrivateMessage(message, replaced){
     const forumRead=capabilities.forumPilot?.role===id?capabilities.forumPilot.action:undefined;
     const musicListOnly=capabilities.localActions!==true||capabilities.musicListRole===id;
     const phoneApp=capabilities.phonePilot?.role===id?capabilities.phonePilot.app:undefined;
-    const restricted=musicListOnly||forumRead||capabilities.phonePilot;
+    const restricted=musicListOnly||forumRead||capabilities.phonePilot||capabilities.noteRole;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
@@ -4752,7 +4781,12 @@ async function replyToPrivateMessage(message, replaced){
     }
     const reference=appToolBinding;
     const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId,forumRead):undefined;
-    if(capabilities.phonePilot&&handlers){
+    if(!capabilities.noteRole)handlers?.delete('read_notes');
+    if(capabilities.noteRole&&handlers){
+      const read=handlers.get('read_notes');
+      handlers.clear();
+      if(read&&capabilities.noteRole===id&&capabilities.readingForum===true)handlers.set('read_notes',read);
+    }else if(capabilities.phonePilot&&handlers){
       const inspect=handlers.get('inspect_phone_app');
       handlers.clear();
       if(inspect&&phoneApp&&capabilities.localActions===true&&reversePeekAllows(passivePhoneApps[phoneApp])){
@@ -5577,7 +5611,6 @@ function authorizedPhonePreview(id){
     ['通讯','communications',()=>({conversation:recentCharText(id,5),
       moments:state.posts.filter(post=>canViewMoment(post,id)).slice(-3).map(post=>String(post.text||'').slice(0,140))})],
     ['日历','calendar',()=>upcomingCalendar(id).slice(0,5).map(({date,time,title})=>({date,time,title}))],
-    ['备忘录','notes',()=>notesEntries().slice(0,4).map(note=>String(note.body||'').slice(0,160))],
     ['钱包','wallet',()=>({balanceCents:walletBalance()})],
     ['X 论坛','forum',()=> (state.forum?.posts||[]).slice(0,3).map(post=>String(post.text||'').slice(0,120))]
   ];

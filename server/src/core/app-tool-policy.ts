@@ -1,3 +1,4 @@
+import {noteRole} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
@@ -491,11 +492,11 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
-    ...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
+    ...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
     policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);

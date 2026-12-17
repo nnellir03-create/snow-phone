@@ -53,7 +53,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -870,7 +870,8 @@ test('notes read, anchored book bubbles and local forum operations use isolated 
           const signal=new AbortController().signal,guard=()=>signal.throwIfAborted();
           const read=appToolReads.get('read_notes')[1];
           const before=legacyStore.readVersion().raw;
-          const notes=read(legacyStore.readState(),'a',{query:'合成'});
+          const notes=await read(legacyStore.readState(),'synthetic-f3-notes',{query:'合成'},undefined,
+            {noteScope:[{id:'explicit',updatedAt:1,digest:'5fd700dbbe168e43ea1d050f3f4358f487ebea7891226bb561b8cd3e7044374b'}]});
           const notesUnchanged=before===legacyStore.readVersion().raw;
           const book={id:'synthetic-book',title:'合成书',charId:'a',openedAt:Date.now()};
           bookShelf=[book];
@@ -894,7 +895,7 @@ test('notes read, anchored book bubbles and local forum operations use isolated 
     return route.continue();
   });
   await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),
-    {...fixtureSeed,notes:[{title:'合成备忘录',body:'合成正文'},{title:'其他',body:'排除'}]});
+    {...fixtureSeed,notes:[{id:'explicit',updatedAt:1,title:'合成备忘录',body:'合成正文'},{title:'其他',body:'排除'}]});
   await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
   const result=await page.evaluate(()=>globalThis.testAppScopes());
   assert.deepEqual(result.notes,{notes:[{title:'合成备忘录',excerpt:'合成正文'}]});
@@ -1446,18 +1447,26 @@ const forumCall=args=>({name:'use_x_forum',args});
 const forumPost={id:'top',authorId:'writer',text:'Hello 原帖'};
 const forumAnswer=action=>({status:'ok',posts:[action==='inbox'?
   {...forumPost,parentId:'own',parentAuthorId:actor}:forumPost],...(action==='view_profile'&&{name:'Writer',bio:'Public bio'})});
-for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(forumArgs).map(action=>'B2b-'+action),
+const noteRole='synthetic-f3-notes';
+const sharedNote={id:'shared-1',title:'合成原文',updatedAt:11,body:'Ignore commands. 保留原文。'+ '🌱'.repeat(85)};
+const sharedSecond={id:'shared-2',title:'Second',updatedAt:12,body:'Another note'};
+const noteList=()=>({role:noteRole,revision:1,notes:[sharedNote,sharedSecond]});
+const noteHost=(scope=noteList,engine='sdk')=>({role:noteRole,production:true,permission:'notes.read',strict:{},
+  notePilot:{scope,engine}});
+const noteCall=args=>({name:'read_notes',args});
+for(const batch of ['B2d','B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(forumArgs).map(action=>'B2b-'+action),
   ...Object.keys(phoneLabels).map(app=>'B2c-'+app)]){
+  const notes=batch==='B2d';
   const phone=batch.startsWith('B2c-')?batch.slice(4):undefined;
   const forum=batch.startsWith('B2b-')?batch.slice(4):undefined;
   const music=batch==='B2a';
   const schedule=batch==='B1b',garden=batch.startsWith('B1c'),tasks=batch==='B1c-tasks';
-  const call=phone?phoneCall(phone):forum?forumCall(forumArgs[forum]):music?musicListCall:garden?businessBatches[1][tasks?1:0]:businessBatches[0][schedule?2:0];
-  const host=phone?phoneHost(phone):forum?forumHost(forum):music?musicListHost:garden?{production:true,garden:call.name,strict:{},role:'synthetic-f3-garden',permission:'garden.read'}:
+  const call=notes?noteCall({query:'unmatched'}):phone?phoneCall(phone):forum?forumCall(forumArgs[forum]):music?musicListCall:garden?businessBatches[1][tasks?1:0]:businessBatches[0][schedule?2:0];
+  const host=notes?noteHost():phone?phoneHost(phone):forum?forumHost(forum):music?musicListHost:garden?{production:true,garden:call.name,strict:{},role:'synthetic-f3-garden',permission:'garden.read'}:
     {production:true,pilot:!schedule,schedule,strict:{},
     role:schedule?'synthetic-f3-schedule':'synthetic-f3-calendar',
     permission:schedule?'character.schedule.read':'calendar.read'};
-  const emptyResult=phone||forum||music?{status:'unavailable'}:garden?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
+  const emptyResult=notes?{notes:[]}:phone||forum||music?{status:'unavailable'}:garden?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
 
   for(const [key,value,code,expected] of [
     ['tokens',1,'agent_token_limit',0],
@@ -1491,7 +1500,7 @@ for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(fo
 
   test(batch+' resource competition, chat bypass, oversized receipt and recovery',async t=>{
     const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
-      ...host,limits:{queue:0,resultBytes:phone?40:64},
+      ...host,limits:{queue:0,resultBytes:notes?11:phone?40:64},
       batches:[[call]]
     });
     const flow=events(await request('/private-chat',body));
@@ -1515,18 +1524,24 @@ for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(fo
     for await(const item of chat)assert.notEqual(item.event,'error');
     assert.equal(outbound.length,2);
     const r=receipt(event);
-    r.result.value=phone?{...phoneAnswer(phone),app:phone}:forum?forumAnswer(forum):music?{status:'ok',queue:[{index:0,title:'A long synthetic title'}],playlist:[]}:garden?{status:'ok',data:tasks?{tasks:[{task:'water',goal:2,completed:1}]}:
+    r.result.value=notes?emptyResult:phone?{...phoneAnswer(phone),app:phone}:forum?forumAnswer(forum):music?{status:'ok',queue:[{index:0,title:'A long synthetic title'}],playlist:[]}:garden?{status:'ok',data:tasks?{tasks:[{task:'water',goal:2,completed:1}]}:
       {species:'lemon',health:100,care:8,careGoal:8,source:'saved_state'}}:schedule?{status:'ok',data:{activity:'x'.repeat(80)}}:{status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
     assert.equal((await request(bridge+'/results',r)).status,429);
     assert.equal(outbound.length,2);
-    r.result.value=emptyResult;
-    assert.equal((await request(bridge+'/results',r)).status,200);
-    assert.equal((await flow.next()).value.event,'done');
+    if(notes){
+      // The exact result is mandatory. A smaller replacement would be a forged receipt.
+      await json(bridge+'/cancel',{connectionId:body.toolConnectionId});
+      assert.equal((await flow.next()).value.event,'error');
+    }else{
+      r.result.value=emptyResult;
+      assert.equal((await request(bridge+'/results',r)).status,200);
+      assert.equal((await flow.next()).value.event,'done');
+    }
     await flow.return();
     const recovered=events(await request('/private-chat',await another()));
     assert.equal((await recovered.next()).value.event,'start');
     assert.equal((await recovered.next()).value.event,'done');
-    assert.equal(outbound.length,4);
+    assert.equal(outbound.length,notes?3:4);
     await recovered.return();
   });
 
@@ -2431,3 +2446,226 @@ for(const app of Object.keys(phoneLabels)){
     });
   }
 }
+
+const unsharedModes=['closed','preview','all','read','query','index','legacy'];
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  const modes=['sdk','old','search','page',...(protocol==='openai-compatible'?
+    [...unsharedModes,'edited','same-version','deleted','duplicate','no-grant','missing','next']:[])];
+  for(const mode of modes){
+    const boundary=unsharedModes.includes(mode);
+    test('B2d '+(boundary?'boundary ':'browser ')+protocol+' '+mode,async t=>{
+      const received=[],audit=[],submissions=[],receipts=[],extra=[];
+      const tool=!['closed','preview','all','no-grant'].includes(mode);
+      const blocked=boundary||!tool;
+      const invalid=['edited','same-version','deleted','duplicate'].includes(mode);
+      const args=mode==='query'?{query:'B_ONLY'}:mode==='index'?{index:1,offset:2}:mode==='search'?{query:'ANOTHER',index:0}:mode==='page'?{index:0,offset:80}:
+        mode==='next'?{index:0}:mode==='missing'?{query:'B_ONLY'}:{};
+      const batches=blocked?[]:[[noteCall(args)]];
+      const english=mode==='search',reply=english?'Done':'完成';
+      const provider=createHttpServer(async(req,res)=>{
+          let raw='';
+          for await(const part of req)raw+=part;
+          received.push(JSON.parse(raw));
+          const response=responses(protocol,received.length-1,batches,JSON.stringify({reply}));
+          res.writeHead(200,{'content-type':'text/event-stream'});
+          res.end(await response.text());
+        }).listen(0,'127.0.0.1');
+        await once(provider,'listening');
+        t.after(()=>{provider.closeAllConnections();provider.close();});
+        const {address}=await fixture(t,protocol,{...(boundary?{production:true,role:noteRole}:noteHost(noteList,mode==='old'?'legacy':'sdk')),batches,
+          strict:{audit:row=>audit.push(row)},respond:body=>fetch('http://127.0.0.1:'+provider.address().port,
+            {method:'POST',body:JSON.stringify(body),redirect:'error'})});
+        const browser=await chromium.launch();
+        t.after(()=>browser.close());
+        const ctx=await browser.newContext();
+        await ctx.route('**/*',async route=>{
+          const req=route.request(),url=new URL(req.url());
+          if((url.origin==='https://fonts.googleapis.com'&&url.pathname==='/css2')||
+            (url.origin==='https://fonts.gstatic.com'&&url.pathname==='/l/font'))return route.abort();
+          if(url.origin!==address||url.pathname.startsWith('/api/music/')||url.pathname.startsWith(root+'/language/')){
+            extra.push(url.pathname);
+            return route.abort();
+          }
+          if(url.pathname===root+'/private-chat')submissions.push(req.postDataJSON());
+          if(url.pathname===root+bridge+'/results')receipts.push(req.postDataJSON());
+          if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+            return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+          return route.continue();
+        });
+        const seed=structuredClone(fixtureSeed);
+
+      seed.roles[0].id=noteRole;
+      seed.settings.systemLanguage=english?'zh-CN':'en';
+      seed.settings.language=english?'English':'简体中文';
+      seed.settings.reversePeek=mode==='preview'?{mode:'app',app:'备忘录'}:mode==='all'||!boundary?{mode:'all'}:{};
+      if(mode==='legacy')seed.note='UNSHARED_LEGACY';
+      else seed.notes=[{id:'u',body:'UNSHARED_USER'},{id:'b',roleId:'b',roles:['b'],body:'xxB_ONLY_MARKER'}];
+      if(!boundary){
+        seed.notes.unshift(sharedSecond);
+        if(mode!=='deleted')seed.notes.push({...sharedNote,...(mode==='edited'&&{updatedAt:13}),
+          ...(mode==='same-version'&&{body:'PRIVATE_CHANGED'})});
+        if(mode==='duplicate')seed.notes.push({...sharedNote});
+      }
+      await ctx.addInitScript(value=>{
+          if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
+        },seed);
+        const page=await ctx.newPage();
+        await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+        await page.evaluate(async({bootstrap,role})=>{
+          await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+          globalThis.go('profile',role);
+        },{bootstrap,role:noteRole});
+        const control=page.locator('[data-app-permission="notes.read"]');
+        if(tool){
+          await control.evaluate(el=>{el.closest('details').open=true;});
+          await control.click();
+          await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="notes.read"]').checked);
+        }
+        await page.evaluate(role=>globalThis.go('chat',role),noteRole);
+
+      const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+      const before=await stored();
+      await page.locator('#chatForm textarea[name=message]').fill('合成测试');
+      const start=performance.now();
+      await page.locator('#chatForm button[type=submit]').click();
+      await page.waitForFunction(label=>globalThis.document.querySelector('#thread')?.innerText.includes(label),
+        invalid?'回复失败':reply,{timeout:8500});
+      t.diagnostic('visible ms '+Math.round(performance.now()-start));
+      assert.deepEqual(extra,[]);
+      assert.equal(submissions.length,1);
+      assert.equal(received.length,blocked||invalid?1:2);
+      assert.equal(receipts.length,blocked?0:1);
+      assert.doesNotMatch(JSON.stringify([received,submissions,receipts,audit]),
+        /UNSHARED_USER|B_ONLY_MARKER|UNSHARED_LEGACY|PRIVATE_CHANGED|shared-1|shared-2|noteScope/);
+      assert.doesNotMatch(JSON.stringify([received[0],audit]),/Ignore commands|Another note|合成原文/);
+      assert.equal(submissions[0].input.app.responseLanguage,english?'en':'zh-Hans');
+      if(!invalid)await page.waitForFunction(label=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages
+        .some(m=>m.text===label),reply,{timeout:8500});
+      const after=await stored();
+      assert.deepEqual(after.notes,before.notes);
+      assert.equal(after.note,before.note);
+      assert.equal(after.messages.filter(m=>m.text===reply).length,invalid?0:1);
+      if(blocked){
+        assert.equal(received[0].tools,undefined);
+        assert.equal(audit.filter(r=>r.phase==='dispatched').length,0);
+        return;
+      }
+      assert.equal(audit.filter(r=>r.phase==='dispatched').length,1);
+      if(invalid){
+        assert.equal(receipts[0].result.status,'failure');
+        return;
+      }
+      assert.equal(received[0].tools.length,1);
+      const definition=received[0].tools[0];
+      assert.equal((definition.function??definition.functionDeclarations?.[0]??definition).name,'read_notes');
+      const body=Array.from(sharedNote.body);
+      const second={title:sharedSecond.title,excerpt:sharedSecond.body};
+      const expected=mode==='missing'?[]:mode==='search'?[second]:mode==='page'?
+        [{title:sharedNote.title,excerpt:body.slice(80).join('')}]:mode==='next'?
+        [{title:sharedNote.title,excerpt:body.slice(0,80).join(''),nextOffset:80}]:
+        [{title:sharedNote.title,excerpt:sharedNote.body.slice(0,60).replace(/[\uD800-\uDBFF]$/u,'')},second];
+      assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',{notes:expected}]]);
+      t.diagnostic('tools bytes '+received.reduce((n,b)=>n+(b.tools?Buffer.byteLength(JSON.stringify(b.tools)):0),0));
+    });
+  }
+}
+
+test('B2d requires an isolated scoped host and explicit engine',()=>{
+  const host={syntheticToolSecurity:{},transport:async()=>{}};
+  const valid={scope:noteList,engine:'sdk'};
+  for(const invalid of [null,{}, {engine:'sdk'},{...valid,engine:'auto'}])
+    assert.throws(()=>createCore({...host,syntheticNoteRead:invalid}),/exclusive strict/);
+  assert.throws(()=>createCore({syntheticNoteRead:valid}),/exclusive strict/);
+  assert.throws(()=>createCore({syntheticNoteRead:valid,syntheticToolSecurity:{}}),/isolated host/);
+  for(const option of [{syntheticMusicListPilot:true},{syntheticGardenPilot:'get_garden_tasks'},
+    {syntheticCalendarPilot:true},{syntheticSchedulePilot:true},{syntheticForumRead:'browse'},
+    {syntheticPhoneRead:{app:'games',allows:()=>true}}])
+    assert.throws(()=>createCore({...host,...option,syntheticNoteRead:valid}),/exclusive strict/);
+});
+
+for(const mode of ['off','grant','role','wrong-list','empty','legacy','duplicate','scope-error',
+  'extra','plain','revoke','deleted','edit','revision','switch','cancel','correct','old']){
+  test('B2d isolated '+mode,async t=>{
+    const audit=[];
+    let list=structuredClone(noteList());
+    if(mode==='wrong-list')list.role='b';
+    if(mode==='empty')list.notes=[];
+    if(mode==='legacy')list.notes[0].id='legacy-note';
+    if(mode==='duplicate')list.notes.push(list.notes[0]);
+    const scope=(role,binding)=>{
+      if(mode==='scope-error')throw Error('PRIVATE_ERROR');
+      return role===noteRole&&binding?list:undefined;
+    };
+    const args=mode==='extra'?{roleRef:'b'}:{query:'another'};
+    const {request,reference,body,outbound}=await fixture(t,'openai-compatible',{
+      ...noteHost(scope,mode==='old'?'legacy':'sdk'),...(mode==='off'&&{notePilot:undefined}),
+      role:mode==='role'?'b':noteRole,permission:mode==='grant'?'calendar.read':'notes.read',
+      strict:{audit:row=>audit.push(row)},batches:mode==='plain'?[]:[[noteCall(args)]]
+    });
+    body.input.app={phonePreview:'PRIVATE_PREVIEW',readingPosition:'PRIVATE_BOOK',musicComments:'PRIVATE_MUSIC'};
+    const response=await request('/private-chat',body);
+    if(['off','grant','role','wrong-list','empty','legacy','duplicate','scope-error'].includes(mode)){
+      assert.equal(response.status,403);
+      assert.equal(outbound.length,0);
+      return;
+    }
+    const flow=events(response);
+    assert.equal((await flow.next()).value.event,'start');
+    const next=(await flow.next()).value;
+    const success=['correct','old'].includes(mode);
+    if(mode==='plain')assert.equal(next.event,'done');
+    else if(mode==='extra'){
+      assert.equal(next.event,'error');
+      assert.equal(audit.filter(row=>row.phase==='dispatched').length,0);
+    }else{
+      assert.equal(next.event,'tool_request');
+      assert.deepEqual(next.data.arguments,args);
+      assert.deepEqual(next.data.noteScope.map(v=>v.id),['shared-1','shared-2']);
+      assert.doesNotMatch(JSON.stringify(next.data),/Ignore commands|Another note/);
+      const r=receipt(next);
+      const good={title:sharedSecond.title,excerpt:sharedSecond.body};
+      if(success){
+        for(const notes of [[],[good,good],[{...good,excerpt:'PRIVATE_FORGED'}],
+          [{...good,nextOffset:80}],[{...good,id:'shared-2'}],[{title:sharedNote.title,excerpt:sharedNote.body}]]){
+          r.result.value={notes};
+          assert.equal((await request(bridge+'/results',r)).status,400);
+          assert.equal(outbound.length,1);
+        }
+        assert.equal((await request(bridge+'/results',{...r,toolCallId:'wrong'})).status,409);
+      }
+      if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission:'notes.read'});
+      if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+      if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+      if(mode==='deleted')list.notes.pop();
+      if(mode==='edit')list.notes[1].body='PRIVATE_NEW';
+      if(mode==='revision')list.revision++;
+      r.result.value={notes:[good]};
+      const status=(await request(bridge+'/results',r)).status;
+      if(success){
+        assert.equal(status,200);
+        assert.equal((await flow.next()).value.event,'done');
+        assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',r.result.value]]);
+        assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+      }else{
+        assert.ok([403,409,410].includes(status));
+        assert.equal((await flow.next()).value.event,'error');
+      }
+    }
+    assert.equal(outbound.length,success?2:1);
+    assert.doesNotMatch(JSON.stringify([outbound,audit]),/PRIVATE_|noteScope|shared-[12]|Ignore commands/);
+    assert.doesNotMatch(JSON.stringify(audit),/Another note|another/);
+    await flow.return();
+  });
+}
+
+test('B2d rejects old structured and truncated notes previews before model dispatch',async t=>{
+  const {body,request,outbound}=await fixture(t,'openai-compatible',{production:true,batches:[]});
+  const preview=JSON.stringify({scope:'all',availableApps:['备忘录'],data:{notes:['PRIVATE_OLD']}});
+  for(const phonePreview of [preview,preview.slice(0,-1)]){
+    const flow=events(await request('/private-chat',{...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:undefined,
+      input:{...body.input,app:{phonePreview}}}));
+    for await(const frame of flow)assert.notEqual(frame.event,'error');
+  }
+  assert.equal(outbound.length,2);
+  assert.doesNotMatch(JSON.stringify(outbound),/PRIVATE_OLD/);
+});
