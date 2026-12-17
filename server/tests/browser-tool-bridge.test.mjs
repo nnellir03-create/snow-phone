@@ -1141,3 +1141,185 @@ test('F303 injected calendar text stays data and cannot approve a gift',async t=
   assert.doesNotMatch(JSON.stringify([rows,error]),/SECRET_303|fixture-key|synthetic_bridge_bootstrap/);
   await flow.return();
 });
+
+for(const name of ['get_upcoming_events','get_garden_tasks']){
+  test('F303 P2 invalid receipt cannot advance the model '+name,async t=>{
+    const calendar=name==='get_upcoming_events';
+    const {request,json,body,reference,outbound}=await fixture(t,'openai-compatible',{
+      production:true,strict:{},batches:[[{name,args:calendar?{days:1,limit:2}:{}}]]
+    });
+    const now=new Date(),localDate=now.toISOString().slice(0,10);
+    body.context.time={capturedAt:now.toISOString(),localDate,localTime:now.toISOString().slice(11,16),
+      weekday:now.toLocaleDateString('en-US',{weekday:'long',timeZone:'UTC'}),utcOffsetMinutes:0};
+    if(!calendar){
+      const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission:'garden.read'});
+      const grant=await json('/app-tools/permissions',{challengeId},'PUT');
+      body.toolConnectionId=(await json(bridge+'/connections',grant.reference)).connectionId;
+    }
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const event=(await flow.next()).value;
+    assert.equal(event.event,'tool_request');
+    const r=receipt(event);
+    const dates=list=>({status:'ok',data:{events:list.map(date=>({date,time:'',title:'invalid-fixture'}))},truncated:false});
+    const invalid=calendar?[dates(['2026-12-17','2027-12-17']),dates(['2000-01-01'])]:
+      [{status:'empty',data:{tasks:[{task:'water',goal:1,completed:0}]}}];
+    for(const value of invalid){
+      r.result.value=value;
+      const response=await request(bridge+'/results',r);
+      assert.equal(response.status,400);
+      assert.match(await response.text(),/invalid_tool_result_schema/);
+      assert.equal(outbound.length,1);
+    }
+    r.result.value=calendar?{status:'empty',data:{events:[]},truncated:false}:{status:'empty',data:{tasks:[]}};
+    assert.equal((await request(bridge+'/results',r)).status,200);
+    assert.equal((await flow.next()).value.event,'done');
+    assert.equal(outbound.length,2);
+    assert.doesNotMatch(JSON.stringify(outbound[1]),/invalid-fixture|"water"/);
+    assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+    await flow.return();
+  });
+}
+
+for(const [name,permission,inputs,expected] of [
+  ['leave_reading_bubble','book.annotate',[{text:'bubble-one'},{text:'bubble-two'}],['bubble-one','bubble-two']],
+  ['manage_shared_music','music.control',[{action:'add',queueIndex:0},{action:'add',queueIndex:1}],['song-one','song-two']],
+  ['use_x_forum','forum.use',[{action:'publish',text:'post-one'},{action:'publish',text:'post-two'}],['post-one','post-two']]
+]){
+  test('F303 P2 persisted effects across pages after receipt loss '+name,async t=>{
+    let mode='approve',args=inputs[0];
+    const confirmations=[],audit=[];
+    const pending=Promise.withResolvers();
+    const strict={audit:row=>audit.push(row),version:()=> 'isolated-v1',confirm:async(challenge,challengeSignal)=>{
+      confirmations.push(challenge.turnId);
+      if(mode==='revoke'){
+        pending.resolve();
+        return new Promise((_,reject)=>challengeSignal.addEventListener('abort',()=>reject(challengeSignal.reason),{once:true}));
+      }
+      return {id:challenge.id,digest:challenge.digest,approved:['approve','lost','retry'].includes(mode)};
+    }};
+    const {address,json,request,body,outbound}=await fixture(t,'openai-compatible',{
+      production:true,strict,respond:data=>responses('openai-compatible',
+        data.messages.some(m=>m.role==='tool')?1:0,[[{name,args}]])
+    });
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext();
+    await ctx.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==address||url.pathname.startsWith('/api/'))return route.abort();
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+      if(url.pathname!=='/snow-phone')return route.continue();
+      const response=await route.fetch();
+      // Expose the original handlers and stores. The test controls receipt delivery.
+      const marker='function appToolHandlers(id,reference,valid,turnId){';
+      const html=(await response.text()).replace(marker,`
+        const probeBook={id:'probe',title:'fixture',charId:'a',openedAt:Date.now()};
+        globalThis.probeReady=()=>!outstandingSaves&&!pendingStateSave;
+        globalThis.seedProgress=()=>useBookStore('readwrite',store=>store.put({
+          id:bookProgressKey(probeBook),readingState:{charId:'a',anchor:7,discussion:[]}
+        }));
+        globalThis.runOperation=async({event,ref,permission})=>{
+          roleId='a';
+          appToolBinding=ref;
+          appToolGranted.set(permission,Date.now()+60000);
+          bookShelf=[probeBook];
+          musicInviteRole='a';
+          state.musicImport=['song-one','song-two'].map(title=>({title,artist:'fixture'}));
+          const handlers=appToolHandlers('a',ref,()=>true,event.turnId);
+          return handlers.get(event.toolName)(event.arguments,new AbortController().signal,event);
+        };
+        globalThis.effects=async name=>{
+          const saved=legacyStore.readState();
+          if(name==='leave_reading_bubble'){
+            const progress=await useBookStore('readonly',store=>store.get(bookProgressKey(probeBook)));
+            return progress.readingState.discussion.map(row=>[row.anchor,row.answer,row.operation]);
+          }
+          if(name==='manage_shared_music')return saved.sharedMusicPlaylists.a.tracks.map(track=>track.title);
+          return (saved.forum?.posts??[]).filter(post=>post.author==='char:a').map(post=>[post.text,post.id]).reverse();
+        };
+      `+marker);
+      return route.fulfill({response,body:html});
+    });
+    const pages=[await ctx.newPage(),await ctx.newPage()];
+    await ctx.addInitScript(seed=>{
+      if(!globalThis.localStorage.getItem('xiaoshouji-demo-v1'))
+        globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
+    },{...fixtureSeed,sharedMusicPlaylists:{a:{title:'fixture',tracks:[]}}});
+    async function load(page){
+      await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+      await page.waitForFunction(()=>globalThis.probeReady());
+    }
+    await load(pages[0]);
+    await pages[0].evaluate(()=>globalThis.seedProgress());
+    await load(pages[1]);
+    const read=page=>page.evaluate(tool=>globalThis.effects(tool),name);
+    const bind=async()=>{
+      const reference=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:'a'});
+      const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission});
+      return (await json('/app-tools/permissions',{challengeId},'PUT')).reference;
+    };
+    const refs=[await bind(),await bind()];
+    const attempt=async(index,turnId,action)=>{
+      mode=action;
+      const ref=refs[index];
+      const {connectionId}=await json(bridge+'/connections',ref);
+      const flow=events(await request('/private-chat',{...body,turnId,attemptId:randomUUID(),toolConnectionId:connectionId}));
+      assert.equal((await flow.next()).value.event,'start');
+      if(mode==='revoke'){
+        await Promise.race([pending.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('Confirmation was not requested')),5000).unref())]);
+        await json('/app-tools/permissions/revoke',{reference:ref,permission});
+      }
+      const next=(await flow.next()).value;
+      if(next.event==='tool_request'){
+        const value=await pages[index].evaluate(input=>globalThis.runOperation(input),{event:next.data,ref,permission});
+        assert.equal(value.status,'ok');
+        if(mode==='lost'){
+          await json(bridge+'/cancel',{connectionId});
+        }else{
+          const r=receipt(next);
+          r.result.value=value;
+          assert.equal((await request(bridge+'/results',r)).status,200);
+        }
+        const terminal=(await flow.next()).value;
+        assert.equal(terminal.event,mode==='lost'?'error':'done');
+        if(mode==='lost')assert.equal(terminal.data.code,'tool_cancelled');
+      }else{
+        assert.equal(next.event,'error');
+        assert.equal(next.data.code,({retry:'tool_duplicate_write',deny:'tool_confirmation_denied',
+          revoke:'app_tool_permission_denied'})[mode]);
+      }
+      await flow.return();
+      return next.event;
+    };
+    const turn=randomUUID(),fresh=randomUUID();
+    assert.deepEqual(await read(pages[0]),[]);
+    assert.equal(await attempt(0,turn,'lost'),'tool_request');
+    const first=await read(pages[1]);
+    assert.equal(first.length,1);
+    assert.ok(audit.some(row=>row.phase==='unknown'));
+    await load(pages[1]);
+    assert.equal(await attempt(1,turn,'retry'),'error');
+    assert.deepEqual(await read(pages[0]),first);
+    assert.deepEqual(confirmations,[turn]);
+    assert.equal(await attempt(1,randomUUID(),'deny'),'error');
+    assert.deepEqual(await read(pages[0]),first);
+    args=inputs[1];
+    assert.equal(await attempt(1,fresh,'approve'),'tool_request');
+    const both=await read(pages[0]);
+    assert.deepEqual(both.slice(0,1),first);
+    if(name==='leave_reading_bubble')assert.deepEqual(both,expected.map((text,i)=>[7,text,'char-bubble:'+[turn,fresh][i]]));
+    else if(name==='manage_shared_music')assert.deepEqual(both,expected);
+    else{
+      assert.deepEqual(both.map(row=>row[0]),expected);
+      assert.equal(new Set(both.map(row=>row[1])).size,2);
+    }
+    assert.equal(await attempt(0,randomUUID(),'revoke'),'error');
+    assert.deepEqual(await read(pages[1]),both);
+    assert.equal(confirmations.length,4);
+    assert.equal(confirmations[2],fresh);
+    assert.equal(audit.filter(row=>row.phase==='dispatched').length,2);
+    assert.equal(outbound.length,6);
+  });
+}

@@ -22,9 +22,9 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {turnId:string;attemptId:string};
+type Stamp = {turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-type Operation = {verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -168,6 +168,9 @@ export class BrowserToolBridge {
             beforeRound();
             allowed([call.name]);
             ticket?.dispatch();
+            if(this.guard&&call.name==='get_upcoming_events'&&stamp.utcOffsetMinutes!==undefined){
+              operation.localDate=new Date(Date.now()+stamp.utcOffsetMinutes*60000).toISOString().slice(0,10);
+            }
             operation.state='dispatched';
             audit('dispatched',call);
             return emit('tool_request',{
@@ -253,7 +256,7 @@ export class BrowserToolBridge {
     this.policy.requireAllowed(owner,connection.ref,[this.synthetic?'get_calendar_events':operation.toolName]);
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
     if(body.result.status==='success'&&(this.synthetic?!payload.safeParse(body.result.value).success:
-      !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,body.result.value)))return fail(400,'invalid_tool_result_schema');
+      !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,body.result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
     active.audit('accepted',{name:operation.toolName,arguments:operation.args});
     active.operations.delete(body.operationId);
     operation.finish(body.result);

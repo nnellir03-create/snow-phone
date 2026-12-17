@@ -230,3 +230,36 @@ test('F303 cancelled confirmation releases only its own reservation',async()=>{
   current.dispatch();
   current.settle(true);
 });
+
+for(const [name,args,invalid,valid] of [
+  ['get_upcoming_events',{days:1,limit:2},['2026-12-17','2027-12-17'],['2026-12-17','2026-12-17']],
+  ['get_upcoming_events',{},['2027-01-05','2026-12-29'],['2027-01-04','2026-12-29']],
+  ['get_upcoming_events',{days:14},['2028-02-20','2028-03-05'],['2028-02-20','2028-03-04']],
+  ['get_garden_tasks',{},'empty','ok'],
+  ['get_garden_tasks',{},'ok','empty']
+]){
+  test('F303 P2 rejects inconsistent '+name+' '+JSON.stringify(invalid)+' without consuming the operation',async t=>{
+    const {open,owner,bridge,audit}=fixture(t);
+    const a=open();
+    const task=a.turn.resolve([call(name,args)]);
+    task.catch(()=>{});
+    const event=await a.event;
+    const value=x=>Array.isArray(x)?{status:'ok',data:{events:x.map(date=>({date,title:'fixture',time:''}))},truncated:false}:
+      {status:x,data:{tasks:valid==='empty'?[]:[{task:'water',goal:1,completed:0}]}};
+    assert.throws(()=>bridge.accept(owner,result(event,value(invalid))),{code:'invalid_tool_result_schema'});
+    assert.equal(audit.some(row=>row.phase==='accepted'),false);
+    bridge.accept(owner,result(event,value(valid)));
+    assert.deepEqual((await task).map(r=>r.value),[value(valid)]);
+    assert.throws(()=>bridge.accept(owner,result(event,value(valid))),{code:'tool_result_invalid'});
+  });
+}
+
+test('F303 P2 bound local date enforces inclusive start and exclusive end',()=>{
+  const check=(date,days=7)=>consistentResult('get_upcoming_events',{days},
+    {status:'ok',data:{events:[{date,title:'x',time:''}]},truncated:false},'2026-12-30');
+  assert.equal(check('2026-12-29'),false);
+  assert.equal(check('2026-12-30',1),true);
+  assert.equal(check('2026-12-31',1),false);
+  assert.equal(check('2027-01-05'),true);
+  assert.equal(check('2027-01-06'),false);
+});

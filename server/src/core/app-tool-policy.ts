@@ -131,7 +131,7 @@ export function classify(name:string,args:Record<string,unknown>){
   return {name,action,risk};
 }
 
-export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>){
+export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
   if(name==='give_user_simulated_money')return value.cents===args.cents;
   if(name==='read_notes'){
@@ -139,9 +139,22 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
     return (args.index===undefined||notes.length<=1)&&notes.every(n=>n.nextOffset===undefined||
       (n.nextOffset>Number(args.offset??0)&&n.nextOffset<=20000));
   }
+  if(name==='get_garden_tasks'){
+    const {tasks}=value.data as {tasks:unknown[]};
+    return value.status===(tasks.length?'ok':'empty');
+  }
   if(name==='get_calendar_events'||name==='get_upcoming_events'){
-    const events=(value.data as {events:unknown[]}).events;
-    return events.length?value.status==='ok':value.status==='empty'&&value.truncated===false;
+    const {events}=value.data as {events:{date:string}[]};
+    if(!events.length)return value.status==='empty'&&value.truncated===false;
+    if(value.status!=='ok')return false;
+    if(name==='get_upcoming_events'){
+      // ISO date-only parsing counts calendar days independently of DST.
+      // Without a clock sample, the earliest returned day is the latest possible start.
+      const dates=events.map(event=>Date.parse(event.date));
+      const start=localDate?Date.parse(localDate):Math.min(...dates);
+      const end=start+Number(args.days??7)*86400000;
+      return dates.every(date=>date>=start&&date<end);
+    }
   }
   return true;
 }
