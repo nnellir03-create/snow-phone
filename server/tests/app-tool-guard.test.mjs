@@ -15,11 +15,11 @@ function fixture(t,options={},deadline=2000){
   const audit=[];
   const bridge=new BrowserToolBridge(policy,false,deadline,{audit:r=>audit.push(r),version:()=> 'v1',confirm:approve,...options});
   policy.setEnabled(owner,true);
-  const open=(role='A',turnId=randomUUID(),permissions=scopes)=>{
+  const open=(role='A',turnId=randomUUID(),permissions=scopes,notes)=>{
     let ref=policy.bind(owner,randomUUID(),role);
     for(const scope of permissions)ref=policy.confirm(owner,policy.challenge(owner,ref,scope).challengeId).reference;
     const {connectionId}=bridge.register(owner,ref);
-    const stamp={turnId,attemptId:randomUUID()};
+    const stamp={turnId,attemptId:randomUUID(),notes};
     const abort=new AbortController();
     const sent=[];
     const dispatched=Promise.withResolvers();
@@ -39,8 +39,8 @@ function result(event,value={status:'ok',cents:100}){
 }
 
 test('F303 all eleven tools and all mixed actions have explicit risks',t=>{
-  const {open}=fixture(t);
-  const {turn}=open();
+  const {open,policy,owner}=fixture(t);
+  const {turn,ref}=open();
   const expected={
     get_garden_status:1,get_garden_tasks:1,get_character_schedule:1,get_calendar_events:2,
     get_upcoming_events:2,read_notes:2,inspect_phone_app:2,leave_reading_bubble:3,[gift]:4,
@@ -48,8 +48,10 @@ test('F303 all eleven tools and all mixed actions have explicit risks',t=>{
     use_x_forum:{browse:1,thread:1,view_profile:1,inbox:1,configure_feed:3,like:3,follow:3,
       publish:4,reply:4,repost:4,share:4,vote:4,profile:4,delete_own:4,refresh:4}
   };
-  assert.deepEqual(turn.definitions.map(d=>d.name).sort(),Object.keys(expected).sort());
-  for(const {name,inputSchema} of turn.definitions){
+  const registered=policy.definitions(owner,ref);
+  assert.deepEqual(registered.map(d=>d.name).sort(),Object.keys(expected).sort());
+  assert.deepEqual(turn.definitions.map(d=>d.name).sort(),Object.keys(expected).filter(n=>n!=='read_notes').sort());
+  for(const {name,inputSchema} of registered){
     const risk=expected[name];
     if(typeof risk==='number'){assert.equal(classify(name,{}).risk,risk);continue;}
     const actions=(inputSchema.oneOf??inputSchema.anyOf).flatMap(d=>d.properties.action.enum??[d.properties.action.const]);
@@ -61,14 +63,17 @@ test('F303 all eleven tools and all mixed actions have explicit risks',t=>{
 
 test('F303 role, page and session isolation; stale references and untrusted control fields',async t=>{
   const {policy,owner,bridge,open}=fixture(t);
-  const a=open(),b=open('B',randomUUID(),['notes.read']);
-  assert.throws(()=>bridge.register(owner,{...a.ref,roleRef:'B'}),{code:'app_tool_permission_denied'});
+  assert.throws(()=>open('B',randomUUID(),['notes.read']),{code:'app_tool_permission_denied'});
+  const a=open(),b=open('synthetic-f3-notes',randomUUID(),['notes.read'],{engine:'sdk',
+    scope:role=>({role,revision:1,notes:[{id:'one',title:'Test',body:'Synthetic',updatedAt:1}]})});
+  assert.deepEqual(b.turn.definitions.map(d=>d.name),['read_notes']);
+  assert.throws(()=>bridge.register(owner,{...a.ref,roleRef:b.ref.roleRef}),{code:'app_tool_permission_denied'});
   assert.throws(()=>bridge.boundRole({...owner,id:'other'},a.connectionId),{code:'tool_connection_expired'});
   await assert.rejects(b.turn.resolve([call()]),{code:'duplicate_or_unknown_tool_call'});
   for(const args of [{cents:1,roleRef:'B'},{cents:1,approved:true},{cents:0},{cents:1,endpoint:'https://invalid.example'}])
     await assert.rejects(a.turn.resolve([call(gift,args)]),{code:'invalid_tool_arguments'});
   assert.equal(a.sent.length+b.sent.length,0);
-  policy.bind(owner,a.ref.clientInstanceId,'B');
+  policy.bind(owner,a.ref.clientInstanceId,b.ref.roleRef);
   assert.equal(a.turn.signal.aborted,true);
   assert.equal(b.turn.signal.aborted,false);
 });
