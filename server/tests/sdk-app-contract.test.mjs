@@ -24,7 +24,7 @@ const cases=[
   ["inspect_phone_app","phone.inspect",2,{"app":"peek"},{"status":"ok","summary":"原文"}],
   ["inspect_phone_app","phone.inspect",2,{"app":"games"},{"status":"ok","summary":"原文"}],
   ["inspect_phone_app","phone.inspect",2,{"app":"toys"},{"status":"ok","summary":"原文"}],
-  ["manage_shared_music","music.control",1,{"action":"list"},{"status":"ok","title":"原文"}],
+  ["manage_shared_music","music.control",1,{"action":"list"},{"status":"ok","queue":[{"index":0,"title":"原文"}],"playlist":[]}],
   ["manage_shared_music","music.control",3,{"action":"create","title":"原文"},{"status":"ok","title":"原文"}],
   ["manage_shared_music","music.control",3,{"action":"add","queueIndex":0},{"status":"ok","title":"原文"}],
   ["manage_shared_music","music.control",3,{"action":"replace","playlistIndex":0,"queueIndex":0},{"status":"ok","title":"原文"}],

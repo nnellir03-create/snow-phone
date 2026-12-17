@@ -40,6 +40,13 @@ const musicArgs=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('replace'),playlistIndex:z.number().int().min(0).max(49),queueIndex:z.number().int().min(0).max(299).optional()})
 ]).describe('List or switch the playback queue, or edit the local playlist for the current listening partner. Indices are zero-based.');
 const musicTrack=z.strictObject({index:z.number().int().min(0).max(299),title:z.string().min(1).max(60)});
+const listedTracks=z.array(z.strictObject({
+  index:z.number().int(),title:z.string().min(1).max(22).refine(value=>value.trim().length>0)
+})).max(4).refine(items=>items.every((item,index)=>item.index===index));
+const musicListResult=z.union([
+  z.strictObject({status:z.literal('unavailable')}),
+  z.strictObject({status:z.literal('ok'),queue:listedTracks,playlist:listedTracks})
+]);
 const musicResult=z.strictObject({
   status:z.enum(['ok','unavailable']),
   queue:z.array(musicTrack).max(6).optional(),
@@ -200,6 +207,7 @@ const gardenSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orc
 
 export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
+  if(name==='manage_shared_music'&&args.action==='list')return musicListResult.safeParse(value).success;
   if(name==='give_user_simulated_money')return value.cents===args.cents;
   if(name==='read_notes'){
     const notes=value.notes as {nextOffset?:number}[];
@@ -384,7 +392,7 @@ export class AppToolPolicy {
       });
   }
 
-  // Used by the isolated SDK contract tests, never by a route.
+  // A projection narrows an existing grant. It cannot create a new permission.
   contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string){
     this.requireAllowed(owner,ref,[name]);
     const {input,description}=projectInput(name,variant);
@@ -406,10 +414,10 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
-  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true}));
+  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
     policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);

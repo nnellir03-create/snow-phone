@@ -279,3 +279,17 @@ test('B1c rejects unknown plant identifiers in saved garden receipts',()=>{
     assert.ok(check(species));
   assert.equal(check('invented'),false);
 });
+
+test('B2a music list receipts require exact read-only summaries',()=>{
+  const check=value=>consistentResult('manage_shared_music',{action:'list'},value);
+  const track={index:0,title:'曲目'};
+  const ok={status:'ok',queue:[track],playlist:[]};
+  assert.ok(check(ok));
+  assert.ok(check({status:'unavailable'}));
+  assert.ok(check({...ok,queue:[]}));
+  for(const bad of [{status:'ok'},{...ok,playing:true},{...ok,title:'write'},{...ok,count:1},
+    {...ok,status:'unavailable'},{...ok,queue:[track,track]},{...ok,playlist:[{...track,index:1}]},
+    {...ok,queue:Array.from({length:5},(_,index)=>({...track,index}))},
+    {...ok,queue:[{...track,title:'x'.repeat(23)}]},{...ok,queue:[{...track,title:'　'}]},
+    {...ok,queue:[{...track,url:'secret'}]}])assert.equal(check(bad),false,JSON.stringify(bad));
+});

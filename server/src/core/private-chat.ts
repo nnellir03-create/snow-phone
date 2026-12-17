@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
-import {appToolInstruction} from '../prompts.ts';
+import {appToolInstruction,musicListInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -90,7 +90,7 @@ function trailingKeyPrefix(text:string,key:string){
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
-  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks'){
+  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string){
   const agents=new AgentGate(agentLimits);
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
@@ -128,6 +128,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
     const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
+    const musicListOnly=Boolean(musicListRole&&strict&&musicOwner&&body.toolConnectionId&&
+      bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
+    if(musicListOnly&&body.input.app){
+      delete body.input.app.musicComments;
+      delete body.input.app.phonePreview;
+      delete body.input.app.readingPosition;
+    }
     const musicAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'manage_shared_music'));
     const musicOffer=body.input.app?.musicComments&&musicAllowed()?parseMusicOffer(body.input.app.musicComments):undefined;
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
@@ -150,7 +157,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId?
       bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
     const schedulePilot=syntheticSchedulePilot&&pilotRole==='synthetic-f3-schedule';
-    const selectedRead=schedulePilot?'get_character_schedule':
+    const selectedRead=musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
       pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined;
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
@@ -200,7 +207,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
+        musicListOnly,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       if(toolTurn&&musicOwner&&body.toolConnectionId){
         const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
@@ -256,7 +263,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+appToolInstruction;
+        if(system)system.content+=' '+(musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);

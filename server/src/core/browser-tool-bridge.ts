@@ -22,7 +22,7 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 type Operation = {localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
@@ -90,7 +90,8 @@ export class BrowserToolBridge {
       audit('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
     }
-    const enabledDefinitions=this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
+    const musicList=stamp.musicListOnly?this.policy.contractDefinition(owner,connection.ref,'manage_shared_music','list'):undefined;
+    const enabledDefinitions=musicList?[musicList]:this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
       const valid=this.policy.validateArguments(tool.name,value);
       if(!valid)audit('rejected',undefined,'invalid_tool_arguments');
       return valid;
@@ -129,6 +130,7 @@ export class BrowserToolBridge {
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
+        if(musicList&&!musicList.validateArguments(call.arguments))return fail(403,'app_tool_permission_denied');
         if(this.guard){
           const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
           decisions.set(call.callId,decision);

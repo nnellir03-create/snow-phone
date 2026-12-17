@@ -4681,6 +4681,7 @@ async function replyToPrivateMessage(message, replaced){
     const media=[state.settings.charAutoVoice===true&&'voice',state.settings.charAutoImage===true&&'image'].filter(Boolean);
     const {thought,perspective,wish}=char.chatInsights||{};
     const [capabilities]=await Promise.all([readAppFeatureCapabilities(),restoreAppToolBinding(id)]);
+    const musicListOnly=capabilities.musicListRole===id;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
@@ -4692,9 +4693,9 @@ async function replyToPrivateMessage(message, replaced){
           avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
           texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
           splitBubbles:capabilities.chatContext&&state.settings.replies2?'enabled':undefined,habitStatus:capabilities.chatContext?habitChatContext():undefined,
-          readingPosition:capabilities.readingForum&&state.settings.behavior4===true&&appToolBinding?.roleRef===id&&
+          readingPosition:!musicListOnly&&capabilities.readingForum&&state.settings.behavior4===true&&appToolBinding?.roleRef===id&&
             appToolGranted.get('book.annotate')>Date.now()?sharedReadingContext(id):undefined,
-          memeSearch:state.settings.replies0?'enabled':undefined,phonePreview:authorizedPhonePreview(id)})};
+          memeSearch:state.settings.replies0?'enabled':undefined,phonePreview:musicListOnly?undefined:authorizedPhonePreview(id)})};
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
         if(event==='delta'&&valid()){
@@ -4707,7 +4708,7 @@ async function replyToPrivateMessage(message, replaced){
         }
     };
     const weather=await prepareCharacterWeather(id,controller.signal);
-    const music=await prepareMusicShare(id,valid);
+    const music=musicListOnly?undefined:await prepareMusicShare(id,valid);
     if(music?.current()){input.app.musicComments=JSON.stringify(music.offer);musicShareAttempts.add(music.key);}
     if(!valid())throw Error('request_cancelled');
     const life=globalThis.SnowPhoneModelClient?.isolatedCharacterLife;
@@ -4733,6 +4734,14 @@ async function replyToPrivateMessage(message, replaced){
     }
     const reference=appToolBinding;
     const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId):undefined;
+    if(musicListOnly&&handlers){
+      const list=handlers.get('manage_shared_music');
+      handlers.clear();
+      if(list)handlers.set('manage_shared_music',(args,signal,event)=>{
+        if(args?.action!=='list'||Object.keys(args).length!==1)throw Error('tool_permission_denied');
+        return list(args,signal,event);
+      });
+    }
     const client=modelClient();
     const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):
       await client.privateChat(body,controller.signal,onEvent);
