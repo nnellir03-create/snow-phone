@@ -50,9 +50,10 @@ const cases=[
 ];
 const text='{"reply":"已收到。"}',id='provider-1';
 function setup([name,scope,risk,args,value]){
-  const policy=new AppToolPolicy(Date.now,true),owner={id:'fixture',expiresAt:Date.now()+3600000};
+  const reader=scope==='diary.read'?{name,role:'synthetic-f3-reader-a'}:undefined;
+  const policy=new AppToolPolicy(Date.now,true,reader),owner={id:'fixture',expiresAt:Date.now()+3600000};
   policy.setEnabled(owner,true);
-  const binding=policy.bind(owner,crypto.randomUUID(),'synthetic-f3-contract');
+  const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??'synthetic-f3-contract');
   const variant=args.action??args.app;
   assert.throws(()=>policy.contractDefinition(owner,binding,name,variant));
   const ref=policy.confirm(owner,policy.challenge(owner,binding,scope).challengeId).reference;
@@ -157,6 +158,7 @@ for(const protocol of protocols)for(const stream of [false,true]){
     });
     for(const mode of ['wrong','cancel','invalid','revoke','midRevoke','action','app','image','none','many','foreign','plain','empty','missing'])
       await t.test(mode,()=>invoke(cases[mode==='app'?6:mode==='image'?27:12],runSingleTool,mode));
+    await t.test('F304F01 diary',()=>invoke(['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}]));
     await t.test('calendar boundary',()=>invoke(cases[12],runCalendar,'blocked'));
   });
 }

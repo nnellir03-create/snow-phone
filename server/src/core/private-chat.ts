@@ -7,7 +7,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -93,7 +93,7 @@ function trailingKeyPrefix(text:string,key:string){
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
-  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot){
+  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead){
   const agents=new AgentGate(agentLimits);
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
@@ -137,6 +137,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       bridge?.boundRole(musicOwner,body.toolConnectionId)===forumPilot.role?forumPilot.action:undefined;
     const localAction=bridge?.localAction;
     const serverCalendar=bridge?.serverCalendar;
+    const roleRead=body.toolConnectionId?reader:undefined;
     const notes=notePilot&&body.toolConnectionId?notePilot:undefined;
     // Discard stale or truncated structured previews from older pages that may contain notes.
     const preview=body.input.app?.phonePreview;
@@ -147,8 +148,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }catch{delete body.input.app!.phonePreview;}
     }
     const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
-    if((musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
-      if(forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
+    if((reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
+      if(reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
       delete body.input.app.musicComments;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
@@ -175,7 +176,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId?
       bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
     const schedulePilot=syntheticSchedulePilot&&pilotRole==='synthetic-f3-schedule';
-    const selectedRead=localAction?writeTool(localAction):notes?.engine==='sdk'?'read_notes':inspection?'inspect_phone_app':forumRead?'use_x_forum':musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
+    const selectedRead=roleRead?roleRead.name:localAction?writeTool(localAction):notes?.engine==='sdk'?'read_notes':inspection?'inspect_phone_app':forumRead?'use_x_forum':musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
       pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined;
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
@@ -205,7 +206,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let release:(()=>void)|undefined;
     const controller=new AbortController();
     const generation=body.toolConnectionId&&bridge?.generation;
-    const limits=generation?{...agents.limits,toolCalls:1}:notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
+    const limits=generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
     const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false;
@@ -233,7 +234,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,transport!,budget);
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        accounting,musicListOnly,forumRead,inspection,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
+        accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       if(toolTurn&&musicOwner&&body.toolConnectionId){
         const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
@@ -289,7 +290,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(localAction?localWriteInstruction+(generation?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(localAction?localWriteInstruction+(generation?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);

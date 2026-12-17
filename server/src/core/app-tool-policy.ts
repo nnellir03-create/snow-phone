@@ -6,7 +6,7 @@ import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail, parse} from '../contracts.ts';
 
-const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','notes.read','book.annotate','forum.use']);
+const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','diary.read','notes.read','book.annotate','forum.use']);
 type Permission = z.infer<typeof permission>;
 const page = z.uuid();
 const role = z.string().min(1).max(128);
@@ -172,6 +172,9 @@ const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_rec
     poll:z.array(z.string().max(16)).max(4).optional()})).max(3).optional()});
 
 const registry = [
+  {name:'read_character_diary',permission:'diary.read',description:'Read one short excerpt from your saved diary on the approved date. A missing entry is never generated.',
+    input:z.strictObject({day:date('The approved calendar date in YYYY-MM-DD format.')}),
+    output:z.strictObject({day:z.iso.date(),excerpt:z.string().max(320).nullable()})},
   {name:'read_notes',permission:'notes.read',description:'Read short excerpts from saved notes explicitly shared through this permission. This tool cannot change notes.',input:noteArgs,output:notesResult},
   {name:'leave_reading_bubble',permission:'book.annotate',description:'Leave one character bubble at the saved reading position in the current shared book.',input:bookArgs,output:bookResult},
   {name:'use_x_forum',permission:'forum.use',description:'Browse, search, refresh, open a thread, read replies to your posts, view or edit your profile, set your feed preferences, publish, reply, comment, vote, follow, like, repost, share into chat, or delete your own post without other authors’ replies. Refresh makes a separate local forum generation request. Use the local fictional forum only. Generated pictures require the separate automatic-image setting.',input:forumArgs,output:forumResult},
@@ -263,7 +266,7 @@ function projectInput(name:string,variant?:string,textOnly=false,generation=fals
 export type Risk=1|2|3|4;
 const risks=new Map<string,Risk>([
   ['get_garden_status',1],['get_garden_tasks',1],['get_character_schedule',1],
-  ['get_calendar_events',2],['get_upcoming_events',2],['read_notes',2],['inspect_phone_app',2],
+  ['get_calendar_events',2],['get_upcoming_events',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
   ['leave_reading_bubble',3],['give_user_simulated_money',4]
 ]);
 const actions=new Map<string,Map<string,Risk>>([
@@ -341,7 +344,7 @@ type Session = {enabled:boolean;expiresAt:number;pages:Map<string,Binding>;chall
 export class AppToolPolicy {
   private readonly sessions=new Map<string,Session>();
   private readonly listeners=new Set<()=>void>();
-  constructor(private readonly clock=Date.now,private readonly strict=false){}
+  constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead){}
   onChange(check:()=>void){
     this.listeners.add(check);
     return ()=>this.listeners.delete(check);
@@ -418,6 +421,8 @@ export class AppToolPolicy {
   }
 
   challenge(owner:Owner,ref:Reference,scope:Permission){
+    if(scope==='diary.read'&&(!this.strict||this.reader?.role!==ref.roleRef||
+      registry.find(tool=>tool.permission===scope)?.name!==this.reader.name))return fail(403,'app_tool_permission_denied');
     const binding=this.binding(owner,ref);
     const session=this.session(owner);
     if(!binding||!session)return fail(403,'app_tool_binding_invalid');
@@ -499,12 +504,12 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction,generation=false){
-  const policy=new AppToolPolicy(Date.now,strict);
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction,generation=false,reader?:import('./role-read.ts').RoleRead){
+  const policy=new AppToolPolicy(Date.now,strict,reader);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
     ...(action&&{localWrite:{role:writeRole,tool:writeTool(action),action,...(generation&&{generation:true})}}),
-    ...(serverCalendar&&{serverCalendar:true}),...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
+    ...(reader&&{roleRead:{name:reader.name,role:reader.role}}),...(serverCalendar&&{serverCalendar:true}),...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
     policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);

@@ -3,6 +3,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
 import {playback,prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
 import type {CalendarTrialRepository} from './app-tool-executor.ts';
+import {roleScope,type RoleRead} from './role-read.ts';
 import {noteScope,type NotePilot} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -28,12 +29,12 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
 type Operation = {sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
-type Active = {notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
+type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
 };
@@ -111,6 +112,7 @@ export class BrowserToolBridge {
     if(local&&connection.ref.roleRef!==writeRole)return fail(403,'app_tool_permission_denied');
     const projected=local?this.policy.contractDefinition(owner,connection.ref,writeTool(local.action),
       ['bubble','gift'].includes(local.action)?undefined:local.action,true,Boolean(local.generation)):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
+      stamp.roleRead?this.policy.contractDefinition(owner,connection.ref,stamp.roleRead.name):
       stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
       stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
@@ -129,10 +131,12 @@ export class BrowserToolBridge {
     const combined=AbortSignal.any([signal,cancel.signal]);
     const calendar=this.calendar?.pin(connection.ref.roleRef);
     const notes=stamp.notes?noteScope(stamp.notes,connection.ref.roleRef,connection.ref.bindingId):undefined;
-    const active:Active={notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
+    const reader=stamp.roleRead?roleScope(stamp.roleRead,connection.ref.roleRef,connection.ref.bindingId):undefined;
+    const active:Active={reader,notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();
+      reader?.verify();
       notes?.verify();
       calendar?.verify();
       checkInspection(stamp.inspection,connection.ref.roleRef);
@@ -161,7 +165,7 @@ export class BrowserToolBridge {
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
-        if(projected&&!projected.validateArguments(call.arguments))return fail(403,'app_tool_permission_denied');
+        if(projected&&(!projected.validateArguments(call.arguments)||reader&&!reader.allows(call.arguments)))return fail(403,'app_tool_permission_denied');
         if(this.guard){
           const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
           decisions.set(call.callId,decision);
@@ -343,6 +347,7 @@ export class BrowserToolBridge {
     const operation=active.operations.get(body.operationId);
     if(!operation||operation.state!=='dispatched'||operation.deadline<=Date.now()||operation.toolCallId!==body.toolCallId)return fail(409,'tool_result_invalid');
     this.policy.requireAllowed(owner,connection.ref,[this.synthetic?'get_calendar_events':operation.toolName]);
+    active.reader?.verify();
     active.notes?.verify();
     checkInspection(active.stamp.inspection,connection.ref.roleRef);
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
@@ -355,6 +360,8 @@ export class BrowserToolBridge {
     }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(active.reader&&result.status==='success'&&!active.reader.matches(operation.args,result.value))
+      return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
     if(sensitive(this.localAction)&&result.status==='success'){
