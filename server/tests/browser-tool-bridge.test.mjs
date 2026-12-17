@@ -3135,6 +3135,17 @@ test('F304F04 unassigned legacy date is preserved across independent saves and r
       const response=await route.fetch(),marker='function daysTogether(';
       return route.fulfill({response,body:(await response.text()).replace(marker,`
         globalThis.dateProbe={
+          previews(){
+            const day=localDay();
+            delete state.couples.b.anniversary;
+            state.couples.a.anniversary=day;
+            state.events=[{role:'a',id:'normal',date:day,title:'Regular',time:'',repeat:'never'}];
+            state.settings.reversePeek={mode:'app',app:'日历'};
+            const a=JSON.parse(authorizedPhonePreview('a')),b=JSON.parse(authorizedPhonePreview('b'));
+            const visible=calendarEntries(day.slice(0,7)).filter(e=>e.id==='anniversary'&&e.date===day).map(e=>e.role);
+            state.settings.reversePeek={};
+            return {visible,a,b,revoked:authorizedPhonePreview('a'),sync:phoneContext(state.roles[0]).refs};
+          },
           inspect:()=>({days:daysTogether(),legacy:state.date,rows:calendarEntries('2035-12')
             .filter(e=>e.id==='anniversary'&&e.date.startsWith('2035')).map(e=>[e.role,e.date])}),
           async set(role,date){
@@ -3164,6 +3175,14 @@ test('F304F04 unassigned legacy date is preserved across independent saves and r
   assert.equal(persisted.couples.a.anniversary,'2020-12-05');
   assert.equal(persisted.couples.b.anniversary,'2022-12-17');
   assert.deepEqual((await inspect()).rows,[['a','2035-12-05'],['b','2035-12-17']]);
+  const values=await page.evaluate(()=>globalThis.dateProbe.previews());
+  assert.deepEqual(values.visible,['a']);
+  assert.equal(values.a.data.calendar.some(e=>e.title==='纪念日'),false);
+  assert.equal(values.b.data.calendar.some(e=>e.title==='纪念日'),false);
+  assert.equal(values.revoked,undefined);
+  assert.ok(values.a.data.calendar.some(e=>e.title==='Regular'));
+  assert.ok(values.sync.some(e=>e.text==='Regular'));
+  assert.equal(values.sync.some(e=>e.text==='纪念日'),false);
   await page.evaluate(value=>localStorage.setItem('xiaoshouji-demo-v1',value),backup);
   await page.reload();
   assert.deepEqual(await inspect(),{days:0,legacy:seed.date,rows:[]});

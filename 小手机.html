@@ -5766,7 +5766,7 @@ function authorizedPhonePreview(id){
   const previews=[
     ['通讯','communications',()=>({conversation:recentCharText(id,5),
       moments:state.posts.filter(post=>canViewMoment(post,id)).slice(-3).map(post=>String(post.text||'').slice(0,140))})],
-    ['日历','calendar',()=>upcomingCalendar(id).slice(0,5).map(({date,time,title})=>({date,time,title}))],
+    ['日历','calendar',()=>upcomingCalendar(id).filter(e=>e.id!=='anniversary').slice(0,5).map(({date,time,title})=>({date,time,title}))],
     ['钱包','wallet',()=>({balanceCents:walletBalance()})],
     ['X 论坛','forum',()=> (state.forum?.posts||[]).slice(0,3).map(post=>String(post.text||'').slice(0,120))]
   ];
@@ -7604,7 +7604,7 @@ const phoneScenes=[
 function phoneContext(role){
   const today=localDay();
   const chat=messages(role.id).filter(eligibleChatContext).filter(m=>m.text||pic(m.photo)).slice(-6);
-  const events=calendarEntries(today.slice(0,7)).filter(e=>e.date===today&&(!e.role||e.role===role.id)).slice(0,5);
+  const events=calendarEntries(today.slice(0,7)).filter(e=>e.id!=='anniversary'&&e.date===today&&(!e.role||e.role===role.id)).slice(0,5);
   const refs=[...events.map((e,i)=>({id:'e'+i,kind:'日程',text:phoneText([e.time,e.title,e.note].filter(Boolean).join(' · '),130),time:e.time})),
     ...chat.map((m,i)=>({id:'m'+i,kind:m.author==='char'?'自己的消息':'与 User 的聊天',text:phoneText(m.text,130)||'聊天里的照片',
       modelText:phoneText(m.text,130)||'Photo shared in chat',photo:pic(m.photo)?m.photo:''}))];
