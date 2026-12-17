@@ -1,0 +1,17 @@
+services:
+  app:
+    environment:
+      SP_PRIVATE_MODE: unix
+      SP_PRIVATE_ORIGIN: https://${SP_EDGE_HOST:?explicit host required}
+    volumes:
+      - type: bind
+        source: ${SP_EDGE_DIR:?dedicated socket directory}
+        target: /run/sp-edge
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SP_EDGE_FILE:?private token file}
+        target: /run/secrets/sp-edge
+        read_only: true
+        bind:
+          create_host_path: false
