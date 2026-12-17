@@ -25,9 +25,14 @@ function trial(action,protocol,mode='ok'){
       child.resolve();
       if(['cancel','revoke','timeout','cut','overflow','expired'].includes(mode))return;
       if(mode==='failed'){res.writeHead(502);return res.end('{}');}
-      res.writeHead(200,{'content-type':'application/json'});
-      if(body.prompt)return res.end(JSON.stringify({data:[mode==='external'?{url:'https://forbidden.invalid/image'}:{b64_json:png}],
-        usage:{input_tokens:5,output_tokens:4,total_tokens:9}}));
+      res.writeHead(mode==='error-over'?429:200,{'content-type':'application/json'});
+      if(body.prompt){
+        const data=mode.startsWith('external')?{url:'https://forbidden.invalid/image'}:
+          {b64_json:mode==='large-over'?'A'.repeat(3200):png};
+        const usage=mode==='external-missing'?undefined:mode==='broken-usage'?{input_tokens:-1}:
+          mode.endsWith('-over')?{input_tokens:250000,output_tokens:4,total_tokens:250004}:{input_tokens:5,output_tokens:4,total_tokens:9};
+        return res.end(JSON.stringify({data:[data],usage}));
+      }
       const text=mode==='invalid'?'[]':JSON.stringify(generated);
       const result=protocol==='gemini-native'?{candidates:[{content:{parts:[{text}]},finishReason:'STOP'}]}:
         protocol==='anthropic-native'?{content:[{type:'text',text}],stop_reason:'end_turn'}:
@@ -37,6 +42,63 @@ function trial(action,protocol,mode='ok'){
 }
 
 export function registerGeneration({setup,bootstrap,providerResults,bridge,events,receipt}){
+  for(const action of ['publish','reply']){
+    for(const mode of ['external-over','valid-over','large-over','error-over','external','external-missing','external-unbilled','broken-usage']){
+      test('F304E2 R1 image budget '+action+' '+mode,async t=>{
+        const protocol='openai-compatible',spec=trial(action,protocol,mode);
+        if(mode==='external-unbilled')spec.config.receipts.set=()=>{};
+        const host=await setup(t,action,protocol,null,spec);
+        const {json,request,body,reference,received,read,page,confirmations,extra}=host;
+        const initial=await read(),flow=events(await request('/private-chat',body));
+        assert.equal((await flow.next()).value.event,'start');
+        const next=(await flow.next()).value;
+        const over=mode.endsWith('-over'),blocked=over||mode==='broken-usage';
+        if(blocked){
+          assert.equal(next.event,'error',JSON.stringify(next));
+          if(over)assert.equal(next.data.code,'agent_token_limit');
+        }else{
+          assert.equal(next.event,'tool_request');
+          assert.deepEqual(next.data.generated,{image:null});
+          const result=await page.evaluate(data=>globalThis.writeProbe.run(...data),[next.data,reference,'forum.use']);
+          const r=receipt(next);
+          r.result.value=result;
+          assert.equal((await request(bridge+'/results',r)).status,200);
+          assert.equal((await flow.next()).value.event,'done');
+          assert.match(JSON.stringify(received.at(-1)),/failed_text_only/);
+        }
+        await flow.return();
+        const [summary]=spec.reports;
+        const known=mode!=='external-unbilled'&&mode!=='error-over';
+        assert.equal(summary.nested.length,1);
+        const [row]=summary.nested;
+        assert.equal(row.billing,known?'reported':'unknown');
+        if(known)assert.equal(row.bill.micros,75);
+        else assert.equal(summary.total,null);
+        if(!['external-missing','broken-usage'].includes(mode)){
+          assert.deepEqual(row.usage,over?{input:250000,output:4,total:250004}:{input:5,output:4,total:9});
+        }else assert.equal(row.usageKnown,false);
+        assert.equal(summary.primary.length,blocked?1:2);
+        assert.equal(received.length,blocked?2:3);
+        const after=await read();
+        if(blocked)assert.deepEqual(after,initial);
+        else{
+          assert.equal(summary.effect,'text_only');
+          assert.equal(after.posts.length,initial.posts.length+1);
+          assert.equal(after.posts[0].image,undefined);
+          assert.equal(after.operations.length,1);
+        }
+        const {connectionId}=await json(bridge+'/connections',reference);
+        const retry=events(await request('/private-chat',{...body,toolConnectionId:connectionId,attemptId:randomUUID()}));
+        assert.equal((await retry.next()).value.event,'start');
+        assert.equal((await retry.next()).value.event,'error');
+        await retry.return();
+        assert.equal(confirmations.length,1);
+        assert.equal(spec.reports.flatMap(item=>item.nested).length,1);
+        assert.deepEqual(await read(),after);
+        assert.deepEqual(extra,[]);
+      });
+    }
+  }
   for(const action of ['refresh','publish','reply']){
     for(const mode of ['deny','stale','nested-limit','model-limit','no-final','tokens','size','revoke','cancel','cut','timeout',
       'overflow','expired','lost','forged','switch',...(action==='refresh'?['failed','invalid']:['disabled','external'])]){
