@@ -31,7 +31,13 @@ const policy=z.strictObject({
   protocol:z.enum(['openai-compatible','gemini-native','anthropic-native']),config:n,
   calls:n.max(10000),money:n.nullable(),risk:z.literal('count-only-cost-unbounded').optional(),tariff
 });
-export type Policy=z.infer<typeof policy>;
+const productionPolicy=policy.extend({
+  model:z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),base:z.string().max(256),
+  protocol:z.literal('openai-compatible'),money:n.positive(),risk:z.never().optional(),
+  tariff:tariff.extend({kind:z.literal('request'),confirmed:z.literal(true),noFallback:z.literal(true),
+    version:n.positive(),perRequest:n.positive()})
+});
+export type Policy=z.infer<typeof policy>|z.infer<typeof productionPolicy>;
 type Snapshot=ReturnType<ConfigRepository['snapshot']>;
 const day=(zone:string,ms:number)=>new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(ms);
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -62,12 +68,13 @@ export class ManagedBudget{
   readonly db;
   stopped=false;
   constructor(readonly repo:ProfileRepository,readonly models:ConfigRepository,readonly now:()=>number,
-    readonly capacity:()=>boolean=()=>true,readonly checkpoint:()=>void=()=>{}){
+    readonly capacity:()=>boolean=()=>true,readonly checkpoint:()=>void=()=>{},
+    readonly permit?:(role:string,task:Task,p:Policy)=>string|false){
     this.db=repo.enableManaged();
     repo.transaction(()=>this.db.exec('INSERT OR IGNORE INTO managed_guard VALUES(1,0,0,-1,0)'));
   }
   preview(value:unknown){
-    const p=policy.parse(value);
+    const p=this.permit?productionPolicy.parse(value):policy.parse(value);
     if(!/^[A-Za-z]/.test(p.zone))throw Error('Invalid zone');
     day(p.zone,this.now());
     if(p.enabled)price(p,32768,512);
@@ -75,7 +82,7 @@ export class ManagedBudget{
   }
   read(){
     const row=this.db.prepare('SELECT * FROM managed_policy ORDER BY version DESC LIMIT 1').get();
-    if(row)return {version:Number(row.version),epoch:Number(row.epoch),p:policy.parse(JSON.parse(String(row.body)))};
+    if(row)return {version:Number(row.version),epoch:Number(row.epoch),p:(this.permit?productionPolicy:policy).parse(JSON.parse(String(row.body)))};
   }
   update(expected:number,value:unknown){
     const p=this.preview(value);
@@ -99,8 +106,11 @@ export class ManagedBudget{
   grant(role:string,task:Task){
     const a=this.read(),p=a?.p;
     if(!this.stopped&&a&&p?.source===this.repo.watermark()?.generation&&p?.enabled&&p.expires>this.now()&&p.tasks.includes(task)&&
-      Object.hasOwn(p.roles,role)&&p.roles[role].includes(task)&&this.repo.get('char',role))
-      return String(a.epoch);
+      Object.hasOwn(p.roles,role)&&p.roles[role].includes(task)&&this.repo.get('char',role)){
+      if(!this.permit)return String(a.epoch);
+      const lease=this.permit(role,task,p);
+      if(lease)return a.epoch+'-'+lease;
+    }
   }
   seal(){
     const digest=createHash('sha256');
@@ -112,9 +122,10 @@ export class ManagedBudget{
   }
   ticket(role:string,task:Task,token:string,snap:Snapshot,cap:number){
     const a=this.read(),p=a?.p,now=this.now;
+    const issued=this.permit?this.grant(role,task):String(a?.epoch);
     let invalid=false,started=false;
     const current=()=>{
-      try{return !invalid&&!!a&&String(a.epoch)===this.grant(role,task)&&
+      try{return !invalid&&!!a&&!!issued&&issued===this.grant(role,task)&&
         this.models.snapshot(snap.revision).id===snap.id&&this.models.isApproved(snap.base)}
       catch{return false}
     };
@@ -137,11 +148,25 @@ export class ManagedBudget{
     const wrap=(send:Transport):Transport=>async(url,request)=>{
       if(this.db.isTransaction||started)throw Error('Duplicate or nested dispatch');
       started=true;
+      let monitor:NodeJS.Timeout|undefined;
       let status=0,success=false,input:number|null=null,output:number|null=null,delay=0;
       try{
         this.checkpoint();
         if(!p||!current()||this.read()?.version!==a?.version||!this.db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND state='sent'").get(token))
           throw Error('Dispatch invalidated');
+        if(this.permit){
+          const stop=new AbortController();
+          monitor=setInterval(()=>{if(!current())stop.abort()},200).unref();
+          // Bind the live reservation to this task, role, policy and activity epoch.
+          const beforeSend=()=>{
+            try{
+              return current()&&this.read()?.version===a.version&&!!this.db.prepare(
+                "SELECT 1 FROM managed_calls WHERE token=? AND role=? AND task=? AND version=? AND config=? AND state='sent'"
+              ).get(token,role,task,a.version,snap.revision);
+            }catch{return false}
+          };
+          request={...request,beforeSend,signal:AbortSignal.any([request.signal,stop.signal])};
+        }
         const res=await send(url,request);
         status=res.status;
         if(status===429){
@@ -163,17 +188,18 @@ export class ManagedBudget{
         success=true;
         return new Response(Uint8Array.from(raw),{headers:res.headers,status});
       }finally{
+        clearInterval(monitor);
         this.repo.transaction(()=>{
           const row=this.db.prepare("SELECT * FROM managed_calls WHERE token=? AND state='sent'").get(token);
           if(!row||!p)throw Error('Missing reservation');
           const excess=input!==null&&(input>Number(row.bytes)||output!>cap);
-          invalid=excess;
+          invalid=excess||Boolean(this.permit&&(!success||input===null));
           const charged=input===null||row.amount===null?row.amount:excess?Math.max(Number(row.amount),price(p,input,output!)??0):price(p,input,output!);
           const state=excess?'overrun':!success||input===null?'unknown':'settled';
           this.db.prepare('UPDATE managed_calls SET state=?,charged=?,input=?,output=? WHERE token=?')
             .run(state,charged,input,output,token);
           this.db.prepare('UPDATE managed_guard SET failures=CASE WHEN ? THEN 0 ELSE failures+1 END,blocked=CASE WHEN ? THEN ? ELSE blocked END,until_ms=max(until_ms,?)')
-            .run(+(state==='settled'),+(excess||status===401||status===403),snap.revision,delay?now()+delay:0);
+            .run(+(state==='settled'),+(invalid||status===401||status===403),snap.revision,delay?now()+delay:0);
         });
       }
     };

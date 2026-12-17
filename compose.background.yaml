@@ -1,0 +1,27 @@
+# Use after compose.private.yaml. No TCP namespace, ports or shared TEST volumes.
+services:
+  app:
+    network_mode: none
+    cpus: 1.25
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    environment:
+      SP_BACKGROUND: private-v1
+    volumes:
+      - type: bind
+        source: ${SP_CONSENT_DIR:?operator control directory}
+        target: /run/sp-consent
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SP_OUT_DIR:?dedicated TLS tunnel directory}
+        target: /run/sp-out
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SP_SEAL_DIR:?independent persistent checkpoint directory}
+        target: /run/sp-seal
+        bind:
+          create_host_path: false
