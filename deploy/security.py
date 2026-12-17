@@ -27,7 +27,16 @@ for root in ('/app','/ob','/state'):
         if p.name in ('.env','.git','session-links.txt','active.json','Vault') or p.suffix in ('.sqlite3','.key','.log'):
             raise RuntimeError(str(p))
 assert not list(Path('/state').iterdir())
-for name in ('/ob/LICENSE','/ob/NOTICE.md','/app/LICENSE','/app/小手机.html','/app/server/src/memory/list.py','/app/node_modules/@music163/ncm-cli/dist/index.js'):
+for name in ('/ob/LICENSE','/ob/NOTICE.md','/app/LICENSE','/app/小手机.html','/app/server/src/memory/list.py'):
     assert Path(name).is_file(),name
+cli=Path('/app/node_modules/@music163/ncm-cli/dist/index.js')
+if PRIVATE_BUILD:
+    assert not cli.exists(),'Optional CLI must not be in private builds'
+else:
+    assert cli.is_file(),cli
 print('runtime PASS')
-"""))
+""".replace("PRIVATE_BUILD",str(sys.argv[2:]==["--private"]))))
+
+if sys.argv[2:]==['--private']:
+    print(docker('run','--rm','--network','none','--read-only','--entrypoint','python',image,'-c',
+                 (root/'deploy/private-deps.py').read_text(encoding='utf8')))

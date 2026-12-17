@@ -21,6 +21,12 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${SP_JOURNAL_DIR:?independent publication journal}
+        target: /run/sp-journal
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${SP_SEAL_DIR:?independent persistent checkpoint directory}
         target: /run/sp-seal
         bind:

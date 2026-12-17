@@ -1,6 +1,6 @@
 import {closeSync,fsyncSync,lstatSync,openSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {ManagedBudget,type Policy} from '../business/managed-budget.ts';
 import type {openAuthority} from '../business/authority.ts';
@@ -35,7 +35,7 @@ function write(path:string,data:unknown){
   const fd=openSync(path,'wx',0o600);
   try{writeFileSync(fd,JSON.stringify(data));fsyncSync(fd)}finally{closeSync(fd)}
 }
-const consent=z.strictObject({id:z.string().uuid(),policy:z.unknown(),desktop:z.string().min(1),
+const consent=z.strictObject({serial:z.int().positive(),id:z.string().uuid(),policy:z.unknown(),desktop:z.string().min(1),
   configId:z.string().min(1),offline:z.array(z.string()),revision:z.int().positive(),pages:z.int().nonnegative(),observed:z.int().positive(),until:z.int().positive()});
 
 export function providerTransport(models:ConfigRepository,p:Policy,allowed:()=>boolean,send:Transport):Transport{
@@ -55,15 +55,29 @@ export function providerTransport(models:ConfigRepository,p:Policy,allowed:()=>b
 }
 
 export function productionHost(authority:Authority,models:ConfigRepository,root:string,
-  paths={control:'/run/sp-consent',state:'/run/sp-seal',socket:'/run/sp-out/provider.sock'},now=Date.now){
+  paths={journal:'/run/sp-journal',control:'/run/sp-consent',state:'/run/sp-seal',socket:'/run/sp-out/provider.sock'},now=Date.now){
   authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   if(authority.repo.conversations.hasImportedHistory())throw Error('Imported history not authorized');
-  const {state,control,socket}=paths;
+  const {state,control,socket,journal}=paths;
   const dir=lstatSync(state);
   if(!dir.isDirectory()||dir.uid!==process.getuid?.()||(dir.mode&0o7777)!==0o700||
     !lstatSync(control).isDirectory()||!lstatSync(socket).isSocket())throw Error('Unsafe control paths');
   const lease=join(state,'running'),seal=join(state,'clean.json');
-  const approval=()=>consent.parse(read(join(control,'approval.json'),0o400));
+  const directory=lstatSync(journal);
+  if(!directory.isDirectory()||directory.uid!==process.getuid?.()||(directory.mode&0o7777)!==0o700)
+    throw Error('Unsafe authorization journal');
+  const busy=()=>!!lstatSync(join(journal,'publishing'),{throwIfNoEntry:false});
+  const tip=()=>read(join(journal,'tip.json'),0o600);
+  const approval=()=>{
+    if(busy())throw Error('Publication pending');
+    const before=tip(),raw=read(join(control,'approval.json'),0o400);
+    const value=consent.parse(raw);
+    if(!Number.isSafeInteger(before.serial)||before.serial!==value.serial||before.revision!==value.revision||
+       before.observed!==value.observed||before.until!==value.until||
+       before.grant!==createHash('sha256').update(JSON.stringify(raw)).digest('hex')||
+       !same(before,tip())||busy())throw Error('Unconfirmed publication');
+    return value;
+  };
   const initial=approval(),record=read(seal,0o600);
   // Every clean shutdown consumes the latest observed revision, including
   // apparently valid ones. A fresh pulse alone cannot renew a consumed grant.
@@ -72,16 +86,18 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   write(lease,{id:initial.id,generation:authority.generation});
   sync(state);
   // Renewal may extend the activity observation, never change grants in place.
-  const identity=({observed,until,offline,revision,pages,...rest}:typeof initial)=>rest;
+  const identity=({observed,until,offline,revision,pages,serial,...rest}:typeof initial)=>rest;
   let revoked=false,latest=initial;
   let floor:number=record.floor;
   const active=()=>{
     if(revoked)return false;
     try{
       authority.guard();
+      // A healthy concurrent publication pauses dispatch until it is durable.
+      if(busy())return false;
       const current=approval(),stamp=now();
       if(same(identity(current),identity(initial))&&current.observed>=latest.observed&&
-         (current.observed>latest.observed||same(current,latest))&&current.observed<=stamp&&
+         ((current.observed>latest.observed&&current.serial>latest.serial)||same(current,latest))&&current.observed<=stamp&&
          current.until>current.observed&&current.until-current.observed<=6000&&current.revision>=latest.revision&&
          models.snapshot().id===initial.configId){
         if(stamp>=latest.until||current.observed>=latest.until)floor=Math.max(floor,latest.revision);
