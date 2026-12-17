@@ -1,0 +1,14 @@
+{$SP_EDGE_HOST} {
+    basic_auth argon2id {
+        {$SP_EDGE_USER} {$SP_EDGE_HASH}
+    }
+    reverse_proxy unix/{$SP_EDGE_SOCKET} {
+        header_up -Authorization
+        header_up -Proxy-Authorization
+        header_up -Forwarded
+        header_up -X-Forwarded-*
+        header_up -Tailscale-*
+        header_up X-SP-Edge {$SP_EDGE_KEY}
+        flush_interval -1
+    }
+}

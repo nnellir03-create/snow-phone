@@ -28,7 +28,8 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({proxy,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  proxy?:NonNullable<ReturnType<typeof import('./private-proxy.ts').privateProxy>>;
   wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
@@ -57,7 +58,7 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
   const {handleLegacyRequest}=require(fileURLToPath(legacyFile)) as {
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
-  return createB2({...options,core:{tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
+  return createB2({...options,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
@@ -107,7 +108,7 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
     memory?.register(app,access);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
-      .send(readFileSync(clientFile,'utf8')+(syntheticCharacterLife
+      .send((proxy?readFileSync(clientFile,'utf8').replace('/*private-origin*/false','location.origin==='+JSON.stringify(proxy.origin)):readFileSync(clientFile,'utf8'))+(syntheticCharacterLife
         ?'\nSnowPhoneModelClient.isolatedCharacterLife=SnowPhoneModelClient.characterLifeStore({source:"sqlite"});\n':'')
         +(syntheticSocial?'\nSnowPhoneModelClient.isolatedSocial=SnowPhoneModelClient.socialStore({source:"sqlite"});\n':'')));
     for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
@@ -134,10 +135,12 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
     registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory);
   },serverFactory(handler){
     return createServer((req,res)=>{
+      if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}
       const route=req.url?.split('?')[0];
       if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'){
         handler(req,res);return;
       }
+      if(proxy){res.writeHead(404).end();return;}
       if(authority){
         try{
           if(new URL(req.url??'','http://127.0.0.1').pathname==='/'){res.writeHead(404).end();return;}

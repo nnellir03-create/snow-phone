@@ -1,3 +1,4 @@
+import {privateProxy} from './private-proxy.ts';
 import {randomBytes} from 'node:crypto';
 import {renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
@@ -12,6 +13,7 @@ if(process.versions.node!=='24.13.0'||!Number.isInteger(port)||port<1024||port>6
   process.exit(1);
 }
 try{
+  const proxy=privateProxy(process.env);
   const bootstrap=randomBytes(32).toString('base64url');
   const tailnet=(process.env.SNOW_PHONE_CORE_TAILNET??process.env.NELLIE_CORE_TAILNET)==='1'?{
     origin:(process.env.SNOW_PHONE_MUSIC_TAILNET_ORIGIN??process.env.NELLIE_MUSIC_TAILNET_ORIGIN)??'',login:(process.env.SNOW_PHONE_MUSIC_TAILNET_LOGIN??process.env.NELLIE_MUSIC_TAILNET_LOGIN)??'',
@@ -25,8 +27,13 @@ try{
   const server=process.env.SNOW_PHONE_OB_SERVER??process.env.NELLIE_OB_SERVER;
   const python=process.env.SNOW_PHONE_OB_PYTHON??process.env.NELLIE_OB_PYTHON;
   const memoryConfig=root&&server&&python?{root,server,python}:undefined;
-  const app=createCore({memoryConfig,port,bootstrap,tailnet,authority,repository:new ConfigRepository(database)});
+  if(proxy&&tailnet)throw Error('Conflicting access modes');
+  const app=createCore({proxy,memoryConfig,port,bootstrap,tailnet,authority,repository:new ConfigRepository(database)});
   try{
+    if(proxy){
+      await app.listen({path:proxy.path});
+      proxy.ready();
+    }else{
     const origin=await app.listen({host:'127.0.0.1',port});
     const links=join(dirname(database),'session-links.txt');
     const pending=links+'.'+randomBytes(8).toString('hex')+'.tmp';
@@ -38,6 +45,7 @@ try{
     }finally{rmSync(pending,{force:true});}
     console.log('Snow Phone: '+origin+'/');
     console.log('Temporary model settings links are in session-links.txt in the private configuration directory.');
+    }
     process.once('SIGINT',()=>{void app.close();});
     process.once('SIGTERM',()=>{void app.close();});
   }catch(error){await app.close();throw error;}
