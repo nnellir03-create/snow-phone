@@ -1,3 +1,4 @@
+import type {ManagedBudget} from '../business/managed-budget.ts';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import type {ProfileRepository} from '../business/profile-repository.ts';
@@ -15,6 +16,7 @@ type Owner='browser'|'paused'|'server';
 type Control={owner:Owner;zone:string;epoch:string};
 type Proof=NonNullable<ReturnType<ProfileRepository['watermark']>>;
 export type DailyOptions={
+  managed?:ManagedBudget;
   modes:Partial<Record<DailyKind,Owner>>;
   // Offline operator supplies the last independently sealed E3 tip, never inferred from a restored DB.
   verifiedHead?:Proof; drained:boolean; zone?:string;
@@ -123,6 +125,7 @@ export class CharacterDaily {
     try{built=builder.build(name,scene,input,{input:24000,settings:{}})}
     catch{return}
     const snapshot=this.models.snapshot(),p=snapshot.parameters;
+    const ticket=this.options.managed?.ticket(role,kind,token,snapshot,p.tokens??scene.defaultOutput??4096);
     const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
     let sent=false,output:string,status=0;
     const failed=()=>this.db.prepare(
@@ -132,16 +135,17 @@ export class CharacterDaily {
       "UPDATE daily_runs SET state='unknown' WHERE "+key+" AND token=? AND state='sent'").run(...args,token));
     try{
       output=await abortable(callModel({url:target(snapshot.base,snapshot.protocol,snapshot.model,false),
-        model:snapshot.model,key:snapshot.key,protocol:snapshot.protocol,stream:false,signal,transport:this.transport,
+        model:snapshot.model,key:snapshot.key,protocol:snapshot.protocol,stream:false,signal,transport:ticket?.wrap(this.transport)??this.transport,
         nativeParameters:{top_k:p.topK,stop:p.stop},messages:built.messages,
         parameters:{temperature:p.temperature,top_p:p.topP,frequency_penalty:p.frequency,presence_penalty:p.presence,
           max_tokens:p.tokens??scene.defaultOutput??4096},
         onHeaders(value){status=value},onProgress(){},
-        onDispatch:()=>{
+        onDispatch:bytes=>{
           if(this.db.isTransaction)throw Error('Nested daily dispatch');
           // Claim and record sent in one commit. No await between this hook and transport.
           this.repo.transaction(()=>{
             if(!match()||signal.aborted)throw Error('Stale daily input');
+            ticket?.reserve(bytes);
             this.db.prepare("INSERT OR IGNORE INTO daily_runs(role,kind,day,state,failures) VALUES(?,?,?,'ready',0)").run(...args);
             if(!this.db.prepare(`UPDATE daily_runs SET state='sent',token=?,fingerprint=?,epoch=?
               WHERE ${key} AND state='ready' AND failures<3 AND retry_at<=?`).run(token,fingerprint,epoch,...args,this.now()).changes)
@@ -152,7 +156,7 @@ export class CharacterDaily {
     }catch(error){
       if(!sent)return;
       // Require an actual rejection response. A timeout, 5xx or broken success may already have executed.
-      if(!signal.aborted&&error instanceof DirectFailure&&[401,402,403,404,429].includes(status)){
+      if(!ticket&&!signal.aborted&&error instanceof DirectFailure&&[401,402,403,404,429].includes(status)){
         this.repo.transaction(failed);
       }else unknown();
       return;
@@ -161,12 +165,12 @@ export class CharacterDaily {
       this.repo.transaction(()=>{
         const run=this.db.prepare("SELECT 1 FROM daily_runs WHERE "+key+" AND token=? AND state='sent'").get(...args,token);
         if(!run)return;
-        if(signal.aborted||!match()){unknown();return}
+        if(signal.aborted||ticket&&!ticket.current()||!match()){unknown();return}
         const text=output.trim().slice(0,1800),createdAt=this.now();
         this.repo.library!.appendArchive(randomUUID(),{id:'model-output:'+name+':'+calendar(this.control(kind)!.zone)(createdAt).schedule+':'+token,
           recordType:'model-output',feature:name,kind:'text',output,requestId:token,createdAt:new Date(createdAt).toISOString()});
         if(!text||kind==='schedule'&&!validSchedule(text)){
-          failed();
+          if(ticket)unknown();else failed();
           return;
         }
         this.repo.life.mutate(randomUUID(),[{domain:kind,role,id:kind==='schedule'?role:randomUUID(),

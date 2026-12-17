@@ -1,3 +1,4 @@
+import type {ManagedBudget} from '../business/managed-budget.ts';
 import {WakeEvents,type EventHost} from '../business/wake-events.ts';
 import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
 import type {Usage} from '../contracts.ts';
@@ -13,6 +14,7 @@ import {wakePromptV1} from '../prompts.ts';
 import {calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
+  managed?:ManagedBudget;
   events?:EventHost;
   protection?:Protection;
   zone:string;drained:boolean;verifiedHead?:ReturnType<ProfileRepository['watermark']>;
@@ -110,6 +112,7 @@ export class CharacterWake{
     const token=candidate.token,id='wake-'+digest([role,token]);
     const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
     let sent=false,output:string;
+    let ticket:ReturnType<ManagedBudget['ticket']>|undefined;
     let usage:Usage|undefined,validTotal=true;
     const finish=(state:string)=>{
       if(this.db.prepare("UPDATE wake_runs SET state=? WHERE role=? AND token=? AND state='sent'")
@@ -120,6 +123,7 @@ export class CharacterWake{
     };
     try{
       const snap=this.models.snapshot(),p=snap.parameters;
+      ticket=this.host.managed?.ticket(role,habit?'habit':event?'event':'idle',token,snap,Math.min(512,p.tokens??256));
       output=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
         messages:[{role:'system',content:wakePromptV1},{role:'user',content}],
@@ -134,6 +138,7 @@ export class CharacterWake{
             this.db.prepare("INSERT INTO wake_runs VALUES(?,?,'sent',?,?,?)")
               .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':event?'event':'idle',idle:s.idle?.token,items:habit?.items}));
             if(event)this.events!.occupy(token);
+            ticket?.reserve(request.body?.byteLength??0);
             this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);
             s.high=now;s.cool=now+interval;
             delete s.idle;
@@ -141,7 +146,7 @@ export class CharacterWake{
             saveControl(this.db,role,s);
           });
           sent=true;
-          const response=await this.transport(url,request);
+          const response=await (ticket?.wrap(this.transport)??this.transport)(url,request);
           if(!response.ok||!response.body||snap.protocol==='openai-compatible')return response;
           // Inspect the original non-streaming envelope under the same limit as callModel.
           // Forward the exact bytes without a second upstream request.
@@ -152,7 +157,7 @@ export class CharacterWake{
     }catch(error){
       this.repo.transaction(()=>{
         if(sent){finish(error instanceof DirectFailure?'failed':'unknown');return}
-        if(event)return;
+        if(event||ticket)return;
         const cur=this.select(role);
         if(cur?.fingerprint!==fingerprint)return;
         cur.candidate.tries++;
@@ -166,7 +171,7 @@ export class CharacterWake{
       this.repo.transaction(()=>{
         if(!this.db.prepare("SELECT 1 FROM wake_runs WHERE role=? AND token=? AND state='sent'").get(role,token))return;
         const now=this.host.now();
-        if(signal.aborted||!this.budget?.observe(now,this.host.zone)||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
+        if(signal.aborted||ticket&&!ticket.current()||!this.budget?.observe(now,this.host.zone)||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
         let result;
         try{result=decision.parse(JSON.parse(output))}catch{finish('failed');return}
         if(result.decision==='skip'){finish('skip');return}
