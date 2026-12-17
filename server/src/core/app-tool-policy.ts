@@ -90,6 +90,44 @@ const forumArgs=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('configure_feed'),posts:z.number().int().min(0).max(2),comments:z.number().int().min(0).max(2),
     countries:z.array(z.string().regex(/^[A-Z]{2}$/)).max(8)})
 ]).describe('Use the local fictional forum as the current character. Reply to a post or comment by its ID. Locations are fictional labels.');
+export const forumReads=['browse','thread','view_profile','inbox'] as const;
+export type ForumRead=typeof forumReads[number];
+export type ForumPilot={role:string;action:ForumRead};
+
+function validForumRead(args:Record<string,unknown>,value:Record<string,unknown>){
+  if(value.status==='unavailable')return Object.keys(value).length===1;
+  const posts=value.posts as {id:string;authorId:string}[]|undefined;
+  if(value.status!=='ok'||!posts||'id' in value||new Set(posts.map(post=>post.id)).size!==posts.length)return false;
+  if(posts.some(post=>!post.id.trim()||!post.authorId.trim())||Buffer.byteLength(JSON.stringify(posts))>630)return false;
+  if(args.action==='view_profile')return typeof value.name==='string'&&!!value.name.trim()&&typeof value.bio==='string'&&
+    posts.every(post=>post.authorId===args.authorId);
+  if('name' in value||'bio' in value)return false;
+  return args.action!=='thread'||posts[0]?.id===args.postId;
+}
+
+// Validate browser-only relationship fields and remove them before native continuation.
+export function forumReadSummary(action:ForumRead,role:string,args:Record<string,unknown>,value:Record<string,unknown>){
+  const invalid=()=>fail(400,'invalid_tool_result_schema');
+  if(args.action!==action)return invalid();
+  if(value.status==='unavailable')return value;
+  if(!Array.isArray(value.posts)||value.posts.length>3)return invalid();
+  const actor='char:'+role;
+  const visible=(id:unknown)=>typeof id==='string'&&(!id.startsWith('char:')||id===actor);
+  if(action==='view_profile'&&!visible(args.authorId))return invalid();
+  const posts=value.posts.map((entry:unknown,index:number)=>{
+    if(!entry||typeof entry!=='object'||Array.isArray(entry))return invalid();
+    const {parentId,parentAuthorId,...post}=entry as Record<string,unknown>;
+    if(!visible(post.authorId)||action==='browse'&&args.tab==='own'&&post.authorId!==actor)return invalid();
+    if(action==='inbox'){
+      if(!forumId.safeParse(parentId).success||!String(parentId).trim()||parentAuthorId!==actor||parentId===post.id)return invalid();
+    }else if(action==='thread'&&index>0){
+      if(parentId!==args.postId||parentAuthorId!==undefined)return invalid();
+    }else if(parentId!==undefined||parentAuthorId!==undefined)return invalid();
+    return post;
+  });
+  return {...value,posts};
+}
+
 const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_recorded']),id:forumId.optional(),
   name:z.string().max(30).optional(),bio:z.string().max(80).optional(),posts:z.array(z.strictObject({id:forumId,authorId:forumId,text:z.string().max(55),
     poll:z.array(z.string().max(16)).max(4).optional()})).max(3).optional()});
@@ -207,6 +245,7 @@ const gardenSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orc
 
 export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
+  if(name==='use_x_forum'&&forumReads.some(action=>action===args.action))return validForumRead(args,value);
   if(name==='manage_shared_music'&&args.action==='list')return musicListResult.safeParse(value).success;
   if(name==='give_user_simulated_money')return value.cents===args.cents;
   if(name==='read_notes'){
@@ -414,10 +453,10 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
-  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole})}));
+  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
     policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);

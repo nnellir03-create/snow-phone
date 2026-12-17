@@ -34,7 +34,7 @@ const cases=[
   ["give_user_simulated_money","wallet.gift",4,{"cents":100},{"status":"ok","cents":100}],
   ["use_x_forum","forum.use",1,{"action":"browse"},{"status":"ok","posts":[{"id":"p","authorId":"a","text":"原文"}]}],
   ["use_x_forum","forum.use",1,{"action":"thread","postId":"p"},{"status":"ok","posts":[{"id":"p","authorId":"a","text":"原文"}]}],
-  ["use_x_forum","forum.use",1,{"action":"view_profile","authorId":"a"},{"status":"ok","posts":[{"id":"p","authorId":"a","text":"原文"}]}],
+  ["use_x_forum","forum.use",1,{"action":"view_profile","authorId":"a"},{"status":"ok","name":"Author","bio":"","posts":[{"id":"p","authorId":"a","text":"原文"}]}],
   ["use_x_forum","forum.use",1,{"action":"inbox"},{"status":"ok","posts":[{"id":"p","authorId":"a","text":"原文"}]}],
   ["use_x_forum","forum.use",3,{"action":"configure_feed","posts":1,"comments":1,"countries":["HK"]},{"status":"ok","id":"p"}],
   ["use_x_forum","forum.use",3,{"action":"like","postId":"p","enabled":true},{"status":"ok","id":"p"}],

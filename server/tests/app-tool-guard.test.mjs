@@ -154,7 +154,7 @@ test('F303 social read and forum commit require the right dispatched operation',
   bridge.authorizeSocialRead(owner,a.ref,e.toolName,e.connectionId,e.operationId);
   assert.throws(()=>bridge.authorizeSocialRead(owner,a.ref,'get_garden_status',e.connectionId,e.operationId));
   assert.throws(()=>bridge.forumCommand(owner,e.connectionId,e.operationId,a.ref));
-  bridge.accept(owner,result(e,{status:'ok'}));
+  bridge.accept(owner,result(e,{status:'ok',posts:[]}));
   await task;
   assert.throws(()=>bridge.authorizeSocialRead(owner,a.ref,e.toolName,e.connectionId,e.operationId));
 });
@@ -292,4 +292,18 @@ test('B2a music list receipts require exact read-only summaries',()=>{
     {...ok,queue:Array.from({length:5},(_,index)=>({...track,index}))},
     {...ok,queue:[{...track,title:'x'.repeat(23)}]},{...ok,queue:[{...track,title:'　'}]},
     {...ok,queue:[{...track,url:'secret'}]}])assert.equal(check(bad),false,JSON.stringify(bad));
+});
+
+test('B2b strict forum reads reject unrelated and write-shaped receipts',()=>{
+  const post={id:'p',authorId:'author',text:'original'};
+  const ok={status:'ok',posts:[post]};
+  const check=(args,result)=>consistentResult('use_x_forum',args,result);
+  assert.ok(check({action:'browse'},ok));
+  assert.equal(check({action:'browse'},{status:'ok'}),false);
+  assert.equal(check({action:'inbox'},{...ok,id:'write'}),false);
+  assert.equal(check({action:'thread',postId:'other'},ok),false);
+  assert.equal(check({action:'thread',postId:'p'},{...ok,posts:[post,post]}),false);
+  assert.equal(check({action:'view_profile',authorId:'other'},{...ok,name:'Name',bio:''}),false);
+  assert.equal(check({action:'browse'},{...ok,status:'unavailable'}),false);
+  assert.equal(check({action:'browse'},{...ok,status:'already_recorded'}),false);
 });
