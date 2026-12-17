@@ -8,7 +8,7 @@ import secrets
 import json
 
 root = Path(__file__).resolve().parents[1]
-image = 'snowphone:60dac4b-g206'
+image = 'snowphone:ce2aa65-g206'
 dev = 'snowphone-g204:final'
 caddy = 'caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0'
 tls = 'openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=edge.test -addext subjectAltName=DNS:edge.test -keyout /tmp/key -out /tmp/cert 2>/dev/null; '
@@ -31,7 +31,7 @@ def suite(name):
             finally:
                 docker('rm',cid)
             opts += ['--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','-v',d+'/caddy:/caddy:ro']
-            for file in ['Caddyfile.example','private-test.mjs','private-scope.mjs']:
+            for file in ['Caddyfile.example','private-test.mjs','private-scope.mjs','private-mode.mjs']:
                 opts += ['-v',str(root/'deploy'/file)+':/app/deploy/'+file+':ro']
             if name == 'pair':
                 a,b,c,e = [secrets.token_hex(32) for _ in range(4)]
@@ -41,7 +41,7 @@ def suite(name):
                          tls+'node deploy/private-test.mjs caddy pair'],input=json.dumps(payload).encode(),check=True)
                 return
             docker(*opts,'--network','none','--entrypoint','sh',image,'-ec',
-                   'node deploy/private-scope.mjs; '+tls+'node deploy/private-test.mjs caddy')
+                   'node deploy/private-mode.mjs; node deploy/private-scope.mjs; '+tls+'node deploy/private-test.mjs caddy')
         return
     tasks = {'memory':'npm run test:memory','full':'npm run test:all',
              'f2':'npm --prefix server run build; '+f2,

@@ -13,7 +13,7 @@ const basic=pass=>'Basic '+Buffer.from('test:'+pass).toString('base64');
 const host='edge.test',origin='https://'+host,proof=pair?.key??random(),auth=basic(pair?.password??random());
 const path='/run/sp-edge/app.sock',file='/run/secrets/sp-edge';
 assert(!existsSync(file)&&!existsSync(path)&&!existsSync('/state/scope'));
-writeFileSync(file,proof,{flag:'wx',mode:0o600});
+writeFileSync(file,proof,{flag:'wx',mode:0o400});
 chmodSync('/run/sp-edge',0o750);
 const env={...process.env,SP_SCOPE:pair?.scope??'test',SP_PRIVATE_MODE:'unix',SP_PRIVATE_ORIGIN:origin,HOME:'/state/home',SNOW_PHONE_BUSINESS_ROOT:'/state/business'};
 const py='python',start='deploy/start.py';

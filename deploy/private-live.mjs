@@ -48,6 +48,6 @@ import {readFileSync as read,writeFileSync as write} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 const secret=randomBytes(32).toString('hex');
 const basic='Basic '+Buffer.from('test:'+randomBytes(32).toString('hex')).toString('base64');
-write('/run/secrets/sp-edge',secret,{mode:0o600,flag:'wx'});
+write('/run/secrets/sp-edge',secret,{mode:0o400,flag:'wx'});
 `+source,{flag:'wx'});
 execFileSync(process.execPath,['--test',...(tools?['--test-name-pattern=bridge resolves out-of-order']:[]),fixture],{stdio:'inherit',env:{...process.env,NODE_EXTRA_CA_CERTS:'/tmp/cert'}});

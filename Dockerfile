@@ -11,10 +11,10 @@ RUN echo '9c58d4022b8dc5bc38b54ff093430dbb0250076e785544d62e1e7516a30afba2  /tmp
 FROM node AS sp
 WORKDIR /app
 COPY sp.tar /tmp/
-RUN echo '0cde2dd631f222f987a92fa695c5d6f1cdacc8c78b4f0a1f25292c5c4c77e951  /tmp/sp.tar' | sha256sum -c - && tar xf /tmp/sp.tar && npm install -g npm@11.20.0 && npm ci --omit=dev --no-audit && npm --prefix server ci --no-audit && npm --prefix server run build && npm --prefix server prune --omit=dev --no-audit && echo SP_PEAK=$(cat /sys/fs/cgroup/memory.peak)
+RUN echo '07d00c04640eb508442f98915d23063793545393b7c2f88ee95beaa933fa83d8  /tmp/sp.tar' | sha256sum -c - && tar xf /tmp/sp.tar && npm install -g npm@11.20.0 && npm ci --omit=dev --no-audit && npm --prefix server ci --no-audit && npm --prefix server run build && npm --prefix server prune --omit=dev --no-audit && echo SP_PEAK=$(cat /sys/fs/cgroup/memory.peak)
 
 FROM base
-LABEL org.opencontainers.image.revision="60dac4bcf9c5d465577986c20442c62dd7b2b25d" app.ob.revision="115d831d979bf67efc7150f976e2cb34c333c935"
+LABEL org.opencontainers.image.revision="ce2aa65d8dc9e8e0cdab0b4ee7b36d2426706be7" app.ob.revision="115d831d979bf67efc7150f976e2cb34c333c935"
 COPY --from=ob /ob /ob
 COPY --from=ob /venv /venv
 WORKDIR /app
