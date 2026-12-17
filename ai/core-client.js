@@ -11,7 +11,7 @@
     return error;
   }
   async function send(path, {method='GET', body, signal, token, keepalive, binary, range, base=prefix}={}) {
-    if (!localPage()&&!(location.protocol==='https:'&&location.hostname.endsWith('.ts.net'))) {
+    if (!(/*private-origin*/false)&&!localPage()&&!(location.protocol==='https:'&&location.hostname.endsWith('.ts.net'))) {
       throw new Error('model_local_page_required');
     }
     const headers = {};

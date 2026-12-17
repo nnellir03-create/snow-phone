@@ -16,7 +16,7 @@ export class LocalAccess {
   private readonly host: string;
 
   constructor(origin: string, private readonly bootstrap: string,
-    private readonly sessionCookie: {name:string;path:string}, private readonly tailnet?:TailnetAccess) {
+    private readonly sessionCookie: {name:string;path:string}, private readonly tailnet?:TailnetAccess,private readonly privateOrigin?:string) {
     if (!loopback.test(origin) ||
         !/^[A-Za-z0-9_-]{32,128}$/.test(bootstrap)) throw new Error('Invalid local access configuration');
     this.host = new URL(origin).host;
@@ -32,6 +32,12 @@ export class LocalAccess {
 
   checkTransport(request: FastifyRequest) {
     const {headers} = request;
+    if(this.privateOrigin){
+      if(request.raw.socket.remoteAddress!==undefined||headers.host!==new URL(this.privateOrigin).host||
+         headers['sec-fetch-site']==='cross-site')return fail(403,'local_access_required');
+      if((headers.origin!==undefined||request.method!=='GET')&&headers.origin!==this.privateOrigin)return fail(403,'origin_forbidden');
+      return;
+    }
     const remote=this.tailnetRequest(request);
     if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(request.ip) || (!remote&&(headers.host !== this.host ||
         Object.keys(headers).some(key => key === 'forwarded' || key.startsWith('x-forwarded-') || key.startsWith('tailscale-')))) ||
@@ -71,7 +77,7 @@ export class LocalAccess {
     const csrf = token();
     this.sessions.set(key, {csrf, expiry: now + lifetime,host:request.headers.host!});
     reply.header('Set-Cookie', this.sessionCookie.name + '=' + key + '; HttpOnly; SameSite=Strict; Path=' +
-      this.sessionCookie.path + '; Max-Age=3600'+(remote?'; Secure':''));
+      this.sessionCookie.path + '; Max-Age=3600'+(remote||this.privateOrigin?'; Secure':''));
     return {csrf, expiresIn: 3600};
   }
 
