@@ -1314,7 +1314,7 @@ for(const [name,permission,inputs,expected] of [
       if(url.pathname!=='/snow-phone')return route.continue();
       const response=await route.fetch();
       // Expose the original handlers and stores. The test controls receipt delivery.
-      const marker='function appToolHandlers(id,reference,valid,turnId){';
+      const marker='function appToolHandlers(id,reference,valid,turnId,forumRead){';
       const html=(await response.text()).replace(marker,`
         const probeBook={id:'probe',title:'fixture',charId:'a',openedAt:Date.now()};
         globalThis.probeReady=()=>!outstandingSaves&&!pendingStateSave;
