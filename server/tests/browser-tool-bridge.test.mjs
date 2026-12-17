@@ -1561,3 +1561,48 @@ for(const mode of ['denied','wrong-tool','role-argument','revoke','switch','canc
     await flow.return();
   });
 }
+
+for(const [kind,activity] of [['spaces','   '],['tabs','\t\t'],['full-width','\u3000'],['overlong',' '+ 'a'.repeat(240)]]){
+  test('F3-04-B1b-R1 rejects '+kind+' without consuming the operation',async t=>{
+    const {request,body,outbound}=await fixture(t,'openai-compatible',{
+      production:true,schedule:true,strict:{},role:'synthetic-f3-schedule',permission:'character.schedule.read',
+      batches:[[businessBatches[0][2]]]
+    });
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const event=(await flow.next()).value;
+    assert.equal(event.event,'tool_request');
+    const r=receipt(event);
+    r.result.value={status:'ok',data:{activity}};
+    const invalid=await request(bridge+'/results',r);
+    assert.equal(invalid.status,400);
+    assert.match(await invalid.text(),/invalid_tool_result_schema/);
+    assert.equal(outbound.length,1);
+    r.result.value={status:'unavailable',data:{}};
+    assert.equal((await request(bridge+'/results',r)).status,200);
+    assert.equal((await flow.next()).value.event,'done');
+    assert.equal(outbound.length,2);
+    assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',r.result.value]]);
+    assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+    assert.equal(outbound.length,2);
+    await flow.return();
+  });
+}
+
+test('F3-04-B1b-R1 preserves the original 240-character activity',async t=>{
+  const {request,body,outbound}=await fixture(t,'openai-compatible',{
+    production:true,schedule:true,strict:{},role:'synthetic-f3-schedule',permission:'character.schedule.read',
+    batches:[[businessBatches[0][2]]]
+  });
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const event=(await flow.next()).value;
+  assert.equal(event.event,'tool_request');
+  const r=receipt(event);
+  r.result.value={status:'ok',data:{activity:'\t'+'读'.repeat(238)+'\u3000'}};
+  assert.equal((await request(bridge+'/results',r)).status,200);
+  assert.equal((await flow.next()).value.event,'done');
+  assert.equal(outbound.length,2);
+  assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',r.result.value]]);
+  await flow.return();
+});

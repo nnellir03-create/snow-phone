@@ -22,7 +22,7 @@ const upcoming=z.strictObject({days:z.number().int().min(1).max(14).optional().d
 const event=z.strictObject({date:z.iso.date(),time:z.union([z.literal(''),z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]),title:z.string().min(1).max(60)});
 const eventList=(max:number)=>z.strictObject({status:z.enum(['ok','empty']),data:z.strictObject({events:z.array(event).max(max)}),truncated:z.boolean()});
 const schedule=z.union([
-  z.strictObject({status:z.literal('ok'),data:z.strictObject({activity:z.string().min(1).max(240)})}),
+  z.strictObject({status:z.literal('ok'),data:z.strictObject({activity:z.string().min(1).max(240).refine(value=>value.trim().length>0)})}),
   z.strictObject({status:z.literal('unavailable'),data:empty})
 ]);
 const plant=z.union([
