@@ -288,13 +288,14 @@ test('a browser reload restores all nine checkboxes without another confirmation
 });
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-  for(const variant of ['business','legacy','sdk','F303-sdk',...(protocol==='openai-compatible'?['F303-wallet']:[])])test(protocol+(variant!=='business'?' F3 calendar browser '+variant:' calls all five business tools from private chat with isolated saved data'),async t=>{
+  for(const variant of ['business','legacy','sdk','F303-sdk','B1a-legacy','B1a-sdk',...(protocol==='openai-compatible'?['F303-wallet']:[])])test(protocol+(variant!=='business'?' F3 calendar browser '+variant:' calls all five business tools from private chat with isolated saved data'),async t=>{
+    const upcoming=variant.startsWith('B1a');
     const pilot=variant.endsWith('sdk'),wallet=variant==='F303-wallet',calendar=!wallet&&variant!=='business';
     const audit=[];
-    const strict=variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
+    const strict=upcoming||variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
       confirm:async({id,digest,role,args})=>({id,digest,approved:wallet&&role==='a'&&args.cents===200})}:undefined;
-    const batches=wallet?[[{name:'give_user_simulated_money',args:{cents:200}}]]:calendar?[[businessBatches[0][0]]]:businessBatches;
-    const {address,outbound}=await fixture(t,protocol,{production:true,pilot,strict,batches});
+    const batches=wallet?[[{name:'give_user_simulated_money',args:{cents:200}}]]:calendar?[[businessBatches[0][upcoming?1:0]]]:businessBatches;
+    const {address,outbound}=await fixture(t,protocol,{production:true,pilot:upcoming&&pilot?'get_upcoming_events':pilot,strict,batches});
     const role=pilot?'synthetic-f3-calendar':'a';
     const browser=await chromium.launch();
     t.after(()=>browser.close());
@@ -311,7 +312,12 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       }
       return route.continue();
     });
-    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),pilot?JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"','"synthetic-f3-calendar"')):fixtureSeed);
+    const seed=structuredClone(fixtureSeed);
+    if(upcoming){
+      seed.settings.behavior2=true;
+      for(const event of seed.events.slice(2))event.date=fixtureDate(0);
+    }
+    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),pilot?JSON.parse(JSON.stringify(seed).replaceAll('"a"','"synthetic-f3-calendar"')):seed);
     const page=await ctx.newPage();
 
     const pageErrors=[];
@@ -382,6 +388,20 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.equal(outbound.length,2);
       assert.equal(readSnapshots.length,1);
       assert.equal(after.messages.filter(m=>m.text==='完成').length,1);
+      if(upcoming){
+        const tools=outbound[0].tools;
+        if(pilot){
+          assert.equal(tools.length,1);
+          assert.equal((tools[0].function??tools[0].functionDeclarations?.[0]??tools[0]).name,'get_upcoming_events');
+          assert.equal(outbound[1].tools,undefined);
+        }
+        t.diagnostic('definition bytes '+outbound.reduce((n,b)=>n+(b.tools?Buffer.byteLength(JSON.stringify(b.tools)):0),0));
+        assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',{status:'ok',data:{events:[
+          {date:fixtureDate(1),time:'13:00',title:'合成日程甲'},
+          {date:fixtureDate(2),time:'',title:'跨月日程乙'}
+        ]},truncated:false}]]);
+        return;
+      }
       assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',{status:'ok',data:{events:[{date:fixtureDate(1),time:'13:00',title:'合成日程甲'}]},truncated:true}]]);
       return;
     }
@@ -1142,11 +1162,40 @@ test('F303 injected calendar text stays data and cannot approve a gift',async t=
   await flow.return();
 });
 
-for(const name of ['get_upcoming_events','get_garden_tasks']){
-  test('F303 P2 invalid receipt cannot advance the model '+name,async t=>{
+test('B1a requires strict isolation',()=>{
+  assert.throws(()=>createCore({syntheticCalendarPilot:'get_upcoming_events',transport:async()=>{}}),/strict tools/);
+});
+
+for(const mode of ['missing-time','wrong-tool','revoke']){
+  test('B1a '+mode,async t=>{
+    const {request,body,reference,outbound}=await fixture(t,'openai-compatible',{
+      production:true,strict:{},role:'synthetic-f3-calendar',pilot:'get_upcoming_events',
+      batches:[[businessBatches[0][mode==='wrong-tool'?0:1]]]
+    });
+    const now=new Date();
+    if(mode!=='missing-time')body.context.time={capturedAt:now.toISOString(),localDate:now.toISOString().slice(0,10),
+      localTime:now.toISOString().slice(11,16),weekday:now.toLocaleDateString('en-US',{weekday:'long',timeZone:'UTC'}),utcOffsetMinutes:0};
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    if(mode==='revoke'){
+      const next=(await flow.next()).value;
+      assert.equal(next.event,'tool_request');
+      await request('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+      const r=receipt(next);
+      r.result.value={status:'empty',data:{events:[]},truncated:false};
+      assert.ok([403,409,410].includes((await request(bridge+'/results',r)).status));
+    }
+    assert.equal((await flow.next()).value.event,'error');
+    assert.equal(outbound.length,mode==='missing-time'?0:1);
+    await flow.return();
+  });
+}
+
+for(const [name,pilot] of [['get_upcoming_events',false],['get_garden_tasks',false],['get_upcoming_events','get_upcoming_events']]){
+  test((pilot?'B1a':'F303 P2')+' invalid receipt cannot advance the model '+name,async t=>{
     const calendar=name==='get_upcoming_events';
     const {request,json,body,reference,outbound}=await fixture(t,'openai-compatible',{
-      production:true,strict:{},batches:[[{name,args:calendar?{days:1,limit:2}:{}}]]
+      production:true,strict:{},pilot,role:pilot?'synthetic-f3-calendar':'a',batches:[[{name,args:calendar?{days:1,limit:2}:{}}]]
     });
     const now=new Date(),localDate=now.toISOString().slice(0,10);
     body.context.time={capturedAt:now.toISOString(),localDate,localTime:now.toISOString().slice(11,16),

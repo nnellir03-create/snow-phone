@@ -62,7 +62,7 @@ function setup([name,scope,risk,args,value]){
   assert.ok(selected.validateArguments(args));
   assert.ok(!selected.validateArguments({...args,roleId:'other'}));
   assert.ok(consistentResult(name,args,value));
-  return {selected,legacy:{...full,validateArguments:v=>policy.validateArguments(name,v)},revoke:()=>policy.setEnabled(owner,false)};
+  return {current:()=>policy.definitions(owner,ref).map(d=>d.name),selected,legacy:{...full,validateArguments:v=>policy.validateArguments(name,v)},revoke:()=>policy.setEnabled(owner,false)};
 }
 
 async function provider(t,protocol,stream){
@@ -77,7 +77,7 @@ async function provider(t,protocol,stream){
   t.after(()=>{server.closeAllConnections();server.close();});
   return async(spec,run=runSingleTool,mode='normal')=>{
     const [name,,,args,value]=spec;
-    const {selected,legacy,revoke}=setup(spec);
+    const {current,selected,legacy,revoke}=setup(spec);
     const controller=new AbortController(),requests=[];
     let count=0,metrics;
     respond=body=>{
@@ -100,14 +100,15 @@ async function provider(t,protocol,stream){
         assert.equal(calls[0].name,name);
         assert.deepEqual(calls[0].arguments,args);
         if(mode==='cancel')controller.abort();
+        if(mode==='midRevoke')revoke();
         const result=mode==='invalid'?{status:'fabricated'}:value;
         if(!consistentResult(name,args,result))throw Error('Invalid synthetic result.');
         return [{callId:mode==='wrong'?'other':calls[0].callId,value:result}];
-      },m=>{metrics=m;},{},()=>[name]);
+      },m=>{metrics=m;},{},current);
     if(!['normal','missing','plain'].includes(mode)){
       await assert.rejects(task);
       assert.equal(requests.length,['none','many'].includes(mode)||run===runCalendar?0:1);
-      assert.equal(count,['wrong','invalid','cancel'].includes(mode)?1:0);
+      assert.equal(count,['wrong','invalid','cancel','midRevoke'].includes(mode)?1:0);
       return;
     }
     assert.equal(await task,text);
@@ -154,7 +155,7 @@ for(const protocol of protocols)for(const stream of [false,true]){
       await invoke(spec,runToolTurns);
       await invoke(spec);
     });
-    for(const mode of ['wrong','cancel','invalid','revoke','action','app','image','none','many','foreign','plain','empty','missing'])
+    for(const mode of ['wrong','cancel','invalid','revoke','midRevoke','action','app','image','none','many','foreign','plain','empty','missing'])
       await t.test(mode,()=>invoke(cases[mode==='app'?6:mode==='image'?27:12],runSingleTool,mode));
     await t.test('calendar boundary',()=>invoke(cases[12],runCalendar,'blocked'));
   });
