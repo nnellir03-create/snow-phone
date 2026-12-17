@@ -153,3 +153,53 @@ test('writer lease handles a failed spawn without leaving a phantom writer',asyn
   await ob.close();
   await open().close();
 });
+
+test('Linux frozen OB releases its pipes and restarts without replay',{skip:process.platform!=='linux'},async t=>{
+  const {manager,open}=lifecycle();
+  const get=role=>manager.run(role,'check',async ob=>{await ob.health();return ob});
+  const a=await get('Alpha');
+  const child=a.process;
+  t.after(async()=>{
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
+    await manager.shutdown();
+  });
+  await a.hold('synthetic frost','Frost','event',6,'synthetic');
+  const beta=(await get('Beta')).process;
+  assert.ok(child.kill('SIGSTOP'));
+  await delay(200);
+  await assert.rejects(get('Alpha'),/OB unavailable/);
+  assert.equal(a.pending.size,0);
+  assert.throws(open,/busy/);
+  assert.equal((await get('Beta')).process,beta);
+  for(let i=0;i<80&&a.stopping;i++)await delay(100);
+  assert.equal(child.signalCode,'SIGKILL');
+  assert.ok(child.stdio.every(pipe=>pipe.destroyed));
+  assert.equal(await get('Alpha'),a);
+  assert.notEqual(a.process.pid,child.pid);
+  assert.deepEqual((await a.list()).map(row=>row.content),['synthetic frost']);
+});
+
+test('Linux escalation retains the lease until exit and never targets a successor',{skip:process.platform!=='linux'},async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {open}=lifecycle(),ob=open(),signals=[];
+  const attach=()=>Object.assign(substitute(ob,(signal='SIGTERM')=>{signals.push(signal);return false}),
+    {pid:123,exitCode:null,signalCode:null});
+  const first=attach(),stop=ob.stop();
+  first.emit('exit',0);
+  await stop;
+  const second=attach();
+  t.mock.timers.tick(3000);
+  assert.deepEqual(signals,['SIGTERM']);
+  const close=ob.close();
+  assert.equal(ob.close(),close);
+  t.mock.timers.tick(1999);
+  assert.equal(signals.length,2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(signals,['SIGTERM','SIGTERM','SIGKILL']);
+  t.mock.timers.tick(10000);
+  assert.equal(signals.length,3);
+  assert.throws(open,/busy/);
+  second.emit('exit',null,'SIGKILL');
+  await close;
+  await open().close();
+});
