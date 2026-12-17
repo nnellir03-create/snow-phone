@@ -2,7 +2,7 @@
 type Diary={day:string;text:string;deleted?:boolean};
 type Moment={author?:string;visibility?:string;audience?:string[];deleted?:boolean;text:string};
 declare function canViewMoment(post:Moment,role:string):boolean;
-type Archive={posts?:Moment[];settings:{behavior4:boolean};roles:{id:string;chatDaily?:{diaries?:Diary[]}}[]};
+type Archive={couples?:Record<string,{acceptedAt:number;anniversary?:string}>;posts?:Moment[];settings:{behavior4:boolean};roles:{id:string;chatDaily?:{diaries?:Diary[]}}[]};
 declare const SnowPhoneLegacyStore:{createStore():{readVersion():{raw:string};requireVersion(version:{raw:string}):void};parseState(raw:string):Archive};
 
 type Progress={charId:string;anchor:number;openedAt:number};
@@ -16,6 +16,15 @@ export async function readBoundArchive({role,name,args,pin}:{role:string;name:st
   const roles=snapshot.roles.filter(item=>item.id===role);
   if(snapshot.settings?.behavior4!==true||roles.length!==1||!/^synthetic-f3-reader-[ab]$/.test(role))
     throw Error('tool_permission_denied');
+  if(name==='read_relationship_date'&&!Object.keys(args).length){
+    const space=snapshot.couples?.[role];
+    if(!space||!Number.isSafeInteger(space.acceptedAt)||space.acceptedAt<=0)throw Error('tool_permission_denied');
+    const date=space.anniversary||null;
+    if(date!==null&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||
+      new Date(date).toISOString().slice(0,10)!==date))throw Error('tool_state_conflict');
+    store.requireVersion(version);
+    return {date};
+  }
   if(name==='read_shared_reading_position'&&!Object.keys(args).length){
     const book=sharedBookForRole(role);
     if(!book||book.id!==pin?.bookId||book.charId!==role||deletingBooks.has(book.id))throw Error('tool_permission_denied');

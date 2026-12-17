@@ -2953,11 +2953,13 @@ function calendarMonthEvents(events,month){
 }
 function calendarEntries(month=visibleMonth,source=state){
   const entries=calendarMonthEvents(source.events||[],month);
-  if(source.date){
-    // Show the shared anniversary on its original date and annually thereafter.
+  // A legacy global date remains in the backup only. Never infer its owner.
+  for(const {id:role} of source.roles||[]){
+    const anniversary=relationshipDate(source,role);
+    if(!anniversary)continue;
     for(let year=+month.slice(0,4)-1;year<=+month.slice(0,4)+1;year++){
-      const date=year+source.date.slice(4);
-      if(date>=source.date&&localDay(new Date(date+'T12:00:00'))===date)entries.push({id:'anniversary',date,title:'纪念日',time:''});
+      const date=year+anniversary.slice(4);
+      if(date>=anniversary&&localDay(new Date(date+'T12:00:00'))===date)entries.push({id:'anniversary',role,date,title:'纪念日',time:''});
     }
   }
   return entries.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
@@ -2978,7 +2980,7 @@ function calendarScreen(){
     const scheduled=entries.some(e=>e.date===day);
     return '<button type="button" class="calendar-day'+(scheduled?' has-event':'')+'" data-calendar-day="'+day+'" aria-label="'+day+(scheduled?' · '+systemText('有日程'):'')+'" aria-pressed="'+(day===selectedDay)+'" '+(day===localDay()?'aria-current="date"':'')+'>'+(i+1)+'</button>';
   }).join('');
-  const rows=entries.filter(e=>e.date===selectedDay).map(e=>'<button class="soft event-row" '+(e.id==='anniversary'?'data-go="情侣空间"':'data-calendar-event="'+esc(e.id)+'"')+'><b>'+esc(e.title)+'</b><br><small>'+esc(e.time||'全天')+(e.role?' · '+esc(name(state.roles.find(r=>r.id===e.role))):'')+'</small></button>').join('');
+  const rows=entries.filter(e=>e.date===selectedDay).map(e=>'<button class="soft event-row" '+(e.id==='anniversary'?'data-anniversary-role="'+esc(e.role)+'"':'data-calendar-event="'+esc(e.id)+'"')+'><b>'+esc(e.title)+'</b><br><small>'+esc(e.time||'全天')+(e.role?' · '+esc(name(state.roles.find(r=>r.id===e.role))):'')+'</small></button>').join('');
   return headingAction('日历','<button class="soft icon-key heading-end" data-calendar-event="" aria-label="新建日程">＋</button>')+
     '<div class="glass"><div class="row"><button class="primary" data-calendar-month="-1" aria-label="上个月">‹</button><b>'+esc(monthLabel)+'</b><button class="primary" data-calendar-month="1" aria-label="下个月">›</button></div>'+
     '<div class="calendar-grid">'+weekdays.map(d=>'<small>'+esc(d)+'</small>').join('')+'<span></span>'.repeat(offset)+days+'</div></div>'+
@@ -3289,8 +3291,27 @@ function activePartner(){
   const id=state.togetherRoleId;
   return id&&state.couples?.[id]?.acceptedAt?state.roles.find(char=>char.id===id):undefined;
 }
+function relationshipDate(source,id){
+  const space=id&&Object.hasOwn(source.couples||{},id)?source.couples[id]:undefined;
+  return Number.isSafeInteger(space?.acceptedAt)&&space.acceptedAt>0&&appToolLocalDate(space.anniversary)?space.anniversary:'';
+}
+async function saveRelationshipDate(id,active,date){
+  if(!id||id!==active||id!==activePartner()?.id||id!==coupleRoleId||!Object.hasOwn(state.couples,id)||
+    (date!==''&&!appToolLocalDate(date)))return false;
+  const space=state.couples[id];
+  if(!Number.isSafeInteger(space.acceptedAt)||space.acceptedAt<=0)return false;
+  const previous=space.anniversary;
+  space.anniversary=date;
+  if(await save())return true;
+  if(space.anniversary===date){
+    if(previous===undefined)delete space.anniversary;
+    else space.anniversary=previous;
+  }
+  return false;
+}
 function daysTogether(){
-  return state.date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(state.date))/86400000)):0;
+  const date=relationshipDate(state,activePartner()?.id);
+  return date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(date))/86400000)):0;
 }
 function home(){
   habitDisplayDay=localDay();
@@ -7165,7 +7186,7 @@ function coupleScreen(){
   const unlocked=awards.filter(([, , ,count,goal])=>count>=goal).length;
   const heat=togetherHeat(interaction);
   const stats={
-    date:['纪念日',state.date||'—',systemText('相伴 '+elapsed+' 天 · 与日历同步')],
+    date:['纪念日',relationshipDate(state,char.id)||'—',systemText('相伴 '+elapsed+' 天 · 与日历同步')],
     heat:['热度',heat.score,systemLocale()==='en'?heat.count+' messages · ~'+heat.minutes+' min':heat.count+' 条消息 · 约 '+heat.minutes+' 分钟'],
     awards:['成就',unlocked+' / '+awards.length,systemText('已解锁成就')]
   };
@@ -7177,7 +7198,7 @@ function coupleScreen(){
       (key==='date'?'<button type="button" class="link" data-couple-panel="date">'+gardenText('编辑','Edit')+'</button>':'')+'</article>';
   }).join('');
   const overview='<div class="together-stats">'+statsHTML+savedTogetherCollections(space)+'</div>'+
-    couplePanel('date','我们的纪念日','<form id="dateForm">'+field('纪念日','date',state.date,'date')+'<button class="soft">保存</button></form>');
+    couplePanel('date','我们的纪念日','<form id="dateForm" data-partner="'+esc(char.id)+'">'+field('纪念日','date',relationshipDate(state,char.id),'date')+'<button class="soft">保存</button></form>');
   const achievements='<section class="together-section"><div class="together-block"><h2>已解锁成就</h2><strong class="together-number">'+unlocked+' / '+awards.length+'</strong><div class="together-badges" aria-hidden="true">'+
     awards.map(([, , ,count,goal])=>'<span class="'+(count>=goal?'unlocked':'')+'">'+(count>=goal?'✓':'·')+'</span>').join('')+'</div></div>'+
     '<div class="badge-grid together-award-list">'+awards.map(([label,art,rarity,count,goal,hint])=>'<article class="achievement-badge rarity-'+rarity+(count<goal?' locked':'')+'"><span class="badge-art" aria-hidden="true">'+art+'</span><b>'+label+'</b><small>'+systemText(rarityLabels[rarity])+' · '+(count>=goal?systemText('已解锁'):Math.min(count,goal)+' / '+goal)+'</small>'+(hint?'<small>'+hint+'</small>':'')+'</article>').join('')+'</div></section>';
@@ -12032,6 +12053,14 @@ document.addEventListener('click',e=>{
   if(b.dataset.bgPreset){
     state.settings.background=b.dataset.bgPreset;save();render();return;
   }
+  if(b.dataset.anniversaryRole){
+    const id=b.dataset.anniversaryRole;
+    if(relationshipDate(state,id)&&state.roles.some(item=>item.id===id)){
+      state.togetherRoleId=coupleRoleId=id;
+      go('情侣空间');
+    }
+    return;
+  }
   if(b.dataset.go){go(b.dataset.go,b.dataset.role,b);return;}
   if(b.dataset.like){
     const post=state.posts.find(item=>item.id===b.dataset.like);
@@ -13031,7 +13060,10 @@ view.addEventListener('submit',async e=>{
       if(item){item.userNote=data.get('note').trim();save();}
       f.querySelector('button').textContent='已保存';return;
     }
-    if(f.id==='dateForm'&&appName==='情侣空间'){state.date=data.get('date');save();render();return;}
+    if(f.id==='dateForm'){
+      if(appName==='情侣空间'&&await saveRelationshipDate(f.dataset.partner,activePartner()?.id,data.get('date')))render();
+      return;
+    }
     if(f.id==='calendarForm'){
       const title=data.get('title').trim(),date=data.get('date');
       if(!title||!date){alert('请填写标题和日期。');return;}
@@ -13043,9 +13075,8 @@ view.addEventListener('submit',async e=>{
       if(historyStack.at(-1)?.appName==='日历'&&historyStack.at(-1)?.page==='app')historyStack.pop();
       appName='日历';openPage('app');return;
     }
-    if(f.id==='dateForm')state.date=data.get('date');
     save();
-    if(f.id==='dateForm')go('home');else render();
+    render();
   }catch(error){const label=document.querySelector('#error');if(label)label.textContent=error.message;else alert(error.message);}
 });
 function desktopCardHeight(id){
