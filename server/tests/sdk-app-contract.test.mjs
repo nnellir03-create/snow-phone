@@ -51,9 +51,9 @@ const cases=[
 const text='{"reply":"已收到。"}',id='provider-1';
 function setup([name,scope,risk,args,value]){
   const reader=['relationship.date.read','book.position.read','diary.read','moments.read'].includes(scope)?{name,role:'synthetic-f3-reader-a'}:undefined;
-  const policy=new AppToolPolicy(Date.now,true,reader),owner={id:'fixture',expiresAt:Date.now()+3600000};
+  const policy=new AppToolPolicy(Date.now,true,reader,scope==='calendar.create'?'calendar':scope==='notes.append'?'append':undefined),owner={id:'fixture',expiresAt:Date.now()+3600000};
   policy.setEnabled(owner,true);
-  const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??'synthetic-f3-contract');
+  const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??(['calendar.create','notes.append'].includes(scope)?'synthetic-f3-write':'synthetic-f3-contract'));
   const variant=args.action??args.app;
   assert.throws(()=>policy.contractDefinition(owner,binding,name,variant));
   const ref=policy.confirm(owner,policy.challenge(owner,binding,scope).challengeId).reference;
@@ -158,6 +158,8 @@ for(const protocol of protocols)for(const stream of [false,true]){
     });
     for(const mode of ['wrong','cancel','invalid','revoke','midRevoke','action','app','image','none','many','foreign','plain','empty','missing'])
       await t.test(mode,()=>invoke(cases[mode==='app'?6:mode==='image'?27:12],runSingleTool,mode));
+    await t.test('F304F05 calendar',()=>invoke(['create_calendar_event','calendar.create',3,{title:'约会',date:'2035-01-01',time:'00:00',utcOffsetMinutes:480},{status:'ok',eventId:crypto.randomUUID()}]));
+    await t.test('F304F06 append',()=>invoke(['append_shared_note','notes.append',3,{text:'新增'},{status:'ok',noteId:'selected',updatedAt:20}]));
     await t.test('F304F04 anniversary',()=>invoke(['read_relationship_date','relationship.date.read',2,{},{date:'2020-02-29'}]));
     await t.test('F304F03 position',()=>invoke(['read_shared_reading_position','book.position.read',2,{},{anchor:17,chapter:'原文'}]));
     await t.test('F304F02 moments',()=>invoke(['read_visible_moments','moments.read',2,{},{excerpts:['原文']}]));

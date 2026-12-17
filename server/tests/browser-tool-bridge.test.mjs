@@ -3168,3 +3168,6 @@ test('F304F04 unassigned legacy date is preserved across independent saves and r
   await page.reload();
   assert.deepEqual(await inspect(),{days:0,legacy:seed.date,rows:[]});
 });
+
+import {registerArchiveTests} from './archive-cases.mjs';
+registerArchiveTests({fixture,fixtureSeed,bridge,events,receipt,providerResults});

@@ -1,6 +1,7 @@
 import type {GenerationRun,Generated} from './app-tool-usage.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
+import {archiveAction} from './archive-write.ts';
 import {playback,prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
 import type {CalendarTrialRepository} from './app-tool-executor.ts';
 import {roleScope,type RoleRead} from './role-read.ts';
@@ -31,9 +32,9 @@ const receipt=z.strictObject({
 type Receipt = z.infer<typeof receipt>;
 type Stamp = {roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-const permit=receipt.omit({result:true}).extend({generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
+const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
-type Operation = {sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -111,7 +112,7 @@ export class BrowserToolBridge {
     const local=this.localWrite;
     if(local&&connection.ref.roleRef!==writeRole)return fail(403,'app_tool_permission_denied');
     const projected=local?this.policy.contractDefinition(owner,connection.ref,writeTool(local.action),
-      ['bubble','gift'].includes(local.action)?undefined:local.action,true,Boolean(local.generation)):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
+      ['bubble','gift','calendar','append'].includes(local.action)?undefined:local.action,true,Boolean(local.generation)):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
       stamp.roleRead?this.policy.contractDefinition(owner,connection.ref,stamp.roleRead.name):
       stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
@@ -199,6 +200,7 @@ export class BrowserToolBridge {
             proof=await abortable(prepareWrite(local,connection.ref.roleRef,connection.ref.bindingId,stamp.turnId,
               decision.args,waitSignal),waitSignal);
             operation.digest=proof.digest;
+            if('confirmation' in proof)operation.confirmation=proof.confirmation;
             const expected=proof;
             operation.verifyEffect=value=>abortable(expected.verifyEffect(value),waitSignal);
             beforeRound();
@@ -207,7 +209,7 @@ export class BrowserToolBridge {
             const {name,risk,args}=decision;
             const {roleRef:role,bindingId,revision}=connection.ref;
             ticket=await this.guard.reserve({name,risk,args,role,bindingId,revision,connectionId:id,
-              ...(proof&&{targetDigest:proof.digest}),...(kind&&local?.generation&&{generation:kind}),...(local?.action==='gift'&&{recipient:'user' as const}),
+              ...(operation.confirmation&&{confirmation:operation.confirmation}),...(proof&&{targetDigest:proof.digest}),...(kind&&local?.generation&&{generation:kind}),...(local?.action==='gift'&&{recipient:'user' as const}),
               turnId:stamp.turnId,attemptId:stamp.attemptId,deadline},waitSignal,owner.expiresAt);
             if(proof)await abortable(proof.verify(),waitSignal);
             operation.verify=ticket.verify;
@@ -255,7 +257,7 @@ export class BrowserToolBridge {
               ...(local?.generation&&{generation:true}),
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
-              ...(operation.generated&&{generated:operation.generated}),...(proof&&{writeDigest:proof.digest}),...(reader&&'pin' in reader&&{positionPin:reader.pin}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
+              ...(operation.generated&&{generated:operation.generated}),...(operation.confirmation&&{confirmation:operation.confirmation}),...(proof&&{writeDigest:proof.digest}),...(reader&&'pin' in reader&&{positionPin:reader.pin}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
             });
           });
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
@@ -318,9 +320,9 @@ export class BrowserToolBridge {
   }
 
   permit(owner:Owner,body:z.infer<typeof permit>){
-    if(!sensitive(this.localAction))return fail(403,'app_tool_permission_denied');
+    if(!sensitive(this.localAction)&&!archiveAction(this.localAction))return fail(403,'app_tool_permission_denied');
     const {active,operation}=this.socialOperation(owner,body.connectionId,body.operationId,body.reference,body.toolName);
-    if(!operation.sentToPage||!isDeepStrictEqual(operation.generated,body.generated)||operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
+    if(!operation.sentToPage||!isDeepStrictEqual(operation.confirmation,body.confirmation)||!isDeepStrictEqual(operation.generated,body.generated)||operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
       body.attemptId!==active.stamp.attemptId||body.permissionRevision!==body.reference.revision||
       body.toolCallId!==operation.toolCallId||!isDeepStrictEqual(operation.args,body.args))return fail(409,'tool_confirmation_stale');
     operation.permitted=true;
@@ -364,7 +366,7 @@ export class BrowserToolBridge {
       return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
-    if(sensitive(this.localAction)&&result.status==='success'){
+    if((sensitive(this.localAction)||archiveAction(this.localAction))&&result.status==='success'){
       if(!operation.permitted)return fail(409,'tool_result_invalid');
       operation.verify?.();
     }
@@ -396,7 +398,7 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
-  if(sensitive(bridge.localAction))app.post(prefix+'/permit',{bodyLimit:8192},req=>
+  if(sensitive(bridge.localAction)||archiveAction(bridge.localAction))app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
   app.post(prefix+'/results',{bodyLimit:4096},async req=>{
     await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));

@@ -6,7 +6,7 @@ import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail, parse} from '../contracts.ts';
 
-const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','relationship.date.read','book.position.read','moments.read','diary.read','notes.read','book.annotate','forum.use']);
+const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','calendar.create','notes.append','relationship.date.read','book.position.read','moments.read','diary.read','notes.read','book.annotate','forum.use']);
 type Permission = z.infer<typeof permission>;
 const page = z.uuid();
 const role = z.string().min(1).max(128);
@@ -172,6 +172,14 @@ const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_rec
     poll:z.array(z.string().max(16)).max(4).optional()})).max(3).optional()});
 
 const registry = [
+  {name:'create_calendar_event',permission:'calendar.create',description:'Create one non-recurring event for this character after confirmation. Do not set reminders or anniversaries.',
+    input:z.strictObject({title:z.string().min(1).max(80).refine(s=>!!s.trim()).describe('The exact event title.'),
+      date:date('The local calendar date in YYYY-MM-DD format.'),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).describe('The local start time in 24-hour HH:mm format.'),
+      utcOffsetMinutes:z.int().min(-720).max(840).describe('The confirmed local UTC offset in minutes, positive east of UTC.')}),
+    output:z.strictObject({status:z.literal('ok'),eventId:z.uuid()})},
+  {name:'append_shared_note',permission:'notes.append',description:'Append one paragraph to the explicitly selected shared note after confirmation. Never replace existing text.',
+    input:z.strictObject({text:z.string().min(1).max(400).refine(s=>!!s.trim()).describe('The exact paragraph to append.')}),
+    output:z.strictObject({status:z.literal('ok'),noteId:z.string().min(1).max(128),updatedAt:z.int().positive()})},
   {name:'read_relationship_date',permission:'relationship.date.read',description:'Read the anniversary explicitly saved in your accepted couple space. Never infer a date from the invitation.',
     input:z.strictObject({}),output:z.strictObject({date:z.iso.date().nullable()})},
   {name:'read_shared_reading_position',permission:'book.position.read',description:'Read the current chapter and character offset only when precise positioning in your shared book is needed. Never move the reading position.',
@@ -272,7 +280,7 @@ function projectInput(name:string,variant?:string,textOnly=false,generation=fals
 export type Risk=1|2|3|4;
 const risks=new Map<string,Risk>([
   ['get_garden_status',1],['get_garden_tasks',1],['get_character_schedule',1],
-  ['get_calendar_events',2],['get_upcoming_events',2],['read_relationship_date',2],['read_shared_reading_position',2],['read_visible_moments',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
+  ['get_calendar_events',2],['get_upcoming_events',2],['create_calendar_event',3],['append_shared_note',3],['read_relationship_date',2],['read_shared_reading_position',2],['read_visible_moments',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
   ['leave_reading_bubble',3],['give_user_simulated_money',4]
 ]);
 const actions=new Map<string,Map<string,Risk>>([
@@ -350,7 +358,7 @@ type Session = {enabled:boolean;expiresAt:number;pages:Map<string,Binding>;chall
 export class AppToolPolicy {
   private readonly sessions=new Map<string,Session>();
   private readonly listeners=new Set<()=>void>();
-  constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead){}
+  constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead,private readonly localAction?:LocalAction){}
   onChange(check:()=>void){
     this.listeners.add(check);
     return ()=>this.listeners.delete(check);
@@ -427,6 +435,8 @@ export class AppToolPolicy {
   }
 
   challenge(owner:Owner,ref:Reference,scope:Permission){
+    if((scope==='calendar.create'||scope==='notes.append')&&(!this.strict||ref.roleRef!==writeRole||!this.localAction||
+      registry.find(tool=>tool.permission===scope)?.name!==writeTool(this.localAction)))return fail(403,'app_tool_permission_denied');
     if((scope==='relationship.date.read'||scope==='book.position.read'||scope==='diary.read'||scope==='moments.read')&&(!this.strict||this.reader?.role!==ref.roleRef||
       registry.find(tool=>tool.permission===scope)?.name!==this.reader.name))return fail(403,'app_tool_permission_denied');
     const binding=this.binding(owner,ref);
@@ -511,7 +521,7 @@ export class AppToolPolicy {
 }
 
 export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction,generation=false,reader?:import('./role-read.ts').RoleRead){
-  const policy=new AppToolPolicy(Date.now,strict,reader);
+  const policy=new AppToolPolicy(Date.now,strict,reader,action);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
     ...(action&&{localWrite:{role:writeRole,tool:writeTool(action),action,...(generation&&{generation:true})}}),

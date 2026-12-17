@@ -1,3 +1,4 @@
+import {archiveAction,prepareArchive,type ArchiveTarget} from './archive-write.ts';
 import {prepareSensitive,sensitive,sensitiveActions} from './sensitive-write.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -5,10 +6,10 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 
 export const writeRole='synthetic-f3-write';
-export const localActions=['bubble','create','add','replace','like','follow','configure_feed','next','previous',...sensitiveActions] as const;
+export const localActions=['calendar','append','bubble','create','add','replace','like','follow','configure_feed','next','previous',...sensitiveActions] as const;
 export type LocalAction=typeof localActions[number];
-export type LocalWrite={action:LocalAction;generation?:import('./app-tool-usage.ts').Generation;player?:TrialPlayer;read:(role:string,bindingId:string,signal:AbortSignal)=>Promise<unknown>};
-export const writeTool=(action:LocalAction)=>action==='bubble'?'leave_reading_bubble':
+export type LocalWrite={target?:ArchiveTarget;action:LocalAction;generation?:import('./app-tool-usage.ts').Generation;player?:TrialPlayer;read:(role:string,bindingId:string,signal:AbortSignal,turn?:string)=>Promise<unknown>};
+export const writeTool=(action:LocalAction)=>action==='calendar'?'create_calendar_event':action==='append'?'append_shared_note':action==='bubble'?'leave_reading_bubble':
   action==='gift'?'give_user_simulated_money':sensitive(action)||['like','follow','configure_feed'].includes(action)?'use_x_forum':'manage_shared_music';
 const id=z.string().min(1).max(128).refine(s=>!!s.trim());
 const title=z.string().min(1).max(60);
@@ -61,6 +62,7 @@ export class TrialPlayer{
 export async function prepareWrite(pilot:LocalWrite,role:string,bindingId:string,turnId:string,
   args:Record<string,unknown>,signal:AbortSignal){
   if(role!==writeRole)return denied();
+  if(archiveAction(pilot.action))return prepareArchive(pilot,bindingId,turnId,args,signal);
   if(sensitive(pilot.action))return prepareSensitive(pilot,role,bindingId,turnId,args,signal);
   if(playback(pilot.action)){
     if(!pilot.player||args.action!==pilot.action)return denied();
