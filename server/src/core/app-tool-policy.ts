@@ -1,3 +1,4 @@
+import {writeRole,writeTool,type LocalAction} from './local-write.ts';
 import {noteRole} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -492,10 +493,11 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
+    ...(action&&{localWrite:{role:writeRole,tool:writeTool(action),action}}),
     ...(serverCalendar&&{serverCalendar:true}),...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);

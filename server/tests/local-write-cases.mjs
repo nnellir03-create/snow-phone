@@ -1,0 +1,344 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {test} from 'node:test';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {fileURLToPath} from 'node:url';
+import {chromium} from 'playwright';
+const role='synthetic-f3-write';
+const tracks=['First','Second','Third'].map((title,i)=>({id:'track-'+i,title,artist:'PRIVATE_ARTIST'}));
+const actions={
+  bubble:{text:'合成共读气泡'},
+  create:{action:'create',title:'New playlist'},
+  add:{action:'add',queueIndex:1},
+  replace:{action:'replace',queueIndex:2,playlistIndex:0}
+};
+const options=action=>action==='bubble'?['leave_reading_bubble','book.annotate']:['manage_shared_music','music.control'];
+const decide=c=>({approved:true,id:c.id,digest:c.digest});
+const exposure=`
+globalThis.writeProbe={
+  async setup({role,tracks,seed}){
+    bookShelf=[{id:'book-a',title:'Reading',charId:role,openedAt:11}];
+    if(seed)await useBookStore('readwrite',store=>store.put({id:'progress:book-a',
+      readingState:{charId:role,anchor:17,discussion:[]}}));
+    musicIndex=0;
+    musicInviteRole=role;
+    sharedMusicQueue=tracks;
+  },
+  snapshot:localWriteSnapshot,
+  run(event,ref,permission){
+    roleId=ref.roleRef;
+    appToolBinding=ref;
+    appToolGranted.set(permission,Date.now()+60000);
+    const handler=appToolHandlers(roleId,ref,()=>true,event.turnId).get(event.toolName);
+    return handler(event.arguments,new AbortController().signal,event);
+  },
+  ready:()=>!outstandingSaves&&!pendingStateSave
+};
+`;
+
+export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,responses,providerResults,events,receipt}){
+  async function setup(t,action,protocol='openai-compatible'){
+    const [name,permission]=options(action);
+    const extra=[],audit=[],received=[],confirmations=[],receipts=[],submissions=[];
+    let page;
+    const state={args:actions[action],mode:'ok',version:'1'};
+    const read=()=>page.evaluate(([role,action])=>globalThis.writeProbe.snapshot(role,action),[role,action]);
+    const provider=createServer(async(req,res)=>{
+      let raw='';
+      for await(const part of req)raw+=part;
+      received.push(JSON.parse(raw));
+      const batches=state.mode==='plain'?[]:[[{name,args:state.args}]];
+      res.writeHead(200,{'content-type':'text/event-stream'});
+      res.end(await responses(protocol,JSON.parse(raw).tools?0:1,batches).text());
+    }).listen(0,'127.0.0.1');
+    await once(provider,'listening');
+    t.after(()=>{provider.closeAllConnections();provider.close();});
+    const host=await fixture(t,protocol,{production:true,role,permission,batches:[],
+      localWrite:{action,read},
+      strict:{audit:row=>audit.push(row),version:()=>state.version,confirm:async(c,signal)=>{
+        confirmations.push(c);
+        assert.equal(c.role,role);
+        assert.match(c.targetDigest,/^[a-f0-9]{64}$/);
+        if(state.mode==='revoke'){
+          state.pending.resolve();
+          return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+        }
+        if(state.mode==='stale')state.version+='1';
+        if(state.mode==='deny')return {...decide(c),approved:false};
+        return decide(c);
+      }},
+      respond:body=>fetch('http://127.0.0.1:'+provider.address().port,{method:'POST',body:JSON.stringify(body),redirect:'error'})});
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext();
+    const seed=structuredClone(fixtureSeed);
+    seed.roles[0].id=role;
+    seed.settings.reversePeek={mode:'all'};
+    seed.sharedMusicPlaylists={b:{title:'PRIVATE_OTHER',tracks:[]}};
+    if(action!=='create')seed.sharedMusicPlaylists[role]={title:'Shared',tracks:[tracks[0]]};
+    await ctx.addInitScript(value=>{
+      if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
+    },seed);
+    await ctx.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.origin.endsWith('googleapis.com')||url.origin.endsWith('gstatic.com'))return route.abort();
+      if(url.origin!==host.address||url.pathname.startsWith('/api/music/')||url.pathname.startsWith(root+'/language/')){
+        extra.push(url.pathname);
+        return route.abort();
+      }
+      if(url.pathname===root+'/private-chat')submissions.push(req.postDataJSON());
+      if(url.pathname===root+bridge+'/results')receipts.push(req.postDataJSON());
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+      if(url.pathname==='/snow-phone'){
+        const response=await route.fetch(),marker='async function changeAppToolPermission(input){';
+        return route.fulfill({response,body:(await response.text()).replace(marker,exposure+marker)});
+      }
+      return route.continue();
+    });
+    const load=async(seed=false)=>{
+      page=await ctx.newPage();
+      await page.goto(host.address+'/snow-phone',{waitUntil:'domcontentloaded'});
+      await page.waitForFunction(()=>globalThis.writeProbe.ready());
+      await page.evaluate(value=>globalThis.writeProbe.setup(value),{role,tracks,seed});
+      return page;
+    };
+    await load(true);
+    return {...host,load,page,read,state,extra,audit,received,confirmations,receipts,submissions,name,permission};
+  }
+  for(const action of Object.keys(actions)){
+    for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+      test('F304D1 browser '+protocol+' '+action,async t=>{
+        const {page,read,received,confirmations,audit,receipts,submissions,name,permission,extra}=await setup(t,action,protocol);
+        await page.evaluate(async({bootstrap,role})=>{
+          await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+          globalThis.go('profile',role);
+        },{bootstrap,role});
+        const control=page.locator('[data-app-permission="'+permission+'"]');
+        await control.evaluate(el=>{el.closest('details').open=true;});
+        await control.click();
+        await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,permission);
+        await page.evaluate(async value=>{
+          globalThis.go('chat',value.role);
+          await globalThis.writeProbe.setup(value);
+        },{role,tracks});
+        const before=await read();
+        await page.locator('#chatForm textarea[name=message]').fill('执行合成操作');
+        const start=performance.now();
+        await page.locator('#chatForm button[type=submit]').click();
+        await page.waitForFunction(()=>/完成|回复失败/.test(globalThis.document.querySelector('#thread')?.innerText),{},{timeout:8500});
+        t.diagnostic('visible ms '+Math.round(performance.now()-start));
+        assert.equal(received.length,2,JSON.stringify({audit,receipts,extra}));
+        assert.equal(confirmations.length,1);
+        assert.equal(receipts.length,1);
+        assert.equal(submissions.length,1);
+        assert.equal(receipts[0].result.value.status,'ok');
+        assert.equal(received[0].tools.length,1);
+        const def=received[0].tools[0],wire=def.function??def.functionDeclarations?.[0]??def;
+        assert.equal(wire.name,name);
+        if(action!=='bubble')assert.equal((wire.parameters??wire.parametersJsonSchema??wire.input_schema).properties.action.const,action);
+        assert.equal(received[1].tools,undefined);
+        assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',receipts[0].result.value]]);
+        for(const phase of ['confirmed','dispatched','accepted','completed'])assert.equal(audit.filter(r=>r.phase===phase).length,1);
+        assert.doesNotMatch(JSON.stringify([received,submissions,receipts,audit]),/PRIVATE_|targetDigest|writeDigest|phonePreview|musicComments|readingPosition/);
+        assert.deepEqual(extra,[]);
+        const after=await read();
+        assert.notDeepEqual(after,before);
+        if(action==='bubble')assert.deepEqual(after.discussion,[{anchor:17,answer:actions.bubble.text,
+          operation:'char-bubble:'+submissions[0].turnId}]);
+        else assert.deepEqual(after.playlist,{title:action==='create'?'New playlist':'Shared',
+          tracks:action==='create'?[]:action==='add'?tracks.slice(0,2):[tracks[2]]});
+        await page.waitForFunction(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages.some(m=>m.text==='完成'),{},{timeout:8500});
+        const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+        assert.equal(saved.messages.filter(m=>m.text==='完成').length,1);
+        assert.deepEqual(saved.sharedMusicPlaylists.b,{title:'PRIVATE_OTHER',tracks:[]});
+        t.diagnostic('tools bytes '+Buffer.byteLength(JSON.stringify(received[0].tools)));
+      });
+    }
+  }
+
+  for(const action of Object.keys(actions)){
+    test('F304D1 cross-page proof and no replay '+action,async t=>{
+      const host=await setup(t,action);
+      const {json,request,state,read,load,permission,body,confirmations,audit,received}=host;
+      const initial=await read();
+      const bind=async()=>{
+        const reference=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:role});
+        const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission});
+        return (await json('/app-tools/permissions',{challengeId},'PUT')).reference;
+      };
+      const attempt=async(ref,turnId,mode,page)=>{
+        state.mode=mode;
+        const {connectionId}=await json(bridge+'/connections',ref);
+        const count=received.length;
+        const input={...body,turnId,attemptId:randomUUID(),toolConnectionId:connectionId};
+        const flow=events(await request('/private-chat',input));
+        assert.equal((await flow.next()).value.event,'start');
+        if(mode==='revoke'){
+          await state.pending.promise;
+          await json('/app-tools/permissions/revoke',{reference:ref,permission});
+        }
+        const next=(await flow.next()).value;
+        if(['lost','ok','forged','drift'].includes(mode)){
+          assert.equal(next.event,'tool_request',JSON.stringify(next));
+          const r=receipt(next);
+          if(mode==='forged'){
+            r.result.value=action==='bubble'?{status:'ok',title:'Reading'}:
+              {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
+          }else if(mode==='drift'){
+            const changed=structuredClone(next.data);
+            changed.writeDigest='0'.repeat(64);
+            await assert.rejects(page.evaluate(data=>globalThis.writeProbe.run(...data),[changed,ref,permission]),/tool_state_conflict/);
+          }else{
+            r.result.value=await page.evaluate(data=>globalThis.writeProbe.run(...data),[next.data,ref,permission]);
+            assert.equal(r.result.value.status,'ok');
+          }
+          if(mode==='lost'||mode==='drift')await json(bridge+'/cancel',{connectionId});
+          else{
+            assert.equal((await request(bridge+'/results',{...r,toolCallId:'bad'})).status,409);
+            assert.equal((await request(bridge+'/results',r)).status,mode==='forged'?409:200);
+            if(mode==='forged')await json(bridge+'/cancel',{connectionId});
+          }
+          const terminal=(await flow.next()).value;
+          assert.equal(terminal.event,mode==='ok'?'done':'error',JSON.stringify(terminal));
+          assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+        }else assert.equal(next.event,'error',JSON.stringify(next));
+        assert.equal(received.length,count+(mode==='ok'?2:1));
+        await flow.return();
+      };
+      let ref=await bind();
+      for(const mode of ['plain','deny','stale','forged','drift','revoke']){
+        if(mode==='revoke')state.pending=Promise.withResolvers();
+        await attempt(ref,randomUUID(),mode,host.page);
+        assert.deepEqual(await read(),initial);
+      }
+      ref=await bind();
+      const turn=randomUUID();
+      await attempt(ref,turn,'lost',host.page);
+      const applied=await read();
+      assert.notDeepEqual(applied,initial);
+      const second=await load();
+      const other=await bind();
+      const prior=confirmations.length;
+      await attempt(other,turn,'retry',second);
+      assert.equal(confirmations.length,prior);
+      assert.deepEqual(await read(),applied);
+      if(action==='create'){
+        // A user removes the synthetic playlist before creating a different one.
+        await second.evaluate(role=>{
+          const key='xiaoshouji-demo-v1',data=JSON.parse(localStorage.getItem(key));
+          delete data.sharedMusicPlaylists[role];
+          localStorage.setItem(key,JSON.stringify(data));
+        },role);
+        await load();
+        state.args={action,title:'Different'};
+      }else if(action==='bubble')state.args={text:'Second bubble'};
+      else state.args=action==='add'?{action,queueIndex:2}:{action,queueIndex:1,playlistIndex:0};
+      await attempt(other,randomUUID(),'ok',action==='create'?await load():second);
+      assert.equal(confirmations.length,prior+1);
+      const final=await read();
+      if(action==='bubble'){
+        assert.deepEqual(final.discussion.map(item=>[item.anchor,item.answer]),[[17,actions.bubble.text],[17,'Second bubble']]);
+        assert.equal(final.discussion[0].operation,'char-bubble:'+turn);
+      }else assert.deepEqual(final.playlist,action==='create'?{title:'Different',tracks:[]}:
+        {title:'Shared',tracks:action==='add'?tracks:[tracks[1]]});
+      assert.ok(audit.some(row=>row.phase==='unknown'));
+      assert.equal(audit.filter(row=>row.phase==='completed').length,1);
+      assert.doesNotMatch(JSON.stringify(audit),/PRIVATE_|bubble:|Second bubble|Different|track-/);
+    });
+  }
+
+  for(const action of Object.keys(actions)){
+    for(const mode of ['scope','role','wrong','args','timeout','cancel','binding','revoke-after','overflow','expired',
+      'token','version','bad-confirm','forged','tamper','in-flight','cut']){
+      test('F304D1 protected '+action+' '+mode,async t=>{
+        const [name,permission]=options(action);
+        const pending=Promise.withResolvers(),audit=[];
+        const before=action==='bubble'?{role,bookId:'book-a',title:'Reading',anchor:17,discussion:[]}:
+          {role,index:0,queue:tracks,playlist:action==='create'?null:{title:'Shared',tracks:[tracks[0]]}};
+        let current=structuredClone(before),checks=0,confirmed=0;
+        const args=mode==='args'?{...actions[action],approved:true}:actions[action];
+        const batches=[[mode==='wrong'?{name:'get_character_schedule',args:{}}:{name,args}]];
+        const limits=mode==='token'?{tokens:1}:mode==='timeout'?{stepMs:120}:
+          mode==='overflow'?{queue:0}:mode==='expired'?{queue:1,waitMs:80}:{};
+        const {request,json,body,outbound,reference}=await fixture(t,'openai-compatible',{
+          production:true,permission:mode==='scope'?'calendar.read':permission,role:mode==='role'?'b':role,batches,limits,
+          localWrite:{action,read:async(_role,_page,signal)=>{
+            checks++;
+            if(mode==='in-flight'&&checks===3){
+              pending.resolve();
+              await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+            }
+            return current;
+          }},
+          strict:{version:()=> 'version',audit:row=>audit.push(row),confirm:async(c,signal)=>{
+            confirmed++;
+            if(mode==='timeout')await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+            if(mode==='version')current=action==='bubble'?{...current,anchor:19}:{...current,index:2};
+            return mode==='bad-confirm'?{...decide(c),digest:'wrong'}:decide(c);
+          }},
+          respond:(_data)=>responses('openai-compatible',0,batches)
+        });
+        const response=await request('/private-chat',body);
+        if(mode==='scope'||mode==='role'){
+          assert.equal(response.status,403);
+          assert.equal(outbound.length,0);
+          assert.equal(checks,0);
+          return;
+        }
+        const flow=events(response);
+        assert.equal((await flow.next()).value.event,'start');
+        const event=(await flow.next()).value;
+        if(['wrong','args','version','bad-confirm','token','timeout'].includes(mode)){
+          assert.equal(event.event,'error');
+          assert.equal(confirmed,['version','bad-confirm','timeout'].includes(mode)?1:0);
+          assert.equal(audit.some(r=>r.phase==='dispatched'),false);
+        }else{
+          assert.equal(event.event,'tool_request');
+          const r=receipt(event);
+          const result=action==='bubble'?{status:'ok',title:'Reading'}:
+            {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
+          r.result.value=result;
+          if(mode==='overflow'||mode==='expired'){
+            const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:role});
+            const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission});
+            const grant=await json('/app-tools/permissions',{challengeId},'PUT');
+            const {connectionId}=await json(bridge+'/connections',grant.reference);
+            const refused=await request('/private-chat',{...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId});
+            assert.equal(refused.status,429);
+            assert.equal((await refused.json()).error.code,mode==='overflow'?'agent_queue_full':'agent_queue_expired');
+          }
+          if(mode==='in-flight'){
+            const posting=request(bridge+'/results',r);
+            await pending.promise;
+            assert.equal((await request(bridge+'/results',r)).status,409);
+            await json('/app-tools/permissions/revoke',{reference,permission});
+            assert.ok([403,409,410].includes((await posting).status));
+          }else if(mode==='binding'){
+            await json('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+          }else if(mode==='revoke-after'){
+            await json('/app-tools/permissions/revoke',{reference,permission});
+          }else if(mode==='cut'){
+            await flow.return();
+            assert.equal(outbound.length,1);
+            return;
+          }else{
+            if(mode==='forged'||mode==='tamper'){
+              if(mode==='tamper')current=action==='bubble'?{...before,discussion:[{operation:'char-bubble:'+body.turnId,
+                anchor:18,answer:args.text}]}:{...before,playlist:{title:result.title,tracks:[tracks[1],tracks[0]]}};
+              assert.equal((await request(bridge+'/results',r)).status,409);
+            }
+            await json(bridge+'/cancel',{connectionId:body.toolConnectionId});
+          }
+          assert.equal((await flow.next()).value.event,'error');
+          assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+        }
+        assert.equal(outbound.length,mode==='token'?0:1);
+        assert.equal(audit.some(r=>r.phase==='completed'),false);
+        assert.equal((await request('/private-chat',body)).status,409);
+        await flow.return();
+      });
+    }
+  }
+}

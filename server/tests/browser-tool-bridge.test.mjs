@@ -1,3 +1,4 @@
+import {registerWriteTests} from './local-write-cases.mjs';
 import {CalendarTrialRepository} from '../dist/core/app-tool-executor.js';
 import {calendarRole,trial,range,sample} from './calendar-trial.mjs';
 import {fileURLToPath} from 'node:url';
@@ -55,7 +56,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticServerCalendar:options.serverCalendar,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:options.calendarRepo??new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -2900,3 +2901,5 @@ for(const mode of ['no-db','no-role','foreign','scope','denied','offline','zone'
     }
   });
 }
+
+registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,responses,providerResults,events,receipt});

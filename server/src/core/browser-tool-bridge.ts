@@ -1,3 +1,4 @@
+import {prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
 import type {CalendarTrialRepository} from './app-tool-executor.ts';
 import {noteScope,type NotePilot} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
@@ -26,7 +27,7 @@ const receipt=z.strictObject({
 type Receipt = z.infer<typeof receipt>;
 type Stamp = {notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-type Operation = {localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -45,10 +46,11 @@ export class BrowserToolBridge {
   private readonly connections=new Map<string,Connection>();
   private readonly guard?:AppToolGuard;
   constructor(private readonly policy:AppToolPolicy,private readonly synthetic=false,private readonly deadlineMs=8000,
-    private readonly security?:SyntheticToolSecurity,private readonly calendar?:CalendarTrialRepository){
+    private readonly security?:SyntheticToolSecurity,private readonly calendar?:CalendarTrialRepository,private readonly localWrite?:LocalWrite){
     if(security)this.guard=new AppToolGuard(security);
   }
 
+  get localAction(){return this.localWrite?.action;}
   get serverCalendar(){return Boolean(this.calendar);}
 
   private lookup(owner:Owner,id:string){
@@ -99,7 +101,10 @@ export class BrowserToolBridge {
       return fail(403,'app_tool_permission_denied');
     }
     checkInspection(stamp.inspection,connection.ref.roleRef);
-    const projected=this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
+    const local=this.localWrite;
+    if(local&&connection.ref.roleRef!==writeRole)return fail(403,'app_tool_permission_denied');
+    const projected=local?this.policy.contractDefinition(owner,connection.ref,writeTool(local.action),
+      local.action==='bubble'?undefined:local.action):this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
       stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
       stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
@@ -111,6 +116,7 @@ export class BrowserToolBridge {
     }}));
     const allowed=(names:readonly string[])=>this.policy.requireAllowed(owner,connection.ref,this.synthetic?['get_calendar_events']:names);
     const permitted=enabledDefinitions.map(tool=>tool.name);
+    let verified=false;
     const used=new Set<string>();
     allowed(permitted);
     const cancel=new AbortController();
@@ -142,7 +148,7 @@ export class BrowserToolBridge {
     const dispatch=async(input:readonly ToolCall[])=>{
       const calls=structuredClone(input);
       beforeRound();
-      if(calendar&&(calls.length!==1||used.size))return fail(409,'duplicate_or_unknown_tool_call');
+      if((calendar||local)&&(calls.length!==1||used.size))return fail(409,'duplicate_or_unknown_tool_call');
       const batch=new Set<string>();
       const decisions=new Map<string,ReturnType<AppToolPolicy['authorize']>>();
       for(const call of calls){
@@ -174,13 +180,24 @@ export class BrowserToolBridge {
         const timer=setTimeout(()=>expiry.abort(new ServiceError(504,'tool_timed_out')),Math.max(0,deadline-Date.now()));
         const waitSignal=AbortSignal.any([combined,expiry.signal]);
         let ticket:Awaited<ReturnType<AppToolGuard['reserve']>>|undefined;
+        let proof:Awaited<ReturnType<typeof prepareWrite>>|undefined;
         audit('requested',call);
         try{
+          if(local){
+            if(!this.guard||!decision||decision.risk!==3)return fail(403,'tool_confirmation_required');
+            proof=await abortable(prepareWrite(local,connection.ref.roleRef,connection.ref.bindingId,stamp.turnId,
+              decision.args,waitSignal),waitSignal);
+            const expected=proof;
+            operation.verifyEffect=value=>abortable(expected.verifyEffect(value),waitSignal);
+            beforeRound();
+          }
           if(this.guard&&decision&&decision.risk>=3){
             const {name,risk,args}=decision;
             const {roleRef:role,bindingId,revision}=connection.ref;
             ticket=await this.guard.reserve({name,risk,args,role,bindingId,revision,connectionId:id,
+              ...(proof&&{targetDigest:proof.digest}),
               turnId:stamp.turnId,attemptId:stamp.attemptId,deadline},waitSignal,owner.expiresAt);
+            if(proof)await abortable(proof.verify(),waitSignal);
             operation.verify=ticket.verify;
             audit('confirmed',call);
           }
@@ -210,12 +227,13 @@ export class BrowserToolBridge {
             return emit('tool_request',{
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
-              ...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
+              ...(proof&&{writeDigest:proof.digest}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
             });
           });
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
           beforeRound();
           if(value.status==='failure')return fail(409,value.code);
+          if(proof)verified=true;
           operation.state='succeeded';
           audit('completed',call);
           return {callId:call.callId,value:value.value};
@@ -242,7 +260,7 @@ export class BrowserToolBridge {
         throw error;
       }
     };
-    return {signal:combined,beforeRound,definitions:enabledDefinitions,resolve,
+    return {signal:combined,beforeRound,verified:()=>verified,definitions:enabledDefinitions,resolve,
       close:()=>{unsubscribe?.();clearInterval(watcher);this.close(id);}};
   }
 
@@ -273,14 +291,15 @@ export class BrowserToolBridge {
   accept(owner:Owner,body:Receipt){
     const connection=this.connections.get(body.connectionId);
     const audit=connection?.owner.id===owner.id?connection.active?.audit:undefined;
-    try{this.consume(owner,body);}
-    catch(error){
+    const rejected=(error:unknown):never=>{
       (audit??auditTrail(this.security?.audit))('rejected',undefined,error instanceof ServiceError?error.code:'tool_failed');
       throw error;
-    }
+    };
+    try{return this.consume(owner,body)?.catch(rejected);}
+    catch(error){return rejected(error);}
   }
 
-  private consume(owner:Owner,body:Receipt){
+  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
     if(this.calendar)return fail(409,'tool_result_invalid');
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
@@ -303,10 +322,19 @@ export class BrowserToolBridge {
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
+    if(this.localWrite&&verified!==operation){
+      if(operation.verifying||!operation.verifyEffect)return fail(409,'tool_result_invalid');
+      if(result.status==='success'){
+        operation.verifying=true;
+        return operation.verifyEffect(result.value).then(()=>this.consume(owner,body,operation))
+          .finally(()=>{operation.verifying=false;});
+      }
+    }
     if(body.result.status==='success')active.stamp.resultBudget?.(body.result.value);
     active.audit('accepted',{name:operation.toolName,arguments:operation.args});
     active.operations.delete(body.operationId);
     operation.finish(result);
+    return undefined;
   }
 
   shutdown(){
@@ -319,8 +347,8 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
-  app.post(prefix+'/results',{bodyLimit:4096},req=>{
-    bridge.accept(access.authorizedSession(req),parse(receipt,req.body));
+  app.post(prefix+'/results',{bodyLimit:4096},async req=>{
+    await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));
     return {ok:true};
   });
   app.post(prefix+'/cancel',{bodyLimit:4096},req=>{

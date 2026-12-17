@@ -4175,6 +4175,10 @@ function readAppFeatureCapabilities(){
   appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
     signal:AbortSignal.timeout(2000),autoConnect:false
   }).then(value=>{
+    if(value?.localWrite!==undefined&&(!value.localWrite||value.localWrite.role!=='synthetic-f3-write'||
+      !['bubble','create','add','replace'].includes(value.localWrite.action)||
+      value.localWrite.tool!==(value.localWrite.action==='bubble'?'leave_reading_bubble':'manage_shared_music')||
+      value.serverCalendar||value.noteRole||value.phonePilot||value.forumPilot||value.musicListRole))throw Error('invalid_app_capabilities');
     if(value?.noteRole!==undefined&&(value.noteRole!=='synthetic-f3-notes'||value.phonePilot!==undefined||
       value.forumPilot!==undefined||value.musicListRole!==undefined))throw Error('invalid_app_capabilities');
     if(value?.phonePilot!==undefined&&(!value.phonePilot||value.musicListRole!==undefined||value.forumPilot!==undefined||
@@ -4345,6 +4349,44 @@ const appToolReads=new Map([
     return {status:tasks.length?'ok':'empty',data:{tasks}};
   }]]
 ]);
+async function localWriteSnapshot(role,action){
+  if(action!=='bubble')return playlistTarget(role);
+  const book=sharedBookForRole(role);
+  if(!book||deletingBooks.has(book.id))throw Error('tool_state_conflict');
+  const row=await useBookStore('readonly',store=>store.get(bookProgressKey(book)));
+  return bubbleTarget(role,book,row?.readingState);
+}
+function bubbleTarget(role,book,progress){
+  if(progress?.charId!==role||book.charId!==role||!Array.isArray(progress.discussion)||progress.discussion.length>64)
+    throw Error('tool_state_conflict');
+  return {role,bookId:book.id,title:appToolText(book.title,60),anchor:progress.anchor,
+    discussion:progress.discussion.map(({operation,anchor,answer})=>({operation,anchor,answer}))};
+}
+function playlistTarget(role){
+  if(musicInviteRole!==role)throw Error('tool_permission_denied');
+  const saved=legacyStore.readState().sharedMusicPlaylists?.[role];
+  const tracks=items=>{
+    if(!Array.isArray(items)||items.length>50)throw Error('tool_state_conflict');
+    return items.map(track=>({id:track.id,title:appToolText(String(track.title||''),60),
+      artist:appToolText(String(track.artist||''),60)}));
+  };
+  return {role,index:musicIndex,queue:tracks(musicTracks()),
+    playlist:saved?{title:saved.title,tracks:tracks(saved.tracks)}:null};
+}
+async function verifyLocalTarget(id,name,args,event){
+  const action=name==='leave_reading_bubble'?'bubble':args.action;
+  const target=JSON.stringify(await localWriteSnapshot(id,action));
+  const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(target));
+  if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==event.writeDigest)
+    throw Error('tool_state_conflict');
+  return (progress,book)=>{
+    if(action==='bubble'&&sharedBookForRole(id)!==book)throw Error('tool_state_conflict');
+    if(action!=='bubble'&&JSON.stringify(state.sharedMusicPlaylists?.[id])!==
+      JSON.stringify(legacyStore.readState().sharedMusicPlaylists?.[id]))throw Error('tool_state_conflict');
+    const current=action==='bubble'?bubbleTarget(id,book,progress):playlistTarget(id);
+    if(JSON.stringify(current)!==target)throw Error('tool_state_conflict');
+  };
+}
 function appToolHandlers(id,reference,valid,turnId,forumRead){
   const actions=new Map([
     ['leave_reading_bubble',['book.annotate',(args,signal,guard)=>leaveReadingBubble(id,turnId,args,signal,guard)]],
@@ -4395,7 +4437,9 @@ function appToolHandlers(id,reference,valid,turnId,forumRead){
   const writes=[...actions].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
     .map(([name,[permission,run]])=>[name,async(args,signal,event)=>{
       check(permission,signal);
-      return run(args,signal,()=>check(permission,signal),event);
+      const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
+      check(permission,signal);
+      return run(args,signal,(...target)=>{check(permission,signal);verify?.(...target);},event);
     }]);
   return new Map([...reads,...writes]);
 }
@@ -4728,7 +4772,7 @@ async function replyToPrivateMessage(message, replaced){
     const forumRead=capabilities.forumPilot?.role===id?capabilities.forumPilot.action:undefined;
     const musicListOnly=capabilities.localActions!==true||capabilities.musicListRole===id;
     const phoneApp=capabilities.phonePilot?.role===id?capabilities.phonePilot.app:undefined;
-    const restricted=musicListOnly||forumRead||capabilities.phonePilot||capabilities.noteRole||capabilities.serverCalendar===true;
+    const restricted=musicListOnly||forumRead||capabilities.phonePilot||capabilities.noteRole||capabilities.serverCalendar===true||capabilities.localWrite;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
@@ -4782,7 +4826,16 @@ async function replyToPrivateMessage(message, replaced){
     const reference=appToolBinding;
     const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId,forumRead):undefined;
     if(!capabilities.noteRole)handlers?.delete('read_notes');
-    if(capabilities.serverCalendar===true&&handlers){
+    if(capabilities.localWrite&&handlers){
+      const {tool,role,action}=capabilities.localWrite;
+      const write=handlers.get(tool);
+      handlers.clear();
+      if(write&&role===id)handlers.set(tool,(args,signal,event)=>{
+        if(!event?.writeDigest||(action==='bubble'?Object.keys(args).some(key=>key!=='text'):args.action!==action))
+          throw Error('tool_permission_denied');
+        return write(args,signal,event);
+      });
+    }else if(capabilities.serverCalendar===true&&handlers){
       const calendar=handlers.has('get_calendar_events');
       handlers.clear();
       if(calendar&&id==='synthetic-f3-calendar')handlers.set('get_calendar_events',()=>{throw Error('tool_permission_denied');});
@@ -10673,8 +10726,8 @@ async function leaveReadingBubble(id,turnId,args,signal,guard){
     request.onsuccess=()=>{
       try{
         signal.throwIfAborted();
-        guard();
         const progress=request.result?.readingState;
+        guard(progress,book);
         if(!progress||progress.charId!==id||deletingBooks.has(book.id))return;
         const discussion=Array.isArray(progress.discussion)?progress.discussion:[];
         if(discussion.some(item=>item.operation===operation)){outcome='already_recorded';return;}

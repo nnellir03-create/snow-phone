@@ -1,3 +1,4 @@
+import {writeTool} from './local-write.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
@@ -5,7 +6,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction} from '../prompts.ts';
+import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction,localWriteInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -133,6 +134,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
     const forumRead=forumPilot&&strict&&musicOwner&&body.toolConnectionId&&
       bridge?.boundRole(musicOwner,body.toolConnectionId)===forumPilot.role?forumPilot.action:undefined;
+    const localAction=bridge?.localAction;
     const serverCalendar=bridge?.serverCalendar;
     const notes=notePilot&&body.toolConnectionId?notePilot:undefined;
     // Discard stale or truncated structured previews from older pages that may contain notes.
@@ -144,8 +146,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }catch{delete body.input.app!.phonePreview;}
     }
     const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
-    if((musicListOnly||forumRead||phonePilot||notePilot||serverCalendar)&&body.input.app){
-      if(forumRead||phonePilot||notePilot||serverCalendar)delete body.input.app.memeSearch;
+    if((musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
+      if(forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
       delete body.input.app.musicComments;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
@@ -172,7 +174,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId?
       bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
     const schedulePilot=syntheticSchedulePilot&&pilotRole==='synthetic-f3-schedule';
-    const selectedRead=notes?.engine==='sdk'?'read_notes':inspection?'inspect_phone_app':forumRead?'use_x_forum':musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
+    const selectedRead=localAction?writeTool(localAction):notes?.engine==='sdk'?'read_notes':inspection?'inspect_phone_app':forumRead?'use_x_forum':musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
       pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined;
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
@@ -201,7 +203,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(counted)running++;
     let release:(()=>void)|undefined;
     const controller=new AbortController();
-    const limits=notes||serverCalendar?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
+    const limits=notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
     const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,strict||syntheticCalendarPilot?0:1):undefined;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
     const timer=setTimeout(timeout,timeouts.total);
@@ -282,7 +284,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(localAction?localWriteInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
@@ -301,6 +303,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           actualUsage=metrics.actualUsage;
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});
         toolTurn.beforeRound();
+        if(localAction&&!toolTurn.verified())throw new DirectFailure('tool_result_invalid');
       }else output=await abortable(callModel({...request,nativeFeatures:features,
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){

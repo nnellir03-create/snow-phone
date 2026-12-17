@@ -6,6 +6,7 @@ import type {Risk} from './app-tool-policy.ts';
 
 type Reservation={digest:string;state:'waiting'|'sent'|'done'|'unknown';expires:number};
 type Intent={
+  targetDigest?:string;
   role:string;bindingId:string;revision:number;connectionId:string;turnId:string;attemptId:string;
   name:string;risk:Risk;args:Record<string,unknown>;deadline:number;
 };
