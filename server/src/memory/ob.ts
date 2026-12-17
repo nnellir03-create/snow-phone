@@ -128,9 +128,11 @@ export class OBAdapter {
     this.disconnect();
     if(!child)return Promise.resolve();
     // Register before signalling. A return value from kill is never proof of exit.
+    let escalation:NodeJS.Timeout|undefined;
     const stopped=new Promise<void>(resolve=>{
       const finish=()=>{
         if(this.stopping!==stopped)return;
+        clearTimeout(escalation);
         this.exited(child);
         this.stopping=undefined;
         resolve();
@@ -139,6 +141,12 @@ export class OBAdapter {
       if(child.pid===undefined)child.once('close',()=>{if(this.process!==child)finish()});
     });
     this.stopping=stopped;
+    if(process.platform==='linux'&&child.pid!==undefined){
+      escalation=setTimeout(()=>{
+        if(this.stopping!==stopped||this.process!==child||child.exitCode!==null||child.signalCode!==null)return;
+        try{child.kill('SIGKILL')}catch{/* Only confirmed exit releases the writer. */}
+      },2000);
+    }
     try{child.kill()}catch{/* Retain the lease until exit is confirmed. */}
     return stopped;
   }
