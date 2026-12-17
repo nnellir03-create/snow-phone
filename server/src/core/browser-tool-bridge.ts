@@ -255,7 +255,7 @@ export class BrowserToolBridge {
               ...(local?.generation&&{generation:true}),
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
-              ...(operation.generated&&{generated:operation.generated}),...(proof&&{writeDigest:proof.digest}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
+              ...(operation.generated&&{generated:operation.generated}),...(proof&&{writeDigest:proof.digest}),...(reader&&'pin' in reader&&{positionPin:reader.pin}),...(notes&&{noteScope:notes.versions}),arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
             });
           });
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);

@@ -50,7 +50,7 @@ const cases=[
 ];
 const text='{"reply":"已收到。"}',id='provider-1';
 function setup([name,scope,risk,args,value]){
-  const reader=['diary.read','moments.read'].includes(scope)?{name,role:'synthetic-f3-reader-a'}:undefined;
+  const reader=['book.position.read','diary.read','moments.read'].includes(scope)?{name,role:'synthetic-f3-reader-a'}:undefined;
   const policy=new AppToolPolicy(Date.now,true,reader),owner={id:'fixture',expiresAt:Date.now()+3600000};
   policy.setEnabled(owner,true);
   const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??'synthetic-f3-contract');
@@ -158,6 +158,7 @@ for(const protocol of protocols)for(const stream of [false,true]){
     });
     for(const mode of ['wrong','cancel','invalid','revoke','midRevoke','action','app','image','none','many','foreign','plain','empty','missing'])
       await t.test(mode,()=>invoke(cases[mode==='app'?6:mode==='image'?27:12],runSingleTool,mode));
+    await t.test('F304F03 position',()=>invoke(['read_shared_reading_position','book.position.read',2,{},{anchor:17,chapter:'原文'}]));
     await t.test('F304F02 moments',()=>invoke(['read_visible_moments','moments.read',2,{},{excerpts:['原文']}]));
     await t.test('F304F01 diary',()=>invoke(['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}]));
     await t.test('calendar boundary',()=>invoke(cases[12],runCalendar,'blocked'));

@@ -5,12 +5,36 @@ declare function canViewMoment(post:Moment,role:string):boolean;
 type Archive={posts?:Moment[];settings:{behavior4:boolean};roles:{id:string;chatDaily?:{diaries?:Diary[]}}[]};
 declare const SnowPhoneLegacyStore:{createStore():{readVersion():{raw:string};requireVersion(version:{raw:string}):void};parseState(raw:string):Archive};
 
-export function readBoundArchive({role,name,args}:{role:string;name:string;args:Record<string,unknown>}){
+type Progress={charId:string;anchor:number;openedAt:number};
+declare function sharedBookForRole(role:string):(Progress&{id:string;chapters?:{offset:number;title:string}[]})|undefined;
+declare const deletingBooks:Set<string>;
+declare function useBookStore(mode:'readonly',action:(db:IDBObjectStore)=>IDBRequest):Promise<{readingState?:Progress}|undefined>;
+
+export async function readBoundArchive({role,name,args,pin}:{role:string;name:string;args:Record<string,unknown>;pin?:{bookId:string;openedAt:number;anchor:number}}){
   const store=SnowPhoneLegacyStore.createStore(),version=store.readVersion();
   const snapshot=SnowPhoneLegacyStore.parseState(version.raw);
   const roles=snapshot.roles.filter(item=>item.id===role);
   if(snapshot.settings?.behavior4!==true||roles.length!==1||!/^synthetic-f3-reader-[ab]$/.test(role))
     throw Error('tool_permission_denied');
+  if(name==='read_shared_reading_position'&&!Object.keys(args).length){
+    const book=sharedBookForRole(role);
+    if(!book||book.id!==pin?.bookId||book.charId!==role||deletingBooks.has(book.id))throw Error('tool_permission_denied');
+    const id=book.id;
+    let exists=false;
+    const row=await useBookStore('readonly',db=>{
+      const key=db.getKey(id);
+      key.onsuccess=()=>{exists=key.result===id;};
+      return db.get('progress:'+id);
+    });
+    store.requireVersion(version);
+    const progress=row?.readingState;
+    if(!exists||deletingBooks.has(id)||sharedBookForRole(role)!==book||book.id!==id||book.charId!==role||
+      !progress||progress.charId!==role||progress.openedAt!==pin.openedAt||book.openedAt!==progress.openedAt||
+      !Number.isSafeInteger(progress.anchor)||progress.anchor<0||book.anchor!==progress.anchor||progress.anchor!==pin.anchor)
+      throw Error('tool_state_conflict');
+    const chapter=book.chapters?.findLast(item=>item.offset<=progress.anchor)?.title;
+    return {anchor:progress.anchor,chapter:chapter===undefined?null:Array.from(chapter).slice(0,64).join('')};
+  }
   if(name==='read_character_diary'&&Object.keys(args).length===1&&typeof args.day==='string'&&/^\d{4}-\d\d-\d\d$/.test(args.day)){
     const date=new Date(args.day);
     if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==args.day)throw Error('invalid_tool_arguments');
