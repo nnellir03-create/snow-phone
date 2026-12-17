@@ -4373,8 +4373,9 @@ function sensitiveTarget(role,action){
   const allowed=data.posts.filter(p=>visible(p)&&!p.demo&&!p.image&&
     (!p.parent||data.posts.some(parent=>parent.id===p.parent&&!parent.parent&&visible(parent))));
   if(new Set(data.posts.map(p=>p.id)).size!==data.posts.length)conflict();
-  const posts=allowed.map(p=>({id:p.id,author:p.author,text:p.text,parent:p.parent??null,options:p.poll?.options??[]}));
-  const protectedIds=action!=='delete_own'?[]:posts.filter(p=>data.posts.some(child=>child.parent===p.id&&!allowed.includes(child))||
+  const posts=allowed.map(p=>({id:p.id,author:p.author,text:p.text,parent:p.parent??null,options:p.poll?.options??[],
+    ...(action==='delete_own'&&{userVoted:p.poll?.vote!=null})}));
+  const protectedIds=action!=='delete_own'?[]:posts.filter(p=>p.userVoted||data.posts.some(child=>child.parent===p.id&&!allowed.includes(child))||
     data.likes?.[p.id]||data.reposts?.[p.id]||Object.values(data.charActors||{}).some(a=>
       a.likes?.[p.id]||a.reposts?.[p.id]||Object.hasOwn(a.votes||{},p.id))||
     stored.messages.some(m=>m.forumPostId===p.id)).map(p=>p.id);

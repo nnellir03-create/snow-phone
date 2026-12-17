@@ -39,6 +39,12 @@ globalThis.writeProbe={
     sharedMusicQueue=tracks;
   },
   snapshot:localWriteSnapshot,
+  vote(){
+    const key='xiaoshouji-demo-v1',stored=JSON.parse(localStorage.getItem(key));
+    stored.forum.posts.find(p=>p.id==='mine').poll.vote=0;
+    state.forum.posts.find(p=>p.id==='mine').poll.vote=0;
+    localStorage.setItem(key,JSON.stringify(stored));
+  },
   run(event,ref,permission){
     if(event.writeDigest&&globalThis.directPermit)appToolRequest=(_path,_method,body)=>globalThis.directPermit(body);
     roleId=ref.roleRef;
@@ -52,9 +58,52 @@ globalThis.writeProbe={
 `;
 
 export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,responses,providerResults,events,receipt}){
+  for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+    for(const when of ['before','confirmed','permit']){
+      test('F304E1 R1 user vote '+protocol+' '+when,async t=>{
+        const host=await setup(t,'delete_own',protocol,when==='before'?0:null);
+        const {page,read,confirmations,received,receipts,state,audit,permission}=host;
+        await page.evaluate(async({bootstrap,role})=>{
+          await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+          globalThis.go('profile',role);
+        },{bootstrap,role});
+        const control=page.locator('[data-app-permission="'+permission+'"]');
+        await control.evaluate(el=>{el.closest('details').open=true;});
+        await control.click();
+        await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,permission);
+        await page.evaluate(role=>globalThis.go('chat',role),role);
+        const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).forum);
+        const initial=await stored();
+        const vote=()=>page.evaluate(()=>globalThis.writeProbe.vote());
+        if(when==='before')assert.equal(initial.posts.find(p=>p.id==='mine').poll.vote,0);
+        if(when==='confirmed')state.afterDecision=vote;
+        let permits=0;
+        await page.route('**/app-tools/bridge/permit',async route=>{
+          permits++;
+          const response=await route.fetch();
+          assert.equal(response.status(),200);
+          if(when==='permit')await vote();
+          await route.fulfill({response});
+        });
+        await page.locator('#chatForm textarea[name=message]').fill('删除自己的合成帖子');
+        await page.locator('#chatForm button[type=submit]').click();
+        await page.waitForFunction(()=>/完成|回复失败/.test(globalThis.document.querySelector('#thread')?.innerText),{},{timeout:8500});
+        assert.equal(received.length,1);
+        assert.equal(confirmations.length,when==='before'?0:1);
+        assert.equal(permits,when==='permit'?1:0);
+        assert.equal(receipts.some(r=>r.result.status==='success'),false);
+        assert.equal(audit.some(r=>r.phase==='completed'),false);
+        initial.posts.find(p=>p.id==='mine').poll.vote=0;
+        assert.deepEqual(await stored(),initial);
+        const snapshot=await read();
+        assert.deepEqual(snapshot.operations,[]);
+        assert.ok(snapshot.protectedIds.includes('mine'));
+      });
+    }
+  }
   for(const [action,invalid] of Object.entries({
     gift:[{cents:0},{cents:100001},{cents:100,recipient:'b'}],
-    delete_own:[{postId:'post'},{postId:'other'},{postId:'parent'}],
+    delete_own:[{postId:'post'},{postId:'other'},{postId:'parent'},{postId:'voted0'},{postId:'voted1'}],
     publish:[{text:' '},{text:'x',imageDescription:'Do not generate'},{text:'x',stickerIndex:0},{poll:['Yes','No']}],
     reply:[{text:'x',postId:'other'},{text:'x',postId:'post',imageDescription:'Do not generate'}],
     share:[{postId:'other'}],vote:[{postId:'post',option:3}],repost:[{postId:'other',enabled:true}],
@@ -175,7 +224,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       });
     }
   }
-  async function setup(t,action,protocol='openai-compatible'){
+  async function setup(t,action,protocol='openai-compatible',userVote=null){
     const [name,permission]=options(action);
     const extra=[],audit=[],received=[],confirmations=[],receipts=[],submissions=[];
     let page;
@@ -202,6 +251,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
           state.pending.resolve();
           return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
         }
+        if(state.afterDecision)await state.afterDecision();
         if(state.mode==='stale')state.version+='1';
         if(state.mode==='deny')return {...decide(c),approved:false};
         return decide(c);
@@ -223,6 +273,8 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       seed.forum.posts.push({id:'second',author:'author',text:'Vote',poll:{options:['Yes','No']}});
     }
     if(action==='delete_own'){
+      seed.forum.posts.find(p=>p.id==='mine').poll={options:['Yes','No'],vote:userVote};
+      for(const vote of [0,1])seed.forum.posts.push({id:'voted'+vote,author:'char:'+role,text:'Protected',poll:{options:['Yes','No'],vote}});
       seed.forum.posts.push({id:'parent',author:'char:'+role,text:'Not a leaf'},
         {id:'child',parent:'parent',author:'char:b',text:'PRIVATE_CHILD'});
     }
@@ -482,7 +534,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         const pending=Promise.withResolvers(),audit=[];
         const before=action==='gift'?{role,recipient:'user',month:99999,ledger:[],transfers:[]}:
           sensitive(action)?{role,posts:[{id:'post',author:'author',text:'Hello',parent:null,options:['Yes','No']},
-            {id:'mine',author:'char:'+role,text:'Own',parent:null,options:[]},
+            {id:'mine',author:'char:'+role,text:'Own',parent:null,options:[],userVoted:false},
             {id:'second',author:'author',text:'Vote',parent:null,options:[]}],protectedIds:[],reposts:[],votes:[],
             profile:{name:'',bio:'',handle:''},shares:[],operations:[]}:forum(action)?{role,posts,preferences:null,likes:[],following:[],operations:[]}:action==='bubble'?{role,bookId:'book-a',title:'Reading',anchor:17,discussion:[]}:
           {role,index:0,queue:tracks,playlist:action==='create'?null:{title:'Shared',tracks:[tracks[0]]}};

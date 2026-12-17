@@ -16,7 +16,7 @@ const wallet=z.strictObject({role,recipient:z.literal('user'),month:z.int(),
   transfers:z.array(z.strictObject({id:z.string().max(150),cents:amount,note:z.string().max(48),at:stamp})).max(128)});
 const forum=z.strictObject({role,
   posts:z.array(z.strictObject({id:key,author:z.string().min(1).max(96).refine(a=>!a.startsWith('char:')||a===actor),
-    text:z.string().max(500),parent:key.nullable(),options:z.array(z.string().min(1).max(50)).max(4)})).max(32),
+    text:z.string().max(500),parent:key.nullable(),options:z.array(z.string().min(1).max(50)).max(4),userVoted:z.boolean().optional()})).max(32),
   protectedIds:z.array(key).max(32),reposts:z.array(key).max(64),votes:z.array(z.tuple([key,z.int().min(0).max(3)])).max(64),
   profile:z.strictObject({name:z.string().max(30),bio:z.string().max(80),handle:z.string().max(24)}),
   shares:z.array(z.strictObject({id:z.uuid(),post:key,text:z.string().max(55)})).max(64),
@@ -80,7 +80,7 @@ export async function prepareSensitive(pilot:LocalWrite,roleId:string,binding:st
         data.votes.sort(([a],[b])=>a.localeCompare(b));
         break;
       case 'delete_own':
-        if(!post||post.author!==actor||data.protectedIds.includes(post.id)||data.posts.some(p=>p.parent===post.id))return reject();
+        if(!post||post.author!==actor||post.userVoted!==false||data.protectedIds.includes(post.id)||data.posts.some(p=>p.parent===post.id))return reject();
         data.posts.splice(data.posts.indexOf(post),1);
         break;
       case 'share':
