@@ -4316,7 +4316,7 @@ function appToolHandlers(id,reference,valid,turnId){
       !(appToolGranted.get(permission)>Date.now()))throw Error('tool_permission_denied');
   };
   const reads=[...appToolReads].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
-    .map(([name,[permission,read]])=>[name,async(args,signal)=>{
+    .map(([name,[permission,read]])=>[name,async(args,signal,event)=>{
       check(permission,signal);
       if(!args||typeof args!=='object'||Array.isArray(args)||(!name.includes('events')&&!['inspect_phone_app','read_notes'].includes(name)&&Object.keys(args).length)){
         throw Error('invalid_tool_arguments');
@@ -4337,7 +4337,7 @@ function appToolHandlers(id,reference,valid,turnId){
       }
       const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
       if(social&&permission==='garden.read'){
-        const data=await social.toolRead(reference,name,signal);
+        const data=await social.toolRead(reference,name,signal,event);
         check(permission,signal);
         legacyStore.requireVersion(version);
         snapshot={...snapshot,couples:{[id]:data.couples[0]?.payload}};
@@ -9352,7 +9352,7 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event){
   signal.throwIfAborted();
   if(!state.roles.some(item=>item.id===id))return {status:'unavailable'};
   const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
-  const persisted=social?await social.toolRead(reference,'use_x_forum',signal):undefined;
+  const persisted=social?await social.toolRead(reference,'use_x_forum',signal,event):undefined;
   guard();
   const current=persisted?persisted.forum.value:state.forum;
   const currentVersion=JSON.stringify(current);

@@ -106,6 +106,46 @@ const registry = [
   {name:'get_garden_tasks',permission:'garden.read',description:'Read recorded progress for today in the shared garden without changing plant state.',input:empty,output:tasks}
 ] as const;
 
+export type Risk=1|2|3|4;
+const risks=new Map<string,Risk>([
+  ['get_garden_status',1],['get_garden_tasks',1],['get_character_schedule',1],
+  ['get_calendar_events',2],['get_upcoming_events',2],['read_notes',2],['inspect_phone_app',2],
+  ['leave_reading_bubble',3],['give_user_simulated_money',4]
+]);
+const actions=new Map<string,Map<string,Risk>>([
+  ['manage_shared_music',new Map<string,Risk>([
+    ['list',1],['next',3],['previous',3],['create',3],['add',3],['replace',3]
+  ])],
+  ['use_x_forum',new Map<string,Risk>([
+    ['browse',1],['thread',1],['view_profile',1],['inbox',1],
+    ['configure_feed',3],['like',3],['follow',3],['publish',4],['reply',4],['repost',4],
+    ['share',4],['vote',4],['profile',4],['delete_own',4],['refresh',4]
+  ])]
+]);
+
+export function classify(name:string,args:Record<string,unknown>){
+  const mixed=actions.get(name);
+  const action=mixed&&typeof args.action==='string'?args.action:undefined;
+  const risk=mixed?mixed.get(action??''):risks.get(name);
+  if(!risk)return fail(403,'app_tool_permission_denied');
+  return {name,action,risk};
+}
+
+export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>){
+  if(!validateAppToolResult(name,args,value))return false;
+  if(name==='give_user_simulated_money')return value.cents===args.cents;
+  if(name==='read_notes'){
+    const notes=value.notes as {nextOffset?:number}[];
+    return (args.index===undefined||notes.length<=1)&&notes.every(n=>n.nextOffset===undefined||
+      (n.nextOffset>Number(args.offset??0)&&n.nextOffset<=20000));
+  }
+  if(name==='get_calendar_events'||name==='get_upcoming_events'){
+    const events=(value.data as {events:unknown[]}).events;
+    return events.length?value.status==='ok':value.status==='empty'&&value.truncated===false;
+  }
+  return true;
+}
+
 export function validateAppToolResult(name:string,args:Record<string,unknown>,value:unknown){
   const tool=registry.find(item=>item.name===name);
   if(!tool||!tool.output.safeParse(value).success)return false;
@@ -126,7 +166,24 @@ type Session = {enabled:boolean;expiresAt:number;pages:Map<string,Binding>;chall
 
 export class AppToolPolicy {
   private readonly sessions=new Map<string,Session>();
-  constructor(private readonly clock=Date.now){}
+  private readonly listeners=new Set<()=>void>();
+  constructor(private readonly clock=Date.now,private readonly strict=false){}
+  onChange(check:()=>void){
+    this.listeners.add(check);
+    return ()=>this.listeners.delete(check);
+  }
+  private changed(){for(const check of this.listeners)check();}
+
+  authorize(owner:Owner,ref:Reference,name:string,args:Record<string,unknown>){
+    this.requireAllowed(owner,ref,[name]);
+    const tool=registry.find(item=>item.name===name);
+    if(!tool)return fail(403,'app_tool_permission_denied');
+    const expiresAt=this.binding(owner,ref)?.permissions.get(tool.permission);
+    if(!expiresAt||expiresAt<=this.clock())return fail(403,'app_tool_permission_denied');
+    const parsed=tool.input.safeParse(args);
+    if(!parsed?.success)return fail(400,'invalid_tool_arguments');
+    return {...classify(name,parsed.data),expiresAt,args:parsed.data as Record<string,unknown>};
+  }
 
   private session(owner:Owner,create=false){
     const now=this.clock();
@@ -144,7 +201,7 @@ export class AppToolPolicy {
     const session=this.session(owner,true);
     if(!session)return fail(401,'session_required');
     session.enabled=enabled;
-    if(!enabled){session.pages.clear();session.challenges.clear();}
+    if(!enabled){session.pages.clear();session.challenges.clear();this.changed();}
   }
 
   bind(owner:Owner,clientInstanceId:string,roleRef:string):Reference {
@@ -155,6 +212,7 @@ export class AppToolPolicy {
     for(const [id,challenge] of session.challenges)if(challenge.reference.clientInstanceId===clientInstanceId)session.challenges.delete(id);
     const ref={bindingId:randomUUID(),clientInstanceId,roleRef,revision:0};
     session.pages.set(clientInstanceId,{...ref,permissions:new Map()});
+    this.changed();
     return ref;
   }
 
@@ -163,6 +221,7 @@ export class AppToolPolicy {
     const binding=session?.pages.get(ref.clientInstanceId);
     if(!session?.enabled||binding?.bindingId!==ref.bindingId||binding.roleRef!==ref.roleRef||binding.suspended)return;
     binding.suspended=true;
+    this.changed();
     for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
   }
 
@@ -207,7 +266,9 @@ export class AppToolPolicy {
     if(!binding||challenge.expiresAt<=now)return fail(403,'app_tool_challenge_invalid');
     const expiresAt=Math.min(now+15*60_000,session.expiresAt);
     binding.permissions.set(challenge.permission,expiresAt);
-    return {reference:{...challenge.reference,revision:++binding.revision},expiresAt};
+    binding.revision++;
+    this.changed();
+    return {reference:{...challenge.reference,revision:binding.revision},expiresAt};
   }
 
   unbind(owner:Owner,ref:Reference){
@@ -215,15 +276,21 @@ export class AppToolPolicy {
     const current=session?.pages.get(ref.clientInstanceId);
     if(!session||current?.bindingId!==ref.bindingId||current.roleRef!==ref.roleRef)return;
     session.pages.delete(ref.clientInstanceId);
+    this.changed();
     for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
   }
 
   revoke(owner:Owner,ref:Reference,scope?:Permission){
     const binding=this.binding(owner,ref);
     if(!binding)return fail(403,'app_tool_binding_invalid');
-    if(scope)binding.permissions.delete(scope);
-    else binding.permissions.clear();
-    return {...ref,revision:++binding.revision};
+    const session=this.session(owner)!;
+    for(const page of session.pages.values()){
+      if(page!==binding&&(!this.strict||page.roleRef!==binding.roleRef))continue;
+      if(scope)page.permissions.delete(scope);else page.permissions.clear();
+      page.revision++;
+    }
+    this.changed();
+    return {...ref,revision:binding.revision};
   }
 
   definitions(owner:Owner,ref?:Reference){
@@ -247,8 +314,8 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess){
-  const policy=new AppToolPolicy();
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false){
+  const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true}));
   app.put(prefix+'/enabled',req=>{

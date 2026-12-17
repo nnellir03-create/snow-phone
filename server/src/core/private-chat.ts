@@ -186,7 +186,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     try{
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
-      if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,body,controller.signal,emit);
+      if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{turnId:body.turnId,attemptId:body.attemptId},controller.signal,emit);
       if(name==='private-chat'){
         const preference=body.context.weather;
         const resolved=preference?.enabled&&preference.deviceId?repository.location.resolve(preference.deviceId):undefined;

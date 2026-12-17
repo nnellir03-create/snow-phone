@@ -6,7 +6,9 @@ import type {LocalAccess} from '../security.ts';
 import {estimateText} from '../context.ts';
 import {abortable} from '../upstream.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
-import {appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
+import {AppToolGuard,type SyntheticToolSecurity} from './app-tool-guard.ts';
+import {auditTrail} from './app-tool-audit.ts';
+import {classify,consistentResult,appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
 
 type Owner = ReturnType<LocalAccess['authorizedSession']>;
 type Reference = z.infer<typeof appToolReference>;
@@ -22,8 +24,8 @@ const receipt=z.strictObject({
 type Receipt = z.infer<typeof receipt>;
 type Stamp = {turnId:string;attemptId:string};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-type Operation = {toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
-type Active = {signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
+type Operation = {verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Active = {audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
 };
@@ -35,7 +37,11 @@ const definitions=['test_echo','test_delay','test_failure','test_cancel','test_d
 
 export class BrowserToolBridge {
   private readonly connections=new Map<string,Connection>();
-  constructor(private readonly policy:AppToolPolicy,private readonly synthetic=false,private readonly deadlineMs=8000){}
+  private readonly guard?:AppToolGuard;
+  constructor(private readonly policy:AppToolPolicy,private readonly synthetic=false,private readonly deadlineMs=8000,
+    private readonly security?:SyntheticToolSecurity){
+    if(security)this.guard=new AppToolGuard(security);
+  }
 
   private lookup(owner:Owner,id:string){
     const connection=this.connections.get(id);
@@ -44,7 +50,10 @@ export class BrowserToolBridge {
   }
 
   register(owner:Owner,ref:Reference){
-    if(!this.policy.definitions(owner,ref).length)return fail(403,'app_tool_permission_denied');
+    if(!this.policy.definitions(owner,ref).length){
+      auditTrail(this.security?.audit)('rejected',undefined,'app_tool_permission_denied');
+      return fail(403,'app_tool_permission_denied');
+    }
     for(const [id,existing] of this.connections){
       if(existing.expiresAt<=Date.now()||(existing.owner.id===owner.id&&existing.ref.clientInstanceId===ref.clientInstanceId))this.close(id);
     }
@@ -75,16 +84,24 @@ export class BrowserToolBridge {
   begin(owner:Owner,id:string,stamp:Stamp,signal:AbortSignal,emit:(event:string,value:unknown)=>Promise<void>){
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
+    const audit=auditTrail(this.security?.audit);
     const available=this.policy.definitions(owner,connection.ref);
-    if(!available.length)return fail(403,'app_tool_permission_denied');
-    const enabledDefinitions=this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>this.policy.validateArguments(tool.name,value)}));
+    if(!available.length){
+      audit('rejected',undefined,'app_tool_permission_denied');
+      return fail(403,'app_tool_permission_denied');
+    }
+    const enabledDefinitions=this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
+      const valid=this.policy.validateArguments(tool.name,value);
+      if(!valid)audit('rejected',undefined,'invalid_tool_arguments');
+      return valid;
+    }}));
     const allowed=(names:readonly string[])=>this.policy.requireAllowed(owner,connection.ref,this.synthetic?['get_calendar_events']:names);
     const permitted=enabledDefinitions.map(tool=>tool.name);
     const used=new Set<string>();
     allowed(permitted);
     const cancel=new AbortController();
     const combined=AbortSignal.any([signal,cancel.signal]);
-    const active:Active={stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
+    const active:Active={audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();
@@ -95,57 +112,85 @@ export class BrowserToolBridge {
       allowed(used.size?[...used]:[current[0]]);
       return current;
     };
-    const watcher=setInterval(()=>{
+    const recheck=()=>{
       try{beforeRound();}
       catch(error){active.cancel.abort(error);}
-    },50);
+    };
+    const unsubscribe=this.guard?this.policy.onChange(recheck):undefined;
+    const watcher=setInterval(recheck,50);
     watcher.unref();
 
-    const resolve=async(calls:readonly ToolCall[])=>{
+    const dispatch=async(input:readonly ToolCall[])=>{
+      const calls=structuredClone(input);
       beforeRound();
       const batch=new Set<string>();
+      const decisions=new Map<string,ReturnType<AppToolPolicy['authorize']>>();
       for(const call of calls){
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
+        if(this.guard){
+          const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
+          decisions.set(call.callId,decision);
+          call.arguments=decision.args;
+        }
         batch.add(call.callId);
       }
-      const writes=calls.filter(call=>call.name==='give_user_simulated_money'||
-        call.name==='manage_shared_music'&&call.arguments.action!=='list'||call.name==='leave_reading_bubble'||
-        call.name==='use_x_forum'&&!['browse','thread','view_profile','inbox'].includes(String(call.arguments.action)));
+      const writes=this.synthetic?[]:calls.filter(call=>(decisions.get(call.callId)??classify(call.name,call.arguments)).risk>=3);
       if(writes.length>1)return fail(409,'tool_write_limit');
       allowed(calls.map(call=>call.name));
       for(const call of calls)used.add(call.name);
       for(const id of batch)active.seen.add(id);
       const results=await Promise.all(calls.map(async call=>{
         const operationId=randomUUID();
-        const deadline=Math.min(connection.expiresAt,Date.now()+this.deadlineMs);
+        const decision=decisions.get(call.callId);
+        const deadline=Math.min(connection.expiresAt,Date.now()+this.deadlineMs,decision?.expiresAt??Infinity);
         let finish!:Operation['finish'];
-        let rejectResult!:(reason:Error)=>void;
-        const outcome=new Promise<Receipt['result']>((resolve,reject)=>{finish=resolve;rejectResult=reject;});
+        const outcome=new Promise<Receipt['result']>(resolve=>{finish=resolve;});
         const operation:Operation={toolName:call.name,args:call.arguments,toolCallId:call.callId,deadline,state:'pending',finish};
         active.operations.set(operationId,operation);
         const expiry=new AbortController();
         const timer=setTimeout(()=>expiry.abort(new ServiceError(504,'tool_timed_out')),Math.max(0,deadline-Date.now()));
         const waitSignal=AbortSignal.any([combined,expiry.signal]);
+        let ticket:Awaited<ReturnType<AppToolGuard['reserve']>>|undefined;
+        audit('requested',call);
         try{
-          operation.state='dispatched';
-          const [,value]=await abortable(Promise.all([Promise.resolve().then(()=>emit('tool_request',{
-            connectionId:id,conversationId:connection.conversationId,...stamp,toolCallId:call.callId,
-            operationId,permissionRevision:connection.ref.revision,toolName:call.name,arguments:call.arguments,
-            deadline,remainingMs:Math.max(0,deadline-Date.now())
-          })),outcome]),waitSignal);
+          if(this.guard&&decision&&decision.risk>=3){
+            const {name,risk,args}=decision;
+            const {roleRef:role,bindingId,revision}=connection.ref;
+            ticket=await this.guard.reserve({name,risk,args,role,bindingId,revision,connectionId:id,
+              turnId:stamp.turnId,attemptId:stamp.attemptId,deadline},waitSignal,owner.expiresAt);
+            operation.verify=ticket.verify;
+            audit('confirmed',call);
+          }
+          const send=Promise.resolve().then(()=>{
+            waitSignal.throwIfAborted();
+            beforeRound();
+            allowed([call.name]);
+            ticket?.dispatch();
+            operation.state='dispatched';
+            audit('dispatched',call);
+            return emit('tool_request',{
+              connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
+              toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
+              arguments:call.arguments,deadline,remainingMs:Math.max(0,deadline-Date.now())
+            });
+          });
+          const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
           beforeRound();
           if(value.status==='failure')return fail(409,value.code);
           operation.state='succeeded';
+          audit('completed',call);
           return {callId:call.callId,value:value.value};
         }catch(error){
+          const reason=expiry.signal.aborted?'tool_timed_out':error instanceof ServiceError?error.code:'tool_failed';
+          audit(ticket&&operation.state==='dispatched'?'unknown':combined.aborted?'cancelled':'rejected',call,reason);
           operation.state=expiry.signal.aborted?'timed_out':combined.aborted?'cancelled':'failed';
           active.cancel.abort(error);
           throw error;
         }finally{
+          ticket?.settle(operation.state==='succeeded');
           clearTimeout(timer);
-          rejectResult(new ServiceError(409,'tool_cancelled'));
           active.operations.delete(operationId);
         }
       }));
@@ -153,23 +198,52 @@ export class BrowserToolBridge {
       return results;
     };
 
+    const resolve=async(calls:readonly ToolCall[])=>{
+      try{return await dispatch(calls);}
+      catch(error){
+        audit('rejected',undefined,error instanceof ServiceError?error.code:'tool_failed');
+        throw error;
+      }
+    };
     return {signal:combined,beforeRound,definitions:enabledDefinitions,resolve,
-      close:()=>{clearInterval(watcher);this.close(id);}};
+      close:()=>{unsubscribe?.();clearInterval(watcher);this.close(id);}};
   }
 
-  forumCommand(owner:Owner,connectionId:string,operationId:string,ref:Reference){
+  authorizeSocialRead(owner:Owner,ref:Reference,tool:string,connectionId?:string,operationId?:string){
+    this.policy.requireAllowed(owner,ref,[tool]);
+    if(this.guard)this.socialOperation(owner,connectionId??'',operationId??'',ref,tool);
+  }
+
+  private socialOperation(owner:Owner,connectionId:string,operationId:string,ref:Reference,name:string){
     const connection=this.lookup(owner,connectionId);
     const active=connection.active;
     const operation=active?.operations.get(operationId);
     if(!active||active.signal.aborted||!operation||operation.state!=='dispatched'||operation.deadline<=Date.now()||
-      operation.toolName!=='use_x_forum'||connection.ref.bindingId!==ref.bindingId||
-      connection.ref.roleRef!==ref.roleRef||connection.ref.clientInstanceId!==ref.clientInstanceId||
-      connection.ref.revision!==ref.revision)return fail(403,'app_tool_permission_denied');
-    this.policy.requireAllowed(owner,connection.ref,['use_x_forum']);
+      operation.toolName!==name||connection.ref.bindingId!==ref.bindingId||connection.ref.roleRef!==ref.roleRef||
+      connection.ref.clientInstanceId!==ref.clientInstanceId||connection.ref.revision!==ref.revision)
+      return fail(403,'app_tool_permission_denied');
+    this.policy.requireAllowed(owner,connection.ref,[name]);
+    operation.verify?.();
+    return {active,operation};
+  }
+
+  forumCommand(owner:Owner,connectionId:string,operationId:string,ref:Reference){
+    const {active,operation}=this.socialOperation(owner,connectionId,operationId,ref,'use_x_forum');
+    if(this.guard&&!operation.verify)return fail(403,'app_tool_permission_denied');
     return {role:ref.roleRef,turnId:active.stamp.turnId,args:operation.args};
   }
 
   accept(owner:Owner,body:Receipt){
+    const connection=this.connections.get(body.connectionId);
+    const audit=connection?.owner.id===owner.id?connection.active?.audit:undefined;
+    try{this.consume(owner,body);}
+    catch(error){
+      (audit??auditTrail(this.security?.audit))('rejected',undefined,error instanceof ServiceError?error.code:'tool_failed');
+      throw error;
+    }
+  }
+
+  private consume(owner:Owner,body:Receipt){
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
     if(!active||active.signal.aborted||active.stamp.turnId!==body.turnId||active.stamp.attemptId!==body.attemptId||
@@ -179,7 +253,8 @@ export class BrowserToolBridge {
     this.policy.requireAllowed(owner,connection.ref,[this.synthetic?'get_calendar_events':operation.toolName]);
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
     if(body.result.status==='success'&&(this.synthetic?!payload.safeParse(body.result.value).success:
-      !validateAppToolResult(operation.toolName,operation.args,body.result.value)))return fail(400,'invalid_tool_result_schema');
+      !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,body.result.value)))return fail(400,'invalid_tool_result_schema');
+    active.audit('accepted',{name:operation.toolName,arguments:operation.args});
     active.operations.delete(body.operationId);
     operation.finish(body.result);
   }
