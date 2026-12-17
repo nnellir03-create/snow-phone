@@ -195,6 +195,9 @@ export function classify(name:string,args:Record<string,unknown>){
   return {name,action,risk};
 }
 
+// Keep in sync with the gardenPlants catalog used by the browser's saved-state reader.
+const gardenSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
+
 export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
   if(name==='give_user_simulated_money')return value.cents===args.cents;
@@ -203,9 +206,10 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
     return (args.index===undefined||notes.length<=1)&&notes.every(n=>n.nextOffset===undefined||
       (n.nextOffset>Number(args.offset??0)&&n.nextOffset<=20000));
   }
+  if(name==='get_garden_status'&&value.status==='ok')return gardenSpecies.has((value.data as {species:string}).species);
   if(name==='get_garden_tasks'){
-    const {tasks}=value.data as {tasks:unknown[]};
-    return value.status===(tasks.length?'ok':'empty');
+    const {tasks}=value.data as {tasks:{task:string}[]};
+    return value.status===(tasks.length?'ok':'empty')&&new Set(tasks.map(item=>item.task)).size===tasks.length;
   }
   if(name==='get_calendar_events'||name==='get_upcoming_events'){
     const {events}=value.data as {events:{date:string}[]};

@@ -263,3 +263,19 @@ test('F303 P2 bound local date enforces inclusive start and exclusive end',()=>{
   assert.equal(check('2027-01-05'),true);
   assert.equal(check('2027-01-06'),false);
 });
+
+test('B1c rejects duplicate garden progress entries',()=>{
+  const check=tasks=>consistentResult('get_garden_tasks',{},{status:'ok',data:{tasks}});
+  const water={task:'water',goal:2,completed:1};
+  assert.ok(check([water,{...water,task:'sun'}]));
+  assert.equal(check([water,{...water,completed:2}]),false);
+});
+
+test('B1c rejects unknown plant identifiers in saved garden receipts',()=>{
+  const check=species=>consistentResult('get_garden_status',{},{status:'ok',data:{
+    species,health:0,care:8,careGoal:8,source:'saved_state'
+  }});
+  for(const species of ['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia'])
+    assert.ok(check(species));
+  assert.equal(check('invented'),false);
+});

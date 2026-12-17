@@ -52,7 +52,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -288,15 +288,19 @@ test('a browser reload restores all nine checkboxes without another confirmation
 });
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-  for(const variant of ['business','legacy','sdk','F303-sdk','B1a-legacy','B1a-sdk','B1b-legacy','B1b-sdk','B1b-before-sdk','B1b-stale-sdk',...(protocol==='openai-compatible'?['F303-wallet']:[])])test(protocol+(variant!=='business'?(variant.startsWith('B1b')?' F3 schedule browser ':' F3 calendar browser ')+variant:' calls all five business tools from private chat with isolated saved data'),async t=>{
+  const gardenVariants=['status','tasks'].flatMap(kind=>['legacy','sdk','empty-sdk'].map(engine=>'B1c-'+kind+'-'+engine));
+  for(const variant of [...gardenVariants,'business','legacy','sdk','F303-sdk','B1a-legacy','B1a-sdk','B1b-legacy','B1b-sdk','B1b-before-sdk','B1b-stale-sdk',...(protocol==='openai-compatible'?['F303-wallet']:[])])test(protocol+(variant!=='business'?(variant.startsWith('B1c')?' F3 garden browser ':variant.startsWith('B1b')?' F3 schedule browser ':' F3 calendar browser ')+variant:' calls all five business tools from private chat with isolated saved data'),async t=>{
+    const garden=variant.startsWith('B1c'),tasks=variant.startsWith('B1c-tasks'),empty=variant.includes('empty');
+    const gardenCall=businessBatches[1][tasks?1:0];
     const upcoming=variant.startsWith('B1a'),schedule=variant.startsWith('B1b'),stale=variant==='B1b-stale-sdk';
     const pilot=variant.endsWith('sdk'),wallet=variant==='F303-wallet',calendar=!wallet&&variant!=='business';
     const audit=[];
-    const strict=schedule||upcoming||variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
+    const strict=garden||schedule||upcoming||variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
       confirm:async({id,digest,role,args})=>({id,digest,approved:wallet&&role==='a'&&args.cents===200})}:undefined;
-    const batches=wallet?[[{name:'give_user_simulated_money',args:{cents:200}}]]:calendar?[[businessBatches[0][schedule?2:upcoming?1:0]]]:businessBatches;
-    const {address,outbound}=await fixture(t,protocol,{production:true,schedule:schedule&&pilot,pilot:upcoming&&pilot?'get_upcoming_events':pilot&&!schedule,strict,batches});
-    const role=pilot?(schedule?'synthetic-f3-schedule':'synthetic-f3-calendar'):'a';
+    const batches=garden?[[gardenCall]]:wallet?[[{name:'give_user_simulated_money',args:{cents:200}}]]:calendar?[[businessBatches[0][schedule?2:upcoming?1:0]]]:businessBatches;
+    const {address,outbound}=await fixture(t,protocol,{production:true,garden:garden&&pilot?gardenCall.name:undefined,
+      schedule:schedule&&pilot,pilot:upcoming&&pilot?'get_upcoming_events':pilot&&!schedule&&!garden,strict,batches});
+    const role=pilot?(garden?'synthetic-f3-garden':schedule?'synthetic-f3-schedule':'synthetic-f3-calendar'):'a';
     const browser=await chromium.launch();
     t.after(()=>browser.close());
     const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
@@ -313,6 +317,14 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       return route.continue();
     });
     const seed=structuredClone(fixtureSeed);
+    const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    if(garden){
+      const saved=seed.couples.a.garden;
+      Object.assign(saved.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
+      saved.careHistory=[{task:'prune',at:midnight-1},{task:'dust',at:midnight},{task:'water',at:midnight+1},{task:'water',at:midnight+2}];
+      if(empty)delete saved.active;
+      seed.couples.b.garden.careHistory=[{task:'prune',at:midnight+1}];
+    }
     if(schedule){
       seed.roles[1].chatDaily={schedule:{day:fixtureDate(0),text:seed.roles[0].chatDaily.schedule.text.replaceAll('合成活动','OTHER_ROLE')}};
       if(stale)seed.roles[0].chatDaily.schedule.day=fixtureDate(-1);
@@ -327,7 +339,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const pageErrors=[];
     page.on('pageerror',error=>pageErrors.push(error.message));
     const boundary=variant==='B1b-before-sdk'?'04:59:59':'05:00:00';
-    await page.clock.setFixedTime(schedule?new Date(fixtureDate(0)+'T'+boundary+'+08:00'):new Date(browserDate.getTime()-8*3600000));
+    await page.clock.setFixedTime(garden?new Date(midnight+60000):schedule?new Date(fixtureDate(0)+'T'+boundary+'+08:00'):new Date(browserDate.getTime()-8*3600000));
     await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
     assert.deepEqual(pageErrors,[]);
     await page.evaluate(async ({bootstrap,role})=>{
@@ -349,7 +361,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const stored=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
     const before=await stored();
     const field=page.locator('#chatForm textarea[name=message]');
-    await field.fill(schedule?'现在在做什么？':'查一下合成日程和花园');
+    await field.fill(garden?'看看共同花园':schedule?'现在在做什么？':'查一下合成日程和花园');
     const diagnostics=[];
     page.on('response',response=>{
       if(response.url().includes('/api/v1/b2/')){
@@ -393,6 +405,24 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.equal(outbound.length,2);
       assert.equal(readSnapshots.length,1);
       assert.equal(after.messages.filter(m=>m.text==='完成').length,1);
+      if(garden){
+        const expected=empty?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:
+          tasks?{status:'ok',data:{tasks:[{task:'water',goal:1,completed:1},{task:'dust',goal:2,completed:1},
+            {task:'prune',goal:2,completed:0}]}}:
+          {status:'ok',data:{species:'lemon',health:83,care:3,careGoal:8,source:'saved_state'}};
+        assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',expected]]);
+        assert.deepEqual(JSON.parse(readSnapshots[0]).couples,before.couples);
+        assert.deepEqual(before.couples[role].garden,seed.couples.a.garden);
+        t.diagnostic('definition bytes '+outbound.reduce((n,b)=>n+(b.tools?Buffer.byteLength(JSON.stringify(b.tools)):0),0));
+        if(pilot){
+          const tools=outbound[0].tools;
+          assert.equal(tools.length,1);
+          assert.equal((tools[0].function??tools[0].functionDeclarations?.[0]??tools[0]).name,gardenCall.name);
+          assert.equal(outbound[1].tools,undefined);
+          assert.doesNotMatch(JSON.stringify(outbound),/careHistory|careEpoch|OTHER_ROLE|"rose"/);
+        }
+        return;
+      }
       if(schedule){
         const activity='合成活动'+(variant==='B1b-before-sdk'?'00':'05');
         const expected=stale?{status:'unavailable',data:{}}:{status:'ok',data:{activity}};
@@ -1394,12 +1424,14 @@ for(const [name,permission,inputs,expected] of [
   });
 }
 
-for(const batch of ['B1a','B1b']){
-  const schedule=batch==='B1b';
-  const host={production:true,pilot:!schedule,schedule,strict:{},
+for(const batch of ['B1a','B1b','B1c-status','B1c-tasks']){
+  const schedule=batch==='B1b',garden=batch.startsWith('B1c'),tasks=batch==='B1c-tasks';
+  const call=garden?businessBatches[1][tasks?1:0]:businessBatches[0][schedule?2:0];
+  const host=garden?{production:true,garden:call.name,strict:{},role:'synthetic-f3-garden',permission:'garden.read'}:
+    {production:true,pilot:!schedule,schedule,strict:{},
     role:schedule?'synthetic-f3-schedule':'synthetic-f3-calendar',
     permission:schedule?'character.schedule.read':'calendar.read'};
-  const emptyResult=schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
+  const emptyResult=garden?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
 
   for(const [key,value,code,expected] of [
     ['tokens',1,'agent_token_limit',0],
@@ -1409,7 +1441,7 @@ for(const batch of ['B1a','B1b']){
     test(batch+' resource '+key,async t=>{
       const {request,body,outbound}=await fixture(t,'openai-compatible',{
         ...host,limits:{[key]:value},
-        batches:[[businessBatches[0][schedule?2:0]]]
+        batches:[[call]]
       });
       const flow=events(await request('/private-chat',body));
       assert.equal((await flow.next()).value.event,'start');
@@ -1434,7 +1466,7 @@ for(const batch of ['B1a','B1b']){
   test(batch+' resource competition, chat bypass, oversized receipt and recovery',async t=>{
     const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
       ...host,limits:{queue:0,resultBytes:64},
-      batches:[[businessBatches[0][schedule?2:0]]]
+      batches:[[call]]
     });
     const flow=events(await request('/private-chat',body));
     assert.equal((await flow.next()).value.event,'start');
@@ -1457,7 +1489,8 @@ for(const batch of ['B1a','B1b']){
     for await(const item of chat)assert.notEqual(item.event,'error');
     assert.equal(outbound.length,2);
     const r=receipt(event);
-    r.result.value=schedule?{status:'ok',data:{activity:'x'.repeat(80)}}:{status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
+    r.result.value=garden?{status:'ok',data:tasks?{tasks:[{task:'water',goal:2,completed:1}]}:
+      {species:'lemon',health:100,care:8,careGoal:8,source:'saved_state'}}:schedule?{status:'ok',data:{activity:'x'.repeat(80)}}:{status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
     assert.equal((await request(bridge+'/results',r)).status,429);
     assert.equal(outbound.length,2);
     r.result.value=emptyResult;
@@ -1474,7 +1507,7 @@ for(const batch of ['B1a','B1b']){
   test(batch+' resource queued abort and expiry never dispatch or replay',async t=>{
     const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
       ...host,limits:{queue:1,waitMs:250},
-      batches:[[businessBatches[0][schedule?2:0]]]
+      batches:[[call]]
     });
     const flow=events(await request('/private-chat',body));
     assert.equal((await flow.next()).value.event,'start');
@@ -1606,3 +1639,70 @@ test('F3-04-B1b-R1 preserves the original 240-character activity',async t=>{
   assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',r.result.value]]);
   await flow.return();
 });
+
+test('B1c only accepts one strict isolated garden read',()=>{
+  const strict={syntheticToolSecurity:{},transport:async()=>{}};
+  assert.throws(()=>createCore({syntheticGardenPilot:'get_garden_status'}),/exclusive strict/);
+  assert.throws(()=>createCore({...strict,syntheticGardenPilot:'give_user_simulated_money'}),/one garden read/);
+  assert.throws(()=>createCore({...strict,syntheticGardenPilot:'get_garden_tasks',syntheticSchedulePilot:true}),/exclusive strict/);
+  assert.throws(()=>createCore({...strict,syntheticGardenPilot:'get_garden_tasks',syntheticCalendarPilot:true}),/exclusive strict/);
+  assert.throws(()=>createCore({syntheticToolSecurity:{},syntheticGardenPilot:'get_garden_status'}),/isolated host/);
+});
+
+for(const garden of ['get_garden_status','get_garden_tasks']){
+  const tasks=garden==='get_garden_tasks';
+  for(const mode of ['denied','sibling','role-argument','revoke','switch','cancel','malformed','plain']){
+    test('B1c '+garden+' '+mode,async t=>{
+      const permission='garden.read';
+      const call=mode==='sibling'?businessBatches[1][tasks?0:1]:
+        {name:garden,args:mode==='role-argument'?{roleId:'b'}:{}};
+      const {request,body,reference,outbound}=await fixture(t,'openai-compatible',{
+        production:true,garden,strict:{},role:'synthetic-f3-garden',
+        permission:mode==='denied'?'calendar.read':permission,batches:mode==='plain'?[]:[[call]]
+      });
+      const flow=events(await request('/private-chat',body));
+      assert.equal((await flow.next()).value.event,'start');
+      const next=(await flow.next()).value;
+      if(mode==='plain')assert.equal(next.event,'done');
+      else if(['denied','sibling','role-argument'].includes(mode))assert.equal(next.event,'error');
+      else{
+        assert.equal(next.event,'tool_request');
+        const r=receipt(next);
+        if(mode==='malformed'){
+          const plant={species:'lemon',health:100,care:8,careGoal:8,source:'saved_state'};
+          const water={task:'water',goal:1,completed:1};
+          const bad=tasks?[
+            {status:'empty',data:{tasks:[water]}},{status:'ok',data:{tasks:[]}},
+            ...[[water,{...water,goal:2}],[{...water,completed:2}],[{...water,goal:0}],[{...water,task:'invented'}]]
+              .map(items=>({status:'ok',data:{tasks:items}}))
+          ]:[{status:'empty',data:{plant}},
+            ...[{species:'invented'},{health:101},{health:-1},{care:9},{care:-1},{careGoal:9},{source:'generated'},{roleId:'b'}]
+              .map(fields=>({status:'ok',data:{...plant,...fields}}))];
+          for(const value of bad){
+            r.result.value=value;
+            const rejected=await request(bridge+'/results',r);
+            assert.equal(rejected.status,400);
+            assert.match(await rejected.text(),/invalid_tool_result_schema/);
+            assert.equal(outbound.length,1);
+          }
+          assert.equal((await request(bridge+'/results',{...r,toolCallId:'wrong'})).status,409);
+        }
+        if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission});
+        if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+        if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+        r.result.value={status:'empty',data:tasks?{tasks:[]}:{plant:null}};
+        if(mode==='malformed'){
+          assert.equal((await request(bridge+'/results',r)).status,200);
+          assert.equal((await flow.next()).value.event,'done');
+          assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',r.result.value]]);
+          assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+        }else{
+          assert.ok([403,409,410].includes((await request(bridge+'/results',r)).status));
+          assert.equal((await flow.next()).value.event,'error');
+        }
+      }
+      assert.equal(outbound.length,mode==='denied'?0:mode==='malformed'?2:1);
+      await flow.return();
+    });
+  }
+}
