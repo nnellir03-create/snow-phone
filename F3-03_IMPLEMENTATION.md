@@ -57,3 +57,44 @@ Windows，Node 24.13.0，npm 11.20.0（固定 Node 启动 npm-cli.js），Chromi
 停止隔离宿主接收新任务，排空或取消在途工作，逐项核对未知效果，不自动重试。移除 syntheticToolSecurity 恢复旧行为，若需完整回退，在独立目录从 refs/checkpoints/f3-03 恢复源码与原锁。无需回滚存档。旧连接和回执在重启后无效，内存占位不能保证跨进程准确一次执行。对无持久凭证的写操作不得据此开放正式使用。
 
 07 请独立复核挑战范围、并发占位、撤权窗口、论坛提交、状态未知时的恢复边界及脱敏。当前本地 main 仍为 F2-07 6df0e0f，未操作 F2-08 长测与 G2。F2-08 合入后须对照共享代码、模型客户端、记忆服务、预算保护及启动关停入口，再跑专项、完整门禁和隔离记忆回归。未经批准不合并、不推送、不部署、不进入 F3-04。
+
+## 07 退回后的 P2 修订与复验交接
+
+本节更新前文的两项验收边界。原实现 b331e72，修订起点 e852e1bb8f29cd277fd95f0a28cd3cd6690e97a0，修订候选 **369e61b99701afde2e6a4aff9eb8976bca40666b**，本报告追加内容单独提交。用 git diff e852e1b 369e61b 复核，5 个文件 +240/−7，只有三处生产文件的回执校验与两个测试文件。07 审查报告 SHA256 核对为 BEF70A65DAEB3DA7C9D69B83839AD91C8CD09F0FA18B866C9614C93382947BC9。原探针复制后比对哈希一致，使用本地副本指向本工作树的编译输出，未改 07 证据。
+
+### P2-01 回执语义
+
+- server/src/core/app-tool-policy.ts 对 get_garden_tasks 要求 empty 与空数组等价。get_upcoming_events 按日期计算半开区间，默认 7 天，保留原数量限制。用 ISO 日期的 UTC 日序避免夏令时天长变化，乱序、跨月、跨年和闰日均按日历日计。
+- server/src/core/private-chat.ts 仅传递已通过原时间样本校验和偏差检查的 UTC 偏移。server/src/core/browser-tool-bridge.ts 在严格模式派发时用服务端时钟和该偏移固定本地日期，不从回执取日期锚点。该偏移来自客户端，不能独立证明设备时区。时间上下文缺失或过期时，只能验证整组日期是否可能同时落入所请求天数，无法证明单条事件属于真实的今天。跨午夜按派发日校验，越界宁可拒绝。
+- 错误回执返回 400 invalid_tool_result_schema，保持原操作待处理且模型请求数仍为 1。期限内正确回执可消费一次，续轮只见正确内容，重复提交返回 409 或连接关闭后的 410。断言见 server/tests/app-tool-guard.test.mjs 和 server/tests/browser-tool-bridge.test.mjs 中 F303 P2 用例。
+
+### P2-02 原页面持久化副作用
+
+仅增加测试，未改写入实现。三个测试各使用独立 Chromium 上下文、同源两页、独立页绑定和同一合成角色。测试驱动 Fastify 私聊与严格工具桥，向隔离原页面暴露原 appToolHandlers 和存档读取函数，控制回执何时提交。确认回调、权限环境和模型为合成夹具，不替换原业务处理器或存档实现。模拟丢回执的方式为先等待页面写入成功，不上传该回执，然后取消连接。
+
+|用例|首个 turn 写入后，在另一页复核|相同 turn 换页换 attempt 重试|新 turn 再确认|
+|---|---|---|---|
+|共读|IndexedDB discussion 一条，锚点 7|原记录不变|两条批注，核对答案及各自 char-bubble 操作 ID|
+|音乐|共享歌单一首 song-one|曲目及顺序不变|追加 song-two，核对实际曲序|
+|论坛|角色 a 一条 post-one，保留帖子 ID|原文及原 ID 不变|追加 post-two，两个不同帖子 ID|
+
+每类还验证拒绝及确认中撤权前后存档相同。丢回执记录为 unknown，重试明确返回 tool_duplicate_write，不再询问确认。批准新 turn 才有第二次写入。这里覆盖同一宿主跨页与换尝试，未扩大到跨进程持久去重。
+
+### 本地证据
+
+日志目录 local-evidence/F303/p2/，不随 Git 提交。固定 Node 24.13.0、npm 11.20.0、原双锁安装环境及 Chromium 1208，OB 3.6.14 使用独立临时根。首轮异常保留，未放宽既有断言和超时。
+
+|步骤|退出码|结果与日志|
+|---|---:|---|
+|修前 node --test server/tests/probe07.mjs（探针副本）|1|0/2，两项均错误返回编排器，before.log|
+|修前新增边界测试|1|0/6，boundaries-before.log|
+|修后首次复跑原探针及边界|各 0|2/2、6/6，after.log、boundaries-after.log|
+|首次浏览器专项|1|2/5，browser1.log。夹具只批准 approve，导致 lost 在首次写入前即被拒，未复现真实重复写入|
+|修正夹具后浏览器专项|0|5/5，browser2.log。lost 和 retry 均允许确认，明确断言重试不触发再次确认|
+|npm --prefix server run build、原探针|各 0|构建成功、2/2，build.log、probe07.log|
+|node --test --test-name-pattern="F303 P2" 运行上述两个测试文件|0|11/11，focused.log|
+|前文六文件关联回归|0|123/123，related.log|
+|npm run test:all|0|385/385，基础 7、服务端 367、存储浏览器 6、服务端浏览器 5，静态检查通过，零跳过，all.log|
+|npm run test:memory|0|45/45，零跳过，memory.log|
+
+同一修订候选的串行退出码见 exits.txt。专项与关联测试包含在完整门禁内，不叠加计数。保持严格模式及 SDK 默认关闭，F2-08 合入后仍须重新核对兼容性。只交 07 独立复验，未合并、推送、部署或进入 F3-04。
