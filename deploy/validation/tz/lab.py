@@ -7,7 +7,9 @@ def docker(*cmd,stdin=None,ok=True):
  if ok and r.returncode:
   print('exit',r.returncode,cmd[0],r.stdout[-1700:],r.stderr[-700:]);raise RuntimeError(cmd[0])
  return r.stdout.strip()
-image='snowphone@'+json.loads(Path('meta.json').read_text())['containerimage.digest']
+image='snowphone@'+json.loads((root.parent/'meta.json').read_text())['containerimage.digest']
+if image!='snowphone@sha256:5fa90e99166ce14bef866d43915d86e74bbc9234d28c29ee4c900922c6d5d930':
+ raise SystemExit('Unexpected R3 image digest')
 assert docker('inspect','-f','{{.Id}}',image)==image.split('@')[1]
 lab='r3-'+secrets.token_hex(6)
 proof=lab+'-proof';data=lab+'-data';pub=lab+'-pub'
