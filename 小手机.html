@@ -4174,7 +4174,16 @@ let appFeatureCapabilities;
 function readAppFeatureCapabilities(){
   appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
     signal:AbortSignal.timeout(2000),autoConnect:false
-  }).catch(()=>({}));
+  }).then(value=>{
+    if(!['localActions','chatContext','readingForum'].every(key=>typeof value?.[key]==='boolean')||
+      (value.musicListRole!==undefined&&(typeof value.musicListRole!=='string'||!value.musicListRole.trim())))
+      throw Error('invalid_app_capabilities');
+    return value;
+  }).catch(()=>{
+    // A restored grant does not establish the host mode. Retry only on a later request.
+    appFeatureCapabilities=undefined;
+    return {};
+  });
   return appFeatureCapabilities;
 }
 function appToolRequest(path,method,body){
@@ -4681,7 +4690,7 @@ async function replyToPrivateMessage(message, replaced){
     const media=[state.settings.charAutoVoice===true&&'voice',state.settings.charAutoImage===true&&'image'].filter(Boolean);
     const {thought,perspective,wish}=char.chatInsights||{};
     const [capabilities]=await Promise.all([readAppFeatureCapabilities(),restoreAppToolBinding(id)]);
-    const musicListOnly=capabilities.musicListRole===id;
+    const musicListOnly=capabilities.localActions!==true||capabilities.musicListRole===id;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',

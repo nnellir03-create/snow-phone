@@ -1713,15 +1713,17 @@ for(const garden of ['get_garden_status','get_garden_tasks']){
 
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-  for(const mode of ['legacy','sdk','other-role','empty']){
+  for(const mode of ['legacy','sdk','other-role','empty','caps-failure','caps-timeout','caps-invalid','caps-recover']){
     test('B2a browser '+protocol+' '+mode,async t=>{
-      const pilot=mode!=='legacy',role=pilot?musicListHost.role:'a';
+      const fault=mode.startsWith('caps-'),recover=mode==='caps-recover';
+      const pilot=mode!=='legacy'&&!recover,role=pilot?musicListHost.role:'a';
+      let queries=0,restored=false,held;
       const audit=[],received=[],batches=[[musicListCall]];
       const provider=createHttpServer(async(req,res)=>{
         let raw='';
         for await(const chunk of req)raw+=chunk;
         received.push(JSON.parse(raw));
-        const response=responses(protocol,received.length-1,batches);
+        const response=responses(protocol,recover?(received.length-1)%2:received.length-1,batches);
         res.writeHead(200,{'content-type':'text/event-stream'});
         res.end(await response.text());
       }).listen(0,'127.0.0.1');
@@ -1739,6 +1741,10 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         // Block the page's static fonts separately from model and music traffic.
         if((url.origin==='https://fonts.googleapis.com'&&url.pathname==='/css2')||
           (url.origin==='https://fonts.gstatic.com'&&url.pathname==='/l/font'))return route.abort();
+        if(recover&&restored&&url.pathname==='/api/music/comments'){
+          extra.push(url.pathname);
+          return route.fulfill({json:{comments:[{text:'Synthetic comment'}]}});
+        }
         if(url.origin!==address||url.pathname.startsWith('/api/music/')||url.pathname.startsWith(root+'/language/')){
           extra.push(url.pathname);
           return route.abort();
@@ -1760,7 +1766,9 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
             snapshot(){return {musicIndex,musicInviteRole,musicRequest,paused:musicAudio.paused,queue:musicTracks(),
               playlists:state.sharedMusicPlaylists};}
           };\n`;
-          return route.fulfill({response,body:html.replace(marker,expose+marker)});
+          const submit='const result=handlers?.size?await client.privateChatWithTools';
+          const instrumented=fault?html.replace(submit,'globalThis.observedHandlers=handlers;'+submit):html;
+          return route.fulfill({response,body:instrumented.replace(marker,expose+marker)});
         }
         return route.continue();
       });
@@ -1774,9 +1782,11 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       seed.events=[{id:'preview',role,title:'PRIVATE_CALENDAR',date:fixtureDate(0),time:''},
         {id:'other',role:'b',title:'PRIVATE_OTHER_CALENDAR',date:fixtureDate(0),time:''}];
       seed.sharedMusicPlaylists={[role]:{title:'PRIVATE_NAME',tracks:playlist},b:{title:'OTHER',tracks:[{title:'OTHER_SONG'}]}};
-      seed.settings.behavior7=pilot;
+      seed.settings.behavior7=pilot||recover;
       seed.settings.reversePeek={mode:'all'};
-      await ctx.addInitScript(value=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value)),seed);
+      await ctx.addInitScript(value=>{
+        if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
+      },seed);
       const page=await ctx.newPage();
       await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
       await page.evaluate(async({bootstrap,role})=>{
@@ -1787,6 +1797,18 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       await control.evaluate(el=>{el.closest('details').open=true;});
       await control.click();
       await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="music.control"]').checked);
+      if(fault){
+        await page.route('**/app-tools/capabilities',route=>{
+          queries++;
+          if(restored)return route.continue();
+          if(mode==='caps-timeout'){held=route;return;}
+          if(mode==='caps-invalid')return route.fulfill({json:{localActions:true}});
+          return route.abort();
+        });
+        await page.reload({waitUntil:'domcontentloaded'});
+        await page.evaluate(role=>globalThis.go('profile',role),role);
+        await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="music.control"]').checked,{},{timeout:4000});
+      }
       await page.evaluate(({role,partner,queue})=>{
         globalThis.go('chat',role);
         globalThis.musicListFixture.setup(partner,queue);
@@ -1811,7 +1833,38 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       const expected=mode==='other-role'?{status:'unavailable'}:{status:'ok',queue:summary(queue),playlist:summary(playlist)};
       assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',expected]]);
       t.diagnostic('tools bytes '+received.reduce((n,b)=>n+(b.tools?Buffer.byteLength(JSON.stringify(b.tools)):0),0));
-      if(!pilot)assert.ok(submissions[0].input.app.phonePreview);
+      if(!pilot&&!fault)assert.ok(submissions[0].input.app.phonePreview);
+      if(fault){
+        if(held)await held.abort().catch(()=>{});
+        assert.equal(queries,1);
+        assert.deepEqual(extra,[]);
+        assert.doesNotMatch(JSON.stringify([submissions,received]),/phonePreview|readingPosition|musicComments|PRIVATE_CALENDAR/);
+        const blocked=await page.evaluate(async()=>{
+          const handlers=globalThis.observedHandlers;
+          if(handlers?.size!==1||!handlers.has('manage_shared_music'))return false;
+          try{
+            await handlers.get('manage_shared_music')({action:'create',title:'Blocked'},new AbortController().signal,{});
+            return false;
+          }catch(error){return error.message==='tool_permission_denied';}
+        });
+        assert.equal(blocked,true);
+        assert.deepEqual(await snapshot(),before);
+        if(recover){
+          restored=true;
+          await page.locator('#chatForm textarea[name=message]').fill('再看一次列表');
+          await page.locator('#chatForm button[type=submit]').click();
+          await page.waitForFunction(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages
+            .filter(m=>m.text==='完成').length===2,{},{timeout:8500});
+          assert.equal(queries,2);
+          assert.deepEqual(extra,['/api/music/comments']);
+          assert.equal(submissions.length,2);
+          assert.ok(submissions[1].input.app.phonePreview);
+          assert.match(submissions[1].input.app.musicComments,/Synthetic comment/);
+          assert.equal(received.length,4);
+          assert.equal(receipts.length,2);
+          assert.deepEqual(await snapshot(),before);
+        }
+      }
       if(pilot){
         assert.deepEqual(extra,[]);
         const tools=received[0].tools;
