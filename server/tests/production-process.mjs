@@ -9,7 +9,7 @@ import {productionHost,productionRequested,providerTransport} from '../dist/core
 import {evidence} from '../dist/core/isolated-host.js';
 import {openAuthority} from '../dist/business/authority.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {writeFileSync,mkdirSync,existsSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -39,10 +39,12 @@ export async function fixture(t,now=stamp,install=false){
   const policy=install?g.preview(p):g.read().p;
   const control=join(root,'approval'),state=join(root,'proof'),socket=join(root,'p.sock');
   for(const d of [control,state])mkdirSync(d,{mode:0o700});
-  const paths={control,state,socket};
+  const journal=join(root,'fixture-journal');mkdirSync(journal,{mode:0o700});
+  const paths={control,state,socket,journal};
   const approval=join(control,'approval.json'),seal=join(state,'clean.json');
   const grant={id:randomUUID(),policy,desktop:'a',configId:snapshot.id,offline:['a'],revision:1,pages:0,observed:now,until:now+6000};
   writeFileSync(approval,JSON.stringify(grant),{mode:0o400});
+  checkpoint(journal,approval);
   writeFileSync(seal,JSON.stringify({id:grant.id,drained:true,install,floor:0,evidence:evidence(g)}),{mode:0o600});
   const key=join(root,'k'),cert=join(root,'cert');
   execFileSync('openssl',['req','-x509','-nodes','-newkey','rsa:2048','-days','1','-subj','/CN=provider.example',
@@ -128,6 +130,7 @@ test('stale observations stop dispatch, explicit renewal and subsequent withdraw
     a.advance(1);
     unlinkSync(a.approval);
     writeFileSync(a.approval,JSON.stringify({...a.grant,offline,revision,pages,observed:a.clock(),until:a.clock()+6000}),{mode:0o400});
+    checkpoint(a.paths.journal,a.approval);
   };
   assert.ok(g.grant('a','memory'));
   a.advance(6000);
@@ -161,6 +164,7 @@ test('idle wake and automatic F1 extraction share one capped ledger, revoked rol
     a.advance(61000);
     unlinkSync(a.approval);
     writeFileSync(a.approval,JSON.stringify({...a.grant,revision:2,observed:a.clock(),until:a.clock()+6000}),{mode:0o400});
+    checkpoint(a.paths.journal,a.approval);
     await wake.tick();await wake.tick();
     assert.equal(g.db.prepare("SELECT count(*) n FROM wake_runs WHERE state='saved' AND role='a'").get().n,1);
     const {MemoryExtractor}=await import('../dist/memory/jobs.js');
@@ -230,10 +234,20 @@ test('activity during TLS handshake prevents the first HTTP byte',async t=>{
   assert.equal(g.db.prepare("SELECT charged FROM managed_calls WHERE state='unknown'").get().charged,17);
   h.stop();h.close();
 });
+function checkpoint(journal,file){
+  const value=JSON.parse(readFileSync(file));
+  const {observed,until,revision}=value;
+  const raw=JSON.stringify({...value,serial:observed});
+  unlinkSync(file);
+  writeFileSync(file,raw,{mode:0o400});
+  writeFileSync(join(journal,'tip.json'),JSON.stringify({grant:createHash('sha256').update(raw).digest('hex'),
+    observed,until,revision,serial:observed}),{mode:0o600});
+}
 function publish(a,changes){
   a.advance(1);
   unlinkSync(a.approval);
   writeFileSync(a.approval,JSON.stringify({...a.grant,observed:a.clock(),until:a.clock()+6000,...changes}),{mode:0o400});
+    checkpoint(a.paths.journal,a.approval);
 }
 test('clean restart never reopens withdrawn consent, expired observation fails closed',async t=>{
   const a=await fixture(t),h=a.open(),g=h.options.managed;
@@ -285,7 +299,7 @@ test('production process on private socket, automatic polling, SIGTERM and secon
   const home=join(a.root,'.local/share/snow-phone/config');
   mkdirSync(home,{recursive:true});
   copyFileSync(a.file,join(home,'language-model.sqlite3'));
-  for(const dir of ['sp-edge','secrets','sp-out','sp-consent','sp-seal'])mkdirSync('/run/'+dir,{mode:0o700});
+  for(const dir of ['sp-edge','secrets','sp-out','sp-consent','sp-seal','sp-journal'])mkdirSync('/run/'+dir,{mode:0o700});
   const edge='c'.repeat(64);
   writeFileSync('/run/secrets/sp-edge',edge,{mode:0o400});
   writeFileSync('/run/sp-seal/clean.json',readFileSync(a.seal),{mode:0o600});
@@ -310,6 +324,7 @@ test('production process on private socket, automatic polling, SIGTERM and secon
     if(cycle)unlinkSync('/run/sp-consent/approval.json');
     const observed=Date.now();
     writeFileSync('/run/sp-consent/approval.json',JSON.stringify({...a.grant,pages:cycle===0?1:0,revision:Math.max(1,cycle),observed,until:observed+6000}),{mode:0o400});
+    checkpoint('/run/sp-journal','/run/sp-consent/approval.json');
     const child=spawn(process.execPath,['server/dist/core/index.js'],{stdio:'inherit',env:{
       ...env,HOME:a.root,PATH:process.env.PATH,NODE_EXTRA_CA_CERTS:a.cert,
       SNOW_PHONE_BUSINESS_ROOT:a.live,SNOW_PHONE_MEMORY_ROOT:join(a.root,'vault'),

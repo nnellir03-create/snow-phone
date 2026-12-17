@@ -9,7 +9,8 @@ import json
 
 root = Path(__file__).resolve().parents[1]
 image = 'snowphone:ce2aa65-g206'
-dev = 'snowphone-g204:final'
+# Offline regression image only. See validation/Dockerfile.gates.
+dev = 'snowphone-g209r3:isolated-241'
 caddy = 'caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0'
 tls = 'openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=edge.test -addext subjectAltName=DNS:edge.test -keyout /tmp/key -out /tmp/cert 2>/dev/null; '
 f2 = 'node --test server/tests/background.test.mjs server/tests/background-lifecycle.test.mjs server/tests/character-daily.test.mjs server/tests/character-wake.test.mjs server/tests/wake-budget.test.mjs'
