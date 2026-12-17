@@ -1,4 +1,4 @@
-import {writeTool} from './local-write.ts';
+import {playback,writeTool} from './local-write.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
@@ -6,7 +6,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction,localWriteInstruction} from '../prompts.ts';
+import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,noteReadInstruction,localWriteInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -284,7 +284,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(localAction?localWriteInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(localAction?localWriteInstruction+(playback(localAction)?' '+simulatedPlayerInstruction:''):notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);

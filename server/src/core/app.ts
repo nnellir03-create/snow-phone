@@ -4,7 +4,7 @@ import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './back
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
-import {localActions,type LocalWrite} from './local-write.ts';
+import {TrialPlayer,playback,localActions,type LocalWrite} from './local-write.ts';
 import {CalendarTrialRepository} from './app-tool-executor.ts';
 import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
 import {registerAppToolPolicy,forumReads,type ForumRead,phoneApps,type PhonePilot} from './app-tool-policy.ts';
@@ -61,6 +61,7 @@ export function createCore({syntheticLocalWrite,syntheticServerCalendar,syntheti
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
   if(syntheticLocalWrite!==undefined&&(!syntheticLocalWrite||!localActions.includes(syntheticLocalWrite.action)||
+    playback(syntheticLocalWrite.action)!==(syntheticLocalWrite.player instanceof TrialPlayer)||syntheticSocial||
     typeof syntheticLocalWrite.read!=='function'||typeof syntheticToolSecurity?.version!=='function'||
     typeof syntheticToolSecurity.confirm!=='function'||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot||
     syntheticNoteRead||syntheticMusicListPilot||syntheticPhoneRead||syntheticForumRead||businessProfiles||memoryConfig))

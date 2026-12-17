@@ -7,13 +7,20 @@ import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 const role='synthetic-f3-write';
 const tracks=['First','Second','Third'].map((title,i)=>({id:'track-'+i,title,artist:'PRIVATE_ARTIST'}));
+import {TrialPlayer,playback} from '../dist/core/local-write.js';
+const forum=action=>['like','follow','configure_feed'].includes(action);
+const batch=action=>forum(action)||playback(action)?'F304D2':'F304D1';
+const posts=[{id:'post',author:'author',text:'PRIVATE_FORUM'}];
 const actions={
+  next:{action:'next'},previous:{action:'previous'},
+  like:{action:'like',postId:'post',enabled:true},follow:{action:'follow',authorId:'author',enabled:true},
+  configure_feed:{action:'configure_feed',posts:1,comments:2,countries:['CN']},
   bubble:{text:'合成共读气泡'},
   create:{action:'create',title:'New playlist'},
   add:{action:'add',queueIndex:1},
   replace:{action:'replace',queueIndex:2,playlistIndex:0}
 };
-const options=action=>action==='bubble'?['leave_reading_bubble','book.annotate']:['manage_shared_music','music.control'];
+const options=action=>forum(action)?['use_x_forum','forum.use']:action==='bubble'?['leave_reading_bubble','book.annotate']:['manage_shared_music','music.control'];
 const decide=c=>({approved:true,id:c.id,digest:c.digest});
 const exposure=`
 globalThis.writeProbe={
@@ -38,12 +45,110 @@ globalThis.writeProbe={
 `;
 
 export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,responses,providerResults,events,receipt}){
+  for(const args of [{action:'like',postId:'other',enabled:true},{action:'follow',authorId:'char:b',enabled:true},
+    {action:'configure_feed',posts:1,comments:1,countries:['XX']}]){
+    test('F304D2 isolated target '+args.action,async t=>{
+      const host=await setup(t,args.action);
+      const before=await host.read();
+      host.state.args=args;
+      const flow=events(await host.request('/private-chat',host.body));
+      assert.equal((await flow.next()).value.event,'start');
+      assert.equal((await flow.next()).value.event,'error');
+      await flow.return();
+      assert.deepEqual(await host.read(),before);
+      assert.equal(host.received.length,1);
+      assert.equal(host.confirmations.length,0);
+    });
+  }
+  for(const action of ['next','previous']){
+    for(const mode of ['lost','deny','scope','role','revoke','cancel','cut','timeout','overflow','expired','version','wrong','token']){
+      test('F304D2 player '+action+' '+mode,async t=>{
+        const player=new TrialPlayer(action==='previous'),pending=Promise.withResolvers();
+        const initial=player.snapshot(),audit=[];
+        const permission='music.control',protocol='openai-compatible';
+        const batches=[[{name:'manage_shared_music',args:{action:mode==='wrong'?'list':action}}]];
+        let version='a',confirmed=0,lose=mode==='lost';
+        const limits=mode==='token'?{tokens:1}:mode==='timeout'?{stepMs:150}:
+          mode==='overflow'?{queue:0}:mode==='expired'?{queue:1,waitMs:80}:{};
+        const {request,json,body,outbound,reference}=await fixture(t,protocol,{
+          production:true,role:mode==='role'?'b':role,permission:mode==='scope'?'calendar.read':permission,batches,limits,
+          localWrite:{action,player,read:async()=>assert.fail('Unexpected browser read')},
+          strict:{version:()=>version,audit:r=>audit.push(r),confirm:async(c,signal)=>{
+            confirmed++;
+            if(mode==='version')version='b';
+            if(['revoke','cancel','cut','timeout','overflow','expired'].includes(mode)){
+              pending.resolve();
+              await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+            }
+            return {...decide(c),approved:mode!=='deny'};
+          }},
+          respond:data=>{
+            if(!data.tools&&lose){lose=false;throw Error('Response lost after simulated movement');}
+            return responses(protocol,data.tools?0:1,batches);
+          }
+        });
+        const response=await request('/private-chat',body);
+        if(mode==='scope'||mode==='role'){
+          assert.equal(response.status,403);
+          assert.equal(outbound.length,0);
+          assert.deepEqual(player.snapshot(),initial);
+          return;
+        }
+        const flow=events(response);
+        assert.equal((await flow.next()).value.event,'start');
+        if(['revoke','cancel','cut','overflow','expired'].includes(mode)){
+          await pending.promise;
+          if(mode==='overflow'||mode==='expired'){
+            const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:role});
+            const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission});
+            const grant=await json('/app-tools/permissions',{challengeId},'PUT');
+            const connection=await json(bridge+'/connections',grant.reference);
+            const blocked=await request('/private-chat',{...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connection.connectionId});
+            assert.equal(blocked.status,429);
+            assert.equal((await blocked.json()).error.code,mode==='overflow'?'agent_queue_full':'agent_queue_expired');
+          }
+          if(mode==='revoke')await json('/app-tools/permissions/revoke',{reference,permission});
+          else if(mode==='cut')await flow.return();
+          else await json(bridge+'/cancel',{connectionId:body.toolConnectionId});
+        }
+        if(mode!=='cut')assert.equal((await flow.next()).value.event,'error');
+        await flow.return();
+        if(mode==='lost'){
+          const moved=player.snapshot();
+          assert.equal(moved.revision,1);
+          assert.equal(moved.index,action==='next'?1:2);
+          assert.equal(moved.playing,initial.playing);
+          assert.equal(outbound.length,2);
+          const ref=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:role});
+          const {challengeId}=await json('/app-tools/permissions/challenges',{reference:ref,permission});
+          const other=(await json('/app-tools/permissions',{challengeId},'PUT')).reference;
+          for(const retry of [true,false]){
+            const {connectionId}=await json(bridge+'/connections',other);
+            const result=events(await request('/private-chat',{...body,toolConnectionId:connectionId,
+              attemptId:randomUUID(),turnId:retry?body.turnId:randomUUID()}));
+            assert.equal((await result.next()).value.event,'start');
+            assert.equal((await result.next()).value.event,retry?'error':'done');
+            await result.return();
+            assert.equal(confirmed,retry?1:2);
+            assert.equal(player.snapshot().revision,retry?1:2);
+            if(retry)assert.deepEqual(player.snapshot(),moved);
+          }
+          assert.equal(outbound.length,5);
+        }else{
+          assert.deepEqual(player.snapshot(),initial);
+          assert.equal(audit.some(row=>row.phase==='dispatched'),false);
+          assert.equal(outbound.length,mode==='token'?0:1);
+        }
+      });
+    }
+  }
   async function setup(t,action,protocol='openai-compatible'){
     const [name,permission]=options(action);
     const extra=[],audit=[],received=[],confirmations=[],receipts=[],submissions=[];
     let page;
     const state={args:actions[action],mode:'ok',version:'1'};
-    const read=()=>page.evaluate(([role,action])=>globalThis.writeProbe.snapshot(role,action),[role,action]);
+    const player=playback(action)?new TrialPlayer(action==='next'):undefined;
+    const read=()=>player?player.snapshot():page.evaluate(([role,action])=>globalThis.writeProbe.snapshot(role,action),[role,action]);
     const provider=createServer(async(req,res)=>{
       let raw='';
       for await(const part of req)raw+=part;
@@ -55,7 +160,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     await once(provider,'listening');
     t.after(()=>{provider.closeAllConnections();provider.close();});
     const host=await fixture(t,protocol,{production:true,role,permission,batches:[],
-      localWrite:{action,read},
+      localWrite:{action,read,player},
       strict:{audit:row=>audit.push(row),version:()=>state.version,confirm:async(c,signal)=>{
         confirmations.push(c);
         assert.equal(c.role,role);
@@ -74,6 +179,8 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     const ctx=await browser.newContext();
     const seed=structuredClone(fixtureSeed);
     seed.roles[0].id=role;
+    if(forum(action))seed.forum={posts:[...posts,{id:'other',author:'char:b',text:'PRIVATE_OTHER'}],
+      likes:{post:1},following:['author'],reposts:{},charActors:{'char:b':{likes:{other:1}}}};
     seed.settings.reversePeek={mode:'all'};
     seed.sharedMusicPlaylists={b:{title:'PRIVATE_OTHER',tracks:[]}};
     if(action!=='create')seed.sharedMusicPlaylists[role]={title:'Shared',tracks:[tracks[0]]};
@@ -99,6 +206,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     });
     const load=async(seed=false)=>{
       page=await ctx.newPage();
+      page.on('pageerror',error=>t.diagnostic(error.message));
       await page.goto(host.address+'/snow-phone',{waitUntil:'domcontentloaded'});
       await page.waitForFunction(()=>globalThis.writeProbe.ready());
       await page.evaluate(value=>globalThis.writeProbe.setup(value),{role,tracks,seed});
@@ -109,7 +217,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
   }
   for(const action of Object.keys(actions)){
     for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-      test('F304D1 browser '+protocol+' '+action,async t=>{
+      test(batch(action)+' browser '+protocol+' '+action,async t=>{
         const {page,read,received,confirmations,audit,receipts,submissions,name,permission,extra}=await setup(t,action,protocol);
         await page.evaluate(async({bootstrap,role})=>{
           await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
@@ -131,21 +239,29 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         t.diagnostic('visible ms '+Math.round(performance.now()-start));
         assert.equal(received.length,2,JSON.stringify({audit,receipts,extra}));
         assert.equal(confirmations.length,1);
-        assert.equal(receipts.length,1);
+        assert.equal(receipts.length,playback(action)?0:1);
         assert.equal(submissions.length,1);
-        assert.equal(receipts[0].result.value.status,'ok');
+        if(!playback(action))assert.equal(receipts[0].result.value.status,'ok');
         assert.equal(received[0].tools.length,1);
         const def=received[0].tools[0],wire=def.function??def.functionDeclarations?.[0]??def;
         assert.equal(wire.name,name);
         if(action!=='bubble')assert.equal((wire.parameters??wire.parametersJsonSchema??wire.input_schema).properties.action.const,action);
         assert.equal(received[1].tools,undefined);
-        assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',receipts[0].result.value]]);
+        assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',playback(action)?
+          {status:'ok',title:action==='next'?'Second':'Third',playing:action==='next'}:receipts[0].result.value]]);
         for(const phase of ['confirmed','dispatched','accepted','completed'])assert.equal(audit.filter(r=>r.phase===phase).length,1);
         assert.doesNotMatch(JSON.stringify([received,submissions,receipts,audit]),/PRIVATE_|targetDigest|writeDigest|phonePreview|musicComments|readingPosition/);
         assert.deepEqual(extra,[]);
         const after=await read();
         assert.notDeepEqual(after,before);
-        if(action==='bubble')assert.deepEqual(after.discussion,[{anchor:17,answer:actions.bubble.text,
+        if(playback(action))assert.deepEqual(after,{role,index:action==='next'?1:2,revision:1,
+          title:action==='next'?'Second':'Third',playing:action==='next'});
+        else if(forum(action)){
+          assert.equal(after.operations.length,1);
+          assert.deepEqual(after.likes,action==='like'?['post']:[]);
+          assert.deepEqual(after.following,action==='follow'?['author']:[]);
+          assert.deepEqual(after.preferences,action==='configure_feed'?{posts:1,comments:2,countries:['CN']}:null);
+        }else if(action==='bubble')assert.deepEqual(after.discussion,[{anchor:17,answer:actions.bubble.text,
           operation:'char-bubble:'+submissions[0].turnId}]);
         else assert.deepEqual(after.playlist,{title:action==='create'?'New playlist':'Shared',
           tracks:action==='create'?[]:action==='add'?tracks.slice(0,2):[tracks[2]]});
@@ -153,13 +269,19 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
         assert.equal(saved.messages.filter(m=>m.text==='完成').length,1);
         assert.deepEqual(saved.sharedMusicPlaylists.b,{title:'PRIVATE_OTHER',tracks:[]});
+        if(forum(action)){
+          assert.deepEqual(saved.forum.charActors['char:b'],{likes:{other:1}});
+          assert.deepEqual(saved.forum.likes,{post:1});
+          assert.deepEqual(saved.forum.following,['author']);
+        }
         t.diagnostic('tools bytes '+Buffer.byteLength(JSON.stringify(received[0].tools)));
       });
     }
   }
 
   for(const action of Object.keys(actions)){
-    test('F304D1 cross-page proof and no replay '+action,async t=>{
+    if(playback(action))continue;
+    test(batch(action)+' cross-page proof and no replay '+action,async t=>{
       const host=await setup(t,action);
       const {json,request,state,read,load,permission,body,confirmations,audit,received}=host;
       const initial=await read();
@@ -184,7 +306,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
           assert.equal(next.event,'tool_request',JSON.stringify(next));
           const r=receipt(next);
           if(mode==='forged'){
-            r.result.value=action==='bubble'?{status:'ok',title:'Reading'}:
+            r.result.value=forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
               {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
           }else if(mode==='drift'){
             const changed=structuredClone(next.data);
@@ -224,7 +346,8 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       await attempt(other,turn,'retry',second);
       assert.equal(confirmations.length,prior);
       assert.deepEqual(await read(),applied);
-      if(action==='create'){
+      if(forum(action))state.args=action==='configure_feed'?{...actions[action],posts:2}:{...actions[action],enabled:false};
+      else if(action==='create'){
         // A user removes the synthetic playlist before creating a different one.
         await second.evaluate(role=>{
           const key='xiaoshouji-demo-v1',data=JSON.parse(localStorage.getItem(key));
@@ -238,7 +361,12 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       await attempt(other,randomUUID(),'ok',action==='create'?await load():second);
       assert.equal(confirmations.length,prior+1);
       const final=await read();
-      if(action==='bubble'){
+      if(forum(action)){
+        assert.equal(final.operations.length,2);
+        assert.deepEqual(final.likes,[]);
+        assert.deepEqual(final.following,[]);
+        if(action==='configure_feed')assert.equal(final.preferences.posts,2);
+      }else if(action==='bubble'){
         assert.deepEqual(final.discussion.map(item=>[item.anchor,item.answer]),[[17,actions.bubble.text],[17,'Second bubble']]);
         assert.equal(final.discussion[0].operation,'char-bubble:'+turn);
       }else assert.deepEqual(final.playlist,action==='create'?{title:'Different',tracks:[]}:
@@ -252,10 +380,11 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
   for(const action of Object.keys(actions)){
     for(const mode of ['scope','role','wrong','args','timeout','cancel','binding','revoke-after','overflow','expired',
       'token','version','bad-confirm','forged','tamper','in-flight','cut']){
-      test('F304D1 protected '+action+' '+mode,async t=>{
+      if(playback(action))continue;
+      test(batch(action)+' protected '+action+' '+mode,async t=>{
         const [name,permission]=options(action);
         const pending=Promise.withResolvers(),audit=[];
-        const before=action==='bubble'?{role,bookId:'book-a',title:'Reading',anchor:17,discussion:[]}:
+        const before=forum(action)?{role,posts,preferences:null,likes:[],following:[],operations:[]}:action==='bubble'?{role,bookId:'book-a',title:'Reading',anchor:17,discussion:[]}:
           {role,index:0,queue:tracks,playlist:action==='create'?null:{title:'Shared',tracks:[tracks[0]]}};
         let current=structuredClone(before),checks=0,confirmed=0;
         const args=mode==='args'?{...actions[action],approved:true}:actions[action];
@@ -297,7 +426,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
         }else{
           assert.equal(event.event,'tool_request');
           const r=receipt(event);
-          const result=action==='bubble'?{status:'ok',title:'Reading'}:
+          const result=forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
             {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
           r.result.value=result;
           if(mode==='overflow'||mode==='expired'){

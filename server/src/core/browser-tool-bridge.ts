@@ -1,4 +1,4 @@
-import {prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
+import {playback,prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
 import type {CalendarTrialRepository} from './app-tool-executor.ts';
 import {noteScope,type NotePilot} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
@@ -211,11 +211,12 @@ export class BrowserToolBridge {
             }
             operation.state='dispatched';
             audit('dispatched',call);
-            if(calendar){
+            if(calendar||(proof&&'move' in proof)){
               // This operation never leaves the server. No browser receipt may settle it.
               waitSignal.throwIfAborted();
               beforeRound();
-              const value=calendar.execute(operation.args);
+              if(Date.now()>=deadline)return fail(504,'tool_timed_out');
+              const value=calendar?calendar.execute(operation.args):proof&&'move' in proof?proof.move():fail(409,'tool_result_invalid');
               waitSignal.throwIfAborted();
               if(Date.now()>=deadline)return fail(504,'tool_timed_out');
               beforeRound();
@@ -300,7 +301,7 @@ export class BrowserToolBridge {
   }
 
   private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
-    if(this.calendar)return fail(409,'tool_result_invalid');
+    if(this.calendar||playback(this.localAction))return fail(409,'tool_result_invalid');
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
     if(!active||active.signal.aborted||active.stamp.turnId!==body.turnId||active.stamp.attemptId!==body.attemptId||

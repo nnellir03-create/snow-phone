@@ -4176,8 +4176,9 @@ function readAppFeatureCapabilities(){
     signal:AbortSignal.timeout(2000),autoConnect:false
   }).then(value=>{
     if(value?.localWrite!==undefined&&(!value.localWrite||value.localWrite.role!=='synthetic-f3-write'||
-      !['bubble','create','add','replace'].includes(value.localWrite.action)||
-      value.localWrite.tool!==(value.localWrite.action==='bubble'?'leave_reading_bubble':'manage_shared_music')||
+      !['bubble','create','add','replace','like','follow','configure_feed','next','previous'].includes(value.localWrite.action)||
+      value.localWrite.tool!==(value.localWrite.action==='bubble'?'leave_reading_bubble':
+        ['like','follow','configure_feed'].includes(value.localWrite.action)?'use_x_forum':'manage_shared_music')||
       value.serverCalendar||value.noteRole||value.phonePilot||value.forumPilot||value.musicListRole))throw Error('invalid_app_capabilities');
     if(value?.noteRole!==undefined&&(value.noteRole!=='synthetic-f3-notes'||value.phonePilot!==undefined||
       value.forumPilot!==undefined||value.musicListRole!==undefined))throw Error('invalid_app_capabilities');
@@ -4349,7 +4350,19 @@ const appToolReads=new Map([
     return {status:tasks.length?'ok':'empty',data:{tasks}};
   }]]
 ]);
+function forumWriteTarget(role){
+  const forum=legacyStore.readState().forum;
+  if(!forum||forum.posts.length>32||globalThis.SnowPhoneModelClient?.isolatedSocial||JSON.stringify(state.forum)!==JSON.stringify(forum))
+    throw Error('tool_state_conflict');
+  const actor=forum.charActors?.['char:'+role];
+  const posts=forum.posts.filter(p=>!p.parent&&!p.author.startsWith('char:')&&
+    forum.posts.filter(other=>other.id===p.id).length===1).map(({id,author,text})=>({id,author,text}));
+  return {role,posts,preferences:actor?.preferences??null,likes:Object.keys(actor?.likes||{}).sort(),
+    following:Object.keys(actor?.following||{}).sort(),operations:Object.keys(actor?.operations||{})};
+}
 async function localWriteSnapshot(role,action){
+  if(['like','follow','configure_feed'].includes(action))return forumWriteTarget(role);
+  if(['next','previous'].includes(action))throw Error('tool_permission_denied');
   if(action!=='bubble')return playlistTarget(role);
   const book=sharedBookForRole(role);
   if(!book||deletingBooks.has(book.id))throw Error('tool_state_conflict');
@@ -4380,6 +4393,10 @@ async function verifyLocalTarget(id,name,args,event){
   if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==event.writeDigest)
     throw Error('tool_state_conflict');
   return (progress,book)=>{
+    if(name==='use_x_forum'){
+      if(JSON.stringify(forumWriteTarget(id))!==target)throw Error('tool_state_conflict');
+      return;
+    }
     if(action==='bubble'&&sharedBookForRole(id)!==book)throw Error('tool_state_conflict');
     if(action!=='bubble'&&JSON.stringify(state.sharedMusicPlaylists?.[id])!==
       JSON.stringify(legacyStore.readState().sharedMusicPlaylists?.[id]))throw Error('tool_state_conflict');
