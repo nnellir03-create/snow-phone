@@ -133,6 +133,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
     const forumRead=forumPilot&&strict&&musicOwner&&body.toolConnectionId&&
       bridge?.boundRole(musicOwner,body.toolConnectionId)===forumPilot.role?forumPilot.action:undefined;
+    const serverCalendar=bridge?.serverCalendar;
     const notes=notePilot&&body.toolConnectionId?notePilot:undefined;
     // Discard stale or truncated structured previews from older pages that may contain notes.
     const preview=body.input.app?.phonePreview;
@@ -143,8 +144,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }catch{delete body.input.app!.phonePreview;}
     }
     const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
-    if((musicListOnly||forumRead||phonePilot||notePilot)&&body.input.app){
-      if(forumRead||phonePilot||notePilot)delete body.input.app.memeSearch;
+    if((musicListOnly||forumRead||phonePilot||notePilot||serverCalendar)&&body.input.app){
+      if(forumRead||phonePilot||notePilot||serverCalendar)delete body.input.app.memeSearch;
       delete body.input.app.musicComments;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
@@ -188,6 +189,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(captured===undefined)return fail(400,'invalid_time_context');
       if(Math.abs(now-captured)<=clockSkewLimit)timeBlock=timeContextPrompt(body.context.time);
     }
+    if(serverCalendar&&body.toolConnectionId&&(!timeBlock||
+      !['UTC','Asia/Hong_Kong','America/New_York'].includes(body.context.time?.timeZone??'')))
+      return fail(400,'invalid_time_context');
     const url=target(snapshot.base,snapshot.protocol,snapshot.model,body.stream), started=performance.now();
     const detail={requestId:req.id,scene:name,turnId:body.turnId,attemptId:body.attemptId,revision:snapshot.revision,mock:false,
       timeContext:body.context.time?(timeBlock?'injected':'skipped_clock_skew'):undefined,
@@ -197,7 +201,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(counted)running++;
     let release:(()=>void)|undefined;
     const controller=new AbortController();
-    const limits=notes?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
+    const limits=notes||serverCalendar?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
     const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,strict||syntheticCalendarPilot?0:1):undefined;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
     const timer=setTimeout(timeout,timeouts.total);

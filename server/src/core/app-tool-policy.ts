@@ -17,7 +17,7 @@ type Owner = {id:string;expiresAt:number};
 const empty=z.strictObject({});
 const date=(description:string)=>z.iso.date().describe(description);
 const limit=(maximum:number)=>z.number().int().min(1).max(maximum).optional().describe('Maximum number of authorized records.');
-const calendarRange=z.strictObject({startDate:date('First browser-local date, inclusive.'),endDate:date('Last browser-local date, inclusive.'),limit:limit(10)})
+export const calendarRange=z.strictObject({startDate:date('First browser-local date, inclusive.'),endDate:date('Last browser-local date, inclusive.'),limit:limit(10)})
   .refine(({startDate,endDate})=>startDate<=endDate&&Date.parse(endDate)-Date.parse(startDate)<=30*86400000);
 const upcoming=z.strictObject({days:z.number().int().min(1).max(14).optional().describe('Number of browser-local days including today.'),limit:limit(5)});
 const event=z.strictObject({date:z.iso.date(),time:z.union([z.literal(''),z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]),title:z.string().min(1).max(60)});
@@ -492,11 +492,11 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
   app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
-    ...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
+    ...(serverCalendar&&{serverCalendar:true}),...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
     policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);

@@ -1,3 +1,5 @@
+import {CalendarTrialRepository} from '../dist/core/app-tool-executor.js';
+import {calendarRole,trial,range,sample} from './calendar-trial.mjs';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
@@ -53,8 +55,8 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
-    ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
+  const app=createCore({port,bootstrap,repository,syntheticServerCalendar:options.serverCalendar,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+    ...((options.characterLife||options.social)&&{businessProfiles:options.calendarRepo??new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
       outbound.push(JSON.parse(request.body));
@@ -2669,3 +2671,232 @@ test('B2d rejects old structured and truncated notes previews before model dispa
   assert.equal(outbound.length,2);
   assert.doesNotMatch(JSON.stringify(outbound),/PRIVATE_OLD/);
 });
+
+const cCall={name:'get_calendar_events',args:range};
+const cHost=(repo,server=true)=>({production:true,pilot:true,strict:{},role:calendarRole,characterLife:true,
+  calendarRepo:repo,serverCalendar:server});
+function observeCalendar(repo){
+  const reads=[];
+  const original=repo.life.read.bind(repo.life);
+  repo.life.read=(role,view)=>{
+    if(view==='calendar')reads.push(role);
+    return original(role,view);
+  };
+  return reads;
+}
+
+for(const [protocol,timezoneId] of [['openai-compatible','Asia/Hong_Kong'],['gemini-native','UTC'],['anthropic-native','America/New_York']]){
+  test('F304C original browser versus server '+protocol,async t=>{
+    const results=[];
+    for(const server of [false,true]){
+      const repo=await trial(),before=repo.life.read(calendarRole,'calendar');
+      const reads=observeCalendar(repo);
+      const received=[],audit=[],submissions=[],receipts=[],extra=[],lifeCalls=[];
+      const batches=[[cCall]];
+      const provider=createHttpServer(async(req,res)=>{
+          let raw='';
+          for await(const part of req)raw+=part;
+          received.push(JSON.parse(raw));
+          const response=responses(protocol,received.length-1,batches);
+          res.writeHead(200,{'content-type':'text/event-stream'});
+          res.end(await response.text());
+        }).listen(0,'127.0.0.1');
+        await once(provider,'listening');
+        t.after(()=>{provider.closeAllConnections();provider.close();});
+        const {address}=await fixture(t,protocol,{...cHost(repo,server),batches,
+          strict:{audit:row=>audit.push(row)},respond:body=>fetch('http://127.0.0.1:'+provider.address().port,
+            {method:'POST',body:JSON.stringify(body),redirect:'error'})});
+        const browser=await chromium.launch();
+        t.after(()=>browser.close());
+        const ctx=await browser.newContext({timezoneId});
+        await ctx.route('**/*',async route=>{
+          const req=route.request(),url=new URL(req.url());
+          if((url.origin==='https://fonts.googleapis.com'&&url.pathname==='/css2')||
+            (url.origin==='https://fonts.gstatic.com'&&url.pathname==='/l/font'))return route.abort();
+          if(url.origin!==address||url.pathname.startsWith('/api/music/')||url.pathname.startsWith(root+'/language/')){
+            extra.push(url.pathname);
+            return route.abort();
+          }
+          if(url.pathname.endsWith('/character-life')&&url.searchParams.get('view')==='calendar')lifeCalls.push(url.search);
+          if(url.pathname===root+'/private-chat')submissions.push(req.postDataJSON());
+          if(url.pathname===root+bridge+'/results')receipts.push(req.postDataJSON());
+          if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+            return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+          return route.continue();
+        });
+
+      const seed=sample();
+      seed.events=[{id:'stale',date:'2028-02-01',title:'PRIVATE_STALE',role:calendarRole}];
+      await ctx.addInitScript(value=>{
+          if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
+        },seed);
+        const page=await ctx.newPage();
+        await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+        await page.evaluate(async({bootstrap,role})=>{
+          await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+          globalThis.go('profile',role);
+        },{bootstrap,role:calendarRole});
+        const control=page.locator('[data-app-permission="calendar.read"]');
+        {
+          await control.evaluate(el=>{el.closest('details').open=true;});
+          await control.click();
+          await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="calendar.read"]').checked);
+        }
+        await page.evaluate(role=>globalThis.go('chat',role),calendarRole);
+
+      const start=performance.now();
+      await page.locator('#chatForm textarea[name=message]').fill('查看日期范围内的日历');
+      await page.locator('#chatForm button[type=submit]').click();
+      await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('完成'),{},{timeout:8500});
+      const visible=Math.round(performance.now()-start);
+      await page.waitForFunction(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages.some(m=>m.text==='完成'),{},{timeout:8500});
+      const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+      assert.equal(saved.messages.filter(m=>m.text==='完成').length,1);
+      assert.deepEqual(saved.events,seed.events);
+      assert.deepEqual(extra,[]);
+      assert.equal(submissions.length,1);
+      assert.equal(received.length,2);
+      assert.deepEqual(reads,[calendarRole]);
+      assert.equal(lifeCalls.length,server?0:1);
+      assert.equal(receipts.length,server?0:1);
+      for(const phase of ['dispatched','accepted','completed'])
+        assert.equal(audit.filter(row=>row.phase===phase).length,1);
+      assert.equal(received[0].tools.length,1);
+      assert.equal(received[1].tools,undefined);
+      assert.doesNotMatch(JSON.stringify([received,receipts,submissions,audit]),/PRIVATE_|get_upcoming_events/);
+      const [[id,result]]=providerResults(protocol,received[1]);
+      assert.equal(id,'id-0-0');
+      assert.deepEqual(result.data.events.map(e=>e.title),['合成开始','One','Tied','Leap','One','End']);
+      if(!server)assert.deepEqual(receipts[0].result.value,result);
+      assert.deepEqual(repo.life.read(calendarRole,'calendar'),before);
+      t.diagnostic(JSON.stringify({server,visible,http:received.length,calendarRequests:lifeCalls.length,
+        receiptPosts:receipts.length,bytes:Buffer.byteLength(JSON.stringify(received[0].tools))}));
+      results.push(result);
+      await ctx.close();
+    }
+    assert.deepEqual(results[0],results[1]);
+  });
+}
+
+function serverTime(){
+  const iso=new Date().toISOString();
+  return {localDate:iso.slice(0,10),localTime:iso.slice(11,16),capturedAt:iso,timeZone:'UTC',utcOffsetMinutes:0,
+    weekday:new Intl.DateTimeFormat('en-US',{timeZone:'UTC',weekday:'long'}).format(new Date(iso))};
+}
+function changeCalendar(repo){
+  repo.life.fromPage(randomUUID(),[{domain:'calendar',id:'first',role:calendarRole,expectedRevision:1,
+    action:'save',payload:{title:'PRIVATE_CHANGED'}}]);
+}
+for(const mode of ['no-db','no-role','foreign','scope','denied','offline','zone','no-time','plain','wrong-tool','extra',
+  'many','empty','invalid','tokens','result','step','models','drift','during-read','revoke','switch','cancel',
+  'disconnect','forged','queue','expired','late-drift','cut','late-cut','recovery']){
+  test('F304C bridge '+mode,async t=>{
+    const seed=sample();
+    if(mode==='no-role')seed.roles.shift();
+    if(mode==='empty')seed.events=seed.events.filter(e=>e.role!==calendarRole);
+    const repo=mode==='no-db'?new CalendarTrialRepository():await trial(seed);
+    const reads=observeCalendar(repo),audit=[];
+    const original=repo.life.read.bind(repo.life);
+    if(mode==='during-read')repo.life.read=(...args)=>{
+      const data=original(...args);
+      changeCalendar(repo);
+      return data;
+    };
+    const limits={tokens:{tokens:1},result:{resultBytes:8},models:{modelCalls:1},step:{stepMs:120},
+      queue:{queue:0},expired:{queue:1,waitMs:80}}[mode];
+    const call=mode==='wrong-tool'?{name:'get_upcoming_events',args:{days:1}}:
+      mode==='extra'?{...cCall,args:{...range,roleRef:'b'}}:cCall;
+    const batches=mode==='plain'?[]:[mode==='many'?[call,call]:[call]];
+    const pending=Promise.withResolvers(),release=Promise.withResolvers();
+    const paused=['revoke','switch','cancel','disconnect','forged','queue','expired','step','drift'].includes(mode);
+    let http=0;
+    const {body,request,json,reference,outbound,chatClosed}=await fixture(t,'openai-compatible',{
+      ...cHost(repo),limits,role:mode==='foreign'?'b':calendarRole,permission:mode==='scope'?'garden.read':'calendar.read',
+      strict:{audit:row=>audit.push(row)},batches,respond:async()=>{
+        const round=http++;
+        if(round===0&&paused){pending.resolve();await release.promise;}
+        if(mode==='recovery'&&round===0)throw Error('Synthetic interruption');
+        if(round===1&&mode==='late-drift')changeCalendar(repo);
+        if((round===0&&mode==='cut')||(round===1&&mode==='late-cut'))return sse([{choices:[{delta:{content:'incomplete'}}]}]);
+        if(round===0&&mode==='invalid')return responses('openai-compatible',0,[],'bad reply');
+        return responses('openai-compatible',round,batches);
+      }
+    });
+    body.context.time=serverTime();
+    body.input.app={phonePreview:'PRIVATE_PREVIEW',musicComments:'PRIVATE_MUSIC',readingPosition:'PRIVATE_BOOK'};
+    if(mode==='zone')body.context.time.timeZone='Pacific/Apia';
+    if(mode==='no-time')delete body.context.time;
+    if(mode==='denied')await json('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+    if(mode==='offline')await json(bridge+'/cancel',{connectionId:body.toolConnectionId});
+    const response=await request('/private-chat',body);
+    const rejected={'no-db':409,foreign:403,scope:403,denied:403,offline:410,zone:400,'no-time':400}[mode];
+    if(rejected){
+      assert.equal(response.status,rejected);
+      assert.equal(outbound.length,0);
+      assert.equal(reads.length,0);
+      return;
+    }
+    const flow=events(response);
+    assert.equal((await flow.next()).value.event,'start');
+    async function another(){
+      const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:calendarRole});
+      const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:'calendar.read'});
+      const grant=await json('/app-tools/permissions',{challengeId},'PUT');
+      const {connectionId}=await json(bridge+'/connections',grant.reference);
+      return {...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
+    }
+    if(paused){
+      await pending.promise;
+      if(mode==='revoke')await json('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+      if(mode==='switch')await json('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+      if(mode==='cancel')await json(bridge+'/cancel',{connectionId:body.toolConnectionId});
+      if(mode==='drift')changeCalendar(repo);
+      if(mode==='disconnect'){
+        await flow.return();
+        await chatClosed;
+        release.resolve();
+        assert.equal(reads.length,0);
+        assert.equal(outbound.length,1);
+        return;
+      }
+      if(mode==='forged')assert.equal((await request(bridge+'/results',{connectionId:body.toolConnectionId,
+        turnId:body.turnId,attemptId:body.attemptId,operationId:randomUUID(),toolCallId:'id-0-0',permissionRevision:reference.revision,
+        result:{status:'success',value:{status:'empty',data:{events:[]},truncated:false}}})).status,409);
+      if(mode==='queue'||mode==='expired'){
+        const second=await another();
+        const blocked=await request('/private-chat',second);
+        assert.equal(blocked.status,429);
+        assert.equal((await blocked.json()).error.code,mode==='queue'?'agent_queue_full':'agent_queue_expired');
+        assert.equal(outbound.length,1);
+        const chat=events(await request('/private-chat',{...second,attemptId:randomUUID(),toolConnectionId:undefined}));
+        for await(const frame of chat)assert.notEqual(frame.event,'error');
+        assert.equal(outbound.length,2);
+      }
+      if(mode!=='step')release.resolve();
+    }
+    const next=(await flow.next()).value;
+    release.resolve();
+    const success=['empty','plain','forged','queue','expired'].includes(mode);
+    assert.equal(next.event,success?'done':'error',JSON.stringify(next));
+    assert.equal((await flow.next()).done,true);
+    assert.equal((await request('/private-chat',body)).status,409);
+    if(mode==='tokens')assert.equal(next.data.code,'agent_token_limit');
+    if(mode==='models')assert.equal(next.data.code,'agent_model_limit');
+    if(mode==='step')assert.equal(next.data.code,'agent_step_timeout');
+    if(mode==='result')assert.equal(next.data.code,'agent_result_limit');
+    const read=['empty','forged','queue','expired','during-read','late-drift','late-cut','result','models','no-role'].includes(mode);
+    assert.deepEqual(reads,read?[calendarRole]:[]);
+    assert.equal(outbound.length,['queue','expired'].includes(mode)?3:['empty','forged','late-drift','late-cut'].includes(mode)?2:mode==='tokens'?0:1);
+    assert.doesNotMatch(JSON.stringify([outbound,audit]),/PRIVATE_|get_upcoming_events/);
+    if(mode==='empty')assert.deepEqual(providerResults('openai-compatible',outbound[1])[0][1],
+      {status:'empty',data:{events:[]},truncated:false});
+    if(mode==='forged')assert.equal(providerResults('openai-compatible',outbound[1])[0][1].status,'ok');
+    if(mode==='recovery'){
+      const recovered=events(await request('/private-chat',await another()));
+      assert.equal((await recovered.next()).value.event,'start');
+      assert.equal((await recovered.next()).value.event,'done');
+      assert.equal(outbound.length,2);
+      await recovered.return();
+    }
+  });
+}

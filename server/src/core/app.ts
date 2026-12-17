@@ -4,6 +4,7 @@ import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './back
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
+import {CalendarTrialRepository} from './app-tool-executor.ts';
 import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
 import {registerAppToolPolicy,forumReads,type ForumRead,phoneApps,type PhonePilot} from './app-tool-policy.ts';
 import {registerVoice} from './voice.ts';
@@ -28,7 +29,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
@@ -39,6 +40,7 @@ export function createCore({syntheticNoteRead,syntheticPhoneRead,syntheticForumR
   syntheticSocial?:boolean;
   agentLimits?:import('./agent-resources.ts').AgentLimits;
   syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticServerCalendar?:boolean;
   syntheticNoteRead?:import('./note-scope.ts').NotePilot;
   syntheticPhoneRead?:Omit<PhonePilot,'role'>;
   syntheticForumRead?:ForumRead;
@@ -56,6 +58,10 @@ export function createCore({syntheticNoteRead,syntheticPhoneRead,syntheticForumR
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticServerCalendar&&(syntheticServerCalendar!==true||syntheticCalendarPilot!==true||!syntheticToolSecurity||
+    !syntheticCharacterLife||!(businessProfiles instanceof CalendarTrialRepository)||syntheticSocial||memoryConfig))
+    throw Error('Server calendar requires strict isolated in-memory character life');
+  const serverCalendar=syntheticServerCalendar&&businessProfiles instanceof CalendarTrialRepository?businessProfiles:undefined;
   if(syntheticNoteRead!==undefined&&(!syntheticNoteRead||!['legacy','sdk'].includes(syntheticNoteRead.engine)||
     typeof syntheticNoteRead.scope!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
     syntheticPhoneRead!==undefined||syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
@@ -133,9 +139,9 @@ export function createCore({syntheticNoteRead,syntheticPhoneRead,syntheticForumR
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
-    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead));
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar));
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs,
-      syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))});
+      syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     memory?.register(app,access);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));

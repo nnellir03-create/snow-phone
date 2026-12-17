@@ -1,3 +1,4 @@
+import type {CalendarTrialRepository} from './app-tool-executor.ts';
 import {noteScope,type NotePilot} from './note-scope.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -44,9 +45,11 @@ export class BrowserToolBridge {
   private readonly connections=new Map<string,Connection>();
   private readonly guard?:AppToolGuard;
   constructor(private readonly policy:AppToolPolicy,private readonly synthetic=false,private readonly deadlineMs=8000,
-    private readonly security?:SyntheticToolSecurity){
+    private readonly security?:SyntheticToolSecurity,private readonly calendar?:CalendarTrialRepository){
     if(security)this.guard=new AppToolGuard(security);
   }
+
+  get serverCalendar(){return Boolean(this.calendar);}
 
   private lookup(owner:Owner,id:string){
     const connection=this.connections.get(id);
@@ -96,7 +99,8 @@ export class BrowserToolBridge {
       return fail(403,'app_tool_permission_denied');
     }
     checkInspection(stamp.inspection,connection.ref.roleRef);
-    const projected=stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
+    const projected=this.calendar?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):
+      stamp.notes?this.policy.contractDefinition(owner,connection.ref,'read_notes'):
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
       stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
       stamp.musicListOnly?this.policy.contractDefinition(owner,connection.ref,'manage_shared_music','list'):undefined;
@@ -111,12 +115,14 @@ export class BrowserToolBridge {
     allowed(permitted);
     const cancel=new AbortController();
     const combined=AbortSignal.any([signal,cancel.signal]);
+    const calendar=this.calendar?.pin(connection.ref.roleRef);
     const notes=stamp.notes?noteScope(stamp.notes,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const active:Active={notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();
       notes?.verify();
+      calendar?.verify();
       checkInspection(stamp.inspection,connection.ref.roleRef);
       this.lookup(owner,id);
       const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref)
@@ -136,6 +142,7 @@ export class BrowserToolBridge {
     const dispatch=async(input:readonly ToolCall[])=>{
       const calls=structuredClone(input);
       beforeRound();
+      if(calendar&&(calls.length!==1||used.size))return fail(409,'duplicate_or_unknown_tool_call');
       const batch=new Set<string>();
       const decisions=new Map<string,ReturnType<AppToolPolicy['authorize']>>();
       for(const call of calls){
@@ -187,6 +194,19 @@ export class BrowserToolBridge {
             }
             operation.state='dispatched';
             audit('dispatched',call);
+            if(calendar){
+              // This operation never leaves the server. No browser receipt may settle it.
+              waitSignal.throwIfAborted();
+              beforeRound();
+              const value=calendar.execute(operation.args);
+              waitSignal.throwIfAborted();
+              if(Date.now()>=deadline)return fail(504,'tool_timed_out');
+              beforeRound();
+              stamp.resultBudget?.(value);
+              audit('accepted',call);
+              operation.finish({status:'success',value});
+              return;
+            }
             return emit('tool_request',{
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
@@ -261,6 +281,7 @@ export class BrowserToolBridge {
   }
 
   private consume(owner:Owner,body:Receipt){
+    if(this.calendar)return fail(409,'tool_result_invalid');
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
     if(!active||active.signal.aborted||active.stamp.turnId!==body.turnId||active.stamp.attemptId!==body.attemptId||

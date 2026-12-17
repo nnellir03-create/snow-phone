@@ -4728,7 +4728,7 @@ async function replyToPrivateMessage(message, replaced){
     const forumRead=capabilities.forumPilot?.role===id?capabilities.forumPilot.action:undefined;
     const musicListOnly=capabilities.localActions!==true||capabilities.musicListRole===id;
     const phoneApp=capabilities.phonePilot?.role===id?capabilities.phonePilot.app:undefined;
-    const restricted=musicListOnly||forumRead||capabilities.phonePilot||capabilities.noteRole;
+    const restricted=musicListOnly||forumRead||capabilities.phonePilot||capabilities.noteRole||capabilities.serverCalendar===true;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
@@ -4782,7 +4782,11 @@ async function replyToPrivateMessage(message, replaced){
     const reference=appToolBinding;
     const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId,forumRead):undefined;
     if(!capabilities.noteRole)handlers?.delete('read_notes');
-    if(capabilities.noteRole&&handlers){
+    if(capabilities.serverCalendar===true&&handlers){
+      const calendar=handlers.has('get_calendar_events');
+      handlers.clear();
+      if(calendar&&id==='synthetic-f3-calendar')handlers.set('get_calendar_events',()=>{throw Error('tool_permission_denied');});
+    }else if(capabilities.noteRole&&handlers){
       const read=handlers.get('read_notes');
       handlers.clear();
       if(read&&capabilities.noteRole===id&&capabilities.readingForum===true)handlers.set('read_notes',read);
