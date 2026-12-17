@@ -11,7 +11,8 @@ export type Protection={
   // Supplied by the isolated host from independently sealed evidence, not by the page.
   seal:string;
   enabled:boolean;
-  tariff:'mock-v1';
+  tariff:'mock-v1'|'managed-request';
+  approvedModel?:(model:Model)=>boolean;
   managedFixture?:boolean;
   // Only for the pre-existing F2-04 stress fixtures on the reserved mock origin.
   legacyFixture?:boolean;
@@ -75,7 +76,7 @@ export class WakeBudget{
     this.fixture=proof.legacyFixture===true;
     this.limit=proof.dailyUnits??(this.fixture?reserve*32:174080);
     this.policy=JSON.stringify([proof.tariff,this.fixture,this.limit]);
-    if(proof.tariff!=='mock-v1'||!Number.isSafeInteger(this.limit)||this.limit<0||
+    if((proof.tariff!=='mock-v1'&&!(proof.tariff==='managed-request'&&proof.approvedModel&&!this.fixture&&!proof.managedFixture))||!Number.isSafeInteger(this.limit)||this.limit<0||
       !this.fixture&&this.limit>174080||wakeSeal(db)!==proof.seal)return;
     repo.transaction(()=>{
       // An earlier scheduler's attempts without a certified ledger are never free.
@@ -125,7 +126,7 @@ export class WakeBudget{
     });
   }
   epoch(now:number,zone:string,role:string,commit:boolean){
-    if(!this.valid||this.proof.tariff!=='mock-v1')return;
+    if(!this.valid)return;
     const g=this.guard(),time=local(zone,now);
     if(!g||!g.enabled||g.policy!==this.policy||!time||time.quiet||now<g.high||zone!==g.zone||
       now>=g.boundary||g.failures>=(this.fixture?32:3))return;
@@ -140,12 +141,13 @@ export class WakeBudget{
   }
   admit(role:string,token:string,now:number,model:Model,bytes:number){
     // mock-v1 counts at most one input token per serialized byte, including all protocol fields.
-    if(!this.db.isTransaction||bytes<=0||bytes>32768||!(model.model==='mock'||this.proof.managedFixture&&model.model==='mock-alt')||
-      !(new URL(model.base).origin==='https://wake.example'||this.proof.managedFixture&&model.base==='https://second.example/')||!['openai-compatible','gemini-native','anthropic-native'].includes(model.protocol))
-      throw Error('Unverified synthetic pricing');
+    if(!this.db.isTransaction||bytes<=0||bytes>32768||(this.proof.tariff==='managed-request'?!this.proof.approvedModel?.(model):
+      !(model.model==='mock'||this.proof.managedFixture&&model.model==='mock-alt')||
+      !(new URL(model.base).origin==='https://wake.example'||this.proof.managedFixture&&model.base==='https://second.example/')||!['openai-compatible','gemini-native','anthropic-native'].includes(model.protocol)))
+      throw Error('Unverified wake pricing');
     const g=this.guard()!;
     this.db.prepare('INSERT INTO wake_cost VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)')
-      .run(token,role,g.period,model.protocol,model.model,'wake.example',bytes,reserve,reserve);
+      .run(token,role,g.period,model.protocol,model.model,this.proof.tariff==='managed-request'?new URL(model.base).hostname:'wake.example',bytes,reserve,reserve);
     this.db.prepare('UPDATE wake_guard SET high=?,next_send=?').run(now,now+60000);
   }
   finish(token:string,state:string,usage?:Usage){

@@ -13,6 +13,7 @@ for (const [address, width] of [
 ] as const) blocked.addSubnet(address, width);
 
 export type UpstreamRequest = {
+  beforeSend?:()=>boolean;
   method: 'GET' | 'POST'; headers: Record<string, string>; body?: Uint8Array; signal: AbortSignal;
 };
 export type Transport = (url: URL, req: UpstreamRequest) => Promise<Response>;
@@ -57,9 +58,17 @@ export async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promi
 }
 
 export function httpsTransport(policy: EndpointPolicy): Transport {
+  return secureRequest(policy);
+}
+
+// A host-owned, single-destination byte tunnel. TLS and name verification stay in SP.
+export function socketTransport(socketPath:string):Transport {
+  return secureRequest(undefined,socketPath);
+}
+function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
   return async (url, input) => {
     let endpoint: Endpoint;
-    try { endpoint = await policy.connect(url, input.signal); }
+    try { endpoint = policy?await policy.connect(url, input.signal):{base:url,address:''}; }
     catch (error) {
       if (input.signal.aborted || error instanceof ServiceError) throw error;
       return fail(502, 'provider_unreachable');
@@ -69,7 +78,8 @@ export function httpsTransport(policy: EndpointPolicy): Transport {
       const req = request(endpoint.base, {
         method: input.method, headers: input.headers, signal: input.signal,
         agent: false, family: 4,
-        lookup: (_host, _options, callback) => callback(null, endpoint.address, 4)
+        ...(policy?{lookup: (_host:string, _options:unknown, callback:(err:null,address:string,family:number)=>void) => callback(null, endpoint.address, 4)}
+          :{socketPath,servername:url.hostname,rejectUnauthorized:true})
       }, response => {
         const status = response.statusCode ?? 502;
         if (status >= 300 && status < 400) {
@@ -84,7 +94,17 @@ export function httpsTransport(policy: EndpointPolicy): Transport {
         resolve(new Response(body as ReadableStream<Uint8Array> | null, {status, headers}));
       });
       req.on('error', () => reject(input.signal.aborted ? input.signal.reason : new ServiceError(502, 'provider_unreachable')));
-      req.end(input.body);
+      if(!input.beforeSend)req.end(input.body);
+      else {
+        // agent:false creates a fresh TLS socket. Do not queue HTTP headers or
+        // body before the final check, even if the handshake takes a long time.
+        const allowed=input.beforeSend;
+        req.once('socket',socket=>socket.once('secureConnect',()=>{
+          if(req.destroyed)return;
+          if(input.signal.aborted||!allowed()){req.destroy(new Error('Dispatch invalidated'));return}
+          req.end(input.body);
+        }));
+      }
     });
   };
 }

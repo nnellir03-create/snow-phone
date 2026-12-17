@@ -1,3 +1,4 @@
+import {productionHost,productionRequested} from './production-host.ts';
 import {isolatedHost} from './isolated-host.ts';
 import {openTestHost} from './test-host.ts';
 import {privateProxy} from './private-proxy.ts';
@@ -22,6 +23,7 @@ try{
   if(synthetic&&(process.env.SP_PRIVATE_MODE!==undefined||process.env.SP_PRIVATE_ORIGIN!==undefined||
     process.env.SP_F2_TEST!==undefined||process.env.SP_SCOPE!==undefined&&process.env.SP_SCOPE!=='test'))
     throw Object.assign(Error('Conflicting synthetic startup'),{code:'Conflicting synthetic startup'});
+  const production=productionRequested(process.env);
   const proxy=privateProxy(process.env);
   const bootstrap=randomBytes(32).toString('base64url');
   const tailnet=(process.env.SNOW_PHONE_CORE_TAILNET??process.env.NELLIE_CORE_TAILNET)==='1'?{
@@ -65,7 +67,11 @@ try{
   const test=process.env.SP_F2_TEST===undefined?undefined:
     authority&&memoryConfig&&!proxy&&!tailnet?await openTestHost(authority.repo,repository):
     (()=>{throw Error('Incompatible TEST configuration')})();
-  const host=proof?isolatedHost(authority!,repository,authorityRoot!,proof,
+  const host=production
+    ? authority&&authorityRoot&&memoryConfig&&proxy&&!tailnet&&!test&&!synthetic
+      ? productionHost(authority,repository,authorityRoot)
+      : (()=>{throw Error('Missing production prerequisites')})()
+    :proof?isolatedHost(authority!,repository,authorityRoot!,proof,
     JSON.parse(process.env.SNOW_PHONE_SYNTHETIC_PORTS??'[]')):undefined;
   const app=createCore({proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
     managed:test?undefined:false,...test?.options,...host?.options,managedClose:host?.close});
