@@ -64,6 +64,30 @@ const inspectResult=z.union([
   z.strictObject({status:z.literal('unavailable')}),
   z.strictObject({status:z.literal('ok'),summary:z.string().max(150)})
 ]);
+export const phoneApps=inspectArgs.shape.app.options;
+export type PhoneApp=typeof phoneApps[number];
+export type PhonePilot={role:string;app:PhoneApp;allows:(role:string,app:PhoneApp)=>boolean};
+const count=z.int().min(0).max(4294967295);
+const phoneSummaries={
+  shopping:z.strictObject({orderStatuses:z.array(z.enum(['preparing','shipped','delivered'])).max(4)}),
+  takeout:z.strictObject({orderStatuses:z.array(z.enum(['paid','delivering','completed','pending','declined'])).max(4)}),
+  worldbook:z.strictObject({enabledBooks:count}),
+  peek:z.strictObject({saved:z.boolean(),photos:count,posts:count}).refine(v=>v.saved||(!v.photos&&!v.posts)),
+  games:z.strictObject({implemented:z.literal(false)}),
+  toys:z.strictObject({manualConnectionRequired:z.literal(true)})
+} satisfies Record<PhoneApp,z.ZodType>;
+
+function validInspection(args:Record<string,unknown>,value:Record<string,unknown>){
+  const target=inspectArgs.safeParse(args);
+  if(!target.success)return false;
+  if(value.status==='unavailable')return true;
+  if(typeof value.summary!=='string')return false;
+  try{
+    const parsed=phoneSummaries[target.data.app].safeParse(JSON.parse(value.summary));
+    // Require the browser's canonical encoding so duplicate keys cannot hide extra text.
+    return parsed.success&&JSON.stringify(parsed.data)===value.summary;
+  }catch{return false;}
+}
 const noteArgs=z.strictObject({query:z.string().max(60).optional().describe('Optional title or body search text.'),
   index:z.number().int().min(0).max(199).optional().describe('Zero-based index in the filtered notes. Omit to preview the first two.'),
   offset:z.number().int().min(0).max(20000).optional().describe('Character offset into the selected note.')});
@@ -258,6 +282,7 @@ const gardenSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orc
 
 export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
+  if(name==='inspect_phone_app')return validInspection(args,value);
   if(name==='use_x_forum'&&forumReads.some(action=>action===args.action))return validForumRead(args,value);
   if(name==='manage_shared_music'&&args.action==='list')return musicListResult.safeParse(value).success;
   if(name==='give_user_simulated_money')return value.cents===args.cents;
@@ -466,10 +491,11 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot){
   const policy=new AppToolPolicy(Date.now,strict);
   const prefix='/api/v1/b2/app-tools';
-  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot})}));
+  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
+    ...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{
     const owner=access.authorizedSession(req);
     policy.setEnabled(owner,parse(z.strictObject({enabled:z.boolean()}),req.body).enabled);

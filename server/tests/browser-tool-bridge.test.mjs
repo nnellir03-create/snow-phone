@@ -53,7 +53,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -1434,21 +1434,30 @@ const forumArgs={
   inbox:{action:'inbox'},
   view_profile:{action:'view_profile',authorId:'writer'}
 };
+const phoneRole='synthetic-f3-phone';
+const phoneLabels={shopping:'购物',takeout:'外卖',worldbook:'世界书',peek:'查手机',games:'游戏大厅',toys:'玩具'};
+const phoneSamples={"shopping":{"orderStatuses":["preparing"]},"takeout":{"orderStatuses":["completed"]},"worldbook":{"enabledBooks":1},"peek":{"saved":true,"photos":1,"posts":2},"games":{"implemented":false},"toys":{"manualConnectionRequired":true}};
+const phoneCall=app=>({name:'inspect_phone_app',args:{app}});
+const phoneHost=(app,allows=()=>true)=>({production:true,strict:{},role:phoneRole,permission:'phone.inspect',
+  phone:app?{app,allows}:undefined});
+const phoneAnswer=app=>({status:'ok',summary:JSON.stringify(phoneSamples[app])});
 const forumHost=action=>({production:true,strict:{},forumRead:action,role:forumRole,permission:'forum.use'});
 const forumCall=args=>({name:'use_x_forum',args});
 const forumPost={id:'top',authorId:'writer',text:'Hello 原帖'};
 const forumAnswer=action=>({status:'ok',posts:[action==='inbox'?
   {...forumPost,parentId:'own',parentAuthorId:actor}:forumPost],...(action==='view_profile'&&{name:'Writer',bio:'Public bio'})});
-for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(forumArgs).map(action=>'B2b-'+action)]){
+for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(forumArgs).map(action=>'B2b-'+action),
+  ...Object.keys(phoneLabels).map(app=>'B2c-'+app)]){
+  const phone=batch.startsWith('B2c-')?batch.slice(4):undefined;
   const forum=batch.startsWith('B2b-')?batch.slice(4):undefined;
   const music=batch==='B2a';
   const schedule=batch==='B1b',garden=batch.startsWith('B1c'),tasks=batch==='B1c-tasks';
-  const call=forum?forumCall(forumArgs[forum]):music?musicListCall:garden?businessBatches[1][tasks?1:0]:businessBatches[0][schedule?2:0];
-  const host=forum?forumHost(forum):music?musicListHost:garden?{production:true,garden:call.name,strict:{},role:'synthetic-f3-garden',permission:'garden.read'}:
+  const call=phone?phoneCall(phone):forum?forumCall(forumArgs[forum]):music?musicListCall:garden?businessBatches[1][tasks?1:0]:businessBatches[0][schedule?2:0];
+  const host=phone?phoneHost(phone):forum?forumHost(forum):music?musicListHost:garden?{production:true,garden:call.name,strict:{},role:'synthetic-f3-garden',permission:'garden.read'}:
     {production:true,pilot:!schedule,schedule,strict:{},
     role:schedule?'synthetic-f3-schedule':'synthetic-f3-calendar',
     permission:schedule?'character.schedule.read':'calendar.read'};
-  const emptyResult=forum||music?{status:'unavailable'}:garden?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
+  const emptyResult=phone||forum||music?{status:'unavailable'}:garden?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
 
   for(const [key,value,code,expected] of [
     ['tokens',1,'agent_token_limit',0],
@@ -1482,7 +1491,7 @@ for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(fo
 
   test(batch+' resource competition, chat bypass, oversized receipt and recovery',async t=>{
     const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
-      ...host,limits:{queue:0,resultBytes:64},
+      ...host,limits:{queue:0,resultBytes:phone?40:64},
       batches:[[call]]
     });
     const flow=events(await request('/private-chat',body));
@@ -1506,7 +1515,7 @@ for(const batch of ['B1a','B1b','B1c-status','B1c-tasks','B2a',...Object.keys(fo
     for await(const item of chat)assert.notEqual(item.event,'error');
     assert.equal(outbound.length,2);
     const r=receipt(event);
-    r.result.value=forum?forumAnswer(forum):music?{status:'ok',queue:[{index:0,title:'A long synthetic title'}],playlist:[]}:garden?{status:'ok',data:tasks?{tasks:[{task:'water',goal:2,completed:1}]}:
+    r.result.value=phone?{...phoneAnswer(phone),app:phone}:forum?forumAnswer(forum):music?{status:'ok',queue:[{index:0,title:'A long synthetic title'}],playlist:[]}:garden?{status:'ok',data:tasks?{tasks:[{task:'water',goal:2,completed:1}]}:
       {species:'lemon',health:100,care:8,careGoal:8,source:'saved_state'}}:schedule?{status:'ok',data:{activity:'x'.repeat(80)}}:{status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
     assert.equal((await request(bridge+'/results',r)).status,429);
     assert.equal(outbound.length,2);
@@ -2227,4 +2236,198 @@ for(const scenario of ['conflict','reverse conflict','two-cycle','three-cycle'])
     assert.equal(outbound.length,2);
     await flow.return();
   });
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const app of Object.keys(phoneLabels)){
+    const modes=['legacy','sdk',...(protocol==='openai-compatible'?['wrong-scope','no-grant','closed','communication']:[])];
+    for(const mode of modes){
+      test('B2c browser '+protocol+' '+app+' '+mode,async t=>{
+        const pilot=mode!=='legacy';
+        const blocked=!['legacy','sdk'].includes(mode);
+        const received=[],audit=[],submissions=[],receipts=[],extra=[];
+        const batches=blocked?[]:[[phoneCall(app)]];
+        const provider=createHttpServer(async(req,res)=>{
+          let raw='';
+          for await(const part of req)raw+=part;
+          received.push(JSON.parse(raw));
+          const response=responses(protocol,received.length-1,batches);
+          res.writeHead(200,{'content-type':'text/event-stream'});
+          res.end(await response.text());
+        }).listen(0,'127.0.0.1');
+        await once(provider,'listening');
+        t.after(()=>{provider.closeAllConnections();provider.close();});
+        const {address}=await fixture(t,protocol,{...phoneHost(pilot?app:undefined),batches,
+          strict:{audit:row=>audit.push(row)},respond:body=>fetch('http://127.0.0.1:'+provider.address().port,
+            {method:'POST',body:JSON.stringify(body),redirect:'error'})});
+        const browser=await chromium.launch();
+        t.after(()=>browser.close());
+        const ctx=await browser.newContext();
+        await ctx.route('**/*',async route=>{
+          const req=route.request(),url=new URL(req.url());
+          if((url.origin==='https://fonts.googleapis.com'&&url.pathname==='/css2')||
+            (url.origin==='https://fonts.gstatic.com'&&url.pathname==='/l/font'))return route.abort();
+          if(url.origin!==address||url.pathname.startsWith('/api/music/')||url.pathname.startsWith(root+'/language/')){
+            extra.push(url.pathname);
+            return route.abort();
+          }
+          if(url.pathname===root+'/private-chat')submissions.push(req.postDataJSON());
+          if(url.pathname===root+bridge+'/results')receipts.push(req.postDataJSON());
+          if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+            return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+          return route.continue();
+        });
+        const seed=structuredClone(fixtureSeed);
+        seed.roles[0].id=phoneRole;
+        seed.settings.reversePeek=mode==='closed'?{}:mode==='communication'?{mode:'communication'}:mode==='wrong-scope'?{mode:'app',app:'日历'}:
+          pilot&&protocol==='openai-compatible'?{mode:'all'}:{mode:'app',app:phoneLabels[app]};
+        seed.events[0].role=phoneRole;
+        seed.events[0].title='PRIVATE_CALENDAR';
+        seed.forum={posts:[{id:'p',author:'char:b',text:'PRIVATE_FORUM'}]};
+        const times={createdAt:Date.now(),shippedAt:Date.now()+100000,arrivesAt:Date.now()+200000};
+        seed.shopping={orders:[
+          {id:'a1',roleId:phoneRole,recipientId:'char:'+phoneRole,...times,address:'PRIVATE_ADDRESS'},
+          {id:'a2',roleId:phoneRole,recipientId:'user',...times},
+          {id:'a3',roleId:'b',role:phoneRole,recipientId:'char:b',...times}
+        ]};
+        seed.deliveryOrders={one:{roleId:phoneRole,status:'completed',review:'PRIVATE_REVIEW'},
+          two:{roleId:'b',role:phoneRole,status:'declined'},three:{roleId:'b',status:'paid'}};
+        seed.inspectedPhones={[phoneRole]:{content:{photos:['PRIVATE_PHOTO'],posts:['PRIVATE_ONE','PRIVATE_TWO']}},
+          b:{content:{photos:['PRIVATE_OTHER','PRIVATE_OTHER'],posts:[]}}};
+        const book={enabled:true,scenes:['forum'],entries:[],name:'PRIVATE_BOOK'};
+        seed.worldbooks=[{...book,id:'one',roles:[phoneRole]},{...book,id:'two',roles:['b']},
+          ...['worldbook-example','worldbook-little-closer'].map(id=>({...book,id,enabled:false,roles:[]}))];
+        await ctx.addInitScript(value=>{
+          if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
+        },seed);
+        const page=await ctx.newPage();
+        await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+        await page.evaluate(async({bootstrap,role})=>{
+          await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+          globalThis.go('profile',role);
+        },{bootstrap,role:phoneRole});
+        const control=page.locator('[data-app-permission="phone.inspect"]');
+        if(mode!=='no-grant'){
+          await control.evaluate(el=>{el.closest('details').open=true;});
+          await control.click();
+          await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="phone.inspect"]').checked);
+        }
+        await page.evaluate(role=>globalThis.go('chat',role),phoneRole);
+        const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+        await page.locator('#chatForm textarea[name=message]').fill('查看授权摘要');
+        const before=await stored();
+        const start=performance.now();
+        await page.locator('#chatForm button[type=submit]').click();
+        await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('完成'),{},{timeout:8500});
+        t.diagnostic('visible ms '+Math.round(performance.now()-start));
+        assert.equal(received.length,blocked?1:2);
+        assert.equal(receipts.length,blocked?0:1);
+        assert.equal(submissions.length,1);
+        assert.deepEqual(extra,[]);
+        await page.waitForFunction(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages
+          .some(m=>m.text==='完成'),{},{timeout:8500});
+        const after=await stored();
+        assert.equal(after.messages.filter(m=>m.text==='完成').length,1);
+        for(const key of ['shopping','deliveryOrders','inspectedPhones','worldbooks','forum'])
+          assert.deepEqual(after[key],before[key],key);
+        for(const phase of ['dispatched','completed'])
+          assert.equal(audit.filter(row=>row.phase===phase).length,blocked?0:1);
+        if(pilot)assert.doesNotMatch(JSON.stringify([submissions,received,receipts,audit]),
+          /PRIVATE_|phonePreview|musicComments|readingPosition|imageDescription|stickerIndex/);
+        if(blocked){
+          assert.equal(received[0].tools,undefined);
+          return;
+        }
+        assert.deepEqual(providerResults(protocol,received[1]),[['id-0-0',phoneAnswer(app)]]);
+        t.diagnostic('tools bytes '+received.reduce((n,b)=>n+(b.tools?Buffer.byteLength(JSON.stringify(b.tools)):0),0));
+        if(pilot){
+          assert.equal(received[0].tools.length,1);
+          const tool=received[0].tools[0];
+          const wire=tool.function??tool.functionDeclarations?.[0]??tool;
+          assert.equal(wire.name,'inspect_phone_app');
+          const schema=wire.parameters??wire.parametersJsonSchema??wire.input_schema;
+          assert.deepEqual(Object.keys(schema.properties),['app']);
+          assert.equal(schema.properties.app.const,app);
+          assert.equal(received[1].tools,undefined);
+        }
+      });
+    }
+  }
+}
+
+test('B2c requires an exclusive strict inspection with a live scope check',()=>{
+  const host={syntheticToolSecurity:{},transport:async()=>{}};
+  const valid={app:'peek',allows:()=>true};
+  for(const invalid of [null,{}, {app:'peek'}, {...valid,app:'wallet'}, {...valid,app:'__proto__'}])
+    assert.throws(()=>createCore({...host,syntheticPhoneRead:invalid}),/scoped app/);
+  assert.throws(()=>createCore({syntheticPhoneRead:valid}),/exclusive strict/);
+  assert.throws(()=>createCore({syntheticPhoneRead:valid,syntheticToolSecurity:{}}),/isolated host/);
+  for(const option of [{syntheticMusicListPilot:true},{syntheticGardenPilot:'get_garden_tasks'},
+    {syntheticCalendarPilot:true},{syntheticSchedulePilot:true},{syntheticForumRead:'browse'}])
+    assert.throws(()=>createCore({...host,...option,syntheticPhoneRead:valid}),/exclusive strict/);
+});
+
+for(const app of Object.keys(phoneLabels)){
+  for(const mode of ['grant','scope','role','sibling','extra','cancel','revoke','scope-revoke','switch','correct','plain']){
+    test('B2c isolated '+app+' '+mode,async t=>{
+      let permitted=mode!=='scope';
+      const audit=[];
+      const sibling=app==='games'?'toys':'games';
+      const call=phoneCall(mode==='sibling'?sibling:app);
+      if(mode==='extra')call.args.roleRef='b';
+      const {request,reference,body,outbound}=await fixture(t,'openai-compatible',{
+        ...phoneHost(app,(role,target)=>permitted&&role===phoneRole&&target===app),
+        strict:{audit:row=>audit.push(row)},permission:mode==='grant'?'calendar.read':'phone.inspect',
+        role:mode==='role'?'b':phoneRole,batches:mode==='plain'?[]:[[call]]
+      });
+      body.input.app={phonePreview:'PRIVATE_PREVIEW',readingPosition:'PRIVATE_BOOK',
+        musicComments:'PRIVATE_MUSIC'};
+      const response=await request('/private-chat',body);
+      if(['role','grant','scope'].includes(mode)){
+        assert.equal(response.status,403);
+        assert.equal(outbound.length,0);
+        return;
+      }
+      const flow=events(response);
+      assert.equal((await flow.next()).value.event,'start');
+      const next=(await flow.next()).value;
+      if(mode==='plain')assert.equal(next.event,'done');
+      else if(['sibling','extra'].includes(mode)){
+        assert.equal(next.event,'error');
+        assert.equal(audit.filter(row=>row.phase==='dispatched').length,0);
+      }else{
+        assert.equal(next.event,'tool_request');
+        assert.deepEqual(next.data.arguments,{app});
+        const r=receipt(next);
+        if(mode==='correct'){
+          for(const value of [phoneAnswer(app),{...phoneAnswer(sibling),app},{status:'ok',app,summary:'PRIVATE_RAW'},
+            {status:'ok',app:sibling,summary:'{"orderStatuses":[]}'},
+            {status:'unavailable',summary:'PRIVATE_RAW'},{...phoneAnswer(app),app:sibling}]){
+            r.result.value=value;
+            const invalid=await request(bridge+'/results',r);
+            assert.equal(invalid.status,400);
+            assert.equal(outbound.length,1);
+          }
+          assert.equal((await request(bridge+'/results',{...r,toolCallId:'wrong'})).status,409);
+        }
+        if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission:'phone.inspect'});
+        if(mode==='scope-revoke')permitted=false;
+        if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+        if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+        r.result.value={...phoneAnswer(app),app};
+        if(mode==='correct'){
+          assert.equal((await request(bridge+'/results',r)).status,200);
+          assert.equal((await flow.next()).value.event,'done');
+          assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',phoneAnswer(app)]]);
+          assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+        }else{
+          assert.ok([403,409,410].includes((await request(bridge+'/results',r)).status));
+          assert.equal((await flow.next()).value.event,'error');
+        }
+      }
+      assert.equal(outbound.length,mode==='correct'?2:1);
+      assert.doesNotMatch(JSON.stringify([outbound,audit]),/PRIVATE_|phonePreview|readingPosition|musicComments/);
+      await flow.return();
+    });
+  }
 }

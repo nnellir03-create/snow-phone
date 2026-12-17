@@ -5,7 +5,7 @@ import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
 import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
-import {registerAppToolPolicy,forumReads,type ForumRead} from './app-tool-policy.ts';
+import {registerAppToolPolicy,forumReads,type ForumRead,phoneApps,type PhonePilot} from './app-tool-policy.ts';
 import {registerVoice} from './voice.ts';
 import {registerImage} from './image.ts';
 import {registerLocation} from './location.ts';
@@ -28,7 +28,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
@@ -39,6 +39,7 @@ export function createCore({syntheticForumRead,syntheticMusicListPilot=false,syn
   syntheticSocial?:boolean;
   agentLimits?:import('./agent-resources.ts').AgentLimits;
   syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticPhoneRead?:Omit<PhonePilot,'role'>;
   syntheticForumRead?:ForumRead;
   syntheticMusicListPilot?:boolean;
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks';
@@ -54,6 +55,11 @@ export function createCore({syntheticForumRead,syntheticMusicListPilot=false,syn
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticPhoneRead!==undefined&&(!syntheticPhoneRead||!phoneApps.includes(syntheticPhoneRead.app)||
+    typeof syntheticPhoneRead.allows!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
+    syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Phone inspection requires one scoped app and exclusive strict isolation');
+  const phonePilot=syntheticPhoneRead?{...syntheticPhoneRead,role:'synthetic-f3-phone'}:undefined;
   if(syntheticForumRead!==undefined&&(!forumReads.includes(syntheticForumRead)||!syntheticToolSecurity||
     syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
     throw Error('Forum pilot requires one read and exclusive strict isolation');
@@ -122,7 +128,7 @@ export function createCore({syntheticForumRead,syntheticMusicListPilot=false,syn
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
-    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot);
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot);
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs,
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))});
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
@@ -153,7 +159,7 @@ export function createCore({syntheticForumRead,syntheticMusicListPilot=false,syn
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot);
   },serverFactory(handler){
     return createServer((req,res)=>{
       const route=req.url?.split('?')[0];

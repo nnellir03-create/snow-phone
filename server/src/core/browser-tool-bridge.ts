@@ -8,7 +8,7 @@ import {abortable} from '../upstream.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import {AppToolGuard,type SyntheticToolSecurity} from './app-tool-guard.ts';
 import {auditTrail} from './app-tool-audit.ts';
-import {classify,consistentResult,forumReadSummary,type ForumRead,appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
+import {classify,consistentResult,forumReadSummary,type ForumRead,type PhonePilot,appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
 
 type Owner = ReturnType<LocalAccess['authorizedSession']>;
 type Reference = z.infer<typeof appToolReference>;
@@ -22,7 +22,7 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 type Operation = {localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
@@ -34,6 +34,10 @@ const definitions=['test_echo','test_delay','test_failure','test_cancel','test_d
   inputSchema:{type:'object',properties:{text:{type:'string',maxLength:512}},required:['text'],additionalProperties:false},
   validateArguments:(value:unknown)=>payload.safeParse(value).success
 }));
+
+function checkInspection(pilot:PhonePilot|undefined,role:string){
+  if(pilot&&(role!==pilot.role||pilot.allows(role,pilot.app)!==true))return fail(403,'app_tool_permission_denied');
+}
 
 export class BrowserToolBridge {
   private readonly connections=new Map<string,Connection>();
@@ -90,7 +94,9 @@ export class BrowserToolBridge {
       audit('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
     }
-    const projected=stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
+    checkInspection(stamp.inspection,connection.ref.roleRef);
+    const projected=stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
+      stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
       stamp.musicListOnly?this.policy.contractDefinition(owner,connection.ref,'manage_shared_music','list'):undefined;
     const enabledDefinitions=projected?[projected]:this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
       const valid=this.policy.validateArguments(tool.name,value);
@@ -107,6 +113,7 @@ export class BrowserToolBridge {
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();
+      checkInspection(stamp.inspection,connection.ref.roleRef);
       this.lookup(owner,id);
       const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref)
         .map(tool=>tool.name).filter(name=>permitted.includes(name));
@@ -257,9 +264,15 @@ export class BrowserToolBridge {
     const operation=active.operations.get(body.operationId);
     if(!operation||operation.state!=='dispatched'||operation.deadline<=Date.now()||operation.toolCallId!==body.toolCallId)return fail(409,'tool_result_invalid');
     this.policy.requireAllowed(owner,connection.ref,[this.synthetic?'get_calendar_events':operation.toolName]);
+    checkInspection(active.stamp.inspection,connection.ref.roleRef);
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
-    const result=active.stamp.forumRead&&body.result.status==='success'?
+    let result=active.stamp.forumRead&&body.result.status==='success'?
       {...body.result,value:forumReadSummary(active.stamp.forumRead,connection.ref.roleRef,operation.args,body.result.value)}:body.result;
+    if(active.stamp.inspection&&result.status==='success'&&result.value.status==='ok'){
+      const {app,...summary}=result.value;
+      if(app!==active.stamp.inspection.app||app!==operation.args.app)return fail(400,'invalid_tool_result_schema');
+      result={...result,value:summary};
+    }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
     if(body.result.status==='success')active.stamp.resultBudget?.(body.result.value);

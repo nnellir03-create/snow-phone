@@ -4175,6 +4175,9 @@ function readAppFeatureCapabilities(){
   appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
     signal:AbortSignal.timeout(2000),autoConnect:false
   }).then(value=>{
+    if(value?.phonePilot!==undefined&&(!value.phonePilot||value.musicListRole!==undefined||value.forumPilot!==undefined||
+      value.phonePilot.role!=='synthetic-f3-phone'||typeof value.phonePilot.app!=='string'||!Object.hasOwn(passivePhoneApps,value.phonePilot.app)))
+      throw Error('invalid_app_capabilities');
     if(value?.forumPilot!==undefined&&(!value.forumPilot||value.musicListRole!==undefined||
       typeof value.forumPilot.role!=='string'||!value.forumPilot.role.trim()||
       !['browse','thread','inbox','view_profile'].includes(value.forumPilot.action)))throw Error('invalid_app_capabilities');
@@ -4695,7 +4698,8 @@ async function replyToPrivateMessage(message, replaced){
     const [capabilities]=await Promise.all([readAppFeatureCapabilities(),restoreAppToolBinding(id)]);
     const forumRead=capabilities.forumPilot?.role===id?capabilities.forumPilot.action:undefined;
     const musicListOnly=capabilities.localActions!==true||capabilities.musicListRole===id;
-    const restricted=musicListOnly||forumRead;
+    const phoneApp=capabilities.phonePilot?.role===id?capabilities.phonePilot.app:undefined;
+    const restricted=musicListOnly||forumRead||capabilities.phonePilot;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
@@ -4748,7 +4752,19 @@ async function replyToPrivateMessage(message, replaced){
     }
     const reference=appToolBinding;
     const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId,forumRead):undefined;
-    if(forumRead&&handlers){
+    if(capabilities.phonePilot&&handlers){
+      const inspect=handlers.get('inspect_phone_app');
+      handlers.clear();
+      if(inspect&&phoneApp&&capabilities.localActions===true&&reversePeekAllows(passivePhoneApps[phoneApp])){
+        handlers.set('inspect_phone_app',async(args,signal,event)=>{
+          const allowed=()=>reversePeekAllows(passivePhoneApps[phoneApp]);
+          if(args?.app!==phoneApp||!allowed())throw Error('tool_permission_denied');
+          const result=await inspect(args,signal,event);
+          if(!allowed())throw Error('tool_permission_denied');
+          return result.status==='ok'?{...result,app:phoneApp}:result;
+        });
+      }
+    }else if(forumRead&&handlers){
       const read=handlers.get('use_x_forum');
       handlers.clear();
       if(read&&capabilities.readingForum===true)handlers.set('use_x_forum',read);
@@ -5504,8 +5520,7 @@ const reversePeekModes=[
   ['app','仅允许 Char 查看一个 App'],
   ['all','允许 Char 查看全部手机界面']
 ];
-function reversePeekScope(){
-  const stored=state.settings.reversePeek;
+function reversePeekScope(stored=state.settings.reversePeek){
   return {
     mode:reversePeekModes.some(([id])=>id===stored?.mode)?stored.mode:'',
     app:apps.some(([id])=>id===stored?.app)?stored.app:''
@@ -5517,18 +5532,30 @@ function reversePeekAllows(app,scope=reversePeekScope()){
   return scope.mode==='all'||(scope.mode==='communication'&&app==='通讯')||
     (scope.mode==='app'&&scope.app===app);
 }
+const passivePhoneApps={takeout:'外卖',peek:'查手机',shopping:'购物',worldbook:'世界书',games:'游戏大厅',toys:'玩具'};
 function readPassivePhoneApp(snapshot,id,args){
-  const apps={takeout:'外卖',peek:'查手机',shopping:'购物',worldbook:'世界书',games:'游戏大厅',toys:'玩具'};
-  const label=Object.hasOwn(apps,args.app)?apps[args.app]:undefined;
-  if(!label||Object.keys(args).length!==1||!reversePeekAllows(label))return {status:'unavailable'};
-  const orderStates=orders=>orders.slice(-4).map(order=>String(order?.status||'').slice(0,24)).filter(Boolean);
+  const label=Object.hasOwn(passivePhoneApps,args.app)?passivePhoneApps[args.app]:undefined;
+  if(!label||Object.keys(args).length!==1||!reversePeekAllows(label)||
+    !reversePeekAllows(label,reversePeekScope(snapshot.settings?.reversePeek??{})))return {status:'unavailable'};
+  const owned=order=>order?.roleId===id&&(order.role===undefined||order.role===id);
   let info;
   switch(args.app){
-    case 'shopping':info={orderStatuses:orderStates((snapshot.shopping?.orders||[]).filter(order=>order.role===id||order.roleId===id))};break;
-    case 'takeout':info={orderStatuses:orderStates(Object.values(snapshot.deliveryOrders||{}).filter(order=>order.role===id||order.roleId===id))};break;
+    case 'shopping':{
+      const now=Date.now();
+      const orders=(snapshot.shopping?.orders||[]).filter(order=>owned(order)&&order.recipientId==='char:'+id&&
+        Number.isFinite(order.shippedAt)&&Number.isFinite(order.arrivesAt));
+      info={orderStatuses:orders.slice(0,4).map(order=>['preparing','shipped','delivered'][shopDeliveryStage(order,now)])};
+      break;
+    }
+    case 'takeout':{
+      const orders=Object.values(snapshot.deliveryOrders||{}).filter(owned);
+      info={orderStatuses:orders.slice(-4).map(order=>order.status)
+        .filter(status=>typeof status==='string'&&Object.hasOwn(deliveryStatuses,status))};
+      break;
+    }
     case 'worldbook':{
       const books=Array.isArray(snapshot.worldbooks)?snapshot.worldbooks:[];
-      const allowed=books.filter(book=>book.enabled&&(!Array.isArray(book.roles)||!book.roles.length||book.roles.includes(id)));
+      const allowed=books.filter(book=>book?.enabled===true&&Array.isArray(book.roles)&&(!book.roles.length||book.roles.includes(id)));
       info={enabledBooks:allowed.length};
       break;
     }
