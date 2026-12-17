@@ -1,0 +1,11 @@
+import {openAuthority} from '../dist/business/authority.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {isolatedHost} from '../dist/core/isolated-host.js';
+import {createCore} from '../dist/core/app.js';
+import {randomUUID} from 'node:crypto';
+const [root,file,proof,port]=process.argv.slice(2);
+const authority=await openAuthority(root),repository=new ConfigRepository(file);
+const host=isolatedHost(authority,repository,root,proof,[Number(port),Number(port)]);
+const app=createCore({...host.options,authority,repository,port:18753,bootstrap:randomUUID()});
+await app.ready();
+setTimeout(()=>process.exit(2),20000);

@@ -12,6 +12,7 @@ export type Protection={
   seal:string;
   enabled:boolean;
   tariff:'mock-v1';
+  managedFixture?:boolean;
   // Only for the pre-existing F2-04 stress fixtures on the reserved mock origin.
   legacyFixture?:boolean;
   interruptedToken?:string;
@@ -139,8 +140,8 @@ export class WakeBudget{
   }
   admit(role:string,token:string,now:number,model:Model,bytes:number){
     // mock-v1 counts at most one input token per serialized byte, including all protocol fields.
-    if(!this.db.isTransaction||bytes<=0||bytes>32768||model.model!=='mock'||
-      new URL(model.base).origin!=='https://wake.example'||!['openai-compatible','gemini-native','anthropic-native'].includes(model.protocol))
+    if(!this.db.isTransaction||bytes<=0||bytes>32768||!(model.model==='mock'||this.proof.managedFixture&&model.model==='mock-alt')||
+      !(new URL(model.base).origin==='https://wake.example'||this.proof.managedFixture&&model.base==='https://second.example/')||!['openai-compatible','gemini-native','anthropic-native'].includes(model.protocol))
       throw Error('Unverified synthetic pricing');
     const g=this.guard()!;
     this.db.prepare('INSERT INTO wake_cost VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)')

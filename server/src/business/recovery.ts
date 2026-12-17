@@ -1,3 +1,4 @@
+import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
@@ -154,6 +155,10 @@ export async function replayFrozen(target:string,history:string,media:string,exp
       db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
       try{
         equal(head(db,'main'),current);
+        if(changes.some(change=>managedTables.includes(change.entity)&&!tables.has(change.entity))){
+          db.exec(managedSchema);
+          tables=schema(db);
+        }
         if(changes.some(change=>wakeTables.includes(change.entity)&&!tables.has(change.entity))){
           db.exec(wakeSchema);
           tables=schema(db);

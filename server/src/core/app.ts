@@ -1,3 +1,4 @@
+import type {ManagedBudget} from '../business/managed-budget.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
@@ -28,7 +29,9 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({proxy,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  managedClose?:()=>void;
+  managed?:ManagedBudget|false;
   proxy?:NonNullable<ReturnType<typeof import('./private-proxy.ts').privateProxy>>;
   wake?:WakeOptions;
   daily?:DailyOptions;
@@ -64,7 +67,7 @@ export function createCore({proxy,wake,daily,backgroundDispatch,memoryConfig,tai
     // Register hooks and invoke host callbacks only after the transaction commits.
     const initialize=()=>({
       memory:memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,options.transport))):undefined,
+        new MemoryExtractor(options.repository,options.transport,managed))):undefined,
       wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake):undefined,
       dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
     });
@@ -105,6 +108,7 @@ export function createCore({proxy,wake,daily,backgroundDispatch,memoryConfig,tai
     const policy=registerAppToolPolicy(app,access);
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
+    if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')

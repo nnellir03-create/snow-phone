@@ -1,5 +1,7 @@
 import {randomUUID} from 'node:crypto';
+import type {ManagedBudget} from '../business/managed-budget.ts';
 import {z} from 'zod';
+import {fail} from '../contracts.ts';
 import {callModel,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {Transport} from '../upstream.ts';
@@ -22,17 +24,24 @@ const serialize=(messages:Source[])=>JSON.stringify({messages});
 const fits=(messages:Source[])=>Buffer.byteLength(serialize(messages),'utf8')<=inputLimit;
 class ReviewRequired extends Error {}
 export class MemoryExtractor {
-  constructor(private repository:ConfigRepository,private transport?:Transport){}
-  async extract(messages:Source[]){
+  constructor(private repository:ConfigRepository,private transport?:Transport,private managed?:ManagedBudget|false){}
+  allowed(role:string){return this.managed===undefined||!!(this.managed&&this.managed.grant(role,'memory'))}
+  async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown}){
+    if(this.managed===false||this.managed&&!scope)throw Error('Background extraction paused');
     if(!fits(messages))throw Error('Memory input exceeds its byte budget');
     const snapshot=this.repository.snapshot();
     const {protocol,model,key,base,parameters}=snapshot;
+    const ticket=this.managed&&scope?this.managed.ticket(scope.role,'memory','memory-'+scope.job,snapshot,Math.min(parameters.tokens??2000,2000)):undefined;
     const output=await callModel({protocol,model,key,url:target(base,protocol,model,false),stream:false,
-      signal:AbortSignal.timeout(30000),transport:this.transport,onHeaders(){},onProgress(){},
+      signal:AbortSignal.timeout(30000),transport:ticket?ticket.wrap(this.transport!):this.transport,
+      onDispatch:bytes=>{
+        if(ticket&&this.managed)this.managed.repo.transaction(()=>{scope!.check();ticket.reserve(bytes)});
+      },onHeaders(){},onProgress(){},
       messages:[{role:'system',content:memoryPromptsV1.extract},{role:'user',content:serialize(messages)}],
       nativeParameters:{top_k:parameters.topK,stop:parameters.stop},
       parameters:{temperature:parameters.temperature,max_tokens:Math.min(parameters.tokens??2000,2000),
         top_p:parameters.topP,frequency_penalty:parameters.frequency,presence_penalty:parameters.presence}});
+    if(ticket&&!ticket.current())throw Error('Stale extraction');
     return candidates.parse(JSON.parse(output));
   }
 }
@@ -76,6 +85,9 @@ export class MemoryWriter{
       if(typeof space!=='string'||!space)throw Error('Missing memory space');
       return space;
     });
+  }
+  mayExtract(role:string){
+    return !(this.extractor instanceof MemoryExtractor)||this.extractor.allowed(role);
   }
   active(role:string){
     return !!this.db.prepare("SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND archived=0").get(role);
@@ -146,6 +158,7 @@ export class MemoryWriter{
     const {auto,value}=this.permissions(role);
     if(message&&!this.source(role,message))throw Error('Invalid source');
     if(!message&&!auto)throw Error('Automatic writing disabled');
+    if(!message&&!this.mayExtract(role))return fail(403,'memory_extraction_paused');
     const record=(sources:Source[],state:string)=>{
       const job=randomUUID();
       this.db.prepare('INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES(?,?,?,?,?)')
@@ -197,9 +210,16 @@ export class MemoryWriter{
     });
   }
   async execute(role:string,job:string,approved=false,authorize?:()=>void){
+    const checkExtraction=()=>{
+      const row=this.db.prepare('SELECT mode,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
+      if(row?.mode==='auto'&&!row.candidates&&!this.mayExtract(role))fail(403,'memory_extraction_paused');
+    };
+    // Do not acquire an OB lease or consume an attempt for a paused extraction.
+    checkExtraction();
     let entered=false;
     return this.manager.run(role,job,async ob=>{
       entered=true;
+      checkExtraction();
       const row=this.db.prepare('SELECT * FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
       if(!row||!(approved?row.state==='review':['pending','failed'].includes(String(row.state))))return;
       let invalidBinding=false;
@@ -238,7 +258,7 @@ export class MemoryWriter{
         const first=messages[0];
         const items:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
-          candidates.parse(await this.extractor.extract(messages));
+          candidates.parse(await this.extractor.extract(messages,{role,job,check}));
         check();
         if(items.some(item=>item.sources.some(id=>!messages.some(m=>m.id===id))))throw Error('Invalid evidence');
         this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?').run(JSON.stringify(items),role,job));
@@ -265,6 +285,7 @@ export class MemoryWriter{
       }
     }).catch(error=>{
       if(!entered&&this.active(role)){
+        checkExtraction();
         this.repo.transaction(()=>this.db.prepare(`UPDATE memory_jobs SET attempts=attempts+1,retry_at=?,state='failed'
           WHERE role_id=? AND id=? AND state IN ('pending','failed')`).run(Date.now()+60000,role,job));
       }
@@ -282,10 +303,12 @@ export class MemoryScheduler{
     for(const row of w.db.prepare('SELECT role_id FROM memory_runtime_registry WHERE archived=0').all()){
       const role=String(row.role_id);
       if(this.running.has(role))continue;
+      const extract=w.mayExtract(role);
       const {auto,value}=w.permissions(role);
       const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto' AND ?
-        AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?)) ORDER BY created LIMIT 1`).get(role,+auto,+value.retry,Date.now());
-      const pending=auto?w.pending(role):[];
+        AND (? OR length(candidates)>0)
+        AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?)) ORDER BY created LIMIT 1`).get(role,+auto,+extract,+value.retry,Date.now());
+      const pending=auto&&extract?w.pending(role):[];
       const stamp=pending.at(-1)?.created_at;
       const last=Number(stamp)||Date.parse(String(stamp))||0;
       const due=pending.length>=value.interval||(pending.length&&Date.now()-last>=value.idle*60000);

@@ -1,3 +1,4 @@
+import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
@@ -107,6 +108,11 @@ export class ProfileRepository {
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
   }
+  enableManaged(){
+    this.transaction(()=>this.db.exec(managedSchema));
+    this.recovery?.watch();
+    return this.db;
+  }
   enableWake(){
     this.transaction(()=>this.db.exec(wakeSchema));
     this.recovery?.watch();
@@ -140,7 +146,7 @@ export class ProfileRepository {
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
       const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
+      if(changes.some(change=>!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }

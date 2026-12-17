@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {join} from 'node:path';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {once} from 'node:events';
+import {readFile,copyFile,rm} from 'node:fs/promises';
+import {seed,mock,append} from './managed-fixture.mjs';
+import {ProfileRepository} from '../dist/business/profile-repository.js';
+import {backupLibrary} from '../dist/business/library-backup.js';
+import {recoverGeneration,replayFrozen} from '../dist/business/recovery.js';
+import {ManagedBudget} from '../dist/business/managed-budget.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {reconcileFlight} from '../dist/core/managed-recovery.js';
+import {isolatedHost} from '../dist/core/isolated-host.js';
+import {openAuthority} from '../dist/business/authority.js';
+
+test('abrupt HTTP interruption, sealed offline restore, no second send',async t=>{
+  const a=await seed();
+  const early=join(a.root,'early'),target=join(a.root,'target');
+  append(a.repo,'a');
+  a.gate.update(1,{...a.p,roles:{a:['schedule']}});
+  await a.save();
+  await backupLibrary(a.repo,early);
+  const start=a.repo.watermark();
+  a.repo.close();a.models.close();
+  const hit=Promise.withResolvers(),hold=Promise.withResolvers();
+  const s=await mock(async()=>{hit.resolve();await hold.promise});
+  const child=spawn(process.execPath,[fileURLToPath(new URL('./managed-crash.mjs',import.meta.url)),a.live,a.file,a.proof,String(s.port)],{windowsHide:true,stdio:['ignore','ignore','inherit']});
+  const end=once(child,'exit');
+  t.after(async()=>{hold.resolve();s.server.closeAllConnections();s.server.close();if(child.exitCode===null&&!child.killed)child.kill();await end;await rm(a.root,{recursive:true,force:true})});
+  await Promise.race([hit.promise,end.then(()=>{throw Error('Exited before mock HTTP')})]);
+  child.kill();await end;hold.resolve();
+  const {repo}=await openAuthority(a.live);
+  const tip=repo.watermark();repo.close();
+  const dir=join(a.live,tip.generation),history=join(dir,'history.sqlite3'),media=join(dir,'recovery-media');
+  assert.ok(tip.sequence>start.sequence);
+  await recoverGeneration(early,target,history,media,tip);
+  assert.equal(await replayFrozen(target,history,media,tip),0);
+  const log=join(a.root,'log');await copyFile(history,log);
+  const recovered=new ProfileRepository(join(target,'snow-phone-business.sqlite3'),join(target,'media'),{generation:tip.generation,path:log});
+  const models=new ConfigRepository(a.file);
+  try{
+    const gate=new ManagedBudget(recovered,models,Date.now);
+    assert.throws(()=>reconcileFlight(gate,a.proof,start),/mismatch/);
+    const archive=reconcileFlight(gate,a.proof,tip);
+    assert.deepEqual(JSON.parse(await readFile(archive,'utf8')).flight.head,{...tip});
+    const row=gate.db.prepare('SELECT * FROM managed_calls').get();
+    assert.equal(row.state,'unknown');assert.equal(row.charged,row.amount);
+    assert.equal(gate.db.prepare('SELECT state FROM daily_runs WHERE token=?').get(row.token).state,'unknown');
+    assert.equal(gate.db.prepare('SELECT failures FROM managed_guard').get().failures,1);
+    const host=isolatedHost({repo:recovered,generation:tip.generation,guard(){}},models,a.live,a.proof,[s.port,s.port]);
+    assert.throws(()=>recovered.transaction(()=>gate.ticket('a','schedule',row.token,models.snapshot(),512).reserve(500)));
+    host.close();assert.deepEqual(s.counts,{schedule:1});
+  }finally{recovered.close();models.close()}
+});
