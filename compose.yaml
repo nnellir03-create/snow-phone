@@ -1,0 +1,30 @@
+services:
+  app:
+    image: ${SP_IMAGE:?pin a local image}
+    platform: linux/amd64
+    pull_policy: never
+    init: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    environment:
+      SP_SCOPE: ${SP_SCOPE:?set local test or prod}
+    volumes:
+      - state:/state
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=512m
+    cpus: 2
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 256
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  state: {}
