@@ -52,7 +52,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -1372,3 +1372,110 @@ for(const [name,permission,inputs,expected] of [
     assert.equal(outbound.length,6);
   });
 }
+
+for(const [key,value,code,expected] of [
+  ['tokens',1,'agent_token_limit',0],
+  ['stepMs',80,'agent_step_timeout',1],
+  ['modelCalls',1,'agent_model_limit',1]
+]){
+  test('B1a resource '+key,async t=>{
+    const {request,body,outbound}=await fixture(t,'openai-compatible',{
+      production:true,pilot:true,strict:{},role:'synthetic-f3-calendar',limits:{[key]:value},
+      batches:[[businessBatches[0][0]]]
+    });
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    if(key!=='tokens'){
+      const event=(await flow.next()).value;
+      assert.equal(event.event,'tool_request');
+      if(key==='modelCalls'){
+        const r=receipt(event);
+        r.result.value={status:'empty',data:{events:[]},truncated:false};
+        assert.equal((await request(bridge+'/results',r)).status,200);
+      }
+    }
+    const error=(await flow.next()).value;
+    assert.equal(error.event,'error');
+    assert.equal(error.data.code,code);
+    assert.equal(outbound.length,expected);
+    assert.equal((await request('/private-chat',body)).status,409);
+    await flow.return();
+  });
+}
+
+test('B1a resource competition, chat bypass, oversized receipt and recovery',async t=>{
+  const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
+    production:true,pilot:true,strict:{},role:'synthetic-f3-calendar',limits:{queue:0,resultBytes:64},
+    batches:[[businessBatches[0][0]]]
+  });
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const event=(await flow.next()).value;
+  assert.equal(event.event,'tool_request');
+  async function another(){
+    const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:'synthetic-f3-calendar'});
+    const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:'calendar.read'});
+    const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+    const {connectionId}=await json(bridge+'/connections',reference);
+    return {...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
+  }
+  const second=await another();
+  const refused=await request('/private-chat',second);
+  assert.equal(refused.status,429);
+  assert.equal((await refused.json()).error.code,'agent_queue_full');
+  assert.equal(outbound.length,1);
+  const chat=events(await request('/private-chat',{...second,attemptId:randomUUID(),toolConnectionId:undefined}));
+  assert.equal((await chat.next()).value.event,'start');
+  for await(const item of chat)assert.notEqual(item.event,'error');
+  assert.equal(outbound.length,2);
+  const r=receipt(event);
+  r.result.value={status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
+  assert.equal((await request(bridge+'/results',r)).status,429);
+  assert.equal(outbound.length,2);
+  r.result.value={status:'empty',data:{events:[]},truncated:false};
+  assert.equal((await request(bridge+'/results',r)).status,200);
+  assert.equal((await flow.next()).value.event,'done');
+  await flow.return();
+  const recovered=events(await request('/private-chat',await another()));
+  assert.equal((await recovered.next()).value.event,'start');
+  assert.equal((await recovered.next()).value.event,'done');
+  assert.equal(outbound.length,4);
+  await recovered.return();
+});
+
+test('B1a resource queued abort and expiry never dispatch or replay',async t=>{
+  const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
+    production:true,pilot:true,strict:{},role:'synthetic-f3-calendar',limits:{queue:1,waitMs:250},
+    batches:[[businessBatches[0][0]]]
+  });
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const event=(await flow.next()).value;
+  assert.equal(event.event,'tool_request');
+  for(const cancel of [true,false]){
+    const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:'synthetic-f3-calendar'});
+    const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:'calendar.read'});
+    const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+    const {connectionId}=await json(bridge+'/connections',reference);
+    const queued={...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
+    let response=request('/private-chat',queued);
+    if(cancel){
+      // A duplicate attempt confirms the first request was registered before cancellation.
+      const pair=[response,request('/private-chat',queued)];
+      const {duplicate,index}=await Promise.race(pair.map(async(p,index)=>({duplicate:await p,index})));
+      response=pair[1-index];
+      assert.equal(duplicate.status,409);
+      await json(bridge+'/cancel',{connectionId});
+    }
+    const pending=await response;
+    assert.equal(pending.status,cancel?409:429);
+    assert.equal((await pending.json()).error.code,cancel?'tool_cancelled':'agent_queue_expired');
+    assert.equal(outbound.length,1);
+  }
+  const r=receipt(event);
+  r.result.value={status:'empty',data:{events:[]},truncated:false};
+  assert.equal((await request(bridge+'/results',r)).status,200);
+  assert.equal((await flow.next()).value.event,'done');
+  assert.equal(outbound.length,2);
+  await flow.return();
+});

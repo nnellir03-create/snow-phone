@@ -22,7 +22,7 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 type Operation = {localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
@@ -257,6 +257,7 @@ export class BrowserToolBridge {
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
     if(body.result.status==='success'&&(this.synthetic?!payload.safeParse(body.result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,body.result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(body.result.status==='success')active.stamp.resultBudget?.(body.result.value);
     active.audit('accepted',{name:operation.toolName,arguments:operation.args});
     active.operations.delete(body.operationId);
     operation.finish(body.result);

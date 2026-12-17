@@ -1,3 +1,4 @@
+import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
@@ -88,7 +89,8 @@ function trailingKeyPrefix(text:string,key:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false){
+  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false){
+  const agents=new AgentGate(agentLimits);
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
   const weather=new WeatherService(search);
@@ -162,8 +164,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       timeContext:body.context.time?(timeBlock?'injected':'skipped_clock_skew'):undefined,
       protocol:snapshot.protocol,model:redact(snapshot.model,snapshot.key),target:displayEndpoint(url,snapshot.key),estimatedInput:built.tokens};
     attempts.set(attempt,now+60*60*1000);
-    running++;
+    let counted=!body.toolConnectionId;
+    if(counted)running++;
+    let release:(()=>void)|undefined;
     const controller=new AbortController();
+    const budget=body.toolConnectionId?new AgentBudget(agents.limits,controller,false,strict||syntheticCalendarPilot?0:1):undefined;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
     const timer=setTimeout(timeout,timeouts.total);
     let idle=setTimeout(timeout,timeouts.first);
@@ -187,8 +192,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
+        resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
+      if(toolTurn&&musicOwner&&body.toolConnectionId){
+        const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
+        release=await agents.acquire(role,toolTurn.signal);
+        toolTurn.beforeRound();
+        if(running>=4)throw new DirectFailure('too_many_requests',429);
+        running++;
+        counted=true;
+      }
       if(name==='private-chat'){
         const preference=body.context.weather;
         const resolved=preference?.enabled&&preference.deviceId?repository.location.resolve(preference.deviceId):undefined;
@@ -243,7 +256,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         const run=pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
-        output=await run({...request,signal:toolTurn.signal},toolTurn.definitions,toolTurn.resolve,metrics=>{
+        output=await run({...request,agentBudget:budget,signal:toolTurn.signal},toolTurn.definitions,async calls=>{
+          budget!.batch(calls);
+          return toolTurn!.resolve(calls);
+        },metrics=>{
           calls=metrics.calls;
           actualUsage=metrics.actualUsage;
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});
@@ -300,8 +316,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
       return;
     }finally{
+      budget?.close();
+      release?.();
       toolTurn?.close();
-      clearTimeout(timer);clearTimeout(idle);reply.raw.off('close',closed);running--;
+      clearTimeout(timer);clearTimeout(idle);reply.raw.off('close',closed);if(counted)running--;
     }
   }
   const limit={bodyLimit:2*1024*1024};
