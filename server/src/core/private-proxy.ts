@@ -12,7 +12,7 @@ export function privateProxy(env:NodeJS.ProcessEnv){
   const key='/run/secrets/sp-edge';
   const folder=lstatSync(dir),file=lstatSync(key);
   if(!folder.isDirectory()||folder.uid!==process.getuid?.()||(folder.mode&0o027)||
-     !file.isFile()||(file.mode&0o007))throw Error('Unsafe private endpoint');
+     !file.isFile()||file.uid!==folder.uid||(file.mode&0o7777)!==0o400)throw Error('Unsafe private endpoint');
   const secret=readFileSync(key,'utf8').trim();
   if(!/^[a-f0-9]{64}$/.test(secret))throw Error('Invalid proxy credential');
   const old=lstatSync(path,{throwIfNoEntry:false});
