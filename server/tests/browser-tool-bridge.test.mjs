@@ -302,6 +302,10 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const garden=variant.startsWith('B1c'),tasks=variant.startsWith('B1c-tasks'),empty=variant.includes('empty');
     const gardenCall=businessBatches[1][tasks?1:0];
     const upcoming=variant.startsWith('B1a'),schedule=variant.startsWith('B1b'),stale=variant==='B1b-stale-sdk';
+    // Grant expiry and the schedule boundary must refer to the same synthetic instant.
+    const boundary=variant==='B1b-before-sdk'?'04:59:59':'05:00:00';
+    const instant=new Date(fixtureDate(0)+'T'+boundary+'+08:00');
+    if(schedule)t.mock.timers.enable({apis:['Date'],now:instant});
     const pilot=variant.endsWith('sdk'),wallet=variant==='F303-wallet',calendar=!wallet&&variant!=='business';
     const audit=[];
     const strict=garden||schedule||upcoming||variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
@@ -347,8 +351,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
 
     const pageErrors=[];
     page.on('pageerror',error=>pageErrors.push(error.message));
-    const boundary=variant==='B1b-before-sdk'?'04:59:59':'05:00:00';
-    await page.clock.setFixedTime(garden?new Date(midnight+60000):schedule?new Date(fixtureDate(0)+'T'+boundary+'+08:00'):new Date(browserDate.getTime()-8*3600000));
+    await page.clock.setFixedTime(garden?new Date(midnight+60000):schedule?instant:new Date(browserDate.getTime()-8*3600000));
     await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
     assert.deepEqual(pageErrors,[]);
     await page.evaluate(async ({bootstrap,role})=>{
