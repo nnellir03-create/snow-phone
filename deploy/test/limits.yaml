@@ -1,0 +1,11 @@
+services:
+  app:
+    cpus: 1.25
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    volumes:
+      - type: bind
+        source: ${SP_STATE_ROOT:?dedicated TEST state required}
+        target: /state
+        bind:
+          create_host_path: false
