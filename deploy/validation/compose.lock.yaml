@@ -1,0 +1,4 @@
+services:
+  app:
+    image: "snowphone@sha256:6514782c5da806f31ce9775bc3d878c20c15ad1207ef6ec53b812390c6f30f58"
+    pull_policy: never

@@ -1,3 +1,4 @@
+import {openTestHost} from './test-host.ts';
 import {privateProxy} from './private-proxy.ts';
 import {randomBytes} from 'node:crypto';
 import {renameSync, rmSync, writeFileSync} from 'node:fs';
@@ -28,7 +29,12 @@ try{
   const python=process.env.SNOW_PHONE_OB_PYTHON??process.env.NELLIE_OB_PYTHON;
   const memoryConfig=root&&server&&python?{root,server,python}:undefined;
   if(proxy&&tailnet)throw Error('Conflicting access modes');
-  const app=createCore({proxy,memoryConfig,port,bootstrap,tailnet,authority,repository:new ConfigRepository(database)});
+  const repository=new ConfigRepository(database);
+  const test=process.env.SP_F2_TEST===undefined?undefined:
+    authority&&memoryConfig&&!proxy&&!tailnet?await openTestHost(authority.repo,repository):
+    (()=>{throw Error('Incompatible TEST configuration')})();
+  const app=createCore({proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,...test?.options});
+  if(test)app.addHook('preClose',async()=>test.stop());
   try{
     if(proxy){
       await app.listen({path:proxy.path});
