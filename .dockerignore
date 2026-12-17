@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!sp.tar
+!ob.tar
+!deploy/
+deploy/**
+!deploy/check-config.mjs
+!deploy/start.py
+!deploy/health.mjs

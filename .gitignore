@@ -97,3 +97,6 @@ config.yaml
 config.yml
 *.published
 *.sqlite3.*
+
+# Public Docker template only
+!/.env.example
