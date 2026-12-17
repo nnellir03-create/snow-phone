@@ -28,7 +28,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
@@ -39,6 +39,7 @@ export function createCore({agentLimits,syntheticToolSecurity,syntheticCalendarP
   syntheticSocial?:boolean;
   agentLimits?:import('./agent-resources.ts').AgentLimits;
   syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticSchedulePilot?:boolean;
   syntheticCalendarPilot?:boolean|'get_upcoming_events';tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
@@ -50,6 +51,8 @@ export function createCore({agentLimits,syntheticToolSecurity,syntheticCalendarP
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticSchedulePilot&&(!syntheticToolSecurity||syntheticCalendarPilot))
+    throw Error('Schedule pilot requires exclusive strict isolation');
   if(syntheticCalendarPilot==='get_upcoming_events'&&!syntheticToolSecurity)throw Error('Upcoming events require strict tools');
   if(syntheticCalendarPilot&&(!options.transport||syntheticToolBridge||authority||daily||wake))throw Error('Calendar pilot requires an isolated mock host');
   if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
@@ -137,7 +140,7 @@ export function createCore({agentLimits,syntheticToolSecurity,syntheticCalendarP
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity));
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot);
   },serverFactory(handler){
     return createServer((req,res)=>{
       const route=req.url?.split('?')[0];

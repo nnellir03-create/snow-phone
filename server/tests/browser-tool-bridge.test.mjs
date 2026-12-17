@@ -52,7 +52,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -82,7 +82,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const clientInstanceId=randomUUID();
   const empty=await json('/app-tools/bindings',{clientInstanceId,roleRef:options.role??'a'});
   assert.equal((await request(bridge+'/connections',empty)).status,403);
-  const {challengeId}=await json('/app-tools/permissions/challenges',{reference:empty,permission:'calendar.read'});
+  const {challengeId}=await json('/app-tools/permissions/challenges',{reference:empty,permission:options.permission??'calendar.read'});
   const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
   const {connectionId}=await json(bridge+'/connections',reference);
   const body={toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),stream:true,input:{current:{text:'Test'},history:[]},context:{}};
@@ -288,15 +288,15 @@ test('a browser reload restores all nine checkboxes without another confirmation
 });
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-  for(const variant of ['business','legacy','sdk','F303-sdk','B1a-legacy','B1a-sdk',...(protocol==='openai-compatible'?['F303-wallet']:[])])test(protocol+(variant!=='business'?' F3 calendar browser '+variant:' calls all five business tools from private chat with isolated saved data'),async t=>{
-    const upcoming=variant.startsWith('B1a');
+  for(const variant of ['business','legacy','sdk','F303-sdk','B1a-legacy','B1a-sdk','B1b-legacy','B1b-sdk','B1b-before-sdk','B1b-stale-sdk',...(protocol==='openai-compatible'?['F303-wallet']:[])])test(protocol+(variant!=='business'?(variant.startsWith('B1b')?' F3 schedule browser ':' F3 calendar browser ')+variant:' calls all five business tools from private chat with isolated saved data'),async t=>{
+    const upcoming=variant.startsWith('B1a'),schedule=variant.startsWith('B1b'),stale=variant==='B1b-stale-sdk';
     const pilot=variant.endsWith('sdk'),wallet=variant==='F303-wallet',calendar=!wallet&&variant!=='business';
     const audit=[];
-    const strict=upcoming||variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
+    const strict=schedule||upcoming||variant.startsWith('F303')?{audit:row=>audit.push(row),version:()=> 'synthetic-v1',
       confirm:async({id,digest,role,args})=>({id,digest,approved:wallet&&role==='a'&&args.cents===200})}:undefined;
-    const batches=wallet?[[{name:'give_user_simulated_money',args:{cents:200}}]]:calendar?[[businessBatches[0][upcoming?1:0]]]:businessBatches;
-    const {address,outbound}=await fixture(t,protocol,{production:true,pilot:upcoming&&pilot?'get_upcoming_events':pilot,strict,batches});
-    const role=pilot?'synthetic-f3-calendar':'a';
+    const batches=wallet?[[{name:'give_user_simulated_money',args:{cents:200}}]]:calendar?[[businessBatches[0][schedule?2:upcoming?1:0]]]:businessBatches;
+    const {address,outbound}=await fixture(t,protocol,{production:true,schedule:schedule&&pilot,pilot:upcoming&&pilot?'get_upcoming_events':pilot&&!schedule,strict,batches});
+    const role=pilot?(schedule?'synthetic-f3-schedule':'synthetic-f3-calendar'):'a';
     const browser=await chromium.launch();
     t.after(()=>browser.close());
     const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
@@ -313,16 +313,21 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       return route.continue();
     });
     const seed=structuredClone(fixtureSeed);
+    if(schedule){
+      seed.roles[1].chatDaily={schedule:{day:fixtureDate(0),text:seed.roles[0].chatDaily.schedule.text.replaceAll('合成活动','OTHER_ROLE')}};
+      if(stale)seed.roles[0].chatDaily.schedule.day=fixtureDate(-1);
+    }
     if(upcoming){
       seed.settings.behavior2=true;
       for(const event of seed.events.slice(2))event.date=fixtureDate(0);
     }
-    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),pilot?JSON.parse(JSON.stringify(seed).replaceAll('"a"','"synthetic-f3-calendar"')):seed);
+    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),pilot?JSON.parse(JSON.stringify(seed).replaceAll('"a"',JSON.stringify(role))):seed);
     const page=await ctx.newPage();
 
     const pageErrors=[];
     page.on('pageerror',error=>pageErrors.push(error.message));
-    await page.clock.setFixedTime(new Date(browserDate.getTime()-8*3600000));
+    const boundary=variant==='B1b-before-sdk'?'04:59:59':'05:00:00';
+    await page.clock.setFixedTime(schedule?new Date(fixtureDate(0)+'T'+boundary+'+08:00'):new Date(browserDate.getTime()-8*3600000));
     await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
     assert.deepEqual(pageErrors,[]);
     await page.evaluate(async ({bootstrap,role})=>{
@@ -344,7 +349,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const stored=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
     const before=await stored();
     const field=page.locator('#chatForm textarea[name=message]');
-    await field.fill('查一下合成日程和花园');
+    await field.fill(schedule?'现在在做什么？':'查一下合成日程和花园');
     const diagnostics=[];
     page.on('response',response=>{
       if(response.url().includes('/api/v1/b2/')){
@@ -388,6 +393,22 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.equal(outbound.length,2);
       assert.equal(readSnapshots.length,1);
       assert.equal(after.messages.filter(m=>m.text==='完成').length,1);
+      if(schedule){
+        const activity='合成活动'+(variant==='B1b-before-sdk'?'00':'05');
+        const expected=stale?{status:'unavailable',data:{}}:{status:'ok',data:{activity}};
+        assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',expected]]);
+        t.diagnostic('definition bytes '+outbound.reduce((n,b)=>n+(b.tools?Buffer.byteLength(JSON.stringify(b.tools)):0),0));
+        if(pilot){
+          const tools=outbound[0].tools;
+          assert.equal(tools.length,1);
+          assert.equal((tools[0].function??tools[0].functionDeclarations?.[0]??tools[0]).name,'get_character_schedule');
+          assert.equal(outbound[1].tools,undefined);
+          assert.doesNotMatch(JSON.stringify(outbound[0]),/合成活动|OTHER_ROLE/);
+          assert.deepEqual(JSON.stringify(outbound[1]).match(/合成活动\d{2}/g)??[],stale?[]:[activity]);
+          assert.doesNotMatch(JSON.stringify(outbound[1]),/OTHER_ROLE/);
+        }
+        return;
+      }
       if(upcoming){
         const tools=outbound[0].tools;
         if(pilot){
@@ -1373,109 +1394,170 @@ for(const [name,permission,inputs,expected] of [
   });
 }
 
-for(const [key,value,code,expected] of [
-  ['tokens',1,'agent_token_limit',0],
-  ['stepMs',80,'agent_step_timeout',1],
-  ['modelCalls',1,'agent_model_limit',1]
-]){
-  test('B1a resource '+key,async t=>{
-    const {request,body,outbound}=await fixture(t,'openai-compatible',{
-      production:true,pilot:true,strict:{},role:'synthetic-f3-calendar',limits:{[key]:value},
-      batches:[[businessBatches[0][0]]]
+for(const batch of ['B1a','B1b']){
+  const schedule=batch==='B1b';
+  const host={production:true,pilot:!schedule,schedule,strict:{},
+    role:schedule?'synthetic-f3-schedule':'synthetic-f3-calendar',
+    permission:schedule?'character.schedule.read':'calendar.read'};
+  const emptyResult=schedule?{status:'unavailable',data:{}}:{status:'empty',data:{events:[]},truncated:false};
+
+  for(const [key,value,code,expected] of [
+    ['tokens',1,'agent_token_limit',0],
+    ['stepMs',80,'agent_step_timeout',1],
+    ['modelCalls',1,'agent_model_limit',1]
+  ]){
+    test(batch+' resource '+key,async t=>{
+      const {request,body,outbound}=await fixture(t,'openai-compatible',{
+        ...host,limits:{[key]:value},
+        batches:[[businessBatches[0][schedule?2:0]]]
+      });
+      const flow=events(await request('/private-chat',body));
+      assert.equal((await flow.next()).value.event,'start');
+      if(key!=='tokens'){
+        const event=(await flow.next()).value;
+        assert.equal(event.event,'tool_request');
+        if(key==='modelCalls'){
+          const r=receipt(event);
+          r.result.value=emptyResult;
+          assert.equal((await request(bridge+'/results',r)).status,200);
+        }
+      }
+      const error=(await flow.next()).value;
+      assert.equal(error.event,'error');
+      assert.equal(error.data.code,code);
+      assert.equal(outbound.length,expected);
+      assert.equal((await request('/private-chat',body)).status,409);
+      await flow.return();
+    });
+  }
+
+  test(batch+' resource competition, chat bypass, oversized receipt and recovery',async t=>{
+    const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
+      ...host,limits:{queue:0,resultBytes:64},
+      batches:[[businessBatches[0][schedule?2:0]]]
     });
     const flow=events(await request('/private-chat',body));
     assert.equal((await flow.next()).value.event,'start');
-    if(key!=='tokens'){
-      const event=(await flow.next()).value;
-      assert.equal(event.event,'tool_request');
-      if(key==='modelCalls'){
-        const r=receipt(event);
-        r.result.value={status:'empty',data:{events:[]},truncated:false};
-        assert.equal((await request(bridge+'/results',r)).status,200);
-      }
+    const event=(await flow.next()).value;
+    assert.equal(event.event,'tool_request');
+    async function another(){
+      const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:host.role});
+      const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:host.permission});
+      const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+      const {connectionId}=await json(bridge+'/connections',reference);
+      return {...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
     }
-    const error=(await flow.next()).value;
-    assert.equal(error.event,'error');
-    assert.equal(error.data.code,code);
-    assert.equal(outbound.length,expected);
-    assert.equal((await request('/private-chat',body)).status,409);
+    const second=await another();
+    const refused=await request('/private-chat',second);
+    assert.equal(refused.status,429);
+    assert.equal((await refused.json()).error.code,'agent_queue_full');
+    assert.equal(outbound.length,1);
+    const chat=events(await request('/private-chat',{...second,attemptId:randomUUID(),toolConnectionId:undefined}));
+    assert.equal((await chat.next()).value.event,'start');
+    for await(const item of chat)assert.notEqual(item.event,'error');
+    assert.equal(outbound.length,2);
+    const r=receipt(event);
+    r.result.value=schedule?{status:'ok',data:{activity:'x'.repeat(80)}}:{status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
+    assert.equal((await request(bridge+'/results',r)).status,429);
+    assert.equal(outbound.length,2);
+    r.result.value=emptyResult;
+    assert.equal((await request(bridge+'/results',r)).status,200);
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    const recovered=events(await request('/private-chat',await another()));
+    assert.equal((await recovered.next()).value.event,'start');
+    assert.equal((await recovered.next()).value.event,'done');
+    assert.equal(outbound.length,4);
+    await recovered.return();
+  });
+
+  test(batch+' resource queued abort and expiry never dispatch or replay',async t=>{
+    const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
+      ...host,limits:{queue:1,waitMs:250},
+      batches:[[businessBatches[0][schedule?2:0]]]
+    });
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const event=(await flow.next()).value;
+    assert.equal(event.event,'tool_request');
+    for(const cancel of [true,false]){
+      const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:host.role});
+      const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:host.permission});
+      const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+      const {connectionId}=await json(bridge+'/connections',reference);
+      const queued={...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
+      let response=request('/private-chat',queued);
+      if(cancel){
+        // A duplicate attempt confirms the first request was registered before cancellation.
+        const pair=[response,request('/private-chat',queued)];
+        const {duplicate,index}=await Promise.race(pair.map(async(p,index)=>({duplicate:await p,index})));
+        response=pair[1-index];
+        assert.equal(duplicate.status,409);
+        await json(bridge+'/cancel',{connectionId});
+      }
+      const pending=await response;
+      assert.equal(pending.status,cancel?409:429);
+      assert.equal((await pending.json()).error.code,cancel?'tool_cancelled':'agent_queue_expired');
+      assert.equal(outbound.length,1);
+    }
+    const r=receipt(event);
+    r.result.value=emptyResult;
+    assert.equal((await request(bridge+'/results',r)).status,200);
+    assert.equal((await flow.next()).value.event,'done');
+    assert.equal(outbound.length,2);
     await flow.return();
   });
 }
 
-test('B1a resource competition, chat bypass, oversized receipt and recovery',async t=>{
-  const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
-    production:true,pilot:true,strict:{},role:'synthetic-f3-calendar',limits:{queue:0,resultBytes:64},
-    batches:[[businessBatches[0][0]]]
-  });
-  const flow=events(await request('/private-chat',body));
-  assert.equal((await flow.next()).value.event,'start');
-  const event=(await flow.next()).value;
-  assert.equal(event.event,'tool_request');
-  async function another(){
-    const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:'synthetic-f3-calendar'});
-    const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:'calendar.read'});
-    const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
-    const {connectionId}=await json(bridge+'/connections',reference);
-    return {...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
-  }
-  const second=await another();
-  const refused=await request('/private-chat',second);
-  assert.equal(refused.status,429);
-  assert.equal((await refused.json()).error.code,'agent_queue_full');
-  assert.equal(outbound.length,1);
-  const chat=events(await request('/private-chat',{...second,attemptId:randomUUID(),toolConnectionId:undefined}));
-  assert.equal((await chat.next()).value.event,'start');
-  for await(const item of chat)assert.notEqual(item.event,'error');
-  assert.equal(outbound.length,2);
-  const r=receipt(event);
-  r.result.value={status:'ok',data:{events:[{date:fixtureDate(1),title:'Synthetic',time:''}]},truncated:false};
-  assert.equal((await request(bridge+'/results',r)).status,429);
-  assert.equal(outbound.length,2);
-  r.result.value={status:'empty',data:{events:[]},truncated:false};
-  assert.equal((await request(bridge+'/results',r)).status,200);
-  assert.equal((await flow.next()).value.event,'done');
-  await flow.return();
-  const recovered=events(await request('/private-chat',await another()));
-  assert.equal((await recovered.next()).value.event,'start');
-  assert.equal((await recovered.next()).value.event,'done');
-  assert.equal(outbound.length,4);
-  await recovered.return();
+test('B1b requires an exclusive strict isolated host',()=>{
+  assert.throws(()=>createCore({syntheticSchedulePilot:true}),/exclusive strict isolation/);
+  assert.throws(()=>createCore({syntheticSchedulePilot:true,syntheticToolSecurity:{}}),/isolated host/);
+  assert.throws(()=>createCore({syntheticSchedulePilot:true,syntheticToolSecurity:{},syntheticCalendarPilot:true,
+    transport:async()=>{}}),/exclusive strict isolation/);
 });
 
-test('B1a resource queued abort and expiry never dispatch or replay',async t=>{
-  const {request,json,body,outbound}=await fixture(t,'openai-compatible',{
-    production:true,pilot:true,strict:{},role:'synthetic-f3-calendar',limits:{queue:1,waitMs:250},
-    batches:[[businessBatches[0][0]]]
-  });
-  const flow=events(await request('/private-chat',body));
-  assert.equal((await flow.next()).value.event,'start');
-  const event=(await flow.next()).value;
-  assert.equal(event.event,'tool_request');
-  for(const cancel of [true,false]){
-    const binding=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:'synthetic-f3-calendar'});
-    const {challengeId}=await json('/app-tools/permissions/challenges',{reference:binding,permission:'calendar.read'});
-    const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
-    const {connectionId}=await json(bridge+'/connections',reference);
-    const queued={...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:connectionId};
-    let response=request('/private-chat',queued);
-    if(cancel){
-      // A duplicate attempt confirms the first request was registered before cancellation.
-      const pair=[response,request('/private-chat',queued)];
-      const {duplicate,index}=await Promise.race(pair.map(async(p,index)=>({duplicate:await p,index})));
-      response=pair[1-index];
-      assert.equal(duplicate.status,409);
-      await json(bridge+'/cancel',{connectionId});
+for(const mode of ['denied','wrong-tool','role-argument','revoke','switch','cancel','malformed','plain']){
+  test('B1b schedule '+mode,async t=>{
+    const permission='character.schedule.read';
+    const call=mode==='wrong-tool'?businessBatches[0][0]:
+      {name:'get_character_schedule',args:mode==='role-argument'?{roleId:'b'}:{}};
+    const {request,body,reference,outbound}=await fixture(t,'openai-compatible',{
+      production:true,schedule:true,strict:{},role:'synthetic-f3-schedule',
+      permission:mode==='denied'?'calendar.read':permission,batches:mode==='plain'?[]:[[call]]
+    });
+    body.input.app={characterActivity:'INLINE_PRIVATE_ACTIVITY'};
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const next=(await flow.next()).value;
+    if(mode==='plain')assert.equal(next.event,'done');
+    else if(['denied','wrong-tool','role-argument'].includes(mode))assert.equal(next.event,'error');
+    else{
+      assert.equal(next.event,'tool_request');
+      const r=receipt(next);
+      if(mode==='malformed'){
+        for(const bad of [{status:'unavailable',data:{activity:'LOCKED'}},
+          {status:'ok',data:{activity:'LOCKED',future:'NEXT'}},{status:'ok',data:{activity:''}}]){
+          r.result.value=bad;
+          assert.equal((await request(bridge+'/results',r)).status,400);
+          assert.equal(outbound.length,1);
+        }
+        assert.equal((await request(bridge+'/results',{...r,toolCallId:'wrong'})).status,409);
+      }
+      if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission});
+      if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
+      if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+      r.result.value={status:'unavailable',data:{}};
+      if(mode==='malformed'){
+        assert.equal((await request(bridge+'/results',r)).status,200);
+        assert.equal((await flow.next()).value.event,'done');
+        assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+      }else{
+        assert.ok([403,409,410].includes((await request(bridge+'/results',r)).status));
+        assert.equal((await flow.next()).value.event,'error');
+      }
     }
-    const pending=await response;
-    assert.equal(pending.status,cancel?409:429);
-    assert.equal((await pending.json()).error.code,cancel?'tool_cancelled':'agent_queue_expired');
-    assert.equal(outbound.length,1);
-  }
-  const r=receipt(event);
-  r.result.value={status:'empty',data:{events:[]},truncated:false};
-  assert.equal((await request(bridge+'/results',r)).status,200);
-  assert.equal((await flow.next()).value.event,'done');
-  assert.equal(outbound.length,2);
-  await flow.return();
-});
+    assert.equal(outbound.length,mode==='denied'?0:mode==='malformed'?2:1);
+    assert.doesNotMatch(JSON.stringify(outbound),/INLINE_PRIVATE_ACTIVITY|LOCKED/);
+    await flow.return();
+  });
+}

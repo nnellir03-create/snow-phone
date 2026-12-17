@@ -89,7 +89,7 @@ function trailingKeyPrefix(text:string,key:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false){
+  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false){
   const agents=new AgentGate(agentLimits);
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
@@ -146,6 +146,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
     };
     validateMemory();
+    const schedulePilot=syntheticSchedulePilot&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
+      bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-schedule';
+    // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
+    if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
     let built=builder.build(name,scene,body.input,{input:24000,settings:body.context});
     const avatar=body.input.userAvatar;
     if(avatar){
@@ -255,8 +259,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
-        const run=pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
-        output=await run({...request,agentBudget:budget,signal:toolTurn.signal},toolTurn.definitions,async calls=>{
+        const definitions=schedulePilot?toolTurn.definitions.filter(tool=>tool.name==='get_character_schedule'):toolTurn.definitions;
+        if(schedulePilot&&!definitions.length)throw new DirectFailure('tool_not_registered',403);
+        const run=schedulePilot?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
+          pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
+        output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
           budget!.batch(calls);
           return toolTurn!.resolve(calls);
         },metrics=>{
