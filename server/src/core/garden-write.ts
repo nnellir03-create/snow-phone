@@ -15,7 +15,7 @@ export type GardenTarget=z.infer<typeof gardenTarget>;
 const tasks=['water','sun','dust','prune'] as const;
 const task=z.enum(tasks);
 const log=z.array(z.strictObject({who:z.enum(['user','char']),task,at:stamp})).max(512);
-const schema=z.strictObject({...identity,operations:z.array(z.uuid()).max(256),health:z.int().min(20).max(100),
+const schema=z.strictObject({...identity,missedLoss:z.int().min(0).max(3),operations:z.array(z.uuid()).max(256),health:z.int().min(20).max(100),
   care:z.int().min(0).max(8),done:z.enum(['','char','user']),slots:z.partialRecord(task,z.int().nonnegative()),
   cared:z.partialRecord(task,z.boolean()),history:log,careLog:log,
   note:z.strictObject({at:stamp,task,text:z.string().max(400).optional(),requestedAt:stamp.optional()}).nullable()});

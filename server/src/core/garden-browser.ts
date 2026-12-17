@@ -1,13 +1,14 @@
 // Isolated host entry point. Apply the original page's care rules to a versioned snapshot.
 import type {GardenTarget} from './garden-write.ts';
 type Plant={started:number;careEpoch:number;slot:number;species:string;care:number;health:number;done:string;
-  careLog?:unknown[];careSlots?:Record<string,number>;note?:unknown};
+  missedLoss?:number;careLog?:unknown[];careSlots?:Record<string,number>;note?:unknown};
 type Garden={active:Plant;careHistory?:unknown[];cared?:Record<string,boolean>};
 type Archive={roles:{id:string}[];settings:{behavior4:boolean};couples:Record<string,{acceptedAt:number;garden:Garden}>;
   archiveTurns?:Record<string,string[]>};
 type Version={raw:string;generation:string};
 declare const SnowPhoneLegacyStore:{createStore():{readVersion():Version;requireVersion(v:Version):void;
   withSaveLock<T>(fn:()=>Promise<T>):Promise<T>;commitRaw(raw:string,v:Version):Version};parseState(raw:string):Archive};
+declare function growGarden(garden:Garden,now:number):boolean;
 declare function gardenNeed(plant:Plant):string;
 declare function gardenStart(plant:Plant):number;
 declare function tendGarden(garden:Garden,who:string,task:string,at:number,message?:string):void;
@@ -22,10 +23,21 @@ export async function gardenAccess({role,turn,command}:{role:string;turn:string;
     if(role!=='synthetic-f3-write'||state.settings?.behavior4!==true||state.roles.filter(r=>r.id===role).length!==1)return conflict();
     const space=state.couples?.[role],garden=space?.garden,plant=garden?.active;
     if(!space?.acceptedAt||!plant||!garden)return conflict();
+    // Settle only the pinned slot on a detached snapshot. Never save automatic care.
+    const original=command?structuredClone(garden):undefined;
+    const settle=(snapshot:Garden)=>{
+      const active=snapshot.active,now=Date.now(),age=now-gardenStart(active);
+      if(!(age>=0&&age<10800000))return conflict();
+      if(!active.done){
+        growGarden(snapshot,now);
+        if(active.done||active.health<20)return conflict();
+      }
+    };
+    settle(garden);
     const {species,started,careEpoch,slot,health,care,done}=plant;
     const operations=state.archiveTurns?.[role]??[];
     const view={role,acceptedAt:space.acceptedAt,species,started,careEpoch,slot,utcOffsetMinutes:-new Date().getTimezoneOffset(),
-      operations,health,care,done,slots:plant.careSlots??{},cared:garden.cared??{},
+      operations,missedLoss:plant.missedLoss??0,health,care,done,slots:plant.careSlots??{},cared:garden.cared??{},
       history:garden.careHistory??plant.careLog??[],careLog:plant.careLog??[],note:plant.note??null};
     if(!command)return view;
     const {at,task}=command.confirmation;
@@ -40,6 +52,8 @@ export async function gardenAccess({role,turn,command}:{role:string;turn:string;
     (state.archiveTurns??={})[role]=[...operations,turn];
     store.requireVersion(version);
     if(!await archivePermit(command)||!timely())return conflict();
+    settle(original!);
+    if(original!.active.health!==health||(original!.active.missedLoss??0)!==view.missedLoss)return conflict();
     const saved=store.commitRaw(JSON.stringify(state),version);
     store.requireVersion(saved);
     return {status:'ok',task,care:plant.care,health:plant.health};

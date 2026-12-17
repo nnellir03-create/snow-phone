@@ -12,13 +12,16 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
   const role='synthetic-f3-write',name='tend_shared_plant',permission='garden.care';
   for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const modes=['plain','message','generate',...(protocol==='openai-compatible'?
-      ['reuse','deny','other','wrong','changed','later','done','wilted','ripe','unaccepted','grant','disabled','limit','token','failed','cancel','revoke','lost','unknown','bonus','previous','child-cancel','child-revoke','child-timeout','model-limit']:[])];
+      ['overdue','paid','latehealth','expiredslot','autocare','reuse','deny','other','wrong','changed','later','done','wilted','ripe','unaccepted','grant','disabled','limit','token','failed','cancel','revoke','lost','unknown','bonus','previous','child-cancel','child-revoke','child-timeout','model-limit']:[])];
     for(const mode of modes)test('F304F07 '+protocol+' '+mode,async t=>{
       const browser=await chromium.launch();
       t.after(()=>browser.close());
       const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
       const page=await ctx.newPage();
       let at=Date.now()-60000;
+      if(['overdue','paid','latehealth','autocare'].includes(mode))at-=20*60000;
+      if(mode==='expiredslot')at-=180*60000;
+      if(mode==='autocare')await ctx.addInitScript(()=>{Date.prototype.getHours=()=>12;});
       if(mode==='bonus'){
         const random=key=>{let value=2166136261;for(const ch of key)value=Math.imul(value^ch.charCodeAt(0),16777619);return value>>>0;};
         const omitted=random(new Date(Date.now()+480*60000).toISOString().slice(0,10))%4;
@@ -93,6 +96,9 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
         const need=globalThis.gardenNeed(plant);
         const daily=tasks.find(r=>r.task===need);
         const history=daily?Array.from({length:mode==='bonus'?daily.goal-1:daily.goal},()=>({who:'user',task:need,at:now-1000})):[];
+        if(['overdue','paid','latehealth'].includes(mode))history.push({who:'char',task:need,at:pin.started});
+        if(mode==='paid')plant.missedLoss=1;
+        if(mode==='overdue')plant.health=20;
         data.couples[pin.role]={acceptedAt:mode==='unaccepted'?0:11,garden:{active:plant,careHistory:history}};
         data.couples.b={acceptedAt:12,garden:{active:{...plant}}};
         if(mode==='other')delete data.couples[pin.role];
@@ -112,7 +118,7 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
         if(mode==='child-cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
       }
       const event=(await flow.next()).value;
-      if(mode.startsWith('child-')||['model-limit','deny','other','wrong','done','wilted','ripe','unaccepted','disabled','limit','token','failed'].includes(mode)){
+      if(mode.startsWith('child-')||['model-limit','deny','other','wrong','overdue','expiredslot','autocare','done','wilted','ripe','unaccepted','disabled','limit','token','failed'].includes(mode)){
         assert.equal(event.event,'error',JSON.stringify(event));
         assert.equal(http.length,mode.startsWith('child-')||['token','failed'].includes(mode)?2:1);
         if(mode==='model-limit')assert.equal(event.data.code,'agent_model_limit');
@@ -150,7 +156,8 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
       assert.deepEqual(saved.couples.b,before.couples.b);
       assert.equal(plant.done,'char');
       assert.equal(plant.care,initial.bonus?3:2);
-      assert.equal(plant.health,85);
+      assert.equal(plant.health,mode==='latehealth'?84:85);
+      if(['paid','latehealth'].includes(mode))assert.equal(plant.missedLoss,1);
       assert.equal(plant.careLog.length,1);
       assert.deepEqual(garden.careHistory,[...before.couples[role].garden.careHistory,...plant.careLog]);
       assert.equal(plant.note.text,args.message??(generate?'独立留言':undefined));
