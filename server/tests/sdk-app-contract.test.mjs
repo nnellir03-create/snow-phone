@@ -50,7 +50,7 @@ const cases=[
 ];
 const text='{"reply":"已收到。"}',id='provider-1';
 function setup([name,scope,risk,args,value]){
-  const reader=scope==='diary.read'?{name,role:'synthetic-f3-reader-a'}:undefined;
+  const reader=['diary.read','moments.read'].includes(scope)?{name,role:'synthetic-f3-reader-a'}:undefined;
   const policy=new AppToolPolicy(Date.now,true,reader),owner={id:'fixture',expiresAt:Date.now()+3600000};
   policy.setEnabled(owner,true);
   const binding=policy.bind(owner,crypto.randomUUID(),reader?.role??'synthetic-f3-contract');
@@ -158,6 +158,7 @@ for(const protocol of protocols)for(const stream of [false,true]){
     });
     for(const mode of ['wrong','cancel','invalid','revoke','midRevoke','action','app','image','none','many','foreign','plain','empty','missing'])
       await t.test(mode,()=>invoke(cases[mode==='app'?6:mode==='image'?27:12],runSingleTool,mode));
+    await t.test('F304F02 moments',()=>invoke(['read_visible_moments','moments.read',2,{},{excerpts:['原文']}]));
     await t.test('F304F01 diary',()=>invoke(['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}]));
     await t.test('calendar boundary',()=>invoke(cases[12],runCalendar,'blocked'));
   });
@@ -173,4 +174,19 @@ if(process.env.SNOW_F304_BENCH)test('benchmark',async t=>{
   const times=samples.slice(1).map(s=>s.elapsed).sort((a,b)=>a-b);
   console.log({first:samples[0].elapsed,p50:times[104],p95:times[198],
     bytes:samples.reduce((n,s)=>n+s.bytes,0),rss:end.rss-initial.rss,heap:end.heapUsed-initial.heapUsed});
+});
+
+if(process.env.SNOW_F304_BENCH)test('F304F benchmark',async t=>{
+  const baseline=process.memoryUsage(),cpu=process.cpuUsage(),samples=[];
+  const run=process.env.SNOW_F304_BENCH==='sdk'?runSingleTool:runToolTurns;
+  for(const protocol of protocols)for(const stream of [false,true]){
+    const invoke=await provider(t,protocol,stream);
+    for(let i=0;i<5;i++){
+      samples.push(await invoke(['read_character_diary','diary.read',2,{day:'2024-02-29'},{day:'2024-02-29',excerpt:'原文'}],run));
+      samples.push(await invoke(['read_visible_moments','moments.read',2,{},{excerpts:['原文']}],run));
+    }
+  }
+  const memory=process.memoryUsage(),elapsed=samples.map(s=>s.elapsed).sort((a,b)=>a-b);
+  t.diagnostic(JSON.stringify({engine:process.env.SNOW_F304_BENCH,first:samples[0].elapsed,p50:elapsed[29],p95:elapsed[56],
+    bytes:samples.reduce((n,s)=>n+s.bytes,0),cpu:process.cpuUsage(cpu),rss:memory.rss-baseline.rss,heap:memory.heapUsed-baseline.heapUsed}));
 });

@@ -6,7 +6,7 @@ import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail, parse} from '../contracts.ts';
 
-const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','diary.read','notes.read','book.annotate','forum.use']);
+const permission = z.enum(['calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','moments.read','diary.read','notes.read','book.annotate','forum.use']);
 type Permission = z.infer<typeof permission>;
 const page = z.uuid();
 const role = z.string().min(1).max(128);
@@ -172,6 +172,8 @@ const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_rec
     poll:z.array(z.string().max(16)).max(4).optional()})).max(3).optional()});
 
 const registry = [
+  {name:'read_visible_moments',permission:'moments.read',description:'Read short excerpts of your three most recent visible text posts from Moments, in timeline order. No comments, media or audience details are included.',
+    input:z.strictObject({}),output:z.strictObject({excerpts:z.array(z.string().max(160)).max(3)})},
   {name:'read_character_diary',permission:'diary.read',description:'Read one short excerpt from your saved diary on the approved date. A missing entry is never generated.',
     input:z.strictObject({day:date('The approved calendar date in YYYY-MM-DD format.')}),
     output:z.strictObject({day:z.iso.date(),excerpt:z.string().max(320).nullable()})},
@@ -266,7 +268,7 @@ function projectInput(name:string,variant?:string,textOnly=false,generation=fals
 export type Risk=1|2|3|4;
 const risks=new Map<string,Risk>([
   ['get_garden_status',1],['get_garden_tasks',1],['get_character_schedule',1],
-  ['get_calendar_events',2],['get_upcoming_events',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
+  ['get_calendar_events',2],['get_upcoming_events',2],['read_visible_moments',2],['read_character_diary',2],['read_notes',2],['inspect_phone_app',2],
   ['leave_reading_bubble',3],['give_user_simulated_money',4]
 ]);
 const actions=new Map<string,Map<string,Risk>>([
@@ -421,7 +423,7 @@ export class AppToolPolicy {
   }
 
   challenge(owner:Owner,ref:Reference,scope:Permission){
-    if(scope==='diary.read'&&(!this.strict||this.reader?.role!==ref.roleRef||
+    if((scope==='diary.read'||scope==='moments.read')&&(!this.strict||this.reader?.role!==ref.roleRef||
       registry.find(tool=>tool.permission===scope)?.name!==this.reader.name))return fail(403,'app_tool_permission_denied');
     const binding=this.binding(owner,ref);
     const session=this.session(owner);

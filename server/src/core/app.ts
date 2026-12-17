@@ -1,3 +1,4 @@
+import {roleReads,trialRole} from './role-read.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
@@ -208,5 +209,3 @@ export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServe
     });
   }}});
 }
-
-import {roleReads,trialRole} from './role-read.ts';

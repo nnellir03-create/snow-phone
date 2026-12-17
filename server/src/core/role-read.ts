@@ -2,11 +2,13 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 
-export const roleReads=['read_character_diary'] as const;
+export const roleReads=['read_character_diary','read_visible_moments'] as const;
 export type RoleRead={name:typeof roleReads[number];role:string;scope:(role:string,binding:string)=>unknown};
 export const trialRole=(role:string)=>/^synthetic-f3-reader-[ab]$/.test(role);
 const base={role:z.string(),revision:z.int().positive()};
 const diary=z.strictObject({...base,day:z.iso.date(),text:z.string().max(20000).nullable()});
+
+const moments=z.strictObject({...base,texts:z.array(z.string().max(20000).refine(text=>!!text.trim())).max(3)});
 
 // The host pins a single approved date. A missing entry must never start generation.
 export function roleScope(host:RoleRead,role:string,binding:string){
@@ -15,6 +17,18 @@ export function roleScope(host:RoleRead,role:string,binding:string){
   const read=()=>{
     try{return host.scope(role,binding);}catch{return deny();}
   };
+  if(host.name==='read_visible_moments'){
+    // Only already authorized texts in archive order cross the host boundary.
+    const result=moments.safeParse(read());
+    if(!result.success||result.data.role!==role)return deny();
+    const snapshot=result.data;
+    const excerpts=snapshot.texts.map(text=>Array.from(text).slice(0,80).join(''));
+    return {
+      verify(){if(!isDeepStrictEqual(snapshot,read()))deny();},
+      allows:(args:Record<string,unknown>)=>Object.keys(args).length===0,
+      matches:(_args:Record<string,unknown>,value:unknown)=>isDeepStrictEqual(value,{excerpts})
+    };
+  }
   const parsed=diary.safeParse(read());
   if(!parsed.success||parsed.data.role!==role)return deny();
   const snapshot=parsed.data;

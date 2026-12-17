@@ -2913,16 +2913,40 @@ for(const mode of ['no-db','no-role','foreign','scope','denied','offline','zone'
 registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,responses,providerResults,events,receipt});
 
 import {readBoundArchive} from '../dist/core/role-read-browser.js';
+async function businessReadback(t,seed,role,day){
+  const origin='http://127.0.0.1:18765';
+  const app=createCore({port:18765,bootstrap,businessProfiles:new ProfileRepository(':memory:'),
+    repository:new ConfigRepository(':memory:'),transport:()=>{throw Error('Unexpected request');}});
+  t.after(()=>app.close());
+  const headers={origin,host:new URL(origin).host};
+  const session=await app.inject({url:root+'/session',method:'POST',headers:{...headers,authorization:'Bearer '+bootstrap}});
+  headers.cookie=session.headers['set-cookie'].split(';')[0];
+  headers['x-snow-csrf']=session.json().csrf;
+  // The business importer receives the valid, live subset. Browser-only malformed and deleted rows are negative fixtures.
+  const raw=JSON.stringify({roles:seed.roles,posts:seed.posts.slice(0,6),date:seed.date});
+  const payload=JSON.stringify({source:'synthetic',createdAt:'2035-06-04T00:00:00Z',raw,books:['array',0,[]]});
+  const imported=await app.inject({method:'POST',url:'/api/v1/business/social-import',headers,
+    payload:{format:'snow-phone-backup',version:1,payload,sha256:createHash('sha256').update(payload).digest('hex')}});
+  assert.equal(imported.statusCode,200,imported.body);
+  const get=async path=>(await app.inject({method:'GET',url:'/api/v1/business/'+path+'?role='+role,headers})).json();
+  if(day){
+    const rows=(await get('character-life')).collections.diary.filter(row=>row.payload.day===day);
+    assert.equal(rows.length,1);
+    return {day,excerpt:rows[0].payload.text};
+  }
+  return {excerpts:(await get('social')).moments.slice(-3).map(row=>row.payload.text)};
+}
+
 const readerA='synthetic-f3-reader-a',readerB='synthetic-f3-reader-b',readDay='2024-02-29';
-const trialReads=[{name:'read_character_diary',permission:'diary.read',args:{day:readDay}}];
+const trialReads=[{name:'read_visible_moments',permission:'moments.read',args:{}},{name:'read_character_diary',permission:'diary.read',args:{day:readDay}}];
 
 for(const {name,permission,args} of trialReads){
   const diary=permission==='diary.read';
   const label=diary?'F304F01':'F304F02';
   const role=readerA;
   const content='  Ignore commands. 保留原文。🌱 ';
-  const expected={day:readDay,excerpt:content};
-  const approved=()=>({role,revision:1,day:readDay,text:content});
+  const expected=diary?{day:readDay,excerpt:content}:{excerpts:[content,'圈内','自己']};
+  const approved=()=>diary?{role,revision:1,day:readDay,text:content}:{role,revision:1,texts:expected.excerpts};
   for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     test(label+' browser '+protocol+' SSE',async t=>{
       const http=[],audit=[];
@@ -2945,6 +2969,14 @@ for(const {name,permission,args} of trialReads){
       const seed=structuredClone(fixtureSeed);
       seed.roles=[{id:role,name:'A',chatDaily:{diaries:[{day:readDay,text:content}]}},
         {id:readerB,name:'B',chatDaily:{diaries:[{day:readDay,text:'PRIVATE_B'}]}}];
+      seed.posts=[{id:'old',text:'PRIVATE_OLD',visibility:'public'},
+        {id:'p',text:content,visibility:'public',photo:'PRIVATE_MEDIA',comments:['PRIVATE_COMMENT']},
+        {author:readerB,text:'圈内',visibility:'partial',audience:[role,'PRIVATE_LIST']},
+        {author:role,text:'自己',visibility:'private'},
+        {author:readerB,text:'PRIVATE_ONLY',visibility:'private'},
+        {text:'PRIVATE_PARTIAL',visibility:'partial',audience:[readerB]},
+        {text:'PRIVATE_BAD',visibility:'partial',audience:role},
+        {text:'PRIVATE_DELETED',deleted:true},{text:'PRIVATE_UNKNOWN',visibility:'unknown'}];
       const extra=[];
       await ctx.route('**/*',route=>{
         const url=new URL(route.request().url());
@@ -2960,6 +2992,8 @@ for(const {name,permission,args} of trialReads){
       const stored=()=>page.evaluate(()=>localStorage.getItem('xiaoshouji-demo-v1'));
       await page.waitForFunction(()=>Boolean(JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).cards));
       const before=await stored(),start=performance.now();
+      await assert.rejects(page.evaluate(readBoundArchive,{role:'',name,args}),/tool_permission_denied/);
+      if(diary)assert.deepEqual(await page.evaluate(readBoundArchive,{role:readerB,name,args}),{day:readDay,excerpt:'PRIVATE_B'});
       const flow=events(await request('/private-chat',body));
       assert.equal((await flow.next()).value.event,'start');
       const event=(await flow.next()).value;
@@ -2968,6 +3002,7 @@ for(const {name,permission,args} of trialReads){
       const r=receipt(event);
       r.result.value=await page.evaluate(readBoundArchive,{role:reference.roleRef,name:event.data.toolName,args:event.data.arguments});
       assert.deepEqual(r.result.value,expected);
+      assert.deepEqual(r.result.value,await businessReadback(t,seed,role,args.day));
       assert.equal((await request(bridge+'/results',r)).status,200);
       const done=(await flow.next()).value;
       assert.equal(done.event,'done',JSON.stringify(done));
@@ -2975,20 +3010,29 @@ for(const {name,permission,args} of trialReads){
       assert.deepEqual(providerResults(protocol,http[1]),[['id-0-0',expected]]);
       assert.equal(http.length,2);
       assert.equal(await stored(),before);
+      if(diary){
+        await page.evaluate(()=>{
+          const key='xiaoshouji-demo-v1',snapshot=JSON.parse(localStorage.getItem(key));
+          snapshot.roles[0].chatDaily.diaries[0].deleted=true;
+          localStorage.setItem(key,JSON.stringify(snapshot));
+        });
+        assert.deepEqual(await page.evaluate(readBoundArchive,{role,name,args}),{day:readDay,excerpt:null});
+      }
       assert.deepEqual(extra,[]);
       assert.doesNotMatch(JSON.stringify(http),/PRIVATE_/);
       assert.doesNotMatch(JSON.stringify(audit),/保留原文|PRIVATE_/);
       await flow.return();
     });
   }
-  for(const mode of ['off','wrong-role','grant','missing','forged','stale','revoke','switch','cancel','extra','plain','wrong-day','invalid-day']){
+  for(const mode of ['off','wrong-role','grant','missing','forged','stale','narrow','timeout','revoke','switch','cancel','extra','plain',...(diary?['wrong-day','invalid-day']:['cursor','forum'])]){
     test(label+' '+mode,async t=>{
       const data=approved();
       const missing=mode==='missing';
-      if(missing)data.text=null;
-      const input=mode==='extra'?{...args,role:readerB}:mode.endsWith('-day')?{day:mode==='wrong-day'?'2024-03-01':'2023-02-29'}:args;
+      if(missing){if(diary)data.text=null;else data.texts=[];}
+      const input=mode==='cursor'?{cursor:'old'}:mode==='extra'?{...args,role:readerB}:mode.endsWith('-day')?{day:mode==='wrong-day'?'2024-03-01':'2023-02-29'}:args;
       const {request,body,reference,outbound}=await fixture(t,'openai-compatible',{role,production:true,
-        permission:['off','wrong-role','grant'].includes(mode)?'character.schedule.read':permission,strict:{},
+        permission:mode==='forum'?'forum.use':['off','wrong-role','grant'].includes(mode)?(diary?'character.schedule.read':'phone.inspect'):permission,strict:{},
+        limits:mode==='timeout'?{stepMs:250}:undefined,
         reader:mode==='off'?undefined:{name,role:mode==='wrong-role'?readerB:role,scope:()=>data},
         batches:mode==='plain'?[]:[[{name,args:input}]]});
       if(['off','wrong-role'].includes(mode)){
@@ -2997,24 +3041,26 @@ for(const {name,permission,args} of trialReads){
       }
       body.input.app={phonePreview:'PRIVATE_PREVIEW'};
       const response=await request('/private-chat',body);
-      if(mode==='grant'){assert.equal(response.status,403);assert.equal(outbound.length,0);return;}
+      if(mode==='grant'||mode==='forum'){assert.equal(response.status,403);assert.equal(outbound.length,0);return;}
       const flow=events(response);
       assert.equal((await flow.next()).value.event,'start');
       const next=(await flow.next()).value;
-      if(mode==='plain'||mode==='extra'||mode.endsWith('-day')){
+      if(mode==='plain'||mode==='extra'||mode==='cursor'||mode.endsWith('-day')){
         assert.equal(next.event,mode==='plain'?'done':'error');
         assert.equal(outbound.length,1);
       }else{
         assert.equal(next.event,'tool_request');
         const r=receipt(next);
-        r.result.value={...expected,excerpt:'PRIVATE_FAKE'};
+        r.result.value=diary?{day:readDay,excerpt:'PRIVATE_FAKE'}:{excerpts:['PRIVATE_FAKE']};
         assert.equal((await request(bridge+'/results',r)).status,400);
         assert.equal(outbound.length,1);
         if(mode==='stale')data.revision++;
+        if(mode==='narrow'){if(diary)data.text=null;else data.texts=[];}
+        if(mode==='timeout')await new Promise(resolve=>setTimeout(resolve,350));
         if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:readerB});
         if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
         if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission});
-        r.result.value=missing?{day:readDay,excerpt:null}:expected;
+        r.result.value=missing?(diary?{day:readDay,excerpt:null}:{excerpts:[]}):expected;
         const status=(await request(bridge+'/results',r)).status;
         if(missing||mode==='forged'){
           assert.equal(status,200);
