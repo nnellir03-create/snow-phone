@@ -2192,3 +2192,39 @@ for(const [action,args] of Object.entries(forumArgs)){
     });
   }
 }
+
+for(const scenario of ['conflict','reverse conflict','two-cycle','three-cycle']){
+  test('B2b inbox relationships '+scenario,async t=>{
+    const {request,body,outbound}=await fixture(t,'openai-compatible',{
+      ...forumHost('inbox'),strict:{audit:()=>{}},permission:'forum.use',batches:[[forumCall(forumArgs.inbox)]]
+    });
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const event=(await flow.next()).value;
+    assert.equal(event.event,'tool_request');
+    const r=receipt(event);
+    const reply=(id,parentId,authorId=actor)=>({...forumPost,id,authorId,parentId,parentAuthorId:actor});
+    const conflict=[reply('p','outside','writer'),reply('r','p')];
+    const invalid={
+      conflict,'reverse conflict':conflict.slice().reverse(),
+      'two-cycle':[reply('p','r'),reply('r','p')],
+      'three-cycle':[reply('p','r'),reply('r','s'),reply('s','p')]
+    };
+    r.result.value={status:'ok',posts:invalid[scenario]};
+    const denied=await request(bridge+'/results',r);
+    assert.equal(denied.status,400);
+    assert.match(await denied.text(),/invalid_tool_result_schema/);
+    assert.equal(outbound.length,1);
+
+    const posts=[reply('s','p','writer'),reply('p','outside'),reply('r','p')];
+    r.result.value={status:'ok',posts};
+    assert.equal((await request(bridge+'/results',r)).status,200);
+    assert.equal((await flow.next()).value.event,'done');
+    assert.deepEqual(providerResults('openai-compatible',outbound[1]),[['id-0-0',{
+      status:'ok',posts:posts.map(({id,authorId,text})=>({id,authorId,text}))
+    }]]);
+    assert.ok([409,410].includes((await request(bridge+'/results',r)).status));
+    assert.equal(outbound.length,2);
+    await flow.return();
+  });
+}

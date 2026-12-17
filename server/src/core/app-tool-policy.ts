@@ -114,17 +114,30 @@ export function forumReadSummary(action:ForumRead,role:string,args:Record<string
   const actor='char:'+role;
   const visible=(id:unknown)=>typeof id==='string'&&(!id.startsWith('char:')||id===actor);
   if(action==='view_profile'&&!visible(args.authorId))return invalid();
+  const inbox=new Map<string,{authorId:unknown;parentId:string}>();
   const posts=value.posts.map((entry:unknown,index:number)=>{
     if(!entry||typeof entry!=='object'||Array.isArray(entry))return invalid();
     const {parentId,parentAuthorId,...post}=entry as Record<string,unknown>;
     if(!visible(post.authorId)||action==='browse'&&args.tab==='own'&&post.authorId!==actor)return invalid();
     if(action==='inbox'){
-      if(!forumId.safeParse(parentId).success||!String(parentId).trim()||parentAuthorId!==actor||parentId===post.id)return invalid();
+      if(typeof post.id!=='string'||inbox.has(post.id)||typeof parentId!=='string'||!forumId.safeParse(parentId).success||
+        !parentId.trim()||parentAuthorId!==actor||parentId===post.id)return invalid();
+      inbox.set(post.id,{authorId:post.authorId,parentId});
     }else if(action==='thread'&&index>0){
       if(parentId!==args.postId||parentAuthorId!==undefined)return invalid();
     }else if(parentId!==undefined||parentAuthorId!==undefined)return invalid();
     return post;
   });
+  // Only parents in this three-post window can be checked against their actual summary.
+  for(const [id,reply] of inbox){
+    const seen=new Set([id]);
+    let parentId=reply.parentId;
+    for(let parent=inbox.get(parentId);parent;parent=inbox.get(parentId)){
+      if(parent.authorId!==actor||seen.has(parentId))return invalid();
+      seen.add(parentId);
+      parentId=parent.parentId;
+    }
+  }
   return {...value,posts};
 }
 
