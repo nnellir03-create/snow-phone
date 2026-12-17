@@ -104,7 +104,7 @@ export async function callModel({strictSingle,url, model, key, stream, signal, t
     model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
       ...turn.assistant,...turn.results.map(result=>({role:'tool',tool_call_id:result.id,content:JSON.stringify(result.value)}))
     ])],stream,tools:nativeFeatures?.tools?.length?nativeFeatures.tools.map(tool=>({type:'function',function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})):undefined,
-    stream_options:stream&&nativeFeatures?.tools?.length?{include_usage:true}:undefined}));
+    stream_options:stream&&(nativeFeatures?.tools?.length||nativeFeatures?.includeStreamUsage)?{include_usage:true}:undefined}));
   signal.throwIfAborted();
   onDispatch?.();
   const response = await send(url,{method:'POST',headers:{

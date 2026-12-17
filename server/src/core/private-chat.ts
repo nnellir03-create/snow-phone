@@ -88,7 +88,7 @@ function trailingKeyPrefix(text:string,key:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService){
+  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot=false){
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
   const weather=new WeatherService(search);
@@ -237,7 +237,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
-        output=await runToolTurns({...request,signal:toolTurn.signal},toolTurn.definitions,toolTurn.resolve,metrics=>{
+        const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
+          bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
+        const run=pilot?(await import('../b1/sdk-calendar.ts')).runCalendar:runToolTurns;
+        output=await run({...request,signal:toolTurn.signal},toolTurn.definitions,toolTurn.resolve,metrics=>{
           calls=metrics.calls;
           actualUsage=metrics.actualUsage;
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});

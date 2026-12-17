@@ -28,7 +28,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticCalendarPilot=false,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   wake?:WakeOptions;
   daily?:DailyOptions;
   backgroundDispatch?:BackgroundRegistry;
@@ -37,7 +37,7 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
   businessProfiles?:ProfileRepository;
   syntheticCharacterLife?:boolean;
   syntheticSocial?:boolean;
-  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
+  syntheticCalendarPilot?:boolean;tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
@@ -47,6 +47,7 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
     if(!authority||businessProfiles!==authority.repo)throw Error('Background jobs require a business authority');
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
+  if(syntheticCalendarPilot&&(!options.transport||syntheticToolBridge||authority||daily||wake))throw Error('Calendar pilot requires an isolated mock host');
   if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
   if((syntheticCharacterLife||syntheticSocial)&&(!businessProfiles||!options.transport))
     throw new Error('Synthetic character life requires an isolated repository and transport');
@@ -131,7 +132,7 @@ export function createCore({wake,daily,backgroundDispatch,memoryConfig,tailnet,t
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot);
   },serverFactory(handler){
     return createServer((req,res)=>{
       const route=req.url?.split('?')[0];
