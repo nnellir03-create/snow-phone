@@ -3214,3 +3214,37 @@ for(const scene of ['private-chat','phone-sync'])test('F304F04 legacy '+scene+' 
   }
   assert.equal(outbound.length,3);
 });
+
+test('F304F07 manual care and refresh never request note generation',async t=>{
+  const {address}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const ctx=await browser.newContext();
+  const seed=structuredClone(fixtureSeed);
+  seed.togetherRoleId='a';
+  seed.couples={a:{acceptedAt:1,garden:{active:{species:'rose',started:Date.now(),careEpoch:Date.now(),slot:0,done:'',care:1,health:80}}}};
+  await ctx.addInitScript(data=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(data)),seed);
+  await ctx.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||route.request().method()!=='GET')return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    if(url.pathname==='/snow-phone'){
+      const response=await route.fetch(),marker='function gardenAction(button){';
+      return route.fulfill({response,body:(await response.text()).replace(marker,`
+        globalThis.gardenAudit=async()=>{
+          let requests=0;
+          requestGlobalText=async()=>{requests++;return 'Unexpected generation';};
+          gardenAction({dataset:{gardenAction:'char-care'}});
+          refreshGarden(Date.now());
+          await legacyStore.withSaveLock(()=>{});
+          return {requests,done:state.couples.a.garden.active.done};
+        };
+      `+marker)});
+    }
+    return route.continue();
+  });
+  const page=await ctx.newPage();
+  await page.goto(address+'/snow-phone');
+  assert.deepEqual(await page.evaluate(()=>globalThis.gardenAudit()),{requests:0,done:'char'});
+});

@@ -6545,7 +6545,7 @@ function growGarden(garden,now){
   }
   return changed;
 }
-function tendGarden(garden,who,task,at){
+function tendGarden(garden,who,task,at,message){
   const plant=garden.active;
   plant.done=who;
   plant.care++;
@@ -6553,7 +6553,7 @@ function tendGarden(garden,who,task,at){
   garden.cared??={};
   garden.cared[task]=true;
   recordGardenCare(garden,who,task,at);
-  if(who==='char'){(plant.careSlots??={})[task]=plant.slot;plant.note={task,at};}
+  if(who==='char'){(plant.careSlots??={})[task]=plant.slot;plant.note={task,at,...(message&&{text:message})};}
 }
 function gardenArt(species,condition){
   return '<div class="garden-plant" data-species="'+species+'" data-condition="'+condition+'" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
@@ -6640,8 +6640,6 @@ function refreshGarden(now){
   if(!space)return;
   if(growGarden(space.garden,now))save();
   const char=state.roles.find(role=>role.id===state.togetherRoleId);
-  const current=space.garden?.active;
-  if(char&&current?.note)void writeGardenText(char,current,current.note);
   const panel=view.querySelector('[data-garden-screen]');
   if(!panel||!char)return;
   const plant=space.garden?.active;
@@ -6680,7 +6678,6 @@ function gardenAction(button){
     tendGarden(garden,'char',gardenNeed(plant),now);
     save();render();
     const thought=view.querySelector('.garden-thought');if(thought)thought.open=true;
-    void writeGardenText(char,plant,plant.note);
     return;
   }else if(plant&&action==='care'&&plant.health>=20&&plant.care<gardenGoal){
     const task=button.dataset.careTask;
