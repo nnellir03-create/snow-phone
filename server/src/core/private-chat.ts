@@ -150,6 +150,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
     const musicAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'manage_shared_music'));
     const musicOffer=body.input.app?.musicComments&&musicAllowed()?parseMusicOffer(body.input.app.musicComments):undefined;
+    if(body.input.app?.sharedPlayback!==undefined&&!musicAllowed())delete body.input.app.sharedPlayback;
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
     const reference=name==='private-chat'?body.memory:undefined;
     const memoryRole=memory&&reference?memory.prepare(owner,reference,body.turnId,body.input):undefined;

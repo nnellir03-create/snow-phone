@@ -78,7 +78,7 @@ export class LanguageScenes {
       responseLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/).optional(),
       reactions: section.max(400).optional(),
       media: z.enum(['voice','image','voice,image']).optional(),
-      avatarChange:z.literal('enabled').optional(),musicComments:z.string().refine(value=>Boolean(parseMusicOffer(value))).optional(),
+      avatarChange:z.literal('enabled').optional(),sharedPlayback:section.max(1600).optional(),musicComments:z.string().refine(value=>Boolean(parseMusicOffer(value))).optional(),
       thought:section.max(240).optional(), perspective:section.max(240).optional(), wish:section.max(240).optional(),
       texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(), splitBubbles:z.literal('enabled').optional(),habitStatus:z.string().max(256).optional(),characterActivity:z.string().max(512).refine(value=>value.trim().length>0).optional(),readingPosition:z.string().max(512).optional(),
       memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()

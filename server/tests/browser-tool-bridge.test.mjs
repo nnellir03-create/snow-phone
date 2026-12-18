@@ -815,8 +815,12 @@ test('normal bridge filters real definitions and rejects synthetic tool names',a
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   test(protocol+' shares music comments in the existing private chat and discards stale results',async t=>{
-    let output, hold, started, commentMode='normal', reads=0;
+    let output, hold, started, commentMode='normal', reads=0, autonomous=false;
     const {address,outbound}=await fixture(t,protocol,{production:true,respond:async body=>{
+      if(autonomous){
+        autonomous=false;
+        return responses(protocol,0,[[{name:'manage_shared_music',args:{action:'next'}}]]);
+      }
       const action=output;
       if(hold){started();await hold;}
       return responses(protocol,1,undefined,JSON.stringify({reply:'Synthetic conversation reply.',musicShare:action}));
@@ -838,6 +842,12 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         const response=await route.fetch(),html=await response.text();
         const marker='async function changeAppToolPermission(input){';
         const expose=`globalThis.musicShareFixture={
+          localPair(){
+            neteaseQueue=[];
+            sharedMusicQueue=[{title:'Rain',url:'synthetic-a'},{title:'Daylight',url:'synthetic-b'}];
+            window.Audio=class extends EventTarget{paused=true;play(){this.paused=false;}pause(){this.paused=true;}};
+          },
+          index:()=>musicIndex,
           play(id,master=true,enabled=true,playing=true){
             roleId='a';openPage('chat');state.settings.behavior4=master;state.settings.behavior7=enabled;
             musicInviteRole='a';neteaseQueue=[{originalId:id,title:'Synthetic song'}];musicIndex=0;
@@ -894,6 +904,20 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
     }
     commentMode='normal';
+    await play('110');
+    await page.evaluate(()=>globalThis.musicShareFixture.localPair());
+    autonomous=true;
+    const beforeChoice=outbound.length;
+    await reply('I can see sunshine through the window.');
+    assert.equal(await page.evaluate(()=>globalThis.musicShareFixture.index()),1);
+    assert.equal(outbound.length-beforeChoice,2);
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('Daylight'));
+    await play('111');
+    await reply('The rain has stopped.');
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('sharedPlayback'));
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('without an explicit request'));
+    await reply('The sun is out.');
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('A quiet melody.'));
     await play('104');
     output={decision:'skip',songId:'104'};
     const beforeSkip=outbound.length;
@@ -907,6 +931,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     await reply('Share music');
     assert.equal(outbound.length-beforeShare,1);
     assert.deepEqual((await saved()).map(({role,author,text})=>({role,author,text})),[{role:'a',author:'char',text:output.reflection}]);
+    assert.equal((await saved())[0].musicQuote.text,'A quiet melody.');
+    assert.equal((await saved())[0].musicQuote.title,'Synthetic song');
     await reply('Repeat the same song');
     assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
     await play('106');
