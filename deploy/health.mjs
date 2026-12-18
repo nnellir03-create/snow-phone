@@ -1,10 +1,13 @@
+import {createHmac} from 'node:crypto';
 import {request} from 'node:http';
 import {readFileSync} from 'node:fs';
 if(process.env.SP_PRIVATE_MODE==='unix'){
   const timer=setTimeout(()=>process.exit(1),4000);
+  const key=readFileSync('/run/secrets/sp-edge','utf8').trim();
   request({socketPath:'/run/sp-edge/app.sock',headers:{
     Host:new URL(process.env.SP_PRIVATE_ORIGIN).host,
-    'X-SP-Edge':readFileSync('/run/secrets/sp-edge','utf8').trim()
+    'X-SP-Edge':key,
+    ...(process.env.SP_PAGE_ACTIVITY==='unix'?{'X-SP-Health':createHmac('sha256',key).update('SnowPhone Health v1').digest('hex')}:{})
   }},res=>{
     let body='';
     res.setEncoding('utf8').on('data',s=>{body+=s;}).on('end',()=>{
