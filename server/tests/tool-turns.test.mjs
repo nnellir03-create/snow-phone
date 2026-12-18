@@ -175,3 +175,35 @@ test('rejects mismatched result IDs without starting the next request',async()=>
   await assert.rejects(h.run(),{code:'invalid_tool_results'});
   assert.equal(h.metrics.calls,1);
 });
+
+test('OpenAI SSE permits only argument continuations with a null type on established functions',async()=>{
+  const protocol='openai-compatible';
+  const args=inputs.map(value=>JSON.stringify(value));
+  const header=args.map((s,index)=>({index,...openCall('id-'+index,s.slice(0,5))}));
+  const tail=[1,0].map(index=>({index,type:null,function:{arguments:args[index].slice(5)}}));
+  const frame=tool_calls=>({choices:[{delta:{tool_calls}}]});
+  function attempt(first,rest,finish='tool_calls'){
+    return harness(protocol,true,n=>n===1?sse([frame(first),frame(rest),{choices:[{finish_reason:finish}]},'[DONE]']):finalResponse(protocol,true,true));
+  }
+  for(const [first,rest,finish] of [
+    [tail,header], [header,[{...tail[0],index:2}]], [header,[{...tail[0],id:'other'}]],
+    [header,[{...tail[0],function:{...tail[0].function,name:'lookup'}}]],
+    [header,[{...tail[0],extra:true}]], [header,[{...tail[0],function:{arguments:1}}]],
+    [header,[{...tail[0],function:{arguments:''}}]], [header,[{...tail[0],type:'other'}]],
+    [[header[0],{...header[1],type:undefined}],tail],
+    [[header[0],{...header[1],id:undefined}],tail],
+    [[header[0],{...header[1],function:{arguments:'{}'}}],tail],
+    [header,[...tail,{index:0,id:'new'}]],
+    [header,[...tail,{index:1,function:{name:'other'}}]],
+    [header,tail,'stop']
+  ]){
+    const h=attempt(first,rest,finish);
+    await assert.rejects(h.run(),e=>e.code==='invalid_upstream_reply');
+    assert.equal(h.resolutions,0);
+    assert.equal(h.requests.length,1);
+  }
+  const ok=attempt(header,tail);
+  assert.equal(await ok.run(),'完成');
+  assert.equal(ok.resolutions,1);
+  assert.equal(ok.requests.length,2);
+});

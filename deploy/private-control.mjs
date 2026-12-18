@@ -60,6 +60,28 @@ function successor(o,prev,control,revision){
      o.policy.tariff.currency!==previous.policy.tariff.currency||
      o.policy.tariff.version<=previous.policy.tariff.version)reject();
 }
+// Only a separately pinned, stopped foreground deployment may extend an expired
+// lease. The operator approves the old tip AND the complete replacement order.
+function renewForeground(trust,prev,o,a,now){
+  const prior=prev.route.body,proof=trust.renewal;
+  const clean=read(join(trust.state,'clean.json'));
+  const oldGrant=read(join(trust.control,'approval.json'),0o400);
+  const {seal:previousSeal,...binding}=prior;
+  const day=stamp=>new Intl.DateTimeFormat('en-CA',{timeZone:o.policy.zone}).format(stamp);
+  const scope=({seal,replaces,policy:{expires,...policy},...other})=>({policy,...other});
+  if(!proof||proof.tip!==hash(prev)||proof.next!==hash(o)||proof.clean!==hash(clean)||
+    lstatSync(join(trust.state,'running'),{throwIfNoEntry:false})||
+    hash(binding)!==prev.binding||hash(previousSeal)!==prev.seal||hash(oldGrant)!==prev.grant||
+    oldGrant.serial!==prev.serial||oldGrant.revision!==prev.revision||
+    o.replaces!==prev.binding||hash(scope(prior))!==hash(scope(o))||
+    o.foreground!==true||o.policy.tasks.length!==0||Object.keys(o.policy.roles).length||
+    o.seal.install!==false||o.seal.floor!==prev.revision||hash(o.seal)!==hash(clean)||
+    a.serial!==prev.serial+1||a.revision!==prev.revision+1||a.pages!==0||a.offline.length||
+    !positive(prior.policy.expires)||prior.policy.expires>now||prev.until>now||
+    day(now)!==day(prev.observed)||day(now)!==day(o.policy.expires)||
+    o.policy.expires-now>900000)reject();
+}
+
 export function publish(trust,order,activity,first=false,now=Date.now()){
   const {control,state,journal}=trust;
   for(const dir of [control,state,journal])check(dir,0o700,true);
@@ -98,7 +120,10 @@ export function publish(trust,order,activity,first=false,now=Date.now()){
       write(state,'clean.json',seal,0o600,true);
     }else{
       const prev=read(tip);
-      if(prev.binding!==hash(binding))successor(o,prev,control,revision);
+      if(prev.binding!==hash(binding)){
+        if(trust.renewal)renewForeground(trust,prev,o,a,now);
+        else successor(o,prev,control,revision);
+      }
       if(!positive(prev.serial)||!positive(prev.revision)||!positive(prev.observed)||!positive(prev.until)||serial<=prev.serial||observed<=prev.observed||
          revision<prev.revision||hash(read(live))!==hash(seal)||
          (prev.seal!==hash(seal)&&(seal.install!==false||seal.floor<prev.revision))||

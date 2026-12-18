@@ -4,18 +4,23 @@ import {observe} from './private-sign.mjs';
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 function check(ok){if(!ok)throw Error('Incomplete activity or checkpoint')}
 // Events and timestamps must come from the authenticated admission service.
-// A lost tab or sequence poisons this epoch until independent reconciliation.
-export function pages(revision,serial,authority){
+// Strict mode requires independent reconciliation after a lost tab.
+export function pages(revision,serial,authority,foregroundOnly=false){
  check(natural(revision)&&natural(serial));
  const live=new Map(),seen=new Set();
  const epoch=randomUUID();
  let complete=revision===0&&serial===0&&!authority;
  const valid=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
  let last=0,healthy=true,observed=0;
+ const confirmed=new Set(),missing=new Set(),sequence=new Map();
  function guard(ok){if(!ok)healthy=false;check(healthy)}
  function clock(now){
    guard(natural(now)&&now>=last);
-   for(const at of live.values())guard(now-at<5000);
+   for(const [id,at] of live){
+     if(now-at<5000)continue;
+     guard(foregroundOnly===true);
+     if(!missing.has(id)){missing.add(id);confirmed.delete(id);revision++}
+   }
    last=now;
  }
  return {
@@ -31,19 +36,29 @@ export function pages(revision,serial,authority){
    for(const id of body.ids){seen.add(id);live.set(id,body.observed)}
    complete=true;revision++;
   },
-  event(id,type,now){
+  event(id,type,now,seq){
    clock(now);
    guard(typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id));
    if(type==='open'){
     guard(!seen.has(id)&&seen.size<10000);seen.add(id);live.set(id,now);revision++;
    }else{
     guard(live.has(id));
-    if(type==='close'){live.delete(id);revision++}
-    else{guard(type==='beat');live.set(id,now)}
+    if(foregroundOnly){
+      // IDs are issued by SP on admission and cannot be reused within this epoch.
+      const prior=sequence.get(id)??0;
+      check(Number.isSafeInteger(seq)&&seq===prior+1);
+      sequence.set(id,seq);
+    }
+    if(missing.delete(id))revision++;
+    if(type==='close'){confirmed.delete(id);sequence.delete(id);live.delete(id);revision++}
+    else{guard(type==='beat');confirmed.add(id);live.set(id,now)}
    }
   },
   sample(now){
    clock(now);check(complete&&seen.size&&now>observed);observed=now;
+   // Incomplete observations cannot grant offline work. A live heartbeat
+   // is required to resume a foreground-only lease after a gap.
+   if(missing.size&&!confirmed.size)return;
    guard(natural(revision)&&natural(++serial));
    return {healthy:true,complete:true,observed,serial,revision,pages:live.size,state:live.size?'online':'offline'};
   }
@@ -51,6 +66,7 @@ export function pages(revision,serial,authority){
 }
 export function activity(source,key,operator,order,now=Date.now()){
  const report=source.sample(now);
+ if(!report)return;
  // Foreground-only rollout. No role grants inferred from configuration.
  return observe(key,operator,order,{...report,order:hash(order.body),offline:[]},now);
 }

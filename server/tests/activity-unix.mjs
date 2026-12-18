@@ -31,10 +31,13 @@ test('Unix page admission, session ownership, CSRF and close',async t=>{
  return {host,origin,cookie:r.headers['set-cookie'][0].split(';')[0],'x-snow-csrf':r.json().csrf};
  };
  const id=await admit(),a=await open(),b=await open();
- const post=async(headers,type)=> (await send({url:'/api/v1/b2/page-activity',method:'POST',headers,payload:{id,type}})).statusCode;
+ const post=async(headers,type,seq=type==='beat'?1:2)=> (await send({url:'/api/v1/b2/page-activity',method:'POST',headers,payload:{id,type,seq}})).statusCode;
  assert.equal(await post({...a,origin:'https://other.example'},'beat'),403);
  assert.equal(await post({...a,'x-snow-csrf':'bad'},'beat'),403);
  assert.equal(await post(a,'beat'),204);
+ assert.equal(await post(a,'beat',1),403);
+ assert.equal(await post(a,'beat',3),403);
+ assert.equal(await post(a,'beat',null),403);
  assert.equal(await post(b,'close'),403);
  assert.equal(source.sample(Date.now()).pages,1);
  assert.equal(await post(a,'close'),204);
