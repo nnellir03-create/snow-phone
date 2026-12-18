@@ -966,3 +966,39 @@ test('late time context keeps priority over optional music in the actual outboun
   assert.equal(done.musicJudgmentCalls,undefined);
   assert.equal(done.reply.musicShare,undefined);
 });
+
+test('six app switches recover after a failed capability check without losing earlier grants',async t=>{
+  const {address,outbound}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const ctx=await browser.newContext({hasTouch:true});
+  let checks=0;
+  await ctx.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+    if(url.pathname===root+'/app-tools/capabilities'&&++checks<=2)return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript; charset=utf-8'});
+    return route.continue();
+  });
+  await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  const page=await ctx.newPage();page.setDefaultTimeout(5000);
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  await page.evaluate(token=>globalThis.SnowPhoneModelClient.connectCore(token),bootstrap);
+  const open=async()=>{
+    await page.evaluate(()=>globalThis.go('profile','a'));
+    await page.locator('[data-app-permission]').first().evaluate(el=>el.closest('details').open=true);
+  };
+  await open();
+  const controls=page.locator('[data-app-permission]');
+  const toggle=async i=>{await controls.nth(i).tap();await page.waitForFunction(i=>globalThis.document.querySelectorAll('[data-app-permission]')[i].checked,i)};
+  await toggle(0);
+  await controls.nth(3).tap();
+  await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission-status]').textContent);
+  assert.equal(await controls.first().isChecked(),true);
+  for(let i=3;i<9;i++)await toggle(i);
+  assert.ok(checks>=2);
+  await page.reload();await open();
+  await page.waitForFunction(()=>globalThis.document.querySelectorAll('[data-app-permission]:checked').length===7);
+  assert.equal(outbound.length,0);
+});

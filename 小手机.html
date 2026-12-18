@@ -4206,12 +4206,14 @@ function ensureAppToolClientId(){
   return appToolClientId;
 }
 const appToolGranted=new Map();
-let appFeatureCapabilities;
-function readAppFeatureCapabilities(){
-  appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
-    signal:AbortSignal.timeout(2000),autoConnect:false
-  }).catch(()=>({}));
-  return appFeatureCapabilities;
+async function readAppFeatureCapabilities(interactive=false){
+  const read=()=>modelClient().modelSettings('/app-tools/capabilities',{
+    signal:AbortSignal.timeout(interactive?5000:2000),autoConnect:false
+  });
+  try{return await read()}catch{
+    if(interactive)return read().catch(()=>({}));
+    return {};
+  }
 }
 function appToolRequest(path,method,body){
   return modelClient().modelSettings('/app-tools'+path,{method,body});
@@ -4397,11 +4399,15 @@ async function changeAppToolPermission(input){
   input.checked=appToolGranted.get(scope)>Date.now();
   if(appToolPending||!selectedRole||state.settings.behavior4!==true)return;
   appToolPending=true;
+  const notice=view.querySelector('[data-app-permission-status]');
+  if(notice)notice.textContent='';
+  const switches=view.querySelectorAll('[data-app-permission]');
+  for(const control of switches)control.disabled=true;
   const epoch=appToolEpoch;
   const stillCurrent=()=>epoch===appToolEpoch&&role()?.id===selectedRole&&state.settings.behavior4===true;
   try{
     if(enabled&&['music.control','wallet.gift','phone.inspect','notes.read','book.annotate','forum.use'].includes(scope)){
-      const capabilities=await readAppFeatureCapabilities();
+      const capabilities=await readAppFeatureCapabilities(true);
       const feature=['notes.read','book.annotate','forum.use'].includes(scope)?'readingForum':'localActions';
       if(!capabilities[feature])throw Error('app_feature_unavailable');
       if(!stillCurrent())return;
@@ -4438,15 +4444,21 @@ async function changeAppToolPermission(input){
     }
     input.checked=appToolGranted.get(scope)>Date.now();
   }catch(error){
-    invalidateAppToolBinding();
-    for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+    if(!stillCurrent())return;
+    if(error.message!=='app_feature_unavailable'){
+      invalidateAppToolBinding();
+      for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+    }
     const status=view.querySelector('[data-app-permission-status]');
     if(status){
-      const hint=error.message==='app_feature_unavailable'?['此功能需要更新小手机服务。','Update the phone service to use this feature.']:
+      const hint=error.message==='app_feature_unavailable'?['暂时无法确认服务支持，请重试。','Could not confirm feature support. Try again.']:
         ['授权失效，请重新选择。','Authorization expired. Select again to grant access.'];
       status.textContent=hint[systemLocale()==='en'?1:0];
     }
-  }finally{appToolPending=false;}
+  }finally{
+    appToolPending=false;
+    for(const control of switches)control.disabled=state.settings.behavior4!==true;
+  }
 }
 window.addEventListener('pagehide',()=>invalidateAppToolBinding(true));
 window.addEventListener('pageshow',event=>{if(event.persisted&&(page==='chat'||page==='profile'))void restoreAppToolBinding(roleId);});
