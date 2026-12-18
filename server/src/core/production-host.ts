@@ -1,3 +1,4 @@
+import {setTimeout as delayPublication} from 'node:timers/promises';
 import {closeSync,fsyncSync,lstatSync,openSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -167,8 +168,25 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   if(!match(models.snapshot(p.config))||!models.isApproved(p.base))throw Error('Configuration mismatch');
   const online=()=>!gate.stopped&&active()&&now()<p.expires&&now()<latest.until&&latest.pages>0&&
     initial.foreground===true&&latest.offline.length===0&&models.isApproved(p.base)&&match(models.snapshot(p.config));
+  // Waiting grants no authority. The caller must revalidate the original
+  // policy and revision before admission, further reads or delivery.
+  const waitPublication=async(signal:AbortSignal)=>{
+    const deadline=performance.now()+150,until=latest.until;
+    while(busy()){
+      signal.throwIfAborted();
+      if(gate.stopped||performance.now()>=deadline||now()>=until)throw Error('Outbound denied');
+      await delayPublication(5,undefined,{signal});
+    }
+    signal.throwIfAborted();
+    if(performance.now()>=deadline||now()>=until)throw Error('Outbound denied');
+  };
   const wire=socketTransport(socket);
   const transport:Transport=async(url,request)=>{
+    if(!request.beforeSend&&initial.foreground===true&&busy()){
+      const revision=latest.revision,policy=p;
+      await waitPublication(request.signal);
+      if(!online()||p!==policy||latest.revision!==revision)throw Error('Outbound denied');
+    }
     if(!active())throw Error('Outbound denied');
     const bound=p;
     return providerTransport(models,bound,()=>!gate.stopped&&active()&&bound===p&&now()<latest.until&&now()<p.expires,async(url,request)=>{
@@ -178,7 +196,7 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
       }
       const revision=latest.revision;
       if(!online())throw Error('Foreground not authorized');
-      return gate.foreground(randomUUID(),bound,()=>online()&&bound===p&&latest.revision===revision,wire,url,request);
+      return gate.foreground(randomUUID(),bound,()=>online()&&bound===p&&latest.revision===revision,wire,url,request,signal=>busy()?waitPublication(signal):undefined);
     })(url,request);
   };
   // First activation needs an independent, pre-provisioned empty-ledger seal.

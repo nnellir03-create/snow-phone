@@ -65,6 +65,13 @@ function safeMessage(message:string, key:string) {
 }
 const openAIWireCall=z.object({id:z.string().min(1),type:z.literal('function'),function:z.object({name:z.string().min(1),arguments:z.string()})});
 const fragment=z.object({index:z.number().int().min(0).max(31),id:z.string().optional(),type:z.literal('function').optional(),function:z.object({name:z.string().optional(),arguments:z.string().optional()}).optional()});
+// Some compatible streams mark argument-only continuations with a null type.
+// They cannot establish a tool identity or supply any additional fields.
+const argumentTail=z.strictObject({
+  index:z.number().int().min(0).max(31),type:z.null(),
+  function:z.strictObject({arguments:z.string().min(1)})
+});
+const streamFragment=z.union([fragment,argumentTail]);
 const completion = z.object({choices:z.array(z.object({
   message:z.object({content:z.string().nullable().optional(),tool_calls:z.array(openAIWireCall).max(32).nullish()}),finish_reason:z.string().nullable().optional()
 })).min(1),usage:z.unknown().optional()});
@@ -162,6 +169,7 @@ export async function callModel({strictSingle,url, model, key, stream, signal, t
     return redact(reply,key);
   }
   let wireCalls:z.infer<typeof openAIWireCall>[]=[];
+  const established=new Set<number>(),continued=new Set<number>();
   let finish:string|null|undefined;
   if (stream) {
     if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
@@ -173,9 +181,21 @@ export async function callModel({strictSingle,url, model, key, stream, signal, t
       if ('done' in event) done = true;
       if ('finish' in event) finish=event.finish;
       if ('toolFragments' in event) {
-        const parts=z.array(fragment).min(1).max(32).safeParse(event.toolFragments);
+        const parts=z.array(streamFragment).min(1).max(32).safeParse(event.toolFragments);
         if(!parts.success||finish)throw new DirectFailure('invalid_upstream_reply');
         for(const part of parts.data){
+          const prior=wireCalls[part.index];
+          if(part.type===null){
+            if(!prior||!established.has(part.index))throw new DirectFailure('invalid_upstream_reply');
+            continued.add(part.index);
+            prior.function.arguments+=part.function.arguments;
+            continue;
+          }
+          if(!prior&&part.type==='function'&&part.id&&part.function?.name)established.add(part.index);
+          if(prior&&(part.id||part.function?.name)){
+            if(continued.has(part.index))throw new DirectFailure('invalid_upstream_reply');
+            established.delete(part.index);
+          }
           const call=wireCalls[part.index]??={id:'',type:'function',function:{name:'',arguments:''}};
           call.id+=part.id??'';
           call.function.name+=part.function?.name??'';

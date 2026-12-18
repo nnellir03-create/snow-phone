@@ -361,8 +361,8 @@
 
   globalThis.SnowPhoneModelClient = {
     watchPage(id){
-let closed=false,busy=false;
- const send=(type)=>request('/page-activity',{method:'POST',keepalive:true,body:{id,type},autoConnect:false});
+let closed=false,busy=false,seq=0;
+ const send=(type)=>request('/page-activity',{method:'POST',keepalive:true,body:{id,type,seq:++seq},autoConnect:false});
  const timer=setInterval(async()=>{
    if(closed||busy)return;
    busy=true;
