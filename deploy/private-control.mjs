@@ -48,6 +48,18 @@ function write(dir,name,value,mode,first=false){
   if(!first)renameSync(tmp,path);
   sync(dir);
 }
+// Only a signed successor may change a live provider. Same deployment, same
+// authorization ceiling and role scopes, monotonically newer configuration.
+function successor(o,prev,control,revision){
+  const previous=read(join(control,'approval.json'),0o400);
+  if(hash(previous)!==prev.grant||o.replaces!==prev.binding||revision<=prev.revision||
+     o.id!==previous.id||o.desktop!==previous.desktop||o.foreground!==previous.foreground||
+     !positive(o.policy.config)||o.policy.config<=previous.policy.config)reject();
+  const scope=({model,base,protocol,config,tariff,...rest})=>rest;
+  if(hash(scope(o.policy))!==hash(scope(previous.policy))||
+     o.policy.tariff.currency!==previous.policy.tariff.currency||
+     o.policy.tariff.version<=previous.policy.tariff.version)reject();
+}
 export function publish(trust,order,activity,first=false,now=Date.now()){
   const {control,state,journal}=trust;
   for(const dir of [control,state,journal])check(dir,0o700,true);
@@ -59,7 +71,7 @@ export function publish(trust,order,activity,first=false,now=Date.now()){
   const endpoint=pin(o.ip),base=new URL(policy.base),tariff=policy.tariff;
   if(base.protocol!=='https:'||base.username||base.password||base.search||base.hash||base.port||
      base.origin!==o.origin||base.href!==policy.base||!base.pathname.endsWith('/')||
-     policy.protocol!=='openai-compatible'||policy.enabled!==true||!positive(policy.expires)||policy.expires<=now||
+     !['openai-compatible','gemini-native','anthropic-native'].includes(policy.protocol)||policy.enabled!==true||!positive(policy.expires)||policy.expires<=now||
      !positive(policy.calls)||!positive(policy.money)||tariff.kind!=='request'||!positive(tariff.version)||
      tariff.noFallback!==true||tariff.confirmed!==true||!positive(tariff.perRequest)||
      !positive(o.limit)||tariff.perRequest>o.limit||tariff.perRequest>policy.money||
@@ -79,20 +91,22 @@ export function publish(trust,order,activity,first=false,now=Date.now()){
     const grant={foreground:o.foreground===true,id,policy,desktop,configId,offline,revision,pages,observed,until,serial};
     const {seal:unused,...binding}=o;
     if(first){
+      if(o.replaces!==undefined)reject();
       if(seal.install!==true||seal.floor!==0||['running','clean.json'].some(n=>lstatSync(join(state,n),{throwIfNoEntry:false}))||
          lstatSync(tip,{throwIfNoEntry:false})||lstatSync(join(control,'approval.json'),{throwIfNoEntry:false}))reject();
       publishing=true;
       write(state,'clean.json',seal,0o600,true);
     }else{
       const prev=read(tip);
-      if(!positive(prev.serial)||!positive(prev.revision)||!positive(prev.observed)||!positive(prev.until)||prev.binding!==hash(binding)||serial<=prev.serial||observed<=prev.observed||
+      if(prev.binding!==hash(binding))successor(o,prev,control,revision);
+      if(!positive(prev.serial)||!positive(prev.revision)||!positive(prev.observed)||!positive(prev.until)||serial<=prev.serial||observed<=prev.observed||
          revision<prev.revision||hash(read(live))!==hash(seal)||
          (prev.seal!==hash(seal)&&(seal.install!==false||seal.floor<prev.revision))||
          (revision===prev.revision&&!pages&&(observed>=prev.until||prev.activity!==hash([pages,offline]))))reject();
     }
     // Persist the fence before either output. Never remove it after a partial write.
     publishing=true;
-    write(journal,'tip.json',{grant:hash(grant),binding:hash(binding),seal:hash(seal),revision,serial,observed,until,activity:hash([pages,offline])},0o600,first);
+    write(journal,'tip.json',{route:order,grant:hash(grant),binding:hash(binding),seal:hash(seal),revision,serial,observed,until,activity:hash([pages,offline])},0o600,first);
     write(control,'approval.json',grant,0o400,first);
     publishing=false;
     return endpoint;
@@ -114,15 +128,21 @@ export function tunnel(trust,order,dir,dial=connect){
   const path=join(dir,'provider.sock');
   if(lstatSync(path,{throwIfNoEntry:false}))reject();
   const server=createServer(client=>{
+    let address;
     try{
       const current=read(join(trust.journal,'tip.json'));
       const grant=read(join(trust.control,'approval.json'),0o400);
       const now=Date.now();
-      if(now>=expires||current.binding!==hash(binding)||current.seal!==hash(seal)||
+      const route=signed(createPublicKey(trust.operator),current.route);
+      const {seal:checkpoint,...next}=route;
+      pin(route.ip);
+      if(route.id!==o.id||route.policy.expires!==expires||now>=expires||
+         current.binding!==hash(next)||current.seal!==hash(checkpoint)||current.seal!==hash(seal)||
          current.grant!==hash(grant)||!positive(grant.until)||grant.until<=now||grant.observed>now||
          lstatSync(join(trust.journal,'publishing'),{throwIfNoEntry:false}))reject();
+      address=route.ip;
     }catch{client.destroy();return}
-    const peer=dial({host:o.ip,port:443,family:4});
+    const peer=dial({host:address,port:443,family:4});
     const close=()=>{client.destroy();peer.destroy()};
     for(const s of [client,peer]){
       s.on('error',close).on('close',close);

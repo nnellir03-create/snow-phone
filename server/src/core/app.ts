@@ -108,6 +108,10 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
     }
     const policy=registerAppToolPolicy(app,access);
     const music=process.env.SP_PRIVATE_MUSIC;
+    const challenge=process.env.SP_MUSIC_CHALLENGE_ORIGIN;
+    if(challenge!==undefined&&(!proxy||!music||!/^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(challenge)||
+      new URL(challenge).origin!==challenge||new URL(challenge).hostname===new URL(proxy.origin).hostname))
+      throw Error('Invalid music verification origin');
     if(music!==undefined){
       if(!proxy||!authority||music!=='unix')throw Error('Unsafe music mode');
       registerMusic(app,access,proxy.origin,'/run/sp-music/music.sock');
@@ -131,6 +135,7 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
             (music?'SnowPhoneModelClient.privateMusic=true;':'')+
+          (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+
             (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
             (daily?'SnowPhoneModelClient.dailyManaged='+JSON.stringify(Object.keys(daily.modes))+';':'')+
             (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+
