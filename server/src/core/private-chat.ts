@@ -89,7 +89,7 @@ function trailingKeyPrefix(text:string,key:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService){
+  transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,chat?:Transport){
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
   const weather=new WeatherService(search);
@@ -139,9 +139,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const grants=new Set<()=>void>();
     const verifyTurn=()=>{for(const check of grants)check()};
-    const scoped:Transport|undefined=transport&& (async(url,request)=>{
+    const provider=name==='private-chat'&&req.routeOptions.url===prefix&&chat?chat:transport;
+    const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
-      const response=await transport(url,request);
+      const response=await provider(url,request);
       const grant=authorizedBodies.get(response);
       if(grant)grants.add(grant.check);
       return response;

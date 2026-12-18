@@ -1,3 +1,4 @@
+import {foreground} from './foreground.ts';
 import {addressApproval} from './address-approval.ts';
 import {productionHost,productionRequested} from './production-host.ts';
 import {isolatedHost} from './isolated-host.ts';
@@ -77,7 +78,11 @@ try{
   const addressMode=process.env.SP_ADDRESS_APPROVAL;
   if(addressMode!==undefined&&(addressMode!=='operator-v1'||!proxy||process.env.SP_SCOPE!=='prod'||synthetic||test))
     throw Error('Unsafe approval mode');
-  const app=createCore({approveAddress:addressMode?addressApproval():undefined,proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
+  const mode=process.env.SP_FOREGROUND;
+  if(mode!==undefined&&(mode!=='chat-v1'||!authority||!proxy||process.env.SP_SCOPE!=='prod'||
+    production||test||proof||synthetic||tailnet||addressMode!==undefined||process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0'))
+    throw Error('Incompatible foreground configuration');
+  const app=createCore({chat:mode?foreground():undefined,approveAddress:addressMode?addressApproval():undefined,proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
     managed:test?undefined:false,...test?.options,...host?.options,managedClose:host?.close});
   if(host)app.addHook('preClose',async()=>host.stop());
   if(test)app.addHook('preClose',async()=>test.stop());
