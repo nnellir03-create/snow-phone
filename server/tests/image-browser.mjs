@@ -70,6 +70,16 @@ globalThis.imageFixtures={
     stopChatJob(char.id);
   },
   conflictAvatar(){localStorage.setItem('xiaoshouji-demo-v1:restore-generation',uuid());},
+  cancelPreview(){
+    const char=state.roles[0];
+    const row={role:char.id,author:'user',text:'Canceled private draft',id:uuid()};
+    state.messages.push(row);
+    messageMenu(row);
+    const dialog=document.querySelector('dialog[open] [data-message=image]').closest('dialog');
+    dialog.querySelector('[data-message=image]').click();
+    dialog.close();
+    state.messages.pop();
+  },
   async run(){
     const char=state.roles[0];
     const message={id:uuid(),role:char.id,author:'char',text:'合成聊天原文',createdAt:Date.now()};
@@ -78,7 +88,13 @@ globalThis.imageFixtures={
       {id:uuid(),role:char.id,author:'user',revoked:true,text:'Withdrawn text'},
       message,{id:uuid(),role:char.id,author:'user',text:'Future message'});
     messageMenu(message);
-    document.querySelector('dialog [data-message=image]').click();
+    const dialog=document.querySelector('dialog[open] [data-message=image]').closest('dialog');
+    dialog.querySelector('[data-message=image]').click();
+    const draft=dialog.querySelector('[data-scene-preview]');
+    if(!draft)throw Error('Missing private scene review');
+    if(draft.value.includes('Other contact secret')||draft.value.includes('Withdrawn text')||draft.value.includes('Future message'))throw Error('Unexpected context');
+    draft.value+=' — Reviewed scene';
+    dialog.querySelector('[data-message=confirmImage]').click();
     for(let i=0;i<100&&!message.photo;i++)await new Promise(resolve=>setTimeout(resolve,20));
     state.messages=state.messages.filter(row=>row.text!=='Future message');
     const garden={count:1,charNote:'合成批注'};
@@ -257,12 +273,15 @@ test('image settings, visual compatibility and all apps use the active image mod
     }
     await page.locator('#view [data-action=back]').click();
     const initial=calls.length;
+    await page.evaluate(()=>globalThis.imageFixtures.cancelPreview());
+    assert.equal(calls.length,initial);
     assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.run()),Array(6).fill(true));
     const batch=calls.slice(initial);
     assert.equal(batch.length,6);
     assert.match(batch[0].body.prompt,/A red canoe at sunrise/);
     assert.match(batch[0].body.prompt,/合成聊天原文/);
-    assert.doesNotMatch(batch[0].body.prompt,/Other contact secret|Withdrawn text|Future message/);
+    assert.match(batch[0].body.prompt,/Reviewed scene/);
+    assert.doesNotMatch(batch[0].body.prompt,/Other contact secret|Withdrawn text|Future message|Canceled private draft/);
     const host=index===0?'first':'second',model=index===0?'fixture-image-a':'fixture-image-b';
     assert.ok(batch.every(item=>item.url==='https://'+host+'.example.test/custom/v1/images/generations'&&
       item.body.model===model&&item.key==='Bearer synthetic-image-'+host&&item.body.n===1&&item.revision===3+index));
@@ -354,6 +373,7 @@ test('image settings, visual compatibility and all apps use the active image mod
   assert.equal(autoImage[1].media.status,'done');
   assert.equal(autoImage[1].photo,true);
   assert.match(calls.at(-1).body.prompt,/Original green cup/);
+  assert.doesNotMatch(calls.at(-1).body.prompt,/multimodal fixture|Second bubble|A red canoe/);
   failImage=true;
   const failed=await chat({kind:'image',voice:false,image:true});
   failImage=false;
