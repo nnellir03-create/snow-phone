@@ -7,14 +7,17 @@ import {isolatedHost} from '../dist/core/isolated-host.js';
 import {createCore} from '../dist/core/app.js';
 import {MemoryWriter} from '../dist/memory/jobs.js';
 
-const cases=['send','skip','revoke','role','disabled','no-write','budget','abnormal','race','unknown','cancel','quiet'];
+const cases=['send','skip','revoke','role','disabled','no-write','budget','abnormal','race','unknown','cancel','quiet','missing','off','inflight','restore','queued','regrant','no-memory'];
 if(process.env.F307_OB==='1')cases.push('ob');
 for(const mode of cases)test('F307 '+mode,async t=>{
   let now=Date.UTC(2026,11,18,13,1),worker;
   const a=await seed(true,()=>now),db=a.repo.db;
   const config={root:join(a.root,'vault'),server:process.env.SNOW_PHONE_OB_SERVER,python:process.env.SNOW_PHONE_OB_PYTHON};
+  const permissions=enabled=>a.repo.save('char','a',a.repo.get('char','a').revision,
+    {permissions:{0:enabled,13:mode!=='no-memory'}},randomUUID(),randomUUID());
+  if(mode!=='missing')permissions(mode!=='off');
   const policy={...a.p,tasks:['idle'],roles:{a:['idle'],b:['idle']},calls:mode==='budget'?0:3};
-  const agent={a:{read:mode==='ob'?'memory.read':'calendar.read',send:mode!=='no-write'}};
+  const agent={a:{read:['ob','no-memory'].includes(mode)?'memory.read':'calendar.read',send:mode!=='no-write'}};
   if(mode!=='disabled')policy.agent=agent;
   a.gate.update(1,policy);
   assert.throws(()=>a.gate.preview({...policy,agent:{a:{read:'wallet.gift',send:true}}}));
@@ -39,6 +42,8 @@ for(const mode of cases)test('F307 '+mode,async t=>{
   const inputs=[];
   const endpoint=await mock(async(kind,key,res)=>{
     if(mode==='revoke'){a.gate.update(2,{...policy,agent:{}});a.gate.update(3,policy);}
+    if(mode==='inflight'||mode==='restore')permissions(false);
+    if(mode==='restore')permissions(true);
     if(mode==='race')save('a','New',1);
     if(mode==='cancel')worker.setEnabled(false);
     const content=mode==='abnormal'?'{"decision":"transfer"}':mode==='skip'?'{"decision":"skip"}':'{"decision":"send","text":"Tea?"}';
@@ -72,9 +77,11 @@ for(const mode of cases)test('F307 '+mode,async t=>{
     a.repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:randomUUID(),profile:{
       role:'a',author:'user',text:'xyzzylarch',createdAt:now,turnId:randomUUID()}}]});
   }else append(a.repo,mode==='role'?'b':'a',now);
+  if(mode==='regrant'){a.gate.update(2,{...policy,agent:{}});a.gate.update(3,policy);}
+  if(mode==='queued'){permissions(false);permissions(true);}
   now+=60000;
   await Promise.all([worker.tick(),worker.tick()]);await worker.tick();
-  const n=['budget','role','quiet','no-write'].includes(mode)?0:1;
+  const n=['budget','role','quiet','no-write','missing','off','queued','regrant','no-memory'].includes(mode)?0:1;
   const rows=db.prepare('SELECT state FROM wake_runs').all();
   assert.equal(inputs.length,n,JSON.stringify(rows));
   assert.equal(endpoint.counts.wake??0,n);
@@ -84,6 +91,7 @@ for(const mode of cases)test('F307 '+mode,async t=>{
   const writes=db.prepare("SELECT * FROM messages WHERE author='char'").all();
   assert.equal(writes.length,Number(saved),JSON.stringify(rows));
   if(!n)return;
+  if(mode==='inflight'||mode==='restore')assert.equal(rows[0].state,'discarded');
   assert.equal(ledger[0].role,'a');assert.ok(ledger[0].charged>0);
   if(mode==='skip')assert.equal(rows[0].state,'skip');
   if(saved){assert.equal(writes[0].role_id,'a');assert.equal(JSON.parse(writes[0].payload).text,'Tea?');}

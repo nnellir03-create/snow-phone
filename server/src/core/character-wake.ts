@@ -90,6 +90,12 @@ export class CharacterWake{
     }else if(!event&&(!s.idle||!this.db.prepare("SELECT 1 FROM messages WHERE id=? AND role_id=? AND author='user' AND deleted=0 AND NOT COALESCE(json_extract(payload,'$.revoked'),0)")
       .get(s.idle.id,role)))return;
     const p=JSON.parse(row.payload);
+    const managed=this.host.managed?.read(),agent=managed?.p.agent;
+    if(agent){
+      const scope=Object.hasOwn(agent,role)?agent[role]:undefined;
+      if(!scope?.send||p.permissions?.[0]!==true||scope.read==='memory.read'&&p.permissions?.[13]!==true)return;
+      if(!event&&((habit??s.idle)?.profileRevision!==row.revision||(habit??s.idle)?.policyEpoch!==managed.epoch))return;
+    }
     const history=[];
     const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
       AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
@@ -106,7 +112,7 @@ export class CharacterWake{
     while(history.length&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
     const content=JSON.stringify(data);
     if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
-    const fingerprint=digest([epoch,role,grant,host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    const fingerprint=digest([epoch,role,grant,...(agent?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
     return {candidate,event,habit,content,fingerprint,s,now,interval:prefs.interval};
   }
 

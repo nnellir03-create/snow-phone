@@ -39,6 +39,8 @@ test('self-service role consent, daily spend retention, concurrent settings, pag
  const before=await call();assert.equal(before.enabled,false);assert.deepEqual(before.roles.map(r=>r.id),['a']);
  const payload={version:0,scope:before.scope,config:before.config,roles:['a'],money:30000,perRequest:15000,calls:2,expires:Date.now()+86400000,confirmed:true,resume:false};
 
+ await call({...payload,reads:{b:'calendar.read'}},422);
+ await call({...payload,reads:{a:'memory.read'}},422);
  assert.equal((await call(payload)).enabled,true);
  assert.equal(g.grant('a','memory'),undefined);
  await event('close',page);
@@ -68,7 +70,9 @@ test('self-service role consent, daily spend retention, concurrent settings, pag
  const conflict=await app.inject({method:'POST',url:'/api/v1/b2/background-budget',payload,headers:{test:'second'}});
  assert.notEqual(conflict.statusCode,200);
  const next=randomUUID();await event('open',next);assert.equal(ticket.current(),false);
- const saved=await call({...payload,version:1,calls:1});assert.equal(saved.spent,15000);
+ edit('a',{0:true,11:true,13:true});
+ const saved=await call({...payload,scope:(await call()).scope,version:1,calls:1,reads:{a:'calendar.read'}});
+ assert.equal(saved.reads.a,'calendar.read');assert.equal(g.read().p.agent.a.send,true);assert.equal(saved.spent,15000);
  await event('close',next);
  const more=g.ticket('a','memory',randomUUID(),models.snapshot(),200);
  assert.throws(()=>repo.transaction(()=>more.reserve(100)),/Budget exhausted/);

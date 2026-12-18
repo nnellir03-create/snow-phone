@@ -26,7 +26,8 @@ const money=z.int().positive().max(1000000000);
 const grant=z.strictObject({version:z.int().nonnegative(),config:z.int().nonnegative(),scope:z.string().length(64),
  roles:z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).min(1).max(100),
  perRequest:money,money,calls:z.int().min(1).max(10000),expires:z.int().positive(),
- confirmed:z.literal(true),resume:z.boolean()});
+ confirmed:z.literal(true),resume:z.boolean(),
+ reads:z.record(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),z.enum(['calendar.read','memory.read'])).optional()});
 function post(dir:string,path:string,body:object){
  return new Promise<void>((resolve,reject)=>{
   const req=request({socketPath:dir+'/activity.sock',agent:false,path,method:'POST',signal:AbortSignal.timeout(3000)},res=>{
@@ -100,6 +101,7 @@ export async function ownerHost(authority:Authority,models:ConfigRepository,root
   return {...totals,lost,recovery,pages,version:saved?.version??0,scope:hash(roles),roles,config:config.revision,
     model:current?.model??'',host:current?new URL(current.base).hostname:'',enabled,blocked,
     configured:!!p?.enabled,expires:p?.expires,calls:p?.calls,money:p?.money,perRequest:p?.tariff.perRequest,
+    reads:Object.fromEntries(Object.entries(p?.agent??{}).filter(([,v])=>v.read).map(([k,v])=>[k,v.read])),
     selected:p?Object.keys(p.roles):[],changed:!!p&&!matched(p)};
  }
  function register(app:FastifyInstance,access:LocalAccess){
@@ -132,10 +134,16 @@ export async function ownerHost(authority:Authority,models:ConfigRepository,root
     if(!models.isApproved(model.base)||!model.key)return fail(422,'upstream_approval_required');
     const roles=Object.fromEntries(s.roles.filter(r=>x.roles.includes(r.id)).map(r=>[r.id,r.tasks]));
     if(Object.keys(roles).length!==x.roles.length)return fail(422,'invalid_request');
+    for(const [role,kind] of Object.entries(x.reads??{})){
+      if(!Object.hasOwn(roles,role)||!roles[role].includes('idle')||
+        kind==='memory.read'&&!roles[role].includes('memory'))return fail(422,'invalid_request');
+    }
+    const agent=Object.keys(x.reads??{}).length?Object.fromEntries(Object.entries(roles)
+      .filter(([,allowed])=>allowed.includes('idle')).map(([role])=>[role,{send:true,read:x.reads?.[role]}])):undefined;
     const p=gate.preview({enabled:true,zone,source:generation,tasks,roles,config:x.config,base:model.base,
       model:model.model,protocol:model.protocol,expires:x.expires,money:x.money,calls:x.calls,
       tariff:{kind:'request',confirmed:true,noFallback:true,version:v+1,currency:'CNY',
-       input:0,output:0,cached:0,reasoning:0,tier:0,minimum:0,perRequest:x.perRequest}});
+       input:0,output:0,cached:0,reasoning:0,tier:0,minimum:0,perRequest:x.perRequest},agent});
     paused=true;
     await command('/revoke');
     access.authorize(req);

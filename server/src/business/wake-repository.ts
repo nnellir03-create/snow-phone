@@ -5,7 +5,7 @@ import {fail} from '../contracts.ts';
 
 type Items=HabitReport['consumed'];
 type Data=Record<string,unknown>;
-type Window={token:string;at:number;due:number;until:number;tries:number;retry:number};
+type Window={policyEpoch?:number;profileRevision?:number;token:string;at:number;due:number;until:number;tries:number;retry:number};
 export type Control={high:number;cool:number;idle?:Window&{id:string};habit?:Window&{items:Items}};
 export type WakeHost={now:()=>number;desktop:()=>string|undefined};
 export const hosts=new WeakMap<DatabaseSync,WakeHost>();
@@ -24,8 +24,11 @@ export function saveControl(db:DatabaseSync,role:string,state:Control){
   db.prepare('INSERT INTO wake_control VALUES(?,?) ON CONFLICT(role) DO UPDATE SET payload=excluded.payload')
     .run(role,JSON.stringify(state));
 }
-function window(at:number,interval:number){
-  return {at,token:randomUUID(),due:at+interval,until:at+interval+dayMs,tries:0,retry:0};
+function window(at:number,interval:number,db:DatabaseSync,role:string){
+  const row=db.prepare("SELECT revision FROM profiles WHERE kind='char' AND id=?").get(role);
+  const policy=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_policy'").get()?
+    db.prepare('SELECT epoch FROM managed_policy ORDER BY version DESC LIMIT 1').get():undefined;
+  return {policyEpoch:policy?Number(policy.epoch):undefined,profileRevision:row?Number(row.revision):undefined,at,token:randomUUID(),due:at+interval,until:at+interval+dayMs,tries:0,retry:0};
 }
 export function userActivity(db:DatabaseSync,role:string,id:string,p:Data){
   const host=hosts.get(db);
@@ -38,7 +41,7 @@ export function userActivity(db:DatabaseSync,role:string,id:string,p:Data){
   if(!enabled||!Number.isSafeInteger(now)||now<s.high){delete s.habit}
   else{
     s.high=now;
-    s.idle={...window(now,interval),id};
+    s.idle={...window(now,interval,db,role),id};
     if(s.habit)s.habit.due=Math.max(s.habit.due,now+s.habit.until-s.habit.at-dayMs);
   }
   saveControl(db,role,s);
@@ -85,7 +88,7 @@ export function habitChange(db:DatabaseSync,role:string,sources:CheckinSources,n
   else{
     if(s.habit&&now>=s.habit.until)items=items.filter(i=>prior[i.day]?.[i.field]!==i.value);
     const days=new Set([...new Set(items.map(i=>i.day))].slice(-14));
-    s.habit={...window(now,interval),items:items.filter(i=>days.has(i.day))};
+    s.habit={...window(now,interval,db,role),items:items.filter(i=>days.has(i.day))};
     s.high=now;
   }
   saveControl(db,role,s);

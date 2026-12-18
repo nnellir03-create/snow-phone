@@ -5725,6 +5725,14 @@ function ownerBudgetPage(){
     '<h3>'+t('允许在关页后运行的角色','Roles allowed while offline')+'</h3>'+
     '<p>'+t('在角色主页 → 角色权限选择任务。新增权限后请在这里重新确认。主动联系与记忆整理还需开启对应的全局设置。','Choose tasks under Char permissions. Confirm new permissions here. Outreach and memory also require their global switches.')+'</p>'+
     (b.roles.map(r=>'<label class="check"><input type="checkbox" name="roles" value="'+esc(r.id)+'" '+(b.configured&&b.selected.includes(r.id)?'checked':'')+'><span>'+esc(r.name)+' · '+r.tasks.map(k=>names[k]).filter(Boolean).join(' / ')+'</span></label>').join('')||'<p>'+t('暂无已开放权限的角色','No roles with permissions yet')+'</p>')+
+    (b.roles.filter(r=>r.tasks.includes('idle')).map(r=>{
+      const read=b.configured&&b.reads?.[r.id];
+      return '<label>'+esc(r.name)+' · '+t('主动联系前可读取','Context before outreach')+
+        '<select name="read-'+esc(r.id)+'"><option value="">'+t('不额外读取','No extra context')+'</option>'+
+        '<option value="calendar.read" '+(read==='calendar.read'?'selected':'')+'>'+t('本人当日日历','Own calendar today')+'</option>'+
+        (r.tasks.includes('memory')?'<option value="memory.read" '+(read==='memory.read'?'selected':'')+'>'+t('本角色长期记忆','This character’s memories')+'</option>':'')+
+        '</select></label>';
+    }).join(''))+
     '<h3>'+t('每日上限 · 香港时间','Daily limits · Hong Kong time')+'</h3>'+
     field(t('每次固定费率（元）','Fixed CNY per call'),'perRequest',b.changed?'':amount(b.perRequest),decimal)+
     field(t('每天最多调用次数','Calls per day'),'calls',b.calls,'type="number" min="1" step="1" max="10000"')+
@@ -5747,7 +5755,8 @@ function submitBudget(form){
   if(!roles.length||!(expires>Date.now()&&expires<=Date.now()+366*86400000)||amount('money')<amount('perRequest')){
     form.querySelector('[role=alert]').textContent=budgetText('请选择角色、未来一年内的截止时间，预算至少覆盖一次调用。','Select a role, an expiry within a year and a budget for at least one call.');return;
   }
-  void budgetRequest({version:b.version,config:b.config,scope:b.scope,roles,perRequest:amount('perRequest'),
+  const reads=Object.fromEntries(roles.map(id=>[id,f.get('read-'+id)]).filter(([,value])=>value));
+  void budgetRequest({version:b.version,config:b.config,scope:b.scope,roles,reads,perRequest:amount('perRequest'),
     calls:Number(f.get('calls')),money:amount('money'),expires,confirmed:f.has('confirm'),resume:f.has('resume')});
 }
 function settings(){
