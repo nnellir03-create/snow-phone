@@ -1,4 +1,4 @@
-import {timingSafeEqual} from 'node:crypto';
+import {createHmac,timingSafeEqual} from 'node:crypto';
 import {chmodSync,lstatSync,readFileSync,unlinkSync} from 'node:fs';
 import type {IncomingMessage} from 'node:http';
 
@@ -21,13 +21,24 @@ export function privateProxy(env:NodeJS.ProcessEnv){
     unlinkSync(path); // Dedicated per-volume directory, after start.py obtains the writer lock.
   }
   const host=new URL(origin).host;
-  return {origin,path,ready(){chmodSync(path,0o660);},accept(req:IncomingMessage){
+  const probes=new WeakSet<IncomingMessage>();
+  const expected=createHmac('sha256',secret).update('SnowPhone Health v1').digest('hex');
+  return {origin,path,isHealth(req:IncomingMessage){return probes.has(req)},ready(){chmodSync(path,0o660);},accept(req:IncomingMessage){
     const h=req.headersDistinct,proof=h['x-sp-edge']??[];
     if(req.socket.remoteAddress!==undefined||h.host?.length!==1||h.host[0]!==host||
        proof.length!==1||!/^[a-f0-9]{64}$/.test(proof[0])||
        !timingSafeEqual(Buffer.from(proof[0]),Buffer.from(secret))||
        (h.origin&&(h.origin.length!==1||h.origin[0]!==origin))||
        Object.keys(h).some(k=>/^(?:authorization$|proxy-authorization$|forwarded$|x-forwarded-|tailscale-)/.test(k)))return false;
+    const probe=h['x-sp-health'];
+    if(probe){
+      if(req.method!=='GET'||req.url!=='/'||probe.length!==1||
+         !/^[a-f0-9]{64}$/.test(probe[0])||!timingSafeEqual(Buffer.from(probe[0]),Buffer.from(expected)))return false;
+      probes.add(req);
+      delete req.headers['x-sp-health'];
+      delete h['x-sp-health'];
+      for(let i=0;i<req.rawHeaders.length;i+=2)if(req.rawHeaders[i].toLowerCase()==='x-sp-health')req.rawHeaders[i+1]='';
+    }
     delete req.headers['x-sp-edge'];
     delete h['x-sp-edge'];
     for(let i=0;i<req.rawHeaders.length;i+=2)if(req.rawHeaders[i].toLowerCase()==='x-sp-edge')req.rawHeaders[i+1]='';

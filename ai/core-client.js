@@ -360,6 +360,21 @@
   }
 
   globalThis.SnowPhoneModelClient = {
+    watchPage(id){
+let closed=false,busy=false;
+ const send=(type)=>request('/page-activity',{method:'POST',keepalive:true,body:{id,type},autoConnect:false});
+ const timer=setInterval(async()=>{
+   if(closed||busy)return;
+   busy=true;
+   try{await send('beat')}catch{closed=true;clearInterval(timer)}finally{busy=false}
+ },1000);
+ addEventListener('pagehide',e=>{
+   if(closed)return;
+   if(e.persisted){closed=true;clearInterval(timer);return;}
+   closed=true;clearInterval(timer);
+   if(!busy)void send('close').catch(()=>{});
+ });
+},
     async musicRequest(route,post=false,body){
       if(!this.privateMusic||!/^([a-z-]+\/)?[a-z-]+(\?.*)?$/.test(route))throw Error('music_route_invalid');
       return request('/music/'+route,{method:post?'POST':'GET',body});

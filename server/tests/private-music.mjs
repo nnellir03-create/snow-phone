@@ -12,7 +12,7 @@ import {registerMusic} from '../dist/core/private-music.js';
 test('private music keeps origin, session, CSRF, route, credential and media isolation',async t=>{
  const dir=mkdtempSync('/tmp/music-'),path=join(dir,'music.sock'),seen=[];
  process.env.SP_SCOPE='test';writeFileSync(join(dir,'scope'),'test');
- let pause;
+ let pause,mediaType='audio/mpeg';
  const upstream=createServer(async(req,res)=>{
    if(pause?.match(req.url)){
      const gate=pause;pause=undefined;
@@ -21,7 +21,7 @@ test('private music keeps origin, session, CSRF, route, credential and media iso
    seen.push(req.headers);
    res.setHeader('set-cookie','untrusted=1');
    if(req.url.startsWith('/api/music/media/')){
-     res.writeHead(206,{'Content-Type':'audio/mpeg','Content-Range':'bytes 0-2/5'});res.end('abc');return;
+     res.writeHead(206,{'Content-Type':mediaType,'Content-Range':'bytes 0-2/5'});res.end('abc');return;
    }
    res.setHeader('Content-Type','application/json');
    res.end(JSON.stringify(req.url.includes('qr/')?{code:803}:req.url.includes('audio')||req.url.includes('action=play')?{url:'/api/music/media/'+randomUUID()}:{ok:true}));
@@ -69,6 +69,18 @@ test('private music keeps origin, session, CSRF, route, credential and media iso
  assert.equal((await call(media,b)).statusCode,403);
  const audio=await call(media,{...a,range:'bytes=0-2'});
  assert.equal(audio.statusCode,206);assert.equal(audio.body,'abc');
+ for(mediaType of ['audio/mpeg; charset=UTF-8','Audio/MPEG;charset=utf-8']){
+   const part=await call(media,{...a,range:'bytes=0-2'});
+   assert.equal(part.statusCode,206);assert.equal(part.body,'abc');
+   assert.equal(part.headers['content-type'],'audio/mpeg');
+   assert.equal(part.headers['content-range'],'bytes 0-2/5');
+   assert.equal((await call(media,b)).statusCode,403);
+ }
+ for(mediaType of ['text/html; charset=UTF-8','audio/mpeg; charset=utf-8; extra=x',
+   'audio/mpeg; charset=utf-7','audio/mpeg; charset=utf-8,text/html','audio/mpegx; charset=UTF-8']){
+   assert.equal((await call(media,{...a,range:'bytes=0-2'})).statusCode,502);
+ }
+ mediaType='audio/mpeg';
  for(const headers of seen)for(const k of ['cookie','x-snow-csrf','authorization','x-sp-edge'])assert.equal(headers[k],undefined);
  await call('account/logout',a,'POST');
  assert.equal((await call(media,a)).statusCode,403);
