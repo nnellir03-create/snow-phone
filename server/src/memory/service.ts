@@ -3,6 +3,7 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {fail,parse,type textInput} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
+import {abortable} from '../upstream.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
@@ -102,8 +103,12 @@ export class MemoryService{
       let timer:NodeJS.Timeout|undefined,expired=false;
       try{
         rows=await Promise.race([w.manager.run(role,attempt,async ob=>{
-          if(allowed&&(expired||signal.aborted||!allowed()))return [];
-          const results=await ob.search(text.slice(0,2000),'automatic');
+          const check=()=>{
+            if(allowed&&(expired||signal.aborted||!allowed()))throw Error('Inactive wake');
+          };
+          check();
+          const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined);
+          check();
           originals=results;
           return this.confirmed(role,results,true).filter(row=>!row.domain.some(d=>d==='fiction'||d==='inference'));
         }),new Promise<Bucket[]>(resolve=>{timer=setTimeout(()=>{expired=true;resolve([]);},1800)})]);
@@ -117,6 +122,19 @@ export class MemoryService{
     const w=this.writer,source=w.source(role,id);
     if(!source||source.author!=='user'||!w.permissions(role).read)return;
     const permitted=()=>active()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision;
+    // Bound cold runtime startup separately from F1's 1.8 second search window.
+    const ready=AbortSignal.any([signal,AbortSignal.timeout(5000)]);
+    try{
+      await abortable(w.manager.run(role,randomUUID(),async ob=>{
+        ready.throwIfAborted();
+        if(!permitted())throw Error('Inactive wake');
+        await ob.health();
+      }),ready);
+    }catch{
+      signal.throwIfAborted();
+      if(!permitted())return fail(409,'memory_stale');
+      return;
+    }
     const {rows,originals}=await this.lookup(role,randomUUID(),source.text,signal,permitted);
     if(!permitted())return fail(409,'memory_stale');
     const {value}=w.permissions(role);

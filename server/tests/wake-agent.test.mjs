@@ -55,7 +55,7 @@ for(const mode of cases)test('F307 '+mode,async t=>{
   await app.ready();await worker.tick();
   if(mode==='quiet')now+=10*3600000;
   if(mode==='ob'){
-    if(process.env.F307_COLD!=='1'){
+    if(process.env.F307_WARM==='1'){
       const headers={host:'127.0.0.1:18456',origin:'http://127.0.0.1:18456','x-snow-phone-generation':a.authority.generation};
       const auth=await app.inject({method:'POST',url:'/api/v1/b2/session',headers:{...headers,authorization:'Bearer '+bootstrap}});
       assert.equal(auth.statusCode,200);
@@ -97,9 +97,9 @@ for(const mode of cases)test('F307 '+mode,async t=>{
 
 import {MemoryService} from '../dist/memory/service.js';
 test('F307 a revoked queued OB lookup cannot start a search',async()=>{
-  let searches=0,active=true;
+  let searches=0,active=true,calls=0;
   const writer={permissions:()=>({read:active,value:{count:1,budget:100}}),source:()=>({text:'test',author:'user',revision:1}),
-    manager:{async run(role,id,action){active=false;return action({search:async()=>{searches++;return [];}});}}};
+    manager:{async run(role,id,action){if(++calls===2)active=false;return action({health:async()=>{},search:async()=>{searches++;return [];}});}}};
   const service=new MemoryService(writer);
   await assert.rejects(service.wakeRecall('a','id','context',new AbortController().signal,()=>active));
   assert.equal(searches,0);
