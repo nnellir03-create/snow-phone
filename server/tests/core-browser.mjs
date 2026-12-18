@@ -83,7 +83,8 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
       stream.enqueue(payload('{"reply":["合成回复甲",'));
       const finish=()=>{
         stream.enqueue(payload(current==='合成手机消息'?
-          '"合成回复乙"],"insights":{"thought":"合成新想法","perspective":"合成看法","wish":"合成心愿"}}':'"合成回复乙"]}'));
+          '"合成回复乙"],"insights":{"thought":"合成新想法","perspective":"合成看法","wish":"合成心愿"}}':current==='合成后续消息'?
+          '"第二轮合成回复"],"insights":{"thought":null,"perspective":"更新后的看法","wish":null}}':'"合成回复乙"]}'));
         stream.enqueue(end);stream.close();
       };
       if(current===firstMessage){
@@ -589,8 +590,21 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.equal(seen.at(-1).body.messages.at(-1).content,'合成手机消息');
   await phone.locator('[data-menu=chatInsights]').click();
   await phone.locator('#chatInsights').getByText('合成新想法',{exact:true}).waitFor();
-  await remote.close();
   assert.equal(seen.length,beforeApps+19+wakeups.length);
+  const priorCount=seen.length;
+  await phone.locator('[data-menu=chatInsights]').click();
+  await phone.locator('#chatForm textarea[name=message]').fill('合成后续消息');
+  await phone.locator('#chatForm .chat-send[type=submit]').click();
+  await phone.getByText('第二轮合成回复',{exact:true}).waitFor();
+  assert.equal(seen.length,priorCount+1);
+  for(const value of ['合成新想法','合成看法','合成心愿'])assert.ok(seen.at(-1).body.messages.some(m=>m.content.includes(value)));
+  await phone.waitForFunction(k=>JSON.parse(globalThis.localStorage.getItem(k)).roles[0].chatInsights?.perspective==='更新后的看法',key);
+  await phone.reload();
+  await phone.locator('#dock [data-go=messages]').click();
+  await phone.locator('[data-go=chat][data-role=alpha]').click();
+  await phone.locator('[data-menu=chatInsights]').click();
+  for(const value of ['合成新想法','更新后的看法','合成心愿'])await phone.locator('#chatInsights').getByText(value,{exact:true}).waitFor();
+  await remote.close();
   await page.goto(origin);
   await page.evaluate(()=>globalThis.sceneFixtures.seedDailyInsights());
   const daily=hour=>page.evaluate(hour=>globalThis.sceneFixtures.dailyInsights(hour),hour);

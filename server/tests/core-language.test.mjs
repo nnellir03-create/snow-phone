@@ -580,3 +580,25 @@ test('AIS keeps independent chat text from a mixed stream but never runs a rejec
   assert.equal(sent[0].tool_choice,'none');
   assert.equal(sent[0].response_format.type,'json_object');
 });
+
+test('private chat evaluates all three prior insights every turn and keeps independent changes',async t=>{
+  const seen=[];
+  const replies=[{thought:'Relieved',perspective:null,wish:null},{thought:null,perspective:'Trusted',wish:'Meet soon'},{thought:null,perspective:null,wish:null},{thought:'Calm',wish:'x'.repeat(241)}];
+  const invoke=await harness(t,async(_url,req)=>{
+    const body=JSON.parse(req.body);seen.push(body);
+    return json(JSON.stringify({reply:'Hi',insights:replies[seen.length-1]}));
+  });
+  const prior={thought:'Worried',perspective:'A friend',wish:'Call soon'};
+  for(const [i,expected] of [{thought:'Relieved'},{perspective:'Trusted',wish:'Meet soon'},{},{thought:'Calm'}].entries()){
+    const payload=input('turn '+i);
+    payload.input.app={...prior};
+    const result=(await invoke(payload)).json();
+    assert.deepEqual(result.reply.insights??{},expected);
+    const messages=seen[i].messages;
+    assert.equal(messages.at(-1).content,'turn '+i);
+    for(const value of Object.values(prior))assert.ok(messages.some(m=>m.content.includes(value)));
+    Object.assign(prior,result.reply.insights);
+  }
+  assert.equal(seen.length,4);
+  for(const r of seen)assert.match(r.messages[0].content,/every turn.*independently.*null/i);
+});
