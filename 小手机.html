@@ -3597,7 +3597,7 @@ async function refreshCharacterDaily(now=new Date()){
   const managed=client.dailyManaged||[];
   if(managed.length){
     try{
-      await client.refreshDaily(Intl.DateTimeFormat().resolvedOptions().timeZone||'',AbortSignal.timeout(75000));
+      await client.refreshDaily(client.ownerBudget?'Asia/Hong_Kong':Intl.DateTimeFormat().resolvedOptions().timeZone||'',AbortSignal.timeout(75000));
       const safe=()=>!pendingStateSave&&!outstandingSaves;
       if(safe())await legacyStore.withSaveLock(async()=>{
         const prior=saveVersion;
@@ -5457,11 +5457,71 @@ function fontFamilySettings(){
     (key===current?'<span class="row-badge">当前字体</span>':'')+'</button>'
   ).join('')+'</div>';
 }
+let budgetState,budgetBusy=false,budgetNote='';
+const budgetText=(zh,en)=>systemLocale()==='en'?en:zh;
+async function budgetRequest(body){
+  if(budgetBusy)return;
+  budgetBusy=true;budgetNote='';
+  if(page==='ownerBudget')render();
+  try{
+    budgetState=await coreModelRequest('/background-budget',body?{method:'POST',body}:{});
+    if(body)budgetNote=body.recover?budgetText('已核对失联页面。','Disconnected pages reconciled.'):body.disable?budgetText('已撤销后台授权。','Background access revoked.'):
+      budgetText('设置已保存。关闭所有页面后，符合条件的任务才会执行。','Saved. Eligible tasks can run after all pages close.');
+  }catch{
+    budgetState=undefined;
+    budgetNote=budgetText('无法确认后台状态，请刷新核对。原授权可能仍有效。','Status unconfirmed. Reload to check. Previous access may still be active.');
+  }finally{budgetBusy=false;if(page==='ownerBudget')render();}
+}
+function ownerBudgetPage(){
+  const b=budgetState,t=budgetText;
+  const title=heading(t('后台授权与预算','Background access & budget'));
+  const status='<p role="status">'+esc(budgetBusy?t('处理中…','Working…'):budgetNote)+'</p>';
+  const stop='<button type="button" class="soft" data-budget-stop>'+t('撤销全部后台授权','Revoke all background access')+'</button>';
+  if(!b||budgetBusy)return title+'<section class="glass panel">'+status+(budgetBusy?'':'<button class="soft" data-budget-refresh>'+t('刷新','Refresh')+'</button>'+stop)+'</section>';
+  const label=b.changed?t('文字模型已变更，请重新确认费率与授权','Model changed. Review the rate and authorize again.'):
+    b.blocked?t('已暂停，请先核对供应商账单','Paused. Check the provider bill first.'):
+    b.enabled?t('已授权','Authorized'):b.configured?t('已失效或暂停','Expired or paused'):t('未授权','Off');
+  const amount=x=>x==null?'':String(x/1000000);
+  const field=(text,name,value,options)=>'<label class="line">'+text+'<input required name="'+name+'" value="'+esc(String(value??''))+'" '+options+'></label>';
+  const decimal='type="number" step="0.000001" min="0.000001" max="1000"';
+  const names={schedule:t('日程','Schedule'),diary:t('日记','Diary'),memory:t('记忆整理','Memory'),idle:t('主动联系','Outreach')};
+  return title+'<form id="ownerBudgetForm" class="glass panel">'+status+'<strong>'+label+'</strong><p>'+esc(b.host+' · '+b.model)+'</p>'+
+    '<p>'+t('今日后台已计入 ','Background usage today ')+b.used+t(' 次，',' calls, ')+'¥'+amount(b.spent)+'</p>'+stop+
+    '<p>'+t('已登记页面数 ','Registered pages ')+Number(b.pages||0)+' <button type="button" class="soft" data-budget-refresh>'+t('刷新','Refresh')+'</button></p>'+
+    (b.lost?'<p>'+t('有页面超过 90 秒未上报，后台保持暂停。请先关闭其他失联页面。','A page has not reported for over 90 seconds. Close disconnected pages before resuming.')+'</p><button type="button" class="soft" data-budget-recover>'+t('核对失联页面','Review disconnected pages')+'</button>':'')+
+    '<h3>'+t('允许在关页后运行的角色','Roles allowed while offline')+'</h3>'+
+    '<p>'+t('在角色主页 → 角色权限选择任务。新增权限后请在这里重新确认。主动联系与记忆整理还需开启对应的全局设置。','Choose tasks under Char permissions. Confirm new permissions here. Outreach and memory also require their global switches.')+'</p>'+
+    (b.roles.map(r=>'<label class="check"><input type="checkbox" name="roles" value="'+esc(r.id)+'" '+(b.configured&&b.selected.includes(r.id)?'checked':'')+'><span>'+esc(r.name)+' · '+r.tasks.map(k=>names[k]).filter(Boolean).join(' / ')+'</span></label>').join('')||'<p>'+t('暂无已开放权限的角色','No roles with permissions yet')+'</p>')+
+    '<h3>'+t('每日上限 · 香港时间','Daily limits · Hong Kong time')+'</h3>'+
+    field(t('每次固定费率（元）','Fixed CNY per call'),'perRequest',b.changed?'':amount(b.perRequest),decimal)+
+    field(t('每天最多调用次数','Calls per day'),'calls',b.calls,'type="number" min="1" step="1" max="10000"')+
+    field(t('每日预算（元）','Daily budget in CNY'),'money',amount(b.money),decimal)+
+    field(t('授权截止（香港时间）','Expires in Hong Kong time'),'expires',b.expires?new Date(b.expires+28800000).toISOString().slice(0,16):'','type="datetime-local"')+
+    '<p>'+t('仅适用于固定按次收费。按填写的费率估算，次数或金额任一达到上限即停。修改不会清零，结果不明也计入。前台请求另计。','Fixed-rate billing only. Either limit stops calls. Changes preserve usage and uncertain charges count. Foreground calls are separate.')+'</p>'+
+    (b.blocked?'<label class="check"><input type="checkbox" required name="resume"><span>'+t('我已核对异常账单，允许恢复','I checked the bill and approve resuming')+'</span></label>':'')+
+    '<label class="check"><input type="checkbox" required name="confirm"><span>'+t('已核对当前模型的固定费率，无自动切换，允许上述后台任务产生费用。','I verified the fixed rate and no fallback. I authorize charges for the selected tasks.')+'</span></label>'+
+    '<p role="alert"></p><button class="primary" type="submit" '+(!b.model||!b.roles.length?'disabled':'')+'>'+t('保存并授权','Save and authorize')+'</button></form>';
+}
+document.addEventListener('click',e=>{
+  if(page!=='ownerBudget'||!e.isTrusted)return;
+  if(e.target.closest('[data-budget-recover]')&&confirm(budgetText('仅在确认失联的页面都已关闭后继续。当前页面关闭后，已授权任务可产生费用。','Confirm that all disconnected pages have closed. Authorized calls may incur charges after this page closes.')))void budgetRequest({recover:true,recovery:budgetState.recovery});
+  if(e.target.closest('[data-budget-stop]'))void budgetRequest({disable:true});
+  if(e.target.closest('[data-budget-refresh]'))void budgetRequest();
+});
+function submitBudget(form){
+  const b=budgetState,f=new FormData(form),roles=f.getAll('roles'),expires=Date.parse(f.get('expires')+':00+08:00');
+  const amount=k=>Math.round(Number(f.get(k))*1000000);
+  if(!roles.length||!(expires>Date.now()&&expires<=Date.now()+366*86400000)||amount('money')<amount('perRequest')){
+    form.querySelector('[role=alert]').textContent=budgetText('请选择角色、未来一年内的截止时间，预算至少覆盖一次调用。','Select a role, an expiry within a year and a budget for at least one call.');return;
+  }
+  void budgetRequest({version:b.version,config:b.config,scope:b.scope,roles,perRequest:amount('perRequest'),
+    calls:Number(f.get('calls')),money:amount('money'),expires,confirmed:f.has('confirm'),resume:f.has('resume')});
+}
 function settings(){
   const icons={accent:'palette',font:'type',fontFamily:'type',chatBackground:'image',language:'language',general:'tune',replies:'messages',behavior:'me'};
   const groups=[
     ['外观与排版',[['界面颜色','accent',esc((state.settings.accent||colors[0][1]).toUpperCase())],['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
-    ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置']]],
+    ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置'],...(globalThis.SnowPhoneModelClient?.ownerBudget?[[budgetText('后台授权与预算','Background access & budget'),'ownerBudget',budgetText('管理','Manage')]]:[])]],
     ['通用与行为',[['通用设置','general','管理'],['回复表现','replies','调整'],['角色行为','behavior','开关']]]
   ];
   return heading('设置')+groups.map(([title,items])=>
@@ -11120,7 +11180,7 @@ function render(){
   const deliveryScroll=previousDelivery?.dataset.deliveryPage===delivery.view?previousDelivery.scrollTop:0;
   const screens={
     home, messages:()=>heading('消息')+roleList('chat'),
-    chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage,
+    chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage, ownerBudget:ownerBudgetPage,
     contacts:()=>headingAction('通讯录','<button class="soft icon-key heading-end" data-menu="contactMenu" aria-label="添加角色" aria-controls="contactMenu" aria-expanded="false">＋</button>')+
       '<div id="contactMenu" class="glass overflow-menu" hidden>'+button('创建自定义角色','newRole')+'<button class="soft" data-action="importRole">导入角色</button><input type="file" id="import" accept=".json,application/json" hidden></div>'+roleList('profile'),
     memory:memoryPreview.pageHTML, form:characterForm, profile, roleVoice, chat, desktopBoard, calendarEvent:eventScreen, feed, charFeed:feed, composeMoment, me:userProfile, settings, app:appScreen
@@ -11136,7 +11196,7 @@ function render(){
   applyTransparency(state.settings.transparency??28);
   fitChatViewport();
   const communication=communicationTabs.map(([,target])=>target);
-  phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','language','general','replies','behavior','textModel','voiceModel','imageModel'].includes(page));
+  phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget'].includes(page));
   phone.classList.toggle('home-device',page==='home');
   phone.classList.toggle('chat-device',page==='chat');
   const {picture,background}=page==='chat'?chatBackdrop():{};
@@ -11236,7 +11296,7 @@ function go(target,id,source){
     view.classList.add('app-opening');
   }
 }
-function openPage(target){if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelChoices=[];coreModelError='';void loadCoreModels();}for(const [id] of chatJobs)if(target!=='chat'||roleId!==id)stopChatJob(id);if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId);view.scrollTop=0;}
+function openPage(target){if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelChoices=[];coreModelError='';void loadCoreModels();}for(const [id] of chatJobs)if(target!=='chat'||roleId!==id)stopChatJob(id);if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId);view.scrollTop=0;}
 function navigateBack(){
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
@@ -12655,6 +12715,7 @@ view.addEventListener('submit',async e=>{
     finally{button.disabled=false;}
     return;
   }
+  if(e.target.id==='ownerBudgetForm'){e.preventDefault();if(e.isTrusted)submitBudget(e.target);return;}
   if(e.target.id==='voiceModelForm'){e.preventDefault();void saveVoiceModel(e.target);return;}
   if(e.target.id==='imageModelForm'){e.preventDefault();void saveImageModel(e.target);return;}
   if(e.target.id==='coreModelForm'){e.preventDefault();void saveCoreModel(e.target);return;}
