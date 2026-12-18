@@ -4,6 +4,15 @@ import {calendarRange,consistentResult} from './app-tool-policy.ts';
 
 export const calendarRole='synthetic-f3-calendar';
 
+export function readRoleCalendar(repo:ProfileRepository,role:string,args:Record<string,unknown>){
+  if(repo.source()!=='sqlite'||!calendarRange.safeParse(args).success)return fail(400,'invalid_tool_arguments');
+  const view=repo.life.read(role,'calendar');
+  if(view.role!==role||!view.collections.calendar)return fail(409,'business_revision_conflict');
+  const events=view.collections.calendar.filter(row=>row.role===role&&row.id!=='anniversary')
+    .map(row=>({...row.payload,id:row.id}));
+  return projectRange(events,args);
+}
+
 // Only the in-memory host may opt in. A successful business transaction invalidates
 // pending reads even if a record was deleted and recreated with the same contents.
 export class CalendarTrialRepository extends ProfileRepository {
@@ -26,13 +35,9 @@ export class CalendarTrialRepository extends ProfileRepository {
     return {verify,execute:(args:Record<string,unknown>)=>{
       verify();
       if(!calendarRange.safeParse(args).success)return fail(400,'invalid_tool_arguments');
-      const view=this.life.read(role,'calendar');
+      const result=readRoleCalendar(this,role,args);
       verify();
-      if(view.role!==role||!view.collections.calendar)return fail(409,'business_revision_conflict');
-      // As in characterLifeStore.projectEvents, repository identities take precedence.
-      const events=view.collections.calendar.filter(row=>row.role===role&&row.id!=='anniversary')
-        .map(row=>({...row.payload,id:row.id}));
-      return projectRange(events,args);
+      return result;
     }};
   }
 }

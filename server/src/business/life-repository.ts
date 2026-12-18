@@ -58,6 +58,13 @@ export class LifeRepository{
       JSON.stringify(entry.payload),...(app?[entry.domain]:[]));
   }
 
+  calendarStamp(role:string){
+    this.ready();
+    const hash=createHash('sha256');
+    for(const row of this.db.prepare('SELECT id,revision FROM calendar_events WHERE role_id=? AND deleted=0 ORDER BY id').iterate(role))
+      hash.update(JSON.stringify(row));
+    return hash.digest('hex');
+  }
   read(role?:string,view:'all'|'calendar'|'activity'|'chat'='all'){
     this.db.exec('BEGIN');
     try{

@@ -6,6 +6,27 @@ import type {AgentTask} from '../core/agent-task.ts';
 import type {Continuation} from './native.ts';
 import {aggregate,normalize,type runToolTurns,type ToolCall,type ToolMetrics} from './tool-turns.ts';
 
+// F2 owns dispatch and accounting. Only a final decision is allowed after local prefetch.
+export async function wakeDecision(modelId:string,signal:AbortSignal,send:()=>Promise<string>){
+  let dispatched=false;
+  const model:LanguageModelV4={
+    specificationVersion:'v4',provider:'snow-local',modelId,supportedUrls:{},
+    doStream(){throw Error('Streaming disabled');},
+    async doGenerate(){
+      signal.throwIfAborted();
+      if(dispatched)throw new DirectFailure('agent_model_limit');
+      dispatched=true;
+      const text=await send();
+      return {content:[{type:'text',text}],finishReason:{unified:'stop',raw:undefined},warnings:[],
+        usage:{inputTokens:{total:undefined,noCache:undefined,cacheRead:undefined,cacheWrite:undefined},
+          outputTokens:{total:undefined,text:undefined,reasoning:undefined}}};
+    }
+  };
+  const result=await generateText({model,maxRetries:0,abortSignal:signal,stopWhen:isStepCount(1),
+    telemetry:{isEnabled:false,recordInputs:false,recordOutputs:false},prompt:'Decide once for the bound wake.'});
+  return result.text;
+}
+
 export const runSingleTool:typeof runToolTurns=(...args)=>run(undefined,...args);
 export const taskRunner=(task:AgentTask):typeof runToolTurns=>(...args)=>run(task,...args);
 

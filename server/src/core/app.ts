@@ -3,6 +3,7 @@ import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
 import {archiveAction,archiveTargets} from './archive-write.ts';
 import {roleReads,trialRole} from './role-read.ts';
+import {AgentGate} from './agent-resources.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
@@ -145,12 +146,15 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
-    const initialize=()=>({
-      memory:memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,options.transport,managed))):undefined,
-      wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake):undefined,
-      dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
-    });
+    const agents=new AgentGate(wake?.managed?{...agentLimits,concurrency:1}:agentLimits);
+    const initialize=()=>{
+      const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
+        new MemoryExtractor(options.repository,options.transport,managed))):undefined;
+      return {memory,
+        wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake,agents,memory):undefined,
+        dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
+      };
+    };
     const {memory,wakeWorker,dailyWorker}=authority&&(wake||daily)
       ?authority.repo.transaction(initialize):initialize();
     if(authority){
@@ -223,7 +227,7 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

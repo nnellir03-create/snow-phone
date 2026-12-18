@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {env} from './production.test.mjs';
+import {hosts} from '../dist/business/wake-repository.js';
+import {calendar} from '../dist/core/daily-input.js';
 import {seed,model,append} from './managed-fixture.mjs';
 import {createCore} from '../dist/core/app.js';
 import {ManagedBudget} from '../dist/business/managed-budget.js';
@@ -17,7 +19,7 @@ import {createServer} from 'node:https';
 import {getCACertificates,setDefaultCACertificates} from 'node:tls';
 import {setTimeout as delay} from 'node:timers/promises';
 const stamp=Date.UTC(2026,11,18,13,1);
-export async function fixture(t,now=stamp,install=false){
+export async function fixture(t,now=stamp,install=false,agent=false){
   const clock=()=>now;
   const a=await seed(true,clock);
   const {repo,models,root,live,authority}=a;
@@ -34,6 +36,12 @@ export async function fixture(t,now=stamp,install=false){
   const p={...a.p,zone,money:install?17:a.p.money,base,model:snapshot.model,config:snapshot.revision,tariff:{...a.p.tariff,kind:'request'}};
   for(const x of [{money:null},{tariff:{...p.tariff,confirmed:false}},{tariff:{...p.tariff,perRequest:0}}])
     assert.throws(()=>g.preview({...p,...x}));
+  if(agent){
+    p.tasks=['idle'];p.roles={a:['idle']};p.agent={a:{read:'calendar.read',send:true}};
+    hosts.set(repo.enableWake(),{now:()=>now-120000,desktop:()=>'a'});
+    repo.life.fromPage(randomUUID(),[{domain:'calendar',id:'tea',role:'a',action:'save',expectedRevision:0,
+      payload:{title:'Offline tea',date:calendar(zone)(now).schedule,time:'14:00',note:'PRIVATE_NOTE'}}]);
+  }
   if(!install)g.update(0,p);
   append(repo,'a',now-1000);
   const policy=install?g.preview(p):g.read().p;
@@ -298,7 +306,8 @@ import {once} from 'node:events';
 test('production process on private socket, automatic polling, SIGTERM and second boot',async t=>{
   assert.equal(process.platform,'linux');
   assert.ok(readFileSync('/proc/self/mountinfo','utf8').includes(' /run rw,'));
-  const a=await fixture(t,Date.now());
+  const agent=process.env.F307_PROCESS==='1';
+  const a=await fixture(t,Date.now(),false,agent);
   a.repo.close();a.models.close();
   const home=join(a.root,'.local/share/snow-phone/config');
   mkdirSync(home,{recursive:true});
@@ -353,5 +362,22 @@ test('production process on private socket, automatic polling, SIGTERM and secon
     assert.equal(existsSync('/run/sp-seal/running'),false);
     assert.equal(JSON.parse(readFileSync('/run/sp-seal/clean.json')).floor,Math.max(1,cycle));
     assert.equal(a.requests.length,cycle<2?0:1);
+  }
+  if(agent){
+    const input=a.requests[0].body;
+    assert.equal(input.tools,undefined);
+    const data=JSON.parse(input.messages.at(-1).content);
+    assert.equal(data.authorizedContext.value.data.events[0].title,'Offline tea');
+    assert.doesNotMatch(JSON.stringify(data),/PRIVATE_NOTE/);
+    const {repo}=await openAuthority(a.live);
+    try{
+      const runs=repo.db.prepare('SELECT state,role FROM wake_runs').all();
+      assert.deepEqual(runs.map(r=>[r.role,r.state]),[['a','saved']]);
+      const charges=repo.db.prepare('SELECT role,task,state,charged FROM managed_calls').all();
+      assert.deepEqual(charges.map(c=>[c.role,c.task,c.state,c.charged]),[['a','idle','settled',17]]);
+      const messages=repo.db.prepare("SELECT role_id,payload FROM messages WHERE author='char'").all();
+      assert.equal(messages.length,1);assert.equal(messages[0].role_id,'a');
+      assert.equal(JSON.parse(messages[0].payload).text,'Hello');
+    }finally{repo.close();}
   }
 });

@@ -24,12 +24,14 @@ const tariff=z.strictObject({
   version:n,confirmed:z.boolean(),noFallback:z.boolean(),currency:z.enum(['USD','CNY']),
   input:n,output:n,cached:n,reasoning:n,tier:n,minimum:n,perRequest:n
 });
+const agentScope=z.strictObject({read:z.enum(['calendar.read','memory.read']).optional(),send:z.boolean()});
 const policy=z.strictObject({
   enabled:z.boolean(),zone:z.string().max(64),expires:z.int().positive(),
   source:name,tasks:z.array(tasks).max(6),roles:z.record(name,z.array(tasks).max(6)),
   model:z.enum(['mock','mock-alt']),base:z.enum(['https://wake.example/','https://second.example/']),
   protocol:z.enum(['openai-compatible','gemini-native','anthropic-native']),config:n,
-  calls:n.max(10000),money:n.nullable(),risk:z.literal('count-only-cost-unbounded').optional(),tariff
+  calls:n.max(10000),money:n.nullable(),risk:z.literal('count-only-cost-unbounded').optional(),tariff,
+  agent:z.record(name,agentScope).optional()
 });
 const productionPolicy=policy.extend({
   model:z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),base:z.string().max(256),
@@ -120,7 +122,7 @@ export class ManagedBudget{
     }
     return digest.digest('hex');
   }
-  private reserveCharge(token:string,task:string,role:string,p:Policy,version:number,config:number,bytes:number,cap:number){
+  private quote(p:Policy,config:number,bytes:number,cap:number){
       const stamp=this.now(),date=day(p.zone,stamp),g=this.db.prepare('SELECT * FROM managed_guard').get()!;
       if(stamp<Number(g.high)||stamp<Number(g.until_ms)||Number(g.failures)>=3||g.blocked===config)
         throw Error('Background paused');
@@ -128,6 +130,10 @@ export class ManagedBudget{
       const amount=price(p,bytes,cap);
       if(Number(totals.n)>=p.calls||amount!==null&&(totals.n!==totals.known||Number(totals.used)+amount>p.money!))
         throw Error('Budget exhausted');
+      return {stamp,date,amount};
+  }
+  private reserveCharge(token:string,task:string,role:string,p:Policy,version:number,config:number,bytes:number,cap:number){
+      const {stamp,date,amount}=this.quote(p,config,bytes,cap);
       this.db.prepare("INSERT INTO managed_calls VALUES(?,?,?,?,?,?,?,?,?,'sent',NULL,NULL,?,?)")
         .run(token,task,role,stamp,date,version,config,amount,amount,bytes,cap);
       this.db.prepare('UPDATE managed_guard SET high=?').run(stamp);
@@ -279,6 +285,13 @@ export class ManagedBudget{
         });
       }
     };
-    return {reserve,wrap,current};
+    // No reservation here. Dispatch repeats admission atomically with the actual wire size.
+    const preflight=()=>{
+      if(!a||!p||!current()||this.read()?.version!==a.version||!this.capacity()||
+        p.money===null||snap.revision!==p.config||snap.protocol!==p.protocol||snap.base!==p.base||snap.model!==p.model||
+        this.db.prepare("SELECT 1 FROM managed_calls WHERE state='sent'").get())throw Error('Inactive agent');
+      this.quote(p,snap.revision,32768,cap);
+    };
+    return {reserve,wrap,current,preflight};
   }
 }
