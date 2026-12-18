@@ -9,7 +9,8 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {chooseTools,domain} from './tool-selection.ts';
+import {noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -410,14 +411,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
-        const reads=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
+        const scopedReads=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
+        const reads=task||selectedRead||pilot?scopedReads:chooseTools(scopedReads,body.input,toolTurn.lastTool);
         if(selectedRead&&!reads.length)throw new DirectFailure('tool_not_registered',403);
         if(task&&reads.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
         const definitions:Parameters<typeof runToolTurns>[1]=canRecall?[...reads,{
@@ -425,6 +427,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           inputSchema:{type:'object',properties:{},additionalProperties:false},
           validateArguments:value=>z.strictObject({}).safeParse(value).success
         }]:reads;
+        if(system&&!definitions.length)system.content+=' '+noToolsV1;
+        if(system&&definitions.length){
+          const guidance=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+          const summary=task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
+          system.content+=guidance+summary;
+        }
         const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
@@ -448,7 +456,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
               evidenceCheck=await recall.service.recall(owner,reference,body.turnId,body.attemptId,
                 body.input.current.text,copy,toolTurn!.signal);
               validateMemory();
-              const items=copy.messages.slice(offset,-1).map(message=>message.content);
+              const items=[...new Set(copy.messages.slice(offset,-1).map(message=>message.content))];
               const value={status:items.length?'found':'unavailable',items};
               budget!.result(value);
               return [{callId:call.callId,value}];

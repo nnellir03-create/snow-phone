@@ -324,7 +324,11 @@ export class BrowserToolBridge {
     };
 
     const resolve=async(calls:readonly ToolCall[])=>{
-      try{return await dispatch(calls);}
+      try{
+        const results=await dispatch(calls);
+        if(!this.synthetic&&calls.length)this.policy.recentTool(owner,connection.ref,calls.at(-1)!.name);
+        return results;
+      }
       catch(error){
         audit('rejected',undefined,error instanceof ServiceError?error.code:'tool_failed');
         throw error;
@@ -337,7 +341,7 @@ export class BrowserToolBridge {
       beforeRound();
       return found;
     };
-    return {signal:combined,beforeRound,recover,verified:()=>verified,definitions:enabledDefinitions,resolve,
+    return {lastTool:this.policy.recentTool(owner,connection.ref),signal:combined,beforeRound,recover,verified:()=>verified,definitions:enabledDefinitions,resolve,
       close:()=>{unsubscribe?.();clearInterval(watcher);this.close(id);}};
   }
 

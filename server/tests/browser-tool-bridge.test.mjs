@@ -3889,3 +3889,83 @@ test('private chat requests initial visible character insights in the same reply
   const {systemPrompt}=await import('../dist/prompts.js');
   assert.match(systemPrompt('private-chat',{}),/Include an insights object.*missing.*thought.*perspective.*wish/i);
 });
+
+import {toolGuide,AppToolPolicy} from '../dist/core/app-tool-policy.js';
+import {chooseTools,domains} from '../dist/core/tool-selection.js';
+import {recallName} from '../dist/core/agent-task.js';
+test('F308 action documentation follows the registry and input schemas',()=>{
+  const guide=toolGuide();
+  assert.equal(guide.length,44);
+  assert.equal(new Set(guide.map(row=>row.name+':'+row.variant)).size,44);
+  assert.deepEqual(new Set([...guide.map(row=>row.name),recallName]),new Set(Object.keys(domains)));
+  for(const row of guide){
+    for(const k of ['purpose','useWhen','avoidWhen','result','rules'])assert.match(row[k],/[A-Za-z]{3}/);
+    assert.doesNotMatch(JSON.stringify(row),/[\u3400-\u9fff]/);
+    assert.ok(row.inputs.properties);
+  }
+});
+test('F308 uncertain requests retain candidates and references stay within a live role binding',()=>{
+  const tools=Object.keys(domains).map(name=>({name}));
+  const pick=(text,history=[],last,app)=>chooseTools(tools,{current:{text},history,app},last).map(t=>domains[t.name]);
+  assert.equal(pick('Could you check?').length,tools.length);
+  assert.deepEqual(pick('Hi!'),[]);
+  assert.ok(pick('日历和 music').includes('calendar'));
+  assert.ok(pick('日历和 music').includes('music'));
+  assert.ok(pick('Remember our promise?').includes('memory'));
+  assert.deepEqual(pick('还有呢',[{role:'user',text:'看看花园'}]),['garden','garden','garden']);
+  assert.deepEqual(pick('that one',[],'read_visible_moments'),['moments']);
+  assert.deepEqual(pick('看看',[],undefined,{musicComments:'x'}),['music']);
+  assert.deepEqual(new Set(pick('social')),new Set(['forum','moments']));
+  const policy=new AppToolPolicy(),owner={id:'local',expiresAt:Date.now()+60000};
+  policy.setEnabled(owner,true);
+  const a=policy.bind(owner,randomUUID(),'a'),b=policy.bind(owner,randomUUID(),'b');
+  const ref=policy.confirm(owner,policy.challenge(owner,a,'calendar.read').challengeId).reference;
+  policy.recentTool(owner,ref,'get_calendar_events');
+  assert.equal(policy.recentTool(owner,ref),'get_calendar_events');
+  assert.equal(policy.recentTool(owner,b),undefined);
+  const next=policy.revoke(owner,ref);
+  assert.equal(policy.recentTool(owner,next),undefined);
+  assert.deepEqual(policy.definitions(owner,next),[]);
+});
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const [q,history,expected,missing] of [
+    ['Hi!',[],null,'startDate|playlistIndex'],
+    ['查一下 calendar',[],'get_calendar_events','playlistIndex|manage_shared_music'],
+    ['再看看',[{role:'user',text:'那首歌'}],'manage_shared_music','startDate|get_calendar_events'],
+    ['我的音乐和日历',[],'manage_shared_music','use_x_forum']
+  ])test('F308 serialized '+protocol+' '+q,async t=>{
+    const {request,body,outbound}=await fixture(t,protocol,{production:true,extraPermission:'music.control',batches:[]});
+    body.input.current.text=q;body.input.history=history;
+    const reply=await request('/private-chat',body);
+    const raw=await reply.text();
+    assert.equal(reply.status,200);
+    assert.doesNotMatch(raw,/event: ?error/);
+    assert.equal(outbound.length,1);
+    const wire=JSON.stringify(outbound[0]);
+    if(expected)assert.ok(wire.includes(expected));
+    else assert.ok(!outbound[0].tools?.length);
+    assert.doesNotMatch(wire,new RegExp(missing));
+  });
+}
+for(const blocked of [false,true])test('F308 calendar receipt or unselected call '+blocked,async t=>{
+  const batches=[[blocked?{name:'manage_shared_music',args:{action:'list'}}:
+    {name:'get_calendar_events',args:{startDate:'2026-12-17',endDate:'2026-12-17'}}]];
+  const {request,body,outbound}=await fixture(t,'openai-compatible',{production:true,extraPermission:'music.control',batches});
+  body.input.current.text='Check my calendar on 2026-12-17';
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const next=(await flow.next()).value;
+  if(blocked){
+    assert.equal(next.event,'error');
+    assert.equal(next.data.code,'tool_not_registered');
+  }else{
+    assert.equal(next.event,'tool_request');
+    const r=receipt(next);
+    r.result.value={status:'empty',data:{events:[]},truncated:false};
+    assert.equal((await request(bridge+'/results',r)).status,200);
+    assert.equal((await flow.next()).value.event,'done');
+  }
+  assert.equal(outbound.length,blocked?1:2);
+  assert.doesNotMatch(JSON.stringify(outbound),/playlistIndex|manage_shared_music/);
+  await flow.return();
+});

@@ -101,7 +101,7 @@ export async function runToolTurns(
       let reply:string;
       try{
         reply=await abortable(callModel({...snapshot,onHeaders:()=>{},onProgress:()=>{},
-          nativeFeatures:{...featureSnapshot,history,tools:round<2?wireTools.filter(tool=>!allowed||allowed.includes(tool.name)):undefined},
+          nativeFeatures:{...featureSnapshot,history,tools:round<2&&wireTools.length?wireTools.filter(tool=>!allowed||allowed.includes(tool.name)):undefined},
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
           onToolTurn:parts=>{assistant=parts;}
         }),signal);
