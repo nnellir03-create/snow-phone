@@ -1,0 +1,34 @@
+import {pages as collector,activity as observation,checkpoint as snapshotPin} from './activity.mjs';
+test('collector to signed host, explicit close has no paid grants, drained snapshot and fresh boot',async t=>{
+ const {a,order,trust,sensor,op}=await setup(t);
+ const source=collector(0,0),id=randomUUID();
+ const install=(o,first)=>{
+  const signed=packet(op,o);
+  publish(trust,signed,observation(source,sensor.privateKey,trust.operator,signed,a.clock()),first,a.clock());
+ };
+ source.event(id,'open',a.clock());install(order,true);
+ const h=a.open();assert.equal(h.options.managed.grant('a','memory'),undefined);
+ a.advance(10);source.event(id,'close',a.clock());install(order,false);
+ assert.equal(h.options.managed.grant('a','memory'),undefined);
+ h.stop();h.close();
+ const seal=JSON.parse(readFileSync(a.seal)),tip=JSON.parse(readFileSync(join(trust.journal,'tip.json')));
+ const pin=snapshotPin(seal,tip);
+ const {stage,verifyRestore}=await import('./offline-evidence.mjs');
+ const dir=join(a.root,'backup');mkdirSync(dir,{mode:0o700});
+ assert.deepEqual(stage(trust.state,trust.journal,dir),pin);
+ assert.throws(()=>stage(trust.state,trust.journal,dir));
+ assert.throws(()=>verifyRestore(dir,undefined));
+ assert.throws(()=>verifyRestore(dir,{...pin,tip:'f'.repeat(64)}));
+ const {execFileSync}=await import('node:child_process');
+ execFileSync('sh',['-ec','openssl rand -hex 1 >/dev/null; openssl req -newkey rsa:3072 -nodes -x509 -days 1 -subj /CN=synthetic -keyout key -out cert 2>/dev/null; openssl cms -encrypt -binary -aes-256-gcm -outform DER -recip cert -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -in background.json -out archive.cms; mkdir recovered; umask 077; openssl cms -decrypt -binary -inform DER -inkey key -in archive.cms -out recovered/background.json'],{cwd:dir});
+ assert.deepEqual(verifyRestore(join(dir,'recovered'),pin),pin);
+ assert.deepEqual(snapshotPin(JSON.parse(JSON.stringify(seal)),tip,pin),pin);
+ assert.throws(()=>snapshotPin(seal,{...tip,serial:tip.serial-1},pin));
+ a.advance(10);const next=collector(seal.floor,tip.serial,trust.operator);
+ assert.throws(()=>observation(next,sensor.privateKey,trust.operator,packet(op,{...order,seal}),a.clock()));
+ next.reconcile(packet(op,{...next.challenge(),complete:true,observed:a.clock(),ids:[]}),a.clock());
+ next.event(randomUUID(),'open',a.clock());
+ const signed=packet(op,{...order,seal});
+ publish(trust,signed,observation(next,sensor.privateKey,trust.operator,signed,a.clock()),false,a.clock());
+ const live=a.open();assert.throws(()=>stage(trust.state,trust.journal,join(dir,"recovered")));assert.equal(live.options.managed.grant('a','memory'),undefined);live.stop();live.close();
+});

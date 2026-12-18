@@ -1,3 +1,4 @@
+import {setTimeout as delayPublication} from 'node:timers/promises';
 import {closeSync,fsyncSync,lstatSync,openSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -5,7 +6,9 @@ import {z} from 'zod';
 import {ManagedBudget,type Policy} from '../business/managed-budget.ts';
 import type {openAuthority} from '../business/authority.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
-import {EndpointPolicy,socketTransport,type Transport} from '../upstream.ts';
+import {configBase,target,modelsTarget} from '../b1/client.ts';
+import {nativeHeaders} from '../b1/native.ts';
+import {socketTransport,type Transport} from '../upstream.ts';
 import {evidence,room} from './isolated-host.ts';
 import type {BackgroundRegistry} from './background.ts';
 import type {DailyOptions} from './character-daily.ts';
@@ -39,18 +42,31 @@ const consent=z.strictObject({foreground:z.boolean().optional(),serial:z.int().p
   configId:z.string().min(1),offline:z.array(z.string()),revision:z.int().positive(),pages:z.int().nonnegative(),observed:z.int().positive(),until:z.int().positive()});
 
 export function providerTransport(models:ConfigRepository,p:Policy,allowed:()=>boolean,send:Transport):Transport{
-  const base=new EndpointPolicy().base(p.base);
-  if(base.href!==p.base||p.protocol!=='openai-compatible')throw Error('Unsupported endpoint');
+  const base=configBase(p.base,p.protocol);
+  if(base.href!==p.base)throw Error('Unsupported endpoint');
   return async(url,request)=>{
     const s=models.snapshot(p.config);
     const headers=new Headers(request.headers);
+    const credentials:Record<string,string>=p.protocol==='openai-compatible'
+      ?{Authorization:'Bearer '+s.key}:nativeHeaders(p.protocol,s.key);
+    const list=request.method==='GET';
+    const deny=()=>{throw Error('Outbound denied')};
     if(!allowed()||s.base!==p.base||s.model!==p.model||s.protocol!==p.protocol||!models.isApproved(p.base)||
-       url.href!==new URL('chat/completions',base).href||request.method!=='POST'||!request.body||
-       headers.get('authorization')!=='Bearer '+s.key||!s.key||
-       JSON.parse(Buffer.from(request.body).toString()).model!==s.model)
-      throw Error('Outbound denied');
+       !s.key||Object.entries(credentials).some(([k,v])=>headers.get(k)!==v))deny();
+    if(list){
+      if(request.body!==undefined||request.beforeSend||url.href!==modelsTarget(p.base,p.protocol).href)deny();
+    }else{
+      if(request.method!=='POST'||!request.body||request.body.length>131072)return deny();
+      const body=JSON.parse(Buffer.from(request.body).toString());
+      if(!body||typeof body!=='object'||Array.isArray(body))deny();
+      const gemini=p.protocol==='gemini-native';
+      if(gemini?('model' in body||!Array.isArray(body.contents)):body.model!==s.model)deny();
+      const stream=gemini?url.search==='?alt=sse':body.stream===true;
+      if(url.href!==target(p.base,p.protocol,p.model,stream).href)deny();
+    }
     if(request.beforeSend&&!request.beforeSend())throw Error('Outbound grant invalidated');
-    return send(url,{...request,headers:{Authorization:'Bearer '+s.key,'Content-Type':'application/json'}});
+    request.signal.throwIfAborted();
+    return send(url,{...request,headers:list?credentials:{...credentials,'Content-Type':'application/json'}});
   };
 }
 
@@ -80,7 +96,8 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
        !same(before,tip())||busy())throw Error('Unconfirmed publication');
     return value;
   };
-  const initial=approval(),record=read(seal,0o600);
+  let initial=approval();
+  const record=read(seal,0o600);
   // Every clean shutdown consumes the latest observed revision, including
   // apparently valid ones. A fresh pulse alone cannot renew a consumed grant.
   if(!Number.isSafeInteger(record.floor)||record.floor<0||record.drained!==true||record.id!==initial.id||record.evidence?.head?.generation!==authority.generation)
@@ -91,7 +108,7 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   if(!same(initial,approval()))throw Error('Changed during startup');
   write(lease,{id:initial.id,generation:authority.generation});
   sync(state);
-  // Renewal may extend the activity observation, never change grants in place.
+  // A replacement requires a newer signed policy and an idle ledger.
   const identity=({observed,until,offline,revision,pages,serial,...rest}:typeof initial)=>rest;
   let revoked=false,latest=initial;
   let floor:number=record.floor;
@@ -102,6 +119,27 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
       // A healthy concurrent publication pauses dispatch until it is durable.
       if(busy())return false;
       const current=approval(),stamp=now();
+      if(!same(identity(current),identity(initial))){
+        // Journal publication authenticates this transition. Do not mutate the
+        // ledger during another transaction or while an old request is settling.
+        if(gate.stopped||gate.db.isTransaction||pending())return false;
+        const old=gate.read(),next=gate.preview(current.policy);
+        const scope=({model,base,protocol,config,tariff,...rest}:Policy)=>rest;
+        if(!old||!same(old.p,p)||!same(next,current.policy)||!same(scope(next),scope(p))||
+           current.id!==initial.id||current.desktop!==initial.desktop||current.foreground!==initial.foreground||
+           current.revision<=Math.max(latest.revision,floor)||current.serial<=latest.serial||
+           current.observed<=latest.observed||current.observed>stamp||current.until<=stamp||
+           current.until-current.observed>6000||next.expires<=stamp||next.config<=p.config||
+           next.tariff.version<=p.tariff.version)throw Error('Unapproved transition');
+        const snapshot=models.snapshot(next.config);
+        if(snapshot.id!==current.configId||snapshot.base!==next.base||snapshot.model!==next.model||
+           snapshot.protocol!==next.protocol||!models.isApproved(next.base)||!same(current,approval()))
+          throw Error('Unbound transition');
+        gate.update(old.version,next);
+        floor=Math.max(floor,latest.revision);
+        initial=current;p=next;
+      }
+      if(models.read().revision!==(initial.policy as Policy).config)return false;
       if(same(identity(current),identity(initial))&&current.observed>=latest.observed&&
          ((current.observed>latest.observed&&current.serial>latest.serial)||same(current,latest))&&current.observed<=stamp&&
          current.until>current.observed&&current.until-current.observed<=6000&&current.revision>=latest.revision&&
@@ -123,23 +161,44 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   const pending=()=>gate.db.prepare("SELECT 1 FROM managed_calls WHERE state='sent'").get();
   if(!active()||now()>=latest.until||!same(record.evidence,evidence(gate))||pending())
     throw Error('Offline reconciliation required');
-  const p=gate.preview(initial.policy);
+  let p=gate.preview(initial.policy);
   if(!same(initial.policy,p)||!p.enabled||p.expires<=now()||p.source!==authority.generation)
     throw Error('Invalid production authorization');
   const match=(s:{model:string;base:string;protocol:string})=>s.model===p.model&&s.base===p.base&&s.protocol===p.protocol;
   if(!match(models.snapshot(p.config))||!models.isApproved(p.base))throw Error('Configuration mismatch');
   const online=()=>!gate.stopped&&active()&&now()<p.expires&&now()<latest.until&&latest.pages>0&&
     initial.foreground===true&&latest.offline.length===0&&models.isApproved(p.base)&&match(models.snapshot(p.config));
-  const wire=socketTransport(socket);
-  const transport=providerTransport(models,p,()=>!gate.stopped&&active()&&now()<latest.until&&now()<p.expires,async(url,request)=>{
-    if(request.beforeSend){
-      if(!gate.consume(request.beforeSend))throw Error('Unreserved transport');
-      return wire(url,request);
+  // Waiting grants no authority. The caller must revalidate the original
+  // policy and revision before admission, further reads or delivery.
+  const waitPublication=async(signal:AbortSignal)=>{
+    const deadline=performance.now()+150,until=latest.until;
+    while(busy()){
+      signal.throwIfAborted();
+      if(gate.stopped||performance.now()>=deadline||now()>=until)throw Error('Outbound denied');
+      await delayPublication(5,undefined,{signal});
     }
-    const revision=latest.revision;
-    if(!online())throw Error('Foreground not authorized');
-    return gate.foreground(randomUUID(),p,()=>online()&&latest.revision===revision,wire,url,request);
-  });
+    signal.throwIfAborted();
+    if(performance.now()>=deadline||now()>=until)throw Error('Outbound denied');
+  };
+  const wire=socketTransport(socket);
+  const transport:Transport=async(url,request)=>{
+    if(!request.beforeSend&&initial.foreground===true&&busy()){
+      const revision=latest.revision,policy=p;
+      await waitPublication(request.signal);
+      if(!online()||p!==policy||latest.revision!==revision)throw Error('Outbound denied');
+    }
+    if(!active())throw Error('Outbound denied');
+    const bound=p;
+    return providerTransport(models,bound,()=>!gate.stopped&&active()&&bound===p&&now()<latest.until&&now()<p.expires,async(url,request)=>{
+      if(request.beforeSend){
+        if(!gate.consume(request.beforeSend))throw Error('Unreserved transport');
+        return wire(url,request);
+      }
+      const revision=latest.revision;
+      if(!online())throw Error('Foreground not authorized');
+      return gate.foreground(randomUUID(),bound,()=>online()&&bound===p&&latest.revision===revision,wire,url,request,signal=>busy()?waitPublication(signal):undefined);
+    })(url,request);
+  };
   // First activation needs an independent, pre-provisioned empty-ledger seal.
   // Never bootstrap from an unverified DB or reset an existing policy.
   if(record.install===true){

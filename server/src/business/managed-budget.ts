@@ -1,3 +1,4 @@
+import {ServiceError} from '../contracts.ts';
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import type {ProfileRepository} from './profile-repository.ts';
@@ -35,7 +36,7 @@ const policy=z.strictObject({
 });
 const productionPolicy=policy.extend({
   model:z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),base:z.string().max(256),
-  protocol:z.literal('openai-compatible'),money:n.positive(),risk:z.never().optional(),
+  protocol:policy.shape.protocol,money:n.positive(),risk:z.never().optional(),
   tariff:tariff.extend({kind:z.literal('request'),confirmed:z.literal(true),noFallback:z.literal(true),
     version:n.positive(),perRequest:n.positive()})
 });
@@ -122,26 +123,29 @@ export class ManagedBudget{
     }
     return digest.digest('hex');
   }
-  private quote(p:Policy,config:number,bytes:number,cap:number){
+  private quote(task:string,p:Policy,config:number,bytes:number,cap:number){
       const stamp=this.now(),date=day(p.zone,stamp),g=this.db.prepare('SELECT * FROM managed_guard').get()!;
       if(stamp<Number(g.high)||stamp<Number(g.until_ms)||Number(g.failures)>=3||g.blocked===config)
         throw Error('Background paused');
       const totals=this.db.prepare('SELECT count(*) n,sum(charged) used,count(charged) known FROM managed_calls WHERE day=?').get(date)!;
       const amount=price(p,bytes,cap);
       if(Number(totals.n)>=p.calls||amount!==null&&(totals.n!==totals.known||Number(totals.used)+amount>p.money!))
-        throw Error('Budget exhausted');
+        throw task==='foreground'
+          ? Object.assign(new ServiceError(429,'model_budget_exhausted'),{message:'Budget exhausted'})
+          : Error('Budget exhausted');
       return {stamp,date,amount};
   }
   private reserveCharge(token:string,task:string,role:string,p:Policy,version:number,config:number,bytes:number,cap:number){
-      const {stamp,date,amount}=this.quote(p,config,bytes,cap);
+      const {stamp,date,amount}=this.quote(task,p,config,bytes,cap);
       this.db.prepare("INSERT INTO managed_calls VALUES(?,?,?,?,?,?,?,?,?,'sent',NULL,NULL,?,?)")
         .run(token,task,role,stamp,date,version,config,amount,amount,bytes,cap);
       this.db.prepare('UPDATE managed_guard SET high=?').run(stamp);
   }
   // Explicit online requests use the same limits and one-flight lock. A fixed
   // price is debited in full even for SSE, disconnects and uncertain outcomes.
-  async foreground(token:string,p:Policy,live:()=>boolean,send:Transport,url:URL,req:Parameters<Transport>[1]){
-    const bytes=req.body?.byteLength;
+  async foreground(token:string,p:Policy,live:()=>boolean,send:Transport,url:URL,req:Parameters<Transport>[1],
+    waitPublication?:(signal:AbortSignal)=>Promise<void>|undefined){
+    const bytes=req.method==='GET'&&!req.body?Buffer.byteLength(url.href):req.body?.byteLength;
     if(!bytes||bytes>131072||!this.permit||this.db.isTransaction||p.tariff.kind!=='request'||!p.money)
       throw Error('Foreground admission denied');
     const valid=()=>{
@@ -156,7 +160,16 @@ export class ManagedBudget{
     });
     const stop=new AbortController();
     let finished=false;
-    const monitor=setInterval(()=>{if(!valid())stop.abort()},200).unref();
+    const signal=AbortSignal.any([req.signal,stop.signal]);
+    // The independent publisher can briefly fence a normal heartbeat.
+    // Never retry the request or extend its deadline while the fence is up.
+    const monitor=setInterval(async()=>{
+      try{
+        const pause=waitPublication?.(signal);
+        if(pause)await pause;
+        if(!finished&&!valid())stop.abort();
+      }catch{if(!finished)stop.abort()}
+    },200).unref();
     const settle=(ok:boolean)=>{
       if(finished)return;
       finished=true;
@@ -167,7 +180,6 @@ export class ManagedBudget{
         if(!ok)this.db.prepare('UPDATE managed_guard SET blocked=?').run(p.config);
       });
     };
-    const signal=AbortSignal.any([req.signal,stop.signal]);
     const beforeSend=()=>{
       try{return !finished&&valid()&&!!this.db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND state='sent'").get(token)}
       catch{return false}
@@ -195,9 +207,13 @@ export class ManagedBudget{
         start(controller){output=controller},
         async pull(controller){
           try{
-            if(!beforeSend())throw Error('Foreground revoked');
+            const before=waitPublication?.(signal);
+            if(before)await before;
+            if(signal.aborted||!beforeSend())throw Error('Foreground revoked');
             const item=await reader.read();
-            if(!beforeSend())throw Error('Foreground revoked');
+            const after=waitPublication?.(signal);
+            if(after)await after;
+            if(signal.aborted||!beforeSend())throw Error('Foreground revoked');
             if(item.done){settle(!streaming||complete);controller.close()}
             else controller.enqueue(item.value);
           }catch(error){settle(false);stop.abort();controller.error(error)}
@@ -290,7 +306,7 @@ export class ManagedBudget{
       if(!a||!p||!current()||this.read()?.version!==a.version||!this.capacity()||
         p.money===null||snap.revision!==p.config||snap.protocol!==p.protocol||snap.base!==p.base||snap.model!==p.model||
         this.db.prepare("SELECT 1 FROM managed_calls WHERE state='sent'").get())throw Error('Inactive agent');
-      this.quote(p,snap.revision,32768,cap);
+      this.quote(task,p,snap.revision,32768,cap);
     };
     return {reserve,wrap,current,preflight};
   }

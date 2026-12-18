@@ -23,6 +23,7 @@ import {createServer} from 'node:http';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {registerActivity} from './activity.ts';
 import {fail} from '../contracts.ts';
 import {registerPageRoutes} from '../business/page-routes.ts';
 import type {openAuthority} from '../business/authority.ts';
@@ -190,7 +191,15 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
     const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader);
+    const activityMode=process.env.SP_PAGE_ACTIVITY;
+    if(activityMode!==undefined&&(activityMode!=='unix'||!proxy||!authority||process.env.SP_SCOPE!=='prod'))
+      throw Error('Invalid activity mode');
+    const admit=activityMode&&proxy?registerActivity(app,access,proxy.origin,'/run/sp-activity/activity.sock'):undefined;
     const music=process.env.SP_PRIVATE_MUSIC;
+    const challenge=process.env.SP_MUSIC_CHALLENGE_ORIGIN;
+    if(challenge!==undefined&&(!proxy||!music||!/^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(challenge)||
+      new URL(challenge).origin!==challenge||new URL(challenge).hostname===new URL(proxy.origin).hostname))
+      throw Error('Invalid music verification origin');
     if(music!==undefined){
       if(!proxy||!authority||music!=='unix')throw Error('Unsafe music mode');
       registerMusic(app,access,proxy.origin,'/run/sp-music/music.sock');
@@ -206,7 +215,9 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
         ?'\nSnowPhoneModelClient.isolatedCharacterLife=SnowPhoneModelClient.characterLifeStore({source:"sqlite"});\n':'')
         +(syntheticSocial?'\nSnowPhoneModelClient.isolatedSocial=SnowPhoneModelClient.socialStore({source:"sqlite"});\n':'')));
     for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
-      app.get(path,(_req,reply)=>{
+      app.get(path,async(_req,reply)=>{
+        const page=admit&&!proxy?.isHealth(_req.raw)?await admit():undefined;
+        if(page)reply.header('Cache-Control','private, no-store');
         let html=readFileSync(phoneFile,'utf8');
         if(authority){
           const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';
@@ -214,7 +225,9 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
           const start=html.lastIndexOf('<script>',html.indexOf(marker));
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
-            (music?'SnowPhoneModelClient.privateMusic=true;':'')+
+            (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
+              (music?'SnowPhoneModelClient.privateMusic=true;':'')+
+          (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+
             (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
             (daily?'SnowPhoneModelClient.dailyManaged='+JSON.stringify(Object.keys(daily.modes))+';':'')+
             (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+

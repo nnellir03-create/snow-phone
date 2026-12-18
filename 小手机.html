@@ -8365,16 +8365,19 @@ function setupNeteaseAccount(dialog){
         button.addEventListener('click',()=>{
           const frame=document.createElement('iframe');
           frame.title='网易安全验证';
-          frame.setAttribute('sandbox',remoteMusic()?'allow-scripts':'allow-scripts allow-same-origin');
-          const challengeOrigin=remoteMusic()?'null':location.protocol==='https:'?'https://'+location.hostname+':8443':'http://localhost:'+location.port;
-          frame.src=remoteMusic()?'/api/v1/b2/music/qr/challenge':challengeOrigin+'/api/music/qr/challenge';
+          const isolated=remoteMusic()&&SnowPhoneModelClient.musicChallengeOrigin;
+          const nonce=isolated?crypto.randomUUID():'';
+          frame.referrerPolicy='no-referrer';
+          frame.setAttribute('sandbox',remoteMusic()&&!isolated?'allow-scripts':'allow-scripts allow-same-origin');
+          const challengeOrigin=isolated?isolated:remoteMusic()?'null':location.protocol==='https:'?'https://'+location.hostname+':8443':'http://localhost:'+location.port;
+          frame.src=isolated?isolated+'/challenge.html#'+nonce:remoteMusic()?'/api/v1/b2/music/qr/challenge':challengeOrigin+'/api/music/qr/challenge';
           frame.style.cssText='display:block;width:100%;height:350px;border:0';
           const close=document.createElement('button');
           close.type='button';
           close.className='soft';
           close.textContent='关闭验证';
           const receive=event=>{
-            if(event.source!==frame.contentWindow||event.origin!==challengeOrigin||event.data?.source!=='snow-phone-netease-challenge')return;
+            if((isolated&&event.data?.nonce!==nonce)||event.source!==frame.contentWindow||event.origin!==challengeOrigin||event.data?.source!=='snow-phone-netease-challenge')return;
             if(event.data.ready){clearTimeout(frameTimer);return;}
             if(event.data.closed){disposeChallenge();offerChallenge(label);return;}
             if(event.data.failed){

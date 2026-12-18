@@ -1,3 +1,4 @@
+import {addressApproval} from './address-approval.ts';
 import {productionHost,productionRequested} from './production-host.ts';
 import {isolatedHost} from './isolated-host.ts';
 import {openTestHost} from './test-host.ts';
@@ -73,7 +74,10 @@ try{
       : (()=>{throw Error('Missing production prerequisites')})()
     :proof?isolatedHost(authority!,repository,authorityRoot!,proof,
     JSON.parse(process.env.SNOW_PHONE_SYNTHETIC_PORTS??'[]')):undefined;
-  const app=createCore({proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
+  const addressMode=process.env.SP_ADDRESS_APPROVAL;
+  if(addressMode!==undefined&&(addressMode!=='operator-v1'||!proxy||process.env.SP_SCOPE!=='prod'||synthetic||test))
+    throw Error('Unsafe approval mode');
+  const app=createCore({approveAddress:addressMode?addressApproval():undefined,proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
     managed:test?undefined:false,...test?.options,...host?.options,managedClose:host?.close});
   if(host)app.addHook('preClose',async()=>host.stop());
   if(test)app.addHook('preClose',async()=>test.stop());

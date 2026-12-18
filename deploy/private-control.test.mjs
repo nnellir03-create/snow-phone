@@ -338,3 +338,232 @@ for(const mode of ['success','incomplete','revoke','buffered','cancel']){
     }finally{end?.();h.stop();h.close()}
   });
 }
+
+test('signed live model change preserves spend, disables the old binding and rejects replay',async t=>{
+ const {a,order,send,sensor,trust,op}=await setup(t);
+ order.foreground=true;order.policy.money=34;
+ const online={pages:1,state:'online',offline:[]};
+ send(online);
+ const dir=join(a.root,'switch-out'),calls=[],local=a.paths.socket;
+ mkdirSync(dir,{mode:0o700});
+ const relay=tunnel(trust,packet(op,order),dir,opts=>{calls.push(opts.host);return connect(local)});
+ t.after(()=>relay.close());
+ await once(relay,'listening');
+ a.paths.socket=join(dir,'provider.sock');
+ const h=a.open(),g=h.options.managed;
+ await (await h.options.transport(a.url,a.request)).text();
+ const {seal,...binding}=order;
+ const old=a.snapshot;
+ const saved={...old,model:'next-1',protocol:'anthropic-native'};
+ a.models.save(saved,old.revision,old.id);
+ await assert.rejects(h.options.transport(a.url,a.request));
+ const after=a.models.snapshot();
+ a.advance(10);
+ const next={...order,ip:'8.8.8.8',replaces:hash(binding),policy:{...order.policy,config:after.revision,
+  model:after.model,protocol:after.protocol,tariff:{...order.policy.tariff,version:order.policy.tariff.version+1}}};
+ const r={...online,serial:2,revision:2};
+ assert.throws(()=>send(r,{...next,replaces:'wrong'},sensor,false));
+ assert.throws(()=>send(r,{...next,policy:{...next.policy,money:51}},sensor,false));
+ send(r,next,sensor,false);
+ const url=new URL('messages',after.base);
+ const request={...a.request,headers:{'x-api-key':after.key,'anthropic-version':'2023-06-01'},body:Buffer.from(JSON.stringify({model:after.model}))};
+ await (await h.options.transport(url,request)).text();
+ assert.equal(a.requests.length,2);
+ assert.equal(a.requests[1].path,'/v1/messages');
+ assert.deepEqual(calls,['1.1.1.1','8.8.8.8']);
+ assert.equal(a.requests[1].headers.authorization,undefined);
+ assert.equal(g.db.prepare('SELECT sum(charged) AS n FROM managed_calls').get().n,34);
+ await assert.rejects(h.options.transport(url,request),/Budget exhausted/);
+ assert.throws(()=>send({...r,serial:3},order,sensor,false));
+ h.stop();h.close();
+});
+
+test('a configuration change invalidates a buffered response and preserves the charge',async t=>{
+ const {a,order,send}=await setup(t);
+ order.foreground=true;
+ send({pages:1,state:'online',offline:[]});
+ const h=a.open(),g=h.options.managed;
+ const late=await h.options.transport(a.url,a.request);
+ const old=a.snapshot;
+ a.models.save({...old,model:'replacement'},old.revision,old.id);
+ await assert.rejects(late.text());
+ await assert.rejects(h.options.transport(a.url,a.request));
+ assert.equal(a.requests.length,1);
+ const row=g.db.prepare('SELECT charged,state FROM managed_calls').get();
+ assert.equal(row.state,'unknown');assert.equal(row.charged,17);
+ h.stop();h.close();
+});
+
+import {evidence as currentEvidence} from '../server/dist/core/isolated-host.js';
+test('drained expiry-only renewal retains spend and rejects extra charge',async t=>{
+ const ctx=await setup(t),{a,op,order,sensor,trust}=ctx;
+ order.policy={...order.policy,tasks:[],roles:{},expires:a.clock()+60000}
+ const {review,report,issue}=signedFlow(ctx);
+ issue({},true);
+ const h=a.open(),g=h.options.managed;
+ await (await h.options.transport(a.url,a.request)).text();
+ h.stop();h.close();
+ const clean=JSON.parse(readFileSync(a.seal));
+ a.advance(61000);
+ const old=g.read(),p={...old.p,expires:old.p.expires+60000};
+ g.resume(old.version);
+ g.update(old.version,p);
+ const seal={...clean,evidence:currentEvidence(g)};
+ writeFileSync(a.seal,JSON.stringify(seal),{mode:0o600});
+ const next={...order,policy:p,seal,replaces:JSON.parse(readFileSync(join(trust.journal,'tip.json'))).binding};
+ const signed=authorize(op.privateKey,next,{...review,digest:hash(next),floor:seal.floor,ledger:seal.evidence.ledger});
+ const active=observe(sensor.privateKey,trust.operator,signed,{...report,pages:0,state:'offline',order:hash(next),observed:a.clock(),revision:2,serial:2},a.clock());
+ const tip=JSON.parse(readFileSync(join(trust.journal,'tip.json')));
+ const renewal={tip:hash(tip),clean:hash(seal),next:hash(next)};
+ const run=(pin=renewal)=>publish({...trust,renewal:pin},signed,active,false,a.clock());
+ assert.throws(()=>publish(trust,signed,active,false,a.clock()));
+ for(const key of ['tip','next','clean'])assert.throws(()=>run({...renewal,[key]:'x'}));
+ const lease=join(trust.state,'running');writeFileSync(lease,'x',{flag:'wx'});
+ assert.throws(()=>run());unlinkSync(lease);
+ for(const policy of [{calls:99},{money:200},{expires:a.clock()+900001},{roles:{a:['memory']}},{tasks:['idle']}]){
+  const modified={...next,policy:{...p,...policy}};
+  const act=packet(sensor,{...active.body,order:hash(modified)});
+  assert.throws(()=>publish({...trust,renewal:{...renewal,next:hash(modified)}},packet(op,modified),act,false,a.clock()));
+ }
+ run();assert.throws(()=>run());
+ a.advance(1);
+ const online=observe(sensor.privateKey,trust.operator,signed,{...report,order:hash(next),observed:a.clock(),revision:3,serial:3},a.clock());
+ publish(trust,signed,online,false,a.clock());
+ const after=a.open();
+ await assert.rejects(after.options.transport(a.url,a.request),/Budget exhausted/);
+ after.stop();after.close();
+})
+
+// The activity host publishes on a separate event loop.
+for(const mode of ['refresh','revoked','stalled','cancelled','expired']){
+ test('foreground publication boundary '+mode,async t=>{
+  const ctx=await setup(t),{a,trust}=ctx;
+  const {issue}=signedFlow(ctx);
+  issue({},true);
+  const h=a.open(),flag=join(trust.journal,'publishing'),abort=new AbortController();
+  writeFileSync(flag,'');
+  try{
+   const pending=h.options.transport(a.url,{...a.request,signal:abort.signal}).then(r=>r.text());
+   const checked=mode==='refresh'?pending:assert.rejects(pending);
+   if(mode==='cancelled')abort.abort();
+   if(mode!=='stalled'){
+    await new Promise(r=>setTimeout(r,12));
+    assert.equal(a.requests.length,0);
+    unlinkSync(flag);
+    a.advance(mode==='expired'?6000:1);
+    if(mode==='refresh'||mode==='revoked')issue({serial:2,observed:a.clock(),...(mode==='revoked'?{revision:2,pages:0,state:'offline',offline:[]}:{})});
+   }
+   await checked;
+   const count=mode==='refresh'?1:0;
+   assert.equal(a.requests.length,count);
+   assert.equal(h.options.managed.db.prepare('select count(*) n from managed_calls').get().n,count);
+  }finally{if(existsSync(flag))unlinkSync(flag);h.stop();h.close()}
+ });
+}
+
+
+test('foreground SSE stays single flight across renewed evidence and stops on withdrawal',async t=>{
+ const ctx=await setup(t),{a}=ctx;
+ const {issue}=signedFlow(ctx);
+ issue({},true);
+ const h=a.open();
+ let upstream,received=0;
+ a.server.removeAllListeners('request');
+ a.server.on('request',(req,res)=>{
+  received++;req.resume();upstream=res;
+  res.setHeader('content-type','text/event-stream');
+  res.write('data: first\n\n');
+ });
+ try{
+  const r=await h.options.transport(a.url,a.request);
+  const reader=r.body.getReader();
+  assert.equal((await reader.read()).done,false);
+  for(let serial=2;serial<=4;serial++){
+   a.advance(1500);issue({serial,observed:a.clock()});
+   await new Promise(r=>setTimeout(r,210));
+   upstream.write('data: part\n\n');
+   assert.equal((await reader.read()).done,false);
+  }
+  a.advance(1);issue({serial:5,revision:2,observed:a.clock(),pages:0,state:'offline',offline:[]});
+  upstream.end('data: [DONE]\n\n');
+  await assert.rejects(reader.read());
+  assert.equal(received,1);
+  assert.equal(h.options.managed.db.prepare("select count(*) n from managed_calls where state='unknown' and charged=17").get().n,1);
+ }finally{upstream?.end();h.stop();h.close()}
+});
+
+
+for(const phase of ['headers','monitor','read','withdraw','stuck','cancel']){
+ test('music result follow-up: publication during '+phase,async t=>{
+  const ctx=await setup(t),{a,order,trust}=ctx;
+  order.policy.money=34;
+  const {issue}=signedFlow(ctx);issue({},true);
+  const h=a.open(),db=h.options.managed.db,flag=join(trust.journal,'publishing');
+  const abort=new AbortController();
+  let count=0,up;
+  a.server.removeAllListeners('request');
+  a.server.on('request',(req,res)=>{
+   req.resume();count++;
+   res.setHeader('content-type','text/event-stream');
+   if(count===1)res.end('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"music_next","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+   else {up=res;if(phase!=='headers')res.flushHeaders()}
+  });
+  const ask=async body=>h.options.transport(a.url,{...a.request,signal:abort.signal,body:Buffer.from(JSON.stringify({model:a.snapshot.model,stream:true,messages:body}))});
+  try{
+   let actions=0;
+   for await(const x of readEvents(await ask([]),abort.signal))if(x.toolFragments)actions++;
+   assert.equal(actions,1);
+   const response=ask([{role:'tool',tool_call_id:'one',content:'ok'}]);
+   if(phase==='headers'){
+    const checked=response.catch(e=>e);
+    for(let i=0;i<500&&!up;i++)await new Promise(r=>setTimeout(r,2));assert.ok(up);
+    await new Promise(r=>setTimeout(r,145));
+    writeFileSync(flag,'');
+    await new Promise(r=>setTimeout(r,90));
+    unlinkSync(flag);
+    a.advance(1);issue({serial:2,observed:a.clock()});
+    up.flushHeaders();
+    const result=await checked;
+    if(result instanceof Error)throw result;
+   }
+   const second=await response;
+   const events=[];
+   const consume=async()=>{for await(const x of readEvents(second,abort.signal))events.push(x)};
+   const ok=['read','monitor','headers'].includes(phase);
+   const outcome=consume().then(()=>null,e=>e);
+   if(phase!=='headers'){
+   if(phase==='monitor')await new Promise(r=>setTimeout(r,160));
+   writeFileSync(flag,'');
+   if(phase!=='monitor')up.write('data: {"choices":[{"delta":{"content":"done"}}]}\n\n');
+   if(phase==='cancel')abort.abort();
+   await new Promise(r=>setTimeout(r,phase==='monitor'?75:35));
+   assert.deepEqual(events,[]);
+   if(phase!=='stuck'){
+    unlinkSync(flag);a.advance(1);
+    issue({serial:2,observed:a.clock(),...(phase==='withdraw'?{revision:2,pages:0,state:'offline',offline:[]}:{})});
+   }
+   }
+   up.end((phase==='monitor'||phase==='headers'?'data: {"choices":[{"delta":{"content":"done"}}]}\n\n':'')+'data: [DONE]\n\n');
+   const err=await outcome;
+   if(ok){assert.ifError(err);assert.deepEqual(events,[{delta:'done'},{done:true}])}
+   else {assert.ok(err);assert.deepEqual(events,[])}
+   assert.equal(count,2);
+   assert.deepEqual(db.prepare('select state,charged from managed_calls order by rowid').all().map(r=>[r.state,r.charged]),[['settled',17],[ok?'settled':'unknown',17]]);
+  }finally{if(existsSync(flag))unlinkSync(flag);up?.end();h.stop();h.close()}
+ });
+}
+
+
+test('a prior page call leaves no budget for the follow-up and returns a typed error without replay',async t=>{
+ const ctx=await setup(t),{a,order}=ctx;
+ order.policy.money=34; order.policy.calls=2;
+ const {issue}=signedFlow(ctx);issue({},true);
+ const h=a.open();
+ try{
+  for(let i=0;i<2;i++)await (await h.options.transport(a.url,a.request)).text();
+  await assert.rejects(h.options.transport(a.url,a.request),e=>e.status===429&&e.code==='model_budget_exhausted');
+  assert.equal(a.requests.length,2);
+  assert.equal(h.options.managed.db.prepare("select count(*) n from managed_calls where state='settled'").get().n,2);
+ }finally{h.stop();h.close()}
+});
+

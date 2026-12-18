@@ -70,7 +70,9 @@ export function registerMusic(app:FastifyInstance,access:LocalAccess,origin:stri
       }
       streams.add(upstream);
       upstream.once('close',()=>streams.delete(upstream));
-      const mime=upstream.headers['content-type']??'';
+      const rawType=upstream.headers['content-type']??'';
+      // Some MP3 responses include an irrelevant UTF-8 charset. Keep the audio gate strict.
+      const mime=/^audio\/mpeg[ \t]*;[ \t]*charset[ \t]*=[ \t]*utf-8$/i.test(rawType)?'audio/mpeg':rawType;
       if(![200,206].includes(status)||!/^audio\/[\w.+-]+$/i.test(mime)){upstream.destroy();return fail(502,'music_media')}
       for(const k of ['accept-ranges','content-length','content-range'])if(upstream.headers[k])reply.header(k,upstream.headers[k]);
       return reply.code(status).type(mime).send(upstream);
