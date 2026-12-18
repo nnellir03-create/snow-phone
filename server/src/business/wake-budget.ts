@@ -13,6 +13,7 @@ export type Protection={
   enabled:boolean;
   tariff:'mock-v1'|'managed-request';
   approvedModel?:(model:Model)=>boolean;
+  unlimitedFor?:(role:string)=>boolean;
   managedFixture?:boolean;
   // Only for the pre-existing F2-04 stress fixtures on the reserved mock origin.
   legacyFixture?:boolean;
@@ -134,8 +135,9 @@ export class WakeBudget{
       if(now<g.next_send||this.db.prepare("SELECT 1 FROM wake_runs WHERE state='sent'").get())return;
       const r=this.db.prepare(`SELECT count(*) AS total,coalesce(sum(role=?),0) AS per_role,
         coalesce(sum(charged),0) AS used FROM wake_cost WHERE period=?`).get(role,g.period)!;
-      if(Number(r.total)>=(this.fixture?32:5)||Number(r.per_role)>=(this.fixture?32:2)||
-        Number(r.used)+reserve>this.limit)return;
+      const unlimited=this.proof.tariff==='managed-request'&&this.proof.unlimitedFor?.(role)===true;
+      if(!unlimited&&(Number(r.total)>=(this.fixture?32:5)||Number(r.per_role)>=(this.fixture?32:2)||
+        Number(r.used)+reserve>this.limit))return;
     }
     return g.epoch;
   }

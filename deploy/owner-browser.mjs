@@ -8,7 +8,7 @@ const app=createCore({repository:new ConfigRepository(':memory:'),port,bootstrap
 await app.listen({host:'127.0.0.1',port});
 const browser=await chromium.launch();
 try{
-const page=await browser.newPage();page.setDefaultTimeout(5000);
+const page=await browser.newPage({viewport:{width:390,height:780},hasTouch:true});page.setDefaultTimeout(5000);
 let b={roles:[{id:'a',name:'Example',tasks:['schedule','diary','memory','habit','event','idle']}],selected:[],scope:'a'.repeat(64),version:0,config:4,host:'example.org',model:'demo',used:0,spent:0};
 let calls=[];
 await page.route('**/*',async route=>{
@@ -22,7 +22,7 @@ await page.route('**/*',async route=>{
  if(u.pathname==='/api/v1/b2/background-budget'){
   if(req.method()==='POST'){
    const data=req.postDataJSON();calls.push(data);
-   b={...b,enabled:!data.disable,configured:!data.disable,selected:data.roles||[]};
+   b={...b,enabled:!data.disable,configured:!data.disable,unlimited:!!data.unlimited,access:Object.fromEntries((data.access||[]).map(x=>[x.role,x.tasks])),selected:(data.access||[]).map(x=>x.role)};
   }
   return route.fulfill({json:b});
  }
@@ -34,18 +34,30 @@ await page.locator('#dock [data-go=settings]').click();
 await page.locator('[data-go=ownerBudget]').click();
 const form=page.locator('#ownerBudgetForm');
 await form.waitFor();
-const input=k=>form.locator('[name="'+k+'"]');
-await input('roles').check();
-await input('perRequest').fill('0.015');
-await input('calls').fill('10');
-await input('money').fill('0.15');
-await input('expires').fill(new Date(Date.now()+2*86400000).toISOString().slice(0,16));
-await input('confirm').check();
-await form.locator('[type=submit]').click();
-await page.waitForFunction(()=>document.querySelector('#ownerBudgetForm [name=roles]')?.checked&&!document.querySelector('[name=confirm]').checked);
-assert.equal(calls.length,1);assert.equal(calls[0].money,150000);assert.equal(calls[0].perRequest,15000);
-assert.deepEqual(calls[0].roles,['a']);
-await form.locator('[data-budget-stop]').click();
-await page.waitForFunction(()=>document.querySelector('#ownerBudgetForm [name=roles]')?.checked===false);
+assert.equal(await form.locator('[name=money],[name=calls],[name=perRequest],[name=expires]').count(),0);
+const picker=form.locator('dialog[data-budget-picker]');
+const choose=form.locator('[data-budget-choose]').last();
+await form.locator('[type=submit]').tap();
+await picker.waitFor({state:'visible'});
+assert.equal(calls.length,0);
+const memory=picker.locator('[data-task=memory]');
+await memory.tap();
+await picker.locator('[data-budget-cancel]').tap();
+assert.equal(await memory.isChecked(),false);
+await choose.tap();
+await memory.tap();
+await picker.locator('[data-task=idle]').tap();
+await picker.locator('[data-budget-apply]').tap();
+assert.match(await choose.innerText(),/Example/);
+assert.equal(calls.length,0);
+await form.locator('[type=submit]').tap();
+await page.waitForFunction(()=>globalThis.document.querySelector('#ownerBudgetForm [data-task=memory]')?.checked);
+assert.equal(calls.length,1);
+assert.equal(calls[0].unlimited,true);
+assert.equal(calls[0].money,undefined);
+assert.equal(calls[0].access[0].role,'a');
+assert.deepEqual(calls[0].access[0].tasks.sort(),['event','habit','idle','memory']);
+await form.locator('[data-budget-stop]').tap();
+await page.waitForFunction(()=>globalThis.document.querySelector('#ownerBudgetForm [data-task=memory]')?.checked===false);
 assert.deepEqual(calls[1],{disable:true});console.log('browser budget pass');
 }finally{await browser.close();app.server.closeAllConnections();await app.close()}

@@ -25,6 +25,7 @@ const fits=(messages:Source[])=>Buffer.byteLength(serialize(messages),'utf8')<=i
 class ReviewRequired extends Error {}
 export class MemoryExtractor {
   constructor(private repository:ConfigRepository,private transport?:Transport,private managed?:ManagedBudget|false){}
+  mayAutoWrite(role:string){return !this.managed||!this.managed.owner||this.allowed(role)}
   allowed(role:string){return this.managed===undefined||!!(this.managed&&this.managed.grant(role,'memory'))}
   async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown}){
     if(this.managed===false||this.managed&&!scope)throw Error('Background extraction paused');
@@ -85,6 +86,9 @@ export class MemoryWriter{
       if(typeof space!=='string'||!space)throw Error('Missing memory space');
       return space;
     });
+  }
+  mayAutoWrite(role:string){
+    return !(this.extractor instanceof MemoryExtractor)||this.extractor.mayAutoWrite(role);
   }
   mayExtract(role:string){
     return !(this.extractor instanceof MemoryExtractor)||this.extractor.allowed(role);
@@ -212,7 +216,7 @@ export class MemoryWriter{
   async execute(role:string,job:string,approved=false,authorize?:()=>void){
     const checkExtraction=()=>{
       const row=this.db.prepare('SELECT mode,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
-      if(row?.mode==='auto'&&!row.candidates&&!this.mayExtract(role))fail(403,'memory_extraction_paused');
+      if(row?.mode==='auto'&&((!row.candidates&&!this.mayExtract(role))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
     };
     // Do not acquire an OB lease or consume an attempt for a paused extraction.
     checkExtraction();
@@ -232,7 +236,7 @@ export class MemoryWriter{
       let stale=false;
       const check=()=>{
         verifyBinding();
-        if(!this.active(role)||row.mode==='auto'&&!this.permissions(role).auto)throw Error('Disabled');
+        if(!this.active(role)||row.mode==='auto'&&(!this.permissions(role).auto||!authorize&&!this.mayAutoWrite(role)))throw Error('Disabled');
         if(!sources.length){stale=true;throw Error('Missing evidence')}
         return sources.map(s=>{
           const source=this.source(role,String(s.message));
@@ -303,6 +307,7 @@ export class MemoryScheduler{
     for(const row of w.db.prepare('SELECT role_id FROM memory_runtime_registry WHERE archived=0').all()){
       const role=String(row.role_id);
       if(this.running.has(role))continue;
+      if(!w.mayAutoWrite(role))continue;
       const extract=w.mayExtract(role);
       const {auto,value}=w.permissions(role);
       const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto' AND ?

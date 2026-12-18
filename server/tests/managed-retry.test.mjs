@@ -14,7 +14,7 @@ function fixture(t,mode){
     {generation:randomUUID(),path:join(root,'history.sqlite3'),initialize:true});
   const counters={manager:0,health:0,extract:0,model:0,budget:0,hold:0};
   let enabled=false;
-  const gate={grant:()=>enabled?'1':undefined,ticket(){counters.budget++;throw Error('unexpected budget')}};
+  const gate={owner:mode==='PRIVATE',grant:()=>enabled?'1':undefined,ticket(){counters.budget++;throw Error('unexpected budget')}};
   const extractor=new MemoryExtractor({snapshot(){counters.model++;throw Error('unexpected model')}},
     undefined,mode==='R3'?undefined:mode==='ordinary'?false:gate);
   const writer=new MemoryWriter(repo,{root},extractor);
@@ -135,4 +135,22 @@ test('F208 scheduler leaves a paused job eligible on reactivation',async t=>{
   assert.equal(f.state()[0].state,'done');
   assert.equal(f.state()[0].attempts,3);
   assert.equal(f.counters.extract,1);
+});
+
+test('PRIVATE cached automatic writes stop on revoke and explicit review remains available',async t=>{
+  const f=fixture(t,'PRIVATE');
+  f.seed('failed',true);
+  const before=f.state();
+  new MemoryScheduler(f.writer).tick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.state(),before);
+  assert.equal(f.counters.hold,0);
+  f.enable();
+  f.writer.manager.run=async()=>{f.disable();throw Error('interrupted')};
+  await assert.rejects(f.writer.execute('a','job'));
+  assert.equal(f.counters.hold,0);
+  const reviewed=fixture(t,'PRIVATE');
+  reviewed.seed('review',true);
+  await reviewed.act('approve');
+  assert.equal(reviewed.counters.hold,1);
 });

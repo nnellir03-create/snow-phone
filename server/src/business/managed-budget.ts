@@ -38,14 +38,20 @@ const productionPolicy=policy.extend({
   tariff:tariff.extend({kind:z.literal('request'),confirmed:z.literal(true),noFallback:z.literal(true),
     version:n.positive(),perRequest:n.positive()})
 });
-export type Policy=z.infer<typeof policy>|z.infer<typeof productionPolicy>;
+const ownerPolicy=z.union([productionPolicy,productionPolicy.extend({
+  calls:z.null(),money:z.null(),expires:z.literal(Number.MAX_SAFE_INTEGER),
+  risk:z.literal('explicit-unlimited'),
+  tariff:tariff.extend({kind:z.literal('unknown'),confirmed:z.literal(false),noFallback:z.literal(true),
+    version:n.positive(),perRequest:z.literal(0)})
+})]);
+export type Policy=z.infer<typeof policy>|z.infer<typeof ownerPolicy>;
 type Snapshot=ReturnType<ConfigRepository['snapshot']>;
 const day=(zone:string,ms:number)=>new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(ms);
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function price(p:Policy,input:number,output:number){
   const t=p.tariff;
   if(p.money===null){
-    if(p.risk!=='count-only-cost-unbounded')throw Error('Unconfirmed cost risk');
+    if(p.risk!=='count-only-cost-unbounded'&&p.risk!=='explicit-unlimited')throw Error('Unconfirmed cost risk');
     return null;
   }
   if(!t.confirmed||t.kind==='unknown')throw Error('Unverified tariff');
@@ -70,12 +76,12 @@ export class ManagedBudget{
   stopped=false;
   constructor(readonly repo:ProfileRepository,readonly models:ConfigRepository,readonly now:()=>number,
     readonly capacity:()=>boolean=()=>true,readonly checkpoint:()=>void=()=>{},
-    readonly permit?:(role:string,task:Task,p:Policy)=>string|false){
+    readonly permit?:(role:string,task:Task,p:Policy)=>string|false,readonly owner=false){
     this.db=repo.enableManaged();
     repo.transaction(()=>this.db.exec('INSERT OR IGNORE INTO managed_guard VALUES(1,0,0,-1,0)'));
   }
   preview(value:unknown){
-    const p=this.permit?productionPolicy.parse(value):policy.parse(value);
+    const p=this.owner&&this.permit?ownerPolicy.parse(value):this.permit?productionPolicy.parse(value):policy.parse(value);
     if(!/^[A-Za-z]/.test(p.zone))throw Error('Invalid zone');
     day(p.zone,this.now());
     if(p.enabled)price(p,32768,512);
@@ -83,7 +89,7 @@ export class ManagedBudget{
   }
   read(){
     const row=this.db.prepare('SELECT * FROM managed_policy ORDER BY version DESC LIMIT 1').get();
-    if(row)return {version:Number(row.version),epoch:Number(row.epoch),p:(this.permit?productionPolicy:policy).parse(JSON.parse(String(row.body)))};
+    if(row)return {version:Number(row.version),epoch:Number(row.epoch),p:(this.owner&&this.permit?ownerPolicy:this.permit?productionPolicy:policy).parse(JSON.parse(String(row.body)))};
   }
   update(expected:number,value:unknown){
     const p=this.preview(value);
@@ -127,7 +133,7 @@ export class ManagedBudget{
         throw Error('Background paused');
       const totals=this.db.prepare('SELECT count(*) n,sum(charged) used,count(charged) known FROM managed_calls WHERE day=?').get(date)!;
       const amount=price(p,bytes,cap);
-      if(Number(totals.n)>=p.calls||amount!==null&&(totals.n!==totals.known||Number(totals.used)+amount>p.money!))
+      if(p.calls!==null&&Number(totals.n)>=p.calls||amount!==null&&(totals.n!==totals.known||Number(totals.used)+amount>p.money!))
         throw task==='foreground'
           ? Object.assign(new ServiceError(429,'model_budget_exhausted'),{message:'Budget exhausted'})
           : Error('Budget exhausted');
