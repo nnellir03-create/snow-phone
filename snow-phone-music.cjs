@@ -9,6 +9,7 @@ const { promisify } = require('node:util');
 const netease = require('./netease.cjs');
 
 const run = promisify(execFile);
+const musicWorker=process.platform==='linux'&&process.env.SP_MUSIC_WORKER==='unix';
 const host = '127.0.0.1';
 const port = Number((process.env.SNOW_PHONE_MUSIC_PORT??process.env.NELLIE_MUSIC_PORT) || 8765);
 const address = host + ':' + port;
@@ -34,23 +35,41 @@ let localCommands=Promise.resolve();
 
 const allowedTracks=new Map();
 const mediaSessions=new Map();
-function registerMedia(result){
+let account=Symbol();
+const playing=new Set();
+function invalidateMedia(){
+  account=Symbol();
+  mediaSessions.clear();
+  allowedTracks.clear();
+  cache=undefined;inflight=undefined;expires=0;
+  for(const stream of playing)stream.destroy();
+  playing.clear();
+}
+function current(issued){
+  if(issued!==account)throw Error('Music authorization changed');
+}
+function registerMedia(result,issued){
+  current(issued);
   if(!result?.url)return result;
   const now=Date.now();
   for(const [key,session] of mediaSessions)if(session.expires<=now)mediaSessions.delete(key);
   const key=randomUUID();
-  mediaSessions.set(key,{url:result.url,expires:now+5*60*1000});
+  if(musicWorker&&mediaSessions.size>=512)throw Error('Too many media sessions');
+  mediaSessions.set(key,{account:issued,url:result.url,expires:now+5*60*1000});
   return {url:'/api/music/media/'+key,trial:result.trial};
 }
 async function serveMedia(req,res,key){
   const session=mediaSessions.get(key);
-  if(!session||session.expires<=Date.now()){res.writeHead(404).end();return;}
+  if(!session||session.account!==account||session.expires<=Date.now()){res.writeHead(404).end();return;}
   const headers={};
   if(/^bytes=(?:\d+-\d*|-\d+)$/.test(req.headers.range||''))headers.Range=req.headers.range;
   const abort=new AbortController();
   res.once('close',()=>abort.abort());
   try{
     const upstream=await fetch(session.url,{headers,redirect:'error',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(20000)])});
+    if(session.account!==account||session.expires<=Date.now()||mediaSessions.get(key)!==session){
+      abort.abort();res.writeHead(403).end();return;
+    }
     const type=upstream.headers.get('content-type')||'';
     if(!upstream.ok||!upstream.body||!/^audio\//i.test(type)){
       await upstream.body?.cancel();res.writeHead(502).end();return;
@@ -63,6 +82,8 @@ async function serveMedia(req,res,key){
     res.writeHead(upstream.status);
     const stream=Readable.fromWeb(upstream.body);
     stream.on('error',()=>res.destroy());
+    playing.add(res);
+    res.once('close',()=>playing.delete(res));
     stream.pipe(res);
   }catch{
     if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
@@ -97,7 +118,7 @@ async function readAuthorizedAudio(before,original){
     return null;
   }finally{await file.close();}
 }
-async function authorizedAudio(args,original){
+async function authorizedAudio(args,original,issued){
   const before=await fs.promises.stat(cliLog).then(info=>info.size).catch(()=>0);
   const invoke=()=>run(process.execPath,[cli,...args,'--output','json'],{
     env:cliEnv,windowsHide:true,timeout:12000,maxBuffer:1024*1024
@@ -107,6 +128,7 @@ async function authorizedAudio(args,original){
   }).catch(()=>null);
   // The first command can start the daemon without dispatching playback.
   // Retry while it is still alive if no response for this song arrives.
+  current(issued);
   let pending=invoke(), retryAt=Date.now()+3000, attempts=1, result;
   const deadline=Date.now()+22000;
   while(Date.now()<deadline){
@@ -116,7 +138,7 @@ async function authorizedAudio(args,original){
       const previous=await Promise.race([pending,new Promise(resolve=>setTimeout(()=>resolve(undefined),50))]);
       if(previous!==undefined){
         if(previous?.success===false&&/登录|授权/.test(previous.message||'')){result={reason:'login'};break;}
-        attempts++;pending=invoke();retryAt=Date.now()+4000;
+        current(issued);attempts++;pending=invoke();retryAt=Date.now()+4000;
       }
     }
     await new Promise(resolve=>setTimeout(resolve,300));
@@ -126,7 +148,7 @@ async function authorizedAudio(args,original){
   }
   return result||{reason:'timeout'};
 }
-async function localControl(params){
+async function localControl(params,issued){
   const action=params.get('action');
   const id=params.get('id');
   const original=params.get('original');
@@ -141,7 +163,8 @@ async function localControl(params){
     args=['seek',String(position)];
   }else throw Error('Unknown action');
   const execute=async()=>{
-    if(action==='play')return registerMedia(await authorizedAudio(args,original));
+    current(issued);
+    if(action==='play')return registerMedia(await authorizedAudio(args,original,issued),issued);
     const {stdout}=await run(process.execPath,[cli,...args,'--output','json'],{env:cliEnv,windowsHide:true,timeout:25000,maxBuffer:1024*1024});
     const response=stdout.trim()?JSON.parse(stdout):null;
     if(response?.success===false)throw Error('CLI rejected command');
@@ -179,9 +202,10 @@ function coverUrl(input){
     return url.href;
   }catch{return '';}
 }
-async function trackPage(id,offset){
+async function trackPage(id,offset,issued){
   const rows=await query(['playlist','tracks','--playlistId',id,'--limit','30','--offset',String(offset)]);
   if(!Array.isArray(rows))throw Error('Unexpected tracks response');
+  current(issued);
   for(const row of rows){if(/^[0-9a-f]{32}$/i.test(row.id)&&/^\d+$/.test(String(row.originalId)))allowedTracks.set(row.id,String(row.originalId));}
   return {
     more:rows.length===30,
@@ -196,7 +220,20 @@ async function trackPage(id,offset){
 async function publicSongAudio(id){
   const url='https://music.163.com/song/media/outer/url?id='+id+'.mp3';
   try{
-    const response=await fetch(url,{headers:{Range:'bytes=0-31'},signal:AbortSignal.timeout(9000)});
+    const options={headers:{Range:'bytes=0-31'},signal:AbortSignal.timeout(9000)};
+    let response=await fetch(url,musicWorker?{...options,redirect:'manual'}:options);
+    if(musicWorker){
+      for(let n=0;n<3&&response.status>=300&&response.status<400;n++){
+        const location=response.headers.get('location');
+        await response.body?.cancel();
+        if(!location)throw Error('Missing audio destination');
+        const next=new URL(location,response.url);
+        if(!['http:','https:'].includes(next.protocol)||next.port||next.username||next.password||
+           !/(^|\.)(music\.126\.net|music\.163\.com)$/i.test(next.hostname))throw Error('Invalid audio destination');
+        next.protocol='https:';
+        response=await fetch(next,{...options,redirect:'manual'});
+      }
+    }
     const type=response.headers.get('content-type')||'';
     const resolved=new URL(response.url);
     const allowed=['http:','https:'].includes(resolved.protocol)&&/(^|\.)(music\.126\.net|music\.163\.com)$/i.test(resolved.hostname);
@@ -243,26 +280,30 @@ async function playlistGroup(kind) {
   }));
 }
 
-function playlists() {
+function playlists(issued) {
+  current(issued);
   if (cache && Date.now() < expires) return Promise.resolve(cache);
   if (!inflight) {
     inflight = Promise.all([playlistGroup('created'), playlistGroup('collected')])
       .then(([created, collected]) => {
+        current(issued);
         cache = { created, collected };
         expires = Date.now() + 30000;
         return cache;
-      }).finally(() => { inflight = undefined; });
+      }).finally(() => { if(issued===account)inflight = undefined; });
   }
   return inflight;
 }
 
 async function handleLegacyRequest(req, res) {
+  const issued=account;
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
   const control=req.url?.startsWith('/api/music/local?');
   const fromTailnet=Boolean(tailnetOrigin?.protocol==='https:'&&tailnetLogin&&
     req.headers.host===tailnetOrigin.host&&req.headers['tailscale-user-login']===tailnetLogin);
+  const fromMusicSocket=musicWorker&&req.socket.remoteAddress===undefined&&req.url.startsWith('/api/music/');
   const fromLocal=req.headers.host===address&&!req.headers['x-forwarded-proto']&&!req.headers['tailscale-user-login'];
   const expectedOrigin=fromTailnet?tailnetOrigin.origin:localOrigin;
   let target;
@@ -293,7 +334,7 @@ async function handleLegacyRequest(req, res) {
   const statusRequest=route==='/api/music/account/status';
   const requiresPost=control||qrRequest||likeRequest||logoutRequest;
   const validMethod=requiresPost
-    ? req.method==='POST'&&req.headers.origin===expectedOrigin&&req.headers['x-snow-phone-control']==='1'
+    ? req.method==='POST'&&(fromMusicSocket||(req.headers.origin===expectedOrigin&&req.headers['x-snow-phone-control']==='1'))
     : req.method==='GET';
   const asset=scriptAssets.get(route);
   const webAsset=route==='/'||Boolean(asset);
@@ -301,7 +342,7 @@ async function handleLegacyRequest(req, res) {
   const openingHome=route==='/'&&req.method==='GET'&&
     req.headers['sec-fetch-mode']==='navigate'&&req.headers['sec-fetch-dest']==='document';
   const blockedCrossSite=req.headers['sec-fetch-site']==='cross-site'&&!openingHome;
-  if((!fromLocal&&!fromTailnet)||blockedCrossSite||!validMethod||
+  if((!fromLocal&&!fromTailnet&&!fromMusicSocket)||blockedCrossSite||!validMethod||
     (fromTailnet&&((!webAsset&&!route.startsWith('/api/music/'))||control||route==='/api/music/local'))){
     res.writeHead(403).end();
     return;
@@ -309,7 +350,7 @@ async function handleLegacyRequest(req, res) {
 
   if(control){
     res.setHeader('Content-Type','application/json; charset=utf-8');
-    try{res.end(JSON.stringify(await localControl(target.searchParams)));}
+    try{res.end(JSON.stringify(await localControl(target.searchParams,issued)));}
     catch{res.writeHead(502).end(JSON.stringify({error:'本机播放器暂时无法执行。'}));}
     return;
   }
@@ -342,7 +383,10 @@ async function handleLegacyRequest(req, res) {
     try{
       let result;
       if(statusRequest)result=await netease.loginStatus();
-      else if(logoutRequest)result=await netease.logout();
+      else if(logoutRequest){
+        invalidateMedia();
+        try{result=await netease.logout()}finally{invalidateMedia()}
+      }
       else if(route==='/api/music/qr/new')result=await netease.startLogin();
       else if(route==='/api/music/qr/check')result=await netease.checkLogin(id);
       else if(verifyRequest){
@@ -370,11 +414,12 @@ async function handleLegacyRequest(req, res) {
       else if(dailyRequest)result=await netease.daily(coverUrl);
       else if(likesRequest)result=await netease.likes();
       else if(likeRequest)result=await netease.setLike(id,target.searchParams.get('liked')==='true');
-      else result=registerMedia(await netease.audio(id));
+      else result=registerMedia(await netease.audio(id),issued);
+      if(qrRequest&&result.code===803)invalidateMedia();
       res.end(JSON.stringify(result));
     }catch(error){
       const detail=verifyRequest?error.name:(error.cause?.code||error.message);
-      console.warn('Snow Phone music:',route,detail);
+      if(!musicWorker)console.warn('Snow Phone music:',route,detail);
       const message=error instanceof netease.LoginError?error.message:
         statusRequest?'暂时无法读取本地登录状态。':
         logoutRequest?'无法清除本地登录凭证，请重试。':
@@ -403,11 +448,14 @@ async function handleLegacyRequest(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   try {
     let data;
-    if(route==='/api/music/playlists')data=await netease.playlists(coverUrl)??await playlists();
+    if(route==='/api/music/playlists')data=await netease.playlists(coverUrl)??await playlists(issued);
     else if(nativeTracks)data=await netease.playlistTracks(id,offset,coverUrl);
-    else if(audioRequest)data=await publicSongAudio(id);
+    else if(audioRequest){
+      data=await publicSongAudio(id);
+      if(musicWorker&&data.url)data=registerMedia(data,issued);
+    }
     else if(route==='/api/music/song')data=await songDetails(id);
-    else data=await trackPage(id,offset);
+    else data=await trackPage(id,offset,issued);
     res.end(JSON.stringify(data));
   } catch (error) {
     const message=error instanceof netease.LoginError?error.message:'无法读取网易云歌单，请确认小手机已登录网易云后重试。';

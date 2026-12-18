@@ -4,7 +4,7 @@ const { constants, createCipheriv, publicEncrypt, randomBytes, randomUUID } = re
 const qrcode = require('qrcode-generator');
 
 const origin = 'https://music.163.com';
-const credential = path.join(__dirname, '.netease_cred');
+const credential = path.join(process.platform==='linux'&&process.env.SP_MUSIC_WORKER==='unix'?'/music':__dirname, '.netease_cred');
 let activeLogin;
 let logoutOperation;
 const webKey = `-----BEGIN PUBLIC KEY-----

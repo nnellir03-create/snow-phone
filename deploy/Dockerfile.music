@@ -1,0 +1,10 @@
+FROM node:24.13.0-bookworm-slim@sha256:4660b1ca8b28d6d1906fd644abe34b2ed81d15434d26d845ef0aced307cf4b6f
+# The CLI uses mpv for its daemon. Only the authenticated browser renders audio.
+RUN apt-get update && apt-get install -y --no-install-recommends mpv && apt-get clean && mkdir -p /music-app/mpv-config && printf 'ao=null\nvideo=no\nload-scripts=no\n' > /music-app/mpv-config/mpv.conf
+WORKDIR /music-app
+COPY package.json package-lock.json ./
+RUN npm install -g npm@11.20.0 && npm ci --omit=dev --no-audit && test -f node_modules/@music163/ncm-cli/dist/index.js
+COPY netease.cjs snow-phone-music.cjs music-sidecar.cjs LICENSE ./
+ENV HOME=/music SP_MUSIC_WORKER=unix
+USER 10001:10001
+ENTRYPOINT ["flock","-n","-F","/run/sp-music","node","music-sidecar.cjs"]

@@ -12,3 +12,9 @@ for path in ['node_modules/qrcode-generator/package.json','server/node_modules/z
              'server/dist/core/production-host.js','小手机.html','LICENSE','/ob/LICENSE','/ob/NOTICE.md']:
     if not (root/path).is_file(): raise SystemExit('missing '+path)
 print('server zod',json.loads((root/'server/node_modules/zod/package.json').read_bytes())['version'])
+
+# Root production code needs only the locked QR library. Reject unexpected
+# transitive packages, even if a future CLI release changes their names.
+installed=json.loads((root/'node_modules/.package-lock.json').read_bytes())['packages']
+if set(installed)!={'node_modules/qrcode-generator'} or installed['node_modules/qrcode-generator']['version']!='1.4.4':
+    raise SystemExit('Unexpected private root dependencies')

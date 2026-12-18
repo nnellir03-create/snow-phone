@@ -360,6 +360,10 @@
   }
 
   globalThis.SnowPhoneModelClient = {
+    async musicRequest(route,post=false,body){
+      if(!this.privateMusic||!/^([a-z-]+\/)?[a-z-]+(\?.*)?$/.test(route))throw Error('music_route_invalid');
+      return request('/music/'+route,{method:post?'POST':'GET',body});
+    },
     reconcile,
     async refreshDaily(zone,signal){
       return (await request('/character-daily',{method:'POST',body:{zone},signal,base:'/api/v1/business'})).json();
