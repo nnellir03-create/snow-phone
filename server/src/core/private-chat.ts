@@ -9,7 +9,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -49,6 +49,25 @@ const bubble=z.string().trim().min(1).max(16000);
 const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),
   media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
 const taskReplySchema=replySchema.pick({reply:true,reaction:true}).extend({clarify:z.boolean().optional()});
+function parsePrivateReply(raw:string,compatible:boolean){
+  const text=raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
+  let value:unknown;
+  try{value=JSON.parse(text)}catch{
+    // Only plain conversational text can fall back. Never infer an action from a partial object.
+    if(!compatible||/[{}[\]<>\x60]|^["']|(?:tool_calls?|function_call|^action)\s*[:(]/i.test(text))throw Error('invalid reply');
+    return replySchema.parse({reply:text});
+  }
+  if(!compatible)return replySchema.parse(value);
+  if(typeof value==='string'||Array.isArray(value))return replySchema.parse({reply:value});
+  if(!value||typeof value!=='object')throw Error('invalid reply');
+  const obj=value as Record<string,unknown>;
+  if(Object.keys(obj).some(k=>/^(tool_?calls?|function_?call|function|action|tools?|reasoning|analysis|error)$/i.test(k)))throw Error('invalid reply');
+  const normal=replySchema.safeParse(obj.reaction===null?{...obj,reaction:''}:obj);
+  if(normal.success)return normal.data;
+  // A non-standard envelope may supply visible text only, never side effects.
+  const nested=z.strictObject({bubbles:replySchema.shape.reply}).safeParse(obj.reply);
+  return replySchema.parse({reply:nested.success?nested.data.bubbles:obj.reply===undefined?obj.bubbles:obj.reply});
+}
 const avatarAction=z.strictObject({type:z.literal('change_avatar'),
   imagePrompt:z.string().trim().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/)});
 const insightText=z.string().trim().min(1).max(240);
@@ -247,7 +266,19 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined;
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
-    let built=builder.build(name,scene,body.input,{input:24000,settings:body.context});
+    const plainAIS=name==='private-chat'&&!body.toolConnectionId&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
+    const build=(input:typeof body.input)=>{
+      const extra=plainAIS?estimateText(plainChatInstructionV1):0;
+      const value=builder.build(name,scene,input,{input:24000-extra,settings:body.context});
+      if(plainAIS){
+        const system=value.messages.find(m=>m.role==='system');
+        if(!system)return fail(500,'missing_system_prompt');
+        system.content+=plainChatInstructionV1;
+        value.tokens.system+=extra;
+      }
+      return value;
+    };
+    let built=build(body.input);
     const avatar=body.input.userAvatar;
     if(avatar){
       const bytes=Buffer.from(avatar,'base64');
@@ -297,7 +328,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     };
     let toolTurn:ReturnType<BrowserToolBridge['begin']>|undefined;
     let upstreamStatus:number|undefined, actualUsage:Usage|undefined, calls=0, pending='';
-    const diagnostics=()=>({...detail,upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
+    let blockedTool:'with_text'|'without_text'|undefined;
+    const diagnostics=()=>({...detail,blockedTool,upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls});
     try{
       if(reply.raw.destroyed)closed();
@@ -350,7 +382,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const totalInput=(context:typeof built)=>Object.values(context.tokens).reduce((sum,value)=>sum+value,0);
         const {musicComments,...baselineApp}=body.input.app??{};
         const baseline=built.musicIncluded&&context.some(Boolean)
-          ?builder.build(name,scene,{...body.input,app:baselineApp},{input:24000,settings:body.context})
+          ?build({...body.input,app:baselineApp})
           :built;
         const selected:string[]=[];
         let added=0;
@@ -438,6 +470,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           output=JSON.stringify({reply:toolTurn.verified()?booking.messages.saved:booking.messages.notSaved});
         }else if(localAction&&!toolTurn.verified())throw new DirectFailure('tool_result_invalid');
       }else output=await abortable(callModel({...request,nativeFeatures:features,
+        noTools:plainAIS,onBlockedTool:hasText=>{blockedTool=hasText?'with_text':'without_text'},
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){
           upstreamStatus=status;
@@ -459,10 +492,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
       if(name==='private-chat'){
         let parsed;
-        try{const raw=JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
-          const answer=task?taskReplySchema.parse(raw):undefined;
-          clarify=answer?.clarify===true;
-          parsed=replySchema.parse(answer?{reply:answer.reply,reaction:answer.reaction}:raw);
+        try{
+          if(task){
+            const raw=JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
+            const answer=taskReplySchema.parse(raw);
+            clarify=answer.clarify===true;
+            parsed=replySchema.parse({reply:answer.reply,reaction:answer.reaction});
+          }else{
+            const visible=parsePrivateReply(output,plainAIS);
+            parsed=blockedTool?replySchema.parse({reply:visible.reply}):visible;
+          }
         }
         catch{return fail(502,'invalid_structured_output');}
         const rawBubbles=Array.isArray(parsed.reply)?parsed.reply:body.input.app?.splitBubbles==='enabled'&&!parsed.media?

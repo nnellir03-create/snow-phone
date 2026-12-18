@@ -4806,6 +4806,8 @@ function textResponseLanguage(){
 function textRequestFailure(error){
   const upstream=error.upstream;
   const help={
+    invalid_structured_output:['模型返回的内容格式不完整或无法识别，未自动重试。','The model response was incomplete or unrecognized. No automatic retry was made.'],
+    unexpected_tool_call:['模型在未提供工具时请求了工具，未执行。请检查角色授权或切换文字模型。','The model requested an unavailable tool. Nothing ran. Check character access or switch text models.'],
     image_not_configured:['请先激活生图模型。','Activate an image model first.'],
     image_authentication_failed:['生图供应商认证失败，请检查 API Key。','Image provider authentication failed. Check the API key.'],
     image_model_not_found:['生图模型不存在，请检查模型 ID。','The image model was not found. Check the model ID.'],
@@ -4873,6 +4875,7 @@ function chatJobStatus(id){
   if(job?.media)return '<small role="status">'+(job.media==='voice'?'正在生成语音…':'正在生成配图…')+'</small>';
   if(job)return '<small role="status" data-chat-pending>正在回复…</small><div data-chat-preview style="white-space:pre-wrap"></div>';
   if(!result)return '';
+  if(result.detail?.blockedTool==='with_text'&&!result.error)return '<small role="status">'+voiceAddressText('已保留文字回复，未执行工具操作。','Text reply kept. No tool action was performed.')+'</small>';
   if(result.mediaError)return '<small role="status">'+esc(result.mediaError)+'</small>';
   return '<small class="chat-reply-status" role="status">'+esc(result.error||'')+
     (result.error&&state.messages.includes(result.message)?
