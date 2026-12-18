@@ -3995,3 +3995,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     });
   }
 }
+
+if(process.env.SNOW_F309_PRESSURE==='1')test('F309 pressure',async t=>{
+  const {pressure}=await import('./agent-pressure.mjs');
+  await pressure(t,{fixture,bridge,events,receipt});
+});
