@@ -22,7 +22,7 @@ chmodSync('/run/sp-edge',0o750);
 const env={...process.env,SP_SCOPE:'prod',SP_FOREGROUND:'chat-v1',SP_PRIVATE_MODE:'unix',SP_PRIVATE_ORIGIN:origin,HOME:'/state/home',SNOW_PHONE_BUSINESS_ROOT:'/state/business'};
 const paired=process.env.SP_QWEN_LINK==='tailnet-v1';
 const qwen=paired?(await import('node:http')).createServer((req,res)=>{
-  assert.equal(req.headers.authorization,'Bearer synthetic-private');
+  assert.equal(req.headers.authorization,undefined);
   res.setHeader('content-type','application/json');
   if(req.method==='GET'&&req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'qwen3-asr-1.7b'}]}));
   assert.equal(req.url,'/v1/audio/transcriptions');
@@ -174,7 +174,7 @@ try{
   await post('voice/settings',{...remote,base:'https://metadata.example/',label:'blocked',model:'test'},422);
   assert.equal((await post('voice/catalog',{...remote,mode:'models'})).items[0].id,'remote-model');
   if(paired){
-    const local={...remote,base:'http://127.0.0.1:8000/v1/',key:'synthetic-private'};
+    const local={...remote,base:'http://127.0.0.1:8000/v1/',key:undefined};
     const catalog=await post('voice/catalog',{...local,mode:'models'});
     assert.equal(catalog.items[0].id,'qwen3-asr-1.7b');
     assert.equal((await post('voice/stt/test',{...local,model:'qwen3-asr-1.7b',audio:clip()})).text,'Synthetic recognition');

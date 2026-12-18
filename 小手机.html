@@ -5894,7 +5894,7 @@ function voiceModelPage(){
     '<label class="line">模型 ID<input name="model" list="voiceModels" required value="'+esc(item.model||'')+'"></label>'+
     '<datalist id="voiceModels"></datalist><button type="button" class="soft" data-voice-model="models">拉取模型</button>'+
     '<div data-local-stt '+(item.protocol==='openai-compatible-stt'?'':'hidden')+'>'+
-    (globalThis.SnowPhoneModelClient?.qwenLink?'<small>'+voiceAddressText('使用电脑上的 Qwen 时，填写 http://127.0.0.1:8000/v1 和本机识别密钥。电脑与 Tailscale 需在线。','For desktop Qwen, use http://127.0.0.1:8000/v1 and your local recognition key. Keep the computer and Tailscale online.')+'</small>':'')+
+    (globalThis.SnowPhoneModelClient?.qwenLink?'<small>'+voiceAddressText('使用电脑上的 Qwen 时，填写 http://127.0.0.1:8000/v1 ，API Key 留空，密钥仅在电脑端使用。电脑与 Tailscale 需在线。','For desktop Qwen, use http://127.0.0.1:8000/v1. Leave the API key blank. Authentication stays on your computer. Keep the computer and Tailscale online.')+'</small>':'')+
     (globalThis.SnowPhoneModelClient?.remoteVoiceOnly?'<small>'+voiceAddressText('云端请填写公网 HTTPS 识别地址，例如 https://api.openai.com/v1。127.0.0.1 只在原电脑本机版可用。','Use a public HTTPS transcription endpoint such as https://api.openai.com/v1. Loopback works only in the local edition.')+'</small>':'')+
     '<label class="line">识别语言<select name="sttLanguage"><option value="">自动</option><option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>'+
     '<button type="button" class="soft stt-record" data-stt-record aria-pressed="false">'+
@@ -5918,7 +5918,8 @@ function voiceDraft(form){
   const read=key=>form.elements[key].value.trim();
   if(globalThis.SnowPhoneModelClient?.remoteVoiceOnly&&read('protocol')==='openai-compatible-stt'&&
     /^http:\/\//i.test(read('base')))throw Error(voiceAddressText('正式云端无法访问本机服务，请填写公网 HTTPS 识别地址。','This cloud app needs a public HTTPS transcription endpoint.'));
-  return {base:read('base'),key:read('key')||undefined,protocol:read('protocol'),capability:read('capability'),revision:voiceModelState.revision};
+  const paired=globalThis.SnowPhoneModelClient?.qwenLink&&read('protocol')==='openai-compatible-stt'&&/^http:\/\//i.test(read('base'));
+  return {base:read('base'),key:paired?undefined:read('key')||undefined,protocol:read('protocol'),capability:read('capability'),revision:voiceModelState.revision};
 }
 let sttRecording;
 const chatRecordingDrafts=new WeakMap();
