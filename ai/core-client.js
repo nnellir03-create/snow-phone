@@ -243,7 +243,7 @@
       saveMoment:(body,signal)=>put('/social-moment',body,signal),
       saveForum:(body,signal)=>put('/social-forum',body,signal),
       saveInteraction:(body,signal)=>put('/social-interaction',body,signal),
-      toolRead:(reference,tool,signal)=>call('/social-tool-read',{method:'POST',body:{reference,tool},signal}),
+      toolRead:(reference,tool,signal,event)=>call('/social-tool-read',{method:'POST',body:{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal}),
       saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
       project:({forum,moments,couples,keepsakes,settings,reels})=>({
         posts:(moments??[]).map(row=>row.payload),forum:forum?.value,

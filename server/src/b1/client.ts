@@ -79,11 +79,12 @@ const strictResponse=(protocol:Protocol,value:unknown)=>{
     z.object({content:z.array(text.extend({type:z.literal('text')})).length(1),stop_reason:z.literal('end_turn').optional()});
   if(!schema.safeParse(value).success)throw new DirectFailure('invalid_upstream_reply');
 };
-export async function callModel({strictSingle,url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
+export async function callModel({agentBudget,strictSingle,url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
   messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
   strictSingle?:boolean;
+  agentBudget?:{model:(bytes:number,output:number)=>void;observe:(usage:Usage)=>void};
   onDispatch?:(bytes:number)=>void;
   onUsage?: (value:Usage) => void;
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
@@ -104,8 +105,13 @@ export async function callModel({strictSingle,url, model, key, stream, signal, t
     model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
       ...turn.assistant,...turn.results.map(result=>({role:'tool',tool_call_id:result.id,content:JSON.stringify(result.value)}))
     ])],stream,tools:nativeFeatures?.tools?.length?nativeFeatures.tools.map(tool=>({type:'function',function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})):undefined,
-    stream_options:stream&&nativeFeatures?.tools?.length?{include_usage:true}:undefined}));
+    stream_options:stream&&(nativeFeatures?.tools?.length||nativeFeatures?.includeStreamUsage)?{include_usage:true}:undefined}));
   signal.throwIfAborted();
+  if(agentBudget){
+    agentBudget.model(body.length,parameters?.max_tokens??4096);
+    const report=onUsage;
+    onUsage=value=>{report?.(value);agentBudget.observe(value);};
+  }
   onDispatch?.(body.byteLength);
   const response = await send(url,{method:'POST',headers:{
     ...(protocol==='openai-compatible'?{Authorization:'Bearer '+key}:nativeHeaders(protocol,key)),'Content-Type':'application/json','Content-Length':String(body.length)

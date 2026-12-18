@@ -2953,11 +2953,13 @@ function calendarMonthEvents(events,month){
 }
 function calendarEntries(month=visibleMonth,source=state){
   const entries=calendarMonthEvents(source.events||[],month);
-  if(source.date){
-    // Show the shared anniversary on its original date and annually thereafter.
+  // A legacy global date remains in the backup only. Never infer its owner.
+  for(const {id:role} of source.roles||[]){
+    const anniversary=relationshipDate(source,role);
+    if(!anniversary)continue;
     for(let year=+month.slice(0,4)-1;year<=+month.slice(0,4)+1;year++){
-      const date=year+source.date.slice(4);
-      if(date>=source.date&&localDay(new Date(date+'T12:00:00'))===date)entries.push({id:'anniversary',date,title:'纪念日',time:''});
+      const date=year+anniversary.slice(4);
+      if(date>=anniversary&&localDay(new Date(date+'T12:00:00'))===date)entries.push({id:'anniversary',role,date,title:'纪念日',time:''});
     }
   }
   return entries.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
@@ -2978,7 +2980,7 @@ function calendarScreen(){
     const scheduled=entries.some(e=>e.date===day);
     return '<button type="button" class="calendar-day'+(scheduled?' has-event':'')+'" data-calendar-day="'+day+'" aria-label="'+day+(scheduled?' · '+systemText('有日程'):'')+'" aria-pressed="'+(day===selectedDay)+'" '+(day===localDay()?'aria-current="date"':'')+'>'+(i+1)+'</button>';
   }).join('');
-  const rows=entries.filter(e=>e.date===selectedDay).map(e=>'<button class="soft event-row" '+(e.id==='anniversary'?'data-go="情侣空间"':'data-calendar-event="'+esc(e.id)+'"')+'><b>'+esc(e.title)+'</b><br><small>'+esc(e.time||'全天')+(e.role?' · '+esc(name(state.roles.find(r=>r.id===e.role))):'')+'</small></button>').join('');
+  const rows=entries.filter(e=>e.date===selectedDay).map(e=>'<button class="soft event-row" '+(e.id==='anniversary'?'data-anniversary-role="'+esc(e.role)+'"':'data-calendar-event="'+esc(e.id)+'"')+'><b>'+esc(e.title)+'</b><br><small>'+esc(e.time||'全天')+(e.role?' · '+esc(name(state.roles.find(r=>r.id===e.role))):'')+'</small></button>').join('');
   return headingAction('日历','<button class="soft icon-key heading-end" data-calendar-event="" aria-label="新建日程">＋</button>')+
     '<div class="glass"><div class="row"><button class="primary" data-calendar-month="-1" aria-label="上个月">‹</button><b>'+esc(monthLabel)+'</b><button class="primary" data-calendar-month="1" aria-label="下个月">›</button></div>'+
     '<div class="calendar-grid">'+weekdays.map(d=>'<small>'+esc(d)+'</small>').join('')+'<span></span>'.repeat(offset)+days+'</div></div>'+
@@ -3289,8 +3291,27 @@ function activePartner(){
   const id=state.togetherRoleId;
   return id&&state.couples?.[id]?.acceptedAt?state.roles.find(char=>char.id===id):undefined;
 }
+function relationshipDate(source,id){
+  const space=id&&Object.hasOwn(source.couples||{},id)?source.couples[id]:undefined;
+  return Number.isSafeInteger(space?.acceptedAt)&&space.acceptedAt>0&&appToolLocalDate(space.anniversary)?space.anniversary:'';
+}
+async function saveRelationshipDate(id,active,date){
+  if(!id||id!==active||id!==activePartner()?.id||id!==coupleRoleId||!Object.hasOwn(state.couples,id)||
+    (date!==''&&!appToolLocalDate(date)))return false;
+  const space=state.couples[id];
+  if(!Number.isSafeInteger(space.acceptedAt)||space.acceptedAt<=0)return false;
+  const previous=space.anniversary;
+  space.anniversary=date;
+  if(await save())return true;
+  if(space.anniversary===date){
+    if(previous===undefined)delete space.anniversary;
+    else space.anniversary=previous;
+  }
+  return false;
+}
 function daysTogether(){
-  return state.date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(state.date))/86400000)):0;
+  const date=relationshipDate(state,activePartner()?.id);
+  return date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(date))/86400000)):0;
 }
 function home(){
   habitDisplayDay=localDay();
@@ -4174,7 +4195,30 @@ let appFeatureCapabilities;
 function readAppFeatureCapabilities(){
   appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
     signal:AbortSignal.timeout(2000),autoConnect:false
-  }).catch(()=>({}));
+  }).then(value=>{
+    if(value?.localWrite!==undefined&&(!value.localWrite||value.localWrite.role!=='synthetic-f3-write'||
+      !['bubble','create','add','replace','like','follow','configure_feed','next','previous','gift',...sensitiveForum].includes(value.localWrite.action)||
+      value.localWrite.tool!==(value.localWrite.action==='bubble'?'leave_reading_bubble':
+        value.localWrite.action==='gift'?'give_user_simulated_money':
+        ['like','follow','configure_feed',...sensitiveForum].includes(value.localWrite.action)?'use_x_forum':'manage_shared_music')||
+      value.serverCalendar||value.noteRole||value.phonePilot||value.forumPilot||value.musicListRole))throw Error('invalid_app_capabilities');
+    if(value?.noteRole!==undefined&&(value.noteRole!=='synthetic-f3-notes'||value.phonePilot!==undefined||
+      value.forumPilot!==undefined||value.musicListRole!==undefined))throw Error('invalid_app_capabilities');
+    if(value?.phonePilot!==undefined&&(!value.phonePilot||value.musicListRole!==undefined||value.forumPilot!==undefined||
+      value.phonePilot.role!=='synthetic-f3-phone'||typeof value.phonePilot.app!=='string'||!Object.hasOwn(passivePhoneApps,value.phonePilot.app)))
+      throw Error('invalid_app_capabilities');
+    if(value?.forumPilot!==undefined&&(!value.forumPilot||value.musicListRole!==undefined||
+      typeof value.forumPilot.role!=='string'||!value.forumPilot.role.trim()||
+      !['browse','thread','inbox','view_profile'].includes(value.forumPilot.action)))throw Error('invalid_app_capabilities');
+    if(!['localActions','chatContext','readingForum'].every(key=>typeof value?.[key]==='boolean')||
+      (value.musicListRole!==undefined&&(typeof value.musicListRole!=='string'||!value.musicListRole.trim())))
+      throw Error('invalid_app_capabilities');
+    return value;
+  }).catch(()=>{
+    // A restored grant does not establish the host mode. Retry only on a later request.
+    appFeatureCapabilities=undefined;
+    return {};
+  });
   return appFeatureCapabilities;
 }
 function appToolRequest(path,method,body){
@@ -4264,10 +4308,37 @@ function readCalendarForTool(events,id,args,now,upcoming){
   while(new TextEncoder().encode(JSON.stringify(selected)).length>600)selected=selected.slice(0,-1);
   return {status:selected.length?'ok':'empty',data:{events:selected},truncated:selected.length<entries.length};
 }
+async function sharedNotesForTurn(snapshot,id,event){
+  const scope=event?.noteScope;
+  const denied=()=>{throw Error('tool_permission_denied');};
+  if(id!=='synthetic-f3-notes'||!Array.isArray(scope)||!scope.length||scope.length>32||
+    !Array.isArray(snapshot.notes)||!globalThis.crypto?.subtle)return denied();
+  const selected=new Map();
+  for(const item of scope){
+    if(typeof item?.id!=='string'||!item.id.trim()||item.id==='legacy-note'||selected.has(item.id))return denied();
+    selected.set(item.id,null);
+  }
+  for(const note of snapshot.notes){
+    if(!selected.has(note?.id))continue;
+    if(selected.get(note.id))return denied();
+    selected.set(note.id,note);
+  }
+  return Promise.all(scope.map(async version=>{
+    const note=selected.get(version.id);
+    if(!note||!Number.isSafeInteger(note.updatedAt)||note.updatedAt!==version.updatedAt||
+      typeof note.title!=='string'||note.title.length>120||typeof note.body!=='string'||note.body.length>20000)return denied();
+    const bytes=new TextEncoder().encode(JSON.stringify([note.id,note.updatedAt,note.title,note.body]));
+    const hash=await globalThis.crypto.subtle.digest('SHA-256',bytes);
+    const digest=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+    if(digest!==version.digest)return denied();
+    return note;
+  }));
+}
 const appToolReads=new Map([
-  ['read_notes',['notes.read',(snapshot,_id,args)=>{
+  ['read_notes',['notes.read',async(snapshot,id,args,_now,event)=>{
+    const shared=await sharedNotesForTurn(snapshot,id,event);
     const query=typeof args.query==='string'?args.query.trim().toLowerCase():'';
-    const filtered=notesEntries(snapshot).filter(note=>typeof note?.body==='string'&&
+    const filtered=shared.filter(note=>typeof note?.body==='string'&&
       (!query||String(note.title||'').toLowerCase().includes(query)||note.body.toLowerCase().includes(query)));
     if(Number.isInteger(args.index)){
       const selected=filtered[args.index];
@@ -4301,10 +4372,111 @@ const appToolReads=new Map([
     return {status:tasks.length?'ok':'empty',data:{tasks}};
   }]]
 ]);
-function appToolHandlers(id,reference,valid,turnId){
+const sensitiveForum=['refresh','publish','reply','share','repost','vote','profile','delete_own'];
+function sensitiveTarget(role,action,generation=false){
+  const stored=legacyStore.readState(),actor='char:'+role;
+  const conflict=()=>{throw Error('tool_state_conflict');};
+  if(role!=='synthetic-f3-write'||globalThis.SnowPhoneModelClient?.isolatedSocial)conflict();
+  const messages=stored.messages.filter(m=>m.role===role&&m.author==='char');
+  if(action==='gift'){
+    const wallet=stored.wallet;
+    if(!wallet||wallet.ledger.length>128||JSON.stringify(wallet)!==JSON.stringify(state.wallet)||
+      wallet.nextSalaryMonth<=walletMonth(new Date()))conflict();
+    return {role,recipient:'user',month:wallet.nextSalaryMonth,
+      ledger:wallet.ledger.map(e=>({id:e.id,cents:e.cents,at:e.createdAt})),
+      transfers:messages.filter(m=>m.kind==='transfer'&&m.transferId?.startsWith('char-gift:'+role+':'))
+        .map(m=>({id:m.transferId,cents:m.transferCents,note:m.transferNote??'',at:m.createdAt}))};
+  }
+  const data=stored.forum;
+  if(!data||data.posts.length>32||JSON.stringify(state.forum)!==JSON.stringify(data))conflict();
+  const local=data.charActors?.[actor];
+  const visible=p=>!p.author.startsWith('char:')||p.author===actor;
+  if(generation&&stored.settings?.charAutoImage!==state.settings.charAutoImage)conflict();
+  const allowed=data.posts.filter(p=>visible(p)&&!p.demo&&(!p.image||generation&&p.author===actor)&&
+    (!p.parent||data.posts.some(parent=>parent.id===p.parent&&!parent.parent&&visible(parent))));
+  if(new Set(data.posts.map(p=>p.id)).size!==data.posts.length)conflict();
+  const posts=allowed.map(p=>({id:p.id,author:p.author,text:p.text,parent:p.parent??null,options:p.poll?.options??[],
+    ...(action==='delete_own'&&{userVoted:p.poll?.vote!=null}),
+    ...(generation&&p.image&&{image:p.image}),
+    ...(action==='refresh'&&Object.hasOwn(data.people||{},p.author)&&{person:{
+      name:data.people[p.author].name,handle:data.people[p.author].handle,bio:data.people[p.author].bio??'',
+      translation:p.translation??''}})}));
+  const protectedIds=action!=='delete_own'?[]:posts.filter(p=>p.userVoted||data.posts.some(child=>child.parent===p.id&&!allowed.includes(child))||
+    data.likes?.[p.id]||data.reposts?.[p.id]||Object.values(data.charActors||{}).some(a=>
+      a.likes?.[p.id]||a.reposts?.[p.id]||Object.hasOwn(a.votes||{},p.id))||
+    stored.messages.some(m=>m.forumPostId===p.id)).map(p=>p.id);
+  const language=chatReplyLanguages.get(state.settings.language);
+  return {role,...(generation&&{generation:{images:stored.settings?.charAutoImage===true,
+    countries:local?.preferences?.countries??data.preferences?.countries??[],...(language&&{language})}}),
+    posts,protectedIds,reposts:Object.keys(local?.reposts||{}).sort(),
+    votes:Object.entries(local?.votes||{}).sort(([a],[b])=>a.localeCompare(b)),
+    profile:{name:local?.profile?.name??'',bio:local?.profile?.bio??'',handle:local?.profile?.handle??''},
+    shares:messages.filter(m=>m.forumPostId).map(m=>({id:m.id,post:m.forumPostId,text:m.text})),
+    operations:Object.entries(local?.operations||{})};
+}
+function forumWriteTarget(role){
+  const forum=legacyStore.readState().forum;
+  if(!forum||forum.posts.length>32||globalThis.SnowPhoneModelClient?.isolatedSocial||JSON.stringify(state.forum)!==JSON.stringify(forum))
+    throw Error('tool_state_conflict');
+  const actor=forum.charActors?.['char:'+role];
+  const posts=forum.posts.filter(p=>!p.parent&&!p.author.startsWith('char:')&&
+    forum.posts.filter(other=>other.id===p.id).length===1).map(({id,author,text})=>({id,author,text}));
+  return {role,posts,preferences:actor?.preferences??null,likes:Object.keys(actor?.likes||{}).sort(),
+    following:Object.keys(actor?.following||{}).sort(),operations:Object.keys(actor?.operations||{})};
+}
+async function localWriteSnapshot(role,action,generation=false){
+  if(action==='gift'||sensitiveForum.includes(action))return sensitiveTarget(role,action,generation);
+  if(['like','follow','configure_feed'].includes(action))return forumWriteTarget(role);
+  if(['next','previous'].includes(action))throw Error('tool_permission_denied');
+  if(action!=='bubble')return playlistTarget(role);
+  const book=sharedBookForRole(role);
+  if(!book||deletingBooks.has(book.id))throw Error('tool_state_conflict');
+  const row=await useBookStore('readonly',store=>store.get(bookProgressKey(book)));
+  return bubbleTarget(role,book,row?.readingState);
+}
+function bubbleTarget(role,book,progress){
+  if(progress?.charId!==role||book.charId!==role||!Array.isArray(progress.discussion)||progress.discussion.length>64)
+    throw Error('tool_state_conflict');
+  return {role,bookId:book.id,title:appToolText(book.title,60),anchor:progress.anchor,
+    discussion:progress.discussion.map(({operation,anchor,answer})=>({operation,anchor,answer}))};
+}
+function playlistTarget(role){
+  if(musicInviteRole!==role)throw Error('tool_permission_denied');
+  const saved=legacyStore.readState().sharedMusicPlaylists?.[role];
+  const tracks=items=>{
+    if(!Array.isArray(items)||items.length>50)throw Error('tool_state_conflict');
+    return items.map(track=>({id:track.id,title:appToolText(String(track.title||''),60),
+      artist:appToolText(String(track.artist||''),60)}));
+  };
+  return {role,index:musicIndex,queue:tracks(musicTracks()),
+    playlist:saved?{title:saved.title,tracks:tracks(saved.tracks)}:null};
+}
+async function verifyLocalTarget(id,name,args,event){
+  const action=name==='leave_reading_bubble'?'bubble':name==='give_user_simulated_money'?'gift':args.action;
+  const target=JSON.stringify(await localWriteSnapshot(id,action,event.generation));
+  const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(target));
+  if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==event.writeDigest)
+    throw Error('tool_state_conflict');
+  return (progress,book)=>{
+    if(action==='gift'||sensitiveForum.includes(action)){
+      if(JSON.stringify(sensitiveTarget(id,action,event.generation))!==target)throw Error('tool_state_conflict');
+      return;
+    }
+    if(name==='use_x_forum'){
+      if(JSON.stringify(forumWriteTarget(id))!==target)throw Error('tool_state_conflict');
+      return;
+    }
+    if(action==='bubble'&&sharedBookForRole(id)!==book)throw Error('tool_state_conflict');
+    if(action!=='bubble'&&JSON.stringify(state.sharedMusicPlaylists?.[id])!==
+      JSON.stringify(legacyStore.readState().sharedMusicPlaylists?.[id]))throw Error('tool_state_conflict');
+    const current=action==='bubble'?bubbleTarget(id,book,progress):playlistTarget(id);
+    if(JSON.stringify(current)!==target)throw Error('tool_state_conflict');
+  };
+}
+function appToolHandlers(id,reference,valid,turnId,forumRead){
   const actions=new Map([
     ['leave_reading_bubble',['book.annotate',(args,signal,guard)=>leaveReadingBubble(id,turnId,args,signal,guard)]],
-    ['use_x_forum',['forum.use',(args,signal,guard,event)=>applyForumTool(id,turnId,args,signal,guard,reference,event)]],
+    ['use_x_forum',['forum.use',(args,signal,guard,event)=>applyForumTool(id,turnId,args,signal,guard,reference,event,forumRead)]],
     ['manage_shared_music',['music.control',(args,signal,guard)=>applySharedMusic(id,args,signal,guard)]],
     ['give_user_simulated_money',['wallet.gift',(args,signal,guard)=>giveSimulatedGift(id,turnId,args,signal,guard)]]
   ]);
@@ -4316,7 +4488,7 @@ function appToolHandlers(id,reference,valid,turnId){
       !(appToolGranted.get(permission)>Date.now()))throw Error('tool_permission_denied');
   };
   const reads=[...appToolReads].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
-    .map(([name,[permission,read]])=>[name,async(args,signal)=>{
+    .map(([name,[permission,read]])=>[name,async(args,signal,event)=>{
       check(permission,signal);
       if(!args||typeof args!=='object'||Array.isArray(args)||(!name.includes('events')&&!['inspect_phone_app','read_notes'].includes(name)&&Object.keys(args).length)){
         throw Error('invalid_tool_arguments');
@@ -4337,12 +4509,12 @@ function appToolHandlers(id,reference,valid,turnId){
       }
       const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
       if(social&&permission==='garden.read'){
-        const data=await social.toolRead(reference,name,signal);
+        const data=await social.toolRead(reference,name,signal,event);
         check(permission,signal);
         legacyStore.requireVersion(version);
         snapshot={...snapshot,couples:{[id]:data.couples[0]?.payload}};
       }
-      const result=read(snapshot,id,args,new Date());
+      const result=name==='read_notes'?await read(snapshot,id,args,new Date(),event):read(snapshot,id,args,new Date());
       await Promise.resolve();
       legacyStore.requireVersion(version);
       check(permission,signal);
@@ -4351,7 +4523,21 @@ function appToolHandlers(id,reference,valid,turnId){
   const writes=[...actions].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
     .map(([name,[permission,run]])=>[name,async(args,signal,event)=>{
       check(permission,signal);
-      return run(args,signal,()=>check(permission,signal),event);
+      if(event?.writeDigest&&name==='use_x_forum'&&['publish','reply'].includes(args.action)&&
+        Object.keys(args).some(field=>!['action','text','postId'].includes(field)&&!(field==='imageDescription'&&event.generation===true&&event.generated&&Object.hasOwn(event.generated,'image'))))throw Error('invalid_tool_arguments');
+      const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
+      check(permission,signal);
+      const guard=(...target)=>{check(permission,signal);verify?.(...target);};
+      if(verify&&(name==='give_user_simulated_money'||sensitiveForum.includes(args.action))){
+        guard.permit=async()=>{
+          const {connectionId,operationId,attemptId,toolCallId,permissionRevision,writeDigest:digest}=event;
+          if(event.turnId!==turnId||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
+          const granted=await appToolRequest('/bridge/permit','POST',{connectionId,operationId,turnId,attemptId,
+            toolCallId,permissionRevision,digest,reference,args,toolName:name,...(event.generated&&{generated:event.generated})});
+          if(granted?.ok!==true||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
+        };
+      }
+      return run(args,signal,guard,event);
     }]);
   return new Map([...reads,...writes]);
 }
@@ -4681,6 +4867,10 @@ async function replyToPrivateMessage(message, replaced){
     const media=[state.settings.charAutoVoice===true&&'voice',state.settings.charAutoImage===true&&'image'].filter(Boolean);
     const {thought,perspective,wish}=char.chatInsights||{};
     const [capabilities]=await Promise.all([readAppFeatureCapabilities(),restoreAppToolBinding(id)]);
+    const forumRead=capabilities.forumPilot?.role===id?capabilities.forumPilot.action:undefined;
+    const musicListOnly=capabilities.localActions!==true||capabilities.musicListRole===id;
+    const phoneApp=capabilities.phonePilot?.role===id?capabilities.phonePilot.app:undefined;
+    const restricted=musicListOnly||forumRead||capabilities.phonePilot||capabilities.noteRole||capabilities.serverCalendar===true||capabilities.localWrite;
     if(!valid())throw Error('request_cancelled');
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
@@ -4692,9 +4882,9 @@ async function replyToPrivateMessage(message, replaced){
           avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
           texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
           splitBubbles:capabilities.chatContext&&state.settings.replies2?'enabled':undefined,habitStatus:capabilities.chatContext?habitChatContext():undefined,
-          readingPosition:capabilities.readingForum&&state.settings.behavior4===true&&appToolBinding?.roleRef===id&&
+          readingPosition:!restricted&&capabilities.readingForum&&state.settings.behavior4===true&&appToolBinding?.roleRef===id&&
             appToolGranted.get('book.annotate')>Date.now()?sharedReadingContext(id):undefined,
-          memeSearch:state.settings.replies0?'enabled':undefined,phonePreview:authorizedPhonePreview(id)})};
+          memeSearch:!restricted&&state.settings.replies0?'enabled':undefined,phonePreview:restricted?undefined:authorizedPhonePreview(id)})};
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
         if(event==='delta'&&valid()){
@@ -4707,7 +4897,7 @@ async function replyToPrivateMessage(message, replaced){
         }
     };
     const weather=await prepareCharacterWeather(id,controller.signal);
-    const music=await prepareMusicShare(id,valid);
+    const music=restricted?undefined:await prepareMusicShare(id,valid);
     if(music?.current()){input.app.musicComments=JSON.stringify(music.offer);musicShareAttempts.add(music.key);}
     if(!valid())throw Error('request_cancelled');
     const life=globalThis.SnowPhoneModelClient?.isolatedCharacterLife;
@@ -4732,7 +4922,50 @@ async function replyToPrivateMessage(message, replaced){
       if(!valid())throw Error('request_cancelled');
     }
     const reference=appToolBinding;
-    const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId):undefined;
+    const handlers=state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,valid,turnId,forumRead):undefined;
+    if(!capabilities.noteRole)handlers?.delete('read_notes');
+    if(capabilities.localWrite&&handlers){
+      const {tool,role,action}=capabilities.localWrite;
+      const write=handlers.get(tool);
+      handlers.clear();
+      if(write&&role===id)handlers.set(tool,(args,signal,event)=>{
+        if(Boolean(capabilities.localWrite.generation)!==Boolean(event?.generation))throw Error('tool_permission_denied');
+        if(!event?.writeDigest||(action==='bubble'?Object.keys(args).some(key=>key!=='text'):action==='gift'?Object.keys(args).some(key=>!['cents','note'].includes(key)):args.action!==action))
+          throw Error('tool_permission_denied');
+        return write(args,signal,event);
+      });
+    }else if(capabilities.serverCalendar===true&&handlers){
+      const calendar=handlers.has('get_calendar_events');
+      handlers.clear();
+      if(calendar&&id==='synthetic-f3-calendar')handlers.set('get_calendar_events',()=>{throw Error('tool_permission_denied');});
+    }else if(capabilities.noteRole&&handlers){
+      const read=handlers.get('read_notes');
+      handlers.clear();
+      if(read&&capabilities.noteRole===id&&capabilities.readingForum===true)handlers.set('read_notes',read);
+    }else if(capabilities.phonePilot&&handlers){
+      const inspect=handlers.get('inspect_phone_app');
+      handlers.clear();
+      if(inspect&&phoneApp&&capabilities.localActions===true&&reversePeekAllows(passivePhoneApps[phoneApp])){
+        handlers.set('inspect_phone_app',async(args,signal,event)=>{
+          const allowed=()=>reversePeekAllows(passivePhoneApps[phoneApp]);
+          if(args?.app!==phoneApp||!allowed())throw Error('tool_permission_denied');
+          const result=await inspect(args,signal,event);
+          if(!allowed())throw Error('tool_permission_denied');
+          return result.status==='ok'?{...result,app:phoneApp}:result;
+        });
+      }
+    }else if(forumRead&&handlers){
+      const read=handlers.get('use_x_forum');
+      handlers.clear();
+      if(read&&capabilities.readingForum===true)handlers.set('use_x_forum',read);
+    }else if(musicListOnly&&handlers){
+      const list=handlers.get('manage_shared_music');
+      handlers.clear();
+      if(list)handlers.set('manage_shared_music',(args,signal,event)=>{
+        if(args?.action!=='list'||Object.keys(args).length!==1)throw Error('tool_permission_denied');
+        return list(args,signal,event);
+      });
+    }
     const client=modelClient();
     const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):
       await client.privateChat(body,controller.signal,onEvent);
@@ -5477,8 +5710,7 @@ const reversePeekModes=[
   ['app','仅允许 Char 查看一个 App'],
   ['all','允许 Char 查看全部手机界面']
 ];
-function reversePeekScope(){
-  const stored=state.settings.reversePeek;
+function reversePeekScope(stored=state.settings.reversePeek){
   return {
     mode:reversePeekModes.some(([id])=>id===stored?.mode)?stored.mode:'',
     app:apps.some(([id])=>id===stored?.app)?stored.app:''
@@ -5490,18 +5722,30 @@ function reversePeekAllows(app,scope=reversePeekScope()){
   return scope.mode==='all'||(scope.mode==='communication'&&app==='通讯')||
     (scope.mode==='app'&&scope.app===app);
 }
+const passivePhoneApps={takeout:'外卖',peek:'查手机',shopping:'购物',worldbook:'世界书',games:'游戏大厅',toys:'玩具'};
 function readPassivePhoneApp(snapshot,id,args){
-  const apps={takeout:'外卖',peek:'查手机',shopping:'购物',worldbook:'世界书',games:'游戏大厅',toys:'玩具'};
-  const label=Object.hasOwn(apps,args.app)?apps[args.app]:undefined;
-  if(!label||Object.keys(args).length!==1||!reversePeekAllows(label))return {status:'unavailable'};
-  const orderStates=orders=>orders.slice(-4).map(order=>String(order?.status||'').slice(0,24)).filter(Boolean);
+  const label=Object.hasOwn(passivePhoneApps,args.app)?passivePhoneApps[args.app]:undefined;
+  if(!label||Object.keys(args).length!==1||!reversePeekAllows(label)||
+    !reversePeekAllows(label,reversePeekScope(snapshot.settings?.reversePeek??{})))return {status:'unavailable'};
+  const owned=order=>order?.roleId===id&&(order.role===undefined||order.role===id);
   let info;
   switch(args.app){
-    case 'shopping':info={orderStatuses:orderStates((snapshot.shopping?.orders||[]).filter(order=>order.role===id||order.roleId===id))};break;
-    case 'takeout':info={orderStatuses:orderStates(Object.values(snapshot.deliveryOrders||{}).filter(order=>order.role===id||order.roleId===id))};break;
+    case 'shopping':{
+      const now=Date.now();
+      const orders=(snapshot.shopping?.orders||[]).filter(order=>owned(order)&&order.recipientId==='char:'+id&&
+        Number.isFinite(order.shippedAt)&&Number.isFinite(order.arrivesAt));
+      info={orderStatuses:orders.slice(0,4).map(order=>['preparing','shipped','delivered'][shopDeliveryStage(order,now)])};
+      break;
+    }
+    case 'takeout':{
+      const orders=Object.values(snapshot.deliveryOrders||{}).filter(owned);
+      info={orderStatuses:orders.slice(-4).map(order=>order.status)
+        .filter(status=>typeof status==='string'&&Object.hasOwn(deliveryStatuses,status))};
+      break;
+    }
     case 'worldbook':{
       const books=Array.isArray(snapshot.worldbooks)?snapshot.worldbooks:[];
-      const allowed=books.filter(book=>book.enabled&&(!Array.isArray(book.roles)||!book.roles.length||book.roles.includes(id)));
+      const allowed=books.filter(book=>book?.enabled===true&&Array.isArray(book.roles)&&(!book.roles.length||book.roles.includes(id)));
       info={enabledBooks:allowed.length};
       break;
     }
@@ -5522,8 +5766,7 @@ function authorizedPhonePreview(id){
   const previews=[
     ['通讯','communications',()=>({conversation:recentCharText(id,5),
       moments:state.posts.filter(post=>canViewMoment(post,id)).slice(-3).map(post=>String(post.text||'').slice(0,140))})],
-    ['日历','calendar',()=>upcomingCalendar(id).slice(0,5).map(({date,time,title})=>({date,time,title}))],
-    ['备忘录','notes',()=>notesEntries().slice(0,4).map(note=>String(note.body||'').slice(0,160))],
+    ['日历','calendar',()=>upcomingCalendar(id).filter(e=>e.id!=='anniversary').slice(0,5).map(({date,time,title})=>({date,time,title}))],
     ['钱包','wallet',()=>({balanceCents:walletBalance()})],
     ['X 论坛','forum',()=> (state.forum?.posts||[]).slice(0,3).map(post=>String(post.text||'').slice(0,120))]
   ];
@@ -6302,7 +6545,7 @@ function growGarden(garden,now){
   }
   return changed;
 }
-function tendGarden(garden,who,task,at){
+function tendGarden(garden,who,task,at,message){
   const plant=garden.active;
   plant.done=who;
   plant.care++;
@@ -6310,7 +6553,7 @@ function tendGarden(garden,who,task,at){
   garden.cared??={};
   garden.cared[task]=true;
   recordGardenCare(garden,who,task,at);
-  if(who==='char'){(plant.careSlots??={})[task]=plant.slot;plant.note={task,at};}
+  if(who==='char'){(plant.careSlots??={})[task]=plant.slot;plant.note={task,at,...(message&&{text:message})};}
 }
 function gardenArt(species,condition){
   return '<div class="garden-plant" data-species="'+species+'" data-condition="'+condition+'" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>';
@@ -6397,8 +6640,6 @@ function refreshGarden(now){
   if(!space)return;
   if(growGarden(space.garden,now))save();
   const char=state.roles.find(role=>role.id===state.togetherRoleId);
-  const current=space.garden?.active;
-  if(char&&current?.note)void writeGardenText(char,current,current.note);
   const panel=view.querySelector('[data-garden-screen]');
   if(!panel||!char)return;
   const plant=space.garden?.active;
@@ -6437,7 +6678,6 @@ function gardenAction(button){
     tendGarden(garden,'char',gardenNeed(plant),now);
     save();render();
     const thought=view.querySelector('.garden-thought');if(thought)thought.open=true;
-    void writeGardenText(char,plant,plant.note);
     return;
   }else if(plant&&action==='care'&&plant.health>=20&&plant.care<gardenGoal){
     const task=button.dataset.careTask;
@@ -6943,7 +7183,7 @@ function coupleScreen(){
   const unlocked=awards.filter(([, , ,count,goal])=>count>=goal).length;
   const heat=togetherHeat(interaction);
   const stats={
-    date:['纪念日',state.date||'—',systemText('相伴 '+elapsed+' 天 · 与日历同步')],
+    date:['纪念日',relationshipDate(state,char.id)||'—',systemText('相伴 '+elapsed+' 天 · 与日历同步')],
     heat:['热度',heat.score,systemLocale()==='en'?heat.count+' messages · ~'+heat.minutes+' min':heat.count+' 条消息 · 约 '+heat.minutes+' 分钟'],
     awards:['成就',unlocked+' / '+awards.length,systemText('已解锁成就')]
   };
@@ -6955,7 +7195,7 @@ function coupleScreen(){
       (key==='date'?'<button type="button" class="link" data-couple-panel="date">'+gardenText('编辑','Edit')+'</button>':'')+'</article>';
   }).join('');
   const overview='<div class="together-stats">'+statsHTML+savedTogetherCollections(space)+'</div>'+
-    couplePanel('date','我们的纪念日','<form id="dateForm">'+field('纪念日','date',state.date,'date')+'<button class="soft">保存</button></form>');
+    couplePanel('date','我们的纪念日','<form id="dateForm" data-partner="'+esc(char.id)+'">'+field('纪念日','date',relationshipDate(state,char.id),'date')+'<button class="soft">保存</button></form>');
   const achievements='<section class="together-section"><div class="together-block"><h2>已解锁成就</h2><strong class="together-number">'+unlocked+' / '+awards.length+'</strong><div class="together-badges" aria-hidden="true">'+
     awards.map(([, , ,count,goal])=>'<span class="'+(count>=goal?'unlocked':'')+'">'+(count>=goal?'✓':'·')+'</span>').join('')+'</div></div>'+
     '<div class="badge-grid together-award-list">'+awards.map(([label,art,rarity,count,goal,hint])=>'<article class="achievement-badge rarity-'+rarity+(count<goal?' locked':'')+'"><span class="badge-art" aria-hidden="true">'+art+'</span><b>'+label+'</b><small>'+systemText(rarityLabels[rarity])+' · '+(count>=goal?systemText('已解锁'):Math.min(count,goal)+' / '+goal)+'</small>'+(hint?'<small>'+hint+'</small>':'')+'</article>').join('')+'</div></section>';
@@ -7361,7 +7601,7 @@ const phoneScenes=[
 function phoneContext(role){
   const today=localDay();
   const chat=messages(role.id).filter(eligibleChatContext).filter(m=>m.text||pic(m.photo)).slice(-6);
-  const events=calendarEntries(today.slice(0,7)).filter(e=>e.date===today&&(!e.role||e.role===role.id)).slice(0,5);
+  const events=calendarEntries(today.slice(0,7)).filter(e=>e.id!=='anniversary'&&e.date===today&&(!e.role||e.role===role.id)).slice(0,5);
   const refs=[...events.map((e,i)=>({id:'e'+i,kind:'日程',text:phoneText([e.time,e.title,e.note].filter(Boolean).join(' · '),130),time:e.time})),
     ...chat.map((m,i)=>({id:'m'+i,kind:m.author==='char'?'自己的消息':'与 User 的聊天',text:phoneText(m.text,130)||'聊天里的照片',
       modelText:phoneText(m.text,130)||'Photo shared in chat',photo:pic(m.photo)?m.photo:''}))];
@@ -8526,6 +8766,7 @@ async function commitAppToolFields(fields,guard){
   try{
     await legacyStore.withSaveLock(async()=>{
       guard();
+      if(guard.permit){await guard.permit();guard();}
       if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
       saveVersion=await legacyStore.commitRaw(raw,expected);
       Object.assign(state,fields);
@@ -9351,11 +9592,16 @@ function forumButton(action,label,id='',className='',body=''){
 function forumDate(at){
   return new Date(at).toLocaleDateString(systemLocale(),{month:'short',day:'numeric'});
 }
-async function applyForumTool(id,turnId,args,signal,guard,reference,event){
+async function applyForumTool(id,turnId,args,signal,guard,reference,event,forumRead){
+  if(forumRead){
+    const fields={browse:['tab','query'],inbox:[],thread:['postId'],view_profile:['authorId']};
+    if(!Object.hasOwn(fields,forumRead)||args?.action!==forumRead||
+      Object.keys(args).some(key=>key!=='action'&&!fields[forumRead].includes(key)))throw Error('tool_permission_denied');
+  }
   signal.throwIfAborted();
   if(!state.roles.some(item=>item.id===id))return {status:'unavailable'};
   const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
-  const persisted=social?await social.toolRead(reference,'use_x_forum',signal):undefined;
+  const persisted=social?await social.toolRead(reference,'use_x_forum',signal,event):undefined;
   guard();
   const current=persisted?persisted.forum.value:state.forum;
   const currentVersion=JSON.stringify(current);
@@ -9367,34 +9613,53 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event){
   };
   const actor='char:'+id;
   const effects=current?.charActors?.[actor];
+  const visible=author=>typeof author==='string'&&(!author.startsWith('char:')||author===actor);
+  const source=current?.posts||[];
+  const parents=forumRead?new Map(source.map(post=>[post.id,post])):undefined;
+  const readable=forumRead?source.filter(post=>visible(post.author)&&(!post.parent||visible(parents.get(post.parent)?.author))):source;
   const describe=post=>({id:post.id,authorId:post.author,text:appToolText(post.demo?forumText(...post.demo):String(post.text||''),55),
     ...(post.poll?{poll:post.poll.options.map(option=>appToolText(option,16)).slice(0,4)}:{})});
   const output=posts=>{
-    const selected=posts.slice(0,3).map(describe);
+    const selected=posts.slice(0,3).map((post,index)=>{
+      const summary=describe(post);
+      if(forumRead==='thread'&&index>0)summary.parentId=post.parent;
+      if(forumRead==='inbox'){
+        summary.parentId=post.parent;
+        summary.parentAuthorId=parents.get(post.parent)?.author;
+      }
+      return summary;
+    });
     while(new TextEncoder().encode(JSON.stringify(selected)).length>630)selected.pop();
     return {status:'ok',posts:selected};
   };
   if(args.action==='browse'){
     const query=args.query?.trim().toLowerCase();
-    const posts=(current?.posts||[]).filter(post=>!post.parent&&(
-      args.tab==='own'?post.author===actor:args.tab==='following'?effects?.following?.[post.author]:true)&&
+    const posts=readable.filter(post=>!post.parent&&(
+      args.tab==='own'?post.author===actor:args.tab==='following'?Object.hasOwn(effects?.following||{},post.author)&&effects.following[post.author]:true)&&
       (!query||String(post.demo?forumText(...post.demo):post.text||'').toLowerCase().includes(query)));
     return output(posts);
   }
   if(args.action==='inbox'){
-    const owned=new Set((current?.posts||[]).filter(post=>post.author===actor).map(post=>post.id));
-    return output((current?.posts||[]).filter(post=>owned.has(post.parent)));
+    const owned=new Set(readable.filter(post=>post.author===actor).map(post=>post.id));
+    return output(readable.filter(post=>owned.has(post.parent)));
   }
   if(args.action==='view_profile'){
-    if(!current?.posts.some(post=>post.author===args.authorId)&&!forumPeople[args.authorId])return {status:'unavailable'};
-    const person=forumPerson(args.authorId,current??(social?{}:forumData()));
-    const summary=output((current?.posts||[]).filter(post=>post.author===args.authorId));
+    if(!readable.some(post=>post.author===args.authorId)&&!Object.hasOwn(forumPeople,args.authorId))return {status:'unavailable'};
+    if(forumRead&&(!visible(args.authorId)||Object.hasOwn(Object.prototype,args.authorId)))return {status:'unavailable'};
+    const person=forumRead&&args.authorId==='self'?current?.profile:forumPerson(args.authorId,current??{});
+    if(!person?.name)return {status:'unavailable'};
+    const summary=output(readable.filter(post=>post.author===args.authorId));
     const name=appToolText(person.name,30),bio=appToolText(person.bio||'',80);
     while(new TextEncoder().encode(JSON.stringify({summary,name,bio})).length>740&&summary.posts.length)summary.posts.pop();
     return {...summary,name,bio};
   }
-  const existing=current?.posts.find(item=>item.id===args.postId);
-  if(args.action==='thread')return existing?output([existing,...current.posts.filter(post=>post.parent===existing.id)]):{status:'unavailable'};
+  const existing=readable.find(item=>item.id===args.postId);
+  if(args.action==='thread'){
+    if(!existing)return {status:'unavailable'};
+    const result=output([existing,...readable.filter(post=>post.parent===existing.id)]);
+    return result.posts.length?result:{status:'unavailable'};
+  }
+  if(forumRead)throw Error('tool_permission_denied');
   const data=current?structuredClone(current):social?{posts:[],following:[],likes:{},reposts:{}}:createForumData();
   const accounts=data.charActors??={};
   const local=accounts[actor]??={following:{},likes:{},reposts:{},votes:{},operations:{},profile:{}};
@@ -9406,7 +9671,8 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event){
   switch(args.action){
     case 'refresh':{
       const prefs=local.preferences||current?.preferences||{};
-      const generated=await requestForumRecords(prefs,signal);
+      if(event?.writeDigest&&!event.generated?.post)throw Error('tool_permission_denied');
+      const generated=event?.writeDigest?{records:[event.generated.post],postCount:1,remainingReplies:0}:await requestForumRecords(prefs,signal);
       signal.throwIfAborted();
       guard();
       if(!social&&(state.forum!==current||JSON.stringify(state.forum)!==currentVersion))throw Error('tool_state_conflict');
@@ -9421,7 +9687,18 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event){
       if(args.poll&&new Set(args.poll).size!==args.poll.length)throw Error('invalid_tool_arguments');
       let image=Number.isInteger(args.stickerIndex)?state.settings.stickers?.[args.stickerIndex]:undefined;
       if(args.stickerIndex!==undefined&&!pic(image))return {status:'unavailable'};
-      if(!image&&args.imageDescription){
+      if(event?.writeDigest&&args.imageDescription){
+        if(!event.generation||state.settings.charAutoImage!==true||!event.generated||!Object.hasOwn(event.generated,'image'))
+          throw Error('tool_permission_denied');
+        if(event.generated.image!==null){
+          image=event.generated.image;
+          if(!pic(image)||image.length>3100)throw Error('tool_result_invalid');
+          const decoded=new Image();
+          decoded.src=image;
+          await decoded.decode();
+          guard();
+        }
+      }else if(!image&&args.imageDescription){
         if(state.settings.charAutoImage!==true)return {status:'unavailable'};
         try{
           image=await compactAppImage(await generateAppImage(
@@ -10561,8 +10838,8 @@ async function leaveReadingBubble(id,turnId,args,signal,guard){
     request.onsuccess=()=>{
       try{
         signal.throwIfAborted();
-        guard();
         const progress=request.result?.readingState;
+        guard(progress,book);
         if(!progress||progress.charId!==id||deletingBooks.has(book.id))return;
         const discussion=Array.isArray(progress.discussion)?progress.discussion:[];
         if(discussion.some(item=>item.operation===operation)){outcome='already_recorded';return;}
@@ -11776,6 +12053,14 @@ document.addEventListener('click',e=>{
   if(b.dataset.bgPreset){
     state.settings.background=b.dataset.bgPreset;save();render();return;
   }
+  if(b.dataset.anniversaryRole){
+    const id=b.dataset.anniversaryRole;
+    if(relationshipDate(state,id)&&state.roles.some(item=>item.id===id)){
+      state.togetherRoleId=coupleRoleId=id;
+      go('情侣空间');
+    }
+    return;
+  }
   if(b.dataset.go){go(b.dataset.go,b.dataset.role,b);return;}
   if(b.dataset.like){
     const post=state.posts.find(item=>item.id===b.dataset.like);
@@ -12775,7 +13060,10 @@ view.addEventListener('submit',async e=>{
       if(item){item.userNote=data.get('note').trim();save();}
       f.querySelector('button').textContent='已保存';return;
     }
-    if(f.id==='dateForm'&&appName==='情侣空间'){state.date=data.get('date');save();render();return;}
+    if(f.id==='dateForm'){
+      if(appName==='情侣空间'&&await saveRelationshipDate(f.dataset.partner,activePartner()?.id,data.get('date')))render();
+      return;
+    }
     if(f.id==='calendarForm'){
       const title=data.get('title').trim(),date=data.get('date');
       if(!title||!date){alert('请填写标题和日期。');return;}
@@ -12787,9 +13075,8 @@ view.addEventListener('submit',async e=>{
       if(historyStack.at(-1)?.appName==='日历'&&historyStack.at(-1)?.page==='app')historyStack.pop();
       appName='日历';openPage('app');return;
     }
-    if(f.id==='dateForm')state.date=data.get('date');
     save();
-    if(f.id==='dateForm')go('home');else render();
+    render();
   }catch(error){const label=document.querySelector('#error');if(label)label.textContent=error.message;else alert(error.message);}
 });
 function desktopCardHeight(id){

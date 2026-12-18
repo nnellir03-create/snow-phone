@@ -1,13 +1,19 @@
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
+import {gardenTarget} from './garden-write.ts';
+import {archiveAction,archiveTargets} from './archive-write.ts';
+import {roleReads,trialRole} from './role-read.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
+import {generationConfig} from './app-tool-usage.ts';
+import {TrialPlayer,playback,localActions,type LocalWrite} from './local-write.ts';
+import {CalendarTrialRepository} from './app-tool-executor.ts';
 import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
-import {registerAppToolPolicy} from './app-tool-policy.ts';
+import {registerAppToolPolicy,forumReads,type ForumRead,phoneApps,type PhonePilot} from './app-tool-policy.ts';
 import {registerVoice} from './voice.ts';
 import {registerImage} from './image.ts';
 import {registerLocation} from './location.ts';
@@ -30,7 +36,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   managedClose?:()=>void;
   managed?:ManagedBudget|false;
   proxy?:NonNullable<ReturnType<typeof import('./private-proxy.ts').privateProxy>>;
@@ -42,7 +48,18 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
   businessProfiles?:ProfileRepository;
   syntheticCharacterLife?:boolean;
   syntheticSocial?:boolean;
-  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
+  agentLimits?:import('./agent-resources.ts').AgentLimits;
+  syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticLocalWrite?:LocalWrite;
+  syntheticServerCalendar?:boolean;
+  syntheticRoleRead?:import('./role-read.ts').RoleRead;
+  syntheticNoteRead?:import('./note-scope.ts').NotePilot;
+  syntheticPhoneRead?:Omit<PhonePilot,'role'>;
+  syntheticForumRead?:ForumRead;
+  syntheticMusicListPilot?:boolean;
+  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks';
+  syntheticSchedulePilot?:boolean;
+  syntheticCalendarPilot?:boolean|'get_upcoming_events';tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
@@ -52,6 +69,53 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
     if(!authority||businessProfiles!==authority.repo)throw Error('Background jobs require a business authority');
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
+  if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticLocalWrite!==undefined&&(!syntheticLocalWrite||!localActions.includes(syntheticLocalWrite.action)||
+    playback(syntheticLocalWrite.action)!==(syntheticLocalWrite.player instanceof TrialPlayer)||syntheticSocial||
+    typeof syntheticLocalWrite.read!=='function'||typeof syntheticToolSecurity?.version!=='function'||
+    typeof syntheticToolSecurity.confirm!=='function'||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot||
+    syntheticNoteRead||syntheticMusicListPilot||syntheticPhoneRead||syntheticForumRead||businessProfiles||memoryConfig))
+    throw Error('Local writes require exclusive strict isolation, confirmation and readback');
+  const garden=syntheticLocalWrite?.action==='care'?gardenTarget.parse(syntheticLocalWrite.garden):undefined;
+  const target=archiveAction(syntheticLocalWrite?.action)?archiveTargets.parse(syntheticLocalWrite?.target):undefined;
+  if(target&&target.kind!==syntheticLocalWrite?.action)throw Error('Mismatched archive target');
+  const generation=syntheticLocalWrite?.generation===undefined?undefined:
+    generationConfig(syntheticLocalWrite.generation,syntheticLocalWrite.action);
+  if(syntheticLocalWrite?.action==='refresh'&&!generation)throw Error('Refresh requires isolated generation');
+  const localWrite=syntheticLocalWrite?Object.freeze({...syntheticLocalWrite,generation,target,garden}):undefined;
+  if(syntheticServerCalendar&&(syntheticServerCalendar!==true||syntheticCalendarPilot!==true||!syntheticToolSecurity||
+    !syntheticCharacterLife||!(businessProfiles instanceof CalendarTrialRepository)||syntheticSocial||memoryConfig))
+    throw Error('Server calendar requires strict isolated in-memory character life');
+  const serverCalendar=syntheticServerCalendar&&businessProfiles instanceof CalendarTrialRepository?businessProfiles:undefined;
+  if(syntheticRoleRead!==undefined&&(!syntheticRoleRead||!roleReads.includes(syntheticRoleRead.name)||
+    !trialRole(syntheticRoleRead.role)||typeof syntheticRoleRead.scope!=='function'||!syntheticToolSecurity||
+    syntheticNoteRead||syntheticLocalWrite||syntheticServerCalendar||syntheticCharacterLife||syntheticSocial||
+    businessProfiles||memoryConfig||syntheticForumRead||syntheticPhoneRead||syntheticMusicListPilot||
+    syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))throw Error('Role reads require exclusive strict isolation');
+  const reader=syntheticRoleRead?Object.freeze({...syntheticRoleRead}):undefined;
+  if(syntheticNoteRead!==undefined&&(!syntheticNoteRead||!['legacy','sdk'].includes(syntheticNoteRead.engine)||
+    typeof syntheticNoteRead.scope!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
+    syntheticPhoneRead!==undefined||syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Shared notes require an exclusive strict scoped host');
+  if(syntheticPhoneRead!==undefined&&(!syntheticPhoneRead||!phoneApps.includes(syntheticPhoneRead.app)||
+    typeof syntheticPhoneRead.allows!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
+    syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Phone inspection requires one scoped app and exclusive strict isolation');
+  const phonePilot=syntheticPhoneRead?{...syntheticPhoneRead,role:'synthetic-f3-phone'}:undefined;
+  if(syntheticForumRead!==undefined&&(!forumReads.includes(syntheticForumRead)||!syntheticToolSecurity||
+    syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Forum pilot requires one read and exclusive strict isolation');
+  const forumPilot=syntheticForumRead?{role:'synthetic-f3-forum',action:syntheticForumRead}:undefined;
+  if(syntheticMusicListPilot&&(!syntheticToolSecurity||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Music list pilot requires exclusive strict isolation');
+  const musicListRole=syntheticMusicListPilot?'synthetic-f3-music':undefined;
+  if(syntheticGardenPilot!==undefined&&(!syntheticToolSecurity||syntheticCalendarPilot||syntheticSchedulePilot||
+    !['get_garden_status','get_garden_tasks'].includes(syntheticGardenPilot)))
+    throw Error('Garden pilot requires one garden read and exclusive strict isolation');
+  if(syntheticSchedulePilot&&(!syntheticToolSecurity||syntheticCalendarPilot))
+    throw Error('Schedule pilot requires exclusive strict isolation');
+  if(syntheticCalendarPilot==='get_upcoming_events'&&!syntheticToolSecurity)throw Error('Upcoming events require strict tools');
+  if(syntheticCalendarPilot&&(!options.transport||syntheticToolBridge||authority||daily||wake))throw Error('Calendar pilot requires an isolated mock host');
   if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
   if((syntheticCharacterLife||syntheticSocial)&&(!businessProfiles||!options.transport))
     throw new Error('Synthetic character life requires an isolated repository and transport');
@@ -106,13 +170,14 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
-    const policy=registerAppToolPolicy(app,access);
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader);
     const music=process.env.SP_PRIVATE_MUSIC;
     if(music!==undefined){
       if(!proxy||!authority||music!=='unix')throw Error('Unsafe music mode');
       registerMusic(app,access,proxy.origin,'/run/sp-music/music.sock');
     }
-    const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs);
+    const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs,
+      syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access);
@@ -143,7 +208,7 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}
