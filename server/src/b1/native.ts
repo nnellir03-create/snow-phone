@@ -1,4 +1,4 @@
-import {EndpointPolicy, abortable} from '../upstream.ts';
+import {EndpointPolicy, abortable, authorizedBodies} from '../upstream.ts';
 import {fail} from '../contracts.ts';
 import type {Message, Usage} from '../contracts.ts';
 
@@ -157,22 +157,30 @@ export function nativeResponse(protocol:Native,stream:boolean,onText:(text:strin
 
 export async function readNativeStream(response:Response, signal:AbortSignal, frame:(data:Frame)=>void|Promise<void>, complete:()=>boolean, stopAtTerminal:boolean){
   if(!response.body)return fail(502,'provider_stream_incomplete');
+  const guard=authorizedBodies.get(response);
   const reader=response.body.getReader();
   const decoder=new TextDecoder('utf-8',{fatal:true});
   let buffer='',data:string[]=[],size=0;
   try{
-    while(!stopAtTerminal||!complete()){
+    while(guard||!stopAtTerminal||!complete()){
       const chunk=await abortable(reader.read(),signal);
+      guard?.check();
       if(chunk.done)break;
       size+=chunk.value.byteLength;
       if(size>1024*1024)return fail(502,'provider_output_too_large');
+      if(guard&&complete())continue;
       buffer+=decoder.decode(chunk.value,{stream:true});
       let i;
       while((i=buffer.indexOf('\n'))>=0){
         const line=buffer.slice(0,i).replace(/\r$/,'');
         buffer=buffer.slice(i+1);
         if(line.startsWith('data:'))data.push(line.slice(5).trimStart());
-        if(!line&&data.length){await frame(JSON.parse(data.join('\n')));data=[];}
+        if(!line&&data.length){
+          guard?.check();
+          await frame(JSON.parse(data.join('\n')));data=[];
+          guard?.check();
+          if(guard&&complete()){guard.protocolDone();break}
+        }
       }
     }
     if(!complete())return fail(502,'provider_stream_incomplete');

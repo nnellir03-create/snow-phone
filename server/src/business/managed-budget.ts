@@ -33,7 +33,7 @@ const policy=z.strictObject({
 });
 const productionPolicy=policy.extend({
   model:z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),base:z.string().max(256),
-  protocol:z.literal('openai-compatible'),money:n.positive(),risk:z.never().optional(),
+  protocol:policy.shape.protocol,money:n.positive(),risk:z.never().optional(),
   tariff:tariff.extend({kind:z.literal('request'),confirmed:z.literal(true),noFallback:z.literal(true),
     version:n.positive(),perRequest:n.positive()})
 });
@@ -135,7 +135,7 @@ export class ManagedBudget{
   // Explicit online requests use the same limits and one-flight lock. A fixed
   // price is debited in full even for SSE, disconnects and uncertain outcomes.
   async foreground(token:string,p:Policy,live:()=>boolean,send:Transport,url:URL,req:Parameters<Transport>[1]){
-    const bytes=req.body?.byteLength;
+    const bytes=req.method==='GET'&&!req.body?Buffer.byteLength(url.href):req.body?.byteLength;
     if(!bytes||bytes>131072||!this.permit||this.db.isTransaction||p.tariff.kind!=='request'||!p.money)
       throw Error('Foreground admission denied');
     const valid=()=>{

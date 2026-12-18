@@ -338,3 +338,58 @@ for(const mode of ['success','incomplete','revoke','buffered','cancel']){
     }finally{end?.();h.stop();h.close()}
   });
 }
+
+test('signed live model change preserves spend, disables the old binding and rejects replay',async t=>{
+ const {a,order,send,sensor,trust,op}=await setup(t);
+ order.foreground=true;order.policy.money=34;
+ const online={pages:1,state:'online',offline:[]};
+ send(online);
+ const dir=join(a.root,'switch-out'),calls=[],local=a.paths.socket;
+ mkdirSync(dir,{mode:0o700});
+ const relay=tunnel(trust,packet(op,order),dir,opts=>{calls.push(opts.host);return connect(local)});
+ t.after(()=>relay.close());
+ await once(relay,'listening');
+ a.paths.socket=join(dir,'provider.sock');
+ const h=a.open(),g=h.options.managed;
+ await (await h.options.transport(a.url,a.request)).text();
+ const {seal,...binding}=order;
+ const old=a.snapshot;
+ const saved={...old,model:'next-1',protocol:'anthropic-native'};
+ a.models.save(saved,old.revision,old.id);
+ await assert.rejects(h.options.transport(a.url,a.request));
+ const after=a.models.snapshot();
+ a.advance(10);
+ const next={...order,ip:'8.8.8.8',replaces:hash(binding),policy:{...order.policy,config:after.revision,
+  model:after.model,protocol:after.protocol,tariff:{...order.policy.tariff,version:order.policy.tariff.version+1}}};
+ const r={...online,serial:2,revision:2};
+ assert.throws(()=>send(r,{...next,replaces:'wrong'},sensor,false));
+ assert.throws(()=>send(r,{...next,policy:{...next.policy,money:51}},sensor,false));
+ send(r,next,sensor,false);
+ const url=new URL('messages',after.base);
+ const request={...a.request,headers:{'x-api-key':after.key,'anthropic-version':'2023-06-01'},body:Buffer.from(JSON.stringify({model:after.model}))};
+ await (await h.options.transport(url,request)).text();
+ assert.equal(a.requests.length,2);
+ assert.equal(a.requests[1].path,'/v1/messages');
+ assert.deepEqual(calls,['1.1.1.1','8.8.8.8']);
+ assert.equal(a.requests[1].headers.authorization,undefined);
+ assert.equal(g.db.prepare('SELECT sum(charged) AS n FROM managed_calls').get().n,34);
+ await assert.rejects(h.options.transport(url,request),/Budget exhausted/);
+ assert.throws(()=>send({...r,serial:3},order,sensor,false));
+ h.stop();h.close();
+});
+
+test('a configuration change invalidates a buffered response and preserves the charge',async t=>{
+ const {a,order,send}=await setup(t);
+ order.foreground=true;
+ send({pages:1,state:'online',offline:[]});
+ const h=a.open(),g=h.options.managed;
+ const late=await h.options.transport(a.url,a.request);
+ const old=a.snapshot;
+ a.models.save({...old,model:'replacement'},old.revision,old.id);
+ await assert.rejects(late.text());
+ await assert.rejects(h.options.transport(a.url,a.request));
+ assert.equal(a.requests.length,1);
+ const row=g.db.prepare('SELECT charged,state FROM managed_calls').get();
+ assert.equal(row.state,'unknown');assert.equal(row.charged,17);
+ h.stop();h.close();
+});
