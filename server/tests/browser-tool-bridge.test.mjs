@@ -3297,7 +3297,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
     const grant=page.locator('[data-app-permission="garden.read"]');
     await grant.evaluate(el=>{el.closest('details').open=true;});
     await grant.click();
-    await page.waitForFunction(()=>document.querySelector('[data-app-permission="garden.read"]').checked);
+    await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="garden.read"]').checked);
     await page.evaluate(role=>globalThis.go('chat',role),role);
     const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
     const before=await stored();
