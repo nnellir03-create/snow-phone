@@ -1,0 +1,6 @@
+[Unit]
+Description=Record Snow Phone backup failure locally
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/snowphone/prod
+ExecStart=/bin/bash release/backup4/notify.sh
