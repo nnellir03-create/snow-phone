@@ -61,7 +61,9 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
         },v=>metrics=v,{},()=>names);
         if(success)assert.equal(await result,'Complete');else await assert.rejects(result,kind);
         assert.equal(requests.length,count,kind);assert.equal(metrics.calls,count,kind);
-        assert.equal(task.summary.dispatches,count);assert.equal(task.summary.billed,mode==='missing'?null:count*7);
+        assert.equal(task.summary.dispatches,count);assert.equal(task.summary.reserved,count*7);
+        const unknown=mode==='missing'||(mode==='cut'&&(!stream||protocol==='gemini-native'));
+        assert.equal(task.summary.billed,unknown?null:count*7,mode);
         assert.equal(calls.length,tools,kind);assert.equal(task.phase,success?'success':'failed');
         if(kind==='missing')assert.deepEqual(task.summary.usage,[null,null,null]);
         if(kind==='two'){
