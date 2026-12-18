@@ -66,7 +66,9 @@ async function fixture(t,protocol='openai-compatible',options={}){
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
       outbound.push(JSON.parse(request.body));
-      return options.respond?options.respond(outbound.at(-1),request.signal,_url):responses(protocol,outbound.length-1,options.batches);
+      const response=options.respond?await options.respond(outbound.at(-1),request.signal,_url):responses(protocol,outbound.length-1,options.batches);
+      options.onResponse?.(response);
+      return response;
     },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:{first:1000,idle:1000,total:options.batches?7000:2500}});
   let observeClose;
   const chatClosed=new Promise(resolve=>{observeClose=resolve;});

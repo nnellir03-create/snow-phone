@@ -1,3 +1,4 @@
+import {authorizedBodies} from '../dist/upstream.js';
 import {archiveAccess} from '../dist/core/archive-browser.js';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
@@ -15,7 +16,7 @@ export function registerArchiveTests({fixture,fixtureSeed,bridge,events,receipt,
     const permission=calendar?'calendar.create':'notes.append';
     const label=calendar?'F304F05':'F304F06';
     for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-      const modes=['ok',...(protocol==='openai-compatible'?['deny','revoke','cancel','conflict','lost','forged','extra','ungranted','before-revoke',
+      const modes=['ok',...(protocol==='openai-compatible'?['model-revoke','deny','revoke','cancel','conflict','lost','forged','extra','ungranted','before-revoke',
         ...(calendar?['invalid','offset']:['changed','unshared'])]:[])];
       for(const mode of modes)test(label+' '+protocol+' '+mode,async t=>{
         const browser=await chromium.launch();
@@ -30,9 +31,11 @@ export function registerArchiveTests({fixture,fixtureSeed,bridge,events,receipt,
           {kind:action,role,id:mode==='unshared'?'absent':note.id,updatedAt:17,digest};
         const args=calendar?{title:'新年',date:mode==='invalid'?'2035-02-29':'2035-01-01',time:'00:00',utcOffsetMinutes:mode==='offset'?0:480}:{text:'  追加一段🌱 '};
         if(mode==='extra')args.role='b';
+        let revoked=false;
         const confirmations=[],audit=[];
         const read=(_role,_binding,_signal,turn)=>page.evaluate(archiveAccess,{target,turn});
         const {address,body,reference,request,outbound,json}=await fixture(t,protocol,{
+          onResponse(response){if(mode==='model-revoke')authorizedBodies.set(response,{protocolDone(){},check(){if(revoked)throw Error('Revoked');}});},
           production:true,role,permission:mode==='ungranted'?(calendar?'calendar.read':'notes.read'):permission,
           localWrite:{action,target,read},batches:mode==='lost'?[[{name,args}],[{name,args}]]:[[{name,args}]],strict:{audit:r=>audit.push(r),version:()=>'1',confirm:async c=>{
             confirmations.push(c);
@@ -51,6 +54,7 @@ export function registerArchiveTests({fixture,fixtureSeed,bridge,events,receipt,
         const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
         const permit=async command=>{
           const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,toolName,confirmation}=command;
+          if(mode==='model-revoke')revoked=true;
           const res=await request(bridge+'/permit',{reference,connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,
             toolName,confirmation,args:command.arguments,digest:command.writeDigest});
           return res.status===200;
@@ -97,7 +101,7 @@ export function registerArchiveTests({fixture,fixtureSeed,bridge,events,receipt,
           if(calendar)data.events.push({id:'another'});else data.notes[1].body+='changed';
           localStorage.setItem(key,JSON.stringify(data));
         },calendar);
-        if(['revoke','cancel','conflict'].includes(mode)){
+        if(['model-revoke','revoke','cancel','conflict'].includes(mode)){
           const latest=await stored();
           await assert.rejects(run(page));
           assert.deepEqual(await stored(),latest);

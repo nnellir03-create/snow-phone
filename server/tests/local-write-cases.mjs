@@ -313,6 +313,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     const load=async(seed=false)=>{
       page=await ctx.newPage();
       if(sensitive(action))await page.exposeFunction('directPermit',async value=>{
+        await trial?.beforePermit?.();
         const reply=await host.request(bridge+'/permit',value);
         return {ok:reply.status===200};
       });

@@ -43,6 +43,40 @@ function trial(action,protocol,mode='ok'){
 }
 
 export function registerGeneration({setup,bootstrap,providerResults,bridge,events,receipt}){
+  for(const action of ['publish','reply'])for(const stop of ['primary','nested']){
+    test('integration late grant '+action+' '+stop,async t=>{
+      const spec=trial(action,'openai-compatible'),map=spec.config.receipts;
+      let revoked=false,denials=0;
+      map.set=(response,bill)=>{
+        const kind=bill.micros===75?'nested':'primary';
+        authorizedBodies.set(response,{protocolDone(){},check(){
+          if(revoked&&kind===stop){denials++;throw Error('Synthetic grant revoked');}
+        }});
+        return WeakMap.prototype.set.call(map,response,bill);
+      };
+      if(action==='reply')spec.beforePermit=async()=>{await new Promise(resolve=>setImmediate(resolve));revoked=true;};
+      const {request,body,received,read,page,reference}=await setup(t,action,'openai-compatible',null,spec);
+      const initial=await read(),flow=events(await request('/private-chat',body));
+      assert.equal((await flow.next()).value.event,'start');
+      const next=(await flow.next()).value;
+      assert.equal(next.event,'tool_request');
+      if(action==='publish')revoked=true;
+      const result=await page.evaluate(data=>globalThis.writeProbe.run(...data),[next.data,reference,'forum.use']).catch(()=>null);
+      const r=receipt(next);
+      r.result.value=result;
+      const reply=await request(bridge+'/results',r);
+      const end=await flow.next();
+      await flow.return();
+      assert.deepEqual(await read(),initial);
+      assert.notEqual(reply.status,200);
+      assert.ok(denials>0);
+      assert.equal(end.value.event,'error');
+      assert.equal(received.length,2);
+      assert.equal(spec.reports.length,1);
+      assert.equal(spec.reports[0].success,false);
+      assert.deepEqual(spec.reports[0].total,{currency:'TST',micros:98});
+    });
+  }
   for(const stop of ['primary','nested','none']){
     test('integration dispatch authorization and receipts '+stop,async t=>{
       const spec=trial('publish','openai-compatible');

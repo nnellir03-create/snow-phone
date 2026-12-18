@@ -30,7 +30,7 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
@@ -99,6 +99,14 @@ export class BrowserToolBridge {
     if(this.connections.get(id)?.owner.id===owner.id)this.close(id);
   }
 
+  private verifyGrants(active:Active){
+    try{active.stamp.verifyTurn?.();}
+    catch(error){
+      active.cancel.abort(error);
+      return fail(403,'app_tool_permission_denied');
+    }
+  }
+
   begin(owner:Owner,id:string,stamp:Stamp,signal:AbortSignal,emit:(event:string,value:unknown)=>Promise<void>){
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
@@ -137,6 +145,7 @@ export class BrowserToolBridge {
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();
+      this.verifyGrants(active);
       reader?.verify();
       notes?.verify();
       calendar?.verify();
@@ -310,6 +319,7 @@ export class BrowserToolBridge {
       return fail(403,'app_tool_permission_denied');
     this.policy.requireAllowed(owner,connection.ref,[name]);
     operation.verify?.();
+    this.verifyGrants(active);
     return {active,operation};
   }
 
@@ -349,6 +359,7 @@ export class BrowserToolBridge {
     const operation=active.operations.get(body.operationId);
     if(!operation||operation.state!=='dispatched'||operation.deadline<=Date.now()||operation.toolCallId!==body.toolCallId)return fail(409,'tool_result_invalid');
     this.policy.requireAllowed(owner,connection.ref,[this.synthetic?'get_calendar_events':operation.toolName]);
+    this.verifyGrants(active);
     active.reader?.verify();
     active.notes?.verify();
     checkInspection(active.stamp.inspection,connection.ref.roleRef);
