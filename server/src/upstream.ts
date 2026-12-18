@@ -12,6 +12,8 @@ for (const [address, width] of [
   ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]
 ] as const) blocked.addSubnet(address, width);
 
+// Process-local guards, never represented by provider-controlled headers.
+export const authorizedBodies=new WeakMap<Response,{check:()=>void;protocolDone:()=>void}>();
 export type UpstreamRequest = {
   beforeSend?:()=>boolean;
   method: 'GET' | 'POST'; headers: Record<string, string>; body?: Uint8Array; signal: AbortSignal;

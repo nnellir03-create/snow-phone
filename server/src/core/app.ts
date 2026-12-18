@@ -1,3 +1,4 @@
+import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
@@ -106,6 +107,11 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
     const policy=registerAppToolPolicy(app,access);
+    const music=process.env.SP_PRIVATE_MUSIC;
+    if(music!==undefined){
+      if(!proxy||!authority||music!=='unix')throw Error('Unsafe music mode');
+      registerMusic(app,access,proxy.origin,'/run/sp-music/music.sock');
+    }
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
@@ -124,6 +130,7 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
           const start=html.lastIndexOf('<script>',html.indexOf(marker));
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
+            (music?'SnowPhoneModelClient.privateMusic=true;':'')+
             (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
             (daily?'SnowPhoneModelClient.dailyManaged='+JSON.stringify(Object.keys(daily.modes))+';':'')+
             (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+

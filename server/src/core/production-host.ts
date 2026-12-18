@@ -35,7 +35,7 @@ function write(path:string,data:unknown){
   const fd=openSync(path,'wx',0o600);
   try{writeFileSync(fd,JSON.stringify(data));fsyncSync(fd)}finally{closeSync(fd)}
 }
-const consent=z.strictObject({serial:z.int().positive(),id:z.string().uuid(),policy:z.unknown(),desktop:z.string().min(1),
+const consent=z.strictObject({foreground:z.boolean().optional(),serial:z.int().positive(),id:z.string().uuid(),policy:z.unknown(),desktop:z.string().min(1),
   configId:z.string().min(1),offline:z.array(z.string()),revision:z.int().positive(),pages:z.int().nonnegative(),observed:z.int().positive(),until:z.int().positive()});
 
 export function providerTransport(models:ConfigRepository,p:Policy,allowed:()=>boolean,send:Transport):Transport{
@@ -68,10 +68,12 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
     throw Error('Unsafe authorization journal');
   const busy=()=>!!lstatSync(join(journal,'publishing'),{throwIfNoEntry:false});
   const tip=()=>read(join(journal,'tip.json'),0o600);
+  let boundSeal:string|undefined;
   const approval=()=>{
     if(busy())throw Error('Publication pending');
     const before=tip(),raw=read(join(control,'approval.json'),0o400);
     const value=consent.parse(raw);
+    if(boundSeal!==undefined&&before.seal!==boundSeal)throw Error('Unconfirmed budget seal');
     if(!Number.isSafeInteger(before.serial)||before.serial!==value.serial||before.revision!==value.revision||
        before.observed!==value.observed||before.until!==value.until||
        before.grant!==createHash('sha256').update(JSON.stringify(raw)).digest('hex')||
@@ -83,6 +85,10 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   // apparently valid ones. A fresh pulse alone cannot renew a consumed grant.
   if(!Number.isSafeInteger(record.floor)||record.floor<0||record.drained!==true||record.id!==initial.id||record.evidence?.head?.generation!==authority.generation)
     throw Error('Missing independent approval');
+  const sealHash=createHash('sha256').update(JSON.stringify(record)).digest('hex');
+  if(tip().seal!==sealHash||busy())throw Error('Unconfirmed budget seal');
+  boundSeal=sealHash;
+  if(!same(initial,approval()))throw Error('Changed during startup');
   write(lease,{id:initial.id,generation:authority.generation});
   sync(state);
   // Renewal may extend the activity observation, never change grants in place.
@@ -122,7 +128,18 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
     throw Error('Invalid production authorization');
   const match=(s:{model:string;base:string;protocol:string})=>s.model===p.model&&s.base===p.base&&s.protocol===p.protocol;
   if(!match(models.snapshot(p.config))||!models.isApproved(p.base))throw Error('Configuration mismatch');
-  const transport=providerTransport(models,p,()=>!gate.stopped&&active()&&now()<p.expires,socketTransport(socket));
+  const online=()=>!gate.stopped&&active()&&now()<p.expires&&now()<latest.until&&latest.pages>0&&
+    initial.foreground===true&&latest.offline.length===0&&models.isApproved(p.base)&&match(models.snapshot(p.config));
+  const wire=socketTransport(socket);
+  const transport=providerTransport(models,p,()=>!gate.stopped&&active()&&now()<latest.until&&now()<p.expires,async(url,request)=>{
+    if(request.beforeSend){
+      if(!gate.consume(request.beforeSend))throw Error('Unreserved transport');
+      return wire(url,request);
+    }
+    const revision=latest.revision;
+    if(!online())throw Error('Foreground not authorized');
+    return gate.foreground(randomUUID(),p,()=>online()&&latest.revision===revision,wire,url,request);
+  });
   // First activation needs an independent, pre-provisioned empty-ledger seal.
   // Never bootstrap from an unverified DB or reset an existing policy.
   if(record.install===true){

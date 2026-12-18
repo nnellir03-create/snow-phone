@@ -1,0 +1,11 @@
+# Optional overlay after compose.music.yaml. Only use an externally managed,
+# per-scope network with outbound filtering. Never join the SP or OB network.
+services:
+  music:
+    network_mode: !reset null
+    networks:
+      - music_out
+networks:
+  music_out:
+    external: true
+    name: ${SP_MUSIC_EGRESS_NETWORK:?dedicated pre-filtered music network required}

@@ -7906,9 +7906,11 @@ view.addEventListener('keydown',event=>{
 const netease = { status:'idle', groups:null };
 const likeUpdates=new Set();
 let likedSongs;
-const musicOnline=()=>location.protocol==='http:'&&location.hostname==='127.0.0.1'||
+const remoteMusic=()=>globalThis.SnowPhoneModelClient?.privateMusic===true;
+const musicOnline=()=>remoteMusic()||location.protocol==='http:'&&location.hostname==='127.0.0.1'||
   location.protocol==='https:'&&location.hostname.endsWith('.ts.net');
 async function musicAPI(route,post=false,body){
+  if(remoteMusic())return (await SnowPhoneModelClient.musicRequest(route,post,body)).json();
   const response=await fetch('/api/music/'+route,post?{
     method:'POST',headers:{'X-Snow-Phone-Control':'1',...(body?{'Content-Type':'application/json'}:{})},
     body:body?JSON.stringify(body):undefined
@@ -8123,9 +8125,9 @@ function setupNeteaseAccount(dialog){
         button.addEventListener('click',()=>{
           const frame=document.createElement('iframe');
           frame.title='网易安全验证';
-          frame.setAttribute('sandbox','allow-scripts allow-same-origin');
-          const challengeOrigin=location.protocol==='https:'?'https://'+location.hostname+':8443':'http://localhost:'+location.port;
-          frame.src=challengeOrigin+'/api/music/qr/challenge';
+          frame.setAttribute('sandbox',remoteMusic()?'allow-scripts':'allow-scripts allow-same-origin');
+          const challengeOrigin=remoteMusic()?'null':location.protocol==='https:'?'https://'+location.hostname+':8443':'http://localhost:'+location.port;
+          frame.src=remoteMusic()?'/api/v1/b2/music/qr/challenge':challengeOrigin+'/api/music/qr/challenge';
           frame.style.cssText='display:block;width:100%;height:350px;border:0';
           const close=document.createElement('button');
           close.type='button';
@@ -8302,7 +8304,7 @@ async function saveMusicShare(music,action){
 }
 async function getNeteaseSong(track){
   if(track.detailsPromise)return track.detailsPromise;
-  track.detailsPromise=fetch('/api/music/song?id='+encodeURIComponent(track.id)).then(response=>{
+  track.detailsPromise=(remoteMusic()?SnowPhoneModelClient.musicRequest('song?id='+encodeURIComponent(track.id)):fetch('/api/music/song?id='+encodeURIComponent(track.id))).then(response=>{
     if(!response.ok)throw Error('歌词和评论读取失败。');
     return response.json();
   }).then(details=>{
@@ -8474,6 +8476,7 @@ async function desktopControl(action,track,seconds){
   const params=new URLSearchParams({action});
   if(track){params.set('id',track.id);params.set('original',track.originalId);}
   if(seconds!==undefined)params.set('seconds',seconds);
+  if(remoteMusic())return musicAPI('local?'+params,true);
   const response=await fetch('/api/music/local?'+params,{method:'POST',headers:{'X-Snow-Phone-Control':'1'}});
   if(!response.ok)throw Error('本机播放器暂时无法执行。');
   return response.json();
@@ -8616,7 +8619,7 @@ async function performMusicAction(action,index,button,signal){
       unavailableMessage='这首歌没有可用的公开音源。可以用「下一曲」切换，或点评论图标查看评论。';
       try{
         if(track.originalId){
-          const response=await fetch('/api/music/audio?id='+encodeURIComponent(track.originalId));
+          const response=remoteMusic()?await SnowPhoneModelClient.musicRequest('audio?id='+encodeURIComponent(track.originalId)):await fetch('/api/music/audio?id='+encodeURIComponent(track.originalId));
           if(response.status===404){
             unavailableMessage='本地服务版本较旧。关闭命令窗口后，重新双击「启动联网小手机」。';
           }else if(!response.ok){

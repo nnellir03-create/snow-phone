@@ -1,3 +1,4 @@
+import {authorizedBodies} from '../upstream.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
@@ -136,7 +137,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       body.input.history=[];
       body.input.memories=[];
     }
+    const grants=new Set<()=>void>();
+    const verifyTurn=()=>{for(const check of grants)check()};
+    const scoped:Transport|undefined=transport&& (async(url,request)=>{
+      verifyTurn();
+      const response=await transport(url,request);
+      const grant=authorizedBodies.get(response);
+      if(grant)grants.add(grant.check);
+      return response;
+    });
     const validateMemory=()=>{
+      verifyTurn();
       if(memory&&reference){
         memory.current(owner,reference);
         if(musicOwner&&body.toolConnectionId&&bridge?.boundRole(musicOwner,body.toolConnectionId)!==memoryRole)
@@ -175,6 +186,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const closed=()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('request_cancelled',409));};
     reply.raw.on('close',closed);
     const emit=async(event:string,value:unknown)=>{
+      verifyTurn();
       controller.signal.throwIfAborted();
       if(reply.raw.destroyed)throw new DirectFailure('request_cancelled',409);
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
@@ -226,7 +238,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       const request={url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
-        model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport,
+        model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport:scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
       let output:string;
@@ -285,6 +297,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       if(!body.stream)return result;
       if(pending)await emit('delta',{text:pending});
+      validateMemory();
       reply.raw.end(frame('done',result));return;
     }catch(error){
       const reason=controller.signal.aborted?controller.signal.reason:error;

@@ -1,0 +1,49 @@
+# Opt-in only. Pre-create scoped 0700 directories for UID 10001.
+services:
+  app:
+    environment:
+      SP_PRIVATE_MUSIC: unix
+    depends_on:
+      music:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${SP_MUSIC_RUN:?private socket directory}
+        target: /run/sp-music
+        read_only: true
+        bind:
+          create_host_path: false
+  music:
+    image: ${SP_MUSIC_IMAGE:?pin the music image digest}
+    platform: linux/amd64
+    pull_policy: never
+    network_mode: none
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m"]
+    environment:
+      SP_SCOPE: ${SP_SCOPE:?scope}
+    volumes:
+      - type: bind
+        source: ${SP_MUSIC_RUN:?private socket directory}
+        target: /run/sp-music
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SP_MUSIC_HOME:?dedicated music storage}
+        target: /music
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD","node","-e","const c=require('node:net').connect('/run/sp-music/music.sock',()=>c.end())"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    cpus: 0.5
+    mem_limit: 384m
+    memswap_limit: 384m
+    pids_limit: 64
+    restart: unless-stopped

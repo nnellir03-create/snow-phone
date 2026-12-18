@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import type {ProfileRepository} from './profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
-import {readBody,type Transport} from '../upstream.ts';
+import {authorizedBodies,readBody,type Transport} from '../upstream.ts';
 
 export const managedTables=['managed_policy','managed_guard','managed_calls'];
 export const managedSchema=`
@@ -120,6 +120,90 @@ export class ManagedBudget{
     }
     return digest.digest('hex');
   }
+  private reserveCharge(token:string,task:string,role:string,p:Policy,version:number,config:number,bytes:number,cap:number){
+      const stamp=this.now(),date=day(p.zone,stamp),g=this.db.prepare('SELECT * FROM managed_guard').get()!;
+      if(stamp<Number(g.high)||stamp<Number(g.until_ms)||Number(g.failures)>=3||g.blocked===config)
+        throw Error('Background paused');
+      const totals=this.db.prepare('SELECT count(*) n,sum(charged) used,count(charged) known FROM managed_calls WHERE day=?').get(date)!;
+      const amount=price(p,bytes,cap);
+      if(Number(totals.n)>=p.calls||amount!==null&&(totals.n!==totals.known||Number(totals.used)+amount>p.money!))
+        throw Error('Budget exhausted');
+      this.db.prepare("INSERT INTO managed_calls VALUES(?,?,?,?,?,?,?,?,?,'sent',NULL,NULL,?,?)")
+        .run(token,task,role,stamp,date,version,config,amount,amount,bytes,cap);
+      this.db.prepare('UPDATE managed_guard SET high=?').run(stamp);
+  }
+  // Explicit online requests use the same limits and one-flight lock. A fixed
+  // price is debited in full even for SSE, disconnects and uncertain outcomes.
+  async foreground(token:string,p:Policy,live:()=>boolean,send:Transport,url:URL,req:Parameters<Transport>[1]){
+    const bytes=req.body?.byteLength;
+    if(!bytes||bytes>131072||!this.permit||this.db.isTransaction||p.tariff.kind!=='request'||!p.money)
+      throw Error('Foreground admission denied');
+    const valid=()=>{
+      try{return !this.stopped&&live()&&hash(this.read()?.p)===hash(p)}
+      catch{return false}
+    };
+    this.repo.transaction(()=>{
+      this.checkpoint();
+      const a=this.read();
+      if(!a||!valid()||!this.capacity())throw Error('Foreground paused');
+      this.reserveCharge(token,'foreground','',p,a.version,p.config,bytes,0);
+    });
+    const stop=new AbortController();
+    let finished=false;
+    const monitor=setInterval(()=>{if(!valid())stop.abort()},200).unref();
+    const settle=(ok:boolean)=>{
+      if(finished)return;
+      finished=true;
+      clearInterval(monitor);
+      this.repo.transaction(()=>{
+        if(this.db.prepare("UPDATE managed_calls SET state=? WHERE token=? AND state='sent'").run(ok?'settled':'unknown',token).changes!==1)
+          throw Error('Missing reservation');
+        if(!ok)this.db.prepare('UPDATE managed_guard SET blocked=?').run(p.config);
+      });
+    };
+    const signal=AbortSignal.any([req.signal,stop.signal]);
+    const beforeSend=()=>{
+      try{return !finished&&valid()&&!!this.db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND state='sent'").get(token)}
+      catch{return false}
+    };
+    try{
+      if(!beforeSend())throw Error('Foreground revoked');
+      const response=await send(url,{...req,beforeSend,signal});
+      if(!response.ok||!response.body){settle(false);return response}
+      const reader=response.body.getReader();
+      let output:ReadableStreamDefaultController<Uint8Array>|undefined;
+      const streaming=response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream');
+      let complete=false;
+      const check=()=>{
+        if(signal.aborted||!valid())throw Error('Foreground revoked');
+      };
+      signal.addEventListener('abort',()=>{
+        if(finished)return;
+        output?.error(Error('Foreground revoked'));
+        void reader.cancel().catch(()=>{});
+        settle(false);
+      },{once:true});
+      signal.throwIfAborted();
+      // Hold the single-flight reservation until the stream drains or is cancelled.
+      const guarded=new Response(new ReadableStream<Uint8Array>({
+        start(controller){output=controller},
+        async pull(controller){
+          try{
+            if(!beforeSend())throw Error('Foreground revoked');
+            const item=await reader.read();
+            if(!beforeSend())throw Error('Foreground revoked');
+            if(item.done){settle(!streaming||complete);controller.close()}
+            else controller.enqueue(item.value);
+          }catch(error){settle(false);stop.abort();controller.error(error)}
+        },
+        cancel(){settle(false);stop.abort();return reader.cancel()}
+      },{highWaterMark:0}),{status:response.status,headers:response.headers});
+      authorizedBodies.set(guarded,{check,protocolDone(){check();complete=true}});
+      return guarded;
+    }catch(error){settle(false);stop.abort();throw error}
+  }
+  readonly #permits=new WeakSet<()=>boolean>();
+  consume(check:()=>boolean){return this.#permits.delete(check)}
   ticket(role:string,task:Task,token:string,snap:Snapshot,cap:number){
     const a=this.read(),p=a?.p,now=this.now;
     const issued=this.permit?this.grant(role,task):String(a?.epoch);
@@ -134,16 +218,7 @@ export class ManagedBudget{
         snap.revision!==p.config||snap.protocol!==p.protocol||snap.base!==p.base||snap.model!==p.model||
         !Number.isSafeInteger(bytes)||bytes<1||bytes>131072||!Number.isSafeInteger(cap)||cap<1||cap>65536||
         !this.capacity())throw Error('Background admission denied');
-      const stamp=now(),date=day(p.zone,stamp),g=this.db.prepare('SELECT * FROM managed_guard').get()!;
-      if(stamp<Number(g.high)||stamp<Number(g.until_ms)||Number(g.failures)>=3||g.blocked===snap.revision)
-        throw Error('Background paused');
-      const totals=this.db.prepare('SELECT count(*) n,sum(charged) used,count(charged) known FROM managed_calls WHERE day=?').get(date)!;
-      const amount=price(p,bytes,cap);
-      if(Number(totals.n)>=p.calls||amount!==null&&(totals.n!==totals.known||Number(totals.used)+amount>p.money!))
-        throw Error('Budget exhausted');
-      this.db.prepare("INSERT INTO managed_calls VALUES(?,?,?,?,?,?,?,?,?,'sent',NULL,NULL,?,?)")
-        .run(token,task,role,stamp,date,a.version,snap.revision,amount,amount,bytes,cap);
-      this.db.prepare('UPDATE managed_guard SET high=?').run(stamp);
+      this.reserveCharge(token,task,role,p,a.version,snap.revision,bytes,cap);
     };
     const wrap=(send:Transport):Transport=>async(url,request)=>{
       if(this.db.isTransaction||started)throw Error('Duplicate or nested dispatch');
@@ -165,6 +240,7 @@ export class ManagedBudget{
               ).get(token,role,task,a.version,snap.revision);
             }catch{return false}
           };
+          this.#permits.add(beforeSend);
           request={...request,beforeSend,signal:AbortSignal.any([request.signal,stop.signal])};
         }
         const res=await send(url,request);

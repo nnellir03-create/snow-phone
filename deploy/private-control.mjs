@@ -76,7 +76,7 @@ export function publish(trust,order,activity,first=false,now=Date.now()){
   try{
     sync(journal);
     const live=join(state,'clean.json'),tip=join(journal,'tip.json');
-    const grant={id,policy,desktop,configId,offline,revision,pages,observed,until,serial};
+    const grant={foreground:o.foreground===true,id,policy,desktop,configId,offline,revision,pages,observed,until,serial};
     const {seal:unused,...binding}=o;
     if(first){
       if(seal.install!==true||seal.floor!==0||['running','clean.json'].some(n=>lstatSync(join(state,n),{throwIfNoEntry:false}))||
@@ -114,7 +114,14 @@ export function tunnel(trust,order,dir,dial=connect){
   const path=join(dir,'provider.sock');
   if(lstatSync(path,{throwIfNoEntry:false}))reject();
   const server=createServer(client=>{
-    if(Date.now()>=expires){client.destroy();return}
+    try{
+      const current=read(join(trust.journal,'tip.json'));
+      const grant=read(join(trust.control,'approval.json'),0o400);
+      const now=Date.now();
+      if(now>=expires||current.binding!==hash(binding)||current.seal!==hash(seal)||
+         current.grant!==hash(grant)||!positive(grant.until)||grant.until<=now||grant.observed>now||
+         lstatSync(join(trust.journal,'publishing'),{throwIfNoEntry:false}))reject();
+    }catch{client.destroy();return}
     const peer=dial({host:o.ip,port:443,family:4});
     const close=()=>{client.destroy();peer.destroy()};
     for(const s of [client,peer]){

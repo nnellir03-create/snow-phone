@@ -44,8 +44,8 @@ export async function fixture(t,now=stamp,install=false){
   const approval=join(control,'approval.json'),seal=join(state,'clean.json');
   const grant={id:randomUUID(),policy,desktop:'a',configId:snapshot.id,offline:['a'],revision:1,pages:0,observed:now,until:now+6000};
   writeFileSync(approval,JSON.stringify(grant),{mode:0o400});
-  checkpoint(journal,approval);
   writeFileSync(seal,JSON.stringify({id:grant.id,drained:true,install,floor:0,evidence:evidence(g)}),{mode:0o600});
+  checkpoint(journal,approval);
   const key=join(root,'k'),cert=join(root,'cert');
   execFileSync('openssl',['req','-x509','-nodes','-newkey','rsa:2048','-days','1','-subj','/CN=provider.example',
     '-addext','subjectAltName=DNS:provider.example','-keyout',key,'-out',cert],{stdio:'ignore'});
@@ -240,7 +240,9 @@ function checkpoint(journal,file){
   const raw=JSON.stringify({...value,serial:observed});
   unlinkSync(file);
   writeFileSync(file,raw,{mode:0o400});
-  writeFileSync(join(journal,'tip.json'),JSON.stringify({grant:createHash('sha256').update(raw).digest('hex'),
+  const sealPath=journal==='/run/sp-journal'?'/run/sp-seal/clean.json':join(journal,'../proof/clean.json');
+  const seal=createHash('sha256').update(readFileSync(sealPath)).digest('hex');
+  writeFileSync(join(journal,'tip.json'),JSON.stringify({seal,grant:createHash('sha256').update(raw).digest('hex'),
     observed,until,revision,serial:observed}),{mode:0o600});
 }
 function publish(a,changes){
@@ -255,6 +257,8 @@ test('clean restart never reopens withdrawn consent, expired observation fails c
   publish(a,{revision:2,pages:1});assert.equal(g.grant('a','memory'),undefined);
   publish(a,{revision:2});assert.equal(g.grant('a','memory'),undefined);
   h.stop();h.close();
+  assert.throws(a.open,/Unconfirmed budget seal/);
+  checkpoint(a.paths.journal,a.approval);
   const next=a.open(),gate=next.options.managed;
   assert.equal(gate.grant('a','memory'),undefined);
   publish(a,{revision:3});assert.ok(gate.grant('a','memory'));

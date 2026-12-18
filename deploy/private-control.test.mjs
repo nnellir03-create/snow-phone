@@ -168,3 +168,173 @@ test('fresh signed renewal admits exactly one TLS request',async t=>{
   assert.equal(a.requests.length,1);
   h.stop();h.close();
 });
+
+test('R4 unreserved traffic and forged callbacks never reach TLS',async t=>{
+  const {a,send}=await setup(t);
+  send();const h=a.open();
+  try{
+    for(const request of [a.request,{...a.request,beforeSend:()=>true}]){
+      await assert.rejects(h.options.transport(a.url,request));
+    }
+    assert.equal(a.requests.length,0);
+  }finally{h.stop();h.close()}
+});
+test('R4 independent journal authenticates the clean budget seal before opening',async t=>{
+  const {a,send,trust}=await setup(t);
+  send();
+  const file=join(trust.journal,'tip.json');
+  writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file)),seal:'0'.repeat(64)}));
+  assert.throws(a.open,/Unconfirmed budget seal/);
+  assert.equal(existsSync(join(trust.state,'running')),false);
+});
+test('R4 tunnel refuses stale authorization before dialing',async t=>{
+  const {a,send,trust,order,op}=await setup(t);
+  send();const dir=join(a.root,'out');mkdirSync(dir,{mode:0o700});
+  const calls=[];
+  const server=tunnel(trust,packet(op,order),dir,x=>{calls.push(x);return connect(a.paths.socket)});
+  t.after(()=>server.close());await once(server,'listening');
+  writeFileSync(join(trust.journal,'publishing'),'');
+  await assert.rejects(socketTransport(join(dir,'provider.sock'))(a.url,a.request));
+  assert.equal(calls.length,0);assert.equal(a.requests.length,0);
+});
+import {authorize,observe} from './private-sign.mjs';
+function signedFlow(ctx){
+  const {a,op,order,sensor,trust}=ctx;
+  order.foreground=true;
+  const review={reviewed:true,digest:hash(order),generation:order.policy.source,
+    ledger:order.seal.evidence.ledger,floor:0,maximum:order.policy.money,calls:order.policy.calls,
+    currency:order.policy.tariff.currency,price:17};
+  const signed=authorize(op.privateKey,order,review);
+  const report={order:hash(order),healthy:true,complete:true,serial:1,revision:1,
+    observed:a.clock(),pages:1,state:'online',offline:[]};
+  const sense=x=>observe(sensor.privateKey,trust.operator,signed,{...report,...x},a.clock());
+  const issue=(x={},install=false)=>publish(trust,signed,sense(x),install,a.clock());
+  return {review,report,signed,sense,issue};
+}
+test('R4 separate signing authorities, positive online evidence and shared limit across restart',async t=>{
+  const ctx=await setup(t),{a,order,op,sensor,trust}=ctx;
+  const {review,report,signed,sense,issue}=signedFlow(ctx);
+  for(const patch of [{maximum:16},{calls:0},{ledger:'x'},{floor:1},{reviewed:false},{price:18}])
+    assert.throws(()=>authorize(op.privateKey,order,{...review,...patch}));
+  assert.throws(()=>authorize(op.privateKey,{...order,ip:'8.8.8.8'},review));
+  for(const patch of [{complete:false},{healthy:false},{observed:a.clock()-5000},{state:'unknown'},
+    {order:'other'},{pages:0},{offline:['a']},{serial:0}])assert.throws(()=>sense(patch));
+  assert.throws(()=>observe(op.privateKey,trust.operator,signed,report,a.clock()));
+  issue({},true);
+  const h=a.open(),g=h.options.managed;
+  assert.equal(g.grant('a','memory'),undefined);
+  const response=await h.options.transport(a.url,a.request);
+  assert.equal(response.status,200);await response.text();
+  assert.equal(a.requests[0].headers.cookie,undefined);
+  assert.equal(g.db.prepare("SELECT charged FROM managed_calls WHERE task='foreground'").get().charged,17);
+  await assert.rejects(h.options.transport(a.url,a.request),/Budget exhausted/);
+  h.stop();h.close();
+  assert.throws(a.open,/Unconfirmed budget seal/);
+  a.advance(1);
+  const seal=JSON.parse(readFileSync(a.seal));
+  const renewal={...order,seal};
+  assert.throws(()=>authorize(op.privateKey,renewal,review));
+  const next=authorize(op.privateKey,renewal,{...review,digest:hash(renewal),floor:1,ledger:seal.evidence.ledger});
+  const off=observe(sensor.privateKey,trust.operator,next,{...report,order:hash(renewal),
+    pages:0,state:'offline',offline:['a'],revision:2,serial:2,observed:a.clock()},a.clock());
+  publish(trust,next,off,false,a.clock());
+  const reboot=a.open(),gate=reboot.options.managed;
+  assert.ok(gate.grant('a','memory'));
+  assert.throws(()=>a.repo.transaction(()=>gate.ticket('a','memory','more',a.snapshot,512).reserve(100)),/Budget exhausted/);
+  assert.equal(a.requests.length,1);
+  reboot.stop();reboot.close();
+});
+test('R4 online loss during handshake retains charge without sending HTTP',async t=>{
+  const ctx=await setup(t),{a}=ctx,{issue}=signedFlow(ctx);
+  issue({},true);
+  const h=a.open();
+  a.server.once('connection',()=>{
+    a.advance(1);
+    issue({serial:2,revision:2,observed:a.clock(),pages:0,state:'offline',offline:[]});
+  });
+  await assert.rejects(h.options.transport(a.url,a.request));
+  assert.equal(a.requests.length,0);
+  assert.equal(h.options.managed.db.prepare("SELECT charged FROM managed_calls WHERE state='unknown'").get().charged,17);
+  h.stop();h.close();
+});
+test('R4 partial foreground body and cancellation keep the reservation conservative',async t=>{
+  const ctx=await setup(t),{a}=ctx,{issue}=signedFlow(ctx);
+  issue({},true);
+  const h=a.open(),g=h.options.managed;
+  const response=await h.options.transport(a.url,a.request);
+  const state=()=>g.db.prepare("SELECT state,charged FROM managed_calls").get();
+  assert.equal(state().state,'sent');
+  await response.body.cancel();
+  assert.equal(state().state,'unknown');assert.equal(state().charged,17);
+  await assert.rejects(h.options.transport(a.url,a.request));
+  assert.equal(a.requests.length,1);
+  h.stop();h.close();
+});
+
+import {parseOpenAIStream as readEvents} from '../server/dist/b1/openai-stream.js';
+import {authorizedBodies} from '../server/dist/upstream.js';
+for(const mode of ['success','incomplete','revoke','buffered','cancel']){
+  test('foreground SSE waits for EOF and checks authorization: '+mode,async t=>{
+    const ctx=await setup(t),{a,order}=ctx;
+    order.policy.money=34;
+    const {issue}=signedFlow(ctx);
+    issue({},true);
+    const h=a.open(),g=h.options.managed;
+    let end,received=0;
+    a.server.removeAllListeners('request');
+    a.server.on('request',(req,res)=>{
+      received++;
+      req.resume();
+      res.setHeader('content-type','text/event-stream');
+      res.write('data: {"choices":[{"delta":{"content":"yes"}}]}\n\n'+(mode==='incomplete'?'':'data: [DONE]\n\n'));
+      end=()=>res.end();
+      if(received>1)end();
+    });
+    const send=()=>h.options.transport(a.url,{...a.request,body:Buffer.from(JSON.stringify({model:a.snapshot.model,stream:true}))});
+    const row=()=>g.db.prepare('SELECT state,charged,blocked FROM managed_calls,managed_guard ORDER BY managed_calls.rowid').get();
+    const revoke=()=>{
+      a.advance(1);
+      issue({serial:2,revision:2,observed:a.clock(),pages:0,state:'offline',offline:[]});
+    };
+    try{
+      const response=await send();
+      const events=readEvents(response,a.request.signal);
+      assert.deepEqual((await events.next()).value,{delta:'yes'});
+      if(mode==='buffered')revoke();
+      if(mode==='cancel'){
+        await events.return();
+        end();
+      }else{
+        const terminal=events.next();
+        const checked=mode==='success'?terminal:assert.rejects(terminal);
+        if(mode!=='buffered'){
+          await new Promise(r=>setTimeout(r,25));
+          assert.equal(row().state,'sent');
+          await assert.rejects(send());
+          assert.equal(received,1);
+        }
+        if(mode==='revoke')revoke();
+        end();
+        const result=await checked;
+        if(mode==='success'){
+          assert.deepEqual(result.value,{done:true});
+          assert.equal(row().state,'settled');
+          assert.equal(row().blocked,-1);
+          const next=await send();
+          const delivered=[];
+          for await(const event of readEvents(next,a.request.signal))delivered.push(event);
+          assert.deepEqual(delivered,[{delta:'yes'},{done:true}]);
+          await assert.rejects(send(),/Budget exhausted/);
+          assert.equal(received,2);
+          assert.equal(g.db.prepare("SELECT sum(charged) total FROM managed_calls WHERE state='settled'").get().total,34);
+          revoke();
+          assert.throws(authorizedBodies.get(response).check,/revoked/);
+          return;
+        }
+      }
+      assert.equal(row().state,'unknown');assert.equal(row().charged,17);
+      assert.equal(row().blocked,a.snapshot.revision);
+      await assert.rejects(send());assert.equal(received,1);
+    }finally{end?.();h.stop();h.close()}
+  });
+}

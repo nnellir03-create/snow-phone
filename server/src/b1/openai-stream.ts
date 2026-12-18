@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {fail, ServiceError} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
-import {abortable} from '../upstream.ts';
+import {abortable,authorizedBodies} from '../upstream.ts';
 
 export type StreamEvent = {delta: string} | {usage: Usage} | {done: true} | {toolFragments: unknown} | {finish: string};
 
@@ -19,6 +19,7 @@ export function usage(data: unknown): Usage | undefined {
 
 export async function* parseOpenAIStream(response: Response, signal: AbortSignal): AsyncGenerator<StreamEvent> {
   if (!response.body) return fail(502, 'invalid_provider_stream');
+  const guard=authorizedBodies.get(response);
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', {fatal: true});
   let buffer = '';
@@ -39,17 +40,32 @@ export async function* parseOpenAIStream(response: Response, signal: AbortSignal
         if (line || !data.length) continue;
         const payload = data.join('\n');
         data = [];
-        if (payload === '[DONE]') { yield {done: true}; return; }
+        if (payload === '[DONE]') {
+          if(guard){
+            guard.protocolDone();
+            // A terminal SSE frame is not HTTP EOF. Hold the reservation while
+            // draining, under the original abort signal and byte limit.
+            for(;;){
+              const tail=await abortable(reader.read(),signal);
+              guard.check();
+              if(tail.done)break;
+              bytes+=tail.value.byteLength;
+              if(bytes>1024*1024)return fail(502,'provider_output_too_large');
+            }
+          }
+          signal.throwIfAborted();
+          yield {done: true};return;
+        }
         const event = JSON.parse(payload);
         if (!event || typeof event !== 'object' || event.error) return fail(502, 'invalid_provider_stream');
         if (event.choices?.[0]?.finish_reason === 'length') return fail(502, 'provider_output_truncated');
         const choice = event.choices?.[0];
-        if (choice?.delta?.tool_calls !== undefined) yield {toolFragments: choice.delta.tool_calls};
-        if (choice?.finish_reason === 'tool_calls') yield {finish: choice.finish_reason};
+        if (choice?.delta?.tool_calls !== undefined) {guard?.check();yield {toolFragments: choice.delta.tool_calls};}
+        if (choice?.finish_reason === 'tool_calls') {guard?.check();yield {finish: choice.finish_reason};}
         const delta = choice?.delta?.content;
-        if (typeof delta === 'string' && delta) yield {delta};
+        if (typeof delta === 'string' && delta) {guard?.check();yield {delta};}
         const totals = usage(event.usage);
-        if (totals) yield {usage: totals};
+        if (totals) {guard?.check();yield {usage: totals};}
       }
     }
     decoder.decode();
