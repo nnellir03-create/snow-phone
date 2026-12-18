@@ -45,7 +45,7 @@ export function systemPrompt(scene: string, options: {maxReplies?: number; react
   const reactions = options.reactions
     ? ' Use a reaction only when it fits the latest user message. Choose from the supplied emoji; usually leave it empty.'
     : ' Set reaction to an empty string.';
-  const insights=' Optionally add an insights object containing only changed fields: thought (your current thought), perspective (how you see the user), and wish (a current wish). Base changes on this conversation and supplied previous values. Omit fields without meaningful changes. Use at most 240 characters per field in the reply language.';
+  const insights=' Include an insights object. Fill missing fields and update changed ones: thought (a visible in-character feeling), perspective (how you see the user), wish (a current wish). Use this conversation and prior values. Omit unchanged fields. Use the reply language and at most 240 characters per field.';
   const style=options.texting?' Use the natural, informal style of a private text conversation.':'';
   const split=options.splitBubbles?' For separate text bubbles, put each bubble in its own string in the reply array. Keep line breaks inside a single array item only when they belong in the same bubble.':'';
   const habits=' If habitStatus is present, it contains the user’s recorded check-in totals for today. Use them only when relevant. Missing fields are unknown.';

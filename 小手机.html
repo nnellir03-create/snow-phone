@@ -3565,6 +3565,7 @@ function chatInsights(){
   const entry=daily.diaries?.slice().sort((a,b)=>diaryTime(a)-diaryTime(b)).at(-1);
   return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p data-keep-language>'+esc(text)+'</p></div>').join('')+
     '<div class="insight"><b>日程</b><p data-current-char-schedule data-keep-language>'+esc(currentCharacterSchedule(r))+'</p></div>'+
+    (globalThis.SnowPhoneModelClient?.ownerBudget?'<button type="button" class="insight diary-menu" data-go="ownerBudget"><b>'+voiceAddressText('后台授权与预算','Background access & budget')+'</b></button>':'')+
     '<button type="button" class="insight diary-menu" data-mem="memory"><b>'+(systemLocale()==='en'?'Memory':'记忆中心')+'</b></button>'+
     '<button type="button" class="insight diary-menu" data-open-character-diary="'+esc(entry?.day||'')+'"><b>日记</b><p>'+esc(entry?.day||'暂无角色日记。')+'</p></button></section>';
 }
@@ -4227,10 +4228,9 @@ function ensureAppToolClientId(){
   return appToolClientId;
 }
 const appToolGranted=new Map();
-let appFeatureCapabilities;
-function readAppFeatureCapabilities(){
-  appFeatureCapabilities??=modelClient().modelSettings('/app-tools/capabilities',{
-    signal:AbortSignal.timeout(2000),autoConnect:false
+async function readAppFeatureCapabilities(interactive=false){
+  const read=()=>modelClient().modelSettings('/app-tools/capabilities',{
+    signal:AbortSignal.timeout(interactive?5000:2000),autoConnect:false
   }).then(value=>{
     if(value?.localWrite!==undefined&&(!value.localWrite||value.localWrite.role!=='synthetic-f3-write'||
       !['bubble','create','add','replace','like','follow','configure_feed','next','previous','gift',...sensitiveForum].includes(value.localWrite.action)||
@@ -4250,12 +4250,11 @@ function readAppFeatureCapabilities(){
       (value.musicListRole!==undefined&&(typeof value.musicListRole!=='string'||!value.musicListRole.trim())))
       throw Error('invalid_app_capabilities');
     return value;
-  }).catch(()=>{
-    // A restored grant does not establish the host mode. Retry only on a later request.
-    appFeatureCapabilities=undefined;
-    return {};
   });
-  return appFeatureCapabilities;
+  try{return await read()}catch{
+    if(interactive)return read().catch(()=>({}));
+    return {};
+  }
 }
 function appToolRequest(path,method,body){
   return modelClient().modelSettings('/app-tools'+path,{method,body});
@@ -4296,7 +4295,11 @@ function invalidateAppToolBinding(suspend=false){
   else if(previous)void appToolRequest('/bindings/release','POST',previous).catch(()=>{});
 }
 function appToolPermissionRows(r){
-  return appToolPermissions.map(([permission,zh,en])=>{
+  const t=voiceAddressText;
+  const master=settingToggle(t('允许发起 App 功能（全局）','Allow app tools globally'),'behavior4',state.settings.behavior4===true);
+  const help='<small data-app-master-help>'+t('先开启全局开关，再逐项授权当前角色。关闭会撤销当前会话的 App 权限，其他设备请分别核对。','Turn on the global switch, then grant tools to this character. Turning it off revokes this session’s tools. Check other devices separately.')+'</small>';
+  const budget=globalThis.SnowPhoneModelClient?.ownerBudget?'<p>'+t('关页后运行还需单独授权。','Offline tasks require separate authorization.')+' '+button(t('后台授权与预算','Background access & budget'),'ownerBudget')+'</p>':'';
+  return budget+master+help+appToolPermissions.map(([permission,zh,en])=>{
     const checked=appToolBinding?.roleRef===r.id&&appToolGranted.get(permission)>Date.now();
     return '<label class="check"><input type="checkbox" data-app-permission="'+permission+'" '+
       (checked?'checked ':'')+(state.settings.behavior4===true?'':'disabled')+'><span class="check-label">'+esc(systemLocale()==='en'?en:zh)+'</span></label>';
@@ -4583,11 +4586,15 @@ async function changeAppToolPermission(input){
   input.checked=appToolGranted.get(scope)>Date.now();
   if(appToolPending||!selectedRole||state.settings.behavior4!==true)return;
   appToolPending=true;
+  const notice=view.querySelector('[data-app-permission-status]');
+  if(notice)notice.textContent='';
+  const switches=view.querySelectorAll('[data-app-permission]');
+  for(const control of switches)control.disabled=true;
   const epoch=appToolEpoch;
   const stillCurrent=()=>epoch===appToolEpoch&&role()?.id===selectedRole&&state.settings.behavior4===true;
   try{
     if(enabled&&['music.control','wallet.gift','phone.inspect','notes.read','book.annotate','forum.use'].includes(scope)){
-      const capabilities=await readAppFeatureCapabilities();
+      const capabilities=await readAppFeatureCapabilities(true);
       const feature=['notes.read','book.annotate','forum.use'].includes(scope)?'readingForum':'localActions';
       if(!capabilities[feature])throw Error('app_feature_unavailable');
       if(!stillCurrent())return;
@@ -4624,15 +4631,21 @@ async function changeAppToolPermission(input){
     }
     input.checked=appToolGranted.get(scope)>Date.now();
   }catch(error){
-    invalidateAppToolBinding();
-    for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+    if(!stillCurrent())return;
+    if(error.message!=='app_feature_unavailable'){
+      invalidateAppToolBinding();
+      for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+    }
     const status=view.querySelector('[data-app-permission-status]');
     if(status){
-      const hint=error.message==='app_feature_unavailable'?['此功能需要更新小手机服务。','Update the phone service to use this feature.']:
+      const hint=error.message==='app_feature_unavailable'?['暂时无法确认服务支持，请重试。','Could not confirm feature support. Try again.']:
         ['授权失效，请重新选择。','Authorization expired. Select again to grant access.'];
       status.textContent=hint[systemLocale()==='en'?1:0];
     }
-  }finally{appToolPending=false;}
+  }finally{
+    appToolPending=false;
+    for(const control of switches)control.disabled=state.settings.behavior4!==true;
+  }
 }
 window.addEventListener('pagehide',()=>invalidateAppToolBinding(true));
 window.addEventListener('pageshow',event=>{if(event.persisted&&(page==='chat'||page==='profile'))void restoreAppToolBinding(roleId);});
@@ -5722,6 +5735,8 @@ function ownerBudgetPage(){
     '<p>'+t('今日后台已计入 ','Background usage today ')+b.used+t(' 次，',' calls, ')+'¥'+amount(b.spent)+'</p>'+stop+
     '<p>'+t('已登记页面数 ','Registered pages ')+Number(b.pages||0)+' <button type="button" class="soft" data-budget-refresh>'+t('刷新','Refresh')+'</button></p>'+
     (b.lost?'<p>'+t('有页面超过 90 秒未上报，后台保持暂停。请先关闭其他失联页面。','A page has not reported for over 90 seconds. Close disconnected pages before resuming.')+'</p><button type="button" class="soft" data-budget-recover>'+t('核对失联页面','Review disconnected pages')+'</button>':'')+
+    (!b.enabled?'<p>'+t('尚未生效。请选择角色，填写费率、每日限额和到期时间并确认。','Inactive. Choose roles, set the rate, daily limits and expiry, then confirm.')+'</p>':'')+
+    (state.settings.toggle0===true?'':'<p>'+t('主动唤醒已关闭，主动联系不会运行。','Proactive outreach is off.')+' '+button(t('通用设置','General settings'),'general')+'</p>')+
     '<h3>'+t('允许在关页后运行的角色','Roles allowed while offline')+'</h3>'+
     '<p>'+t('在角色主页 → 角色权限选择任务。新增权限后请在这里重新确认。主动联系与记忆整理还需开启对应的全局设置。','Choose tasks under Char permissions. Confirm new permissions here. Outreach and memory also require their global switches.')+'</p>'+
     (b.roles.map(r=>'<label class="check"><input type="checkbox" name="roles" value="'+esc(r.id)+'" '+(b.configured&&b.selected.includes(r.id)?'checked':'')+'><span>'+esc(r.name)+' · '+r.tasks.map(k=>names[k]).filter(Boolean).join(' / ')+'</span></label>').join('')||'<p>'+t('暂无已开放权限的角色','No roles with permissions yet')+'</p>')+
@@ -12878,11 +12893,30 @@ view.addEventListener('change',async e=>{
       state.settings[t.dataset.setting]=t.type==='checkbox'?t.checked:(t.type==='number'||t.type==='range')?t.valueAsNumber:t.value;
       if(['behavior4','behavior6'].includes(t.dataset.setting)&&!t.checked)cancelAvatarChanges();
       if(['behavior4','behavior7'].includes(t.dataset.setting)&&!t.checked)musicShareEpoch++;
+      let revocation;
       if(t.dataset.setting==='behavior4'&&!t.checked){
         invalidateAppToolBinding();
-        void appToolRequest('/enabled','PUT',{enabled:false}).catch(()=>{});
+        revocation=modelClient().modelSettings('/app-tools/enabled',{method:'PUT',body:{enabled:false},signal:AbortSignal.timeout(8000)}).then(()=>true,()=>false);
       }
       if(t.dataset.setting==='interfaceMotion')document.body.dataset.snowPhoneMotion=t.checked?'on':'off';
+      if(t.dataset.setting==='behavior4'){
+        t.disabled=true;
+        const controls=view.querySelectorAll('[data-app-permission]');
+        for(const control of controls)control.disabled=true;
+        const [saved,revoked]=await Promise.all([save(),revocation]);
+        if(revoked===false)alert(voiceAddressText('当前会话的服务端撤权未确认，请检查网络并重新登录核对。','Server revocation was not confirmed. Check your connection and sign in again to verify.'));
+        if(!saved){
+          state.settings.behavior4=false;
+          t.checked=false;
+          alert(voiceAddressText('全局开关未确认保存，请刷新核对。','Global setting not confirmed. Reload to check.'));
+        }
+        t.disabled=false;
+        for(const control of controls){
+          control.disabled=!saved||state.settings.behavior4!==true;
+          if(control.disabled)control.checked=false;
+        }
+        return;
+      }
       save();
       if(t.dataset.setting==='systemLanguage')render();
     }
