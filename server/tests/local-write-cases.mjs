@@ -1,3 +1,4 @@
+import {authorizedBodies} from '../dist/upstream.js';
 import {registerGeneration} from './app-tool-usage-cases.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -245,6 +246,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     await once(provider,'listening');
     t.after(()=>{provider.closeAllConnections();provider.close();});
     const host=await fixture(t,protocol,{production:true,role,permission,batches:[],
+      onResponse(response){if(!trial)authorizedBodies.set(response,{protocolDone(){},check(){if(state.modelRevoked)throw Error('Revoked');}});},
       imageFixture:!!trial,limits:trial?.limits,localWrite:{action,read,player,generation:trial?.config},
       strict:{audit:row=>audit.push(row),version:()=>state.version,confirm:async(c,signal)=>{
         confirmations.push(c);
@@ -312,7 +314,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     });
     const load=async(seed=false)=>{
       page=await ctx.newPage();
-      if(sensitive(action))await page.exposeFunction('directPermit',async value=>{
+      if(!playback(action))await page.exposeFunction('directPermit',async value=>{
         await trial?.beforePermit?.();
         const reply=await host.request(bridge+'/permit',value);
         return {ok:reply.status===200};
@@ -325,6 +327,28 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     };
     await load(true);
     return {...host,load,page,read,state,extra,audit,received,confirmations,receipts,submissions,name,permission};
+  }
+  for(const action of Object.keys(actions).filter(a=>!sensitive(a)&&!playback(a))){
+    for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+      for(const mode of ['revoked','cancel']){
+        test('integration local permit '+protocol+' '+action+' '+mode,async t=>{
+          const {state,body,request,page,read,reference,permission,received}=await setup(t,action,protocol);
+          const before=await read(),flow=events(await request('/private-chat',body));
+          assert.equal((await flow.next()).value.event,'start');
+          const next=(await flow.next()).value;
+          assert.equal(next.event,'tool_request');
+          if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+          else state.modelRevoked=true;
+          const result=await page.evaluate(data=>globalThis.writeProbe.run(...data),[next.data,reference,permission]).catch(()=>null);
+          const after=await read();
+          await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+          await flow.return();
+          assert.deepEqual(after,before);
+          assert.equal(result,null);
+          assert.equal(received.length,1);
+        });
+      }
+    }
   }
   for(const action of Object.keys(actions)){
     for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
@@ -594,7 +618,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
             ['share','publish','reply'].includes(action)?{status:'ok',id:randomUUID()}:forum(action)?{status:'ok'}:action==='bubble'?{status:'ok',title:'Reading'}:
             {status:'ok',title:action==='create'?'New playlist':'Shared',count:action==='create'?0:action==='add'?2:1};
           r.result.value=result;
-          if(sensitive(action)){
+          {
             const {result:_,...identity}=r;
             const permit={...identity,reference,digest:event.data.writeDigest,toolName:name,args};
             const ask=body=>request(bridge+'/permit',body);
@@ -627,7 +651,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
           }else if(mode==='binding'){
             await json('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'b'});
           }else if(mode==='revoke-after'){
-            if(!sensitive(action))await json('/app-tools/permissions/revoke',{reference,permission});
+            assert.equal(outbound.length,1);
           }else if(mode==='cut'){
             await flow.return();
             assert.equal(outbound.length,1);

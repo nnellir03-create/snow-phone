@@ -4528,7 +4528,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead){
       const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
       check(permission,signal);
       const guard=(...target)=>{check(permission,signal);verify?.(...target);};
-      if(verify&&(name==='give_user_simulated_money'||sensitiveForum.includes(args.action))){
+      if(verify){
         guard.permit=async()=>{
           const {connectionId,operationId,attemptId,toolCallId,permissionRevision,writeDigest:digest}=event;
           if(event.turnId!==turnId||Date.now()>=event.deadline)throw Error('tool_confirmation_stale');
@@ -10832,6 +10832,8 @@ async function leaveReadingBubble(id,turnId,args,signal,guard){
   if(!text)throw Error('invalid_tool_arguments');
   const key=bookProgressKey(book),title=appToolText(book.title,60);
   const operation='char-bubble:'+turnId;
+  // Obtain the one-shot permit before opening IndexedDB. Recheck the target inside the transaction.
+  if(guard.permit)await guard.permit();
   let outcome='unavailable',next;
   await useBookStore('readwrite',(store,tx)=>{
     const request=store.get(key);

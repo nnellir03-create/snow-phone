@@ -1,7 +1,6 @@
 import type {GenerationRun,Generated} from './app-tool-usage.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
-import {archiveAction} from './archive-write.ts';
 import {playback,prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
 import type {CalendarTrialRepository} from './app-tool-executor.ts';
 import {roleScope,type RoleRead} from './role-read.ts';
@@ -57,6 +56,7 @@ export class BrowserToolBridge {
     if(security)this.guard=new AppToolGuard(security);
   }
 
+  get requiresPermit(){return !!this.localWrite&&!playback(this.localAction);}
   get generation(){return this.localWrite?.generation;}
   get localAction(){return this.localWrite?.action;}
   get serverCalendar(){return Boolean(this.calendar);}
@@ -330,7 +330,7 @@ export class BrowserToolBridge {
   }
 
   permit(owner:Owner,body:z.infer<typeof permit>){
-    if(this.localAction!=='care'&&!sensitive(this.localAction)&&!archiveAction(this.localAction))return fail(403,'app_tool_permission_denied');
+    if(!this.requiresPermit)return fail(403,'app_tool_permission_denied');
     const {active,operation}=this.socialOperation(owner,body.connectionId,body.operationId,body.reference,body.toolName);
     if(!operation.sentToPage||!isDeepStrictEqual(operation.confirmation,body.confirmation)||!isDeepStrictEqual(operation.generated,body.generated)||operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
       body.attemptId!==active.stamp.attemptId||body.permissionRevision!==body.reference.revision||
@@ -377,7 +377,7 @@ export class BrowserToolBridge {
       return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
-    if((this.localAction==='care'||sensitive(this.localAction)||archiveAction(this.localAction))&&result.status==='success'){
+    if(this.requiresPermit&&result.status==='success'){
       if(!operation.permitted)return fail(409,'tool_result_invalid');
       operation.verify?.();
     }
@@ -409,7 +409,7 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
-  if(bridge.localAction==='care'||sensitive(bridge.localAction)||archiveAction(bridge.localAction))app.post(prefix+'/permit',{bodyLimit:8192},req=>
+  if(bridge.requiresPermit)app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
   app.post(prefix+'/results',{bodyLimit:4096},async req=>{
     await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));
