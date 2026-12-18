@@ -36,7 +36,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   managedClose?:()=>void;
   managed?:ManagedBudget|false;
   proxy?:NonNullable<ReturnType<typeof import('./private-proxy.ts').privateProxy>>;
@@ -50,6 +50,7 @@ export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServe
   syntheticSocial?:boolean;
   agentLimits?:import('./agent-resources.ts').AgentLimits;
   syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticTask?:import('./agent-task.ts').TaskPilot;
   syntheticLocalWrite?:LocalWrite;
   syntheticServerCalendar?:boolean;
   syntheticRoleRead?:import('./role-read.ts').RoleRead;
@@ -70,6 +71,12 @@ export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServe
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticTask!==undefined&&(!syntheticTask||!syntheticToolSecurity||syntheticTask.kind!=='garden'||
+    typeof syntheticTask.accept!=='function'||typeof syntheticTask.report!=='function'||typeof syntheticTask.stream!=='boolean'||
+    syntheticLocalWrite||syntheticRoleRead||syntheticNoteRead||syntheticServerCalendar||syntheticPhoneRead||syntheticForumRead||
+    syntheticCalendarPilot||syntheticMusicListPilot||syntheticSchedulePilot||syntheticGardenPilot||businessProfiles||syntheticSocial||
+    syntheticCharacterLife||proxy||managed||memoryConfig))throw Error('Tasks require exclusive strict isolation');
+  const taskPilot=syntheticTask&&Object.freeze({...syntheticTask});
   if(syntheticLocalWrite!==undefined&&(!syntheticLocalWrite||!localActions.includes(syntheticLocalWrite.action)||
     playback(syntheticLocalWrite.action)!==(syntheticLocalWrite.player instanceof TrialPlayer)||syntheticSocial||
     typeof syntheticLocalWrite.read!=='function'||typeof syntheticToolSecurity?.version!=='function'||
@@ -208,7 +215,7 @@ export function createCore({syntheticRoleRead,syntheticLocalWrite,syntheticServe
     registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

@@ -82,6 +82,11 @@ export class BrowserToolBridge {
     return {connectionId:id,expiresAt};
   }
 
+  taskBinding(owner:Owner,id:string){
+    const {bindingId,revision,roleRef}=this.lookup(owner,id).ref;
+    return {binding:bindingId,revision,role:roleRef};
+  }
+
   boundRole(owner:Owner,id:string){return this.lookup(owner,id).ref.roleRef;}
   allows(owner:Owner,id:string,name:string){
     const connection=this.connections.get(id);

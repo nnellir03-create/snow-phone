@@ -23,8 +23,8 @@ export class AgentTask{
   private readonly unit:number;
   private readonly cap:number;
   private readonly start:number;
-  constructor(identity:Identity,readonly signal:AbortSignal,price:{unit:number;cap:number},totalMs=45000,private readonly now=()=>performance.now()){
-    this.start=this.now();
+  constructor(identity:Identity,readonly signal:AbortSignal,price:{unit:number;cap:number},totalMs=45000,private readonly now=()=>performance.now(),entered=now()){
+    this.start=entered;
     this.identity=Object.freeze({...identity});
     this.unit=price.unit;
     this.cap=price.cap;
@@ -105,3 +105,10 @@ export class AgentTask{
     return this.state;
   }
 }
+
+export type TaskPilot={
+  kind:'garden';stream:boolean;unit:number;cap:number;
+  accept:(text:string)=>boolean;
+  report:(summary:AgentTask['summary'])=>void;
+};
+export const gardenReads=['get_garden_status','get_garden_tasks'] as const;

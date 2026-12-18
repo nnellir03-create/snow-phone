@@ -61,7 +61,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
     repository.image.activate(repository.image.read().configs[0].id,1);
   }
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticRoleRead:options.reader,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const app=createCore({port,bootstrap,repository,syntheticTask:options.task,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticRoleRead:options.reader,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:options.calendarRepo??new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -3253,3 +3253,111 @@ test('F304F07 manual care and refresh never request note generation',async t=>{
 
 import {registerCareTests} from './garden-care-cases.mjs';
 registerCareTests({fixture,fixtureSeed,bridge,events,receipt});
+import {mock as taskReply} from './sdk-provider.mjs';
+const gardenTaskText='Check this garden and its tasks.';
+const taskConfig=(stream,report)=>({kind:'garden',stream,unit:7,cap:21,accept:text=>text===gardenTaskText,report});
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])for(const stream of [true,false]){
+  test('F305B garden page '+protocol+' '+(stream?'SSE':'JSON'),async t=>{
+    const role='synthetic-f3-garden',reports=[],seen=[],receipts=[];
+    const model=createHttpServer(async(req,res)=>{
+      let raw='';for await(const part of req)raw+=part;
+      const input=JSON.parse(raw),i=seen.push(input)-1;
+      const previous=providerResults(protocol,input);
+      const name=i===0?'get_garden_status':i===1&&previous[0]?.[1]?.data?.species==='lemon'?'get_garden_tasks':undefined;
+      res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
+      res.end(taskReply(protocol,stream,!!name,false,{name,id:'read-'+i,args:{},text}));
+    }).listen(0,'127.0.0.1');
+    await once(model,'listening');
+    t.after(()=>{model.closeAllConnections();model.close();});
+    const {address}=await fixture(t,protocol,{production:true,strict:{},role,permission:'garden.read',batches:[],
+      task:taskConfig(stream,row=>reports.push(row)),respond:(body,signal)=>fetch('http://127.0.0.1:'+model.address().port,
+        {method:'POST',body:JSON.stringify(body),signal})});
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
+    await ctx.route('**/*',route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+      if(url.pathname===root+bridge+'/results')receipts.push(route.request().postDataJSON());
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+      return route.continue();
+    });
+    const seed=JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"',JSON.stringify(role)));
+    const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    Object.assign(seed.couples[role].garden.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
+    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
+    const page=await ctx.newPage();
+    await page.clock.setFixedTime(new Date(midnight+60000));
+    await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+    await page.evaluate(async({bootstrap,role})=>{
+      await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+      globalThis.go('profile',role);
+    },{bootstrap,role});
+    const grant=page.locator('[data-app-permission="garden.read"]');
+    await grant.evaluate(el=>{el.closest('details').open=true;});
+    await grant.click();
+    await page.waitForFunction(()=>document.querySelector('[data-app-permission="garden.read"]').checked);
+    await page.evaluate(role=>globalThis.go('chat',role),role);
+    const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+    const before=await stored();
+    await page.locator('#chatForm textarea[name=message]').fill(gardenTaskText);
+    await page.locator('#chatForm button[type=submit]').click();
+    await page.waitForFunction(value=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages
+      .some(message=>message.text===value),JSON.parse(text).reply,{timeout:8500}).catch(async error=>{
+        throw Error(JSON.stringify({seen:seen.length,reports,count:receipts.length,thread:await page.locator('#thread').innerText()}),{cause:error});
+      });
+    const after=await stored();
+    assert.deepEqual(after.couples,before.couples);
+    assert.equal(after.messages.filter(m=>m.text===JSON.parse(text).reply).length,1);
+    assert.equal(seen.length,3);assert.equal(receipts.length,2);
+    assert.notEqual(receipts[0].operationId,receipts[1].operationId);
+    assert.equal(receipts[0].turnId,receipts[1].turnId);
+    assert.deepEqual(providerResults(protocol,seen[2]),receipts.map((r,i)=>['read-'+i,r.result.value]));
+    assert.ok(receipts[1].result.value.data.tasks.length);
+    assert.equal(seen[2].tools,undefined);
+    assert.doesNotMatch(JSON.stringify(seen),/careHistory|careEpoch|OTHER_ROLE|"rose"/);
+    assert.equal(reports.length,1);assert.equal(reports[0].tools,2);
+    assert.equal(reports[0].billed,21);assert.equal(reports[0].nested,0);
+  });
+}
+for(const mode of ['role','scope','intent','revoke','switch','wrong-id','third','cancel','other-tool']){
+  test('F305B guard '+mode,async t=>{
+    const status={name:'get_garden_status',args:{}},tasks={name:'get_garden_tasks',args:{}};
+    const batches=mode==='other-tool'?[[{name:'get_calendar_events',args:{}}]]:[[status],[tasks],[status]];
+    const {request,body,reference,outbound}=await fixture(t,'openai-compatible',{production:true,strict:{},batches,
+      role:mode==='role'?'other':'synthetic-f3-garden',permission:mode==='scope'?'calendar.read':'garden.read',
+      task:taskConfig(true,()=>{})});
+    if(mode!=='intent')body.input.current.text=gardenTaskText;
+    const response=await request('/private-chat',body);
+    if(mode==='role'||mode==='intent'){
+      assert.equal(response.status,403);assert.equal(outbound.length,0);return;
+    }
+    const flow=events(response);
+    assert.equal((await flow.next()).value.event,'start');
+    const first=(await flow.next()).value;
+    if(['scope','other-tool'].includes(mode)){
+      assert.equal(first.event,'error');assert.equal(outbound.length,mode==='scope'?0:1);
+    }else{
+      assert.equal(first.event,'tool_request');
+      const r=receipt(first);
+      r.result.value={status:'ok',data:{species:'lemon',health:83,care:3,careGoal:8,source:'saved_state'}};
+      if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission:'garden.read'});
+      if(mode==='switch')await request('/app-tools/bindings',{clientInstanceId:reference.clientInstanceId,roleRef:'other'});
+      if(mode==='cancel')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+      if(['wrong-id','third'].includes(mode)){
+        assert.equal((await request(bridge+'/results',{...r,toolCallId:'1:0'})).status,409);
+        assert.equal((await request(bridge+'/results',r)).status,200);
+        const second=(await flow.next()).value;
+        assert.equal(second.event,'tool_request');
+        assert.equal((await request(bridge+'/results',r)).status,409);
+        const answer=receipt(second);answer.result.value={status:'empty',data:{tasks:[]}};
+        assert.equal((await request(bridge+'/results',answer)).status,200);
+        assert.equal(outbound.length<=3,true);
+      }else assert.notEqual((await request(bridge+'/results',r)).status,200);
+      assert.equal((await flow.next()).value.event,'error');
+      assert.equal(outbound.length,['wrong-id','third'].includes(mode)?3:1);
+    }
+    await flow.return();
+  });
+}

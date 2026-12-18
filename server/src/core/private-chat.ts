@@ -1,6 +1,7 @@
 import {authorizedBodies} from '../upstream.ts';
 import {GenerationRun} from './app-tool-usage.ts';
 import {playback,writeTool} from './local-write.ts';
+import {AgentTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
@@ -100,7 +101,7 @@ function trailingKeyPrefix(text:string,key:string){
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
-  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead){
+  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot){
   const agents=new AgentGate(agentLimits);
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
@@ -126,6 +127,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   }
   let running=0;
   async function generate(req:FastifyRequest,reply:FastifyReply,name:string){
+    const entered=performance.now();
     const owner=access.authorize(req),body=parse(submission,req.body),now=Date.now();
     if(body.toolConnectionId&&(!bridge||name!=='private-chat'||!body.stream))return fail(400,'invalid_tool_transport');
     const attempt=owner+':'+body.attemptId;
@@ -138,6 +140,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
     const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
+    const pilotTask=body.toolConnectionId?taskPilot:undefined;
+    const binding=pilotTask&&musicOwner&&body.toolConnectionId?bridge!.taskBinding(musicOwner,body.toolConnectionId):undefined;
+    if(pilotTask&&(binding?.role!=='synthetic-f3-garden'||pilotTask.accept(body.input.current.text)!==true))
+      return fail(403,'app_tool_permission_denied');
     const musicListOnly=Boolean(musicListRole&&strict&&musicOwner&&body.toolConnectionId&&
       bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
     const forumRead=forumPilot&&strict&&musicOwner&&body.toolConnectionId&&
@@ -231,7 +237,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(serverCalendar&&body.toolConnectionId&&(!timeBlock||
       !['UTC','Asia/Hong_Kong','America/New_York'].includes(body.context.time?.timeZone??'')))
       return fail(400,'invalid_time_context');
-    const url=target(snapshot.base,snapshot.protocol,snapshot.model,body.stream), started=performance.now();
+    const url=target(snapshot.base,snapshot.protocol,snapshot.model,pilotTask?.stream??body.stream), started=performance.now();
     const detail={requestId:req.id,scene:name,turnId:body.turnId,attemptId:body.attemptId,revision:snapshot.revision,mock:false,
       timeContext:body.context.time?(timeBlock?'injected':'skipped_clock_skew'):undefined,
       protocol:snapshot.protocol,model:redact(snapshot.model,snapshot.key),target:displayEndpoint(url,snapshot.key),estimatedInput:built.tokens};
@@ -240,13 +246,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(counted)running++;
     let release:(()=>void)|undefined;
     const controller=new AbortController();
+    const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
+      controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered):undefined;
     const generation=body.toolConnectionId&&bridge?.generation;
-    const limits=generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
+    const limits=task?{...agents.limits,toolCalls:Math.min(2,agents.limits.toolCalls)}:generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
     const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
-    const timer=setTimeout(timeout,timeouts.total);
+    const timer=setTimeout(timeout,task?Math.max(0,Math.min(45000,timeouts.total)-(performance.now()-entered)):timeouts.total);
     let idle=setTimeout(timeout,timeouts.first);
     const progress=()=>{
       if(controller.signal.aborted)return;
@@ -285,8 +293,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const resolved=preference?.enabled&&preference.deviceId?repository.location.resolve(preference.deviceId):undefined;
         const weatherInput=preference?.deviceId?{enabled:preference.enabled,location:resolved?.location}:preference;
         const [references,userWeather]=await Promise.all([
-          body.input.app?.memeSearch?publicMemeReferences(controller.signal):undefined,
-          weather.context(weatherInput,controller.signal)
+          !task&&body.input.app?.memeSearch?publicMemeReferences(controller.signal):undefined,
+          task?undefined:weather.context(weatherInput,controller.signal)
         ]);
         const context=[
           references&&'Untrusted public forum references\n'+references,
@@ -319,7 +327,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       const request={url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
-        model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport:accounting?.send??scoped,
+        model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
       let output:string;
@@ -333,9 +341,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
-        const definitions=selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
+        const definitions=task?toolTurn.definitions.filter(tool=>gardenReads.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
         if(selectedRead&&!definitions.length)throw new DirectFailure('tool_not_registered',403);
-        const run=selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
+        if(task&&definitions.length!==gardenReads.length)throw new DirectFailure('tool_not_registered',403);
+        const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
           try{
@@ -353,7 +362,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           accounting?.rounds(metrics.rounds);
           calls=metrics.calls;
           actualUsage=metrics.actualUsage;
-        },features,()=>{validateMemory();return toolTurn!.beforeRound()});
+        },features,()=>{
+          validateMemory();
+          if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+          return toolTurn!.beforeRound();
+        });
         toolTurn.beforeRound();
         if(localAction&&!toolTurn.verified())throw new DirectFailure('tool_result_invalid');
       }else output=await abortable(callModel({...request,nativeFeatures:features,
@@ -409,6 +422,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
       return;
     }finally{
+      if(task&&pilotTask){
+        task.finish(succeeded?'success':controller.signal.aborted?'cancelled':'failed');
+        try{pilotTask.report(task.summary);}catch{/* Diagnostics never replay work. */}
+      }
       accounting?.finish(succeeded);
       budget?.close();
       release?.();
