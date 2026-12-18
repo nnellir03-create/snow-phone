@@ -131,6 +131,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const entered=performance.now();
     const owner=access.authorize(req),body=parse(submission,req.body),now=Date.now();
     if(body.toolConnectionId&&(!bridge||name!=='private-chat'||!body.stream))return fail(400,'invalid_tool_transport');
+    if(taskPilot?.kind==='calendar'&&taskPilot.recoverTurn===body.turnId&&!body.toolConnectionId)
+      return fail(403,'app_tool_permission_denied');
     const attempt=owner+':'+body.attemptId;
     for(const [id,until] of attempts)if(until<=now)attempts.delete(id);
     if(attempts.has(attempt))return fail(409,'duplicate_attempt');

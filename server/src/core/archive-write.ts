@@ -66,7 +66,10 @@ export async function checkCalendarCommit(pilot:LocalWrite,turn:string,binding:s
   event:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>['event'],signal:AbortSignal){
   const target=archiveTargets.parse(pilot.target);
   if(target.kind!=='calendar'||target.utcOffsetMinutes!==event.utcOffsetMinutes)return false;
-  const snapshot=calendar.safeParse(await pilot.read(target.role,binding,signal,turn));
+  let evidence:unknown;
+  try{evidence=await pilot.read(target.role,binding,signal,turn);}
+  catch{signal.throwIfAborted();return false;}
+  const snapshot=calendar.safeParse(evidence);
   signal.throwIfAborted();
   if(!snapshot.success)return false;
   const row=snapshot.data;

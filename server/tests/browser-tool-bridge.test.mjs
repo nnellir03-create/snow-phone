@@ -3421,11 +3421,12 @@ const taskEvent={date:'2035-01-01',time:'10:00',utcOffsetMinutes:480,title:'Tea'
 const bookingText='Check January 1, 2035. If empty, add Tea at 10:00 UTC+8.';
 const bookingMessages={saved:'Tea is on our calendar.',notSaved:'I did not add it. Shall we check another day?',unknown:'I need to check the calendar before trying again.'};
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])for(const stream of [true,false]){
-  const modes=['ok','busy','deny',...(protocol==='openai-compatible'&&stream?
+  const modes=['ok','busy','deny','missing-link','duplicate-event',...(protocol==='openai-compatible'&&stream?
     ['stale','tamper','wrong-date','changed','race','budget','bytes','revoke','forged','summary','lost','permit-only','config','new-chat','reauthorize','disconnected']:[])];
   for(const mode of modes)test('F305D calendar '+protocol+' '+stream+' '+mode,async t=>{
     const role='synthetic-f3-write',target={role,kind:'calendar',utcOffsetMinutes:480};
     const reports=[],decisions=[],http=[];
+    const lost=['lost','missing-link','duplicate-event'].includes(mode);
     let revision='v1',permits=0;
     const browser=await chromium.launch();
     t.after(()=>browser.close());
@@ -3495,7 +3496,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
       assert.equal((await request(bridge+'/results',r)).status,200);
       next=(await flow.next()).value;
     }
-    if(['ok','race','revoke','summary','lost','permit-only','config','new-chat','reauthorize','disconnected'].includes(mode)){
+    if(lost||['ok','race','revoke','summary','permit-only','config','new-chat','reauthorize','disconnected'].includes(mode)){
       assert.equal(next.event,'tool_request',JSON.stringify(next));
       assert.equal(next.data.toolName,'create_calendar_event');
       assert.equal(decisions.length,1);assert.deepEqual(decisions[0].args,taskEvent);
@@ -3525,20 +3526,20 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
       }else{
         const r=receipt(next);r.result.value=await execute();
         await assert.rejects(execute());
-        if(mode==='lost')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+        if(lost)await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
         else assert.equal((await request(bridge+'/results',r)).status,200);
       }
       next=(await flow.next()).value;
     }
     await flow.return();
-    const saved=['ok','summary','lost'].includes(mode);
+    const saved=lost||['ok','summary'].includes(mode);
     const data=await stored();
     assert.equal(data.events.filter(e=>e.id===body.turnId).length,saved?1:0);
     assert.equal(permits,saved||mode==='permit-only'?1:0);
     if(saved)assert.deepEqual(data.archiveTurns[role],[body.turnId]);
     assert.equal(http.length,mode==='wrong-date'?1:mode==='ok'||mode==='summary'?3:2);
     assert.equal(reports.length,1);
-    assert.equal(reports[0].effect,['lost','permit-only'].includes(mode)?'permitted':saved?'committed':'none');
+    assert.equal(reports[0].effect,lost||mode==='permit-only'?'permitted':saved?'committed':'none');
     assert.equal(reports[0].nested,0);
     if(mode==='disconnected')return;
     if(mode==='summary'){
@@ -3547,7 +3548,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
       assert.deepEqual(next.data.reply.bubbles,[bookingMessages.saved]);
       return;
     }
-    if(mode==='lost'||mode==='permit-only'){
+    if(lost||mode==='permit-only'){
       assert.equal(reports[0].state,'unknown');
       assert.equal(next.event,'error');
       await page.reload({waitUntil:'domcontentloaded'});
@@ -3559,13 +3560,24 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
           accept:s=>s===bookingText,version:()=>revision,messages:bookingMessages}});
       restart.body.input.current.text=bookingText;
       assert.equal((await restart.request('/private-chat',restart.body)).status,403);
+      if(mode==='missing-link'){
+        const invalid=await restart.request('/private-chat',{...restart.body,turnId:body.turnId,toolConnectionId:undefined});
+        await invalid.text();
+        assert.equal(restart.outbound.length,0);
+        assert.equal(invalid.status,403);
+      }
+      if(mode==='duplicate-event'){
+        data.events.push({...data.events[0]});
+        await page.evaluate(d=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(d)),data);
+      }
+      const verified=saved&&mode!=='duplicate-event';
       const resumed=events(await restart.request('/private-chat',{...restart.body,turnId:body.turnId,attemptId:randomUUID()}));
       assert.equal((await resumed.next()).value.event,'start');
       const terminal=(await resumed.next()).value;
       await resumed.return();
       assert.equal(terminal.event,'done');
-      assert.deepEqual(terminal.data.reply.bubbles,[saved?bookingMessages.saved:bookingMessages.unknown]);
-      assert.equal(recovery[0].state,saved?'success':'unknown');
+      assert.deepEqual(terminal.data.reply.bubbles,[verified?bookingMessages.saved:bookingMessages.unknown]);
+      assert.equal(recovery[0].state,verified?'success':'unknown');
       assert.equal(restart.outbound.length,0);
       assert.deepEqual((await stored()).events,data.events);
       assert.deepEqual((await stored()).archiveTurns,data.archiveTurns);
