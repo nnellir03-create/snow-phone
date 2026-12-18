@@ -23,7 +23,14 @@ const policy=new EndpointPolicy();
 
 function canonical(value:string,protocol:z.infer<typeof voiceProtocol>,capability:z.infer<typeof voiceKind>){
   if(protocol==='openai-compatible-stt'){
-    if(capability!=='stt'||!/^http:\/\/127\.0\.0\.1:8000\/v1(?:\/(?:audio\/transcriptions|models))?\/?$/.test(value)){
+    if(capability!=='stt')return fail(422,'invalid_request');
+    if(/^https:\/\//i.test(value)){
+      const base=policy.base(value);
+      base.pathname=base.pathname.replace(/\/(?:audio\/transcriptions|models)\/$/,'/');
+      if(base.pathname==='/')base.pathname='/v1/';
+      return base;
+    }
+    if(!/^http:\/\/127\.0\.0\.1:8000\/v1(?:\/(?:audio\/transcriptions|models))?\/?$/.test(value)){
       return fail(422,'voice_local_endpoint_forbidden');
     }
     return new URL('http://127.0.0.1:8000/v1/');
@@ -62,7 +69,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     available(form.revision);
     repository.draftKey(base.href,form.key,edit,form.protocol);
     const signal=AbortSignal.timeout(8000);
-    try{if(form.protocol==='elevenlabs-native')await abortable(validate(base,signal),signal);}
+    try{if(approveAddress||base.protocol==='https:')await abortable(validate(base,signal),signal);}
     catch(error){if(error instanceof ServiceError)throw error;return fail(422,'endpoint_dns_failed');}
     const saved=repository.save({...form,base:base.href},edit);
     return {...repository.read(),id:saved};
@@ -85,7 +92,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   }){
     if(inFlight>=4)return fail(429,'voice_busy');
     const {attempt,url,key,model,bytes,contentType}=options,now=Date.now();
-    const local=options.protocol==='openai-compatible-stt';
+    const compatible=options.protocol==='openai-compatible-stt';
     for(const [id,until] of attempts)if(until<=now)attempts.delete(id);
     if(attempt&&attempts.has(attempt))return fail(409,'duplicate_attempt');
     if(attempt&&attempts.size>=2048)return fail(429,'too_many_attempts');
@@ -105,11 +112,11 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       durationMs:Math.round(performance.now()-started),timeoutMs,calls});
     try{
       pending.signal.throwIfAborted();
-      const headers:Record<string,string>=local?(key?{Authorization:'Bearer '+key}:{}):{'xi-api-key':key};
+      const headers:Record<string,string>=compatible?(key?{Authorization:'Bearer '+key}:{}):{'xi-api-key':key};
       if(contentType&&bytes){headers['Content-Type']=contentType;headers['Content-Length']=String(bytes.length);}
       calls++;
       const init:Parameters<Transport>[1]={method:bytes?'POST':'GET',headers,body:bytes,signal:pending.signal};
-      const response=await abortable(local&&!transport?
+      const response=await abortable(compatible&&url.protocol==='http:'&&!transport?
         fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(error=>{
           pending.signal.throwIfAborted();
           throw new ServiceError(502,'voice_local_service_unavailable');
@@ -200,18 +207,18 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   });
   async function transcribe(req:FastifyRequest,reply:FastifyReply,owner:string,body:z.infer<typeof upload>,
     cfg:{base:string;key:string;model:string;protocol:z.infer<typeof voiceProtocol>;revision:number}){
-    const local=cfg.protocol==='openai-compatible-stt';
-    // The deployed server accepts the model field but always uses its single loaded model.
-    if(local&&cfg.model!=='qwen3-asr-1.7b')return fail(422,'voice_model_invalid');
+    const compatible=cfg.protocol==='openai-compatible-stt';
+    // The local Qwen server accepts the model field but always uses its single loaded model.
+    if(compatible&&cfg.base==='http://127.0.0.1:8000/v1/'&&cfg.model!=='qwen3-asr-1.7b')return fail(422,'voice_model_invalid');
     const audio=Buffer.from(body.audio,'base64');
     if(audio.length>audioLimit)return fail(413,'voice_audio_too_large');
     if(!matchesAudio(audio,body.mime))return fail(415,'voice_invalid_audio');
     const form=new FormData();
-    form.append(local?'model':'model_id',cfg.model);
-    if(body.language)form.append(local?'language':'language_code',body.language);
+    form.append(compatible?'model':'model_id',cfg.model);
+    if(body.language)form.append(compatible?'language':'language_code',body.language);
     form.append('file',new Blob([new Uint8Array(audio)],{type:body.mime}),'recording.'+audioTypes[body.mime]);
     const payload=new Response(form);
-    return request(req,reply,{url:new URL(local?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
+    return request(req,reply,{url:new URL(compatible?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
       bytes:new Uint8Array(await payload.arrayBuffer()),contentType:payload.headers.get('content-type')!,attempt:owner+':'+body.attemptId,
       consume:async(response,signal)=>{
         const {text}=z.object({text:z.string().max(30000)}).parse(JSON.parse((await readBody(response,1024*1024,signal)).toString()));

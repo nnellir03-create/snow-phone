@@ -155,8 +155,8 @@ export function createCore({chat,proxy,managedClose,managed,wake,daily,backgroun
         return reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8').send(html);
       });
     }
-    registerVoice(app,access,options.repository.voice,options.transport,options.approveAddress,voiceTimeout);
-    registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
+    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout);
+    registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
     registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,chat?.transport);
