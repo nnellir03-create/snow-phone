@@ -35,8 +35,10 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   const wanted=new Set(matches(text));
   // A topic switch wins over stale history. "Previous song" is not a reference to the prior app.
   const reference=/之前|刚才|上次|那个|这个|还有呢|继续|再看看|再查|再说|\b(?:that|it|again|same|those|there|previous one)\b/i;
-  const linked=/那个也|还有那个|以及刚才|再加上刚才|\b(?:and|plus) (?:that|the previous one)\b/i.test(text);
-  if(linked||(!wanted.size&&reference.test(text))){
+  // A separate request can refer back even when another clause names a new app.
+  const clauses=text.split(/[,，。;；!?！？]|然后|并且|顺便|以及|同时|还有(?!呢)|\b(?:and|then|plus|also)\b/i);
+  const linked=(!wanted.size&&reference.test(text))||clauses.some(clause=>reference.test(clause)&&!matches(clause).length);
+  if(linked){
     const prior=last&&domain(last);
     if(prior)wanted.add(prior);
     for(const m of input.history.slice(-4))if(m.role==='user')for(const k of matches(m.text))wanted.add(k);

@@ -3977,3 +3977,21 @@ for(const blocked of [false,true])test('F308 calendar receipt or unselected call
   assert.doesNotMatch(JSON.stringify(outbound),/playlistIndex|manage_shared_music/);
   await flow.return();
 });
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const calendar of [true,false])for(const q of ['播放下一首，再查一下刚才的','Play the next song and check that again']){
+    test('F308 linked reference '+protocol+' '+calendar+' '+q,async t=>{
+      const {request,body,outbound}=await fixture(t,protocol,{production:true,permission:'music.control',
+        extraPermission:calendar?'calendar.read':undefined,batches:[]});
+      body.input.current.text=q;
+      body.input.history=[{role:'user',text:'查一下日历'}];
+      const response=await request('/private-chat',body);
+      assert.equal(response.status,200);
+      assert.doesNotMatch(await response.text(),/event: ?error/);
+      assert.equal(outbound.length,1);
+      const wire=JSON.stringify(outbound[0]);
+      assert.match(wire,/manage_shared_music/);
+      assert.equal(wire.includes('get_calendar_events'),calendar);
+      assert.equal(wire.includes('startDate'),calendar);
+    });
+  }
+}
