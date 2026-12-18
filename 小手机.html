@@ -4693,6 +4693,7 @@ function chatJobStatus(id){
   if(job?.media)return '<small role="status">'+(job.media==='voice'?'正在生成语音…':'正在生成配图…')+'</small>';
   if(job)return '<small role="status" data-chat-pending>正在回复…</small><div data-chat-preview style="white-space:pre-wrap"></div>';
   if(!result)return '';
+  if(result.detail?.blockedTool==='with_text'&&!result.error)return '<small role="status">'+voiceAddressText('已保留文字回复，未执行工具操作。','Text reply kept. No tool action was performed.')+'</small>';
   if(result.mediaError)return '<small role="status">'+esc(result.mediaError)+'</small>';
   return '<small class="chat-reply-status" role="status">'+esc(result.error||'')+
     (result.error&&state.messages.includes(result.message)?

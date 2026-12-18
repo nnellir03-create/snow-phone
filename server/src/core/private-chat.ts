@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
-import {appToolInstruction} from '../prompts.ts';
+import {appToolInstruction, plainChatInstructionV1} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -177,7 +177,19 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
     };
     validateMemory();
-    let built=builder.build(name,scene,body.input,{input:24000,settings:body.context});
+    const plainAIS=name==='private-chat'&&!body.toolConnectionId&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
+    const build=(input:typeof body.input)=>{
+      const extra=plainAIS?estimateText(plainChatInstructionV1):0;
+      const value=builder.build(name,scene,input,{input:24000-extra,settings:body.context});
+      if(plainAIS){
+        const system=value.messages.find(m=>m.role==='system');
+        if(!system)return fail(500,'missing_system_prompt');
+        system.content+=plainChatInstructionV1;
+        value.tokens.system+=extra;
+      }
+      return value;
+    };
+    let built=build(body.input);
     const avatar=body.input.userAvatar;
     if(avatar){
       const bytes=Buffer.from(avatar,'base64');
@@ -215,7 +227,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     };
     let toolTurn:ReturnType<BrowserToolBridge['begin']>|undefined;
     let upstreamStatus:number|undefined, actualUsage:Usage|undefined, calls=0, pending='';
-    const diagnostics=()=>({...detail,upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
+    let blockedTool:'with_text'|'without_text'|undefined;
+    const diagnostics=()=>({...detail,blockedTool,upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls});
     try{
       if(reply.raw.destroyed)closed();
@@ -241,7 +254,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const totalInput=(context:typeof built)=>Object.values(context.tokens).reduce((sum,value)=>sum+value,0);
         const {musicComments,...baselineApp}=body.input.app??{};
         const baseline=built.musicIncluded&&context.some(Boolean)
-          ?builder.build(name,scene,{...body.input,app:baselineApp},{input:24000,settings:body.context})
+          ?build({...body.input,app:baselineApp})
           :built;
         const selected:string[]=[];
         let added=0;
@@ -263,7 +276,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport:scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
-      const plainAIS=name==='private-chat'&&!toolTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
       let output:string;
       if(toolTurn){
         clearTimeout(idle);
@@ -278,7 +290,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});
         toolTurn.beforeRound();
       }else output=await abortable(callModel({...request,nativeFeatures:features,
-        noTools:plainAIS,
+        noTools:plainAIS,onBlockedTool:hasText=>{blockedTool=hasText?'with_text':'without_text'},
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){
           upstreamStatus=status;
@@ -300,7 +312,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
       if(name==='private-chat'){
         let parsed;
-        try{parsed=parsePrivateReply(output,plainAIS);}
+        try{
+          const visible=parsePrivateReply(output,plainAIS);
+          parsed=blockedTool?replySchema.parse({reply:visible.reply}):visible;
+        }
         catch{return fail(502,'invalid_structured_output');}
         const rawBubbles=Array.isArray(parsed.reply)?parsed.reply:body.input.app?.splitBubbles==='enabled'&&!parsed.media?
           parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];

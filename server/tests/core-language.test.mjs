@@ -551,3 +551,32 @@ test('AIS chat accepts safe text variants and refuses broken JSON or tool payloa
   assert.equal(requests.length,12);
   assert.ok(requests.every(x=>x.response_format?.type==='json_object'&&x.tool_choice==='none'));
 });
+
+test('AIS keeps independent chat text from a mixed stream but never runs a rejected action',async t=>{
+  const sent=[];
+  const invoke=await harness(t,async(_url,request)=>{
+    const body=JSON.parse(request.body);
+    sent.push(body);
+    const content=sent.length===1?JSON.stringify({reply:'Hi.',reaction:'!',media:{kind:'voice',bubbleIndex:0},insights:{wish:'test'}}):'';
+    const frames=[{choices:[{delta:{content}}]},
+      {choices:[{delta:{tool_calls:[{index:0,type:'function',id:'fixture',function:{name:'lookup',arguments:'{"reply":"hidden-argument"}'}}]}}]},
+      {choices:[{finish_reason:'tool_calls'}]}];
+    return new Response(frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  },undefined,undefined,'openai-compatible','ais-gemini-fixture');
+  const payload={...input('hello'),stream:true};
+  payload.input.app={media:'voice'};
+  const mixed=await invoke(payload);
+  assert.match(mixed.body,/event: done/);
+  const done=JSON.parse(mixed.body.split('event: done\ndata: ')[1]);
+  assert.deepEqual(done.reply,{bubbles:['Hi.'],reaction:''});
+  assert.equal(done.blockedTool,'with_text');
+  const empty=await invoke({...input('test'),stream:true});
+  assert.match(empty.body,/unexpected_tool_call/);
+  assert.match(empty.body,/"blockedTool":"without_text"/);
+  assert.doesNotMatch(mixed.body+empty.body,/hidden-argument/);
+  assert.doesNotMatch(empty.body,/event: done/);
+  assert.equal(sent.length,2);
+  assert.match(sent[0].messages[0].content,/No tools are available for this turn/);
+  assert.equal(sent[0].tool_choice,'none');
+  assert.equal(sent[0].response_format.type,'json_object');
+});

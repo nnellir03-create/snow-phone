@@ -86,12 +86,13 @@ const strictResponse=(protocol:Protocol,value:unknown)=>{
     z.object({content:z.array(text.extend({type:z.literal('text')})).length(1),stop_reason:z.literal('end_turn').optional()});
   if(!schema.safeParse(value).success)throw new DirectFailure('invalid_upstream_reply');
 };
-export async function callModel({strictSingle,noTools,url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
+export async function callModel({strictSingle,noTools,onBlockedTool,url, model, key, stream, signal, transport, onHeaders, onProgress, parameters, messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}: {
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
   messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
   strictSingle?:boolean;
   noTools?:boolean;
+  onBlockedTool?:(hasText:boolean)=>void;
   onDispatch?:(bytes:number)=>void;
   onUsage?: (value:Usage) => void;
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
@@ -224,7 +225,14 @@ export async function callModel({strictSingle,noTools,url, model, key, stream, s
   }
   if(wireCalls.length||finish==='tool_calls'){
     if(finish!=='tool_calls'||!z.array(openAIWireCall).min(1).safeParse(Array.from(wireCalls)).success)throw new DirectFailure('invalid_upstream_reply');
-    if(!onToolTurn)throw new DirectFailure('unexpected_tool_call');
+    if(!onToolTurn){
+      if(noTools&&onBlockedTool&&!nativeFeatures?.tools?.length){
+        const hasText=Boolean(reply.trim());
+        onBlockedTool(hasText);
+        if(hasText)return redact(reply,key);
+      }
+      throw new DirectFailure('unexpected_tool_call');
+    }
     onToolTurn([{role:'assistant',content:reply||null,tool_calls:wireCalls}]);
     return redact(reply,key);
   }
