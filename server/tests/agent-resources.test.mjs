@@ -88,3 +88,21 @@ test('tool, nested and UTF-8 receipt limits are independent and cumulative',()=>
   budget.result('a');
   assert.throws(()=>budget.result(''),{code:'agent_result_limit'});
 });
+
+test('F305F sustained contention preserves priority and releases cancelled waiters',async()=>{
+  const gate=new AgentGate();
+  for(let n=0;n<100;n++){
+    const release=await gate.acquire('a',signal);
+    const abort=new AbortController();
+    const order=[];
+    const queue=(id,front,s=signal)=>gate.acquire(id,s,front).then(done=>{order.push(id);done();done();});
+    const pending=[queue('background',false),queue('a',true),queue('b',true),assert.rejects(queue('c',true,abort.signal))];
+    assert.deepEqual(gate.counts,{active:1,queued:4});
+    await assert.rejects(gate.acquire('overflow',signal),{code:'agent_queue_full'});
+    abort.abort();
+    release();
+    await Promise.all(pending);
+    assert.deepEqual(order,['a','b','background']);
+    assert.deepEqual(gate.counts,idle);
+  }
+});

@@ -3589,3 +3589,130 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
     }else assert.equal(next.event,'error');
   });
 }
+
+if(process.env.SNOW_F305_BENCH){
+  const protocol='openai-compatible',stream=true;
+  const {AgentGate}=await import('../dist/core/agent-resources.js');
+  for(const mode of process.env.SNOW_F305_BENCH.split(','))for(let i=0;i<10;i++)test('F305F bench '+mode+i,async t=>{
+    let peak=0,gate;
+    const acquire=AgentGate.prototype.acquire;
+    t.mock.method(AgentGate.prototype,'acquire',function(...args){
+      gate=this;
+      const pending=acquire.apply(this,args);
+      peak=Math.max(peak,this.counts.queued);
+      return pending;
+    });
+    const role='synthetic-f3-garden',reports=[],seen=[],receipts=[];
+    const model=createHttpServer(async(req,res)=>{
+      let raw='';for await(const part of req)raw+=part;
+      const input=JSON.parse(raw),i=seen.push(input)-1;
+      const previous=providerResults(protocol,input);
+      const name=mode==='chat'?undefined:i===0?'get_garden_status':mode==='dual'&&i===1&&previous[0]?.[1]?.data?.species==='lemon'?'get_garden_tasks':undefined;
+      res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
+      res.end(taskReply(protocol,stream,!!name,false,{name,id:'read-'+i,args:{},text}));
+    }).listen(0,'127.0.0.1');
+    await once(model,'listening');
+    t.after(()=>{model.closeAllConnections();model.close();});
+    const {address}=await fixture(t,protocol,{production:true,strict:{},role,permission:'garden.read',batches:[],
+      garden:mode==='single'?'get_garden_status':undefined,task:mode==='dual'?taskConfig(stream,row=>reports.push(row)):undefined,respond:(body,signal)=>fetch('http://127.0.0.1:'+model.address().port,
+        {method:'POST',body:JSON.stringify(body),signal})});
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
+    await ctx.route('**/*',route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+      if(url.pathname===root+bridge+'/results')receipts.push(route.request().postDataJSON());
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+      return route.continue();
+    });
+    const seed=JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"',JSON.stringify(role)));
+    const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    Object.assign(seed.couples[role].garden.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
+    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
+    const page=await ctx.newPage();
+    await page.clock.setFixedTime(new Date(midnight+60000));
+    await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+    await page.evaluate(async({bootstrap,role})=>{
+      await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+      globalThis.go('profile',role);
+    },{bootstrap,role});
+    if(mode!=='chat'){
+    const grant=page.locator('[data-app-permission="garden.read"]');
+    await grant.evaluate(el=>{el.closest('details').open=true;});
+    await grant.click();
+    await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission="garden.read"]').checked);
+    }
+    await page.evaluate(role=>globalThis.go('chat',role),role);
+    const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+    const before=await stored();
+    await page.locator('#chatForm textarea[name=message]').fill(gardenTaskText);
+    await page.evaluate(reply=>{
+      const w=globalThis,doc=w.document,fetch=w.fetch;
+      w.fetch=async(...a)=>{
+        const r=await fetch(...a);
+        if(r.url.includes('/private-chat')&&r.body){
+          w.api=performance.now()-w.started;
+          const reader=r.clone().body.getReader();
+          void reader.read().then(()=>{w.first=performance.now()-w.started;return reader.cancel();});
+        }
+        return r;
+      };
+      doc.querySelector('#chatForm').addEventListener('submit',()=>{
+        w.started=performance.now();
+        const check=()=>{
+          if(doc.querySelector('#thread')?.innerText.includes(reply))w.visible=performance.now()-w.started;
+          else w.requestAnimationFrame(check);
+        };
+        w.requestAnimationFrame(check);
+      },true);
+    },JSON.parse(text).reply);
+    const cpu=process.cpuUsage(),mem=process.memoryUsage(),handles=process.getActiveResourcesInfo().length;
+    await page.locator('#chatForm button[type=submit]').click();
+    await page.waitForFunction(value=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages
+      .some(message=>message.text===value),JSON.parse(text).reply,{timeout:8500}).catch(async error=>{
+        throw Error(JSON.stringify({seen:seen.length,reports,count:receipts.length,thread:await page.locator('#thread').innerText()}),{cause:error});
+      });
+    const after=await stored();
+    assert.deepEqual(after.couples,before.couples);
+    assert.equal(after.messages.filter(m=>m.text===JSON.parse(text).reply).length,1);
+
+    await page.waitForFunction(()=>globalThis.visible>0&&globalThis.first>0,null,{timeout:3000});
+    const timing=await page.evaluate(()=>({api:globalThis.api,first:globalThis.first,visible:globalThis.visible,total:performance.now()-globalThis.started}));
+    const delta=process.cpuUsage(cpu),end=process.memoryUsage();
+    const calls=['chat','single','dual'].indexOf(mode);
+    assert.equal(seen.length,calls+1);
+    assert.equal(receipts.length,calls);
+    if(gate)assert.deepEqual(gate.counts,{active:0,queued:0});
+    if(mode==='dual'){assert.equal(reports[0].nested,0);assert.equal(reports[0].billed,21);}
+    t.diagnostic('METRIC '+JSON.stringify({mode,...timing,peak,cpu:(delta.user+delta.system)/1000,
+      rss:end.rss-mem.rss,heap:end.heapUsed-mem.heapUsed,handles:process.getActiveResourcesInfo().length-handles,
+      bytes:seen.reduce((n,r)=>n+(r.tools?Buffer.byteLength(JSON.stringify(r.tools)):0),0),http:seen.length,tools:receipts.length}));
+  });
+}
+
+test('F305F ordinary chat completes while a garden receipt is pending',async t=>{
+  const reports=[];
+  const {request,body,outbound}=await fixture(t,'openai-compatible',{production:true,strict:{},
+    role:'synthetic-f3-garden',permission:'garden.read',task:taskConfig(true,row=>reports.push(row)),
+    batches:[[{name:'get_garden_status',args:{}}]]});
+  const chat={...body,turnId:randomUUID(),attemptId:randomUUID(),toolConnectionId:undefined};
+  const flow=events(await request('/private-chat',{...body,input:{...body.input,current:{...body.input.current,text:gardenTaskText}}}));
+  assert.equal((await flow.next()).value.event,'start');
+  assert.equal((await flow.next()).value.event,'tool_request');
+  const ordinary=events(await request('/private-chat',chat));
+  assert.equal((await ordinary.next()).value.event,'start');
+  let event;
+  do{event=(await ordinary.next()).value.event;}while(event==='delta');
+  assert.equal(event,'done');
+  await ordinary.return();
+  assert.equal(reports.length,0);
+  assert.equal(outbound.length,2);
+  assert.equal(outbound[1].tools,undefined);
+  await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+  assert.equal((await flow.next()).value.event,'error');
+  await flow.return();
+  assert.equal(reports.length,1);
+  assert.equal(outbound.length,2);
+});
