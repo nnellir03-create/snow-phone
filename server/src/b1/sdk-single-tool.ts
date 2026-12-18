@@ -26,13 +26,16 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
   const ids=new Set<string>();
   let pending:{call:ToolCall;assistant:Continuation['assistant']}|undefined;
   let failed=false;
-  const check=()=>{
+  const authorize=()=>{
     signal.throwIfAborted();
     task?.check();
-    if(failed)throw new DirectFailure('invalid_tool_results');
     const current=beforeRound?.()??names;
-    if(!task&&!current.includes(names[0]))throw new DirectFailure('tool_not_registered');
-    return names.filter(name=>current.includes(name));
+    if(names.some(name=>!current.includes(name)))throw new DirectFailure('tool_not_registered');
+    return names;
+  };
+  const check=()=>{
+    if(failed)throw new DirectFailure('invalid_tool_results');
+    return authorize();
   };
   const model:LanguageModelV4={
     specificationVersion:'v4',provider:'snow-local',modelId:request.model,supportedUrls:{},
@@ -53,7 +56,7 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
       try{
         reply=await abortable(callModel({...snapshot,onHeaders(){if(charge)charge.received=true;},onProgress(){},
           nativeFeatures:{...native,includeStreamUsage:true,history,tools:active.length?wire:undefined},
-          onDispatch(){if(charge)task!.dispatch(charge);rounds.push(round);},
+          onDispatch(){check();if(charge)task!.dispatch(charge);rounds.push(round);},
           onUsage(value){round.usage={...round.usage,...value};if(charge)task!.observe(charge,value);},
           onToolTurn(parts){assistant=parts;}
         }),signal);
@@ -91,6 +94,7 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
           const results=await abortable(resolve([structuredClone(call)],signal),signal);
           if(results.length!==1||results[0].callId!==call.callId)throw new DirectFailure('invalid_tool_results');
           const value=structuredClone(results[0].value);
+          authorize();
           task?.receipt();
           history.push({assistant,results:[{id:call.id,name,value}]});
           pending=undefined;

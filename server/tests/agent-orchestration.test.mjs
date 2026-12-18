@@ -43,22 +43,24 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
     await once(server,'listening');
     t.after(()=>{server.closeAllConnections();server.close();});
     for(const [kind,count,tools,success] of [['plain',1,0,true],['one',2,1,true],['two',3,2,true],['missing',3,2,true],
-      ['double',1,0],['bad',1,0],['cut',1,0],['third',3,2],['repeat',2,1],['id',2,1],['denied',0,0],
+      ['double',1,0],['bad',1,0],['cut',1,0],['third',3,2],['repeat',2,1],['id',2,1],['revoked',1,1],['before-send',1,1],['denied',0,0],
       ['funds',1,0],['wrong',1,1],['throw',1,1]]){
       mode=kind;requests=[];
       const controller=new AbortController(),signal=controller.signal;
       const task=new AgentTask(identity,signal,{unit:7,cap:mode==='denied'?1:mode==='funds'?7:21});
       const budget=new AgentBudget(new AgentGate().limits,controller);
-      const calls=[];let metrics;
+      const calls=[];let metrics,revoked=false;
+      const reserve=budget.model.bind(budget);
+      budget.model=(...args)=>{reserve(...args);if(kind==='before-send'&&calls.length)revoked=true;};
       try{
         const result=taskRunner(task)({protocol,stream,url:target('https://mock.example/',protocol,'test',stream),
           model:'test',key:'synthetic',parameters:{},messages:[{role:'user',content:'Read the garden.'}],
           agentBudget:budget,signal,transport:(_,options)=>fetch('http://127.0.0.1:'+server.address().port,options)},definitions,
         async ([call])=>{
-          calls.push(call.name);budget.batch([call]);
+          calls.push(call.name);if(kind==='revoked')revoked=true;budget.batch([call]);
           if(mode==='throw')throw Error('Stop');
           return [{callId:mode==='wrong'?'bad':call.callId,value:{status:'ok',marker:'verified-'+calls.length}}];
-        },v=>metrics=v,{},()=>names);
+        },v=>metrics=v,{},()=>revoked?[names[1]]:names);
         if(success)assert.equal(await result,'Complete');else await assert.rejects(result,kind);
         assert.equal(requests.length,count,kind);assert.equal(metrics.calls,count,kind);
         assert.equal(task.summary.dispatches,count);assert.equal(task.summary.reserved,count*7);
