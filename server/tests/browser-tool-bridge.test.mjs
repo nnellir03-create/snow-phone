@@ -981,7 +981,9 @@ test('six app switches recover after a failed capability check without losing ea
       return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript; charset=utf-8'});
     return route.continue();
   });
-  await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  await ctx.addInitScript(seed=>{
+    if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
+  },{...fixtureSeed,settings:{}});
   const page=await ctx.newPage();page.setDefaultTimeout(5000);
   await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
   await page.evaluate(token=>globalThis.SnowPhoneModelClient.connectCore(token),bootstrap);
@@ -992,6 +994,12 @@ test('six app switches recover after a failed capability check without losing ea
   await open();
   const controls=page.locator('[data-app-permission]');
   const toggle=async i=>{await controls.nth(i).tap();await page.waitForFunction(i=>globalThis.document.querySelectorAll('[data-app-permission]')[i].checked,i)};
+  assert.equal(await controls.nth(3).isDisabled(),true);
+  const master=page.locator('[data-setting="behavior4"]');
+  assert.equal(await master.count(),1);
+  await master.tap();
+  await page.waitForFunction(()=>!globalThis.document.querySelector('[data-app-permission]').disabled);
+  assert.equal(await page.locator('[data-app-permission]:checked').count(),0);
   await toggle(0);
   await controls.nth(3).tap();
   await page.waitForFunction(()=>globalThis.document.querySelector('[data-app-permission-status]').textContent);
@@ -1000,5 +1008,17 @@ test('six app switches recover after a failed capability check without losing ea
   assert.ok(checks>=2);
   await page.reload();await open();
   await page.waitForFunction(()=>globalThis.document.querySelectorAll('[data-app-permission]:checked').length===7);
+  await page.route('**/app-tools/enabled',r=>r.abort());
+  await page.evaluate(()=>{globalThis.alert=text=>{globalThis.notice=text}});
+  await master.tap();
+  await page.waitForFunction(()=>!globalThis.document.querySelector('[data-setting="behavior4"]').disabled);
+  assert.match(await page.evaluate(()=>globalThis.notice||''),/撤权|revocation/i);
+  await page.reload();await open();
+  assert.equal(await master.isChecked(),false);
+  assert.equal(await controls.first().isDisabled(),true);
   assert.equal(outbound.length,0);
+});
+test('private chat requests initial visible character insights in the same reply',async()=>{
+  const {systemPrompt}=await import('../dist/prompts.js');
+  assert.match(systemPrompt('private-chat',{}),/Include an insights object.*missing.*thought.*perspective.*wish/i);
 });
