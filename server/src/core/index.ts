@@ -80,7 +80,7 @@ try{
     throw Error('Unsafe approval mode');
   const mode=process.env.SP_FOREGROUND;
   if(mode!==undefined&&(mode!=='chat-v1'||!authority||!proxy||process.env.SP_SCOPE!=='prod'||
-    production||test||proof||synthetic||tailnet||addressMode!==undefined||process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0'))
+    (production&&process.env.SP_PAGE_ACTIVITY!=='unix')||test||proof||synthetic||tailnet||addressMode!==undefined||process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0'))
     throw Error('Incompatible foreground configuration');
   const app=createCore({chat:mode?foreground():undefined,approveAddress:addressMode?addressApproval():undefined,proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
     managed:test?undefined:false,...test?.options,...host?.options,managedClose:host?.close});

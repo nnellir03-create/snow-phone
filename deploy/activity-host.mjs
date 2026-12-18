@@ -13,7 +13,7 @@ export function listener(event){
  });
 }
 // Use only for a new epoch after a separately authorized, drained stop.
-// The sensor cannot authorize any offline roles, regardless of the order.
+// Offline roles require an explicit signed list and a complete page observation.
 export function monitor(trust,signed,key,serial){
  const o=signed.body;
  const foregroundOnly=o.foreground===true&&o.policy.tasks.length===0&&Object.keys(o.policy.roles).length===0;

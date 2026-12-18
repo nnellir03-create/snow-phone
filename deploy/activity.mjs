@@ -67,8 +67,11 @@ export function pages(revision,serial,authority,foregroundOnly=false){
 export function activity(source,key,operator,order,now=Date.now()){
  const report=source.sample(now);
  if(!report)return;
- // Foreground-only rollout. No role grants inferred from configuration.
- return observe(key,operator,order,{...report,order:hash(order.body),offline:[]},now);
+ // A closed page alone cannot authorize a role. Require an explicit operator-signed list.
+ const o=order.body;
+ const offline=report.pages===0&&o.foreground===false&&o.policy.enabled===true
+   ?o.offlineRoles??[]:[];
+ return observe(key,operator,order,{...report,order:hash(o),offline},now);
 }
 // Only call offline after writers and publishers have drained. A newly
 // calculated manifest cannot authorize restore without a separate trusted pin.

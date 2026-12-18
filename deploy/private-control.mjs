@@ -102,7 +102,8 @@ export function publish(trust,order,activity,first=false,now=Date.now()){
   if(a.order!==hash(o)||!positive(revision)||!positive(serial)||!positive(observed)||!positive(until)||
      observed>now||until<=now||until-observed>6000||!Number.isSafeInteger(pages)||pages<0||
      a.state!==(pages?'online':'offline')||!Array.isArray(offline)||pages&&offline.length||
-     offline.some(r=>typeof r!=='string'||!Object.hasOwn(policy.roles,r)))reject();
+     offline.some(r=>typeof r!=='string'||!Object.hasOwn(policy.roles,r))||
+     offline.some(r=>!Array.isArray(o.offlineRoles)||!o.offlineRoles.includes(r)))reject();
   const lock=join(journal,'publishing');
   const fd=openSync(lock,'wx',0o600);
   closeSync(fd);

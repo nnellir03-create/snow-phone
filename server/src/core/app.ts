@@ -61,7 +61,10 @@ export function createCore({chat,proxy,managedClose,managed,wake,daily,backgroun
   if(memoryConfig&&authority&&!options.transport&&authority.repo.conversations.hasImportedHistory()){
     options.transport=async()=>{throw Error('memory_external_access_disabled')};
   }
-  if(chat&&(!proxy||!authority||options.transport||managed||daily||wake||backgroundDispatch||
+  const split=chat&&managed&&process.env.SP_BACKGROUND==='private-v1'&&process.env.SP_PAGE_ACTIVITY==='unix'&&
+    process.env.SP_FOREGROUND==='chat-v1'&&process.env.SP_SCOPE==='prod'&&managedClose&&memoryConfig&&
+    daily?.managed===managed&&wake?.managed===managed&&backgroundDispatch&&options.transport&&options.transport!==chat.transport;
+  if(chat&&(!proxy||!authority||(!split&&(options.transport||managed||daily||wake||backgroundDispatch))||
     authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
   const qwen=process.env.SP_QWEN_LINK;
   if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');

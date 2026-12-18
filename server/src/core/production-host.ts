@@ -97,6 +97,9 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
     return value;
   };
   let initial=approval();
+  // A split deployment must never charge interactive traffic to the offline ledger.
+  if(process.env.SP_FOREGROUND!==undefined&&(initial.foreground!==false||process.env.SP_PAGE_ACTIVITY!=='unix'))
+    throw Error('Separate offline authorization required');
   const record=read(seal,0o600);
   // Every clean shutdown consumes the latest observed revision, including
   // apparently valid ones. A fresh pulse alone cannot renew a consumed grant.

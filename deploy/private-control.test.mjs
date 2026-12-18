@@ -23,7 +23,7 @@ async function setup(t){
   const seal=JSON.parse(readFileSync(a.seal));
   unlinkSync(a.seal);unlinkSync(a.approval);
   const {id,policy,configId,desktop}=a.grant;
-  const order={id,policy,configId,desktop,seal,ip:'1.1.1.1',origin:'https://provider.example',limit:17};
+  const order={id,policy,configId,desktop,seal,offlineRoles:['a'],ip:'1.1.1.1',origin:'https://provider.example',limit:17};
   const send=(override={},o=order,key=sensor,first=true)=>{
     const body={order:hash(o),revision:1,serial:1,observed:a.clock(),until:a.clock()+5000,
       state:'offline',pages:0,offline:['a'],...override};
@@ -567,3 +567,15 @@ test('a prior page call leaves no budget for the follow-up and returns a typed e
  }finally{h.stop();h.close()}
 });
 
+test('offline signatures and publication require the explicit operator list',async t=>{
+ const {a,order,op,sensor,trust,send}=await setup(t);
+ const attempt=o=>observe(sensor.privateKey,trust.operator,packet(op,o),{order:hash(o),healthy:true,complete:true,
+   observed:a.clock(),pages:0,state:'offline',serial:1,revision:1,offline:['a']},a.clock());
+ for(const offlineRoles of [undefined,[],['other']]){
+  const o={...order,foreground:false,offlineRoles};
+  assert.throws(()=>attempt(o));assert.throws(()=>send({},o));
+ }
+ const valid={...order,foreground:false,offlineRoles:['a']};
+ assert.deepEqual(attempt(valid).body.offline,['a']);
+ send({},valid);
+});
