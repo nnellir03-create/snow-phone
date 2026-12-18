@@ -97,6 +97,9 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
     return value;
   };
   let initial=approval();
+  // A split deployment must never charge interactive traffic to the offline ledger.
+  if(process.env.SP_FOREGROUND!==undefined&&(initial.foreground!==false||process.env.SP_PAGE_ACTIVITY!=='unix'))
+    throw Error('Separate offline authorization required');
   const record=read(seal,0o600);
   // Every clean shutdown consumes the latest observed revision, including
   // apparently valid ones. A fresh pulse alone cannot renew a consumed grant.
@@ -156,8 +159,16 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   };
   const gate:ManagedBudget=new ManagedBudget(authority.repo,models,now,()=>room(root,authority.generation),
     ()=>{if(!active())throw Error('Approval expired')},
-    (role,_task,p)=>active()&&now()<latest.until&&latest.pages===0&&latest.revision>floor&&
-      latest.offline.includes(role)&&same(initial.policy,p)&&String(latest.revision));
+    (role,task,p)=>{
+      if(!active()||now()>=latest.until||latest.pages!==0||latest.revision<=floor||
+         !latest.offline.includes(role)||!same(initial.policy,p))return false;
+      const row=authority.repo.get('char',role);
+      if(!row)return false;
+      // Match the stable role switches. Changing a profile invalidates outstanding tickets.
+      const flag={habit:0,event:0,idle:0,schedule:11,diary:12,memory:13}[task];
+      const permissions=JSON.parse(row.payload).permissions;
+      return permissions?.[flag]===true&&latest.revision+'-'+row.revision;
+    });
   const pending=()=>gate.db.prepare("SELECT 1 FROM managed_calls WHERE state='sent'").get();
   if(!active()||now()>=latest.until||!same(record.evidence,evidence(gate))||pending())
     throw Error('Offline reconciliation required');

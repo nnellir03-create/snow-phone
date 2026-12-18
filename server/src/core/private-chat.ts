@@ -28,6 +28,7 @@ function legacyAnniversary(value:unknown,field:'title'|'text'){
   return (row.time===''||row.time===undefined)&&row[field]==='纪念日';
 }
 
+const appScenes=new Set(['chat-image-scene','delivery-shops','shopping-recommendation','forum-generate','forum-reply']);
 const identity={turnId, attemptId:turnId};
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'] as const;
 const timePreference=z.strictObject({
@@ -102,7 +103,7 @@ function trailingKeyPrefix(text:string,key:string){
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:MemoryService,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
-  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits)){
+  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport){
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
   const weather=new WeatherService(search);
@@ -221,9 +222,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(pilotTask&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
       for(const check of grants)check();
     };
-    const scoped:Transport|undefined=transport&& (async(url,request)=>{
+    const foreground=req.routeOptions.url===prefix||appScenes.has(name);
+    const provider=foreground&&chat?chat:transport;
+    const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
-      const response=await transport(url,request);
+      const response=await provider(url,request);
       const grant=authorizedBodies.get(response);
       if(grant)grants.add(grant.check);
       return response;

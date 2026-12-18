@@ -38,8 +38,10 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
-  managedClose?:()=>void;
+export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  chat?:ReturnType<typeof import('./foreground.ts').foreground>;
+  ownerRegister?:Awaited<ReturnType<typeof import('./owner-host.ts').ownerHost>>['options']['ownerRegister'];
+  managedClose?:()=>void|Promise<void>;
   managed?:ManagedBudget|false;
   proxy?:NonNullable<ReturnType<typeof import('./private-proxy.ts').privateProxy>>;
   wake?:WakeOptions;
@@ -140,10 +142,17 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
   if(memoryConfig&&authority&&!options.transport&&authority.repo.conversations.hasImportedHistory()){
     options.transport=async()=>{throw Error('memory_external_access_disabled')};
   }
+  const split=chat&&managed&&process.env.SP_BACKGROUND==='private-v1'&&process.env.SP_PAGE_ACTIVITY==='unix'&&
+    process.env.SP_FOREGROUND==='chat-v1'&&process.env.SP_SCOPE==='prod'&&managedClose&&memoryConfig&&
+    daily?.managed===managed&&wake?.managed===managed&&backgroundDispatch&&options.transport&&options.transport!==chat.transport;
+  if(chat&&(!proxy||!authority||(!split&&(options.transport||managed||daily||wake||backgroundDispatch))||
+    authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
+  const qwen=process.env.SP_QWEN_LINK;
+  if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');
   const {handleLegacyRequest}=require(fileURLToPath(legacyFile)) as {
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
-  return createB2({...options,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
+  return createB2({...options,...chat,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
@@ -190,6 +199,7 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
+    if(ownerRegister){if(!split)throw Error('Invalid budget mode');ownerRegister(app,access);}
     const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader);
     const activityMode=process.env.SP_PAGE_ACTIVITY;
     if(activityMode!==undefined&&(activityMode!=='unix'||!proxy||!authority||process.env.SP_SCOPE!=='prod'))
@@ -226,9 +236,10 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
             (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
+              (qwen?'SnowPhoneModelClient.qwenLink=true;':chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+
           (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+
-            (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
+            (ownerRegister?'SnowPhoneModelClient.ownerBudget=true;':'')+(wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
             (daily?'SnowPhoneModelClient.dailyManaged='+JSON.stringify(Object.keys(daily.modes))+';':'')+
             (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+
             html.slice(start+8).replace(marker,'const legacyStore=await globalThis.openSnowPhonePage("'+authority.generation+'");');
@@ -236,11 +247,11 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
         return reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8').send(html);
       });
     }
-    registerVoice(app,access,options.repository.voice,options.transport,options.approveAddress,voiceTimeout);
-    registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
+    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout,Boolean(chat),Boolean(qwen));
+    registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

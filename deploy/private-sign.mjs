@@ -40,7 +40,7 @@ export function observe(key,operator,signed,report,now=Date.now()){
     Number.isSafeInteger(serial)&&serial>0&&Number.isSafeInteger(revision)&&revision>o.seal.floor&&
     Number.isSafeInteger(pages)&&pages>=0&&state===(pages?'online':'offline')&&
     Array.isArray(offline)&&(!pages||!offline.length)&&new Set(offline).size===offline.length&&
-    offline.every(r=>typeof r==='string'&&Object.hasOwn(o.policy.roles,r))&&o.policy.expires>now);
+    offline.every(r=>typeof r==='string'&&Object.hasOwn(o.policy.roles,r)&&Array.isArray(o.offlineRoles)&&o.offlineRoles.includes(r))&&o.policy.expires>now);
   return packet(key,{order:hash(o),observed,until:Math.min(observed+5000,o.policy.expires),
     revision,serial,pages,state,offline});
 }

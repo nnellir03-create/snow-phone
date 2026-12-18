@@ -62,6 +62,7 @@ export class LanguageScenes {
     'habit-wake-up': {operations:['text'],history:8,defaultOutput:256},
     'together-invite-generate': {operations:['text'],history:12},
     'together-invite': {operations:['text'],history:0},
+    'chat-image-scene': {operations:['text'],history:0,defaultOutput:512,context:z.strictObject({dialogue:section.min(1)})},
     'delivery-shops': {operations: ['text'], history: 0, defaultOutput: 3072, context: z.strictObject({theme: section, existingNames: section})},
     'phone-sync': {operations: ['text'], history: 0, defaultOutput: 4096, context: z.strictObject({phoneContext: section})},
     'shopping-recommendation': {operations: ['text'], history: 0, defaultOutput: 2048, context: z.strictObject({categories: section, conversation: section})},

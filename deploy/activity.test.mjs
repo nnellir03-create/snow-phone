@@ -38,3 +38,26 @@ test('drained backup requires independently pinned ledger, tip and generation',(
  assert.throws(()=>checkpoint({...c,evidence:{...c.evidence,ledger:'b'.repeat(64)}},t,p));
  assert.deepEqual(checkpoint(c,t,p),p);
 });
+import {activity} from './activity.mjs';
+test('only signed offline roles after the last explicit close, never on stale or foreground signals',()=>{
+ const op=generateKeyPairSync('ed25519'),sensor=generateKeyPairSync('ed25519');
+ const pub=op.publicKey.export({format:'pem',type:'spki'});
+ const source=pages(0,0),one=randomUUID(),two=randomUUID();
+ const base={foreground:false,seal:{floor:0},policy:{expires:99999,enabled:true,tasks:['memory'],roles:{a:['memory'],b:['memory']}}};
+ function sample(t,extra={}){
+  const body={...base,...extra},signature=sign(null,Buffer.from(JSON.stringify(body)),op.privateKey).toString('base64');
+  return activity(source,sensor.privateKey,pub,{body,signature},t).body.offline;
+ }
+ const allow={offlineRoles:['a']};
+ assert.throws(()=>sample(1,allow));
+ source.event(one,'open',2);source.event(two,'open',3);
+ assert.deepEqual(sample(4,allow),[]);
+ source.event(one,'close',5);assert.deepEqual(sample(6,allow),[]);
+ source.event(two,'close',7);
+ assert.deepEqual(sample(8),[]);
+ assert.deepEqual(sample(9,allow),['a']);
+ assert.deepEqual(sample(10,{...allow,foreground:true}),[]);
+ assert.throws(()=>sample(11,{offlineRoles:['other']}));
+ source.event(randomUUID(),'open',12);
+ assert.throws(()=>sample(5012,allow));
+});

@@ -1,3 +1,5 @@
+import {request as httpRequest} from 'node:http';
+import {Readable} from 'node:stream';
 import {z} from 'zod';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {fail,parse,ServiceError} from '../contracts.ts';
@@ -23,7 +25,14 @@ const policy=new EndpointPolicy();
 
 function canonical(value:string,protocol:z.infer<typeof voiceProtocol>,capability:z.infer<typeof voiceKind>){
   if(protocol==='openai-compatible-stt'){
-    if(capability!=='stt'||!/^http:\/\/127\.0\.0\.1:8000\/v1(?:\/(?:audio\/transcriptions|models))?\/?$/.test(value)){
+    if(capability!=='stt')return fail(422,'invalid_request');
+    if(/^https:\/\//i.test(value)){
+      const base=policy.base(value);
+      base.pathname=base.pathname.replace(/\/(?:audio\/transcriptions|models)\/$/,'/');
+      if(base.pathname==='/')base.pathname='/v1/';
+      return base;
+    }
+    if(!/^http:\/\/127\.0\.0\.1:8000\/v1(?:\/(?:audio\/transcriptions|models))?\/?$/.test(value)){
       return fail(422,'voice_local_endpoint_forbidden');
     }
     return new URL('http://127.0.0.1:8000/v1/');
@@ -42,9 +51,34 @@ function matchesAudio(bytes:Buffer,mime:keyof typeof audioTypes){
   return bytes.toString('ascii',0,3)==='ID3'||(bytes[0]===0xff&&(bytes[1]&0xe0)===0xe0);
 }
 
+// No caller-specified destination or network fallback is allowed on this link.
+const privateQwen:Transport=async(url,input)=>{
+  const path=input.method==='GET'?'/v1/models':'/v1/audio/transcriptions';
+  if(url.href!=='http://127.0.0.1:8000'+path)return fail(422,'voice_local_endpoint_forbidden');
+  return new Promise<Response>((resolve,reject)=>{
+    const req=httpRequest({socketPath:'/run/sp-qwen/asr.sock',path,agent:false,
+      headers:input.headers,method:input.method,signal:input.signal},res=>{
+      const status=res.statusCode??502;
+      if(status>=300&&status<400||[204,205,304].includes(status)){
+        res.destroy();
+        reject(new ServiceError(502,'voice_invalid_upstream_reply'));
+        return;
+      }
+      resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>,{status}));
+    });
+    req.on('error',()=>reject(new ServiceError(502,'voice_local_service_unavailable')));
+    req.end(input.body);
+  });
+};
+
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
-  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number){
+  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false,qwenLinked=false){
   const send=transport??httpsTransport(policy);
+  function endpoint(form:Pick<z.infer<typeof voiceConfig>,'base'|'protocol'|'capability'>){
+    const base=canonical(form.base,form.protocol,form.capability);
+    if(remoteOnly&&!qwenLinked&&base.protocol!=='https:')return fail(422,'voice_cloud_endpoint_required');
+    return base;
+  }
   const attempts=new Map<string,number>();
   let inFlight=0;
   const id=(req:FastifyRequest)=>parse(z.object({id:z.uuid()}),req.params).id;
@@ -58,11 +92,12 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   app.get(prefix+'/settings',async req=>{access.authorize(req);return repository.read();});
   async function save(req:FastifyRequest,edit?:string){
     access.authorize(req);
-    const form=parse(voiceConfig,req.body),base=canonical(form.base,form.protocol,form.capability);
+    const form=parse(voiceConfig,req.body),base=endpoint(form);
     available(form.revision);
     repository.draftKey(base.href,form.key,edit,form.protocol);
     const signal=AbortSignal.timeout(8000);
-    try{if(form.protocol==='elevenlabs-native')await abortable(validate(base,signal),signal);}
+    try{
+      if(base.protocol==='https:')await abortable(validate(base,signal),signal);}
     catch(error){if(error instanceof ServiceError)throw error;return fail(422,'endpoint_dns_failed');}
     const saved=repository.save({...form,base:base.href},edit);
     return {...repository.read(),id:saved};
@@ -85,7 +120,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   }){
     if(inFlight>=4)return fail(429,'voice_busy');
     const {attempt,url,key,model,bytes,contentType}=options,now=Date.now();
-    const local=options.protocol==='openai-compatible-stt';
+    const compatible=options.protocol==='openai-compatible-stt';
     for(const [id,until] of attempts)if(until<=now)attempts.delete(id);
     if(attempt&&attempts.has(attempt))return fail(409,'duplicate_attempt');
     if(attempt&&attempts.size>=2048)return fail(429,'too_many_attempts');
@@ -105,11 +140,12 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       durationMs:Math.round(performance.now()-started),timeoutMs,calls});
     try{
       pending.signal.throwIfAborted();
-      const headers:Record<string,string>=local?(key?{Authorization:'Bearer '+key}:{}):{'xi-api-key':key};
+      const headers:Record<string,string>=compatible?(key?{Authorization:'Bearer '+key}:{}):{'xi-api-key':key};
       if(contentType&&bytes){headers['Content-Type']=contentType;headers['Content-Length']=String(bytes.length);}
       calls++;
       const init:Parameters<Transport>[1]={method:bytes?'POST':'GET',headers,body:bytes,signal:pending.signal};
-      const response=await abortable(local&&!transport?
+      const loopback=compatible&&url.protocol==='http:';
+      const response=await abortable(loopback&&qwenLinked?privateQwen(url,init):loopback&&!transport?
         fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(error=>{
           pending.signal.throwIfAborted();
           throw new ServiceError(502,'voice_local_service_unavailable');
@@ -117,11 +153,16 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       upstreamStatus=response.status;
       if(!response.ok){
         const status=upstreamStatus;
-        let supplierCode;
+        let supplierCode,groupDenied=false;
         try{
           const data=JSON.parse((await readBody(response,8192,pending.signal)).toString());
           supplierCode=data?.detail?.status;
+          if(status===403){
+            const message=JSON.stringify(data);
+            groupDenied=message.includes('令牌')&&message.includes('分组');
+          }
         }catch{pending.signal.throwIfAborted();}
+        if(groupDenied)throw new ServiceError(502,'voice_token_group_denied');
         const known:Record<string,string>={voice_not_found:'voice_id_invalid',invalid_voice_id:'voice_id_invalid',
           model_not_found:'voice_model_invalid',invalid_model_id:'voice_model_invalid',
           invalid_audio:'voice_invalid_audio',invalid_api_key:'voice_authentication_failed'};
@@ -145,7 +186,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
 
   app.post(prefix+'/catalog',async(req,reply)=>{
     access.authorize(req);
-    const form=parse(draft,req.body),base=canonical(form.base,form.protocol,form.capability);
+    const form=parse(draft,req.body),base=endpoint(form);
     available(form.revision);
     const key=repository.draftKey(base.href,form.key,form.id,form.protocol);
     if(form.protocol==='openai-compatible-stt'&&form.mode!=='models')return fail(422,'invalid_request');
@@ -193,25 +234,25 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   app.post(prefix+'/stt/test',uploadLimit,async(req,reply)=>{
     const owner=access.authorize(req),form=parse(draftStt,req.body);
     if(form.protocol!=='openai-compatible-stt')return fail(422,'invalid_request');
-    const base=canonical(form.base,form.protocol,form.capability).href;
+    const base=endpoint(form).href;
     available(form.revision);
     const key=repository.draftKey(base,form.key,form.id,form.protocol);
     return transcribe(req,reply,owner,form.audio,{...form,base,key});
   });
   async function transcribe(req:FastifyRequest,reply:FastifyReply,owner:string,body:z.infer<typeof upload>,
     cfg:{base:string;key:string;model:string;protocol:z.infer<typeof voiceProtocol>;revision:number}){
-    const local=cfg.protocol==='openai-compatible-stt';
-    // The deployed server accepts the model field but always uses its single loaded model.
-    if(local&&cfg.model!=='qwen3-asr-1.7b')return fail(422,'voice_model_invalid');
+    const compatible=cfg.protocol==='openai-compatible-stt';
+    // The local Qwen server accepts the model field but always uses its single loaded model.
+    if(compatible&&cfg.base==='http://127.0.0.1:8000/v1/'&&cfg.model!=='qwen3-asr-1.7b')return fail(422,'voice_model_invalid');
     const audio=Buffer.from(body.audio,'base64');
     if(audio.length>audioLimit)return fail(413,'voice_audio_too_large');
     if(!matchesAudio(audio,body.mime))return fail(415,'voice_invalid_audio');
     const form=new FormData();
-    form.append(local?'model':'model_id',cfg.model);
-    if(body.language)form.append(local?'language':'language_code',body.language);
+    form.append(compatible?'model':'model_id',cfg.model);
+    if(body.language)form.append(compatible?'language':'language_code',body.language);
     form.append('file',new Blob([new Uint8Array(audio)],{type:body.mime}),'recording.'+audioTypes[body.mime]);
     const payload=new Response(form);
-    return request(req,reply,{url:new URL(local?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
+    return request(req,reply,{url:new URL(compatible?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
       bytes:new Uint8Array(await payload.arrayBuffer()),contentType:payload.headers.get('content-type')!,attempt:owner+':'+body.attemptId,
       consume:async(response,signal)=>{
         const {text}=z.object({text:z.string().max(30000)}).parse(JSON.parse((await readBody(response,1024*1024,signal)).toString()));

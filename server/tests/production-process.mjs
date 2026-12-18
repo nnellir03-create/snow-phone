@@ -19,13 +19,17 @@ import {createServer} from 'node:https';
 import {getCACertificates,setDefaultCACertificates} from 'node:tls';
 import {setTimeout as delay} from 'node:timers/promises';
 const stamp=Date.UTC(2026,11,18,13,1);
-export async function fixture(t,now=stamp,install=false,agent=false){
+export async function fixture(t,now=stamp,install=false,permissions={0:true,11:true,12:true,13:true},agent=false){
   const clock=()=>now;
   const a=await seed(true,clock);
   const {repo,models,root,live,authority}=a;
   const base='https://provider.example/v1/';
   models.approve(base,3);
   models.activate(models.save({...model(),base,model:'approved-1',label:'isolated'},4),5);
+  if(permissions){
+    const row=repo.get('char','a');
+    repo.save('char','a',row.revision,{permissions},randomUUID(),randomUUID());
+  }
   const snapshot=models.snapshot();
   const g=new ManagedBudget(repo,models,clock,undefined,undefined,()=>false);
   // New synthetic ledger, never reset a deployed ledger.
@@ -307,7 +311,7 @@ test('production process on private socket, automatic polling, SIGTERM and secon
   assert.equal(process.platform,'linux');
   assert.ok(readFileSync('/proc/self/mountinfo','utf8').includes(' /run rw,'));
   const agent=process.env.F307_PROCESS==='1';
-  const a=await fixture(t,Date.now(),false,agent);
+  const a=await fixture(t,Date.now(),false,undefined,agent);
   a.repo.close();a.models.close();
   const home=join(a.root,'.local/share/snow-phone/config');
   mkdirSync(home,{recursive:true});
@@ -325,7 +329,42 @@ test('production process on private socket, automatic polling, SIGTERM and secon
   const net=await import('node:net');
   await new Promise(r=>relay.listen('/run/sp-out/provider.sock',r));
   t.after(()=>relay.close());
+  mkdirSync('/run/sp-activity',{mode:0o700});
+  const sensor=(await import('node:http')).createServer((req,res)=>{req.resume();res.writeHead(204).end()});
+  await new Promise(resolve=>sensor.listen('/run/sp-activity/activity.sock',resolve));
+  (await import('node:fs')).chmodSync('/run/sp-activity/activity.sock',0o600);
+  t.after(()=>sensor.close());
   const socketPath='/run/sp-edge/app.sock';
+  const {listen}=await import('../../deploy/foreground.mjs');
+  const {EndpointPolicy}=await import('../dist/upstream.js');
+  const dir='/run/sp-foreground';
+  mkdirSync(dir,{mode:0o700});
+  let front=0;
+  const catalog=createServer({key:readFileSync(join(a.root,'k')),cert:readFileSync(a.cert)},(req,res)=>{
+    assert.equal(req.url,'/v1/models');assert.equal(req.headers.authorization,'Bearer synthetic-foreground');
+    front++;res.end(JSON.stringify({data:[{id:'sample'}]}));
+  });
+  const route=join(a.root,'foreground.sock');
+  await new Promise(resolve=>catalog.listen(route,resolve));
+  const broker=listen(dir,new EndpointPolicy(async()=>[{address:'8.8.8.8'}]),()=>net.connect(route));
+  await once(broker,'listening');t.after(()=>{broker.close();catalog.close()});
+  const post=(path,headers,body)=>new Promise((resolve,reject)=>{
+    const req=http({socketPath,path:'/api/v1/b2/'+path,method:'POST',headers:{
+      host:'private.example','x-sp-edge':edge,origin:'https://private.example',...headers
+    }},res=>{
+      let raw='';res.on('data',x=>raw+=x);res.on('end',()=>res.statusCode===200?
+        resolve({value:JSON.parse(raw),headers:res.headers}):reject(Error(path+' '+res.statusCode)));
+    });
+    req.on('error',reject);req.end(body&&JSON.stringify(body));
+  });
+  async function checkForeground(){
+    const opened=await post('settings-session',{'sec-fetch-site':'same-origin','sec-fetch-mode':'same-origin','sec-fetch-dest':'empty','x-snow-phone-settings':'1'});
+    const reply=await post('voice/catalog',{'content-type':'application/json',cookie:opened.headers['set-cookie'][0].split(';')[0],
+      'x-snow-csrf':opened.value.csrf},{protocol:'openai-compatible-stt',base:'https://provider.example/v1/',
+        key:'synthetic-foreground',capability:'stt',revision:0,mode:'models'});
+    assert.equal(reply.value.items[0].id,'sample');
+    assert.equal(front,1);
+  }
   const get=proof=>new Promise((resolve,reject)=>{
     const req=http({socketPath,path:'/',headers:{host:'private.example','x-sp-edge':proof}},res=>{
       res.resume();resolve(res.statusCode);
@@ -333,13 +372,15 @@ test('production process on private socket, automatic polling, SIGTERM and secon
     req.on('error',reject);req.end();
   });
   // Online, replay with same revision, new authorization, deduplicated restart.
-  for(let cycle=0;cycle<4;cycle++){
+  const split=process.env.SNOW_PHONE_TEST_DUAL==='yes';
+  for(let cycle=0;cycle<6;cycle++){
+    const online=cycle===0||cycle===4;
     if(cycle)unlinkSync('/run/sp-consent/approval.json');
     const observed=Date.now();
-    writeFileSync('/run/sp-consent/approval.json',JSON.stringify({...a.grant,pages:cycle===0?1:0,revision:Math.max(1,cycle),observed,until:observed+6000}),{mode:0o400});
+    writeFileSync('/run/sp-consent/approval.json',JSON.stringify({...a.grant,...(split||cycle>=4?{foreground:false,offline:online?[]:["a"]}:{}),pages:online?1:0,revision:Math.max(1,cycle),observed,until:observed+6000}),{mode:0o400});
     checkpoint('/run/sp-journal','/run/sp-consent/approval.json');
     const child=spawn(process.execPath,['server/dist/core/index.js'],{stdio:'inherit',env:{
-      ...env,HOME:a.root,PATH:process.env.PATH,NODE_EXTRA_CA_CERTS:a.cert,
+      ...env,...(split||cycle>=4?{SP_FOREGROUND:"chat-v1",SP_PAGE_ACTIVITY:"unix",SP_QWEN_LINK:"tailnet-v1"}:{}),HOME:a.root,PATH:process.env.PATH,NODE_EXTRA_CA_CERTS:a.cert,
       SNOW_PHONE_BUSINESS_ROOT:a.live,SNOW_PHONE_MEMORY_ROOT:join(a.root,'vault'),
       SNOW_PHONE_OB_SERVER:process.env.SNOW_PHONE_OB_SERVER,SNOW_PHONE_OB_PYTHON:process.env.SNOW_PHONE_OB_PYTHON}});
     const exited=once(child,'exit');
@@ -350,6 +391,7 @@ test('production process on private socket, automatic polling, SIGTERM and secon
       }
       assert.equal(child.exitCode,null);
       assert.equal(await get(edge),200);
+      if(cycle===4)await checkForeground();
       assert.ok([401,403].includes(await get('0'.repeat(64))));
       await delay(300);
       assert.equal(a.requests.length,cycle<2?0:1);
@@ -380,4 +422,30 @@ test('production process on private socket, automatic polling, SIGTERM and secon
       assert.equal(JSON.parse(messages[0].payload).text,'Hello');
     }finally{repo.close();}
   }
+});
+test('offline operator scope never replaces individual role consent',async t=>{
+  const a=await fixture(t,stamp,false,null);
+  publish(a,{foreground:false,revision:2});
+  const h=a.open(),gate=h.options.managed;
+  try{
+    const edit=permissions=>{
+      const row=a.repo.get('char','a');
+      a.repo.save('char','a',row.revision,{permissions},randomUUID(),randomUUID());
+    };
+    for(const task of ['habit','event','idle','schedule','diary','memory'])assert.equal(gate.grant('a',task),undefined);
+    edit({0:true,11:true,12:false,13:true});
+    for(const task of ['habit','event','idle','schedule','memory'])assert.ok(gate.grant('a',task));
+    assert.equal(gate.grant('a','diary'),undefined);
+    assert.equal(gate.grant('b','schedule'),undefined);
+    const token=gate.ticket('a','memory','permission-revoked',a.snapshot,128);
+    edit({0:false,11:false,12:true,13:false});
+    assert.ok(gate.grant('a','diary'));
+    assert.equal(gate.grant('a','idle'),undefined);
+    assert.equal(gate.grant('a','schedule'),undefined);
+    assert.equal(token.current(),false);
+    edit({13:true});
+    assert.equal(token.current(),false);
+    assert.throws(()=>a.repo.transaction(()=>token.reserve(64)));
+    assert.equal(a.requests.length,0);
+  }finally{h.stop();h.close()}
 });
