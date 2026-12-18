@@ -60,3 +60,16 @@ export async function prepareArchive(pilot:LocalWrite,binding:string,turn:string
     }
   };
 }
+
+// Only the bound host can request a status check. A missing record is never permission to resend.
+export async function checkCalendarCommit(pilot:LocalWrite,turn:string,binding:string,
+  event:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>['event'],signal:AbortSignal){
+  const target=archiveTargets.parse(pilot.target);
+  if(target.kind!=='calendar'||target.utcOffsetMinutes!==event.utcOffsetMinutes)return false;
+  const snapshot=calendar.safeParse(await pilot.read(target.role,binding,signal,turn));
+  signal.throwIfAborted();
+  if(!snapshot.success)return false;
+  const row=snapshot.data;
+  return row.count>0&&row.role===target.role&&row.operations.filter(key=>key===turn).length===1&&
+    isDeepStrictEqual(row.event,{id:turn,role:target.role,title:event.title,date:event.date,time:event.time,note:'',repeat:'never'});
+}

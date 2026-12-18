@@ -111,6 +111,12 @@ export class AgentTask{
     if(write)this.effect='committed';
     this.state='running';
   }
+  reconcile(verified:boolean){
+    this.check();
+    if(this.state!=='queued'||this.workflow!=='calendar'||this.charges.length)deny('agent_task_closed');
+    this.effect=verified?'committed':'permitted';
+    return this.finish(verified?'success':'unknown');
+  }
   finish(reason:End){
     if(!this.ended){
       this.ended=true;
@@ -124,7 +130,7 @@ export type TaskPilot={
   stream:boolean;unit:number;cap:number;
   accept:(text:string)=>boolean;
   report:(summary:AgentTask['summary'])=>void;
-} & ({kind:'garden'}|{kind:'calendar';event:{title:string;date:string;time:string;utcOffsetMinutes:number};
+} & ({kind:'garden'}|{kind:'calendar';recoverTurn?:string;event:{title:string;date:string;time:string;utcOffsetMinutes:number};
   version:()=>string;messages:{saved:string;notSaved:string;unknown:string}});
 export const calendarTask=['get_calendar_events','create_calendar_event'] as const;
 export const gardenReads=['get_garden_status','get_garden_tasks'] as const;

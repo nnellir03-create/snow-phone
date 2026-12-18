@@ -144,6 +144,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const pilotTask=body.toolConnectionId?taskPilot:undefined;
     const binding=pilotTask&&musicOwner&&body.toolConnectionId?bridge!.taskBinding(musicOwner,body.toolConnectionId):undefined;
     const booking=pilotTask?.kind==='calendar'?pilotTask:undefined;
+    if(booking&&booking.recoverTurn!==undefined&&booking.recoverTurn!==body.turnId)
+      return fail(403,'app_tool_permission_denied');
     const scope=booking?calendarTask:gardenReads;
     if(pilotTask&&(binding?.role!==(booking?'synthetic-f3-write':'synthetic-f3-garden')||pilotTask.accept(body.input.current.text)!==true))
       return fail(403,'app_tool_permission_denied');
@@ -201,7 +203,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       body.input.memories=[];
     }
     const grants=new Set<()=>void>();
-    const verifyTurn=()=>{for(const check of grants)check()};
+    const verifyTurn=()=>{
+      if(pilotTask&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+      for(const check of grants)check();
+    };
     const scoped:Transport|undefined=transport&& (async(url,request)=>{
       verifyTurn();
       const response=await transport(url,request);
@@ -295,6 +300,18 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(running>=4)throw new DirectFailure('too_many_requests',429);
         running++;
         counted=true;
+        if(booking?.recoverTurn&&task){
+          const found=await toolTurn.recover();
+          validateMemory();
+          task.reconcile(found);
+          reply.hijack();
+          reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
+          await emit('start',detail);
+          toolTurn.beforeRound();
+          reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[found?booking.messages.saved:booking.messages.unknown],reaction:''}}));
+          succeeded=true;
+          return;
+        }
       }
       if(name==='private-chat'){
         const preference=body.context.weather;
@@ -429,6 +446,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       reply.raw.end(frame('done',result));succeeded=true;return;
     }catch(error){
+      // Only a still-authorized conversation may see a locally verified outcome.
+      if(booking&&task&&toolTurn&&reply.raw.headersSent&&!reply.raw.destroyed&&!toolTurn.signal.aborted&&
+        task.summary.effect!=='none'){
+        try{
+          toolTurn.beforeRound();
+          validateMemory();
+          const message=task.summary.effect==='committed'?booking.messages.saved:booking.messages.unknown;
+          reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[message],reaction:''}}));
+          return;
+        }catch{/* Fall through to the redacted error. */}
+      }
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
       const result={...diagnostics(),code:failure.code,billing:controller.signal.aborted?'unknown':undefined};

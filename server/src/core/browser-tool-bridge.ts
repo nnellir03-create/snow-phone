@@ -1,4 +1,5 @@
 import type {GenerationRun,Generated} from './app-tool-usage.ts';
+import {checkCalendarCommit} from './archive-write.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
 import {playback,prepareWrite,writeRole,writeTool,type LocalWrite} from './local-write.ts';
@@ -329,7 +330,14 @@ export class BrowserToolBridge {
         throw error;
       }
     };
-    return {signal:combined,beforeRound,verified:()=>verified,definitions:enabledDefinitions,resolve,
+    const recover=async()=>{
+      if(!booking||!local||booking.plan.recoverTurn!==stamp.turnId)return fail(403,'app_tool_permission_denied');
+      beforeRound();
+      const found=await abortable(checkCalendarCommit(local,stamp.turnId,connection.ref.bindingId,booking.plan.event,combined),combined);
+      beforeRound();
+      return found;
+    };
+    return {signal:combined,beforeRound,recover,verified:()=>verified,definitions:enabledDefinitions,resolve,
       close:()=>{unsubscribe?.();clearInterval(watcher);this.close(id);}};
   }
 
