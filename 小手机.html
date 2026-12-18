@@ -5131,10 +5131,13 @@ async function generateMessageImage(message,signal){
   const compact=value=>value.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu,'');
   const visual=typeof scene==='string'?compact(scene):'';
   if(!visual||scene.length>1200||
-    /https?:\/\/|[\w.+-]+@[\w.-]+\.\w+|(?:\p{Nd}[-().]*){4,}|验证码|密码|口令|verificationcode|passcode|password|apikey/iu.test(visual)||
+    /https?:\/\/|[\w.+-]+@[\w.-]+\.\w+|(?:\p{Nd}[\p{P}\p{S}]*){4,}|验证码|密码|口令|verificationcode|passcode|password|apikey/iu.test(visual)||
     selected.some(row=>{
       const source=compact(row.text);
-      return source&&(visual===source||source.length>=3&&visual.includes(source));
+      if(!source)return false;
+      if(visual===source)return true;
+      if(/^[a-z]+$/.test(source))return source.length>=2&&scene.normalize('NFKC').toLowerCase().split(/[^a-z]+/).includes(source);
+      return source.length>=2&&visual.includes(source);
     }))throw Error('invalid_structured_output');
   return generateAppImage('Create an original image of this scene without captions or chat interfaces. Visual description: '+scene,signal,'private-chat-image');
 }
