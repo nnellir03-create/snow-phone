@@ -50,7 +50,7 @@ function matchesAudio(bytes:Buffer,mime:keyof typeof audioTypes){
 }
 
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
-  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number){
+  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false){
   const send=transport??httpsTransport(policy);
   const attempts=new Map<string,number>();
   let inFlight=0;
@@ -69,7 +69,9 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     available(form.revision);
     repository.draftKey(base.href,form.key,edit,form.protocol);
     const signal=AbortSignal.timeout(8000);
-    try{if(approveAddress||base.protocol==='https:')await abortable(validate(base,signal),signal);}
+    try{
+      if(remoteOnly&&base.protocol!=='https:')return fail(422,'endpoint_forbidden');
+      if(base.protocol==='https:')await abortable(validate(base,signal),signal);}
     catch(error){if(error instanceof ServiceError)throw error;return fail(422,'endpoint_dns_failed');}
     const saved=repository.save({...form,base:base.href},edit);
     return {...repository.read(),id:saved};
