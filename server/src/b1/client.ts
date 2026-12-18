@@ -112,6 +112,7 @@ export async function callModel({strictSingle,noTools,url, model, key, stream, s
     model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
       ...turn.assistant,...turn.results.map(result=>({role:'tool',tool_call_id:result.id,content:JSON.stringify(result.value)}))
     ])],stream,tool_choice:noTools&&!onToolTurn&&!nativeFeatures?.tools?.length?'none':undefined,
+    response_format:noTools&&!onToolTurn&&!nativeFeatures?.tools?.length?{type:'json_object'}:undefined,
     tools:nativeFeatures?.tools?.length?nativeFeatures.tools.map(tool=>({type:'function',function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})):undefined,
     stream_options:stream&&nativeFeatures?.tools?.length?{include_usage:true}:undefined}));
   signal.throwIfAborted();

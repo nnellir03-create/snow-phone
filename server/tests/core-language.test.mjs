@@ -521,3 +521,33 @@ test('ordinary compatible private chat requests no tools and rejects unsolicited
   assert.doesNotMatch(rejected.body,/event: done/);
   assert.equal(sent.length,2);
 });
+
+test('AIS chat accepts safe text variants and refuses broken JSON or tool payloads without resending',async t=>{
+  const requests=[];
+  let raw='';
+  const invoke=await harness(t,async(_url,request)=>{
+    requests.push(JSON.parse(request.body));
+    return new Response(Buffer.concat([bytes(raw),Buffer.from('data: [DONE]\n\n')]),{headers:{'Content-Type':'text/event-stream'}});
+  },undefined,undefined,'openai-compatible','ais-gemini-fixture');
+  const run=async text=>{
+    raw=text;
+    const result=await invoke({...input('hello'),stream:true});
+    return result.body;
+  };
+  for(const text of ['Hello there.', '["Hello there."]','{"reply":"Hello there.","reaction":null,"insights":{"wish":"Rest"}}',
+      '{"reply":{"bubbles":["Hello there."]}}','{"bubbles":["Hello there."]}','{"reply":"Hello there.","extra":true,"media":{"kind":"voice","bubbleIndex":0}}']){
+    const body=await run(text);
+    assert.match(body,/event: done/);
+    const done=JSON.parse(body.split('event: done\ndata: ')[1]);
+    assert.deepEqual(done.reply.bubbles,['Hello there.']);
+    assert.equal(done.reply.media,undefined);
+    if(text.includes('wish'))assert.equal(done.reply.insights.wish,'Rest');
+  }
+  for(const text of ['{"reply":"unfinished','{"tool_calls":[],"reply":"no"}','<think>hidden</think>','{"reply":""}','{"reply":42}','{"action":"send"}']){
+    const body=await run(text);
+    assert.match(body,/invalid_structured_output/);
+    assert.doesNotMatch(body,/event: done/);
+  }
+  assert.equal(requests.length,12);
+  assert.ok(requests.every(x=>x.response_format?.type==='json_object'&&x.tool_choice==='none'));
+});

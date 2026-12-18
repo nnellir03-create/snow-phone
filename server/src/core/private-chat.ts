@@ -37,6 +37,25 @@ const submission=z.strictObject({...identity,memory:memoryTurn.optional(),input:
 const bubble=z.string().trim().min(1).max(16000);
 const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),
   media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
+function parsePrivateReply(raw:string,compatible:boolean){
+  const text=raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
+  let value:unknown;
+  try{value=JSON.parse(text)}catch{
+    // Only plain conversational text can fall back. Never infer an action from a partial object.
+    if(!compatible||/[{}[\]<>\x60]|^["']|(?:tool_calls?|function_call|^action)\s*[:(]/i.test(text))throw Error('invalid reply');
+    return replySchema.parse({reply:text});
+  }
+  if(!compatible)return replySchema.parse(value);
+  if(typeof value==='string'||Array.isArray(value))return replySchema.parse({reply:value});
+  if(!value||typeof value!=='object')throw Error('invalid reply');
+  const obj=value as Record<string,unknown>;
+  if(Object.keys(obj).some(k=>/^(tool_?calls?|function_?call|function|action|tools?|reasoning|analysis|error)$/i.test(k)))throw Error('invalid reply');
+  const normal=replySchema.safeParse(obj.reaction===null?{...obj,reaction:''}:obj);
+  if(normal.success)return normal.data;
+  // A non-standard envelope may supply visible text only, never side effects.
+  const nested=z.strictObject({bubbles:replySchema.shape.reply}).safeParse(obj.reply);
+  return replySchema.parse({reply:nested.success?nested.data.bubbles:obj.reply===undefined?obj.bubbles:obj.reply});
+}
 const avatarAction=z.strictObject({type:z.literal('change_avatar'),
   imagePrompt:z.string().trim().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/)});
 const insightText=z.string().trim().min(1).max(240);
@@ -244,6 +263,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         model:snapshot.model,key:snapshot.key,stream:body.stream,messages:built.messages,transport:scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
+      const plainAIS=name==='private-chat'&&!toolTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
       let output:string;
       if(toolTurn){
         clearTimeout(idle);
@@ -258,7 +278,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});
         toolTurn.beforeRound();
       }else output=await abortable(callModel({...request,nativeFeatures:features,
-        noTools:name==='private-chat'&&/^ais-gemini-/i.test(snapshot.model),
+        noTools:plainAIS,
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){
           upstreamStatus=status;
@@ -280,7 +300,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
       if(name==='private-chat'){
         let parsed;
-        try{parsed=replySchema.parse(JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')));}
+        try{parsed=parsePrivateReply(output,plainAIS);}
         catch{return fail(502,'invalid_structured_output');}
         const rawBubbles=Array.isArray(parsed.reply)?parsed.reply:body.input.app?.splitBubbles==='enabled'&&!parsed.media?
           parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];
