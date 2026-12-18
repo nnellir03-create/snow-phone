@@ -17,7 +17,7 @@ import {abortable, EndpointPolicy, httpsTransport, readBody} from '../upstream.t
 import {WeatherService, weatherPreference} from './weather.ts';
 
 const prefix='/api/v1/b2/private-chat';
-const appScenes=new Set(['delivery-shops','shopping-recommendation','forum-generate','forum-reply']);
+const appScenes=new Set(['chat-image-scene','delivery-shops','shopping-recommendation','forum-generate','forum-reply']);
 const identity={turnId, attemptId:turnId};
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'] as const;
 const timePreference=z.strictObject({

@@ -1,3 +1,5 @@
+import {request as httpRequest} from 'node:http';
+import {Readable} from 'node:stream';
 import {z} from 'zod';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {fail,parse,ServiceError} from '../contracts.ts';
@@ -49,12 +51,32 @@ function matchesAudio(bytes:Buffer,mime:keyof typeof audioTypes){
   return bytes.toString('ascii',0,3)==='ID3'||(bytes[0]===0xff&&(bytes[1]&0xe0)===0xe0);
 }
 
+// No caller-specified destination or network fallback is allowed on this link.
+const privateQwen:Transport=async(url,input)=>{
+  const path=input.method==='GET'?'/v1/models':'/v1/audio/transcriptions';
+  if(url.href!=='http://127.0.0.1:8000'+path)return fail(422,'voice_local_endpoint_forbidden');
+  return new Promise<Response>((resolve,reject)=>{
+    const req=httpRequest({socketPath:'/run/sp-qwen/asr.sock',path,agent:false,
+      headers:input.headers,method:input.method,signal:input.signal},res=>{
+      const status=res.statusCode??502;
+      if(status>=300&&status<400||[204,205,304].includes(status)){
+        res.destroy();
+        reject(new ServiceError(502,'voice_invalid_upstream_reply'));
+        return;
+      }
+      resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>,{status}));
+    });
+    req.on('error',()=>reject(new ServiceError(502,'voice_local_service_unavailable')));
+    req.end(input.body);
+  });
+};
+
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
-  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false){
+  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false,qwenLinked=false){
   const send=transport??httpsTransport(policy);
   function endpoint(form:Pick<z.infer<typeof voiceConfig>,'base'|'protocol'|'capability'>){
     const base=canonical(form.base,form.protocol,form.capability);
-    if(remoteOnly&&base.protocol!=='https:')return fail(422,'voice_cloud_endpoint_required');
+    if(remoteOnly&&!qwenLinked&&base.protocol!=='https:')return fail(422,'voice_cloud_endpoint_required');
     return base;
   }
   const attempts=new Map<string,number>();
@@ -122,7 +144,8 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       if(contentType&&bytes){headers['Content-Type']=contentType;headers['Content-Length']=String(bytes.length);}
       calls++;
       const init:Parameters<Transport>[1]={method:bytes?'POST':'GET',headers,body:bytes,signal:pending.signal};
-      const response=await abortable(compatible&&url.protocol==='http:'&&!transport?
+      const loopback=compatible&&url.protocol==='http:';
+      const response=await abortable(loopback&&qwenLinked?privateQwen(url,init):loopback&&!transport?
         fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(error=>{
           pending.signal.throwIfAborted();
           throw new ServiceError(502,'voice_local_service_unavailable');

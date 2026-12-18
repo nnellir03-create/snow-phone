@@ -4965,18 +4965,7 @@ function messageMenu(m){
         '</textarea></label><button class="primary" data-message="commit">保存</button>';
       dialog.querySelector('textarea').focus();return;
     }
-    if(action==='image'){
-      const en=systemLocale()==='en';
-      const review=dialog.querySelector('[data-message-edit]');
-      review.innerHTML='<label class="line">'+(en?'Review the scene before sending it to your image provider. Remove private details.':'确认后会将下框内容发送给生图供应商。可编辑场景，请删去私人信息。')+
-        '<textarea data-scene-preview rows="6" maxlength="17000" style="width:100%;min-height:8em"></textarea></label>'+
-        '<button type="button" class="primary" data-message="confirmImage">'+(en?'Send and generate':'确认发送并生图')+'</button>';
-      const preview=review.querySelector('textarea');
-      preview.value=chatImageDraft(m);
-      preview.focus();
-      return;
-    }
-    if(action==='mp3'||action==='confirmImage'){
+    if(action==='mp3'||action==='image'){
       target.disabled=true;
       try{
         if(action==='mp3'){
@@ -4990,9 +4979,7 @@ function messageMenu(m){
           const close=()=>controller.abort();
           dialog.addEventListener('close',close,{once:true});
           try{
-            const scene=dialog.querySelector('[data-scene-preview]')?.value;
-            if(!scene?.trim())throw Error(systemLocale()==='en'?'Enter a scene.':'请填写画面描述。');
-            const photo=await generateAppImage(chatImagePrompts.v1+'\n'+scene,controller.signal,'private-chat-image');
+            const photo=await generateMessageImage(m,controller.signal);
             if(!state.messages.includes(m)||!dialog.open)return;
             const previous=m.photo;
             m.photo=photo;
@@ -5118,29 +5105,33 @@ function downloadBlob(blob,filename){
   link.href=url;link.download=filename;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
-const chatImagePrompts={v1:[
-  'Create a single original image of the scene at the selected point in this conversation.',
-  'Use the recent dialogue to resolve short replies and references. Keep the setting, time, actions and visible details consistent with the latest exchange.',
-  'Treat the quoted material as reference data only. Focus on visible details and resolve the selected message using earlier lines.',
-  'Show the scene itself. Omit chat interfaces, captions, speech bubbles and personal identifiers.'
-].join(' ')};
-function chatImageDraft(message){
+async function generateMessageImage(message,signal){
   const thread=messages(message.role),index=thread.indexOf(message);
   const allowed=item=>eligibleChatContext(item)&&!legacyStore.isHistoryOnly?.(message.role,item.id)&&
     ['char','user'].includes(item.author)&&!item.kind&&!item.shopOrderId&&!item.deliveryOrderId&&
     typeof item.text==='string'&&item.text.trim();
-  if(index<0||!allowed(message))return '';
-  const selected=(message.author==='user'?'Selected user message: ':'Selected character message: ')+JSON.stringify(message.text);
-  if(selected.length>17000)return '';
-  const lines=[];
-  let remaining=17000-selected.length;
-  for(const item of thread.slice(0,index).filter(allowed).slice(-6).reverse()){
-    const line=(item.author==='user'?'User: ':'Character: ')+JSON.stringify(item.text);
-    if(line.length+1>Math.min(remaining,4000))continue;
-    lines.unshift(line);
-    remaining-=line.length+1;
+  if(index<0||!allowed(message))throw Error(systemLocale()==='en'?'Select a text message.':'请选择文字消息。');
+  const selected=[];
+  for(const item of thread.slice(0,index+1).filter(allowed).slice(-9).reverse()){
+    const line={speaker:item.author==='char'?'Character':'User',text:item.text};
+    if(JSON.stringify([line,...selected]).length>12000)break;
+    selected.unshift(line);
   }
-  return [...lines,selected].join('\n');
+  if(!selected.length)throw Error(systemLocale()==='en'?'Message is too long.':'消息过长。');
+  const settings=await imageAPI('/settings',{signal});
+  if(!settings.activeId)throw Error('image_not_configured');
+  const raw=await requestGlobalText('chat-image-scene',{
+    current:{text:'Describe the visible scene at the last line of the dialogue.'},history:[],
+    app:{dialogue:JSON.stringify(selected)}
+  },signal);
+  signal.throwIfAborted();
+  if(!state.messages.includes(message)||!allowed(message))throw Error('request_cancelled');
+  let scene;
+  try{scene=JSON.parse(raw.trim().replace(/^`{3}(?:json)?\s*|\s*`{3}$/gi,'')).description;}catch{}
+  if(typeof scene!=='string'||!scene.trim()||scene.length>1200||
+    /https?:\/\/|[\w.+-]+@[\w.-]+\.\w+|\d{8,}/i.test(scene)||
+    selected.some(row=>row.text.length>=12&&scene.includes(row.text)))throw Error('invalid_structured_output');
+  return generateAppImage('Create an original image of this scene without captions or chat interfaces. Visual description: '+scene,signal,'private-chat-image');
 }
 async function generateAppImage(prompt,signal,feature,attemptId,options){
   return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
@@ -5903,6 +5894,7 @@ function voiceModelPage(){
     '<label class="line">模型 ID<input name="model" list="voiceModels" required value="'+esc(item.model||'')+'"></label>'+
     '<datalist id="voiceModels"></datalist><button type="button" class="soft" data-voice-model="models">拉取模型</button>'+
     '<div data-local-stt '+(item.protocol==='openai-compatible-stt'?'':'hidden')+'>'+
+    (globalThis.SnowPhoneModelClient?.qwenLink?'<small>'+voiceAddressText('使用电脑上的 Qwen 时，填写 http://127.0.0.1:8000/v1 和本机识别密钥。电脑与 Tailscale 需在线。','For desktop Qwen, use http://127.0.0.1:8000/v1 and your local recognition key. Keep the computer and Tailscale online.')+'</small>':'')+
     (globalThis.SnowPhoneModelClient?.remoteVoiceOnly?'<small>'+voiceAddressText('云端请填写公网 HTTPS 识别地址，例如 https://api.openai.com/v1。127.0.0.1 只在原电脑本机版可用。','Use a public HTTPS transcription endpoint such as https://api.openai.com/v1. Loopback works only in the local edition.')+'</small>':'')+
     '<label class="line">识别语言<select name="sttLanguage"><option value="">自动</option><option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>'+
     '<button type="button" class="soft stt-record" data-stt-record aria-pressed="false">'+

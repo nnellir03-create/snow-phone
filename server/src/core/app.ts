@@ -63,6 +63,8 @@ export function createCore({chat,proxy,managedClose,managed,wake,daily,backgroun
   }
   if(chat&&(!proxy||!authority||options.transport||managed||daily||wake||backgroundDispatch||
     authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
+  const qwen=process.env.SP_QWEN_LINK;
+  if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');
   const {handleLegacyRequest}=require(fileURLToPath(legacyFile)) as {
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
@@ -145,7 +147,7 @@ export function createCore({chat,proxy,managedClose,managed,wake,daily,backgroun
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
             (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
-              (chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
+              (qwen?'SnowPhoneModelClient.qwenLink=true;':chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+
           (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+
             (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
@@ -156,7 +158,7 @@ export function createCore({chat,proxy,managedClose,managed,wake,daily,backgroun
         return reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8').send(html);
       });
     }
-    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout,Boolean(chat));
+    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout,Boolean(chat),Boolean(qwen));
     registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);

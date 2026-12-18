@@ -20,6 +20,17 @@ assert(!existsSync(file)&&!existsSync(path)&&!existsSync('/state/scope'));
 writeFileSync(file,proof,{flag:'wx',mode:0o400});
 chmodSync('/run/sp-edge',0o750);
 const env={...process.env,SP_SCOPE:'prod',SP_FOREGROUND:'chat-v1',SP_PRIVATE_MODE:'unix',SP_PRIVATE_ORIGIN:origin,HOME:'/state/home',SNOW_PHONE_BUSINESS_ROOT:'/state/business'};
+const paired=process.env.SP_QWEN_LINK==='tailnet-v1';
+const qwen=paired?(await import('node:http')).createServer((req,res)=>{
+  assert.equal(req.headers.authorization,'Bearer synthetic-private');
+  res.setHeader('content-type','application/json');
+  if(req.method==='GET'&&req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'qwen3-asr-1.7b'}]}));
+  assert.equal(req.url,'/v1/audio/transcriptions');
+  assert.equal(req.method,'POST');
+  req.resume();
+  res.end(JSON.stringify({text:'Synthetic recognition'}));
+}):undefined;
+if(qwen)qwen.listen('/run/sp-qwen/asr.sock');
 const py='python',start='deploy/start.py';
 execFileSync(py,[start,'init'],{env});
 let logs='';
@@ -162,9 +173,18 @@ try{
   const remote={base:base+'audio/transcriptions',key:'remote-fixture',capability:'stt',protocol:'openai-compatible-stt',revision:4};
   await post('voice/settings',{...remote,base:'https://metadata.example/',label:'blocked',model:'test'},422);
   assert.equal((await post('voice/catalog',{...remote,mode:'models'})).items[0].id,'remote-model');
+  if(paired){
+    const local={...remote,base:'http://127.0.0.1:8000/v1/',key:'synthetic-private'};
+    const catalog=await post('voice/catalog',{...local,mode:'models'});
+    assert.equal(catalog.items[0].id,'qwen3-asr-1.7b');
+    assert.equal((await post('voice/stt/test',{...local,model:'qwen3-asr-1.7b',audio:clip()})).text,'Synthetic recognition');
+    await post('voice/catalog',{...local,base:'http://127.0.0.1:8001/v1',mode:'models'},422);
+    await post('voice/catalog',{...local,base:'http://100.70.0.1:8000/v1',mode:'models'},422);
+  }else{
   await post('voice/settings',{...remote,base:'http://127.0.0.1:8000/v1/',key:undefined,model:'qwen3-asr-1.7b',label:'local'},422);
   const blocked=await post('voice/catalog',{...remote,base:'http://127.0.0.1:8000/v1/',key:undefined,mode:'models'},422);
   assert.equal(blocked.error,'voice_cloud_endpoint_required');
+  }
   const savedStt=await post('voice/settings',{...remote,model:'remote-model',label:'remote'});
   const active=await activate('voice',savedStt.id,savedStt.revision);
   assert.equal(active.active.tts,tts.id);
@@ -178,7 +198,7 @@ try{
   const rev=JSON.parse((await check(200,settings,{cookie})).data).revision;
   const apps=await post('settings',{...config,base:'https://edge.test/apps/v1/',label:'apps',revision:rev});
   await post('settings/'+apps.id+'/activate',{revision:apps.revision});
-  for(const [scene,app] of Object.entries({'delivery-shops':{theme:'local',existingNames:'[]'},
+  for(const [scene,app] of Object.entries({'chat-image-scene':{dialogue:'Example'},'delivery-shops':{theme:'local',existingNames:'[]'},
     'shopping-recommendation':{categories:'food',conversation:'synthetic'},'forum-generate':{postCount:'1',replyCount:'0'},
     'forum-reply':{actorKind:'stranger',post:'Synthetic'}})){
     const output=await post('language/'+scene,{turnId:randomUUID(),attemptId:randomUUID(),stream:false,
@@ -225,5 +245,6 @@ try{
   for(const key of [auth,proof,csrf,cookie,...(pair?[pair.password,pair.otherPassword,pair.otherKey]:[])])assert(!logs.includes(key));
   console.log(real?'HTTPS Caddy PASS':'HTTPS mock PASS');
 }finally{
+  qwen?.close();
   if(real)caddy.kill();else edge.close();if(app.exitCode===null)app.kill();
 }

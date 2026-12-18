@@ -90,11 +90,7 @@ globalThis.imageFixtures={
     messageMenu(message);
     const dialog=document.querySelector('dialog[open] [data-message=image]').closest('dialog');
     dialog.querySelector('[data-message=image]').click();
-    const draft=dialog.querySelector('[data-scene-preview]');
-    if(!draft)throw Error('Missing private scene review');
-    if(draft.value.includes('Other contact secret')||draft.value.includes('Withdrawn text')||draft.value.includes('Future message'))throw Error('Unexpected context');
-    draft.value+=' — Reviewed scene';
-    dialog.querySelector('[data-message=confirmImage]').click();
+    if(dialog.querySelector('[data-scene-preview],[data-message=confirmImage]'))throw Error('Unexpected scene review UI');
     for(let i=0;i<100&&!message.photo;i++)await new Promise(resolve=>setTimeout(resolve,20));
     state.messages=state.messages.filter(row=>row.text!=='Future message');
     const garden={count:1,charNote:'合成批注'};
@@ -167,6 +163,10 @@ test('image settings, visual compatibility and all apps use the active image mod
         return failImage?Response.json({error:{code:'content_policy_violation'}},{status:400}):Response.json({data:[{b64_json:invalidAvatarImage?'aW52YWxpZA==':avatarPng??png}]});
       }
       languageCalls.push(body);
+      if(body.messages[0].content.includes('visual scene director')){
+        const content=JSON.stringify({description:'A scarlet boat gliding over a lake at dawn.'});
+        return Response.json({choices:[{message:{content}}]});
+      }
       const last=body.messages.at(-1).content;
       const current=typeof last==='string'?last:last.find(part=>part.type==='text')?.text??'';
       if(body.stream&&current.startsWith('avatar fixture ')){
@@ -278,10 +278,13 @@ test('image settings, visual compatibility and all apps use the active image mod
     assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.run()),Array(6).fill(true));
     const batch=calls.slice(initial);
     assert.equal(batch.length,6);
-    assert.match(batch[0].body.prompt,/A red canoe at sunrise/);
-    assert.match(batch[0].body.prompt,/合成聊天原文/);
-    assert.match(batch[0].body.prompt,/Reviewed scene/);
-    assert.doesNotMatch(batch[0].body.prompt,/Other contact secret|Withdrawn text|Future message|Canceled private draft/);
+    const director=languageCalls.findLast(call=>call.messages[0].content.includes('visual scene director'));
+    const source=JSON.stringify(director.messages);
+    assert.match(source,/A red canoe at sunrise/);
+    assert.match(source,/合成聊天原文/);
+    assert.doesNotMatch(source,/Other contact secret|Withdrawn text|Future message|Canceled private draft/);
+    assert.match(batch[0].body.prompt,/scarlet boat/);
+    assert.doesNotMatch(batch[0].body.prompt,/A red canoe|合成聊天原文|Other contact secret|Withdrawn text|Future message|Canceled private draft/);
     const host=index===0?'first':'second',model=index===0?'fixture-image-a':'fixture-image-b';
     assert.ok(batch.every(item=>item.url==='https://'+host+'.example.test/custom/v1/images/generations'&&
       item.body.model===model&&item.key==='Bearer synthetic-image-'+host&&item.body.n===1&&item.revision===3+index));
