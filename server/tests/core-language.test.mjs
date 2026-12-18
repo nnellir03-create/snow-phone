@@ -14,10 +14,10 @@ const pre='/api/v1/b2';
 const base='https://provider.example/custom/';
 const input=text=>({turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text},history:[]},context:{}});
 
-async function harness(t, transport, timeouts, configure, protocol='openai-compatible'){
+async function harness(t, transport, timeouts, configure, protocol='openai-compatible',model='fixture-model'){
   const repository=new ConfigRepository(':memory:');
   repository.approve(base,0);
-  const id=repository.save({base,key,label:'Fixture',model:'fixture-model',protocol,
+  const id=repository.save({base,key,label:'Fixture',model,protocol,
     parameters:protocol==='anthropic-native'?{temperature:0}:{temperature:0,topP:0}},1);
   repository.activate(id,2);
   const app=createCore({port,bootstrap,repository,transport,timeouts});
@@ -498,4 +498,26 @@ test('over-budget optional music preserves exactly the original private chat con
   assert.deepEqual(result.messages,baseline.messages);
   assert.deepEqual(result.tokens,baseline.tokens);
   assert.equal(result.musicIncluded,false);
+});
+
+test('ordinary compatible private chat requests no tools and rejects unsolicited SSE calls without retry',async t=>{
+  const sent=[];
+  const invoke=await harness(t,async(_url,request)=>{
+    const body=JSON.parse(request.body);
+    sent.push(body);
+    const frames=body.tool_choice==='none'&&sent.length===1?
+      [{choices:[{delta:{content:'{"reply":"fixture"}'},finish_reason:'stop'}]}]:
+      [{choices:[{delta:{tool_calls:[{index:0,type:'function',id:'synthetic',function:{name:'lookup',arguments:'{}'}}]}}]},
+       {choices:[{finish_reason:'tool_calls'}]}];
+    return new Response(frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  },undefined,undefined,'openai-compatible','ais-gemini-fixture');
+  const reply=await invoke({...input('hello'),stream:true});
+  assert.doesNotMatch(reply.body,/unexpected_tool_call/);
+  assert.match(reply.body,/event: done/);
+  assert.equal(sent[0].tool_choice,'none');
+  assert.equal(sent[0].tools,undefined);
+  const rejected=await invoke({...input('second'),stream:true});
+  assert.match(rejected.body,/unexpected_tool_call/);
+  assert.doesNotMatch(rejected.body,/event: done/);
+  assert.equal(sent.length,2);
 });

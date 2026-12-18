@@ -258,6 +258,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         },features,()=>{validateMemory();return toolTurn!.beforeRound()});
         toolTurn.beforeRound();
       }else output=await abortable(callModel({...request,nativeFeatures:features,
+        noTools:name==='private-chat'&&/^ais-gemini-/i.test(snapshot.model),
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){
           upstreamStatus=status;

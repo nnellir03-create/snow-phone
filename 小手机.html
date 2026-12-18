@@ -4624,6 +4624,7 @@ function textResponseLanguage(){
 function textRequestFailure(error){
   const upstream=error.upstream;
   const help={
+    unexpected_tool_call:['模型在未提供工具时请求了工具，未执行。请检查角色授权或切换文字模型。','The model requested an unavailable tool. Nothing ran. Check character access or switch text models.'],
     image_not_configured:['请先激活生图模型。','Activate an image model first.'],
     image_authentication_failed:['生图供应商认证失败，请检查 API Key。','Image provider authentication failed. Check the API key.'],
     image_model_not_found:['生图模型不存在，请检查模型 ID。','The image model was not found. Check the model ID.'],
