@@ -3716,3 +3716,120 @@ test('F305F ordinary chat completes while a garden receipt is pending',async t=>
   assert.equal(reports.length,1);
   assert.equal(outbound.length,2);
 });
+
+import {MemoryService} from '../dist/memory/service.js';
+import {MemoryWriter} from '../dist/memory/jobs.js';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const liveOB=process.env.SNOW_F306_OB==='1';
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const mode of ['direct','offline','other','revoke','wrong','cost','extra','denied','unbound','ordinary','missing-source',
+    ...(liveOB?['music','calendar','experience','duplicate','stale']:[])]){
+    test('F306 '+protocol+' '+mode,async t=>{
+      const music=mode==='music',role=music?'synthetic-f3-music':'synthetic-f3-calendar';
+      const character=mode==='other'?'other':role;
+      const folder=mkdtempSync(join(tmpdir(),'snow-f306-'));
+      const repo=new ProfileRepository(':memory:');
+      const extracted=[];
+      const question='xyzzylarch',past=music?'xyzzylarch prefers Cedar':'xyzzylarch tea at nine';
+      const writer=new MemoryWriter(repo,{root:folder,python:process.env.SNOW_PHONE_OB_PYTHON,server:process.env.SNOW_PHONE_OB_SERVER},
+        {async extract(messages){extracted.push(messages.map(m=>m.id));return messages.map(m=>({title:'Meeting',content:m.text,domain:'event',importance:6,sources:[m.id]}));}});
+      t.after(async()=>{await writer.shutdown();repo.close();});
+      const service=new MemoryService(writer),db=writer.db,turn=randomUUID(),reports=[],requests=[];
+      repo.transaction(()=>{
+        db.prepare("INSERT INTO app_records(id,ordinal,revision,payload,domain) VALUES('settings',0,1,?,'remaining-app')").run(JSON.stringify({behavior0:true,behavior1:true}));
+        db.prepare("INSERT INTO profiles VALUES('char',?,0,1,'{}')").run(character);
+        db.prepare("INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES('old',?,0,1,'user',?,?)")
+          .run(character,randomUUID(),JSON.stringify({text:past,createdAt:1,remembered:true}));
+      });
+      const real=['music','calendar','experience','duplicate','stale'].includes(mode);
+      if(!real)t.mock.method(writer.manager,'run',async()=>{throw Error('OB offline');});
+      writer.initialize();
+      if(real){
+        const value={...writer.permissions(character).value,organize:true,write:true,review:false};
+        repo.transaction(()=>db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?').run(JSON.stringify(value),character));
+        await writer.execute(character,writer.enqueue(character));
+        assert.equal(db.prepare('SELECT count(*) n FROM memory_write_records').get().n,1);
+      }
+      repo.transaction(()=>db.prepare("INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES('now',?,1,1,'user',?,?)")
+        .run(character,turn,JSON.stringify({text:question,createdAt:2})));
+      const dates={startDate:'2030-05-06',endDate:'2030-05-06'};
+      const tool=music?musicListCall.name:'get_calendar_events';
+      const reply=music?'Cedar':mode==='calendar'?'No tea on the calendar.':mode==='experience'?'Our tea at nine.':'Hello';
+      const upstream=createHttpServer(async(req,res)=>{
+        let raw='';for await(const chunk of req)raw+=chunk;
+        const input=JSON.parse(raw),step=requests.push(input)-1;
+        const current=providerResults(protocol,input)[1]?.[1];
+        const found=JSON.stringify(providerResults(protocol,input)[0]?.[1]??{}).includes(past);
+        const name=step===0&&!['direct','denied','ordinary'].includes(mode)?'recall_character_memory':
+          step===1&&(mode==='wrong'||found&&['music','calendar','stale'].includes(mode))?tool:undefined;
+        const args=step===0?mode==='extra'?{role:'other'}:{}:music?musicListCall.args:mode==='wrong'?{...dates,startDate:'2030-05-05'}:dates;
+        res.writeHead(200,{'content-type':'text/event-stream'});
+        res.end(taskReply(protocol,true,!!name,false,{name,args,id:'call-'+step,text:JSON.stringify({reply:music?current?.playlist?.[0]?.title:mode==='calendar'&&current?.status!=='empty'?'Unverified':reply})}));
+      }).listen(0,'127.0.0.1');
+      await once(upstream,'listening');
+      t.after(()=>{upstream.closeAllConnections();upstream.close();});
+      const {request,body,authentication}=await fixture(t,protocol,{production:true,strict:{},role,musicList:music,
+        permission:music?'music.control':'calendar.read',batches:[],
+        task:{kind:'memory',app:music?'music':'calendar',service,accept:s=>s===question,
+          allows:a=>music?a.action==='list':a.startDate===dates.startDate&&a.endDate===dates.endDate,
+          unit:7,cap:mode==='cost'?7:21,stream:true,report:r=>reports.push(r)},
+        respond:(body,signal)=>fetch('http://127.0.0.1:'+upstream.address().port,{method:'POST',body:JSON.stringify(body),signal})});
+      const owner=authentication.cookie.split('=')[1];
+      const ref=service.bind(owner,randomUUID(),character,Date.now()+60000,1);
+      const deny=()=>repo.transaction(()=>db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?')
+        .run(JSON.stringify({...writer.permissions(character).value,read:false}),character));
+      if(mode==='denied')await deny();
+      if(mode==='revoke')t.mock.method(writer.manager,'run',async()=>{await deny();throw Error('offline');});
+      body.memory={...ref,message:'now'};body.turnId=turn;body.input.current={id:turn,text:question};
+      if(mode==='duplicate')body.input.memories=[past];
+      if(mode==='missing-source')body.memory.message='absent';
+      if(mode==='ordinary'||mode==='unbound'){
+        delete body.toolConnectionId;
+        if(mode==='ordinary')delete body.memory;
+        body.input.memories=['FOREIGN_EVIDENCE'];
+      }
+      const before=process.memoryUsage(),cpu=process.cpuUsage(),start=performance.now();
+      const response=await request('/private-chat',body);
+      if(['other','unbound','missing-source'].includes(mode)){await response.text();assert.equal(response.status,403);assert.equal(requests.length,0);return;}
+      if(mode==='ordinary'){const raw=await response.text();assert.match(raw,/event: done/);assert.equal(requests.length,1);assert.doesNotMatch(JSON.stringify(requests),/FOREIGN_EVIDENCE/);return;}
+      const flow=events(response);
+      assert.equal((await flow.next()).value.event,'start');
+      let end=(await flow.next()).value;
+      if(['music','calendar','stale'].includes(mode)){
+        assert.equal(end.event,'tool_request',JSON.stringify(end));assert.equal(end.data.toolName,tool);
+        const r=receipt(end);
+        r.result.value=music?{status:'ok',queue:[],playlist:[{index:0,title:'Cedar'}]}:{status:'empty',data:{events:[]},truncated:false};
+        if(mode==='stale')await deny();
+        await request(bridge+'/results',r);
+        end=(await flow.next()).value;
+      }
+      await flow.return();
+      const after=process.memoryUsage(),delta=process.cpuUsage(cpu);
+      const stopped=['extra','cost','wrong','revoke','stale'].includes(mode);
+      if(!stopped)t.diagnostic('METRIC '+JSON.stringify({mode,protocol,http:requests.length,tools:reports[0].tools,
+        billed:reports[0].billed,usage:reports[0].usage,ms:Math.round(performance.now()-start),cpu:(delta.user+delta.system)/1000,
+        rss:after.rss-before.rss,heap:after.heapUsed-before.heapUsed}));
+      assert.equal(end.event,stopped?'error':'done',JSON.stringify(end));
+      if(!stopped)assert.deepEqual(end.data.reply.bubbles,[reply]);
+      const count=['music','calendar'].includes(mode)?3:['experience','duplicate','offline','wrong','stale'].includes(mode)?2:1;
+      assert.equal(requests.length,count);assert.equal(reports[0].dispatches,count);
+      assert.equal(reports[0].nested,0);
+      if(!stopped){assert.equal(reports[0].billed,7*count);assert.equal(reports[0].tools,count-1);}
+      if(mode==='denied')assert.ok(!JSON.stringify(requests).includes('recall_character_memory'));
+      if(real)assert.equal(JSON.stringify(requests[1]).split(past).length-1,1);
+      if(mode==='offline')assert.match(JSON.stringify(requests[1]),/unavailable/);
+      assert.ok(db.prepare('SELECT count(*) n FROM memory_recall_logs').get().n<=1);
+      assert.equal(db.prepare('SELECT count(*) n FROM memory_write_records').get().n,real?1:0);
+      if(mode==='experience'){
+        const job=writer.enqueue(character);
+        await writer.execute(character,job);
+        await writer.execute(character,job);
+        assert.deepEqual(extracted,[['old'],['now']]);
+        assert.equal(db.prepare('SELECT count(*) n FROM memory_write_records').get().n,2);
+      }
+    });
+  }
+}

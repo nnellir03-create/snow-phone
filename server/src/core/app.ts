@@ -71,15 +71,17 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
-  if(syntheticTask!==undefined&&(!syntheticTask||!syntheticToolSecurity||!['garden','calendar'].includes(syntheticTask.kind)||
+  if(syntheticTask!==undefined&&(!syntheticTask||!syntheticToolSecurity||!['garden','calendar','memory'].includes(syntheticTask.kind)||
     typeof syntheticTask.accept!=='function'||typeof syntheticTask.report!=='function'||typeof syntheticTask.stream!=='boolean'||
-    (syntheticTask.kind==='garden'?!!syntheticLocalWrite:
+    (syntheticTask.kind==='memory'?!!syntheticLocalWrite||!(syntheticTask.service instanceof MemoryService)||
+      typeof syntheticTask.allows!=='function'||!['calendar','music'].includes(syntheticTask.app)||
+      (syntheticTask.app==='music'?!syntheticMusicListPilot:!!syntheticMusicListPilot):syntheticTask.kind==='garden'?!!syntheticLocalWrite:
       syntheticLocalWrite?.action!=='calendar'||!!syntheticLocalWrite.generation||typeof syntheticTask.version!=='function'||
       !syntheticTask.event||!['saved','notSaved','unknown'].every(key=>{
         const text=syntheticTask.messages?.[key as keyof typeof syntheticTask.messages];
         return typeof text==='string'&&text.trim().length>0&&text.length<=256;
       }))||syntheticRoleRead||syntheticNoteRead||syntheticServerCalendar||syntheticPhoneRead||syntheticForumRead||
-    syntheticCalendarPilot||syntheticMusicListPilot||syntheticSchedulePilot||syntheticGardenPilot||businessProfiles||syntheticSocial||
+    syntheticCalendarPilot||(syntheticMusicListPilot&&syntheticTask.kind!=='memory')||syntheticSchedulePilot||syntheticGardenPilot||businessProfiles||syntheticSocial||
     syntheticCharacterLife||proxy||managed||memoryConfig))throw Error('Tasks require exclusive strict isolation');
   const taskPilot=syntheticTask&&Object.freeze(syntheticTask.kind==='calendar'?
     {...syntheticTask,event:Object.freeze({...syntheticTask.event}),messages:Object.freeze({...syntheticTask.messages})}:{...syntheticTask});

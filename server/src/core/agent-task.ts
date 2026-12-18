@@ -16,9 +16,11 @@ export class AgentTask{
   readonly charges:Charge[]=[];
   private next?:string;
   select(names:string[]){
+    if(this.workflow==='memory')return this.decisions.size===0?names:this.next?names.filter(name=>name!==recallName):[];
     return this.workflow?(this.next?names.filter(name=>name===this.next):[]):names;
   }
-  advance(value:Record<string,unknown>){
+  advance(value:Record<string,unknown>,tool?:string){
+    if(this.workflow==='memory'){this.next=tool===recallName?'read':undefined;return;}
     if(this.workflow==='calendar'){
       this.next=this.next===calendarTask[0]&&value.status==='empty'&&value.truncated===false?calendarTask[1]:undefined;
     }else if(this.workflow)this.next=this.next===gardenReads[0]&&value.status==='ok'?gardenReads[1]:undefined;
@@ -33,7 +35,7 @@ export class AgentTask{
   private readonly cap:number;
   private readonly start:number;
   constructor(identity:Identity,readonly signal:AbortSignal,price:{unit:number;cap:number},totalMs=45000,private readonly now=()=>performance.now(),entered=now(),readonly workflow?:TaskPilot['kind']){
-    if(workflow)this.next=workflow==='calendar'?calendarTask[0]:gardenReads[0];
+    if(workflow&&workflow!=='memory')this.next=workflow==='calendar'?calendarTask[0]:gardenReads[0];
     this.start=entered;
     this.identity=Object.freeze({...identity});
     this.unit=price.unit;
@@ -130,7 +132,8 @@ export type TaskPilot={
   stream:boolean;unit:number;cap:number;
   accept:(text:string)=>boolean;
   report:(summary:AgentTask['summary'])=>void;
-} & ({kind:'garden'}|{kind:'calendar';recoverTurn?:string;event:{title:string;date:string;time:string;utcOffsetMinutes:number};
+} & ({kind:'memory';service:import('../memory/service.ts').MemoryService;app:'music'|'calendar';allows:(args:Record<string,unknown>)=>boolean}|{kind:'garden'}|{kind:'calendar';recoverTurn?:string;event:{title:string;date:string;time:string;utcOffsetMinutes:number};
   version:()=>string;messages:{saved:string;notSaved:string;unknown:string}});
+export const recallName='recall_character_memory';
 export const calendarTask=['get_calendar_events','create_calendar_event'] as const;
 export const gardenReads=['get_garden_status','get_garden_tasks'] as const;

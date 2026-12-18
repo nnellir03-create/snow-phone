@@ -103,12 +103,13 @@ export class MemoryService{
       w.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?').get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
     const permission=w.permissions(role);
-    let rows:Bucket[]=[];
+    let rows:Bucket[]=[],originals:Bucket[]=[];
     if(permission.read){
       let timer:NodeJS.Timeout|undefined;
       try{
         rows=await Promise.race([w.manager.run(role,attempt,async ob=>{
           const results=await ob.search(text.slice(0,2000),'automatic');
+          originals=results;
           return this.confirmed(role,results,true).filter(row=>!row.domain.some(d=>d==='fiction'||d==='inference'));
         }),new Promise<Bucket[]>(resolve=>{timer=setTimeout(()=>resolve([]),1800)})]);
       }catch{rows=[]}finally{clearTimeout(timer)}
@@ -119,6 +120,11 @@ export class MemoryService{
     const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?rows:[],value.budget,value.count,memoryPromptsV1.recall);
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
       .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(selected.map(row=>format(rows.find(r=>r.id===row.id)!))),tokens));
+    const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
+    return ()=>{
+      if(!valid()||!w.permissions(role).read||this.confirmed(role,evidence,true).length!==selected.length)
+        return fail(403,'memory_stale');
+    };
   }
   private confirmed(role:string,rows:Bucket[],forModel=false){
     // A crash after hold can leave an OB bucket without its SQLite receipt.

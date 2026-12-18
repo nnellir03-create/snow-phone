@@ -1,7 +1,7 @@
 import {authorizedBodies} from '../upstream.ts';
 import {GenerationRun} from './app-tool-usage.ts';
 import {playback,writeTool} from './local-write.ts';
-import {AgentTask,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
+import {AgentTask,recallName,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
@@ -148,8 +148,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const booking=pilotTask?.kind==='calendar'?pilotTask:undefined;
     if(booking&&booking.recoverTurn!==undefined&&booking.recoverTurn!==body.turnId)
       return fail(403,'app_tool_permission_denied');
-    const scope=booking?calendarTask:gardenReads;
-    if(pilotTask&&(binding?.role!==(booking?'synthetic-f3-write':'synthetic-f3-garden')||pilotTask.accept(body.input.current.text)!==true))
+    const recall=pilotTask?.kind==='memory'?pilotTask:undefined;
+    const appRead=recall?.app==='music'?'manage_shared_music':'get_calendar_events';
+    const scope=recall?[appRead]:booking?calendarTask:gardenReads;
+    const expectedRole=recall?'synthetic-f3-'+recall.app:booking?'synthetic-f3-write':'synthetic-f3-garden';
+    if(pilotTask&&(binding?.role!==expectedRole||pilotTask.accept(body.input.current.text)!==true))
       return fail(403,'app_tool_permission_denied');
     const musicListOnly=Boolean(musicListRole&&strict&&musicOwner&&body.toolConnectionId&&
       bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
@@ -197,15 +200,25 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const musicOffer=body.input.app?.musicComments&&musicAllowed()?parseMusicOffer(body.input.app.musicComments):undefined;
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
     const reference=name==='private-chat'?body.memory:undefined;
-    const memoryRole=memory&&reference?memory.prepare(owner,reference,body.turnId,body.input):undefined;
-    if(memory&&name==='private-chat'&&!reference){
+    const source=recall?.service??memory;
+    if(taskPilot?.kind==='memory'&&body.memory&&!recall)return fail(403,'memory_forbidden');
+    if(recall&&(!reference||name!=='private-chat'))return fail(403,'memory_forbidden');
+    const memoryRole=source&&reference?source.prepare(owner,reference,body.turnId,body.input):undefined;
+    if((memory||taskPilot?.kind==='memory')&&name==='private-chat'&&!reference){
       // Without a turn binding, neither role ownership nor event provenance can
       // be verified. Keep the current input, never infer a role from the session.
       body.input.history=[];
       body.input.memories=[];
     }
+    const canRecall=!!(recall&&memoryRole&&recall.service.writer.permissions(memoryRole).read);
+    let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
     const verifyTurn=()=>{
+      if(recall&&reference&&memoryRole){
+        if(recall.service.current(owner,reference)!==memoryRole||canRecall&&!recall.service.writer.permissions(memoryRole).read)
+          return fail(403,'memory_forbidden');
+        evidenceCheck?.();
+      }
       if(pilotTask&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
       for(const check of grants)check();
     };
@@ -218,8 +231,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     });
     const validateMemory=()=>{
       verifyTurn();
-      if(memory&&reference){
-        memory.current(owner,reference);
+      if(source&&reference){
+        source.current(owner,reference);
         if(musicOwner&&body.toolConnectionId&&bridge?.boundRole(musicOwner,body.toolConnectionId)!==memoryRole)
           return fail(403,'memory_tool_role_mismatch');
       }
@@ -348,7 +361,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         built.messages.splice(built.messages.length-1,0,...selected.map(content=>({role:'user' as const,content})));
         built.tokens.app+=added;
       }
-      if(memory&&name==='private-chat'&&body.memory){
+      if(!recall&&memory&&name==='private-chat'&&body.memory){
         await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,controller.signal);
       }
       validateMemory();
@@ -368,9 +381,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
-        const definitions=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
-        if(selectedRead&&!definitions.length)throw new DirectFailure('tool_not_registered',403);
-        if(task&&definitions.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
+        const reads=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
+        if(selectedRead&&!reads.length)throw new DirectFailure('tool_not_registered',403);
+        if(task&&reads.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
+        const definitions:Parameters<typeof runToolTurns>[1]=canRecall?[...reads,{
+          name:recallName,description:'Recall relevant memories of this character for the current message. No arguments are needed.',
+          inputSchema:{type:'object',properties:{},additionalProperties:false},
+          validateArguments:value=>z.strictObject({}).safeParse(value).success
+        }]:reads;
         const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
@@ -384,6 +402,24 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(localAction==='care')controller.abort(error);
             throw error;
           }
+          if(recall&&reference){
+            const [call]=calls;
+            validateMemory();
+            if(call.name===recallName){
+              if(!canRecall||calls.length!==1)return fail(403,'memory_forbidden');
+              // Reuse F1 selection against the actual prompt without injecting it twice.
+              const copy=structuredClone(built),offset=copy.messages.length-1;
+              evidenceCheck=await recall.service.recall(owner,reference,body.turnId,body.attemptId,
+                body.input.current.text,copy,toolTurn!.signal);
+              validateMemory();
+              const items=copy.messages.slice(offset,-1).map(message=>message.content);
+              const value={status:items.length?'found':'unavailable',items};
+              budget!.result(value);
+              return [{callId:call.callId,value}];
+            }
+            if(calls.length!==1||call.name!==appRead||recall.allows(structuredClone(call.arguments))!==true)
+              return fail(403,'app_tool_permission_denied');
+          }
           return toolTurn!.resolve(calls);
         },metrics=>{
           accounting?.rounds(metrics.rounds);
@@ -392,7 +428,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         },features,()=>{
           validateMemory();
           if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
-          return toolTurn!.beforeRound();
+          const available=toolTurn!.beforeRound();
+          return canRecall?[...available,recallName]:available;
         });
         toolTurn.beforeRound();
         if(booking){
