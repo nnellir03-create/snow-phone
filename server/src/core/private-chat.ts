@@ -71,7 +71,9 @@ function parsePrivateReply(raw:string,compatible:boolean){
 const avatarAction=z.strictObject({type:z.literal('change_avatar'),
   imagePrompt:z.string().trim().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/)});
 const insightText=z.string().trim().min(1).max(240);
-const insightPatch=z.strictObject({thought:insightText.optional(),perspective:insightText.optional(),wish:insightText.optional()});
+const insightField=insightText.optional().catch(undefined);
+const insightPatch=z.object({thought:insightField,perspective:insightField,wish:insightField})
+  .transform(fields=>Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)));
 const bubbleIndex=z.number().int().min(0).max(99);
 const mediaAction=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('voice'),bubbleIndex}),
