@@ -20,7 +20,7 @@ const exec=(cmd,...args)=>execFileSync(cmd,args,{env,stdio:'inherit'});
 writeFileSync('/run/secrets/sp-edge',key,{mode:0o400});
 exec('python','deploy/start.py','init');
 const a=await openAuthority(env.SNOW_PHONE_BUSINESS_ROOT);
-a.repo.save('char','sample',0,{name:'Sample',permissions:{11:true,12:true}},randomUUID(),randomUUID());a.repo.close();
+a.repo.save('char','sample',0,{name:'Sample',permissions:{11:true,12:true,13:true}},randomUUID(),randomUUID());a.repo.close();
 const models=new ConfigRepository('/state/home/.local/share/snow-phone/config/language-model.sqlite3');
 const base='https://provider.example/v1/';
 models.approve(base,0);
@@ -61,7 +61,9 @@ try{
    assert.equal(b.roles[0].id,'sample');
    const allow={roles:['sample'],scope:b.scope,version:b.version,config:b.config,money:20000,perRequest:10000,calls:2,expires:Date.now()+3600000,confirmed:true,resume:false};
    await send(budget,headers,{...allow,roles:['notauthorized']},422);
-   assert.equal(JSON.parse((await send(budget,headers,pass?{disable:true}:allow)).text).enabled,!pass);
+   const requestAccess=process.env.TEST_SWITCHES?{config:b.config,version:b.version,scope:b.scope,access:[{role:'sample',tasks:['memory']}],unlimited:true,confirmed:true,resume:false}:allow;
+   if(pass&&process.env.TEST_SWITCHES){assert.equal(b.unlimited,true);assert.deepEqual(b.access,{sample:['memory']});assert.equal(b.roles[0].organize,true)}
+   assert.equal(JSON.parse((await send(budget,headers,pass?{disable:true}:requestAccess)).text).enabled,!pass);
    await send(api+'page-activity',headers,{type:'beat',id,seq:1},204);
    await send(api+'page-activity',headers,{type:'close',id,seq:2},204);
    assert.equal(JSON.parse(readFileSync('/run/sp-activity/lease')).body.offline,!pass);

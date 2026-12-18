@@ -3565,7 +3565,7 @@ function chatInsights(){
   const entry=daily.diaries?.slice().sort((a,b)=>diaryTime(a)-diaryTime(b)).at(-1);
   return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p data-keep-language>'+esc(text)+'</p></div>').join('')+
     '<div class="insight"><b>日程</b><p data-current-char-schedule data-keep-language>'+esc(currentCharacterSchedule(r))+'</p></div>'+
-    (globalThis.SnowPhoneModelClient?.ownerBudget?'<button type="button" class="insight diary-menu" data-go="ownerBudget"><b>'+voiceAddressText('后台授权与预算','Background access & budget')+'</b></button>':'')+
+    (globalThis.SnowPhoneModelClient?.ownerBudget?'<button type="button" class="insight diary-menu" data-go="ownerBudget"><b>'+voiceAddressText('后台权限','Background permissions')+'</b></button>':'')+
     '<button type="button" class="insight diary-menu" data-mem="memory"><b>'+(systemLocale()==='en'?'Memory':'记忆中心')+'</b></button>'+
     '<button type="button" class="insight diary-menu" data-open-character-diary="'+esc(entry?.day||'')+'"><b>日记</b><p>'+esc(entry?.day||'暂无角色日记。')+'</p></button></section>';
 }
@@ -4298,7 +4298,7 @@ function appToolPermissionRows(r){
   const t=voiceAddressText;
   const master=settingToggle(t('允许发起 App 功能（全局）','Allow app tools globally'),'behavior4',state.settings.behavior4===true);
   const help='<small data-app-master-help>'+t('先开启全局开关，再逐项授权当前角色。关闭会撤销当前会话的 App 权限，其他设备请分别核对。','Turn on the global switch, then grant tools to this character. Turning it off revokes this session’s tools. Check other devices separately.')+'</small>';
-  const budget=globalThis.SnowPhoneModelClient?.ownerBudget?'<p>'+t('关页后运行还需单独授权。','Offline tasks require separate authorization.')+' '+button(t('后台授权与预算','Background access & budget'),'ownerBudget')+'</p>':'';
+  const budget=globalThis.SnowPhoneModelClient?.ownerBudget?'<p>'+t('关页后运行还需单独授权。','Offline tasks require separate authorization.')+' '+button(t('后台权限','Background permissions'),'ownerBudget')+'</p>':'';
   return budget+master+help+appToolPermissions.map(([permission,zh,en])=>{
     const checked=appToolBinding?.roleRef===r.id&&appToolGranted.get(permission)>Date.now();
     return '<label class="check"><input type="checkbox" data-app-permission="'+permission+'" '+
@@ -5723,65 +5723,102 @@ async function budgetRequest(body){
 }
 function ownerBudgetPage(){
   const b=budgetState,t=budgetText;
-  const title=heading(t('后台授权与预算','Background access & budget'));
+  const title=heading(t('后台权限','Background permissions'));
   const status='<p role="status">'+esc(budgetBusy?t('处理中…','Working…'):budgetNote)+'</p>';
   const stop='<button type="button" class="soft" data-budget-stop>'+t('撤销全部后台授权','Revoke all background access')+'</button>';
   if(!b||budgetBusy)return title+'<section class="glass panel">'+status+(budgetBusy?'':'<button class="soft" data-budget-refresh>'+t('刷新','Refresh')+'</button>'+stop)+'</section>';
-  const label=b.changed?t('文字模型已变更，请重新确认费率与授权','Model changed. Review the rate and authorize again.'):
-    b.blocked?t('已暂停，请先核对供应商账单','Paused. Check the provider bill first.'):
-    b.enabled?t('已授权','Authorized'):b.configured?t('已失效或暂停','Expired or paused'):t('未授权','Off');
-  const amount=x=>x==null?'':String(x/1000000);
-  const field=(text,name,value,options)=>'<label class="line">'+text+'<input required name="'+name+'" value="'+esc(String(value??''))+'" '+options+'></label>';
-  const decimal='type="number" step="0.000001" min="0.000001" max="1000"';
-  const names={schedule:t('日程','Schedule'),diary:t('日记','Diary'),memory:t('记忆整理','Memory'),idle:t('主动联系','Outreach')};
+  const label=b.changed?t('文字模型已变更，请重新授权','Model changed. Authorize again.'):
+    b.blocked?t('已暂停，请检查供应商状态','Paused. Check your provider.'):
+    b.enabled?(b.unlimited?t('已开启','On'):t('原限额授权仍生效','Previous limits remain active')):t('未开启','Off');
+  const selected=b.enabled&&b.unlimited?b.roles.filter(r=>b.selected.includes(r.id)).map(r=>r.name):[];
+  const choose='<button type="button" class="soft" data-budget-choose aria-haspopup="dialog" style="display:block;width:100%;text-align:start;white-space:normal;overflow-wrap:anywhere">'+esc(budgetRoleLabel(selected))+'</button>';
+  const names={memory:t('自动整理记忆','Organize memories'),idle:t('主动发消息','Proactive messages'),schedule:t('每日日程','Daily schedule'),diary:t('每日日记','Daily diary')};
+  const rows=b.roles.map(r=>'<fieldset style="border:0;padding:6px;min-width:0"><legend style="overflow-wrap:anywhere"><b>'+esc(r.name)+'</b></legend>'+
+    Object.entries(names).filter(([k])=>r.tasks.includes(k)).map(([k,name])=>
+      '<label class="check"><input type="checkbox" data-role-key="'+esc(r.id)+'" data-task="'+k+'" '+
+      (b.enabled&&b.unlimited&&b.access?.[r.id]?.includes(k)&&(k!=='memory'||r.organize!==false)?'checked':'')+'><span>'+name+'</span></label>') .join('')+
+    (r.tasks.includes('idle')?'<label>'+t('主动联系前可读取','Before proactive messages')+
+      '<select data-wake-read="'+esc(r.id)+'"><option value="">'+t('不额外读取','No extra context')+'</option>'+
+      ['calendar.read',...(r.tasks.includes('memory')?['memory.read']:[])].map(k=>'<option value="'+k+'" '+
+        (b.enabled&&b.unlimited&&b.reads?.[r.id]===k?'selected':'')+'>'+(k==='calendar.read'?t('本人日历','Own calendar'):t('本人记忆','Own memories'))+'</option>').join('')+
+      '</select></label>':'')+'</fieldset>').join('');
   return title+'<form id="ownerBudgetForm" class="glass panel">'+status+'<strong>'+label+'</strong><p>'+esc(b.host+' · '+b.model)+'</p>'+
-    '<p>'+t('今日后台已计入 ','Background usage today ')+b.used+t(' 次，',' calls, ')+'¥'+amount(b.spent)+'</p>'+stop+
+    '<p>'+t('今日后台调用 ','Background calls today ')+b.used+'</p>'+stop+
+    '<h3>'+t('角色与任务','Characters and tasks')+'</h3>'+choose+
+    '<dialog class="message-dialog" data-budget-picker aria-labelledby="budgetPickerTitle"><h3 id="budgetPickerTitle">'+t('选择角色和任务','Choose characters and tasks')+'</h3>'+
+    (rows||'<p>'+t('请先在角色主页 → 角色权限开启所需任务。','Enable tasks in the character profile first.')+'</p>')+
+    '<p>'+t('只显示已开放的角色权限。勾选自动整理会同步开启该角色记忆中心的自动整理，保留原有写入审核设置。','Only permitted tasks appear. Selecting memory organization enables it in that character’s memory center without changing review settings.')+'</p>'+
+    '<button class="soft" type="button" data-budget-cancel>'+t('取消','Cancel')+'</button> <button class="primary" type="button" data-budget-apply>'+t('完成','Done')+'</button></dialog>'+
+    '<p>'+t('先在角色主页开启任务权限，再选择角色。以下全局开关立即保存，适用于所有角色。','Enable tasks on the character profile first. These global preferences save immediately for all characters.')+'</p>'+
+    settingToggle(t('主动唤醒','Proactive wake-up'),'toggle0')+
+    settingToggle(t('主动写入回忆','Write memories'),'behavior1')+
+    '<p>'+t('主动发消息需开启主动唤醒，自动整理需开启主动写入回忆。触发间隔沿用原设置。','Outreach needs wake-up. Organization needs memory writing. Existing intervals apply.')+'</p>'+
     '<p>'+t('已登记页面数 ','Registered pages ')+Number(b.pages||0)+' <button type="button" class="soft" data-budget-refresh>'+t('刷新','Refresh')+'</button></p>'+
-    (b.lost?'<p>'+t('有页面超过 90 秒未上报，后台保持暂停。请先关闭其他失联页面。','A page has not reported for over 90 seconds. Close disconnected pages before resuming.')+'</p><button type="button" class="soft" data-budget-recover>'+t('核对失联页面','Review disconnected pages')+'</button>':'')+
-    (!b.enabled?'<p>'+t('尚未生效。请选择角色，填写费率、每日限额和到期时间并确认。','Inactive. Choose roles, set the rate, daily limits and expiry, then confirm.')+'</p>':'')+
-    (state.settings.toggle0===true?'':'<p>'+t('主动唤醒已关闭，主动联系不会运行。','Proactive outreach is off.')+' '+button(t('通用设置','General settings'),'general')+'</p>')+
-    '<h3>'+t('允许在关页后运行的角色','Roles allowed while offline')+'</h3>'+
-    '<p>'+t('在角色主页 → 角色权限选择任务。新增权限后请在这里重新确认。主动联系与记忆整理还需开启对应的全局设置。','Choose tasks under Char permissions. Confirm new permissions here. Outreach and memory also require their global switches.')+'</p>'+
-    (b.roles.map(r=>'<label class="check"><input type="checkbox" name="roles" value="'+esc(r.id)+'" '+(b.configured&&b.selected.includes(r.id)?'checked':'')+'><span>'+esc(r.name)+' · '+r.tasks.map(k=>names[k]).filter(Boolean).join(' / ')+'</span></label>').join('')||'<p>'+t('暂无已开放权限的角色','No roles with permissions yet')+'</p>')+
-    (b.roles.filter(r=>r.tasks.includes('idle')).map(r=>{
-      const read=b.configured&&b.reads?.[r.id];
-      return '<label>'+esc(r.name)+' · '+t('主动联系前可读取','Context before outreach')+
-        '<select name="read-'+esc(r.id)+'"><option value="">'+t('不额外读取','No extra context')+'</option>'+
-        '<option value="calendar.read" '+(read==='calendar.read'?'selected':'')+'>'+t('本人当日日历','Own calendar today')+'</option>'+
-        (r.tasks.includes('memory')?'<option value="memory.read" '+(read==='memory.read'?'selected':'')+'>'+t('本角色长期记忆','This character’s memories')+'</option>':'')+
-        '</select></label>';
-    }).join(''))+
-    '<h3>'+t('每日上限 · 香港时间','Daily limits · Hong Kong time')+'</h3>'+
-    field(t('每次固定费率（元）','Fixed CNY per call'),'perRequest',b.changed?'':amount(b.perRequest),decimal)+
-    field(t('每天最多调用次数','Calls per day'),'calls',b.calls,'type="number" min="1" step="1" max="10000"')+
-    field(t('每日预算（元）','Daily budget in CNY'),'money',amount(b.money),decimal)+
-    field(t('授权截止（香港时间）','Expires in Hong Kong time'),'expires',b.expires?new Date(b.expires+28800000).toISOString().slice(0,16):'','type="datetime-local"')+
-    '<p>'+t('仅适用于固定按次收费。按填写的费率估算，次数或金额任一达到上限即停。修改不会清零，结果不明也计入。前台请求另计。','Fixed-rate billing only. Either limit stops calls. Changes preserve usage and uncertain charges count. Foreground calls are separate.')+'</p>'+
-    (b.blocked?'<label class="check"><input type="checkbox" required name="resume"><span>'+t('我已核对异常账单，允许恢复','I checked the bill and approve resuming')+'</span></label>':'')+
-    '<label class="check"><input type="checkbox" required name="confirm"><span>'+t('已核对当前模型的固定费率，无自动切换，允许上述后台任务产生费用。','I verified the fixed rate and no fallback. I authorize charges for the selected tasks.')+'</span></label>'+
-    '<p role="alert"></p><button class="primary" type="submit" '+(!b.model||!b.roles.length?'disabled':'')+'>'+t('保存并授权','Save and authorize')+'</button></form>';
+    (b.lost?'<p>'+t('后台暂停。请先关闭已失联的页面。','Paused. Close disconnected pages first.')+'</p><button type="button" class="soft" data-budget-recover>'+t('核对失联页面','Review disconnected pages')+'</button>':'')+
+    (b.blocked?'<label class="check"><input type="checkbox" name="resume" required><span>'+t('已检查供应商，恢复任务','Provider checked. Resume tasks.')+'</span></label>':'')+
+    '<p>'+t('关闭所有页面后，所选任务可持续调用当前模型并产生费用。不设金额、每日次数或到期限制，可随时撤销。','After all pages close, selected tasks may incur ongoing charges with no spending cap, daily call limit or expiry. Revoke at any time.')+'</p>'+
+    choose+'<p role="alert"></p><button class="primary" type="submit" '+(!b.model||!b.roles.length?'disabled':'')+'>'+t('保存并授权','Save and authorize')+'</button></form>';
 }
 document.addEventListener('click',e=>{
   if(page!=='ownerBudget'||!e.isTrusted)return;
+  if(e.target.closest('[data-budget-choose]'))return openBudgetPicker(e.target.closest('form'));
   if(e.target.closest('[data-budget-recover]')&&confirm(budgetText('仅在确认失联的页面都已关闭后继续。当前页面关闭后，已授权任务可产生费用。','Confirm that all disconnected pages have closed. Authorized calls may incur charges after this page closes.')))void budgetRequest({recover:true,recovery:budgetState.recovery});
   if(e.target.closest('[data-budget-stop]'))void budgetRequest({disable:true});
   if(e.target.closest('[data-budget-refresh]'))void budgetRequest();
 });
+function budgetRoleLabel(names){
+  return budgetText('选择角色','Select characters')+' · '+(names.join('、')||budgetText('未选择','None selected'))+' ›';
+}
+function openBudgetPicker(form){
+  const dialog=form.querySelector('[data-budget-picker]');
+  if(dialog.open)return;
+  const inputs=[...dialog.querySelectorAll('[data-task]')];
+  const selects=[...dialog.querySelectorAll('[data-wake-read]')];
+  const sync=()=>selects.forEach(el=>{
+    const has=k=>inputs.some(i=>i.dataset.roleKey===el.dataset.wakeRead&&i.dataset.task===k&&i.checked);
+    el.disabled=!has('idle');
+    const memory=el.querySelector('[value="memory.read"]');
+    if(memory)memory.disabled=!has('memory');
+    if(el.disabled||(el.value==='memory.read'&&!has('memory')))el.value='';
+  });
+  inputs.forEach(el=>el.onchange=sync);
+  sync();
+  const prior=selects.map(el=>el.value);
+  const previous=inputs.map(el=>el.checked);
+  const cancel=()=>{inputs.forEach((el,i)=>{el.checked=previous[i]});selects.forEach((el,i)=>{el.value=prior[i]});sync();dialog.close()};
+  dialog.oncancel=e=>{e.preventDefault();cancel()};
+  dialog.querySelector('[data-budget-cancel]').onclick=cancel;
+  dialog.querySelector('[data-budget-apply]').onclick=()=>{
+    const names=budgetState.roles.filter(r=>inputs.some(el=>el.checked&&el.dataset.roleKey===r.id)).map(r=>r.name);
+    for(const btn of form.querySelectorAll('[data-budget-choose]'))btn.textContent=budgetRoleLabel(names);
+    form.querySelector('[role=alert]').textContent='';
+    dialog.close();
+  };
+  dialog.showModal();
+}
 function submitBudget(form){
-  const b=budgetState,f=new FormData(form),roles=f.getAll('roles'),expires=Date.parse(f.get('expires')+':00+08:00');
-  const amount=k=>Math.round(Number(f.get(k))*1000000);
-  if(!roles.length||!(expires>Date.now()&&expires<=Date.now()+366*86400000)||amount('money')<amount('perRequest')){
-    form.querySelector('[role=alert]').textContent=budgetText('请选择角色、未来一年内的截止时间，预算至少覆盖一次调用。','Select a role, an expiry within a year and a budget for at least one call.');return;
+  if(form.querySelector('[data-budget-picker]').open)return;
+  const b=budgetState;
+  const access=b.roles.flatMap(r=>{
+    const picked=[...form.querySelectorAll('[data-task]:checked')].filter(el=>el.dataset.roleKey===r.id).map(el=>el.dataset.task);
+    const tasks=r.tasks.filter(k=>picked.includes(k)||(['habit','event'].includes(k)&&picked.includes('idle')));
+    return tasks.length?[{role:r.id,tasks}]:[];
+  });
+  if(!access.length){
+    form.querySelector('[role=alert]').textContent=budgetText('请为角色开启任务，或点撤销全部后台授权。','Select tasks or revoke all background access.');
+    openBudgetPicker(form);return;
   }
-  const reads=Object.fromEntries(roles.map(id=>[id,f.get('read-'+id)]).filter(([,value])=>value));
-  void budgetRequest({version:b.version,config:b.config,scope:b.scope,roles,reads,perRequest:amount('perRequest'),
-    calls:Number(f.get('calls')),money:amount('money'),expires,confirmed:f.has('confirm'),resume:f.has('resume')});
+  if(outstandingSaves||pendingStateSave){
+    form.querySelector('[role=alert]').textContent=budgetText('请等待全局设置保存成功后再授权。','Wait for global settings to save before authorizing.');return;
+  }
+  const reads=Object.fromEntries([...form.querySelectorAll("[data-wake-read]")].filter(el=>el.value&&!el.disabled).map(el=>[el.dataset.wakeRead,el.value]));
+  void budgetRequest({version:b.version,config:b.config,scope:b.scope,access,reads,unlimited:true,confirmed:true,resume:new FormData(form).has('resume')});
 }
 function settings(){
   const icons={accent:'palette',font:'type',fontFamily:'type',chatBackground:'image',language:'language',general:'tune',replies:'messages',behavior:'me'};
   const groups=[
     ['外观与排版',[['界面颜色','accent',esc((state.settings.accent||colors[0][1]).toUpperCase())],['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
-    ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置'],...(globalThis.SnowPhoneModelClient?.ownerBudget?[[budgetText('后台授权与预算','Background access & budget'),'ownerBudget',budgetText('管理','Manage')]]:[])]],
+    ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置'],...(globalThis.SnowPhoneModelClient?.ownerBudget?[[budgetText('后台权限','Background permissions'),'ownerBudget',budgetText('管理','Manage')]]:[])]],
     ['通用与行为',[['通用设置','general','管理'],['回复表现','replies','调整'],['角色行为','behavior','开关']]]
   ];
   return heading('设置')+groups.map(([title,items])=>
