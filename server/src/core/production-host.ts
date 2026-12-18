@@ -159,8 +159,16 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   };
   const gate:ManagedBudget=new ManagedBudget(authority.repo,models,now,()=>room(root,authority.generation),
     ()=>{if(!active())throw Error('Approval expired')},
-    (role,_task,p)=>active()&&now()<latest.until&&latest.pages===0&&latest.revision>floor&&
-      latest.offline.includes(role)&&same(initial.policy,p)&&String(latest.revision));
+    (role,task,p)=>{
+      if(!active()||now()>=latest.until||latest.pages!==0||latest.revision<=floor||
+         !latest.offline.includes(role)||!same(initial.policy,p))return false;
+      const row=authority.repo.get('char',role);
+      if(!row)return false;
+      // Match the stable role switches. Changing a profile invalidates outstanding tickets.
+      const flag={habit:0,event:0,idle:0,schedule:11,diary:12,memory:13}[task];
+      const permissions=JSON.parse(row.payload).permissions;
+      return permissions?.[flag]===true&&latest.revision+'-'+row.revision;
+    });
   const pending=()=>gate.db.prepare("SELECT 1 FROM managed_calls WHERE state='sent'").get();
   if(!active()||now()>=latest.until||!same(record.evidence,evidence(gate))||pending())
     throw Error('Offline reconciliation required');

@@ -17,13 +17,17 @@ import {createServer} from 'node:https';
 import {getCACertificates,setDefaultCACertificates} from 'node:tls';
 import {setTimeout as delay} from 'node:timers/promises';
 const stamp=Date.UTC(2026,11,18,13,1);
-export async function fixture(t,now=stamp,install=false){
+export async function fixture(t,now=stamp,install=false,permissions={0:true,11:true,12:true,13:true}){
   const clock=()=>now;
   const a=await seed(true,clock);
   const {repo,models,root,live,authority}=a;
   const base='https://provider.example/v1/';
   models.approve(base,3);
   models.activate(models.save({...model(),base,model:'approved-1',label:'isolated'},4),5);
+  if(permissions){
+    const row=repo.get('char','a');
+    repo.save('char','a',row.revision,{permissions},randomUUID(),randomUUID());
+  }
   const snapshot=models.snapshot();
   const g=new ManagedBudget(repo,models,clock,undefined,undefined,()=>false);
   // New synthetic ledger, never reset a deployed ledger.
@@ -392,4 +396,30 @@ test('production process on private socket, automatic polling, SIGTERM and secon
     assert.equal(JSON.parse(readFileSync('/run/sp-seal/clean.json')).floor,Math.max(1,cycle));
     assert.equal(a.requests.length,cycle<2?0:1);
   }
+});
+test('offline operator scope never replaces individual role consent',async t=>{
+  const a=await fixture(t,stamp,false,null);
+  publish(a,{foreground:false,revision:2});
+  const h=a.open(),gate=h.options.managed;
+  try{
+    const edit=permissions=>{
+      const row=a.repo.get('char','a');
+      a.repo.save('char','a',row.revision,{permissions},randomUUID(),randomUUID());
+    };
+    for(const task of ['habit','event','idle','schedule','diary','memory'])assert.equal(gate.grant('a',task),undefined);
+    edit({0:true,11:true,12:false,13:true});
+    for(const task of ['habit','event','idle','schedule','memory'])assert.ok(gate.grant('a',task));
+    assert.equal(gate.grant('a','diary'),undefined);
+    assert.equal(gate.grant('b','schedule'),undefined);
+    const token=gate.ticket('a','memory','permission-revoked',a.snapshot,128);
+    edit({0:false,11:false,12:true,13:false});
+    assert.ok(gate.grant('a','diary'));
+    assert.equal(gate.grant('a','idle'),undefined);
+    assert.equal(gate.grant('a','schedule'),undefined);
+    assert.equal(token.current(),false);
+    edit({13:true});
+    assert.equal(token.current(),false);
+    assert.throws(()=>a.repo.transaction(()=>token.reserve(64)));
+    assert.equal(a.requests.length,0);
+  }finally{h.stop();h.close()}
 });

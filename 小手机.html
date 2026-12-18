@@ -1999,7 +1999,7 @@ const apps = [
   ['X 论坛','<path d="M5 5l14 14M19 5 5 19"/><path d="M4 20h16" stroke-opacity=".22"/>'],
   ['玩具','<path d="M11 4l1.6 5.4L18 11l-5.4 1.6L11 18l-1.6-5.4L4 11l5.4-1.6L11 4Zm7 10 1 2.5 2.5 1L19 18.5 18 21l-1-2.5-2.5-1 2.5-1L18 14Z" fill="currentColor" fill-opacity=".12"/>']
 ];
-const permissionNames = ['主动联系 User','自主发朋友圈','管理专属歌单','允许查看 User 手机','更换通讯主题','以 User 身份发朋友圈','以 User 身份回复朋友圈','查看备忘录','查看购物','查看外卖','查看听歌'];
+const permissionNames = ['主动联系 User','自主发朋友圈','管理专属歌单','允许查看 User 手机','更换通讯主题','以 User 身份发朋友圈','以 User 身份回复朋友圈','查看备忘录','查看购物','查看外卖','查看听歌','后台生成日程','后台写日记','后台整理回忆'];
 const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女',bs:'喜欢收集街角小店的明信片。',relation:'彼此分享日常的伴侣',personality:'温和，偶尔俏皮',permissions:{}}],messages:[{role:'demo',text:'今天有想和我分享的小事吗？',author:'char'}],posts:[],cards:['recent','note','calendar','couple'],settings:{},note:'',date:''};
 let state;
 let lastSaveFailure='';
@@ -2357,6 +2357,9 @@ Char 角色设定|Character settings
 没有匹配的聊天记录|No matching messages
 角色权限|Char permissions
 主动联系 User|Start chats
+后台生成日程|Generate schedules in the background
+后台写日记|Write diaries in the background
+后台整理回忆|Organize memories in the background
 自主发朋友圈|Post to Moments
 管理专属歌单|Manage playlists
 允许查看 User 手机|View User’s phone
@@ -2783,7 +2786,40 @@ function localizeUI(root){
   const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
   while(walker.nextNode())localizeTextNode(walker.currentNode);
 }
+let rolePermissionCommit;
+async function changeRolePermission(input){
+  const char=role(),key=input.dataset.permission,enabled=input.checked;
+  const previous=char.permissions?.[key]===true;
+  input.checked=previous;
+  if(rolePermissionCommit||previous===enabled)return;
+  const controls=[...view.querySelectorAll('[data-permission]')];
+  for(const control of controls)control.disabled=true;
+  outstandingSaves++;
+  try{
+    rolePermissionCommit=legacyStore.withSaveLock(async()=>{
+      legacyStore.prepare?.(state);
+      if(!state.roles.includes(char)||pendingStateSave)throw Error('permission_conflict');
+      const permissions={...char.permissions,[key]:enabled};
+      const roles=state.roles.map(r=>r===char?{...r,permissions}:r);
+      saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,roles}),saveVersion);
+      char.permissions=permissions;
+    });
+    await rolePermissionCommit;
+  }catch{
+    alert(enabled?voiceAddressText('未能确认授权，请刷新后核对。','Permission change unconfirmed. Reload to check.'):
+      voiceAddressText('未能确认撤权，原权限可能仍有效。请刷新后核对。','Revocation unconfirmed. The permission may still be active. Reload to check.'));
+  }finally{
+    rolePermissionCommit=undefined;
+    outstandingSaves--;
+    for(const control of controls)control.disabled=false;
+    if(role()===char){
+      const current=view.querySelector('[data-permission="'+key+'"]');
+      if(current)current.checked=char.permissions?.[key]===true;
+    }
+  }
+}
 async function save(avatarUpdate){
+  if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   try {
     legacyStore.prepare?.(state);
@@ -4148,7 +4184,7 @@ function profile(){
   '<div class="profile-row">'+button('发消息','chat','profile-action')+'</div>'+
   '<button class="profile-row row" data-mem="memory"><strong>'+systemText('记忆')+'</strong><span>›</span></button>'+
   '<details class="profile-row"><summary>查找聊天内容</summary>'+field('关键词','search')+'<div id="results"></div></details>'+
-  '<details class="profile-row"><summary>角色权限</summary>'+permissionNames.map((label,i)=>i===3||i===7?'':'<label class="check"><input type="checkbox" data-permission="'+i+'" '+(r.permissions?.[i]?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>').join('')+appToolPermissionRows(r)+'</details></section>';
+  '<details class="profile-row"><summary>角色权限</summary>'+permissionNames.map((label,i)=>i===3||i===7?'':'<label class="check"><input type="checkbox" data-permission="'+i+'" '+(r.permissions?.[i]===true?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>').join('')+appToolPermissionRows(r)+'</details></section>';
 }
 const appToolPermissions=[
   ['calendar.read','查看关联日历','Read linked calendar events'],
@@ -12513,7 +12549,7 @@ view.addEventListener('change',async e=>{
     return;
   }
   if(t.dataset.appPermission!==undefined){if(e.isTrusted)await changeAppToolPermission(t);return;}
-  if(t.dataset.permission!==undefined){role().permissions[t.dataset.permission]=t.checked;save();}
+  if(t.dataset.permission!==undefined){await changeRolePermission(t);return;}
   if(t.id==='import'&&t.files[0]){
     try{
       const source=JSON.parse(await t.files[0].text());
