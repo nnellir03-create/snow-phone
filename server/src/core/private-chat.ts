@@ -9,7 +9,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -47,6 +47,7 @@ const submission=z.strictObject({...identity,memory:memoryTurn.optional(),input:
 const bubble=z.string().trim().min(1).max(16000);
 const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),
   media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
+const taskReplySchema=replySchema.pick({reply:true,reaction:true}).extend({clarify:z.boolean().optional()});
 const avatarAction=z.strictObject({type:z.literal('change_avatar'),
   imagePrompt:z.string().trim().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/)});
 const insightText=z.string().trim().min(1).max(240);
@@ -179,8 +180,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }catch{return fail(400,'invalid_phone_context');}
     }
     const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
-    if((reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
-      if(reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
+    if((pilotTask||reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
+      if(pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
+      if(pilotTask){delete body.input.app.characterActivity;delete body.input.app.media;delete body.input.app.avatarChange;}
       delete body.input.app.musicComments;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
@@ -247,12 +249,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let release:(()=>void)|undefined;
     const controller=new AbortController();
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
-      controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered):undefined;
+      controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
     const generation=body.toolConnectionId&&bridge?.generation;
     const limits=task?{...agents.limits,toolCalls:Math.min(2,agents.limits.toolCalls)}:generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
     const budget=body.toolConnectionId?new AgentBudget(limits,controller,false,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1):undefined;
     let accounting:GenerationRun|undefined;
-    let succeeded=false;
+    let succeeded=false,clarify=false;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
     const timer=setTimeout(timeout,task?Math.max(0,Math.min(45000,timeouts.total)-(performance.now()-entered)):timeouts.total);
     let idle=setTimeout(timeout,timeouts.first);
@@ -334,7 +336,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(task?taskPromptsV1.garden:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
@@ -391,7 +393,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
       if(name==='private-chat'){
         let parsed;
-        try{parsed=replySchema.parse(JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')));}
+        try{const raw=JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
+          const answer=task?taskReplySchema.parse(raw):undefined;
+          clarify=answer?.clarify===true;
+          parsed=replySchema.parse(answer?{reply:answer.reply,reaction:answer.reaction}:raw);
+        }
         catch{return fail(502,'invalid_structured_output');}
         const rawBubbles=Array.isArray(parsed.reply)?parsed.reply:body.input.app?.splitBubbles==='enabled'&&!parsed.media?
           parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];
@@ -423,7 +429,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       return;
     }finally{
       if(task&&pilotTask){
-        task.finish(succeeded?'success':controller.signal.aborted?'cancelled':'failed');
+        task.finish(succeeded?(clarify?'clarify':'success'):controller.signal.aborted?'cancelled':'failed');
         try{pilotTask.report(task.summary);}catch{/* Diagnostics never replay work. */}
       }
       accounting?.finish(succeeded);

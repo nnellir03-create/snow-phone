@@ -14,6 +14,13 @@ export class AgentTask{
   readonly id=randomUUID();
   readonly identity:Readonly<Identity>;
   readonly charges:Charge[]=[];
+  private next?:string;
+  select(names:string[]){
+    return this.workflow?(this.next?names.filter(name=>name===this.next):[]):names;
+  }
+  advance(value:Record<string,unknown>){
+    if(this.workflow)this.next=this.next===gardenReads[0]&&value.status==='ok'?gardenReads[1]:undefined;
+  }
   private state:Phase|End='queued';
   private ended=false;
   private effect:'none'|'permitted'|'committed'='none';
@@ -23,7 +30,8 @@ export class AgentTask{
   private readonly unit:number;
   private readonly cap:number;
   private readonly start:number;
-  constructor(identity:Identity,readonly signal:AbortSignal,price:{unit:number;cap:number},totalMs=45000,private readonly now=()=>performance.now(),entered=now()){
+  constructor(identity:Identity,readonly signal:AbortSignal,price:{unit:number;cap:number},totalMs=45000,private readonly now=()=>performance.now(),entered=now(),readonly workflow?:TaskPilot['kind']){
+    if(workflow)this.next=gardenReads[0];
     this.start=entered;
     this.identity=Object.freeze({...identity});
     this.unit=price.unit;

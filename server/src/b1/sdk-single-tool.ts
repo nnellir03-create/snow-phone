@@ -44,7 +44,8 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
       const allowed=check();
       const index=rounds.length;
       if(pending||index!==history.length||index>=limit)throw new DirectFailure('tool_round_limit');
-      const active=index===limit-1?[]:definitions.filter(d=>allowed.includes(d.name));
+      const selected=task?.select(allowed)??allowed;
+      const active=index===limit-1?[]:definitions.filter(d=>selected.includes(d.name));
       if((options.tools?.length??0)!==active.length||options.tools?.some(t=>!active.some(d=>d.name===t.name)))
         throw new DirectFailure('tool_not_registered');
       const wire=active.map(({name,description,inputSchema})=>({name,description,inputSchema:structuredClone(inputSchema)}));
@@ -80,7 +81,7 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
     const result=await generateText({model,maxRetries:0,abortSignal:signal,stopWhen:isStepCount(limit),
       telemetry:{isEnabled:false,recordInputs:false,recordOutputs:false},
       prompt:'Use the bound conversation for this turn.',
-      prepareStep:({stepNumber})=>({activeTools:stepNumber>=limit-1?[]:check()}),
+      prepareStep:({stepNumber})=>({activeTools:stepNumber>=limit-1?[]:task?.select(check())??check()}),
       tools:Object.fromEntries(definitions.map(({name,description,inputSchema})=>[name,tool({
         description,inputSchema:jsonSchema<Record<string,unknown>>(inputSchema),
         async execute(_input,{toolCallId}){
@@ -96,6 +97,7 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
           const value=structuredClone(results[0].value);
           authorize();
           task?.receipt();
+          task?.advance(value);
           history.push({assistant,results:[{id:call.id,name,value}]});
           pending=undefined;
           failed=false;
@@ -105,7 +107,7 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
     });
     check();
     if(pending||rounds.length!==history.length+1)throw new DirectFailure('invalid_tool_results');
-    task?.finish('success');
+    if(!task?.workflow)task?.finish('success');
     return result.text;
   }catch(error){
     task?.finish(signal.aborted?'cancelled':'failed');
