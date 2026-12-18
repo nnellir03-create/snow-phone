@@ -1,7 +1,7 @@
 import {authorizedBodies} from '../upstream.ts';
 import {GenerationRun} from './app-tool-usage.ts';
 import {playback,writeTool} from './local-write.ts';
-import {AgentTask,gardenReads,type TaskPilot} from './agent-task.ts';
+import {AgentTask,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {memoryTurn,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
@@ -143,7 +143,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
     const pilotTask=body.toolConnectionId?taskPilot:undefined;
     const binding=pilotTask&&musicOwner&&body.toolConnectionId?bridge!.taskBinding(musicOwner,body.toolConnectionId):undefined;
-    if(pilotTask&&(binding?.role!=='synthetic-f3-garden'||pilotTask.accept(body.input.current.text)!==true))
+    const booking=pilotTask?.kind==='calendar'?pilotTask:undefined;
+    const scope=booking?calendarTask:gardenReads;
+    if(pilotTask&&(binding?.role!==(booking?'synthetic-f3-write':'synthetic-f3-garden')||pilotTask.accept(body.input.current.text)!==true))
       return fail(403,'app_tool_permission_denied');
     const musicListOnly=Boolean(musicListRole&&strict&&musicOwner&&body.toolConnectionId&&
       bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
@@ -280,7 +282,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
+        booking:booking&&task?{task,plan:booking,check:()=>{
+          task.canCommit();
+          budget!.requireSummary({status:'ok',eventId:body.turnId});
+          if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+        }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       if(toolTurn&&musicOwner&&body.toolConnectionId){
         const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
@@ -336,16 +342,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(toolTurn){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
-        if(system)system.content+=' '+(task?taskPromptsV1.garden:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
+        if(system)system.content+=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
         reply.hijack();
         reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
         await emit('start',detail);
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
-        const definitions=task?toolTurn.definitions.filter(tool=>gardenReads.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
+        const definitions=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
         if(selectedRead&&!definitions.length)throw new DirectFailure('tool_not_registered',403);
-        if(task&&definitions.length!==gardenReads.length)throw new DirectFailure('tool_not_registered',403);
+        if(task&&definitions.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
         const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         output=await run({...request,agentBudget:budget,signal:toolTurn.signal},definitions,async calls=>{
@@ -370,7 +376,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           return toolTurn!.beforeRound();
         });
         toolTurn.beforeRound();
-        if(localAction&&!toolTurn.verified())throw new DirectFailure('tool_result_invalid');
+        if(booking){
+          output=JSON.stringify({reply:toolTurn.verified()?booking.messages.saved:booking.messages.notSaved});
+        }else if(localAction&&!toolTurn.verified())throw new DirectFailure('tool_result_invalid');
       }else output=await abortable(callModel({...request,nativeFeatures:features,
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){

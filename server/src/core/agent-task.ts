@@ -19,7 +19,9 @@ export class AgentTask{
     return this.workflow?(this.next?names.filter(name=>name===this.next):[]):names;
   }
   advance(value:Record<string,unknown>){
-    if(this.workflow)this.next=this.next===gardenReads[0]&&value.status==='ok'?gardenReads[1]:undefined;
+    if(this.workflow==='calendar'){
+      this.next=this.next===calendarTask[0]&&value.status==='empty'&&value.truncated===false?calendarTask[1]:undefined;
+    }else if(this.workflow)this.next=this.next===gardenReads[0]&&value.status==='ok'?gardenReads[1]:undefined;
   }
   private state:Phase|End='queued';
   private ended=false;
@@ -31,7 +33,7 @@ export class AgentTask{
   private readonly cap:number;
   private readonly start:number;
   constructor(identity:Identity,readonly signal:AbortSignal,price:{unit:number;cap:number},totalMs=45000,private readonly now=()=>performance.now(),entered=now(),readonly workflow?:TaskPilot['kind']){
-    if(workflow)this.next=gardenReads[0];
+    if(workflow)this.next=workflow==='calendar'?calendarTask[0]:gardenReads[0];
     this.start=entered;
     this.identity=Object.freeze({...identity});
     this.unit=price.unit;
@@ -88,6 +90,10 @@ export class AgentTask{
     this.decisions.add(key);
     this.state='waiting';
   }
+  canCommit(){
+    this.check();
+    if(Math.min(this.until,this.deadline)-this.now()<1000)deny('agent_write_timeout');
+  }
   confirming(){
     this.check();
     if(this.state!=='waiting'||this.effect!=='none')deny('tool_write_conflict');
@@ -115,8 +121,10 @@ export class AgentTask{
 }
 
 export type TaskPilot={
-  kind:'garden';stream:boolean;unit:number;cap:number;
+  stream:boolean;unit:number;cap:number;
   accept:(text:string)=>boolean;
   report:(summary:AgentTask['summary'])=>void;
-};
+} & ({kind:'garden'}|{kind:'calendar';event:{title:string;date:string;time:string;utcOffsetMinutes:number};
+  version:()=>string;messages:{saved:string;notSaved:string;unknown:string}});
+export const calendarTask=['get_calendar_events','create_calendar_event'] as const;
 export const gardenReads=['get_garden_status','get_garden_tasks'] as const;

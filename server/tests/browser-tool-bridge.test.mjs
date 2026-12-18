@@ -94,7 +94,11 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const empty=await json('/app-tools/bindings',{clientInstanceId,roleRef:options.role??'a'});
   assert.equal((await request(bridge+'/connections',empty)).status,403);
   const {challengeId}=await json('/app-tools/permissions/challenges',{reference:empty,permission:options.permission??'calendar.read'});
-  const {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+  let {reference}=await json('/app-tools/permissions',{challengeId},'PUT');
+  if(options.extraPermission){
+    const next=await json('/app-tools/permissions/challenges',{reference,permission:options.extraPermission});
+    reference=(await json('/app-tools/permissions',{challengeId:next.challengeId},'PUT')).reference;
+  }
   const {connectionId}=await json(bridge+'/connections',reference);
   const body={toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),stream:true,input:{current:{text:'Test'},history:[]},context:{}};
   return {request,json,body,reference,outbound,app,address,common,authentication,chatClosed};
@@ -3411,4 +3415,118 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       }
     });
   }
+}
+import {archiveAccess as taskArchive} from '../dist/core/archive-browser.js';
+const taskEvent={date:'2035-01-01',time:'10:00',utcOffsetMinutes:480,title:'Tea'};
+const bookingText='Check January 1, 2035. If empty, add Tea at 10:00 UTC+8.';
+const bookingMessages={saved:'Tea is on our calendar.',notSaved:'I did not add it. Shall we check another day?',unknown:'I need to check the calendar before trying again.'};
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])for(const stream of [true,false]){
+  const modes=['ok','busy','deny',...(protocol==='openai-compatible'&&stream?
+    ['stale','tamper','wrong-date','changed','race','budget','bytes','revoke','forged','summary','lost']:[])];
+  for(const mode of modes)test('F305D calendar '+protocol+' '+stream+' '+mode,async t=>{
+    const role='synthetic-f3-write',target={role,kind:'calendar',utcOffsetMinutes:480};
+    const reports=[],decisions=[],http=[];
+    let revision='v1',permits=0;
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong'});
+    const page=await ctx.newPage();
+    const read=(_role,_binding,_signal,turn)=>page.evaluate(taskArchive,{turn,target});
+    const provider=createHttpServer(async(req,res)=>{
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const input=JSON.parse(raw),step=http.push(input)-1;
+      const available=providerResults(protocol,input)[0]?.[1]?.status==='empty';
+      const name=step===0?'get_calendar_events':step===1&&available?'create_calendar_event':undefined;
+      const args=step===0?{startDate:mode==='wrong-date'?'2034-12-31':taskEvent.date,endDate:taskEvent.date}:
+        mode==='tamper'?{...taskEvent,title:'Wrong'}:taskEvent;
+      res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
+      const data=taskReply(protocol,stream,!!name,false,{name,id:'booking-'+step,args,text:JSON.stringify({reply:'Contradictory untrusted claim'})});
+      res.end(mode==='summary'&&step===2?data.slice(0,-13):data);
+    }).listen(0,'127.0.0.1');
+    await once(provider,'listening');
+    t.after(()=>{provider.closeAllConnections();provider.close();});
+    const host=await fixture(t,protocol,{role,production:true,batches:[],permission:'calendar.read',extraPermission:'calendar.create',
+      localWrite:{action:'calendar',target,read},task:{...taskConfig(stream,r=>reports.push(r)),kind:'calendar',
+        accept:s=>s===bookingText,version:()=>revision,event:taskEvent,messages:bookingMessages},
+      limits:mode==='budget'?{modelCalls:2}:mode==='bytes'?{totalBytes:100}:undefined,
+      strict:{version:()=>revision,confirm:async c=>{
+        decisions.push(c);if(mode==='changed')revision='v2';
+        return {id:c.id,digest:c.digest,approved:mode!=='deny'};
+      }},respond:(input,signal)=>fetch('http://127.0.0.1:'+provider.address().port,{method:'POST',body:JSON.stringify(input),signal})});
+    const {body,request,address,reference}=host;
+    body.input.current.text=bookingText;
+    await ctx.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+      if(url.pathname==='/snow-phone'){
+        const response=await route.fetch(),marker='function readCalendarForTool(';
+        return route.fulfill({response,body:(await response.text()).replace(marker,'globalThis.taskRead=readCalendarForTool;'+marker)});
+      }
+      return route.continue();
+    });
+    await ctx.exposeFunction('archivePermit',async command=>{
+      const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,toolName,confirmation}=command;
+      const value={connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,toolName,confirmation,
+        reference,args:command.arguments,digest:command.writeDigest};
+      const result=await request(bridge+'/permit',value);
+      if(result.status===200)permits++;
+      assert.notEqual((await request(bridge+'/permit',value)).status,200);
+      return result.status===200;
+    });
+    const seed=structuredClone(fixtureSeed);seed.roles[0].id=role;
+    const conflict={id:'busy',date:taskEvent.date,time:taskEvent.time,role,title:'Busy',note:'',repeat:'never'};
+    seed.events=['busy','forged'].includes(mode)?[conflict]:[];
+    await ctx.addInitScript(s=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(s)),seed);
+    await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+    const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    let next=(await flow.next()).value;
+    if(mode!=='wrong-date'){
+      assert.equal(next.event,'tool_request',JSON.stringify(next));
+      assert.equal(next.data.toolName,'get_calendar_events');
+      const r=receipt(next);
+      r.result.value=await page.evaluate(({role,args})=>globalThis.taskRead(JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).events,role,args,new Date(),false),{role,args:next.data.arguments});
+      if(mode==='forged')r.result.value={status:'empty',data:{events:[]},truncated:false};
+      if(mode==='stale')revision='v2';
+      assert.equal((await request(bridge+'/results',r)).status,200);
+      next=(await flow.next()).value;
+    }
+    if(['ok','race','revoke','summary','lost'].includes(mode)){
+      assert.equal(next.event,'tool_request',JSON.stringify(next));
+      assert.equal(next.data.toolName,'create_calendar_event');
+      assert.equal(decisions.length,1);assert.deepEqual(decisions[0].args,taskEvent);
+      if(mode==='race')await page.evaluate(row=>{
+        const key='xiaoshouji-demo-v1',s=JSON.parse(localStorage.getItem(key));s.events.push(row);localStorage.setItem(key,JSON.stringify(s));
+      },conflict);
+      if(mode==='revoke')await request('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+      const execute=()=>page.evaluate(taskArchive,{turn:body.turnId,target,command:next.data});
+      if(mode==='race'||mode==='revoke'){
+        await assert.rejects(execute());
+        await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+      }else{
+        const r=receipt(next);r.result.value=await execute();
+        await assert.rejects(execute());
+        if(mode==='lost')await request(bridge+'/cancel',{connectionId:body.toolConnectionId});
+        else assert.equal((await request(bridge+'/results',r)).status,200);
+      }
+      next=(await flow.next()).value;
+    }
+    await flow.return();
+    const saved=['ok','summary','lost'].includes(mode);
+    const data=await stored();
+    assert.equal(data.events.filter(e=>e.id===body.turnId).length,saved?1:0);
+    assert.equal(permits,saved?1:0);
+    if(saved)assert.deepEqual(data.archiveTurns[role],[body.turnId]);
+    assert.equal(http.length,mode==='wrong-date'?1:mode==='ok'||mode==='summary'?3:2);
+    assert.equal(reports.length,1);
+    assert.equal(reports[0].effect,mode==='lost'?'permitted':saved?'committed':'none');
+    assert.equal(reports[0].nested,0);
+    if(mode==='ok'||mode==='busy'){
+      assert.equal(next.event,'done');
+      assert.deepEqual(next.data.reply.bubbles,[mode==='ok'?bookingMessages.saved:bookingMessages.notSaved]);
+    }else assert.equal(next.event,'error');
+  });
 }

@@ -38,6 +38,7 @@ export async function prepareArchive(pilot:LocalWrite,binding:string,turn:string
   after.operations.push(turn);
   let receipt,confirmation;
   if(target.kind==='calendar'&&'event' in after){
+    if(pilot.requireEmpty&&after.count!==0)return deny();
     if(after.event||after.utcOffsetMinutes!==target.utcOffsetMinutes||args.utcOffsetMinutes!==target.utcOffsetMinutes)return deny();
     after.event={id:turn,role:target.role,title:String(args.title),date:String(args.date),time:String(args.time),note:'',repeat:'never'};
     after.count++;

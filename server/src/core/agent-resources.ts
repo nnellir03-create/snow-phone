@@ -103,6 +103,14 @@ export class AgentBudget {
       if(this.tokens>this.limits.tokens)throw limit('agent_token_limit');
     }
   }
+  requireSummary(receipt:unknown){
+    const size=Buffer.byteLength(JSON.stringify(receipt));
+    if(size>this.limits.resultBytes||size+this.bytes>this.limits.totalBytes)throw limit('agent_result_limit');
+    this.controller.signal.throwIfAborted();
+    // Check headroom without charging the next round twice.
+    if(this.models>=this.limits.modelCalls||this.tokens+this.reserved+8192>this.limits.tokens)
+      throw limit('agent_summary_budget');
+  }
   batch(calls:readonly ToolCall[]){
     this.tools+=calls.length;
     if(this.tools>this.limits.toolCalls)throw limit('agent_tool_limit');

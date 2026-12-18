@@ -9,7 +9,7 @@ import {fail} from '../contracts.ts';
 export const writeRole='synthetic-f3-write';
 export const localActions=['care','calendar','append','bubble','create','add','replace','like','follow','configure_feed','next','previous',...sensitiveActions] as const;
 export type LocalAction=typeof localActions[number];
-export type LocalWrite={garden?:GardenTarget;target?:ArchiveTarget;action:LocalAction;generation?:import('./app-tool-usage.ts').Generation;player?:TrialPlayer;read:(role:string,bindingId:string,signal:AbortSignal,turn?:string)=>Promise<unknown>};
+export type LocalWrite={requireEmpty?:boolean;garden?:GardenTarget;target?:ArchiveTarget;action:LocalAction;generation?:import('./app-tool-usage.ts').Generation;player?:TrialPlayer;read:(role:string,bindingId:string,signal:AbortSignal,turn?:string)=>Promise<unknown>};
 export const writeTool=(action:LocalAction)=>action==='care'?'tend_shared_plant':action==='calendar'?'create_calendar_event':action==='append'?'append_shared_note':action==='bubble'?'leave_reading_bubble':
   action==='gift'?'give_user_simulated_money':sensitive(action)||['like','follow','configure_feed'].includes(action)?'use_x_forum':'manage_shared_music';
 const id=z.string().min(1).max(128).refine(s=>!!s.trim());

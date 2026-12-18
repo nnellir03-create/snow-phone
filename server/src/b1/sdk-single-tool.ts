@@ -96,7 +96,9 @@ async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTur
           if(results.length!==1||results[0].callId!==call.callId)throw new DirectFailure('invalid_tool_results');
           const value=structuredClone(results[0].value);
           authorize();
-          task?.receipt();
+          if(task?.workflow==='calendar'&&call.name==='create_calendar_event'){
+            if(task.summary.effect!=='committed')throw new DirectFailure('invalid_tool_results');
+          }else task?.receipt();
           task?.advance(value);
           history.push({assistant,results:[{id:call.id,name,value}]});
           pending=undefined;

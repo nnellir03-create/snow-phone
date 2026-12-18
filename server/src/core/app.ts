@@ -71,12 +71,18 @@ export function createCore({syntheticTask,syntheticRoleRead,syntheticLocalWrite,
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
   if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
-  if(syntheticTask!==undefined&&(!syntheticTask||!syntheticToolSecurity||syntheticTask.kind!=='garden'||
+  if(syntheticTask!==undefined&&(!syntheticTask||!syntheticToolSecurity||!['garden','calendar'].includes(syntheticTask.kind)||
     typeof syntheticTask.accept!=='function'||typeof syntheticTask.report!=='function'||typeof syntheticTask.stream!=='boolean'||
-    syntheticLocalWrite||syntheticRoleRead||syntheticNoteRead||syntheticServerCalendar||syntheticPhoneRead||syntheticForumRead||
+    (syntheticTask.kind==='garden'?!!syntheticLocalWrite:
+      syntheticLocalWrite?.action!=='calendar'||!!syntheticLocalWrite.generation||typeof syntheticTask.version!=='function'||
+      !syntheticTask.event||!['saved','notSaved','unknown'].every(key=>{
+        const text=syntheticTask.messages?.[key as keyof typeof syntheticTask.messages];
+        return typeof text==='string'&&text.trim().length>0&&text.length<=256;
+      }))||syntheticRoleRead||syntheticNoteRead||syntheticServerCalendar||syntheticPhoneRead||syntheticForumRead||
     syntheticCalendarPilot||syntheticMusicListPilot||syntheticSchedulePilot||syntheticGardenPilot||businessProfiles||syntheticSocial||
     syntheticCharacterLife||proxy||managed||memoryConfig))throw Error('Tasks require exclusive strict isolation');
-  const taskPilot=syntheticTask&&Object.freeze({...syntheticTask});
+  const taskPilot=syntheticTask&&Object.freeze(syntheticTask.kind==='calendar'?
+    {...syntheticTask,event:Object.freeze({...syntheticTask.event}),messages:Object.freeze({...syntheticTask.messages})}:{...syntheticTask});
   if(syntheticLocalWrite!==undefined&&(!syntheticLocalWrite||!localActions.includes(syntheticLocalWrite.action)||
     playback(syntheticLocalWrite.action)!==(syntheticLocalWrite.player instanceof TrialPlayer)||syntheticSocial||
     typeof syntheticLocalWrite.read!=='function'||typeof syntheticToolSecurity?.version!=='function'||

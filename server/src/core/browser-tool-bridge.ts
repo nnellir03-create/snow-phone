@@ -29,11 +29,12 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
-type Stamp = {verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
+type Stamp = {booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
-type Operation = {confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -131,7 +132,16 @@ export class BrowserToolBridge {
       stamp.inspection?this.policy.contractDefinition(owner,connection.ref,'inspect_phone_app',stamp.inspection.app):
       stamp.forumRead?this.policy.contractDefinition(owner,connection.ref,'use_x_forum',stamp.forumRead):
       stamp.musicListOnly?this.policy.contractDefinition(owner,connection.ref,'manage_shared_music','list'):undefined;
-    const enabledDefinitions=projected?[projected]:this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
+    const booking=stamp.booking;
+    const pinned=booking?.plan.version();
+    const verifyCalendar=()=>{
+      if(!booking)return;
+      booking.check();
+      this.policy.requireAllowed(owner,connection.ref,['get_calendar_events','create_calendar_event']);
+      if(!pinned||booking.plan.version()!==pinned)return fail(409,'tool_state_conflict');
+    };
+    const readCalendar=booking?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):undefined;
+    const enabledDefinitions=projected?(readCalendar?[readCalendar,projected]:[projected]):this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
       const valid=this.policy.validateArguments(tool.name,value);
       if(!valid)audit('rejected',undefined,'invalid_tool_arguments');
       return valid;
@@ -173,14 +183,22 @@ export class BrowserToolBridge {
     const dispatch=async(input:readonly ToolCall[])=>{
       const calls=structuredClone(input);
       beforeRound();
-      if((calendar||local)&&(calls.length!==1||used.size))return fail(409,'duplicate_or_unknown_tool_call');
+      const calendarQuery=booking&&calls[0]?.name==='get_calendar_events';
+      if(booking){
+        const call=calls[0],event=booking.plan.event;
+        if(calls.length!==1||(calendarQuery?used.size!==0||call.arguments.startDate!==event.date||
+          call.arguments.endDate!==event.date:call.name!=='create_calendar_event'||!used.has('get_calendar_events')||
+          used.size!==1||!isDeepStrictEqual(call.arguments,event)))return fail(403,'app_tool_permission_denied');
+        if(!calendarQuery)verifyCalendar();
+      }
+      if((calendar||local&&!booking)&&(calls.length!==1||used.size))return fail(409,'duplicate_or_unknown_tool_call');
       const batch=new Set<string>();
       const decisions=new Map<string,ReturnType<AppToolPolicy['authorize']>>();
       for(const call of calls){
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
-        if(projected&&(!projected.validateArguments(call.arguments)||reader&&!reader.allows(call.arguments)))return fail(403,'app_tool_permission_denied');
+        if(projected&&(!(calendarQuery?readCalendar!:projected).validateArguments(call.arguments)||reader&&!reader.allows(call.arguments)))return fail(403,'app_tool_permission_denied');
         if(this.guard){
           const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
           decisions.set(call.callId,decision);
@@ -209,10 +227,15 @@ export class BrowserToolBridge {
         audit('requested',call);
         try{
           const kind=local?.action==='care'&&call.arguments.generateNote&&!call.arguments.message?'garden':local?.action==='refresh'?'forum':call.arguments.imageDescription!==undefined?'optional_image':undefined;
-          if(local){
+          if(local&&!calendarQuery){
             if(!this.guard||!decision||decision.risk!==(sensitive(local.action)?4:3))return fail(403,'tool_confirmation_required');
-            proof=await abortable(prepareWrite(local,connection.ref.roleRef,connection.ref.bindingId,stamp.turnId,
+            proof=await abortable(prepareWrite(booking?{...local,requireEmpty:true}:local,connection.ref.roleRef,connection.ref.bindingId,stamp.turnId,
               decision.args,waitSignal),waitSignal);
+            if(booking){
+              verifyCalendar();
+              operation.verifyCalendar=verifyCalendar;
+              booking.task.confirming();
+            }
             operation.digest=proof.digest;
             if('confirmation' in proof)operation.confirmation=proof.confirmation;
             const expected=proof;
@@ -240,6 +263,7 @@ export class BrowserToolBridge {
             operation.state='dispatched';
             audit('dispatched',call);
             stamp.accounting?.dispatched(connection.ref.revision);
+            if(operation.verifyCalendar)operation.verifyCalendar();
             if(kind&&local){
               if(!stamp.accounting||!proof||!('attach' in proof)||!proof.settings||!ticket)return fail(403,'tool_confirmation_required');
               waitSignal.throwIfAborted();
@@ -340,6 +364,8 @@ export class BrowserToolBridge {
     if(!operation.sentToPage||!isDeepStrictEqual(operation.confirmation,body.confirmation)||!isDeepStrictEqual(operation.generated,body.generated)||operation.permitted||!operation.verify||operation.digest!==body.digest||body.turnId!==active.stamp.turnId||
       body.attemptId!==active.stamp.attemptId||body.permissionRevision!==body.reference.revision||
       body.toolCallId!==operation.toolCallId||!isDeepStrictEqual(operation.args,body.args))return fail(409,'tool_confirmation_stale');
+    operation.verifyCalendar?.();
+    active.stamp.booking?.task.permit();
     operation.permitted=true;
     return {ok:true};
   }
@@ -382,11 +408,12 @@ export class BrowserToolBridge {
       return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
-    if(this.requiresPermit&&result.status==='success'){
+    const query=active.stamp.booking&&operation.toolName==='get_calendar_events';
+    if(this.requiresPermit&&!query&&result.status==='success'){
       if(!operation.permitted)return fail(409,'tool_result_invalid');
       operation.verify?.();
     }
-    if(this.localWrite&&verified!==operation){
+    if(this.localWrite&&!query&&verified!==operation){
       if(operation.verifying||!operation.verifyEffect)return fail(409,'tool_result_invalid');
       if(result.status==='success'){
         operation.verifying=true;
@@ -394,6 +421,8 @@ export class BrowserToolBridge {
           .finally(()=>{operation.verifying=false;});
       }
     }
+    // A verified business commit survives a failed summary or a late cancellation.
+    if(active.stamp.booking&&!query&&verified===operation&&result.status==='success')active.stamp.booking.task.receipt(true);
     if(result.status==='success'&&operation.generated&&'image' in operation.generated){
       result={...result,value:{...result.value,illustration:operation.generated.image?'attached':'failed_text_only'}};
     }
