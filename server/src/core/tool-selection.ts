@@ -3,7 +3,7 @@ const topics={
   calendar:/日历|行事历|行程|约会|安排|日程|空闲|calendar|events?\b|appointment|schedule|availability|plans?\b/i,
   activity:/日程|在做什么|在干嘛|安排|schedule|doing now|activity/i,
   garden:/花园|盆栽|植物|浇水|种花|园艺|garden|plant|water(?:ing)?\b|sunlight/i,
-  music:/歌|音乐|曲目|播放|听听|切一首|music|playlist|queue|track|song|listening/i,
+  music:/歌|音乐|曲目|播放|听听|切一首|[上下]一?首|(?:再来|换)一首|\b(?:play (?:the )?(?:next|previous)|skip (?:to )?(?:the )?next(?: one)?)\b|music|playlist|queue|track|song|listening/i,
   forum:/论坛|帖子|发帖|投票|回帖|社交|forum|thread|post|poll|social|\bx forum\b/i,
   moments:/朋友圈|动态|社交|moments|social|post/i,
   reading:/阅读|共读|书签|章节|读到|看书|book|\bread(?:ing)?\b|chapter/i,
@@ -33,10 +33,15 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   if(tools.some(t=>!domain(t.name)))return tools;
   if(/^(?:hi|hello|hey|how are you|how was your day|你好吗|想你了|good (?:morning|night)|thanks?|thank you|你好呀?|嗨|晚安|早安|谢谢你?|哈哈+)[\s!！。,，.～~]*$/i.test(text))return [];
   const wanted=new Set(matches(text));
-  if(!wanted.size||/之前|刚才|上次|那个|还有|继续|再|that|again|also|same|previous|\bit\b/i.test(text)){
+  // A topic switch wins over stale history. "Previous song" is not a reference to the prior app.
+  const reference=/之前|刚才|上次|那个|这个|还有呢|继续|再看看|再查|再说|\b(?:that|it|again|same|those|there|previous one)\b/i;
+  const linked=/那个也|还有那个|以及刚才|再加上刚才|\b(?:and|plus) (?:that|the previous one)\b/i.test(text);
+  if(linked||(!wanted.size&&reference.test(text))){
     const prior=last&&domain(last);
     if(prior)wanted.add(prior);
     for(const m of input.history.slice(-4))if(m.role==='user')for(const k of matches(m.text))wanted.add(k);
+  }
+  if(!wanted.size){
     if(input.app?.musicComments)wanted.add('music');
     if(input.app?.readingPosition)wanted.add('reading');
     if(input.app?.phoneContext)wanted.add('phone');

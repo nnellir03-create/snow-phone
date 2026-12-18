@@ -3907,6 +3907,8 @@ test('F308 action documentation follows the registry and input schemas',()=>{
 test('F308 uncertain requests retain candidates and references stay within a live role binding',()=>{
   const tools=Object.keys(domains).map(name=>({name}));
   const pick=(text,history=[],last,app)=>chooseTools(tools,{current:{text},history,app},last).map(t=>domains[t.name]);
+  assert.deepEqual(new Set(pick('Play music and that too',[{role:'user',text:'日历'}])),new Set(['music','calendar']));
+  assert.deepEqual(pick('上一首',[],'get_calendar_events'),['music']);
   assert.equal(pick('Could you check?').length,tools.length);
   assert.deepEqual(pick('Hi!'),[]);
   assert.ok(pick('日历和 music').includes('calendar'));
@@ -3929,6 +3931,11 @@ test('F308 uncertain requests retain candidates and references stay within a liv
 });
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   for(const [q,history,expected,missing] of [
+    ...['下一首','上一首','切到下一首','再来一首','Next track','Play the previous song','Skip this track','Play next','Skip to the next one','Go back one track'].map(q=>
+      [q,[{role:'user',text:'查一下日历'}],'manage_shared_music','startDate|get_calendar_events']),
+    ['看看日历',[{role:'user',text:'上一首'}],'get_calendar_events','manage_shared_music'],
+    ['Check my calendar and 切到下一首',[],'manage_shared_music','use_x_forum'],
+    ['Could you help?',[{role:'user',text:'查日历'}],'manage_shared_music','use_x_forum'],
     ['Hi!',[],null,'startDate|playlistIndex'],
     ['查一下 calendar',[],'get_calendar_events','playlistIndex|manage_shared_music'],
     ['再看看',[{role:'user',text:'那首歌'}],'manage_shared_music','startDate|get_calendar_events'],
@@ -3942,6 +3949,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     assert.doesNotMatch(raw,/event: ?error/);
     assert.equal(outbound.length,1);
     const wire=JSON.stringify(outbound[0]);
+    if(q==='Check my calendar and 切到下一首')assert.ok(wire.includes('get_calendar_events'));
     if(expected)assert.ok(wire.includes(expected));
     else assert.ok(!outbound[0].tools?.length);
     assert.doesNotMatch(wire,new RegExp(missing));
