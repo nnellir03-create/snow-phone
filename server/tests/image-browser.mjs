@@ -73,10 +73,14 @@ globalThis.imageFixtures={
   async run(){
     const char=state.roles[0];
     const message={id:uuid(),role:char.id,author:'char',text:'合成聊天原文',createdAt:Date.now()};
-    state.messages.push(message);
+    state.messages.push({id:uuid(),role:char.id,author:'user',text:'A red canoe at sunrise'},
+      {id:uuid(),role:'other',author:'user',text:'Other contact secret'},
+      {id:uuid(),role:char.id,author:'user',revoked:true,text:'Withdrawn text'},
+      message,{id:uuid(),role:char.id,author:'user',text:'Future message'});
     messageMenu(message);
     document.querySelector('dialog [data-message=image]').click();
     for(let i=0;i<100&&!message.photo;i++)await new Promise(resolve=>setTimeout(resolve,20));
+    state.messages=state.messages.filter(row=>row.text!=='Future message');
     const garden={count:1,charNote:'合成批注'};
     await generateGardenEntry(char,'lemon',garden);
     inspected.role=char.id;
@@ -256,6 +260,9 @@ test('image settings, visual compatibility and all apps use the active image mod
     assert.deepEqual(await page.evaluate(()=>globalThis.imageFixtures.run()),Array(6).fill(true));
     const batch=calls.slice(initial);
     assert.equal(batch.length,6);
+    assert.match(batch[0].body.prompt,/A red canoe at sunrise/);
+    assert.match(batch[0].body.prompt,/合成聊天原文/);
+    assert.doesNotMatch(batch[0].body.prompt,/Other contact secret|Withdrawn text|Future message/);
     const host=index===0?'first':'second',model=index===0?'fixture-image-a':'fixture-image-b';
     assert.ok(batch.every(item=>item.url==='https://'+host+'.example.test/custom/v1/images/generations'&&
       item.body.model===model&&item.key==='Bearer synthetic-image-'+host&&item.body.n===1&&item.revision===3+index));

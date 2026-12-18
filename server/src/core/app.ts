@@ -145,6 +145,7 @@ export function createCore({chat,proxy,managedClose,managed,wake,daily,backgroun
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
             (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
+              (chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+
           (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+
             (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+

@@ -127,6 +127,9 @@ const mock=createServer(tls,(req,res)=>{
   if(req.url==='/v1/models')return json({data:[{id:'remote-model'}]});
   assert.equal(req.headers.authorization,'Bearer api-test-fixture');
   req.resume();
+  if(req.url.startsWith('/apps/')){
+    return json({choices:[{finish_reason:'stop',message:{content:JSON.stringify([{name:'Example',handle:'example',bio:'Example',text:'Example',comments:[]}])}}]});
+  }
   res.writeHead(200,{'content-type':'text/event-stream'});
   res.write('data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify({reply:'Synthetic reply'})}}]})+'\n\n');
   res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
@@ -160,6 +163,8 @@ try{
   await post('voice/settings',{...remote,base:'https://metadata.example/',label:'blocked',model:'test'},422);
   assert.equal((await post('voice/catalog',{...remote,mode:'models'})).items[0].id,'remote-model');
   await post('voice/settings',{...remote,base:'http://127.0.0.1:8000/v1/',key:undefined,model:'qwen3-asr-1.7b',label:'local'},422);
+  const blocked=await post('voice/catalog',{...remote,base:'http://127.0.0.1:8000/v1/',key:undefined,mode:'models'},422);
+  assert.equal(blocked.error,'voice_cloud_endpoint_required');
   const savedStt=await post('voice/settings',{...remote,model:'remote-model',label:'remote'});
   const active=await activate('voice',savedStt.id,savedStt.revision);
   assert.equal(active.active.tts,tts.id);
@@ -170,6 +175,16 @@ try{
   const image=await post('image/settings',{base,model:'image-model',key:'image-fixture',protocol:'openai-compatible',revision:0,label:'image',parameters:{}});
   await activate('image',image.configs[0].id,image.revision);
   assert.match((await post('image/generate',{prompt:'Pines',attemptId:randomUUID()})).image,/^data:image\/png/);
+  const rev=JSON.parse((await check(200,settings,{cookie})).data).revision;
+  const apps=await post('settings',{...config,base:'https://edge.test/apps/v1/',label:'apps',revision:rev});
+  await post('settings/'+apps.id+'/activate',{revision:apps.revision});
+  for(const [scene,app] of Object.entries({'delivery-shops':{theme:'local',existingNames:'[]'},
+    'shopping-recommendation':{categories:'food',conversation:'synthetic'},'forum-generate':{postCount:'1',replyCount:'0'},
+    'forum-reply':{actorKind:'stranger',post:'Synthetic'}})){
+    const output=await post('language/'+scene,{turnId:randomUUID(),attemptId:randomUUID(),stream:false,
+      input:{current:{text:'Synthetic'},history:[],app},context:{}});
+    assert.match(output.text,/Example/);
+  }
   assert(!logs.includes(config.key));
 }finally{mock.close();broker.close();}
 

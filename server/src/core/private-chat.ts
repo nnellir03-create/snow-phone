@@ -17,6 +17,7 @@ import {abortable, EndpointPolicy, httpsTransport, readBody} from '../upstream.t
 import {WeatherService, weatherPreference} from './weather.ts';
 
 const prefix='/api/v1/b2/private-chat';
+const appScenes=new Set(['delivery-shops','shopping-recommendation','forum-generate','forum-reply']);
 const identity={turnId, attemptId:turnId};
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'] as const;
 const timePreference=z.strictObject({
@@ -139,7 +140,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const grants=new Set<()=>void>();
     const verifyTurn=()=>{for(const check of grants)check()};
-    const provider=name==='private-chat'&&req.routeOptions.url===prefix&&chat?chat:transport;
+    const foreground=req.routeOptions.url===prefix||appScenes.has(name);
+    const provider=foreground&&chat?chat:transport;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
       const response=await provider(url,request);

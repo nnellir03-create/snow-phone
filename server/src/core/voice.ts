@@ -52,6 +52,11 @@ function matchesAudio(bytes:Buffer,mime:keyof typeof audioTypes){
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
   transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false){
   const send=transport??httpsTransport(policy);
+  function endpoint(form:Pick<z.infer<typeof voiceConfig>,'base'|'protocol'|'capability'>){
+    const base=canonical(form.base,form.protocol,form.capability);
+    if(remoteOnly&&base.protocol!=='https:')return fail(422,'voice_cloud_endpoint_required');
+    return base;
+  }
   const attempts=new Map<string,number>();
   let inFlight=0;
   const id=(req:FastifyRequest)=>parse(z.object({id:z.uuid()}),req.params).id;
@@ -65,12 +70,11 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   app.get(prefix+'/settings',async req=>{access.authorize(req);return repository.read();});
   async function save(req:FastifyRequest,edit?:string){
     access.authorize(req);
-    const form=parse(voiceConfig,req.body),base=canonical(form.base,form.protocol,form.capability);
+    const form=parse(voiceConfig,req.body),base=endpoint(form);
     available(form.revision);
     repository.draftKey(base.href,form.key,edit,form.protocol);
     const signal=AbortSignal.timeout(8000);
     try{
-      if(remoteOnly&&base.protocol!=='https:')return fail(422,'endpoint_forbidden');
       if(base.protocol==='https:')await abortable(validate(base,signal),signal);}
     catch(error){if(error instanceof ServiceError)throw error;return fail(422,'endpoint_dns_failed');}
     const saved=repository.save({...form,base:base.href},edit);
@@ -126,11 +130,16 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       upstreamStatus=response.status;
       if(!response.ok){
         const status=upstreamStatus;
-        let supplierCode;
+        let supplierCode,groupDenied=false;
         try{
           const data=JSON.parse((await readBody(response,8192,pending.signal)).toString());
           supplierCode=data?.detail?.status;
+          if(status===403){
+            const message=JSON.stringify(data);
+            groupDenied=message.includes('令牌')&&message.includes('分组');
+          }
         }catch{pending.signal.throwIfAborted();}
+        if(groupDenied)throw new ServiceError(502,'voice_token_group_denied');
         const known:Record<string,string>={voice_not_found:'voice_id_invalid',invalid_voice_id:'voice_id_invalid',
           model_not_found:'voice_model_invalid',invalid_model_id:'voice_model_invalid',
           invalid_audio:'voice_invalid_audio',invalid_api_key:'voice_authentication_failed'};
@@ -154,7 +163,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
 
   app.post(prefix+'/catalog',async(req,reply)=>{
     access.authorize(req);
-    const form=parse(draft,req.body),base=canonical(form.base,form.protocol,form.capability);
+    const form=parse(draft,req.body),base=endpoint(form);
     available(form.revision);
     const key=repository.draftKey(base.href,form.key,form.id,form.protocol);
     if(form.protocol==='openai-compatible-stt'&&form.mode!=='models')return fail(422,'invalid_request');
@@ -202,7 +211,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   app.post(prefix+'/stt/test',uploadLimit,async(req,reply)=>{
     const owner=access.authorize(req),form=parse(draftStt,req.body);
     if(form.protocol!=='openai-compatible-stt')return fail(422,'invalid_request');
-    const base=canonical(form.base,form.protocol,form.capability).href;
+    const base=endpoint(form).href;
     available(form.revision);
     const key=repository.draftKey(base,form.key,form.id,form.protocol);
     return transcribe(req,reply,owner,form.audio,{...form,base,key});
