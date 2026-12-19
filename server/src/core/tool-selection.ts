@@ -39,15 +39,23 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   // A separate request can refer back even when another clause names a new app.
   const clauses=text.split(/[,，。;；!?！？]|然后|并且|顺便|以及|同时|还有(?!呢)|\b(?:and|then|plus|also)\b/i);
   const linked=(!wanted.size&&reference.test(text))||clauses.some(clause=>reference.test(clause)&&!matches(clause).length);
+  let ambiguous=false;
   if(linked){
     // Never fall back to an older grant when the latest subject is unavailable.
     const recent=input.history.slice(-4).reverse()
       .filter(m=>m.role==='user').map(m=>matches(m.text)).find(keys=>keys.length);
-    const prior=recent?recent.length===1?recent[0]:undefined:last&&domain(last);
-    if(prior)wanted.add(prior);
-    else if(recent&&!wanted.size)return [];
+    const prior=last&&domain(last);
+    if(!recent){
+      if(prior)wanted.add(prior);
+    }else if(recent.length===1)wanted.add(recent[0]);
+    else if(recent.length===2&&recent.includes('calendar')&&recent.includes('activity')){
+      const live=recent.filter(key=>tools.some(tool=>domain(tool.name)===key));
+      if(live.length===1)wanted.add(live[0]);
+      else if(prior&&live.includes(prior))wanted.add(prior);
+      else ambiguous=true;
+    }else ambiguous=true;
   }
-  if(!wanted.size&&reference.test(text)){
+  if(!ambiguous&&!wanted.size&&reference.test(text)){
     if(input.app?.readingPosition)wanted.add('reading');
     if(input.app?.phonePreview)wanted.add('phone');
   }

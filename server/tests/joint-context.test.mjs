@@ -91,3 +91,12 @@ test('F4-01 references follow the nearest user topic without reviving an older g
  assert.deepEqual(pickRef('看看日历',[...tools,{name:'unknown'}]),['get_calendar_events','get_upcoming_events']);
  assert.deepEqual(chooseTools(tools,{current:{text:'那个呢'},history:[{role:'user',text:'日历和论坛'}]}),[]);
 });
+
+test('F4-01 overlapping schedule hints preserve independent listening',()=>{
+ const active=[{name:'get_character_schedule'},tools[0]];
+ const follow=(text,available=active,last)=>chooseTools(available,{current:{text:'还有呢'},
+   history:[{role:'user',text}],app:{sharedPlayback:'{"canSwitch":true}'}},last);
+ assert.deepEqual(follow('看看你的日程'),active);
+ assert.deepEqual(follow('看看你的日程',[...active,tools[1]],active[0].name),active);
+ assert.deepEqual(follow('日历和论坛',[...active,...tools.slice(1)],tools[1].name),[tools[0]]);
+});
