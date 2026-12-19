@@ -1,0 +1,37 @@
+verify.snowphone.app {
+    @frame {
+        method GET
+        path /challenge.html
+        header Sec-Fetch-Dest iframe
+        header Sec-Fetch-Site same-site
+    }
+    header @frame {
+        Content-Security-Policy "sandbox allow-scripts allow-same-origin; frame-ancestors https://test.snowphone.app; base-uri 'none'; object-src 'none'; form-action 'none'"
+        Referrer-Policy no-referrer
+        Cache-Control no-store
+        X-Content-Type-Options nosniff
+    }
+    handle @frame {
+        root * /srv/sp-accept-verify
+        file_server
+    }
+    @private {
+        method GET
+        path /private-challenge.html
+        header Sec-Fetch-Dest iframe
+        header Sec-Fetch-Site same-site
+    }
+    header @private {
+        Content-Security-Policy "sandbox allow-scripts allow-same-origin; frame-ancestors https://private.snowphone.app; base-uri 'none'; object-src 'none'; form-action 'none'"
+        Referrer-Policy no-referrer
+        Cache-Control no-store
+        X-Content-Type-Options nosniff
+    }
+    handle @private {
+        root * /srv/sp-private-verify
+        file_server
+    }
+    handle {
+        respond 404
+    }
+}

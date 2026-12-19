@@ -37,6 +37,7 @@ type Parameters={
 type JsonObject=Record<string,unknown>;
 export type Continuation = {assistant:JsonObject[];results:{id?:string;name:string;value:JsonObject}[]};
 export type NativeFeatures={
+  includeStreamUsage?:boolean;
   history?:Continuation[];
   responseSchema?:JsonObject;
   tools?:{name:string;description:string;inputSchema:JsonObject}[];

@@ -10,8 +10,13 @@ import {hosts,settings,readControl,saveControl,confirmed,pending,type WakeHost} 
 import type {ConfigRepository} from '../b2/repository.ts';
 import {callModel,target,DirectFailure} from '../b1/client.ts';
 import {abortable,readBody,type Transport} from '../upstream.ts';
-import {wakePromptV1} from '../prompts.ts';
-import {calendar} from './daily-input.ts';
+import {wakeScope,wakeContext,withWakeRead} from './wake-context.ts';
+import {AgentBudget,AgentGate} from './agent-resources.ts';
+import {classify} from './app-tool-policy.ts';
+import {readRoleCalendar} from './app-tool-executor.ts';
+import type {MemoryService} from '../memory/service.ts';
+import {wakeActivityV1,followUpV1,wakeAgentPromptV1,wakePromptV1} from '../prompts.ts';
+import {activeSchedule,calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
   managed?:ManagedBudget;
@@ -20,6 +25,7 @@ export type WakeOptions=WakeHost&{
   zone:string;drained:boolean;verifiedHead?:ReturnType<ProfileRepository['watermark']>;
   // Grant changes on every disable/re-enable, ownership transfer and role replacement.
   grant:(role:string)=>string|undefined;
+  scheduleGrant?:(role:string)=>string|undefined;
   activity?:(role:string)=>{observed:number;until:number}|undefined;
   attach?:(worker:CharacterWake)=>void;
 };
@@ -38,7 +44,8 @@ export class CharacterWake{
   private budget?:WakeBudget;
   private stop=new AbortController();
   private running?:Promise<void>;
-  constructor(private repo:ProfileRepository,private models:ConfigRepository,private transport:Transport,private host:WakeOptions){
+  constructor(private repo:ProfileRepository,private models:ConfigRepository,private transport:Transport,private host:WakeOptions,
+    private agents=new AgentGate(),private memory?:MemoryService){
     const tip=repo.watermark(),proof=host.verifiedHead;
     this.verified=!!(host.drained&&tip&&proof&&tip.generation===proof.generation&&
       tip.sequence===proof.sequence&&tip.digest===proof.digest);
@@ -70,7 +77,7 @@ export class CharacterWake{
     if(lease&&lease.observed<=now&&lease.until>now&&lease.until-lease.observed<=90000)return;
     if(prior){
       // Reconstruct the occupied candidate only for commit validation. New input invalidates the response.
-      if(s.idle||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
+      if(s.idle&&s.idle.token!==prior.s.idle?.token||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
       s.idle=prior.s.idle;s.habit=prior.s.habit;
     }
     const h=s.habit;
@@ -85,6 +92,12 @@ export class CharacterWake{
     }else if(!event&&(!s.idle||!this.db.prepare("SELECT 1 FROM messages WHERE id=? AND role_id=? AND author='user' AND deleted=0 AND NOT COALESCE(json_extract(payload,'$.revoked'),0)")
       .get(s.idle.id,role)))return;
     const p=JSON.parse(row.payload);
+    const managed=this.host.managed?.read(),agent=managed?.p.agent;
+    const scope=wakeScope(agent,role,this.host.managed?.owner);
+    if(scope){
+      if(!scope?.send||p.permissions?.[0]!==true||scope.read==='memory.read'&&p.permissions?.[13]!==true)return;
+      if(!event&&((habit??s.idle)?.profileRevision!==row.revision||(habit??s.idle)?.policyEpoch!==managed?.epoch))return;
+    }
     const history=[];
     const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
       AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
@@ -95,22 +108,60 @@ export class CharacterWake{
       if(history.length===8)break;
     }
     if(!habit&&!event&&!history.length)return;
-    const data={character:{name:plain(p.name),personality:plain(p.personality),background:plain(p.bs),
-      relationship:plain(p.relation),prompt:plain(p.prompt)},today,responseLanguage:plain(prefs.language),
-      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history:history.reverse()};
-    while(history.length&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
+    history.reverse();
+    const follow=!habit&&!event?s.idle?.follow:undefined;
+    let followUp;
+    if(follow){
+      if(follow.zone!==host.zone)return;
+      const original=(id:string)=>this.db.prepare(`SELECT json_extract(payload,'$.text') AS body FROM messages
+        WHERE role_id=? AND id=? AND author='user' AND deleted=0 AND revision=1 AND source_ordinal IS NULL
+        AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,id)?.body;
+      const request=original(follow.source),update=original(follow.update);
+      if(typeof request!=='string'||typeof update!=='string')return;
+      followUp={request,update:follow.update===follow.source?undefined:update,due:new Date(follow.due).toISOString(),zone:host.zone};
+    }
+    const scheduleGrant=host.scheduleGrant?.(role);
+    const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
+    const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
+      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.insights=undefined;
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.characterActivity=undefined;
+    // Optional lore must not displace the last turn or suppress an otherwise valid wake.
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
+    while(history.length>1&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.character.userPersona=undefined;
+    if((habit||event)&&Buffer.byteLength(JSON.stringify(data))>16384)history.length=0;
     const content=JSON.stringify(data);
     if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
-    const fingerprint=digest([epoch,role,grant,host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
-    return {candidate,event,habit,content,fingerprint,s,now,interval:prefs.interval};
+    const fingerprint=digest([epoch,role,grant,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    return {candidate,event,habit,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
   }
 
   private async run(role:string){
     const before=this.select(role);
     if(!before)return;
+    const agent=this.host.managed?.read()?.p.agent;
+    const scope=wakeScope(agent,role,this.host.managed?.owner);
+    // Without a permissible effect, do not spend a request or touch private context.
+    if(scope&&!scope.send)return;
+    const controller=new AbortController();
+    const signal=AbortSignal.any([this.stop.signal,controller.signal,AbortSignal.timeout(35000)]);
+    const budget=scope?new AgentBudget({...this.agents.limits,modelCalls:1,toolCalls:Math.min(this.agents.limits.toolCalls,2)},controller):undefined;
+    let release:(()=>void)|undefined;
+    try{
+      if(scope){
+        release=await this.agents.acquire(role,signal,false);
+        if(this.select(role)?.fingerprint!==before.fingerprint)return;
+      }
+      await this.decide(role,before,signal,budget,scope);
+    }finally{budget?.close();release?.();}
+  }
+
+  private async decide(role:string,before:NonNullable<ReturnType<CharacterWake['select']>>,signal:AbortSignal,
+    budget?:AgentBudget,scope?:{read?:'calendar.read'|'memory.read';send:boolean}){
     const {candidate,event,habit,content,fingerprint}=before;
     const token=candidate.token,id='wake-'+digest([role,token]);
-    const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
+    let valid=()=>true;
     let sent=false,output:string;
     let ticket:ReturnType<ManagedBudget['ticket']>|undefined;
     let usage:Usage|undefined,validTotal=true;
@@ -124,16 +175,48 @@ export class CharacterWake{
     try{
       const snap=this.models.snapshot(),p=snap.parameters;
       ticket=this.host.managed?.ticket(role,habit?'habit':event?'event':'idle',token,snap,Math.min(512,p.tokens??256));
-      output=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),
+      let context=content;
+      if(scope&&budget){
+        if(!ticket)return;
+        ticket.preflight();
+        signal.throwIfAborted();
+        if(scope.read){
+          const day=calendar(this.host.zone)(before.now).schedule;
+          let value:unknown;
+          if(scope.read==='calendar.read'){
+            const args={startDate:day,endDate:day,limit:3};
+            if(classify('get_calendar_events',args).risk!==2)return;
+            budget.batch([{callId:token,name:'get_calendar_events',arguments:args}]);
+            const stamp=this.repo.life.calendarStamp(role);
+            value=readRoleCalendar(this.repo,role,args);
+            valid=()=>calendar(this.host.zone)(this.host.now()).schedule===day&&this.repo.life.calendarStamp(role)===stamp;
+          }else if(!event&&!habit&&before.s.idle&&this.memory){
+            budget.batch([{callId:token,name:'recall_character_memory',arguments:{}}]);
+            const recall=await abortable(this.memory.wakeRecall(role,before.s.idle.id,content,signal,()=>{
+              ticket!.preflight();
+              return !signal.aborted&&this.select(role)?.fingerprint===fingerprint;
+            }),signal);
+            if(recall){valid=recall.valid;value=recall.value;}
+          }
+          if(!valid()||!ticket.current()||this.select(role)?.fingerprint!==fingerprint)return;
+          if(value!==undefined){
+            budget.result(value);
+            const enriched=withWakeRead(content,{kind:scope.read,value});
+            if(!enriched)return;
+            context=enriched;
+          }
+        }
+      }
+      const send=()=>callModel({agentBudget:budget,url:target(snap.base,snap.protocol,snap.model,false),
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
-        messages:[{role:'system',content:wakePromptV1},{role:'user',content}],
+        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(before.characterActivity&&Object.hasOwn(JSON.parse(context),'characterActivity')?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{
           if(this.db.isTransaction)throw Error('Nested wake dispatch');
           this.repo.transaction(()=>{
             const cur=this.select(role);
-            if(!cur||cur.fingerprint!==fingerprint||signal.aborted)throw Error('Inactive wake');
+            if(!cur||cur.fingerprint!==fingerprint||signal.aborted||!valid())throw Error('Inactive wake');
             const {s,now,interval}=cur;
             this.db.prepare("INSERT INTO wake_runs VALUES(?,?,'sent',?,?,?)")
               .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':event?'event':'idle',idle:s.idle?.token,items:habit?.items}));
@@ -141,7 +224,7 @@ export class CharacterWake{
             ticket?.reserve(request.body?.byteLength??0);
             this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);
             s.high=now;s.cool=now+interval;
-            delete s.idle;
+            if(!s.idle?.follow||!habit&&!event)delete s.idle;
             if(habit)delete s.habit;
             saveControl(this.db,role,s);
           });
@@ -153,7 +236,8 @@ export class CharacterWake{
           const bytes=await readBody(response,256*1024,signal);
           validTotal=nativeTotalValid(snap.protocol,bytes);
           return new Response(Uint8Array.from(bytes),{status:response.status,headers:response.headers});
-        }}),signal);
+        }});
+      output=await abortable(scope?(await import('../b1/sdk-single-tool.ts')).wakeDecision(snap.model,signal,send):send(),signal);
     }catch(error){
       this.repo.transaction(()=>{
         if(sent){finish(error instanceof DirectFailure?'failed':'unknown');return}
@@ -171,10 +255,16 @@ export class CharacterWake{
       this.repo.transaction(()=>{
         if(!this.db.prepare("SELECT 1 FROM wake_runs WHERE role=? AND token=? AND state='sent'").get(role,token))return;
         const now=this.host.now();
-        if(signal.aborted||ticket&&!ticket.current()||!this.budget?.observe(now,this.host.zone)||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
+        if(signal.aborted||!valid()||ticket&&!ticket.current()||!this.budget?.observe(now,this.host.zone)||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
         let result;
         try{result=decision.parse(JSON.parse(output))}catch{finish('failed');return}
         if(result.decision==='skip'){finish('skip');return}
+        if(scope){
+          if(!scope.send||!ticket?.current()||!this.db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND role=? AND state='settled'").get(token,role)){
+            finish('discarded');return;
+          }
+          budget!.batch([{name:'send_proactive_message',arguments:{},callId:id}]);
+        }
         const message={id,role,author:'char',kind:habit?'habitCheckin':'proactive',text:result.text,createdAt:now};
         if(habit)this.repo.life.mutate(randomUUID(),[],{role,id,message,consumed:habit.items});
         else this.repo.conversations.appendLinkedMessage(role,id,message);

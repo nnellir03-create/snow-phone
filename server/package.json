@@ -18,6 +18,8 @@
     "test:browser": "tsc -p tsconfig.json && node --test tests/b1-browser.mjs tests/b2-browser.mjs tests/core-browser.mjs tests/voice-browser.mjs tests/image-browser.mjs"
   },
   "dependencies": {
+    "@ai-sdk/provider": "4.0.42",
+    "ai": "7.1.10",
     "fastify": "5.12.8",
     "zod": "4.6.7"
   },

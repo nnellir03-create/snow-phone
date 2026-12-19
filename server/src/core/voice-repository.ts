@@ -70,7 +70,7 @@ export class VoiceRepository{
     if(key)return key;
     const old=id?this.row(id):undefined;
     if(!old||old.base!==base||old.protocol!==protocol){
-      if(protocol==='openai-compatible-stt')return '';
+      if(protocol==='openai-compatible-stt'&&base==='http://127.0.0.1:8000/v1/')return '';
       return fail(422,'new_key_required');
     }
     return old.key;

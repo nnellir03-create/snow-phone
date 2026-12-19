@@ -198,3 +198,36 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
       prompt:body.prompt,size:cfg.parameters.size,attempt:owner+':'+body.attemptId});
   });
 }
+
+// Isolated nested generation accepts one small inline asset. Never follow a provider URL.
+export async function forumImage(cfg:ReturnType<ImageRepository['snapshot']>,description:string,
+  send:Transport,signal:AbortSignal,budget:import('./agent-resources.ts').AgentBudget,
+  observe:(usage:import('../contracts.ts').Usage)=>void){
+  const url=new URL('images/generations',canonical(cfg.base));
+  const prompt='Create an original fictional forum illustration. Do not add text. Visual description: '+description;
+  const body=Buffer.from(JSON.stringify({prompt,model:cfg.model,n:1,size:cfg.parameters.size}));
+  budget.model(body.length,4096);
+  const response=await abortable(send(url,{method:'POST',signal,body,
+    headers:{Authorization:'Bearer '+cfg.key,'Content-Type':'application/json'}}),signal);
+  const raw=await readBody(response,8192,signal);
+  let json:unknown;
+  try{json=JSON.parse(raw.toString());}catch{return fail(502,'image_invalid_upstream_reply');}
+  // A provider may charge even for a rejected or unusable image. Settle usage first.
+  const usage=z.object({usage:z.object({input_tokens:z.int().nonnegative().optional(),
+    output_tokens:z.int().nonnegative().optional(),total_tokens:z.int().nonnegative().optional()}).nullish()}).safeParse(json);
+  if(!usage.success)return fail(409,'invalid_image_usage');
+  const counts=usage.data.usage;
+  if(counts){
+    const value={input:counts.input_tokens,output:counts.output_tokens,total:counts.total_tokens};
+    observe(value);
+    budget.observe(value);
+  }
+  if(!response.ok)return fail(502,'image_upstream_failed');
+  const parsed=z.object({data:z.array(z.object({b64_json:z.string().min(1).max(3000)})).length(1)}).safeParse(json);
+  if(!parsed.success)return fail(502,'image_invalid_upstream_reply');
+  const {data}=parsed.data;
+  const encoded=data[0].b64_json,bytes=Buffer.from(encoded,'base64');
+  if(bytes.toString('base64')!==encoded||encoded.includes(cfg.key))return fail(502,'image_invalid_base64');
+  const mime=imageMime(bytes);
+  return 'data:'+mime+';base64,'+encoded;
+}

@@ -14,10 +14,10 @@ const pre='/api/v1/b2';
 const base='https://provider.example/custom/';
 const input=text=>({turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text},history:[]},context:{}});
 
-async function harness(t, transport, timeouts, configure, protocol='openai-compatible'){
+async function harness(t, transport, timeouts, configure, protocol='openai-compatible',model='fixture-model'){
   const repository=new ConfigRepository(':memory:');
   repository.approve(base,0);
-  const id=repository.save({base,key,label:'Fixture',model:'fixture-model',protocol,
+  const id=repository.save({base,key,label:'Fixture',model,protocol,
     parameters:protocol==='anthropic-native'?{temperature:0}:{temperature:0,topP:0}},1);
   repository.activate(id,2);
   const app=createCore({port,bootstrap,repository,transport,timeouts});
@@ -498,4 +498,107 @@ test('over-budget optional music preserves exactly the original private chat con
   assert.deepEqual(result.messages,baseline.messages);
   assert.deepEqual(result.tokens,baseline.tokens);
   assert.equal(result.musicIncluded,false);
+});
+
+test('ordinary compatible private chat requests no tools and rejects unsolicited SSE calls without retry',async t=>{
+  const sent=[];
+  const invoke=await harness(t,async(_url,request)=>{
+    const body=JSON.parse(request.body);
+    sent.push(body);
+    const frames=body.tool_choice==='none'&&sent.length===1?
+      [{choices:[{delta:{content:'{"reply":"fixture"}'},finish_reason:'stop'}]}]:
+      [{choices:[{delta:{tool_calls:[{index:0,type:'function',id:'synthetic',function:{name:'lookup',arguments:'{}'}}]}}]},
+       {choices:[{finish_reason:'tool_calls'}]}];
+    return new Response(frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  },undefined,undefined,'openai-compatible','ais-gemini-fixture');
+  const reply=await invoke({...input('hello'),stream:true});
+  assert.doesNotMatch(reply.body,/unexpected_tool_call/);
+  assert.match(reply.body,/event: done/);
+  assert.equal(sent[0].tool_choice,'none');
+  assert.equal(sent[0].tools,undefined);
+  const rejected=await invoke({...input('second'),stream:true});
+  assert.match(rejected.body,/unexpected_tool_call/);
+  assert.doesNotMatch(rejected.body,/event: done/);
+  assert.equal(sent.length,2);
+});
+
+test('AIS chat accepts safe text variants and refuses broken JSON or tool payloads without resending',async t=>{
+  const requests=[];
+  let raw='';
+  const invoke=await harness(t,async(_url,request)=>{
+    requests.push(JSON.parse(request.body));
+    return new Response(Buffer.concat([bytes(raw),Buffer.from('data: [DONE]\n\n')]),{headers:{'Content-Type':'text/event-stream'}});
+  },undefined,undefined,'openai-compatible','ais-gemini-fixture');
+  const run=async text=>{
+    raw=text;
+    const result=await invoke({...input('hello'),stream:true});
+    return result.body;
+  };
+  for(const text of ['Hello there.', '["Hello there."]','{"reply":"Hello there.","reaction":null,"insights":{"wish":"Rest"}}',
+      '{"reply":{"bubbles":["Hello there."]}}','{"bubbles":["Hello there."]}','{"reply":"Hello there.","extra":true,"media":{"kind":"voice","bubbleIndex":0}}']){
+    const body=await run(text);
+    assert.match(body,/event: done/);
+    const done=JSON.parse(body.split('event: done\ndata: ')[1]);
+    assert.deepEqual(done.reply.bubbles,['Hello there.']);
+    assert.equal(done.reply.media,undefined);
+    if(text.includes('wish'))assert.equal(done.reply.insights.wish,'Rest');
+  }
+  for(const text of ['{"reply":"unfinished','{"tool_calls":[],"reply":"no"}','<think>hidden</think>','{"reply":""}','{"reply":42}','{"action":"send"}']){
+    const body=await run(text);
+    assert.match(body,/invalid_structured_output/);
+    assert.doesNotMatch(body,/event: done/);
+  }
+  assert.equal(requests.length,12);
+  assert.ok(requests.every(x=>x.response_format?.type==='json_object'&&x.tool_choice==='none'));
+});
+
+test('AIS keeps independent chat text from a mixed stream but never runs a rejected action',async t=>{
+  const sent=[];
+  const invoke=await harness(t,async(_url,request)=>{
+    const body=JSON.parse(request.body);
+    sent.push(body);
+    const content=sent.length===1?JSON.stringify({reply:'Hi.',reaction:'!',media:{kind:'voice',bubbleIndex:0},insights:{wish:'test'}}):'';
+    const frames=[{choices:[{delta:{content}}]},
+      {choices:[{delta:{tool_calls:[{index:0,type:'function',id:'fixture',function:{name:'lookup',arguments:'{"reply":"hidden-argument"}'}}]}}]},
+      {choices:[{finish_reason:'tool_calls'}]}];
+    return new Response(frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  },undefined,undefined,'openai-compatible','ais-gemini-fixture');
+  const payload={...input('hello'),stream:true};
+  payload.input.app={media:'voice'};
+  const mixed=await invoke(payload);
+  assert.match(mixed.body,/event: done/);
+  const done=JSON.parse(mixed.body.split('event: done\ndata: ')[1]);
+  assert.deepEqual(done.reply,{bubbles:['Hi.'],reaction:''});
+  assert.equal(done.blockedTool,'with_text');
+  const empty=await invoke({...input('test'),stream:true});
+  assert.match(empty.body,/unexpected_tool_call/);
+  assert.match(empty.body,/"blockedTool":"without_text"/);
+  assert.doesNotMatch(mixed.body+empty.body,/hidden-argument/);
+  assert.doesNotMatch(empty.body,/event: done/);
+  assert.equal(sent.length,2);
+  assert.match(sent[0].messages[0].content,/No tools are available for this turn/);
+  assert.equal(sent[0].tool_choice,'none');
+  assert.equal(sent[0].response_format.type,'json_object');
+});
+
+test('private chat evaluates all three prior insights every turn and keeps independent changes',async t=>{
+  const seen=[];
+  const replies=[{thought:'Relieved',perspective:null,wish:null},{thought:null,perspective:'Trusted',wish:'Meet soon'},{thought:null,perspective:null,wish:null},{thought:'Calm',wish:'x'.repeat(241)}];
+  const invoke=await harness(t,async(_url,req)=>{
+    const body=JSON.parse(req.body);seen.push(body);
+    return json(JSON.stringify({reply:'Hi',insights:replies[seen.length-1]}));
+  });
+  const prior={thought:'Worried',perspective:'A friend',wish:'Call soon'};
+  for(const [i,expected] of [{thought:'Relieved'},{perspective:'Trusted',wish:'Meet soon'},{},{thought:'Calm'}].entries()){
+    const payload=input('turn '+i);
+    payload.input.app={...prior};
+    const result=(await invoke(payload)).json();
+    assert.deepEqual(result.reply.insights??{},expected);
+    const messages=seen[i].messages;
+    assert.equal(messages.at(-1).content,'turn '+i);
+    for(const value of Object.values(prior))assert.ok(messages.some(m=>m.content.includes(value)));
+    Object.assign(prior,result.reply.insights);
+  }
+  assert.equal(seen.length,4);
+  for(const r of seen)assert.match(r.messages[0].content,/every turn.*independently.*null/i);
 });

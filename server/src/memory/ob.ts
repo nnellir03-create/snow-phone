@@ -170,12 +170,12 @@ export class OBAdapter {
   }
   grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
   breath(query:string){return this.call('breath',{query,max_results:6})}
-  async search(query:string,mode:'automatic'|'manual'='manual'){
-    const response=await this.call('breath_search',{query,mode,with_ids:true,max_results:30});
+  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void){
+    const response=await this.call('breath_search',{query,mode,with_ids:true,max_results:30},beforeDispatch);
     const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
     if(!trailer)return [];
     const ids:string[]=JSON.parse(trailer[1]).bucket_ids;
-    const rows=(await this.list()).filter(row=>!row.archived&&!row.hidden);
+    const rows=(await this.list(beforeDispatch)).filter(row=>!row.archived&&!row.hidden);
     const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
     return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
   }
@@ -188,8 +188,9 @@ export class OBAdapter {
   letterWrite(content:string,title:string){return this.call('letter_write',{author:'user',content,title})}
   letterRead(query:string){return this.call('letter_read',{query})}
   async get(id:string){return (await this.list()).find(item=>item.id===id)}
-  async list():Promise<Bucket[]>{
+  async list(beforeDispatch?:()=>void):Promise<Bucket[]>{
     await this.health();
+    beforeDispatch?.();
     const script=fileURLToPath(new URL('../../src/memory/list.py',import.meta.url));
     return new Promise((resolve,reject)=>{
       const child=spawn(this.config.python,['-B',script],{cwd:this.base,env:this.env,windowsHide:true,timeout:15000});

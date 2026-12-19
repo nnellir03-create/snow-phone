@@ -1,13 +1,20 @@
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
+import {gardenTarget} from './garden-write.ts';
+import {archiveAction,archiveTargets} from './archive-write.ts';
+import {roleReads,trialRole} from './role-read.ts';
+import {AgentGate} from './agent-resources.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
 import {MemoryService} from '../memory/service.ts';
 import {MemoryExtractor,MemoryWriter} from '../memory/jobs.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
+import {generationConfig} from './app-tool-usage.ts';
+import {TrialPlayer,playback,localActions,type LocalWrite} from './local-write.ts';
+import {CalendarTrialRepository} from './app-tool-executor.ts';
 import {BrowserToolBridge,registerBrowserToolBridge} from './browser-tool-bridge.ts';
-import {registerAppToolPolicy} from './app-tool-policy.ts';
+import {registerAppToolPolicy,forumReads,type ForumRead,phoneApps,type PhonePilot} from './app-tool-policy.ts';
 import {registerVoice} from './voice.ts';
 import {registerImage} from './image.ts';
 import {registerLocation} from './location.ts';
@@ -31,8 +38,10 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
-  managedClose?:()=>void;
+export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  chat?:ReturnType<typeof import('./foreground.ts').foreground>;
+  ownerRegister?:Awaited<ReturnType<typeof import('./owner-host.ts').ownerHost>>['options']['ownerRegister'];
+  managedClose?:()=>void|Promise<void>;
   managed?:ManagedBudget|false;
   proxy?:NonNullable<ReturnType<typeof import('./private-proxy.ts').privateProxy>>;
   wake?:WakeOptions;
@@ -43,7 +52,19 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
   businessProfiles?:ProfileRepository;
   syntheticCharacterLife?:boolean;
   syntheticSocial?:boolean;
-  tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
+  agentLimits?:import('./agent-resources.ts').AgentLimits;
+  syntheticToolSecurity?:import('./app-tool-guard.ts').SyntheticToolSecurity;
+  syntheticTask?:import('./agent-task.ts').TaskPilot;
+  syntheticLocalWrite?:LocalWrite;
+  syntheticServerCalendar?:boolean;
+  syntheticRoleRead?:import('./role-read.ts').RoleRead;
+  syntheticNoteRead?:import('./note-scope.ts').NotePilot;
+  syntheticPhoneRead?:Omit<PhonePilot,'role'>;
+  syntheticForumRead?:ForumRead;
+  syntheticMusicListPilot?:boolean;
+  syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks';
+  syntheticSchedulePilot?:boolean;
+  syntheticCalendarPilot?:boolean|'get_upcoming_events';tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
@@ -53,6 +74,67 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
     if(!authority||businessProfiles!==authority.repo)throw Error('Background jobs require a business authority');
     authority.repo.assertBackgroundAuthority(authority.guard,authority.generation);
   }
+  if(syntheticToolSecurity&&(!options.transport||syntheticToolBridge||authority||wake||daily||backgroundDispatch))throw Error('Strict tools require an isolated host');
+  if(syntheticTask!==undefined&&(!syntheticTask||!syntheticToolSecurity||!['garden','calendar','memory'].includes(syntheticTask.kind)||
+    typeof syntheticTask.accept!=='function'||typeof syntheticTask.report!=='function'||typeof syntheticTask.stream!=='boolean'||
+    (syntheticTask.kind==='memory'?!!syntheticLocalWrite||!(syntheticTask.service instanceof MemoryService)||
+      typeof syntheticTask.allows!=='function'||!['calendar','music'].includes(syntheticTask.app)||
+      (syntheticTask.app==='music'?!syntheticMusicListPilot:!!syntheticMusicListPilot):syntheticTask.kind==='garden'?!!syntheticLocalWrite:
+      syntheticLocalWrite?.action!=='calendar'||!!syntheticLocalWrite.generation||typeof syntheticTask.version!=='function'||
+      !syntheticTask.event||!['saved','notSaved','unknown'].every(key=>{
+        const text=syntheticTask.messages?.[key as keyof typeof syntheticTask.messages];
+        return typeof text==='string'&&text.trim().length>0&&text.length<=256;
+      }))||syntheticRoleRead||syntheticNoteRead||syntheticServerCalendar||syntheticPhoneRead||syntheticForumRead||
+    syntheticCalendarPilot||(syntheticMusicListPilot&&syntheticTask.kind!=='memory')||syntheticSchedulePilot||syntheticGardenPilot||businessProfiles||syntheticSocial||
+    syntheticCharacterLife||proxy||managed||memoryConfig))throw Error('Tasks require exclusive strict isolation');
+  const taskPilot=syntheticTask&&Object.freeze(syntheticTask.kind==='calendar'?
+    {...syntheticTask,event:Object.freeze({...syntheticTask.event}),messages:Object.freeze({...syntheticTask.messages})}:{...syntheticTask});
+  if(syntheticLocalWrite!==undefined&&(!syntheticLocalWrite||!localActions.includes(syntheticLocalWrite.action)||
+    playback(syntheticLocalWrite.action)!==(syntheticLocalWrite.player instanceof TrialPlayer)||syntheticSocial||
+    typeof syntheticLocalWrite.read!=='function'||typeof syntheticToolSecurity?.version!=='function'||
+    typeof syntheticToolSecurity.confirm!=='function'||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot||
+    syntheticNoteRead||syntheticMusicListPilot||syntheticPhoneRead||syntheticForumRead||businessProfiles||memoryConfig))
+    throw Error('Local writes require exclusive strict isolation, confirmation and readback');
+  const garden=syntheticLocalWrite?.action==='care'?gardenTarget.parse(syntheticLocalWrite.garden):undefined;
+  const target=archiveAction(syntheticLocalWrite?.action)?archiveTargets.parse(syntheticLocalWrite?.target):undefined;
+  if(target&&target.kind!==syntheticLocalWrite?.action)throw Error('Mismatched archive target');
+  const generation=syntheticLocalWrite?.generation===undefined?undefined:
+    generationConfig(syntheticLocalWrite.generation,syntheticLocalWrite.action);
+  if(syntheticLocalWrite?.action==='refresh'&&!generation)throw Error('Refresh requires isolated generation');
+  const localWrite=syntheticLocalWrite?Object.freeze({...syntheticLocalWrite,generation,target,garden}):undefined;
+  if(syntheticServerCalendar&&(syntheticServerCalendar!==true||syntheticCalendarPilot!==true||!syntheticToolSecurity||
+    !syntheticCharacterLife||!(businessProfiles instanceof CalendarTrialRepository)||syntheticSocial||memoryConfig))
+    throw Error('Server calendar requires strict isolated in-memory character life');
+  const serverCalendar=syntheticServerCalendar&&businessProfiles instanceof CalendarTrialRepository?businessProfiles:undefined;
+  if(syntheticRoleRead!==undefined&&(!syntheticRoleRead||!roleReads.includes(syntheticRoleRead.name)||
+    !trialRole(syntheticRoleRead.role)||typeof syntheticRoleRead.scope!=='function'||!syntheticToolSecurity||
+    syntheticNoteRead||syntheticLocalWrite||syntheticServerCalendar||syntheticCharacterLife||syntheticSocial||
+    businessProfiles||memoryConfig||syntheticForumRead||syntheticPhoneRead||syntheticMusicListPilot||
+    syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))throw Error('Role reads require exclusive strict isolation');
+  const reader=syntheticRoleRead?Object.freeze({...syntheticRoleRead}):undefined;
+  if(syntheticNoteRead!==undefined&&(!syntheticNoteRead||!['legacy','sdk'].includes(syntheticNoteRead.engine)||
+    typeof syntheticNoteRead.scope!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
+    syntheticPhoneRead!==undefined||syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Shared notes require an exclusive strict scoped host');
+  if(syntheticPhoneRead!==undefined&&(!syntheticPhoneRead||!phoneApps.includes(syntheticPhoneRead.app)||
+    typeof syntheticPhoneRead.allows!=='function'||!syntheticToolSecurity||syntheticForumRead!==undefined||
+    syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Phone inspection requires one scoped app and exclusive strict isolation');
+  const phonePilot=syntheticPhoneRead?{...syntheticPhoneRead,role:'synthetic-f3-phone'}:undefined;
+  if(syntheticForumRead!==undefined&&(!forumReads.includes(syntheticForumRead)||!syntheticToolSecurity||
+    syntheticMusicListPilot||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Forum pilot requires one read and exclusive strict isolation');
+  const forumPilot=syntheticForumRead?{role:'synthetic-f3-forum',action:syntheticForumRead}:undefined;
+  if(syntheticMusicListPilot&&(!syntheticToolSecurity||syntheticCalendarPilot||syntheticSchedulePilot||syntheticGardenPilot))
+    throw Error('Music list pilot requires exclusive strict isolation');
+  const musicListRole=syntheticMusicListPilot?'synthetic-f3-music':undefined;
+  if(syntheticGardenPilot!==undefined&&(!syntheticToolSecurity||syntheticCalendarPilot||syntheticSchedulePilot||
+    !['get_garden_status','get_garden_tasks'].includes(syntheticGardenPilot)))
+    throw Error('Garden pilot requires one garden read and exclusive strict isolation');
+  if(syntheticSchedulePilot&&(!syntheticToolSecurity||syntheticCalendarPilot))
+    throw Error('Schedule pilot requires exclusive strict isolation');
+  if(syntheticCalendarPilot==='get_upcoming_events'&&!syntheticToolSecurity)throw Error('Upcoming events require strict tools');
+  if(syntheticCalendarPilot&&(!options.transport||syntheticToolBridge||authority||daily||wake))throw Error('Calendar pilot requires an isolated mock host');
   if(syntheticToolBridge&&!options.transport)throw new Error('Synthetic tool bridge requires an injected transport');
   if((syntheticCharacterLife||syntheticSocial)&&(!businessProfiles||!options.transport))
     throw new Error('Synthetic character life requires an isolated repository and transport');
@@ -60,19 +142,29 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
   if(memoryConfig&&authority&&!options.transport&&authority.repo.conversations.hasImportedHistory()){
     options.transport=async()=>{throw Error('memory_external_access_disabled')};
   }
+  const split=chat&&managed&&process.env.SP_BACKGROUND==='private-v1'&&process.env.SP_PAGE_ACTIVITY==='unix'&&
+    process.env.SP_FOREGROUND==='chat-v1'&&process.env.SP_SCOPE==='prod'&&managedClose&&memoryConfig&&
+    daily?.managed===managed&&wake?.managed===managed&&backgroundDispatch&&options.transport&&options.transport!==chat.transport;
+  if(chat&&(!proxy||!authority||(!split&&(options.transport||managed||daily||wake||backgroundDispatch))||
+    authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
+  const qwen=process.env.SP_QWEN_LINK;
+  if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');
   const {handleLegacyRequest}=require(fileURLToPath(legacyFile)) as {
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
-  return createB2({...options,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
+  return createB2({...options,...chat,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
-    const initialize=()=>({
-      memory:memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,options.transport,managed))):undefined,
-      wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake):undefined,
-      dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
-    });
+    const agents=new AgentGate(wake?.managed?{...agentLimits,concurrency:1}:agentLimits);
+    const initialize=()=>{
+      const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
+        new MemoryExtractor(options.repository,options.transport,managed))):undefined;
+      return {memory,
+        wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake,agents,memory):undefined,
+        dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
+      };
+    };
     const {memory,wakeWorker,dailyWorker}=authority&&(wake||daily)
       ?authority.repo.transaction(initialize):initialize();
     if(authority){
@@ -107,7 +199,8 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
-    const policy=registerAppToolPolicy(app,access);
+    if(ownerRegister){if(!split)throw Error('Invalid budget mode');ownerRegister(app,access);}
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader);
     const activityMode=process.env.SP_PAGE_ACTIVITY;
     if(activityMode!==undefined&&(activityMode!=='unix'||!proxy||!authority||process.env.SP_SCOPE!=='prod'))
       throw Error('Invalid activity mode');
@@ -121,7 +214,8 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
       if(!proxy||!authority||music!=='unix')throw Error('Unsafe music mode');
       registerMusic(app,access,proxy.origin,'/run/sp-music/music.sock');
     }
-    const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs);
+    const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs,
+      syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access);
@@ -142,9 +236,10 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
           if(start<0)throw Error('Storage script missing');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
             (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
+              (qwen?'SnowPhoneModelClient.qwenLink=true;':chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+
           (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+
-            (wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
+            (ownerRegister?'SnowPhoneModelClient.ownerBudget=true;':'')+(wake?'SnowPhoneModelClient.wakeManaged=true;':'')+
             (daily?'SnowPhoneModelClient.dailyManaged='+JSON.stringify(Object.keys(daily.modes))+';':'')+
             (memory?'SnowPhoneModelClient.memoryEnabled=true;':'')+
             html.slice(start+8).replace(marker,'const legacyStore=await globalThis.openSnowPhonePage("'+authority.generation+'");');
@@ -152,11 +247,11 @@ export function createCore({proxy,managedClose,managed,wake,daily,backgroundDisp
         return reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8').send(html);
       });
     }
-    registerVoice(app,access,options.repository.voice,options.transport,options.approveAddress,voiceTimeout);
-    registerImage(app,access,options.repository.image,options.transport,options.approveAddress,imageTimeout);
+    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout,Boolean(chat),Boolean(qwen));
+    registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory);
+    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

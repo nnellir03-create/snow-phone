@@ -70,7 +70,7 @@ async function setup(t,custom={}){
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>server.close());
   clock.url='http://127.0.0.1:'+server.address().port;
-  const initial={roles:[{id:'a',name:'A'},{id:'b',name:'privateB'}],user:{name:'U'},notes:[],
+  const initial={roles:[{id:'a',name:'A',...custom.scheduleFixture&&{chatDaily:{schedule:custom.scheduleFixture}}},{id:'b',name:'privateB'}],user:{name:'U'},notes:[],
     settings:{toggle0:true,interval:1,language:'简体中文'},wallet:{nextSalaryMonth:25000,ledger:[{id:'opening',cents:1000}]},messages:[]};
   const root=await mkdtemp(join(tmpdir(),'snow-wake-')),live=join(root,'live'),base=join(root,'base');
   const seed=new ProfileRepository(join(root,'seed'),join(root,'media'));
@@ -528,4 +528,91 @@ test('F207 stale joint proofs remain paused after intervening write',async t=>{
   a.user();await a.start({verifiedHead:stale});await a.clock.daily.tick();await a.tick(minute);
   assert.equal(a.repo.db.prepare("SELECT count(*) n FROM daily_control WHERE owner='paused'").get().n,2);
   assert.equal(a.seen.length,0);
+});
+
+test('F402 explicit follow-up survives conversation, reschedule and restart once',async t=>{
+ const a=await setup(t);
+ a.user('a','10分钟后提醒我看书');
+ await a.tick(minute);
+ assert.equal(a.seen.length,0);
+ a.user('a','改到20:15');
+ a.user('a','好的');
+ await a.tick(12*minute);
+ assert.equal(a.seen.length,0);
+ await a.start();
+ await a.tick(minute);
+ await a.tick(minute);
+ assert.deepEqual(a.stats(),[1,1,['saved'],0]);
+ const info=JSON.parse(a.seen[0].messages.at(-1).content).followUp;
+ assert.equal(info.request,'10分钟后提醒我看书');
+ assert.equal(info.due,new Date(now+14*minute).toISOString());
+});
+test('F402 cancellation and completion retire the pending follow-up',async t=>{
+ const a=await setup(t);
+ for(const text of ['取消提醒','已经完成了']){
+   a.user('a','Remind me in 5 minutes to read');
+   assert.equal(readControl(a.repo.db,'a').idle.due,a.clock.ms+5*minute);
+   a.user('a',text);
+   await a.tick(6*minute);
+   assert.equal(a.seen.length,0);
+ }
+});
+
+test('F402 a revoked original cannot be revived by later chat',async t=>{
+ const a=await setup(t);
+ a.user('a','5分钟后提醒我读书');
+ const id=readControl(a.repo.db,'a').idle.id;
+ a.user('a','好的');
+ a.repo.conversations.saveMessages('a',randomUUID(),{action:'edit',target:{id,revision:1},patch:{revoked:true}});
+ await a.tick(5*minute);
+ assert.equal(a.seen.length,0);
+ a.user('a','5分钟后还是10分钟后提醒我？');
+ await a.tick(10*minute);
+ assert.equal(a.seen.length,0);
+});
+
+test('F402 negative instructions do not schedule model calls',async t=>{
+ const a=await setup(t);
+ for(const text of ['5分钟后不要提醒我','Do not remind me in 5 minutes','不用提醒了']){
+   a.user('a',text);
+   assert.equal(readControl(a.repo.db,'a').idle,undefined);
+   await a.tick(6*minute);
+   assert.equal(a.seen.length,0);
+ }
+});
+test('F402 asking about a change keeps the original commitment',async t=>{
+ const a=await setup(t);
+ a.user('a','10分钟后提醒我看书');
+ const before=readControl(a.repo.db,'a').idle.follow;
+ a.user('a','改到几点合适？');
+ assert.deepEqual(readControl(a.repo.db,'a').idle?.follow,before);
+ await a.tick(10*minute);
+ assert.equal(a.seen.length,1);
+});
+
+test('F402 negating cancellation keeps the original reminder',async t=>{
+ const a=await setup(t);
+ a.user('a','10分钟后提醒我看书');
+ const before=readControl(a.repo.db,'a').idle.follow;
+ for(const text of ['不要取消提醒','别取消提醒','Do not cancel the reminder',"Don't cancel it"]){
+   a.user('a',text);
+   assert.deepEqual(readControl(a.repo.db,'a').idle?.follow,before);
+ }
+ await a.tick(10*minute);
+ assert.equal(a.seen.length,1);
+});
+
+test('F403 only the authorized current activity reaches an idle decision',async t=>{
+ let grant='live';
+ const scheduleFixture={day,text:['00','05','08','11','14','17','20','23'].map(h=>h+':00 task-'+h).join('\n')};
+ const a=await setup(t,{scheduleFixture,scheduleGrant:r=>r==='a'?grant:undefined});
+ a.user();
+ await a.tick(minute);
+ const request=i=>JSON.parse(a.seen[i].messages.at(-1).content);
+ assert.equal(request(0).characterActivity,'task-20');
+ assert.doesNotMatch(JSON.stringify(a.seen),/task-(17|23)/);
+ grant=undefined;
+ a.user();
+ await a.tick(minute);
+ assert.equal(request(1).characterActivity,undefined);
 });

@@ -1,3 +1,5 @@
+import {ownerHost} from './owner-host.ts';
+import {foreground} from './foreground.ts';
 import {addressApproval} from './address-approval.ts';
 import {productionHost,productionRequested} from './production-host.ts';
 import {isolatedHost} from './isolated-host.ts';
@@ -68,16 +70,24 @@ try{
   const test=process.env.SP_F2_TEST===undefined?undefined:
     authority&&memoryConfig&&!proxy&&!tailnet?await openTestHost(authority.repo,repository):
     (()=>{throw Error('Incompatible TEST configuration')})();
+  const owner=process.env.SP_OWNER_BUDGET;
+  if(owner!==undefined&&(owner!=='settings-v1'||!production||process.env.SP_FOREGROUND!=='chat-v1'||
+     process.env.SP_PAGE_ACTIVITY!=='unix'||proof||process.env.SP_ADDRESS_APPROVAL!==undefined))
+    throw Error('Incompatible self-service configuration');
   const host=production
     ? authority&&authorityRoot&&memoryConfig&&proxy&&!tailnet&&!test&&!synthetic
-      ? productionHost(authority,repository,authorityRoot)
+      ? owner?await ownerHost(authority,repository,authorityRoot):productionHost(authority,repository,authorityRoot)
       : (()=>{throw Error('Missing production prerequisites')})()
     :proof?isolatedHost(authority!,repository,authorityRoot!,proof,
     JSON.parse(process.env.SNOW_PHONE_SYNTHETIC_PORTS??'[]')):undefined;
   const addressMode=process.env.SP_ADDRESS_APPROVAL;
   if(addressMode!==undefined&&(addressMode!=='operator-v1'||!proxy||process.env.SP_SCOPE!=='prod'||synthetic||test))
     throw Error('Unsafe approval mode');
-  const app=createCore({approveAddress:addressMode?addressApproval():undefined,proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
+  const mode=process.env.SP_FOREGROUND;
+  if(mode!==undefined&&(mode!=='chat-v1'||!authority||!proxy||process.env.SP_SCOPE!=='prod'||
+    (production&&process.env.SP_PAGE_ACTIVITY!=='unix')||test||proof||synthetic||tailnet||addressMode!==undefined||process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0'))
+    throw Error('Incompatible foreground configuration');
+  const app=createCore({chat:mode?foreground():undefined,approveAddress:addressMode?addressApproval():undefined,proxy,memoryConfig,port,bootstrap,tailnet,authority,repository,
     managed:test?undefined:false,...test?.options,...host?.options,managedClose:host?.close});
   if(host)app.addHook('preClose',async()=>host.stop());
   if(test)app.addHook('preClose',async()=>test.stop());

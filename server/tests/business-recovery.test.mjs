@@ -38,6 +38,9 @@ test('E3 frozen recovery survives latest snapshot damage, detects gaps and repla
     const file=await repo.library.files.publishBytes(image,'image/png');
     repo.library.registerUpload(file);
     repo.library.setReference(randomUUID(),{kind:'profile',sub:'user',id:'user'},['avatar'],0,file);
+    const next=await repo.library.files.publishBytes(Buffer.concat([image,Buffer.from([1])]),'image/png');
+    repo.library.registerUpload(next);
+    repo.library.setReference(randomUUID(),{kind:'profile',sub:'user',id:'user'},['avatar'],1,next);
     final=repo.watermark();
     await backupLibrary(repo,latest);
     await writeFile(join(media,"objects",file.sha256),"damaged");
@@ -50,7 +53,7 @@ test('E3 frozen recovery survives latest snapshot damage, detects gaps and repla
   db.exec('DELETE FROM envelopes WHERE sequence=3');
   db.close();
   await assert.rejects(recoverGeneration(base,join(root,'gap'),broken,replica,final),/gap/);
-  assert.equal(await recoverGeneration(base,target,history,replica,final),5);
+  assert.equal(await recoverGeneration(base,target,history,replica,final),7);
   assert.equal(await replayFrozen(target,history,replica,final),0);
   await assert.rejects(replayFrozen(target,broken,replica,final),/gap/);
   const restored=new ProfileRepository(join(target,filename),join(target,'media'),options);

@@ -21,7 +21,7 @@ function parseArguments(value: unknown): unknown {
   catch { throw new DirectFailure('invalid_tool_arguments'); }
 }
 
-function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number): ToolCall[] {
+export function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number): ToolCall[] {
   const raw = protocol === 'openai-compatible'
     ? z.array(z.object({id:z.string(),function:z.object({name:z.string(),arguments:z.string()})})).parse(assistant[0]?.tool_calls)
       .map(item => ({id:item.id,name:item.function.name,arguments:parseArguments(item.function.arguments)}))
@@ -55,9 +55,9 @@ function normalize(protocol: Protocol, assistant: Continuation['assistant'], too
   });
 }
 
-type RequestMetrics = {durationMs:number; usage?:Usage};
+type RequestMetrics = {durationMs:number; usage?:Usage; completed?:boolean};
 export type ToolMetrics = {calls:number; durationMs:number; rounds:RequestMetrics[]; actualUsage?:Usage};
-function aggregate(rounds: RequestMetrics[]): Usage|undefined {
+export function aggregate(rounds: RequestMetrics[]): Usage|undefined {
   const usage: Usage = {};
   for (const field of ['input','output','total'] as const) {
     const sum = rounds.reduce<number|undefined>((total, round) => {
@@ -101,7 +101,7 @@ export async function runToolTurns(
       let reply:string;
       try{
         reply=await abortable(callModel({...snapshot,onHeaders:()=>{},onProgress:()=>{},
-          nativeFeatures:{...featureSnapshot,history,tools:round<2?wireTools.filter(tool=>!allowed||allowed.includes(tool.name)):undefined},
+          nativeFeatures:{...featureSnapshot,history,tools:round<2&&wireTools.length?wireTools.filter(tool=>!allowed||allowed.includes(tool.name)):undefined},
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
           onToolTurn:parts=>{assistant=parts;}
         }),signal);

@@ -1,0 +1,3 @@
+# 第二组 P1-01 修订
+0521630 → 64f94bb → d0ed9a402dd08bb30fa44b55ce949d343fdfccf4。含上一轮报告共 4 文件 +76 −2。用户单独批准仅更改旧预览过滤与花园业务逻辑，本轮只处理纪念日。小手机.html 原日历预览及手机同步先按生成事件 ID 排除纪念日，正常日历和情侣空间保留。private-chat.ts 为旧客户端追加出站防护。旧结构缺少来源，名为“纪念日”的普通全天日程亦会从模型上下文省略，源存档及用户日历不动。
+local-evidence/F304/F-group2/。独立探针副本 preview07.cjs，preview-before.log 两路径均泄露，preview-after.log 均空。legacy-before.log 模拟出站 0/2，legacy-after.log 2/2。preview-red.log 20/21，preview-green.log 21/21。浏览器及模型载荷覆盖反查、撤权、切换与普通项目。中间版本 defense-* 全过。最终 r1-exits.txt、r1-*.log 均退出 0，锁定构建、专项 445、关联 435、npm run test:all 1784、隔离 npm run test:memory 45 全过。回滚至组前检查点并关闭试点，不单独回退授权修复。

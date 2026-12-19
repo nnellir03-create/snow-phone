@@ -13,11 +13,12 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   const port=8765,origin='http://127.0.0.1:'+port,prefix='/api/v1/b2/voice';
   const bootstrap='synthetic_voice_session_1234567890';
   const seen=[];
-  let status=200,replyType='audio/mpeg',switchTo;
+  let groupDenied=false,status=200,replyType='audio/mpeg',switchTo;
   const app=createCore({port,bootstrap,repository:repo,approveAddress:async()=>{},transport:async(url,request)=>{
     seen.push({url,request});
     if(request.method==='GET'&&url.pathname.endsWith('/voices'))return Response.json({voices:[{voice_id:'voice-catalog',name:'Fixture voice'}]});
     if(request.method==='GET')return Response.json([{model_id:'voice-catalog-model',can_do_text_to_speech:true}]);
+    if(groupDenied)return Response.json({error:{code:'forbidden',message:'合成令牌没有此分组权限 synthetic-stt-key'}},{status:403});
     if(status!==200)return Response.json({detail:{status:status===404?'voice_not_found':undefined,message:'synthetic-stt-key'}},{status});
     if(url.pathname.endsWith('/speech-to-text'))return Response.json({text:'合成录音'});
     if(url.pathname.endsWith('/audio/transcriptions'))return Response.json({text:'你好 Qwen'});
@@ -96,6 +97,12 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
     assert.equal(response.json().detail.upstreamStatus,code);
     assert.doesNotMatch(response.body,/synthetic-stt-key/);
   }
+  groupDenied=true;
+  const denied=await invoke('POST','/tts',speak());
+  assert.equal(denied.json().error,'voice_token_group_denied');
+  assert.equal(denied.json().detail.upstreamStatus,403);
+  assert.doesNotMatch(denied.body,/synthetic-stt-key|合成令牌/);
+  groupDenied=false;
   status=200;replyType='text/html';
   assert.equal((await invoke('POST','/tts',speak())).json().error,'voice_invalid_audio');
   replyType='audio/mpeg';

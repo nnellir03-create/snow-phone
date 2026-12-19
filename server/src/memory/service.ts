@@ -3,6 +3,7 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {fail,parse,type textInput} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
+import {abortable} from '../upstream.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
@@ -94,6 +95,58 @@ export class MemoryService{
     input.memories=this.writer.permissions(role).read?input.memories?.filter(text=>saved.has(text)):[];
     return role;
   }
+  private async lookup(role:string,attempt:string,text:string,signal:AbortSignal,allowed?:()=>boolean){
+    const w=this.writer;
+    const permission=w.permissions(role);
+    let rows:Bucket[]=[],originals:Bucket[]=[];
+    if(permission.read){
+      let timer:NodeJS.Timeout|undefined,expired=false;
+      try{
+        rows=await Promise.race([w.manager.run(role,attempt,async ob=>{
+          const check=()=>{
+            if(allowed&&(expired||signal.aborted||!allowed()))throw Error('Inactive wake');
+          };
+          check();
+          const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined);
+          check();
+          originals=results;
+          return this.confirmed(role,results,true).filter(row=>!row.domain.some(d=>d==='fiction'||d==='inference'));
+        }),new Promise<Bucket[]>(resolve=>{timer=setTimeout(()=>{expired=true;resolve([]);},1800)})]);
+      }catch{rows=[]}finally{clearTimeout(timer)}
+    }
+    signal.throwIfAborted();
+    return {rows,originals};
+  }
+  // Server-only. The scheduler binds the trigger, never a model-selected role or query.
+  async wakeRecall(role:string,id:string,context:string,signal:AbortSignal,active:()=>boolean){
+    const w=this.writer,source=w.source(role,id);
+    if(!source||source.author!=='user'||!w.permissions(role).read)return;
+    const permitted=()=>active()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision;
+    // Bound cold runtime startup separately from F1's 1.8 second search window.
+    const ready=AbortSignal.any([signal,AbortSignal.timeout(5000)]);
+    try{
+      await abortable(w.manager.run(role,randomUUID(),async ob=>{
+        ready.throwIfAborted();
+        if(!permitted())throw Error('Inactive wake');
+        await ob.health();
+      }),ready);
+    }catch{
+      signal.throwIfAborted();
+      if(!permitted())return fail(409,'memory_stale');
+      return;
+    }
+    const {rows,originals}=await this.lookup(role,randomUUID(),source.text,signal,permitted);
+    if(!permitted())return fail(409,'memory_stale');
+    const {value}=w.permissions(role);
+    const built={messages:[{role:'user' as const,content:context}],
+      tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(context)}};
+    const {selected}=new ContextBuilder().addCharacterMemories(built,rows,Math.min(512,value.budget),Math.min(2,value.count),memoryPromptsV1.recall);
+    const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
+    const valid=()=>w.permissions(role).read&&w.source(role,id)?.revision===source.revision&&
+      this.confirmed(role,evidence,true).length===selected.length;
+    if(!valid())return fail(409,'memory_stale');
+    return {valid,value:built.messages.slice(0,-1).map(m=>m.content)};
+  }
   async recall(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string,text:string,
     context:Parameters<ContextBuilder['addCharacterMemories']>[0],signal:AbortSignal){
     const w=this.writer;
@@ -102,23 +155,17 @@ export class MemoryService{
     const valid=()=>this.current(owner,ref)===role&&source?.author==='user'&&source.text===text&&
       w.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?').get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
-    const permission=w.permissions(role);
-    let rows:Bucket[]=[];
-    if(permission.read){
-      let timer:NodeJS.Timeout|undefined;
-      try{
-        rows=await Promise.race([w.manager.run(role,attempt,async ob=>{
-          const results=await ob.search(text.slice(0,2000),'automatic');
-          return this.confirmed(role,results,true).filter(row=>!row.domain.some(d=>d==='fiction'||d==='inference'));
-        }),new Promise<Bucket[]>(resolve=>{timer=setTimeout(()=>resolve([]),1800)})]);
-      }catch{rows=[]}finally{clearTimeout(timer)}
-    }
-    signal.throwIfAborted();
+    const {rows,originals}=await this.lookup(role,attempt,text,signal);
     if(!valid())return fail(409,'memory_stale');
     const {read,value}=w.permissions(role);
     const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?rows:[],value.budget,value.count,memoryPromptsV1.recall);
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
       .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(selected.map(row=>format(rows.find(r=>r.id===row.id)!))),tokens));
+    const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
+    return ()=>{
+      if(!valid()||!w.permissions(role).read||this.confirmed(role,evidence,true).length!==selected.length)
+        return fail(403,'memory_stale');
+    };
   }
   private confirmed(role:string,rows:Bucket[],forModel=false){
     // A crash after hold can leave an OB bucket without its SQLite receipt.
