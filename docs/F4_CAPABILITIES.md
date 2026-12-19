@@ -13,3 +13,9 @@
 |07 多媒体|private-chat.ts 解析 voice 和 image，app.ts 注册独立服务|核验开关、费用与自动描述|
 |08 防重|owner-host.ts、wake-context.ts 与 character-wake.ts|核验未选角色、后台独立任务和跨场景隔离|
 |09 交接|F3-09_JOINT_ACCEPTANCE.md 记录隔离验收|核对 G2 登录、音乐、备份差异，仅准备本地交接|
+
+## F4-06 自主音乐分享验收
+
+3e7cf0d 已具备本批前台行为。小手机.html 的 sharedPlaybackContext、prepareMusicShare 和 saveMusicShare 复核邀请角色、权限、设置、播放状态、音轨对象与请求版本。评论来自歌曲接口，展示沿用现有长度限制。context.ts 的 parseMusicShare 校验歌曲和候选评论，private-chat.ts 仅在单次调用且授权仍有效时接收判断。切歌进入工具续轮后不分享。角色和歌曲组成消息键，避免重复保存。
+
+沿用同一代码版本 npm run test:all 的 2221 项合成结果，包含 browser-tool-bridge.test.mjs 三协议 shares music comments 和评论候选校验。验证了自主切歌、跳过、引用与感想、过期结果丢弃。没有真实音乐登录或供应商验收。网页关闭后无浏览器播放器，后台消息任务不代替播放或评论分享。
