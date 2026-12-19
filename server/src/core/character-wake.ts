@@ -15,7 +15,7 @@ import {AgentBudget,AgentGate} from './agent-resources.ts';
 import {classify} from './app-tool-policy.ts';
 import {readRoleCalendar} from './app-tool-executor.ts';
 import type {MemoryService} from '../memory/service.ts';
-import {wakeAgentPromptV1,wakePromptV1} from '../prompts.ts';
+import {followUpV1,wakeAgentPromptV1,wakePromptV1} from '../prompts.ts';
 import {calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
@@ -76,7 +76,7 @@ export class CharacterWake{
     if(lease&&lease.observed<=now&&lease.until>now&&lease.until-lease.observed<=90000)return;
     if(prior){
       // Reconstruct the occupied candidate only for commit validation. New input invalidates the response.
-      if(s.idle||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
+      if(s.idle&&s.idle.token!==prior.s.idle?.token||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
       s.idle=prior.s.idle;s.habit=prior.s.habit;
     }
     const h=s.habit;
@@ -108,7 +108,18 @@ export class CharacterWake{
     }
     if(!habit&&!event&&!history.length)return;
     history.reverse();
-    const data={...wakeContext(this.db,role,p,prefs.language,history),today,
+    const follow=!habit&&!event?s.idle?.follow:undefined;
+    let followUp;
+    if(follow){
+      if(follow.zone!==host.zone)return;
+      const original=(id:string)=>this.db.prepare(`SELECT json_extract(payload,'$.text') AS body FROM messages
+        WHERE role_id=? AND id=? AND author='user' AND deleted=0 AND revision=1 AND source_ordinal IS NULL
+        AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,id)?.body;
+      const request=original(follow.source),update=original(follow.update);
+      if(typeof request!=='string'||typeof update!=='string')return;
+      followUp={request,update:follow.update===follow.source?undefined:update,due:new Date(follow.due).toISOString(),zone:host.zone};
+    }
+    const data={followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
       trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
     // Optional lore must not displace the last turn or suppress an otherwise valid wake.
     if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
@@ -192,7 +203,7 @@ export class CharacterWake{
       }
       const send=()=>callModel({agentBudget:budget,url:target(snap.base,snap.protocol,snap.model,false),
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
-        messages:[{role:'system',content:scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1},{role:'user',content:context}],
+        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{
@@ -207,7 +218,7 @@ export class CharacterWake{
             ticket?.reserve(request.body?.byteLength??0);
             this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);
             s.high=now;s.cool=now+interval;
-            delete s.idle;
+            if(!s.idle?.follow||!habit&&!event)delete s.idle;
             if(habit)delete s.habit;
             saveControl(this.db,role,s);
           });

@@ -529,3 +529,44 @@ test('F207 stale joint proofs remain paused after intervening write',async t=>{
   assert.equal(a.repo.db.prepare("SELECT count(*) n FROM daily_control WHERE owner='paused'").get().n,2);
   assert.equal(a.seen.length,0);
 });
+
+test('F402 explicit follow-up survives conversation, reschedule and restart once',async t=>{
+ const a=await setup(t);
+ a.user('a','10分钟后提醒我看书');
+ await a.tick(minute);
+ assert.equal(a.seen.length,0);
+ a.user('a','改到20:15');
+ a.user('a','好的');
+ await a.tick(12*minute);
+ assert.equal(a.seen.length,0);
+ await a.start();
+ await a.tick(minute);
+ await a.tick(minute);
+ assert.deepEqual(a.stats(),[1,1,['saved'],0]);
+ const info=JSON.parse(a.seen[0].messages.at(-1).content).followUp;
+ assert.equal(info.request,'10分钟后提醒我看书');
+ assert.equal(info.due,new Date(now+14*minute).toISOString());
+});
+test('F402 cancellation and completion retire the pending follow-up',async t=>{
+ const a=await setup(t);
+ for(const text of ['取消提醒','已经完成了']){
+   a.user('a','Remind me in 5 minutes to read');
+   assert.equal(readControl(a.repo.db,'a').idle.due,a.clock.ms+5*minute);
+   a.user('a',text);
+   await a.tick(6*minute);
+   assert.equal(a.seen.length,0);
+ }
+});
+
+test('F402 a revoked original cannot be revived by later chat',async t=>{
+ const a=await setup(t);
+ a.user('a','5分钟后提醒我读书');
+ const id=readControl(a.repo.db,'a').idle.id;
+ a.user('a','好的');
+ a.repo.conversations.saveMessages('a',randomUUID(),{action:'edit',target:{id,revision:1},patch:{revoked:true}});
+ await a.tick(5*minute);
+ assert.equal(a.seen.length,0);
+ a.user('a','5分钟后还是10分钟后提醒我？');
+ await a.tick(10*minute);
+ assert.equal(a.seen.length,0);
+});
