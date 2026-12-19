@@ -189,7 +189,7 @@ export async function ownerHost(authority:Authority,models:ConfigRepository,root
  }
  const common={verifiedHead:checkpoint.head,zone,drained:true,managed:gate,now:Date.now};
  const daily:DailyOptions={...common,modes:{diary:'server',schedule:'server'},permission:(r,k)=>gate.grant(r,k)};
- const wake:WakeOptions={...common,grant:r=>gate.grant(r,'habit')??gate.grant(r,'event')??gate.grant(r,'idle'),
+ const wake:WakeOptions={...common,scheduleGrant:r=>gate.grant(r,'schedule'),grant:r=>gate.grant(r,'habit')??gate.grant(r,'event')??gate.grant(r,'idle'),
    desktop:()=>candidates().find(r=>gate.grant(r.id,'habit'))?.id,
    protection:{enabled:true,tariff:'managed-request',unlimitedFor:r=>gate.read()?.p.risk==='explicit-unlimited'&&
      !!(gate.grant(r,'habit')||gate.grant(r,'event')||gate.grant(r,'idle')),approvedModel:s=>{

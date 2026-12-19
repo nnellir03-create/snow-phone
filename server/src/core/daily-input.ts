@@ -17,9 +17,19 @@ export function calendar(zone:string){
 const name=(p:Profile)=>p.remark||p.nickname||p.name||'Char';
 const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(String(row.payload)):{};
 import {languages} from './wake-context.ts';
+const scheduleHours=['00','05','08','11','14','17','20','23'];
+export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string){
+  const row=db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
+  const {day,text}=parse(row);
+  if(day!==today||typeof text!=='string'||!validSchedule(text))return;
+  const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  const index=scheduleHours.findLastIndex(h=>Number(h)<=hour);
+  const activity=text.trim().split(/\r?\n/)[index]?.slice(6).trim();
+  return activity&&activity.length<=512?activity:undefined;
+}
 export function validSchedule(text:string){
   const lines=text.trim().split(/\r?\n/);
-  return lines.length===8&&['00','05','08','11','14','17','20','23'].every((h,i)=>
+  return lines.length===scheduleHours.length&&scheduleHours.every((h,i)=>
     lines[i]!.startsWith(h+':00 ')&&Boolean(lines[i]!.slice(6).trim()));
 }
 

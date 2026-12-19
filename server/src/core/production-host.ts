@@ -219,7 +219,7 @@ export function productionHost(authority:Authority,models:ConfigRepository,root:
   }else if(!same(gate.read()?.p,p))throw Error('Policy mismatch');
   const common={verifiedHead:record.install===true?authority.repo.watermark():record.evidence.head,zone:p.zone,drained:true,managed:gate,now};
   const daily:DailyOptions={...common,modes:{diary:'server',schedule:'server'},permission:(role,kind)=>gate.grant(role,kind)};
-  const wake:WakeOptions={...common,grant:role=>gate.grant(role,'habit')??gate.grant(role,'event')??gate.grant(role,'idle'),
+  const wake:WakeOptions={...common,scheduleGrant:r=>gate.grant(r,'schedule'),grant:role=>gate.grant(role,'habit')??gate.grant(role,'event')??gate.grant(role,'idle'),
     desktop:()=>initial.desktop,protection:{enabled:true,tariff:'managed-request',approvedModel:match,seal:record.evidence.wake}};
   // Only local reconciliation of a known receipt. Never initiate a second model call.
   const backgroundDispatch:BackgroundRegistry=new Map([['memory-receipt',{

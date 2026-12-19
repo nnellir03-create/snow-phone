@@ -70,7 +70,7 @@ async function setup(t,custom={}){
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>server.close());
   clock.url='http://127.0.0.1:'+server.address().port;
-  const initial={roles:[{id:'a',name:'A'},{id:'b',name:'privateB'}],user:{name:'U'},notes:[],
+  const initial={roles:[{id:'a',name:'A',...custom.scheduleFixture&&{chatDaily:{schedule:custom.scheduleFixture}}},{id:'b',name:'privateB'}],user:{name:'U'},notes:[],
     settings:{toggle0:true,interval:1,language:'简体中文'},wallet:{nextSalaryMonth:25000,ledger:[{id:'opening',cents:1000}]},messages:[]};
   const root=await mkdtemp(join(tmpdir(),'snow-wake-')),live=join(root,'live'),base=join(root,'base');
   const seed=new ProfileRepository(join(root,'seed'),join(root,'media'));
@@ -600,4 +600,19 @@ test('F402 negating cancellation keeps the original reminder',async t=>{
  }
  await a.tick(10*minute);
  assert.equal(a.seen.length,1);
+});
+
+test('F403 only the authorized current activity reaches an idle decision',async t=>{
+ let grant='live';
+ const scheduleFixture={day,text:['00','05','08','11','14','17','20','23'].map(h=>h+':00 task-'+h).join('\n')};
+ const a=await setup(t,{scheduleFixture,scheduleGrant:r=>r==='a'?grant:undefined});
+ a.user();
+ await a.tick(minute);
+ const request=i=>JSON.parse(a.seen[i].messages.at(-1).content);
+ assert.equal(request(0).characterActivity,'task-20');
+ assert.doesNotMatch(JSON.stringify(a.seen),/task-(17|23)/);
+ grant=undefined;
+ a.user();
+ await a.tick(minute);
+ assert.equal(request(1).characterActivity,undefined);
 });

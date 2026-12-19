@@ -15,8 +15,8 @@ import {AgentBudget,AgentGate} from './agent-resources.ts';
 import {classify} from './app-tool-policy.ts';
 import {readRoleCalendar} from './app-tool-executor.ts';
 import type {MemoryService} from '../memory/service.ts';
-import {followUpV1,wakeAgentPromptV1,wakePromptV1} from '../prompts.ts';
-import {calendar} from './daily-input.ts';
+import {wakeActivityV1,followUpV1,wakeAgentPromptV1,wakePromptV1} from '../prompts.ts';
+import {activeSchedule,calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
   managed?:ManagedBudget;
@@ -25,6 +25,7 @@ export type WakeOptions=WakeHost&{
   zone:string;drained:boolean;verifiedHead?:ReturnType<ProfileRepository['watermark']>;
   // Grant changes on every disable/re-enable, ownership transfer and role replacement.
   grant:(role:string)=>string|undefined;
+  scheduleGrant?:(role:string)=>string|undefined;
   activity?:(role:string)=>{observed:number;until:number}|undefined;
   attach?:(worker:CharacterWake)=>void;
 };
@@ -119,8 +120,11 @@ export class CharacterWake{
       if(typeof request!=='string'||typeof update!=='string')return;
       followUp={request,update:follow.update===follow.source?undefined:update,due:new Date(follow.due).toISOString(),zone:host.zone};
     }
-    const data={followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
+    const scheduleGrant=host.scheduleGrant?.(role);
+    const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
+    const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
       trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.characterActivity=undefined;
     // Optional lore must not displace the last turn or suppress an otherwise valid wake.
     if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
     while(history.length>1&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
@@ -128,8 +132,8 @@ export class CharacterWake{
     if((habit||event)&&Buffer.byteLength(JSON.stringify(data))>16384)history.length=0;
     const content=JSON.stringify(data);
     if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
-    const fingerprint=digest([epoch,role,grant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
-    return {candidate,event,habit,content,fingerprint,s,now,interval:prefs.interval};
+    const fingerprint=digest([epoch,role,grant,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    return {candidate,event,habit,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
   }
 
   private async run(role:string){
@@ -203,7 +207,7 @@ export class CharacterWake{
       }
       const send=()=>callModel({agentBudget:budget,url:target(snap.base,snap.protocol,snap.model,false),
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
-        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
+        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(before.characterActivity?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{
