@@ -4894,7 +4894,10 @@ async function changedChatApps(reference,handlers,readingPosition,signal){
         const result=await handlers.get(name)({},signal);
         values.set(key,JSON.stringify(result));
       }
-    }catch{signal.throwIfAborted();}
+    }catch(error){
+      signal.throwIfAborted();
+      if(error?.message==='tool_state_conflict'&&prior?.has(key))values.set(key,prior.get(key));
+    }
   }
   const changes=[...values].filter(([key,value])=>prior?.has(key)&&prior.get(key)!==value).map(([key])=>key);
   return {changes,commit:()=>appChangeHistory.set(reference,values)};

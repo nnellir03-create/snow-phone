@@ -127,6 +127,17 @@ test('F404 browser observation isolates bindings and consumes changes once',asyn
  assert.deepEqual(await run(),[]);
  version++;
  assert.deepEqual(await run({}),[]);
+ const garden=handlers.get('get_garden_status');
+ handlers.set('get_garden_status',async()=>{throw Error('tool_state_conflict')});
+ assert.deepEqual(await run(),['calendar','reading']);
+ handlers.set('get_garden_status',garden);
+ assert.deepEqual(await run(),['garden']);
+ assert.deepEqual(await run(),[]);
  handlers.clear();
  assert.deepEqual(await run(),[]);
+ version++;
+ handlers.set('get_garden_status',garden);
+ assert.deepEqual(await run(),[]);
+ version++;
+ assert.deepEqual(await run({}),[]);
 });
