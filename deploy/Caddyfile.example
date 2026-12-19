@@ -1,4 +1,19 @@
 {$SP_EDGE_HOST} {
+    handle_errors 401 {
+        @silentAuth {
+            header Sec-Fetch-Dest *
+            not header Sec-Fetch-Dest document
+        }
+        @legacyBackground {
+            header !Sec-Fetch-Dest
+            not header Accept *text/html*
+        }
+        @nonPage not method GET
+        header @silentAuth -WWW-Authenticate
+        header @legacyBackground -WWW-Authenticate
+        header @nonPage -WWW-Authenticate
+        respond 401
+    }
     basic_auth argon2id {
         {$SP_EDGE_USER} {$SP_EDGE_HASH}
     }

@@ -6205,7 +6205,7 @@ function behavior(kind){
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
     explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
 }
-let coreModelState,coreModelEditor=null,coreModelError='',coreModelLoading=false,coreModelChoices=[];
+let coreModelState,coreModelEditor=null,coreModelError='',coreModelLoading=false;
 const coreGenerationKeys=['temperature','topP','frequency','presence','tokens'];
 const coreModelRequest=(path,options)=>modelClient().modelSettings(path,options);
 async function loadCoreModels(){
@@ -6243,17 +6243,50 @@ function coreModelPage(){
     field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
     '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+(item.hasKey?'已保存，留空保持不变':'输入密钥')+'"></label>'+
     '<label class="line">协议<select name="protocol"><option value="openai-compatible" '+(item.protocol==='openai-compatible'?'selected':'')+'>OpenAI Compatible</option><option value="gemini-native" '+(item.protocol==='gemini-native'?'selected':'')+'>Gemini Native</option><option value="anthropic-native" '+(item.protocol==='anthropic-native'?'selected':'')+'>Anthropic Native</option></select></label>'+
-    '<label class="line">模型 ID<input name="model" list="coreModelChoices" value="'+esc(item.model||'')+'" required></label>'+
-    '<datalist id="coreModelChoices">'+coreModelChoices.map(model=>'<option value="'+esc(model)+'"></option>').join('')+'</datalist>'+
+    '<label class="line">模型 ID<input name="model" value="'+esc(item.model||'')+'" required></label>'+
     '<button type="button" class="soft" data-core-model="list">拉取模型</button>'+
     '<p data-core-model-status role="status">'+esc(coreModelError)+'</p><div class="model-save">'+
     '<button type="submit" class="primary">保存</button></div></form>';
 }
+function setCoreModelPicker(form,models){
+  const field=form.elements.model;
+  const current=field.value.trim();
+  const input=document.createElement('input');
+  input.name='model';
+  input.required=true;
+  input.value=field.value;
+  if(!models.length){
+    if(field.tagName==='SELECT')field.replaceWith(input);
+    return;
+  }
+  const picker=document.createElement('select');
+  picker.name='model';
+  picker.required=true;
+  const ids=new Set(models);
+  if(current&&!ids.has(current))picker.add(new Option(current,current));
+  for(const id of ids)picker.add(new Option(id,id));
+  picker.add(new Option(systemLocale()==='en'?'Enter model ID manually':'手动输入模型 ID',''));
+  picker.value=current||models[0];
+  input.value=picker.value;
+  picker.addEventListener('change',()=>{
+    if(picker.value){input.value=picker.value;return;}
+    picker.replaceWith(input);
+    input.focus();
+    input.select();
+  });
+  field.replaceWith(picker);
+}
+view.addEventListener('input',event=>{
+  const field=event.target;
+  if(field.form?.id==='coreModelForm'&&['base','key','protocol'].includes(field.name)){
+    setCoreModelPicker(field.form,[]);
+  }
+});
 async function coreModelAction(button){
   const action=button.dataset.coreModel,id=button.dataset.id,revision=coreModelState?.revision;
   if(action==='reload'){await loadCoreModels();return;}
   if(['new','edit'].includes(action)){
-    coreModelEditor=id??'';coreModelError='';coreModelChoices=[];render();return;
+    coreModelEditor=id??'';coreModelError='';render();return;
   }
   const status=view.querySelector('[data-core-model-status]');
   button.disabled=true;
@@ -6262,7 +6295,7 @@ async function coreModelAction(button){
       if(action==='delete'&&!confirm('删除此模型配置？'))return;
       coreModelState=await coreModelRequest('/settings/'+id+(action==='activate'?'/activate':''),
         {method:action==='activate'?'POST':'DELETE',body:{revision}});
-      coreModelEditor=null;coreModelError='';coreModelChoices=[];if(page==='textModel')render();return;
+      coreModelEditor=null;coreModelError='';if(page==='textModel')render();return;
     }
     if(action==='list'){
       const form=button.form,base=form.elements.base.value.trim(),key=form.elements.key.value.trim();
@@ -6270,9 +6303,9 @@ async function coreModelAction(button){
       const result=await coreModelRequest('/draft-models',{method:'POST',signal:AbortSignal.timeout(20000),
         body:{revision,base,protocol,approveUpstream:true,key:key||undefined,id:coreModelEditor||undefined}});
       if(!form.isConnected||form.elements.protocol.value!==protocol||form.elements.base.value.trim()!==base||form.elements.key.value.trim()!==key)return;
-      coreModelChoices=result.models.filter(id=>id.trim());
-      form.querySelector('datalist').replaceChildren(...coreModelChoices.map(id=>new Option(id,id)));
-      if(form.elements.model.value===model&&coreModelChoices.length)form.elements.model.value=coreModelChoices[0];
+      if(form.elements.model.value!==model)return;
+      const coreModelChoices=result.models.filter(id=>id.trim());
+      setCoreModelPicker(form,coreModelChoices);
       status.textContent=coreModelChoices.length?'已拉取 '+coreModelChoices.length+' 个模型。':'未找到可用模型，可以手动填写。';
     }
   }catch(error){status.textContent=textRequestFailure(error);}
@@ -11700,12 +11733,12 @@ function go(target,id,source){
     view.classList.add('app-opening');
   }
 }
-function openPage(target){if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelChoices=[];coreModelError='';void loadCoreModels();}for(const [id] of chatJobs)if(target!=='chat'||roleId!==id)stopChatJob(id);if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId);view.scrollTop=0;}
+function openPage(target){if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}for(const [id] of chatJobs)if(target!=='chat'||roleId!==id)stopChatJob(id);if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId);view.scrollTop=0;}
 function navigateBack(){
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
   if(page==='textModel'&&coreModelEditor!==null){
-    coreModelEditor=null;coreModelError='';coreModelChoices=[];render();view.scrollTop=0;return;
+    coreModelEditor=null;coreModelError='';render();view.scrollTop=0;return;
   }
   if(forumActive()&&forumBack())return;
   if(activeWorldbook()&&worldbookId){worldbookId='';render();return;}

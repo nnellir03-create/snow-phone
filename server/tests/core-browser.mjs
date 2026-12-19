@@ -513,6 +513,13 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await editor.locator('[data-core-model=list]').click();
   await editor.getByText('已拉取 2 个模型。').waitFor();
   assert.equal(await editor.locator('[name=model]').inputValue(),'fixture-phone-form-model');
+  const picker=editor.locator('select[name=model]');
+  assert.equal(await picker.count(),1,'The complete catalog must be selectable with a populated ID');
+  await picker.selectOption('alternate-model');
+  assert.equal(await editor.evaluate(form=>new FormData(form).get('model')),'alternate-model');
+  await picker.selectOption('');
+  assert.equal(await editor.locator('input[name=model]').inputValue(),'alternate-model');
+  await editor.locator('input[name=model]').fill('fixture-phone-form-model');
   assert.deepEqual(modelLists,[['https://beta.example.test/custom/models','Bearer fixture-phone-form-key']]);
   assert.equal(await editor.locator('[name=temperature]').count(),0);
   await editor.locator('[type=submit]').click();
