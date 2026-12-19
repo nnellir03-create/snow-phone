@@ -5166,7 +5166,7 @@ async function completeCharMedia(message,char,signal){
       message.generatedVoice={mime:audio.mime,base64:audio.audio};
     }else{
       const photo=await generateAppImage('Generate an original scene for this fictional conversation. Do not include captions or private information. Description: '+
-        media.description,signal,'private-chat-auto-image',media.id);
+        media.description,signal,'private-chat-auto-image',media.id,{check});
       check();
       message.photo=photo;
     }
@@ -5468,9 +5468,10 @@ async function generateMessageImage(message,signal){
 async function generateAppImage(prompt,signal,feature,attemptId,options){
   return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
 }
-async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect}={}){
+async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check}={}){
   await imageAPI('/settings',{signal,autoConnect});
   signal?.throwIfAborted();
+  check?.();
   const result=await imageAPI('/generate',{
     method:'POST',signal,autoConnect,body:{prompt,attemptId}
   });
@@ -5480,6 +5481,7 @@ async function requestAppImage(prompt,signal,feature='image-preview',attemptId=c
   decoded.src=image;
   await decoded.decode();
   signal?.throwIfAborted();
+  check?.();
   await archiveModelOutput(feature,'image',image,result.detail?.requestId);
   return result;
 }

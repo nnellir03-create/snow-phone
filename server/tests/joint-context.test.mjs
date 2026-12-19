@@ -164,3 +164,23 @@ test('F405 authorized reads retain priority at the final byte limit',async()=>{
  assert.deepEqual(actual,{history,authorizedContext:{kind:'memory.read',value}});
  assert.equal(withWakeRead(content,{kind:'calendar.read',value:'x'.repeat(17000)}),undefined);
 });
+
+test('F407 revoking automatic images during settings lookup prevents generation',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+ const block=(start,end)=>html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start)));
+ const message={charMedia:{kind:'image',id:'synthetic',description:'A lake',status:'pending'}};
+ const state={messages:[message],settings:{charAutoImage:true}};
+ const calls=[];
+ const api=async path=>{
+   calls.push(path);
+   state.settings.charAutoImage=false;
+   return {};
+ };
+ const run=Function('state','imageAPI','save','textRequestFailure',
+   block('function charMediaEnabled(','function readReactions(')+
+   block('async function generateAppImage(','async function compactAppImage(')+';return completeCharMedia')(state,api,async()=>true,()=> 'mock');
+ await run(message,{},new AbortController().signal);
+ assert.deepEqual(calls,['/settings']);
+ assert.equal(message.charMedia.status,'cancelled');
+});
