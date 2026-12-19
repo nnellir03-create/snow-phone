@@ -69,14 +69,15 @@ export function userActivity(db:DatabaseSync,role:string,id:string,p:Data){
     const zone=host.zone;
     const previous=old?.follow&&old.until>now&&old.profileRevision===next.profileRevision&&
       old.policyEpoch===next.policyEpoch&&old.follow.zone===zone?old.follow:undefined;
-    const stop=/取消提醒|取消约定|(?:别|不要|不必|无需|不用|不需要|禁止|取消)(?:再|给我)?[^。！？\n]{0,20}(?:提醒|叫我)|不必提醒|已经完成|已完成|做完了|\bcancel (?:it|the reminder)|\balready done\b|\b(?:do\s+not|don['’]t|never|no need to)\b.{0,40}\b(?:remind|check in)/i.test(text);
+    const keep=/(?:不要|别|不用|无需|不必|不需要)\s*取消|\b(?:do\s+not|don['’]t|never)\s+cancel\b/i.test(text);
+    const stop=!keep&&/取消提醒|取消约定|(?:别|不要|不必|无需|不用|不需要|禁止|取消)(?:再|给我)?[^。！？\n]{0,20}(?:提醒|叫我)|不必提醒|已经完成|已完成|做完了|\bcancel (?:it|the reminder)|\balready done\b|\b(?:do\s+not|don['’]t|never|no need to)\b.{0,40}\b(?:remind|check in)/i.test(text);
     const change=previous&&/^(?:改到|改成|reschedule\b|move it to\b)/i.test(text);
     const request=/提醒我|记得叫我|约好了|说好了|\bremind me\b|\bcheck in with me\b/i.test(text);
-    const due=zone&&!stop&&(change||request)?followTime(text,now,zone):undefined;
+    const due=zone&&!keep&&!stop&&(change||request)?followTime(text,now,zone):undefined;
     const follow=due&&zone?{source:change?previous.source:id,update:id,due,zone}:previous;
     if(!stop&&follow){
       s.idle={...next,id,follow,due:Math.max(next.due,follow.due),until:follow.due+dayMs};
-    }else if(!stop&&!previous&&!request)s.idle={...next,id};
+    }else if(!keep&&!stop&&!previous&&!request)s.idle={...next,id};
     if(s.habit)s.habit.due=Math.max(s.habit.due,now+s.habit.until-s.habit.at-dayMs);
   }
   saveControl(db,role,s);

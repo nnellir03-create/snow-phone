@@ -589,3 +589,15 @@ test('F402 asking about a change keeps the original commitment',async t=>{
  await a.tick(10*minute);
  assert.equal(a.seen.length,1);
 });
+
+test('F402 negating cancellation keeps the original reminder',async t=>{
+ const a=await setup(t);
+ a.user('a','10分钟后提醒我看书');
+ const before=readControl(a.repo.db,'a').idle.follow;
+ for(const text of ['不要取消提醒','别取消提醒','Do not cancel the reminder',"Don't cancel it"]){
+   a.user('a',text);
+   assert.deepEqual(readControl(a.repo.db,'a').idle?.follow,before);
+ }
+ await a.tick(10*minute);
+ assert.equal(a.seen.length,1);
+});
