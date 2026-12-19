@@ -570,3 +570,22 @@ test('F402 a revoked original cannot be revived by later chat',async t=>{
  await a.tick(10*minute);
  assert.equal(a.seen.length,0);
 });
+
+test('F402 negative instructions do not schedule model calls',async t=>{
+ const a=await setup(t);
+ for(const text of ['5分钟后不要提醒我','Do not remind me in 5 minutes','不用提醒了']){
+   a.user('a',text);
+   assert.equal(readControl(a.repo.db,'a').idle,undefined);
+   await a.tick(6*minute);
+   assert.equal(a.seen.length,0);
+ }
+});
+test('F402 asking about a change keeps the original commitment',async t=>{
+ const a=await setup(t);
+ a.user('a','10分钟后提醒我看书');
+ const before=readControl(a.repo.db,'a').idle.follow;
+ a.user('a','改到几点合适？');
+ assert.deepEqual(readControl(a.repo.db,'a').idle?.follow,before);
+ await a.tick(10*minute);
+ assert.equal(a.seen.length,1);
+});
