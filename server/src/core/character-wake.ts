@@ -10,7 +10,7 @@ import {hosts,settings,readControl,saveControl,confirmed,pending,type WakeHost} 
 import type {ConfigRepository} from '../b2/repository.ts';
 import {callModel,target,DirectFailure} from '../b1/client.ts';
 import {abortable,readBody,type Transport} from '../upstream.ts';
-import {wakeScope,wakeContext} from './wake-context.ts';
+import {wakeScope,wakeContext,withWakeRead} from './wake-context.ts';
 import {AgentBudget,AgentGate} from './agent-resources.ts';
 import {classify} from './app-tool-policy.ts';
 import {readRoleCalendar} from './app-tool-executor.ts';
@@ -201,14 +201,15 @@ export class CharacterWake{
           if(!valid()||!ticket.current()||this.select(role)?.fingerprint!==fingerprint)return;
           if(value!==undefined){
             budget.result(value);
-            context=JSON.stringify({...JSON.parse(content),authorizedContext:{kind:scope.read,value}});
-            if(Buffer.byteLength(context)>16384)return;
+            const enriched=withWakeRead(content,{kind:scope.read,value});
+            if(!enriched)return;
+            context=enriched;
           }
         }
       }
       const send=()=>callModel({agentBudget:budget,url:target(snap.base,snap.protocol,snap.model,false),
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
-        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(before.characterActivity?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
+        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(before.characterActivity&&Object.hasOwn(JSON.parse(context),'characterActivity')?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{

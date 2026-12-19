@@ -50,3 +50,14 @@ export function wakeContext(db:DatabaseSync,role:string,p:Record<string,unknown>
   return {character,insights:Object.keys(fields).length?fields:undefined,responseLanguage:languages.get(String(language)),worldbook:blocks.join('\n\n')||undefined};
 }
 export const languages=new Map([['简体中文','zh-Hans'],['繁體中文','zh-Hant'],['English','en'],['日本語','ja'],['한국어','ko']]);
+
+export function withWakeRead(content:string,authorizedContext:unknown){
+  const data={...JSON.parse(content),authorizedContext};
+  let result=JSON.stringify(data);
+  for(const field of ['insights','characterActivity']){
+    if(Buffer.byteLength(result)<=16384)break;
+    delete data[field];
+    result=JSON.stringify(data);
+  }
+  return Buffer.byteLength(result)<=16384?result:undefined;
+}

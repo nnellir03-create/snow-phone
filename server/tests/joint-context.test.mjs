@@ -154,3 +154,13 @@ test('F405 wake reuses saved feelings individually without rewriting or importin
    assert.equal(read({wish:'  '}),undefined);
  }finally{db.close()}
 });
+
+test('F405 authorized reads retain priority at the final byte limit',async()=>{
+ const {withWakeRead}=await import('../dist/core/wake-context.js');
+ const history=['a'.repeat(15400)],insights={thought:'月'.repeat(240)},value='b'.repeat(300);
+ const content=JSON.stringify({history,insights});
+ assert.ok(Buffer.byteLength(content)<16384);
+ const actual=JSON.parse(withWakeRead(content,{kind:'memory.read',value}));
+ assert.deepEqual(actual,{history,authorizedContext:{kind:'memory.read',value}});
+ assert.equal(withWakeRead(content,{kind:'calendar.read',value:'x'.repeat(17000)}),undefined);
+});
