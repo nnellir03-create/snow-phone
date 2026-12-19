@@ -100,3 +100,33 @@ test('F4-01 overlapping schedule hints preserve independent listening',()=>{
  assert.deepEqual(follow('看看你的日程',[...active,tools[1]],active[0].name),active);
  assert.deepEqual(follow('日历和论坛',[...active,...tools.slice(1)],tools[1].name),[tools[0]]);
 });
+
+test('F404 changed apps only suggest granted reads, never writes or unrelated tools',()=>{
+ const granted=['get_garden_status','tend_shared_plant','get_upcoming_events','create_calendar_event','leave_reading_bubble'].map(name=>({name}));
+ const input={current:{text:'你好'},history:[]};
+ const selected=chooseTools(granted,input,undefined,['garden','calendar','reading']);
+ assert.deepEqual(selected.map(t=>t.name),['get_garden_status','get_upcoming_events']);
+ assert.deepEqual(chooseTools(granted.slice(1),input,undefined,['garden']),[]);
+});
+
+test('F404 browser observation isolates bindings and consumes changes once',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+ const observe=Function(html.slice(html.indexOf('const appChangeHistory='),html.indexOf('function stopChatJob('))+';return changedChatApps')();
+ const ref={},signal=new AbortController().signal;
+ let version=1;
+ const handlers=new Map(['get_upcoming_events','get_garden_status','leave_reading_bubble'].map(name=>[name,async()=>({version})]));
+ const run=async(binding=ref)=>{
+   const result=await observe(binding,handlers,'chapter '+version,signal);
+   result.commit();
+   return result.changes;
+ };
+ assert.deepEqual(await run(),[]);
+ version++;
+ assert.deepEqual(await run(),['calendar','garden','reading']);
+ assert.deepEqual(await run(),[]);
+ version++;
+ assert.deepEqual(await run({}),[]);
+ handlers.clear();
+ assert.deepEqual(await run(),[]);
+});

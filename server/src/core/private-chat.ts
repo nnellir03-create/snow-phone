@@ -11,7 +11,7 @@ import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/c
 import {chatProjection} from './app-tool-policy.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
 import {chooseTools,domain} from './tool-selection.ts';
-import {listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -42,7 +42,7 @@ const timePreference=z.strictObject({
   capturedAt:z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/)
 });
 type TimePreference=z.infer<typeof timePreference>;
-const submission=z.strictObject({...identity,memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),context:z.strictObject({
+const submission=z.strictObject({...identity,memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
   time:timePreference.optional()
@@ -422,7 +422,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         const scopedReads=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
-        const reads=task||selectedRead||pilot?scopedReads:chooseTools(scopedReads,body.input,toolTurn.lastTool)
+        const changes=strict||task||selectedRead||pilot?[]:(body.changedApps??[]).filter(key=>
+          scopedReads.some(t=>t.name===(key==='garden'?'get_garden_status':key==='calendar'?'get_upcoming_events':'leave_reading_bubble'))&&
+          (key!=='reading'||body.input.app?.readingPosition));
+        if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify([...new Set(changes)]);
+        const reads=task||selectedRead||pilot?scopedReads:chooseTools(scopedReads,body.input,toolTurn.lastTool,changes)
           .map(tool=>chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback));
         if(selectedRead&&!reads.length)throw new DirectFailure('tool_not_registered',403);
         if(task&&reads.length!==scope.length)throw new DirectFailure('tool_not_registered',403);

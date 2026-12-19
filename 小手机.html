@@ -4879,6 +4879,26 @@ function chatStreamPreview(raw){
   }
   return bubbles.join('\n');
 }
+const appChangeHistory=new WeakMap();
+async function changedChatApps(reference,handlers,readingPosition,signal){
+  const values=new Map(),prior=appChangeHistory.get(reference);
+  for(const [key,name] of [['calendar','get_upcoming_events'],['garden','get_garden_status'],['reading','leave_reading_bubble']]){
+    if(!handlers.has(name))continue;
+    try{
+      if(key==='reading'){
+        if(readingPosition)values.set(key,readingPosition);
+      }else{
+        // Isolated repositories require an actual tool operation.
+        if(key==='calendar'&&globalThis.SnowPhoneModelClient?.isolatedCharacterLife)continue;
+        if(key==='garden'&&globalThis.SnowPhoneModelClient?.isolatedSocial)continue;
+        const result=await handlers.get(name)({},signal);
+        values.set(key,JSON.stringify(result));
+      }
+    }catch{signal.throwIfAborted();}
+  }
+  const changes=[...values].filter(([key,value])=>prior?.has(key)&&prior.get(key)!==value).map(([key])=>key);
+  return {changes,commit:()=>appChangeHistory.set(reference,values)};
+}
 function stopChatJob(id){chatJobs.get(id)?.controller.abort();}
 function chatJobStatus(id){
   const job=chatJobs.get(id), result=chatResults.get(id);
@@ -5034,6 +5054,9 @@ async function replyToPrivateMessage(message, replaced){
       });
     }
     const client=modelClient();
+    const observed=!restricted&&handlers?.size?await changedChatApps(reference,handlers,input.app.readingPosition,controller.signal):undefined;
+    if(!valid()||observed&&reference!==appToolBinding)throw Error('request_cancelled');
+    if(observed?.changes.length)body.changedApps=observed.changes;
     const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):
       await client.privateChat(body,controller.signal,onEvent);
     if(music){
@@ -5041,6 +5064,7 @@ async function replyToPrivateMessage(message, replaced){
     }
     if(!valid())throw Error('request_cancelled');
     if(result.turnId!==turnId||result.attemptId!==attemptId||!result.reply?.bubbles?.length)throw Error('invalid_provider_output');
+    if(observed&&reference===appToolBinding)observed.commit();
     await archiveModelOutput('private-chat','text',result.reply,result.requestId);
     if(!valid())throw Error('request_cancelled');
     const previous=state.messages.slice(), oldReaction=message.aiReaction;
