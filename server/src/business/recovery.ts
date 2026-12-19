@@ -102,11 +102,21 @@ function replayRow(db:DatabaseSync,tables:Map<string,string[]>,change:Delta){
   const columns=tables.get(change.entity)?.map(identifier);
   if(!columns)throw Error('Unknown recovery table');
   const table=identifier(change.entity);
+  // SQLite json_insert can preserve the JSON subtype inside a trigger's json_array.
+  // Old envelopes then contain an array where the stored column is JSON text.
+  const values=(encoded:string)=>{
+    const row=JSON.parse(encoded);
+    const index=columns.indexOf('"prior_objects"');
+    if(change.entity==='media_references'&&index>=0&&Array.isArray(row[index])){
+      row[index]=JSON.stringify(row[index]);
+    }
+    return row;
+  };
   if(change.prior!==null){
-    const prior=JSON.parse(change.prior);
+    const prior=values(change.prior);
     const where=columns.map(column=>column+' IS ?').join(' AND ');
     if(change.after!==null){
-      const next=JSON.parse(change.after);
+      const next=values(change.after);
       const set=columns.map(column=>column+'=?').join(',');
       if(db.prepare('UPDATE '+table+' SET '+set+' WHERE '+where).run(...next,...prior).changes!==1)
         throw Error('Recovery preimage conflict');
@@ -116,7 +126,7 @@ function replayRow(db:DatabaseSync,tables:Map<string,string[]>,change:Delta){
   }
   if(change.after!==null){
     db.prepare('INSERT INTO '+table+'('+columns.join(',')+') VALUES('+columns.map(()=>'?').join(',')+')')
-      .run(...JSON.parse(change.after));
+      .run(...values(change.after));
   }
 }
 
