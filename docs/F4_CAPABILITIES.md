@@ -1,0 +1,15 @@
+# F4 本地能力矩阵
+
+基线 63e42ae。以下是源码可达性，未读取线上配置或验证真实服务。正式启动条件见 server/src/core/index.ts、app.ts 与 production-host.ts。正式分离宿主要求独立传输及受管后台，严格合成试点另有互斥条件。不得将试点结果计为线上授权。
+
+|批次|已有证据|边界与待核验项|
+|---|---|---|
+|01 工具发现|小手机.html 的 appToolGranted 与 appToolReads，app-tool-policy.ts 的 definitions、challenge 和 chatProjection，private-chat.ts 的 chooseTools 与 noToolsV1，browser-tool-bridge.ts 的 beforeRound 和 resolve|仅私聊流式连接按当前角色和有效授权提供候选。日历、日程、花园等可读范围取决于实际授权。花园养护、日历创建、笔记追加和指定角色读取有严格宿主限制。AgentTask 保留原试点范围。验证旧话题、指代与未授权目标。|
+|02 约定|memory/service.ts 与 character-wake.ts 有记忆读取及唤醒|核验时间、更新、取消、完成和重复投递|
+|03 日程|daily-input.ts 与 get_character_schedule|核验八时段解锁及两条聊天路径|
+|04 事件|character-wake.ts 有日历版本检查，浏览器有花园和共读数据|核验来源、角色授权、撤权和去重|
+|05 关系|private-chat.ts 与 prompts.ts 已有独立判断|核验跨轮保存和调用次数|
+|06 音乐|sharedPlayback、chatProjection 和浏览器曲目版本|核验真实评论、分享与切歌互斥，页面关闭后无浏览器播放能力|
+|07 多媒体|private-chat.ts 解析 voice 和 image，app.ts 注册独立服务|核验开关、费用与自动描述|
+|08 防重|owner-host.ts、wake-context.ts 与 character-wake.ts|核验未选角色、后台独立任务和跨场景隔离|
+|09 交接|F3-09_JOINT_ACCEPTANCE.md 记录隔离验收|核对 G2 登录、音乐、备份差异，仅准备本地交接|

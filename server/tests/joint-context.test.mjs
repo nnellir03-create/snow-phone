@@ -80,3 +80,14 @@ test('calendar creation must not offer playlist creation during shared listening
  }
  assert.ok(chatProjection(tool,'创建一个歌单',true).validateArguments({action:'create',title:'Playlist'}));
 });
+
+test('F4-01 references follow the nearest user topic without reviving an older grant',()=>{
+ const history=['看看日历','看看论坛'].map(text=>({role:'user',text}));
+ const pickRef=(text,available=tools)=>chooseTools(available,{current:{text},history},'get_calendar_events').map(t=>t.name);
+ assert.deepEqual(pickRef('还有呢'),['use_x_forum']);
+ assert.deepEqual(pickRef('那边怎么样了'),['use_x_forum']);
+ assert.deepEqual(pickRef('那边怎么样了',tools.slice(0,-1)),[]);
+ assert.deepEqual(pickRef('播放音乐，顺便再看看那个'),['manage_shared_music','use_x_forum']);
+ assert.deepEqual(pickRef('看看日历',[...tools,{name:'unknown'}]),['get_calendar_events','get_upcoming_events']);
+ assert.deepEqual(chooseTools(tools,{current:{text:'那个呢'},history:[{role:'user',text:'日历和论坛'}]}),[]);
+});

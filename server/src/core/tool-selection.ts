@@ -30,19 +30,22 @@ type Context={current:{text:string};history:readonly {text:string;role:string}[]
 const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));
 export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Context,last?:string){
   const text=input.current.text.trim();
-  if(tools.some(t=>!domain(t.name)))return tools;
+  if(tools.every(t=>t.name.startsWith('test_')))return tools;
   const listening=input.app?.sharedPlayback&&JSON.parse(input.app.sharedPlayback).canSwitch===true;
   if(!listening&&/^(?:hi|hello|hey|how are you|how was your day|你好吗|想你了|good (?:morning|night)|thanks?|thank you|你好呀?|嗨|晚安|早安|谢谢你?|哈哈+)[\s!！。,，.～~]*$/i.test(text))return [];
   const wanted=new Set(matches(text));
   // A topic switch wins over stale history. "Previous song" is not a reference to the prior app.
-  const reference=/之前|刚才|上次|那个|这个|还有呢|继续|再看看|再查|再说|\b(?:that|it|again|same|those|there|previous one)\b/i;
+  const reference=/之前|刚才|上次|那个|这个|那边|那件事|它呢|还有呢|继续|再看看|再查|再说|\b(?:that|it|again|same|those|there|previous one)\b/i;
   // A separate request can refer back even when another clause names a new app.
   const clauses=text.split(/[,，。;；!?！？]|然后|并且|顺便|以及|同时|还有(?!呢)|\b(?:and|then|plus|also)\b/i);
   const linked=(!wanted.size&&reference.test(text))||clauses.some(clause=>reference.test(clause)&&!matches(clause).length);
   if(linked){
-    const prior=last&&domain(last);
+    // Never fall back to an older grant when the latest subject is unavailable.
+    const recent=input.history.slice(-4).reverse()
+      .filter(m=>m.role==='user').map(m=>matches(m.text)).find(keys=>keys.length);
+    const prior=recent?recent.length===1?recent[0]:undefined:last&&domain(last);
     if(prior)wanted.add(prior);
-    for(const m of input.history.slice(-4))if(m.role==='user')for(const k of matches(m.text))wanted.add(k);
+    else if(recent&&!wanted.size)return [];
   }
   if(!wanted.size&&reference.test(text)){
     if(input.app?.readingPosition)wanted.add('reading');
