@@ -141,3 +141,16 @@ test('F404 browser observation isolates bindings and consumes changes once',asyn
  version++;
  assert.deepEqual(await run({}),[]);
 });
+
+test('F405 wake reuses saved feelings individually without rewriting or importing unrelated fields',async()=>{
+ const {wakeContext}=await import('../dist/core/wake-context.js');
+ const db=new DatabaseSync(':memory:');
+ try{
+   db.exec("CREATE TABLE profiles(kind,payload); CREATE TABLE worldbooks(id,ordinal,deleted,payload);");
+   const read=chatInsights=>JSON.parse(JSON.stringify(wakeContext(db,'a',{chatInsights},'English',[]))).insights;
+   const prior={thought:'  月亮  ',perspective:'Old friend',wish:'散步'};
+   assert.deepEqual(read({...prior,secret:'PRIVATE'}),prior);
+   assert.deepEqual(read({...prior,thought:null,perspective:'x'.repeat(241)}),{wish:prior.wish});
+   assert.equal(read({wish:'  '}),undefined);
+ }finally{db.close()}
+});

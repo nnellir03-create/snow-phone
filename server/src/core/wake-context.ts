@@ -39,6 +39,14 @@ export function wakeContext(db:DatabaseSync,role:string,p:Record<string,unknown>
     }
     if(block!==title)blocks.push(block);
   }
-  return {character,responseLanguage:languages.get(String(language)),worldbook:blocks.join('\n\n')||undefined};
+  const saved=p.chatInsights;
+  const fields:Record<string,string>={};
+  if(saved&&typeof saved==='object'&&!Array.isArray(saved)){
+    for(const key of ['thought','perspective','wish']){
+      const value=plain((saved as Record<string,unknown>)[key]);
+      if(value?.trim()&&value.length<=240)fields[key]=value;
+    }
+  }
+  return {character,insights:Object.keys(fields).length?fields:undefined,responseLanguage:languages.get(String(language)),worldbook:blocks.join('\n\n')||undefined};
 }
 export const languages=new Map([['简体中文','zh-Hans'],['繁體中文','zh-Hant'],['English','en'],['日本語','ja'],['한국어','ko']]);

@@ -124,6 +124,7 @@ export class CharacterWake{
     const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
     const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
       trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.insights=undefined;
     if(Buffer.byteLength(JSON.stringify(data))>16384)data.characterActivity=undefined;
     // Optional lore must not displace the last turn or suppress an otherwise valid wake.
     if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
