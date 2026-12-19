@@ -3,15 +3,15 @@ const topics={
   calendar:/日历|行事历|行程|约会|安排|日程|空闲|calendar|events?\b|appointment|schedule|availability|plans?\b/i,
   activity:/日程|在做什么|在干嘛|安排|schedule|doing now|activity/i,
   garden:/花园|盆栽|植物|浇水|种花|园艺|garden|plant|water(?:ing)?\b|sunlight/i,
-  music:/歌|音乐|曲目|播放|听听|切一首|[上下]一?首|(?:再来|换)一首|\b(?:play (?:the )?(?:next|previous)|skip (?:to )?(?:the )?next(?: one)?)\b|music|playlist|queue|track|song|listening/i,
-  forum:/论坛|帖子|发帖|投票|回帖|社交|forum|thread|post|poll|social|\bx forum\b/i,
-  moments:/朋友圈|动态|社交|moments|social|post/i,
-  reading:/阅读|共读|书签|章节|读到|看书|book|\bread(?:ing)?\b|chapter/i,
+  music:/共听|一起听|歌|音乐|曲目|播放|听听|切一首|[上下]一?首|(?:再来|换)一首|\b(?:play (?:the )?(?:next|previous)|skip (?:to )?(?:the )?next(?: one)?)\b|music|playlist|queue|track|song|listening/i,
+  forum:/收件箱|inbox|论坛|帖子|发帖|投票|回帖|社交|forum|thread|\bposts?\b|poll|social|\bx forum\b/i,
+  moments:/朋友圈|动态|社交|moments|social|\bposts?\b/i,
+  reading:/阅读|共读|书签|章节|读到|看书|\bbook\b|\bread(?:ing)?\b|chapter/i,
   notes:/笔记|便签|备忘|memo\b|notes?\b/i,
   diary:/日记|diary|journal/i,
   relationship:/纪念日|情侣|anniversary|couple/i,
   wallet:/钱包|转账|红包|赠礼|wallet|gift|money/i,
-  phone:/手机|购物|外卖|商城|世界书|玩具|游戏|phone|shopping|takeout|worldbook|toys|games/i,
+  phone:/快照|snapshot|peek|手机|购物|外卖|商城|世界书|玩具|游戏|phone|shopping|takeout|worldbook|toys|games/i,
   memory:/记得|约定|以前|上次|回忆|偏好|remember|memor(?:y|ies)|promis|prefer|last time|\bob\b/i
 };
 type Topic=keyof typeof topics;
@@ -26,12 +26,13 @@ export const domains={
 export function domain(name:string):Topic|undefined{
   return Object.hasOwn(domains,name)?domains[name as keyof typeof domains]:undefined;
 }
-type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{musicComments?:unknown;readingPosition?:unknown;phoneContext?:unknown}};
+type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));
 export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Context,last?:string){
   const text=input.current.text.trim();
   if(tools.some(t=>!domain(t.name)))return tools;
-  if(/^(?:hi|hello|hey|how are you|how was your day|你好吗|想你了|good (?:morning|night)|thanks?|thank you|你好呀?|嗨|晚安|早安|谢谢你?|哈哈+)[\s!！。,，.～~]*$/i.test(text))return [];
+  const listening=input.app?.sharedPlayback&&JSON.parse(input.app.sharedPlayback).canSwitch===true;
+  if(!listening&&/^(?:hi|hello|hey|how are you|how was your day|你好吗|想你了|good (?:morning|night)|thanks?|thank you|你好呀?|嗨|晚安|早安|谢谢你?|哈哈+)[\s!！。,，.～~]*$/i.test(text))return [];
   const wanted=new Set(matches(text));
   // A topic switch wins over stale history. "Previous song" is not a reference to the prior app.
   const reference=/之前|刚才|上次|那个|这个|还有呢|继续|再看看|再查|再说|\b(?:that|it|again|same|those|there|previous one)\b/i;
@@ -43,12 +44,11 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
     if(prior)wanted.add(prior);
     for(const m of input.history.slice(-4))if(m.role==='user')for(const k of matches(m.text))wanted.add(k);
   }
-  if(!wanted.size){
-    if(input.app?.musicComments)wanted.add('music');
+  if(!wanted.size&&reference.test(text)){
     if(input.app?.readingPosition)wanted.add('reading');
-    if(input.app?.phoneContext)wanted.add('phone');
+    if(input.app?.phonePreview)wanted.add('phone');
   }
+  if(listening)wanted.add('music');
   const selected=tools.filter(t=>wanted.has(domain(t.name)!));
-  // Ambiguous requests retain discovery through the original authorized set.
-  return selected.length?selected:tools;
+  return selected;
 }

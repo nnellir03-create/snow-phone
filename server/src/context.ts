@@ -26,7 +26,7 @@ const musicOfferSchema=z.strictObject({songId:musicSongId,title:z.string().max(1
   comments:z.array(z.strictObject({id:musicCommentId,text:z.string().min(1).max(240).refine(value=>Boolean(value.trim()))})).min(1).max(4)});
 const musicShareSchema=z.discriminatedUnion('decision',[
   z.strictObject({decision:z.literal('skip'),songId:musicSongId}),
-  z.strictObject({decision:z.literal('share'),songId:musicSongId,commentId:musicCommentId.optional(),
+  z.strictObject({decision:z.literal('share'),songId:musicSongId,commentId:musicCommentId,
     reflection:z.string().trim().min(1).max(500)})
 ]);
 export function parseMusicOffer(value:string|undefined){
@@ -78,6 +78,10 @@ export class LanguageScenes {
       responseLanguage: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/).optional(),
       reactions: section.max(400).optional(),
       media: z.enum(['voice','image','voice,image']).optional(),
+      sharedPlayback:z.string().max(1600).refine(value=>{
+        const title=z.string().max(120);
+        try{return z.strictObject({current:title,next:title.optional(),previous:title.optional(),shuffle:z.boolean(),canSwitch:z.boolean()}).safeParse(JSON.parse(value)).success;}catch{return false;}
+      }).optional(),
       avatarChange:z.literal('enabled').optional(),musicComments:z.string().refine(value=>Boolean(parseMusicOffer(value))).optional(),
       thought:section.max(240).optional(), perspective:section.max(240).optional(), wish:section.max(240).optional(),
       texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(), splitBubbles:z.literal('enabled').optional(),habitStatus:z.string().max(256).optional(),characterActivity:z.string().max(512).refine(value=>value.trim().length>0).optional(),readingPosition:z.string().max(512).optional(),
@@ -158,7 +162,7 @@ export class ContextBuilder {
       if(selected.length>=count)break;
       if(!row.content.trim()||existing.includes(row.content)||existing.includes(JSON.stringify(row.content).slice(1,-1))||
         selected.some(other=>other.content===row.content))continue;
-      const content=instruction+'\n'+JSON.stringify({domains:row.domain,memory:row.content});
+      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content});
       const cost=estimate(content);
       if(cost>remaining)continue;
       context.messages.splice(context.messages.length-1,0,{role:'user',content});
@@ -241,7 +245,7 @@ export class ContextBuilder {
       if (lore) take('worldbook', 'user', 'Worldbook entries\n' + lore);
     }
     if (name === 'private-chat' && input.memories?.length) {
-      take('memory', 'user', 'Saved local memories\n' + JSON.stringify(input.memories));
+      take('memory', 'user', 'Saved local memories\n' + JSON.stringify([...new Set(input.memories)]));
     }
 
     const latest = input.history.at(-1);

@@ -619,3 +619,36 @@ export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,str
   });
   return policy;
 }
+
+// Narrow ordinary chat using the same field contracts as explicit app actions.
+export function chatProjection<T extends {name:string;validateArguments:(value:unknown)=>boolean}>(tool:T,text:string,listening:boolean){
+  const music=tool.name==='manage_shared_music';
+  // A verb in a calendar or notes clause does not describe a playlist operation.
+  if(music)text=text.split(/[,，。;；!?！？]|然后|并且|顺便|以及|同时|\b(?:and|then|plus|also)\b/i)
+    .filter(part=>/歌|曲目|音乐|上下首|[上下]一?首|换一首|共听|再看(?:一次)?列表|\b(?:playlist|queue|music|tracks?|songs?|skip|play (?:the )?next|play (?:the )?previous)\b/i.test(part))
+    .join(' ');
+  const variants:Record<string,RegExp>=music?{
+    next:/下一?首|切歌|换一首|\bnext\b|\bskip\b/i,previous:/上一?首|\bprevious\b/i,
+    add:/(?:加到|添加|加入).*(?:歌|曲目|队列)|\badd\b.*\b(?:tracks?|songs?|playlist|queue)\b/i,
+    create:/(?:创建|新建)[^，。]{0,32}歌单|\bcreate\b.{0,32}\bplaylist\b/i,
+    replace:/替换.*(?:歌|曲目)|\breplace\b.*\b(?:track|song)\b/i
+  }:tool.name==='inspect_phone_app'?{
+    takeout:/外卖|takeout/i,shopping:/购物|商城|shopping/i,worldbook:/世界书|worldbook/i,
+    games:/游戏|games/i,toys:/玩具|toys/i,peek:/快照|snapshot|peek/i
+  }:tool.name==='use_x_forum'?{
+    like:/点赞|\blike\b/i,follow:/关注|\bfollow\b/i,reply:/回帖|回复|\breply\b/i,
+    publish:/发帖|publish/i,vote:/投票|vote/i,repost:/转发|repost/i,share:/分享|share/i,
+    delete_own:/删除|delete/i,inbox:/收件箱|inbox/i,thread:/帖子详情|thread/i,
+    refresh:/刷新论坛|refresh (?:the )?forum/i,view_profile:/查看主页|view profile/i
+  }:{};
+  const matches=Object.keys(variants).filter(key=>variants[key].test(text));
+  const fallback=music&&/再看(?:一次)?列表|共听列表|播放列表|歌单里|列出.*歌|show (?:the )?(?:playlist|queue)|list tracks/i.test(text)?'list':
+    tool.name==='use_x_forum'&&/^(?:看看论坛|浏览论坛|browse (?:the )?forum)[?？!！。 ]*$/i.test(text)?'browse':undefined;
+  const action=matches.length===1?matches[0]:matches.length?undefined:fallback;
+  const switching=music&&listening&&!action&&!matches.length&&!/歌单|playlist|queue|列表/i.test(text);
+  if(!action&&!switching)return tool;
+  const {input,description}=switching?{input:z.strictObject({action:z.enum(['next','previous'])}),
+    description:'Optionally change the current shared track once if the mood warrants it.'}:projectInput(tool.name,action);
+  const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
+  return {...tool,description,inputSchema,validateArguments:(value:unknown)=>input.safeParse(value).success&&tool.validateArguments(value)};
+}

@@ -151,8 +151,8 @@ export async function ownerHost(authority:Authority,models:ConfigRepository,root
       if(!Object.hasOwn(roles,role)||!roles[role].includes('idle')||
         kind==='memory.read'&&!roles[role].includes('memory'))return fail(422,'invalid_request');
     }
-    const agent=Object.keys(x.reads??{}).length?Object.fromEntries(Object.entries(roles)
-      .filter(([,allowed])=>allowed.includes('idle')).map(([role])=>[role,{send:true,read:x.reads?.[role]}])):undefined;
+    const agent=Object.keys(x.reads??{}).length?Object.fromEntries(Object.entries(x.reads??{})
+      .map(([role,read])=>[role,{send:true,read}])):undefined;
     const limits='access' in x?{expires:Number.MAX_SAFE_INTEGER,money:null,calls:null,risk:'explicit-unlimited'}:
       {expires:x.expires,money:x.money,calls:x.calls};
     const p=gate.preview({enabled:true,zone,source:generation,tasks,roles,config:x.config,base:model.base,

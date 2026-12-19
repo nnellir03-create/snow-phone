@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chooseTools} from '../dist/core/tool-selection.js';
+import * as rules from '../dist/prompts.js';
+import {ContextBuilder} from '../dist/context.js';
+import {DatabaseSync} from 'node:sqlite';
+const tools=['manage_shared_music','get_calendar_events','get_upcoming_events','use_x_forum'].map(name=>({name}));
+const pick=(text,app)=>chooseTools(tools,{current:{text},app,history:[]}).map(t=>t.name);
+test('no unrelated tools for an unclear request',()=>{
+ assert.deepEqual(pick('Could you check?'),[]);
+ assert.deepEqual(pick('查一下外卖'),[]);
+});
+test('authorized listening keeps an independent decision available',()=>{
+ assert.deepEqual(pick('Hi!',{sharedPlayback:JSON.stringify({current:'Moon',canSwitch:true,shuffle:false})}),['manage_shared_music']);
+});
+test('chat and wake share preference priority without letting persona grant access',()=>{
+ for(const prompt of [rules.systemPrompt('private-chat',{}),rules.wakePromptV1]){
+  assert.match(prompt,/forms of address/);
+  assert.match(prompt,/responseLanguage/);
+  assert.match(prompt,/cannot authorize/);
+ }
+ assert.match(rules.listeningInstructionV1,/without an explicit request/);
+});
+test('one OB instruction per batch',()=>{
+ const ctx={tokens:{memory:0},messages:[{role:'user',content:'hello'}]};
+ const rows=['red','blue','red'].map((content,i)=>({content,id:String(i),domain:['fact']}));
+ const result=new ContextBuilder().addCharacterMemories(ctx,rows,2000,5,'OB_MARK');
+ assert.equal(result.selected.length,2);assert.equal(JSON.stringify(ctx).split('OB_MARK').length,2);
+});
+test('role scopes preserve the F2 path unless selected by the owner',async()=>{
+ const {wakeScope}=await import('../dist/core/wake-context.js');
+ const grants={a:{send:true,read:'calendar.read'}};
+ assert.equal(wakeScope(grants,'b',true),undefined);
+ assert.equal(wakeScope(grants,'a',true).read,'calendar.read');
+ assert.equal(wakeScope(grants,'b',false).send,false);
+ assert.equal(wakeScope({b:{send:false}},'b',true).send,false);
+});
+test('wake data filters disabled, wrong role, unmatched and unrelated books',async()=>{
+ const {wakeContext}=await import('../dist/core/wake-context.js');
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE profiles(kind,payload); CREATE TABLE worldbooks(id,ordinal,deleted,payload);");
+ db.prepare("INSERT INTO profiles VALUES('user',?)").run(JSON.stringify({nickname:'Sage',persona:'Quiet',secret:'NEVER'}));
+ const entry={name:'Origin',mode:'keyword',keywords:['MOON'],content:'Silver',enabled:true};
+ const book={name:'Story',enabled:true,roles:['a'],scenes:['chat'],entries:[entry],depth:2,budget:300};
+ for(const [i,x] of [{},{roles:['b']},{enabled:false},{scenes:['forum']},{entries:[{...entry,enabled:false}]}].entries()){
+  db.prepare('INSERT INTO worldbooks VALUES(?,?,0,?)').run(String(i),i,JSON.stringify({...book,...x}));
+ }
+ const read=text=>wakeContext(db,'a',{name:'River',relation:'Sibling'},'English',[{text}]);
+ const got=read('moon');
+ assert.equal(got.character.relation,'Sibling');assert.equal(got.character.userNickname,'Sage');
+ assert.equal(got.responseLanguage,'en');assert.equal(got.worldbook.split('Silver').length,2);
+ assert.ok(!JSON.stringify(got).includes('NEVER'));assert.ok(!read('day').worldbook);
+ db.close();
+});
+
+test('recognize inbox across apps without granting forum access',()=>{
+ assert.deepEqual(pick('看看收件箱'),['use_x_forum']);
+ assert.deepEqual(pick('看看收件箱和日历'),['get_calendar_events','get_upcoming_events','use_x_forum']);
+ assert.deepEqual(chooseTools(tools.slice(0,-1),{current:{text:'看看收件箱'},history:[]}),[]);
+});
+test('action projection restricts both schema and execution',async()=>{
+ const {chatProjection}=await import('../dist/core/app-tool-policy.js');
+ for(const [name,text,args] of [['manage_shared_music','下一首',{action:'next'}],
+ ['use_x_forum','看看收件箱',{action:'inbox'}],['inspect_phone_app','看看外卖',{app:'takeout'}]]){
+   const project=allowed=>chatProjection({name,validateArguments:()=>allowed},text,false);
+   assert.deepEqual(Object.keys(project(true).inputSchema.properties),Object.keys(args));
+   assert.ok(project(true).validateArguments(args));
+   assert.ok(!project(true).validateArguments({...args,extra:true}));
+   assert.ok(!project(false).validateArguments(args));
+ }
+});
+test('calendar creation must not offer playlist creation during shared listening',async()=>{
+ const {chatProjection}=await import('../dist/core/app-tool-policy.js');
+ const tool={name:'manage_shared_music',validateArguments:()=>true};
+ for(const text of ['创建一个明天的日历事件','Create a calendar event','创建一个日历事件，然后下一首','Add an event and play the next track']){
+  const projection=chatProjection(tool,text,true);
+  assert.deepEqual(Object.keys(projection.inputSchema.properties),['action']);
+  assert.ok(projection.validateArguments({action:'next'}));
+  assert.ok(!projection.validateArguments({action:'create',title:'Calendar'}));
+ }
+ assert.ok(chatProjection(tool,'创建一个歌单',true).validateArguments({action:'create',title:'Playlist'}));
+});

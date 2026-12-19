@@ -10,6 +10,7 @@ import {hosts,settings,readControl,saveControl,confirmed,pending,type WakeHost} 
 import type {ConfigRepository} from '../b2/repository.ts';
 import {callModel,target,DirectFailure} from '../b1/client.ts';
 import {abortable,readBody,type Transport} from '../upstream.ts';
+import {wakeScope,wakeContext} from './wake-context.ts';
 import {AgentBudget,AgentGate} from './agent-resources.ts';
 import {classify} from './app-tool-policy.ts';
 import {readRoleCalendar} from './app-tool-executor.ts';
@@ -91,10 +92,10 @@ export class CharacterWake{
       .get(s.idle.id,role)))return;
     const p=JSON.parse(row.payload);
     const managed=this.host.managed?.read(),agent=managed?.p.agent;
-    if(agent){
-      const scope=Object.hasOwn(agent,role)?agent[role]:undefined;
+    const scope=wakeScope(agent,role,this.host.managed?.owner);
+    if(scope){
       if(!scope?.send||p.permissions?.[0]!==true||scope.read==='memory.read'&&p.permissions?.[13]!==true)return;
-      if(!event&&((habit??s.idle)?.profileRevision!==row.revision||(habit??s.idle)?.policyEpoch!==managed.epoch))return;
+      if(!event&&((habit??s.idle)?.profileRevision!==row.revision||(habit??s.idle)?.policyEpoch!==managed?.epoch))return;
     }
     const history=[];
     const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
@@ -106,13 +107,17 @@ export class CharacterWake{
       if(history.length===8)break;
     }
     if(!habit&&!event&&!history.length)return;
-    const data={character:{name:plain(p.name),personality:plain(p.personality),background:plain(p.bs),
-      relationship:plain(p.relation),prompt:plain(p.prompt)},today,responseLanguage:plain(prefs.language),
-      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history:history.reverse()};
-    while(history.length&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
+    history.reverse();
+    const data={...wakeContext(this.db,role,p,prefs.language,history),today,
+      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
+    // Optional lore must not displace the last turn or suppress an otherwise valid wake.
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
+    while(history.length>1&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
+    if(Buffer.byteLength(JSON.stringify(data))>16384)data.character.userPersona=undefined;
+    if((habit||event)&&Buffer.byteLength(JSON.stringify(data))>16384)history.length=0;
     const content=JSON.stringify(data);
     if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
-    const fingerprint=digest([epoch,role,grant,...(agent?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    const fingerprint=digest([epoch,role,grant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
     return {candidate,event,habit,content,fingerprint,s,now,interval:prefs.interval};
   }
 
@@ -120,8 +125,7 @@ export class CharacterWake{
     const before=this.select(role);
     if(!before)return;
     const agent=this.host.managed?.read()?.p.agent;
-    if(agent&&!Object.hasOwn(agent,role))return;
-    const scope=agent?.[role];
+    const scope=wakeScope(agent,role,this.host.managed?.owner);
     // Without a permissible effect, do not spend a request or touch private context.
     if(scope&&!scope.send)return;
     const controller=new AbortController();

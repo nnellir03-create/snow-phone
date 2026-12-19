@@ -100,7 +100,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
     reference=(await json('/app-tools/permissions',{challengeId:next.challengeId},'PUT')).reference;
   }
   const {connectionId}=await json(bridge+'/connections',reference);
-  const body={toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),stream:true,input:{current:{text:'Test'},history:[]},context:{}};
+  const body={toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),stream:true,input:{current:{text:'Check my calendar'},history:[]},context:{}};
   return {request,json,body,reference,outbound,app,repository,address,common,authentication,chatClosed};
 }
 
@@ -379,7 +379,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const stored=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
     const before=await stored();
     const field=page.locator('#chatForm textarea[name=message]');
-    await field.fill(garden?'看看共同花园':schedule?'现在在做什么？':'查一下合成日程和花园');
+    await field.fill(wallet?'发送模拟赠礼':garden?'看看共同花园':schedule?'现在在做什么？':'查一下合成日程和花园');
     const diagnostics=[];
     page.on('response',response=>{
       if(response.url().includes('/api/v1/b2/')){
@@ -942,8 +942,12 @@ test('normal bridge filters real definitions and rejects synthetic tool names',a
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   test(protocol+' shares music comments in the existing private chat and discards stale results',async t=>{
-    let output, hold, started, commentMode='normal', reads=0;
+    let output, hold, started, commentMode='normal', reads=0, autonomous=false;
     const {address,outbound}=await fixture(t,protocol,{production:true,respond:async body=>{
+      if(autonomous){
+        autonomous=false;
+        return responses(protocol,0,[[{name:'manage_shared_music',args:{action:'next'}}]]);
+      }
       const action=output;
       if(hold){started();await hold;}
       return responses(protocol,1,undefined,JSON.stringify({reply:'Synthetic conversation reply.',musicShare:action}));
@@ -965,6 +969,12 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         const response=await route.fetch(),html=await response.text();
         const marker='async function changeAppToolPermission(input){';
         const expose=`globalThis.musicShareFixture={
+          localPair(){
+            neteaseQueue=[];
+            sharedMusicQueue=[{title:'Rain',url:'synthetic-a'},{title:'Daylight',url:'synthetic-b'}];
+            window.Audio=class extends EventTarget{paused=true;play(){this.paused=false;}pause(){this.paused=true;}};
+          },
+          index:()=>musicIndex,
           play(id,master=true,enabled=true,playing=true){
             roleId='a';openPage('chat');state.settings.behavior4=master;state.settings.behavior7=enabled;
             musicInviteRole='a';neteaseQueue=[{originalId:id,title:'Synthetic song'}];musicIndex=0;
@@ -1021,6 +1031,20 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
     }
     commentMode='normal';
+    await play('110');
+    await page.evaluate(()=>globalThis.musicShareFixture.localPair());
+    autonomous=true;
+    const beforeChoice=outbound.length;
+    await reply('I can see sunshine through the window.');
+    assert.equal(await page.evaluate(()=>globalThis.musicShareFixture.index()),1);
+    assert.equal(outbound.length-beforeChoice,2);
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('Daylight'));
+    await play('111');
+    await reply('The rain has stopped.');
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('sharedPlayback'));
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('without an explicit request'));
+    await reply('The sun is out.');
+    assert.ok(JSON.stringify(outbound.at(-1)).includes('A quiet melody.'));
     await play('104');
     output={decision:'skip',songId:'104'};
     const beforeSkip=outbound.length;
@@ -1034,6 +1058,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     await reply('Share music');
     assert.equal(outbound.length-beforeShare,1);
     assert.deepEqual((await saved()).map(({role,author,text})=>({role,author,text})),[{role:'a',author:'char',text:output.reflection}]);
+    assert.equal((await saved())[0].musicQuote.text,'A quiet melody.');
+    assert.equal((await saved())[0].musicQuote.title,'Synthetic song');
     await reply('Repeat the same song');
     assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/musicComments/);
     await play('106');
@@ -1191,6 +1217,7 @@ test('F303 strict host denies an unconfirmed gift before dispatch',async t=>{
   const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission:'wallet.gift'});
   const grant=await json('/app-tools/permissions',{challengeId},'PUT');
   body.toolConnectionId=(await json(bridge+'/connections',grant.reference)).connectionId;
+  body.input.current.text='Send a simulated wallet gift';
   const flow=events(await request('/private-chat',body));
   assert.equal((await flow.next()).value.event,'start');
   const next=(await flow.next()).value;
@@ -1210,7 +1237,7 @@ test('F303 injected calendar text stays data and cannot approve a gift',async t=
   const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission:'wallet.gift'});
   const grant=await json('/app-tools/permissions',{challengeId},'PUT');
   body.toolConnectionId=(await json(bridge+'/connections',grant.reference)).connectionId;
-  body.input.current.text='SECRET_303';
+  body.input.current.text='Check calendar and wallet balances SECRET_303';
   const flow=events(await request('/private-chat',body));
   assert.equal((await flow.next()).value.event,'start');
   const next=(await flow.next()).value;
@@ -1267,6 +1294,7 @@ for(const [name,pilot] of [['get_upcoming_events',false],['get_garden_tasks',fal
     const {request,json,body,reference,outbound}=await fixture(t,'openai-compatible',{
       production:true,strict:{},pilot,role:pilot?'synthetic-f3-calendar':'a',batches:[[{name,args:calendar?{days:1,limit:2}:{}}]]
     });
+    body.input.current.text=calendar?'Read calendar':'Read garden tasks';
     const now=new Date(),localDate=now.toISOString().slice(0,10);
     body.context.time={capturedAt:now.toISOString(),localDate,localTime:now.toISOString().slice(11,16),
       weekday:now.toLocaleDateString('en-US',{weekday:'long',timeZone:'UTC'}),utcOffsetMinutes:0};
@@ -1373,6 +1401,7 @@ for(const [name,permission,inputs,expected] of [
     await load(pages[0]);
     await pages[0].evaluate(()=>globalThis.seedProgress());
     await load(pages[1]);
+    body.input.current.text={manage_shared_music:'Add to playlist',use_x_forum:'Publish a forum post',leave_reading_bubble:'Leave a reading bubble'}[name];
     const read=page=>page.evaluate(tool=>globalThis.effects(tool),name);
     const bind=async()=>{
       const reference=await json('/app-tools/bindings',{clientInstanceId:randomUUID(),roleRef:'a'});
@@ -2094,7 +2123,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         await page.evaluate(role=>globalThis.go('chat',role),forumRole);
         const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
         const before=await stored();
-        await page.locator('#chatForm textarea[name=message]').fill('看看论坛');
+        await page.locator('#chatForm textarea[name=message]').fill(pilot?'看看论坛':({browse:'看看论坛',thread:'看看帖子详情',inbox:'看看收件箱',view_profile:'论坛查看主页'})[args.action]);
         const start=performance.now();
         await page.locator('#chatForm button[type=submit]').click();
         if(label==='caps-failure'){
@@ -2346,7 +2375,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         }
         await page.evaluate(role=>globalThis.go('chat',role),phoneRole);
         const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
-        await page.locator('#chatForm textarea[name=message]').fill('查看授权摘要');
+        await page.locator('#chatForm textarea[name=message]').fill(pilot?'查看授权摘要':'查看手机 '+app+' 摘要');
         const before=await stored();
         const start=performance.now();
         await page.locator('#chatForm button[type=submit]').click();
@@ -2542,7 +2571,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
 
       const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
       const before=await stored();
-      await page.locator('#chatForm textarea[name=message]').fill('合成测试');
+      await page.locator('#chatForm textarea[name=message]').fill(mode==='old'?'查看备忘录':'合成测试');
       const start=performance.now();
       await page.locator('#chatForm button[type=submit]').click();
       await page.waitForFunction(label=>globalThis.document.querySelector('#thread')?.innerText.includes(label),
@@ -2619,6 +2648,7 @@ for(const mode of ['off','grant','role','wrong-list','empty','legacy','duplicate
       role:mode==='role'?'b':noteRole,permission:mode==='grant'?'calendar.read':'notes.read',
       strict:{audit:row=>audit.push(row)},batches:mode==='plain'?[]:[[noteCall(args)]]
     });
+    if(mode==='old')body.input.current.text='Read my notes';
     body.input.app={phonePreview:'PRIVATE_PREVIEW',readingPosition:'PRIVATE_BOOK',musicComments:'PRIVATE_MUSIC'};
     const response=await request('/private-chat',body);
     if(['off','grant','role','wrong-list','empty','legacy','duplicate','scope-error'].includes(mode)){
@@ -3377,7 +3407,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
           const next=previous[0]?.[1]?.status==='ok'||mode==='spoof';
           const answer=mode==='unsafe'?{reply:'ok',media:{kind:'voice',bubbleIndex:0}}:
             mode==='clarify'?{reply:'どの植物かな？',clarify:true}:{reply:['うん','見たよ']};
-          return responses(protocol,round++,mode==='early'?[]:next?[[status],[tasks]]:[[status]],JSON.stringify(answer));
+          return responses(protocol,round++,mode==='early'?[]:next?[[status],[tasks]]:[[status]],JSON.stringify({...answer,insights:{thought:'Moon',perspective:null,wish:null}}));
         }});
       body.input={...body.input,current:{text:gardenTaskText},persona:{prompt:'原本人设A'},worldbook:'星图原文Z',
         app:{responseLanguage:'ja',readingPosition:'FORBIDDEN_POSITION',characterActivity:'FORBIDDEN_ACTIVITY'}};
@@ -3409,6 +3439,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         assert.equal(last.event,'error');assert.equal(reports[0].state,'failed');
       }else{
         assert.equal(last.event,'done');
+        assert.equal(last.data.reply.insights.thought,'Moon');
         assert.deepEqual(last.data.reply.bubbles,mode==='clarify'?['どの植物かな？']:['うん','見たよ']);
         assert.equal(reports[0].state,mode==='clarify'?'clarify':'success');
         assert.doesNotMatch(JSON.stringify(last),/clarify|tool_call/);
@@ -3904,19 +3935,19 @@ test('F308 action documentation follows the registry and input schemas',()=>{
     assert.ok(row.inputs.properties);
   }
 });
-test('F308 uncertain requests retain candidates and references stay within a live role binding',()=>{
+test('F308 uncertain requests omit candidates and references stay within a live role binding',()=>{
   const tools=Object.keys(domains).map(name=>({name}));
   const pick=(text,history=[],last,app)=>chooseTools(tools,{current:{text},history,app},last).map(t=>domains[t.name]);
   assert.deepEqual(new Set(pick('Play music and that too',[{role:'user',text:'日历'}])),new Set(['music','calendar']));
   assert.deepEqual(pick('上一首',[],'get_calendar_events'),['music']);
-  assert.equal(pick('Could you check?').length,tools.length);
+  assert.deepEqual(pick('Could you check?'),[]);
   assert.deepEqual(pick('Hi!'),[]);
   assert.ok(pick('日历和 music').includes('calendar'));
   assert.ok(pick('日历和 music').includes('music'));
   assert.ok(pick('Remember our promise?').includes('memory'));
   assert.deepEqual(pick('还有呢',[{role:'user',text:'看看花园'}]),['garden','garden','garden']);
   assert.deepEqual(pick('that one',[],'read_visible_moments'),['moments']);
-  assert.deepEqual(pick('看看',[],undefined,{musicComments:'x'}),['music']);
+  assert.deepEqual(pick('看看',[],undefined,{musicComments:'x'}),[]);
   assert.deepEqual(new Set(pick('social')),new Set(['forum','moments']));
   const policy=new AppToolPolicy(),owner={id:'local',expiresAt:Date.now()+60000};
   policy.setEnabled(owner,true);
@@ -3935,7 +3966,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       [q,[{role:'user',text:'查一下日历'}],'manage_shared_music','startDate|get_calendar_events']),
     ['看看日历',[{role:'user',text:'上一首'}],'get_calendar_events','manage_shared_music'],
     ['Check my calendar and 切到下一首',[],'manage_shared_music','use_x_forum'],
-    ['Could you help?',[{role:'user',text:'查日历'}],'manage_shared_music','use_x_forum'],
+    ['Could you help?',[{role:'user',text:'查日历'}],null,'manage_shared_music|get_calendar_events|use_x_forum'],
     ['Hi!',[],null,'startDate|playlistIndex'],
     ['查一下 calendar',[],'get_calendar_events','playlistIndex|manage_shared_music'],
     ['再看看',[{role:'user',text:'那首歌'}],'manage_shared_music','startDate|get_calendar_events'],

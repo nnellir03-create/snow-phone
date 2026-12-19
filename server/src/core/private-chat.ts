@@ -8,9 +8,10 @@ import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
+import {chatProjection} from './app-tool-policy.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
 import {chooseTools,domain} from './tool-selection.ts';
-import {noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
+import {listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -49,7 +50,7 @@ const submission=z.strictObject({...identity,memory:memoryTurn.optional(),input:
 const bubble=z.string().trim().min(1).max(16000);
 const replySchema=z.strictObject({reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),
   media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
-const taskReplySchema=replySchema.pick({reply:true,reaction:true}).extend({clarify:z.boolean().optional()});
+const taskReplySchema=replySchema.pick({reply:true,reaction:true,insights:true}).extend({clarify:z.boolean().optional()});
 function parsePrivateReply(raw:string,compatible:boolean){
   const text=raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
   let value:unknown;
@@ -215,10 +216,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
       if(pilotTask){delete body.input.app.characterActivity;delete body.input.app.media;delete body.input.app.avatarChange;}
       delete body.input.app.musicComments;
+      delete body.input.app.sharedPlayback;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
     }
     const musicAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'manage_shared_music'));
+    if(body.input.app?.sharedPlayback&&!musicAllowed())delete body.input.app.sharedPlayback;
     const musicOffer=body.input.app?.musicComments&&musicAllowed()?parseMusicOffer(body.input.app.musicComments):undefined;
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
     const reference=name==='private-chat'?body.memory:undefined;
@@ -419,7 +422,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         const scopedReads=task?toolTurn.definitions.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?toolTurn.definitions.filter(tool=>tool.name===selectedRead):toolTurn.definitions;
-        const reads=task||selectedRead||pilot?scopedReads:chooseTools(scopedReads,body.input,toolTurn.lastTool);
+        const reads=task||selectedRead||pilot?scopedReads:chooseTools(scopedReads,body.input,toolTurn.lastTool)
+          .map(tool=>chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback));
         if(selectedRead&&!reads.length)throw new DirectFailure('tool_not_registered',403);
         if(task&&reads.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
         const definitions:Parameters<typeof runToolTurns>[1]=canRecall?[...reads,{
@@ -427,6 +431,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           inputSchema:{type:'object',properties:{},additionalProperties:false},
           validateArguments:value=>z.strictObject({}).safeParse(value).success
         }]:reads;
+        if(system&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
         if(system&&!definitions.length)system.content+=' '+noToolsV1;
         if(system&&definitions.length){
           const guidance=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction);
@@ -507,7 +512,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             const raw=JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
             const answer=taskReplySchema.parse(raw);
             clarify=answer.clarify===true;
-            parsed=replySchema.parse({reply:answer.reply,reaction:answer.reaction});
+            parsed=replySchema.parse({reply:answer.reply,reaction:answer.reaction,insights:answer.insights});
           }else{
             const visible=parsePrivateReply(output,plainAIS);
             parsed=blockedTool?replySchema.parse({reply:visible.reply}):visible;

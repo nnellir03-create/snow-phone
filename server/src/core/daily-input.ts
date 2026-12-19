@@ -16,7 +16,7 @@ export function calendar(zone:string){
 }
 const name=(p:Profile)=>p.remark||p.nickname||p.name||'Char';
 const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(String(row.payload)):{};
-const languages=new Map([['简体中文','zh-Hans'],['繁體中文','zh-Hant'],['English','en'],['日本語','ja'],['한국어','ko']]);
+import {languages} from './wake-context.ts';
 export function validSchedule(text:string){
   const lines=text.trim().split(/\r?\n/);
   return lines.length===8&&['00','05','08','11','14','17','20','23'].every((h,i)=>
