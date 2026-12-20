@@ -1,3 +1,4 @@
+import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
 import type {CheckinSources} from './wake-repository.ts';
 import {createHash} from 'node:crypto';
 import {fingerprint,mediaSlots,prepareCandidate,type MediaCandidate} from './library-import.ts';
@@ -33,7 +34,8 @@ const changes=z.discriminatedUnion('type',[
 const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),
   changes:z.array(changes).min(1).max(500)});
 
-export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository){
+export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge){
+  bridge.bindSignedNotes((...args)=>repo.apps.hasSignedNote(...args));
   const service=new ProfileService(repo);
   const route='/api/v1/business/page';
   app.get(route,req=>{access.authorize(req);return repo.pageHead();});
@@ -95,7 +97,8 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
             break;
           }
           case 'note-order':repo.apps.orderNotes(item.body.ids);break;
-          case 'app':repo.apps.apply(id,item.body.command);break;
+          case 'app':repo.apps.apply(id,item.body.command,
+            (turn,note)=>bridge.allowSignedNote(access.authorizedSession(req),turn,note));break;
           case 'turn':repo.conversations.bindUserTurn(item.body.role,id,item.body.target,item.body.turnId);break;
           case 'messages':repo.conversations.saveMessages(item.body.role,id,item.body.command);break;
           case 'call':{

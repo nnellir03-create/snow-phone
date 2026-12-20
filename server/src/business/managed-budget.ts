@@ -1,4 +1,4 @@
-import {ServiceError} from '../contracts.ts';
+import {ServiceError,languageModelIdSchema} from '../contracts.ts';
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import type {ProfileRepository} from './profile-repository.ts';
@@ -35,7 +35,7 @@ const policy=z.strictObject({
   agent:z.record(name,agentScope).optional()
 });
 const productionPolicy=policy.extend({
-  model:z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),base:z.string().max(256),
+  model:languageModelIdSchema,base:z.string().max(256),
   protocol:policy.shape.protocol,money:n.positive(),risk:z.never().optional(),
   tariff:tariff.extend({kind:z.literal('request'),confirmed:z.literal(true),noFallback:z.literal(true),
     version:n.positive(),perRequest:n.positive()})
@@ -310,7 +310,7 @@ export class ManagedBudget{
     // No reservation here. Dispatch repeats admission atomically with the actual wire size.
     const preflight=()=>{
       if(!a||!p||!current()||this.read()?.version!==a.version||!this.capacity()||
-        p.money===null||snap.revision!==p.config||snap.protocol!==p.protocol||snap.base!==p.base||snap.model!==p.model||
+        (p.money===null&&!(this.owner&&this.permit&&task==='idle'&&p.risk==='explicit-unlimited'))||snap.revision!==p.config||snap.protocol!==p.protocol||snap.base!==p.base||snap.model!==p.model||
         this.db.prepare("SELECT 1 FROM managed_calls WHERE state='sent'").get())throw Error('Inactive agent');
       this.quote(task,p,snap.revision,32768,cap);
     };

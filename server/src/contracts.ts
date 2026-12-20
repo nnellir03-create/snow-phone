@@ -1,5 +1,7 @@
 import {z} from 'zod';
 
+export const languageModelIdSchema=z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u);
+
 export class ServiceError extends Error {
   constructor(readonly status: number, readonly code: string) {
     super(code);

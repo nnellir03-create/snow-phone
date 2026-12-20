@@ -26,6 +26,7 @@ export function start(state,run,serve=true){
  const secret=readFileSync(key);
  atomic(run,'pub',createPublicKey(secret).export({type:'spki',format:'pem'}));
  const persist=next=>{atomic(state,'journal',JSON.stringify(next));record=next};
+ let stableSince=Date.now();
  let clock=Date.now(),epoch=randomUUID(),closed=false,broken=false;
  const pages=new Map(record?.pages??[]);
  const peers=new Set();
@@ -40,8 +41,15 @@ export function start(state,run,serve=true){
  }
  function pulse(){
   const now=Date.now();
-  if(now<clock||now-clock>=5000)block();
+  if(now<clock||now-clock>=5000){block();stableSince=now;}
   clock=now;
+  // Only expire a completely silent set of pages after a continuous observation window.
+  if(!broken&&record?.id&&pages.size&&now-stableSince>=300000&&
+     [...pages.values()].every(page=>Number.isSafeInteger(page.at)&&now-page.at>=300000)){
+   block();
+   try{persist({...record,pages:[]});pages.clear();closed=true}
+   catch(error){broken=true;throw error}
+  }
   const lost=stale();
   const body={pages:pages.size,lost:lost.length,recovery:fingerprint(lost),id:record?.id,digest:record?.digest||'',epoch,offline:!!allowed(),now,until:now+4500};
   const signature=sign(null,Buffer.from(JSON.stringify(body)),secret).toString('base64');
@@ -84,7 +92,7 @@ export function start(state,run,serve=true){
   }
   pulse();
  }
- if(!serve)return {command,initial,stop:block};
+ if(!serve)return {command,initial,pulse,stop:block};
  check(record);
  for(const name of ['activity.sock','control.sock'])rmSync(join(run,name),{force:true});
  const events=createServer({requestTimeout:3000,headersTimeout:2000,maxHeaderSize:2048},async(req,res)=>{

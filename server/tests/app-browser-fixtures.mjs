@@ -79,6 +79,7 @@ globalThis.sceneFixtures={
     panel.id='bookChat';
     view.append(panel);
     bookPagination={rememberSelection(){},passage:()=>({anchor:1,start:0,end:20,excerpt:'合成书摘'})};
+    bookCurrent=book;
     showBookDiscussion(book);
   },
   async bookSaved(answer){
@@ -88,6 +89,7 @@ globalThis.sceneFixtures={
   closeBook(){
     document.querySelector('#bookChat').remove();
     bookPagination=null;
+    bookCurrent=null;
   },
   async answerInvitation(){
     const char=state.roles.find(item=>item.id==='alpha');

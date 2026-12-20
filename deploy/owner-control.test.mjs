@@ -50,3 +50,23 @@ test('controller restart cannot forget a tab or infer offline on a missing heart
  monitor.command('/boot',{id:randomUUID(),seal});
  assert.equal(offline(),true);
 });
+
+test('PRIVATE automatic recovery waits five minutes for every lost page and never renews revoked grants',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'activity-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ const monitor=start(dir,dir,false),id=randomUUID(),seal='a'.repeat(64),a=randomUUID(),b=randomUUID();
+ monitor.initial(seal);monitor.command('/boot',{id,seal});
+ const event=(type,id,seq)=>monitor.command('/event',{id,type,seq});
+ event('open',a);event('open',b);
+ monitor.command('/grant',{id,digest:'b'.repeat(64),host:'example.org',expires:now+1500000});
+ const lease=()=>JSON.parse(readFileSync(join(dir,'lease'))).body;
+ const advance=n=>{for(let k=0;k<n;k++){now+=1000;monitor.pulse()}};
+ advance(299);assert.equal(lease().offline,false);
+ event('beat',b,1);advance(299);assert.equal(lease().offline,false);
+ advance(1);assert.equal(lease().offline,true);assert.equal(lease().pages,0);
+ event('open',randomUUID());assert.equal(lease().offline,false);
+ monitor.command('/revoke',{id});advance(301);assert.equal(lease().offline,false);
+ monitor.stop();
+});

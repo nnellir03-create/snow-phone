@@ -113,7 +113,70 @@ test('schedule: explicit malformed output consumes persisted budget across resta
   assert.deepEqual(stats(b.repo),[0,0,3]);
 });
 
-import {calendar} from '../dist/core/daily-input.js';
+import {activeSchedule,calendar} from '../dist/core/daily-input.js';
+
+for(const kind of ['schedule','diary']){
+  test('PRIVATE daily keeps whole dialogue, real character identity and relationship for '+kind,async t=>{
+    const s=state(),role=s.roles[0];
+    Object.assign(role,{remark:'Display label',nickname:'River',gender:'Synthetic',relation:'老友',
+      bs:'  '+('x'.repeat(4100))+'\nOriginal ending  ',prompt:'  Keep this line.  '});
+    const utterance='  '+('a'.repeat(997))+'🪴\nFinal sentence.  ';
+    Object.assign(s.messages[0],{text:utterance,kind:'voiceMessage'});
+    const a=await (await fixture(t,s))({modes:{[kind]:'server'}},()=>reply(kind==='diary'?'Today.':schedule));
+    await wait(()=>runs(a.repo)[0]?.state==='done');
+    const [{messages,tools}]=a.calls;
+    const history=messages.find(m=>m.content.startsWith('  aaa'));
+    assert.equal(history?.content,utterance);
+    const persona=JSON.parse(messages.find(m=>m.content.startsWith('Persona\n')).content.slice('Persona\n'.length));
+    assert.equal(persona.name,role.name);
+    assert.equal(persona.nickname,role.nickname);
+    assert.equal(persona.gender,role.gender);
+    assert.equal(persona.relation,role.relation);
+    assert.equal(persona.background,role.bs);
+    assert.equal(persona.prompt,role.prompt);
+    assert.equal(tools,undefined);
+    await a.worker.tick();
+    assert.equal(a.calls.length,1);
+  });
+  test('PRIVATE daily never sends a fragment when the only source exceeds the '+kind+' budget',async t=>{
+    const s=state();
+    s.messages[0].text='平'.repeat(9300);
+    const a=await (await fixture(t,s))({modes:{[kind]:'paused'}});
+    a.worker.change(kind,'server');
+    await a.worker.tick();
+    assert.equal(a.calls.length,0);
+    assert.deepEqual(stats(a.repo),[0,0,0]);
+  });
+}
+
+test('PRIVATE daily omits an oversized persona field without dropping the remaining identity',async t=>{
+  const s=state();
+  Object.assign(s.roles[0],{bs:'海'.repeat(10000),relation:'old friends',personality:'gentle'});
+  const a=await (await fixture(t,s))();
+  await wait(()=>runs(a.repo)[0]?.state==='done');
+  const raw=a.calls[0].messages.find(m=>m.content.startsWith('Persona\n'));
+  const persona=JSON.parse(raw.content.slice('Persona\n'.length));
+  assert.equal(persona.name,'A');
+  assert.equal(persona.relation,'old friends');
+  assert.equal(persona.personality,'gentle');
+  assert.equal(persona.background,undefined);
+});
+
+test('PRIVATE daily exposes exactly the active slot at all eight local boundaries',async t=>{
+  const a=await (await fixture(t))();
+  await wait(()=>runs(a.repo)[0]?.state==='done');
+  const zone='Asia/Hong_Kong',day='2026-06-01',date=calendar(zone);
+  const read=at=>activeSchedule(a.repo.db,'a',zone,at,date(at).schedule);
+  const hours=['00','05','08','11','14','17','20','23'];
+  for(const [i,hour] of hours.entries()){
+    const at=Date.parse(day+'T'+hour+':00:00+08:00');
+    assert.equal(read(at-1),i?'walk '+hours[i-1]:undefined);
+    assert.equal(read(at),'walk '+hour);
+    assert.equal(activeSchedule(a.repo.db,'other',zone,at,day),undefined);
+  }
+  assert.equal(read(Date.parse('2026-06-02T00:00:00+08:00')),undefined);
+});
+
 test('calendar: midnight, diary cutoff and DST follow the browser zone',()=>{
   const ny=calendar('America/New_York');
   assert.deepEqual(ny(Date.parse('2026-03-08T04:59Z')),{schedule:'2026-03-07',diary:'2026-03-07'});

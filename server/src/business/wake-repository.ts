@@ -7,7 +7,7 @@ type Items=HabitReport['consumed'];
 type Data=Record<string,unknown>;
 type Window={policyEpoch?:number;profileRevision?:number;token:string;at:number;due:number;until:number;tries:number;retry:number};
 export type Control={high:number;cool:number;idle?:Window&{id:string;follow?:{source:string;update:string;due:number;zone:string}};habit?:Window&{items:Items}};
-export type WakeHost={zone?:string;now:()=>number;desktop:()=>string|undefined};
+export type WakeHost={managed?:{readonly owner:boolean};zone?:string;now:()=>number;desktop:()=>string|undefined};
 export const hosts=new WeakMap<DatabaseSync,WakeHost>();
 const dayMs=86400000;
 export function settings(db:DatabaseSync){

@@ -13,7 +13,7 @@ const messages=z.array(z.strictObject({role:id,id,value})).max(16);
 export const command=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('edit'),kind:z.enum(['note','worldbook','playlist','app']),id,revision,role:id.optional(),value:z.json(),remove:z.boolean().optional()}),
   z.strictObject({action:z.literal('checkout'),domain:z.enum(['shopping','takeout']),id,role:id.optional(),value,walletRevision:revision,
-    cart:z.strictObject({revision,ids:z.array(id).max(500)}).optional(),messages}).refine(body=>body.domain==='shopping'?!!body.cart:body.cart===undefined),
+    cart:z.strictObject({revision,ids:z.array(id).max(500)}).optional(),messages}).refine(body=>body.domain==='shopping'&&body.value.payment!=='character'?!!body.cart:body.cart===undefined),
   z.strictObject({action:z.literal('order'),id,revision,value,messages}),
   z.strictObject({action:z.literal('settle-salary'),revision}),
   z.strictObject({action:z.literal('ledger'),revision,value,messages})

@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import Fastify from 'fastify';
 import type {FastifyInstance,FastifyServerOptions} from 'fastify';
 import {z} from 'zod';
-import {fail,ServiceError,parse} from '../contracts.ts';
+import {fail,ServiceError,parse,languageModelIdSchema} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
 import {LocalAccess} from '../security.ts';
 import type {TailnetAccess} from '../security.ts';
@@ -21,7 +21,7 @@ const protocol=protocolSchema.default('openai-compatible');
 const approve=z.strictObject({...revision.shape,base,protocol,confirmed:z.literal(true)});
 const config=z.strictObject({...revision.shape,label:z.string().trim().min(1).max(100),base,
   key:secret,approveUpstream:z.literal(true).optional(),protocol:protocolSchema,
-  model:z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u),parameters:parametersSchema});
+  model:languageModelIdSchema,parameters:parametersSchema});
 const action=z.enum(['list','json','sse']);
 const probeInput=z.strictObject({...revision.shape,mode:action,attemptId:z.uuid()});
 const headers={
@@ -47,6 +47,20 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
   });
   app.setNotFoundHandler((req,reply)=>reply.code(404).send({error:'local_route_not_found',requestId:req.id}));
   app.setErrorHandler((error,req,reply)=>{
+    // The rejected navigation must never run the app handler or create a session.
+    // A shortcut may have been launched from a different site. Offer a new, explicit navigation.
+    const h=req.headers;
+    if(core?.privateOrigin&&error instanceof ServiceError&&error.code==='local_access_required'&&
+       req.method==='GET'&&['/','/snow-phone','/nellie'].includes(req.url.split('?')[0]!)&&
+       req.raw.socket.remoteAddress===undefined&&h.host===new URL(core.privateOrigin).host&&h.origin===undefined&&
+       h['sec-fetch-site']==='cross-site'&&h['sec-fetch-mode']==='navigate'&&h['sec-fetch-dest']==='document'&&
+       h.accept?.includes('text/html')){
+      return reply.code(403).headers(headers).type('text/html; charset=utf-8').send(
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+        '<title>Snow Phone</title><main><h1>Snow Phone</h1><p>这个快捷方式来自站外，请从本站继续。</p>'+
+        '<p><a href="/" rel="noreferrer">打开 Snow Phone</a></p>'+
+        '<p>如果每次启动都看到此页，请打开后从设置重新添加桌面快捷方式。</p></main></html>');
+    }
     const storageBusy=error instanceof Error && 'errcode' in error && error.errcode===5;
     const declared=error instanceof Error && 'statusCode' in error && typeof error.statusCode==='number'?error.statusCode:500;
     const status=error instanceof ServiceError?error.status:storageBusy?503:declared;

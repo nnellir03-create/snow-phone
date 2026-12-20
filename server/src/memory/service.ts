@@ -72,8 +72,10 @@ export class MemoryService{
     }
     const history=db.prepare(`SELECT author,json_extract(payload,'$.text') text,json_extract(payload,'$.remembered') remembered,created_at,${this.writer.eventSourceSql()} AS event_source FROM messages
       WHERE role_id=? AND source_ordinal IS NULL AND author IN ('user','assistant','char') AND ordinal<? AND deleted=0 AND replaced_by_attempt IS NULL
+      AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       UNION ALL SELECT t.author,json_extract(t.payload,'$.text'),json_extract(t.payload,'$.remembered'),t.created_at,0
-      FROM call_turns t JOIN call_sessions c ON c.id=t.call_id WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.author IN ('user','assistant','char') ORDER BY created_at DESC`).all(role,source.ordinal,role);
+      FROM call_turns t JOIN call_sessions c ON c.id=t.call_id WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.author IN ('user','assistant','char')
+      AND NOT COALESCE(json_extract(t.payload,'$.revoked'),0) ORDER BY created_at DESC`).all(role,source.ordinal,role);
     // Browser history ids are positional. Authorize by persisted source first;
     // an event cannot supply a history slot, even if the client repeats it.
     const allowed=new Map<string,number>(),events=new Set<string>(),saved=new Set<unknown>();
@@ -153,7 +155,8 @@ export class MemoryService{
     const role=this.current(owner,ref);
     const source=w.source(role,ref.message);
     const valid=()=>this.current(owner,ref)===role&&source?.author==='user'&&source.text===text&&
-      w.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?').get(role,ref.message,turn,source.revision);
+      w.db.prepare(`SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?
+        AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
     const {rows,originals}=await this.lookup(role,attempt,text,signal);
     if(!valid())return fail(409,'memory_stale');

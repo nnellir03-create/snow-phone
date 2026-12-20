@@ -77,8 +77,10 @@ test('one-time confirmation, stale challenges, expiry and restart fail closed',(
   advance(60_000);
   assert.throws(()=>policy.confirm(owner,late.challengeId),{code:'app_tool_challenge_invalid'});
   advance(840_000);
+  assert.deepEqual(names(policy,owner,ref),calendar);
+  advance(owner.expiresAt-900_000);
   assert.deepEqual(names(policy,owner,ref),[]);
-  assert.throws(()=>policy.requireAllowed(owner,ref,calendar),{code:'app_tool_permission_denied'});
+  assert.throws(()=>policy.requireAllowed(owner,ref,calendar),{code:'app_tool_binding_invalid'});
 });
 
 test('revocation and global off invalidate prior execution and continuation checks',()=>{
@@ -172,8 +174,115 @@ test('restoring a page does not extend the original grant expiry',()=>{
   const initial=grant(policy,owner,policy.bind(owner,randomUUID(),'a'),'calendar.read');
   advance(899_999);
   const restored=policy.resume(owner,initial.clientInstanceId,'a');
-  assert.equal(restored.permissions['calendar.read'],900_000);
+  assert.equal(restored.permissions['calendar.read'],owner.expiresAt);
   advance(1);
+  assert.deepEqual(names(policy,owner,restored.reference),calendar);
+  advance(owner.expiresAt-900_000);
   assert.deepEqual(names(policy,owner,restored.reference),[]);
   assert.equal(policy.resume(owner,initial.clientInstanceId,'a').reference,null);
+});
+
+test('PRIVATE confirmed grants survive 15 minutes and a new login but never a revocation',async()=>{
+  const {ProfileRepository}=await import('../dist/business/profile-repository.js');
+  const repo=new ProfileRepository(':memory:');
+  try{
+    repo.import('a'.repeat(64),[],[],{});
+    repo.save('char','a',0,{name:'A'},randomUUID(),randomUUID());
+    let now=1;
+    const create=()=>new AppToolPolicy(()=>now,false,undefined,undefined,repo.appGrants());
+    const first=create(),user={id:'first',expiresAt:3600000};
+    first.setEnabled(user,true);
+    const ref=grant(first,user,first.bind(user,randomUUID(),'a'),'calendar.read');
+    const expected=[...calendar,'create_calendar_event','read_relationship_date'].sort();
+    now+=901000;
+    assert.deepEqual(names(first,user,ref).sort(),expected);
+    const reboot=create(),second={id:'second',expiresAt:7200000};
+    assert.equal(reboot.resume(second,randomUUID(),'b').reference,null);
+    const active=reboot.resume(second,randomUUID(),'a').reference;
+    assert.deepEqual(names(reboot,second,active).sort(),expected);
+    const other=reboot.resume(user,randomUUID(),'a').reference;
+    reboot.revoke(second,active,'calendar.read');
+    assert.deepEqual(names(reboot,user,other),[]);
+    assert.equal(create().resume(second,randomUUID(),'a').reference,null);
+    now=user.expiresAt;
+    assert.deepEqual(names(first,user,ref),[]);
+  }finally{repo.close()}
+});
+
+test('PRIVATE contextual operations use only the chosen role and the corresponding grant',async()=>{
+  const {ProfileRepository}=await import('../dist/business/profile-repository.js');
+  const repo=new ProfileRepository(':memory:');
+  try{
+    repo.import('a'.repeat(64),[],[],{});
+    repo.save('char','a',0,{name:'A'},randomUUID(),randomUUID());
+    const store=repo.appGrants(),policy=new AppToolPolicy(()=>1,false,undefined,undefined,store);
+    const owner={id:'test',expiresAt:3600000};
+    policy.setEnabled(owner,true);
+    let ref=policy.bind(owner,randomUUID(),'a');
+    for(const [scope,tools] of Object.entries({
+      'calendar.read':['create_calendar_event','read_relationship_date'],
+      'notes.read':['create_signed_note','append_shared_note','read_notes'],
+      'garden.read':['tend_shared_plant'],
+      'character.schedule.read':['read_character_diary'],
+      'book.annotate':['read_shared_reading_position'],
+      'moments.publish':['publish_character_moment','read_visible_moments'],
+      'moments.user.publish':['draft_user_moment'],
+      'moments.user.reply':['draft_user_reply'],
+      'theme.change':['change_chat_theme']
+    })){
+      ref=grant(policy,owner,ref,scope);
+      for(const tool of tools)assert.ok(names(policy,owner,ref).includes(tool),tool);
+      ref=policy.revoke(owner,ref,scope);
+      assert.deepEqual(names(policy,owner,ref),[]);
+    }
+    ref=grant(policy,owner,ref,'notes.read');
+    policy.setEnabled(owner,false);
+    assert.deepEqual(store.read('a'),[]);
+  }finally{repo.close()}
+});
+
+test('PRIVATE defaults are opt-in, apply only to new roles and are cleared by master off',async()=>{
+  const {ProfileRepository}=await import('../dist/business/profile-repository.js');
+  const repo=new ProfileRepository(':memory:');
+  try{
+    repo.import('b'.repeat(64),[],[],{});
+    const store=repo.appGrants(),create=id=>repo.save('char',id,0,{name:id},randomUUID(),randomUUID());
+    create('a');
+    assert.throws(()=>store.defaults(['wallet.gift']));
+    store.defaults(['garden.read']);
+    create('b');
+    assert.deepEqual(store.read('a'),[]);
+    assert.deepEqual(store.read('b'),['garden.read']);
+    store.remove();
+    create('c');
+    assert.deepEqual(store.read('b'),[]);
+    assert.deepEqual(store.read('c'),[]);
+  }finally{repo.close()}
+});
+
+test('PRIVATE cross-device spending revocation blocks a still-open page',()=>{
+ const scopes=new Set(['wallet.gift','shopping.order','takeout.order']);
+ const policy=new AppToolPolicy(()=>1,false,undefined,undefined,{read:()=>[...scopes]});
+ const owner={id:'simulation',expiresAt:3600000};
+ const ref=policy.resume(owner,randomUUID(),'a').reference;
+ for(const [scope,key] of [['wallet.gift','give_user_simulated_money'],['shopping.order','place_shopping_order'],['takeout.order','place_takeout_order']]){
+   policy.requireAllowed(owner,ref,[key]);
+   scopes.delete(scope);
+   assert.throws(()=>policy.requireAllowed(owner,ref,[key]),{code:'app_tool_permission_denied'});
+ }
+});
+
+test('PRIVATE cross-device revocation removes all tools derived from the former parent permission',()=>{
+ const scopes=new Set(['calendar.read','phone.inspect','character.schedule.read','moments.publish','moments.user.publish',
+   'moments.user.reply','theme.change','forum.use','notes.read','wallet.gift','garden.read','book.annotate','music.control','shopping.order','takeout.order']);
+ const policy=new AppToolPolicy(()=>1,false,undefined,undefined,{read:()=>[...scopes]});
+ const owner={id:'private-test',expiresAt:3600000};
+ const ref=policy.resume(owner,randomUUID(),'a').reference;
+ const before=names(policy,owner,ref);
+ for(const key of ['read_daily_checkins','draft_user_reply','change_chat_theme','use_x_forum','inspect_phone_app','create_calendar_event']){
+   assert.ok(before.includes(key),key);
+ }
+ scopes.clear();
+ assert.deepEqual(names(policy,owner,ref),[]);
+ for(const name of before)assert.throws(()=>policy.requireAllowed(owner,ref,[name]),{code:'app_tool_permission_denied'});
 });

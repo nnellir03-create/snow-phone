@@ -1,13 +1,18 @@
 // Local hints only. A match can narrow a live grant, never create one.
 const topics={
-  calendar:/日历|行事历|行程|约会|安排|日程|空闲|calendar|events?\b|appointment|schedule|availability|plans?\b/i,
+  game:/摘星径|摘星徑|star trail/i,
+  meals:/饿|点餐|点.{0,3}外卖|想吃|想喝|外卖下单|hungry|order (?:food|takeout)/i,
+  presents:/礼物|惊喜|想买|送我|购物下单|买个|买一|帮我买|给我买|买给我|present|gift|buy me/i,
+  habits:/喝水|喝了|饮水|吃饭|吃了|用餐|打卡|步数|走了|步行|steps|meals|water intake|hydration/i,
+  theme:/聊天主题|通讯主题|聊天背景|chat (?:theme|background)/i,
+  calendar:/日历|日曆|行事曆|行事历|行程|约会|安排|日程|空闲|calendar|events?\b|appointment|schedule|availability|plans?\b/i,
   activity:/日程|在做什么|在干嘛|安排|schedule|doing now|activity/i,
   garden:/花园|盆栽|植物|浇水|种花|园艺|garden|plant|water(?:ing)?\b|sunlight/i,
   music:/共听|一起听|歌|音乐|曲目|播放|听听|切一首|[上下]一?首|(?:再来|换)一首|\b(?:play (?:the )?(?:next|previous)|skip (?:to )?(?:the )?next(?: one)?)\b|music|playlist|queue|track|song|listening/i,
   forum:/收件箱|inbox|论坛|帖子|发帖|投票|回帖|社交|forum|thread|\bposts?\b|poll|social|\bx forum\b/i,
   moments:/朋友圈|动态|社交|moments|social|\bposts?\b/i,
   reading:/阅读|共读|书签|章节|读到|看书|\bbook\b|\bread(?:ing)?\b|chapter/i,
-  notes:/笔记|便签|备忘|memo\b|notes?\b/i,
+  notes:/笔记|筆記|便签|便箋|备忘|備忘|memo\b|notes?\b/i,
   diary:/日记|diary|journal/i,
   relationship:/纪念日|情侣|anniversary|couple/i,
   wallet:/钱包|转账|红包|赠礼|wallet|gift|money/i,
@@ -16,23 +21,177 @@ const topics={
 };
 type Topic=keyof typeof topics;
 export const domains={
+  invite_star_trail:'game',
+  place_shopping_order:'presents',place_takeout_order:'meals',read_daily_checkins:'habits',
+  publish_character_moment:'moments',draft_user_moment:'moments',draft_user_reply:'moments',change_chat_theme:'theme',
   get_calendar_events:'calendar',get_upcoming_events:'calendar',create_calendar_event:'calendar',
-  get_character_schedule:'activity',get_garden_status:'garden',get_garden_tasks:'garden',tend_shared_plant:'garden',
+  get_character_schedule:'activity',get_garden_status:'garden',get_garden_tasks:'garden',tend_shared_plant:'garden',manage_shared_garden:'garden',
   read_character_diary:'diary',read_relationship_date:'relationship',read_visible_moments:'moments',
-  read_notes:'notes',append_shared_note:'notes',read_shared_reading_position:'reading',leave_reading_bubble:'reading',
-  manage_shared_music:'music',use_x_forum:'forum',give_user_simulated_money:'wallet',inspect_phone_app:'phone',
+  read_notes:'notes',create_signed_note:'notes',append_shared_note:'notes',read_shared_reading_position:'reading',leave_reading_bubble:'reading',
+  search_shared_music:'music',manage_shared_music:'music',use_x_forum:'forum',give_user_simulated_money:'wallet',inspect_phone_app:'phone',
   recall_character_memory:'memory'
 } satisfies Record<string,Topic>;
 export function domain(name:string):Topic|undefined{
   return Object.hasOwn(domains,name)?domains[name as keyof typeof domains]:undefined;
 }
 type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
+
+const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money'];
+export const spendsFunds=(name:string)=>spending.includes(name);
+const noSpending=/(?:不(?:用|要|许|可|能|想|必|允许)|拒绝|禁止|取消|无需|(?<![特分区區识識])[别別]|勿)[^，。！？,.\n]{0,14}(?:[买買]|点|送|下[单單]|[转轉]|付|[发發]|[订訂]|[花给給扣汇]钱|破费|消费)|(?:只|仅|先)(?:是|想|要|需|用|帮我|给我|请|稍微){0,4}(?:看|查|问|聊|说|了解|推荐|读)|(?:查询|查看|看看)(?:.{0,8})(?:订单|余额|流水|钱包|商品|菜单)|(?:不饿|不餓|不吃|不要了|算了|不要礼物|没胃口)|\b(?:no|never|stop|do not|don['’]t|cancel|read.only|only (?:look|read|check)|just (?:look|check|show))\b/iu;
+export function privateGiftTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],text:string,access:readonly string[]){
+  const other=selected.filter(tool=>!spendsFunds(tool.name));
+  if(!text.trim()||noSpending.test(text))return other;
+  return [...other,...tools.filter(t=>spendsFunds(t.name)&&access.includes(t.name))];
+}
 const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));
+// Shared with idle wake-ups. A past description of a note is never new permission.
+const privateNote=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告诉|不外传|不要外傳|只能.{0,6}知道|仅限|只限|(?:你我|我们|我們|咱俩).{0,3}之[间間]|off the record|keep (?:this|it) private|confidential|\b(?:private|secret|secrets)\b|between (?:us|you and me)|no notes?|not for (?:the )?record|密码|密钥|验证码|口令|password|passcode|api[ _-]?key|verification code/iu;
+// A concern about forgetting something is not a refusal. A separate objection
+// in this turn or an earlier message still takes precedence over initiative.
+const refused=/[别別](?![忘人]|[又再]忘)|不(?:[要想](?![又再]?忘)|用|許|许|准|写|记|存|必|希望|记录|保存|允许|留)|勿|禁止|无需|取消|停止|算了|do not|don['’]t|never|\bstop\b|no more/iu;
+export function notePrivacyBoundary(text:string){
+  // Short refusals can refer back to an earlier turn without naming Notes again.
+  return privateNote.test(text)||refused.test(text);
+}
+// Foreground creation only. Preserve the original text for the model.
+const speech=(text:string)=>text.replace(/特[别別](?![写寫记記录錄存留抄])/gu,' ');
+const recordingSubject=/备忘|備忘|[笔筆][记記]|便签|便箋|[记記][录錄下]|[写寫]下|保存|存档|存檔|留痕|留底|留档|留存|本子|清单|清單|\b(?:notes?|memos?|record\w*|sav(?:e|ing)|write|writing (?:it|this|that|down)|keep|log|jot|remember|store)\b/iu;
+const rejectRecording=/(?:[别別勿]|不[想能許许准用必]|不可以|不希望|不允许|不要|禁止|无需)(?:再|去|帮我|幫我|给我|給我|替我|你|让你|为我|特意|继续|随便|直接|擅自){0,5}(?:[写寫存留抄]|[记記](?!得))|不(?:[写寫存留]|[记記](?!得))/u;
+const indirectRefusal=/(?:[别別]|不要|不用|无需|不必|不想|不希望|禁止|不许|不准)(?:你|再|继续){0,3}(?:这么|这样|那样|做|干|弄|帮我|麻烦|给我|管|把|将|往|了|啦|哦|哈|吧|啊|呀|[，。！？,.!?；;\s]|$)|算了|停止|取消|\b(?:stop|no more|never again|(?:never|don['’]t|do not)(?:\s+(?:do|that|it|this|again|continue|repeat|bother)\b|[.!?,\s]*$))/iu;
+const restrictDisclosure=/(?:不希望|不想|不要|不能|不可|[别別]|不许|不准).{0,16}(?:知道|告[诉訴]|外[传傳]|透露|分享|泄露|洩露)|\b(?:do not|never|don['’]t)\s+(?:share|disclose|tell|reveal)\b/iu;
+function blocksNewNote(text:string,history:Context['history']){
+  return [...history,{role:'user',text}].some((message,i)=>{
+    if(message.role!=='user')return false;
+    const prior=speech(message.text);
+    if(privateNote.test(message.text)||restrictDisclosure.test(message.text)||rejectRecording.test(prior))return true;
+    if(!refused.test(prior))return false;
+    // A refusal may answer an earlier note proposal or omit the object entirely.
+    // An unrelated negative in a past conversation is not a standing veto.
+    return recordingSubject.test(prior)||indirectRefusal.test(prior)||
+      history.slice(Math.max(0,i-3),i).some(m=>recordingSubject.test(m.text));
+  });
+}
+const appendRequest=/追加|续写|接着写|原有|原来那|已有|append|existing note/i;
+const readRequest=/只看|只查|仅查看|只读|查看|查找|翻看|打开|删除|修改|编辑|看看|读一下|念一下|看一下|看下|读一读|有没有|写了什么|写过什么|有哪些|read.only|\b(?:read|check|delete|edit|show|find|open)\b/i;
+
+// The note tool comes from the live grant, independently of topic hints.
+// A topic can narrow the other tools, never enable a new permission.
+export function privateChatTools<T extends {name:string}>(tools:readonly T[],input:Context,last?:string,changes:readonly string[]=[]){
+  const note=tools.find(t=>t.name==='create_signed_note');
+  if(!note)return chooseTools(tools,input,last,changes);
+  const text=input.current.text.trim();
+  const readOnly=/只看|只查|仅查看|只读|read.only/iu.test(text)||topics.notes.test(text)&&readRequest.test(text);
+  const append=/追加|续写|接着写|append|existing note/iu.test(text)||topics.notes.test(text)&&appendRequest.test(text);
+  if(!text||readOnly||append||blocksNewNote(text,input.history))
+    return chooseTools(tools,input,last,changes).filter(t=>t.name!=='create_signed_note');
+  // Keep the authorized definition intact. Reading and appending remain separate operations.
+  const otherApps=tools.filter(t=>domain(t.name)!=='notes');
+  return [note,...chooseTools(otherApps,input,last,changes)];
+}
+
+// A private role can propose calendar changes only through the live, confirmed
+// calendar grant. A follow-up need not name the app or repeat the agreement.
+export function privateCalendarTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],enabled:boolean){
+  if(!enabled||!tools.some(t=>t.name==='create_calendar_event'))return selected;
+  return [...selected,...tools.filter(t=>domain(t.name)==='calendar'&&!selected.some(s=>s.name===t.name))];
+}
+
+export function privateMusicTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],allowed?:readonly string[]){
+  if(!allowed||!tools.some(t=>t.name==='search_shared_music'))return selected;
+  return [...selected.filter(t=>domain(t.name)!=='music'),...tools.filter(t=>
+    t.name==='search_shared_music'&&allowed.includes('search')||t.name==='manage_shared_music'&&allowed.includes('manage'))];
+}
+
+// The page exposes only user-entered totals. A live grant makes the read
+// available to the model without sending any totals before a tool request.
+const declineCheckins=/(?:不要|不想|不准|不許|不许|[别別勿]|禁止|不用|无需|不需要)[^,，。;；!?！？.\n]{0,14}(?:打卡|步[数數]|喝水|[饮飲]水|吃[饭飯]|三餐|[记記][录錄]|首页|首頁)|\b(?:do not|don['’]t|never|no|stop)\b[^.!?,;]{0,36}\b(?:check-ins?|steps|meals?|water|habits?|logs?)\b/iu;
+const declineMeal=/(?:不要|不想|不准|不許|不许|[别別勿]|禁止|不用|无需|不需要|取消)[^,，。;；!?！？.\n]{0,14}(?:[点點](?![头頭])|下[单單]|[买買]|送餐|外[卖賣]|花[钱錢])|不[点點]|不[买買]|\b(?:do not|don['’]t|never|no|stop|cancel)\b[^.!?,;]{0,30}\b(?:order\w*|buy\w*|delivery|takeout|food|spend\w*)\b/iu;
+const stopReading=/(?:[别別勿]|不要|不许|不用|无需|禁止)(?:再|继续)?(?:查|看|[读讀])|^(?:算了|不用了|取消|不要|[别別]|stop|no thanks?)[。.!！\s]*$|\b(?:do not|don['’]t|stop)\s+(?:check\w*|read\w*|look\w*)\b/iu;
+export function canOfferTakeout(input:Context){
+  const text=speech(input.current.text.trim());
+  if(!text||privateNote.test(text)||indirectRefusal.test(text)||stopReading.test(text)||declineMeal.test(text)||
+    input.history.some(m=>m.role==='user'&&declineMeal.test(speech(m.text))))return false;
+  if(/只(?:是|想|需|要)?(?:看|查|问|读|推荐|了解)|仅(?:看|查|推荐)|订[单單]|不[饿餓]|吃[过過]了|吃饱了|\b(?:only|just (?:check|show|read|suggest)|history|not hungry|already ate)\b/iu.test(text))return false;
+  const lookup=readRequest.test(text)||/查询|查查|告[诉訴]我|[记記][录錄]|多少|几[杯步餐]|\b(?:list|how many|tell me)\b/iu.test(text);
+  return !lookup||/[点點][份个餐外]|下[单單]|[选選挑买買送].{0,6}(?:一份|[餐饭飯]|吃的|外[卖賣])|\b(?:order|send|choose|buy)\b/iu.test(text);
+}
+export function privateHomeTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],input:Context){
+  const read=tools.find(t=>t.name==='read_daily_checkins');
+  if(!read)return selected;
+  const rest=selected.filter(t=>t.name!==read.name&&t.name!=='place_takeout_order');
+  const text=speech(input.current.text.trim());
+  if(!text||privateNote.test(text)||stopReading.test(text))return rest;
+  if(!declineCheckins.test(text)&&!input.history.some(m=>m.role==='user'&&declineCheckins.test(speech(m.text))))rest.push(read);
+  const meal=tools.find(t=>t.name==='place_takeout_order');
+  if(meal&&canOfferTakeout(input))rest.push(meal);
+  return rest;
+}
+
+const noSocialWrite=/(?:[别別勿]|不要|不用|不想|不准|不許|不许|不允[许許]|禁止|取消|不需要|无需|先不|不能|不必).{0,16}(?:[发發]|回[复覆]|[评評][论論]|分享|公开|[点點][赞讚]|投票|朋友圈|论坛|論壇)|不(?:[发發]|回[复覆]|分享|公开)|\b(?:never|don['’]t|not|no|stop|cancel)\b.{0,30}\b(?:post\w*|publish\w*|reply\w*|share\w*|send\w*|comment\w*|vote|like|forum|moments?)\b/iu;
+const socialLookup=/只(?:是|想|要|需|给我)?(?:看|查|读|问|写|草稿)|仅(?:看|查|草稿)|看看|查看|看一?下|浏览|[发發]了什么|[发發]过|有什么|有哪些|写了什么|\b(?:read|look at|show|browse|check|only|draft only)\b/iu;
+const asSelf=/以我|用我的(?:身份|名义|账号)|冒充我|\b(?:as me|in my name|on my behalf)\b/iu;
+const forumSubject=/论坛|論壇|发帖|回帖|收件箱|\b(?:x|forum|inbox)\b/iu;
+const momentSubject=/朋友圈|动态|動態|\bmoments?\b/iu;
+const userVoice=(text:string)=>asSelf.test(text)||/帮我|幫我|代我|替我|代[发發回]|\b(?:for me|help me)\b/iu.test(text);
+export function requestedUserDraft(input:Context){
+  const text=speech(input.current.text.trim());
+  if(!userVoice(text)||!momentSubject.test(text)||socialLookup.test(text))return;
+  if(/评论|回复|留言|回覆|\b(?:reply|comment)\b/iu.test(text))return 'draft_user_reply';
+  if(/[发發](?!现|現|生|过|過|了什么)|发布|\b(?:post|publish)\b/iu.test(text))return 'draft_user_moment';
+}
+export function phoneRefused(input:Context){
+  const deny=/(?:别|別|勿|不要|不用|不准|不许|不想|禁止|停止).{0,12}(?:手机|手機|反查|快照)|\b(?:never|don['’]t|do not|stop)\b.{0,30}\b(?:phone|snapshot|peek)\b/iu;
+  return deny.test(speech(input.current.text))||input.history.some(m=>m.role==='user'&&deny.test(speech(m.text)));
+}
+
+// Forum refresh generates a new fictional feed. A follow-up lookup may accompany
+// an explicit refresh request, but is never grounds to grant a publishing action.
+const explicitFeedRefresh=/^(?:[请請]?你?(?:刷新|重新整理)(?:一下|下)?\s*(?:x\s*)?(?:论坛|論壇)(?=$|[，。!！,;；\s]|吧|然后|然後|再看|看|查|浏览|瀏覽)|(?:please\s+)?refresh\s+(?:(?:the|this)\s+)?(?:x\s+)?forum\b)/iu;
+const onlyReadFeed=/只(?:是|想|要|需|用|给我)?(?:看|查|读|讀|浏览|瀏覽|使用已有)|[仅僅](?:看|查|查看|浏览|瀏覽)|\b(?:read[ -]?only|only (?:show|read|browse|look|check)|existing posts only)\b/iu;
+const refusesFeedRefresh=/(?:[别別勿]|不(?:要|用|想|准|必|许|許|允许|需要|希望|(?=刷新|生成))|禁止|取消|停止|无需|無需)[^，。！？,.\n]{0,12}(?:刷新|重新整理|生成(?:新|的|论坛|論壇|帖子|貼文))|\b(?:don['’]t|do not|never|stop|no|not|cancel)\b[^.!?,;\n]{0,32}(?:refresh|regenerate|generate)/iu;
+
+// A requested user draft must not turn into a character post, even if its
+// dedicated grant is missing. The page still confirms each exact draft.
+export function privateSocialTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],input:Context,
+  forumSubset:(tool:T,readOnly:boolean,refresh?:boolean)=>T){
+  const text=speech(input.current.text.trim());
+  const draft=requestedUserDraft(input);
+  const priorRefusal=input.history.some(m=>m.role==='user'&&noSocialWrite.test(speech(m.text)));
+  if(draft)return privateNote.test(text)||indirectRefusal.test(text)||noSocialWrite.test(text)||priorRefusal?
+    []:tools.filter(t=>t.name===draft);
+  const rest=selected.filter(t=>!['moments','forum'].includes(domain(t.name)??'')&&
+    !(t.name==='inspect_phone_app'&&phoneRefused(input))&&
+    !(t.name==='change_chat_theme'&&(refused.test(text)||socialLookup.test(text))));
+  const blocked=noSocialWrite.test(text);
+  const separateLookup=/[，。,;.；]\s*(?:只看|只查|看看|查询|查看|浏览|(?:just |only )?(?:read|browse|show))/.test(text);
+  if(!text||privateNote.test(text)||indirectRefusal.test(text)||blocked&&!separateLookup)return rest;
+  const readOnly=blocked||socialLookup.test(text)||priorRefusal;
+  const x=forumSubject.test(text),moments=momentSubject.test(text),user=userVoice(text);
+  const pick=(name:string)=>tools.filter(t=>t.name===name);
+  if(asSelf.test(text)&&!moments)return rest;
+  if(!x||moments){
+    rest.push(...pick('read_visible_moments'));
+    if(!user&&!readOnly)rest.push(...pick('publish_character_moment'));
+  }
+  const forum=tools.find(t=>t.name==='use_x_forum');
+  if(forum&&(!moments||x)){
+    const veto=refusesFeedRefresh.test(text)||onlyReadFeed.test(text)||
+      input.history.some(m=>m.role==='user'&&refusesFeedRefresh.test(speech(m.text)));
+    const refresh=readOnly&&!veto&&!user&&!blocked&&!priorRefusal&&!refused.test(text)&&explicitFeedRefresh.test(text);
+    const explicit=x&&!readOnly&&!veto&&selected.find(t=>t.name===forum.name);
+    rest.push(explicit||forumSubset(forum,readOnly||veto||user,refresh));
+  }
+  return rest;
+}
+
+// Local relevance hints for apps which still use topic routing.
 export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Context,last?:string,changes:readonly string[]=[]){
   const text=input.current.text.trim();
   if(tools.every(t=>t.name.startsWith('test_')))return tools;
   const listening=input.app?.sharedPlayback&&JSON.parse(input.app.sharedPlayback).canSwitch===true;
-  if(!changes.length&&!listening&&/^(?:hi|hello|hey|how are you|how was your day|你好吗|想你了|good (?:morning|night)|thanks?|thank you|你好呀?|嗨|晚安|早安|谢谢你?|哈哈+)[\s!！。,，.～~]*$/i.test(text))return [];
+  const greeting=/^(?:hi|hello|hey|how are you|how was your day|你好吗|想你了|good (?:morning|night)|thanks?|thank you|你好呀?|嗨|晚安|早安|谢谢你?|哈哈+)[\s!！。,，.～~]*$/i.test(text);
+  if(!changes.length&&!listening&&greeting)return [];
   const wanted=new Set(matches(text));
   // A topic switch wins over stale history. "Previous song" is not a reference to the prior app.
   const reference=/之前|刚才|上次|那个|这个|那边|那件事|它呢|还有呢|继续|再看看|再查|再说|\b(?:that|it|again|same|those|there|previous one)\b/i;
@@ -60,8 +219,74 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
     if(input.app?.phonePreview)wanted.add('phone');
   }
   if(listening)wanted.add('music');
-  const selected=tools.filter(t=>wanted.has(domain(t.name)!)||
+  // A role may volunteer a new signed note. This never grants access to existing notes.
+  const selected=tools.filter(t=>t.name==='create_signed_note'||wanted.has(domain(t.name)!)||
     changes.includes('garden')&&t.name==='get_garden_status'||
     changes.includes('calendar')&&t.name==='get_upcoming_events');
-  return selected;
+  // A follow-up about a post must not turn a read into a proposal to publish as the user.
+  const negative=/不要|别发|别回|不用|禁止|取消|do not|don't|never/i.test(text);
+  const asUser=/帮我|替我|代我|以我|用我的|代发|代回|as me|on my behalf|for me/i.test(text);
+  const reply=/评论|回复|留言|reply|comment/i.test(text);
+  const publish=/发|发布|post|publish/i.test(text);
+  const append=appendRequest.test(text);
+  const noNote=!tools.some(t=>t.name==='create_signed_note')||readRequest.test(text)||(append?
+    notePrivacyBoundary(text)||input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)):
+    blocksNewNote(text,input.history));
+  const explicit=topics.notes.test(text)&&
+    /写[到上进入下个一张]|寫[到上進入下個一張]|记[到上下进入]|記[到上下進入]|新建|创建|新增|加[到入上]|留[个一]|存[进入下到]|(?:^|please |you )(?:record|write|make|create|save|jot|leave|add|take a note)\b/i.test(text)&&
+    !/写了|写过|写的|寫了|写完|记过|已经|wrote|already/i.test(text);
+  // Passive app changes may suggest reads, but do not change the user's subject.
+  const conversation=!listening&&!greeting&&!ambiguous&&[...wanted].every(t=>t==='memory'||t==='notes')&&
+    !/^(?:还有呢|继续|再说|那个|它呢|好的?|嗯+|行|ok(?:ay)?|that one|go on|what else)[\s!！。,，.?？～~]*$/iu.test(text)&&
+    /[\p{L}\p{N}]/u.test(text);
+  const create=!append&&!noNote&&(explicit||conversation);
+  return selected.filter(({name})=>{
+    if(name==='invite_star_trail')return false;
+    if(name==='search_shared_music')return false;
+    if(name==='create_signed_note')return create;
+    if(name==='append_shared_note'&&tools.some(t=>t.name==='create_signed_note'))return append&&!noNote;
+    if(name==='read_notes'&&create&&tools.some(t=>t.name==='create_signed_note'))return false;
+    if(name==='manage_shared_garden')return false; // Requires a live target from the couple space.
+    if(name==='tend_shared_plant'&&/不要|不用|别|禁止|取消|不许|无需|do not|don't|never|stop/i.test(text))return false;
+    if(name.startsWith('place_'))return !negative&&!/别|不想|不饿|不用|不买|不点|不要|只看|查看|查询|记录|订单|history|check|show|list|not hungry/i.test(text)&&topics[name==='place_takeout_order'?'meals':'presents'].test(text);
+    if(name==='draft_user_moment')return !negative&&asUser&&publish&&!reply;
+    if(name==='draft_user_reply')return !negative&&asUser&&reply;
+    if(name==='publish_character_moment')return !negative&&!asUser&&publish&&!reply;
+    return true;
+  });
+}
+
+// These checks only narrow granted tools. The owner page binds a single saved position
+// and asks separately for each disclosure or change to an existing note.
+export function allowsSharedReading(input:Context){
+  const text=input.current.text.trim();
+  return !!text&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
+    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&
+      /共读|共讀|阅读|閱讀|书[里中签]|氣泡|气泡|批注|段落|book|chapter|reading|annotat/i.test(m.text));
+}
+export function privateLibraryTools<T extends {name:string}>(available:readonly T[],selected:readonly T[],input:Context,hasNotes:boolean){
+  const text=input.current.text.trim();
+  const result=selected.filter(t=>domain(t.name)!=='reading'&&!['read_notes','append_shared_note'].includes(t.name));
+  // Carrying a physical notebook is not a request to open the Notes app.
+  // Use the original message for all privacy and refusal checks.
+  const statesNote=topics.notes.test(text.replace(/(?:忘(?:了|記|记)?|[带帶拿])[带帶拿]?(?:我的|那[台本])?[笔筆][记記]本(?:[电電][脑腦])?/gu,' '));
+  const priorNote=input.history.slice(-4).reverse().find(m=>m.role==='user'&&matches(m.text).length);
+  const followsNote=!!priorNote&&topics.notes.test(priorNote.text)&&/这条|這條|那条|那條|这一条|这份|那份|原来那|接着写|追加|续写|that one|append/i.test(text);
+  const noteContext=statesNote||followsNote;
+  const readOnly=/只看|只查|仅查看|仅看|只读|只讀|read.only/iu.test(text);
+  const append=noteContext&&/追加|续写|續寫|接着写|补充|加一行|添一行|append|add to/i.test(text)&&!readOnly;
+  const read=noteContext&&!append&&(readRequest.test(text)||/里写了什么|写了啥|有记过|是什么内容|是哪一条|找一下|what.*(?:say|writ)/i.test(text));
+  const add=(name:string)=>{const tool=available.find(t=>t.name===name);if(tool)result.push(tool);};
+  if(read||append){
+    const create=result.findIndex(t=>t.name==='create_signed_note');
+    if(create>=0)result.splice(create,1);
+    if(hasNotes&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
+      !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&(append||topics.notes.test(m.text)))&&
+      !/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i.test(text))add(append?'append_shared_note':'read_notes');
+  }
+  if(input.app?.readingPosition&&allowsSharedReading(input)&&(!noteContext||/共读|阅读|书签|book|chapter/i.test(text))){
+    add('read_shared_reading_position');
+    if(!readOnly&&!/查[询看]|读到哪|读到第|哪一章|进度|which chapter|what page|reading position/iu.test(text))add('leave_reading_bubble');
+  }
+  return result;
 }

@@ -1,3 +1,4 @@
+import {notePrivacyBoundary} from './tool-selection.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {WakeEvents,type EventHost} from '../business/wake-events.ts';
 import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
@@ -15,7 +16,7 @@ import {AgentBudget,AgentGate} from './agent-resources.ts';
 import {classify} from './app-tool-policy.ts';
 import {readRoleCalendar} from './app-tool-executor.ts';
 import type {MemoryService} from '../memory/service.ts';
-import {wakeActivityV1,followUpV1,wakeAgentPromptV1,wakePromptV1} from '../prompts.ts';
+import {systemPrompt,wakeActivityV1,followUpV1,wakeAgentPromptV1,wakePromptV1,wakeNotePromptV1} from '../prompts.ts';
 import {activeSchedule,calendar} from './daily-input.ts';
 
 export type WakeOptions=WakeHost&{
@@ -35,6 +36,8 @@ const decision=z.discriminatedUnion('decision',[
   z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
     .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))})
 ]);
+const noteField=z.string().trim().min(1).refine(s=>!/[<>\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s));
+const noteDecision=z.strictObject({decision:z.literal('note'),title:noteField.max(120),text:noteField.max(400)});
 const plain=(v:unknown)=>typeof v==='string'?v:undefined;
 
 export class CharacterWake{
@@ -68,8 +71,11 @@ export class CharacterWake{
     const host=this.host,now=host.now(),s=readControl(this.db,role),prefs=settings(this.db);
     if(!this.verified||this.stop.signal.aborted||!prefs.enabled||!Number.isSafeInteger(now)||now<s.high||
       !prior&&now<s.cool||!host.zone||!/^[a-z]/i.test(host.zone))return;
-    const epoch=this.budget?.epoch(now,host.zone,role,!!prior);
-    if(epoch===undefined)return;
+    const admission=this.budget?.admission(now,host.zone,role,!!prior,host.managed?.owner===true);
+    if(!admission)return;
+    const {epoch,idleOnly}=admission;
+    // Only an explicitly authorized PRIVATE idle turn can run during quiet hours.
+    if(idleOnly&&!host.managed?.grant(role,'idle'))return;
     const today=calendar(host.zone)(now).schedule;
     const row=this.repo.get('char',role),grant=host.grant(role);
     if(!row||!grant||typeof grant!=='string')return;
@@ -81,8 +87,8 @@ export class CharacterWake{
       s.idle=prior.s.idle;s.habit=prior.s.habit;
     }
     const h=s.habit;
-    const habit=h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
-    const event=habit||prior&&!prior.event?undefined:this.events?.pick(role,now,prior?.event?.token);
+    const habit=!idleOnly&&h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
+    const event=idleOnly||habit||prior&&!prior.event?undefined:this.events?.pick(role,now,prior?.event?.token);
     if(this.events?.blocked(role)||prior?.event&&!event)return;
     const candidate=habit??event??s.idle;
     if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
@@ -98,15 +104,7 @@ export class CharacterWake{
       if(!scope?.send||p.permissions?.[0]!==true||scope.read==='memory.read'&&p.permissions?.[13]!==true)return;
       if(!event&&((habit??s.idle)?.profileRevision!==row.revision||(habit??s.idle)?.policyEpoch!==managed?.epoch))return;
     }
-    const history=[];
-    const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
-      AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
-    for(const r of rows){
-      const m=JSON.parse(String(r.payload));
-      if(m.revoked||!plain(m.text)||m.kind&&!['voiceMessage','text','habitCheckin','proactive'].includes(m.kind))continue;
-      history.push({author:m.author,text:m.text});
-      if(history.length===8)break;
-    }
+    const history=this.history(role);
     if(!habit&&!event&&!history.length)return;
     history.reverse();
     const follow=!habit&&!event?s.idle?.follow:undefined;
@@ -133,8 +131,18 @@ export class CharacterWake{
     if((habit||event)&&Buffer.byteLength(JSON.stringify(data))>16384)history.length=0;
     const content=JSON.stringify(data);
     if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
-    const fingerprint=digest([epoch,role,grant,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
-    return {candidate,event,habit,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
+    // Notes use the existing idle request only. Never take over a reminder, check-in or event.
+    const refused=history.some(m=>m.author==='user'&&(notePrivacyBoundary(m.text)||
+      /不要|别(?:写|记|存|留|保存|记录|放|加|把)|不(?:准|许|用|必|想|要|记录)|无需|禁止|保密|只看|只查|仅查看|只读|do not|don['’]t|never|no notes?|off the record|keep (?:this|it) private|read.only/iu.test(m.text)));
+    const active=host.managed?.owner&&!event&&!habit&&!follow&&!refused&&p.permissions?.[0]===true&&
+      s.idle?.profileRevision===row.revision&&s.idle?.policyEpoch===managed?.epoch&&
+      host.managed.grant(role,'idle')&&this.db.prepare(
+        "SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'"
+      ).get();
+    const noteGrant=active?this.repo.noteGrant(role):undefined;
+    const noteAuthor=noteGrant===undefined?undefined:[p.remark,p.nickname,p.name].map(plain).find(v=>v?.trim())||'Char';
+    const fingerprint=digest([epoch,role,grant,noteGrant,noteAuthor,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
+    return {candidate,event,habit,noteAuthor,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
   }
 
   private async run(role:string){
@@ -207,9 +215,10 @@ export class CharacterWake{
           }
         }
       }
+      const rules=before.noteAuthor?wakeNotePromptV1:wakePromptV1;
       const send=()=>callModel({agentBudget:budget,url:target(snap.base,snap.protocol,snap.model,false),
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
-        messages:[{role:'system',content:(scope?wakePromptV1+' '+wakeAgentPromptV1:wakePromptV1)+(before.characterActivity&&Object.hasOwn(JSON.parse(context),'characterActivity')?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
+        messages:[{role:'system',content:(scope?rules+' '+wakeAgentPromptV1:rules)+(before.characterActivity&&Object.hasOwn(JSON.parse(context),'characterActivity')?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{
@@ -257,8 +266,19 @@ export class CharacterWake{
         const now=this.host.now();
         if(signal.aborted||!valid()||ticket&&!ticket.current()||!this.budget?.observe(now,this.host.zone)||this.select(role,before)?.fingerprint!==fingerprint){finish('discarded');return}
         let result;
-        try{result=decision.parse(JSON.parse(output))}catch{finish('failed');return}
+        try{
+          const raw=JSON.parse(output);
+          result=before.noteAuthor&&raw?.decision==='note'?noteDecision.parse(raw):decision.parse(raw);
+        }catch{finish('failed');return}
         if(result.decision==='skip'){finish('skip');return}
+        if(result.decision==='note'){
+          if(!before.noteAuthor||!ticket?.current()||!this.db.prepare(
+            "SELECT 1 FROM managed_calls WHERE token=? AND role=? AND task='idle' AND state='settled'"
+          ).get(token,role)){finish('discarded');return}
+          budget?.batch([{name:'create_signed_note',arguments:{},callId:id}]);
+          this.saveNote(role,token,id,before.noteAuthor,result,now);
+          return finish('saved');
+        }
         if(scope){
           if(!scope.send||!ticket?.current()||!this.db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND role=? AND state='settled'").get(token,role)){
             finish('discarded');return;
@@ -278,6 +298,26 @@ export class CharacterWake{
     }
   }
 
+  private saveNote(role:string,token:string,id:string,author:string,note:z.infer<typeof noteDecision>,now:number){
+    const existing=this.db.prepare('SELECT id FROM notes WHERE deleted=0 ORDER BY ordinal,id').all().map(r=>String(r.id));
+    const add=(key:string,value:Record<string,unknown>)=>this.repo.apps.apply(key,
+      {action:'edit',kind:'note',id:key,revision:0,value:{id:key,...value}},'wake');
+    // Preserve the original single-note archive when creating the first collection.
+    if(!existing.length&&!this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='notes-present'").get()){
+      const row=this.db.prepare("SELECT payload FROM app_records WHERE domain='remaining-app' AND id='note' AND deleted=0").get();
+      const body=row&&plain(JSON.parse(String(row.payload)));
+      if(body?.trim()){
+        const key=randomUUID();
+        add(key,{body});
+        existing.push(key);
+      }
+    }
+    add(id,{title:note.title,body:note.text,authorName:author,authorRole:role,updatedAt:now,sourceTurn:id,source:'idle'});
+    this.repo.apps.orderNotes([id,...existing]);
+    this.db.prepare("UPDATE wake_runs SET snapshot=json_set(snapshot,'$.action','note') WHERE role=? AND token=?")
+      .run(role,token);
+  }
+
   private expire(role:string){
     const now=this.host.now(),s=readControl(this.db,role);
     if(!Number.isSafeInteger(now)||now<s.high||!s.habit&&!s.idle||now===s.high)return;
@@ -288,6 +328,97 @@ export class CharacterWake{
       if(current.idle&&now>=current.idle.until)delete current.idle;
       current.high=now;
       saveControl(this.db,role,current);
+    });
+  }
+
+  private history(role:string){
+    const history=[];
+    const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
+      AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
+    for(const r of rows){
+      const m=JSON.parse(String(r.payload));
+      if(m.revoked||!plain(m.text)||m.kind&&!['voiceMessage','text','habitCheckin','proactive'].includes(m.kind))continue;
+      history.push({author:m.author,text:m.text});
+      if(history.length===8)break;
+    }
+    return history;
+  }
+
+  private async board(){
+    const {host,db,repo}=this,gate=host.managed;
+    if(!gate?.owner||this.stop.signal.aborted||!settings(db).enabled)return;
+    const date=calendar(host.zone),day=date(host.now()).schedule,token='desktop-note-'+day;
+    const record=(domain:string,id:string)=>{
+      const row=db.prepare("SELECT payload FROM app_records WHERE domain=? AND id=? AND deleted=0").get(domain,id);
+      return row&&JSON.parse(String(row.payload));
+    };
+    const selected=()=>{
+      const plan=record('desktop-note-plan','plan');
+      return plain(plan?.day===day?plan.roleId:record('social-settings','selection')?.coupleDesktopRoleId)||host.desktop();
+    };
+    const role=selected();
+    if(!role)return;
+    const grant=gate.grant(role,'idle');
+    if(!grant)return;
+    const exists=()=>db.prepare("SELECT 1 FROM managed_calls WHERE token=?").get(token);
+    let claimed=false;
+    const read=()=>{
+      if(this.stop.signal.aborted||!settings(db).enabled||selected()!==role||gate.grant(role,'idle')!==grant||
+        date(host.now()).schedule!==day)return;
+      if(db.prepare("SELECT payload FROM desktop_notes WHERE deleted=0").all().some(row=>{
+        const created=JSON.parse(String(row.payload)).createdAt;
+        return Number.isSafeInteger(created)&&date(created).schedule===day;
+      }))return;
+      const plan=record('desktop-note-plan','plan');
+      const row=repo.get('char',role);
+      if(!row)return;
+      const profile=JSON.parse(row.payload);
+      // A blank same-day plan is a pending or uncertain foreground request. Never retry it.
+      if(claimed&&(plan?.day!==day||plan.roleId!==role||plan.text||plan.attempt!==token))return;
+      if(plan?.day===day&&!claimed){
+        if(plan.roleId!==role||typeof plan.text!=='string'||!plan.text.trim()||!Number.isInteger(plan.minute)||plan.minute<0||plan.minute>1439)return;
+        const [h,m]=new Intl.DateTimeFormat('en-GB',{timeZone:host.zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(host.now())).split(':').map(Number);
+        if(h!*60+m!<plan.minute)return;
+        return {profile,draft:plan.text};
+      }
+      const history=this.history(role).reverse();
+      const content=JSON.stringify({day,...wakeContext(db,role,profile,settings(db).language,history),history});
+      if(Buffer.byteLength(content)>16384)return;
+      return {profile,content};
+    };
+    const initial=read();
+    if(!initial)return;
+    const fingerprint=digest(initial);
+    const valid=()=>{repo.assertActive();const value=read();return value&&digest(value)===fingerprint};
+    let text=initial.draft;
+    if(!text){
+      if(exists()||!initial.content)return;
+      const snap=this.models.snapshot(),p=snap.parameters,cap=Math.min(512,p.tokens??256);
+      const ticket=gate.ticket(role,'idle',token,snap,cap);
+      ticket.preflight();
+      const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
+      text=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,
+        key:snap.key,protocol:snap.protocol,signal,stream:false,strictSingle:true,transport:ticket.wrap(this.transport),
+        messages:[{role:'system',content:systemPrompt('desktop-note',{})},{role:'user',content:initial.content}],
+        nativeParameters:{top_k:p.topK,stop:p.stop},
+        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:cap},
+        onHeaders(){},onProgress(){},onDispatch:bytes=>repo.transaction(()=>{
+          if(signal.aborted||exists()||!valid())throw Error('Stale board input');
+          ticket.reserve(bytes);
+          const revision=db.prepare("SELECT revision FROM app_records WHERE domain='desktop-note-plan' AND id='plan'").get()?.revision;
+          repo.life.mutate(randomUUID(),[{domain:'desktop-note-plan',id:'plan',role,expectedRevision:Number(revision??0),
+            action:'save',payload:{day,roleId:role,attempt:token}}]);
+          claimed=true;
+        })}),signal);
+      if(signal.aborted||!ticket.current()||!db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND role=? AND state='settled'").get(token,role))return;
+    }
+    const checked=decision.safeParse({decision:'send',text});
+    if(!checked.success||checked.data.decision!=='send')return;
+    const note=checked.data.text.slice(0,120);
+    repo.transaction(()=>{
+      if(!valid())return;
+      repo.life.mutate(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role,expectedRevision:0,action:'save',
+        payload:{roleId:role,author:initial.profile.name||'Char',text:note,createdAt:host.now()}}]);
     });
   }
 
@@ -316,6 +447,7 @@ export class CharacterWake{
         if(this.events?.blocked(String(row.role)))continue;
         try{this.expire(String(row.role));await this.run(String(row.role))}catch{this.repo.assertActive()}
       }
+      await this.board();
     }).finally(()=>{this.running=undefined});
     return this.running;
   }
