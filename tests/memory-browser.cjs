@@ -57,13 +57,13 @@ test('F1 preview uses role-scoped session data and links back to original messag
   await action('test');
   await visible('连接测试成功');
   await back();
-  await back();
+  await action('organizer');
   await action('run');
   assert.equal(await page.locator('[data-mem=run]').isDisabled(),true);
   await visible('整理完成');
-  await action('journal');
   await action('recalled');
   await visible('164');
+  await back();
   await back();
   await back();
   await action('library');
@@ -88,7 +88,7 @@ test('F1 preview uses role-scoped session data and links back to original messag
   await action('delete');
   await visible('暂无匹配内容');
   await back();
-  await action('history');
+  await action('library');
   assert.equal(await page.locator('[data-mem="mode:1"]').count(),0);
   await back();
   await action('saved');

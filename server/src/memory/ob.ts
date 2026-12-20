@@ -179,14 +179,43 @@ export class OBAdapter {
     const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
     return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
   }
-  update(bucket_id:string,fields:{content?:string;title?:string;importance?:number;domain?:string;dont_surface?:number;pinned?:number;tags?:string}){
-    return this.call('trace',{bucket_id,...fields});
+  update(bucket_id:string,fields:{content?:string;title?:string;importance?:number;domain?:string;dont_surface?:number;pinned?:number;tags?:string},beforeDispatch?:()=>void){
+    return this.call('trace',{bucket_id,...fields},beforeDispatch);
   }
   archive(bucket_id:string){return this.call('trace',{bucket_id,delete:true})}
   restore(bucket_id:string){return this.call('trace',{bucket_id,restore:true})}
-  anchor(bucket_id:string,value:boolean){return this.call(value?'anchor':'release',{bucket_id})}
+  anchor(bucket_id:string,value:boolean,beforeDispatch?:()=>void){
+    return this.call(value?'anchor':'release',{bucket_id},beforeDispatch);
+  }
   letterWrite(content:string,title:string){return this.call('letter_write',{author:'user',content,title})}
   letterRead(query:string){return this.call('letter_read',{query})}
+  // Native dashboard operations use the same per-role working directory and writer lease.
+  // Keep letter bodies and search terms off the command line and out of diagnostics.
+  async native(input:object):Promise<unknown>{
+    if(this.closing||this.stopping)throw Error('OB unavailable');
+    const script=fileURLToPath(new URL('../../src/memory/native.py',import.meta.url));
+    return new Promise((resolveResult,reject)=>{
+      const child=spawn(this.config.python,['-B',script,resolve(this.config.server)],{
+        cwd:this.base,env:this.env,windowsHide:true,timeout:20000,killSignal:'SIGKILL'
+      });
+      let data='',overflow=false;
+      child.stdout.setEncoding('utf8').on('data',part=>{
+        if(overflow)return;
+        data+=part;
+        if(data.length>8*1024*1024){overflow=true;child.kill('SIGKILL')}
+      });
+      child.stderr.resume();
+      child.stdin.on('error',()=>{/* A closed pipe is handled on process close. */});
+      child.on('error',()=>{/* Wait for close before releasing the queue. */});
+      child.once('close',code=>{
+        if(!overflow&&code===0){
+          try{return resolveResult(JSON.parse(data))}catch{/* Reject invalid or incomplete output. */}
+        }
+        reject(new Error(code===2?'OB operation rejected':'OB unavailable'));
+      });
+      child.stdin.end(JSON.stringify(input));
+    });
+  }
   async get(id:string){return (await this.list()).find(item=>item.id===id)}
   async list(beforeDispatch?:()=>void):Promise<Bucket[]>{
     await this.health();

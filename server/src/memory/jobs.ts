@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
@@ -12,7 +13,8 @@ import {CharacterMemoryManager,hash,type RuntimeConfig,type Bucket,type OBAdapte
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
   budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean()});
-const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:false,budget:1200,review:true,retry:false};
+// Only new characters get this policy. Existing write and review decisions are preserved.
+const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:true,budget:1200,review:false,retry:false};
 export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;
 const candidates=z.array(z.strictObject({title:z.string().trim().min(1).max(20),content:z.string().min(1).max(4000),
   domain:z.enum(domains),importance:z.int().min(1).max(10),sources:z.array(z.string()).min(1).max(40)})).max(6);
@@ -20,6 +22,7 @@ type Source={id:string;revision:number;text:string;author:string};
 type Candidate=z.infer<typeof candidates>[number];
 
 const inputLimit=20000;
+const fingerprintOf=(content:string)=>hash(content.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 const serialize=(messages:Source[])=>JSON.stringify({messages});
 const fits=(messages:Source[])=>Buffer.byteLength(serialize(messages),'utf8')<=inputLimit;
 class ReviewRequired extends Error {}
@@ -191,17 +194,121 @@ export class MemoryWriter{
       return batch.length?record(batch,'pending'):undefined;
     });
   }
+  // The foreground model already extracted this candidate. Never enqueue a second
+  // model call or hand an interrupted foreground operation to the scheduler.
+  async rememberFromChat(role:string,turn:string,message:string,
+    item:{title:string;content:string;domain:typeof domains[number]},check:()=>void,previous?:Bucket
+  ):Promise<{status:'saved'|'updated'|'unchanged'|'unavailable';id?:string}>{
+    const denied={status:'unavailable'} as const;
+    try{
+      const source=this.source(role,message);
+      if(!source||source.author!=='user'||!turn)return denied;
+      const {domain}=item,title=item.title.normalize().trim().replace(/\s+/g,' '),content=item.content.trim();
+      if(!title||title.length>20||!content||content.length>4000||!domains.includes(domain))return denied;
+      const prior=previous&&structuredClone(previous);
+      const job='chat-'+hash(JSON.stringify([role,turn]));
+      const guard=()=>{
+        check();
+        const {read,auto,value}=this.permissions(role);
+        const now=this.source(role,message);
+        if(!auto||!value.write||value.review||(prior&&!read)||!isDeepStrictEqual(source,now)||
+          !this.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=?').get(role,message,turn))
+          throw Error('Memory write no longer authorized');
+      };
+      guard();
+      const fingerprint=fingerprintOf(content);
+      const request=hash(JSON.stringify([job,message,source.revision,title,content,domain,prior&&this.digest(role,prior),
+        prior?.pinned,prior?.anchor,prior?.importance,prior?.created]));
+      return await this.manager.run(role,job,async ob=>{
+        guard();
+        const rows=await ob.list();
+        guard();
+        const visible=(row:Bucket)=>!row.hidden&&!row.archived&&row.domain.length===1&&row.domain[0]===domain;
+        const native=(row:Bucket)=>visible(row)&&this.clearance(role,row)==='native'&&
+          !!this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?').get(role,row.id);
+        const matches=(row:Bucket)=>visible(row)&&row.title===title&&row.content===content;
+        // A turn owns one durable intent, independent of the provider attempt id.
+        // A lost response can be reconciled by read-back, never by blind replay.
+        const intent=this.db.prepare('SELECT nonce FROM memory_intents WHERE role_id=? AND fingerprint=?').get(role,job);
+        const [signature,nonce]=String(intent?.nonce??'').split(':');
+        if(intent&&signature!==request)return denied;
+        const receipt=this.db.prepare('SELECT bucket FROM memory_write_records WHERE role_id=? AND job=?').get(role,job);
+        if(receipt){
+          const saved=rows.find(row=>row.id===receipt.bucket);
+          return saved&&native(saved)&&matches(saved)?{status:'unchanged' as const,id:saved.id}:denied;
+        }
+        const tag=nonce||'n'+hash(randomUUID()).slice(0,16);
+        const reserve=()=>{
+          guard();
+          this.repo.transaction(()=>{
+            // Claim the message before OB dispatch so the background extractor cannot
+            // pick it up while the write or its receipt is still outstanding.
+            if(this.db.prepare(`SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
+              WHERE s.role_id=? AND s.message=? AND s.revision=? AND j.state!='cancelled'`).get(role,message,source.revision))
+              throw Error('Memory source already claimed');
+            this.db.prepare('INSERT INTO memory_intents VALUES(?,?,?)').run(role,job,request+':'+tag);
+            this.db.prepare("INSERT INTO memory_jobs(role_id,id,mode,state,created,attempts) VALUES(?,?,'auto','dispatched',?,1)").run(role,job,Date.now());
+            this.db.prepare('INSERT INTO memory_source_map VALUES(?,?,?,?)').run(role,job,message,source.revision);
+          });
+        };
+        const duplicates=rows.filter(row=>fingerprintOf(row.content)===fingerprint);
+        let result:Bucket|undefined,status:'saved'|'updated'|'unchanged'='unchanged';
+        if(prior){
+          if(!native(prior)||duplicates.some(row=>row.id!==prior.id))return denied;
+          const current=rows.find(row=>row.id===prior.id);
+          const expected={...prior,title,content};
+          if(!current)return denied;
+          if(intent){
+            if(!isDeepStrictEqual(current,expected))return denied;
+            result=current;
+          }else{
+            if(!isDeepStrictEqual(current,prior))return denied;
+            if(matches(current)){reserve();result=current}
+            else{
+              await ob.update(current.id,{title,content},reserve);
+              result=await ob.get(current.id);
+              if(!isDeepStrictEqual(result,expected))return denied;
+              status='updated';
+            }
+          }
+        }else if(duplicates.length&&!intent){
+          if(duplicates.length!==1||!native(duplicates[0])||!matches(duplicates[0]))return denied;
+          reserve();
+          result=duplicates[0];
+        }else{
+          if(!intent)await ob.hold(content,title,domain,6,tag,reserve);
+          const observed=intent?rows:await ob.list();
+          const tagged=observed.filter(row=>row.tags.includes(tag));
+          if(tagged.length!==1||!matches(tagged[0])||
+             this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,tagged[0].id))return denied;
+          result=tagged[0];
+          status='saved';
+        }
+        if(!result)return denied;
+        guard();
+        const bucket=result;
+        this.repo.transaction(()=>{
+          if(!this.db.prepare("UPDATE memory_jobs SET state='done' WHERE role_id=? AND id=? AND state='dispatched'").run(role,job).changes)
+            throw Error('Memory write not pending');
+          this.db.prepare('INSERT INTO memory_write_records VALUES(?,?,?,?,?)').run(role,job,fingerprint,bucket.id,JSON.stringify([message]));
+          this.recordDecision(role,bucket,'native');
+        });
+        return {status,id:bucket.id};
+      });
+    }catch{return denied}
+  }
   private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void){
-    const fingerprint=hash(item.content.normalize().toLowerCase().replace(/\s+/g,' ').trim());
+    const fingerprint=fingerprintOf(item.content);
     // A durable random intent permits recovery after hold, never adoption by text alone.
     const tag=this.repo.transaction(()=>{
       this.db.prepare('INSERT OR IGNORE INTO memory_intents VALUES(?,?,?)').run(role,fingerprint,'n'+hash(randomUUID()).slice(0,16));
       return String(this.db.prepare('SELECT nonce FROM memory_intents WHERE role_id=? AND fingerprint=?').get(role,fingerprint)?.nonce);
     });
     if(this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?').get(role,job,fingerprint))return;
-    const find=async()=>(await ob.list()).find(row=>!row.archived&&!row.hidden&&
-      (this.clearance(role,row)==='native'||(row.tags.includes(tag)&&!this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))&&
-      hash(row.content.normalize().toLowerCase().replace(/\s+/g,' ').trim())===fingerprint);
+    // Reusing an approved hidden bucket preserves the user's choice across repeated saves.
+    const find=async()=>(await ob.list()).find(row=>!row.archived&&
+      (this.clearance(role,row)==='native'||(!row.hidden&&row.tags.includes(tag)&&!this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))&&
+      fingerprintOf(row.content)===fingerprint);
     let bucket=await find();
     if(!bucket){
       check();
@@ -271,7 +378,9 @@ export class MemoryWriter{
         const checkWrite=(dispatch=false)=>{
           check();
           const policy=this.permissions(role).value;
-          if(row.mode==='auto'&&!approved&&(!policy.write||policy.review||items.some(i=>i.domain==='inference')))
+          // The domain remains attached to the stored item. Recall excludes inferences
+          // from both private chat and wake requests regardless of the write policy.
+          if(row.mode==='auto'&&!approved&&(!policy.write||policy.review))
             throw new ReviewRequired();
           if(dispatch&&row.mode==='manual'){
             state('dispatched');
