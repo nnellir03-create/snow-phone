@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {fail,parse,type textInput} from '../contracts.ts';
@@ -7,13 +8,18 @@ import {abortable} from '../upstream.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
-import type {Bucket} from './ob.ts';
+import {openMemoryTools} from './role-tools.ts';
+import type {Bucket,OBAdapter} from './ob.ts';
 
 const key=z.string().min(1).max(256);
 const reference=z.strictObject({binding:z.uuid(),channel:z.uuid()});
 export const memoryTurn=reference.extend({message:key});
 const item=z.strictObject({id:key,title:z.string().trim().min(1).max(200),text:z.string().min(1).max(16000),
   date:z.string().regex(/^(?:\d{4}-\d\d-\d\d)?$/),category:z.int().min(1).max(8)});
+const unit=z.number().min(0).max(1);
+const lockType=z.enum(['none','timed','permanent']);
+const lock={lockType,unlockDate:z.iso.datetime({offset:true}).optional()};
+const validLock=(value:{lockType:string;unlockDate?:string})=>(value.lockType==='timed')===(value.unlockDate!==undefined);
 const operation=z.discriminatedUnion('action',[
   z.strictObject({action:z.enum(['view','run','backup','archiveRole'])}),
   z.strictObject({action:z.enum(['approve','retry','reject']),job:z.uuid()}),
@@ -21,21 +27,58 @@ const operation=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('turn'),message:key}),
   z.strictObject({action:z.literal('save'),message:key}),
   z.strictObject({action:z.literal('edit'),item}),
-  z.strictObject({action:z.enum(['pin','anchor','archive']),id:key,value:z.boolean()}),
+  z.strictObject({action:z.enum(['pin','anchor','archive','forget']),id:key,value:z.boolean()}),
   z.strictObject({action:z.literal('search'),query:key}),
+  z.strictObject({action:z.literal('network')}),
+  z.strictObject({action:z.literal('breath'),query:key,valence:unit.optional(),arousal:unit.optional()}),
+  z.strictObject({action:z.literal('inbox')}),
+  z.strictObject({action:z.literal('sendLetter'),title:z.string().min(1).max(120),text:z.string().min(1).max(10000),
+    writer:z.string().max(80),...lock}).refine(validLock),
+  z.strictObject({action:z.literal('letterLock'),id:key,...lock}).refine(validLock),
   z.strictObject({action:z.literal('letters'),query:z.string().max(256)}),
   z.strictObject({action:z.literal('letter'),title:key,text:z.string().min(1).max(10000)})
 ]);
+const mailbox=z.object({letters:z.array(z.object({
+  id:key,author:z.string(),user_name:z.string(),writer_name:z.string(),date:z.string(),created:z.string(),
+  lock_type:lockType,unlock_date:z.string().nullable(),locked:z.boolean(),lock_owner:z.boolean(),
+  title:z.string().optional(),content:z.string().optional()
+}).refine(l=>!l.locked||l.title===undefined&&l.content===undefined))});
+const written=z.object({ok:z.literal(true),id:key});
+const conceptGraph=z.object({mode:z.literal('concept'),
+  nodes:z.array(z.object({id:z.string(),label:z.string(),kind:z.enum(['wiki','tag','mixed']),
+    freq:z.int(),buckets:z.array(key),anchor:z.boolean()})),
+  edges:z.array(z.object({source:z.string(),target:z.string(),weight:z.number(),kind:z.literal('cooccur')}))});
+const simulation=z.object({threshold:z.number(),total_candidates:z.int(),passed_count:z.int(),
+  results:z.array(z.object({id:key,normalized:z.number(),passed_threshold:z.boolean(),
+    scores:z.object({topic:z.number(),emotion:z.number(),time:z.number(),importance:z.number()})}))});
+async function native<T>(ob:OBAdapter,input:object,schema:z.ZodType<T>,write=false){
+  try{
+    return schema.parse(await ob.native(input));
+  }catch(error){
+    if(write&&error instanceof Error&&error.message==='OB operation rejected')return fail(409,'memory_letter_lock');
+    return write?fail(409,'memory_change_unconfirmed'):fail(503,'memory_native_unavailable');
+  }
+}
 const category=(domain:string)=>domain==='person'?4:domains.findIndex(d=>d===domain)+1;
 const format=(row:Bucket)=>({id:row.id,title:row.title,text:row.content,category:category(row.domain[0]),
   date:row.tags.find(tag=>tag.startsWith('date:'))?.slice(5)??row.created.slice(0,10),
-  anchor:row.anchor,pin:row.pinned,archived:row.archived});
+  anchor:row.anchor,pin:row.pinned,archived:row.archived,hidden:row.hidden});
 type Ref=z.infer<typeof reference>;
 type Session={role:string;binding:string;expires:number;order:number};
 
 export class MemoryService{
   private sessions=new Map<string,Session>();
+  private visibility=new Map<string,number>();
   constructor(readonly writer:MemoryWriter){}
+  openTools(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string){
+    return openMemoryTools(this,owner,ref,turn,attempt);
+  }
+  revision(role:string){return this.visibility.get(role)??0}
+  invalidate(role:string){
+    const revision=this.revision(role)+1;
+    this.visibility.set(role,revision);
+    return revision;
+  }
   bind(owner:string,channel:string,role:string,expires:number,order:number){
     const w=this.writer;
     w.initialize();
@@ -100,7 +143,7 @@ export class MemoryService{
   private async lookup(role:string,attempt:string,text:string,signal:AbortSignal,allowed?:()=>boolean){
     const w=this.writer;
     const permission=w.permissions(role);
-    let rows:Bucket[]=[],originals:Bucket[]=[];
+    let rows:Bucket[]=[],originals:Bucket[]=[],version=this.visibility.get(role);
     if(permission.read){
       let timer:NodeJS.Timeout|undefined,expired=false;
       try{
@@ -109,6 +152,7 @@ export class MemoryService{
             if(allowed&&(expired||signal.aborted||!allowed()))throw Error('Inactive wake');
           };
           check();
+          version=this.visibility.get(role);
           const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined);
           check();
           originals=results;
@@ -117,7 +161,7 @@ export class MemoryService{
       }catch{rows=[]}finally{clearTimeout(timer)}
     }
     signal.throwIfAborted();
-    return {rows,originals};
+    return {rows,originals,current:()=>version===this.visibility.get(role)};
   }
   // Server-only. The scheduler binds the trigger, never a model-selected role or query.
   async wakeRecall(role:string,id:string,context:string,signal:AbortSignal,active:()=>boolean){
@@ -137,20 +181,21 @@ export class MemoryService{
       if(!permitted())return fail(409,'memory_stale');
       return;
     }
-    const {rows,originals}=await this.lookup(role,randomUUID(),source.text,signal,permitted);
+    const {rows,originals,current}=await this.lookup(role,randomUUID(),source.text,signal,permitted);
     if(!permitted())return fail(409,'memory_stale');
     const {value}=w.permissions(role);
     const built={messages:[{role:'user' as const,content:context}],
       tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(context)}};
     const {selected}=new ContextBuilder().addCharacterMemories(built,rows,Math.min(512,value.budget),Math.min(2,value.count),memoryPromptsV1.recall);
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
-    const valid=()=>w.permissions(role).read&&w.source(role,id)?.revision===source.revision&&
+    const valid=()=>current()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision&&
       this.confirmed(role,evidence,true).length===selected.length;
     if(!valid())return fail(409,'memory_stale');
     return {valid,value:built.messages.slice(0,-1).map(m=>m.content)};
   }
   async recall(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string,text:string,
-    context:Parameters<ContextBuilder['addCharacterMemories']>[0],signal:AbortSignal){
+    context:Parameters<ContextBuilder['addCharacterMemories']>[0],signal:AbortSignal,
+    track?:(rows:Bucket[],tokens:number,refs:ReadonlyMap<string,string>)=>void){
     const w=this.writer;
     const role=this.current(owner,ref);
     const source=w.source(role,ref.message);
@@ -158,34 +203,78 @@ export class MemoryService{
       w.db.prepare(`SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?
         AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
-    const {rows,originals}=await this.lookup(role,attempt,text,signal);
-    if(!valid())return fail(409,'memory_stale');
-    const {read,value}=w.permissions(role);
-    const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?rows:[],value.budget,value.count,memoryPromptsV1.recall);
+    const {rows,originals,current}=await this.lookup(role,attempt,text,signal);
+    if(!current()||!valid())return fail(409,'memory_stale');
+    const {read,auto,value}=w.permissions(role);
+    const candidates=track&&auto&&value.retrieve&&value.write&&!value.review
+      ?rows.map(row=>({...row,ref:randomUUID()})):rows;
+    const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?candidates:[],value.budget,value.count,memoryPromptsV1.recall);
+    const injected=this.formatted(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
-      .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(selected.map(row=>format(rows.find(r=>r.id===row.id)!))),tokens));
+      .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(injected),tokens));
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
+    // A turn with native tools tracks both automatic and explicit reads. Its own
+    // verified update can retire an old version without clearing unrelated checks.
+    if(track)track(evidence,tokens,new Map(selected.flatMap(row=>row.ref?[[row.id,row.ref] as const]:[])));
     return ()=>{
-      if(!valid()||!w.permissions(role).read||this.confirmed(role,evidence,true).length!==selected.length)
+      if(!current()||!valid()||!w.permissions(role).read||this.confirmed(role,evidence,true).length!==selected.length)
         return fail(403,'memory_stale');
     };
   }
-  private confirmed(role:string,rows:Bucket[],forModel=false){
+  modelRows(role:string,originals:Bucket[]){
+    return this.confirmed(role,originals,true,true)
+      .filter(row=>!row.domain.some(d=>['fiction','inference'].includes(this.writer.domainAlias(d))));
+  }
+  recordToolRead(role:string,turn:string,attempt:string,rows:Bucket[],tokens:number){
+    const w=this.writer;
+    w.repo.transaction(()=>{
+      const log=w.db.prepare('SELECT injected FROM memory_recall_logs WHERE role_id=? AND turn=? AND attempt=?').get(role,turn,attempt);
+      if(!log)return;
+      const prior=JSON.parse(String(log.injected)) as {id:string}[];
+      const combined=new Map([...prior,...this.formatted(role,rows)].map(item=>[item.id,item]));
+      w.db.prepare('UPDATE memory_recall_logs SET injected=?, tokens=tokens+? WHERE role_id=? AND turn=? AND attempt=?')
+        .run(JSON.stringify([...combined.values()]),tokens,role,turn,attempt);
+    });
+  }
+  async conceptNetwork(ob:OBAdapter,ids:string[]){
+    const allowed=new Set(ids);
+    const graph=await native(ob,{action:'network',ids},conceptGraph);
+    if(graph.nodes.some(node=>node.buckets.some(id=>!allowed.has(id))))return fail(503,'memory_native_unavailable');
+    return graph;
+  }
+  async breathScores(ob:OBAdapter,ids:string[],args:{query:string;valence?:number;arousal?:number}){
+    const allowed=new Set(ids);
+    const result=await native(ob,{action:'breath',ids,query:args.query,valence:args.valence,arousal:args.arousal},simulation);
+    if(result.results.some(row=>!allowed.has(row.id)))return fail(503,'memory_native_unavailable');
+    return result;
+  }
+  private confirmed(role:string,rows:Bucket[],forModel=false,original=false){
     // A crash after hold can leave an OB bucket without its SQLite receipt.
     const receipt=this.writer.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
     return rows.filter(row=>{
+      if(forModel&&(row.hidden||row.archived))return false;
       const decision=this.writer.clearance(role,row);
       if(decision==='local')return (!forModel||this.writer.reviewed(role,row.id))&&row.domain.length===1&&category(this.writer.domainAlias(row.domain[0]))>0;
       return decision==='native'&&!!receipt.get(role,row.id);
-    }).map(row=>({...row,domain:row.domain.map(d=>this.writer.domainAlias(d))}));
+    }).map(row=>original?row:{...row,domain:row.domain.map(d=>this.writer.domainAlias(d))});
+  }
+  private formatted(role:string,rows:Bucket[]){
+    // Use the same task time as the activity log, never an inferred or client date.
+    const latest=this.writer.db.prepare(`SELECT MAX(j.created) AS time FROM memory_write_records r
+      JOIN memory_jobs j ON j.role_id=r.role_id AND j.id=r.job
+      WHERE r.role_id=? AND r.bucket=? AND j.mode='auto' AND j.state='done'`);
+    return rows.map(row=>{
+      const time=latest.get(role,row.id)?.time;
+      return {...format(row),...(typeof time==='number'?{autoOrganizedAt:time}:{})};
+    });
   }
   private snapshot(role:string,rows:Bucket[]){
     const w=this.writer;
     const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_write_records r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
-    const items=rows.map(row=>{
+    const items=this.formatted(role,rows).map(row=>{
       const ids=sources.filter(s=>s.bucket===row.id).map(s=>s.id);
-      return {...format(row),localOnly:!w.reviewed(role,row.id)&&w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)?.decision==='local',sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
+      return {...row,localOnly:!w.reviewed(role,row.id)&&w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)?.decision==='local',sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
     const recalls=w.db.prepare('SELECT * FROM memory_recall_logs WHERE role_id=? ORDER BY created DESC LIMIT 100').all(role);
     const jobs=w.db.prepare(`SELECT j.*, (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n
@@ -222,7 +311,10 @@ export class MemoryService{
         AND m.deleted=0 AND m.replaced_by_attempt IS NULL`).get(role,op.message);
       return {recorded:!!log,items:log?JSON.parse(String(log.injected)).slice(0,3):[]};
     }
-    if(op.action==='settings')w.repo.transaction(()=>w.db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?').run(JSON.stringify(op.value),role));
+    if(op.action==='settings'&&!isDeepStrictEqual(w.permissions(role).value,op.value)){
+      w.repo.transaction(()=>w.db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?').run(JSON.stringify(op.value),role));
+      this.invalidate(role);
+    }
     if(op.action==='run'||op.action==='save'){
       if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
       if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
@@ -246,9 +338,38 @@ export class MemoryService{
       check();
       if(op.action==='backup'||op.action==='archiveRole')await ob.backup();
       if(op.action==='search'&&!w.permissions(role).value.retrieve)return fail(403,'memory_search_disabled');
-      if(op.action==='search')return {items:this.confirmed(role,await ob.search(op.query)).map(format)};
-      if(op.action==='letters')return {letters:await ob.letterRead(op.query)};
-      if(op.action==='letter')await ob.letterWrite(op.text,op.title);
+      if(op.action==='search')return {items:this.formatted(role,this.confirmed(role,await ob.search(op.query)))};
+      if(op.action==='network'||op.action==='breath'){
+        const permitted=()=>{
+          check();
+          if(!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
+        };
+        permitted();
+        const rows=this.confirmed(role,await ob.list(),true);
+        const ids=rows.map(row=>row.id);
+        permitted();
+        const result=op.action==='network'?await this.conceptNetwork(ob,ids):await this.breathScores(ob,ids,op);
+        permitted();
+        return result;
+      }
+      // Legacy browser requests also act as the human, never as the MCP reader.
+      if(op.action==='inbox'||op.action==='letters'){
+        const inbox=await native(ob,{action:'letters'},mailbox);
+        if(op.action==='inbox')return inbox;
+        const query=op.query.trim().toLowerCase();
+        const letters=inbox.letters.filter(row=>!row.locked)
+          .map(row=>[row.title,row.author,row.date,row.content].filter(Boolean).join('\n'))
+          .filter(text=>text.toLowerCase().includes(query)).slice(0,10).join('\n\n');
+        return {letters};
+      }
+      if(op.action==='sendLetter')return native(ob,{...op,action:'letter'},written,true);
+      if(op.action==='letterLock'){
+        this.invalidate(role);
+        const receipt=await native(ob,op,written,true);
+        if(receipt.id!==op.id)return fail(409,'memory_change_unconfirmed');
+        return receipt;
+      }
+      if(op.action==='letter')await native(ob,{action:'letter',title:op.title,text:op.text,writer:'',lockType:'none'},written,true);
       let edited:Bucket|undefined;
       if('id' in op||op.action==='edit'){
         const id=op.action==='edit'?op.item.id:op.id;
@@ -257,12 +378,24 @@ export class MemoryService{
         if(w.clearance(role,bucket)==='local'&&!w.reviewed(role,id))return fail(403,'memory_local_only');
         check();
         if(op.action==='archive'&&bucket.archived!==op.value){
+          this.invalidate(role);
           if(op.value)await ob.archive(id);else await ob.restore(id);
         }
         if(op.action==='anchor'&&bucket.pinned&&op.value||op.action==='pin'&&bucket.anchor&&op.value)return fail(409,'memory_flag_conflict');
-        if(op.action==='anchor')await ob.anchor(id,op.value);
+        if(op.action==='anchor'){
+          if(op.value&&!bucket.anchor&&(await ob.list()).filter(row=>!row.archived&&row.anchor).length>=24)
+            return fail(409,'memory_anchor_limit');
+          check();
+          await ob.anchor(id,op.value);
+        }
+        if(op.action==='forget'&&bucket.hidden!==op.value){
+          // Continuations and wake replies may still hold snapshots of the old contents.
+          this.invalidate(role);
+          await ob.update(id,{dont_surface:+op.value},check);
+        }
         if(op.action==='pin')await ob.update(id,{pinned:+op.value,importance:op.value?10:6});
         if(op.action==='edit'){
+          this.invalidate(role);
           edited=bucket;
           const tags=bucket.tags.filter(tag=>!tag.startsWith('date:'));
           if(op.item.date)tags.push('date:'+op.item.date);
@@ -286,7 +419,7 @@ export class MemoryService{
       }
       if('id' in op){
         const row=rows.find(r=>r.id===op.id);
-        if(!row||(op.action==='archive'?row.archived:op.action==='pin'?row.pinned:row.anchor)!==op.value)
+        if(!row||(op.action==='archive'?row.archived:op.action==='pin'?row.pinned:op.action==='forget'?row.hidden:row.anchor)!==op.value)
           return fail(409,'memory_change_unconfirmed');
       }
       return this.snapshot(role,this.confirmed(role,rows));

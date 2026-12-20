@@ -12,7 +12,7 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {importCandidate} from '../dist/business/migration-audit.js';
 
-async function setup(t,state,{imported=[],offline=false,unconfigured=false,extract=()=>'Beta event'}={}){
+async function setup(t,state,{imported=[],offline=false,unconfigured=false,extract=()=>'Beta event',chat,model='fixture'}={}){
   const root=await mkdtemp(join(tmpdir(),'snow-phone-ui-'));
   const generation=randomUUID();
   const repo=new ProfileRepository(join(root,'db.sqlite3'),join(root,'media'),{generation,path:join(root,'history.sqlite3'),initialize:true});
@@ -27,7 +27,7 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
   const repository=new ConfigRepository(':memory:');
   const base='https://provider.example/custom/';
   repository.approve(base,0);
-  const id=repository.save({base,key:'synthetic-test-key',label:'Example',model:'fixture',protocol:'openai-compatible',parameters:{temperature:0,topP:0}},1);
+  const id=repository.save({base,key:'synthetic-test-key',label:'Example',model,protocol:'openai-compatible',parameters:{temperature:0,topP:0}},1);
   repository.activate(id,2);
   const requests=[];
   const app=createCore({port,authority:{repo,generation,guard(){}},bootstrap:randomUUID(),repository,
@@ -41,6 +41,7 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
           domain:'event',importance:6,sources:[messages[0].id]}])}}]});
       }
       if(body.stream){
+        if(chat&&body.messages[0].content.startsWith('Reply in character.'))return chat(body);
         const event={choices:[{delta:{content:JSON.stringify({reply:'hello'})}}]};
         return new Response('data: '+JSON.stringify(event)+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
       }
@@ -142,6 +143,81 @@ async function shot(page,name){
   if(!process.env.SNOW_PHONE_SHOTS)return;
   await page.screenshot({path:join(process.env.SNOW_PHONE_SHOTS,name+'.png'),animations:'disabled'});
 }
+test('OB center uses real per-character storage for anchors, recall, forgetting and locked letters',async t=>{
+  const state=sample();
+  // Keep the unrelated daily note timer from scheduling a model call during this read/write sequence.
+  state.desktopNotes=[{roleId:'Alpha',author:'Alpha',text:'Synthetic note',createdAt:Date.now()}];
+  state.messages[0].text='[[潮汐]] 与 [[星空]]';
+  const {page,invoke,requests,errors}=await setup(t,state);
+  const action=key=>page.click('[data-mem="'+key+'"]');
+  const back=()=>page.click('.page-heading [data-action=back]');
+  const field=key=>page.locator('[data-ob="'+key+'"]');
+  const write=async(key,change)=>{
+    const [response]=await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith('/memory/action')&&r.request().postDataJSON().operation.action===key),change()
+    ]);
+    assert.equal(response.status(),200);
+    return response.json();
+  };
+  const result=await invoke('Alpha',{action:'save',message:state.messages[0].id});
+  const id=result.items[0].id;
+  await invoke('Alpha',{action:'anchor',id,value:true});
+  await action('anchors');
+  await page.getByText('1 / 24',{exact:true}).waitFor();
+  await shot(page,'ob-anchors');
+  await back();
+  await action('library');
+  await page.waitForSelector('[data-mem-query]');
+  await action('network');
+  await page.locator('.mem-map svg.mem-graph [data-node]').first().waitFor();
+  assert.equal(await page.locator('.mem-map svg.mem-graph [data-node]').count(),2);
+  await shot(page,'ob-network');
+  await back();
+  await page.waitForSelector('[data-mem-query]');
+  await back();
+  await action('breath');
+  await field('query').fill('潮汐');
+  const scores=await write('breath',()=>action('simulate'));
+  assert.equal(scores.results[0].id,id);
+  await page.locator('.mem-meter').waitFor();
+  await shot(page,'ob-breath');
+  await back();
+  await action('anchors');
+  await action('detail:'+id);
+  const toggle=page.locator('[data-mem-field=forget]');
+  const hidden=await write('forget',()=>toggle.check());
+  assert.equal(hidden.items[0].hidden,true);
+  await back();
+  await back();
+  await action('forgotten');
+  await action('detail:'+id);
+  assert.equal(await toggle.isChecked(),true);
+  assert.equal((await write('forget',()=>toggle.uncheck())).items[0].hidden,false);
+  await back();
+  await back();
+  await action('letters');
+  await action('composeLetter');
+  await field('writer').fill('小雪');
+  await field('title').fill('冬日来信');
+  await field('text').fill('一封合成测试信。');
+  await field('lockType').selectOption('timed');
+  await field('unlockDate').fill('2099-01-01T12:00');
+  await shot(page,'ob-compose');
+  const letter=await write('sendLetter',()=>action('sendLetter'));
+  await page.getByText('冬日来信',{exact:true}).waitFor();
+  await action('letterDetail:0');
+  await page.getByText('一封合成测试信。',{exact:true}).waitFor();
+  assert.equal(await field('lockType').inputValue(),'timed');
+  await field('lockType').selectOption('none');
+  assert.equal((await write('letterLock',()=>action('letterLock'))).id,letter.id);
+  await page.getByText(/^(未上锁|Unlocked)$/).waitFor();
+  await page.evaluate(()=>{globalThis.fixture.go('chat','Beta');globalThis.fixture.memoryPreview.open('memory')});
+  await action('letters');
+  await page.getByText(/^(还没有信件|No letters yet)$/).waitFor();
+  assert.equal(await page.getByText('冬日来信').count(),0);
+  assert.deepEqual(requests,[]);
+  assert.deepEqual(errors,[]);
+});
 test('three characters, automatic batch, real turn, nested settings and actual UI',async t=>{
   const {page,requests,errors,invoke}=await setup(t,sample(),{extract:messages=>plan(messages[0].text)});
   const action=key=>page.click('[data-mem="'+key+'"]');
@@ -170,28 +246,40 @@ test('three characters, automatic batch, real turn, nested settings and actual U
   await field('organize').check();
   await shot(page,'02-settings');
   await action('advanced');
-  await field('write').check();
-  await field('review').uncheck();
+  assert.equal(await field('write').isChecked(),true);
+  assert.equal(await field('review').count(),0);
   await field('budget').fill('800');
   await shot(page,'03-advanced');
   await action('apply');
   await field('organize').waitFor();
   await action('apply');
+  await page.waitForSelector('[data-mem=library]');
+  await action('preferences');
+  await action('organizer');
   await page.waitForSelector('[data-mem=run]:enabled');
   assert.equal((await view('Alpha')).settings.budget,800);
+  assert.equal((await view('Alpha')).settings.review,false);
   const finished=page.waitForResponse(r=>r.url().endsWith('/memory/action')&&r.request().postDataJSON().operation.action==='run');
   await action('run');
-  assert.equal((await finished).status(),200);
+  const savedBatch=await finished;
+  assert.equal(savedBatch.status(),200);
+  const batch=await savedBatch.json();
+  assert.equal(batch.logs.some(log=>log.type==='review'),false);
+  assert.ok(batch.items[0].autoOrganizedAt>0);
+  await back();
+  await back();
   await page.waitForFunction(()=>globalThis.document.querySelector('.mem-stats b')?.textContent==='1');
   await shot(page,'04-center');
   await action('library');
   await page.waitForSelector('[data-mem^="detail:"]');
+  await page.locator('.mem-card .mem-origin').waitFor();
   await shot(page,'05-library');
   await page.click('[data-mem^="detail:"]');
   await shot(page,'06-detail');
   await back();
   await back();
-  await action('history');
+  await action('library');
+  await page.waitForSelector('[data-mem-query]');
   assert.equal(await page.locator('[data-mem="mode:1"]').count(),0);
   await page.fill('[data-mem-query]',words.Alpha);
   await shot(page,'07-history');
@@ -225,9 +313,10 @@ test('three characters, automatic batch, real turn, nested settings and actual U
     if(role==='Alpha'){
       await page.click('[data-menu=chatInsights]');
       await action('memory');
-      await action('journal');
+      await action('preferences');
+      await action('organizer');
       await page.waitForSelector('[data-mem^="turn:"]');
-      await shot(page,'09-journal');
+      await shot(page,'09-organizer');
       await page.click('[data-mem^="turn:"]');
       assert.ok((await page.locator('.memory-ui').innerText()).includes(actual.injected[0].text));
       await shot(page,'10-turn');
@@ -308,20 +397,212 @@ test('message menu, persisted edits and flags, stale response and failure retry'
   assert.deepEqual(empty.items,[]);
   await invoke('Beta',{action:'settings',value:{...empty.settings,organize:true,review:false,write:true}});
   await page.evaluate(()=>globalThis.fixture.memoryPreview.open('memory'));
-  await page.waitForSelector('[data-mem=run]:enabled');
+  await page.waitForSelector('[data-mem=library]');
   const late=waitForAction('view');
   release();
   await late;
   assert.equal(await page.locator('.mem-stats b').first().innerText(),'0');
+  await action('preferences');
+  await action('organizer');
+  await page.waitForSelector('[data-mem=run]:enabled');
   const failed=waitForAction('run');
   await action('run');
   assert.ok(!(await failed).ok());
   await page.waitForSelector('.memory-ui [role=status]');
-  await action('journal');
   const retry=waitForAction('retry');
   await page.click('[data-mem^="retry:"]');
   assert.deepEqual((await (await retry).json()).items.map(i=>i.text),[plan(words.Beta)]);
   assert.equal(attempts,2);
+  assert.deepEqual(errors,[]);
+});
+
+const offers=(body,name)=>body?.tools?.some(tool=>tool.type==='function'&&tool.function.name===name);
+async function obChat(t,state,decide,model){
+  const rounds=[];
+  const response=(delta,reason)=>new Response(
+    'data: '+JSON.stringify({choices:[{index:0,delta}]})+'\n\ndata: '+
+    JSON.stringify({choices:[{index:0,delta:{},finish_reason:reason}]})+'\n\ndata: [DONE]\n\n',
+    {headers:{'Content-Type':'text/event-stream'}});
+  function chat(body){
+    rounds.push(body);
+    const last=body.messages.at(-1);
+    const tool=(name,args)=>response({tool_calls:[{index:0,id:'call_'+name,type:'function',
+      function:{name,arguments:JSON.stringify(args)}}]},'tool_calls');
+    return decide(body,last,tool,reply=>response({content:JSON.stringify({reply})},'stop'),rounds.length);
+  }
+  const {page,invoke,errors}=await setup(t,state,{chat,model});
+  const {settings}=await invoke('Alpha',{action:'view'});
+  const enable=()=>invoke('Alpha',{action:'settings',value:{...settings,read:true,retrieve:true,organize:true,write:true,review:false}});
+  const select=role=>page.evaluate(role=>globalThis.fixture.go('chat',role),role);
+  await select('Alpha');
+  const send=async text=>{
+    await page.fill('#chatForm textarea[name=message]',text);
+    const [res]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/private-chat')),
+      page.click('#chatForm .chat-send[type=submit]')]);
+    assert.equal(res.status(),200);
+    assert.match(res.headers()['content-type'],/^text\/event-stream/);
+    const body=res.request().postDataJSON();
+    assert.equal(body.stream,true);
+    assert.equal(body.input.current.text,text);
+    assert.ok(body.memory.message);
+    assert.equal(body.toolConnectionId,undefined);
+    await page.locator('[data-chat-pending]').waitFor({state:'hidden'});
+  };
+  const result=(index,name)=>{
+    const messages=rounds[index]?.messages;
+    assert.equal(messages?.at(-2)?.tool_calls?.[0]?.function.name,name);
+    assert.equal(messages.at(-1).role,'tool');
+    assert.equal(messages.at(-1).tool_call_id,'call_'+name);
+    return JSON.parse(messages.at(-1).content);
+  };
+  return {page,invoke,errors,rounds,send,result,enable,select};
+}
+
+test('autonomous OB keeps AIS conversational replies when the character chooses no tool',async t=>{
+  const reply='早上好，今天起得好早。';
+  const {page,rounds,send,errors}=await obChat(t,sample(),()=>{
+    const frame={choices:[{delta:{content:reply},finish_reason:'stop'}]};
+    return new Response('data: '+JSON.stringify(frame)+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  },'ais-gemini-fixture');
+  await send('早呀！');
+  assert.ok(offers(rounds[0],'recall_character_memory'));
+  assert.equal(rounds.length,1);
+  assert.ok(await page.locator('#thread [data-bubble]').filter({hasText:reply}).isVisible());
+  assert.deepEqual(errors,[]);
+});
+
+test('autonomous OB tools save, recall and update a preference in ordinary streamed chat',async t=>{
+  const state=sample();
+  state.messages=[];
+  const original={title:'咖啡偏好',content:'在 auroracafe 喝热拿铁喜欢全脂牛奶。',domain:'preference'};
+  const revised={title:'拿铁偏好',content:'在 auroracafe 喝热拿铁现在改用燕麦奶。'};
+  const first='我每天在 auroracafe 都点热拿铁，最喜欢全脂牛奶的口感。';
+  const second='最近牛奶喝完胃不舒服，那杯热拿铁我现在都改成燕麦奶了。';
+  const replies=['今天这杯也很香吧。','那就换成燕麦奶，喝着舒服更重要。'];
+  const remember='remember_character_memory',recall='recall_character_memory',update='update_character_memory';
+  const {page,invoke,errors,rounds,send,result,enable,select}=await obChat(t,state,(body,last,tool,reply,round)=>{
+    if(last.role==='user'){
+      if(round===1&&offers(body,remember))return tool(remember,original);
+      if(round===3&&offers(body,recall))return tool(recall,{query:'auroracafe'});
+    }
+    if(last.tool_call_id==='call_'+recall&&offers(body,update)){
+      const found=JSON.parse(last.content);
+      if(found.status==='found'&&found.items?.[0]?.ref)return tool(update,{ref:found.items[0].ref,...revised});
+    }
+    return reply(round<=2?replies[0]:replies[1]);
+  });
+  await enable();
+  await send(first);
+  assert.equal(rounds[0]?.stream,true,'The synthetic provider should receive a streaming chat request');
+  assert.ok(offers(rounds[0],remember),'A regular private chat must offer remember_character_memory');
+  assert.equal(result(1,remember).status,'saved');
+  await page.locator('#thread [data-bubble]').filter({hasText:replies[0]}).waitFor();
+  const before=await invoke('Alpha',{action:'view'});
+  assert.equal(before.items.length,1);
+  assert.equal(before.items[0].text,original.content);
+  await send(second);
+  assert.ok(offers(rounds[2],recall));
+  const found=result(3,recall);
+  assert.equal(found.status,'found');
+  assert.equal(found.items.length,1);
+  const {ref,title,content}=found.items[0];
+  assert.ok(ref);
+  assert.equal(title,original.title);
+  assert.equal(content,original.content);
+  assert.ok(offers(rounds[3],update));
+  assert.equal(result(4,update).status,'updated');
+  assert.deepEqual(JSON.parse(rounds[4].messages.at(-2).tool_calls[0].function.arguments),{ref,...revised});
+  assert.equal(rounds.length,5);
+  await page.locator('#thread [data-bubble]').filter({hasText:replies[1]}).waitFor();
+  const saved=await invoke('Alpha',{action:'view'});
+  assert.deepEqual(saved.items.map(({id,title,text})=>({id,title,text})),
+    [{id:before.items[0].id,title:revised.title,text:revised.content}]);
+  await select('Beta');
+  assert.deepEqual((await invoke('Beta',{action:'view'})).items,[]);
+  assert.deepEqual((await invoke('Beta',{action:'search',query:'auroracafe'})).items,[]);
+  assert.deepEqual(errors,[]);
+});
+
+test('autonomous OB letters respect the time lock and show the character signature in the inbox',async t=>{
+  const state=sample();
+  state.messages=[];
+  const read='read_character_letters',write='write_character_letter';
+  const outgoing={title:'给春天的你',content:'等樱花开了，我们一起去走走。'};
+  const {page,invoke,errors,rounds,send,result,enable}=await obChat(t,state,(body,last,tool,reply,round)=>{
+    if(last.role==='user'&&round===1&&offers(body,read))return tool(read,{query:''});
+    if(last.role==='user'&&round===3&&offers(body,write))return tool(write,outgoing);
+    return reply(round<=2?'那张春天的明信片。':'春天一起去吧。');
+  });
+  const post={action:'sendLetter',writer:'小雪'};
+  await invoke('Alpha',{...post,title:'春天的明信片',text:'樱花树下见。',lockType:'none'});
+  await invoke('Alpha',{...post,title:'未来的暗号',text:'hidden-aurora',lockType:'timed',unlockDate:'2099-01-01T01:00:00Z'});
+  await send('上次寄的明信片里，你最喜欢哪一句？');
+  assert.ok(offers(rounds[0],read));
+  assert.equal(offers(rounds[0],write),false);
+  const found=result(1,read);
+  assert.equal(found.status,'found');
+  assert.deepEqual(found.items.map(item=>item.content),['樱花树下见。']);
+  await enable();
+  await send('如果明年春天还有一封回信，我一定很开心。');
+  assert.equal(result(3,write).status,'saved');
+  assert.doesNotMatch(JSON.stringify(rounds),/未来的暗号|hidden-aurora/);
+  const {letters}=await invoke('Alpha',{action:'inbox'});
+  assert.equal(letters.length,3);
+  const note=letters.find(item=>item.title===outgoing.title);
+  assert.equal(note.author,'Alpha');
+  assert.equal(note.content,outgoing.content);
+  assert.equal(note.lock_owner,false);
+  await page.evaluate(()=>globalThis.fixture.memoryPreview.open('memory'));
+  await page.click('[data-mem=letters]');
+  const row=page.locator('[data-mem^="letterDetail:"]').filter({hasText:outgoing.title});
+  assert.match(await row.innerText(),/Alpha/);
+  await row.click();
+  await page.getByText(outgoing.content,{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('autonomous OB uses fresh recall references to anchor, release and reversibly forget',async t=>{
+  const state=sample();
+  const recall='recall_character_memory',anchor='anchor_character_memory',forget='forget_character_memory';
+  let change,fields;
+  const {page,invoke,errors,rounds,send,result,enable}=await obChat(t,state,(body,last,tool,reply)=>{
+    if(last.role==='user'&&offers(body,recall))return tool(recall,{query:words.Alpha});
+    if(last.tool_call_id==='call_'+recall&&offers(body,change)){
+      const ref=JSON.parse(last.content).items[0]?.ref;
+      if(ref)return tool(change,{ref,...fields});
+    }
+    return reply('我明白了。');
+  });
+  const saved=await invoke('Alpha',{action:'save',message:state.messages[0].id});
+  const {id}=saved.items[0];
+  await enable();
+  const refs=new Set();
+  for(const [text,tool,args,status] of [
+    ['那家咖啡店是我们第一次见面的地方，对我特别重要。',anchor,{anchored:true},'anchored'],
+    ['它对我已经没有那么特殊了。',anchor,{anchored:false},'released'],
+    ['我不太想再听到那家店的事情了。',forget,{},'forgotten']
+  ]){
+    change=tool;fields=args;
+    const start=rounds.length;
+    await send(text);
+    const {items}=result(start+1,recall);
+    assert.equal(items[0].content,words.Alpha);
+    assert.ok(items[0].ref&&!refs.has(items[0].ref));
+    refs.add(items[0].ref);
+    assert.equal(result(start+2,tool).status,status);
+    const current=await invoke('Alpha',{action:'view'});
+    assert.deepEqual(current.items.map(i=>[i.id,i.anchor,i.hidden,i.archived]),[[id,status==='anchored',status==='forgotten',false]]);
+    if(status==='anchored'){
+      await page.evaluate(()=>globalThis.fixture.memoryPreview.open('memory'));
+      await page.click('[data-mem=anchors]');
+      await page.getByText('1 / 24',{exact:true}).waitFor();
+      await page.click('.page-heading [data-action=back]');
+      await page.click('.page-heading [data-action=back]');
+    }
+  }
+  const restored=await invoke('Alpha',{action:'forget',id,value:false});
+  assert.equal(restored.items[0].hidden,false);
+  assert.deepEqual((await invoke('Alpha',{action:'search',query:words.Alpha})).items.map(i=>i.id),[id]);
   assert.deepEqual(errors,[]);
 });
 
@@ -408,7 +689,8 @@ test('nonpreset settings match the server before save and after switching roles'
       globalThis.fixture.go('chat',role);
       globalThis.fixture.memoryPreview.open('memory');
     },role);
-    await page.click('.memory-ui [data-mem=preferences]');
+    await page.waitForSelector('[data-mem=library]');
+    await page.click('.page-heading [data-mem=preferences]');
     const expected=role==='Alpha'?custom:original;
     const shown=await Promise.all(keys.map(key=>page.locator('[data-mem-field="'+key+'"]').inputValue()));
     assert.deepEqual(shown.map(Number),keys.map(key=>expected[key]));
