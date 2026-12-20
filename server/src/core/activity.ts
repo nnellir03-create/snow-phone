@@ -22,19 +22,34 @@ export function registerActivity(app:FastifyInstance,access:LocalAccess,origin:s
    req.end(JSON.stringify({id,type,seq}));
   });
  }
- const owners=new Map<string,{owner?:string;seq:number}>();
+ const owners=new Map<string,{owner?:string;seq:number;seen:number}>();
  app.post('/api/v1/b2/page-activity',{bodyLimit:192},async(req,reply)=>{
   if(req.headers.origin!==origin)return fail(403,'origin_forbidden');
   const owner=access.authorizedSession(req).id;
   const {id,type,seq}=(req.body??{}) as {id:string,type:string,seq:number};
   const page=owners.get(id);
+  if(type==='sync'&&typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)&&Number.isSafeInteger(seq)&&seq>0){
+   // A new authenticated session gets its own admission. Never take over the previous page.
+   if(page&&(!page.owner||page.owner===owner)){
+    const next=page.seq+1;
+    owners.set(id,{owner,seq:next,seen:Date.now()});
+    try{await emit(id,'beat',next);return {id,seq:next}}
+    catch{owners.delete(id)}
+   }
+   const fresh=await admit();
+   owners.set(fresh,{owner,seq:0,seen:Date.now()});
+   return {id:fresh,seq:0};
+  }
   if(!page||!Number.isSafeInteger(seq)||seq!==page.seq+1||!['beat','close'].includes(type)||(page.owner&&page.owner!==owner))
    return fail(403,'activity_denied');
-  if(type==='close')owners.delete(id);else owners.set(id,{owner,seq});
+  if(type==='close')owners.delete(id);else owners.set(id,{owner,seq,seen:Date.now()});
   await emit(id,type,seq);return reply.code(204).send();
  });
- return async()=>{
+ return admit;
+ async function admit(){
+  const now=Date.now();
+  if([...owners.values()].every(page=>now-page.seen>=300000))owners.clear();
   if(owners.size>=64)return fail(503,'activity_unavailable');
-  const id=randomUUID();await emit(id,'open');owners.set(id,{seq:0});return id;
+  const id=randomUUID();await emit(id,'open');owners.set(id,{seq:0,seen:Date.now()});return id;
  };
 }

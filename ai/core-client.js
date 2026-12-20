@@ -39,7 +39,10 @@
   }
   async function openSession(original){
     openingSettings??=fetch(prefix+'/settings-session',{
-      method:'POST',mode:'same-origin',redirect:'error',headers:{'X-Snow-Phone-Settings':'1'}
+      // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
+      // Keep the same-origin checks and omit the current page path and query.
+      method:'POST',mode:'same-origin',redirect:'error',referrer:'/',referrerPolicy:'same-origin',
+      headers:{'X-Snow-Phone-Settings':'1'}
     }).then(async response=>{
       if(!response.ok)throw original;
       csrf=(await response.json()).csrf;
@@ -361,19 +364,28 @@
 
   globalThis.SnowPhoneModelClient = {
     watchPage(id){
-let closed=false,busy=false,seq=0;
- const send=(type)=>request('/page-activity',{method:'POST',keepalive:true,body:{id,type,seq:++seq},autoConnect:false});
+let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
+ const finish=()=>{if(!closed){closed=true;void send('close').catch(()=>{});}};
+ const send=(type)=>request('/page-activity',{method:'POST',keepalive:true,signal:AbortSignal.timeout(8000),body:{id,type,seq:++seq},autoConnect:type!=='close'&&!document.hidden});
  const timer=setInterval(async()=>{
    if(closed||busy)return;
    busy=true;
-   try{await send('beat')}catch{closed=true;clearInterval(timer)}finally{busy=false}
+   try{
+     if(sync){
+       const current=await (await send('sync')).json();
+       if(!Number.isSafeInteger(current.seq)||typeof current.id!=='string')throw Error('activity_unavailable');
+       id=current.id;seq=current.seq;sync=false;
+     }else await send('beat');
+     lastBeat=Date.now();
+   }catch{sync=true}
+   finally{busy=false;if(leaving)finish();}
  },1000);
- addEventListener('pagehide',e=>{
-   if(closed)return;
-   if(e.persisted){closed=true;clearInterval(timer);return;}
-   closed=true;clearInterval(timer);
-   if(!busy)void send('close').catch(()=>{});
+ addEventListener('pagehide',()=>{
+   leaving=true;clearInterval(timer);
+   if(!busy)finish();
  });
+ addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!leaving&&(closed||Date.now()-lastBeat>=300000))location.reload();});
 },
     async musicRequest(route,post=false,body){
       if(!this.privateMusic||!/^([a-z-]+\/)?[a-z-]+(\?.*)?$/.test(route))throw Error('music_route_invalid');

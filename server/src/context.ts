@@ -70,6 +70,8 @@ export class LanguageScenes {
     'forum-generate': {operations: ['text', 'stream'], history: 0, output: generatedPosts,
       context: z.strictObject({locale, responseLanguage, countries: section.optional(), postCount: z.string().regex(/^(?:[1-9]|1\d|20)$/).optional(),
         replyCount: z.string().regex(/^(?:[0-9]|[12]\d|30)$/).optional(), variation: section.max(100).optional()})},
+    'forum-character-post': {operations:['text'],history:0,worldbook:true,defaultOutput:512,
+      context:z.strictObject({responseLanguage,variation:section.max(100),previousPost:section.optional()})},
     'forum-reply': {operations: ['text', 'stream'], history: 0, worldbook: true,
       context: z.strictObject({locale, responseLanguage, actorKind: z.enum(['character','stranger']).optional(), parent: section.optional(), post: section.optional()})},
     'book-discussion': {operations: ['text', 'stream'], history: 5, worldbook: true,
@@ -225,13 +227,21 @@ export class ContextBuilder {
     const requiredApp=optionalActivity?'Application context\n'+JSON.stringify(baseApp):appContent;
     if (input.persona) {
       const personaContent='Persona\n'+JSON.stringify(input.persona);
-      const personaBudget=remaining-(name==='private-chat'&&requiredApp?estimate(requiredApp):0);
+      const daily=name==='character-diary'||name==='character-schedule';
+      const forumAuthor=name==='forum-character-post';
+      const selectFields=daily||name==='private-chat'||forumAuthor;
+      const personaBudget=remaining-(selectFields&&requiredApp?estimate(requiredApp):0);
       if (estimate(personaContent)<=personaBudget) take('persona','user',personaContent);
-      else if (name==='private-chat') {
+      else if (selectFields) {
         const selected: Record<string,string> = Object.create(null);
         for (const [field,value] of Object.entries(input.persona)) {
-          selected[field]=value;
-          if (estimate('Persona\n'+JSON.stringify(selected))>personaBudget) delete selected[field];
+          // Leave room for both the setting and the character's voice on very long profiles.
+          const excerpt=forumAuthor&&/^(background|personality)(Excerpt)?$/.test(field)&&
+            estimate(JSON.stringify(value))>8000;
+          const key=excerpt&&!field.endsWith('Excerpt')?field+'Excerpt':field;
+          // A code point can cost six bytes after JSON escaping. Keep each excerpt below 8 KB.
+          selected[key]=excerpt?Array.from(value).slice(0,1300).join(''):value;
+          if (estimate('Persona\n'+JSON.stringify(selected))>personaBudget) delete selected[key];
         }
         if (Object.keys(selected).length) take('persona','user','Persona\n'+JSON.stringify(selected));
       }

@@ -50,6 +50,37 @@ async function imported(request,data=seed){
   assert.equal(response.statusCode,200,response.body);
   return response.json();
 }
+test('PRIVATE chat appearance and role weather choices persist without importing device or location data',async t=>{
+  const {request,calls}=await fixture(t);
+  const extras={systemLanguage:'zh-CN',language:'English',background:'暖杏色',
+    weatherByRole:{a:false,b:true,missing:true},weatherLocation:{city:'Example City'},
+    chatWallpaper:'synthetic-only',font:'device-only',token:'example'};
+  await imported(request,{...seed,settings:{...seed.settings,...extras}});
+  const current=async()=>(await read(request)).apps.find(r=>r.id==='settings');
+  const first=await current();
+  // The on-disk import contract stays unchanged. New choices come from the active page.
+  assert.deepEqual(first.value,{behavior7:true,momentsImages:false,language:'English'});
+  const command={action:'edit',kind:'app',id:'settings',revision:first.revision,value:{...first.value,...extras}};
+  const operation=randomUUID();
+  assert.equal((await save(request,command,operation)).statusCode,200);
+  assert.equal((await save(request,command,operation)).statusCode,200);
+  const after=await current();
+  assert.deepEqual(after.value,{...first.value,background:'暖杏色',systemLanguage:'zh-CN',weatherByRole:{a:false,b:true}});
+  assert.equal(after.revision,first.revision+1);
+  assert.equal((await save(request,command)).statusCode,409);
+  assert.equal((await save(request,{...command,revision:after.revision,value:{...after.value,background:'浅紫色',systemLanguage:'en'}})).statusCode,200);
+  assert.deepEqual((await current()).value,{...after.value,background:'浅紫色',systemLanguage:'en'});
+  assert.equal(calls(),0);
+});
+test('PRIVATE chat appearance accepts only supported presets, locales and boolean choices for current roles',async t=>{
+  const {request}=await fixture(t);
+  await imported(request);
+  const current=async()=>(await read(request)).apps.find(r=>r.id==='settings');
+  const first=await current();
+  const value={...first.value,systemLanguage:'other',background:'url(https://example.invalid)',weatherByRole:{a:'true',b:false,missing:true}};
+  assert.equal((await save(request,{action:'edit',kind:'app',id:'settings',revision:first.revision,value})).statusCode,200);
+  assert.deepEqual((await current()).value,{...first.value,weatherByRole:{b:false}});
+});
 test('E2.6 imports all supported app state, preserves facts, scopes worldbooks and replays no history',async t=>{
   const {request,calls}=await fixture(t);
   assert.equal((await request('GET','/remaining-apps')).statusCode,409);
@@ -106,6 +137,42 @@ test('checkout uses one transaction for order, debit, receipt, cart and messages
     messages:[{id:id+'-m',role:'a',value:{author:'user',text:'下单',deliveryOrderId:id}}]})));
   assert.deepEqual([one.statusCode,two.statusCode].sort(),[200,409]);
   assert.equal((await read(request)).wallet.balance,431);
+});
+test('Proxy takeout acceptance stays outside both ledgers, including on replay',async t=>{
+  const {request}=await fixture(t);
+  await imported(request);
+  const order={action:'checkout',id:'proxy',role:'b',domain:'takeout',
+    value:{payment:'proxy',status:'pending',total:0.71,items:[{price:0.71,quantity:1}],createdAt:12},walletRevision:1,
+    messages:[{role:'b',id:'proxy-in',value:{author:'user',deliveryOrderId:'proxy',text:'订单'}}]};
+  const created=await save(request,order);
+  assert.equal(created.statusCode,200,created.body);
+  const accept={action:'order',id:'proxy',revision:1,value:{status:'delivering',deliverAt:456},
+    messages:[{role:'b',id:'agree',value:{author:'char',text:'同意代付'}}]};
+  const id=randomUUID();
+  const result=await save(request,accept,id);
+  assert.equal(result.statusCode,200,result.body);
+  assert.equal((await save(request,accept,id)).json().replayed,true);
+  const after=await read(request);
+  const value=after.orders.find(row=>row.id==='proxy').value;
+  assert.equal(after.wallet.balance,931);
+  assert.equal(value.status,'delivering');
+  t.diagnostic(JSON.stringify({status:value.status,recipientBalance:after.wallet.balance,payerDelta:value.roleFunds?.delta??null}));
+  assert.equal(value.roleFunds,undefined);
+  assert.deepEqual(after.wallet.ledger,seed.wallet.ledger);
+});
+test('User purchase preserves item title in the persisted expense detail',async t=>{
+  const {request}=await fixture(t);
+  await imported(request);
+  const shopping={action:'checkout',id:'new-shop',role:'a',domain:'shopping',value:{lines:[line],createdAt:20,recipientId:'char:a'},
+    walletRevision:1,cart:{revision:1,ids:['product-a']},messages:[]};
+  const result=await save(request,shopping);
+  assert.equal(result.statusCode,200,result.body);
+  const after=await read(request);
+  const expense=after.wallet.ledger.find(r=>r.id==='shopping:new-shop');
+  assert.equal(after.wallet.balance,681);
+  assert.equal(expense.cents,-250);
+  t.diagnostic(JSON.stringify({amount:expense.cents,title:expense.title}));
+  assert.equal(expense.title,line.title);
 });
 test('takeout proxy decline and transfer preserve status, messages and balance atomically',async t=>{
   const {request,repo,calls}=await fixture(t);
@@ -273,4 +340,70 @@ test('SQLite browser projection retains legacy note fallback and passes unchange
   assert.equal(inject(projected.worldbooks,'b',['触发'],120),'');
   assert.equal(inject(projected.worldbooks,'a',['触发','其他'],120),'');
   assert.equal(inject(projected.worldbooks,'a',['触发'],1),'');
+});
+
+test('PRIVATE agent checkout requires live role grants, persists once and never spends user funds or cart',async t=>{
+  const {request,repo}=await fixture(t);
+  await imported(request);
+  const store=repo.appGrants();
+  const before=await read(request);
+  for(const domain of ['takeout','shopping']){
+    const id=randomUUID(),field=domain==='shopping'?'shopOrderId':'deliveryOrderId';
+    const order={action:'checkout',id,role:'a',domain,walletRevision:1,
+      value:{id,roleId:'a',recipientId:'user',payment:'character',createdAt:10,...(domain==='shopping'?
+        {lines:[{...line,qty:1}],arrivesAt:20}:{total:1,status:'delivering',deliverAt:20,items:[{quantity:1,price:1}]})},
+      messages:[{id:randomUUID(),role:'a',value:{author:'char',text:'gift',[field]:id}}]};
+    const denied=await save(request,order);assert.equal(denied.statusCode,403,denied.body);
+    store.allow('a',domain+'.order');
+    const detached=structuredClone(order);
+    delete detached.messages[0].value[field];
+    assert.equal((await save(request,detached)).statusCode,400);
+    assert.equal((await read(request)).orders.length,before.orders.length+(domain==='shopping'?1:0));
+    const accepted=await save(request,order);
+    assert.equal(accepted.statusCode,200,accepted.body);
+    assert.equal((await save(request,order)).statusCode,409);
+    store.remove('a',domain+'.order');
+  }
+  const after=await read(request);
+  assert.equal(after.orders.length,before.orders.length+2);
+  const debits=after.orders.filter(o=>o.value.payment==='character').map(o=>o.value.roleFunds);
+  assert.equal(debits.length,2);
+  assert.ok(debits.every(d=>d?.role==='a'&&d.delta<0&&Number.isInteger(d.bank)));
+  assert.deepEqual(after.wallet,before.wallet);
+  assert.deepEqual(after.apps.find(a=>a.id==='shopping'),before.apps.find(a=>a.id==='shopping'));
+});
+
+test('role wallet uses the same available funds for transfers and gifts, rejects overdrafts and duplicate postings',async t=>{
+ const {request,repo}=await fixture(t);
+ await imported(request,{...seed,inspectedPhones:{a:{content:{funds:{bank:150,savings:1000,cash:50}}}}});
+ repo.appGrants().allow('a','takeout.order');
+ const account={role:'a',bank:150,savings:1000,cash:50};
+ const gift=()=>{const id=randomUUID();return {action:'checkout',id,role:'a',domain:'takeout',walletRevision:1,
+    value:{id,roleId:'a',recipientId:'user',payment:'character',createdAt:10,total:1,status:'delivering',deliverAt:20,items:[{quantity:1,price:1}],roleFunds:{...account,delta:-100}},
+    messages:[{id:randomUUID(),role:'a',value:{author:'char',text:'gift',deliveryOrderId:id}}]};};
+ const order=gift(),key=randomUUID();
+ const invalid=gift();
+ invalid.value.roleFunds.bank=100000;
+ assert.equal((await save(request,invalid)).statusCode,409);
+ const result=await save(request,order,key);
+ assert.equal(result.statusCode,200,result.body);
+ assert.equal((await save(request,order,key)).statusCode,200);
+ assert.equal((await save(request,gift())).statusCode,409);
+ const transfer=(n,revision=1)=>{
+  const id='char-gift:a:'+randomUUID();
+  return {action:'ledger',revision,value:{id:'transfer:'+id,kind:'transfer',cents:n,roleFunds:{...account,delta:-n}},
+   messages:[{role:'a',id:randomUUID(),value:{author:'char',kind:'transfer',text:'Gift',transferId:id,transferCents:n}}]};
+ };
+ assert.equal((await save(request,transfer(10))).statusCode,403);
+ repo.appGrants().allow('a','wallet.gift');
+ assert.equal((await save(request,transfer(51))).statusCode,409);
+ const forged=transfer(10);forged.value.roleFunds.bank=100000;
+ assert.equal((await save(request,forged)).statusCode,409);
+ const small=await save(request,transfer(50));
+ assert.equal(small.statusCode,200,small.body);
+ assert.equal((await read(request)).wallet.balance,981);
+ assert.equal((await save(request,transfer(1,2))).statusCode,409);
+ const missing=gift();
+ delete missing.value.roleFunds;
+ assert.equal((await save(request,missing)).statusCode,409);
 });

@@ -1,3 +1,4 @@
+import {hosts,readControl,saveControl} from './wake-repository.ts';
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {fail} from '../contracts.ts';
@@ -9,6 +10,7 @@ import type {Profile} from './profile-repository.ts';
 const tables={note:'notes',worldbook:'worldbooks',playlist:'shared_playlists',order:'orders',wallet:'wallets',app:'app_records'} as const;
 type Kind=keyof typeof tables;
 type Row={id:string;role_id:string|null;ordinal:number;revision:number;deleted:number;payload:string;domain?:string};
+type NoteAuthority='wake'|((turnId:string,note:Record<string,unknown>)=>boolean);
 type Edit={action:'edit';kind:'note'|'worldbook'|'playlist'|'app';id:string;revision:number;role?:string;value:unknown;remove?:boolean};
 type Link={role:string;id:string;value:Profile};
 type Checkout={action:'checkout';id:string;role?:string;domain:'shopping'|'takeout';value:Profile;walletRevision:number;cart?:{revision:number;ids:string[]};messages:Link[]};
@@ -90,6 +92,31 @@ export class AppsRepository {
       this.conversations.appendLinkedMessage(message.role,message.id,message.value);
     }
   }
+  private checkCharacterFunds(role:string,delta:number,entry:Profile){
+    const rows=this.db.prepare(`SELECT json_extract(payload,'$.roleFunds') AS receipt FROM orders
+      WHERE role_id=? AND deleted=0 AND json_type(payload,'$.roleFunds')='object'
+      UNION ALL SELECT json_extract(payload,'$.roleFunds') FROM wallet_ledger
+      WHERE owner_id='user' AND json_extract(payload,'$.roleFunds.role')=?`).all(role,role);
+    // A legacy caller may omit the receipt. Compute it from persisted state in this transaction.
+    const first=rows[0]&&JSON.parse(String(rows[0].receipt));
+    const phones=first?undefined:this.get('app','inspectedPhones');
+    const content=phones&&!phones.deleted?JSON.parse(phones.payload)?.[role]?.content:undefined;
+    const spent=list(content?.expenses).reduce((total,row)=>total+Math.round(row.amount*100),0);
+    const {bank,savings,cash}=first??content?.funds??{bank:Math.max(0,540000-spent),savings:620000,cash:18000};
+    const funds={role,delta,bank,savings,cash};
+    if(!safeMoney(delta)||![bank,savings,cash].every(n=>safeMoney(n)&&n>=0&&n<=100000000000))
+      return fail(409,'business_wallet_entry_invalid');
+    if(entry.roleFunds!==undefined&&hash(funds)!==hash(entry.roleFunds))return fail(409,'business_revision_conflict');
+    let available=funds.bank;
+    for(const row of rows){
+      const old=JSON.parse(String(row.receipt));
+      if(old.role!==role||old.bank!==funds.bank||old.cash!==funds.cash||old.savings!==funds.savings||!safeMoney(old.delta))
+        return fail(409,'business_revision_conflict');
+      available+=old.delta;
+    }
+    if(!Number.isSafeInteger(available+delta)||available+delta<0)return fail(409,'business_wallet_insufficient');
+    return funds;
+  }
   private orderAmount(domain:Checkout['domain'],value:Profile){
     if(domain==='takeout'){
       if(typeof value.total!=='number'||!Number.isFinite(value.total))return -1;
@@ -126,7 +153,19 @@ export class AppsRepository {
     const role=command.role?this.profile(command.role):null;
     const amount=this.orderAmount(domain,value);
     if(!safeMoney(amount)||amount<0||this.get('order',id))return fail(409,'business_order_invalid');
-    if(domain==='takeout'){
+    const gift=value.payment==='character';
+    if(gift){
+      // A character gift never authorizes a debit or consumption of the user's cart.
+      if(!role||!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_app_grants'").get()||
+        !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope=?").get(role,domain+'.order'))
+        return fail(403,'app_tool_permission_denied');
+      const rows=list(domain==='shopping'?value.lines:value.items),item=rows[0];
+      if(command.cart||value.id!==id||value.recipientId!=='user'||value.roleId!==role||messages.length!==1||
+        messages[0]?.value.author!=='char'||amount<=0||rows.length!==1||!record(item)||
+        (domain==='shopping'?item.qty!==1||!Number.isSafeInteger(value.arrivesAt):
+          item.quantity!==1||value.status!=='delivering'||!Number.isSafeInteger(value.deliverAt)))
+        return fail(400,'business_order_invalid');
+    }else if(domain==='takeout'){
       if(command.cart!==undefined)return fail(400,'business_order_cart_invalid');
       if(!role||!messages.some(message=>message.value.deliveryOrderId===id&&message.value.author==='user'))
         return fail(400,'business_app_message_mismatch');
@@ -137,13 +176,17 @@ export class AppsRepository {
     }
     if(value.id!==undefined&&value.id!==id||value.roleId!==undefined&&value.roleId!==role)
       return fail(400,'business_order_identity_mismatch');
-    if(domain==='shopping'&&!command.cart)return fail(400,'business_order_cart_required');
-    const charge=domain==='shopping'||value.payment==='self';
+    const roleFunds=gift&&role?this.checkCharacterFunds(role,-amount,value):undefined;
+    if(!roleFunds&&value.roleFunds!==undefined)return fail(400,'business_order_invalid');
+    if(!gift&&domain==='shopping'&&!command.cart)return fail(400,'business_order_cart_required');
+    const charge=!gift&&(domain==='shopping'||value.payment==='self');
     let walletRevision=command.walletRevision;
     if(charge){
       const wallet=this.row('wallet','user',walletRevision);
+      const first=domain==='shopping'?list(value.lines)[0]:undefined;
+      const itemTitle=record(first)&&typeof first.title==='string'?first.title:'';
       walletRevision=this.ledger(wallet,{id:(domain==='shopping'?'shopping':'takeout')+':'+id,cents:-amount,
-        kind:domain==='shopping'?'shopping':'takeout',title:value.shop??value.title??'',createdAt:value.createdAt,orderId:id});
+        kind:domain==='shopping'?'shopping':'takeout',title:value.shop??value.title??itemTitle,createdAt:value.createdAt,orderId:id});
     }
     if(command.cart){
       const cart=this.row('app','shopping',command.cart.revision);
@@ -158,10 +201,10 @@ export class AppsRepository {
       this.put('app','shopping',null,{...shopping,cart:cartRows.filter(row=>!selection.includes(row))},cart);
     }
     const ordinal=domain==='shopping'?Number(this.db.prepare("SELECT COALESCE(MIN(ordinal),0)-1 AS next FROM orders WHERE domain='shopping'").get()?.next):undefined;
-    const order=this.put('order',id,role,{...value,id,...(role&&{roleId:role})},undefined,domain,ordinal);
+    const order=this.put('order',id,role,{...value,id,...(roleFunds&&{roleFunds}),...(role&&{roleId:role})},undefined,domain,ordinal);
     this.children('order_lines',id,list(domain==='shopping'?value.lines:value.items));
     if(messages.length&&!role)return fail(400,'business_app_message_mismatch');
-    this.link(messages,role??undefined,domain==='shopping'?'shopOrderId':'deliveryOrderId',id,domain==='takeout');
+    this.link(messages,role??undefined,domain==='shopping'?'shopOrderId':'deliveryOrderId',id,!gift&&domain==='takeout');
     return {revision:order.revision,walletRevision};
   }
   private changeOrder(command:OrderChange){
@@ -184,6 +227,16 @@ export class AppsRepository {
     this.link(messages,old.role_id??undefined,old.domain==='shopping'?'shopOrderId':'deliveryOrderId',id,old.domain==='takeout');
     return {revision:this.put('order',id,old.role_id,{...previous,...value},old).revision};
   }
+  hasSignedNote(id:string,operation:string,role:string,updatedAt:unknown,append=false){
+    if(append)return typeof updatedAt==='number'&&Boolean(this.db.prepare(
+      "SELECT 1 FROM notes WHERE id=? AND deleted=0 AND json_extract(payload,'$.signedAppends[#-1].sourceOperation')=? "+
+      "AND json_extract(payload,'$.signedAppends[#-1].authorRole')=? AND json_extract(payload,'$.updatedAt')=?"
+    ).get(id,operation,role,updatedAt));
+    return typeof updatedAt==='number'&&Boolean(this.db.prepare(`
+    SELECT 1 FROM notes WHERE id=? AND deleted=0 AND json_extract(payload,'$.source')='chat'
+      AND json_extract(payload,'$.sourceOperation')=? AND json_extract(payload,'$.authorRole')=?
+      AND json_extract(payload,'$.updatedAt')=?`).get(id,operation,role,updatedAt));
+  }
   orderNotes(ids:string[]){
     const rows=this.rows('note');
     const positions=new Map(ids.map((id,index)=>[id,index]));
@@ -192,7 +245,41 @@ export class AppsRepository {
     const update=this.db.prepare('UPDATE notes SET ordinal=? WHERE id=? AND deleted=0');
     for(const row of rows)if(row.ordinal!==positions.get(row.id))update.run(positions.get(row.id)!,row.id);
   }
-  private edit(command:Edit){
+  private checkAppends(id:string,previous:Profile,patch:Profile,origin?:NoteAuthority){
+    const denied=()=>fail(403,'app_tool_permission_denied');
+    const prior=list(previous.signedAppends);
+    const marks=patch.signedAppends;
+    if(!Array.isArray(marks)||typeof patch.body!=='string')return denied();
+    const original=previous.body??(id==='legacy-note'?JSON.parse(this.get('app','note')?.payload??'null'):undefined);
+    const existing=new Set(prior.map(entry=>hash(entry)));
+    const additions=marks.filter(entry=>!existing.delete(hash(entry)));
+    if(!additions.length){
+      // An owner may remove attribution when editing a signed passage, never transfer it to new words.
+      if(marks.length&&(typeof original!=='string'||marks.some(item=>
+        !record(item)||typeof item.start!=='number'||typeof item.end!=='number'||
+        original.slice(item.start,item.end)!==String(patch.body).slice(item.start,item.end))))return denied();
+      return;
+    }
+    const mark=additions[0];
+    if(!record(mark)||!validId(mark.authorRole)||!validId(mark.sourceTurn)||!validId(mark.sourceOperation)||
+        additions.length!==1||mark!==marks.at(-1)||hash(prior)!==hash(marks.slice(0,-1))||
+        typeof original!=='string'||!original.trim()||!patch.body.startsWith(original+'\n')||patch.body.length>20000||
+        mark.start!==original.length+1||mark.end!==patch.body.length||patch.id!==id||
+        previous.authorRole&&previous.authorRole!==mark.authorRole||typeof origin!=='function')return denied();
+    const body=patch.body.slice(original.length+1);
+    if(!body.trim()||body.length>400||!origin(mark.sourceTurn,{source:'append',body,authorRole:mark.authorRole,sourceOperation:mark.sourceOperation}))
+      return denied();
+    const profile=this.db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(mark.authorRole);
+    const owner=profile&&JSON.parse(String(profile.payload));
+    if(!owner||mark.authorName!==(owner.remark||owner.nickname||owner.name||'Char')||
+        !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='notes.read'").get(mark.authorRole)||
+        !this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get()||
+        !this.db.prepare("SELECT 1 FROM messages WHERE role_id=? AND turn_id=? AND author='user' AND deleted=0 AND source_ordinal IS NULL AND NOT COALESCE(json_extract(payload,'$.revoked'),0)").get(mark.authorRole,mark.sourceTurn))
+      return denied();
+    if(this.db.prepare("SELECT 1 FROM notes n, json_each(n.payload,'$.signedAppends') a WHERE n.deleted=0 AND json_extract(a.value,'$.sourceTurn')=? LIMIT 1").get(mark.sourceTurn))
+      return fail(409,'business_operation_conflict');
+  }
+  private edit(command:Edit,origin?:NoteAuthority){
     const {kind,id,value}=command;
     const old=this.row(kind,id,command.revision);
     const role=command.role?this.profile(command.role):null;
@@ -207,10 +294,53 @@ export class AppsRepository {
     if(kind==='playlist'&&(role===null?id!=='musicImport':id!=='shared:'+role))return fail(400,'business_app_role_conflict');
     if(kind==='app'){
       if(role!==null)return fail(400,'business_app_role_conflict');
-      return {revision:this.put(kind,id,null,appSnapshot(id,value),old).revision};
+      const saved=appSnapshot(id,value);
+      // Only explicit page writes may set these choices. The archive import filter is unchanged.
+      if(id==='settings'&&record(saved)&&record(value)){
+        if(value.systemLanguage==='zh-CN'||value.systemLanguage==='en')saved.systemLanguage=value.systemLanguage;
+        if(value.background==='默认白色'||value.background==='暖杏色'||value.background==='浅紫色')saved.background=value.background;
+        const weather=value.weatherByRole;
+        if(record(weather)){
+          const roles=new Set(this.db.prepare("SELECT id FROM profiles WHERE kind='char'").all().map(row=>row.id));
+          saved.weatherByRole=Object.fromEntries(Object.entries(weather).filter(([role,allow])=>roles.has(role)&&typeof allow==='boolean'));
+        }
+      }
+      return {revision:this.put(kind,id,null,saved,old).revision};
     }
     if(!record(value))return fail(400,'business_app_value_invalid');
-    const patch={...JSON.parse(old?.payload??'{}'),...value};
+    const previous=JSON.parse(old?.payload??'{}');
+    const patch={...previous,...value};
+    if(kind==='note'){
+      if(patch.signedAppends!==undefined)this.checkAppends(id,previous,patch,origin);
+      const fields=['authorRole','authorName','source','sourceTurn','sourceOperation'];
+      if(old){
+        if(previous.source==='chat'||previous.source==='idle')fields.push('createdAt','id');
+        if(fields.some(key=>patch[key]!==previous[key]))return fail(403,'app_tool_permission_denied');
+      }else if(patch.source!=='chat'&&fields.some(key=>Object.hasOwn(value,key))&&
+        !(origin==='wake'&&patch.source==='idle'&&patch.sourceTurn===id&&patch.id===id))
+        return fail(403,'app_tool_permission_denied');
+    }
+    if(kind==='note'&&patch.source==='chat'&&!old){
+      const author=patch.authorRole;
+      if(typeof origin!=='function'||!origin(id,patch)||!validId(author)||patch.sourceTurn!==id||patch.id!==id||
+        !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_app_grants'").get()||
+        !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='notes.read'").get(author)||
+        !this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get())
+        return fail(403,'app_tool_permission_denied');
+      const source=this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND turn_id=? AND author='user'
+        AND deleted=0 AND source_ordinal IS NULL AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(author,id);
+      if(!source)return fail(409,'business_message_source_mismatch');
+      const profile=JSON.parse(String(this.db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(author)?.payload));
+      patch.authorName=profile.remark||profile.nickname||profile.name||'Char';
+      // Consume only this completed turn, in the same transaction as the note.
+      if(hosts.get(this.db)?.managed?.owner===true){
+        const state=readControl(this.db,author);
+        if(state.idle?.id===source.id&&!state.idle?.follow){
+          delete state.idle;
+          saveControl(this.db,author,state);
+        }
+      }
+    }
     const cleaned=kind==='playlist'&&Array.isArray(patch.tracks)
       ?{...patch,tracks:patch.tracks.map((track:unknown)=>record(track)?trackSnapshot(track,role===null):track)}:patch;
     const row=this.put(kind,id,role,cleaned,old);
@@ -258,7 +388,7 @@ export class AppsRepository {
     this.db.prepare("UPDATE wallets SET payload=? WHERE id='user'").run(JSON.stringify({...value,nextSalaryMonth:cursor}));
     return {revision:saved.revision,paid};
   }
-  apply(operationId:string,command:AppCommand){
+  apply(operationId:string,command:AppCommand,origin?:NoteAuthority){
     this.ready();
     const digest=hash({scope:'remaining-apps',command});
     return this.transaction(()=>{
@@ -271,7 +401,7 @@ export class AppsRepository {
       if(command.action==='settle-salary')result=this.settleSalary(command.revision);
       else if(command.action==='checkout')result=this.checkout(command);
       else if(command.action==='order')result=this.changeOrder(command);
-      else if(command.action==='edit')result=this.edit(command);
+      else if(command.action==='edit')result=this.edit(command,origin);
       else{
         const {value,messages}=command;
         const id=value.id;
@@ -287,7 +417,11 @@ export class AppsRepository {
           ||message.value.transferCents!==Math.abs(cents)||message.value.kind!=='transfer'
           ||message.value.author!==(cents>0?'char':'user')))
           return fail(400,'business_app_message_mismatch');
-        const revision=this.ledger(this.row('wallet','user',command.revision),value);
+        if(cents>0&&(!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_app_grants'").get()||
+          !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='wallet.gift'").get(role)))
+          return fail(403,'app_tool_permission_denied');
+        const roleFunds=this.checkCharacterFunds(role,-cents,value);
+        const revision=this.ledger(this.row('wallet','user',command.revision),{...value,roleFunds});
         this.link(messages,role);
         result={revision};
       }

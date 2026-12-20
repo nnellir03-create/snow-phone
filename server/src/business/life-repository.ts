@@ -1,4 +1,4 @@
-import {hosts,habitChange,type CheckinSources} from './wake-repository.ts';
+import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './wake-repository.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
@@ -29,7 +29,7 @@ const domainClause=(domain:LifeDomain)=>tables[domain]==='app_records'?{sql:'dom
 
 export class LifeRepository{
   constructor(private readonly db:DatabaseSync,private readonly write:<T>(run:()=>T)=>T,
-    private readonly conversations:ConversationRepository){}
+    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean){}
 
   import(digest:string,plan:LifeImport){
     const existing=this.db.prepare('SELECT life_summary FROM imports WHERE digest=?').get(digest);
@@ -154,6 +154,15 @@ export class LifeRepository{
       const payload={...record(profile.payload.chatInsights)&&profile.payload.chatInsights,...change.payload};
       this.db.prepare("UPDATE profiles SET payload=?,revision=revision+1 WHERE kind='char' AND id=?")
         .run(JSON.stringify({...profile.payload,chatInsights:payload}),role);
+      // A reply can update chat insights after the user message queued its idle turn.
+      // Advance only the exact preceding revision, never rebase across a profile or grant edit.
+      if(hosts.get(this.db)?.managed?.owner===true&&this.hasNoteGrant(role)){
+        const state=readControl(this.db,role);
+        if(state.idle&&!state.idle.follow&&state.idle.profileRevision===expectedRevision){
+          state.idle.profileRevision=expectedRevision+1;
+          saveControl(this.db,role,state);
+        }
+      }
       return {id,role,revision:expectedRevision+1,payload};
     }
     if((shared.has(domain)&&role!==null)||(!shared.has(domain)&&domain!=='calendar'&&role===null))
@@ -181,7 +190,9 @@ export class LifeRepository{
     }
     if(!change.payload)return fail(400,'business_life_payload_invalid');
     const previous=row?JSON.parse(row.payload) as Profile:{};
-    const payload={...previous,...change.payload};
+    // A new day's placeholder must not inherit the previous note, time or dispatch marker.
+    const payload=domain==='desktop-note-plan'&&previous.day!==change.payload.day?
+      {...change.payload}:{...previous,...change.payload};
     this.validate(domain,role,id,payload,previous,row?.deleted!==0);
     const newOrdinal=!row||domain==='calendar'||row.deleted;
     const ordinal=newOrdinal?this.ordinal(domain):row.ordinal;

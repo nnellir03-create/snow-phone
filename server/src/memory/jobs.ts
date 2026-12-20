@@ -148,11 +148,13 @@ export class MemoryWriter{
   }
   source(role:string,id:string){
     return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages
-      WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql()} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
+      WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql()} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
+      AND NOT COALESCE(json_extract(payload,'$.revoked'),0) AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
   }
   pending(role:string,countOnly=false){
     return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
+      AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND coalesce(json_extract(payload,'$.kind'),'') IN ('','voiceMessage')
       AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
         WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled')

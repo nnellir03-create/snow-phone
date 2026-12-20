@@ -52,8 +52,9 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const {port}=reservation.address();
   await new Promise((resolve,reject)=>reservation.close(error=>error?reject(error):resolve()));
   const repository=new ConfigRepository(':memory:');
-  repository.approve(base,0);
-  const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
+  const endpoint=options.gateway?'https://11lab.cn/v1/':base;
+  repository.approve(endpoint,0);
+  const id=repository.save({base:endpoint,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
   repository.activate(id,2);
   if(options.imageFixture){
     repository.image.save({revision:0,base:'https://image.example/api/',key:'fixture-image-key',
@@ -61,7 +62,8 @@ async function fixture(t,protocol='openai-compatible',options={}){
     repository.image.activate(repository.image.read().configs[0].id,1);
   }
   const outbound=[];
-  const app=createCore({port,bootstrap,repository,syntheticTask:options.task,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticRoleRead:options.reader,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  const construct=options.memory||options.grants?memoryBridge:createCore;
+  const app=await construct({port,bootstrap,repository,syntheticTask:options.task,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticRoleRead:options.reader,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:options.calendarRepo??new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -69,7 +71,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
       const response=options.respond?await options.respond(outbound.at(-1),request.signal,_url):responses(protocol,outbound.length-1,options.batches);
       options.onResponse?.(response);
       return response;
-    },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:{first:1000,idle:1000,total:options.batches?7000:2500}});
+    },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:{first:1000,idle:1000,total:options.batches?7000:2500}},options.memory,options.grants);
   let observeClose;
   const chatClosed=new Promise(resolve=>{observeClose=resolve;});
   app.addHook('onRequest',async(req,reply)=>{
@@ -103,6 +105,351 @@ async function fixture(t,protocol='openai-compatible',options={}){
   const body={toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),stream:true,input:{current:{text:'Check my calendar'},history:[]},context:{}};
   return {request,json,body,reference,outbound,app,repository,address,common,authentication,chatClosed};
 }
+
+async function memoryBridge({port,bootstrap,repository,transport,timeouts},memory,grants){
+  const {createB2}=await import('../dist/b2/app.js');
+  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+  const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+  return createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
+    const policy=grants?registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants):registerAppToolPolicy(host,access);
+    const bridge=new BrowserToolBridge(policy,false,55000);
+    registerBrowserToolBridge(host,access,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,timeouts,bridge,memory);
+  }}});
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const mode of ['allowed','no memory','revoked'])test('PRIVATE ordinary memory continuation '+protocol+' '+mode,async t=>{
+    let allowed=mode!=='no memory';
+    const memory={prepare:()=> 'a',current:()=> 'a',recall(_owner,_ref,_turn,_attempt,_text,ctx){
+      if(allowed){
+        ctx.messages.splice(-1,0,{role:'user',content:'Synthetic confirmed memory'});
+        ctx.tokens.memory+=40;
+      }
+      return ()=>{if(!allowed)throw Error('memory_stale')};
+    }};
+    const batches=[[{name:'get_calendar_events',args:{startDate:'2030-01-01',endDate:'2030-01-02'}}]];
+    const {request,body,outbound}=await fixture(t,protocol,{memory,batches});
+    body.memory={channel:randomUUID(),binding:randomUUID(),message:'m'};
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const first=(await flow.next()).value;
+    assert.equal(first.event,'tool_request');
+    assert.equal(JSON.stringify(outbound[0]).includes('Synthetic confirmed memory'),allowed);
+    if(mode==='revoked')allowed=false;
+    const r=receipt(first);
+    r.result.value={status:'empty',data:{events:[]},truncated:false};
+    const response=await request(bridge+'/results',r);
+    await response.text();
+    const end=(await flow.next()).value;
+    await flow.return();
+    assert.equal(outbound.length,mode==='revoked'?1:2);
+    assert.equal(end.event,mode==='revoked'?'error':'done');
+    if(mode!=='revoked')assert.equal(JSON.stringify(outbound[1]).includes('Synthetic confirmed memory'),allowed);
+  });
+}
+
+function homeGrants(t){
+  const repo=new ProfileRepository(':memory:');
+  t.after(()=>repo.close());
+  repo.import('a'.repeat(64),[],[],{});
+  for(const role of ['a','b'])repo.save('char',role,0,{name:'Synthetic '+role},randomUUID(),randomUUID());
+  return repo.appGrants();
+}
+
+async function homeReader(){
+  const {readFileSync}=await import('node:fs');
+  const {runInNewContext}=await import('node:vm');
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const fields=html.match(/const habitModelFields=.*?;/)[0];
+  const context=html.slice(html.indexOf('function habitChatContext('),html.indexOf('function habitRingPng('));
+  const reads=html.slice(html.indexOf('const privateReads='),html.indexOf('function validAgreementTitle('));
+  return (localDay,snapshot)=>JSON.parse(runInNewContext(fields+context+reads+
+    "JSON.stringify(new Map(privateReads).get('read_daily_checkins')[1](snapshot))",{localDay,snapshot}));
+}
+
+test('PRIVATE home reads a single local day even across midnight',async()=>{
+  const read=await homeReader();
+  const old='2030-04-30',today='2030-05-01';
+  const snapshot={habitCheckins:{[old]:{'habit-steps':19},[today]:{'habit-meals':0,'habit-water':4,'habit-steps':598,other:7}}};
+  let calls=0;
+  assert.deepEqual(read(()=>calls++?today:old,snapshot),{day:old,steps:19});
+  assert.deepEqual(read(()=>today,snapshot),{day:today,mealsLogged:0,waterCups:4,steps:598});
+  assert.deepEqual(read(()=>today,{habitCheckins:{[old]:snapshot.habitCheckins[old]}}),{day:today});
+});
+
+test('PRIVATE home rejects malformed check-in receipts',async()=>{
+  const {validateAppToolResult}=await import('../dist/core/app-tool-policy.js');
+  const valid=value=>validateAppToolResult('read_daily_checkins',{},{day:'2030-04-30',...value});
+  assert.equal(valid({}),true);
+  for(const row of [{day:'2030-04-31'},{waterCups:-1},{mealsLogged:0.5},{steps:1000000},{steps:null},{role:'b'}])
+    assert.equal(valid(row),false,JSON.stringify(row));
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const filled of [false,true])test('PRIVATE home '+protocol+(filled?' chooses one meal after check-ins':' leaves missing totals unknown'),async t=>{
+    const day='2030-05-01';
+    const today=(await homeReader())(()=>day,{habitCheckins:{[day]:filled?{'habit-meals':1,'habit-steps':3109}:{}}});
+    const read={name:'read_daily_checkins',args:{}},meal={name:'place_takeout_order',args:{dish:'vegetable-buns'}};
+    const paid={status:'ok',orderId:'gift-synthetic',title:'Synthetic buns',cents:1490};
+    const {request,body,outbound}=await fixture(t,protocol,{grants:homeGrants(t),permission:'character.schedule.read',extraPermission:'takeout.order',respond(packet){
+      const previous=providerResults(protocol,packet),offered=JSON.stringify(packet.tools??[]);
+      const call=!previous.length?read:previous.length===1&&previous[0][1]?.mealsLogged===1?meal:undefined;
+      return responses(protocol,previous.length,call&&offered.includes(call.name)?[[read],[meal]]:[]);
+    }});
+    body.input.current.text='一整天都忙得顾不上自己，刚刚才坐下来。';
+    const flow=events(await request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    const accepted=[];
+    for(const [call,value] of [[read,today],...(filled?[[meal,paid]]:[])]){
+      const action=(await flow.next()).value;
+      assert.equal(action.event,'tool_request',call.name);
+      assert.equal(action.data.toolName,call.name);
+      assert.deepEqual(action.data.arguments,call.args);
+      const result=receipt(action);
+      result.result.value=value;
+      assert.equal((await request(bridge+'/results',result)).status,200);
+      accepted.push(result);
+    }
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    for(const result of accepted)assert.equal((await request(bridge+'/results',result)).status,410);
+    assert.equal(outbound.length,filled?3:2);
+    assert.ok(!JSON.stringify(outbound[0]).includes('3109'));
+    assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',today]]);
+    assert.deepEqual(today,filled?{day,mealsLogged:1,steps:3109}:{day});
+    if(filled)assert.deepEqual(providerResults(protocol,outbound[2]),[['id-0-0',today],['id-1-0',paid]]);
+  });
+}
+
+test('PRIVATE home offers authorized options without forcing a read or an order',async t=>{
+  const {request,json,reference,body,outbound}=await fixture(t,'openai-compatible',{grants:homeGrants(t),permission:'character.schedule.read',extraPermission:'takeout.order',batches:[]});
+  for(const [text,read,meal,prior] of [
+    ['今天特别忙。',true,true],['查看今天的记录，帮我选一份午餐送来。',true,true],
+    ['只看我的步数',true,false],['不许给我点餐',true,false],['I am hungry but do not order.',true,false],
+    ['查看外卖订单',true,false],['不要查我的打卡，也别下单。',false,false],
+    ['不要下单，查查我的步数。',true,false],['不要再查了。',false,false],
+    ['不需要给我点餐。',true,false],['只想知道我今天走了几步',true,false],
+    ['告诉我今天的步数',true,false],['No delivery. How many steps today?',true,false],
+    ['算了',false,false],['Please stop checking my logs.',false,false],
+    ['今天的记录你看一下，然后帮我点份午餐。',true,true],
+    ['有点饿。',true,false,'以后别替我点外卖'],['忙到现在。',false,true,'不要查看我的步数和喝水记录']
+  ]){
+    if(outbound.length)body.toolConnectionId=(await json(bridge+'/connections',reference)).connectionId;
+    body.input={current:{text},history:prior?[{role:'user',text:prior}]:[]};
+    const flow=events(await request('/private-chat',{...body,turnId:randomUUID(),attemptId:randomUUID()}));
+    assert.equal((await flow.next()).value.event,'start');
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    const offered=JSON.stringify(outbound.at(-1).tools??[]);
+    assert.equal(offered.includes('read_daily_checkins'),read,text);
+    assert.equal(offered.includes('place_takeout_order'),meal,text);
+  }
+});
+
+test('PRIVATE home never borrows another character’s grants',async t=>{
+  const grants=homeGrants(t);
+  grants.allow('a','character.schedule.read');
+  grants.allow('a','takeout.order');
+  const {request,body,outbound}=await fixture(t,'openai-compatible',{grants,role:'b',permission:'calendar.read',batches:[]});
+  body.input.current.text='查看我吃了几餐，我饿了，能点外卖吗？';
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  assert.equal((await flow.next()).value.event,'done');
+  await flow.return();
+  assert.doesNotMatch(JSON.stringify(outbound[0].tools??[]),/read_daily_checkins|place_takeout_order/);
+});
+
+test('PRIVATE home rejects a late check-in after revocation',async t=>{
+  const {request,json,reference,body,outbound}=await fixture(t,'openai-compatible',{grants:homeGrants(t),permission:'character.schedule.read',batches:[[{name:'read_daily_checkins',args:{}}]]});
+  body.input.current.text='今天走了多少步？';
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const action=(await flow.next()).value;
+  assert.equal(action.event,'tool_request');
+  assert.doesNotMatch(JSON.stringify(outbound[0].tools),/place_takeout_order/);
+  await json('/app-tools/permissions/revoke',{reference,permission:'character.schedule.read'});
+  const stale=receipt(action);
+  stale.result.value={day:'2030-01-01',steps:3019};
+  assert.ok([403,409].includes((await request(bridge+'/results',stale)).status));
+  assert.equal((await flow.next()).value.event,'error');
+  await flow.return();
+  assert.equal(outbound.length,1);
+});
+
+async function socialTurn(t,protocol,permissions,respond){
+  const setup=await fixture(t,protocol,{grants:homeGrants(t),permission:permissions[0],extraPermission:permissions[1],respond});
+  let {reference}=setup;
+  for(const permission of permissions.slice(2)){
+    const {challengeId}=await setup.json('/app-tools/permissions/challenges',{reference,permission});
+    reference=(await setup.json('/app-tools/permissions',{challengeId},'PUT')).reference;
+  }
+  return {...setup,async start(text,history=[],app,personal){
+    const {connectionId}=await setup.json(bridge+'/connections',reference);
+    const body={...setup.body,personal,toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),
+      input:{current:{text},history:history.map(text=>({role:'user',text})),app}};
+    const flow=events(await setup.request('/private-chat',body));
+    assert.equal((await flow.next()).value.event,'start');
+    return flow;
+  }};
+}
+const socialGrants=['moments.publish','moments.user.publish','moments.user.reply','forum.use'];
+const offeredTools=packet=>(packet.tools??[]).flatMap(entry=>entry.functionDeclarations??[entry.function??entry]);
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const reply of [false,true])test('PRIVATE social '+protocol+' cancels rejected user '+(reply?'reply':'post')+' without another route',async t=>{
+    const draft={name:reply?'draft_user_reply':'draft_user_moment',args:{text:'Synthetic reviewed text'}};
+    const {start,request,outbound}=await socialTurn(t,protocol,socialGrants,packet=>{
+      const offered=offeredTools(packet);
+      return responses(protocol,providerResults(protocol,packet).length,offered.some(x=>x.name===draft.name)?[[draft]]:[]);
+    });
+    const flow=await start(reply?'请帮我回复朋友圈。':'请帮我发朋友圈。');
+    const action=(await flow.next()).value;
+    assert.equal(action.event,'tool_request');
+    assert.equal(action.data.toolName,draft.name);
+    assert.deepEqual(action.data.arguments,draft.args);
+    const result=receipt(action);
+    result.result={status:'failure',code:'tool_cancelled'};
+    assert.equal((await request(bridge+'/results',result)).status,200);
+    assert.equal((await flow.next()).value.event,'error');
+    await flow.return();
+    assert.equal(outbound.length,1);
+    assert.deepEqual(offeredTools(outbound[0]).map(x=>x.name),[draft.name]);
+  });
+  test('PRIVATE social '+protocol+' authorized ordinary reads and character text actions',async t=>{
+    const read={name:'read_visible_moments',args:{}};
+    const publish={name:'use_x_forum',args:{action:'publish',text:'A synthetic morning sketch.'}};
+    const {start,request,outbound}=await socialTurn(t,protocol,socialGrants,packet=>{
+      const prior=providerResults(protocol,packet);
+      const next=prior.length?publish:read;
+      return responses(protocol,prior.length,offeredTools(packet).some(x=>x.name===next.name)?[[read],[publish]]:[]);
+    });
+    const flow=await start('今天的云彩漂亮得像一张画。');
+    const excerpts={excerpts:['Synthetic cloud line']},stored={status:'ok',id:'synthetic-post'};
+    for(const [call,value] of [[read,excerpts],[publish,stored]]){
+      const action=(await flow.next()).value;
+      assert.equal(action.event,'tool_request',call.name);
+      assert.equal(action.data.toolName,call.name);
+      const result=receipt(action);
+      result.result.value=value;
+      assert.equal((await request(bridge+'/results',result)).status,200);
+    }
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    assert.equal(outbound.length,3);
+    assert.deepEqual(providerResults(protocol,outbound[2]),[['id-0-0',excerpts],['id-1-0',stored]]);
+    const offered=offeredTools(outbound[0]);
+    assert.ok(offered.some(x=>x.name==='publish_character_moment'));
+    assert.ok(!offered.some(x=>x.name.startsWith('draft_user_')));
+    const forum=JSON.stringify(offered.find(x=>x.name==='use_x_forum'));
+    assert.match(forum,/"reply"/);
+    assert.doesNotMatch(forum,/imageDescription|delete_own|configure_feed|refresh/);
+  });
+}
+
+for(const granted of [false,true])test('PRIVATE social a user draft isolates every optional action '+granted,async t=>{
+  const scopes=['moments.publish','forum.use','character.schedule.read','notes.read','takeout.order','garden.read','music.control','calendar.read','book.annotate'];
+  if(granted)scopes.push('moments.user.publish');
+  const draft={name:'draft_user_moment',args:{text:'Synthetic text for review'}};
+  const extra={reply:'Synthetic reply',media:{kind:'voice',bubbleIndex:0},reaction:'✨',musicAction:{kind:'like'},
+    gardenCare:'water',keepMessage:true,coupleQuestion:'Unrelated question?',calendarDraft:{title:'Unrelated',date:'2030-01-01',time:'12:00'}};
+  const {start,request,outbound}=await socialTurn(t,'openai-compatible',scopes,packet=>
+    responses('openai-compatible',providerResults('openai-compatible',packet).length,granted?[[draft]]:[],JSON.stringify(extra)));
+  const app={media:'voice,image',avatarChange:'enabled',sharedPlayback:'{"current":"Synthetic track","shuffle":false,"canSwitch":true}',readingPosition:'{"title":"Synthetic unrelated book"}'};
+  const personal={calendar:true,question:true,keep:true,care:'water',music:['manage','like'],savedNotes:true,
+    catalog:{tools:['place_takeout_order'],prices:{'soy-milk':850}}};
+  const flow=await start('请代我发一条朋友圈。',[],app,personal);
+  if(granted){
+    const event=(await flow.next()).value;
+    assert.equal(event.event,'tool_request');
+    assert.equal(event.data.toolName,draft.name);
+    const accepted=receipt(event);
+    accepted.result.value={status:'ok'};
+    assert.equal((await request(bridge+'/results',accepted)).status,200);
+  }
+  const done=(await flow.next()).value;
+  await flow.return();
+  assert.equal(done.event,'done');
+  assert.deepEqual(offeredTools(outbound[0]).map(x=>x.name),granted?[draft.name]:[]);
+  assert.deepEqual(done.data.reply,{bubbles:['Synthetic reply'],reaction:''});
+  assert.doesNotMatch(JSON.stringify(outbound),/Synthetic unrelated book|select_voice_reply|select_image_reply|sharedPlayback/);
+});
+
+test('PRIVATE social refusal and read-only language never expose a publishing route',async t=>{
+  const {start,outbound}=await socialTurn(t,'openai-compatible',socialGrants,()=>responses('openai-compatible',0,[]));
+  for(const [text,prior] of [
+    ['别替我发朋友圈。'],['不要在论坛发帖。'],['先不要分享这件事。'],['帮我看看朋友圈发了什么。'],
+    ['只看看论坛里的回复。'],['只要草稿，不要发送。'],['Never post to the forum.'],['Read my latest Moments post.'],
+    ['天边有一道彩虹。','以后不要替我发动态。'],['把事情保密。'],['不要帮我回复这条朋友圈。'],
+    ['这条不发朋友圈。'],['不要在论坛点赞。'],['请只给我草稿。'],['I would rather not post anything.']
+  ]){
+    const flow=await start(text,prior?[prior]:[]);
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    const tools=offeredTools(outbound.at(-1));
+    assert.ok(!tools.some(x=>x.name.startsWith('draft_user_')||x.name==='publish_character_moment'),text);
+    assert.doesNotMatch(JSON.stringify(tools.find(x=>x.name==='use_x_forum')??{}),/"(?:publish|reply|like|vote|refresh|share|repost|delete_own)"/,text);
+  }
+});
+
+test('PRIVATE social no fallback when a user draft lacks the requested scope',async t=>{
+  const {start,outbound}=await socialTurn(t,'openai-compatible',['moments.publish','forum.use'],()=>responses('openai-compatible',0,[]));
+  for(const text of ['代我发一条朋友圈。','请替我回复朋友圈。']){
+    const flow=await start(text);
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    assert.deepEqual(offeredTools(outbound.at(-1)),[]);
+  }
+});
+
+test('PRIVATE social refuses an unadvertised forum write even when a model requests it',async t=>{
+  const {start,outbound}=await socialTurn(t,'openai-compatible',['forum.use'],()=>responses('openai-compatible',0,
+    [[{name:'use_x_forum',args:{action:'publish',text:'Synthetic disallowed post'}}]]));
+  const flow=await start('只看看论坛里的回复。');
+  const event=(await flow.next()).value;
+  await flow.return();
+  assert.equal(event.event,'error');
+  assert.equal(outbound.length,1);
+});
+
+test('PRIVATE social keeps a separate requested read after rejecting publication',async t=>{
+  const {start,outbound}=await socialTurn(t,'openai-compatible',socialGrants,()=>responses('openai-compatible',0,[]));
+  const flow=await start('不要发帖，只看看论坛。');
+  assert.equal((await flow.next()).value.event,'done');
+  await flow.return();
+  const [tool]=offeredTools(outbound[0]);
+  assert.equal(tool?.name,'use_x_forum');
+  assert.match(JSON.stringify(tool),/"browse"/);
+  assert.doesNotMatch(JSON.stringify(tool),/"publish"|"reply"/);
+});
+
+test('PRIVATE social retains explicit X actions and limits read-only turns',async t=>{
+  const {start,outbound}=await socialTurn(t,'openai-compatible',['forum.use'],()=>responses('openai-compatible',0,[]));
+  for(const [text,action] of [['去论坛发帖。','publish'],['在论坛回复。','reply'],['看看论坛','browse'],['刷新论坛','refresh'],['看看论坛收件箱','inbox']]){
+    const flow=await start(text);
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    const [forum]=offeredTools(outbound.at(-1));
+    assert.equal(forum.name,'use_x_forum');
+    assert.ok(JSON.stringify(forum).includes('"'+action+'"'),text);
+  }
+});
+
+for(const granted of [false,true])test('PRIVATE social checks phone previews against active access and refusals '+granted,async t=>{
+  const {start,outbound}=await socialTurn(t,'openai-compatible',[granted?'phone.inspect':'calendar.read','theme.change'],()=>responses('openai-compatible',0,[]));
+  const app={phonePreview:JSON.stringify({scope:'app',availableApps:['通讯'],data:{communications:{moments:['SYNTHETIC_PREVIEW_LINE']}}})};
+  for(const text of ['看看我手机里的快照。','别查我的手机，也不要改聊天背景。']){
+    const flow=await start(text,[],app);
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    const kept=granted&&text.startsWith('看看');
+    assert.equal(JSON.stringify(outbound.at(-1)).includes('SYNTHETIC_PREVIEW_LINE'),kept,text);
+    const names=offeredTools(outbound.at(-1)).map(x=>x.name);
+    assert.equal(names.includes('inspect_phone_app'),kept,text);
+    assert.ok(!names.includes('change_chat_theme'));
+  }
+});
 
 async function* events(response){
   assert.equal(response.status,200,response.ok?undefined:await response.text());
@@ -284,7 +631,15 @@ test('a browser reload restores all nine checkboxes without another confirmation
   };
   await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
   await page.evaluate(bootstrap=>globalThis.SnowPhoneModelClient.connectCore(bootstrap),bootstrap);
-  await openPermissions();
+  const enterChatProfile=async()=>{
+    await page.evaluate(()=>{
+      globalThis.go('chat','a');
+      globalThis.go('profileFromChat','a');
+    });
+    await page.locator('[data-app-permission]').first().evaluate(el=>{el.closest('details').open=true;});
+  };
+  await page.evaluate(()=>globalThis.go('messages'));
+  await enterChatProfile();
   const controls=page.locator('[data-app-permission]');
   assert.equal(await controls.count(),9);
   for(const input of await controls.all()){
@@ -295,6 +650,12 @@ test('a browser reload restores all nine checkboxes without another confirmation
     await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,
       await input.getAttribute('data-app-permission'));
   }
+  await page.evaluate(()=>{
+    globalThis.navigateBack();
+    globalThis.navigateBack();
+  });
+  await enterChatProfile();
+  assert.equal(await controls.evaluateAll(inputs=>inputs.filter(input=>input.checked).length),9);
   await page.reload({waitUntil:'domcontentloaded'});
   await openPermissions();
   await page.waitForFunction(()=>globalThis.document.querySelectorAll('[data-app-permission]:checked').length===9);
@@ -1360,7 +1721,7 @@ for(const [name,permission,inputs,expected] of [
       if(url.pathname!=='/snow-phone')return route.continue();
       const response=await route.fetch();
       // Expose the original handlers and stores. The test controls receipt delivery.
-      const marker='function appToolHandlers(id,reference,valid,turnId,forumRead){';
+      const marker='function appToolHandlers(';
       const html=(await response.text()).replace(marker,`
         const probeBook={id:'probe',title:'fixture',charId:'a',openedAt:Date.now()};
         globalThis.probeReady=()=>!outstandingSaves&&!pendingStateSave;
@@ -3922,12 +4283,15 @@ test('private chat requests initial visible character insights in the same reply
 });
 
 import {toolGuide,AppToolPolicy} from '../dist/core/app-tool-policy.js';
-import {chooseTools,domains} from '../dist/core/tool-selection.js';
+import {chooseTools,domains,privateChatTools} from '../dist/core/tool-selection.js';
 import {recallName} from '../dist/core/agent-task.js';
 test('F308 action documentation follows the registry and input schemas',()=>{
   const guide=toolGuide();
-  assert.equal(guide.length,44);
-  assert.equal(new Set(guide.map(row=>row.name+':'+row.variant)).size,44);
+  assert.equal(guide.length,55);
+  assert.equal(guide.find(row=>row.name==='invite_star_trail')?.permission,'game.play');
+  assert.equal(guide.find(row=>row.name==='manage_shared_garden')?.permission,'garden.care');
+  assert.equal(new Set(guide.map(row=>row.name+':'+row.variant)).size,55);
+  assert.equal(guide.find(row=>row.name==='search_shared_music')?.permission,'music.control');
   assert.deepEqual(new Set([...guide.map(row=>row.name),recallName]),new Set(Object.keys(domains)));
   for(const row of guide){
     for(const k of ['purpose','useWhen','avoidWhen','result','rules'])assert.match(row[k],/[A-Za-z]{3}/);
@@ -3942,6 +4306,14 @@ test('F308 uncertain requests omit candidates and references stay within a live 
   assert.deepEqual(pick('上一首',[],'get_calendar_events'),['music']);
   assert.deepEqual(pick('Could you check?'),[]);
   assert.deepEqual(pick('Hi!'),[]);
+  assert.ok(pick('把这件事写进日历里记好').includes('calendar'));
+  assert.ok(pick('帮我记到行事曆').includes('calendar'));
+  assert.ok(pick('我有点饿了').includes('meals'));
+  assert.ok(pick('想买个杯子').includes('presents'));
+  assert.ok(pick('今天喝了多少水，走了多少步').includes('habits'));
+  assert.ok(!pick('饿了但不要点外卖').includes('meals'));
+  assert.ok(!pick('查看礼物订单').includes('presents'));
+  assert.ok(!chooseTools(tools,{current:{text:'不要浇水'},history:[]}).some(t=>t.name==='tend_shared_plant'));
   assert.ok(pick('日历和 music').includes('calendar'));
   assert.ok(pick('日历和 music').includes('music'));
   assert.ok(pick('Remember our promise?').includes('memory'));
@@ -4030,4 +4402,646 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
 if(process.env.SNOW_F309_PRESSURE==='1')test('F309 pressure',async t=>{
   const {pressure}=await import('./agent-pressure.mjs');
   await pressure(t,{fixture,bridge,events,receipt});
+});
+
+test('PRIVATE role controls restore across fresh devices, reject drafts and persist only confirmed writes',async t=>{
+  const {address,outbound}=await fixture(t,'openai-compatible',{production:true});
+  const repo=new ProfileRepository(':memory:');
+  repo.import('a'.repeat(64),[],[],{});
+  repo.save('char','a',0,{name:'A'},randomUUID(),randomUUID());
+  const {default:Fastify}=await import('fastify');
+  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+  const host=Fastify();
+  const owner={id:randomUUID(),expiresAt:Date.now()+3600000};
+  registerAppToolPolicy(host,{authorizedSession:()=>owner},false,undefined,undefined,undefined,false,false,undefined,false,undefined,repo.appGrants());
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();await host.close();repo.close()});
+  const fresh=async()=>{
+    const ctx=await browser.newContext();
+    await ctx.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.origin!==address||url.pathname.startsWith(root+'/language/'))return route.abort();
+      if(url.pathname.startsWith(root+'/app-tools/')){
+        const res=await host.inject({method:req.method(),url:url.pathname,payload:req.postDataJSON()??undefined});
+        return route.fulfill({status:res.statusCode,body:res.body,contentType:'application/json'});
+      }
+      if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+        return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript; charset=utf-8'});
+      if(url.pathname==='/snow-phone'){
+        const response=await route.fetch();
+        const body=(await response.text()).replace('function appToolHandlers(', 'globalThis.autoChoices=async()=>{  const char=role(),message=state.messages.find(m=>m.id==="selected-user"),handlers=globalThis.testHandlers();  const job={attempted:new Set(),notices:[],controller:new AbortController(),calendarRequested:true};  observeTurnWrites(handlers,job);  const choices=privateTurnChoices(char,message,handlers);  if(!choices.keep||!choices.calendar||!choices.care)throw Error("missing choices");  await applyTurnChoices(char,message,choices,{keepMessage:true,gardenCare:choices.care,calendarDraft:{date:"2026-12-25",time:"",title:"Holiday"}},handlers,job,()=>true);  const saved=legacyStore.readState();  visibleMonth="2026-12";selectedDay="2026-12-25";  return [turnStatus(job),calendarScreen().includes("Holiday"),saved.couples.a.keepsakes["selected-user"].by,saved.couples.a.garden.careHistory[0].who]; };globalThis.actionChecks=()=>togetherInvitationHTML({acceptedAt:1,invitation:{day:localDay(),kind:"guess",options:["a","b"],generationAttempted:true,generationError:"upstream_connection_failed"}},role());globalThis.testHandlers=(turn="test")=>appToolHandlers(roleId,appToolBinding,()=>true,turn);globalThis.gardenNeed=gardenNeed;globalThis.dailyTasks=gardenDailyTasks;function appToolHandlers(');
+        return route.fulfill({response,body});
+      }
+      return route.continue();
+    });
+    const seed=structuredClone(fixtureSeed);
+    seed.notes=[{id:'note',title:'Synthetic',body:'before',updatedAt:1}];
+    const today=new Date();
+    const day=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
+    seed.habitCheckins={[day]:{'habit-meals':2,'habit-steps':3400,'habit-water':5},'2000-01-01':{'habit-water':99}};
+    seed.couples.a.acceptedAt=1;
+    seed.couples.a.anniversary='2026-04-01';
+    seed.roles[0].permissions={13:true};
+    seed.messages.push({id:'selected-user',role:'a',author:'user',text:'写进日历里记好',createdAt:1});
+    seed.roles[0].chatDaily.diaries=[{day:'2026-12-19',text:'sample diary'}];
+    Object.assign(seed.couples.a.garden.active,{started:Date.now(),slot:0,done:''});
+    await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
+    const page=await ctx.newPage();
+    await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+    await page.evaluate(async bootstrap=>{
+      await globalThis.SnowPhoneModelClient.connectCore(bootstrap);
+      globalThis.SnowPhoneModelClient.ownerBudget=true;
+      globalThis.go('profile','a');
+    },bootstrap);
+    await page.locator('[data-app-permission]').first().evaluate(el=>{el.closest('details').open=true;});
+    return page;
+  };
+  const first=await fresh();
+  const scopes=['shopping.order','takeout.order','calendar.read','garden.read','notes.read','moments.user.publish','moments.user.reply','theme.change','moments.publish'];
+  await first.locator('[data-app-batch]').click({timeout:3000});
+  await first.locator('#snow-select-options [role=option]').nth(1).click({timeout:3000});
+  await pageChecked(first,'garden.read');
+  await pageChecked(first,'character.schedule.read');
+  scopes.push('character.schedule.read');
+  for(const scope of scopes.filter(k=>!['garden.read','character.schedule.read'].includes(k))){
+    const item=first.locator('[data-app-permission="'+scope+'"]');
+    await item.click({timeout:4000});
+    await pageChecked(first,scope);
+  }
+  async function pageChecked(page,scope){
+    await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]')?.checked,scope,{timeout:4000});
+  }
+  owner.id=randomUUID();
+  const second=await fresh();
+  await pageChecked(second,'moments.user.publish');
+  assert.equal(await second.locator('[data-app-permission]:checked').count(),scopes.length);
+  const result=await second.evaluate(async()=>{
+    globalThis.go('chat','a');
+    const run=async(tool,args)=>globalThis.testHandlers().get(tool)(args,AbortSignal.timeout(4000),{deadline:Date.now()+4000});
+    const read=()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1'));
+    const funds=JSON.stringify(read().wallet);
+    const gift=await run('place_shopping_order',{product:'mug'});
+    const duplicate=await run('place_takeout_order',{dish:'beef-noodles'});
+    const meal=await globalThis.testHandlers('second').get('place_takeout_order')({dish:'beef-noodles'},AbortSignal.timeout(4000),{deadline:Date.now()+4000});
+    const today=await run('read_daily_checkins',{});
+    if(!today.day||today.mealsLogged!==2||today.steps!==3400||today.waterCups!==5||gift.status!=='ok'||meal.status!=='ok'||duplicate.status!=='unavailable'||funds!==JSON.stringify(read().wallet)||
+      !read().deliveryOrders[meal.orderId]||!read().shopping.orders.some(o=>o.id===gift.orderId))throw Error('gift or habit mismatch');
+    const prompts=[];
+    globalThis.confirm=text=>{prompts.push(text);return false};
+    try{await run('draft_user_moment',{text:'rejected draft'})}catch{}
+    const rejected=read().posts.length;
+    globalThis.confirm=text=>{prompts.push(text);return true};
+    await run('draft_user_moment',{text:'accepted draft'});
+    await run('draft_user_reply',{text:'accepted reply'});
+    await run('publish_character_moment',{text:'char post'});
+    await run('append_shared_note',{text:'after'});
+    await run('create_calendar_event',{title:'Test event',date:'2027-01-01',time:'10:00',utcOffsetMinutes:-new Date('2027-01-01T10:00').getTimezoneOffset()});
+    await run('change_chat_theme',{theme:'apricot'});
+    const plant=read().couples.a.garden.active;
+    await run('tend_shared_plant',{task:globalThis.gardenNeed(plant)});
+    const date=await run('read_relationship_date',{});
+    const diary=await run('read_character_diary',{day:'2026-12-19'});
+    const notes=await run('read_notes',{});
+    const moments=await run('read_visible_moments',{});
+    const saved=read();
+    const invite=globalThis.actionChecks();
+    if(!invite.includes('data-together-guess')||invite.includes('upstream_connection_failed'))throw Error('invitation stranded');
+    const log=saved.couples.a.garden.careHistory;
+    const bonus=globalThis.dailyTasks(log[0].at).some(entry=>entry.task===log[0].task&&entry.goal===1);
+    return {log,bonus,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
+  });
+  assert.equal(result.rejected,0);
+  assert.equal(result.date.date,'2026-04-01');
+  assert.equal(result.diary.excerpt,'sample diary');
+  assert.equal(result.notes.notes[0].excerpt,'before\nafter');
+  assert.deepEqual(result.moments.excerpts,['char post']);
+  assert.equal(result.posts.length,2);
+  assert.equal(result.posts[0].author,undefined);
+  assert.equal(result.posts[0].comments[0].text,'accepted reply');
+  assert.equal(result.posts[1].author,'a');
+  assert.equal(result.body,'before\nafter');
+  assert.equal(result.event.role,'a');
+  assert.equal(result.log.length,1);
+  assert.equal(result.log[0].who,'char');
+  assert.equal(result.care,result.bonus?5:4);
+  assert.equal(result.background,'暖杏色');
+  const third=await fresh();
+  await pageChecked(third,'calendar.read');
+  const effects=await third.evaluate(async()=>{
+    globalThis.go('chat','a');
+    globalThis.confirm=()=>true;
+    return globalThis.autoChoices();
+  });
+  assert.deepEqual(effects.slice(1),[true,'char','char']);
+  assert.match(effects[0],/2026-12-25/);
+  assert.ok(result.prompts[1].includes('accepted draft')&&result.prompts[2].includes('accepted reply'));
+  assert.equal(outbound.length,0);
+});
+
+test('PRIVATE never offers impersonation on vague or read-only Moments requests',()=>{
+  const tools=Object.keys(domains).map(name=>({name}));
+  const pick=text=>chooseTools(tools,{current:{text},history:[]}).map(t=>t.name);
+  assert.deepEqual(pick('看看朋友圈'),['read_visible_moments']);
+  assert.ok(pick('帮我发朋友圈').includes('draft_user_moment'));
+  assert.ok(pick('帮我回复朋友圈').includes('draft_user_reply'));
+  assert.ok(!pick('帮我回复朋友圈').includes('draft_user_moment'));
+  assert.ok(!pick('不要帮我发朋友圈').includes('draft_user_moment'));
+});
+
+test('PRIVATE single response carries only eligible actions without a second provider call',async t=>{
+  const proposal={reply:'Okay',gardenCare:'water',keepMessage:true,calendarDraft:{date:'2026-12-25',time:'',title:'Holiday'}};
+  const {body,request,outbound}=await fixture(t,'openai-compatible',{respond:()=>responses('openai-compatible',0,[],JSON.stringify(proposal))});
+  body.personal={calendar:true,care:'water',keep:true};
+  body.input.current.text='Please add our holiday to the calendar';
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const done=(await flow.next()).value;
+  assert.equal(done.event,'done');
+  assert.equal(done.data.reply.keepMessage,true);
+  assert.deepEqual(done.data.reply.calendarDraft,proposal.calendarDraft);
+  assert.equal(done.data.reply.gardenCare,'water');
+  assert.equal(outbound.length,1);
+  assert.ok(JSON.stringify(outbound).includes('Current task: water'));
+});
+
+test('PRIVATE transient page heartbeat recovers while still visible',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Activity</title>'}));
+  await page.goto('http://127.0.0.1:8765/');
+  await page.addScriptTag({path:fileURLToPath(new URL('../../ai/core-client.js',import.meta.url))});
+  const watched=await page.evaluate(async()=>{
+    const seen=[];
+    const native=globalThis.setInterval;
+    let pulse;
+    globalThis.setInterval=fn=>{pulse=fn;return 1};
+    globalThis.fetch=async(url,init)=>{
+      if(url.endsWith('/session'))return Response.json({csrf:'fixture'});
+      if(!url.endsWith('/page-activity'))throw Error('unexpected request');
+      const body=JSON.parse(init.body);
+      seen.push(body.type);
+      if(seen.length===1)throw Error('synthetic connection loss');
+      if(body.type==='sync')return Response.json({id:body.id,seq:1});
+      return new Response(null,{status:204});
+    };
+    globalThis.SnowPhoneModelClient.watchPage(crypto.randomUUID());
+    globalThis.setInterval=native;
+    await pulse();await pulse();await pulse();
+    return seen;
+  });
+  assert.deepEqual(watched,['beat','sync','beat']);
+});
+test('PRIVATE 11lab tool requests can buffer without optional personal actions',async t=>{
+  const {body,request,outbound}=await fixture(t,'openai-compatible',{gateway:true,respond:()=>Response.json({
+    choices:[{message:{role:'assistant',content:JSON.stringify({reply:'Test'})},finish_reason:'stop'}]})});
+  const flow=events(await request('/private-chat',body));
+  assert.equal((await flow.next()).value.event,'start');
+  const done=(await flow.next()).value;
+  assert.equal(outbound[0].stream,false);
+  assert.equal(done.event,'done');
+  assert.equal(outbound.length,1);
+});
+
+test('PRIVATE visible page renews an expired session and registers independently',async t=>{
+ const browser=await chromium.launch();t.after(()=>browser.close());
+ const page=await browser.newPage();
+ await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Session</title>'}));
+ await page.goto('http://127.0.0.1:8765/');
+ await page.addScriptTag({path:fileURLToPath(new URL('../../ai/core-client.js',import.meta.url))});
+ const result=await page.evaluate(async()=>{
+  const old=crypto.randomUUID(),fresh=crypto.randomUUID(),native=globalThis.setInterval;
+  let pulse,expired=false,renewed=0;
+  globalThis.setInterval=fn=>{pulse=fn;return 1};
+  const failure=()=>Response.json({error:'session_required'},{status:401});
+  const seen=[];
+  globalThis.fetch=async(url,init)=>{
+   if(url.endsWith('/settings-session')){renewed++;expired=false;return Response.json({csrf:'fresh'});}
+   if(url.endsWith('/session'))return expired?failure():Response.json({csrf:'initial'});
+   if(expired)return failure();
+   const body=JSON.parse(init.body);
+   if(body.id===old&&renewed){
+    if(body.type!=='sync')return Response.json({error:'activity_denied'},{status:403});
+    return Response.json({id:fresh,seq:0});
+   }
+   seen.push([body.id===fresh,body.seq,init.headers['X-Snow-CSRF']]);
+   return new Response(null,{status:204});
+  };
+  globalThis.SnowPhoneModelClient.watchPage(old);globalThis.setInterval=native;
+  await pulse();expired=true;await pulse();await pulse();await pulse();
+  return {renewed,seen};
+ });
+ assert.deepEqual(result,{renewed:1,seen:[[false,1,'initial'],[true,1,'fresh']]});
+});
+
+// PRIVATE grant store, HTTP chat, real browser bridge and a synthetic streaming provider.
+for(const proactive of [false,true])
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])test('PRIVATE instant signed note in open chat '+protocol+(proactive?' model initiative':''),async t=>{
+  const {createB2}=await import('../dist/b2/app.js');
+  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+  const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+  const {readFileSync}=await import('node:fs');
+  const repo=new ProfileRepository(':memory:');
+  repo.import('a'.repeat(64),[],[],{});
+  repo.save('char','a',0,{name:'Synthetic A'},randomUUID(),randomUUID());
+  const grants=repo.appGrants();
+  grants.allow('a','notes.read');
+  const repository=new ConfigRepository(':memory:');
+  repository.approve(base,0);
+  const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
+  repository.activate(id,2);
+  const socket=createServer().listen(0,'127.0.0.1');
+  await once(socket,'listening');
+  const {port}=socket.address();
+  await new Promise(resolve=>socket.close(resolve));
+  const outbound=[];
+  const call={name:'create_signed_note',args:{title:'Library',text:'Pack the blue library pass.'}};
+  const transport=async(_url,request)=>{
+    const packet=JSON.parse(request.body);
+    outbound.push(packet);
+    const offered=JSON.stringify(packet.tools??[]).includes('create_signed_note');
+    return responses(protocol,outbound.length-1,offered?[[call]]:[],JSON.stringify({reply:'Synthetic reply'}));
+  };
+  const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
+    const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+    const bridge=new BrowserToolBridge(policy,false,55000);
+    registerBrowserToolBridge(host,access,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
+      host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
+        .type((path.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8').send(readFileSync(new URL('../../'+file,import.meta.url))));
+    }
+  }}});
+  const address=await app.listen({host:'127.0.0.1',port});
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();await app.close();repo.close()});
+  const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844},hasTouch:true});
+  await ctx.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+  await ctx.addInitScript(seed=>{if(!globalThis.localStorage.getItem('xiaoshouji-demo-v1'))globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed))},fixtureSeed);
+  const page=await ctx.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  const open=()=>page.evaluate(async code=>{
+    const client=globalThis.SnowPhoneModelClient;
+    await client.connectCore(code);client.ownerBudget=true;globalThis.go('chat','a');
+  },bootstrap);
+  await open();
+  const request=proactive?'晚上听歌以后要去图书馆，我总忘拿蓝色借书证。':'帮我在备忘录上写一下，明天带蓝色借书证';
+  if(protocol==='gemini-native'){
+    await page.locator('#chatForm [name=dictation]').evaluate((e,value)=>{e.value=value},request);
+    await page.locator('#chatForm').evaluate(form=>form.requestSubmit());
+  }else{
+    await page.locator('#chatForm textarea[name=message]').fill(request);
+  await page.locator('#chatForm button[type=submit]').click();
+  }
+  await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic reply'));
+  assert.match(JSON.stringify(outbound[0].tools??[]),/create_signed_note/);
+  assert.ok(JSON.stringify(outbound[0]).includes(request));
+  assert.doesNotMatch(JSON.stringify(outbound[0].tools),/append_shared_note/);
+  assert.equal(outbound.length,2);
+  const saved=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
+  const {notes}=await saved();
+  assert.equal(notes.length,1);
+  assert.equal(notes[0].authorRole,'a');
+  assert.equal(notes[0].authorName,'Synthetic A');
+  assert.equal(notes[0].body,call.args.text);
+  const notice=page.locator('#thread .chat-diary-notice[data-open-signed-note]');
+  assert.equal(await notice.count(),1);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await open();
+  await notice.click();
+  assert.equal(await page.locator('.notes-editor textarea').inputValue(),call.args.text);
+  assert.equal((await saved()).notes.length,1);
+  await page.locator('.notes-editor [data-note-cancel]').click();
+  await page.evaluate(()=>globalThis.go('备忘录'));
+  await page.locator('[data-note-open]').first().click();
+  assert.ok(await page.locator('.notes-editor textarea').isEditable());
+  assert.equal(await page.locator('.notes-editor .primary').count(),1);
+  await page.locator('.notes-editor [data-note-cancel]').click();
+  await page.evaluate(()=>globalThis.go('chat','b'));
+  assert.equal(await notice.count(),0);
+});
+
+test('PRIVATE instant signed note selection never conflates create, read and append',()=>{
+ const pick=text=>chooseTools(['create_signed_note','read_notes','append_shared_note'].map(name=>({name})),{current:{text},history:[]}).map(tool=>tool.name);
+ for(const q of ['帮忙在备忘录上写一下清单','写进备忘录','Create a memo about the trip'])assert.deepEqual(pick(q),['create_signed_note']);
+ for(const q of ['不要在备忘录上写这个','别帮我写备忘录','不许写到备忘录','只看备忘录','查看我写的备忘录','Read notes','这次不写备忘录','不要把这个存进备忘录'])assert.ok(!pick(q).includes('create_signed_note'),q);
+ assert.ok(pick('追加到已有备忘录').includes('append_shared_note'));
+ assert.ok(!pick('追加到已有备忘录').includes('create_signed_note'));
+});
+
+test('PRIVATE signed note initiative is optional and scoped to authorized conversation',()=>{
+ const tools=['create_signed_note','read_notes','append_shared_note','get_calendar_events','manage_shared_music'].map(name=>({name}));
+ const pick=(text,history=[],available=tools)=>chooseTools(available,{current:{text},history}).map(t=>t.name);
+ for(const text of ['上次忘带了蓝色借书证，明天可不能再忘了。','明天记得拿蓝色借书证','I always leave the library pass at home.','这次的备忘录可以写上蓝色借书证'])
+   assert.deepEqual(pick(text),['create_signed_note']);
+ for(const text of ['看看','还有呢','保密，明天要出发','只查备忘录','别留笔记','明天出发，请不要记录','Off the record, I leave tomorrow.','No notes please','keep this private','帮我看看日历','放一首歌','翻看备忘录','给这条备忘录追加一行','我不希望这件事被记录下来','以后都不许记笔记','看一下备忘录','备忘录里写了什么','别替我存','别给我记录','别往备忘录里写','请把密码写进备忘录'])
+   assert.ok(!pick(text).includes('create_signed_note'),text);
+ assert.ok(!pick('明天要带门票',[{role:'user',text:'这段对话请保密'}]).includes('create_signed_note'));
+ assert.deepEqual(pick('要带蓝色借书证',[],tools.slice(1)),[]);
+});
+
+test('PRIVATE note opportunity survives ordinary speech without discarding earlier refusals',()=>{
+ const tools=['create_signed_note','read_notes','append_shared_note','get_garden_status'].map(name=>({name}));
+ const pick=(text,prior=[],changes=[])=>chooseTools(tools,{current:{text},history:prior.map(text=>({role:'user',text}))},undefined,changes).map(t=>t.name);
+ const turn='我出门老是忘拿雨伞。';
+ for(const prior of ['今天特别累','下周不用加班','别担心，我到站了','I never drink soda.','我不想加班了']){
+   assert.deepEqual(pick(turn,[prior,...Array(40).fill('嗯')]),['create_signed_note'],prior);
+ }
+ assert.deepEqual(pick('我最近特別容易忘東西。'),['create_signed_note']);
+ assert.deepEqual(pick(turn,[],['garden']),['create_signed_note','get_garden_status']);
+ assert.deepEqual(pick('你好',[],['garden']),['get_garden_status']);
+ for(const prior of ['这部分别记','特别提醒你，别记了','不要','不用了','以后别再这样做了','不要帮我记这些事','不想让你记下来','这次保密','Never do that again.','Do not save this.']){
+   assert.deepEqual(pick(turn,[prior,...Array(40).fill('嗯')],['garden']),['get_garden_status'],prior);
+ }
+ assert.deepEqual(pick(turn,['帮我记下','算了']),[]);
+ assert.deepEqual(pick('这部分别记'),[]);
+ assert.deepEqual(pick('特别累，别记这件事'),[]);
+ assert.deepEqual(pick('别担心，不用存'),[]);
+ assert.deepEqual(pick('I never drink coffee. No notes, please.'),['read_notes']);
+ assert.deepEqual(pick('I never drink coffee. Do not write this down.'),[]);
+ assert.deepEqual(pick('追加到已有备忘录',['不用加班']),['read_notes']);
+ assert.deepEqual(pick('今天要带午餐',['我不想让你保存这件事']),[]);
+ assert.deepEqual(pick('看看花园'),['get_garden_status']);
+});
+
+test('PRIVATE model chooses from live note access independently of topics, playback and app changes',()=>{
+ const create='create_signed_note';
+ const tools=Object.keys(domains).map(name=>({name}));
+ const select=(text,prior=[],available=tools)=>privateChatTools(available,{current:{text},history:prior.map(text=>({role:'user',text}))}).map(t=>t.name);
+ for(const text of ['晚安','还有呢','我不想再忘拿泳帽了','放一首歌','我想看看那盆花','我忘拿手机了','I do not want to forget my raincoat again.']){
+   const input={current:{text},history:[],app:{sharedPlayback:'{"canSwitch":true}'}};
+   const other=chooseTools(tools,input,undefined,['garden']).filter(t=>t.name!==create);
+   assert.deepEqual(privateChatTools(tools,input,undefined,['garden']),[tools.find(t=>t.name===create),...other]);
+   assert.ok(select(text).includes(create),text);
+   assert.ok(!select(text,[],tools.filter(t=>t.name!==create)).includes(create));
+ }
+ for(const text of ['请保密','不要帮我记','以后别再这么做','仅查看备忘录','追加到已有备忘录','Read my notes','不要把这段话写进本子里','别记录这件事']){
+   assert.ok(!select(text).includes(create),text);
+ }
+ for(const prior of ['以后都别记了','Keep it private','请别再这样做了','禁止保存我的对话','我不希望你记这些']){
+   assert.ok(!select('放一首歌',[prior]).includes(create),prior);
+ }
+});
+
+test('PRIVATE prior objections follow their subject across longer conversations',()=>{
+ const create='create_signed_note',tools=[{name:create}];
+ const current={text:'最近去泳池总会落下泳帽。'};
+ const pick=(prior,more=[])=>chooseTools(tools,{current,history:[...more,{role:'user',text:prior},{role:'assistant',text:'好。'}]}).map(t=>t.name);
+ for(const prior of ['今天不想出门就在家写小说了','我写到第八章就不想继续看下去了','别担心我还记得回家的路','我不要咖啡给我留杯水吧','上次的比赛结果我已经不记得了','I never have time for my writing class.','I do not like this logo.']){
+   assert.deepEqual(pick(prior),[create],prior);
+ }
+ for(const prior of ['别写了','请不要再帮我做任何记录','别把刚才我说的那些东西都写下来','这次就不用了哦','以后别再做这种事了','真的不用再这样了','请你不要再继续','请勿留痕','这件事不能存下来','不要把我的话放进本子','请保密','以后别这么干','别记这些','Please do not do that again.','Never write it down.','Stop saving my words.','No more notes.']){
+   assert.deepEqual(pick(prior),[],prior);
+ }
+ for(const prior of ['以后不要再往里面添了','不希望任何人知道这件事','不能告诉任何人','这件事不要外传','不要再这么做了','不许再记','No more of that please']){
+   assert.deepEqual(pick(prior),[],prior);
+ }
+ for(const prior of ['我不希望你记这些','我不希望你再做这件事','不可以擅自记东西','别再干这种事了','我不想让你留下这些东西']){
+   assert.deepEqual(pick(prior),[],prior);
+ }
+ for(const prior of ['不用麻烦你做这件事情啦','不用专门给我弄一个啦','I do not need any help with that.']){
+   assert.deepEqual(pick(prior,[{role:'assistant',text:'要我帮你写进备忘录吗？'}]),[],prior);
+ }
+ assert.deepEqual(pick('今天不想出门就在家写小说了',[{role:'user',text:'以后都不要记录我的事'}]),[]);
+});
+
+test('PRIVATE signed note protects privacy even after a mention of a prior note',()=>{
+ const pick=(text,prior)=>chooseTools([{name:'create_signed_note'}],{current:{text},history:prior?[{role:'user',text:prior}]:[]});
+ for(const text of ['这是秘密，只能我们俩知道','仅限你我之间','Please keep this a secret.','请勿记录这次谈话','这只是你我之间的事','Keep this between us','请勿留存','请勿将这段话写入备忘录']){
+   assert.deepEqual(pick(text),[],text);
+   assert.deepEqual(pick('我昨天写了一篇笔记',text),[],text);
+ }
+ for(const text of ['我昨天写了一篇笔记','我有一个备忘录','上次写的备忘录里有它','I wrote a note about the trip.']){
+   assert.deepEqual(pick(text,'以后都不许记笔记'),[],text);
+ }
+ for(const prior of ['以后都别记了','以后不要再记了','以后不要再写进本子里','以后不许做任何记录','Stop taking notes','请不要再这样做了']){
+   const history=['请写进备忘录',prior].map(text=>({role:'user',text}));
+   assert.deepEqual(chooseTools([{name:'create_signed_note'}],{current:{text:'明天带门票'},history}),[],prior);
+ }
+ assert.equal(pick('请把明天出发写进备忘录').length,1);
+});
+
+for(const withNotes of [true,false])
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])test('PRIVATE choose a voice reply '+protocol+(withNotes?'':' without app grants'),async t=>{
+  const {createB2}=await import('../dist/b2/app.js');
+  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+  const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+  const {readFileSync}=await import('node:fs');
+  const repo=new ProfileRepository(':memory:');
+  repo.import('a'.repeat(64),[],[],{});
+  repo.save('char','a',0,{name:'Synthetic A'},randomUUID(),randomUUID());
+  const grants=repo.appGrants();
+  if(withNotes)grants.allow('a','notes.read');
+  const repository=new ConfigRepository(':memory:');
+  repository.approve(base,0);
+  const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
+  repository.activate(id,2);
+  const socket=createServer().listen(0,'127.0.0.1');
+  await once(socket,'listening');
+  const {port}=socket.address();
+  await new Promise(resolve=>socket.close(resolve));
+  const outbound=[];
+  const call={name:'select_voice_reply',args:{}};
+  const transport=async(_url,request)=>{
+    const packet=JSON.parse(request.body);
+    outbound.push(packet);
+    const offered=JSON.stringify(packet.tools??[]).includes(call.name);
+    return responses(protocol,outbound.length-1,offered?[[call]]:[],JSON.stringify({reply:'Synthetic reply',...(outbound.length>2&&{media:{kind:'voice',bubbleIndex:0}})}));
+  };
+  const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
+    const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+    const bridge=new BrowserToolBridge(policy,false,55000);
+    registerBrowserToolBridge(host,access,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
+      host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
+        .type((path.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8').send(readFileSync(new URL('../../'+file,import.meta.url))));
+    }
+  }}});
+  const address=await app.listen({host:'127.0.0.1',port});
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();await app.close();repo.close()});
+  const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844},hasTouch:true});
+  await ctx.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+  await ctx.addInitScript(seed=>{if(!globalThis.localStorage.getItem('xiaoshouji-demo-v1'))globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed))},{...fixtureSeed,settings:{...fixtureSeed.settings,charAutoVoice:true}});
+  const tts=[];
+  const page=await ctx.newPage();
+  await page.route('**/api/v1/b2/voice/settings',route=>route.fulfill({json:{revision:1}}));
+  await page.route('**/api/v1/b2/voice/tts',route=>{
+    tts.push(route.request().postDataJSON());
+    return route.fulfill({json:{audio:'SUQzQUJDRA==',mime:'audio/mpeg'}});
+  });
+  page.setDefaultTimeout(7000);
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  const open=()=>page.evaluate(async code=>{
+    const client=globalThis.SnowPhoneModelClient;
+    await client.connectCore(code);client.ownerBudget=true;globalThis.go('chat','a');
+  },bootstrap);
+  await open();
+
+  const send=async value=>{
+    const before=(await saved()).filter(m=>m.author==='char').length;
+    await page.locator('#chatForm textarea[name=message]').fill(value);
+    await page.locator('#chatForm button[type=submit]').click();
+    await page.waitForFunction(size=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')).messages
+      .filter(m=>m.author==='char').length>size&&!globalThis.document.querySelector('[data-chat-pending]'),before);
+  };
+  const saved=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')).messages);
+  await send('今天跑完步有点累，想听你说声晚安。');
+  assert.match(JSON.stringify(outbound[0].tools??[]),/select_voice_reply/);
+  assert.equal(outbound.length,2);
+  if(!withNotes)assert.doesNotMatch(JSON.stringify(outbound[0].tools),/create_signed_note|read_notes|place_(shopping|takeout)_order|select_image_reply/);
+  assert.doesNotMatch(JSON.stringify(outbound[1].tools??[]),/select_voice_reply/);
+  assert.match(JSON.stringify(outbound[1]),/pending_generation/);
+  const clip=page.locator('#thread [data-character-voice]');
+  await clip.waitFor();
+  await clip.locator('summary').click();
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  await clip.locator('details[open] .bubble-text').waitFor({state:'visible'});
+  assert.ok(await clip.locator('.bubble-text').isVisible());
+  assert.equal(tts.length,1);
+  assert.equal(tts[0].text,'Synthetic reply');
+  const [audio]=(await saved()).filter(m=>m.generatedVoice);
+  assert.equal(audio.role,'a');
+  assert.equal(audio.author,'char');
+  assert.equal(audio.charMedia.status,'done');
+  assert.equal(audio.generatedVoice.base64,'SUQzQUJDRA==');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await open();
+  await clip.waitFor();
+  await send('现在不方便听，别发语音。');
+  assert.equal(outbound.length,3);
+  assert.doesNotMatch(JSON.stringify(outbound[2].tools??[]),/select_voice_reply/);
+  assert.equal((await saved()).filter(m=>m.charMedia).length,1);
+  assert.equal(tts.length,1);
+});
+
+for(const withNotes of [true,false])
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])test('PRIVATE choose an image reply '+protocol+(withNotes?'':' without app grants'),async t=>{
+  const {createB2}=await import('../dist/b2/app.js');
+  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+  const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+  const {readFileSync}=await import('node:fs');
+  const repo=new ProfileRepository(':memory:');
+  repo.import('a'.repeat(64),[],[],{});
+  repo.save('char','a',0,{name:'Synthetic A'},randomUUID(),randomUUID());
+  const grants=repo.appGrants();
+  if(withNotes)grants.allow('a','notes.read');
+  const repository=new ConfigRepository(':memory:');
+  repository.approve(base,0);
+  const id=repository.save({base,label:'Synthetic',model:'fixture-model',key:'fixture-key',protocol,parameters:{}},1);
+  repository.activate(id,2);
+  const socket=createServer().listen(0,'127.0.0.1');
+  await once(socket,'listening');
+  const {port}=socket.address();
+  await new Promise(resolve=>socket.close(resolve));
+  const outbound=[];
+  const call={name:'select_image_reply',args:{description:'A purple iris at sunrise.'}};
+  const transport=async(_url,request)=>{
+    const packet=JSON.parse(request.body);
+    outbound.push(packet);
+    const offered=JSON.stringify(packet.tools??[]).includes(call.name);
+    return responses(protocol,outbound.length-1,offered?[[call]]:[],JSON.stringify({reply:'Synthetic reply',...(outbound.length>2&&{media:{kind:'image',bubbleIndex:0,description:'A purple iris at sunrise.'}})}));
+  };
+  const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
+    const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+    const bridge=new BrowserToolBridge(policy,false,55000);
+    registerBrowserToolBridge(host,access,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
+      host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
+        .type((path.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8').send(readFileSync(new URL('../../'+file,import.meta.url))));
+    }
+  }}});
+  const address=await app.listen({host:'127.0.0.1',port});
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();await app.close();repo.close()});
+  const ctx=await browser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844},hasTouch:true});
+  await ctx.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+  await ctx.addInitScript(seed=>{if(!globalThis.localStorage.getItem('xiaoshouji-demo-v1'))globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed))},{...fixtureSeed,settings:{...fixtureSeed.settings,charAutoImage:true}});
+  const pictures=[],image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aaksAAAAASUVORK5CYII=';
+  const page=await ctx.newPage();
+  await page.route('**/api/v1/b2/image/settings',route=>route.fulfill({json:{revision:1}}));
+  await page.route('**/api/v1/b2/image/generate',route=>{
+    pictures.push(route.request().postDataJSON());
+    return route.fulfill({json:{image}});
+  });
+  page.setDefaultTimeout(7000);
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  const open=()=>page.evaluate(async code=>{
+    const client=globalThis.SnowPhoneModelClient;
+    await client.connectCore(code);client.ownerBudget=true;globalThis.go('chat','a');
+  },bootstrap);
+  await open();
+
+  const send=async value=>{
+    const before=(await saved()).filter(m=>m.author==='char').length;
+    await page.locator('#chatForm textarea[name=message]').fill(value);
+    await page.locator('#chatForm button[type=submit]').click();
+    await page.waitForFunction(size=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')).messages
+      .filter(m=>m.author==='char').length>size&&!globalThis.document.querySelector('[data-chat-pending]'),before);
+  };
+  const saved=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')).messages);
+  await send('我特别想看看窗边的那盆花。');
+  assert.match(JSON.stringify(outbound[0].tools??[]),/select_image_reply/);
+  assert.equal(outbound.length,2);
+  if(!withNotes)assert.doesNotMatch(JSON.stringify(outbound[0].tools),/create_signed_note|read_notes|place_(shopping|takeout)_order|select_voice_reply/);
+  assert.doesNotMatch(JSON.stringify(outbound[1].tools??[]),/select_image_reply/);
+  assert.match(JSON.stringify(outbound[1]),/pending_generation/);
+
+  const photo=page.locator('#thread .char-bubble img.photo');
+  await photo.waitFor();
+  assert.equal(pictures.length,1);
+  assert.match(pictures[0].prompt,/A purple iris at sunrise/);
+  assert.doesNotMatch(pictures[0].prompt,/Synthetic reply|特别想看看/);
+  const [message]=(await saved()).filter(m=>m.photo);
+  assert.equal(message.role,'a');
+  assert.equal(message.author,'char');
+  assert.equal(message.charMedia.status,'done');
+  assert.equal(message.photo,image);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await open();
+  await photo.waitFor();
+  await send('今天不要发图片。');
+  assert.equal(outbound.length,3);
+  assert.doesNotMatch(JSON.stringify(outbound[2].tools??[]),/select_image_reply/);
+  assert.equal((await saved()).filter(m=>m.charMedia).length,1);
+  assert.equal(pictures.length,1);
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])test('All authorized apps '+protocol,async t=>{
+ const scopes=['calendar.read','notes.read','garden.read','music.control','wallet.gift','phone.inspect','book.annotate','character.schedule.read',
+   'forum.use','shopping.order','takeout.order','theme.change','moments.publish','moments.user.publish','moments.user.reply','game.play'];
+ const read={name:'read_daily_checkins',args:{}};
+ const note={name:'create_signed_note',args:{title:'Synthetic list',text:'Bring the notebook.'}};
+ const {start,request,outbound}=await socialTurn(t,protocol,scopes,packet=>
+   responses(protocol,providerResults(protocol,packet).length,[[read],[note]],JSON.stringify({reply:'Good night',media:{kind:'voice',bubbleIndex:0}})));
+ const app={media:'voice,image',readingPosition:'{"title":"A synthetic story"}'};
+ const personal={calendar:true,game:true,question:true,keep:true,care:'water',music:['search','invite'],savedNotes:true,
+   catalog:{tools:['place_takeout_order','give_user_simulated_money','place_shopping_order'],prices:{'soy-milk':850,'reading-light':3990}}};
+ const flow=await start('忙得快忘了吃饭，明天出门可别又忘了笔记本，好想听你说声晚安。',[],app,personal);
+ for(const [call,value] of [[read,{day:'2030-01-01',mealsLogged:1}],[note,{status:'ok',noteId:randomUUID(),updatedAt:Date.now()}]]){
+   const event=(await flow.next()).value;
+   assert.equal(event.event,'tool_request');
+   assert.equal(event.data.toolName,call.name);
+   const result=receipt(event);
+   result.result.value=value;
+   assert.equal((await request(bridge+'/results',result)).status,200);
+ }
+ const done=(await flow.next()).value;
+ await flow.return();
+ assert.equal(done.event,'done');
+ assert.equal(outbound.length,3);
+ assert.equal(done.data.reply.media?.kind,'voice');
+ const offered=offeredTools(outbound[0]).map(tool=>tool.name);
+ assert.equal(new Set(offered).size,offered.length);
+ for(const tool of ['create_signed_note','read_daily_checkins','select_image_reply','select_voice_reply','invite_star_trail','create_calendar_event','leave_reading_bubble','search_shared_music','publish_character_moment','use_x_forum','give_user_simulated_money','place_shopping_order'])
+   assert.ok(offered.includes(tool),tool);
+ assert.ok(!offered.some(k=>k.startsWith('draft_user_')));
+ assert.deepEqual([...done.data.offeredActions].sort(),[...offered].sort());
+ assert.equal(done.data.noteTool,'receipt');
 });

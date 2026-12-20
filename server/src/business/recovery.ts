@@ -17,6 +17,13 @@ const identifier=(value:string)=>{
   if(!/^[a-z][a-z_0-9]*$/i.test(value))throw Error('Invalid recovery identifier');
   return '"'+value+'"';
 };
+export const appGrantSchema=`CREATE TABLE IF NOT EXISTS role_app_grants(
+      role TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY(role,scope)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS role_app_defaults(scope TEXT PRIMARY KEY) STRICT;
+    CREATE TABLE IF NOT EXISTS role_game_matches(
+      role TEXT PRIMARY KEY, turn_id TEXT NOT NULL, payload TEXT NOT NULL
+    ) STRICT;`;
 function schema(db:DatabaseSync){
   const result=new Map<string,string[]>();
   for(const row of db.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='recovery_head'").all()){
@@ -165,6 +172,10 @@ export async function replayFrozen(target:string,history:string,media:string,exp
       db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
       try{
         equal(head(db,'main'),current);
+        if(changes.some(change=>['role_app_grants','role_app_defaults','role_game_matches'].includes(change.entity)&&!tables.has(change.entity))){
+          db.exec(appGrantSchema);
+          tables=schema(db);
+        }
         if(changes.some(change=>managedTables.includes(change.entity)&&!tables.has(change.entity))){
           db.exec(managedSchema);
           tables=schema(db);

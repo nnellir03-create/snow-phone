@@ -51,9 +51,71 @@ function fixture(t,mode){
     if(!extractor.allowed('a'))return original(...args);
     return [];
   };
-  return {writer,seed,act,counters,enable:()=>{enabled=true},disable:()=>{enabled=false},
+  return {writer,service,ref,ob,seed,act,counters,enable:()=>{enabled=true},disable:()=>{enabled=false},
     state:()=>db.prepare('SELECT * FROM memory_jobs').all()};
 }
+
+const revoke=(writer,id='m')=>writer.repo.transaction(()=>writer.db.prepare(
+  "UPDATE messages SET payload=json_set(payload,'$.revoked',json('true')) WHERE id=?").run(id));
+
+test('PRIVATE revoked messages cannot seed extraction, a manual save or a recall',async t=>{
+  const {writer,service,ref,act,counters,enable}=fixture(t,'PRIVATE');
+  enable();
+  revoke(writer);
+  assert.deepEqual(writer.pending('a'),[]);
+  assert.equal(writer.pending('a',true)[0].total,0);
+  assert.equal(writer.enqueue('a'),undefined);
+  assert.equal(writer.source('a','m'),undefined);
+  await assert.rejects(act('save'),{status:403,code:'memory_source_invalid'});
+  const built={messages:[{role:'user',content:'question'}],tokens:{memory:0}};
+  await assert.rejects(service.recall('owner',{...ref,message:'m'},'t',randomUUID(),'synthetic',
+    built,AbortSignal.timeout(5000)),{status:403,code:'memory_source_invalid'});
+  assert.equal(await service.wakeRecall('a','m','{}',AbortSignal.timeout(5000),()=>true),undefined);
+  assert.equal(counters.extract+counters.model+counters.hold,0);
+});
+
+test('PRIVATE revoked source cancels an already queued memory before the provider',async t=>{
+  const {writer,seed,counters,enable,state}=fixture(t,'PRIVATE');
+  enable();
+  seed('pending');
+  revoke(writer);
+  await assert.rejects(writer.execute('a','job'),/Source changed/);
+  assert.equal(state()[0].state,'cancelled');
+  assert.equal(counters.extract+counters.model+counters.hold,0);
+});
+
+test('PRIVATE remembered history cannot restore a revoked message under a positional ID',t=>{
+  const {writer,service,ref}=fixture(t,'PRIVATE');
+  const db=writer.db;
+  writer.repo.transaction(()=>{
+    db.exec("UPDATE messages SET payload=json_set(payload,'$.remembered',json('true')) WHERE id='m'");
+    db.prepare("INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES('next','a',1,1,'user','next',?)")
+      .run(JSON.stringify({text:'question'}));
+  });
+  revoke(writer);
+  const input={current:{id:'next',text:'question'},history:[],memories:['synthetic']};
+  service.prepare('owner',{...ref,message:'next'},'next',input);
+  assert.deepEqual(input.memories,[]);
+  input.history.push({id:'prior-1',role:'user',text:'synthetic'});
+  assert.throws(()=>service.prepare('owner',{...ref,message:'next'},'next',input),{code:'memory_history_mismatch'});
+});
+
+test('PRIVATE confirmed memory is recalled once, scoped to the bound role and checked on revocation',async t=>{
+  const {writer,service,ref,ob,act,counters}=fixture(t,'PRIVATE');
+  ob.search=ob.list;
+  const snapshot=await act('save');
+  assert.equal(snapshot.items[0].text,'synthetic');
+  assert.equal(counters.hold,1);
+  const built={messages:[{role:'user',content:'question'}],tokens:{memory:0}};
+  const check=await service.recall('owner',{...ref,message:'m'},'t',randomUUID(),'synthetic',
+    built,AbortSignal.timeout(5000));
+  assert.equal(built.messages.length,2);
+  assert.equal(built.messages[0].content.split('synthetic').length,2);
+  check();
+  assert.throws(()=>service.current('other',ref),{code:'memory_forbidden'});
+  revoke(writer);
+  assert.throws(check,{code:'memory_stale'});
+});
 
 for(const mode of ['ordinary','F208']){
   test(mode+' retry preserves the failed record before dispatch',async t=>{

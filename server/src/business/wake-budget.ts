@@ -126,10 +126,10 @@ export class WakeBudget{
       return true;
     });
   }
-  epoch(now:number,zone:string,role:string,commit:boolean){
+  admission(now:number,zone:string,role:string,commit:boolean,privateOwner:boolean){
     if(!this.valid)return;
     const g=this.guard(),time=local(zone,now);
-    if(!g||!g.enabled||g.policy!==this.policy||!time||time.quiet||now<g.high||zone!==g.zone||
+    if(!g||!g.enabled||g.policy!==this.policy||!time||(time.quiet&&!privateOwner)||now<g.high||zone!==g.zone||
       now>=g.boundary||g.failures>=(this.fixture?32:3))return;
     if(!commit){
       if(now<g.next_send||this.db.prepare("SELECT 1 FROM wake_runs WHERE state='sent'").get())return;
@@ -139,7 +139,7 @@ export class WakeBudget{
       if(!unlimited&&(Number(r.total)>=(this.fixture?32:5)||Number(r.per_role)>=(this.fixture?32:2)||
         Number(r.used)+reserve>this.limit))return;
     }
-    return g.epoch;
+    return {epoch:g.epoch,idleOnly:time.quiet};
   }
   admit(role:string,token:string,now:number,model:Model,bytes:number){
     // mock-v1 counts at most one input token per serialized byte, including all protocol fields.

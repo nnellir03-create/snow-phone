@@ -29,6 +29,15 @@ export function canonical(value:unknown):unknown{
   return value;
 }
 
+// An invitation is a chat card, never consent to a session or a device action.
+// Use only a direct request in the latest user turn. Quoted, past or ambiguous wishes do not qualify.
+export function wantsToyInvitation(text:string){
+  if(!text||text.length>160)return false;
+  const current=text.trim().replace(/[。.!！?？~～]+$/u,'');
+  const ask=/^(?:(?:我(?:也|现在|現在)?(?:想|想要)|想|可以|能不能|能|请|請)?(?:和你|跟你|与你|與你|咱们|咱們|我们|我們|邀[请請]我|你陪我)(?:一起|一块|一塊)?|(?:我们|我們|咱们|咱們)?一起)(?:来|來)?(?:玩玩|玩|试试|試試|体验|體驗|使用|打开|打開)(?:一下|下)?(?:这个|這個)?玩具(?:互动|互動|应用|應用|App)?(?:好不好|好吗|好嗎|吗|嗎|吧|呀|啊)?$/iu;
+  return ask.test(current)||/^(?:(?:let['’]s|can we|could we|please invite me to) (?:try|use|open|play with) (?:the )?toys(?: app)? together|i(?: want to|['’]d like to) (?:try|use|open|play with) (?:the )?toys(?: app)? with you)$/iu.test(current);
+}
+
 export class ConversationRepository{
   constructor(private readonly db:DatabaseSync,private readonly transaction:<T>(run:()=>T)=>T){}
 
@@ -155,6 +164,16 @@ export class ConversationRepository{
     return this.saveBatch(role,{action:'append',messages:[{id,profile}]})[0];
   }
 
+  canInviteToToys(role:string,turnId:string,text?:string){
+    const row=this.db.prepare("SELECT turn_id,payload,source_ordinal FROM messages WHERE role_id=? AND author='user' AND deleted=0 ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1").get(role);
+    if(!row||row.turn_id!==turnId||row.source_ordinal!==null)return false;
+    const user=JSON.parse(String(row.payload));
+    if(user.revoked||typeof user.text!=='string'||text!==undefined&&user.text!==text||!wantsToyInvitation(user.text))return false;
+    const profile=this.db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(role);
+    return !!profile&&JSON.parse(String(profile.payload)).permissions?.[0]===true&&
+      !!this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get();
+  }
+
   bindUserTurn(role:string,operationId:string,target:Ref,turnId:string){
     return this.mutate(role,operationId,{kind:'bind-user-turn',target,turnId},()=>{
       const row=this.checkRevision(role,target);
@@ -181,6 +200,13 @@ export class ConversationRepository{
       const patch=command.action==='remember'?{remembered:command.remembered}:command.patch;
       for(const key of ['id','role','author','turnId','attemptId','createdAt'])
         if(Object.hasOwn(patch,key))return fail(400,'business_message_identity_immutable');
+      if(Object.hasOwn(patch,'toysInvite')){
+        const previous=JSON.parse(row.payload);
+        if(row.author!=='char'||previous.revoked||!row.turn_id||previous.toysInvite!==true||
+            Object.keys(patch).length!==1||!['joined','declined'].includes(String(patch.toysInvite))||
+            patch.toysInvite!=='declined'&&(patch.toysInvite!=='joined'||!this.canInviteToToys(role,row.turn_id)))
+          return fail(403,'app_tool_permission_denied');
+      }
       const payload={...JSON.parse(row.payload),...patch};
       this.db.prepare('UPDATE messages SET payload=?,revision=revision+1 WHERE id=?').run(JSON.stringify(payload),row.id);
       this.setMessageMemory(role,row.id,payload.remembered);
@@ -208,6 +234,11 @@ export class ConversationRepository{
         (source.turn_id&&source.turn_id!==first.turnId)||command.messages.some(({profile})=>
           profile.author!=='char'||profile.turnId!==first.turnId||profile.attemptId!==first.attemptId)))
       return fail(409,'business_message_source_mismatch');
+    const cards=command.messages.filter(({profile})=>Object.hasOwn(profile,'toysInvite'));
+    if(cards.length&&(cards.length!==1||cards[0]!.profile.toysInvite!==true||!source?.turn_id||
+        command.action!=='append'||!this.canInviteToToys(role,source.turn_id)||
+        this.db.prepare("SELECT 1 FROM messages WHERE role_id=? AND turn_id=? AND author='char' AND json_type(payload,'$.toysInvite') IS NOT NULL").get(role,source.turn_id)))
+      return fail(403,'app_tool_permission_denied');
     let ordinal=this.nextOrdinal('messages',role);
     let previousAttempt:string|null=null;
     const provenance=(row:MessageRow)=>this.db.prepare('SELECT source_ordinal FROM messages WHERE role_id=? AND id=?').get(role,row.id)?.source_ordinal;
@@ -251,8 +282,13 @@ export class ConversationRepository{
         const previous=JSON.parse(target.payload) as Profile;
         if(previous.charMedia&&typeof previous.charMedia==='object'&&'kind' in previous.charMedia&&previous.charMedia.kind==='image')
           delete previous.photo;
+        delete previous.agentActivity;
         delete previous.charMedia;
         delete previous.generatedVoice;
+        delete previous.toysInvite;
+        delete previous.listenInvite;
+        delete previous.songComment;
+        delete previous.gameInvite;
         const replacement:Profile={...previous,...payload,...(Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};
         this.db.prepare(`UPDATE messages SET payload=?,ordinal=?,bubble=?,revision=revision+1,turn_id=?,attempt_id=?,
            replaces_attempt=? WHERE id=?`).run(JSON.stringify(replacement),ordinal,bubble,field(profile.turnId),field(profile.attemptId),

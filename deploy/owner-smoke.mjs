@@ -29,9 +29,9 @@ exec('node','deploy/owner-checkpoint.mjs','init');
 exec('node','deploy/owner-control.mjs','init');
 const control=spawn('node',['deploy/owner-control.mjs'],{env,stdio:'inherit'});
 const socketPath='/run/sp-edge/app.sock';
-async function send(path,headers={},body,code=200){
+async function send(path,headers={},body,code=200,method){
  const res=await new Promise((ok,no)=>{
-  const req=request({socketPath,path,method:body===undefined?'GET':'POST',headers:{host:'private.example','x-sp-edge':key,origin,
+  const req=request({socketPath,path,method:method??(body===undefined?'GET':'POST'),headers:{host:'private.example','x-sp-edge':key,origin,
    ...body?{'content-type':'application/json'}:{},...headers}},res=>{
     let text='';res.on('data',b=>text+=b);res.on('end',()=>ok({text,headers:res.headers,status:res.statusCode}));
   });req.on('error',no);req.end(body?JSON.stringify(body):undefined);
@@ -56,6 +56,21 @@ try{
    const session=await send(api+'settings-session',{'sec-fetch-site':'same-origin','sec-fetch-mode':'same-origin','sec-fetch-dest':'empty','x-snow-phone-settings':'1'},null);
    const headers={cookie:session.headers['set-cookie'][0].split(';')[0],'x-snow-csrf':JSON.parse(session.text).csrf};
    await send(budget,{cookie:headers.cookie},{disable:true},403);
+   const call=async(path,body,method)=>JSON.parse((await send(api+'app-tools/'+path,headers,body,200,method)).text);
+   const identity={roleRef:'sample',clientInstanceId:randomUUID()};
+   if(!pass){
+     await call('enabled',{enabled:true},'PUT');
+     const reference=await call('bindings',identity);
+     const {challengeId}=await call('permissions/challenges',{reference,permission:'calendar.read'});
+     const grant=await call('permissions',{challengeId},'PUT');
+     await call('permissions/current',{reference:grant.reference,tool:'create_calendar_event'});
+   }else{
+     const saved=await call('bindings/resume',identity);
+     assert.deepEqual(Object.keys(saved.permissions),['calendar.read']);
+     await call('permissions/revoke',{reference:saved.reference});
+     assert.equal((await call('bindings/resume',identity)).reference,null);
+     console.log('PRIVATE restart, new session and revoke verified');
+   }
    const b=JSON.parse((await send(budget,headers)).text);
    assert.equal(b.enabled,!!pass);assert.equal(b.used,0);
    assert.equal(b.roles[0].id,'sample');

@@ -44,6 +44,41 @@ function post(dir:string,path:string,body:object){
   req.once('error',reject);req.end(JSON.stringify(body));
  });
 }
+export function offlineNoteActivity(db:ManagedBudget['db'],date:string){
+ if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get())return [];
+ return db.prepare(`SELECT w.role,count(*) AS saved,max(w.attempted) AS last
+   FROM managed_calls c JOIN wake_runs w ON w.role=c.role AND w.token=c.token
+   WHERE c.day=? AND c.task='idle' AND c.state='settled' AND w.state='saved'
+   AND json_extract(w.snapshot,'$.action')='note' GROUP BY w.role ORDER BY last DESC,w.role`)
+   .all(date).map(({role,saved,last})=>({role,saved,last}));
+}
+// Only return task labels and outcomes from the corresponding business record.
+// A settled language call may have been discarded or may require user review.
+export function offlineActions(db:ManagedBudget['db'],date:string,roles:readonly string[]){
+ const enabled=new Set(roles);
+ const has=(key:string)=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'").get(key);
+ const wake=has('wake_runs'),daily=has('daily_runs'),memory=has('memory_jobs');
+ const columns=[
+  wake?"w.state AS wake,CASE WHEN json_valid(w.snapshot) THEN json_extract(w.snapshot,'$.action') END AS action":"NULL AS wake,NULL AS action",
+  daily?'d.state AS daily':'NULL AS daily',memory?'m.state AS memory':'NULL AS memory'
+ ];
+ const rows=db.prepare("SELECT c.role,c.task,c.stamp,c.state,"+columns.join(',')+" FROM managed_calls c "+
+   (wake?"LEFT JOIN wake_runs w ON w.token=c.token AND w.role=c.role AND c.task IN ('idle','habit','event') ":"")+
+   (daily?"LEFT JOIN daily_runs d ON d.token=c.token AND d.role=c.role AND d.kind=c.task ":"")+
+   (memory?"LEFT JOIN memory_jobs m ON c.task='memory' AND m.role_id=c.role AND m.id=substr(c.token,8) AND substr(c.token,1,7)='memory-' AND m.mode='auto' ":"")+
+   "WHERE c.day=? ORDER BY c.stamp DESC").all(date);
+ return rows.flatMap(r=>{
+   const role=String(r.role),time=Number(r.stamp);
+   if(!enabled.has(role)||!Number.isSafeInteger(time)||!['schedule','diary','memory','event','idle','habit'].includes(String(r.task)))return [];
+   const state=r.wake??r.daily??r.memory;
+   const task=r.action==='note'&&r.wake==='saved'?'note':String(r.task);
+   const outcome=r.state==='unknown'?'unknown':r.state==='sent'?'pending':
+     state==='done'||state==='saved'?'saved':state==='failed'||state==='ready'?'failed':
+     state==='skip'?'skip':state==='review'?'review':state==='cancelled'||state==='discarded'?'blocked':
+     state==='sent'||state==='dispatched'?'pending':'unknown';
+   return [{role,time,task,outcome}];
+ });
+}
 export async function ownerHost(authority:Authority,models:ConfigRepository,root:string,dir='/run/sp-activity'){
  const {repo,generation}=authority;
  repo.assertBackgroundAuthority(authority.guard,generation);
@@ -107,7 +142,7 @@ export async function ownerHost(authority:Authority,models:ConfigRepository,root
   let valid=false,lost=0,recovery='',pages=0;
   try{const proof=read();valid=!!p&&proof.digest===hash(p);({lost,recovery,pages}=proof)}catch{}
   const enabled=!!p?.enabled&&valid&&matched(p)&&p.expires>Date.now()&&!paused;
-  return {...totals,lost,recovery,pages,version:saved?.version??0,scope:hash(roles),roles,config:config.revision,
+  return {...totals,offlineActions:offlineActions(gate.db,date,roles.map(r=>r.id)),offlineNotes:offlineNoteActivity(gate.db,date),lost,recovery,pages,version:saved?.version??0,scope:hash(roles),roles,config:config.revision,
     model:current?.model??'',host:current?new URL(current.base).hostname:'',enabled,blocked,
     configured:!!p?.enabled,expires:p?.expires,calls:p?.calls,money:p?.money,perRequest:p?.tariff.perRequest,
     reads:Object.fromEntries(Object.entries(p?.agent??{}).filter(([,v])=>v.read).map(([k,v])=>[k,v.read])),

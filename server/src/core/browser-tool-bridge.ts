@@ -61,6 +61,8 @@ export class BrowserToolBridge {
   get requiresPermit(){return !!this.localWrite&&!playback(this.localAction);}
   get generation(){return this.localWrite?.generation;}
   get localAction(){return this.localWrite?.action;}
+  get privateOwner(){return this.policy.privateOwner;}
+  forumAuthor(id:string){return this.policy.forumAuthor(id);}
   get serverCalendar(){return Boolean(this.calendar);}
 
   private lookup(owner:Owner,id:string){
@@ -118,7 +120,7 @@ export class BrowserToolBridge {
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
     const audit=auditTrail(this.security?.audit,stamp.accounting?.trace);
-    const available=this.policy.definitions(owner,connection.ref).filter(t=>t.name!=='read_notes'||stamp.notes);
+    const available=this.policy.definitions(owner,connection.ref).filter(t=>t.name!=='read_notes'||stamp.notes||this.policy.privateOwner);
     if(!available.length){
       audit('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
@@ -364,6 +366,31 @@ export class BrowserToolBridge {
     return {active,operation};
   }
 
+  private savedNote?:(id:string,operation:string,role:string,updatedAt:unknown,append?:boolean)=>boolean;
+
+  bindSignedNotes(check:NonNullable<BrowserToolBridge['savedNote']>){
+    this.savedNote=check;
+  }
+
+  // Require the actual in-flight dispatch, not merely the role's general permission.
+  allowSignedNote(owner:Owner,turnId:string,note:Record<string,unknown>){
+    if(!this.policy.privateOwner||typeof note.sourceOperation!=='string')return false;
+    for(const [id,connection] of this.connections){
+      if(connection.owner.id!==owner.id||!connection.active?.operations.has(note.sourceOperation))continue;
+      if(note.source==='append'){
+        const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,'append_shared_note');
+        return operation.sentToPage===true&&connection.ref.roleRef===note.authorRole&&active.stamp.turnId===turnId&&
+          typeof operation.args.text==='string'&&operation.args.text===note.body;
+      }
+      const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,'create_signed_note');
+      const {title,text}=operation.args;
+      return operation.sentToPage===true&&connection.ref.roleRef===note.authorRole&&active.stamp.turnId===turnId&&
+        typeof title==='string'&&typeof text==='string'&&note.title===title.trim()&&note.body===text.trim()&&
+        Number.isSafeInteger(note.createdAt)&&note.createdAt===note.updatedAt;
+    }
+    return false;
+  }
+
   forumCommand(owner:Owner,connectionId:string,operationId:string,ref:Reference){
     const {active,operation}=this.socialOperation(owner,connectionId,operationId,ref,'use_x_forum');
     if(this.guard&&!operation.verify)return fail(403,'app_tool_permission_denied');
@@ -416,6 +443,12 @@ export class BrowserToolBridge {
     }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(this.savedNote&&this.privateOwner&&operation.toolName==='append_shared_note'&&result.status==='success'&&
+      (typeof result.value.noteId!=='string'||!this.savedNote(result.value.noteId,body.operationId,connection.ref.roleRef,result.value.updatedAt,true)))
+      return fail(409,'tool_result_invalid');
+    if(this.savedNote&&operation.toolName==='create_signed_note'&&result.status==='success'&&
+      (result.value.noteId!==active.stamp.turnId||!this.savedNote(active.stamp.turnId,body.operationId,connection.ref.roleRef,result.value.updatedAt)))
+      return fail(409,'tool_result_invalid');
     if(active.reader&&result.status==='success'&&!active.reader.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');
     if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))

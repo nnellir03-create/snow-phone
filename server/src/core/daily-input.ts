@@ -51,7 +51,7 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     ORDER BY created_at DESC,source DESC,ordinal DESC,bubble DESC,id DESC`).iterate(role,role);
   for(const item of rows){
     const p=parse(item),at=p.createdAt;
-    if(memory&&item.source_ordinal!=null||p.author==='system'||p.revoked||typeof p.text!=='string'||!p.text||
+    if(memory&&item.source_ordinal!=null||p.author==='system'||p.revoked||typeof p.text!=='string'||!p.text||p.text.length>16000||
       p.kind&&p.kind!=='voiceMessage'||typeof at!=='number'||!Number.isFinite(at)||at>now||Math.abs(at)>8640000000000000)continue;
     if(kind==='diary'&&local(at).schedule!==day)continue;
     if(!item.source&&typeof p.shopOrderId==='string'){
@@ -64,11 +64,12 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     if(items.length===(kind==='schedule'?12:40))break;
   }
   if(!items.length)return;
-  const persona=Object.fromEntries(Object.entries({name:name(char),personality:char.personality,background:char.bs,
-    relation:char.relation,prompt:char.prompt}).filter(([,v])=>typeof v==='string'&&v.length<=4000));
+  const persona=Object.fromEntries(Object.entries({name:char.name||name(char),nickname:char.nickname,gender:char.gender,
+    personality:char.personality,relation:char.relation,background:char.bs,prompt:char.prompt})
+    .filter(([,v])=>typeof v==='string'&&v.length<=16000));
   const responseLanguage=languages.get(String(settings.language));
   const input=textInput.parse({current:{text:'Write the character’s '+kind+' for the supplied day.'},persona,
-    history:items.reverse().map(i=>({role:i.author==='user'?'user':'assistant',text:i.text.slice(0,1000)})),
+    history:items.reverse().map(i=>({role:i.author==='user'?'user':'assistant',text:i.text})),
     app:{day,...responseLanguage?{responseLanguage}:{}}});
   const revision=kind==='schedule'?Number(existing?.revision??0):0;
   const fingerprint=createHash('sha256').update(JSON.stringify([role,row.revision,grant,zone,kind,revision,items,input])).digest('hex');

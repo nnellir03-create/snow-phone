@@ -124,6 +124,8 @@ export class CharacterDaily {
     let built;
     try{built=builder.build(name,scene,input,{input:24000,settings:{}})}
     catch{return}
+    // If no complete conversation turn fits, do not spend a request on an ungrounded task.
+    if(!built.tokens.history)return;
     const snapshot=this.models.snapshot(),p=snapshot.parameters;
     const ticket=this.options.managed?.ticket(role,kind,token,snapshot,p.tokens??scene.defaultOutput??4096);
     const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);

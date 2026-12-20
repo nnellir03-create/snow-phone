@@ -1,3 +1,4 @@
+import {appGrantSchema} from './recovery.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
@@ -12,7 +13,7 @@ import type {ConversationImport} from './conversation-import.ts';
 import {LifeRepository} from './life-repository.ts';
 import {lifeMigration} from './life-schema.ts';
 import type {LifeImport} from './life-import.ts';
-import {SocialRepository} from './social-repository.ts';
+import {SocialRepository,forumAuthorEnabled} from './social-repository.ts';
 import {socialMigration} from './social-schema.ts';
 import type {SocialPlan} from './social-import.ts';
 import {LibraryRepository} from './library-repository.ts';
@@ -81,7 +82,7 @@ export class ProfileRepository {
       else if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovery_head'").get())throw Error('Recovery log required');
     }catch(error){this.db.close();throw error;}
     this.conversations=new ConversationRepository(this.db,run=>this.transaction(run));
-    this.life=new LifeRepository(this.db,run=>this.transaction(run),this.conversations);
+    this.life=new LifeRepository(this.db,run=>this.transaction(run),this.conversations,role=>!!this.noteGrant(role));
     this.social=new SocialRepository(this.db,run=>this.transaction(run),this.conversations);
     this.apps=new AppsRepository(this.db,run=>this.transaction(run),this.conversations);
     if(mediaRoot!==undefined)this.library=new LibraryRepository(this.db,run=>this.transaction(run),mediaRoot);
@@ -107,6 +108,56 @@ export class ProfileRepository {
   }
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
+  }
+  // Only the single-owner PRIVATE host opens this store. Never serialize it into browser archives.
+  private hasAppGrants=false;
+  // In-flight wake decisions cannot survive a revoke and immediate re-grant.
+  private noteEpoch=0;
+  private noteRevocations=new Map<string,number>();
+  noteGrant(role:string){
+    if(this.hasAppGrants&&this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='notes.read'").get(role))
+      return [this.noteEpoch,this.noteRevocations.get(role)??0];
+  }
+  gameTransaction<T>(role:string,run:(db:DatabaseSync)=>T):T{
+    return this.transaction(()=>{
+      if(!this.hasAppGrants||!this.get('char',role)||
+        !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='game.play'").get(role)||
+        !this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get())
+        return fail(403,'app_tool_permission_denied');
+      return run(this.db);
+    });
+  }
+  appGrants(){
+    const db=this.db;
+    this.transaction(()=>db.exec(appGrantSchema));
+    this.hasAppGrants=true;
+    this.recovery?.watch();
+    return {
+      forumAuthor:(role:string)=>forumAuthorEnabled(db,role),
+      defaults:(scopes:string[])=>this.transaction(()=>{
+        if(scopes.some(scope=>!['garden.read','character.schedule.read'].includes(scope)))return fail(403,'app_tool_permission_denied');
+        db.exec('DELETE FROM role_app_defaults');
+        for(const scope of new Set(scopes))db.prepare('INSERT INTO role_app_defaults VALUES(?)').run(scope);
+      }),
+      read:(role:string)=>db.prepare("SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(SELECT 1 FROM profiles WHERE kind='char' AND id=?)").all(role,role).map(row=>String(row.scope)),
+      allow:(role:string,scope:string)=>this.transaction(()=>{
+        if(!this.get('char',role))return fail(403,'app_tool_permission_denied');
+        db.prepare('INSERT OR IGNORE INTO role_app_grants VALUES(?,?)').run(role,scope);
+      }),
+      remove:(role?:string,scope?:string)=>this.transaction(()=>{
+        if(!role){
+          this.noteEpoch++;
+          this.noteRevocations.clear();
+        }else if(!scope||scope==='notes.read'){
+          this.noteRevocations.set(role,(this.noteRevocations.get(role)??0)+1);
+        }
+        if(!role)db.exec('DELETE FROM role_game_matches');
+        else if(!scope||scope==='game.play')db.prepare('DELETE FROM role_game_matches WHERE role=?').run(role);
+        if(!role)db.exec('DELETE FROM role_app_grants;DELETE FROM role_app_defaults');
+        else if(scope)db.prepare('DELETE FROM role_app_grants WHERE role=? AND scope=?').run(role,scope);
+        else db.prepare('DELETE FROM role_app_grants WHERE role=?').run(role);
+      })
+    };
   }
   enableManaged(){
     this.transaction(()=>this.db.exec(managedSchema));
@@ -146,7 +197,7 @@ export class ProfileRepository {
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
       const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
+      if(changes.some(change=>change.entity!=='role_game_matches'&&change.entity!=='role_app_defaults'&&change.entity!=='role_app_grants'&&!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }
@@ -217,6 +268,9 @@ export class ProfileRepository {
       this.db.prepare(`INSERT INTO profiles VALUES(?,?,?,?,?)
         ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
         .run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+      if(this.hasAppGrants&&!existing&&kind==='char')this.db.prepare(
+        "INSERT INTO role_app_grants SELECT ?,scope FROM role_app_defaults WHERE scope IN ('garden.read','character.schedule.read')"
+      ).run(id);
       this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(row));
       return {row,replayed:false};
     });

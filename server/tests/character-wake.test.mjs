@@ -36,7 +36,7 @@ async function openPage(browser,origin){
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
     const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.wakeFixture={state,refreshCharacterDaily,go,readCharacterActivity};async function save(avatarUpdate){');
+      'globalThis.wakeFixture={state,refreshCharacterDaily,go,readCharacterActivity,offlineNoteSummary};async function save(avatarUpdate){');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);
@@ -615,4 +615,1116 @@ test('F403 only the authorized current activity reaches an idle decision',async 
  a.user();
  await a.tick(minute);
  assert.equal(request(1).characterActivity,undefined);
+});
+
+test('PRIVATE offline board uses a due plan first, generates once across ticks and honors revocation',async t=>{
+  const a=await setup(t);
+  const db=a.repo.enableManaged();
+  let enabled=true;
+  const grant=()=>enabled?'yes':undefined;
+  a.worker.host.managed={owner:true,grant,read:()=>undefined,ticket:(role,kind,token)=>({
+    preflight(){},current:()=>enabled,wrap:fn=>fn,
+    reserve:bytes=>db.prepare("INSERT INTO managed_calls VALUES(?,?,?,?,?,1,1,0,0,'settled',NULL,NULL,?,256)")
+      .run(token,kind,role,a.clock.ms,day,bytes)
+  })};
+  const notes=()=>db.prepare('SELECT payload FROM desktop_notes WHERE deleted=0 ORDER BY ordinal').all().map(r=>JSON.parse(r.payload).text);
+  a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note-plan',id:'plan',role:'a',action:'save',expectedRevision:0,payload:{day,roleId:'a',minute:1202,text:'Scheduled'}}]);
+  await a.tick();
+  assert.deepEqual(notes(),[]);
+  await a.tick(minute);
+  assert.deepEqual(notes(),['Scheduled']);
+  assert.equal(a.seen.length,0);
+  a.clock.raw={choices:[{message:{content:'Hello there'}}]};
+  await a.tick(86400000);
+  await a.tick(minute);
+  assert.deepEqual(notes(),['Hello there','Scheduled']);
+  assert.equal(a.seen.length,1);
+  enabled=false;
+  await a.tick(86400000);
+  assert.equal(a.seen.length,1);
+  enabled=true;a.clock.response=null;
+  await assert.rejects(a.tick(minute),/fetch failed/);await a.tick(minute);
+  assert.equal(a.seen.length,2);
+  assert.equal(notes().length,2);
+  const plan=()=>JSON.parse(db.prepare("SELECT payload FROM app_records WHERE domain='desktop-note-plan'").get().payload);
+  assert.equal(plan().day,'2026-06-03');
+  const nextDay='2026-06-04';
+  const placeholder=payload=>a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note-plan',id:'plan',role:'a',action:'save',
+    expectedRevision:db.prepare("SELECT revision FROM app_records WHERE domain='desktop-note-plan'").get().revision,payload:{day:nextDay,roleId:'a',...payload}}]);
+  placeholder({});
+  await a.tick(86400000);
+  assert.equal(a.seen.length,2);
+  placeholder({minute:1,text:'Delayed'});
+  await a.tick();
+  assert.equal(notes()[0],'Delayed');
+  await a.start({managed:a.worker.host.managed});
+  await a.tick();
+  assert.equal(a.seen.length,2);
+  assert.equal(a.repo.db.prepare('SELECT COUNT(*) n FROM desktop_notes WHERE deleted=0').get().n,3);
+});
+
+// One offline behavior. The model transport stays on loopback and the authority uses a fresh SQLite archive.
+async function offlineNote(t,{calendar=false,memoryRead=false,queue=true,allow=true,tools=true}={}){
+ const {ManagedBudget}=await import('../dist/business/managed-budget.js');
+ const a=await setup(t);
+ const {repo,worker,clock}=a;
+ const role=repo.get('char','a');
+ repo.save('char','a',role.revision,{nickname:'Author A',permissions:{0:true,...memoryRead&&{13:true}}},randomUUID(),randomUUID());
+ const grants=repo.appGrants();
+ grants.allow('b','notes.read');
+ if(allow)grants.allow('a','notes.read');
+ const rev=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get().revision;
+ repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:rev,value:{toggle0:true,behavior4:tools,interval:1}});
+ const gate=new ManagedBudget(repo,worker.models,()=>clock.ms,()=>true,()=>{},r=>r==='a'&&clock.grant,true);
+ const snap=worker.models.snapshot();
+ gate.update(0,{enabled:true,zone:'UTC',source:repo.watermark().generation,tasks:['idle'],roles:{a:['idle']},
+    config:snap.revision,base:snap.base,protocol:snap.protocol,model:snap.model,
+    ...(calendar||memoryRead?{agent:{a:{send:true,read:memoryRead?'memory.read':'calendar.read'}}}:{}),
+    expires:Number.MAX_SAFE_INTEGER,money:null,calls:null,risk:'explicit-unlimited',
+    tariff:{kind:'unknown',confirmed:false,noFallback:true,version:1,currency:'CNY',
+      input:0,output:0,cached:0,reasoning:0,tier:0,minimum:0,perRequest:0}});
+ worker.host.managed=gate;
+ worker.host.grant=r=>gate.grant(r,'idle');
+ worker.host.desktop=()=>undefined;
+ const decision={decision:'note',title:'Library trip',text:'Bring the blue book.'};
+ clock.raw={choices:[{message:{content:JSON.stringify(decision)}}],usage:{prompt_tokens:100,completion_tokens:15,total_tokens:115}};
+ if(queue)a.user('a','I am going to the library tomorrow.');
+ return {a,grants,decision};
+}
+for(const calendar of [false,true])test('PRIVATE offline signed note is saved once and visible after restart, extra calendar '+calendar,async t=>{
+ const {a,decision}=await offlineNote(t,{calendar});
+ await a.tick(minute-1);
+ assert.equal(a.seen.length,0);
+ await Promise.all([a.tick(1),a.tick()]);
+ assert.deepEqual(a.stats(),[1,0,['saved'],0]);
+ assert.match(a.seen[0].messages[0].content,/"decision":"note"/);
+ const check=()=>{
+   const rows=a.repo.apps.read().notes;
+   assert.equal(rows.length,1);
+   const note=rows[0].value;
+   assert.equal(note.authorRole,'a');
+   assert.equal(note.authorName,'Author A');
+   assert.equal(note.title,decision.title);
+   assert.equal(note.body,decision.text);
+   assert.equal(note.sourceTurn,a.runs()[0].message_id);
+   assert.equal(JSON.parse(a.runs()[0].snapshot).action,'note');
+   assert.doesNotMatch(a.runs()[0].snapshot,/Library|blue book/);
+ };
+ check();
+ await a.tick(minute);
+ await a.start();
+ check();
+ assert.equal(a.seen.length,1);
+});
+for(const mode of ['refusal','secret','reminder','ungranted','tools off','revoke','regrant','active page','malformed','unsettled','rollback']){
+ test('PRIVATE offline signed note blocks '+mode,async t=>{
+  const {a,grants}=await offlineNote(t,{allow:mode!=='ungranted',tools:mode!=='tools off'});
+  if(mode==='refusal')a.user('a','不要把这件事写到备忘录里。');
+  if(mode==='secret')a.user('a','这是秘密，只能我们俩知道。');
+  if(mode==='reminder')a.user('a','1分钟后提醒我出门');
+  if(mode==='malformed')a.clock.raw.choices[0].message.content=JSON.stringify({decision:'note',title:'A',text:'B',authorRole:'b'});
+  if(mode==='unsettled')delete a.clock.raw.usage;
+  if(mode==='rollback')a.repo.db.exec("CREATE TEMP TRIGGER test_note_failure BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'test'); END");
+  if(mode==='active page')a.clock.lease={observed:now,until:now+89000};
+  const delayed=mode==='revoke'||mode==='regrant';
+  const wait=Promise.withResolvers();
+  if(delayed)a.clock.block=wait.promise;
+  const tick=a.tick(minute);
+  if(delayed){
+    try{
+      for(let i=0;i<200&&!a.seen.length;i++)await new Promise(r=>setTimeout(r,5));
+      assert.equal(a.seen.length,1);
+      grants.remove('a','notes.read');
+      if(mode==='regrant')grants.allow('a','notes.read');
+    }finally{wait.resolve()}
+  }
+  await tick;
+  assert.equal(a.repo.apps.read().notes.length,0);
+  if(mode==='active page')assert.equal(a.seen.length,0);
+  else{
+    assert.equal(a.seen.length,1);
+    if(['ungranted','tools off','refusal','secret','reminder'].includes(mode))assert.doesNotMatch(a.seen[0].messages[0].content,/"decision":"note"/);
+    assert.notEqual(a.runs()[0].state,'saved');
+    await a.tick(minute);
+    assert.equal(a.seen.length,1);
+  }
+ });
+}
+
+test('PRIVATE offline signed note survives a closed browser, a cold start and an editor open',async t=>{
+  const {a,decision}=await offlineNote(t,{memoryRead:true});
+  refreshInsights(a);
+  let origin=await a.app.listen({host:'127.0.0.1',port:a.port});
+  let browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const first=await openPage(browser,origin);
+  await first.evaluate(()=>globalThis.wakeFixture.go('备忘录'));
+  assert.equal(await first.locator('[data-note-author]').count(),0);
+  await browser.close();
+  assert.equal(browser.isConnected(),false);
+  await a.tick(minute);
+  assert.deepEqual(a.stats(),[1,0,['saved'],0]);
+  await a.start();
+  origin=await a.app.listen({host:'127.0.0.1',port:a.port});
+  browser=await chromium.launch();
+  const page=await openPage(browser,origin);
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(()=>globalThis.wakeFixture.go('备忘录'));
+  const note=page.locator('[data-note-open]').filter({hasText:decision.title});
+  await note.waitFor();
+  assert.equal(await note.count(),1);
+  assert.match(await note.locator('[data-note-author]').innerText(),/Author A/);
+  await note.click();
+  assert.match(await page.locator('.notes-editor [data-note-author]').innerText(),/Author A/);
+  assert.equal(await page.locator('.notes-editor textarea').inputValue(),decision.text);
+  const {offlineNoteActivity}=await import('../dist/core/owner-host.js');
+  const activity=offlineNoteActivity(a.repo.db,day);
+  const {offlineActions}=await import('../dist/core/owner-host.js');
+  const events=offlineActions(a.repo.db,day,['a']);
+  assert.ok(events.some(m=>m.task==='note'&&m.outcome==='saved'&&m.role==='a'&&m.time===now+minute));
+  assert.deepEqual(offlineActions(a.repo.db,day,['another']),[]);
+  assert.deepEqual(offlineActions(a.repo.db,'2026-06-02',['a']),[]);
+  for(const entry of events)assert.deepEqual(Object.keys(entry).sort(),['outcome','role','task','time']);
+  assert.deepEqual(activity,[{role:'a',saved:1,last:now+minute}]);
+  assert.deepEqual(offlineNoteActivity(a.repo.db,'2026-06-02'),[]);
+  const summary=await page.evaluate(rows=>globalThis.wakeFixture.offlineNoteSummary(rows,[{id:'a',name:'Author A'}]),activity);
+  assert.match(summary,/Author A/);
+  assert.match(summary,/20:02/);
+  assert.doesNotMatch(summary,/blue book|Library trip/);
+});
+
+for(const mode of ['unrelated role','global'])test('PRIVATE offline signed note revoke isolation '+mode,async t=>{
+ const {a,grants}=await offlineNote(t);
+ const wait=Promise.withResolvers();
+ a.clock.block=wait.promise;
+ const tick=a.tick(minute);
+ try{
+   for(let i=0;i<200&&!a.seen.length;i++)await new Promise(r=>setTimeout(r,5));
+   assert.equal(a.seen.length,1);
+   if(mode==='global'){
+     grants.remove();
+     grants.allow('a','notes.read');
+   }else grants.remove('b','notes.read');
+ }finally{wait.resolve()}
+ await tick;
+ assert.deepEqual(a.stats(),[1,0,[mode==='global'?'discarded':'saved'],0]);
+ assert.deepEqual(a.repo.apps.read().notes.map(n=>n.value.authorRole),mode==='global'?[]:['a']);
+});
+
+function refreshInsights(a,role='a'){
+ const expectedRevision=a.repo.get('char',role).revision;
+ a.repo.life.fromPage(randomUUID(),[{domain:'insights',role,id:role,expectedRevision,action:'save',payload:{thought:'The blue book is ready.'}}]);
+}
+for(const mode of ['normal','memory','changed permissions','changed profile','night'])test('PRIVATE queued note after chat insights '+mode,async t=>{
+ const {a}=await offlineNote(t,{memoryRead:mode!=='normal'});
+ if(mode==='night'){
+   a.clock.ms=Date.parse('2026-06-02T00:53:58Z');
+   a.user('a','Please leave a signed note to pack the book.');
+ }
+ const control=()=>readControl(a.repo.db,'a').idle;
+ const pending=control();
+ if(mode.startsWith('changed')){
+   const save=patch=>a.repo.save('char','a',a.repo.get('char','a').revision,patch,randomUUID(),randomUUID());
+   if(mode==='changed permissions'){
+     save({permissions:{0:false,13:true}});
+     save({permissions:{0:true,13:true}});
+   }else save({nickname:'Another name'});
+ }
+ refreshInsights(a,'b');
+ assert.deepEqual(control(),pending);
+ refreshInsights(a);
+ refreshInsights(a);
+ if(mode.startsWith('changed')){
+   assert.deepEqual(control(),pending);
+   await a.tick(minute);
+   assert.equal(a.seen.length,0);
+   return;
+ }
+ await a.tick(minute);
+ assert.equal(a.seen.length,1);
+ assert.match(a.seen[0].messages[0].content,/"decision":"note"/);
+ assert.equal(a.repo.apps.read().notes[0].value.authorRole,'a');
+ await a.tick(minute);
+ assert.equal(a.seen.length,1);
+});
+
+test('PRIVATE queued note does not advance a different role or ungranted idle turn',async t=>{
+ const {a}=await offlineNote(t,{memoryRead:true,allow:false});
+ const old=readControl(a.repo.db,'a');
+ refreshInsights(a);
+ assert.deepEqual(readControl(a.repo.db,'a'),old);
+ await a.tick(minute);
+ assert.equal(a.seen.length,0);
+});
+test('PRIVATE queued note keeps its source, deadline and authorization through an insights save',async t=>{
+ const {a}=await offlineNote(t,{memoryRead:true});
+ const before=readControl(a.repo.db,'a');
+ refreshInsights(a);
+ const after=readControl(a.repo.db,'a');
+ assert.deepEqual(after,{...before,idle:{...before.idle,profileRevision:before.idle.profileRevision+1}});
+ const policy=a.worker.host.managed;
+ policy.update(1,{...policy.read().p,enabled:false});
+ refreshInsights(a);
+ await a.tick(minute);
+ assert.equal(a.seen.length,0);
+ assert.equal(a.repo.apps.read().notes.length,0);
+});
+
+for(const mode of ['idle','active','disabled','ungranted','habit','idle and habit'])test('PRIVATE night wake '+mode,async t=>{
+ const {a}=await offlineNote(t,{allow:false,queue:false});
+ a.clock.ms=Date.parse('2026-06-02T00:53:58Z');
+ if(mode==='habit'||mode==='idle and habit'){
+   a.worker.host.desktop=()=> 'a';
+   // Keep the independent daily board request out of this wake test.
+   a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'existing',role:'a',action:'save',expectedRevision:0,
+     payload:{createdAt:a.clock.ms,text:'Existing entry'}}]);
+   a.habit();
+ }
+ if(mode!=='habit')a.user('a','See you soon.');
+ if(mode==='active')a.clock.lease={observed:a.clock.ms,until:a.clock.ms+89000};
+ if(mode==='disabled')a.clock.grant=false;
+ if(mode==='ungranted'){
+   const gate=a.worker.host.managed;
+   gate.update(1,{...gate.read().p,tasks:['habit'],roles:{a:['habit']}});
+   a.worker.host.grant=r=>gate.grant(r,'habit');
+ }
+ a.clock.raw.choices[0].message.content=JSON.stringify({decision:'send',text:'See you!'});
+ await a.tick(minute-1);
+ assert.equal(a.seen.length,0);
+ await a.tick(1);
+ const expected=mode==='idle'||mode==='idle and habit';
+ assert.equal(a.seen.length,Number(expected));
+ if(expected){
+   assert.equal(JSON.parse(a.seen[0].messages.at(-1).content).trigger,'idle');
+   assert.deepEqual(a.stats().slice(0,3),[1,1,['saved']]);
+   await a.tick(minute);
+   assert.equal(a.seen.length,1);
+ }
+ if(mode.includes('habit'))assert.ok(readControl(a.repo.db,'a').habit);
+});
+
+test('PRIVATE queued note leaves other hosts unchanged even with a note grant',async t=>{
+ const {a}=await offlineNote(t,{memoryRead:true});
+ const before=readControl(a.repo.db,'a');
+ a.worker.host.managed=undefined;
+ assert.ok(a.repo.noteGrant('a'));
+ refreshInsights(a);
+ assert.deepEqual(readControl(a.repo.db,'a'),before);
+});
+
+for(const mode of ['same','revoked','new turn','rollback'])test('PRIVATE instant signed note and idle '+mode,async t=>{
+ const {a,grants}=await offlineNote(t,{memoryRead:true});
+ const {repo}=a,turnId=randomUUID(),messageId=randomUUID();
+ repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:messageId,
+   profile:{author:'user',role:'a',turnId,text:'Make a note about the library pass.',createdAt:a.clock.ms}}]});
+ const create=()=>repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id:turnId,revision:0,
+   value:{id:turnId,authorRole:'a',authorName:'Author A',source:'chat',sourceTurn:turnId,body:'Library pass',title:'Trip',createdAt:now,updatedAt:now}},()=>true);
+ if(mode==='revoked'){
+   grants.remove('a','notes.read');
+   assert.throws(create);
+ }else if(mode==='rollback'){
+   assert.throws(()=>repo.transaction(()=>{create();throw Error('rollback')}),/rollback/);
+ }else{
+   if(mode==='new turn')a.user('a','A later request.');
+   create();
+   assert.throws(create);
+ }
+ assert.equal(repo.apps.read().notes.length,Number(mode==='same'||mode==='new turn'));
+ if(mode!=='same'){
+   assert.ok(readControl(repo.db,'a').idle);
+   return;
+ }
+ assert.equal(readControl(repo.db,'a').idle,undefined);
+ refreshInsights(a);
+ await a.tick(minute);
+ assert.equal(a.seen.length,0);
+ assert.equal(repo.apps.read().notes.length,1);
+});
+
+// Use the normal owner page with an isolated SQLite account and no external transport.
+let calendarBrowser;
+test.after(()=>calendarBrowser?.close());
+for(const mode of ['create','move','cancel','decline','no lookup','mismatch','duplicate','recurring','wrong role','revoked','failed save','read only','no grant','follow up','truncated','occupied','missing time'])test('PRIVATE calendar agreement '+mode,async t=>{
+ const {createB2}=await import('../dist/b2/app.js');
+ const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+ const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+ const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+ const {registerPageRoutes}=await import('../dist/business/page-routes.js');
+ const {registerBusinessProfiles}=await import('../dist/business/profile-routes.js');
+ const hk=Date.parse('2026-12-19T12:00:00+08:00');
+ const clock=Date.now.bind(Date),offset=hk-clock();
+ t.mock.method(Date,'now',()=>clock()+offset);
+ const a=await setup(t);
+ const {repo}=a,port=await freePort(),grants=repo.appGrants();
+ repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'existing',role:'a',expectedRevision:0,action:'save',
+   payload:{id:'existing',roleId:'a',author:'A',text:'Existing',createdAt:hk}}]);
+ const revision=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get().revision;
+ repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{toggle0:true,behavior4:true,behavior2:true,interval:1}});
+ if(mode!=='no grant')grants.allow('a','calendar.read');
+ const target={title:'一起看展',date:'2026-12-25',time:'15:00'};
+ const next={date:'2026-12-26',time:'16:30'};
+ const initial={...target,id:randomUUID(),role:mode==='wrong role'?'b':'a',note:'Leave this note unchanged',repeat:mode==='recurring'?'monthly':'never'};
+ const insert=row=>repo.life.fromPage(randomUUID(),[{domain:'calendar',id:row.id,role:row.role,expectedRevision:0,action:'save',payload:row}]);
+ if(mode!=='create')insert(initial);
+ if(mode==='duplicate')insert({...initial,id:randomUUID()});
+ if(mode==='truncated')insert({...initial,id:randomUUID(),time:'17:00'});
+ if(mode==='occupied')insert({...initial,id:randomUUID(),...next});
+ const events=()=>repo.life.read(undefined,'calendar').collections.calendar.map(row=>row.payload);
+ const baseline=events();
+ a.user('a','圣诞节下午三点我们一起看展吧。');
+ const repository=Object.assign(Object.create(a.worker.models),{close(){}});
+ const business=Object.assign(Object.create(repo),{close(){}});
+ const outbound=[];
+ const transport=async(_url,request)=>{
+   const packet=JSON.parse(request.body);
+   outbound.push(packet);
+   const create=mode==='create';
+   const name=create?'create_calendar_event':'get_calendar_events';
+   const args=create?{...target,utcOffsetMinutes:480}:{startDate:target.date,endDate:target.date,...mode==='truncated'&&{limit:1}};
+   const call={index:0,type:'function',id:'appointment-1',function:{name,arguments:JSON.stringify(args)}};
+   const draft=mode==='follow up'?undefined:mode==='cancel'?{action:'cancel',target}:
+     {action:'move',target:mode==='mismatch'?{...target,time:'20:30'}:target,...next,...mode==='missing time'&&{time:undefined}};
+   const tool=mode!=='no lookup'&&outbound.length===1&&packet.tools?.some(t=>t.function.name===name);
+   const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
+     [{delta:{content:JSON.stringify({reply:'Synthetic response',calendarDraft:create?target:draft})},finish_reason:'stop'}];
+   return new Response(frames.map(c=>'data: '+JSON.stringify({choices:[c]})+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+ };
+ const app=createB2({port,bootstrap:randomUUID(),repository,transport,core:{businessProfiles:true,register(host,access,headers){
+   const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+   const bridge=new BrowserToolBridge(policy,false,55000);
+   registerPageRoutes(host,access,repo,bridge);
+   registerBusinessProfiles(host,access,business,policy,bridge);
+   registerBrowserToolBridge(host,access,bridge);
+   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+   host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+   for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
+     host.get(url,async(_req,reply)=>{
+       const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
+       return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
+         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
+          .replace('async function save(avatarUpdate){','globalThis.chatCalendar={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,events:()=>state.events};async function save(avatarUpdate){'):content);
+     });
+   }
+ }}});
+ const address=await app.listen({host:'127.0.0.1',port});
+ calendarBrowser??=await chromium.launch();
+ const ctx=await calendarBrowser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844},hasTouch:true});
+ t.after(async()=>{await ctx.close();await app.close()});
+ const page=await ctx.newPage();
+ page.setDefaultTimeout(7000);
+ await page.clock.setFixedTime(new Date(hk));
+ await page.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+ const dialogs=[];
+ page.on('dialog',d=>{
+   dialogs.push(d.message());
+   if(mode==='revoked')grants.remove('a','calendar.read');
+   return mode==='decline'?d.dismiss():d.accept();
+ });
+ const open=async()=>{
+   await page.goto(address,{waitUntil:'networkidle'});
+   await page.evaluate(()=>globalThis.chatCalendar.open());
+ };
+ await open();
+ if(mode==='failed save')repo.db.exec("CREATE TEMP TRIGGER fail_calendar BEFORE UPDATE ON calendar_events BEGIN SELECT RAISE(ABORT,'synthetic save failure'); END");
+ const text=mode==='create'?'那天帮我记上吧。':mode==='cancel'?'刚才说的看展取消了。':mode==='read only'?'只查一下，不要改期。':
+    mode==='follow up'?'我们那天到底是几点见？':'改到第二天下午四点半吧。';
+ await page.locator('#chatForm textarea[name=message]').fill(text);
+ await page.locator('#chatForm button[type=submit]').click();
+ await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic response'));
+ await page.waitForFunction(()=>globalThis.chatCalendar.saved());
+ const names=outbound[0].tools?.map(t=>t.function.name)??[];
+ if(mode==='no grant')assert.deepEqual(names,[]);
+ else {
+   assert.ok(names.includes('get_calendar_events')&&names.includes('get_upcoming_events'));
+   if(mode!=='read only')assert.ok(names.includes('create_calendar_event'));
+   assert.ok(JSON.stringify(outbound[0].messages).includes('圣诞节下午三点我们一起看展吧。'));
+   assert.match(JSON.stringify(outbound[0].messages),/2026-12-19/);
+   assert.equal(outbound.length,mode==='no lookup'?1:2);
+   if(['move','cancel','follow up'].includes(mode)){
+     assert.match(JSON.stringify(outbound[1].messages),/一起看展/);
+     assert.doesNotMatch(JSON.stringify(outbound[1].messages),/Leave this note unchanged/);
+   }
+ }
+ const seen=events();
+ const status=await page.locator('body').innerText();
+ if(['create','move','cancel','decline','revoked','failed save'].includes(mode)){
+   assert.equal(dialogs.length,1);
+   assert.ok(dialogs[0].includes(target.date)&&dialogs[0].includes(target.title));
+   assert.ok(!dialogs[0].includes(initial.note));
+   if(!['create','cancel'].includes(mode))assert.ok(dialogs[0].includes(next.date)&&dialogs[0].includes(next.time));
+ }else assert.equal(dialogs.length,0);
+ if(mode==='create'){
+   assert.equal(seen.length,1);
+   assert.deepEqual(seen[0],{...seen[0],...target,role:'a',repeat:'never'});
+   assert.match(status,/已写入日历|Added to calendar/);
+ }else if(mode==='move'){
+   assert.deepEqual(seen,[{...initial,...next}]);
+   assert.match(status,/已改期|Rescheduled/);
+ }else if(mode==='cancel'){
+   assert.deepEqual(seen,[]);
+   assert.match(status,/已取消日历|Event cancelled/);
+ }else {
+   assert.deepEqual(seen,baseline);
+   assert.doesNotMatch(status,/已改期|已取消日历|Rescheduled|Event cancelled/);
+ }
+ await open();
+ const after=await page.evaluate(()=>globalThis.chatCalendar.events());
+ assert.deepEqual(after,seen);
+});
+
+test('PRIVATE instant signed note provenance is immutable even on ordinary edits',async t=>{
+ const {a}=await offlineNote(t,{queue:false});
+ const {repo}=a;
+ const write=(id,revision,value)=>repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id,revision,value});
+ const id=randomUUID();
+ write(id,0,{id,title:'Plain',body:'Mine'});
+ const forged={authorRole:'a',authorName:'Someone',source:'chat',sourceTurn:id};
+ for(const patch of [forged,{source:'idle'},{authorRole:'b'},{sourceTurn:id},{authorName:'Someone'}]){
+   assert.throws(()=>write(id,1,patch));
+ }
+ const turnId=randomUUID();
+ repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:randomUUID(),
+   profile:{author:'user',role:'a',turnId,text:'Take a note',createdAt:now}}]});
+ const note={...forged,id:turnId,sourceTurn:turnId,title:'Library',body:'Trip',createdAt:now,updatedAt:now};
+ assert.throws(()=>write(turnId,0,{...note,source:'idle'}));
+ assert.throws(()=>write(turnId,0,{...note,authorRole:'b'}));
+ assert.throws(()=>write(turnId,0,note));
+ assert.ok(readControl(repo.db,'a').idle);
+ repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id:turnId,revision:0,value:note},()=>true);
+ for(const patch of [{authorRole:'b'},{source:'idle'},{sourceTurn:id},{authorName:'Someone'},{createdAt:0},{id}]){
+   assert.throws(()=>write(turnId,1,patch));
+ }
+ write(turnId,1,{body:'Edited'});
+ const rows=repo.apps.read().notes;
+ assert.equal(rows.find(row=>row.id===turnId).value.authorName,'Author A');
+ assert.equal(rows.find(row=>row.id===id).value.source,undefined);
+});
+
+for(const mode of ['saved','failed save','wrong content','wrong operation','autonomous','decline','autonomous failure','dictated recurring problem','unrelated objection','cross topic','casual no action'])test('PRIVATE instant signed note SQLite open chat '+mode,async t=>{
+ const dictated=mode==='dictated recurring problem';
+ const decline=mode==='decline'||mode==='casual no action';
+ const implicit=dictated||decline||['autonomous','autonomous failure','unrelated objection','cross topic'].includes(mode);
+ const failSave=!dictated&&!decline&&!['saved','autonomous','unrelated objection','cross topic'].includes(mode);
+ const {createB2}=await import('../dist/b2/app.js');
+ const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+ const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+ const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+ const {registerPageRoutes}=await import('../dist/business/page-routes.js');
+ const {registerBusinessProfiles}=await import('../dist/business/profile-routes.js');
+ const {a,grants}=await offlineNote(t,{queue:false,memoryRead:true});
+ if(dictated)a.user('a','今天特别累，明天还得去图书馆。');
+ if(mode==='unrelated objection')a.user('a','今天不想出门就在家写小说了');
+ // A scheduled desktop note from the one-second page timer is a separate language scene.
+ // Seed today's note, as in the daily fixture, so this provider measures only the chat under test.
+ a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'today-note',role:'a',expectedRevision:0,action:'save',
+   payload:{id:'today-note',roleId:'a',author:'A',text:'Existing daily note',createdAt:now}}]);
+ const {repo}=a,port=await freePort(),bootstrap=randomUUID();
+ // setup() owns both repositories and closes them after the test.
+ const repository=Object.assign(Object.create(a.worker.models),{close(){}});
+ const business=Object.assign(Object.create(repo),{close(){}});
+ const outbound=[];
+ const transport=async(_url,request)=>{
+   const packet=JSON.parse(request.body);
+   outbound.push(packet);
+   const call={index:0,type:'function',id:'note-1',function:{name:'create_signed_note',
+     arguments:JSON.stringify({title:'Library',text:'Pack the blue library pass.'})}};
+   const tool=!decline&&outbound.length===1&&JSON.stringify(packet.tools??[]).includes('create_signed_note');
+   const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
+     [{delta:{content:JSON.stringify({reply:'Synthetic reply'})},finish_reason:'stop'}];
+   return new Response(frames.map(c=>'data: '+JSON.stringify({choices:[c]})+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+ };
+ // Real authority page and storage. Bind the owner grant store without the production Unix sockets.
+ const app=createB2({port,bootstrap,repository,transport,core:{businessProfiles:true,register(host,access,headers){
+    const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+    const bridge=new BrowserToolBridge(policy,false,55000);
+    host.addHook('onRequest',async req=>{
+      a.authority.guard();
+      if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/'))
+        assert.equal(req.headers['x-snow-phone-generation'],a.authority.generation);
+    });
+    registerPageRoutes(host,access,repo,bridge);
+    registerBusinessProfiles(host,access,business,policy,bridge);
+    registerBrowserToolBridge(host,access,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
+      host.get(url,async(_req,reply)=>{
+        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
+        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
+          .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
+            .replace('async function save(avatarUpdate){','globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.activityView=()=>activitySummary(state.roles,[]);globalThis.chatSaved=()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave;async function save(avatarUpdate){'):content);
+      });
+    }
+ }}});
+ const address=await app.listen({host:'127.0.0.1',port});
+ const browser=await chromium.launch();
+ t.after(async()=>{await browser.close();await app.close()});
+ const page=await browser.newPage({timezoneId:'UTC',viewport:{width:390,height:844},hasTouch:true});
+ page.setDefaultTimeout(7000);
+ await page.clock.setFixedTime(new Date(now));
+ await page.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+ page.on('dialog',d=>d.dismiss());
+ const open=async()=>{
+   await page.goto(address,{waitUntil:'networkidle'});
+   await page.evaluate(()=>globalThis.openChat());
+ };
+ await open();
+ if(mode.startsWith('wrong')){
+   await page.route('**/api/v1/business/page',route=>{
+     if(route.request().method()!=='PUT')return route.continue();
+     const change=route.request().postDataJSON();
+     const note=change.changes.find(row=>row.body.command?.kind==='note')?.body.command.value;
+     if(!note)return route.continue();
+     if(mode==='wrong content')note.body='Altered in transit';
+     else note.sourceOperation=randomUUID();
+     return route.continue({postData:JSON.stringify(change)});
+   });
+ }
+ if(mode==='failed save'||mode==='autonomous failure')repo.db.exec("CREATE TEMP TRIGGER fail_note BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'synthetic save failure'); END");
+ const transcript='每次到图书馆才发现又忘带蓝色借书证了。';
+ if(dictated){
+   await page.locator('#chatForm [name=dictation]').evaluate((e,value)=>{e.value=value},transcript);
+   await page.locator('#chatForm').evaluate(form=>form.requestSubmit());
+ }else{
+   const text=mode==='cross topic'?'明天听完音乐还要去图书馆，我不想又忘拿蓝色借书证。':mode==='casual no action'?'晚安':implicit?'明天又要去图书馆，我总是把蓝色借书证落在家里。':'帮我在备忘录上写一下，明天带蓝色借书证';
+   await page.locator('#chatForm textarea[name=message]').fill(text);
+   await page.locator('#chatForm button[type=submit]').click();
+ }
+ const notice=page.locator('#thread .chat-diary-notice[data-open-signed-note]');
+ await page.waitForFunction(failure=>failure
+   ?/保存未确认|save not confirmed/.test(globalThis.document.body.innerText)
+   :globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic reply'),failSave);
+ // A streamed bubble may already be visible while the page is guarding an outstanding save.
+ await page.waitForFunction(()=>globalThis.chatSaved());
+ if(dictated){
+   const messages=JSON.stringify(outbound[0].messages);
+   assert.ok(messages.includes(transcript)&&messages.includes('今天特别累'));
+   assert.match(JSON.stringify(outbound[0].tools??[]),/create_signed_note/);
+   assert.match(messages,/recurring practical problem/);
+   assert.equal(outbound.length,2);
+ }
+ if(mode==='unrelated objection'){
+   assert.ok(JSON.stringify(outbound[0].messages).includes('今天不想出门就在家写小说了'));
+   assert.match(JSON.stringify(outbound[0].tools??[]),/create_signed_note/);
+   assert.equal(outbound.length,2);
+ }
+ assert.match(JSON.stringify(outbound[0].tools??[]),/create_signed_note/);
+ assert.equal(await page.evaluate(()=>globalThis.noteTool()),decline?'offered':failSave?'selected':'receipt');
+ if(!failSave){
+   const payloads=repo.db.prepare("SELECT payload FROM messages WHERE role_id='a' AND author='char' AND deleted=0").all().map(row=>JSON.parse(row.payload));
+   const trace=payloads.find(row=>row.agentActivity)?.agentActivity;
+   assert.ok(trace);
+   assert.equal(trace.note,decline?'offered':'receipt');
+   const display=await page.evaluate(()=>globalThis.activityView());
+   assert.match(display,decline?/未选择|Not chosen/:/已保存|Saved/);
+   assert.doesNotMatch(display,/蓝色|借书证|Synthetic reply|blue library pass|noteId|turnId|reasoning/);
+   assert.ok(trace.offered.includes('create_signed_note'));
+   assert.equal(trace.actions.some(a=>a.tool==='create_signed_note'&&a.outcome==='saved'),!decline);
+   assert.doesNotMatch(JSON.stringify(trace),/蓝色|借书证|Synthetic reply|Library trip|noteId|turnId|token|reasoning/);
+ }
+ if(mode==='cross topic'||mode==='casual no action'){
+   assert.deepEqual(outbound[0].tools.map(tool=>tool.function.name),['create_signed_note']);
+   assert.equal(outbound.length,decline?1:2);
+ }
+ if(implicit){
+   assert.doesNotMatch(JSON.stringify(outbound[0].tools),/read_notes|append_shared_note/);
+   assert.match(JSON.stringify(outbound[0].messages),/without an explicit request/);
+ }
+ if(decline){
+   assert.equal(outbound.length,1);
+   assert.equal(repo.apps.read().notes.length,0);
+   assert.equal(await notice.count(),0);
+   assert.doesNotMatch(await page.locator('body').innerText(),/保存未确认|本轮模型未调用|save not confirmed|did not call the note tool/);
+   return;
+ }
+ assert.equal(repo.apps.read().notes.length,Number(!failSave));
+ assert.equal(await notice.count(),Number(!failSave));
+ if(failSave){
+   assert.match(await page.locator('body').innerText(),/保存未确认|save not confirmed/);
+   assert.ok(readControl(repo.db,'a').idle);
+   await open();
+   assert.equal(await notice.count(),0);
+   return;
+ }
+ const note=repo.apps.read().notes[0].value;
+ assert.equal(note.authorName,'Author A');
+ assert.equal(note.body,'Pack the blue library pass.');
+ assert.equal(readControl(repo.db,'a').idle,undefined);
+ await open();
+ assert.match(await page.evaluate(()=>globalThis.activityView()),/已保存|Saved/);
+ await notice.click();
+ assert.equal(await page.locator('.notes-editor textarea').inputValue(),note.body);
+ assert.equal(await page.locator('.notes-editor textarea[readonly]').count(),1);
+ assert.equal(await page.locator('.notes-editor input[readonly]').count(),1);
+ assert.equal(await page.locator('.notes-editor button').count(),1);
+ assert.match(await page.locator('.notes-editor button').innerText(),/关闭|Close/);
+ assert.match(await page.locator('.notes-editor h2').innerText(),/已保存|Saved/i);
+ assert.match(await page.locator('.notes-editor [data-note-author]').innerText(),/Author A/);
+ const revision=repo.apps.read().notes[0].revision;
+ await page.locator('.notes-editor [data-note-cancel]').click();
+ assert.equal(repo.apps.read().notes[0].revision,revision);
+ await browser.close();
+ await a.tick(minute);
+ assert.equal(a.seen.length,0);
+ assert.equal(repo.apps.read().notes.length,1);
+});
+
+// Isolated owner session. Every catalog and audio operation stays in this context.
+let musicBrowser;
+test.after(()=>musicBrowser?.close());
+for(const mode of ['invite','direct','comment','share','quote','switch','playlist','like','already','late','revoked','no grant','refuse','hidden','unconfirmed','card revoked','invalid search','unknown song'])test('PRIVATE music '+mode,async t=>{
+ const {createB2}=await import('../dist/b2/app.js');
+ const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+ const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+ const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+ const {registerPageRoutes}=await import('../dist/business/page-routes.js');
+ const {registerBusinessProfiles}=await import('../dist/business/profile-routes.js');
+ const hk=Date.parse('2026-12-19T12:00:00+08:00');
+ const clock=Date.now.bind(Date),offset=hk-clock();
+ t.mock.method(Date,'now',()=>clock()+offset);
+ const a=await setup(t);
+ const {repo}=a,port=await freePort(),grants=repo.appGrants();
+ repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'existing',role:'a',expectedRevision:0,action:'save',
+   payload:{id:'existing',roleId:'a',author:'A',text:'Existing',createdAt:hk}}]);
+ const revision=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get().revision;
+ repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{toggle0:true,behavior4:true,behavior7:['quote','switch','hidden','refuse'].includes(mode),interval:1}});
+ const active=!['invite','direct','card revoked','invalid search','unknown song'].includes(mode);
+ repo.save('char','a',repo.get('char','a').revision,{nickname:'Author A',permissions:{10:mode!=='hidden'}},randomUUID(),randomUUID());
+ if(mode!=='no grant')grants.allow('a','music.control');
+ a.user('a','一起放松一下吧。');
+ const repository=Object.assign(Object.create(a.worker.models),{close(){}});
+ const business=Object.assign(Object.create(repo),{close(){}});
+ const outbound=[],requests=[];
+ const transport=async(_url,request)=>{
+   const packet=JSON.parse(request.body);
+   outbound.push(packet);
+   const search=['invite','card revoked','invalid search'].includes(mode);
+   const name=search?'search_shared_music':'manage_shared_music';
+   const args=search?{title:mode==='invalid search'?'https://private.invalid/':'Night Road',artist:'Example'}:
+     mode==='switch'?{action:'next'}:outbound.length===1?{action:'create',title:'Our songs'}:{action:'add',queueIndex:1};
+   const call={index:0,type:'function',id:'song-'+outbound.length,function:{name,arguments:JSON.stringify(args)}};
+   const tool=(search||mode==='switch'||mode==='playlist')&&outbound.length<=(mode==='playlist'?2:1)&&packet.tools?.some(t=>t.function.name===name);
+   const musicAction=!active?{kind:'invite',title:mode==='unknown song'?'Impossible':'Night Road',artist:'Example'}:
+     mode==='comment'?{kind:'comment',text:'Synthetic local review'}:mode==='share'?{kind:'share'}:
+     !['quote','playlist'].includes(mode)?{kind:'like'}:undefined;
+   const musicShare={decision:'share',songId:'42',commentId:'1',reflection:'Synthetic reflection.'};
+   const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
+     [{delta:{content:JSON.stringify({reply:'Synthetic response',...packet.tools?.some(t=>t.function.name==='search_shared_music')&&{musicAction},musicShare})},finish_reason:'stop'}];
+   if(mode==='revoked')grants.remove('a','music.control');
+   return new Response(frames.map(c=>'data: '+JSON.stringify({choices:[c]})+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+ };
+ const app=createB2({port,bootstrap:randomUUID(),repository,transport,core:{businessProfiles:true,register(host,access,headers){
+   const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+   const bridge=new BrowserToolBridge(policy,false,55000);
+   registerPageRoutes(host,access,repo,bridge);
+   registerBusinessProfiles(host,access,business,policy,bridge);
+   registerBrowserToolBridge(host,access,bridge);
+   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+   host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+   for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
+     host.get(url,async(_req,reply)=>{
+       const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
+       return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
+         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.privateMusic=true;SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
+          .replace('async function save(avatarUpdate){','globalThis.chatMusic={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,events:()=>state.messages,playlist:()=>state.sharedMusicPlaylists?.a,start:()=>{musicInviteRole="a";neteaseQueue=[{title:"Night Road",artist:"Example",originalId:"42"},{title:"Sun",artist:"Example",originalId:"43"}];musicIndex=0;musicAudio=new Audio();return musicAudio.play()},stale:()=>musicRequest++,song:()=>[musicTracks()[musicIndex]?.originalId,!!musicAudio&&!musicAudio.paused]};async function save(avatarUpdate){'):content);
+     });
+   }
+ }}});
+ const address=await app.listen({host:'127.0.0.1',port});
+ musicBrowser??=await chromium.launch();
+ const ctx=await musicBrowser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844},hasTouch:true});
+ t.after(async()=>{await ctx.close();await app.close()});
+ const page=await ctx.newPage();
+ page.setDefaultTimeout(7000);
+ await page.clock.setFixedTime(new Date(hk));
+ let liked=mode==='already';
+ await page.addInitScript(()=>{globalThis.Audio=class extends EventTarget{
+   paused=true;ended=false;play(){this.paused=false;return Promise.resolve()}pause(){this.paused=true}
+   removeAttribute(){}load(){}
+ }});
+ await page.route('**/*',async route=>{
+   const url=new URL(route.request().url());
+   if(url.origin!==address)return route.abort();
+   if(!url.pathname.startsWith('/api/v1/b2/music/'))return route.continue();
+   const op=url.pathname.split('/').at(-1);
+   requests.push([op,url.search,route.request().method()]);
+   if(mode==='late'&&op==='likes')await page.evaluate(()=>globalThis.chatMusic.stale());
+   if(op==='like'&&mode!=='unconfirmed')liked=true;
+   const data={search:{tracks:[{originalId:'43',title:'Sun',artist:'Example'},{originalId:'42',title:'Night Road',artist:'Example',cover:'PRIVATE_COVER'}]},
+     likes:{ids:liked?['42']:[]},like:{liked:true},comments:{comments:[{text:'Instrumental'}]},
+     'netease-audio':{url:address+'/synthetic.wav'},lyrics:{lyrics:''}}[op];
+   return route.fulfill({json:data??{}});
+ });
+ const open=async()=>{
+   await page.goto(address,{waitUntil:'networkidle'});
+   await page.evaluate(()=>globalThis.chatMusic.open());
+ };
+ await open();
+ if(active)await page.evaluate(()=>globalThis.chatMusic.start());
+ const text=mode==='refuse'?'不要点赞，也别换歌。':active?'你觉得怎么样？':'今天想和你一起听歌。';
+ await page.locator('#chatForm textarea[name=message]').fill(text);
+ await page.locator('#chatForm button[type=submit]').click();
+ if(mode==='invalid search')await page.locator('.chat-retry').waitFor();
+ else if(mode==='revoked')await page.waitForFunction(()=>globalThis.document.querySelector('.chat-retry')||globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic response'));
+ else await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic response'));
+ await page.waitForFunction(()=>globalThis.chatMusic.saved());
+ const names=outbound[0].tools?.map(t=>t.function.name)??[];
+ if(mode==='no grant'||mode==='refuse')assert.deepEqual(names,[]);
+ else {
+   assert.ok(names.includes('search_shared_music'),names.join(','));
+   assert.equal(names.includes('manage_shared_music'),active&&mode!=='hidden');
+ }
+ if(['hidden','no grant','refuse'].includes(mode))assert.doesNotMatch(JSON.stringify(outbound),/Night Road|Instrumental/);
+ assert.doesNotMatch(JSON.stringify(outbound),/PRIVATE_COVER/);
+ const played=()=>requests.filter(([op])=>op==='netease-audio');
+ const posts=requests.filter(([, ,method])=>method==='POST');
+ assert.deepEqual(posts,['like','unconfirmed'].includes(mode)?[['like','?id=42&liked=true','POST']]:[]);
+ if(['like','unconfirmed'].includes(mode))assert.equal(requests.filter(([op])=>op==='likes').length,2);
+ if(['like','already'].includes(mode))assert.match(await page.locator('body').innerText(),/已喜欢|Liked/);
+ if(mode==='unconfirmed')assert.doesNotMatch(await page.locator('body').innerText(),/已喜欢|Liked/);
+ if(mode==='switch'){
+   assert.deepEqual(played(),[['netease-audio','?id=43','GET']]);
+   assert.deepEqual(await page.evaluate(()=>globalThis.chatMusic.song()),['43',true]);
+ }else assert.equal(played().length,0);
+ if(mode==='invite'||mode==='card revoked')assert.match(JSON.stringify(outbound[1].messages),/Night Road/);
+ if(!active)assert.equal(requests.filter(([op])=>op==='search').length,mode==='invalid search'?0:1);
+ if(['late','revoked','no grant','refuse','hidden'].includes(mode))assert.equal(requests.length,mode==='late'?1:0);
+ await open();
+ const saved=await page.evaluate(()=>globalThis.chatMusic.events());
+ const cards=page.locator('[data-listen-card]');
+ assert.equal(await cards.count(),['invite','direct','share','card revoked','quote'].includes(mode)?1:0);
+ assert.doesNotMatch(JSON.stringify(saved),/PRIVATE_COVER/);
+ if(mode==='invite'||mode==='direct'||mode==='card revoked'){
+   assert.equal(played().length,0);
+   if(mode==='card revoked')grants.remove('a','music.control');
+   await cards.click();
+   if(mode==='card revoked'){
+     await page.waitForFunction(()=>!globalThis.document.querySelector('[data-listen-card]')?.disabled);
+     assert.equal(played().length,0);
+   }else{
+     await page.waitForFunction(()=>globalThis.chatMusic.song()[1]);
+     assert.deepEqual(played(),[['netease-audio','?id=42','GET']]);
+     assert.deepEqual(await page.evaluate(()=>globalThis.chatMusic.song()),['42',true]);
+   }
+ }
+ if(mode==='playlist'){
+   const list=await page.evaluate(()=>globalThis.chatMusic.playlist());
+   assert.equal(list.title,'Our songs');
+   assert.deepEqual(list.tracks.map(x=>x.originalId),['43']);
+ }
+ if(mode==='comment'){
+   const row=saved.find(m=>m.songComment);
+   assert.equal(row.role,'a');
+   assert.equal(row.author,'char');
+   assert.equal(row.songComment.text,'Synthetic local review');
+   assert.match(await page.locator('#thread').innerText(),/Author A/);
+ }else assert.ok(!saved.some(m=>m.songComment));
+ if(mode==='quote')assert.equal(saved.find(m=>m.musicQuote)?.musicQuote.text,'Instrumental');
+ else assert.ok(!saved.some(m=>m.musicQuote));
+});
+
+for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE simulated character funds '+mode,async t=>{
+ const {createB2}=await import('../dist/b2/app.js');
+ const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+ const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+ const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+ const {registerPageRoutes}=await import('../dist/business/page-routes.js');
+ const {registerBusinessProfiles}=await import('../dist/business/profile-routes.js');
+ const {a,grants}=await offlineNote(t,{queue:false,allow:false});
+ const gift=mode==='transfer',shop=mode==='present',denied=mode==='decline',read=mode==='read';
+ const name=gift?'give_user_simulated_money':shop?'place_shopping_order':'place_takeout_order';
+ const scope=gift?'wallet.gift':shop?'shopping.order':'takeout.order';
+ grants.allow('a',scope);
+ a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'already',role:'a',expectedRevision:0,action:'save',
+   payload:{id:'already',roleId:'a',author:'A',text:'Already',createdAt:now}}]);
+ const content=gift?{cents:350,note:'Nice work'}:shop?{product:'reading-light'}:{dish:'vegetable-buns'};
+ const {repo}=a,port=await freePort(),bootstrap=randomUUID();
+ // setup() owns both repositories and closes them after the test.
+ const repository=Object.assign(Object.create(a.worker.models),{close(){}});
+ const business=Object.assign(Object.create(repo),{close(){}});
+ const outbound=[];
+ const transport=async(_url,request)=>{
+   const packet=JSON.parse(request.body);
+   outbound.push(packet);
+   const call={index:0,type:'function',id:'catalog-1',function:{name,arguments:JSON.stringify(content)}};
+   const tool=outbound.length===1&&JSON.stringify(packet.tools??[]).includes(name);
+   const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
+     [{delta:{content:JSON.stringify({reply:'Synthetic reply'})},finish_reason:'stop'}];
+   return new Response(frames.map(c=>'data: '+JSON.stringify({choices:[c]})+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+ };
+ // Real authority page and storage. Bind the owner grant store without the production Unix sockets.
+ const app=createB2({port,bootstrap,repository,transport,core:{businessProfiles:true,register(host,access,headers){
+    const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+    const bridge=new BrowserToolBridge(policy,false,55000);
+    host.addHook('onRequest',async req=>{
+      a.authority.guard();
+      if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/'))
+        assert.equal(req.headers['x-snow-phone-generation'],a.authority.generation);
+    });
+    registerPageRoutes(host,access,repo,bridge);
+    registerBusinessProfiles(host,access,business,policy,bridge);
+    registerBrowserToolBridge(host,access,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
+      host.get(url,async(_req,reply)=>{
+        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
+        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
+          .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
+            .replace('async function save(avatarUpdate){','globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.chatSaved=()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave;async function save(avatarUpdate){'):content);
+      });
+    }
+ }}});
+ const address=await app.listen({host:'127.0.0.1',port});
+ const browser=await chromium.launch();
+ t.after(async()=>{await browser.close();await app.close()});
+ const page=await browser.newPage({timezoneId:'UTC',viewport:{width:390,height:844},hasTouch:true});
+ page.setDefaultTimeout(7000);
+ await page.clock.setFixedTime(new Date(now));
+ await page.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+ page.on('dialog',d=>d.dismiss());
+ const open=async()=>{
+   await page.goto(address,{waitUntil:'networkidle'});
+   await page.evaluate(()=>globalThis.openChat());
+ };
+ await open();
+
+ const raw=()=>repo.db.prepare("SELECT payload FROM messages WHERE role_id='a' AND author='char' AND deleted=0").all().map(row=>JSON.parse(row.payload));
+ const text=gift?'今天创作的作品终于入选啦！':shop?'夜里看书老是太暗，眼睛很累。':denied?'别替我下单。':read?'只看看外卖菜单，不要下单。':'从早上到现在只吃了两块饼干。';
+ await page.locator('#chatForm textarea[name=message]').fill(text);
+ await page.locator('#chatForm button[type=submit]').click();
+ await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic reply'));
+ await page.waitForFunction(()=>globalThis.chatSaved());
+ const offered=JSON.stringify(outbound[0].tools??[]);
+ assert.equal(offered.includes(name),!denied&&!read);
+ assert.equal(outbound.length,denied||read?1:2);
+ const field=gift?'transferCents':shop?'shopOrderId':'deliveryOrderId';
+ const stored=raw().filter(m=>m[field]);
+ assert.equal(stored.length,denied||read?0:1);
+ if(denied||read)return;
+ const ledger=()=>repo.db.prepare(gift?"SELECT payload FROM wallet_ledger WHERE json_extract(payload,'$.roleFunds.role')='a'":"SELECT payload FROM orders WHERE role_id='a' AND deleted=0").all().map(r=>JSON.parse(r.payload));
+ const [entry]=ledger();
+ assert.equal(entry.roleFunds.role,'a');
+ if(mode==='meal'){
+   assert.deepEqual([entry.items[0].price,entry.packing,entry.fee,entry.total],[8,2,0,10]);
+   assert.match(JSON.stringify(outbound[0].messages),/vegetable-buns/);
+ }
+ assert.equal(entry.roleFunds.delta,gift?-350:shop?-3990:-1000);
+ assert.equal(stored[0][field],gift?350:entry.id);
+ assert.ok(JSON.stringify(outbound[1].messages).includes('ok'));
+ await open();
+ assert.equal(ledger().length,1);
+ assert.equal(raw().filter(m=>m[field]).length,1);
+});
+
+// Two independent owner pages share server-authoritative turns. No external provider or payment.
+let trailBrowser;
+test.after(()=>trailBrowser?.close());
+for(const mode of ['match','decline','revoke','refuse','no grant','fallback','forged'])test('PRIVATE star trail '+mode,async t=>{
+ const {createB2}=await import('../dist/b2/app.js');
+ const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
+ const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
+ const {registerPrivateChat}=await import('../dist/core/private-chat.js');
+ const {registerPageRoutes}=await import('../dist/business/page-routes.js');
+ const {registerBusinessProfiles}=await import('../dist/business/profile-routes.js');
+ const hk=Date.parse('2026-12-19T12:00:00+08:00');
+ const clock=Date.now.bind(Date),offset=hk-clock();
+ t.mock.method(Date,'now',()=>clock()+offset);
+ const a=await setup(t);
+ const {repo}=a,port=await freePort(),grants=repo.appGrants();
+ repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'existing',role:'a',expectedRevision:0,action:'save',
+   payload:{id:'existing',roleId:'a',author:'A',text:'Existing',createdAt:hk}}]);
+ const revision=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get().revision;
+ repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{toggle0:true,behavior4:true,interval:1}});
+ if(mode!=='no grant')grants.allow('a','game.play');
+ const repository=Object.assign(Object.create(a.worker.models),{close(){}});
+ const business=Object.assign(Object.create(repo),{close(){}});
+ const outbound=[];
+ const transport=async(_url,request)=>{
+   const packet=JSON.parse(request.body);
+   outbound.push(packet);
+   const name='invite_star_trail',strategy='careful';
+   const offered=packet.tools?.some(t=>t.function.name===name);
+   const tool=offered&&mode!=='fallback'&&mode!=='forged'&&outbound.length===1;
+   const call={index:0,type:'function',id:'star-1',function:{name,arguments:JSON.stringify({strategy})}};
+   const gameInvite=mode==='forged'?{strategy,role:'b',score:1000}:{strategy};
+   const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
+     [{delta:{content:JSON.stringify({reply:'Synthetic response',...offered&&{gameInvite}})},finish_reason:'stop'}];
+   return new Response(frames.map(c=>'data: '+JSON.stringify({choices:[c]})+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+ };
+ const app=createB2({port,bootstrap:randomUUID(),repository,transport,core:{businessProfiles:true,register(host,access,headers){
+   const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
+   const bridge=new BrowserToolBridge(policy,false,55000);
+   registerPageRoutes(host,access,repo,bridge);
+   registerBusinessProfiles(host,access,business,policy,bridge);
+   registerBrowserToolBridge(host,access,bridge);
+   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+   host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+   for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
+     host.get(url,async(_req,reply)=>{
+       const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
+       return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
+         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
+          .replace('async function save(avatarUpdate){','globalThis.trail={open:()=>go("chat","a"),lobby:()=>go("游戏大厅","a"),ready:()=>!!appToolBinding,saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,server:args=>modelClient().modelSettings("/app-tools/star-trail",{method:"POST",body:{reference:appToolBinding,...args},autoConnect:false})};async function save(avatarUpdate){'):content);
+     });
+   }
+ }}});
+ const address=await app.listen({host:'127.0.0.1',port});
+ trailBrowser??=await chromium.launch();
+ const ctx=await trailBrowser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844},hasTouch:true});
+ t.after(async()=>{await ctx.close();await app.close()});
+ const pageFor=async context=>{
+   const p=await context.newPage();
+   p.setDefaultTimeout(7000);
+   await p.clock.setFixedTime(new Date(hk));
+   await p.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
+   await p.goto(address,{waitUntil:'networkidle'});
+   await p.evaluate(()=>globalThis.trail.open());
+   return p;
+ };
+ const page=await pageFor(ctx);
+ await page.locator('#chatForm textarea[name=message]').fill(mode==='refuse'?'不要邀请我玩游戏。':'今天好无聊，陪陪我吧。');
+ await page.locator('#chatForm button[type=submit]').click();
+ await page.waitForFunction(()=>globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic response'));
+ await page.waitForFunction(()=>globalThis.trail.saved());
+ const offered=outbound[0].tools?.some(t=>t.function.name==='invite_star_trail')??false;
+ assert.equal(offered,!['refuse','no grant'].includes(mode));
+ const accept=page.locator('[data-trail-accept]');
+ const counts=()=>repo.db.prepare('SELECT COUNT(*) AS count FROM role_game_matches').get().count;
+ if(['no grant','refuse','forged'].includes(mode)){
+   assert.equal(await accept.count(),0);
+   assert.equal(counts(),0);
+   return;
+ }
+ assert.equal(await accept.count(),1);
+ assert.equal(counts(),1);
+ assert.equal(outbound.length,mode==='fallback'?1:2);
+ if(mode!=='fallback')assert.match(JSON.stringify(outbound[1].messages),/ready/);
+ const read=p=>p.evaluate(()=>globalThis.trail.server({action:'read'}));
+ const pending=(await read(page)).game;
+ assert.equal(pending.status,'invited');
+ assert.equal(pending.strategy,'careful');
+ assert.deepEqual(pending.moves,[]);
+ const send=(p,action)=>p.evaluate(action=>globalThis.trail.server(action).then(value=>value.game,()=>false),action);
+ const turn={id:pending.id,version:pending.version};
+ assert.equal(await send(page,{...turn,action:'move',lane:0}),false);
+ if(mode==='decline'){
+   await page.locator('[data-trail-decline]').click();
+   await page.waitForFunction(async()=> (await globalThis.trail.server({action:'read'})).game.status==='left');
+   assert.equal(await send(page,{...turn,action:'accept'}),false);
+   return;
+ }
+ await accept.click();
+ await page.locator('[data-trail-lane="0"]').waitFor();
+ const first=(await read(page)).game;
+ assert.equal(first.status,'playing');
+ assert.deepEqual(first.moves,[]);
+ assert.equal(first.lanes.flat().length,12);
+ assert.equal(await send(page,{...turn,action:'accept'}),false);
+ if(mode==='fallback')return;
+ if(mode==='revoke'){
+   grants.remove('a','game.play');
+   assert.equal(await send(page,{id:first.id,version:first.version,action:'move',lane:0}),false);
+   assert.equal(counts(),0);
+   grants.allow('a','game.play');
+   assert.equal(await send(page,{...turn,action:'accept'}),false);
+   return;
+ }
+ const peerCtx=await trailBrowser.newContext({timezoneId:'Asia/Hong_Kong',viewport:{width:390,height:844}});
+ t.after(()=>peerCtx.close());
+ const peer=await pageFor(peerCtx);
+ await peer.waitForFunction(()=>globalThis.trail.ready());
+ await peer.evaluate(()=>globalThis.trail.lobby());
+ await peer.locator('[data-trail-lane="0"]').waitFor();
+ assert.deepEqual((await read(peer)).game,first);
+ await page.locator('[data-trail-lane="0"]').click();
+ await peer.locator('[data-trail-round="1"]').waitFor();
+ const played=(await read(peer)).game;
+ assert.equal(played.version,first.version+1);
+ assert.deepEqual(played.moves.map(m=>m.by),['user','char']);
+ assert.equal(played.user,first.lanes[0][0]);
+ assert.ok(played.char>0);
+ const move={id:first.id,version:played.version,action:'move',lane:1};
+ assert.equal(await send(peer,{...move,version:first.version}),false);
+ assert.equal(await send(peer,{...move,lane:3}),false);
+ assert.equal(await send(peer,{...move,role:'b',user:500}),false);
+ const race=await Promise.all([send(page,move),send(peer,move)]);
+ assert.equal(race.filter(Boolean).length,1);
+ const joined=(await read(page)).game;
+ assert.equal(joined.moves.length,4);
+ await page.reload({waitUntil:'networkidle'});
+ await page.evaluate(()=>globalThis.trail.open());
+ await page.waitForFunction(()=>globalThis.trail.ready());
+ await page.evaluate(()=>globalThis.trail.lobby());
+ await page.locator('[data-trail-round="2"]').waitFor();
+ assert.deepEqual((await read(page)).game,joined);
+ await page.locator('[data-trail-leave]').click();
+ await peer.locator('[data-trail-status="left"]').waitFor();
+ const left=(await read(peer)).game;
+ assert.equal(left.status,'left');
+ assert.equal(await send(peer,{...move,version:left.version}),false);
+ assert.equal((await read(peer)).game.moves.length,4);
+ assert.equal(outbound.length,2);
+});
+
+test('PRIVATE star trail six rounds, legal moves, final score and locked result',async()=>{
+ const {newTrail,playTrail}=await import('../dist/business/profile-routes.js');
+ for(const strategy of ['careful','bold']){
+   const invitation=newTrail(strategy);
+   assert.throws(()=>playTrail(invitation,'move',0));
+   const open=playTrail(invitation,'accept');
+   let game=open;
+   for(let i=0;i<6;i++){
+     const lane=game.lanes.findIndex(row=>row.length);
+     const updated=playTrail(game,'move',lane);
+     assert.equal(updated.moves.length,2*i+2);
+     assert.equal(updated.lanes.flat().length,10-i*2);
+     assert.equal(updated.user,game.user+game.lanes[lane][0]);
+     assert.deepEqual(updated.moves.slice(-2).map(m=>m.by),['user','char']);
+     assert.equal(updated.char,game.char+updated.moves.at(-1).points);
+     assert.equal(updated.status,i===5?'finished':'playing');
+     game=updated;
+   }
+   assert.equal(game.user+game.char,33);
+   assert.throws(()=>playTrail(game,'move',0));
+   assert.throws(()=>playTrail(game,'accept'));
+   assert.throws(()=>playTrail(game,'leave'));
+   assert.deepEqual(open.moves,[]);
+ }
+});
+
+test('PRIVATE star trail recovery, private default, role and page isolation',async t=>{
+ const {newTrail,playTrail}=await import('../dist/business/profile-routes.js');
+ const a=await setup(t),repo=a.repo;
+ const revision=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get().revision;
+ repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{behavior4:true}});
+ const backup=join(a.root,'pre-game-backup');
+ await backupLibrary(repo,backup);
+ const grants=repo.appGrants();
+ assert.deepEqual(grants.read('a'),[]);
+ assert.throws(()=>grants.defaults(['game.play']));
+ assert.throws(()=>repo.gameTransaction('a',()=>true));
+ grants.allow('a','game.play');
+ assert.throws(()=>repo.gameTransaction('b',()=>true));
+ const pageBefore=repo.pageHead(),before=repo.watermark();
+ const game=playTrail(playTrail(newTrail('bold'),'accept'),'move',0);
+ repo.gameTransaction('a',db=>db.prepare('INSERT INTO role_game_matches VALUES(?,?,?)').run('a',randomUUID(),JSON.stringify(game)));
+ assert.deepEqual(repo.pageHead(),pageBefore);
+ const tip=repo.watermark(),dir=join(a.live,tip.generation),restored=join(a.root,'game-restore');
+ assert.equal(tip.sequence,before.sequence+1);
+ const seal=wakeSeal(repo.db);
+ await a.app.close();
+ await publishRecovery(restored,backup,join(dir,'history.sqlite3'),join(dir,'recovery-media'),tip);
+ await a.start({protection:{legacyFixture:true,enabled:true,tariff:'mock-v1',seal}},restored);
+ const resumed=a.repo.appGrants();
+ assert.deepEqual(resumed.read('a'),['game.play']);
+ assert.deepEqual(a.repo.gameTransaction('a',db=>JSON.parse(db.prepare('SELECT payload FROM role_game_matches WHERE role=?').get('a').payload)),game);
+ resumed.remove();
+ assert.equal(a.repo.db.prepare('SELECT count(*) AS n FROM role_game_matches').get().n,0);
+ assert.throws(()=>a.repo.gameTransaction('a',()=>true));
 });

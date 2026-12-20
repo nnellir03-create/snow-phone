@@ -30,7 +30,7 @@ async function setup(t){
   await new Promise(resolve=>socket.close(resolve));
   let app,context,calls=0;
   const finish=async()=>{await context?.close();await app?.close();};
-  t.after(async()=>{await finish();await rm(root,{recursive:true,force:true});assert.equal(calls,0);});
+  t.after(async()=>{await finish();await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});assert.equal(calls,0);});
   return async(path='/')=>{
     await finish();
     const authority=await openAuthority(live);
@@ -66,6 +66,7 @@ async function setup(t){
 test('E3 lost PUT and receipt across full browser and Fastify restart reconcile before same-turn retry',async t=>{
   const boot=await setup(t);
   const first=await boot();
+  first.repo.appGrants().allow('a','wallet.gift');
   let id;
   await first.page.route('**/business/page-receipt?*',route=>route.abort());
   await first.page.route('**/business/page',async route=>{

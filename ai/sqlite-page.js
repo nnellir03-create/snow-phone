@@ -158,11 +158,11 @@
           app({action:'order',id,revision:keyed(appRows.orders).get(id).revision,value:patch,messages});
         }else{
           const command={action:'checkout',id,role:value.roleId,domain,value,walletRevision,messages};
-          if(domain==='shopping'){
+          if(domain==='shopping'&&value.payment!=='character'){
             checkedOut=true;
             command.cart={revision:keyed(appRows.apps).get('shopping').revision,ids:value.lines.map(line=>line.id)};
           }
-          if(domain==='shopping'||value.payment==='self')walletRevision++;
+          if(value.payment!=='character'&&(domain==='shopping'||value.payment==='self'))walletRevision++;
           app(command);
         }
       });
@@ -270,6 +270,9 @@
         const id=value.id.slice(9),row=shelf.get(id);
         const {discussion,...position}=value.readingState;
         const saved=await library.saveReading({id,operationId,expectedRevision:row.revision,version:row.version,position,discussion},signal);
+        if(discussion&&(saved.result?.id!==id||saved.result.revision!==row.revision+1||
+           saved.result.version!==row.version||saved.result.progress?.charId!==(position.charId??row.progress?.charId)||
+           saved.result.progress?.anchor!==(position.anchor??row.progress?.anchor)||!same(saved.result.discussion,discussion)))conflict();
         shelf.set(id,saved.result);
       }else if(value.recordType==='model-output'){
         await client.pageTransaction({generation,sequence:stamp.sequence,changes:[{type:'archive',body:{operationId,value}}]},signal);
@@ -290,9 +293,76 @@
     }
     return {
       books,
+      savedVoiceUrl(message){
+        // Use the authenticated media URL for the saved clip. Some WebKit ports cannot play Blob URLs.
+        if(stale||unconfirmed||controller.signal.aborted||!message?.id||!message.role||message.revoked)return;
+        const row=view.data.messages.find(m=>m.id===message.id&&m.role===message.role);
+        if(!row||row.author!==message.author||row.revoked||row.kind!==message.kind)return;
+        const recording=message.kind==='voiceMessage'&&message.author==='user';
+        if(!recording&&(message.author!=='char'||message.charMedia?.kind!=='voice'||row.charMedia?.kind!=='voice'||
+          message.charMedia.status!=='done'||row.charMedia.status!=='done'||!message.charMedia.id||row.charMedia.id!==message.charMedia.id))return;
+        const key=recording?'recording':'generatedVoice';
+        const clip=row[key],currentClip=message[key];
+        if(!clip||!currentClip||clip.mime!==currentClip.mime||typeof currentClip.base64!=='string'||
+          !['audio/webm','audio/mp4','audio/ogg','audio/wav','audio/mpeg'].includes(clip.mime))return;
+        const marker=/^(?:snow-phone|nellie)-media:([a-f0-9]{64})$/.exec(clip.base64);
+        if(!marker||currentClip.base64.includes(':')&&currentClip.base64!==clip.base64)return;
+        return library.mediaUrl(marker[1]);
+      },
       async audio(marker){
         if(!/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(marker))throw Error('business_media_invalid');
         return (await library.media(marker.slice(marker.indexOf(':')+1),{signal:controller.signal})).blob();
+      },
+      async requireCurrent(){
+        requireVersion(current);
+        if(!same(stamp,await head()))conflict();
+      },
+      async walletSnapshot(){
+        const next=await head();
+        if(next.generation!==generation)conflict();
+        if(same(next,stamp))return;
+        const {wallet}=await client.remainingAppsStore({source:'sqlite'}).read(controller.signal);
+        if(!same(next,await head()))conflict();
+        if(wallet&&wallet.balance!==wallet.ledger.reduce((total,row)=>total+row.cents,0))conflict();
+        return wallet;
+      },
+      confirmedBackground(){
+        requireVersion(current);
+        return view.data.settings?.background;
+      },
+      confirmedNote(id){
+        requireVersion(current);
+        return structuredClone(view.data.notes?.find(note=>note.id===id));
+      },
+      async currentReading(role){
+        // The existing shelf endpoint returns metadata only. Never fetch a book body in chat.
+        await this.requireCurrent();
+        let after=-1,latest,ambiguous=false;
+        for(;;){
+          const rows=await library.shelf(after,30,controller.signal);
+          for(const row of rows){
+            after=row.ordinal;
+            const progress=row.progress;
+            if(progress?.charId!==role||!Number.isFinite(progress.openedAt)||progress.openedAt<=0)continue;
+            if(!latest||progress.openedAt>latest.progress.openedAt){latest=row;ambiguous=false;}
+            else if(progress.openedAt===latest.progress.openedAt)ambiguous=true;
+          }
+          if(rows.length<30)break;
+        }
+        await this.requireCurrent();
+        if(!latest||ambiguous)return;
+        const {id,book,progress,revision,version}=latest;
+        const {anchor,openedAt}=progress;
+        if(!Number.isSafeInteger(anchor)||anchor<0||typeof book.title!=='string'||!book.title.trim())return;
+        shelf.set(id,latest);
+        return {id,title:book.title,chapters:book.chapters,charId:role,anchor,openedAt,revision,version};
+      },
+      async confirmBubble(target,operation,answer){
+        const row=await library.book(target.id,controller.signal);
+        const matches=row.discussion.filter(item=>item.operation===operation);
+        if(row.version!==target.version||row.revision!==target.revision+1||row.progress.charId!==target.charId||
+           row.progress.anchor!==target.anchor||matches.length!==1||matches[0].charId!==target.charId||
+           matches[0].anchor!==target.anchor||matches[0].answer!==answer)conflict();
       },
       async readBook(id){
         const row=await library.book(id,controller.signal);
@@ -348,6 +418,10 @@
         return current;
       },
       readVersion:()=>current,readState:()=>JSON.parse(current.raw),requireVersion,
+      confirmedCouple(id){
+        requireVersion(current);
+        return structuredClone(view.data.couples?.[id]);
+      },
       withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
       removeOldLocationPassword(){},
       async commitRaw(raw,expected){

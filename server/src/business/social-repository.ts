@@ -6,6 +6,13 @@ import {record,validId} from './conversation-import.ts';
 import {planForum,planMoment,type ForumPlan,type Moment,type SocialPlan,type SocialRecord} from './social-import.ts';
 import type {Profile} from './profile-repository.ts';
 
+// Recheck the same durable scope both at dispatch and in the SQLite write transaction.
+export function forumAuthorEnabled(db:DatabaseSync,role:string){
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_app_grants'").get()&&
+    db.prepare("SELECT 1 FROM role_app_grants g JOIN profiles p ON g.role=p.id WHERE p.kind='char' AND g.role=? AND g.scope='forum.use'").get(role)&&
+    db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get());
+}
+
 type Row={id:string;ordinal:number;revision:number;legacy_id:string|null;role_id:string|null;payload:string;deleted:number;source_message_id?:string|null};
 type CommentRow=Row&{parent_id:string|null};
 type ForumRow=Row&{parent_id:string|null;repost_id:string|null};
@@ -262,6 +269,11 @@ export class SocialRepository{
       if(issues.some(issue=>!['unresolved_forum_parent','unresolved_forum_repost'].includes(issue.code)))
         return fail(400,'business_forum_invalid');
       const oldPosts=new Map(previousPosts.map(item=>[item.id,item]));
+      if(!tool&&this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_app_grants'").get()){
+        const authored=plan.posts.filter(p=>p.author?.startsWith('char:')&&p.author!==oldPosts.get(p.id)?.author);
+        if(authored.length>1||authored.some(p=>!forumAuthorEnabled(this.db,String(p.author).slice(5))))
+          return fail(403,'app_tool_permission_denied');
+      }
       if(plan.posts.some(item=>!dropped.has(item.id)&&((item.payload.parent&&!item.parent&&!dropped.has(String(item.payload.parent))
           &&oldPosts.get(item.id)?.parent!==item.payload.parent)||
         (item.payload.repostOf&&!item.repost&&!dropped.has(String(item.payload.repostOf))&&oldPosts.get(item.id)?.repostOf!==item.payload.repostOf))))
