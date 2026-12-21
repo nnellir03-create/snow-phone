@@ -1,3 +1,4 @@
+import {DeviceKeys} from '../core/device-keys.ts';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
@@ -18,7 +19,7 @@ type Row=Omit<Input,'revision'|'key'|'parameters'>&{
 const metadata=({key:_key,parameters,...row}:Row)=>({...row,hasKey:true,parameters:imageParameters.parse(JSON.parse(parameters))});
 
 export class ImageRepository {
-  constructor(private readonly db:DatabaseSync){
+  constructor(private readonly db:DatabaseSync,readonly device?:DeviceKeys){
     db.exec(`
       CREATE TABLE IF NOT EXISTS image_configs (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, base TEXT NOT NULL, key TEXT NOT NULL,
@@ -47,13 +48,13 @@ export class ImageRepository {
     const row=this.db.prepare('SELECT c.*,s.revision FROM image_state s JOIN image_configs c ON c.id=s.activeId WHERE s.id=1').get() as
       (Row&{revision:number})|undefined;
     if(!row)return fail(422,'image_not_configured');
-    return {...metadata(row),key:row.key,revision:row.revision};
+    return {...metadata(row),key:this.device?.key(row.id,row.base,row.protocol)??row.key,revision:row.revision};
   }
   draftKey(base:string,key?:string,id?:string){
     if(key)return key;
     const old=id?this.row(id):undefined;
     if(!old||old.base!==base)return fail(422,'new_key_required');
-    return old.key;
+    return this.device?.key(old.id,old.base,old.protocol)??old.key;
   }
   private write(revision:number,action:()=>void){
     this.db.exec('BEGIN IMMEDIATE');
@@ -64,6 +65,7 @@ export class ImageRepository {
     }catch(error){this.db.exec('ROLLBACK');throw error;}
   }
   save(input:Input,id?:string){
+    const next=id??randomUUID();
     this.write(input.revision,()=>{
       const key=this.draftKey(input.base,input.key,id);
       const old=id?this.row(id):undefined;
@@ -72,8 +74,9 @@ export class ImageRepository {
       this.db.prepare(`INSERT INTO image_configs VALUES(?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET label=excluded.label,base=excluded.base,key=excluded.key,
         model=excluded.model,parameters=excluded.parameters,updatedAt=excluded.updatedAt`)
-        .run(id??randomUUID(),input.label,input.base,key,input.protocol,input.model,JSON.stringify(input.parameters),old?.createdAt??now,now);
+        .run(next,input.label,input.base,this.device?'device-only':key,input.protocol,input.model,JSON.stringify(input.parameters),old?.createdAt??now,now);
     });
+    return next;
   }
   activate(id:string,revision:number){
     this.write(revision,()=>{this.row(id);this.db.prepare('UPDATE image_state SET activeId=? WHERE id=1').run(id);});

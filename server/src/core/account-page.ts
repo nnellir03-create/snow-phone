@@ -1,0 +1,148 @@
+export const accountPage=`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Snow Phone · 账号</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#161616;background:#fafafa;font:13px system-ui,sans-serif}
+main{margin:auto;width:min(84%,355px);padding:12vh 0 40px}small{font:600 12px monospace;letter-spacing:.16em}
+header{display:flex;align-items:center;gap:6px;margin:32px 0 20px;min-height:44px}
+header button{width:44px;height:44px;padding:10px;margin-left:-16px;border:0;background:none}
+h1{font-size:26px;margin:0}label{display:block;margin-top:16px}
+input,button{font:inherit;border:1px solid #ddd;background:white;color:inherit;border-radius:14px;padding:14px}
+input{display:block;margin-top:7px;width:100%;font-size:16px}input::placeholder{font-size:12px;color:#757575}button{cursor:pointer}button:disabled{opacity:.55}
+section{display:flex;gap:8px;align-items:end}section label{flex:1}
+button[type=submit]{width:100%;background:#141414;color:white;margin:24px 0 10px;font-weight:600}
+nav{display:flex;justify-content:space-between}nav button{background:none;border:0;padding:10px 0}
+section+output{margin-top:7px;font-size:12px;color:#555}
+[hidden],output:empty{display:none}output{display:block;margin-top:16px;line-height:1.7}
+</style><main><small>SNOW PHONE</small><header>
+<button type="button" data-mode="login" aria-label="返回登录" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+<h1>登录</h1></header><form>
+<label>用户名<input name="username" autocomplete="username" required minlength="3" maxlength="40"></label>
+<label hidden>邮箱<input name="email" type="email" autocomplete="email" disabled required></label>
+<section hidden><label>邮箱验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" disabled required maxlength="8"></label>
+<button type="button" id="send">获取验证码</button></section>
+<label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
+<button type="submit">登录</button></form><nav><button data-mode="register">注册账号</button>
+<button data-mode="reset">忘记密码</button></nav>
+<output aria-live="polite"></output><script src="/account.js"></script></main></html>`;
+
+export const accountScript=`
+const form=document.forms[0],out=document.querySelector('output'),fields=form.elements;
+let mode='login';
+function show(next){
+  mode=next;form.reset();out.textContent='';form.after(out);
+  for(const name of ['email','username','code']){
+    const field=fields.namedItem(name);
+    field.disabled=name==='username'?mode==='reset':mode==='login';
+    field.closest(name==='code'?'section':'label').hidden=field.disabled;
+  }
+  fields.password.autocomplete=mode==='login'?'current-password':'new-password';
+  form.querySelector('[type=submit]').textContent=document.querySelector('h1').textContent=
+    {login:'登录',register:'注册账号',reset:'重置密码'}[mode];
+  document.querySelectorAll('[data-mode]').forEach(b=>b.hidden=b.dataset.mode===mode);
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>show(b.dataset.mode));
+async function post(action,body){
+  const response=await fetch('/api/accounts/'+action,{method:'POST',redirect:'error',mode:'same-origin',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!response.ok)throw Error(({401:'用户名或密码不正确',409:'用户名或邮箱已使用',429:'操作频繁，请稍后重试',503:'邮件服务暂不可用'})[response.status]||'请检查填写的信息和验证码');
+}
+async function busy(task){
+  out.textContent='请稍候…';
+  const buttons=document.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);
+  try{await task()}catch(e){out.textContent=e.message}finally{buttons.forEach(b=>b.disabled=false)}
+}
+document.querySelector('#send').onclick=()=>{
+  if(!fields.email.reportValidity())return;
+  fields.code.closest('section').after(out);
+  busy(async()=>{
+    await post('code',{email:fields.email.value,purpose:mode});
+    out.textContent='如果邮箱符合条件，你会收到一封邮件。验证码 10 分钟内有效。';
+  });
+};
+form.onsubmit=e=>{
+  e.preventDefault();form.after(out);
+  busy(async()=>{
+    await post(mode,Object.fromEntries(new FormData(form)));
+    if(mode==='login')location.replace('/');
+    else{show('login');out.textContent='操作成功，请登录。'}
+  });
+};
+`;
+
+export const accountClient=`(()=>{
+  const user=document.querySelector('meta[name="snow-account"]').content;
+  const prefix='snow.device.v1.'+user+'.';
+  const load=kind=>JSON.parse(localStorage.getItem(prefix+kind)||'{}');
+  const save=(kind,data)=>localStorage.setItem(prefix+kind,JSON.stringify(data));
+  const send=window.fetch.bind(window);
+  let organizing=false;
+  const organize=async()=>{
+    if(document.hidden||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
+    organizing=true;
+    try{
+      const vault=load('text');
+      if(vault.active?.some(id=>vault[id]))await window.SnowPhoneModelClient.modelSettings('/account-organize',
+        {method:'POST',body:{},signal:AbortSignal.timeout(60000)});
+    }catch{/* An offline device can retry while the page is open. */}
+    finally{organizing=false;}
+  };
+  setTimeout(organize,8000);
+  setInterval(organize,60000);
+  window.snowClaimDaily=async(role,kind,time)=>{
+    const vault=load('text');
+    if(!vault.active?.some(id=>vault[id]))return false;
+    const response=await send('/api/accounts/claim',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({role,kind,time})});
+    return response.ok&&(await response.json()).claimed;
+  };
+  window.fetch=async(resource,init={})=>{
+    if(typeof resource!=='string')return send(resource,init);
+    const url=new URL(resource,location.href);
+    if(url.origin!==location.origin||!url.pathname.startsWith('/api/v1/'))return send(resource,init);
+    const headers=new Headers(init.headers);
+    headers.set('X-SP-Account',user);
+    const path=url.pathname;
+    const kind=path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
+    const settings=path.match(/^\\/api\\/v1\\/b2\\/(?:voice\\/|image\\/)?settings(?:\\/([a-f0-9-]+))?$/);
+    let draft;
+    if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
+      draft=JSON.parse(init.body);
+    }
+    if((path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
+      const vault=load(kind);
+      const id=settings?.[1]||draft?.id;
+      const ids=id?[id]:vault.active||[];
+      const keys=ids.map(i=>vault[i]).filter(Boolean);
+      if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
+    }
+    const result=await send(resource,{...init,headers,redirect:'error'});
+    if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
+      const data=await result.clone().json();
+      if(Array.isArray(data.configs)){
+        const vault=load(kind);
+        const id=settings?.[1]||data.id;
+        if(draft?.key&&id){
+          const row=data.configs.find(r=>r.id===id);
+          if(row&&new URL(row.base).origin===new URL(draft.base).origin){
+            vault[id]={id,key:draft.key,base:row.base,protocol:row.protocol};
+          }
+        }
+        for(const k of Object.keys(vault)){
+          if(k!=='active'&&!data.configs.some(r=>r.id===k&&r.base===vault[k].base&&r.protocol===vault[k].protocol))delete vault[k];
+        }
+        vault.active=data.active?Object.values(data.active).filter(Boolean):[data.activeId].filter(Boolean);
+        save(kind,vault);
+      }
+    }
+    return result;
+  };
+  document.addEventListener('click',async e=>{
+    if(!e.target.closest('[data-account-exit]'))return;
+    const r=await send('/api/accounts/logout',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+    if(r.ok||r.status===401)location.replace('/');
+    else alert('退出失败，请刷新后重试');
+  });
+  window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+})();`;

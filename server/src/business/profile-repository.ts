@@ -56,6 +56,8 @@ const migrations=[
   appsMigration
 ];
 
+import {settings as accountSettings} from './wake-repository.ts';
+import {wakeContext} from '../core/wake-context.ts';
 export class ProfileRepository {
   private readonly db:DatabaseSync;
   readonly conversations:ConversationRepository;
@@ -163,6 +165,22 @@ export class ProfileRepository {
     this.transaction(()=>this.db.exec(managedSchema));
     this.recovery?.watch();
     return this.db;
+  }
+  contactCandidate(role:string){
+    const p=this.get('char',role);
+    const prefs=accountSettings(this.db);
+    if(!p||!prefs.enabled)return;
+    const profile=JSON.parse(p.payload);
+    if(profile.permissions?.[0]!==true)return;
+    const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
+      AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role);
+    const messages=rows.map(r=>JSON.parse(String(r.payload))).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
+    const last=messages[0];
+    if(!last||!Number.isSafeInteger(last.createdAt))return;
+    const time=last.createdAt+prefs.interval;
+    const history=messages.reverse().map(m=>({author:m.author,text:m.text}));
+    return {key:JSON.stringify([role,last.id,last.createdAt]),time,
+      context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
   }
   enableWake(){
     this.transaction(()=>this.db.exec(wakeSchema));

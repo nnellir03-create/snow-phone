@@ -299,6 +299,14 @@ export class AppsRepository {
       if(id==='settings'&&record(saved)&&record(value)){
         if(value.systemLanguage==='zh-CN'||value.systemLanguage==='en')saved.systemLanguage=value.systemLanguage;
         if(value.background==='默认白色'||value.background==='暖杏色'||value.background==='浅紫色')saved.background=value.background;
+        if(typeof value.font==='number'&&Number.isInteger(value.font))saved.font=Math.max(10,Math.min(16,value.font));
+        if(typeof value.systemFont==='string'&&['xihei','qingke','smiley'].includes(value.systemFont))saved.systemFont=value.systemFont;
+        if(typeof value.accent==='string'&&/^#[0-9a-f]{6}$/i.test(value.accent))saved.accent=value.accent;
+        if(typeof value.transparency==='number'&&Number.isInteger(value.transparency)&&value.transparency>=0&&value.transparency<=85)
+          saved.transparency=value.transparency;
+        if(typeof value.chatWallpaper==='string'&&value.chatWallpaper.length<=2000100&&
+          /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/i.test(value.chatWallpaper))saved.chatWallpaper=value.chatWallpaper;
+        if(typeof value.interfaceMotion==='boolean')saved.interfaceMotion=value.interfaceMotion;
         const weather=value.weatherByRole;
         if(record(weather)){
           const roles=new Set(this.db.prepare("SELECT id FROM profiles WHERE kind='char'").all().map(row=>row.id));

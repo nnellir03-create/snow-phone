@@ -1,3 +1,4 @@
+import {DeviceKeys} from '../core/device-keys.ts';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
@@ -24,7 +25,7 @@ type Row=Omit<Input,'revision'|'key'|'parameters'|'voiceId'>&{
 const publicRow=({key,parameters,...row}:Row)=>({...row,parameters:voiceSettings.parse(JSON.parse(parameters)),hasKey:Boolean(key)});
 
 export class VoiceRepository{
-  constructor(private db:DatabaseSync){
+  constructor(private db:DatabaseSync,private readonly device?:DeviceKeys){
     const schema=`
       CREATE TABLE IF NOT EXISTS voice_configs (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, base TEXT NOT NULL, key TEXT NOT NULL,
@@ -64,7 +65,7 @@ export class VoiceRepository{
     const row=this.db.prepare(`SELECT c.*, s.revision FROM voice_state s JOIN voice_configs c ON c.id=s.${kind} WHERE s.id=1`).get() as
       (Row&{revision:number})|undefined;
     if(!row)return fail(422,kind==='tts'?'tts_not_configured':'stt_not_configured');
-    return {...publicRow(row),key:row.key,revision:row.revision};
+    return {...publicRow(row),key:this.device?.key(row.id,row.base,row.protocol)??row.key,revision:row.revision};
   }
   draftKey(base:string,key?:string,id?:string,protocol:Input['protocol']='elevenlabs-native'){
     if(key)return key;
@@ -73,7 +74,7 @@ export class VoiceRepository{
       if(protocol==='openai-compatible-stt'&&base==='http://127.0.0.1:8000/v1/')return '';
       return fail(422,'new_key_required');
     }
-    return old.key;
+    return this.device?.key(old.id,old.base,old.protocol)??old.key;
   }
   private write<T>(revision:number,fn:()=>T){
     this.db.exec('BEGIN IMMEDIATE');
@@ -96,7 +97,7 @@ export class VoiceRepository{
       this.db.prepare(`INSERT INTO voice_configs VALUES(?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET label=excluded.label,base=excluded.base,key=excluded.key,
         protocol=excluded.protocol,capability=excluded.capability,model=excluded.model,voiceId=excluded.voiceId,parameters=excluded.parameters,updatedAt=excluded.updatedAt`)
-        .run(next,input.label,input.base,key,input.protocol,input.capability,input.model,input.capability==='tts'?input.voiceId??null:null,
+        .run(next,input.label,input.base,this.device?'device-only':key,input.protocol,input.capability,input.model,input.capability==='tts'?input.voiceId??null:null,
           JSON.stringify(input.capability==='tts'?input.parameters:{}),old?.createdAt??now,now);
       return next;
     });
