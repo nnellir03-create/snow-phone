@@ -1,3 +1,4 @@
+import {DeviceKeys} from '../core/device-keys.ts';
 import {VoiceRepository} from '../core/voice-repository.ts';
 import {ImageRepository} from '../core/image-repository.ts';
 import {LocationService} from '../core/location.ts';
@@ -67,7 +68,9 @@ export class ConfigRepository {
   readonly voice:VoiceRepository;
   readonly image:ImageRepository;
   readonly location:LocationService;
-  constructor(filename:string){
+  readonly device?:DeviceKeys;
+  constructor(filename:string,deviceOnly=false){
+    if(deviceOnly)this.device=new DeviceKeys();
     this.db=new DatabaseSync(filename);
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000;');
@@ -78,8 +81,8 @@ export class ConfigRepository {
         else if(user_version!==2)throw Error('Unsupported B2 config schema');
       });
       this.db.exec('PRAGMA journal_mode=WAL;');
-      this.voice=this.transaction(()=>new VoiceRepository(this.db));
-      this.image=this.transaction(()=>new ImageRepository(this.db));
+      this.voice=this.transaction(()=>new VoiceRepository(this.db,this.device));
+      this.image=this.transaction(()=>new ImageRepository(this.db,this.device));
       this.location=this.transaction(()=>new LocationService(this.db));
     }catch(error){this.db.close();throw error;}
   }
@@ -117,7 +120,7 @@ export class ConfigRepository {
       LEFT JOIN language_model_configs c ON c.id=s.active_config_id WHERE s.id=1`).get() as ConfigRow&{revision:number};
     if(revision!==undefined&&linked.revision!==revision)return fail(409,'config_changed');
     if(!linked.id)return fail(422,'llm_not_configured');
-    return {...shape(linked),revision:linked.revision,key:linked.api_key};
+    return {...shape(linked),revision:linked.revision,key:this.device?.key(linked.id,linked.base_url,linked.protocol)??linked.api_key};
   }
   isApproved(base:string){
     return Boolean(this.db.prepare('SELECT 1 FROM approved_llm_upstreams WHERE canonical_base_url=? AND revoked_at IS NULL').get(base));
@@ -134,7 +137,7 @@ export class ConfigRepository {
     if(key)return key;
     const old=id?this.row(id):undefined;
     if(!old||old.base_url!==base||old.protocol!==protocol)return fail(422,'new_key_required');
-    return old.api_key;
+    return this.device?.key(old.id,old.base_url,old.protocol)??old.api_key;
   }
   updateActiveParameters(revision:number,parameters:z.infer<typeof parametersSchema>){
     this.change(revision,()=>{
@@ -155,18 +158,19 @@ export class ConfigRepository {
       if(!validated&&!this.isApproved(value.base))return fail(422,'upstream_approval_required');
       const old=id?this.row(id):undefined;
       if(!value.key&&(!old||old.base_url!==value.base||old.protocol!==value.protocol))return fail(422,'new_key_required');
-      const key=value.key??old!.api_key;
+      const key=value.key??this.device?.key(old!.id,value.base,value.protocol)??old!.api_key;
+      const stored=this.device?'device-only':key;
       if([value.base,value.label,value.model].some(field=>field.includes(key)))return fail(422,'credential_in_metadata');
       const now=new Date().toISOString();
       if(validated)this.db.prepare('INSERT INTO approved_llm_upstreams VALUES(?,?,NULL) ON CONFLICT(canonical_base_url) DO UPDATE SET approved_at=excluded.approved_at,revoked_at=NULL').run(value.base,now);
       if(old){
         this.db.prepare(`UPDATE language_model_configs SET label=?,base_url=?,api_key=?,protocol=?,model_id=?,
-          parameters_json=?,updated_at=?,key_updated_at=? WHERE id=?`).run(value.label,value.base,key,value.protocol,value.model,
+          parameters_json=?,updated_at=?,key_updated_at=? WHERE id=?`).run(value.label,value.base,stored,value.protocol,value.model,
           JSON.stringify(value.parameters),now,value.key?now:old.key_updated_at,old.id);
         return old.id;
       }
       const next=randomUUID();
-      this.db.prepare('INSERT INTO language_model_configs VALUES(?,?,?,?,?,?,?,?,?,?)').run(next,value.label,value.base,key,
+      this.db.prepare('INSERT INTO language_model_configs VALUES(?,?,?,?,?,?,?,?,?,?)').run(next,value.label,value.base,stored,
         value.protocol,value.model,JSON.stringify(value.parameters),now,now,now);
       return next;
     });

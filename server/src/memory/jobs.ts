@@ -412,12 +412,12 @@ export class MemoryWriter{
 export class MemoryScheduler{
   private running=new Set<string>();
   constructor(private writer:MemoryWriter){}
-  tick(){
+  tick(allowed?:(role:string)=>boolean){
     const w=this.writer;
     w.initialize();
     for(const row of w.db.prepare('SELECT role_id FROM memory_runtime_registry WHERE archived=0').all()){
       const role=String(row.role_id);
-      if(this.running.has(role))continue;
+      if(this.running.has(role)||allowed&&!allowed(role))continue;
       if(!w.mayAutoWrite(role))continue;
       const extract=w.mayExtract(role);
       const {auto,value}=w.permissions(role);
@@ -428,10 +428,13 @@ export class MemoryScheduler{
       const stamp=pending.at(-1)?.created_at;
       const last=Number(stamp)||Date.parse(String(stamp))||0;
       const due=pending.length>=value.interval||(pending.length&&Date.now()-last>=value.idle*60000);
+      if(allowed&&previous&&Number(w.db.prepare('SELECT created FROM memory_jobs WHERE id=?').get(previous.id)?.created)<Date.now()-86400000)continue;
+      if(allowed&&!previous&&last<Date.now()-86400000)continue;
       const job=previous?String(previous.id):due?w.enqueue(role):undefined;
       if(!job)continue;
       this.running.add(role);
-      void w.execute(role,job).catch(()=>{}).finally(()=>this.running.delete(role));
+      const work=w.execute(role,job).catch(()=>{}).finally(()=>this.running.delete(role));
+      if(allowed)return work;
     }
   }
 }

@@ -1,3 +1,5 @@
+import {brotliDecompressSync} from 'node:zlib';
+import {contact} from './account-jobs.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
@@ -36,9 +38,21 @@ import type {TailnetAccess} from '../security.ts';
 const require=createRequire(import.meta.url);
 const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
+const fontAssets=new Map<string,()=>Buffer>([
+  ['/fonts/roboto.ttf',()=>readFileSync(new URL('../../../fonts/roboto.ttf.br',import.meta.url))],
+  ['/fonts/xihei.ttf',()=>readFileSync(new URL('../../../fonts/xihei.ttf.br',import.meta.url))],
+  ['/fonts/orbitron.ttf',()=>readFileSync(new URL('../../../fonts/orbitron.ttf.br',import.meta.url))],
+  ['/fonts/zcoolqingkehuangyou.ttf',()=>readFileSync(new URL('../../../fonts/zcoolqingkehuangyou.ttf.br',import.meta.url))],
+  ['/fonts/robotomono.ttf',()=>readFileSync(new URL('../../../fonts/robotomono.ttf.br',import.meta.url))],
+  ['/fonts/smile.woff2',()=>readFileSync(new URL('../../../fonts/smile.woff2.br',import.meta.url))],
+  ['/fonts/LICENSES.txt',()=>readFileSync(new URL('../../../fonts/LICENSES.txt',import.meta.url))]
+]);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  accountId?:string;
+  accountClaim?:(key:string,time:number)=>boolean;
+  accountActive?:(req:import('fastify').FastifyRequest)=>boolean;
   chat?:ReturnType<typeof import('./foreground.ts').foreground>;
   ownerRegister?:Awaited<ReturnType<typeof import('./owner-host.ts').ownerHost>>['options']['ownerRegister'];
   managedClose?:()=>void|Promise<void>;
@@ -159,7 +173,7 @@ export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,s
     const agents=new AgentGate(wake?.managed?{...agentLimits,concurrency:1}:agentLimits);
     const initialize=()=>{
       const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,options.transport,managed))):undefined;
+        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed))):undefined;
       return {memory,
         wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake,agents,memory):undefined,
         dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
@@ -218,10 +232,19 @@ export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,s
     }
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs??(ownerRegister?55000:undefined),
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
+    if(accountId&&authority&&accountClaim&&accountActive&&chat){
+      app.post('/api/v1/b2/account-wake',async req=>{
+        access.authorize(req);
+        return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req));
+      });
+    }
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
-    memory?.register(app,access);
+    memory?.register(app,access,accountId&&authority&&accountActive?{
+      ready:req=>{if(!accountActive(req))return false;options.repository.snapshot();return true},
+      allowed:role=>JSON.parse(authority.repo.get('char',role)?.payload??'{}').permissions?.[13]===true
+    }:undefined);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
       .send((proxy?readFileSync(clientFile,'utf8').replace('/*private-origin*/false','location.origin==='+JSON.stringify(proxy.origin)):readFileSync(clientFile,'utf8'))+(syntheticCharacterLife
@@ -237,12 +260,26 @@ export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,s
           sizes:size+'x'+size,type:'image/png',purpose:'any maskable'}))
       }));
     });
+    for(const [url,load] of fontAssets)app.get(url,(req,reply)=>{
+      const bytes=load();
+      if(url.endsWith('.txt'))return reply.type('text/plain; charset=utf-8').send(bytes);
+      reply.header('Cache-Control','private, max-age=604800').header('Vary','Accept-Encoding')
+        .type(url.endsWith('.woff2')?'font/woff2':'font/ttf');
+      if(/(?:^|,)\s*br\s*(?:,|$)/i.test(req.headers['accept-encoding']??'')){
+        return reply.header('Content-Encoding','br').send(bytes);
+      }
+      return reply.send(brotliDecompressSync(bytes));
+    });
     for(const [url,icon] of phoneIcons)app.get(url,(_req,reply)=>reply.type('image/png').send(icon));
     for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
       app.get(path,async(_req,reply)=>{
         const page=admit&&!proxy?.isHealth(_req.raw)?await admit():undefined;
         if(page)reply.header('Cache-Control','private, no-store');
         let html=readFileSync(phoneFile,'utf8');
+        if(accountId){
+          if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
+          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'"><script src="/account-client.js"></script>');
+        }
         if(authority){
           const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';
           if(!html.includes(marker))throw Error('Storage entry missing');
@@ -265,12 +302,12 @@ export function createCore({ownerRegister,chat,syntheticTask,syntheticRoleRead,s
     registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined);
+    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}
       const route=req.url?.split('?')[0];
-      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'||route==='/book-engine/foliate.mjs'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'||route==='/snow-phone.webmanifest'||phoneIcons.has(route??'')){
+      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'||route==='/book-engine/foliate.mjs'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'||route==='/snow-phone.webmanifest'||fontAssets.has(route??'')||phoneIcons.has(route??'')){
         handler(req,res);return;
       }
       if(proxy){res.writeHead(404).end();return;}

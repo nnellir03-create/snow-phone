@@ -11,6 +11,36 @@
     for(const [id,row] of next)if(!same(row,old.get(id)))apply(id,row,old.get(id));
     for(const [id,row] of old)if(!next.has(id))apply(id,undefined,row);
   }
+  // Apply only local edits to a newer account revision. Keep independent remote edits.
+  function mergeEdits(before,after,latest){
+    if(same(before,after))return latest;
+    if(same(before,latest)||same(after,latest))return after;
+    if([before,after,latest].every(v=>v&&typeof v==='object'&&!Array.isArray(v))){
+      const out={...latest};
+      for(const k of new Set([...Object.keys(before),...Object.keys(after)])){
+        if(same(before[k],after[k]))continue;
+        if(!Object.hasOwn(after,k))delete out[k];
+        else Object.defineProperty(out,k,{enumerable:true,writable:true,configurable:true,
+          value:mergeEdits(before[k],after[k],latest[k])});
+      }
+      return out;
+    }
+    if([before,after,latest].every(Array.isArray)){
+      if([before,after,latest].every(v=>v.every(row=>row&&typeof row.id==='string'))){
+        const prior=keyed(before),result=keyed(latest),next=keyed(after);
+        for(const id of prior.keys())if(!next.has(id))result.delete(id);
+        for(const [id,row] of next){
+          if(same(row,prior.get(id)))continue;
+          if(prior.has(id)&&!result.has(id))conflict();
+          result.set(id,mergeEdits(prior.get(id),row,result.get(id)));
+        }
+        return Array.from(result.values());
+      }
+      if(before.length===after.length&&latest.length===after.length)
+        return after.map((v,i)=>mergeEdits(before[i],v,latest[i]));
+    }
+    return after;
+  }
   async function load(client){
     const mode={source:'sqlite'};
     const profiles=await client.profileStore(mode).read();
@@ -426,7 +456,19 @@
       removeOldLocationPassword(){},
       async commitRaw(raw,expected){
         requireVersion(expected);
-        const changes=unconfirmed?.raw===raw?unconfirmed.changes:plan(view,JSON.parse(current.raw),JSON.parse(raw));
+        const account=Boolean(globalThis.document?.querySelector?.('meta[name="snow-account"]'));
+        const before=JSON.parse(current.raw),after=JSON.parse(raw);
+        if(account&&!unconfirmed){
+          const next=await head();
+          if(next.generation!==generation)conflict();
+          if(next.sequence!==stamp.sequence||stale){
+            const updated=await load(client);
+            if(!same(next,await head()))conflict();
+            view=updated;stamp=next;stale=false;
+          }
+        }
+        const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
+          plan(view,view.data,mergeEdits(before,after,view.data)):plan(view,before,after);
         if(changes.length){
           unconfirmed={raw,changes};
           await client.pageTransaction({generation,sequence:stamp.sequence,changes},controller.signal);

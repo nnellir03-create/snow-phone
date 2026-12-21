@@ -52,7 +52,7 @@ async function setup(t){
       const res=await route.fetch();
       // Test-only handles to the original module closure. No replacement storage or save functions.
       const html=(await res.text()).replace('async function save(avatarUpdate){',
-        'globalThis.testPage={state,save,go,apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){');
+        'globalThis.testPage={state,save,go,get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){');
       await route.fulfill({response:res,body:html});
     });
     await page.goto(origin+path);
@@ -198,4 +198,110 @@ test('E3 real transfer form loses both acknowledgements, restarts and replays ex
   assert.deepEqual(result,[head.sequence,1,['仅测试用途']]);
   assert.deepEqual(next.repo.watermark(),head);
   assert.equal(next.repo.apps.read().wallet.balance,895);
+});
+
+test('PRIVATE appearance and a character JPEG survive a reload',async t=>{
+  const {page}=await (await setup(t))();
+  await page.evaluate(()=>globalThis.testPage.go('editRole','a'));
+  const image=await page.evaluate(()=>globalThis.document.createElement('canvas').toDataURL('image/jpeg').split(',')[1]);
+  await page.locator('#roleForm [name=avatar]').setInputFiles({name:'sample.jpg',mimeType:'image/jpeg',buffer:Buffer.from(image,'base64')});
+  await page.locator('#roleForm [name=name]').fill('新名字');
+  await page.click('button[form=roleForm]');
+  await page.waitForFunction(()=>globalThis.document.querySelector('#error')?.textContent);
+  assert.match(await page.textContent('#error'),/已保存角色|saved/i);
+  assert.equal(await page.evaluate(async()=>{
+    const {state,save}=globalThis.testPage;
+    Object.assign(state.settings,{font:11,systemFont:'qingke',accent:'#2255F1',transparency:0});
+    return save();
+  }),true);
+  await page.reload({waitUntil:'networkidle'});
+  assert.deepEqual(await page.evaluate(()=>{
+    const {roles,settings:s}=globalThis.testPage.state;
+    return [roles[0].name,!!roles[0].avatar,s.font,s.systemFont,s.accent,s.transparency];
+  }),['新名字',true,11,'qingke','#2255F1',0]);
+});
+
+test('PRIVATE font controls start at 13 and allow 10 through 16',async t=>{
+  const {page}=await (await setup(t))();
+  await page.evaluate(()=>globalThis.testPage.go('font'));
+  const slider=page.locator('[name=fontSize]');
+  assert.deepEqual(await slider.evaluate(el=>[el.min,el.value,el.max]),['10','13','16']);
+  for(const size of [10,16,13]){
+    const done=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+    await page.click('[data-font-preset="'+size+'"]');
+    assert.equal((await done).status(),200);
+    await page.waitForFunction(()=>globalThis.testPage.saving===0);
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await page.locator('.phone').evaluate(el=>globalThis.getComputedStyle(el).fontSize),size+'px');
+    await page.evaluate(()=>globalThis.testPage.go('font'));
+  }
+});
+
+test('PRIVATE save conflicts are not reported as browser storage failures',async t=>{
+  const {page}=await (await setup(t))();
+  let message='';
+  page.on('dialog',dialog=>{message=dialog.message();});
+  await page.route('**/business/page',route=>route.request().method()==='PUT'?
+    route.fulfill({status:409,json:{error:{code:'business_revision_conflict'}}}):route.continue());
+  assert.equal(await page.evaluate(()=>{
+    const {state,save}=globalThis.testPage;
+    state.settings.font=14;
+    return save();
+  }),false);
+  assert.match(message,/版本|另一|其他标签页/);
+  assert.doesNotMatch(message,/浏览器存储不可用/);
+});
+
+test('PRIVATE system typefaces load locally, retain selection and leave X posts unchanged',async t=>{
+  const {page}=await (await setup(t))();
+  await page.setViewportSize({width:375,height:812});
+  const go=target=>page.evaluate(target=>globalThis.testPage.go(target),target);
+  const saved=()=>page.waitForFunction(()=>globalThis.testPage.saving===0);
+  const sample=()=>page.evaluate(()=>{
+    const doc=globalThis.document;
+    const block=doc.createElement('div');
+    block.className='forum-screen';
+    block.innerHTML='<article class="forum-post"><button class="forum-post-text">测试 X</button></article><article class="forum-post forum-thread-post"><button class="forum-post-text">测试</button></article>';
+    doc.querySelector('.phone').append(block);
+    const result=[...block.querySelectorAll('button')].map(el=>{
+      const style=globalThis.getComputedStyle(el);
+      return [style.fontFamily,style.fontSize,style.color];
+    });
+    block.remove();
+    return result;
+  });
+  const baseline=await sample();
+  const key=()=>page.evaluate(()=>globalThis.document.documentElement.dataset.systemFont);
+  assert.equal(await key(),'xihei');
+  await go('fontFamily');
+  assert.equal(await page.locator('[data-system-font-choice]').count(),3);
+  for(const [id,en,zh] of [['qingke','Orbitron','ZCOOL QingKe HuangYou'],['smiley','Roboto Mono','Smiley Sans'],['xihei','Roboto','LXGW Neo XiHei']]){
+    await page.click('[data-system-font-choice="'+id+'"]');
+    await saved();
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await key(),id);
+    assert.deepEqual(await page.evaluate(async()=>{
+      const doc=globalThis.document;
+      const family=globalThis.getComputedStyle(doc.querySelector('.phone')).fontFamily;
+      const fonts=await doc.fonts.load('13px '+family,'中文 ABC 123');
+      return fonts.map(f=>f.family.replaceAll('"','')).sort();
+    }),[en,zh].sort());
+    await go('font');
+    await page.click('[data-font-preset="'+(id==='qingke'?10:16)+'"]');
+    await saved();
+    assert.deepEqual(await sample(),baseline);
+    await go('fontFamily');
+  }
+  await go('accent');
+  const colors=()=>page.evaluate(()=>{
+    const doc=globalThis.document;
+    return ['link','primary'].map(cls=>{
+      const el=doc.createElement('button');el.className=cls;doc.querySelector('.phone').append(el);
+      const value=globalThis.getComputedStyle(el).color;el.remove();return value;
+    });
+  });
+  const before=await colors();
+  await page.fill('[name=interfaceColor]','#ffdd33');await saved();
+  assert.deepEqual(await colors(),before);
+  assert.deepEqual(await sample(),baseline);
 });

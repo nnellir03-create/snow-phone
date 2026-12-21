@@ -1,0 +1,167 @@
+import {due} from './account-jobs.ts';
+import {DatabaseSync} from 'node:sqlite';
+import {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+
+type Purpose='register'|'reset';
+type Options={file:string;origin:string;deliver:(email:string,purpose:Purpose,code:string)=>Promise<void>};
+const email=z.email().max(254).toLowerCase();
+const username=z.string().trim().regex(/^[\p{L}\p{N}_-]{3,40}$/u).transform(s=>s.normalize('NFC').toLowerCase());
+const password=z.string().nonempty();
+const credentials=z.strictObject({username,password});
+const reset=z.strictObject({email,password,code:z.string().regex(/^\d{8}$/)});
+const signup=reset.extend({username});
+const requestCode=z.strictObject({email,purpose:z.enum(['register','reset'])});
+const appearance=z.strictObject({font:z.number().int().min(10).max(16).optional(),
+  systemFont:z.enum(['xihei','qingke','smiley']).optional(),background:z.enum(['默认白色','暖杏色','浅紫色']).optional(),
+  transparency:z.number().int().min(0).max(85).optional(),interfaceMotion:z.boolean().optional(),
+  systemLanguage:z.enum(['zh-CN','en']).optional(),accent:z.string().regex(/^#[\da-f]{6}$/i).optional(),
+  fontColor:z.string().regex(/^#[\da-f]{6}$/i).optional()});
+const changes=z.strictObject({changes:appearance});
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const derive=(value:string,salt:string)=>new Promise<Buffer>((resolve,reject)=>
+  scrypt(value,salt,64,{N:131072,r:8,p:1,maxmem:192*1024*1024},(err,key)=>err?reject(err):resolve(key)));
+const cookie='__Host-sp-account';
+const duration=365*86400;
+function session(req:FastifyRequest){
+  const matches=req.headers.cookie?.split(/;\s*/).filter(v=>v.startsWith(cookie+'='));
+  return matches?.length===1?hash(matches[0].slice(cookie.length+1)):'';
+}
+
+export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Options){
+  if(new URL(origin).origin!==origin||!origin.startsWith('https://'))throw Error('Invalid account origin');
+  const db=new DatabaseSync(file);
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS accounts(
+      id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,email TEXT UNIQUE NOT NULL,
+      salt TEXT NOT NULL, verifier BLOB NOT NULL, settings TEXT NOT NULL DEFAULT '{}'
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS devices(
+      digest TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES accounts(id),expires INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS resumes(owner TEXT PRIMARY KEY, since INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS claims(owner TEXT NOT NULL,task TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(owner,task)) STRICT;
+    CREATE INDEX IF NOT EXISTS account_devices ON devices(owner,expires);`);
+  const codes=new Map<string,{value:string;expires:number;attempts:number}>();
+  const limits=new Map<string,{until:number;count:number}>();
+  function limit(key:string,count:number,period:number){
+    const now=Date.now();
+    let row=limits.get(key);
+    if(!row||row.until<=now){row={until:now+period,count:0};limits.set(key,row)}
+    return ++row.count>count;
+  }
+  const cleanup=setInterval(()=>{
+    const now=Date.now();
+    for(const [k,v] of codes)if(v.expires<=now)codes.delete(k);
+    for(const [k,v] of limits)if(v.until<=now)limits.delete(k);
+    db.prepare('DELETE FROM devices WHERE expires<=?').run(now);
+  },60000).unref();
+  app.addHook('onClose',async()=>{clearInterval(cleanup);db.close()});
+  let deriving=0;
+  const active=(id:string)=>!!db.prepare('SELECT 1 FROM devices WHERE owner=? AND expires>?').get(id,Date.now());
+  function identify(req:FastifyRequest){
+    return db.prepare('SELECT owner FROM devices WHERE digest=? AND expires>?').get(session(req),Date.now())?.owner as string|undefined;
+  }
+  app.post('/api/accounts/:action',{bodyLimit:4096},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const error=(status:number)=>reply.code(status).send({ok:false});
+    if(req.headers.origin!==origin||req.headers.host!==new URL(origin).host||
+      req.headers['sec-fetch-site']==='cross-site'||!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))return error(403);
+    const {action}=req.params as {action:string};
+    if(action==='code'){
+      const input=requestCode.safeParse(req.body);
+      if(!input.success)return error(400);
+      const {email,purpose}=input.data;
+      const key=purpose+':'+email;
+      if(limit('mail',100,60000)||limit('mail:'+purpose+':'+email,1,60000))return error(429);
+      const exists=db.prepare('SELECT 1 FROM accounts WHERE email=?').get(email);
+      if(Boolean(exists)===(purpose==='reset')){
+        const value=String(randomInt(100000000)).padStart(8,'0');
+        const ticket={value,expires:Date.now()+600000,attempts:0};
+        codes.set(key,ticket);
+        try{await deliver(email,purpose,value)}catch{
+          if(codes.get(key)===ticket)codes.delete(key);
+          return error(503);
+        }
+      }
+      return {ok:true};
+    }
+    if(action==='login'||action==='register'||action==='reset'){
+      if(deriving>=2)return error(429);
+      if(action==='login'){
+        const input=credentials.safeParse(req.body);
+        if(!input.success)return error(400);
+        const {username,password}=input.data;
+        if(limit('login:'+username,10,60000))return error(429);
+        const row=db.prepare('SELECT id,salt,verifier FROM accounts WHERE username=?').get(username);
+        deriving++;
+        try{
+          const key=await derive(password,String(row?.salt??randomUUID()));
+          if(!row||!timingSafeEqual(key,row.verifier as Uint8Array)||
+            !db.prepare('SELECT 1 FROM accounts WHERE id=? AND salt=?').get(row.id,row.salt))return error(401);
+          if(!active(String(row.id)))db.prepare('INSERT OR REPLACE INTO resumes VALUES(?,?)').run(row.id,Date.now());
+          const token=randomBytes(32).toString('base64url');
+          db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
+          db.prepare('INSERT INTO devices VALUES(?,?,?)').run(hash(token),row.id,Date.now()+duration*1000);
+          reply.header('Set-Cookie',cookie+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+duration);
+          return {ok:true};
+        }finally{deriving--}
+      }
+      const input=(action==='register'?signup:reset).safeParse(req.body);
+      if(!input.success)return error(400);
+      const {email,password,code}=input.data;
+      const key=action+':'+email,ticket=codes.get(key);
+      if(!ticket||ticket.expires<=Date.now())return error(400);
+      if(++ticket.attempts>=5)codes.delete(key);
+      if(!timingSafeEqual(Buffer.from(code),Buffer.from(ticket.value)))return error(400);
+      codes.delete(key);
+      deriving++;
+      try{
+        const salt=randomUUID(),verifier=await derive(password,salt);
+        if('username' in input.data){
+          const result=db.prepare('INSERT OR IGNORE INTO accounts(id,username,email,salt,verifier) VALUES(?,?,?,?,?)')
+            .run(randomUUID(),input.data.username as string,email,salt,verifier);
+          if(!result.changes)return error(409);
+        }else{
+          db.exec('BEGIN IMMEDIATE');
+          try{
+            db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE email=?').run(salt,verifier,email);
+            db.prepare('DELETE FROM devices WHERE owner=(SELECT id FROM accounts WHERE email=?)').run(email);
+            db.exec('COMMIT');
+          }catch(e){db.exec('ROLLBACK');throw e}
+        }
+        return {ok:true};
+      }finally{deriving--}
+    }
+    const id=identify(req);
+    if(!id)return error(401);
+    if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return error(409);
+    if(action==='claim'){
+      const task=z.strictObject({role:z.string().min(1).max(128),kind:z.enum(['diary','schedule']),time:z.number().int()}).safeParse(req.body);
+      if(!task.success)return error(400);
+      const {role,kind,time}=task.data;
+      return {claimed:claim(id,JSON.stringify([kind,role,time]),time)};
+    }
+    if(action==='logout'){
+      db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
+      reply.header('Set-Cookie',cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');
+      return {ok:true};
+    }
+    if(action==='save'){
+      const parsed=changes.safeParse(req.body);
+      if(!parsed.success)return error(400);
+      db.prepare('UPDATE accounts SET settings=json_patch(settings,?) WHERE id=?').run(JSON.stringify(parsed.data.changes),id);
+    }else if(action!=='state')return error(404);
+    const row=db.prepare('SELECT username,settings FROM accounts WHERE id=?').get(id)!;
+    return {id,username:row.username,settings:JSON.parse(String(row.settings))};
+  });
+  function claim(owner:string,task:string,time:number){
+    const now=Date.now();
+    const since=Number(db.prepare('SELECT since FROM resumes WHERE owner=?').get(owner)?.since??now);
+    if(!active(owner)||!due(time,now,since))return false;
+    db.prepare('DELETE FROM claims WHERE at<?').run(now-86400000);
+    return !!db.prepare('INSERT OR IGNORE INTO claims VALUES(?,?,?)').run(owner,task,now).changes;
+  }
+  return {active,identify,claim};
+}

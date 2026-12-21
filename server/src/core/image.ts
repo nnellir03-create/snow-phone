@@ -90,8 +90,8 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
     repository.draftKey(base.href,input.key,existing);
     try{await (approveAddress??((url,signal)=>policy.connect(url,signal)))(base,signal);}
     catch(error){if(error instanceof ServiceError)throw error;return fail(422,'endpoint_dns_failed');}
-    repository.save({...input,base:base.href},existing);
-    return repository.read();
+    const saved=repository.save({...input,base:base.href},existing);
+    return repository.device?{...repository.read(),id:saved}:repository.read();
   }
   app.post(prefix+'/settings',async req=>save(req));
   app.patch(prefix+'/settings/:id',async req=>save(req,id(req)));

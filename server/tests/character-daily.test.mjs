@@ -349,8 +349,11 @@ async function openPage(browser,origin){
   assert.ok(await page.evaluate(()=>Boolean(globalThis.dailyFixture)));
   return page;
 }
+// A slow page can reach the desktop note timer before the daily worker runs.
+// Seed today's note so these tests count only schedule and diary requests.
+const dailyBrowserState=()=>({...state(),desktopNotes:[{id:'today',roleId:'a',createdAt:now,text:'Synthetic note'}]});
 test('Chromium exit: service handles schedule and diary, page reload reads timeline, detail and private chat',async t=>{
-  const start=await fixture(t);
+  const start=await fixture(t,dailyBrowserState());
   const port=await freePort();
   const a=await start({modes:{schedule:'paused',diary:'paused'}},calls=>reply(calls.length===1?schedule:'合成日记原文'),port);
   const origin=await a.app.listen({host:'127.0.0.1',port});
@@ -380,7 +383,7 @@ test('Chromium exit: service handles schedule and diary, page reload reads timel
   assert.equal(a.calls.length,2);
 });
 test('two live tabs refresh only managed fields and never duplicate the server archive',async t=>{
-  const port=await freePort(),start=await fixture(t);
+  const port=await freePort(),start=await fixture(t,dailyBrowserState());
   const a=await start({modes:{schedule:'browser',diary:'paused'}},()=>reply(schedule),port);
   const origin=await a.app.listen({host:'127.0.0.1',port});
   const browser=await chromium.launch();

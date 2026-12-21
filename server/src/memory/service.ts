@@ -427,7 +427,7 @@ export class MemoryService{
     if(op.action!=='archiveRole')check();
     return response;
   }
-  register(app:FastifyInstance,access:LocalAccess){
+  register(app:FastifyInstance,access:LocalAccess,device?:{ready:(req:import('fastify').FastifyRequest)=>boolean;allowed:(role:string)=>boolean}){
     const scheduler=new MemoryScheduler(this.writer);
     app.addHook('onResponse',async(req,reply)=>{
       if(reply.statusCode<300&&req.method==='PUT'&&['/api/v1/business/page','/api/v1/business/roles'].includes(req.routeOptions.url??'')){
@@ -435,8 +435,14 @@ export class MemoryService{
       }
     });
     const tick=()=>{try{scheduler.tick()}catch{app.log.warn('Memory scheduler unavailable')}};
-    tick();
-    const timer=setInterval(tick,15000).unref();
+    if(device){
+      app.post('/api/v1/b2/account-organize',async req=>{
+        access.authorize(req);
+        if(device.ready(req))await scheduler.tick(device.allowed);
+        return {ok:true};
+      });
+    }else tick();
+    const timer=device?undefined:setInterval(tick,15000).unref();
     app.addHook('onClose',async()=>{clearInterval(timer);await this.writer.shutdown()});
     app.post('/api/v1/business/memory/bind',req=>{
       const session=access.authorizedSession(req);
