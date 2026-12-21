@@ -1,0 +1,320 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import Fastify from 'fastify';
+import {registerAccounts} from '../dist/core/accounts.js';
+import {SenseDevice} from '../dist/core/sense-device.js';
+import {SenseJournal,day} from '../dist/core/sense-store.js';
+
+const origin='https://phone.example',host='phone.example';
+const now=Date.UTC(2026,0,5,12),minute=60_000;
+const body=(at,heartRate)=>({kind:'body',source:'xiaomi',at,data:{heartRate}});
+const active=()=>true;
+
+function fixture(t){
+  t.mock.timers.enable({apis:['Date'],now});
+  const app=Fastify(),mail=new Map();
+  t.after(()=>app.close());
+  const accounts=registerAccounts(app,{file:':memory:',origin,
+    deliver:async(email,purpose,code)=>{mail.set(purpose+email,code)}});
+  const hub=accounts.registerSense(async()=>assert.fail('Unexpected provider request'));
+  // In the gateway this handler is attached to the authenticated account's application.
+  app.post('/test/manage',async(req,reply)=>{
+    const owner=accounts.identify(req);
+    if(!owner)return reply.code(401).send({ok:false});
+    return hub.manage(owner,req.body.action,req);
+  });
+  async function post(url,payload,headers={},status=200){
+    const res=await app.inject({method:'POST',url,headers:{origin,host,...headers},payload});
+    assert.equal(res.statusCode,status,url);
+    return res;
+  }
+  const account=(op,input,cookie,status)=>post('/api/accounts/'+op,input,cookie?{cookie}:{},status);
+  const manage=async(cookie,action)=>(await post('/test/manage',{action},{cookie})).json();
+  const companion=async(op,input,token,status,headers)=>(await post('/api/sense/'+op,input,
+    {...token&&{'x-sp-sense':token},...headers},status)).json();
+  async function register(username){
+    const email=username+'@example.org',password=randomUUID();
+    await account('code',{email,purpose:'register'});
+    await account('register',{username,email,password,code:mail.get('register'+email)});
+    const login=async()=> (await account('login',{username,password})).headers['set-cookie'].split(';')[0];
+    const cookie=await login();
+    const {id}= (await account('state',{},cookie)).json();
+    const reset=async()=>{
+      await account('code',{email,purpose:'reset'});
+      await account('reset',{email,password:randomUUID(),code:mail.get('reset'+email)});
+    };
+    return {id,cookie,login,reset};
+  }
+  const pair=async cookie=>{
+    const {code}=await manage(cookie,'pairing');
+    const {token}=await companion('pair',{code});
+    assert.match(token,/^[\w-]{43}$/);
+    return token;
+  };
+  return {hub,account,register,pair,post,manage,companion};
+}
+
+test('sense pairing requires a current account session, an unused five-minute code and a native request',async t=>{
+  const {register,manage,companion,post}=fixture(t);
+  const {cookie}=await register('pairtest');
+  await post('/test/manage',{action:'pairing'},{},401);
+  assert.deepEqual(await manage(cookie,'status'),{paired:false});
+  const old=await manage(cookie,'pairing');
+  assert.equal(old.until,now+5*minute);
+  const {code}=await manage(cookie,'pairing');
+  await companion('pair',{code:old.code},null,401);
+  for(const headers of [{origin:'https://other.example'},{host:'other.example'},{cookie},
+    {'sec-fetch-site':'same-origin'},{'content-type':'text/plain'}]){
+    await companion('pair',{code},null,403,headers);
+  }
+  await companion('pair',{code,owner:'not accepted'},null,400);
+  t.mock.timers.tick(5*minute);
+  await companion('pair',{code},null,401);
+  const fresh=await manage(cookie,'pairing');
+  const {token}=await companion('pair',{code:fresh.code});
+  await companion('pair',{code:fresh.code},null,401);
+  await companion('sync',{samples:[]},null,401);
+  await companion('sync',{samples:[]},token,403,{cookie});
+  await post('/api/accounts/state',{}, {'x-sp-sense':token},401);
+  await post('/test/manage',{action:'unpair'},{'x-sp-sense':token},401);
+  assert.deepEqual(await manage(cookie,'status'),{paired:true,ready:[],online:false});
+});
+
+test('sense journals and device credentials are isolated across owners, replacements and revoked sessions',async t=>{
+  const {hub,register,manage,account,companion,pair}=fixture(t);
+  const a=await register('alice'),b=await register('bobby');
+  const otherSession=await a.login();
+  const one=await pair(a.cookie),two=await pair(b.cookie);
+  const journal=hub.find(a.id).journal;
+  await companion('sync',{samples:[body(now,73)]},one);
+  await companion('sync',{samples:[body(now,95)]},two);
+  assert.equal(journal.read('body',24,false)[0].data.heartRate,73);
+  assert.equal(hub.find(b.id).journal.read('body',24,false)[0].data.heartRate,95);
+  const next=await pair(a.cookie);
+  await companion('sync',{samples:[]},one,401);
+  assert.deepEqual(journal.read('body',24,false),[]);
+  assert.deepEqual((await manage(otherSession,'status')).ready,[]);
+  const code=(await manage(a.cookie,'pairing')).code;
+  await account('logout',{},a.cookie);
+  await companion('pair',{code},null,401);
+  await companion('sync',{samples:[]},next,401);
+  assert.deepEqual(await manage(otherSession,'status'),{paired:false});
+  const linked=await pair(otherSession);
+  await a.reset();
+  await companion('sync',{samples:[]},linked,401);
+  assert.equal(hub.find(a.id),undefined);
+  assert.deepEqual((await manage(b.cookie,'status')).ready,['body']);
+  await companion('unpair',{},two);
+  assert.deepEqual(await manage(b.cookie,'status'),{paired:false});
+  await companion('sync',{samples:[]},two,401);
+});
+
+test('sense sync validates the complete batch, limits retries and filters observations by measurement time',async t=>{
+  const {hub,register,manage,pair,companion}=fixture(t);
+  const {id,cookie}=await register('datauser'), token=await pair(cookie);
+  const journal=hub.find(id).journal,reading=body(now-4*minute,73);
+  for(const invalid of [
+    {samples:[reading,{...reading,data:{heartRate:301}}]},
+    {samples:Array(65).fill(reading)},
+    {samples:[{...reading,source:'unknown'}]},
+    {samples:[{...reading,data:{heartRate:90,note:'unexpected'}}]},
+    {samples:[],fix:{at:now,latitude:99,longitude:0,accuracy:5}},
+    {samples:[reading,body(now+minute+1,74)]}
+  ])await companion('sync',invalid,token,400);
+  assert.deepEqual(journal.read('body',24,false),[]);
+  t.mock.timers.tick(1000);
+  const sleep={kind:'sleep',source:'xiaomi',at:now-2*minute,
+    data:{sleepStart:now-day,sleepEnd:now-2*minute,sleepMinutes:400,sleepScore:87}};
+  const input={samples:[reading,reading,body(now-day,72),sleep]};
+  assert.deepEqual(await companion('sync',input,token),{ok:true});
+  await companion('sync',input,token,429);
+  await companion('sync',{...input,liveId:randomUUID()},token,409);
+  t.mock.timers.tick(1000);
+  await companion('sync',input,token);
+  assert.deepEqual(journal.read('body',24,false),
+    [{source:'xiaomi',measuredAt:new Date(reading.at).toISOString(),ageMinutes:4,data:{heartRate:73}}]);
+  assert.deepEqual(journal.read('sleep',24,true)[0].data,{sleepEnd:sleep.at,sleepMinutes:400,sleepScore:87});
+  assert.deepEqual(await manage(cookie,'status'),{paired:true,ready:['body','sleep'],latest:sleep.at,online:false});
+  t.mock.timers.tick(day);
+  assert.deepEqual((await manage(cookie,'status')).ready,[]);
+  assert.deepEqual(journal.read('sleep',24,false),[]);
+});
+
+test('sense poll delivers just the pending request, matches the live reply once and cancels on unpair',async t=>{
+  const {hub,register,pair,manage,companion}=fixture(t);
+  const {id,cookie}=await register('polluser'),token=await pair(cookie);
+  const journal=hub.find(id).journal,signal=new AbortController().signal;
+  await journal.refresh('heart',signal);
+  assert.equal(journal.request,undefined);
+  // Observe the real poll opening without sleeping or changing its 20-second timeout.
+  const opened=Promise.withResolvers(),poll=journal.poll.bind(journal);
+  t.mock.method(journal,'poll',signal=>{
+    const pending=poll(signal);
+    opened.resolve();
+    return pending;
+  });
+  const message=companion('poll',{},token);
+  await opened.promise;
+  await companion('poll',{},token,409);
+  const first=journal.refresh('heart',signal),same=journal.refresh('heart',signal);
+  const {request}=await message;
+  assert.equal(request.kind,'heart');
+  assert.deepEqual(Object.keys(request).sort(),['id','kind']);
+  await companion('sync',{samples:[],liveId:randomUUID()},token,409);
+  assert.equal(journal.request.id,request.id);
+  const answer={samples:[{...body(now,81),source:'ble'}],liveId:request.id};
+  await companion('sync',answer,token);
+  await Promise.all([first,same]);
+  assert.equal(journal.request,undefined);
+  assert.equal(journal.read('body',1,true)[0].data.heartRate,81);
+  await companion('sync',answer,token,409);
+  const waiting=journal.refresh('location',signal);
+  assert.equal((await companion('poll',{},token)).request.kind,'location');
+  await manage(cookie,'unpair');
+  await waiting;
+  assert.equal(journal.request,undefined);
+  assert.deepEqual(journal.read('body',24,false),[]);
+  await companion('poll',{},token,401);
+});
+
+test('sense place and weather use bounded mock provider data and keep exact coordinates out of the journal',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const calls=[];
+  const transport=async(url,options)=>{
+    calls.push({url,method:options.method});
+    if(url.pathname==='/v3/assistant/coordinate/convert')return Response.json({status:'1',locations:'20.1,10.2'});
+    if(url.pathname==='/v3/geocode/regeo')return Response.json({status:'1',regeocode:{
+      addressComponent:{city:'云城',district:'星区',streetNumber:{street:'春路'}},
+      pois:[{name:'公园'},{name:'<invalid>'},{name:'图书馆'},{name:'书店'},{name:'不应出现'}]}});
+    return Response.json({timezone:'UTC',current:{time:'2026-01-05T12:15',temperature_2m:16,weather_code:61},
+      hourly:{time:['2026-01-05T12:00'],temperature_2m:[16],weather_code:[61],precipitation_probability:[75]}});
+  };
+  const phone=new SenseDevice('fixture',transport,'synthetic');
+  const fix={latitude:10.123456,longitude:20.654321,accuracy:7.5,moving:false,at:now};
+  const response=await phone.sync({fix,samples:[]},active);
+  const places=calls.filter(c=>c.url.hostname==='restapi.amap.com');
+  const forecast=calls.find(c=>c.url.hostname==='api.open-meteo.com');
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(c=>c.method==='GET'&&c.url.protocol==='https:'));
+  assert.equal(places[0].url.searchParams.get('locations'),'20.654321,10.123456');
+  assert.equal(places[1].url.searchParams.get('location'),'20.1,10.2');
+  assert.equal(forecast.url.searchParams.get('latitude'),'10.12');
+  assert.equal(forecast.url.searchParams.get('longitude'),'20.65');
+  assert.ok(!forecast.url.searchParams.has('key'));
+  const place='云城 星区 春路 · Nearby: 公园, 图书馆, 书店';
+  const weather={condition:'Light rain',temperatureC:16,precipitationProbabilityPercent:75};
+  assert.equal(response.place,place);
+  assert.deepEqual(response.weather,weather);
+  assert.deepEqual(phone.journal.read('location',24,true)[0].data,{place,moving:false,accuracyMeters:8});
+  assert.deepEqual(phone.journal.read('weather',24,true)[0].data,weather);
+  await phone.sync({fix,samples:[]},active);
+  assert.equal(calls.length,3);
+  assert.equal(phone.journal.read('weather',24,false).length,1);
+});
+
+test('stale locations never refresh weather and unavailable providers leave authorized device labels intact',async()=>{
+  const calls=[];
+  const phone=new SenseDevice('fixture',async url=>{calls.push(url.hostname);return new Response(null,{status:503})});
+  const fix={latitude:1,longitude:2,accuracy:10,place:'合成地点',at:Date.now()-day};
+  await phone.sync({fix,samples:[]},active);
+  assert.deepEqual(phone.journal.read('location',24,false),[]);
+  await phone.sync({fix:{...fix,at:Date.now()-31*minute},samples:[]},active);
+  assert.deepEqual(calls,[]);
+  assert.equal(phone.journal.read('location',24,true)[0].data.place,fix.place);
+  const result=await phone.sync({fix:{...fix,at:Date.now()},samples:[]},active);
+  assert.deepEqual(calls,['api.open-meteo.com']);
+  assert.equal(result.weather,undefined);
+  assert.equal(result.place,fix.place);
+  assert.deepEqual(phone.journal.read('weather',24,false),[]);
+});
+
+test('an unpaired device discards the pending provider response',async()=>{
+  const waiting=Promise.withResolvers();
+  const phone=new SenseDevice('fixture',()=>waiting.promise);
+  let valid=true;
+  const sync=phone.sync({samples:[],fix:{latitude:1,longitude:2,at:Date.now(),accuracy:4,place:'test'}},()=>valid);
+  valid=false;
+  waiting.resolve(Response.json({timezone:'UTC',current:{time:'2026-01-05T12:00',temperature_2m:18,weather_code:0}}));
+  await assert.rejects(sync,{code:'device_unpaired'});
+  assert.deepEqual(phone.journal.status().ready,[]);
+});
+
+test('sense changes coalesce by reason and are consumed once per role even when contact is skipped',async()=>{
+  let clock=now;
+  const journal=new SenseJournal(()=>clock);
+  const steps=(at,steps)=>({kind:'activity',at,source:'xiaomi',data:{steps}});
+  const place=(at,place)=>({kind:'location',at,source:'phone',data:{place,moving:false}});
+  for(const row of [steps(now-5*minute,200),steps(now-4*minute,2300),steps(now-3*minute,4900),
+    place(now-2*minute,'first'),place(now-minute,'second'),place(now-minute,'second')])journal.add(row);
+  const gate=Promise.withResolvers();
+  const first=journal.decide('alice',async(events,valid)=>{
+    assert.equal(valid(),true);
+    assert.deepEqual(events.map(e=>e.reason),['place_changed','walking_increased']);
+    assert.equal(events[0].data.place,'second');
+    await gate.promise;
+    return 'skip';
+  });
+  assert.equal(await journal.decide('alice',()=>assert.fail('parallel decision')),undefined);
+  gate.resolve();
+  assert.equal(await first,'skip');
+  assert.equal(await journal.decide('alice',()=>assert.fail('already considered')),undefined);
+  assert.equal(await journal.decide('bob',async events=>events.length),2);
+  assert.equal(await journal.decide('later',async(_,valid)=>{
+    clock+=day;
+    assert.equal(valid(),false);
+    return 'expired';
+  }),undefined);
+  assert.deepEqual(journal.status().ready,[]);
+});
+
+test('sense changes distinguish repeated body readings, newly rainy weather and short sleep',async()=>{
+  const journal=new SenseJournal(()=>now);
+  for(const [i,hr] of [68,69,92,96,113].entries())journal.add(body(now-(7-i)*minute,hr));
+  journal.add({kind:'weather',at:now-2*minute,source:'open-meteo',data:{condition:'Clear sky'}});
+  journal.add({kind:'weather',at:now-minute,source:'open-meteo',data:{condition:'Moderate rain'}});
+  journal.add({kind:'sleep',at:now,source:'xiaomi',data:{sleepMinutes:240,sleepEnd:now}});
+  assert.deepEqual(await journal.decide('role',async events=>events.map(e=>e.reason)),
+    ['short_sleep_recorded','rain_started','body_change']);
+  const live=new SenseJournal(()=>now);
+  for(const [i,hr] of [68,69,92,96].entries())live.add(body(now-(7-i)*minute,hr),true);
+  assert.equal(await live.decide('role',()=>assert.fail('live query triggered unsolicited contact')),undefined);
+});
+
+test('Weather-only updates never request a street address and idle lookups expire',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const hosts=[];
+  const phone=new SenseDevice('fixture',async url=>{
+    hosts.push(url.hostname);
+    if(url.hostname==='restapi.amap.com')return Response.json(url.pathname.endsWith('convert')?
+      {status:'1',locations:'20.1,10.2'}:{status:'1',regeocode:{addressComponent:{city:'Test'}}});
+    return Response.json({timezone:'UTC',current:{time:'2026-01-05T12:00',temperature_2m:18,weather_code:0}});
+  },'synthetic');
+  const fix={latitude:1,longitude:2,accuracy:15,at:now};
+  await phone.sync({fix:{...fix,resolve:false},samples:[]},active);
+  assert.deepEqual(hosts,['api.open-meteo.com']);
+  await phone.sync({fix:{...fix,resolve:true},samples:[]},active);
+  assert.equal(phone.places.previous.place,'Test');
+  assert.equal(phone.weather.cache.size,1);
+  t.mock.timers.tick(day);
+  phone.prune();
+  assert.equal(phone.weather.cache.size,0);
+  assert.equal(phone.places.previous,undefined);
+  assert.deepEqual(phone.journal.status().ready,[]);
+});
+
+test('An optional home label triggers departures and returns, never disclosing the home address',async()=>{
+  const phone=new SenseDevice('fixture',async()=>new Response(null,{status:503}));
+  const send=(age,home,place)=>phone.sync({samples:[],fix:{
+    at:Date.now()-age*minute,latitude:1,longitude:2,accuracy:10,place,resolve:true,home
+  }},active);
+  await send(5,true,'住宅路99号');
+  await send(4,false,'合成公园');
+  await send(3,false,'合成公园');
+  await send(2,true,'住宅路99号');
+  const readings=phone.journal.read('location',24,false);
+  assert.equal(readings[0].data.home,true);
+  assert.equal(phone.journal.read('location',24,true).length,1);
+  assert.doesNotMatch(JSON.stringify(readings),/住宅路|latitude|longitude/);
+  assert.deepEqual(await phone.journal.decide('a',async e=>e.map(v=>v.reason)),['arrived_home','left_home']);
+});

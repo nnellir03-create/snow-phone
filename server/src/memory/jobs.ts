@@ -73,6 +73,7 @@ export class MemoryWriter{
     }
   }
   async shutdown(){
+    clearTimeout(this.senseExpiry);
     this.waiting=[];
     await Promise.allSettled(this.initializing);
     await this.manager.shutdown();
@@ -83,7 +84,9 @@ export class MemoryWriter{
     repo.transaction(()=>{
       this.db.exec("UPDATE memory_jobs SET state='cancelled' WHERE mode='manual' AND state='pending'");
       this.db.exec("UPDATE memory_jobs SET state='failed' WHERE mode='manual' AND state='dispatched'");
+      this.db.exec("UPDATE memory_jobs SET state='cancelled',candidates=NULL WHERE mode='sense' AND state='pending'");
     });
+    this.pruneSense();
     this.manager=new CharacterMemoryManager(config,role=>this.active(role),role=>{
       const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=?').get(role)?.space;
       if(typeof space!=='string'||!space)throw Error('Missing memory space');
@@ -297,6 +300,59 @@ export class MemoryWriter{
       });
     }catch{return denied}
   }
+  private senseExpiry?:NodeJS.Timeout;
+  // Device-mode accounts do not run the automatic memory scheduler when offline.
+  // Expire drafts independently, even when no browser or OB runtime is active.
+  pruneSense(){
+    clearTimeout(this.senseExpiry);
+    const due=this.db.prepare("SELECT min(created) AS at FROM memory_jobs WHERE mode='sense' AND candidates IS NOT NULL AND state!='done'");
+    const cutoff=Date.now()-86400000;
+    let at=due.get()?.at;
+    if(typeof at==='number'&&at<=cutoff){
+      this.repo.transaction(()=>this.db.prepare(`UPDATE memory_jobs SET state='cancelled',candidates=NULL
+        WHERE mode='sense' AND candidates IS NOT NULL AND state!='done' AND created<=?`).run(cutoff));
+      at=due.get()?.at;
+    }
+    if(typeof at!=='number')return;
+    const sweep=()=>{
+      try{this.pruneSense()}
+      catch{this.senseExpiry=setTimeout(sweep,60000).unref()}
+    };
+    this.senseExpiry=setTimeout(sweep,Math.max(1,at-cutoff)).unref();
+  }
+  private senseAllowed(role:string,occurredAt:number){
+    const profile=this.repo.get('char',role);
+    const age=Date.now()-occurredAt;
+    return !!profile&&JSON.parse(profile.payload).permissions?.[14]===true&&
+      age>=0&&age<86400000&&this.active(role)&&this.permissions(role).auto&&this.mayAutoWrite(role);
+  }
+  // A character may form a memory without a conversation. Keep only the semantic
+  // candidate and an opaque event receipt, never a synthetic message or sensor payload.
+  async rememberSense(role:string,eventId:string,occurredAt:number,summary:string,valid:()=>boolean){
+    const content=summary.trim();
+    // Reject explicit coordinates and biometric readings even if a model ignores
+    // the summary instructions. Ordinary dates and counts remain usable.
+    const normalized=content.normalize('NFKC');
+    const coordinates=/[-+]?\d{1,3}\.\d+\s*[,; ]\s*[-+]?\d{1,3}\.\d+|(?:latitude|longitude|纬度|经度)\s*[:=]?\s*[-+]?\d/i;
+    const reading=/(?:heart\s*rate|pulse|spo2|hrv|blood oxygen|stress score|心率|心跳|脉搏|血氧|压力值)\D{0,12}\d|\d\s*(?:bpm\b|次\s*\/\s*分)/i;
+    if(!eventId.trim()||!Number.isSafeInteger(occurredAt)||!content||content.length>240||
+       coordinates.test(normalized)||reading.test(normalized)||
+       /[\u0000-\u001f\u007f]/u.test(content)||!valid()||!this.senseAllowed(role,occurredAt))return;
+    const source='sense-'+hash(JSON.stringify([role,eventId]));
+    const job=randomUUID();
+    const item:Candidate={content,title:Array.from(content).slice(0,10).join(''),domain:'event',importance:6,sources:[source]};
+    const claimed=this.repo.transaction(()=>{
+      if(!this.db.prepare('INSERT OR IGNORE INTO memory_intents VALUES(?,?,?)').run(role,source,job).changes)return false;
+      this.db.prepare("INSERT INTO memory_jobs(role_id,id,mode,state,created,candidates) VALUES(?,?,'sense','pending',?,?)")
+        .run(role,job,occurredAt,JSON.stringify([item]));
+      return true;
+    });
+    if(!claimed)return;
+    this.pruneSense();
+    await this.execute(role,job,false,()=>{
+      if(!valid())throw Error('Sense event no longer authorized');
+    });
+  }
   private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void){
     const fingerprint=fingerprintOf(item.content);
     // A durable random intent permits recovery after hold, never adoption by text alone.
@@ -346,6 +402,10 @@ export class MemoryWriter{
       const check=()=>{
         verifyBinding();
         if(!this.active(role)||row.mode==='auto'&&(!this.permissions(role).auto||!authorize&&!this.mayAutoWrite(role)))throw Error('Disabled');
+        if(row.mode==='sense'){
+          if(!this.senseAllowed(role,Number(row.created))){stale=true;throw Error('Sense permission expired')}
+          return [];
+        }
         if(!sources.length){stale=true;throw Error('Missing evidence')}
         return sources.map(s=>{
           const source=this.source(role,String(s.message));
@@ -356,7 +416,11 @@ export class MemoryWriter{
           return source;
         });
       };
-      const state=(status:string)=>this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET state=? WHERE role_id=? AND id=?').run(status,role,job));
+      const state=(status:string)=>this.repo.transaction(()=>{
+        const clear=row.mode==='sense'&&(status==='cancelled'||status==='done');
+        this.db.prepare('UPDATE memory_jobs SET state=?,candidates=CASE WHEN ? THEN NULL ELSE candidates END WHERE role_id=? AND id=?')
+          .run(status,+clear,role,job);
+      });
       try{
         verifyBinding();
         this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET attempts=attempts+1,retry_at=? WHERE role_id=? AND id=?')
@@ -373,14 +437,18 @@ export class MemoryWriter{
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
           candidates.parse(await this.extractor.extract(messages,{role,job,check}));
         check();
-        if(items.some(item=>item.sources.some(id=>!messages.some(m=>m.id===id))))throw Error('Invalid evidence');
+        if(row.mode==='sense'){
+          const origin=this.db.prepare("SELECT fingerprint FROM memory_intents WHERE role_id=? AND nonce=?").get(role,job);
+          if(items.length!==1||items[0].sources.length!==1||items[0].sources[0]!==origin?.fingerprint)
+            throw Error('Invalid sense evidence');
+        }else if(items.some(item=>item.sources.some(id=>!messages.some(m=>m.id===id))))throw Error('Invalid evidence');
         this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?').run(JSON.stringify(items),role,job));
         const checkWrite=(dispatch=false)=>{
           check();
           const policy=this.permissions(role).value;
           // The domain remains attached to the stored item. Recall excludes inferences
           // from both private chat and wake requests regardless of the write policy.
-          if(row.mode==='auto'&&!approved&&(!policy.write||policy.review))
+          if((row.mode==='auto'||row.mode==='sense')&&!approved&&(!policy.write||policy.review))
             throw new ReviewRequired();
           if(dispatch&&row.mode==='manual'){
             state('dispatched');

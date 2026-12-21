@@ -166,21 +166,41 @@ export class ProfileRepository {
     this.recovery?.watch();
     return this.db;
   }
-  contactCandidate(role:string){
+  private outreach(role:string,sense:boolean){
     const p=this.get('char',role);
     const prefs=accountSettings(this.db);
     if(!p||!prefs.enabled)return;
     const profile=JSON.parse(p.payload);
-    if(profile.permissions?.[0]!==true)return;
+    if(profile.permissions?.[0]!==true||sense&&profile.permissions?.[14]!==true)return;
     const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
       AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role);
     const messages=rows.map(r=>JSON.parse(String(r.payload))).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
     const last=messages[0];
-    if(!last||!Number.isSafeInteger(last.createdAt))return;
-    const time=last.createdAt+prefs.interval;
     const history=messages.reverse().map(m=>({author:m.author,text:m.text}));
-    return {key:JSON.stringify([role,last.id,last.createdAt]),time,
+    return {last,interval:prefs.interval,revision:p.revision,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
+  }
+  contactCandidate(role:string){
+    const entry=this.outreach(role,false);
+    if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
+    const {last,interval,context}=entry;
+    return {key:JSON.stringify([role,last.id,last.createdAt]),time:last.createdAt+interval,context};
+  }
+  senseTurnRole(turnId:string):string|undefined{
+    if(!turnId)return;
+    const rows=this.db.prepare(`SELECT role_id FROM messages WHERE turn_id=? AND author='user'
+      AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+      AND NOT COALESCE(json_extract(payload,'$.revoked'),0) LIMIT 2`).all(turnId);
+    if(rows.length!==1)return;
+    const role=String(rows[0].role_id);
+    const profile=this.get('char',role);
+    return profile&&JSON.parse(profile.payload).permissions?.[14]===true?role:undefined;
+  }
+  senseCandidate(role:string){
+    const entry=this.outreach(role,true);
+    if(!entry)return;
+    const {last,revision,context}=entry;
+    return {key:JSON.stringify([revision,last?.id,last?.createdAt,context]),context};
   }
   enableWake(){
     this.transaction(()=>this.db.exec(wakeSchema));

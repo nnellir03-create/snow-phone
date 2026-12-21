@@ -109,7 +109,7 @@ export const accountClient=`(()=>{
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if((path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
+    if(path!=='/api/v1/b2/sense'&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
       const ids=id?[id]:vault.active||[];

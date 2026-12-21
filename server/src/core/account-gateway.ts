@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {openAuthority} from '../business/authority.ts';
 import {ConfigRepository} from '../b2/repository.ts';
 import {createCore} from './app.ts';
+import {deviceRoute} from './sense-device.ts';
 import {registerAccounts} from './accounts.ts';
 import {accountPage,accountScript,accountClient} from './account-page.ts';
 import {foreground} from './foreground.ts';
@@ -42,7 +43,7 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       if(memory)await mkdir(ob,{recursive:true,mode:0o700});
       const chat=foreground();
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
-        accountId:id,accountClaim:(key,time)=>accounts.claim(id,key,time),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
+        senseHub,accountId:id,accountClaim:(key,time)=>accounts.claim(id,key,time),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
         chat,memoryConfig:memory?{...memory,root:ob}:undefined});
       await core.ready();
       return {core,device:repository.device!};
@@ -57,6 +58,7 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
     reply.header('Cache-Control','private, no-store');
     if(proxy.isHealth(req.raw))return reply.type('text/html').send(accountPage);
     const path=req.url.split('?')[0];
+    if(req.method==='POST'&&deviceRoute.test(req.url))return;
     if(path.startsWith('/api/accounts/')||path==='/account.js')return;
     const id=accounts.identify(req);
     if(!id){
@@ -78,7 +80,7 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
     if(!hosts.has(id))hosts.set(id,open(id).catch(e=>{hosts.delete(id);throw e}));
     const host=await hosts.get(id)!;
     if(accounts.identify(req)!==id)return reply.code(401).send();
-    const model=req.method==='POST'&&/^\/api\/v1\/(?:b2\/(?:account-wake|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/.test(path);
+    const model=req.method==='POST'&&/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/.test(path);
     const stop=new AbortController();
     reply.raw.once('close',()=>stop.abort());
     const release=model?await queue.acquire(path.endsWith('/private-chat'),stop.signal):undefined;
@@ -94,6 +96,7 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
     }finally{release?.()}
   });
   const accounts=registerAccounts(app,{file:join(root,'identity.sqlite3'),origin,deliver});
+  const senseHub=accounts.registerSense(foreground().transport,process.env.SP_AMAP_KEY);
   app.get('/account.js',async(_,reply)=>reply.type('application/javascript').send(accountScript));
   return app;
 }

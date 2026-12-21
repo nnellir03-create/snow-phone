@@ -42,6 +42,13 @@ export class WeatherService {
 
   constructor(private readonly send:Transport=httpsTransport(new EndpointPolicy()),private readonly now=Date.now){}
 
+  prune(){
+    const now=this.now();
+    for(const [key,entry] of this.cache){
+      if(entry.data?now-entry.data.fetchedAt>=staleLimit:now>=entry.retryAt)this.cache.delete(key);
+    }
+  }
+
   async context(preference:Preference|undefined,signal:AbortSignal){
     if(!preference?.enabled||!preference.location)return;
     const input=preference.location;

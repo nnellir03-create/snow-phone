@@ -70,6 +70,14 @@ export class MemoryService{
   private sessions=new Map<string,Session>();
   private visibility=new Map<string,number>();
   constructor(readonly writer:MemoryWriter){}
+  async rememberSense(role:string,eventId:string,occurredAt:number,summary:string,valid:()=>boolean){
+    try{
+      this.writer.initialize();
+      await this.writer.rememberSense(role,eventId,occurredAt,summary,valid);
+    }catch{
+      // A rejected or unavailable memory write must not interrupt outreach.
+    }
+  }
   openTools(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string){
     return openMemoryTools(this,owner,ref,turn,attempt);
   }
@@ -270,6 +278,7 @@ export class MemoryService{
   }
   private snapshot(role:string,rows:Bucket[]){
     const w=this.writer;
+    w.pruneSense();
     const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_write_records r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
     const items=this.formatted(role,rows).map(row=>{
@@ -331,7 +340,7 @@ export class MemoryService{
     }
     if(op.action==='reject')await w.manager.run(role,op.job,async()=>{
       check();
-      w.repo.transaction(()=>w.db.prepare("UPDATE memory_jobs SET state='rejected' WHERE role_id=? AND id=? AND state='review'").run(role,op.job));
+      w.repo.transaction(()=>w.db.prepare("UPDATE memory_jobs SET state='rejected',candidates=CASE WHEN mode='sense' THEN NULL ELSE candidates END WHERE role_id=? AND id=? AND state='review'").run(role,op.job));
     });
     check();
     const response=await w.manager.run(role,randomUUID(),async ob=>{
