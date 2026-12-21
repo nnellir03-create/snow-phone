@@ -1,0 +1,203 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {z} from 'zod';
+
+export const day=86_400_000;
+const minute=60_000;
+const time=z.number().int().positive();
+const label=(n:number)=>z.string().trim().min(1).max(n).regex(/^[^\p{Cc}\p{Cf}<>]+$/u);
+const positive=(max:number)=>z.number().nonnegative().max(max);
+const score=positive(100);
+const duration=positive(1440);
+const source=z.enum(['xiaomi','ble','phone']);
+const body=z.strictObject({heartRate:positive(300).min(1),spo2:score,stress:score,hrv:positive(2000)}).partial();
+const sleep=z.strictObject({sleepMinutes:duration,sleepScore:score,sleepStart:time,sleepEnd:time,napMinutes:duration}).partial();
+const activity=z.strictObject({steps:positive(200000).int(),distanceMeters:positive(1e6),calories:positive(1e5),
+  workout:label(80),workoutMinutes:duration}).partial();
+const sample=z.discriminatedUnion('kind',[
+  z.strictObject({kind:z.literal('body'),at:time,source,data:body}),
+  z.strictObject({kind:z.literal('sleep'),at:time,source,data:sleep}),
+  z.strictObject({kind:z.literal('activity'),at:time,source,data:activity})
+]).refine(s=>Object.keys(s.data).length>0);
+export const syncInput=z.strictObject({samples:z.array(sample).max(64),liveId:z.uuid().optional(),
+  fix:z.strictObject({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180),
+    accuracy:positive(100000),at:time,resolve:z.boolean().optional(),place:label(120).optional(),moving:z.boolean().optional(),home:z.boolean().optional()})
+    .refine(f=>f.resolve!==false||f.place===undefined&&f.home===undefined&&f.moving===undefined).optional()});
+export type Fix=NonNullable<z.infer<typeof syncInput>['fix']>;
+export const groups=['body','sleep','activity','location','weather'] as const;
+export type Group=typeof groups[number];
+type Measure={kind:Group;source:string;at:number;data:Record<string,string|number|boolean>};
+type Entry=Measure&{id:string;reason?:string};
+type Request={id:string;kind:'location'|'heart'};
+type Waiter={request:Request;receivedAt?:number;done:()=>void;promise:Promise<void>};
+const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const wet=(v:unknown)=>/rain|drizzle|shower|thunderstorm/i.test(String(v));
+const shortSleep=(v:unknown)=>typeof v==='number'&&v>0&&v<360;
+function change(row:Measure,previous:Entry[],live:boolean){
+  const {kind,data:d,at}=row;
+  const prior=previous[0];
+  if(prior&&at<=prior.at)return;
+  const last=prior?.data;
+  if(kind==='location'){
+    const home=previous.find(p=>typeof p.data.home==='boolean')?.data.home;
+    if(d.home===true&&home===false)return 'arrived_home';
+    if(d.home===false&&home===true)return 'left_home';
+    if(d.place&&d.place!==previous.find(p=>p.data.place)?.data.place&&!d.moving)return 'place_changed';
+    if(last&&last.moving!==d.moving&&d.moving===true)return 'started_moving';
+  }
+  if(kind==='weather'&&last){
+    if(!wet(last.condition)&&wet(d.condition))return 'rain_started';
+    if(Number(last.temperatureC)-Number(d.temperatureC)>=5)return 'temperature_dropped';
+  }
+  if(kind==='sleep'){
+    if(d.napMinutes)return 'nap_recorded';
+    if(d.sleepEnd&&d.sleepEnd!==last?.sleepEnd)return shortSleep(d.sleepMinutes)?'short_sleep_recorded':'sleep_ended';
+    if(d.sleepStart&&d.sleepStart!==last?.sleepStart)return 'sleep_started';
+    if(d.sleepMinutes&&d.sleepMinutes!==last?.sleepMinutes)return 'sleep_summary';
+  }
+  if(kind==='activity'){
+    if(d.workoutMinutes)return 'workout_recorded';
+    if(d.workout&&d.workout!==last?.workout)return 'workout_started';
+    if(d.steps&&previous.some(p=>at-p.at<=30*minute&&Number(d.steps)-Number(p.data.steps)>=2000)&&
+      !previous.some(p=>p.reason==='walking_increased'&&at-p.at<30*minute))return 'walking_increased';
+  }
+  if(kind==='body'&&!live){
+    // Sustained differences from recent readings, never a diagnosis or a medical alarm.
+    for(const key of ['heartRate','stress','hrv','spo2']){
+      if(typeof d[key]!=='number')continue;
+      const history=previous.filter(p=>at-p.at<=120*minute&&typeof p.data[key]==='number');
+      if(history.length<3||history.some(p=>p.reason==='body_change'&&at-p.at<30*minute))continue;
+      const base=Number(history[2].data[key]);
+      const delta=Number(d[key])-base;
+      if(Math.abs(delta)>=Math.max(key==='spo2'?4:15,base*(key==='spo2'?0.04:0.25))&&
+        (Number(history[0].data[key])-base)/delta>=0.65)return 'body_change';
+    }
+  }
+}
+
+// One bounded, transient journal per account. No health history in persistent business archives.
+export class SenseJournal {
+  private rows:Entry[]=[];
+  private pending?:Waiter;
+  private notify?:()=>void;
+  private onlineUntil=0;
+  private readonly handled=new Map<string,number>();
+  private readonly running=new Set<string>();
+  constructor(private readonly now=Date.now){}
+  prune(){
+    const cutoff=this.now()-day;
+    this.rows=this.rows.filter(row=>{
+      if(row.at<=cutoff)return false;
+      if(row.kind==='sleep'){
+        for(const field of ['sleepStart','sleepEnd'])if(Number(row.data[field])<=cutoff)delete row.data[field];
+      }
+      return Object.keys(row.data).length>0;
+    });
+    for(const [k,at] of this.handled)if(at<=cutoff)this.handled.delete(k);
+  }
+  add(row:Measure,live=false){
+    this.prune();
+    const now=this.now();
+    if(row.at<=now-day||row.at>now+60_000)return;
+    if(row.kind==='sleep'){
+      const {sleepStart:start,sleepEnd:end}=row.data;
+      if(Number(start)>now+minute||Number(end)>now+minute||Number(start)>Number(end))return;
+      row={...row,data:{...row.data}};
+      for(const k of ['sleepStart','sleepEnd'])if(Number(row.data[k])<=now-day)delete row.data[k];
+      if(!Object.keys(row.data).length)return;
+    }
+    if(row.at>now)row={...row,at:now};
+    const id=fingerprint([row.kind,row.source,row.at,Object.entries(row.data).sort()]);
+    if(this.rows.some(p=>p.id===id))return;
+    const source=this.rows.filter(p=>p.kind===row.kind&&p.source===row.source);
+    const reason=change(row,source,live);
+    this.rows.push({...row,id,reason});
+    this.rows.sort((a,b)=>b.at-a.at);
+    if(this.rows.length>2048)this.rows.length=2048;
+    return row.at;
+  }
+  status(){
+    this.prune();
+    return {latest:this.rows[0]?.at,ready:groups.filter(g=>this.rows.some(p=>p.kind===g)),online:this.onlineUntil>this.now()};
+  }
+  read(group:Group,hours:number,latest:boolean,endingHoursAgo=0){
+    this.prune();
+    const end=this.now()-endingHoursAgo*3600000;
+    const rows=this.rows.filter(p=>p.kind===group&&p.at<=end&&p.at>end-hours*3600000);
+    const fields=new Set<string>();
+    const result=[];
+    for(const row of rows){
+      const {at,source}=row;
+      const data=Object.fromEntries(Object.entries(row.data).filter(([key])=>!latest||!fields.has(key)));
+      if(!Object.keys(data).length)continue;
+      Object.keys(data).forEach(k=>fields.add(k));
+      result.push({measuredAt:new Date(at).toISOString(),ageMinutes:Math.max(0,Math.floor((this.now()-at)/minute)),source,data});
+      // A past street or forecast must not be combined with a new location.
+      if(result.length>=12||latest&&(group==='location'||group==='weather'))break;
+    }
+    return result;
+  }
+  isDeciding(role:string){return this.running.has(role)}
+  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean)=>Promise<T>){
+    this.prune();
+    if(this.running.has(role))return;
+    const key=(e:Entry)=>role+':'+e.id;
+    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&!this.handled.has(key(e)));
+    if(!pending.length)return;
+    this.running.add(role);
+    try{
+      // Consider only the newest instance of each change on returning to the foreground.
+      const events=pending.filter((e,i)=>pending.findIndex(x=>x.reason===e.reason)===i).slice(0,8);
+      const valid=()=>events.every(e=>e.at>this.now()-day&&this.rows.includes(e));
+      const response=await run(events,valid);
+      if(!valid())return;
+      for(const e of pending)this.handled.set(key(e),e.at);
+      return response;
+    }finally{this.running.delete(role)}
+  }
+  async poll(signal:AbortSignal){
+    if(this.notify)throw Error('Already polling');
+    this.onlineUntil=this.now()+25000;
+    if(!this.pending)await new Promise<void>(resolve=>{
+      const end=()=>{clearTimeout(timer);signal.removeEventListener('abort',end);this.notify=undefined;resolve()};
+      const timer=setTimeout(end,20000);
+      this.notify=end;
+      signal.addEventListener('abort',end,{once:true});
+      if(signal.aborted)end();
+    });
+    return this.pending?.request;
+  }
+  get request(){return this.pending?.request}
+  async refresh(kind:Request['kind'],signal:AbortSignal){
+    if(this.onlineUntil<=this.now()||signal.aborted)return;
+    if(!this.pending){
+      let resolve!:()=>void;
+      const promise=new Promise<void>(done=>{resolve=done});
+      const timer=setTimeout(()=>this.complete(request.id),18000);
+      const request={kind,id:randomUUID()};
+      this.pending={request,promise,done:()=>{clearTimeout(timer);resolve()}};
+      this.notify?.();
+    }
+    if(this.pending.request.kind!==kind)return;
+    const pending=this.pending;
+    await new Promise<void>(finish=>{
+      const done=()=>{signal.removeEventListener('abort',done);finish()};
+      signal.addEventListener('abort',done,{once:true});
+      void pending.promise.then(done);
+    });
+    return pending.receivedAt;
+  }
+  complete(id?:string,measuredAt?:number){
+    if(id&&this.pending?.request.id===id){
+      this.pending.receivedAt=measuredAt;
+      this.pending.done();
+      this.pending=undefined;
+    }
+  }
+  close(){
+    this.complete(this.request?.id);
+    this.notify?.();
+    this.rows=[];
+    this.handled.clear();
+    this.onlineUntil=0;
+  }
+}

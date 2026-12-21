@@ -1,3 +1,5 @@
+import {SenseHub} from './sense-device.ts';
+import type {Transport} from '../upstream.ts';
 import {due} from './account-jobs.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
@@ -163,5 +165,10 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
     db.prepare('DELETE FROM claims WHERE at<?').run(now-86400000);
     return !!db.prepare('INSERT OR IGNORE INTO claims VALUES(?,?,?)').run(owner,task,now).changes;
   }
-  return {active,identify,claim};
+  function registerSense(transport:Transport,mapKey?:string){
+    const hub=new SenseHub(db,session,transport,mapKey);
+    hub.register(app,origin);
+    return hub;
+  }
+  return {active,identify,claim,registerSense};
 }

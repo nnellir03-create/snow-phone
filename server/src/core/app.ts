@@ -32,6 +32,8 @@ import type {openAuthority} from '../business/authority.ts';
 import {registerBusinessProfiles} from '../business/profile-routes.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {createB2} from '../b2/app.ts';
+import {SenseAccess} from './sense.ts';
+import type {SenseHub} from './sense-device.ts';
 import {registerPrivateChat} from './private-chat.ts';
 import type {TailnetAccess} from '../security.ts';
 
@@ -49,7 +51,8 @@ const fontAssets=new Map<string,()=>Buffer>([
 ]);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({senseHub,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  senseHub?:SenseHub;
   accountId?:string;
   accountClaim?:(key:string,time:number)=>boolean;
   accountActive?:(req:import('fastify').FastifyRequest)=>boolean;
@@ -232,10 +235,16 @@ export function createCore({accountId,accountClaim,accountActive,ownerRegister,c
     }
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs??(ownerRegister?55000:undefined),
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
+    const sense=senseHub&&accountId&&authority&&accountActive?
+      new SenseAccess(senseHub,accountId,authority.repo,accountActive):undefined;
     if(accountId&&authority&&accountClaim&&accountActive&&chat){
-      app.post('/api/v1/b2/account-wake',async req=>{
+      sense?.register(app,access,options.repository,chat.transport,memory);
+      app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
-        return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req));
+        const stop=new AbortController();
+        reply.raw.once('close',()=>stop.abort());
+        return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req)&&!stop.signal.aborted,
+          role=>sense?.outreach(req,role),stop.signal);
       });
     }
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
@@ -302,7 +311,7 @@ export function createCore({accountId,accountClaim,accountActive,ownerRegister,c
     registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined);
+    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

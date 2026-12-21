@@ -2117,7 +2117,8 @@ const permissionNames = [
   ['listening.read',10,'查看听歌'],
   ['schedule.generate',11,'后台生成日程'],
   ['diary.generate',12,'后台写日记'],
-  ['memory.organize',13,'后台整理回忆与自主收藏消息']
+  ['memory.organize',13,'后台整理回忆与自主收藏消息'],
+  ...(document.querySelector('meta[name="snow-account"]')?[['sense.read',14,'现实感知（身体、睡眠、运动、详细位置和天气）']]:[])
 ];
 const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女',bs:'喜欢收集街角小店的明信片。',relation:'彼此分享日常的伴侣',personality:'温和，偶尔俏皮',permissions:{}}],messages:[{role:'demo',text:'今天有想和我分享的小事吗？',author:'char'}],posts:[],cards:['recent','note','calendar','couple'],settings:{},note:'',date:''};
 let state;
@@ -7682,6 +7683,46 @@ async function locateForWeather(button){
     }
   }finally{button.disabled=false;}
 }
+function senseSetting(){
+  if(!document.querySelector('meta[name="snow-account"]'))return '';
+  const tr=voiceAddressText;
+  return '<section class="grouped-card" data-sense-panel><strong>'+tr('现实感知','Real-world context')+'</strong>'+
+    '<p>'+tr('在安卓助手中输入配对码，再到角色资料 → 角色权限，为需要的角色开启「现实感知」。',
+      'Enter the code in the Android companion, then enable real-world context in each character’s permissions.')+'</p>'+
+    '<small>'+tr('身体、睡眠、运动、详细位置和天气摘要最多保留 24 小时。角色使用的内容会发送给所选模型。位置解析可能向高德发送坐标，天气由 Open-Meteo 提供。关闭授权会保留已有聊天和记忆。',
+      'Body, sleep, activity, precise location and weather summaries expire within 24 hours. Observations used by a character go to your model. Coordinates may go to Amap and weather comes from Open-Meteo. Disabling access keeps existing chats and memories.')+'</small>'+
+    '<div class="row"><button type="button" class="soft" data-action="sensePair">'+tr('生成配对码','Get code')+'</button>'+
+    '<button type="button" class="soft" data-action="senseStatus">'+tr('检查连接','Check connection')+'</button>'+
+    '<button type="button" class="soft" data-action="senseUnpair">'+tr('解除配对','Disconnect')+'</button></div>'+
+    '<p role="status" data-sense-feedback></p></section>';
+}
+async function manageSense(button){
+  const panel=button.closest('[data-sense-panel]');
+  if(!panel||panel.dataset.busy)return;
+  const action={sensePair:'pairing',senseUnpair:'unpair',senseStatus:'status'}[button.dataset.action];
+  const tr=voiceAddressText,feedback=panel.querySelector('[data-sense-feedback]');
+  if(action==='unpair'&&!confirm(tr('解除配对并清除临时感知记录？既有聊天和长期记忆会保留。','Disconnect and clear temporary observations? Existing chats and memories will remain.')))return;
+  panel.dataset.busy='true';
+  feedback.textContent=tr('正在连接…','Connecting…');
+  try{
+    const result=await coreModelRequest('/sense',{method:'POST',body:{action},signal:AbortSignal.timeout(12000)});
+    if(!panel.isConnected)return;
+    if(action==='pairing'){
+      const code=document.createElement('strong');
+      code.dataset.senseCode='';
+      code.textContent=result.code;
+      feedback.replaceChildren(code,tr(' · 5 分钟内仅限本人使用。新配对成功后旧设备失效。',' · For your use only. Expires in 5 minutes. Pairing replaces the previous device.'));
+      setTimeout(()=>{if(code.isConnected)feedback.textContent=tr('配对码已过期。','Code expired.');code.textContent='';},300000);
+    }else{
+      const labels={body:tr('身体','Body'),sleep:tr('睡眠','Sleep'),activity:tr('运动','Activity'),location:tr('位置','Location'),weather:tr('天气','Weather')};
+      feedback.textContent=!result.paired?tr('尚未配对','Disconnected'):[
+        result.online?tr('已配对，可请求实时读数','Paired, accepting live requests'):tr('已配对，实时查询暂不可用','Paired, live readings unavailable'),
+        result.latest?tr('最近记录 ','Last reading ')+new Date(result.latest).toLocaleString():tr('暂无记录','No observations'),
+        result.ready.map(key=>labels[key]).join(' / ')].filter(Boolean).join(' · ');
+    }
+  }catch{feedback.textContent=tr('连接失败，请检查网络和登录状态。','Connection failed. Check your network and sign-in.');}
+  finally{delete panel.dataset.busy;}
+}
 function behavior(kind){
   const en=systemLocale()==='en';
   if(kind==='replies'){
@@ -7714,7 +7755,7 @@ function behavior(kind){
     key==='behavior5'?weatherSetting():explainedToggle(label,key,descriptions[i])).join('')+
     explainedToggle(en?'Proactive voice':'主动语音','charAutoVoice',en?'Let Char occasionally send audio in private chat.':'允许 Char 偶尔在私聊中使用角色音色发语音。')+
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
-    explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
+    explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>'+senseSetting();
 }
 let coreModelState,coreModelEditor=null,coreModelError='',coreModelLoading=false;
 const coreGenerationKeys=['temperature','topP','frequency','presence','tokens'];
@@ -14191,6 +14232,7 @@ document.addEventListener('click',e=>{
   if(b?.dataset.coreModel){void coreModelAction(b);return;}
   if(!e.target.closest('.overflow-menu,#extras,[data-menu],[data-action="extras"]'))closeMenus();
   if(!b)return;
+  if(b.closest('[data-sense-panel]')){if(e.isTrusted)void manageSense(b);return;}
   if(b.dataset.action==='weatherLocate'){void locateForWeather(b);return;}
   if(b.dataset.action==='weatherClear'){void saveWeatherLocation();return;}
   if(b.dataset.action==='weatherRevoke'){void saveWeatherLocation(undefined,'/device');return;}
@@ -15670,21 +15712,35 @@ let checkingContact=false;
 async function checkAccountContact(){
   if(!accountMode||checkingContact||!state.settings.toggle0||!navigator.onLine||document.hidden)return;
   checkingContact=true;
+  const visible=new AbortController();
+  const stop=()=>{if(document.hidden)visible.abort();};
+  document.addEventListener('visibilitychange',stop);
   try{
     for(const char of state.roles){
+      if(visible.signal.aborted||document.hidden||!state.settings.toggle0)break;
       if(char.permissions?.[0]!==true)continue;
       const last=state.messages.findLast(m=>m.role===char.id&&!m.revoked&&m.text);
-      if(!last||Date.now()-last.createdAt<Math.max(1,Number(state.settings.interval)||60)*60000)continue;
-      const {message}=await modelClient().modelSettings('/account-wake',{method:'POST',
-        body:{role:char.id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone},signal:AbortSignal.timeout(45000)});
-      if(!message||!state.settings.toggle0||char.permissions?.[0]!==true||!state.roles.includes(char)||
-        state.messages.findLast(m=>m.role===char.id&&!m.revoked&&m.text)!==last)continue;
-      state.messages.push(message);
-      if(!await save())state.messages=state.messages.filter(m=>m!==message);
-      else if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
+      const allowed=()=>!visible.signal.aborted&&!document.hidden&&state.settings.toggle0&&char.permissions?.[0]===true&&
+        state.roles.includes(char)&&state.messages.findLast(m=>m.role===char.id&&!m.revoked&&m.text)===last;
+      const request=path=>coreModelRequest(path,{method:'POST',body:{role:char.id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone},
+        signal:AbortSignal.any([visible.signal,AbortSignal.timeout(45000)])});
+      try{
+        const event=char.permissions?.[14]===true?await request('/sense-contact'):undefined;
+        if(!allowed())continue;
+        if(event?.handled){
+          if(!event.message||char.permissions?.[14]!==true)continue;
+        }else if(!last||Date.now()-last.createdAt<Math.max(1,Number(state.settings.interval)||60)*60000)continue;
+        const {message}=event?.handled?event:await request('/account-wake');
+        if(!message||!allowed()||event?.handled&&char.permissions?.[14]!==true)continue;
+        state.messages.push(message);
+        if(!await save())state.messages=state.messages.filter(m=>m!==message);
+        else if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
+      }catch{/* Retry independently on the next visible pass. */}
     }
-  }catch{/* The next visible device may become available later. */}
-  finally{checkingContact=false;}
+  }finally{
+    document.removeEventListener('visibilitychange',stop);
+    checkingContact=false;
+  }
 }
 if(accountMode){
   setTimeout(()=>void checkAccountContact(),5000);

@@ -167,8 +167,8 @@ export async function callModel({agentBudget,strictSingle,noTools,onBlockedTool,
       },reader.complete,protocol==='anthropic-native');
     }else{
       const data=await payload(response,signal);
-      if(strictSingle)strictResponse(protocol,data);
       reader.frame(data as Parameters<typeof reader.frame>[0]);
+      if(strictSingle&&!(onToolTurn&&reader.toolTurn()))strictResponse(protocol,data);
       if(!reader.complete())throw new DirectFailure('invalid_upstream_reply');
     }
     const toolTurn=reader.toolTurn();
@@ -218,9 +218,11 @@ export async function callModel({agentBudget,strictSingle,noTools,onBlockedTool,
     if (!done) throw new DirectFailure('upstream_stream_incomplete');
   } else {
     const data=await payload(response,signal);
-    if(strictSingle)strictResponse(protocol,data);
     const result = completion.safeParse(data);
     if (!result.success) throw new DirectFailure('invalid_upstream_reply');
+    // Tool envelopes have their own validation below. Keep the original strict contract for final replies.
+    if(strictSingle&&!(onToolTurn&&result.data.choices.length===1&&result.data.choices[0].finish_reason==='tool_calls'))
+      strictResponse(protocol,data);
     if (result.data.choices[0].finish_reason === 'length') throw new DirectFailure('upstream_output_truncated');
     const totals=usage(result.data.usage);
     if(totals)onUsage?.(totals);
