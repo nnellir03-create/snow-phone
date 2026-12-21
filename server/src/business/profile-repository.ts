@@ -166,6 +166,9 @@ export class ProfileRepository {
     this.recovery?.watch();
     return this.db;
   }
+  timeAware(){
+    return accountSettings(this.db).timeAware;
+  }
   private outreach(role:string,sense:boolean){
     const p=this.get('char',role);
     const prefs=accountSettings(this.db);
@@ -177,14 +180,14 @@ export class ProfileRepository {
     const messages=rows.map(r=>JSON.parse(String(r.payload))).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
     const last=messages[0];
     const history=messages.reverse().map(m=>({author:m.author,text:m.text}));
-    return {last,interval:prefs.interval,revision:p.revision,
+    return {last,interval:prefs.interval,revision:p.revision,timeAware:prefs.timeAware,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
   }
   contactCandidate(role:string){
     const entry=this.outreach(role,false);
     if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
     const {last,interval,context}=entry;
-    return {key:JSON.stringify([role,last.id,last.createdAt]),time:last.createdAt+interval,context};
+    return {key:JSON.stringify([role,last.id,last.createdAt]),time:last.createdAt+interval,context,timeAware:entry.timeAware};
   }
   senseTurnRole(turnId:string):string|undefined{
     if(!turnId)return;
@@ -200,7 +203,7 @@ export class ProfileRepository {
     const entry=this.outreach(role,true);
     if(!entry)return;
     const {last,revision,context}=entry;
-    return {key:JSON.stringify([revision,last?.id,last?.createdAt,context]),context};
+    return {key:JSON.stringify([revision,last?.id,last?.createdAt,context]),context,timeAware:entry.timeAware};
   }
   enableWake(){
     this.transaction(()=>this.db.exec(wakeSchema));

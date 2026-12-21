@@ -68,7 +68,8 @@ test('Private chat offers the native observation tool only to a paired and autho
   repository.approve(base,0);
   repository.activate(repository.save({base,key:'synthetic-key',label:'Synthetic',model:'fixture',protocol:'openai-compatible',parameters:{}},1),2);
   const sent=[];
-  phone.journal.add({kind:'activity',source:'phone',at:Date.now()-60000,data:{steps:1234}});
+  phone.journal.add({kind:'activity',source:'xiaomi',at:Date.now(),data:{steps:1234}});
+  phone.journal.add({kind:'activity',source:'phone',at:Date.now(),data:{steps:9999}});
   const transport=async(_,req)=>{
     const request=JSON.parse(Buffer.from(req.body));
     sent.push(request);
@@ -92,6 +93,7 @@ test('Private chat offers the native observation tool only to a paired and autho
   assert.doesNotMatch(JSON.stringify(sent[0].messages),/1234/);
   const output=JSON.parse(sent[1].messages.find(m=>m.role==='tool').content);
   assert.equal(output.records[0].data.steps,1234);
+  assert.doesNotMatch(JSON.stringify(output),/9999/);
   assert.equal(output.status,'recorded');
   await send(randomUUID());
   state.enabled=false;
@@ -150,9 +152,13 @@ for(const trigger of ['idle','event']){
 }
 
 test('A character can review an earlier hour of a busy day without extending the rolling window',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,0,5,15,30)});
   const {phone,session,signal}=fixture(t);
   const now=Date.now();
-  for(let i=0;i<=25;i++)phone.journal.add({kind:'activity',source:'phone',at:now-i*3600000-5000,data:{steps:3000-i}});
+  for(let i=0;i<=25;i++){
+    phone.journal.add({kind:'activity',source:'xiaomi',at:now-i*3600000-5000,data:{steps:3000-i}});
+    phone.journal.add({kind:'activity',source:'phone',at:now-i*3600000-1000,data:{steps:4200-i}});
+  }
   const request={category:'activity',mode:'history',endingHoursAgo:23};
   const output=await session().read(request,signal);
   assert.deepEqual(output.records.map(r=>r.data.steps),[2977]);

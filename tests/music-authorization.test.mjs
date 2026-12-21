@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 const phone=fs.readFileSync(new URL('../小手机.html',import.meta.url),'utf8');
 test('shared playback context and handler bind after pending memory work',()=>{
- const snapshot=phone.indexOf('const playback=restricted?undefined:sharedPlaybackContext(id)');
+ const snapshot=phone.indexOf("const playback=restricted||job.listening&&!job.listening.choices.includes('manage')?undefined:sharedPlaybackContext(id)");
  const bind=phone.indexOf('const handlers=',snapshot);
  const memory=phone.indexOf('await memoryPreview.binding(id)');
  assert.ok(memory>0&&snapshot>memory&&bind>snapshot);

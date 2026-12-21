@@ -26,6 +26,7 @@ section+output{margin-top:7px;font-size:12px;color:#555}
 <button data-mode="reset">忘记密码</button></nav>
 <output aria-live="polite"></output><script src="/account.js"></script></main></html>`;
 
+const reopenFlag='snow.account.reopening';
 export const accountScript=`
 const form=document.forms[0],out=document.querySelector('output'),fields=form.elements;
 let mode='login';
@@ -47,6 +48,28 @@ async function post(action,body){
     headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!response.ok)throw Error(({401:'用户名或密码不正确',409:'用户名或邮箱已使用',429:'操作频繁，请稍后重试',503:'邮件服务暂不可用'})[response.status]||'请检查填写的信息和验证码');
 }
+// A standalone launch can reach this page before the Strict cookie is sent.
+// Check once from this origin. A second login page must never redirect again.
+async function reopen(){
+  const flag='${reopenFlag}';
+  if(sessionStorage.getItem(flag)){
+    sessionStorage.removeItem(flag);
+    return;
+  }
+  let touched=false;
+  const stop=()=>{touched=true};
+  const events=['input','click','submit'];
+  for(const name of events)document.addEventListener(name,stop,true);
+  try{
+    await post('state',{});
+    if(touched)return;
+    sessionStorage.setItem(flag,'1');
+    location.replace('/');
+  }finally{
+    for(const name of events)document.removeEventListener(name,stop,true);
+  }
+}
+reopen().catch(()=>{/* Leave the login form available when session checks fail. */});
 async function busy(task){
   out.textContent='请稍候…';
   const buttons=document.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);
@@ -71,6 +94,7 @@ form.onsubmit=e=>{
 `;
 
 export const accountClient=`(()=>{
+  try{sessionStorage.removeItem('${reopenFlag}')}catch{/* Storage may be unavailable. */}
   const user=document.querySelector('meta[name="snow-account"]').content;
   const prefix='snow.device.v1.'+user+'.';
   const load=kind=>JSON.parse(localStorage.getItem(prefix+kind)||'{}');
@@ -109,7 +133,7 @@ export const accountClient=`(()=>{
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if(path!=='/api/v1/b2/sense'&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
+    if(path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
       const ids=id?[id]:vault.active||[];

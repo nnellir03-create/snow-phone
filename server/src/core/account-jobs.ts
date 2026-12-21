@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
+import {outreachTime} from './time-tool.ts';
 import {target} from '../b1/client.ts';
 import type {Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
@@ -39,22 +40,24 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   claim:(key:string,time:number)=>boolean,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal){
   const {role,zone}=ask.parse(input);
   const now=Date.now();
-  const localTime=new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now);
   const before=repo.contactCandidate(role);
   if(!before||!valid())return {};
-  const {key,time,context}=before;
+  const {key,time,context,timeAware}=before;
+  const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const request=JSON.stringify({localTime,trigger:'idle',...context});
   if(Buffer.byteLength(request)>32000)return {};
   const snap=models.snapshot();
   if(!claim(key,time))return {};
   const p=snap.parameters;
-  const current=()=>valid()&&models.read().revision===snap.revision&&repo.contactCandidate(role)?.key===key;
+  const current=()=>valid()&&models.read().revision===snap.revision&&repo.contactCandidate(role)?.key===key&&
+    (!timeAware||repo.timeAware());
+  const clock=timeAware?outreachTime(now,zone,current):undefined;
   const output=await callOutreach({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([AbortSignal.timeout(35000),...(signal?[signal]:[])]),strictSingle:true,
     messages:[{role:'system',content:wakePromptV1},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-    onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>current()&&(!req.beforeSend||req.beforeSend())})},read?.(role));
+    onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>current()&&(!req.beforeSend||req.beforeSend())})},read?.(role),clock);
   const result=decision.safeParse(JSON.parse(output));
   if(!result.success||!current())return {};
   const message={id:randomUUID(),role,author:'char',kind:'proactive',text:result.data.text,createdAt:Date.now()};

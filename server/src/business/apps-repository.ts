@@ -1,6 +1,7 @@
 import {hosts,readControl,saveControl} from './wake-repository.ts';
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
+import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {record,validId} from './conversation-import.ts';
 import {canonical,type ConversationRepository} from './conversation-repository.ts';
@@ -24,6 +25,26 @@ const safeMoney=(value:unknown):value is number=>typeof value==='number'&&Number
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 const scoped=(kind:Kind)=>kind==='app'?" AND domain='remaining-app'":"";
 const decode=(row:Row)=>({...row,value:JSON.parse(row.payload) as Profile,payload:undefined});
+
+// Live page settings only. Keep the backup-import allowlist separate.
+const desktopApps=['通讯','日历','情侣空间','外卖','查手机','购物','钱包','备忘录','听歌','世界书','阅读','游戏大厅','X 论坛','玩具','感知'] as const;
+const slots=new Set<string>([...desktopApps,'habit-water','habit-meals','habit-steps']);
+const maxPages=64;
+const desktopFields={
+  appOrder:z.custom(value=>{
+    if(!Array.isArray(value)||value.length>3+(maxPages-1)*28)return false;
+    const used=value.filter(label=>label!==null);
+    return used.every(label=>slots.has(label))&&new Set(used).size===used.length;
+  }),
+  desktopLayoutVersion:z.literal([4,5]),
+  desktopPageCount:z.int().min(2).max(maxPages),
+  appIconStyles:z.partialRecord(z.enum(desktopApps),z.strictObject({
+    shape:z.enum(['rounded','circle','square']),tone:z.enum(['light','dark','outline'])
+  })),
+  cards:z.array(z.enum(['ourDays','recent','board'])).length(3).refine(ids=>new Set(ids).size===3),
+  desktopCardHeights:z.partialRecord(z.enum(['ourDays','board']),z.int().min(0).max(560)),
+  fontColor:z.string().regex(/^#[0-9a-f]{6}$/i)
+};
 
 export function validSalaryCursor(value:unknown):value is number{
   return safeMoney(value)&&value>=0;
@@ -297,6 +318,13 @@ export class AppsRepository {
       const saved=appSnapshot(id,value);
       // Only explicit page writes may set these choices. The archive import filter is unchanged.
       if(id==='settings'&&record(saved)&&record(value)){
+        // A client that predates desktop sync must not erase another tab's layout.
+        const previous=old&&decode(old).value;
+        for(const [key,schema] of Object.entries(desktopFields)){
+          const choice=schema.safeParse(value[key]);
+          if(choice.success)saved[key]=choice.data;
+          else if(record(previous)&&Object.hasOwn(previous,key))saved[key]=previous[key];
+        }
         if(value.systemLanguage==='zh-CN'||value.systemLanguage==='en')saved.systemLanguage=value.systemLanguage;
         if(value.background==='默认白色'||value.background==='暖杏色'||value.background==='浅紫色')saved.background=value.background;
         if(typeof value.font==='number'&&Number.isInteger(value.font))saved.font=Math.max(10,Math.min(16,value.font));

@@ -61,6 +61,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
   },60000).unref();
   app.addHook('onClose',async()=>{clearInterval(cleanup);db.close()});
   let deriving=0;
+  let sense:SenseHub|undefined;
   const active=(id:string)=>!!db.prepare('SELECT 1 FROM devices WHERE owner=? AND expires>?').get(id,Date.now());
   function identify(req:FastifyRequest){
     return db.prepare('SELECT owner FROM devices WHERE digest=? AND expires>?').get(session(req),Date.now())?.owner as string|undefined;
@@ -102,10 +103,18 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
           const key=await derive(password,String(row?.salt??randomUUID()));
           if(!row||!timingSafeEqual(key,row.verifier as Uint8Array)||
             !db.prepare('SELECT 1 FROM accounts WHERE id=? AND salt=?').get(row.id,row.salt))return error(401);
-          if(!active(String(row.id)))db.prepare('INSERT OR REPLACE INTO resumes VALUES(?,?)').run(row.id,Date.now());
           const token=randomBytes(32).toString('base64url');
-          db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
-          db.prepare('INSERT INTO devices VALUES(?,?,?)').run(hash(token),row.id,Date.now()+duration*1000);
+          const prior=session(req),next=hash(token),now=Date.now();
+          db.exec('BEGIN IMMEDIATE');
+          try{
+            if(!active(String(row.id)))db.prepare('INSERT OR REPLACE INTO resumes VALUES(?,?)').run(row.id,now);
+            db.prepare('INSERT INTO devices VALUES(?,?,?)').run(next,row.id,now+duration*1000);
+            if(prior){
+              sense?.renewSession(String(row.id),prior,next,now);
+              db.prepare('DELETE FROM devices WHERE digest=?').run(prior);
+            }
+            db.exec('COMMIT');
+          }catch(e){db.exec('ROLLBACK');throw e}
           reply.header('Set-Cookie',cookie+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+duration);
           return {ok:true};
         }finally{deriving--}
@@ -168,6 +177,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
   function registerSense(transport:Transport,mapKey?:string){
     const hub=new SenseHub(db,session,transport,mapKey);
     hub.register(app,origin);
+    sense=hub;
     return hub;
   }
   return {active,identify,claim,registerSense};

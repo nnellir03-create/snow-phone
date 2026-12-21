@@ -88,12 +88,33 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     },changes);
     const chatWallpaper=await page.evaluate(()=>globalThis.document.createElement('canvas').toDataURL('image/png'));
     assert.equal(await edit(page,{font:11,systemFont:'smiley',chatWallpaper}),true);
+    const desktop={
+      appOrder:['habit-meals','habit-water','habit-steps',null,'感知'],desktopLayoutVersion:5,desktopPageCount:3,
+      cards:['board','ourDays','recent'],appIconStyles:{'感知':{shape:'circle',tone:'light'}}
+    };
+    const appearance={desktopCardHeights:{board:196,ourDays:145},fontColor:'#225566'};
+    const verifyDesktop=async()=>{
+      await page.waitForFunction(()=>!!globalThis.testPage);
+      assert.deepEqual(await page.evaluate(()=>{
+        const {appOrder,desktopLayoutVersion,desktopPageCount,cards,appIconStyles,settings}=globalThis.testPage.state;
+        return {appOrder,desktopLayoutVersion,desktopPageCount,cards,appIconStyles,
+          desktopCardHeights:settings.desktopCardHeights,fontColor:settings.fontColor};
+      }),{...desktop,...appearance});
+      assert.deepEqual(await page.locator('.desktop-cards [data-card]').evaluateAll(rows=>rows.map(el=>el.dataset.card)),desktop.cards);
+    };
+    assert.equal(await edit(page,appearance),true);
+    // A layout-only edit must reach SQLite even when no setting or profile changed.
+    assert.equal(await page.evaluate(layout=>{
+      Object.assign(globalThis.testPage.state,layout);
+      return globalThis.testPage.save();
+    },desktop),true);
     assert.equal(await edit(other,{font:15}),true);
     await other.close();
     await page.reload();
     await page.waitForFunction(()=>!!globalThis.testPage);
     assert.deepEqual(await page.evaluate(()=>[globalThis.testPage.state.settings.font,globalThis.testPage.state.settings.systemFont]),[15,'smiley']);
     assert.ok(await page.evaluate(image=>globalThis.testPage.state.settings.chatWallpaper===image,chatWallpaper),'saved wallpaper survived');
+    await verifyDesktop();
     await page.getByText(/^(设置|Settings)$/).first().click();
     await page.getByRole('button',{name:/^(退出当前设备|Sign out on this device)$/}).click();
     await click('忘记密码');
@@ -104,6 +125,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     await page.getByText('操作成功，请登录。').waitFor();
     await field('username',username);await field('password','x'.repeat(300));await form();
     await page.locator('meta[name=snow-account]').waitFor({state:'attached'});
+    await verifyDesktop();
     assert.deepEqual(errors,[]);
   }catch(e){console.error(errors.slice(0,8), (await page.locator('body').innerText()).slice(0,200));throw e}
 });

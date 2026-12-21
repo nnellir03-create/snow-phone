@@ -16,11 +16,18 @@ async function accountPage(t){
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:r=>r.headers.host==='phone.example'}});
   await gateway.listen({path:socketPath});
 
-  t.after(async()=>{await gateway.close();rmSync(root,{recursive:true,force:true})});
-  const browser=await chromium.launch();
-  t.after(async()=>{await context.unrouteAll({behavior:'wait'});await browser.close();pool.destroy()});
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,locale:'zh-CN'});
   const pool=new Agent({keepAlive:true,maxSockets:3});
+  let browser,context;
+  // Drain intercepted browser requests before closing the gateway's pipe.
+  t.after(async()=>{
+    try{await context?.unrouteAll({behavior:'wait'});}
+    finally{
+      try{await browser?.close();}
+      finally{pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true});}
+    }
+  });
+  browser=await chromium.launch();
+  context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,locale:'zh-CN'});
   const errors=[];
   t.after(()=>{if(errors.length)t.diagnostic(JSON.stringify(errors.slice(0,6)))});
   await context.route('**/*',async route=>{
@@ -47,7 +54,7 @@ async function accountPage(t){
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,checkAccountContact,busy:()=>checkingContact};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,go,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -82,6 +89,56 @@ async function accountPage(t){
   return {page,roles,ready,errors,gateway,origin};
 }
 
+async function openSense(page){
+  assert.equal(await page.locator('[data-go="sense"]').count(),0);
+  await page.locator('[data-desktop-page="1"]').click();
+  assert.equal(await page.locator('[data-app-slot]').count(),28);
+  await page.locator('[data-go="sense"]').click();
+}
+
+async function revealUndo(page,id){
+  const undo=page.locator('[data-action="undoHabit"]');
+  assert.equal(await undo.count(),0);
+  await page.locator('[data-habit="habit-'+id+'"]').click({delay:600});
+  await undo.waitFor();
+  return undo;
+}
+
+test('Account home hides undo and preserves the second desktop page for Sense',async t=>{
+  const {page,errors}=await accountPage(t);
+  await page.evaluate(()=>globalThis.testPage.go('home'));
+  const meals=page.locator('[data-habit="habit-meals"]');
+  await meals.click();
+  const popup=await revealUndo(page,'meals');
+  assert.equal(await meals.locator('strong').innerText(),'1');
+  await page.locator('#clock').click();
+  assert.equal(await popup.count(),0);
+  await openSense(page);
+  await page.locator('[data-action="back"]').first().click();
+  assert.equal(await page.locator('[data-desktop-page="1"]').getAttribute('aria-current'),'page');
+  await page.locator('[data-desktop-page="0"]').click();
+  await (await revealUndo(page,'meals')).click();
+  assert.equal(await meals.locator('strong').innerText(),'0');
+  assert.deepEqual(errors,[]);
+});
+
+test('Pairing status uses small type beside the phone above a full-width connection check',async t=>{
+  const {page,errors}=await accountPage(t);
+  await page.evaluate(()=>globalThis.testPage.go('senseSettings'));
+  await page.locator('[data-sense-state] strong').filter({hasText:/尚未配对|Not paired/}).waitFor();
+  const card=page.locator('.sense-device-row');
+  const status=await card.locator('[data-sense-state]').boundingBox();
+  const icon=await card.locator('svg').first().boundingBox();
+  const check=await card.locator('[data-action="senseStatus"]').boundingBox();
+  assert.ok(icon.x>status.x&&check.y>=icon.y+icon.height-1);
+  assert.ok(check.width>=(await card.boundingBox()).width*.85);
+  assert.ok(await card.locator('strong').evaluate(el=>parseFloat(globalThis.getComputedStyle(el).fontSize)<=16));
+  assert.match(await page.locator('.sense-role-note').innerText(),/角色权限|Character permissions/);
+  assert.equal(await page.locator('[data-sense-panel] details').count(),0);
+  assert.equal(await page.locator('[data-action="senseUnpair"]').isVisible(),false);
+  assert.deepEqual(errors,[]);
+});
+
 test('Account pairing codes are ephemeral and reality access is opt-in per character',async t=>{
   const {page,roles,ready,errors,gateway,origin}=await accountPage(t);
   const permission=page.locator('[data-feature-id="sense.read"]');
@@ -108,6 +165,10 @@ test('Account pairing codes are ephemeral and reality access is opt-in per chara
   await toggle(false);
   await page.evaluate(()=>globalThis.testPage.go('settings'));
   await page.locator('[data-go="behavior"]').click();
+  assert.equal(await page.locator('[data-sense-panel],[data-weather-enabled],[data-weather-city]').count(),0);
+  await page.evaluate(()=>globalThis.testPage.go('home'));
+  await openSense(page);
+  await page.locator('[data-go="senseSettings"]').click();
   await page.locator('[data-action="sensePair"]').click();
   const code=page.locator('[data-sense-code]');
   await code.waitFor();
@@ -119,6 +180,7 @@ test('Account pairing codes are ephemeral and reality access is opt-in per chara
   const sync=()=>gateway.inject({method:'POST',url:'/api/sense/sync',headers:{...headers,'x-sp-sense':pair.json().token},
     payload:{samples:[{kind:'activity',source:'phone',at:Date.now(),data:{steps:1234}}]}});
   assert.equal((await sync()).statusCode,200);
+  const nextUpload=Date.now()+1000;
   assert.equal(await page.evaluate(()=>{
     const value=globalThis.document.querySelector('[data-sense-code]');
     const token=(value.value||value.textContent).replace(/[\s-]/g,'').match(/[0-9A-F]{16}/)[0];
@@ -127,17 +189,126 @@ test('Account pairing codes are ephemeral and reality access is opt-in per chara
   await page.reload();await ready();
   await profile(roles[0]);
   assert.equal(await permission.isChecked(),false);
-  await page.evaluate(()=>globalThis.testPage.go('behavior'));
+  await page.evaluate(()=>globalThis.testPage.go('senseSettings'));
   await page.locator('[data-action="sensePair"]').waitFor();
   assert.equal(await code.isVisible(),false);
   const feedback=page.locator('[data-sense-feedback]');
   await page.locator('[data-action="senseStatus"]').click();
   await feedback.filter({hasText:/已配对|Paired/}).waitFor();
+  assert.match(await feedback.innerText(),/无需重新配对|No need to pair again/i);
   assert.match(await feedback.innerText(),/运动|Activity/);
+  await page.evaluate(()=>globalThis.testPage.go('sense'));
+  await page.locator('[data-sense-steps]').filter({hasText:/等待同步|Waiting/}).waitFor();
+  // Respect the companion endpoint's one-second upload interval.
+  if(nextUpload>Date.now())await new Promise(resolve=>setTimeout(resolve,nextUpload-Date.now()));
+  const now=Date.now();
+  const upload=await gateway.inject({method:'POST',url:'/api/sense/sync',headers:{...headers,'x-sp-sense':pair.json().token},
+    payload:{samples:[
+      {kind:'body',source:'xiaomi',at:now,data:{heartRate:71,spo2:98,stress:22,hrv:53}},
+      {kind:'sleep',source:'xiaomi',at:now,data:{sleepMinutes:441,sleepScore:84}},
+      {kind:'activity',source:'xiaomi',at:now,data:{steps:6280,calories:205,distanceMeters:4200}},
+      {kind:'activity',source:'phone',at:now+1,data:{steps:8123}}
+    ]}});
+  assert.equal(upload.statusCode,200);
+  await page.reload();await ready();
+  const steps=page.locator('[data-habit="habit-steps"]');
+  await steps.filter({hasText:/6,?280/}).waitFor();
+  await page.locator('[data-habit="habit-water"]').click();
+  await openSense(page);
+  await page.locator('[data-sense-steps]').filter({hasText:/6,?280/}).waitFor();
+  assert.match(await page.locator('[data-habit="habit-water"]').innerText(),/1/);
+  assert.match(await page.locator('[data-sense-dashboard]').innerText(),/71/);
+  await page.locator('[data-habit="habit-meals"]').click();
+  await page.locator('[data-action="back"]').first().click();
+  await page.locator('[data-desktop-page="0"]').click();
+  assert.match(await page.locator('[data-habit="habit-meals"]').innerText(),/1/);
+  await (await revealUndo(page,'meals')).click();
+  assert.match(await page.locator('[data-habit="habit-meals"]').innerText(),/0/);
+  assert.equal(await page.evaluate(()=>
+    Object.values(globalThis.testPage.state.habitCheckins||{}).some(row=>row['habit-steps']===6280)),false);
+  await openSense(page);
+  await page.locator('[data-go="senseSettings"]').click();
   page.once('dialog',dialog=>dialog.accept());
   await page.locator('[data-action="senseUnpair"]').click();
   await feedback.filter({hasText:/尚未配对|Disconnected/}).waitFor();
   assert.equal((await sync()).statusCode,401);
+  assert.deepEqual(errors,[]);
+});
+
+test('Undoing the first check-in stays undone after reloading the account',async t=>{
+  const {page,ready,errors}=await accountPage(t);
+  const goHome=()=>page.evaluate(()=>globalThis.testPage.go('home'));
+  const saved=()=>page.evaluate(()=>globalThis.testPage.save());
+  await goHome();
+  await page.locator('[data-habit="habit-water"]').click();
+  assert.equal(await saved(),true);
+  await openSense(page);
+  await (await revealUndo(page,'water')).click();
+  assert.equal(await saved(),true);
+  await page.reload();await ready();await goHome();
+  assert.equal(await page.locator('[data-habit="habit-water"] strong').innerText(),'0');
+  assert.equal(await page.evaluate(()=>Object.values(globalThis.testPage.state.habitWakeups||{})
+    .some(queue=>Object.values(queue.updates).some(change=>change.waterCups===1))),false);
+  assert.deepEqual(errors,[]);
+});
+
+test('Leaving settings during disconnect cannot keep the previous readings on screen',async t=>{
+  const {page,errors}=await accountPage(t);
+  const disconnect=Promise.withResolvers();
+  let connected=true;
+  await page.route('**/api/v1/b2/sense',async route=>{
+    const {action}=route.request().postDataJSON();
+    if(action==='unpair'){
+      await disconnect.promise;
+      connected=false;
+    }
+    const row={measuredAt:new Date().toISOString(),source:'xiaomi',data:{steps:0}};
+    await route.fulfill({json:{paired:connected,records:{activity:connected?[row]:[]}}});
+  });
+  await page.evaluate(()=>{
+    globalThis.testPage.go('sense');
+    globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
+  });
+  await page.locator('[data-sense-steps] text').first().filter({hasText:/^0$/}).waitFor();
+  await page.locator('[data-go="senseSettings"]').click();
+  page.once('dialog',dialog=>dialog.accept());
+  const pending=page.waitForRequest(req=>req.url().endsWith('/sense')&&req.postDataJSON().action==='unpair');
+  await page.locator('[data-action="senseUnpair"]').click();
+  await pending;
+  await page.locator('[data-action="back"]').first().click();
+  disconnect.resolve();
+  await page.locator('[data-sense-steps]').filter({hasText:/等待同步|Waiting/}).waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('Account ignores pending replies when a relevant permission changes mid-turn',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  const role=roles[0];
+  let delivered=0;
+  await page.route('**/api/v1/b2/sense-contact',route=>route.fulfill({json:{}}));
+  await page.route('**/api/v1/b2/account-wake',async route=>{
+    await page.evaluate(id=>{globalThis.testPage.state.roles.find(r=>r.id===id).permissions[14]=false;},role);
+    delivered++;
+    await route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'Obsolete',createdAt:Date.now()}}});
+  });
+  await page.route('**/api/v1/b2/language/habit-wake-up',async route=>{
+    await page.evaluate(id=>{globalThis.testPage.state.roles.find(r=>r.id===id).permissions[0]=false;},role);
+    delivered++;
+    await route.fulfill({json:{text:'Obsolete',requestId:randomUUID()}});
+  });
+  await page.evaluate(async id=>{
+    const {state,save,checkAccountContact,go}=globalThis.testPage;
+    state.roles.find(r=>r.id===id).permissions={0:true,14:true};
+    Object.assign(state.settings,{toggle0:true,interval:1,behavior2:true});
+    state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Synthetic',createdAt:Date.now()-120000});
+    if(!await save())throw Error('Synthetic conversation failed');
+    await checkAccountContact();
+    go('home',id);
+  },role);
+  await page.locator('[data-habit="habit-water"]').click();
+  await page.evaluate(()=>globalThis.testPage.flushHabitWakeup(Date.now()+120000));
+  assert.equal(delivered,2);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testPage.state.messages.filter(m=>m.text==='Obsolete').map(m=>m.kind)),[]);
   assert.deepEqual(errors,[]);
 });
 

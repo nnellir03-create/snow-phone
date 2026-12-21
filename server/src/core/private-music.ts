@@ -9,7 +9,8 @@ import {randomUUID} from 'node:crypto';
 const prefix='/api/v1/b2/music/';
 const reads=new Set(['playlists','tracks','song','audio','search','netease-audio','lyrics','comments','daily','likes','account/status']);
 const writes=new Set(['qr/new','qr/check','qr/verify','account/logout','like','local']);
-export function registerMusic(app:FastifyInstance,access:LocalAccess,origin:string,path:string){
+export function registerMusic(app:FastifyInstance,access:LocalAccess,origin:string,path:string,accountId?:string){
+  if(Boolean(accountId)!==(process.env.SP_ACCOUNTS==='v1'))throw Error('Music account mode mismatch');
   let generation=Symbol();
   const streams=new Set<IncomingMessage>();
   const invalidate=()=>{
@@ -45,10 +46,12 @@ export function registerMusic(app:FastifyInstance,access:LocalAccess,origin:stri
     if(route==='local'&&(q.get('action')!=='play'||!/^[a-f0-9]{32}$/i.test(q.get('id')??'')||
       !/^\d{1,20}$/.test(q.get('original')??'')))return fail(403,'music_denied');
     if(req.body!==undefined&&route!=='qr/verify')return fail(400,'music_body');
-    if(readFileSync(dirname(path)+'/scope','utf8')!==process.env.SP_SCOPE)return fail(503,'music_scope_mismatch');
+    if(!process.env.SP_SCOPE||readFileSync(dirname(path)+'/scope','utf8')!==process.env.SP_SCOPE+(accountId?':accounts-v1':''))return fail(503,'music_scope_mismatch');
     const socket=lstatSync(path);
     if(!socket.isSocket()||socket.uid!==dir.uid||(socket.mode&0o007))return fail(503,'music_unavailable');
     const headers:Record<string,string>={};
+    // Derive the owner from the authenticated account core, never from browser headers.
+    if(accountId)headers['x-sp-music-owner']=accountId;
     if(item&&req.headers.range){
       if(!/^bytes=(?:\d{1,12}-\d{0,12}|-\d{1,12})$/.test(req.headers.range))return fail(416,'music_range');
       headers.range=req.headers.range;

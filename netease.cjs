@@ -4,7 +4,8 @@ const { constants, createCipheriv, publicEncrypt, randomBytes, randomUUID } = re
 const qrcode = require('qrcode-generator');
 
 const origin = 'https://music.163.com';
-const credential = path.join(process.platform==='linux'&&process.env.SP_MUSIC_WORKER==='unix'?'/music':__dirname, '.netease_cred');
+function createClient(directory){
+const credential = path.join(directory, '.netease_cred');
 let activeLogin;
 let logoutOperation;
 const webKey = `-----BEGIN PUBLIC KEY-----
@@ -296,4 +297,6 @@ async function playlistTracks(id, offset, coverUrl) {
   return { tracks, more };
 }
 
-module.exports = { startLogin, checkLogin, loginStatus, logout, search, audio, lyrics, comments, daily, likes, setLike, playlists, playlistTracks, LoginError };
+return { startLogin, checkLogin, loginStatus, logout, search, audio, lyrics, comments, daily, likes, setLike, playlists, playlistTracks, LoginError };
+}
+module.exports = {...createClient(process.platform==='linux'&&process.env.SP_MUSIC_WORKER==='unix'?'/music':__dirname),createClient};
