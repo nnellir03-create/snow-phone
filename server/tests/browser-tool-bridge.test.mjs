@@ -165,9 +165,19 @@ async function homeReader(){
   const fields=html.match(/const habitModelFields=.*?;/)[0];
   const context=html.slice(html.indexOf('function habitChatContext('),html.indexOf('function habitRingPng('));
   const reads=html.slice(html.indexOf('const privateReads='),html.indexOf('function validAgreementTitle('));
-  return (localDay,snapshot)=>JSON.parse(runInNewContext(fields+context+reads+
-    "JSON.stringify(new Map(privateReads).get('read_daily_checkins')[1](snapshot))",{localDay,snapshot}));
+  return (localDay,snapshot,accountMode=false)=>JSON.parse(runInNewContext(fields+context+reads+
+    "JSON.stringify(new Map(privateReads).get('read_daily_checkins')[1](snapshot))",{localDay,snapshot,accountMode}));
 }
+
+test('ACCOUNT daily check-ins omit legacy steps and preserve the original record',async()=>{
+  const read=await homeReader();
+  const day='2030-05-01';
+  const record={'habit-meals':0,'habit-water':4,'habit-steps':598};
+  const snapshot={habitCheckins:{[day]:record}};
+  assert.deepEqual(read(()=>day,snapshot,true),{day,mealsLogged:0,waterCups:4});
+  assert.equal(record['habit-steps'],598);
+  assert.deepEqual(read(()=>day,{habitCheckins:{[day]:{'habit-steps':598}}},true),{day});
+});
 
 test('PRIVATE home reads a single local day even across midnight',async()=>{
   const read=await homeReader();

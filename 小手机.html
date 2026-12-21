@@ -2071,6 +2071,66 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .trail-roles{display:flex;gap:10px;overflow:auto;padding:8px 0 14px}
 .trail-roles button{min-height:44px;flex-shrink:0}
 .trail-roles [aria-pressed=true]{outline:2px solid currentColor;outline-offset:-3px}
+.sense-home-label{font-size:12px}
+.sense-rings{position:relative}
+.sense-rings button{-webkit-touch-callout:none;user-select:none;touch-action:pan-y}
+.desktop-slot .sense-undo,.sense-rings .sense-undo{position:absolute;z-index:3;bottom:calc(100% + 3px);transform:translateX(-50%);white-space:nowrap;min-height:40px;padding:0 14px;border-radius:16px;background:#171717;color:#fff;font-size:13px;box-shadow:0 4px 16px #0002}
+.sense-rings .sense-undo{background:white;color:#171717}
+.phone.sense-device{background:#f3f3f2;color:#141414}
+.phone.sense-device>#view{display:block;margin:0;padding-bottom:14px}
+.sense-ui{container-type:inline-size;color:#141414;font-size:14px;line-height:1.45;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sense-ui button{color:inherit;font:inherit;padding:0;background:transparent}
+.sense-ui svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.sense-head{display:grid;grid-template-columns:44px 1fr 44px;align-items:center;justify-items:center;min-height:58px;position:sticky;top:0;background:#f3f3f2;z-index:2}
+.sense-head b{font-size:20px}
+.sense-head button{display:grid;place-items:center;width:44px;height:44px}
+.sense-head button[data-go] svg{box-sizing:content-box;width:22px;padding:8px;border-radius:50%;background:#fff}
+.sense-box{background:white;padding:18px 5%;border-radius:24px;margin:0 0 12px;min-width:0}
+.sense-box.ink{background:#121212;color:#fff}
+.sense-line,.sense-value{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.sense-line b,.sense-box>b{font-size:15px;font-weight:600}
+.sense-ui small{font-size:12px;color:#626262}
+.sense-ui .ink small{color:#c6c6c6}
+.sense-rings,.sense-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3%;text-align:center;margin-top:18px}
+.sense-rings [data-habit]{display:grid;gap:8px;align-content:start;justify-items:center;font-size:13px}
+.sense-rings svg{width:100%;stroke-width:6}
+.sense-rings text,.sense-rings path{fill:currentColor;stroke:none}
+.sense-value{margin-top:10px;line-height:1.24}
+.sense-value strong{font-size:clamp(26px,10cqw,36px);letter-spacing:-.03em;font-weight:600}
+.sense-rule{margin-top:14px;padding-top:12px;border-top:1px solid #eaeaea}
+.ink .sense-rule{border-color:#383838}
+.sense-heart{display:inline-grid;place-items:center;margin-right:8px;vertical-align:middle;width:32px;height:32px;border-radius:50%;background:#111;color:#fff;font:19px Arial}
+.sense-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.sense-pair .sense-box{padding-inline:10%}
+.sense-pair strong{font-size:clamp(24px,9cqw,32px)}
+.sense-night{position:relative;overflow:hidden}
+.sense-night strong{font-size:clamp(21px,8cqw,30px)}
+.sense-night .sense-value{display:block;margin:9px 0}
+.sense-night svg{position:absolute;right:0;top:0;height:100%;width:42%;stroke:none}
+.sense-night>*:not(svg){position:relative}
+.sense-metrics>div+div{border-left:1px solid #eee}
+.sense-metrics b{display:block;font-size:20px}
+.sense-bars{height:62px;display:flex;align-items:flex-end;justify-content:space-between;margin:18px 0 8px}
+.sense-bars i{width:2.4%;border-radius:5px;background:#161616}
+.sense-ui .sense-empty{font-size:13px;text-align:center;color:#555}
+.sense-ui .sense-empty button{text-decoration:underline;font-weight:600}
+.sense-ui[data-sense-panel] .sense-head b{font-size:16px;font-weight:500}
+[data-sense-panel] .sense-actions{border-radius:20px}
+.sense-device-row .sense-line{padding:0 1% 16px;flex-wrap:nowrap}
+.sense-device-row .sense-device-art{width:35%;max-width:110px;flex:none;stroke-width:1.1}
+.sense-device-row:not(.paired) .sense-tick{display:none}
+.sense-device-row strong{display:block;margin-bottom:6px;font-size:15px;font-weight:600}
+.sense-device-row button{display:flex;gap:8px;align-items:center;justify-content:center;color:#111;background:white;border-radius:15px;min-height:44px;width:100%;font-size:13px;font-weight:600}
+.sense-role-note b{display:flex;align-items:center;gap:10px;font-size:13px}
+.sense-role-note p{font-size:13px;color:#555;line-height:1.8;margin:9px 0 0}
+.sense-ui .sense-actions{padding-block:2px}
+.sense-actions button{width:100%;display:flex;align-items:center;gap:10px;min-height:50px;text-align:left;font-size:13px}
+.sense-actions button[hidden]{display:none}
+.sense-actions button+button{border-top:1px solid #eee}
+.sense-actions button::after{content:'›';margin-left:auto;font:21px Arial;color:#666}
+[data-sense-feedback]:not(:empty){display:block;padding-top:12px;text-align:center;color:#eee;font-size:12px;line-height:1.8}
+[data-sense-code]{display:block;color:white;letter-spacing:.08em;font-size:17px;margin-bottom:8px}
+@media(max-width:360px){.sense-line b,.sense-box>b{font-size:13px}.sense-ui small{font-size:11px}}
 </style>
 <main class="phone">
 <div id="view"></div>
@@ -2374,6 +2434,7 @@ X 论坛|X Forum
 喝水|Water
 三餐|Meals
 步数|Steps
+感知|Sense
 今日步数|Today's steps
 从手机健康应用复制今日步数，或用快捷指令导入。|Copy today's total from your health app, or import it with a shortcut.
 快捷指令导入格式|Shortcut import format
@@ -2985,7 +3046,7 @@ function tick(){
   const visibleSchedule=view.querySelector('[data-current-char-schedule]');
   if(visibleSchedule)visibleSchedule.textContent=currentCharacterSchedule(role(),now);
   syncWalletSalary(now);
-  if(page==='home'&&habitDisplayDay!==localDay(now)){render();return;}
+  if((page==='home'||page==='sense')&&habitDisplayDay!==localDay(now)){render();return;}
   updateShopOrders(now.getTime());
   const time=now.toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
   const inspectClock=view.querySelector('[data-inspect-clock]');
@@ -3212,6 +3273,9 @@ function newCalendarEvent(source){
   go('calendarEvent');
 }
 
+const accountMode=Boolean(document.querySelector('meta[name="snow-account"]'));
+// A desktop shortcut is not a grant to inspect another app.
+const desktopApps=accountMode?[...apps,['感知','<path d="M3 9a9.5 9.5 0 0 1 18 0M3 16a9.6 9.6 0 0 0 18 0M1.5 12.7h6l3-6 3 10.5 3-5.2h6"/>']]:apps;
 const homeAppCount=3;
 const desktopRows=7;
 const desktopPageSize=desktopRows*4;
@@ -3227,7 +3291,7 @@ let desktopPage=0;
 let desktopSlide='';
 let desktopBoardBusy=false, desktopBoardStatus='';
 function orderedApps(){
-  const labels=[...habitIds,...apps.map(([label])=>label)];
+  const labels=[...habitIds,...desktopApps.map(([label])=>label)];
   const previous=Array.isArray(state.appOrder)?state.appOrder:[];
   const legacyApps=[...new Set([...previous,...labels].filter(label=>labels.includes(label)&&!habitIds.includes(label)))];
   let saved=previous;
@@ -3251,8 +3315,9 @@ function orderedApps(){
     return label;
   });
   for(const label of labels)if(!seen.has(label)){
-    if(!slots.includes(null))slots.push(...Array(desktopPageSize).fill(null));
-    slots[slots.indexOf(null)]=label;
+    const start=label==='感知'?desktopPageStart(1):0;
+    if(!slots.includes(null,start))slots.push(...Array(desktopPageSize).fill(null));
+    slots[slots.indexOf(null,start)]=label;
   }
   return slots;
 }
@@ -3279,14 +3344,14 @@ function saveDesktopOrder(order){
   save();
 }
 function desktopGraphic(label,style=state.appIconStyles?.[label]){
-  const [,paths]=apps.find(([name])=>name===label);
+  const [,paths]=desktopApps.find(([name])=>name===label);
   const shape=['rounded','circle','square'].includes(style?.shape)?style.shape:'rounded';
-  const tone=['light','dark','outline'].includes(style?.tone)?style.tone:'light';
+  const tone=['light','dark','outline'].includes(style?.tone)?style.tone:label==='感知'?'dark':'light';
   return '<span class="desktop-app-icon" aria-hidden="true" data-shape="'+shape+'" data-tone="'+tone+'">'+
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">'+paths+'</svg></span>';
 }
 function editDesktopIcon(label){
-  if(!apps.some(([name])=>name===label)||document.querySelector('.desktop-icon-editor[open]'))return;
+  if(!desktopApps.some(([name])=>name===label)||document.querySelector('.desktop-icon-editor[open]'))return;
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog desktop-icon-editor';
   dialog.setAttribute('aria-label','编辑 '+label+' 图标');
@@ -3311,7 +3376,7 @@ function editDesktopIcon(label){
   };
   form.addEventListener('change',update);
   form.querySelector('[data-icon-reset]').addEventListener('click',()=>{
-    form.elements.shape.value='rounded';form.elements.tone.value='light';update();
+    form.elements.shape.value='rounded';form.elements.tone.value=label==='感知'?'dark':'light';update();
   });
   form.querySelector('[data-icon-cancel]').addEventListener('click',()=>dialog.close());
   form.addEventListener('submit',event=>{
@@ -3355,7 +3420,8 @@ function habitRecord(day=localDay()){
   return state.habitCheckins?.[day]||{};
 }
 function habitChatContext(values=habitRecord()){
-  const entries=Object.entries(habitModelFields).filter(([key])=>Number.isFinite(values[key])).map(([key,label])=>[label,values[key]]);
+  const entries=Object.entries(habitModelFields).filter(([key])=>
+    (!accountMode||key!=='habit-steps')&&Number.isFinite(values[key])).map(([key,label])=>[label,values[key]]);
   return entries.length?JSON.stringify(Object.fromEntries(entries)):undefined;
 }
 function habitRingPng(widget,value){
@@ -3388,21 +3454,63 @@ function habitRingPng(widget,value){
   return url;
 }
 function habitButton(id){
-  const widget=habitWidgets[id],value=habitRecord()[id];
+  const widget=habitWidgets[id],automatic=accountMode&&id==='habit-steps';
+  const value=automatic?senseSteps():habitRecord()[id];
   const title=systemText(widget.label);
   const displayed=value==null&&id==='habit-steps'?'—':String(value||0);
   const unit=systemLocale()==='en'?{'杯':'cups','餐':'meals','步':'steps'}[widget.unit]:widget.unit;
   return '<button type="button" class="app habit-widget" data-desktop-app="'+id+'" data-habit="'+id+
     '" aria-label="'+esc(title+' · '+displayed+' '+unit)+'"><span class="habit-ring">'+
-    '<img alt="" draggable="false" src="'+habitRingPng(widget,value||0)+'"><strong>'+displayed+'</strong></span></button>';
+    '<img alt="" draggable="false" src="'+habitRingPng(widget,value||0)+'"><strong>'+displayed+'</strong></span>'+
+    (accountMode?'<span class="sense-home-label">'+(automatic&&value==null?voiceAddressText('等待同步','Waiting'):title)+'</span>':'')+'</button>';
+}
+let habitUndo;
+function showHabitUndo(target){
+  const id=target.dataset.habit;
+  if(!accountMode||!id||!target.isConnected||habitUndo?.id!==id||habitUndo.day!==localDay())return;
+  view.querySelector('.sense-undo')?.remove();
+  const undo=document.createElement('button');
+  undo.type='button';undo.className='sense-undo';undo.dataset.action='undoHabit';
+  undo.textContent=voiceAddressText('撤销','Undo ')+systemText(habitWidgets[id].label);
+  undo.style.left=target.offsetLeft+target.offsetWidth/2+'px';
+  if(target.getBoundingClientRect().top<view.getBoundingClientRect().top+46){
+    undo.style.bottom='auto';undo.style.top=target.offsetHeight+'px';
+  }
+  undo.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){undo.remove();target.focus({preventScroll:true});}
+  });
+  target.after(undo);
+  undo.focus({preventScroll:true});
+}
+function undoHabit(){
+  const last=habitUndo;
+  habitUndo=undefined;
+  if(!last||last.day!==localDay())return;
+  const {day,id,before,queue,previous}=last;
+  const checkins=habitRecord(day),key=habitModelFields[id];
+  if(checkins[id]!==((before??0)+1))return;
+  // Account storage merges fields, so omission would keep the first check-in on reload.
+  checkins[id]=before??0;
+  if(queue?.updates[day]?.[key]===((before??0)+1)){
+    const pending=queue.updates[day];
+    if(previous==null)delete pending[key];else pending[key]=previous;
+    if(!Object.keys(pending).length)delete queue.updates[day];
+    queue.updatedAt=Date.now();
+  }
+  save();
 }
 function recordHabit(id,value){
   const day=localDay(), previous=habitRecord(day);
   if(!habitIds.includes(id)||!Number.isSafeInteger(value)||value<0||value>999999||previous[id]===value)return false;
   (state.habitCheckins??={})[day]={...previous,[id]:value};
   const char=desktopChar();
+  if(accountMode&&id!=='habit-steps')habitUndo={id,day,before:previous[id]};
   if(char){
     const queue=(state.habitWakeups??={})[char.id]??={updates:{}};
+    if(accountMode&&habitUndo?.id===id){
+      habitUndo.queue=queue;
+      habitUndo.previous=queue.updates[day]?.[habitModelFields[id]];
+    }
     queue.updates[day]={...queue.updates[day],[habitModelFields[id]]:value};
     queue.updatedAt=Date.now();
   }
@@ -3416,16 +3524,21 @@ async function flushHabitWakeup(now=Date.now()){
   const char=desktopChar(),queue=char&&state.habitWakeups?.[char.id];
   if(!queue||now-queue.updatedAt<interval)return;
   if(accountMode&&(!char.permissions?.[0]||now-queue.updatedAt-interval>86400000))return;
-  const batch=Object.entries(queue.updates).slice(0,14);
+  const updates=Object.entries(queue.updates);
+  const batch=(accountMode?updates.map(([day,{steps,...details}])=>[day,details])
+    .filter(([,details])=>Object.keys(details).length):updates).slice(0,14);
   if(!batch.length)return;
   const signature=JSON.stringify([queue.updatedAt,batch]);
+  const stillAllowed=()=>state.settings.toggle0&&state.roles.includes(char)&&state.habitWakeups?.[char.id]===queue&&
+    (!accountMode||char.permissions?.[0]===true&&batch.every(([day,data])=>
+      Object.entries(data).every(([key,value])=>queue.updates[day]?.[key]===value)));
   if(queue.attempted===signature)return;
   habitWakeJob=true;
   const previousAttempt=queue.attempted;
   queue.attempted=signature;
   try{
     if(!await save()){queue.attempted=previousAttempt;return;}
-    if(!state.settings.toggle0||!state.roles.includes(char)||state.habitWakeups?.[char.id]!==queue){
+    if(!stillAllowed()){
       queue.attempted=previousAttempt;
       await save();
       return;
@@ -3436,7 +3549,7 @@ async function flushHabitWakeup(now=Date.now()){
         relation:char.relation,prompt:char.prompt,...userPersona()}),
       app:{today:localDay(new Date(now)),habitCheckins:JSON.stringify(batch.map(([date,details])=>({date,...details}))),...textResponseLanguage()}
     },AbortSignal.timeout(35000))).trim();
-    if(!text||!state.settings.toggle0||!state.roles.includes(char)||state.habitWakeups?.[char.id]!==queue)return;
+    if(!text||!stillAllowed())return;
     const reply={id:uuid(),role:char.id,author:'char',kind:'habitCheckin',text,createdAt:Date.now()};
     const remaining={...queue.updates};
     for(const [day,values] of batch){
@@ -3477,6 +3590,7 @@ function openHabitSteps(){
   dialog.showModal();
 }
 function importHabitSteps(){
+  if(accountMode)return false;
   const values=new URLSearchParams(location.hash.slice(1));
   const count=values.get('snow-phone-steps')??values.get('nellie-steps');
   if(count===null)return false;
@@ -3548,7 +3662,8 @@ function home(){
   const clock=desktopPage===0?'<div class="clock"><strong id="clock"></strong><span id="today" class="pill"></span></div>':'';
   return clock+widgets+'<section class="desktop-application-space" style="--desktop-rows:'+desktopRows+'" tabindex="0" aria-label="滑动切换桌面页"><div class="apps" aria-label="桌面应用">'+visible.map((label,index)=>{
     if(habitIds.includes(label))return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+habitButton(label)+'</div>';
-    const app=label?button(desktopGraphic(label)+'<span class="desktop-app-label">'+esc(label)+'</span>',label,'app').replace('data-go=','data-desktop-app="'+esc(label)+'" data-go='):'';
+    const target=label==='感知'?'sense':label;
+    const app=label?button(desktopGraphic(label)+'<span class="desktop-app-label">'+esc(label)+'</span>',target,'app').replace('data-go=','data-desktop-app="'+esc(label)+'" data-go='):'';
     const editLabel=systemLocale()==='en'?'Edit '+systemText(label)+' icon':'编辑 '+label+' 图标';
     const edit=label?'<button type="button" class="desktop-icon-edit" data-icon-edit="'+esc(label)+'" aria-label="'+esc(editLabel)+'" hidden>'+uiIcon('pencil')+'</button>':'';
     return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+app+edit+'</div>';
@@ -6241,7 +6356,7 @@ async function replyToPrivateMessage(message, replaced){
     }
     const activity=capabilities.chatContext?readCharacterActivity(activeChar,now):undefined;
     if(activity&&activity.length<=512)input.app.characterActivity=activity;
-    // Only send time data while the per-role time switch is on; the server never infers it.
+    // Only send the browser sample when time awareness is enabled.
     const time=state.settings.behavior2===true?sampleLocalTime(now):undefined;
     const body={turnId,attemptId,input,context:{history:parameters.history,maxReplies:parameters.maxReplies,weather,time}};
     if(memoryPreview.live&&message.id){
@@ -7603,6 +7718,7 @@ function getWeatherDevicePosition(isAllowed,{timeout=5000,maximumAge=0}={}){
   return weatherPositionRequest;
 }
 async function prepareCharacterWeather(id,signal){
+  if(accountMode)return;
   if(!characterWeatherPreference(id))return;
   try{
     const status=await loadWeatherLocation();
@@ -7683,29 +7799,253 @@ async function locateForWeather(button){
     }
   }finally{button.disabled=false;}
 }
-function senseSetting(){
-  if(!document.querySelector('meta[name="snow-account"]'))return '';
+// Owner-only readings live in this page, never in the business archive or habit queue.
+let senseData,senseFailure=false,senseFetched=0,sensePending;
+function senseToday(at=Date.now()){
+  return new Date(at+8*3600000).toISOString().slice(0,10);
+}
+function senseRows(group){
+  const now=Date.now(),midnight=senseToday(now);
+  return (senseData?.records?.[group]||[]).filter(row=>{
+    const at=Date.parse(row.measuredAt);
+    return at>now-86400000&&(group!=='activity'||senseToday(at)===midnight);
+  });
+}
+function senseSteps(){
+  return senseRows('activity').find(row=>row.source==='xiaomi'&&row.data.steps!=null)?.data.steps;
+}
+function senseTime(at){
+  if(!at)return '—';
+  const date=new Date(at);
+  return (localDay(date)===localDay()?'':voiceAddressText('昨天 ','Yesterday '))+
+    date.toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
+}
+function senseIcon(path,size=22){
+  return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24">'+path+'</svg>';
+}
+function senseHeader(settings=false){
+  const tr=voiceAddressText,label=tr('功能设置','Settings');
+  return '<div class="sense-head"><button data-action="back" aria-label="'+tr('返回','Back')+'">'+
+    senseIcon('<path d="M15 5 8 12l7 7"/>')+'</button><b>'+(settings?label:tr('感知','Sense'))+'</b>'+
+    (settings?'':'<button data-go="senseSettings" aria-label="'+label+'">'+
+      senseIcon('<path d="m10 2-.7 2.5-2.1 1.2L4.7 5l-2.1 3.6L4.5 11v2l-1.9 2.4L4.7 19l2.5-.7 2.1 1.2L10 22h4l.7-2.5 2.1-1.2 2.5.7 2.1-3.6-1.9-2.4v-2l1.9-2.4L19.3 5l-2.5.7-2.1-1.2L14 2Z"/><circle cx="12" cy="12" r="3.6"/>')+'</button>')+'</div>';
+}
+function senseHabit(id){
+  const tr=voiceAddressText,widget=habitWidgets[id],steps=id==='habit-steps';
+  const value=steps?senseSteps():habitRecord()[id]??0,amount=value?.toLocaleString('en-US')??'—';
+  const unit=tr(widget.unit,steps?'steps':id==='habit-water'?'cups':'meals');
+  const label=systemText(widget.label),complete=id==='habit-meals'&&value>=widget.goal;
+  const progress=Math.min(100,(value??0)*100/widget.goal);
+  const caption=value==null?tr('等待同步','Waiting for sync'):label+(steps?'':complete?' ✓':' ＋');
+  const tag=steps?'div':'button';
+  return '<'+tag+' data-habit="'+id+'" '+(steps?'data-sense-steps':complete?'aria-disabled="true"':'')+
+    ' aria-label="'+label+' · '+(value==null?caption:amount+' '+unit)+'">'+
+    '<svg aria-hidden="true" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" opacity=".18"/>'+
+    (progress?'<circle cx="50" cy="50" r="46" transform="rotate(-90 50 50)" pathLength="100" stroke-dasharray="'+progress+' 100"/>':'')+
+    '<path transform="translate(40 17) scale(.21)" d="'+widget.icon+'"/>'+
+    '<text x="50" y="62" font-size="'+(amount.length>5?17:21)+'" font-weight="600" text-anchor="middle">'+amount+'</text>'+
+    '<text x="50" y="78" font-size="10" opacity=".8" text-anchor="middle">/ '+widget.goal.toLocaleString('en-US')+' '+unit+'</text></svg>'+
+    '<span>'+caption+'</span></'+tag+'>';
+}
+function senseLine(title,detail=''){
+  return '<div class="sense-line"><b>'+title+'</b><small>'+detail+'</small></div>';
+}
+function senseValue(number,unit=''){
+  return '<span><strong>'+(number??'—')+'</strong> '+(number==null?'':unit)+'</span>';
+}
+function senseHeart(rows){
+  const tr=voiceAddressText,values=rows.filter(r=>r.data.heartRate!=null),latest=values[0];
+  const rates=values.map(r=>r.data.heartRate),lo=Math.min(...rates),hi=Math.max(...rates);
+  const first=Date.parse(values.at(-1)?.measuredAt),span=Date.parse(latest?.measuredAt)-first;
+  let chart='';
+  if(span>0&&rates.length>=3){
+    const points=values.map((r,i)=>[4+166*(Date.parse(r.measuredAt)-first)/span,28-40*(rates[i]-(lo+hi)/2)/Math.max(hi-lo,10)]);
+    chart='<svg width="52%" viewBox="0 0 176 56" aria-hidden="true"><polyline stroke-width="2.5" points="'+points.join(' ')+'"/>'+
+      '<circle cx="170" cy="'+points[0][1]+'" r="3.5" fill="currentColor"/></svg>';
+  }
+  const source=latest?.source==='ble'?tr('蓝牙','Bluetooth'):latest?.source==='xiaomi'?tr('小米运动健康','Mi Fitness'):tr('手机','Phone');
+  return '<div class="sense-box">'+senseLine('<span class="sense-heart">♥</span>'+tr('心率','Heart rate'),latest?source+' · '+senseTime(latest.measuredAt):'—')+
+    '<div class="sense-value">'+senseValue(rates[0],'bpm')+chart+'</div>'+
+    (rates.length>1?'<div class="sense-line sense-rule"><small>'+tr('近 24 小时','Last 24 hours')+'</small><small>'+lo+' – '+hi+' bpm</small></div>':'')+'</div>';
+}
+function senseDuration(minutes){
+  if(minutes==null)return '—';
+  const tr=voiceAddressText,n=Math.round(minutes);
+  return (n>=60?Math.floor(n/60)+' '+tr('小时','h')+' ':'')+n%60+' '+tr('分钟','min');
+}
+function senseRest(rows,body){
+  const tr=voiceAddressText,sleep=rows.find(r=>r.data.sleepMinutes!=null)?.data;
+  const nap=rows.find(r=>r.data.napMinutes!=null),hrv=body.find(r=>r.data.hrv!=null);
+  const interval=[sleep?.sleepStart,sleep?.sleepEnd].every(Boolean)?[sleep.sleepStart,sleep.sleepEnd].map(v=>
+    new Date(v).toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false})).join(' – '):'';
+  const score=rows.find(r=>r.data.sleepScore!=null)?.data.sleepScore;
+  const minutes=sleep?.sleepMinutes==null?null:Math.round(sleep.sleepMinutes);
+  return '<div class="sense-box ink sense-night"><svg viewBox="0 0 160 150" preserveAspectRatio="none" aria-hidden="true">'+
+    '<path fill="white" d="M108 25a22 22 0 1 0 23 31 26 26 0 0 1-23-31"/><path fill="#494949" d="M0 150Q32 105 62 96T160 63V150"/>'+
+    '<path fill="#303030" d="M0 150Q60 68 105 96T160 90V150"/><path fill="#222" d="M0 150Q110 120 160 83V150"/>'+
+    '<path fill="#ccc" d="M35 24h2v2h-2zM61 69h2v2h-2zM80 12h2v2h-2zM133 8h2v2h-2zM18 94h2v2h-2z"/></svg>'+
+    '<b>'+tr('最近睡眠','Latest sleep')+'</b><div class="sense-value">'+
+    (minutes==null?'—':senseValue(Math.floor(minutes/60),tr('小时','h'))+' '+senseValue(minutes%60,tr('分钟','min')))+'</div>'+
+    '<small>'+[interval,score==null?'':tr('评分 ','Score ')+score].filter(Boolean).join(' · ')+'</small></div>'+
+    '<div class="sense-box">'+senseLine(tr('夜间平均 HRV','Nightly HRV'),hrv?hrv.data.hrv+' ms':'—')+
+    '<div class="sense-rule">'+senseLine(tr('午睡','Nap'),senseDuration(nap?.data.napMinutes))+'</div></div>';
+}
+function senseActivity(rows){
+  const tr=voiceAddressText,steps=rows.filter(r=>r.source==='xiaomi'&&r.data.steps!=null);
+  const metric=key=>rows.find(r=>r.data[key]!=null)?.data[key];
+  const distance=metric('distanceMeters'),workout=rows.find(r=>r.data.workout||r.data.workoutMinutes!=null);
+  // Cumulative reports are not an hourly breakdown. Show only observed totals.
+  const hours=new Map();
+  for(const row of steps){
+    const hour=(new Date(row.measuredAt).getUTCHours()+8)%24;
+    if(!hours.has(hour))hours.set(hour,row.data.steps);
+  }
+  const peak=Math.max(1,...hours.values());
+  const chart=hours.size>=2?'<div class="sense-bars" aria-hidden="true">'+Array.from({length:24},(_,hour)=>
+    '<i style="height:'+((hours.get(hour)||0)/peak*100)+'%"></i>').join('')+
+    '</div><div class="sense-line"><small>00</small><small>06</small><small>12</small><small>18</small><small>24</small></div>'+
+    '<small>'+tr('各时段累计步数 · 北京时间','Cumulative steps · UTC+8')+'</small>':'';
+  const cell=(value,label)=>'<div><b>'+(value??'—')+'</b><small>'+label+'</small></div>';
+  return '<div class="sense-box">'+senseLine(tr('今日活动','Today’s activity'),steps.length?tr('小米运动健康','Mi Fitness')+' · '+senseTime(steps[0].measuredAt):tr('等待同步','Waiting for sync'))+
+    '<div class="sense-value">'+senseValue(steps[0]?.data.steps.toLocaleString('en-US'),tr('步','steps'))+'</div>'+chart+
+    '<div class="sense-metrics sense-rule">'+cell(distance==null?null:(distance/1000).toFixed(2),tr('距离 km','Distance km'))+
+    cell(metric('calories'),tr('消耗 kcal','Energy kcal'))+cell(metric('workoutMinutes'),tr('锻炼 min','Workout min'))+'</div></div>'+
+    (workout?'<div class="sense-box">'+senseLine(esc(workout.data.workout||tr('最近锻炼','Workout')),senseTime(workout.measuredAt)+' · '+senseDuration(workout.data.workoutMinutes))+'</div>':'');
+}
+function senseConditions(place,weather){
+  const tr=voiceAddressText,w=weather?.data,p=place?.data;
+  const names={'Clear sky':'晴','Mainly clear':'晴间多云','Partly cloudy':'多云',Overcast:'阴',Fog:'雾','Depositing rime fog':'雾凇',
+    'Light drizzle':'毛毛雨','Moderate drizzle':'细雨','Dense drizzle':'浓毛毛雨','Light freezing drizzle':'冻毛雨','Dense freezing drizzle':'冻毛雨',
+    'Light rain':'小雨','Moderate rain':'中雨','Heavy rain':'大雨','Light freezing rain':'冻雨','Heavy freezing rain':'强冻雨',
+    'Light snow':'小雪','Moderate snow':'中雪','Heavy snow':'大雪','Snow grains':'米雪','Light rain showers':'阵雨',
+    'Moderate rain showers':'阵雨','Violent rain showers':'强阵雨','Light snow showers':'阵雪','Heavy snow showers':'强阵雪',
+    Thunderstorm:'雷雨','Thunderstorm with light hail':'雷雨伴冰雹','Thunderstorm with heavy hail':'强雷雨伴冰雹',Unknown:'天气未知'};
+  const text=w?esc(tr(Object.hasOwn(names,w.condition)?names[w.condition]:w.condition,w.condition)):tr('等待同步','Waiting for sync');
+  const details=[esc(p?.place),p?.home==null?'':p.home?tr('在家','Home'):tr('外出','Away'),p?.moving?tr('移动中','Moving'):''].filter(Boolean);
+  const rain=w?.precipitationProbabilityPercent;
+  const art=!w||w.condition==='Unknown'?'':'<svg width="72" viewBox="0 0 90 74" aria-hidden="true" style="stroke:none">'+
+    (/clear/i.test(w.condition)?'<circle cx="49" cy="34" r="21" fill="white"/>':'<circle cx="61" cy="25" r="18" fill="#888"/><path fill="white" d="M20 53a13 13 0 0 1 0-26 20 20 0 0 1 39-2 14 14 0 1 1 5 28Z"/>')+
+    (/rain|drizzle|storm/i.test(w.condition)?'<path stroke="white" stroke-width="3" d="m26 60-3 6m21-6-3 6m21-6-3 6"/>':'')+'</svg>';
+  return '<div class="sense-box ink">'+senseLine(tr('地点与天气','Location & weather'),senseTime(weather?.measuredAt))+
+    '<div class="sense-value">'+senseValue(w?.temperatureC==null?null:Math.round(w.temperatureC)+'°')+'<span>'+text+'</span>'+art+'</div>'+
+    (rain==null?'':'<small>'+tr('降水概率 ','Precipitation ')+rain+'%</small>')+
+    '<div class="sense-line sense-rule"><span data-keep-language>'+ (details.join(' · ')||tr('暂无位置','Location unavailable'))+'</span>'+
+    '<small>'+senseTime(place?.measuredAt)+'</small></div></div>';
+}
+function senseDashboard(){
   const tr=voiceAddressText;
-  return '<section class="grouped-card" data-sense-panel><strong>'+tr('现实感知','Real-world context')+'</strong>'+
-    '<p>'+tr('在安卓助手中输入配对码，再到角色资料 → 角色权限，为需要的角色开启「现实感知」。',
-      'Enter the code in the Android companion, then enable real-world context in each character’s permissions.')+'</p>'+
-    '<small>'+tr('身体、睡眠、运动、详细位置和天气摘要最多保留 24 小时。角色使用的内容会发送给所选模型。位置解析可能向高德发送坐标，天气由 Open-Meteo 提供。关闭授权会保留已有聊天和记忆。',
-      'Body, sleep, activity, precise location and weather summaries expire within 24 hours. Observations used by a character go to your model. Coordinates may go to Amap and weather comes from Open-Meteo. Disabling access keeps existing chats and memories.')+'</small>'+
-    '<div class="row"><button type="button" class="soft" data-action="sensePair">'+tr('生成配对码','Get code')+'</button>'+
-    '<button type="button" class="soft" data-action="senseStatus">'+tr('检查连接','Check connection')+'</button>'+
-    '<button type="button" class="soft" data-action="senseUnpair">'+tr('解除配对','Disconnect')+'</button></div>'+
-    '<p role="status" data-sense-feedback></p></section>';
+  habitDisplayDay=localDay();
+  const date=new Date().toLocaleDateString(systemLocale(),{month:'long',day:'numeric',weekday:'long'});
+  const body=senseRows('body');
+  const mini=(key,label,unit)=>{
+    const row=body.find(r=>r.data[key]!=null);
+    return '<div class="sense-box">'+senseLine(label,senseTime(row?.measuredAt))+
+      '<div class="sense-value">'+senseValue(row?.data[key],unit)+'</div></div>';
+  };
+  const status=senseFailure?tr('读取失败，点击重试','Read failed. Retry'):!senseData?tr('正在读取…','Loading…'):
+    !senseData.paired?tr('尚未配对，请在右上角设置中连接设备','Pair your device in Settings above'):'';
+  return '<section class="sense-ui" data-sense-dashboard>'+senseHeader()+
+    '<div class="sense-box ink">'+senseLine(tr('今日习惯','Today’s habits'),date)+
+    '<div class="sense-rings">'+habitIds.map(senseHabit).join('')+'</div></div>'+
+    (status?'<div class="sense-box sense-empty">'+(senseFailure?'<button data-action="senseRetry">'+status+'</button>':status)+'</div>':
+      senseHeart(body)+'<div class="sense-pair">'+mini('spo2',tr('血氧','SpO₂'),'%')+mini('stress',tr('压力','Stress'),tr('分',''))+'</div>'+
+      senseRest(senseRows('sleep'),body)+senseActivity(senseRows('activity'))+
+      senseConditions(senseRows('location')[0],senseRows('weather')[0]))+'</section>';
+}
+function senseSetting(){
+  const tr=voiceAddressText;
+  return '<section class="sense-ui" data-sense-panel>'+senseHeader(true)+
+    '<div class="sense-box ink sense-device-row"><div class="sense-line">'+
+    '<div data-sense-state></div><svg class="sense-device-art" viewBox="0 0 110 110" aria-hidden="true">'+
+    '<circle cx="55" cy="55" r="52" opacity=".14"/><circle cx="55" cy="55" r="42" opacity=".27"/><circle cx="55" cy="55" r="32" opacity=".48"/>'+
+    '<rect x="36" y="19" width="38" height="72" rx="8" fill="#121212" stroke-width="2.5"/>'+
+    '<path d="M50 25h10M50 85h10M42 56h7l4-10 5 18 4-10h6" stroke-width="2.2"/>'+
+    '<g class="sense-tick"><circle cx="74" cy="79" r="12" fill="white" stroke="#121212" stroke-width="3"/>'+
+    '<path d="m69.5 79 3.2 3.2 6-6.4" stroke="#121212" stroke-width="2.3"/></g></svg></div>'+
+    '<button data-action="senseStatus">'+senseIcon('<path d="M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6"/>',18)+tr('检查连接','Check connection')+'</button>'+
+    '<output data-sense-feedback role="status"></output></div><div class="sense-box sense-actions">'+
+    '<button data-action="sensePair">'+senseIcon('<path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm7 0v4m-7 3h4m3 0h.1"/>',18)+tr('生成配对码','Get pairing code')+'</button>'+
+    '<button data-action="senseUnpair" hidden>'+senseIcon('<path d="m15 4 2-2m2 6 3-2M9 20l-2 2m-2-6-3 2M9 9l-3 3a4.3 4.3 0 0 0 6 6l3-3M15 15l3-3a4.3 4.3 0 0 0-6-6L9 9M3 3l18 18"/>',18)+tr('解除配对','Disconnect')+'</button>'+
+    '<button data-action="senseClearLegacy" hidden>'+tr('清除旧天气定位和城市','Clear previous weather location and city')+'</button></div>'+
+    '<div class="sense-box sense-role-note"><b>'+senseIcon('<path d="M12 2 3.8 5.5V12c0 4.4 3.7 8.2 8.2 10 4.5-1.8 8.2-5.6 8.2-10V5.5L12 2Z"/><path d="m8.5 12 2.3 2.3 4.7-5"/>',18)+
+    tr('角色权限','Character permissions')+'</b><p>'+tr('在「角色资料 → 角色权限」中，为每个角色单独开启「现实感知」。','Turn on Reality sense for each character under Profile → Character permissions.')+'</p></div></section>';
+}
+function showSenseState(result){
+  const box=view.querySelector('[data-sense-state]'),tr=voiceAddressText;
+  if(!box)return;
+  const title=!result?(senseFailure?tr('连接失败','Unavailable'):tr('正在连接','Connecting')):
+    result.paired?tr('已配对','Paired'):tr('尚未配对','Not paired');
+  const detail=!result?'':!result.paired?tr('生成配对码连接设备','Generate a code to pair your device'):
+    result.latest?tr('最近记录　','Last reading ')+senseTime(result.latest):tr('暂无记录','No readings');
+  box.closest('.sense-device-row').classList.toggle('paired',Boolean(result?.paired));
+  box.innerHTML='<strong>'+title+'</strong>'+(detail?'<small>'+detail+'</small>':'');
+  view.querySelector('[data-action="senseUnpair"]').hidden=!result?.paired;
+}
+function paintSense(){
+  if(page==='sense'){
+    const scroll=view.scrollTop;
+    view.innerHTML=senseDashboard();
+    view.scrollTop=scroll;
+  }else if(page==='home'){
+    const step=view.querySelector('[data-habit="habit-steps"]');
+    if(step&&!step.closest('.reordering'))step.outerHTML=habitButton('habit-steps');
+  }else if(page==='senseSettings')showSenseState(senseData);
+}
+function refreshSense(force=false){
+  if(document.hidden||!['home','sense','senseSettings'].includes(page))return;
+  if(!force&&(sensePending||Date.now()-senseFetched<30000))return;
+  sensePending?.abort();
+  const pending=sensePending=new AbortController();
+  coreModelRequest('/sense',{method:'POST',body:{action:'summary'},signal:AbortSignal.any([pending.signal,AbortSignal.timeout(12000)])})
+    .then(data=>{if(!pending.signal.aborted){senseData=data;senseFailure=false;}})
+    .catch(()=>{if(!pending.signal.aborted){senseData=undefined;senseFailure=true;}})
+    .finally(()=>{
+      if(pending.signal.aborted)return;
+      sensePending=undefined;senseFetched=Date.now();
+      paintSense();
+    });
+}
+function mountSense(){
+  if(page==='senseSettings'){
+    showSenseState(senseData);
+    const clear=view.querySelector('[data-action="senseClearLegacy"]');
+    const legacy=state.settings.weatherLocation?.city;
+    if(legacy)clear.hidden=false;
+    if(localStorage.getItem('snow-phone-location-device')||localStorage.getItem('nellie-location-device')){
+      locationRequest().then(data=>{if(clear.isConnected&&(data.device||data.city))clear.hidden=false;}).catch(()=>{});
+    }
+  }
+  refreshSense();
 }
 async function manageSense(button){
   const panel=button.closest('[data-sense-panel]');
   if(!panel||panel.dataset.busy)return;
   const action={sensePair:'pairing',senseUnpair:'unpair',senseStatus:'status'}[button.dataset.action];
   const tr=voiceAddressText,feedback=panel.querySelector('[data-sense-feedback]');
+  if(button.dataset.action==='senseClearLegacy'){
+    if(!confirm(tr('清除本浏览器旧天气功能保存的定位和城市？','Clear the previous weather location and city for this browser?')))return;
+    try{
+      await locationRequest('',{method:'DELETE'});
+      delete state.settings.weatherLocation;
+      if(await save())button.hidden=true;
+    }catch{feedback.textContent=tr('清除失败，请重试','Could not clear the location. Try again.');}
+    return;
+  }
+  if(!action)return;
   if(action==='unpair'&&!confirm(tr('解除配对并清除临时感知记录？既有聊天和长期记忆会保留。','Disconnect and clear temporary observations? Existing chats and memories will remain.')))return;
   panel.dataset.busy='true';
   feedback.textContent=tr('正在连接…','Connecting…');
   try{
     const result=await coreModelRequest('/sense',{method:'POST',body:{action},signal:AbortSignal.timeout(12000)});
+    if(action==='unpair'||action==='status'){
+      sensePending?.abort();sensePending=undefined;
+      if(!result.paired||action==='unpair'){
+        senseData={paired:false};senseFailure=false;
+        paintSense();
+      }
+      senseFetched=0;
+      if(action==='status'&&result.paired)refreshSense(true);
+    }
     if(!panel.isConnected)return;
     if(action==='pairing'){
       const code=document.createElement('strong');
@@ -7714,9 +8054,10 @@ async function manageSense(button){
       feedback.replaceChildren(code,tr(' · 5 分钟内仅限本人使用。新配对成功后旧设备失效。',' · For your use only. Expires in 5 minutes. Pairing replaces the previous device.'));
       setTimeout(()=>{if(code.isConnected)feedback.textContent=tr('配对码已过期。','Code expired.');code.textContent='';},300000);
     }else{
+      showSenseState(result);
       const labels={body:tr('身体','Body'),sleep:tr('睡眠','Sleep'),activity:tr('运动','Activity'),location:tr('位置','Location'),weather:tr('天气','Weather')};
       feedback.textContent=!result.paired?tr('尚未配对','Disconnected'):[
-        result.online?tr('已配对，可请求实时读数','Paired, accepting live requests'):tr('已配对，实时查询暂不可用','Paired, live readings unavailable'),
+        result.online?tr('已配对，可请求实时读数','Paired, accepting live requests'):tr('已配对，实时通道离线。小米定时同步无需重新配对。','Paired. Live requests are offline. No need to pair again for scheduled Xiaomi sync.'),
         result.latest?tr('最近记录 ','Last reading ')+new Date(result.latest).toLocaleString():tr('暂无记录','No observations'),
         result.ready.map(key=>labels[key]).join(' / ')].filter(Boolean).join(' · ');
     }
@@ -7735,7 +8076,7 @@ function behavior(kind){
   const descriptions=en?[
     'Let Char draw on saved memories while replying in private chat.',
     'Allow Char to form long-term memories and update what it has learned from conversations.',
-    'Let Char use the current date, time and message timestamps when replying.',
+    accountMode?'Let the character check your local date and time in private chat, proactive messages and observation decisions.':'Let Char use the current date, time and message timestamps when replying.',
     'Allow Char to proactively use features across all Snow Phone apps.',
     'Allow Char to use current weather information in conversation.',
     'Allow Char to change its own avatar.',
@@ -7744,7 +8085,7 @@ function behavior(kind){
   ]:[
     '允许 Char 在私聊回复时参考已保存的记忆。',
     '允许 Char 从对话中形成长期记忆，并更新已经记住的内容。',
-    '让 Char 在聊天时参考当前日期、时间和消息发送时间。',
+    accountMode?'允许角色在私聊、主动联系和感知判断时查询你的本地日期和时间。':'让 Char 在聊天时参考当前日期、时间和消息发送时间。',
     '允许 Char 主动使用 Snow Phone 各个 App 的功能。',
     '允许 Char 在聊天中参考当前天气。',
     '允许 Char 自行更换自己的头像。',
@@ -7752,10 +8093,10 @@ function behavior(kind){
     '允许 Char 偶尔给你的消息贴表情。关闭后会保留已有回应，你也仍可手动贴表情。'
   ];
   return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map(([key,label],i)=>
-    key==='behavior5'?weatherSetting():explainedToggle(label,key,descriptions[i])).join('')+
+    key==='behavior5'?(accountMode?'':weatherSetting()):explainedToggle(label,key,descriptions[i])).join('')+
     explainedToggle(en?'Proactive voice':'主动语音','charAutoVoice',en?'Let Char occasionally send audio in private chat.':'允许 Char 偶尔在私聊中使用角色音色发语音。')+
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
-    explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>'+senseSetting();
+    explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
 }
 let coreModelState,coreModelEditor=null,coreModelError='',coreModelLoading=false;
 const coreGenerationKeys=['temperature','topP','frequency','presence','tokens'];
@@ -9871,13 +10212,15 @@ function hideDesktopIconEdit(){
 }
 document.addEventListener('pointerdown',event=>{
   if(event.button!==0||layoutDrag)return;
+  if(!event.target.closest('.sense-undo'))view.querySelector('.sense-undo')?.remove();
   if(!event.target.closest('[data-icon-edit],.desktop-icon-editor'))hideDesktopIconEdit();
   const float=event.target.closest('.music-float');
   const app=event.target.closest('[data-desktop-app]');
-  const target=float||app;
+  const ring=event.target.closest('.sense-rings button[data-habit]');
+  const target=float||app||ring;
   if(!target)return;
   suppressLayoutClick=false;
-  const drag={target,float:Boolean(float),id:event.pointerId,x:event.clientX,y:event.clientY,active:false};
+  const drag={target,float:Boolean(float),ring:Boolean(ring),id:event.pointerId,x:event.clientX,y:event.clientY,active:false};
   layoutDrag=drag;
   if(float){
     const rect=target.getBoundingClientRect();
@@ -9888,6 +10231,7 @@ document.addEventListener('pointerdown',event=>{
   drag.timer=setTimeout(()=>{
     if(layoutDrag!==drag||!target.isConnected)return;
     drag.armed=true;target.setPointerCapture(drag.id);
+    if(drag.ring)return;
     target.closest('.apps').classList.add('reordering');
     const edit=target.closest('.desktop-slot').querySelector('[data-icon-edit]');
     if(edit)edit.hidden=false;
@@ -9899,7 +10243,7 @@ document.addEventListener('pointermove',event=>{
   const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
   if(!drag.active&&Math.hypot(dx,dy)>7){
     clearTimeout(drag.timer);
-    if(!drag.float&&!drag.armed){
+    if(drag.ring||!drag.float&&!drag.armed){
       drag.moved=true;
       return;
     }
@@ -9933,7 +10277,10 @@ function finishLayoutDrag(event){
   if(drag.armed)drag.target.closest('.apps')?.classList.remove('reordering');
   if(event.type==='pointercancel'&&drag.armed)hideDesktopIconEdit();
   if(drag.armed||drag.moved)suppressLayoutClick=true;
-  if(!drag.active)return;
+  if(!drag.active){
+    if(drag.armed&&!drag.moved&&event.type==='pointerup')showHabitUndo(drag.target);
+    return;
+  }
   suppressLayoutClick=true;
   drag.target.classList.remove('is-dragging','app-dragging');
   if(drag.float){
@@ -9964,7 +10311,7 @@ function finishLayoutDrag(event){
 document.addEventListener('pointerup',finishLayoutDrag);
 document.addEventListener('pointercancel',finishLayoutDrag);
 document.addEventListener('contextmenu',event=>{
-  const app=event.target.closest('[data-desktop-app]');
+  const app=event.target.closest('[data-desktop-app],.sense-rings button[data-habit]');
   if(app||event.target.closest('.music-float'))event.preventDefault();
 });
 view.addEventListener('keydown',event=>{
@@ -9975,9 +10322,10 @@ view.addEventListener('keydown',event=>{
     view.querySelector('.desktop-application-space')?.focus();
     return;
   }
-  const app=event.target.closest('[data-desktop-app]');
+  const app=event.target.closest('[data-desktop-app],.sense-rings button[data-habit]');
   if(!app||!(event.key==='F10'&&event.shiftKey))return;
   event.preventDefault();
+  if(app.dataset.habit)return showHabitUndo(app);
   editDesktopIcon(app.dataset.desktopApp);
 });
 
@@ -13726,6 +14074,7 @@ function render(){
   const previousDelivery=view.querySelector('.takeout-body');
   const deliveryScroll=previousDelivery?.dataset.deliveryPage===delivery.view?previousDelivery.scrollTop:0;
   const screens={
+    ...(accountMode?{sense:senseDashboard,senseSettings:senseSetting}:{}),
     home, messages:()=>heading('消息')+roleList('chat'),
     chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage, ownerBudget:ownerBudgetPage,
     contacts:()=>headingAction('通讯录','<button class="soft icon-key heading-end" data-menu="contactMenu" aria-label="添加角色" aria-controls="contactMenu" aria-expanded="false">＋</button>')+
@@ -13745,6 +14094,7 @@ function render(){
   const communication=communicationTabs.map(([,target])=>target);
   phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget'].includes(page));
   phone.classList.toggle('home-device',page==='home');
+  phone.classList.toggle('sense-device',page==='sense'||page==='senseSettings');
   phone.classList.toggle('chat-device',page==='chat');
   const {picture,background}=page==='chat'?chatBackdrop():{};
   phone.classList.toggle('chat-wallpaper',Boolean(background));
@@ -13769,6 +14119,7 @@ function render(){
   view.classList.toggle('forum-screen',forumActive());
   view.classList.toggle('book-reading',bookActive()&&Boolean(bookCurrent));
   view.innerHTML=screens[page]();
+  if(accountMode)mountSense();
   memoryPreview.mountNetwork();
   mountBookReader();
   const toysThread=view.querySelector('.toys-thread');
@@ -14232,11 +14583,13 @@ document.addEventListener('click',e=>{
   if(b?.dataset.coreModel){void coreModelAction(b);return;}
   if(!e.target.closest('.overflow-menu,#extras,[data-menu],[data-action="extras"]'))closeMenus();
   if(!b)return;
-  if(b.closest('[data-sense-panel]')){if(e.isTrusted)void manageSense(b);return;}
+  if(b.dataset.action==='undoHabit'){undoHabit();render();return;}
+  if(b.dataset.action==='senseRetry'){refreshSense(true);return;}
+  if(b.closest('[data-sense-panel]')&&b.dataset.action!=='back'){if(e.isTrusted)void manageSense(b);return;}
   if(b.dataset.action==='weatherLocate'){void locateForWeather(b);return;}
   if(b.dataset.action==='weatherClear'){void saveWeatherLocation();return;}
   if(b.dataset.action==='weatherRevoke'){void saveWeatherLocation(undefined,'/device');return;}
-  if(suppressLayoutClick&&(b.dataset.desktopApp||b.dataset.action==='restoreMusic')){
+  if(suppressLayoutClick&&(b.dataset.desktopApp||b.dataset.habit||b.dataset.action==='restoreMusic')){
     suppressLayoutClick=false;return;
   }
   if(b.dataset.forumShared){
@@ -14280,7 +14633,7 @@ document.addEventListener('click',e=>{
   }
   if(b.dataset.habit){
     const id=b.dataset.habit,value=habitRecord()[id]||0;
-    if(id==='habit-steps')openHabitSteps();
+    if(id==='habit-steps'){if(accountMode)go('sense');else openHabitSteps();}
     else if((id!=='habit-meals'||value<3)&&recordHabit(id,value+1))render();
     return;
   }
@@ -15707,7 +16060,6 @@ window.addEventListener('hashchange',()=>{if(importHabitSteps())render();});
 render();
 completeDeliveries();
 completeShopDeliveries();
-const accountMode=Boolean(document.querySelector('meta[name="snow-account"]'));
 let checkingContact=false;
 async function checkAccountContact(){
   if(!accountMode||checkingContact||!state.settings.toggle0||!navigator.onLine||document.hidden)return;
@@ -15720,12 +16072,14 @@ async function checkAccountContact(){
       if(visible.signal.aborted||document.hidden||!state.settings.toggle0)break;
       if(char.permissions?.[0]!==true)continue;
       const last=state.messages.findLast(m=>m.role===char.id&&!m.revoked&&m.text);
+      const hadSense=char.permissions?.[14]===true,hadTime=state.settings.behavior2===true;
       const allowed=()=>!visible.signal.aborted&&!document.hidden&&state.settings.toggle0&&char.permissions?.[0]===true&&
+        (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&state.messages.findLast(m=>m.role===char.id&&!m.revoked&&m.text)===last;
       const request=path=>coreModelRequest(path,{method:'POST',body:{role:char.id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone},
         signal:AbortSignal.any([visible.signal,AbortSignal.timeout(45000)])});
       try{
-        const event=char.permissions?.[14]===true?await request('/sense-contact'):undefined;
+        const event=hadSense?await request('/sense-contact'):undefined;
         if(!allowed())continue;
         if(event?.handled){
           if(!event.message||char.permissions?.[14]!==true)continue;
@@ -15743,6 +16097,9 @@ async function checkAccountContact(){
   }
 }
 if(accountMode){
+  setInterval(()=>refreshSense(),30000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshSense(true);});
+  window.addEventListener('online',()=>refreshSense(true));
   setTimeout(()=>void checkAccountContact(),5000);
   setInterval(()=>void checkAccountContact(),60000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkAccountContact()});

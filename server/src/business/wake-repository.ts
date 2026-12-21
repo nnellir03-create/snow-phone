@@ -14,7 +14,7 @@ export function settings(db:DatabaseSync){
   const row=db.prepare("SELECT payload,revision FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0").get();
   const s=JSON.parse(String(row?.payload??'{}'));
   return {enabled:s.toggle0===true,interval:Math.min(1440,Math.max(1,Number(s.interval)||60))*60000,
-    language:s.language,revision:row?.revision};
+    language:s.language,timeAware:s.behavior2===true,revision:row?.revision};
 }
 export function readControl(db:DatabaseSync,role:string):Control{
   const row=db.prepare('SELECT payload FROM wake_control WHERE role=?').get(role);

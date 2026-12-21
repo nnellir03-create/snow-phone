@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { Readable } = require('node:stream');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const netease = require('./netease.cjs');
+const provider = require('./netease.cjs');
 
 const run = promisify(execFile);
 const musicWorker=process.platform==='linux'&&process.env.SP_MUSIC_WORKER==='unix';
@@ -31,6 +31,7 @@ const mpvHome = path.join(__dirname, 'mpv');
 const mpvConfig = path.join(__dirname, 'mpv-config');
 const cliEnv = {...process.env, Path:mpvHome+path.delimiter+(process.env.Path||process.env.PATH||''), MPV_HOME:mpvConfig};
 for(const key of Object.keys(cliEnv))if(/^SNOW_AI_/i.test(key))delete cliEnv[key];
+function createHandler(netease,isolated=false){
 let localCommands=Promise.resolve();
 
 const allowedTracks=new Map();
@@ -310,6 +311,10 @@ async function handleLegacyRequest(req, res) {
   try{target=new URL(req.url,expectedOrigin);}
   catch{res.writeHead(400).end();return;}
   const route=target.pathname;
+  // The desktop CLI and its daemon have no account boundary.
+  if(isolated&&(control||route==='/api/music/song'||route==='/api/music/tracks'&&!/^\d{1,20}$/.test(target.searchParams.get('id')))){
+    res.writeHead(403).end();return;
+  }
   if(route==='/api/v1/ai'||route.startsWith('/api/v1/ai/')){
     const requestId=randomUUID();
     res.writeHead(410,{'Content-Type':'application/json; charset=utf-8','X-Request-ID':requestId});
@@ -448,7 +453,7 @@ async function handleLegacyRequest(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   try {
     let data;
-    if(route==='/api/music/playlists')data=await netease.playlists(coverUrl)??await playlists(issued);
+    if(route==='/api/music/playlists')data=await netease.playlists(coverUrl)??(isolated?{created:[],collected:[]}:await playlists(issued));
     else if(nativeTracks)data=await netease.playlistTracks(id,offset,coverUrl);
     else if(audioRequest){
       data=await publicSongAudio(id);
@@ -462,7 +467,25 @@ async function handleLegacyRequest(req, res) {
     res.writeHead(502).end(JSON.stringify({ error: message }));
   }
 }
-module.exports = {handleLegacyRequest};
+return handleLegacyRequest;
+}
+
+function accountMusic(root){
+  const handlers=new Map();
+  return id=>{
+    if(typeof id!=='string'||!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(id))throw Error('Invalid music account');
+    if(!handlers.has(id)){
+      const directory=path.join(root,id);
+      fs.mkdirSync(directory,{recursive:true,mode:0o700});
+      const stat=fs.lstatSync(directory);
+      if(!stat.isDirectory()||process.getuid&&(stat.uid!==process.getuid()||(stat.mode&0o777)!==0o700))throw Error('Unsafe account directory');
+      handlers.set(id,createHandler(provider.createClient(directory),true));
+    }
+    return handlers.get(id);
+  };
+}
+const handleLegacyRequest=createHandler(provider);
+module.exports = {handleLegacyRequest,accountMusic};
 if (require.main === module) {
 const server = http.createServer(handleLegacyRequest);
 server.on('error', error => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import Fastify from 'fastify';
 import {registerAccounts} from '../dist/core/accounts.js';
+import {SenseAccess} from '../dist/core/sense.js';
 import {SenseDevice} from '../dist/core/sense-device.js';
 import {SenseJournal,day} from '../dist/core/sense-store.js';
 
@@ -37,7 +38,7 @@ function fixture(t){
     const email=username+'@example.org',password=randomUUID();
     await account('code',{email,purpose:'register'});
     await account('register',{username,email,password,code:mail.get('register'+email)});
-    const login=async()=> (await account('login',{username,password})).headers['set-cookie'].split(';')[0];
+    const login=async current=> (await account('login',{username,password},current)).headers['set-cookie'].split(';')[0];
     const cookie=await login();
     const {id}= (await account('state',{},cookie)).json();
     const reset=async()=>{
@@ -81,6 +82,43 @@ test('sense pairing requires a current account session, an unused five-minute co
   assert.deepEqual(await manage(cookie,'status'),{paired:true,ready:[],online:false});
 });
 
+test('Closing the browser and signing back in keeps an existing Xiaomi pairing and rotates only the web session',async t=>{
+  const {hub,register,manage,account,companion,pair}=fixture(t);
+  const a=await register('reopen');
+  const token=await pair(a.cookie);
+  const device=hub.find(a.id);
+  // The companion continues to sync while the web page is closed.
+  t.mock.timers.tick(30*minute);
+  await companion('sync',{samples:[body(Date.now(),73)]},token);
+  const {code}=await manage(a.cookie,'pairing');
+  const next=await a.login(a.cookie);
+  await account('state',{},a.cookie,401);
+  await companion('pair',{code},null,401);
+  assert.equal((await manage(next,'status')).paired,true);
+  assert.equal(hub.find(a.id),device);
+  assert.equal((await manage(next,'summary')).records.body[0].data.heartRate,73);
+  const latest=await a.login(next);
+  t.mock.timers.tick(minute);
+  await companion('sync',{samples:[body(Date.now(),77)]},token);
+  assert.equal((await manage(latest,'summary')).records.body[0].data.heartRate,77);
+  await account('logout',{},latest);
+  await companion('sync',{samples:[]},token,401);
+});
+
+test('Reauthentication cannot inherit another account’s pairing or revive an expired binding',async t=>{
+  const {register,manage,companion,pair}=fixture(t);
+  const a=await register('first'),b=await register('second');
+  const first=await pair(a.cookie);
+  const switched=await b.login(a.cookie);
+  assert.deepEqual(await manage(switched,'status'),{paired:false});
+  await companion('sync',{samples:[]},first,401);
+  const second=await pair(switched);
+  t.mock.timers.tick(366*day);
+  const renewed=await b.login(switched);
+  assert.deepEqual(await manage(renewed,'status'),{paired:false});
+  await companion('sync',{samples:[]},second,401);
+});
+
 test('sense journals and device credentials are isolated across owners, replacements and revoked sessions',async t=>{
   const {hub,register,manage,account,companion,pair}=fixture(t);
   const a=await register('alice'),b=await register('bobby');
@@ -91,10 +129,13 @@ test('sense journals and device credentials are isolated across owners, replacem
   await companion('sync',{samples:[body(now,95)]},two);
   assert.equal(journal.read('body',24,false)[0].data.heartRate,73);
   assert.equal(hub.find(b.id).journal.read('body',24,false)[0].data.heartRate,95);
+  assert.equal((await manage(otherSession,'summary')).records.body[0].data.heartRate,73);
+  assert.equal((await manage(b.cookie,'summary')).records.body[0].data.heartRate,95);
   const next=await pair(a.cookie);
   await companion('sync',{samples:[]},one,401);
   assert.deepEqual(journal.read('body',24,false),[]);
   assert.deepEqual((await manage(otherSession,'status')).ready,[]);
+  assert.deepEqual((await manage(otherSession,'summary')).records.body,[]);
   const code=(await manage(a.cookie,'pairing')).code;
   await account('logout',{},a.cookie);
   await companion('pair',{code},null,401);
@@ -108,6 +149,69 @@ test('sense journals and device credentials are isolated across owners, replacem
   await companion('unpair',{},two);
   assert.deepEqual(await manage(b.cookie,'status'),{paired:false});
   await companion('sync',{samples:[]},two,401);
+});
+
+test('The dashboard reads only the signed-in owner’s existing observations without polling or consuming events',async t=>{
+  const {hub,register,account,pair,companion}=fixture(t);
+  const {id,cookie}=await register('dashboard');
+  const app=Fastify();
+  t.after(()=>app.close());
+  app.setErrorHandler((error,_,reply)=>reply.code(error.status??500).send({ok:false}));
+  const access=new SenseAccess(hub,id,{},active);
+  access.register(app,{authorize:req=>assert.equal(req.headers.origin,origin)});
+  const summary=async(headers={cookie},extra={},status=200)=>{
+    const response=await app.inject({method:'POST',url:'/api/v1/b2/sense',
+      headers:{origin,...headers},payload:{action:'summary',...extra}});
+    assert.equal(response.statusCode,status);
+    return response.json();
+  };
+  const empty={paired:false,online:false,ready:[],records:{body:[],sleep:[],activity:[],location:[],weather:[]}};
+  assert.deepEqual(await summary(),empty);
+  const token=await pair(cookie);
+  await summary({'x-sp-sense':token},{},403);
+  await summary({cookie},{owner:'other'},400);
+  const readings=Array.from({length:16},(_,i)=>body(now-i*minute,72+i));
+  await companion('sync',{samples:[...readings,{kind:'sleep',source:'xiaomi',at:now-3*minute,data:{napMinutes:25}}]},token);
+  const journal=hub.find(id).journal;
+  const result=await summary();
+  assert.equal(result.paired,true);
+  assert.equal(result.online,false);
+  assert.equal(result.latest,now);
+  assert.deepEqual(result.ready,['body','sleep']);
+  assert.deepEqual(result.records.body,readings.map(({at,source,data})=>({measuredAt:new Date(at).toISOString(),source,data})));
+  assert.deepEqual(result.records.sleep[0].data,{napMinutes:25});
+  assert.equal(journal.request,undefined);
+  assert.deepEqual(await journal.decide('example',async events=>events.map(e=>e.reason)),['nap_recorded']);
+  t.mock.timers.tick(day);
+  assert.deepEqual(await summary(),{...empty,paired:true});
+  await account('logout',{},cookie);
+  await summary({cookie},{},403);
+});
+
+test('Only current Beijing-day Xiaomi steps are visible, including zero and independent workout fields',async()=>{
+  let clock=Date.UTC(2026,0,5,15,59,59);
+  const journal=new SenseJournal(()=>clock);
+  const add=(source,at,data)=>journal.add({kind:'activity',source,at,data});
+  add('xiaomi',clock-minute,{steps:5});
+  add('xiaomi',clock,{steps:3500,calories:240});
+  assert.equal(journal.summary().records.activity[0].data.steps,3500);
+  clock+=1000;
+  assert.deepEqual(journal.summary().records.activity,[]);
+  assert.deepEqual(journal.read('activity',24,false).map(r=>r.data),[{calories:240}]);
+  assert.equal(await journal.decide('role',()=>assert.fail('Yesterday’s steps triggered a contact')),undefined);
+  add('xiaomi',clock-100,{steps:6200});
+  add('xiaomi',clock,{steps:0,distanceMeters:0});
+  clock+=minute;
+  add('phone',clock,{steps:734,workout:'Test',workoutMinutes:10});
+  clock+=minute;
+  add('phone',clock,{steps:4500});
+  assert.deepEqual(journal.summary().records.activity.map(r=>r.data),[
+    {workout:'Test',workoutMinutes:10},{steps:0,distanceMeters:0}
+  ]);
+  assert.deepEqual(journal.read('activity',24,true).map(r=>r.data),[
+    {workout:'Test',workoutMinutes:10},{steps:0,distanceMeters:0},{calories:240}
+  ]);
+  assert.deepEqual(await journal.decide('role',async events=>events.map(e=>e.data)),[{workout:'Test',workoutMinutes:10}]);
 });
 
 test('sense sync validates the complete batch, limits retries and filters observations by measurement time',async t=>{
@@ -208,6 +312,10 @@ test('sense place and weather use bounded mock provider data and keep exact coor
   assert.deepEqual(response.weather,weather);
   assert.deepEqual(phone.journal.read('location',24,true)[0].data,{place,moving:false,accuracyMeters:8});
   assert.deepEqual(phone.journal.read('weather',24,true)[0].data,weather);
+  const snapshot=phone.journal.summary();
+  assert.deepEqual(snapshot.records.location[0].data,{place,moving:false,accuracyMeters:8});
+  assert.deepEqual(snapshot.records.weather[0].data,weather);
+  assert.doesNotMatch(JSON.stringify(snapshot),/latitude|longitude|10\.123456|20\.654321/);
   await phone.sync({fix,samples:[]},active);
   assert.equal(calls.length,3);
   assert.equal(phone.journal.read('weather',24,false).length,1);
@@ -315,6 +423,7 @@ test('An optional home label triggers departures and returns, never disclosing t
   const readings=phone.journal.read('location',24,false);
   assert.equal(readings[0].data.home,true);
   assert.equal(phone.journal.read('location',24,true).length,1);
+  assert.deepEqual(phone.journal.summary().records.location.map(row=>row.data),[{home:true,accuracyMeters:10}]);
   assert.doesNotMatch(JSON.stringify(readings),/住宅路|latitude|longitude/);
   assert.deepEqual(await phone.journal.decide('a',async e=>e.map(v=>v.reason)),['arrived_home','left_home']);
 });

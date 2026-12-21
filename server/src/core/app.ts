@@ -231,7 +231,7 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
       throw Error('Invalid music verification origin');
     if(music!==undefined){
       if(!proxy||!authority||music!=='unix')throw Error('Unsafe music mode');
-      registerMusic(app,access,proxy.origin,'/run/sp-music/music.sock');
+      registerMusic(app,access,proxy.origin,accountId?'/run/sp-music/accounts.sock':'/run/sp-music/music.sock',accountId);
     }
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs??(ownerRegister?55000:undefined),
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
@@ -311,7 +311,8 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
     registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense);
+    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
+      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

@@ -72,6 +72,38 @@ test('PRIVATE chat appearance and role weather choices persist without importing
   assert.deepEqual((await current()).value,{...after.value,background:'浅紫色',systemLanguage:'en'});
   assert.equal(calls(),0);
 });
+test('desktop choices only persist from bounded page writes and survive an older settings writer',async t=>{
+  const {request,calls}=await fixture(t);
+  const desktop={appOrder:['habit-steps',null,'感知','X 论坛'],desktopLayoutVersion:5,desktopPageCount:3,
+    cards:['board','recent','ourDays'],desktopCardHeights:{board:560,ourDays:0},
+    appIconStyles:{'感知':{shape:'circle',tone:'dark'}},fontColor:'#aBb123'};
+  await imported(request,{...seed,...desktop,settings:{...seed.settings,...desktop}});
+  const current=async()=>(await read(request)).apps.find(r=>r.id==='settings');
+  let row=await current();
+  const base={behavior7:true,momentsImages:false};
+  assert.deepEqual(row.value,base);
+  const write=async value=>{
+    const response=await save(request,{action:'edit',kind:'app',id:'settings',revision:row.revision,value});
+    assert.equal(response.statusCode,200,response.body);
+    row=await current();
+  };
+  await write({...base,...desktop});
+  assert.deepEqual(row.value,{...base,...desktop});
+  await write({...base,font:13});
+  assert.deepEqual(row.value,{...base,...desktop,font:13});
+  for(const invalid of [
+    {appOrder:['secret'],desktopPageCount:Number.MAX_SAFE_INTEGER,desktopLayoutVersion:8,
+      cards:['ourDays','board','board'],desktopCardHeights:{board:-1},fontColor:'url(example)',
+      appIconStyles:{'感知':{shape:'square',tone:'dark',token:'example'}}},
+    {appOrder:Array(4096).fill(null),desktopPageCount:1.5,cards:['ourDays','board','private'],
+      desktopCardHeights:{recent:10,board:561},appIconStyles:{'private':{shape:'circle',tone:'light'}}},
+    {appOrder:['通讯','通讯'],appIconStyles:{'通讯':{shape:'unsupported',tone:'light'}}}
+  ]){
+    await write({...base,font:13,...invalid});
+    assert.deepEqual(row.value,{...base,...desktop,font:13});
+  }
+  assert.equal(calls(),0);
+});
 test('PRIVATE chat appearance accepts only supported presets, locales and boolean choices for current roles',async t=>{
   const {request}=await fixture(t);
   await imported(request);

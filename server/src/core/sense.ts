@@ -10,7 +10,7 @@ import {query} from './sense-tool.ts';
 import type {SenseHub} from './sense-device.ts';
 import {decideSense} from './sense-decision.ts';
 
-const manage=z.strictObject({action:z.enum(['status','pairing','unpair'])});
+const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
 const decision=z.strictObject({role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true}catch{return false}
 })});

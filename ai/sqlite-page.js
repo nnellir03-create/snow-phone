@@ -5,6 +5,15 @@
   const conflict=()=>{throw new Error('business_revision_conflict',{cause:'conflict'});};
   const entries=object=>Object.entries(object||{});
   const indexed=object=>entries(object).map(([id,value])=>({id,value}));
+  const accountPage=()=>Boolean(globalThis.document?.querySelector?.('meta[name="snow-account"]'));
+  // The page keeps these at the top level. Persist them in the account's revisioned settings row.
+  const layoutKeys=['appOrder','desktopLayoutVersion','desktopPageCount','appIconStyles','cards'];
+  function pageSettings(data){
+    if(!accountPage())return data.settings;
+    const settings={...data.settings};
+    for(const key of layoutKeys)if(data[key]!==undefined)settings[key]=data[key];
+    return settings;
+  }
   function diff(before,after,apply){
     const old=keyed(before),next=keyed(after);
     if(old.size!==(before||[]).length||next.size!==(after||[]).length)conflict();
@@ -63,7 +72,18 @@
       data.shopping.addresses??={};
       data.shopping.recommendations??={};
     }
-    data.settings??={};
+    data.settings={...data.settings};
+    if(accountPage()){
+      for(const key of layoutKeys)if(Object.hasOwn(data.settings,key)){
+        data[key]=data.settings[key];
+        delete data.settings[key];
+      }
+      // Establish the visible defaults before taking the local edit baseline. Otherwise the
+      // legacy fallback cards in an untouched tab look like an edit to a newer layout.
+      data.cards??=['ourDays','recent','board'];
+      data.appIconStyles??={};
+      data.settings.desktopCardHeights??={};
+    }
     data.settings.dailyGenAttempts={};
     const messages=[],daily=new Map(),historyOnly=new Set();
     for(const role of profiles.roles){
@@ -135,7 +155,9 @@
     }
     const order=rows=>(rows||[]).map(row=>row.id);
     if(!same(order(before.notes),order(after.notes)))add('note-order',{ids:order(after.notes)});
-    for(const key of ['settings','note','inspectedPhones','inspectCards','inspectLikes','inspectSent','deliveryNames','generatedDeliveryShops']){
+    const settings=pageSettings(after);
+    if(settings!==undefined&&!same(pageSettings(before),settings))edit('app','settings',settings,appRows.apps);
+    for(const key of ['note','inspectedPhones','inspectCards','inspectLikes','inspectSent','deliveryNames','generatedDeliveryShops']){
       if(!same(before[key],after[key])&&after[key]!==undefined)edit('app',key,after[key],appRows.apps);
     }
     if(!same(before.musicImport,after.musicImport))edit('playlist','musicImport',{tracks:after.musicImport},appRows.playlists);
@@ -456,7 +478,7 @@
       removeOldLocationPassword(){},
       async commitRaw(raw,expected){
         requireVersion(expected);
-        const account=Boolean(globalThis.document?.querySelector?.('meta[name="snow-account"]'));
+        const account=accountPage();
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
         if(account&&!unconfirmed){
           const next=await head();

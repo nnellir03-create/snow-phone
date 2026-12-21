@@ -26,12 +26,22 @@ export type Fix=NonNullable<z.infer<typeof syncInput>['fix']>;
 export const groups=['body','sleep','activity','location','weather'] as const;
 export type Group=typeof groups[number];
 type Measure={kind:Group;source:string;at:number;data:Record<string,string|number|boolean>};
+type Observation={source:string;measuredAt:string;data:Measure['data']};
 type Entry=Measure&{id:string;reason?:string};
 type Request={id:string;kind:'location'|'heart'};
 type Waiter={request:Request;receivedAt?:number;done:()=>void;promise:Promise<void>};
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const wet=(v:unknown)=>/rain|drizzle|shower|thunderstorm/i.test(String(v));
 const shortSleep=(v:unknown)=>typeof v==='number'&&v>0&&v<360;
+// The mainland Xiaomi feed reports a cumulative total for a UTC+8 calendar day.
+const beijingMidnight=(now:number)=>now-(now+8*60*minute)%day;
+const currentSteps=(row:Measure,midnight:number)=>row.source==='xiaomi'&&row.at>=midnight;
+function visibleData(row:Measure,midnight:number){
+  if(row.kind!=='activity'||row.data.steps===undefined||currentSteps(row,midnight))return row.data;
+  const data={...row.data};
+  delete data.steps;
+  return data;
+}
 function change(row:Measure,previous:Entry[],live:boolean){
   const {kind,data:d,at}=row;
   const prior=previous[0];
@@ -57,7 +67,7 @@ function change(row:Measure,previous:Entry[],live:boolean){
   if(kind==='activity'){
     if(d.workoutMinutes)return 'workout_recorded';
     if(d.workout&&d.workout!==last?.workout)return 'workout_started';
-    if(d.steps&&previous.some(p=>at-p.at<=30*minute&&Number(d.steps)-Number(p.data.steps)>=2000)&&
+    if(d.steps&&row.source==='xiaomi'&&previous.some(p=>p.at>=beijingMidnight(at)&&at-p.at<=30*minute&&Number(d.steps)-Number(p.data.steps)>=2000)&&
       !previous.some(p=>p.reason==='walking_increased'&&at-p.at<30*minute))return 'walking_increased';
   }
   if(kind==='body'&&!live){
@@ -119,15 +129,31 @@ export class SenseJournal {
     this.prune();
     return {latest:this.rows[0]?.at,ready:groups.filter(g=>this.rows.some(p=>p.kind===g)),online:this.onlineUntil>this.now()};
   }
+  summary(){
+    const status=this.status();
+    const midnight=beijingMidnight(this.now());
+    const records:Record<Group,Observation[]>={body:[],sleep:[],activity:[],location:[],weather:[]};
+    // Keep the bounded journal's newest-first order. Do not reconstruct a place or
+    // forecast by filling in missing fields from an older observation.
+    for(const row of this.rows){
+      const {kind,source,at}=row;
+      if(kind==='activity'&&at<midnight)continue;
+      if((kind==='location'||kind==='weather')&&records[kind].length)continue;
+      const data=visibleData(row,midnight);
+      if(Object.keys(data).length)records[kind].push({source,measuredAt:new Date(at).toISOString(),data});
+    }
+    return {...status,records};
+  }
   read(group:Group,hours:number,latest:boolean,endingHoursAgo=0){
     this.prune();
-    const end=this.now()-endingHoursAgo*3600000;
+    const now=this.now(),midnight=beijingMidnight(now);
+    const end=now-endingHoursAgo*3600000;
     const rows=this.rows.filter(p=>p.kind===group&&p.at<=end&&p.at>end-hours*3600000);
     const fields=new Set<string>();
     const result=[];
     for(const row of rows){
       const {at,source}=row;
-      const data=Object.fromEntries(Object.entries(row.data).filter(([key])=>!latest||!fields.has(key)));
+      const data=Object.fromEntries(Object.entries(visibleData(row,midnight)).filter(([key])=>!latest||!fields.has(key)));
       if(!Object.keys(data).length)continue;
       Object.keys(data).forEach(k=>fields.add(k));
       result.push({measuredAt:new Date(at).toISOString(),ageMinutes:Math.max(0,Math.floor((this.now()-at)/minute)),source,data});
@@ -141,14 +167,18 @@ export class SenseJournal {
     this.prune();
     if(this.running.has(role))return;
     const key=(e:Entry)=>role+':'+e.id;
-    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&!this.handled.has(key(e)));
+    const midnight=beijingMidnight(this.now());
+    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&!this.handled.has(key(e))&&
+      (e.reason!=='walking_increased'||currentSteps(e,midnight)));
     if(!pending.length)return;
     this.running.add(role);
     try{
       // Consider only the newest instance of each change on returning to the foreground.
       const events=pending.filter((e,i)=>pending.findIndex(x=>x.reason===e.reason)===i).slice(0,8);
-      const valid=()=>events.every(e=>e.at>this.now()-day&&this.rows.includes(e));
-      const response=await run(events,valid);
+      const visible=events.map(e=>({...e,data:visibleData(e,midnight)}));
+      const valid=()=>events.every(e=>e.at>this.now()-day&&this.rows.includes(e))&&
+        (!visible.some(e=>e.data.steps!==undefined)||midnight===beijingMidnight(this.now()));
+      const response=await run(visible,valid);
       if(!valid())return;
       for(const e of pending)this.handled.set(key(e),e.at);
       return response;

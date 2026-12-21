@@ -118,6 +118,13 @@ export class SenseHub {
       owner TEXT PRIMARY KEY REFERENCES accounts(id), session TEXT NOT NULL REFERENCES devices(digest) ON DELETE CASCADE,
       token TEXT NOT NULL UNIQUE) STRICT`);
   }
+  // Rotate the paired browser session inside the login transaction. Unused
+  // pairing codes remain tied to the old session and cannot be redeemed.
+  renewSession(owner:string,prior:string,next:string,now:number){
+    this.db.prepare(`UPDATE sense_devices SET session=? WHERE owner=? AND session=?
+      AND EXISTS (SELECT 1 FROM devices WHERE digest=? AND owner=? AND expires>?)`)
+      .run(next,owner,prior,prior,owner,now);
+  }
   private token(owner:string){
     return this.db.prepare('SELECT token FROM sense_devices b JOIN devices d ON d.digest=b.session AND d.owner=b.owner WHERE b.owner=? AND d.expires>?').get(owner,Date.now())?.token as string|undefined;
   }
@@ -145,6 +152,7 @@ export class SenseHub {
       return {code,until};
     }
     const device=this.find(owner);
+    if(op==='summary')return {paired:!!device,...(device?.journal??new SenseJournal()).summary()};
     return {paired:!!device,...device?.journal.status()};
   }
   register(app:FastifyInstance,origin:string){

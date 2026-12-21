@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
+import {outreachTime} from './time-tool.ts';
 import {target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
@@ -30,24 +31,26 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     return events.every(event=>Number.isSafeInteger(event.at)&&event.at<=now&&now-event.at<86400000);
   };
   if(!recent())return {};
-  const localTime=new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'});
+  const now=Date.now();
+  const localTime=candidate.timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}):undefined;
   const observations=events.map(({kind,at,reason,data},index)=>({
-    event:index+1,kind,observedAt:localTime.format(at),reason,data
+    event:index+1,kind,observedAt:localTime?.format(at)??new Date(at).toISOString(),reason,data
   }));
   memory?.writer.initialize();
   const memoryAllowed=memory?.writer.active(role)===true&&memory.writer.permissions(role).auto;
-  const request=JSON.stringify({localTime:localTime.format(Date.now()),observations,memoryAllowed,...candidate.context});
+  const request=JSON.stringify({localTime:localTime?.format(now),observations,memoryAllowed,...candidate.context});
   if(Buffer.byteLength(request)>32000)return {};
   const snap=models.snapshot(),p=snap.parameters;
   const current=()=>!signal.aborted&&valid()&&recent()&&models.read().revision===snap.revision&&
-    repo.senseCandidate(role)?.key===candidate.key;
+    repo.senseCandidate(role)?.key===candidate.key&&(!candidate.timeAware||repo.timeAware());
   if(!current())return {};
+  const clock=candidate.timeAware?outreachTime(now,zone,current):undefined;
   const output=await callOutreach({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
     messages:[{role:'system',content:senseDecisionV1},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-    onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>current()&&(!req.beforeSend||req.beforeSend())})},reader).catch(error=>{
+    onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>current()&&(!req.beforeSend||req.beforeSend())})},reader,clock).catch(error=>{
       if(signal.aborted)return;
       throw error;
     });
