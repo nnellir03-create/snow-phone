@@ -198,7 +198,8 @@ async function query(args) {
 function coverUrl(input){
   try{
     const url=new URL(input);
-    if(!['http:','https:'].includes(url.protocol)||!/(^|\.)music\.126\.net$/i.test(url.hostname))return '';
+    if(!['http:','https:'].includes(url.protocol)||url.port||url.username||url.password||
+      !/(^|\.)music\.126\.net$/i.test(url.hostname))return '';
     url.protocol='https:';
     return url.href;
   }catch{return '';}
@@ -294,6 +295,19 @@ function playlists(issued) {
       }).finally(() => { if(issued===account)inflight = undefined; });
   }
   return inflight;
+}
+
+const catalog=new Map([
+  ['/api/music/hot',offset=>netease.playlistTracks('3778678',offset,coverUrl)],
+  ['/api/music/featured',offset=>netease.featured(offset,coverUrl)],
+  ['/api/music/artists',offset=>netease.artists(offset,coverUrl)],
+  ['/api/music/artist',(offset,id)=>netease.artistTracks(id,offset,coverUrl)],
+  ['/api/music/liked-tracks',offset=>netease.likedTracks(offset,coverUrl)]
+]);
+function loginCode(route,error){
+  if(error instanceof netease.ExpiredLoginError&&
+    ['/api/music/daily','/api/music/likes','/api/music/liked-tracks','/api/music/playlists'].includes(route))
+    return 'music_login_required';
 }
 
 async function handleLegacyRequest(req, res) {
@@ -437,7 +451,7 @@ async function handleLegacyRequest(req, res) {
         likesRequest?'暂时无法读取网易云红心状态。':
         likeRequest?'网易云未确认更新红心，请稍后重试。':
         '暂时无法获取网易云音源，请稍后重试。';
-      res.writeHead(502).end(JSON.stringify({error:message,retryable:!(error instanceof netease.LoginError)}));
+      res.writeHead(502).end(JSON.stringify({error:message,retryable:!(error instanceof netease.LoginError),code:loginCode(route,error)}));
     }
     return;
   }
@@ -445,6 +459,25 @@ async function handleLegacyRequest(req, res) {
   const validId=/^[0-9a-f]{32}$/i.test(id);
   const audioRequest=route==='/api/music/audio'&&/^\d{1,20}$/.test(id);
   const validOffset=Number.isSafeInteger(offset)&&offset>=0&&offset<=100000;
+  const browse=catalog.get(route);
+  if(browse){
+    res.setHeader('Content-Type','application/json; charset=utf-8');
+    const params=target.searchParams,artist=route==='/api/music/artist';
+    if(!validOffset||!/^\d{1,6}$/.test(params.get('offset')??'0')||
+       (artist&&!/^\d{1,20}$/.test(id))||params.size!==Number(params.has('offset'))+Number(artist)){
+      res.writeHead(400).end(JSON.stringify({error:'音乐列表参数无效。'}));
+      return;
+    }
+    try{
+      const page=await browse(offset,id);
+      current(issued);
+      res.end(JSON.stringify(page));
+    }catch(error){
+      const login=error instanceof netease.LoginError;
+      res.writeHead(502).end(JSON.stringify({error:login?error.message:'暂时无法读取网易云音乐列表，请重试。',retryable:!login,code:loginCode(route,error)}));
+    }
+    return;
+  }
   const nativeTracks=route==='/api/music/tracks'&&/^\d{1,20}$/.test(id)&&validOffset;
   if(route!=='/api/music/playlists'&&!audioRequest&&!nativeTracks&&!(validId&&(route==='/api/music/song'||(route==='/api/music/tracks'&&validOffset)))){
     res.writeHead(404).end();
@@ -464,7 +497,7 @@ async function handleLegacyRequest(req, res) {
     res.end(JSON.stringify(data));
   } catch (error) {
     const message=error instanceof netease.LoginError?error.message:'无法读取网易云歌单，请确认小手机已登录网易云后重试。';
-    res.writeHead(502).end(JSON.stringify({ error: message }));
+    res.writeHead(502).end(JSON.stringify({ error: message, code:loginCode(route,error) }));
   }
 }
 return handleLegacyRequest;

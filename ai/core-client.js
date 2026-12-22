@@ -29,9 +29,11 @@
       throw new Error('model_connection_failed');
     }
     if (!response.ok) {
+      if(base==='/api/v1/business'&&path==='/page'&&response.status===413)throw new Error('HTTP 413');
       const data = await response.json().catch(() => ({}));
       if (response.status === 401 || data.error?.code === 'csrf_invalid' || data.error==='csrf_invalid') csrf=undefined;
       const error=requestError(data.error, typeof data.error==='string'?data.error:'HTTP '+response.status, response.headers.get('X-Request-ID'));
+      error.status=response.status;
       if(data.detail)error.detail=data.detail;
       throw error;
     }
@@ -404,7 +406,7 @@ let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       businessGeneration=generation;
       await openSession(Error('session_required'));
     },
-    async pageTransaction(body,signal){
+    async pageTransaction(body,signal,{retry=false,checkOnly=false}={}){
       const options={base:'/api/v1/business',signal,autoConnect:false};
       if(!body)return (await request('/page',options)).json();
       const id=body.changes[0].body.operationId;
@@ -417,18 +419,41 @@ let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       if(old&&old!==marker)throw Error('business_operation_conflict');
       localStorage.setItem(key,marker);
       let result;
-      try{result=await (await request('/page',{...options,method:'PUT',body})).json();}
-      catch(error){
-        if(signal?.aborted)throw error;
-        if(!(error.message==='model_connection_failed'||error instanceof SyntaxError||error instanceof TypeError)){
-          if(!old&&localStorage.getItem(key)===marker)localStorage.removeItem(key);
+      const check=async()=>{
+        try{return await lookupReceipt(id,expected,signal);}
+        catch(error){
+          if(error.message!=='business_operation_conflict')error.unconfirmed=true;
           throw error;
         }
-        result=await lookupReceipt(id,expected,signal);
-        if(!result)throw error;
+      };
+      const disconnected=error=>error.message==='model_connection_failed'||error instanceof SyntaxError||
+        error instanceof TypeError||error.status>=500;
+      let receiptUnavailable=false;
+      if(retry||checkOnly){
+        try{result=await check();}
+        catch(error){
+          // An explicit retry may replay the exact envelope even if only the receipt endpoint is down.
+          if(checkOnly||!disconnected(error)||signal?.aborted)throw error;
+          receiptUnavailable=true;
+        }
       }
-      if(result.digest!==digest||result.sequence!==expected.sequence)throw Error('business_operation_conflict');
-      if(localStorage.getItem(key)===marker)localStorage.removeItem(key);
+      if(!result&&checkOnly)throw Object.assign(Error('business_commit_unconfirmed'),{unconfirmed:true});
+      try{result??=await (await request('/page',{...options,method:'PUT',body})).json();}
+      catch(error){
+        if(signal?.aborted)throw error;
+        if(!disconnected(error)){
+          if(receiptUnavailable){error.unconfirmed=true;throw error;}
+          error.rejected=true;
+          if((!old||retry)&&localStorage.getItem(key)===marker)localStorage.removeItem(key);
+          throw error;
+        }
+        result=await check();
+        if(!result){error.unconfirmed=true;throw error;}
+      }
+      if(result?.digest!==digest||result.sequence!==expected.sequence)
+        throw Object.assign(Error('business_operation_conflict'),{unconfirmed:true});
+      // A verified receipt still confirms the save if marker cleanup must wait until reload.
+      try{if(localStorage.getItem(key)===marker)localStorage.removeItem(key);}catch{}
       return result;
     },
     remainingAppsStore,

@@ -180,14 +180,19 @@ export class ProfileRepository {
     const messages=rows.map(r=>JSON.parse(String(r.payload))).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
     const last=messages[0];
     const history=messages.reverse().map(m=>({author:m.author,text:m.text}));
-    return {last,interval:prefs.interval,revision:p.revision,timeAware:prefs.timeAware,
+    return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
   }
   contactCandidate(role:string){
     const entry=this.outreach(role,false);
     if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
-    const {last,interval,context}=entry;
-    return {key:JSON.stringify([role,last.id,last.createdAt]),time:last.createdAt+interval,context,timeAware:entry.timeAware};
+    const {last,interval,context,revision,settingsRevision,timeAware}=entry;
+    const time=last.createdAt+interval;
+    // The idle window is claimed once. Revisions catch a revoke followed by a re-grant
+    // even when the current permissions and the model input look identical again.
+    const key=JSON.stringify([role,last.id,last.createdAt]);
+    const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context])).digest('hex');
+    return {key,time,context,timeAware,fingerprint};
   }
   senseTurnRole(turnId:string):string|undefined{
     if(!turnId)return;

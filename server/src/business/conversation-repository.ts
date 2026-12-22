@@ -287,6 +287,9 @@ export class ConversationRepository{
         delete previous.generatedVoice;
         delete previous.toysInvite;
         delete previous.listenInvite;
+        delete previous.musicShare;
+        delete previous.musicQuote;
+        delete previous.musicArtwork;
         delete previous.songComment;
         delete previous.gameInvite;
         const replacement:Profile={...previous,...payload,...(Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};

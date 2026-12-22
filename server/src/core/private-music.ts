@@ -7,7 +7,8 @@ import {dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
 const prefix='/api/v1/b2/music/';
-const reads=new Set(['playlists','tracks','song','audio','search','netease-audio','lyrics','comments','daily','likes','account/status']);
+const reads=new Set(['playlists','tracks','song','audio','search','netease-audio','lyrics','comments','daily','likes','account/status',
+  'hot','featured','artists','artist','liked-tracks']);
 const writes=new Set(['qr/new','qr/check','qr/verify','account/logout','like','local']);
 export function registerMusic(app:FastifyInstance,access:LocalAccess,origin:string,path:string,accountId?:string){
   if(Boolean(accountId)!==(process.env.SP_ACCOUNTS==='v1'))throw Error('Music account mode mismatch');
@@ -86,6 +87,11 @@ export function registerMusic(app:FastifyInstance,access:LocalAccess,origin:stri
       size+=chunk.length;
       if(size>4194304)return fail(502,'music_response');
       chunks.push(chunk);
+    }
+    if(status===502&&['daily','likes','liked-tracks','playlists'].includes(route)){
+      let code:unknown;
+      try{code=JSON.parse(Buffer.concat(chunks).toString('utf8'))?.code;}catch{/* Keep generic errors opaque. */}
+      if(code==='music_login_required')return fail(502,'music_login_required');
     }
     if(status!==200)return fail(status>=400&&status<=599?status:502,'music_unavailable');
     const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));

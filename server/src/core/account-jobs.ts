@@ -41,16 +41,20 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   const {role,zone}=ask.parse(input);
   const now=Date.now();
   const before=repo.contactCandidate(role);
-  if(!before||!valid())return {};
-  const {key,time,context,timeAware}=before;
+  if(!before||signal?.aborted||!valid())return {};
+  const {key,time,context,timeAware,fingerprint}=before;
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const request=JSON.stringify({localTime,trigger:'idle',...context});
   if(Buffer.byteLength(request)>32000)return {};
   const snap=models.snapshot();
   if(!claim(key,time))return {};
   const p=snap.parameters;
-  const current=()=>valid()&&models.read().revision===snap.revision&&repo.contactCandidate(role)?.key===key&&
-    (!timeAware||repo.timeAware());
+  const current=()=>{
+    if(signal?.aborted||!valid()||!due(time,Date.now(),0)||models.read().revision!==snap.revision)return false;
+    const candidate=repo.contactCandidate(role);
+    return candidate?.key===key&&candidate.fingerprint===fingerprint;
+  };
+  if(!current())return {};
   const clock=timeAware?outreachTime(now,zone,current):undefined;
   const output=await callOutreach({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([AbortSignal.timeout(35000),...(signal?[signal]:[])]),strictSingle:true,
@@ -58,8 +62,9 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
     onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>current()&&(!req.beforeSend||req.beforeSend())})},read?.(role),clock);
+  if(!current())return {};
   const result=decision.safeParse(JSON.parse(output));
-  if(!result.success||!current())return {};
+  if(!result.success)return {};
   const message={id:randomUUID(),role,author:'char',kind:'proactive',text:result.data.text,createdAt:Date.now()};
   return {message};
 }

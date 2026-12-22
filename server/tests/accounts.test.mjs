@@ -89,7 +89,7 @@ import {resendMail} from '../dist/core/account-mail.js';
 import {request} from 'node:http';
 import {randomUUID} from 'node:crypto';
 
-test('gateway uses verified mail, separate phone generations and cold restart',async t=>{
+async function gatewayFixture(t){
   const root=mkdtempSync(join(tmpdir(),'sp-host-')),origin='https://phone.example';
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');
   let code;
@@ -132,13 +132,86 @@ test('gateway uses verified mail, separate phone generations and cold restart',a
     const g=r.data.match(/openSnowPhonePage\("([a-f0-9-]+)"\)/)?.[1];
     assert.ok(g);return g;
   }
+  return {login,generation,send,restart:async()=>{await server.close();server=await open()}};
+}
+
+test('gateway uses verified mail, separate phone generations and cold restart',async t=>{
+  const {login,generation,send,restart}=await gatewayFixture(t);
   const one=await login('first');
   const g=await generation(one);
   assert.notEqual(await generation(await login('second')),g);
-  await server.close();server=await open();
+  await restart();
   assert.equal(await generation(one),g);
   await send('/api/accounts/logout',{},one);
   assert.match((await send('/',null,one)).data,/获取验证码/);
+});
+
+test('Idle account hosts close their databases and concurrently reopen one isolated generation',async t=>{
+  const {login,generation}=await gatewayFixture(t);
+  const first=await login('first'),second=await login('second');
+  const hour=3600000;
+  const close=t.mock.method(ConfigRepository.prototype,'close');
+  const {ProfileRepository}=await import('../dist/business/profile-repository.js');
+  const profiles=t.mock.method(ProfileRepository.prototype,'close');
+  const {AccountHosts}=await import('../dist/core/account-gateway.js');
+  const retire=t.mock.method(AccountHosts.prototype,'retire');
+  const active=t.mock.method(AccountHosts.prototype,'use');
+  // The pipe client can finish reading before the gateway's response emits finish.
+  const drain=()=>Promise.all(active.mock.calls.map(call=>call.result));
+  t.mock.timers.enable({apis:['setTimeout']});
+  const a=await generation(first),b=await generation(second);
+  await drain();
+  assert.notEqual(a,b);
+  const start=close.mock.callCount(),startProfiles=profiles.mock.callCount();
+  t.mock.timers.tick(hour/2);
+  assert.equal(await generation(second),b);
+  await drain();
+  t.mock.timers.tick(hour/2);
+  assert.equal(retire.mock.callCount(),1);
+  await retire.mock.calls[0].result;
+  assert.equal(close.mock.callCount()-start,1);
+  assert.equal(profiles.mock.callCount()-startProfiles,1);
+  assert.deepEqual(await Promise.all([generation(first),generation(first)]),[a,a]);
+  await drain();
+  t.mock.timers.tick(hour/2);
+  assert.equal(retire.mock.callCount(),2);
+  await retire.mock.calls[1].result;
+  assert.equal(close.mock.callCount()-start,2);
+  assert.equal(profiles.mock.callCount()-startProfiles,2);
+  t.mock.timers.tick(hour/2);
+  assert.equal(retire.mock.callCount(),3);
+  await retire.mock.calls[2].result;
+  assert.equal(close.mock.callCount()-start,3);
+  assert.equal(profiles.mock.callCount()-startProfiles,3);
+  t.mock.timers.reset();
+  assert.equal(await generation(second),b);
+});
+
+test('Idle account hosts keep streams alive and await memory shutdown before one concurrent reopen',async t=>{
+  const {AccountHosts}=await import('../dist/core/account-gateway.js');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const stream=Promise.withResolvers(),memory=Promise.withResolvers();
+  let opened=0,closed=0;
+  const hosts=new AccountHosts(async()=>({number:++opened,core:{async close(){closed++;await memory.promise}}}));
+  const use=action=>hosts.use('user',action);
+  const first=use(async host=>{await stream.promise;return host.number});
+  assert.equal(await use(host=>host.number),1);
+  t.mock.timers.tick(7200000);
+  assert.equal(closed,0);
+  stream.resolve();
+  assert.equal(await first,1);
+  t.mock.timers.tick(3600000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(closed,1);
+  const requests=[use(host=>host.number),use(host=>host.number)];
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(opened,1);
+  memory.resolve();
+  assert.deepEqual(await Promise.all(requests),[2,2]);
+  await hosts.close();
+  assert.equal(closed,2);
+  t.mock.timers.tick(7200000);
+  assert.equal(closed,2);
 });
 import {deliveryFromDescriptor} from '../dist/core/account-runtime.js';
 import {openSync,fstatSync} from 'node:fs';

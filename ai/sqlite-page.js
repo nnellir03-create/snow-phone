@@ -476,8 +476,23 @@
       },
       withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
       removeOldLocationPassword(){},
-      async commitRaw(raw,expected){
+      async commitMusicShare(message,expected,checkOnly){
+        // Isolate the append from any unrelated edits made while its receipt is missing.
+        const saved=JSON.parse(current.raw);
+        saved.messages.push(message);
+        return this.commitRaw(JSON.stringify(saved),expected,{share:message,checkOnly});
+      },
+      canReplyToShare(message){
+        if(stale||controller.signal.aborted)return false;
+        const latest=view.data.messages.findLast(m=>m.role===message.role);
+        return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
+          latest.turnId===message.turnId&&latest.text===message.text;
+      },
+      async commitRaw(raw,expected,{share,checkOnly=false}={}){
         requireVersion(expected);
+        if(unconfirmed?.share&&(unconfirmed.share!==share||unconfirmed.raw!==raw))conflict();
+        const retry=!!share&&unconfirmed?.share===share;
+        if((checkOnly&&!retry)||(share&&unconfirmed&&!retry))conflict();
         const account=accountPage();
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
         if(account&&!unconfirmed){
@@ -492,8 +507,16 @@
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
           plan(view,view.data,mergeEdits(before,after,view.data)):plan(view,before,after);
         if(changes.length){
-          unconfirmed={raw,changes};
-          await client.pageTransaction({generation,sequence:stamp.sequence,changes},controller.signal);
+          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes};
+          unconfirmed={raw,changes,batch,share};
+          try{await client.pageTransaction(batch,controller.signal,{retry,checkOnly});}
+          catch(error){
+            // Only a definite rejection can discard the batch. A lost reply still needs its original IDs.
+            if(retry&&!error.rejected)error.unconfirmed=true;
+            if(error.rejected||(!error.unconfirmed&&share)||
+              ['business_media_type_invalid','HTTP 413','FST_ERR_CTP_BODY_TOO_LARGE'].includes(error.message))unconfirmed=undefined;
+            throw error;
+          }
           unconfirmed=undefined;
           // A committed operation remains successful if a later writer invalidates our view.
           try{await refresh();}catch{stale=true;}

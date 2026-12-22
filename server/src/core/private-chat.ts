@@ -20,7 +20,7 @@ import {declinesTrail,trailInvitation} from './app-tool-policy.ts';
 import {privateMusicTools} from './tool-selection.ts';
 import {coupleActionsV1,toysInvitationV1} from '../prompts.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
+import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
 import {conversationalForum} from './app-tool-policy.ts';
@@ -564,7 +564,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
-        const authorized=toolTurn?.definitions??[];
+        // A catalog is optional. Apply a refusal before any topic or home suggestion.
+        const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text);
+        const authorized=(toolTurn?.definitions??[]).filter(tool=>!blockSpending||!spendsFunds(tool.name));
         const scopedReads=task?authorized.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?authorized.filter(tool=>tool.name===selectedRead):authorized;
         const changes=strict||task||selectedRead||pilot||draftOnly?[]:(body.changedApps??[]).filter(key=>
           scopedReads.some(t=>t.name===(key==='garden'?'get_garden_status':key==='calendar'?'get_upcoming_events':'leave_reading_bubble'))&&
@@ -649,6 +651,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
         const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
         output=await run({...request,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+          if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           const signing=calls.some(call=>call.name==='create_signed_note');
           if(calls.some(call=>call.name==='manage_shared_music'&&['next','previous'].includes(String(call.arguments.action))))

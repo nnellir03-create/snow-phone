@@ -376,6 +376,64 @@ test('sense changes coalesce by reason and are consumed once per role even when 
   assert.deepEqual(journal.status().ready,[]);
 });
 
+test('A truncated sense batch handles only selected reasons and their older duplicates per role',async()=>{
+  const journal=new SenseJournal(()=>now);
+  let at=now-20*minute;
+  const add=(kind,data)=>{at+=minute;journal.add({kind,source:'phone',at,data});};
+  add('location',{place:'Earlier'});
+  add('sleep',{sleepMinutes:420});
+  add('sleep',{sleepStart:now-18*minute});
+  add('sleep',{sleepEnd:now-16*minute,sleepMinutes:420});
+  add('sleep',{sleepEnd:now-15*minute,sleepMinutes:280});
+  add('sleep',{napMinutes:20});
+  add('activity',{workout:'Walk'});
+  add('activity',{workoutMinutes:20});
+  add('weather',{condition:'Clear',temperatureC:22});
+  add('weather',{condition:'Rain',temperatureC:22});
+  add('weather',{condition:'Rain',temperatureC:14});
+  add('location',{place:'Later'});
+  add('location',{moving:true});
+  const batch=role=>journal.decide(role,async events=>events.map(e=>e.reason));
+  const first=['started_moving','place_changed','temperature_dropped','rain_started','workout_recorded',
+    'workout_started','nap_recorded','short_sleep_recorded'];
+  const rest=['sleep_ended','sleep_started','sleep_summary'];
+  assert.deepEqual(await batch('a'),first);
+  assert.deepEqual(await batch('a'),rest);
+  assert.equal(await batch('a'),undefined);
+  await assert.rejects(journal.decide('b',async events=>{
+    assert.deepEqual(events.map(e=>e.reason),first);
+    throw Error('Unknown delivery');
+  }),/Unknown delivery/);
+  assert.deepEqual(await batch('b'),rest);
+  assert.equal(await batch('b'),undefined);
+});
+
+test('An unknown sense outcome is never replayed by repeated checks or a second tab',async()=>{
+  let clock=now;
+  const journal=new SenseJournal(()=>clock);
+  const place=name=>journal.add({kind:'location',source:'phone',at:clock,data:{place:name}});
+  place('One');
+  const gate=Promise.withResolvers();
+  const seen=[];
+  const run=async events=>{
+    seen.push(events.map(e=>e.data.place));
+    await gate.promise;
+    throw Error('Dispatch outcome unknown');
+  };
+  const first=journal.decide('a',run);
+  assert.equal(await journal.decide('a',run),undefined);
+  assert.equal(await journal.decide('b',async events=>events.length),1);
+  gate.resolve();
+  await assert.rejects(first,/Dispatch outcome unknown/);
+  for(let i=0;i<10;i++){
+    clock+=minute;
+    await journal.decide('a',run).catch(()=>{});
+  }
+  assert.deepEqual(seen,[['One']]);
+  place('Two');
+  assert.deepEqual(await journal.decide('a',async events=>events.map(e=>e.data.place)),['Two']);
+});
+
 test('sense changes distinguish repeated body readings, newly rainy weather and short sleep',async()=>{
   const journal=new SenseJournal(()=>now);
   for(const [i,hr] of [68,69,92,96,113].entries())journal.add(body(now-(7-i)*minute,hr));

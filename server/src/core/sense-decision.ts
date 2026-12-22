@@ -1,9 +1,10 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {fail} from '../contracts.ts';
+import {fail,ServiceError} from '../contracts.ts';
+import type {SenseAttempt} from './sense-store.ts';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
 import {outreachTime} from './time-tool.ts';
-import {target} from '../b1/client.ts';
+import {DirectFailure,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {MemoryService} from '../memory/service.ts';
@@ -22,7 +23,8 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'}):Promise<Outreach>{
+  attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const candidate=repo.senseCandidate(role);
   if(!candidate)return {};
@@ -45,20 +47,36 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     repo.senseCandidate(role)?.key===candidate.key&&(!candidate.timeAware||repo.timeAware());
   if(!current())return {};
   const clock=candidate.timeAware?outreachTime(now,zone,current):undefined;
+  let received=false;
+  const guarded:Transport=async(url,req)=>{
+    received=false;
+    const response=await transport(url,{...req,beforeSend:()=>{
+      if(!current()||req.beforeSend&&!req.beforeSend())return false;
+      // The transport can now send the body. A later tool round must never reset this boundary.
+      attempt.failure='unknown';
+      return true;
+    }});
+    attempt.failure='unknown';
+    received=response.ok;
+    return response;
+  };
   const output=await callOutreach({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
     messages:[{role:'system',content:senseDecisionV1},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-    onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>current()&&(!req.beforeSend||req.beforeSend())})},reader,clock).catch(error=>{
+    onHeaders(){},onProgress(){},transport:guarded},reader,clock).catch(error=>{
       if(signal.aborted)return;
+      if(received&&(error instanceof DirectFailure||error instanceof ServiceError)&&
+        ['invalid_upstream_json','invalid_upstream_reply','empty_upstream_reply'].includes(error.code))attempt.failure='invalid_reply';
       throw error;
     });
   if(output===undefined||!current())return {};
+  const invalid=()=>{attempt.failure='invalid_reply';return fail(502,'invalid_upstream_reply')};
   let parsed:unknown;
-  try{parsed=JSON.parse(output)}catch{return fail(502,'invalid_upstream_reply')}
+  try{parsed=JSON.parse(output)}catch{return invalid()}
   const result=decision.safeParse(parsed);
-  if(!result.success||result.data.memory&&result.data.memory.event>events.length)return fail(502,'invalid_upstream_reply');
+  if(!result.success||result.data.memory&&result.data.memory.event>events.length)return invalid();
   const choice=result.data;
   if(choice.memory&&memoryAllowed&&memory){
     const event=events[choice.memory.event-1];
