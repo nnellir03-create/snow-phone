@@ -116,7 +116,12 @@ test('account calls ring once, wait for consent and retain incoming call outcome
   assert.deepEqual(voice,[]);
   await page.evaluate(()=>{globalThis.callsTest.state.settings.systemLanguage='en';});
   await show('a','answer');
-  await call.getByRole('button',{name:'Answer',exact:true}).click();
+  // Ending a call aborts its settings fetch. Let the routed response finish before advancing time.
+  const [settings]=await Promise.all([
+    page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/voice/settings')),
+    call.getByRole('button',{name:'Answer',exact:true}).click()
+  ]);
+  assert.equal(await settings.finished(),null);
   assert.equal(await call.locator('[data-talk]').getAttribute('aria-pressed'),'false');
   await page.clock.fastForward(32000);
   assert.equal(await page.evaluate(()=>globalThis.micRequests),0);

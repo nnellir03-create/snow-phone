@@ -68,11 +68,15 @@ for(const [protocol,packages,read,write,args] of [
     delete headers['accept-encoding'];
     const result=await new Promise((resolve,reject)=>{
       const req=request({socketPath,agent:pool,path:url.pathname+url.search,method:info.method(),headers:{...headers,host}},res=>{
+        // A routed response must not close the browser stream ahead of its final chunk.
+        let delivery=Promise.resolve();
         const parts=[];res.on('data',data=>{
           parts.push(data);
-          if(url.pathname.endsWith('/private-chat'))void page.evaluate(bytes=>globalThis.pending?.enqueue(new Uint8Array(bytes)),[...data]).catch(e=>errors.push(e.message));
+          if(url.pathname.endsWith('/private-chat'))delivery=delivery.then(()=>
+            page.evaluate(bytes=>globalThis.pending.enqueue(new Uint8Array(bytes)),[...data])
+          ).catch(e=>errors.push(e.message));
         });
-        res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(parts)}));
+        res.on('end',()=>delivery.then(()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(parts)}),reject));
       });
       req.on('error',reject);req.end(info.postDataBuffer());
     });
