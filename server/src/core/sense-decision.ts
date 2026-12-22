@@ -4,6 +4,8 @@ import {fail,ServiceError} from '../contracts.ts';
 import type {SenseAttempt} from './sense-store.ts';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
 import {outreachTime} from './time-tool.ts';
+import {outreachApps,type Delivery} from './outreach-apps.ts';
+import {declinesCall} from './tool-selection.ts';
 import {DirectFailure,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
@@ -12,7 +14,7 @@ import {senseDecisionV1} from '../prompts.ts';
 import type {Transport} from '../upstream.ts';
 
 type Observation={id:string;kind:string;at:number;reason:string;data:unknown};
-type Outreach={message?:{id:string;role:string;author:'char';kind:'proactive';text:string;createdAt:number}};
+type Outreach=Delivery&{voiceCall?:true;message?:{id:string;role:string;author:'char';kind:'proactive';text:string;createdAt:number}};
 const plain=(limit:number)=>z.string().trim().min(1).max(limit)
   .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s));
 const suggestion=z.strictObject({event:z.int().positive(),summary:plain(240)}).optional();
@@ -23,7 +25,7 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'}):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string}):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const candidate=repo.senseCandidate(role);
@@ -47,11 +49,18 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     repo.senseCandidate(role)?.key===candidate.key&&(!candidate.timeAware||repo.timeAware());
   if(!current())return {};
   const clock=candidate.timeAware?outreachTime(now,zone,current):undefined;
-  let received=false;
+  const apps=options?.mcp?outreachApps(repo,role,zone,now,options.proactiveActions&&options.owner?
+    {owner:options.owner,history:candidate.context.history??[]}:undefined):undefined;
+  let received=false,invited=false;
+  const voice=options?.mcp&&options.voiceCall&&!(candidate.context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
+    ()=>{invited=true;}:undefined;
   const guarded:Transport=async(url,req)=>{
     received=false;
     const response=await transport(url,{...req,beforeSend:()=>{
-      if(!current()||req.beforeSend&&!req.beforeSend())return false;
+      try{
+        apps?.verify();
+        if(!current()||req.beforeSend&&!req.beforeSend())return false;
+      }catch{return false;}
       // The transport can now send the body. A later tool round must never reset this boundary.
       attempt.failure='unknown';
       return true;
@@ -65,7 +74,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     messages:[{role:'system',content:senseDecisionV1},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-    onHeaders(){},onProgress(){},transport:guarded},reader,clock).catch(error=>{
+    onHeaders(){},onProgress(){},transport:guarded},reader,clock,options?.mcp?{voice,apps}:undefined).catch(error=>{
       if(signal.aborted)return;
       if(received&&(error instanceof DirectFailure||error instanceof ServiceError)&&
         ['invalid_upstream_json','invalid_upstream_reply','empty_upstream_reply'].includes(error.code))attempt.failure='invalid_reply';
@@ -83,5 +92,6 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     if(event)await memory.rememberSense(role,event.id,event.at,choice.memory.summary,current);
   }
   if(choice.decision==='skip'||!current())return {};
-  return {message:{id:randomUUID(),role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
+  const id=randomUUID();
+  return {...apps?.delivery?.(id),...(invited?{voiceCall:true as const}:{}),message:{id,role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
 }

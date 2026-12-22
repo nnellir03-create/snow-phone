@@ -36,11 +36,18 @@ export function domain(name:string):Topic|undefined{
 }
 type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
-const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money'];
+const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money','send_takeout_gift','send_shopping_gift','respond_takeout_proxy'];
 export const spendsFunds=(name:string)=>spending.includes(name);
 // Keep these checks in sync with the browser before either side offers spending tools.
-export function declinesSpending(text:string){
-  return !text.trim()||
+// A request to look up an order or recommend products only narrows that turn.
+// Carry forward explicit objections to spending in this conversation.
+function spendingObjection(text:string){
+  return /(?:不(?:用|要|需要?|[许許]|准|可|能|想|希望|必|允[许許]|接受|收|同意|授[权權]|[愿願]意?|[赞贊]成|答[应應]|批准)|拒[绝絕收]|[谢謝][绝絕]|反[对對]|禁止|[无無]需|(?<![特分区區识識])[别別]|勿)(?:再|替我|帮我|幫我|你|给我|給我|为我|為我|擅自|随便|继续|任何|你的|收|接受|主动|主動|去|花钱|再来|再來){0,6}(?:[买買]|(?:给我|給我|替我|帮我|幫我)[点點](?![开開击擊头頭名讚赞评評])|[点點](?:餐|外[卖賣]|[单單]|一份)|送(?:我|给我|給我|餐|[礼禮]|吃的|外[卖賣]|[东東]西)|下[单單]|[转轉](?:[账帐賬帳钱錢]|给我|給我)|(?:代|支)?付[款钱錢]?|[发發](?:[红紅]包|[钱錢])|[订訂](?:餐|外[卖賣])|[花给給扣汇匯][钱錢]|破[费費]|消[费費]|[礼禮]物|[礼禮]品|[红紅]包|外[卖賣]|[赠贈][礼禮款]|[钱錢])/u.test(text)||
+    /(?:[转轉][账帐賬帳钱錢]|[礼禮][物品]|[红紅]包|外[卖賣]|[订訂][单單]|付款|下[单單])(?:我|都|一律|也){0,3}(?:不同意|不接受|不要|不收|拒[收绝絕]|[谢謝][绝絕]|免了)/u.test(text)||
+    /\b(?:refuse|decline|won['’]t|will not|rather not|refrain from|never|stop|do not|don['’]t|no)(?: (?:ever|any|more|again|need|to|you|your|me|my|for|accept|receive|send|sending|make|making|place|placing|another|a|an|the)){0,7} (?:buy(?:ing)?|spend(?:ing)?|pay(?:ing)?|payments?|transfers?|money|gifts?|orders?|ordering|takeout|purchases?)\b/iu.test(text);
+}
+export function declinesSpending(text:string,history:Context['history']=[]){
+  return !text.trim()||history.some(m=>m.role==='user'&&spendingObjection(m.text))||
     /(?:不(?:用|要|需要?|[许許]|准|可|能|想|希望|必|允[许許]|接受|收|同意|授[权權]|[愿願]意?|[赞贊]成|答[应應]|批准)|拒[绝絕收]|[谢謝][绝絕]|反[对對]|禁止|取消|[无無]需|(?<![特分区區识識])[别別]|勿)[^，。！？；,.!?;\n]{0,16}(?:[买買]|(?<![观觀])[点點]|送|下[单單]|[转轉]|付|[发發]|[订訂]|[花给給扣汇匯][钱錢]|破[费費]|消[费費]|[礼禮]物|[礼禮]品|[红紅]包|外[卖賣]|[赠贈][礼禮款]|[钱錢])/iu.test(text)||
     /(?:[转轉][账帐賬帳钱錢]|[礼禮][物品]|[红紅]包|外[卖賣]|[订訂][单單]|付款|下[单單])[^，。！？；,.!?;\n]{0,8}(?:不同意|不接受|不要|不收|拒[收绝絕]|[谢謝][绝絕]|免了)|不[转轉][账帐賬帳钱錢]/u.test(text)||
     /\b(?:refuse|decline|won['’]t|will not|rather not|refrain from)\b[^,;.!?\n]{0,36}\b(?:transfers?|money|payments?|gifts?|orders?|ordering|takeout|purchases?)\b/iu.test(text)||
@@ -118,7 +125,7 @@ const stopReading=/(?:[别別勿]|不要|不许|不用|无需|禁止)(?:再|继�
 export function canOfferTakeout(input:Context){
   const text=speech(input.current.text.trim());
   if(!text||privateNote.test(text)||indirectRefusal.test(text)||stopReading.test(text)||declineMeal.test(text)||
-    input.history.some(m=>m.role==='user'&&declineMeal.test(speech(m.text))))return false;
+    input.history.some(m=>m.role==='user'&&spendingObjection(speech(m.text))))return false;
   if(/只(?:是|想|需|要)?(?:看|查|问|读|推荐|了解)|仅(?:看|查|推荐)|订[单單]|不[饿餓]|吃[过過]了|吃饱了|\b(?:only|just (?:check|show|read|suggest)|history|not hungry|already ate)\b/iu.test(text))return false;
   const lookup=readRequest.test(text)||/查询|查查|告[诉訴]我|[记記][录錄]|多少|几[杯步餐]|\b(?:list|how many|tell me)\b/iu.test(text);
   return !lookup||/[点點][份个餐外]|下[单單]|[选選挑买買送].{0,6}(?:一份|[餐饭飯]|吃的|外[卖賣])|\b(?:order|send|choose|buy)\b/iu.test(text);
@@ -271,7 +278,7 @@ export function allowsSharedReading(input:Context){
     !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&
       /共读|共讀|阅读|閱讀|书[里中签]|氣泡|气泡|批注|段落|book|chapter|reading|annotat/i.test(m.text));
 }
-export function privateLibraryTools<T extends {name:string}>(available:readonly T[],selected:readonly T[],input:Context,hasNotes:boolean){
+export function privateLibraryTools<T extends {name:string}>(available:readonly T[],selected:readonly T[],input:Context,hasNotes:boolean,discovery=false){
   const text=input.current.text.trim();
   const result=selected.filter(t=>domain(t.name)!=='reading'&&!['read_notes','append_shared_note'].includes(t.name));
   // Carrying a physical notebook is not a request to open the Notes app.
@@ -291,9 +298,33 @@ export function privateLibraryTools<T extends {name:string}>(available:readonly 
       !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&(append||topics.notes.test(m.text)))&&
       !/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i.test(text))add(append?'append_shared_note':'read_notes');
   }
-  if(input.app?.readingPosition&&allowsSharedReading(input)&&(!noteContext||/共读|阅读|书签|book|chapter/i.test(text))){
+  // Discovery makes the action visible. The browser still asks the user
+  // to select and confirm a note before any disclosure or append.
+  if(discovery&&!read&&!append&&hasNotes&&text&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
+    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&topics.notes.test(m.text))&&
+    !/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i.test(text)){
+    add('read_notes');
+    if(!readOnly&&!input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)))add('append_shared_note');
+  }
+  if(input.app?.readingPosition&&allowsSharedReading(input)&&(discovery||!noteContext||/共读|阅读|书签|book|chapter/i.test(text))){
     add('read_shared_reading_position');
     if(!readOnly&&!/查[询看]|读到哪|读到第|哪一章|进度|which chapter|what page|reading position/iu.test(text))add('leave_reading_bubble');
   }
   return result;
+}
+
+// The MCP directory should not depend on a matching topic. Keep grants,
+// existing targets, explicit refusals and per-action confirmations intact.
+export function discoveryReads<T extends {name:string}>(tools:readonly T[],selected:readonly T[],input:Context){
+  const text=speech(input.current.text.trim());
+  if(!text||stopReading.test(text)||privateNote.test(text)||indirectRefusal.test(text))return selected;
+  const ordinary=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule',
+    'get_garden_status','get_garden_tasks','read_relationship_date','read_character_diary']);
+  if(!phoneRefused(input))ordinary.add('inspect_phone_app');
+  if(!refused.test(text)&&!socialLookup.test(text))ordinary.add('change_chat_theme');
+  return [...selected,...tools.filter(t=>ordinary.has(t.name)&&!selected.some(s=>s.name===t.name))];
+}
+
+export function declinesCall(text:string){
+  return /(?:不要|不用|不想|别|禁止|不接|请勿|不许|拒接|勿扰|不方便|拒绝).{0,12}(?:电话|打来|打给|通话|来电|语音|打扰)|^(?:勿扰|别打了|别打来|不要打|不方便)|\b(?:no|never|stop|do not|don['\u2019]t)\s+(?:voice |phone )?(?:call|ring|disturb)/iu.test(text);
 }

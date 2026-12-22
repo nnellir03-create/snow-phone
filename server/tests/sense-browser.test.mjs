@@ -298,6 +298,27 @@ test('Leaving settings during disconnect cannot keep the previous readings on sc
   assert.deepEqual(errors,[]);
 });
 
+test('Unpaired sense falls through to idle only for a timed conversation, ignoring unrelated system notices',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  const attempts=[];
+  await page.route('**/api/v1/b2/account-wake',async route=>{
+    attempts.push(route.request().postDataJSON().role);
+    await route.fulfill({json:{}});
+  });
+  await page.evaluate(async ids=>{
+    const {state,checkAccountContact}=globalThis.testPage;
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    for(const id of ids)state.roles.find(r=>r.id===id).permissions={0:true,14:true};
+    state.messages.push({role:ids[0],author:'user',text:'Earlier',createdAt:Date.now()-120000},
+      {role:ids[0],author:'system',text:'Notice',createdAt:Date.now()},
+      {role:ids[1],author:'char',text:'Untimed archive'});
+    await checkAccountContact();
+    state.settings.toggle0=false;
+  },roles);
+  assert.deepEqual(attempts,[roles[0]]);
+  assert.deepEqual(errors,[]);
+});
+
 test('Account ignores pending replies when a relevant permission changes mid-turn',async t=>{
   const {page,roles,errors}=await accountPage(t);
   const role=roles[0];

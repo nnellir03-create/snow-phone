@@ -1,0 +1,166 @@
+import {z} from 'zod';
+import {DirectFailure} from '../b1/client.ts';
+import type {runToolTurns,ToolCall} from '../b1/tool-turns.ts';
+import {packagePromptsV1 as prompt} from '../prompts.ts';
+import {domain} from './tool-selection.ts';
+import {packageTool} from './account-package-tools.ts';
+
+type Definitions=Parameters<typeof runToolTurns>[1];
+type Execute=Parameters<typeof runToolTurns>[2];
+const builtins=new Set(['get_local_time','get_user_status','select_image_reply','select_voice_reply']);
+const group=(name:string)=>builtins.has(name)?undefined:name==='start_voice_call'?'calls':name==='invite_amber'?'game':
+  ['react_to_message','change_character_avatar'].includes(name)?'communication':packageTool(name)?.pack??domain(name)??'memory';
+export const voiceInvitation={
+  name:'start_voice_call',description:prompt.phone,
+  inputSchema:{type:'object',properties:{},additionalProperties:false},
+  validateArguments:(value:unknown)=>z.strictObject({}).safeParse(value).success
+};
+function selection(name:string,description:string,schema:z.ZodType){
+  const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
+  return {name,description,inputSchema,validateArguments:(value:unknown)=>schema.safeParse(value).success};
+}
+export const amberInvitation=selection('invite_amber',prompt.bar,z.strictObject({}));
+export function chatSelections(reactions?:string,avatar=false,bar=false):Definitions{
+  const choices=reactions?.split(' ').filter(emoji=>/^(?:❤️|👍|👎|😂|‼️|❓|🥰|😭|😮|🔥|🎉|✨)$/u.test(emoji))??[];
+  return [
+    ...(bar?[amberInvitation]:[]),
+    ...(choices.length?[selection('react_to_message',prompt.reaction,z.strictObject({
+      reaction:z.enum(choices).describe(prompt.emoji)
+    }))]:[]),
+    ...(avatar?[selection('change_character_avatar',prompt.avatar,z.strictObject({
+      imagePrompt:z.string().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/).describe(prompt.image)
+    }))]:[])
+  ];
+}
+export const pendingCall=()=>({status:'pending_delivery',instruction:prompt.queued});
+
+const version='2025-06-18';
+const rpc={jsonrpc:'2.0'} as const;
+const denied=()=>new DirectFailure('tool_not_registered',403);
+type Request={jsonrpc:'2.0';id:number;method:string;params:Record<string,unknown>};
+
+// One in-process MCP server per live bundle. Only serializable data crosses the
+// boundary. The host keeps the validators, role binding and execution authority.
+function server(definitions:Definitions){
+  const registry=new Map(definitions.map(t=>[t.name,t]));
+  let phase:'new'|'starting'|'ready'='new';
+  return {
+    initialize(request:Request){
+      if(phase!=='new'||request.method!=='initialize'||request.params.protocolVersion!==version)throw denied();
+      phase='starting';
+      return {...rpc,id:request.id,result:{protocolVersion:version,capabilities:{tools:{}},serverInfo:{name:'snow-phone',version:'1'}}};
+    },
+    notify(notification:{jsonrpc:'2.0';method:string}){
+      if(phase!=='starting'||notification.method!=='notifications/initialized')throw denied();
+      phase='ready';
+    },
+    list(request:Request){
+      if(phase!=='ready'||request.method!=='tools/list')throw denied();
+      const tools=definitions.map(({name,description,inputSchema})=>({name,description,inputSchema:structuredClone(inputSchema)}));
+      return {...rpc,id:request.id,result:{tools}};
+    },
+    prepare(request:Request){
+      const {name,arguments:args}=request.params;
+      const tool=typeof name==='string'?registry.get(name):undefined;
+      if(phase!=='ready'||request.method!=='tools/call'||!tool||!tool.validateArguments(args))throw denied();
+      return {
+        operation:{name:tool.name,arguments:structuredClone(args) as ToolCall['arguments']},
+        reply(value:Record<string,unknown>){
+          return {...rpc,id:request.id,result:{
+            content:[{type:'text',text:JSON.stringify(value)}],structuredContent:structuredClone(value)
+          }};
+        }
+      };
+    }
+  };
+}
+
+export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute){
+  let sequence=0,expansions=0;
+  let live=(name:string)=>false;
+  const request=(method:string,params:Record<string,unknown>={})=>({...rpc,id:++sequence,method,params});
+  const sessions=new Map<string,ReturnType<typeof server>>();
+  const groups=new Map<string,Definitions[number][]>();
+  for(const tool of definitions){
+    const key=group(tool.name)??'builtin';
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key)!.push(tool);
+  }
+  function connect(key:string){
+    let session=sessions.get(key);
+    if(!session){
+      const bundle=groups.get(key);
+      if(!bundle)throw denied();
+      session=server(bundle);
+      const info=session.initialize(request('initialize',{protocolVersion:version,capabilities:{},clientInfo:{name:'snow-phone-agent',version:'1'}}));
+      if(info.result.protocolVersion!==version||!info.result.capabilities.tools)throw denied();
+      session.notify({...rpc,method:'notifications/initialized'});
+      sessions.set(key,session);
+    }
+    return session;
+  }
+  const list=(key:string)=>connect(key).list(request('tools/list')).result.tools;
+  return {
+    offer(allowed?:readonly string[]){
+      live=(name:string)=>!allowed||allowed.includes(name);
+      const visible:Definitions[number][]=[];
+      const available:string[]=[];
+      for(const [key,bundle] of groups){
+        if(!bundle.some(t=>live(t.name)))continue;
+        if(key!=='builtin'&&!active.has(key)){available.push(key);continue;}
+        for(const wire of list(key))if(live(wire.name)){
+          const local=bundle.find(t=>t.name===wire.name)!;
+          visible.push({...wire,validateArguments:local.validateArguments});
+        }
+      }
+      if(available.length&&expansions<2){
+        const maxItems=Math.min(4,available.length);
+        const schema=z.strictObject({packages:z.array(z.enum(available)).min(1).max(maxItems).refine(v=>new Set(v).size===v.length)});
+        visible.push({name:'use_package',
+          description:prompt.open+available.map(k=>k+' — '+prompt.groups[k as keyof typeof prompt.groups]).join(' '),
+          inputSchema:{type:'object',additionalProperties:false,required:['packages'],properties:{
+            packages:{type:'array',minItems:1,maxItems,items:{type:'string',enum:available},description:prompt.names}}},
+          validateArguments:value=>schema.safeParse(value).success});
+      }
+      return visible;
+    },
+    async run(calls:readonly ToolCall[],signal:AbortSignal){
+      signal.throwIfAborted();
+      if(calls.some(c=>c.name==='use_package')){
+        const requested=calls.flatMap(c=>c.arguments.packages as string[]);
+        if(calls.some(c=>c.name!=='use_package')||++expansions>2||requested.length>4||
+          new Set(requested).size!==requested.length)throw new DirectFailure('invalid_tool_arguments');
+        return calls.map(call=>{
+          const packages=call.arguments.packages as string[];
+          const opened=packages.map(key=>{
+            const names=list(key).filter(t=>live(t.name)).map(t=>t.name);
+            if(!names.length)throw denied();
+            active.add(key);
+            return {package:key,tools:names};
+          });
+          return {callId:call.callId,value:{opened}};
+        });
+      }
+      // Validate every tools/call before allowing the executor to commit any
+      // action. This preserves the bridge's duplicate and mixed-write checks.
+      const pending=new Map<number,string>();
+      const prepared=calls.map(call=>{
+        const session=sessions.get(group(call.name)??'builtin');
+        if(!session||!live(call.name))throw denied();
+        const entry=request('tools/call',{name:call.name,arguments:call.arguments});
+        pending.set(entry.id,call.callId);
+        return {...session.prepare(entry),call};
+      });
+      const results=await execute(prepared.map(({operation,call})=>({...call,...operation})),signal);
+      return results.map(({callId,value})=>{
+        const job=prepared.find(item=>item.call.callId===callId);
+        if(!job)throw new DirectFailure('invalid_tool_results');
+        const response=job.reply(value);
+        const target=pending.get(response.id);
+        if(!target)throw new DirectFailure('invalid_tool_results');
+        pending.delete(response.id);
+        return {callId:target,value:response.result.structuredContent};
+      });
+    }
+  };
+}

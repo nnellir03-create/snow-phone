@@ -78,7 +78,13 @@ async function fixture(t,protocol='openai-compatible',options={}){
     if(req.url===root+'/private-chat')reply.raw.once('close',()=>{if(!reply.raw.writableEnded)observeClose();});
   });
   const address=await app.listen({host:'127.0.0.1',port});
-  t.after(async()=>{await app.close();});
+  t.after(async()=>{
+    // The fixture cleanup runs before browser.close(). Release idle or speculative
+    // Chromium connections to this test-only listener as it shuts down.
+    const closing=app.close();
+    app.server.closeAllConnections();
+    await closing;
+  });
   const common={origin:address,'content-type':'application/json'};
   const open=await fetch(address+root+'/session',{method:'POST',headers:{...common,authorization:'Bearer '+bootstrap},body:'{}'});
   assert.equal(open.status,200);

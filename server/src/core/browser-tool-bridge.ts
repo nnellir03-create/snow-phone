@@ -31,7 +31,7 @@ const receipt=z.strictObject({
 });
 type Receipt = z.infer<typeof receipt>;
 type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
-type Stamp = {booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {mcp?:boolean;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
@@ -120,7 +120,7 @@ export class BrowserToolBridge {
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
     const audit=auditTrail(this.security?.audit,stamp.accounting?.trace);
-    const available=this.policy.definitions(owner,connection.ref).filter(t=>t.name!=='read_notes'||stamp.notes||this.policy.privateOwner);
+    const available=this.policy.definitions(owner,connection.ref,stamp.mcp).filter(t=>t.name!=='read_notes'||stamp.notes||this.policy.privateOwner);
     if(!available.length){
       audit('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
@@ -169,7 +169,7 @@ export class BrowserToolBridge {
       calendar?.verify();
       checkInspection(stamp.inspection,connection.ref.roleRef);
       this.lookup(owner,id);
-      const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref)
+      const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref,stamp.mcp)
         .map(tool=>tool.name).filter(name=>permitted.includes(name));
       if(!current.length)return fail(403,'app_tool_permission_denied');
       allowed(used.size?[...used]:[current[0]]);
