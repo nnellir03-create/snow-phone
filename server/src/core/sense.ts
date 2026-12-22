@@ -11,7 +11,7 @@ import type {SenseHub} from './sense-device.ts';
 import {decideSense} from './sense-decision.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
-const decision=z.strictObject({role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
+const decision=z.strictObject({proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true}catch{return false}
 })});
 export class SenseAccess {
@@ -59,7 +59,7 @@ export class SenseAccess {
     });
     app.post('/api/v1/b2/sense-contact',async(req,reply)=>{
       access.authorize(req);
-      const {role,zone}=parse(decision,req.body);
+      const {role,zone,...options}=parse(decision,req.body);
       const device=this.hub.find(this.owner);
       const reader=device&&this.outreach(req,role);
       if(!device||!reader)return {};
@@ -69,7 +69,8 @@ export class SenseAccess {
       const current=()=>this.active(req)&&device===this.hub.find(this.owner)&&!stop.signal.aborted;
       const response=await device.journal.decide(role,async(events,valid,attempt)=>{
         const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
-          ()=>valid()&&current(),stop.signal,reader,attempt);
+          ()=>valid()&&current(),stop.signal,reader,attempt,options.mcp&&options.proactiveActions?
+            {...options,owner:access.authorizedSession(req).id}:options);
         if(!current())return fail(409,'sense_access_revoked');
         return {...result,handled:true};
       });

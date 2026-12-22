@@ -59,6 +59,7 @@ const migrations=[
 
 import {settings as accountSettings} from './wake-repository.ts';
 import {wakeContext} from '../core/wake-context.ts';
+import {activeSchedule} from '../core/daily-input.ts';
 export class ProfileRepository {
   private readonly db:DatabaseSync;
   readonly conversations:ConversationRepository;
@@ -112,11 +113,13 @@ export class ProfileRepository {
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
   }
-  // Only the single-owner PRIVATE host opens this store. Never serialize it into browser archives.
+  // Grants belong to this business database. Never serialize them into browser archives.
   private hasAppGrants=false;
   // In-flight wake decisions cannot survive a revoke and immediate re-grant.
   private noteEpoch=0;
   private noteRevocations=new Map<string,number>();
+  private outreachEpoch=0;
+  private outreachRevocations=new Map<string,number>();
   noteGrant(role:string){
     if(this.hasAppGrants&&this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='notes.read'").get(role))
       return [this.noteEpoch,this.noteRevocations.get(role)??0];
@@ -130,24 +133,35 @@ export class ProfileRepository {
       return run(this.db);
     });
   }
-  appGrants(){
+  appGrants(accountTools=false){
     const db=this.db;
+    const initialize=accountTools&&!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_app_defaults'").get();
     this.transaction(()=>db.exec(appGrantSchema));
     this.hasAppGrants=true;
     this.recovery?.watch();
+    // Only seed defaults when the account store is created. Empty defaults after a revoke are intentional.
+    if(initialize)this.transaction(()=>db.exec("INSERT INTO role_app_defaults VALUES ('character.schedule.read'),('garden.read')"));
+    const enabled=()=>!accountTools||!!db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get();
     return {
+      accountTools,
       forumAuthor:(role:string)=>forumAuthorEnabled(db,role),
       defaults:(scopes:string[])=>this.transaction(()=>{
-        if(scopes.some(scope=>!['garden.read','character.schedule.read'].includes(scope)))return fail(403,'app_tool_permission_denied');
+        if(!enabled()||scopes.some(scope=>!['garden.read','character.schedule.read'].includes(scope)))return fail(403,'app_tool_permission_denied');
         db.exec('DELETE FROM role_app_defaults');
         for(const scope of new Set(scopes))db.prepare('INSERT INTO role_app_defaults VALUES(?)').run(scope);
       }),
-      read:(role:string)=>db.prepare("SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(SELECT 1 FROM profiles WHERE kind='char' AND id=?)").all(role,role).map(row=>String(row.scope)),
+      read:(role:string)=>!enabled()?[]:db.prepare("SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(SELECT 1 FROM profiles WHERE kind='char' AND id=?)").all(role,role).map(row=>String(row.scope)),
       allow:(role:string,scope:string)=>this.transaction(()=>{
-        if(!this.get('char',role))return fail(403,'app_tool_permission_denied');
+        if(!enabled()||!this.get('char',role))return fail(403,'app_tool_permission_denied');
         db.prepare('INSERT OR IGNORE INTO role_app_grants VALUES(?,?)').run(role,scope);
       }),
       remove:(role?:string,scope?:string)=>this.transaction(()=>{
+        if(!role){
+          this.outreachEpoch++;
+          this.outreachRevocations.clear();
+        }else if(!scope||['calendar.read','character.schedule.read','garden.read','notes.read'].includes(scope)){
+          this.outreachRevocations.set(role,(this.outreachRevocations.get(role)??0)+1);
+        }
         if(!role){
           this.noteEpoch++;
           this.noteRevocations.clear();
@@ -178,8 +192,19 @@ export class ProfileRepository {
     if(profile.permissions?.[0]!==true||sense&&profile.permissions?.[14]!==true)return;
     const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
       AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role);
-    const messages=rows.map(r=>JSON.parse(String(r.payload))).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
-    const last=messages[0];
+    const messages=rows.map(r=>({...JSON.parse(String(r.payload)),id:r.id})).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
+    // Keep the original context window, including untimed legacy text. Only idle
+    // scheduling needs a dated anchor, which can precede the entire window.
+    let last=sense?messages[0]:messages.find(m=>Number.isSafeInteger(m.createdAt));
+    if(!sense&&!last&&rows.length===12){
+      last=this.db.prepare(`SELECT id,json_extract(payload,'$.createdAt') AS createdAt FROM messages
+        WHERE role_id=? AND deleted=0 AND author IN ('user','char')
+          AND COALESCE(json_extract(payload,'$.revoked'),0) IN (0,'')
+          AND json_type(payload,'$.text')='text' AND json_extract(payload,'$.text')<>''
+          AND json_type(payload,'$.createdAt')='integer'
+          AND json_extract(payload,'$.createdAt') BETWEEN -9007199254740991 AND 9007199254740991
+        ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role);
+    }
     const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
@@ -189,11 +214,34 @@ export class ProfileRepository {
     if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
     const {last,interval,context,revision,settingsRevision,timeAware}=entry;
     const time=last.createdAt+interval;
-    // The idle window is claimed once. Revisions catch a revoke followed by a re-grant
+    // Keep the same claim across edits. Revisions catch a revoke followed by a re-grant
     // even when the current permissions and the model input look identical again.
     const key=JSON.stringify([role,last.id,last.createdAt]);
     const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context])).digest('hex');
-    return {key,time,context,timeAware,fingerprint};
+    return {key,time,interval,context,timeAware,fingerprint};
+  }
+  // A background read must not initialize account defaults or restore a revoked grant.
+  outreachAccess(role:string,zone:string,now:number,day:string){
+    this.assertActive();
+    if(!this.hasAppGrants)return;
+    const profile=this.get('char',role);
+    if(!profile||JSON.parse(profile.payload).permissions?.[0]!==true)return;
+    const settings=this.db.prepare(`SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'
+      AND deleted=0 AND json_type(payload,'$.behavior4')='true' AND json_type(payload,'$.toggle0')='true'`).get();
+    if(!settings)return;
+    const grants=new Set(this.db.prepare('SELECT scope FROM role_app_grants WHERE role=?').all(role).map(row=>String(row.scope)));
+    const life=!!this.db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL').get();
+    const events=life&&grants.has('calendar.read')&&this.db.prepare(
+      "SELECT 1 FROM calendar_events WHERE role_id=? AND deleted=0 AND id<>'anniversary'").get(role);
+    return {
+      revision:[profile.revision,settings.revision,this.outreachEpoch,this.outreachRevocations.get(role)??0],
+      notes:grants.has('notes.read'),
+      calendar:events?this.life.calendarStamp(role):undefined,
+      activity:life&&grants.has('character.schedule.read')?activeSchedule(this.db,role,zone,now,day):undefined,
+      garden:grants.has('garden.read')&&!!this.db.prepare('SELECT 1 FROM imports WHERE social_summary IS NOT NULL').get(),
+      gardenRevision:grants.has('garden.read')?this.db.prepare(
+        "SELECT revision FROM app_records WHERE domain='couple' AND id=? AND role_id=? AND deleted=0").get(role,role)?.revision:undefined
+    };
   }
   senseTurnRole(turnId:string):string|undefined{
     if(!turnId)return;

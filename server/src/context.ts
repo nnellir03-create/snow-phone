@@ -5,7 +5,7 @@ import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import {systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
-type BuildOptions = {input:number; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
+type BuildOptions = {input:number; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
 const forumHandleLimit = 30;
 const forumBioLimit = 200;
 const generatedPosts = z.array(z.object({
@@ -215,7 +215,7 @@ export class ContextBuilder {
     };
 
     const rules = systemPrompt(name, {maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
-      reactions: Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:input.app?.avatarChange==='enabled', musicShare:Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
+      reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
       return fail(422, 'context_budget_exceeded');

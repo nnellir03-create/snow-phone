@@ -167,12 +167,23 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
     const row=db.prepare('SELECT username,settings FROM accounts WHERE id=?').get(id)!;
     return {id,username:row.username,settings:JSON.parse(String(row.settings))};
   });
-  function claim(owner:string,task:string,time:number){
+  function claim(owner:string,task:string,time:number,interval?:number){
     const now=Date.now();
     const since=Number(db.prepare('SELECT since FROM resumes WHERE owner=?').get(owner)?.since??now);
     if(!active(owner)||!due(time,now,since))return false;
     db.prepare('DELETE FROM claims WHERE at<?').run(now-86400000);
-    return !!db.prepare('INSERT OR IGNORE INTO claims VALUES(?,?,?)').run(owner,task,now).changes;
+    if(interval===undefined)return !!db.prepare('INSERT OR IGNORE INTO claims VALUES(?,?,?)').run(owner,task,now).changes;
+    // Keep the original key for in-flight, sent and uncertain attempts. An explicit
+    // skip is a cooldown, not a completed delivery. Check it in the same write.
+    const skipped=JSON.stringify(['idle-skip',task]);
+    const reserved=db.prepare(`INSERT OR IGNORE INTO claims SELECT ?,?,? WHERE NOT EXISTS
+      (SELECT 1 FROM claims WHERE owner=? AND task=? AND at>?)`).run(owner,task,now,owner,skipped,now-interval);
+    if(!reserved.changes)return false;
+    return {
+      release(){db.prepare('DELETE FROM claims WHERE owner=? AND task=? AND at=?').run(owner,task,now)},
+      skip(){db.prepare('UPDATE OR REPLACE claims SET task=?,at=? WHERE owner=? AND task=? AND at=?')
+        .run(skipped,Date.now(),owner,task,now)}
+    };
   }
   function registerSense(transport:Transport,mapKey?:string){
     const hub=new SenseHub(db,session,transport,mapKey);

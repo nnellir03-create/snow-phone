@@ -24,6 +24,11 @@ import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
 import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
+import {packageTool,reservations} from './account-package-tools.ts';
+import {notePrivacyBoundary} from './tool-selection.ts';
+import {voiceInvitation,pendingCall,chatSelections} from './app-mcp.ts';
+import {packagePromptsV1} from '../prompts.ts';
+import {discoveryReads,declinesCall} from './tool-selection.ts';
 import {conversationalForum} from './app-tool-policy.ts';
 import {privateSocialTools,phoneRefused,requestedUserDraft} from './tool-selection.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
@@ -69,7 +74,7 @@ const giftContext=z.strictObject({
   tools:z.array(z.enum(['place_takeout_order','place_shopping_order','give_user_simulated_money'])).min(1).max(3),
   prices:z.record(z.string().regex(/^[a-z-]{1,32}$/),z.number().int().positive().safe()).refine(o=>Object.keys(o).length<=20)
 });
-const personal=z.strictObject({amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
+const personal=z.strictObject({coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
 const eventSlot={date:z.iso.date(),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/)};
 const eventTarget=z.strictObject({title:z.string().trim().min(1).max(80),...eventSlot});
 const calendarDraft=z.union([eventTarget,
@@ -188,6 +193,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean){
+  // Cache only package names, never tool definitions, grants or content.
+  const packagesByChat=new Map<string,Set<string>>();
   const attempts=new Map<string,number>();
   const search=transport??httpsTransport(new EndpointPolicy());
   const weather=new WeatherService(search);
@@ -270,6 +277,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       body.personal={amber:amberRef};
       if(body.input.app)for(const key of ['media','avatarChange','memeSearch','phonePreview','readingPosition','sharedPlayback','musicComments'])delete body.input.app[key];
     }
+    const mcp=!!(privateOwner&&accountActive?.(req)&&body.personal?.mcp&&!pilotTask&&!recall&&!barOnly);
     const draftOnly=privateOwner&&!pilotTask&&!barOnly&&requestedUserDraft(body.input);
     if(draftOnly&&body.input.app){
       for(const key of ['media','avatarChange','sharedPlayback','musicComments','readingPosition','phonePreview','memeSearch','reactions'])
@@ -371,6 +379,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
     const verifyTurn=()=>{
+      if(mcp&&(!accountActive?.(req)||repository.snapshot().revision!==snapshot.revision))
+        throw new DirectFailure('configuration_changed',409);
       if(bar){
         if(!matchingAmberRole()||!bar.current())return fail(403,'app_tool_permission_denied');
         if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
@@ -430,9 +440,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const mediaKinds=chatMediaKinds(name==='private-chat'&&!pilotTask?body.input.app?.media:undefined,body.input.current.text);
     // A format choice has no browser action and needs no unrelated application grant.
     const mediaOnlyTurn=privateOwner&&body.stream&&!body.toolConnectionId&&options?.nativeMedia===true&&mediaKinds.size>0;
-    const serverTools=mediaOnlyTurn||!!(memoryTools||contextReads.names.length)&&!body.toolConnectionId;
+    const callAvailable=mcp&&options?.voiceCall&&!declinesCall(body.input.current.text)&&
+      !body.input.history.slice(-4).some(m=>m.role==='user'&&declinesCall(m.text));
+    let inviteCall=false;
     const compatibleAIS=name==='private-chat'&&!body.toolConnectionId&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
     const canOfferAmber=!barText&&!!bar?.canInvite&&!bar.event&&!selectedRead&&!declinesTrail(body.input.current.text);
+    const selections=mcp&&!draftOnly?chatSelections(body.input.app?.reactions,body.input.app?.avatarChange==='enabled',canOfferAmber):[];
+    const serverTools=mediaOnlyTurn||!!(memoryTools||contextReads.names.length||callAvailable||selections.length)&&!body.toolConnectionId;
+    const reserved=new Set<string>();
+    let invitedAmber=false,chosenReaction:string|undefined,chosenAvatar:string|undefined;
+    const locks=(tool:string,action?:unknown)=>[...reservations(tool,action),...(spendsFunds(tool)?['gift']:[])];
     const amberData=bar?'Amber context\n'+JSON.stringify(bar.context):'';
     const eventLabel=amberEvent&&!barText?'Amber event record\n':'';
     const plainAIS=compatibleAIS&&(!bar||barText)&&!memoryTools&&!contextReads.names.length;
@@ -441,17 +458,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       else body.input.app.media=[...mediaKinds].join(',');
     }
     let chosenMedia:z.infer<typeof mediaAction>|undefined;
-    const extraRules=(perception?privateSenseV1:'')+(memoryTools?privateMemoryV1.guidance+' ':'')+
-      (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?personalActionsV1.calendar:'')+(options?.keep?personalActionsV1.save:'')+
-      musicChoicesV1(listening??[])+
-      (game?starTrailV1:'')+(bar?amberGuidance(bar,canOfferAmber):'')+(barText?' '+noToolsV1:'')+
-      (options?.care?personalActionsV1.care+options.care+'.':'')+
-      (options?.question?coupleActionsV1.question:'')+
-      (options?.garden?coupleActionsV1.garden+options.garden.join(', ')+'.':'');
+    const extraRules=(mcp?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?privateSenseV1:'')+(memoryTools?privateMemoryV1.guidance+' ':'')+
+      (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
+      (mcp?'':musicChoicesV1(listening??[]))+
+      (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
+      (!mcp&&options?.care?personalActionsV1.care+options.care+'.':'')+
+      (!mcp&&options?.question?coupleActionsV1.question:'')+
+      (!mcp&&options?.garden?coupleActionsV1.garden+options.garden.join(', ')+'.':'');
     const build=(input:typeof body.input)=>{
       const extra=plainAIS?estimateText(plainChatInstructionV1):0;
       const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
-      const value=builder.build(name,scene,input,{input:24000-extra-barCost-(extraRules?estimateText(extraRules):0),settings:body.context});
+      const value=builder.build(name,scene,input,{mcp,input:24000-extra-barCost-(extraRules?estimateText(extraRules):0),settings:body.context});
       if(bar){
         const current=value.messages.at(-1)!;
         if(eventLabel)current.content=eventLabel+current.content;
@@ -492,8 +509,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
       controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
     const generation=body.toolConnectionId&&bridge?.generation;
-    const limits=task?{...agents.limits,toolCalls:Math.min(2,agents.limits.toolCalls)}:generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
-    const budget=body.toolConnectionId||serverTools?new AgentBudget(limits,controller,false,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1):undefined;
+    const limits=mcp&&!generation&&agentLimits?.modelCalls===undefined?{...agents.limits,modelCalls:5}:task?{...agents.limits,toolCalls:Math.min(2,agents.limits.toolCalls)}:generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
+    const budget=body.toolConnectionId||serverTools?new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
@@ -526,7 +543,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        booking:booking&&task?{task,plan:booking,check:()=>{
+        mcp,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
           if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
@@ -615,8 +632,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
-        const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text);
-        const authorized=(toolTurn?.definitions??[]).filter(tool=>!blockSpending||!spendsFunds(tool.name));
+        const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text,body.input.history);
+        const eligible=(toolTurn?.definitions??[]).filter(tool=>!blockSpending||!spendsFunds(tool.name));
+        const authorized=eligible.filter(tool=>!packageTool(tool.name));
         const scopedReads=task?authorized.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?authorized.filter(tool=>tool.name===selectedRead):authorized;
         const changes=strict||task||selectedRead||pilot||draftOnly?[]:(body.changedApps??[]).filter(key=>
           scopedReads.some(t=>t.name===(key==='garden'?'get_garden_status':key==='calendar'?'get_upcoming_events':'leave_reading_bubble'))&&
@@ -624,8 +642,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify([...new Set(changes)]);
         const chosen=task||selectedRead||pilot?scopedReads:privateHomeTools(scopedReads,privateMusicTools(scopedReads,privateCalendarTools(scopedReads,
           privateChatTools(scopedReads,body.input,toolTurn?.lastTool,changes),options?.calendar===true),listening),body.input);
+        const discover=mcp&&!draftOnly?discoveryReads(scopedReads,chosen,body.input):chosen;
         const library=bridge?.privateOwner&&!task&&!selectedRead&&!pilot&&!strict&&!recall;
-        const reads=task||selectedRead||pilot?scopedReads:(library?privateLibraryTools(scopedReads,chosen,body.input,options?.savedNotes===true):chosen)
+        const reads=task||selectedRead||pilot?scopedReads:(library?privateLibraryTools(scopedReads,discover,body.input,options?.savedNotes===true,mcp&&!draftOnly):discover)
           .map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
             chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback));
         if(!task&&!selectedRead&&!pilot&&!strict&&!recall){
@@ -677,6 +696,28 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           const allowed=privateSocialTools(scopedReads,reads,body.input,conversationalForum);
           reads.splice(0,reads.length,...allowed);
         }
+        if(mcp&&!draftOnly){
+          const noteBlocked=notePrivacyBoundary(body.input.current.text)||
+            body.input.history.slice(-4).some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
+          const allowedMusic=new Map([['listen_invite','invite'],['song_share','share'],['song_like','like'],
+            ['song_comment','comment'],['share_music_comment','manage']] as const);
+          for(const tool of eligible){
+            const item=packageTool(tool.name);
+            if(!item)continue;
+            if(['get_couple_overview','read_garden_journal'].includes(item.name)&&!options?.coupleSpace||item.name==='comment_garden_harvest'&&!options?.harvestComment)continue;
+            if(item.name==='read_shared_discussion'&&!reads.some(t=>t.name==='read_shared_reading_position'))continue;
+            if(item.name==='couple_question'&&!options?.question||item.name==='keep_message'&&(!options?.keep||noteBlocked))continue;
+            if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked))continue;
+            if(item.name==='send_takeout_gift'&&!canOfferTakeout(body.input))continue;
+            if(item.name==='comment_garden_harvest'&&noteBlocked)continue;
+            if(item.pack==='music'){
+              const kind=allowedMusic.get(item.name);
+              if(!kind||!listening?.includes(kind)||!musicAllowed())continue;
+              if(item.name==='share_music_comment'&&(!built.musicIncluded||!musicOffer))continue;
+            }
+            reads.push(tool);
+          }
+        }
         const formats=(toolTurn||mediaOnlyTurn)&&!task&&!selectedRead&&!pilot&&!recall&&!strict?[
           ...(mediaKinds.has('voice')?[voiceSelection]:[]),...(mediaKinds.has('image')?[imageSelection]:[])
         ]:[];
@@ -684,7 +725,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           name:recallName,description:'Recall relevant memories of this character for the current message. No arguments are needed.',
           inputSchema:{type:'object',properties:{},additionalProperties:false},
           validateArguments:value=>z.strictObject({}).safeParse(value).success
-        }]:[...reads,...formats,...memoryTools?.definitions??[],...contextReads.definitions];
+        }]:[...reads,...formats,...selections,...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions];
         if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>d.name);
         if(scopedReads.some(t=>t.name==='create_signed_note'))
           noteTool=definitions.some(t=>t.name==='create_signed_note')?'offered':'filtered';
@@ -696,6 +737,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           const summary=task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
           system.content+=guidance+summary;
         }
+        const chatRole=musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):memoryRole??perception?.role??(matchingAmberRole()?amberRef?.role:undefined);
+        const packageKey=mcp&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
+        const activePackages=mcp?new Set<string>(packageKey?packagesByChat.get(packageKey):undefined):undefined;
         const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
@@ -703,6 +747,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         output=await run({...request,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
+          if(mcp){
+            for(const call of calls){
+              for(const lock of locks(call.name,call.arguments.action)){
+                if(reserved.has(lock))throw new DirectFailure('tool_write_limit',409);
+                reserved.add(lock);
+              }
+            }
+          }
           const signing=calls.some(call=>call.name==='create_signed_note');
           if(calls.some(call=>call.name==='manage_shared_music'&&['next','previous'].includes(String(call.arguments.action))))
             switchedMusic=true;
@@ -734,6 +786,23 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             }
             if(calls.length!==1||call.name!==appRead||recall.allows(structuredClone(call.arguments))!==true)
               return fail(403,'app_tool_permission_denied');
+          }
+          if(calls.some(c=>selections.some(t=>t.name===c.name))){
+            if(calls.length!==1)throw new DirectFailure('invalid_tool_arguments',400);
+            const [selected]=calls;
+            if(selected.name==='invite_amber')invitedAmber=true;
+            if(selected.name==='react_to_message')chosenReaction=String(selected.arguments.reaction);
+            if(selected.name==='change_character_avatar')chosenAvatar=String(selected.arguments.imagePrompt);
+            const value={status:'pending_delivery',instruction:packagePromptsV1.selected};
+            budget!.result(value);
+            return [{callId:selected.callId,value}];
+          }
+          if(calls.some(c=>c.name===voiceInvitation.name)){
+            if(!callAvailable||inviteCall||calls.length!==1)throw new DirectFailure('invalid_tool_arguments',400);
+            inviteCall=true;
+            const value=pendingCall();
+            budget!.result(value);
+            return [{callId:calls[0].callId,value}];
           }
           const memoryCalls=calls.filter(call=>memoryTools?.has(call.name));
           const memoryResults=[];
@@ -776,8 +845,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           validateMemory();
           if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
-          return canRecall?[...available,recallName]:[...available,...(chosenMedia?[]:formats.map(f=>f.name)),...memoryTools?.available()??[],...contextReads.names];
+          const unlocked=(name:string)=>!mcp||!locks(name).some(lock=>reserved.has(lock));
+          return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...memoryTools?.available()??[],...contextReads.names,
+            ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
+        },activePackages,(calls,results)=>{
+          budget!.batch(calls);
+          for(const result of results)budget!.result(result.value);
         });
+        if(packageKey&&activePackages){
+          if(packagesByChat.size>=256)packagesByChat.delete(packagesByChat.keys().next().value!);
+          packagesByChat.set(packageKey,activePackages);
+        }
         if(toolTurn)toolTurn.beforeRound();
         else validateMemory();
         if(booking){
@@ -820,6 +898,21 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }
         catch{return fail(502,'invalid_structured_output');}
         if(chosenMedia&&!blockedTool)parsed.media=chosenMedia;
+        if(mcp&&!blockedTool){
+          // Only validated tool calls may attach these actions. Keep the
+          // separate, isolated game-event contract for replies inside a game.
+          parsed.reaction=chosenReaction??'';
+          parsed.avatarAction=chosenAvatar?{type:'change_avatar',imagePrompt:chosenAvatar}:undefined;
+          if(!bar?.event)parsed.amberAction=invitedAmber?'invite':undefined;
+          parsed.gameInvite=undefined;
+          if(reserved.has('invitation'))parsed.toysInvite=undefined;
+          parsed.musicAction=undefined;
+          parsed.musicShare=undefined;
+          parsed.gardenAction=undefined;
+          parsed.gardenCare=undefined;
+          parsed.coupleQuestion=undefined;
+          parsed.keepMessage=undefined;
+        }
         const rawBubbles=Array.isArray(parsed.reply)?parsed.reply:body.input.app?.splitBubbles==='enabled'&&!parsed.media?
           parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];
         const single=body.input.app?.singleBubble==='enabled';
@@ -838,6 +931,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         result={...result,avatarSession:approvedAvatar?sessionBinding(owner):undefined,
           ...(built.musicIncluded&&{musicJudgmentCalls:calls>0?1:0}),
           reply:{bubbles,reaction:parsed.reaction,
+            ...(inviteCall&&!blockedTool&&!commitBar&&!parsed.toysInvite&&!parsed.gameInvite?{voiceCall:true}:{}),
             ...(game&&{gameInvite:trailInvitation.safeParse(parsed.gameInvite).data}),
             ...(mayOfferToys&&parsed.toysInvite===true&&!song&&toyOffer()&&{toysInvite:true}),
             ...(!switchedMusic&&song&&listening?.includes(song.kind)&&musicAllowed()&&{musicAction:song}),
@@ -846,7 +940,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             ...(options?.keep&&parsed.keepMessage===true&&{keepMessage:true}),
             ...(options?.care&&parsed.gardenCare===options.care&&{gardenCare:options.care}),
             ...(options?.calendar&&{calendarDraft:calendarDraft.safeParse(parsed.calendarDraft).data}),insights:insights.success?insights.data:undefined,avatarAction:approvedAvatar,
-          musicShare:built.musicIncluded&&musicOffer&&calls===1&&musicAllowed()?parseMusicShare(musicOffer,parsed.musicShare):undefined,
+          musicShare:built.musicIncluded&&musicOffer&&!reserved.has('music')&&(mcp||calls===1)&&musicAllowed()?parseMusicShare(musicOffer,parsed.musicShare):undefined,
           media:media.success&&media.data.bubbleIndex<(single?rawBubbles.length:bubbles.length)&&allowed.includes(media.data.kind)&&
             (media.data.kind!=='image'||safeSceneDescription(media.data.description))?
             {...media.data,bubbleIndex:single?0:media.data.bubbleIndex}:undefined}};

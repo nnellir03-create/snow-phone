@@ -1,3 +1,4 @@
+import {checkContactNote} from '../core/contact-receipt.ts';
 import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
 import type {CheckinSources} from './wake-repository.ts';
 import {createHash} from 'node:crypto';
@@ -34,6 +35,30 @@ const changes=z.discriminatedUnion('type',[
 const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),
   changes:z.array(changes).min(1).max(500)});
 
+// Idle notes are created only alongside one new proactive message. Ordinary edits to
+// saved notes (revision > 0) continue through the existing app rules.
+function contactWrite(batch:z.infer<typeof envelope>){
+  for(const item of batch.changes){
+    if(item.type!=='app')continue;
+    const cmd=item.body.command;
+    if(cmd.action!=='edit'||cmd.kind!=='note'||cmd.revision!==0)continue;
+    const value=cmd.value;
+    if(!value||typeof value!=='object'||Array.isArray(value)||value.source!=='idle')continue;
+    const messages=batch.changes.filter(entry=>entry.type==='messages');
+    const body=messages[0]?.body;
+    if(cmd.remove||cmd.role!==undefined||cmd.id!==value.id||messages.length!==1||
+        !body||body.role!==value.authorRole||body.command.action!=='append'||body.command.source||
+        body.command.messages.length!==1||
+        batch.changes.some(entry=>entry!==item&&entry.type!=='messages'&&entry.type!=='note-order'))
+      return fail(403,'app_tool_permission_denied');
+    const {id,profile}=body.command.messages[0]!;
+    if(id!==cmd.id||profile.id!==id||profile.role!==body.role||profile.author!=='char'||
+        profile.kind!=='proactive'||profile.revoked||typeof profile.text!=='string'||!profile.text.trim())
+      return fail(403,'app_tool_permission_denied');
+    return {item,value};
+  }
+}
+
 export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge){
   bridge.bindSignedNotes((...args)=>repo.apps.hasSignedNote(...args));
   const service=new ProfileService(repo);
@@ -48,11 +73,12 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
     access.authorize(req);
     const batch=parse(envelope,req.body);
     if(repo.watermark()?.generation!==batch.generation)return fail(409,'business_generation_conflict');
+    const contact=contactWrite(batch);
     const key=batch.changes[0]!.body.operationId;
     const digest=createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
     const replay=()=>{
       const receipt=repo.pageReceipt(key);
-      if(receipt&&receipt.digest!==digest)return fail(409,'business_operation_conflict');
+      if(receipt&&(contact||receipt.digest!==digest))return fail(409,'business_operation_conflict');
       return receipt;
     };
     const prior=replay();
@@ -75,12 +101,14 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       }
     }
     access.authorize(req);
-    return repo.transaction(()=>{
+    let consume:(()=>void)|undefined;
+    const result=repo.transaction(()=>{
       const existing=replay();
       if(existing)return existing;
       const head=repo.pageHead();
       if(!head||head.generation!==batch.generation||head.sequence!==batch.sequence)
         return fail(409,'business_generation_conflict');
+      if(contact)consume=checkContactNote(repo,access.authorizedSession(req).id,contact.value);
       const sources:CheckinSources=new Map();
       for(const item of batch.changes){
         const id=item.body.operationId;
@@ -97,10 +125,18 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
             break;
           }
           case 'note-order':repo.apps.orderNotes(item.body.ids);break;
-          case 'app':repo.apps.apply(id,item.body.command,
-            (turn,note)=>bridge.allowSignedNote(access.authorizedSession(req),turn,note));break;
+          case 'app':{
+            const saved=repo.apps.apply(id,item.body.command,contact?.item===item?'wake':
+              (turn,note)=>bridge.allowSignedNote(access.authorizedSession(req),turn,note));
+            if(contact&&saved.replayed)return fail(409,'business_operation_conflict');
+            break;
+          }
           case 'turn':repo.conversations.bindUserTurn(item.body.role,id,item.body.target,item.body.turnId);break;
-          case 'messages':repo.conversations.saveMessages(item.body.role,id,item.body.command);break;
+          case 'messages':{
+            const saved=repo.conversations.saveMessages(item.body.role,id,item.body.command);
+            if(contact&&saved.replayed)return fail(409,'business_operation_conflict');
+            break;
+          }
           case 'call':{
             const {role,profile,turns,endMessage}=item.body;
             repo.conversations.saveCall(role,id,item.body.id,profile,turns,endMessage);
@@ -118,5 +154,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       repo.recordPage(key,digest,head.sequence+1);
       return {sequence:head.sequence+1,digest};
     });
+    consume?.();
+    return result;
   });
 }

@@ -1,5 +1,6 @@
 import {writeRole,writeTool,type LocalAction} from './local-write.ts';
 import {noteRole} from './note-scope.ts';
+import {accountPackageTools,packageTool} from './account-package-tools.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
@@ -259,6 +260,19 @@ const registry = [
   {name:'get_garden_tasks',permission:'garden.read',description:'Read recorded progress for today in the shared garden without changing plant state.',input:empty,output:tasks}
 ] as const;
 
+// The proactive runner uses the same validation as a foreground signed note.
+export const proactiveNoteInput=registry.find(tool=>tool.name==='create_signed_note')!.input;
+
+// Schema only. The outreach runner must check the live role grant before each read.
+export function appReadContract(name:string){
+  const tool=registry.find(item=>item.name===name);
+  if(!tool||!(tool.name==='get_calendar_events'||tool.name==='get_upcoming_events'||tool.name==='get_character_schedule'||
+    tool.name==='get_garden_status'||tool.name==='get_garden_tasks'))return fail(403,'app_tool_permission_denied');
+  const {$schema,...inputSchema}=z.toJSONSchema(tool.input,{io:'input'});
+  return {name:tool.name,permission:tool.permission,description:tool.description,inputSchema,
+    validateArguments:(value:unknown)=>tool.input.safeParse(value).success};
+}
+
 // Contract projection only. This does not grant permission or register a handler.
 const actionDescriptions=new Map<string,string>([
   ['list','List tracks shared with the current listening partner.'],
@@ -396,7 +410,7 @@ export function toolGuide(){
 export function classify(name:string,args:Record<string,unknown>){
   const mixed=actions.get(name);
   const action=mixed&&typeof args.action==='string'?args.action:undefined;
-  const risk=mixed?mixed.get(action??''):risks.get(name);
+  const risk=mixed?mixed.get(action??''):risks.get(name)??packageTool(name)?.risk;
   if(!risk)return fail(403,'app_tool_permission_denied');
   return {name,action,risk};
 }
@@ -437,7 +451,7 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
 }
 
 export function validateAppToolResult(name:string,args:Record<string,unknown>,value:unknown){
-  const tool=registry.find(item=>item.name===name);
+  const tool=registry.find(item=>item.name===name)??packageTool(name);
   if(!tool||!tool.output.safeParse(value).success)return false;
   if(name==='manage_shared_garden')return (value as {task:string}).task===args.task;
   if('defaultLimit' in tool){
@@ -479,7 +493,11 @@ export class AppToolPolicy {
   constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead,private readonly localAction?:LocalAction,private readonly grants?:GrantStore){}
   get privateOwner(){return Boolean(this.grants);}
   forumAuthor(id:string){return this.grants?.forumAuthor(id)===true;}
-  private parent(scope:Permission){return this.grants?proposals.get(scope)??scope:scope;}
+  private parent(scope:Permission){
+    // In accounts the character's own schedule must not expose the user's health logs.
+    if(this.grants?.accountTools&&scope==='habits.read')return scope;
+    return this.grants?proposals.get(scope)??scope:scope;
+  }
   onChange(check:()=>void){
     this.listeners.add(check);
     return ()=>this.listeners.delete(check);
@@ -488,7 +506,7 @@ export class AppToolPolicy {
 
   authorize(owner:Owner,ref:Reference,name:string,args:Record<string,unknown>){
     this.requireAllowed(owner,ref,[name]);
-    const tool=registry.find(item=>item.name===name);
+    const tool=registry.find(item=>item.name===name)??packageTool(name);
     if(!tool)return fail(403,'app_tool_permission_denied');
     const expiresAt=this.binding(owner,ref)?.permissions.get(this.parent(tool.permission));
     if(!expiresAt||expiresAt<=this.clock())return fail(403,'app_tool_permission_denied');
@@ -648,12 +666,13 @@ export class AppToolPolicy {
     return {...ref,revision:binding.revision};
   }
 
-  definitions(owner:Owner,ref?:Reference){
+  definitions(owner:Owner,ref?:Reference,mcp=false){
     const binding=ref&&this.binding(owner,ref);
     const now=this.clock();
     // A different device can revoke the durable grant during an active model turn.
     const durable=binding&&this.grants?.read(binding.roleRef);
-    return registry.filter(tool=>{
+    const candidates=mcp&&this.grants?.accountTools?[...registry,...accountPackageTools]:registry;
+    return candidates.filter(tool=>{
       const parent=this.parent(tool.permission);
       if(!this.privateOwner&&['invite_star_trail','create_signed_note','manage_shared_garden','search_shared_music'].includes(tool.name))return false;
       return (binding?.permissions.get(parent)??0)>now&&(!durable||durable.includes(parent));
@@ -676,12 +695,12 @@ export class AppToolPolicy {
   }
 
   validateArguments(name:string,value:unknown){
-    return registry.find(tool=>tool.name===name)?.input.safeParse(value).success===true;
+    return (registry.find(tool=>tool.name===name)??packageTool(name))?.input.safeParse(value).success===true;
   }
 
   requireAllowed(owner:Owner,ref:Reference,names:readonly string[]){
     if(!this.binding(owner,ref))return fail(403,'app_tool_binding_invalid');
-    const allowed=new Set<string>(this.definitions(owner,ref).map(tool=>tool.name));
+    const allowed=new Set<string>(this.definitions(owner,ref,true).map(tool=>tool.name));
     if(!names.length||names.some(name=>!allowed.has(name)))return fail(403,'app_tool_permission_denied');
   }
 }

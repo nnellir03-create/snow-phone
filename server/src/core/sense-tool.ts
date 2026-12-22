@@ -3,7 +3,9 @@ import {callModel} from '../b1/client.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {localTimeToolV1,type timeReader} from './time-tool.ts';
 import {fail} from '../contracts.ts';
-import {privateSenseV1} from '../prompts.ts';
+import {privateSenseV1,packagePromptsV1} from '../prompts.ts';
+import {AgentBudget,AgentGate} from './agent-resources.ts';
+import {voiceInvitation,pendingCall,amberInvitation} from './app-mcp.ts';
 import {groups} from './sense-store.ts';
 import type {SenseAccess} from './sense.ts';
 
@@ -44,15 +46,50 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
 
 // Reuse the same bounded tool loop on a visible, authorized proactive turn.
 // No scheduled sensor job starts a model call.
-export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock){
-  if(!reader&&!clock)return callModel(request);
+type Outreach={voice?:()=>void;bar?:()=>void;apps?:{
+  available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:()=>void;read:(call:ToolCall)=>Record<string,unknown>
+}};
+export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
+  if(!reader&&!clock&&!outreach)return callModel(request);
   const tools=contextTools(reader,clock);
-  const messages=request.messages?.map(m=>reader&&m.role==='system'?{...m,content:m.content+privateSenseV1}:m);
-  const result=await runToolTurns({...request,messages},tools.definitions,async(calls,signal)=>{
-    const responses=[];
-    for(const call of calls)responses.push({callId:call.callId,value:await tools.read(call,signal)});
-    return responses;
-  },()=>{},{},()=>{tools.verify();return tools.names});
-  tools.verify();
-  return result;
+  const apps=outreach?.apps;
+  let voice=outreach?.voice,bar=outreach?.bar;
+  const definitions=[...tools.definitions,...(apps?.definitions??[]),...(voice?[voiceInvitation]:[]),...(bar?[amberInvitation]:[])];
+  const guidance=(reader?privateSenseV1:'')+(outreach?packagePromptsV1.wake:'');
+  const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
+  const verify=()=>{tools.verify();apps?.verify();};
+  const controller=new AbortController();
+  const budget=outreach?new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true):undefined;
+  const signal=budget?AbortSignal.any([controller.signal,request.signal]):request.signal;
+  try{
+    const result=await runToolTurns({...request,messages,signal,agentBudget:budget??request.agentBudget},definitions,async(calls,signal)=>{
+      budget?.batch(calls);
+      verify();
+      if(calls.some(c=>c.name===voiceInvitation.name||c.name===amberInvitation.name)){
+        const voiceCall=calls[0].name===voiceInvitation.name;
+        const invite=voiceCall?voice:bar;
+        if(calls.length!==1||!invite)return fail(403,'app_tool_permission_denied');
+        invite();
+        voice=bar=undefined;
+        const value=voiceCall?pendingCall():{status:'pending_delivery',instruction:packagePromptsV1.selected};
+        budget?.result(value);
+        return [{callId:calls[0].callId,value}];
+      }
+      const responses=[];
+      for(const call of calls){
+        const value=apps?.definitions.some(d=>d.name===call.name)?apps.read(call):await tools.read(call,signal);
+        budget?.result(value);
+        responses.push({callId:call.callId,value});
+      }
+      return responses;
+    },()=>{},{},()=>{
+      verify();
+      return definitions.filter(t=>apps?.available?.(t.name)!==false&&(t.name!==voiceInvitation.name||voice)&&(t.name!==amberInvitation.name||bar)).map(t=>t.name);
+    },outreach?new Set():undefined,(calls,results)=>{
+      budget?.batch(calls);
+      for(const result of results)budget?.result(result.value);
+    });
+    verify();
+    return result;
+  }finally{budget?.close();}
 }

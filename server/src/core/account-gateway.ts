@@ -96,7 +96,7 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       if(memory)await mkdir(ob,{recursive:true,mode:0o700});
       const chat=foreground();
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
-        senseHub,accountId:id,accountClaim:(key,time)=>accounts.claim(id,key,time),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
+        senseHub,accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
         chat,memoryConfig:memory?{...memory,root:ob}:undefined});
       await core.ready();
       return {core,device:repository.device!};
