@@ -29,6 +29,7 @@ import {registerActivity} from './activity.ts';
 import {fail} from '../contracts.ts';
 import {registerPageRoutes} from '../business/page-routes.ts';
 import type {openAuthority} from '../business/authority.ts';
+import {registerAmber} from '../business/amber.ts';
 import {registerBusinessProfiles} from '../business/profile-routes.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {createB2} from '../b2/app.ts';
@@ -237,6 +238,15 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
     const sense=senseHub&&accountId&&authority&&accountActive?
       new SenseAccess(senseHub,accountId,authority.repo,accountActive):undefined;
+    const amber=accountId&&authority&&accountActive&&chat?registerAmber(app,access,authority.repo):undefined;
+    if(amber){
+      const assets=new Map([
+        ['amber-view.js','text/javascript'],['amber.js','text/javascript'],['amber.css','text/css'],
+        ['amber/bar-scene-view.jpg','image/jpeg']
+      ]);
+      for(let i=0;i<14;i++)assets.set('amber/spirit-'+i+'.jpg','image/jpeg');
+      for(const [file,mime] of assets)app.get('/ai/'+file,(_req,reply)=>reply.type(mime).send(readFileSync(new URL(file,clientFile))));
+    }
     if(accountId&&authority&&accountClaim&&accountActive&&chat){
       sense?.register(app,access,options.repository,chat.transport,memory);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
@@ -244,7 +254,7 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
         const stop=new AbortController();
         reply.raw.once('close',()=>stop.abort());
         return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req)&&!stop.signal.aborted,
-          role=>sense?.outreach(req,role),stop.signal);
+          role=>sense?.outreach(req,role),stop.signal,amber);
       });
     }
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
@@ -286,6 +296,7 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
         if(page)reply.header('Cache-Control','private, no-store');
         let html=readFileSync(phoneFile,'utf8');
         if(accountId){
+          if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
           html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'"><script src="/account-client.js"></script>');
         }
@@ -312,12 +323,12 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
     registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
-      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined);
+      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}
       const route=req.url?.split('?')[0];
-      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'||route==='/book-engine/foliate.mjs'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'||route==='/snow-phone.webmanifest'||fontAssets.has(route??'')||phoneIcons.has(route??'')){
+      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||(accountId&&route?.startsWith('/ai/amber'))||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'||route==='/book-engine/foliate.mjs'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'||route==='/snow-phone.webmanifest'||fontAssets.has(route??'')||phoneIcons.has(route??'')){
         handler(req,res);return;
       }
       if(proxy){res.writeHead(404).end();return;}

@@ -3796,6 +3796,14 @@ function newCalendarEvent(source){
 }
 
 const accountMode=Boolean(document.querySelector('meta[name="snow-account"]'));
+const barPending=new Set();
+const amber=accountMode&&globalThis.createSnowAmber?.({
+  view,go,save,pending:barPending,render,gameReply:replyAtBar,back:navigateBack,
+  roles:()=>state.roles.map(r=>({id:r.id,name:name(r),avatar:r.avatar})),
+  user:()=>state.user?.nickname||state.user?.name||'我',conversation:messages,
+  active:()=>page==='app'&&appName==='游戏大厅',chat:()=>page==='chat'?roleId:undefined,
+  add:m=>state.messages.push(m),remove:m=>{state.messages=state.messages.filter(item=>item!==m);}
+});
 // A desktop shortcut is not a grant to inspect another app.
 const desktopApps=accountMode?[...apps,['感知','<path d="M3 9a9.5 9.5 0 0 1 18 0M3 16a9.6 9.6 0 0 0 18 0M1.5 12.7h6l3-6 3 10.5 3-5.2h6"/>']]:apps;
 const homeAppCount=3;
@@ -6422,7 +6430,9 @@ function renderBubble(m){
     const order=shopData().orders.find(entry=>entry.id===m.shopOrderId);
     if(order)return shopChatCard(order);
   }
-  const musicCard=chatMusicCard(m,index);
+  const barCard=amber&&amber.cardHTML(m);
+  if(barCard&&m.kind==='amber')return barCard;
+  const musicCard=barCard||chatMusicCard(m,index);
   const bundle=caption=>'<div class="music-card-bundle'+(isChar?'':' from-me')+'"'+controls+'>'+musicCard+caption+badges+
     (isChar?'':chatDeliveryStatus(true))+'</div>';
   if(musicCard&&!isChar){
@@ -6943,6 +6953,38 @@ function chatJobStatus(id){
       esc(systemText('重试'))+'">'+uiIcon('refresh')+'</button>':'')+'</small> '+
     (result.requestId&&result.error&&result.detail?'<button class="soft" data-action="chatUsage">请求详情</button>':'');
 }
+function chatPersona(char){
+  return Object.fromEntries(Object.entries({name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,
+        background:char.bs,relation:char.relation,prompt:char.prompt,foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview,...userPersona()})
+        .filter(([,value])=>typeof value==='string'&&value.length<=16000));
+}
+
+// The game owns both sides of the transcript. No WeChat message, app action,
+// shared memory lookup, or secondary generation is created by this path.
+async function replyAtBar(card){
+  const {roleId:id,turnId,sessionId,text}=card;
+  const char=state.roles.find(entry=>entry.id===id);
+  if(!char||!sessionId||!turnId||barPending.has(id))return false;
+  barPending.add(id);
+  try{
+    const time=state.settings.behavior2===true?sampleLocalTime(new Date()):undefined;
+    const parameters=Object.fromEntries(['history','maxReplies']
+      .filter(key=>typeof state.settings[key]==='number').map(key=>[key,state.settings[key]]));
+    const attemptId=uuid();
+    const result=await modelClient().privateChat({
+      turnId,attemptId,context:{...parameters,time},
+      personal:{amber:{role:id,turnSource:card.id,eventId:card.id,chatSession:sessionId}},
+      input:{current:{id:turnId,text},history:[],persona:chatPersona(char),
+        worldbook:worldbookContext('chat',id,[text],16000)||undefined,
+        app:{responseLanguage:chatReplyLanguages.get(state.settings.language),
+          texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
+          splitBubbles:state.settings.replies2?'enabled':undefined}}
+    },AbortSignal.timeout(60000));
+    return result.turnId===turnId&&result.attemptId===attemptId&&!!result.reply?.bubbles?.length;
+  }catch{return false;}
+  finally{barPending.delete(id);}
+}
+
 async function replyToPrivateMessage(message, replaced){
   const {role:id,text}=message;
   if(pending.has(id))return;
@@ -7000,9 +7042,7 @@ async function replyToPrivateMessage(message, replaced){
     }
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
-        text:String(item.text)})),persona:Object.fromEntries(Object.entries({name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,
-        background:char.bs,relation:char.relation,prompt:char.prompt,foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview,...userPersona()})
-        .filter(([,value])=>typeof value==='string'&&value.length<=16000)),worldbook:worldbook||undefined,
+        text:String(item.text)})),persona:chatPersona(char),worldbook:worldbook||undefined,
         userAvatar:await userAvatarForModel(),memories,app:projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
           reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
           avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
@@ -7044,7 +7084,7 @@ async function replyToPrivateMessage(message, replaced){
     // Only send the browser sample when time awareness is enabled.
     const time=state.settings.behavior2===true?sampleLocalTime(now):undefined;
     const body={turnId,attemptId,input,context:{history:parameters.history,maxReplies:parameters.maxReplies,weather,time}};
-    if(memoryPreview.live&&message.id){
+    if(memoryPreview.live&&message.id&&message.kind!=='amber'){
       try{body.memory={...await memoryPreview.binding(id,Boolean(message.musicShare)),message:message.id};}catch{}
       if(!valid())throw Error('request_cancelled');
     }
@@ -7052,7 +7092,7 @@ async function replyToPrivateMessage(message, replaced){
     if(playback)input.app.sharedPlayback=playback;
     if(music?.current())input.app.musicComments=JSON.stringify(music.offer);
     const reference=appToolBinding;
-    const handlers=!message.musicShare&&state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,foreground,turnId,forumRead,reading):undefined;
+    const handlers=message.kind!=='amber'&&!message.musicShare&&state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,foreground,turnId,forumRead,reading):undefined;
     // These paths can capture a local writer before the normal chat action observer runs.
     if(restricted||!globalThis.SnowPhoneModelClient?.ownerBudget)removeDeclinedSpending(handlers,text);
     if(!capabilities.noteRole&&!globalThis.SnowPhoneModelClient?.ownerBudget)handlers?.delete('read_notes');
@@ -7120,6 +7160,10 @@ async function replyToPrivateMessage(message, replaced){
       if(job.listening&&handlers?.has('search_shared_music'))choices.music=job.listening.choices;
       if(Object.keys(choices).length)body.personal=choices;
     }
+    if(amber&&message.id&&!message.musicShare&&(!message.kind||['amber','voiceMessage'].includes(message.kind))){
+      body.personal={...body.personal,amber:{role:id,turnSource:message.id,
+        ...(message.kind==='amber'?{eventId:message.amberCard.id}:{})}};
+    }
     const observed=!restricted&&handlers?.size?await changedChatApps(reference,handlers,input.app.readingPosition,controller.signal):undefined;
     if(!valid()||observed&&reference!==appToolBinding)throw Error('request_cancelled');
     if(observed?.changes.length)body.changedApps=observed.changes;
@@ -7131,7 +7175,7 @@ async function replyToPrivateMessage(message, replaced){
     if(!valid())throw Error('request_cancelled');
     if(result.turnId!==turnId||result.attemptId!==attemptId||!result.reply?.bubbles?.length)throw Error('invalid_provider_output');
     if(observed&&reference===appToolBinding)observed.commit();
-    if(body.personal){
+    if(body.personal&&!body.personal.amber?.eventId){
       try{await applyTurnChoices(char,message,body.personal,result.reply,handlers,job,foreground);}
       catch{job.notices.push(voiceAddressText('本轮有操作未保存。','An action was not saved.'));}
       if(!valid())throw Error('request_cancelled');
@@ -7168,6 +7212,12 @@ async function replyToPrivateMessage(message, replaced){
       delete reply.agentActivity;
       delete reply.charMedia;
       delete reply.generatedVoice;
+    }
+    if(amber){
+      for(const bubble of replies)delete bubble.amberCard;
+      const card=result.reply.amberCard;
+      if(card?.roleId===id&&card.type==='invite')replies.at(-1).amberCard=card;
+      if(card?.roleId===id&&message.kind==='amber'&&message.amberCard.id===card.id)message.amberCard=card;
     }
     attachListeningChoice(replies,job);
 
@@ -7217,6 +7267,7 @@ async function replyToPrivateMessage(message, replaced){
       error:handled?'':controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':'回复失败 · '+textRequestFailure(error)});
   }finally{
     chatJobs.delete(id);pending.delete(id);
+    if(amber)void amber.completed(message);
     if(page==='chat'&&id===roleId){render();playCompletedVoice(id,job.autoplay);}
     else if(page==='messages')render();
   }
@@ -15461,6 +15512,7 @@ function appScreen(){
   if(appName==='世界书')return worldbookScreen();
   if(appName==='阅读')return bookScreen();
   if(appName==='听歌')return musicApp.screen();
+  if(appName==='游戏大厅'&&amber)return amber.screenHTML();
   if(appName==='游戏大厅'&&globalThis.SnowPhoneModelClient?.ownerBudget)return trailScreen();
   if(appName==='外卖')return deliveryScreen();
   if(appName==='购物')return shopScreen();
@@ -15597,7 +15649,9 @@ function render(){
   view.classList.toggle('toys-chat-screen',toysActive()&&toys.chat);
   view.classList.toggle('forum-screen',forumActive());
   view.classList.toggle('book-reading',bookActive()&&Boolean(bookCurrent));
+  if(amber&&page==='app'&&appName==='游戏大厅')view.classList.add('amber-screen');
   view.innerHTML=screens[page]();
+  if(amber)amber.mount();
   if(accountMode)mountSense();
   memoryPreview.mountNetwork();
   mountBookReader();
@@ -15666,6 +15720,7 @@ function go(target,id,source){
   if(target==='通讯') target='messages';
   if(apps.some(([label])=>label===target)){
     appName=target;
+    if(amber&&target==='游戏大厅'&&page==='home')amber.reset();
     if(target==='外卖')delivery.view='list';
     if(target==='听歌')musicApp.launch(musicMinimized);
     if(target==='钱包')void openWallet();
@@ -15686,6 +15741,7 @@ function go(target,id,source){
 }
 function openPage(target){if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
 function navigateBack(){
+  if(amber&&amber.back())return;
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
   if(page==='textModel'&&coreModelEditor!==null){
@@ -16746,7 +16802,7 @@ function openChatExtra(label){
   if(label==='位置'){showVirtualChatLocation(status,id);return;}
   if(label==='送礼'){showChatGifts(status,id);return;}
   if(label==='玩具'){toys.charId=id;go('玩具');return;}
-  if(label==='发起游戏'&&globalThis.SnowPhoneModelClient?.ownerBudget){go('游戏大厅',id);return;}
+  if(label==='发起游戏'&&(amber||globalThis.SnowPhoneModelClient?.ownerBudget)){go('游戏大厅',id);return;}
   if(label==='商品推荐'){
     shop.roleId=id;
     shop.screen='home';
@@ -17598,7 +17654,7 @@ async function checkAccountContact(){
   try{
     for(const char of state.roles){
       if(visible.signal.aborted||document.hidden||!state.settings.toggle0)break;
-      if(char.permissions?.[0]!==true)continue;
+      if(char.permissions?.[0]!==true||barPending.has(char.id))continue;
       const last=state.messages.findLast(m=>m.role===char.id&&!m.revoked&&m.text);
       const hadSense=char.permissions?.[14]===true,hadTime=state.settings.behavior2===true;
       const allowed=()=>!visible.signal.aborted&&!document.hidden&&state.settings.toggle0&&char.permissions?.[0]===true&&

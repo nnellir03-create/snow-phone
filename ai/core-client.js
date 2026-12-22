@@ -401,6 +401,9 @@ let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       const response=await request('/memory/'+path,{method:'POST',base:'/api/v1/business',body,signal});
       return response.json();
     },
+    async amber(body,signal){
+      return (await request('/amber',{method:'POST',base:'/api/v1/business',body,signal})).json();
+    },
     async startBusinessPage(generation){
       if(businessGeneration&&businessGeneration!==generation)throw Error('business_generation_conflict');
       businessGeneration=generation;

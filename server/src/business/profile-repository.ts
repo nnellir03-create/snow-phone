@@ -1,3 +1,4 @@
+import {amberSchema,amberTables} from './amber-schema.ts';
 import {appGrantSchema} from './recovery.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
@@ -179,7 +180,7 @@ export class ProfileRepository {
       AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role);
     const messages=rows.map(r=>JSON.parse(String(r.payload))).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
     const last=messages[0];
-    const history=messages.reverse().map(m=>({author:m.author,text:m.text}));
+    const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
   }
@@ -229,6 +230,11 @@ export class ProfileRepository {
     this.recovery?.watch();
     return this.db;
   }
+  enableAmber(){
+    this.transaction(()=>this.db.exec(amberSchema));
+    this.recovery?.watch();
+    return this.db;
+  }
   enableMemory(){
     this.transaction(()=>this.db.exec(memorySchema));
     this.recovery?.watch(true);
@@ -243,7 +249,7 @@ export class ProfileRepository {
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
       const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>change.entity!=='role_game_matches'&&change.entity!=='role_app_defaults'&&change.entity!=='role_app_grants'&&!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
+      if(changes.some(change=>!amberTables.includes(change.entity)&&change.entity!=='role_game_matches'&&change.entity!=='role_app_defaults'&&change.entity!=='role_app_grants'&&!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }
