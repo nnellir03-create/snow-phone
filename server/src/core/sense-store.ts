@@ -28,6 +28,7 @@ export type Group=typeof groups[number];
 type Measure={kind:Group;source:string;at:number;data:Record<string,string|number|boolean>};
 type Observation={source:string;measuredAt:string;data:Measure['data']};
 type Entry=Measure&{id:string;reason?:string};
+export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply'};
 type Request={id:string;kind:'location'|'heart'};
 type Waiter={request:Request;receivedAt?:number;done:()=>void;promise:Promise<void>};
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -90,7 +91,7 @@ export class SenseJournal {
   private pending?:Waiter;
   private notify?:()=>void;
   private onlineUntil=0;
-  private readonly handled=new Map<string,number>();
+  private readonly handled=new Map<string,{at:number;count:number;retryAt:number}>();
   private readonly running=new Set<string>();
   constructor(private readonly now=Date.now){}
   prune(){
@@ -102,7 +103,7 @@ export class SenseJournal {
       }
       return Object.keys(row.data).length>0;
     });
-    for(const [k,at] of this.handled)if(at<=cutoff)this.handled.delete(k);
+    for(const [k,{at}] of this.handled)if(at<=cutoff)this.handled.delete(k);
   }
   add(row:Measure,live=false){
     this.prune();
@@ -163,26 +164,40 @@ export class SenseJournal {
     return result;
   }
   isDeciding(role:string){return this.running.has(role)}
-  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean)=>Promise<T>){
+  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>){
     this.prune();
     if(this.running.has(role))return;
     const key=(e:Entry)=>role+':'+e.id;
-    const midnight=beijingMidnight(this.now());
-    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&!this.handled.has(key(e))&&
+    const now=this.now(),midnight=beijingMidnight(now);
+    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&this.handled.get(key(e))?.retryAt!==Infinity&&
       (e.reason!=='walking_increased'||currentSteps(e,midnight)));
-    if(!pending.length)return;
+    // Coalesce before applying backoff so an older reading cannot bypass it.
+    const events=pending.filter((e,i)=>pending.findIndex(x=>x.reason===e.reason)===i&&
+      (this.handled.get(key(e))?.retryAt??0)<=now).slice(0,8);
+    if(!events.length)return;
+    const selected=new Set(events.map(e=>e.reason));
+    const attempt:SenseAttempt={failure:'unknown'};
+    let completed=false;
     this.running.add(role);
     try{
-      // Consider only the newest instance of each change on returning to the foreground.
-      const events=pending.filter((e,i)=>pending.findIndex(x=>x.reason===e.reason)===i).slice(0,8);
       const visible=events.map(e=>({...e,data:visibleData(e,midnight)}));
       const valid=()=>events.every(e=>e.at>this.now()-day&&this.rows.includes(e))&&
         (!visible.some(e=>e.data.steps!==undefined)||midnight===beijingMidnight(this.now()));
-      const response=await run(visible,valid);
-      if(!valid())return;
-      for(const e of pending)this.handled.set(key(e),e.at);
-      return response;
-    }finally{this.running.delete(role)}
+      const response=await run(visible,valid,attempt);
+      completed=true;
+      if(valid())return response;
+    }finally{
+      this.running.delete(role);
+      // Only the selected snapshot and the older readings it covers are settled.
+      // Unknown delivery is final. Safe failures can retry after one and two minutes.
+      const finished=this.now();
+      for(const e of pending){
+        if(!this.rows.length||!selected.has(e.reason)||e.at<=finished-day)continue;
+        const id=key(e),count=(this.handled.get(id)?.count??0)+1;
+        const retry=!completed&&attempt.failure!=='unknown'&&events.includes(e)&&count<3;
+        this.handled.set(id,{at:e.at,count,retryAt:retry?finished+count*minute:Infinity});
+      }
+    }
   }
   async poll(signal:AbortSignal){
     if(this.notify)throw Error('Already polling');

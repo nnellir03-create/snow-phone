@@ -15,6 +15,59 @@ import type {privateProxy} from './private-proxy.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
 
 type Edge=NonNullable<ReturnType<typeof privateProxy>>;
+type HostEntry<T>={
+  ready:Promise<T>;users:number;idle?:NodeJS.Timeout;closing?:Promise<void>;released?:()=>void;
+};
+// Wait out the core session lifetime. The gateway's account sessions and pairing outlive a core.
+const idleLifetime=60*60*1000;
+export class AccountHosts<T extends {core:{close():Promise<void>}}>{
+  private entries=new Map<string,HostEntry<T>>();
+  private stopping=false;
+  constructor(private open:(id:string)=>Promise<T>){}
+  async use<R>(id:string,action:(host:T)=>R|Promise<R>):Promise<R>{
+    if(this.stopping)throw Error('Account gateway closed');
+    let entry=this.entries.get(id);
+    if(entry?.closing){
+      // Do not reopen the same SQLite files while the previous memory writer is draining.
+      await entry.closing;
+      return this.use(id,action);
+    }
+    if(!entry){
+      entry={users:0,ready:this.open(id).catch(error=>{
+        this.entries.delete(id);
+        throw error;
+      })};
+      this.entries.set(id,entry);
+    }
+    clearTimeout(entry.idle);
+    entry.users++;
+    try{return await action(await entry.ready)}
+    finally{
+      if(--entry.users===0){
+        if(entry.released)entry.released();
+        else if(this.entries.get(id)===entry){
+          const current=entry;
+          current.idle=setTimeout(()=>{
+            if(!current.users)void this.retire(id,current).catch(()=>{/* Keep a failed close fenced. */});
+          },idleLifetime).unref();
+        }
+      }
+    }
+  }
+  private retire(id:string,entry:HostEntry<T>){
+    clearTimeout(entry.idle);
+    return entry.closing??=(async()=>{
+      if(entry.users)await new Promise<void>(resolve=>{entry.released=resolve});
+      const host=await entry.ready.catch(()=>undefined);
+      await host?.core.close();
+      this.entries.delete(id);
+    })();
+  }
+  async close(){
+    this.stopping=true;
+    await Promise.all(Array.from(this.entries,([id,entry])=>this.retire(id,entry)));
+  }
+}
 type Options={
   root:string;proxy:Edge;deliver:Parameters<typeof registerAccounts>[1]['deliver'];
   memory?:Pick<RuntimeConfig,'server'|'python'>;
@@ -49,10 +102,8 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       return {core,device:repository.device!};
     }catch(e){repository?.close();authority.repo.close();throw e}
   }
-  const hosts=new Map<string,ReturnType<typeof open>>();
-  app.addHook('onClose',async()=>{
-    await Promise.all([...hosts.values()].map(async pending=>(await pending).core.close()));
-  });
+  const hosts=new AccountHosts(open);
+  app.addHook('onClose',async()=>hosts.close());
   app.addHook('onRequest',async(req,reply)=>{
     if(!proxy.accept(req.raw))return reply.code(403).send();
     reply.header('Cache-Control','private, no-store');
@@ -77,23 +128,25 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       delete req.raw.headers['x-sp-device'];
       for(let i=0;i<req.raw.rawHeaders.length;i+=2)if(req.raw.rawHeaders[i].toLowerCase()==='x-sp-device')req.raw.rawHeaders[i+1]='';
     }
-    if(!hosts.has(id))hosts.set(id,open(id).catch(e=>{hosts.delete(id);throw e}));
-    const host=await hosts.get(id)!;
-    if(accounts.identify(req)!==id)return reply.code(401).send();
-    const model=req.method==='POST'&&/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/.test(path);
     const stop=new AbortController();
     reply.raw.once('close',()=>stop.abort());
-    const release=model?await queue.acquire(path.endsWith('/private-chat'),stop.signal):undefined;
-    try{
+    await hosts.use(id,async host=>{
+      if(stop.signal.aborted||reply.raw.destroyed)return;
       if(accounts.identify(req)!==id)return reply.code(401).send();
-      await host.device.run(keys,()=>new Promise<void>((resolve,reject)=>{
-      reply.hijack();
-      reply.raw.once('close',resolve);
-      reply.raw.once('finish',resolve);
-      allowed.add(req.raw);
-      try{host.core.server.emit('request',req.raw,reply.raw)}catch(e){reject(e)}
-    }));
-    }finally{release?.()}
+      const model=req.method==='POST'&&/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/.test(path);
+      const release=model?await queue.acquire(path.endsWith('/private-chat'),stop.signal):undefined;
+      try{
+        if(stop.signal.aborted||reply.raw.destroyed)return;
+        if(accounts.identify(req)!==id)return reply.code(401).send();
+        await host.device.run(keys,()=>new Promise<void>((resolve,reject)=>{
+          reply.hijack();
+          reply.raw.once('close',resolve);
+          reply.raw.once('finish',resolve);
+          allowed.add(req.raw);
+          try{host.core.server.emit('request',req.raw,reply.raw)}catch(e){reject(e)}
+        }));
+      }finally{release?.()}
+    });
   });
   const accounts=registerAccounts(app,{file:join(root,'identity.sqlite3'),origin,deliver});
   const senseHub=accounts.registerSense(foreground().transport,process.env.SP_AMAP_KEY);

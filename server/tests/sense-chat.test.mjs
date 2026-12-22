@@ -117,6 +117,98 @@ test('Latest mode retains only the newest value of each metric and expires indiv
   assert.deepEqual(store.read('sleep',24,true)[0].data,{sleepEnd:now});
 });
 
+function senseChecks(t,transport){
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {phone}=fixture(t);
+  const repo={senseCandidate:role=>({key:role,context:{}})};
+  const sense=new SenseAccess({find:()=>phone},'owner',repo,()=>true);
+  const models=new ConfigRepository(':memory:'),base='https://synthetic.example/v1/';
+  const app=Fastify();
+  t.after(async()=>{await app.close();models.close();});
+  models.approve(base,0);
+  models.activate(models.save({base,key:'mock-key',label:'Test',model:'fixture',protocol:'openai-compatible',parameters:{}},1),2);
+  const calls=[];
+  sense.register(app,{authorize(){}},models,async(_,req)=>{
+    calls.push(JSON.parse(JSON.parse(Buffer.from(req.body)).messages[1].content).observations.map(e=>e.reason));
+    return transport(req,calls.length);
+  });
+  const check=(role='role')=>app.inject({method:'POST',url:'/api/v1/b2/sense-contact',payload:{role,zone:'UTC'}});
+  phone.journal.add({kind:'location',at:Date.now(),source:'phone',data:{place:'Synthetic park'}});
+  return {check,calls,phone};
+}
+
+for(const failure of ['not sent','invalid envelope','invalid JSON','invalid decision']){
+  test('Sense retry after '+failure+' has backoff and a per-event attempt limit',async t=>{
+    const {check,calls,phone}=senseChecks(t,req=>{
+      if(failure==='not sent')throw Error('Connection failed before dispatch');
+      assert.equal(req.beforeSend(),true);
+      if(failure==='invalid envelope')return new Response('{');
+      const content=failure==='invalid JSON'?'{':JSON.stringify({decision:'other'});
+      return Response.json({choices:[{finish_reason:'stop',message:{content}}]});
+    });
+    for(const [elapsed,count] of [[0,1],[0,1],[59999,1],[1,2],[60000,2],[60000,3],[600000,3]]){
+      t.mock.timers.tick(elapsed);
+      await check();
+      assert.equal(calls.length,count);
+    }
+    await check('other');
+    assert.equal(calls.length,4);
+    phone.journal.add({kind:'location',at:Date.now(),source:'phone',data:{place:'Synthetic lake'}});
+    await check();
+    assert.equal(calls.length,5);
+  });
+}
+
+test('Sense never retries a dispatched tool turn after a later transport failure',async t=>{
+  const {check,calls}=senseChecks(t,(req,n)=>{
+    if(n!==1)throw Error('Second connection failed before dispatch');
+    assert.equal(req.beforeSend(),true);
+    return Response.json({choices:[{finish_reason:'tool_calls',message:{content:null,tool_calls:[
+      {type:'function',id:'sleep',function:{name:'get_user_status',arguments:JSON.stringify({category:'sleep',mode:'latest'})}}
+    ]}}]});
+  });
+  await check();
+  assert.equal(calls.length,2);
+  t.mock.timers.tick(600000);
+  await check();
+  assert.equal(calls.length,2);
+});
+
+test('Sense retry after a parse failure stops on success and a newly arrived change is independent',async t=>{
+  const {check,calls,phone}=senseChecks(t,(req,n)=>{
+    assert.equal(req.beforeSend(),true);
+    if(n===3)return new Response(null,{status:503});
+    return Response.json({choices:[{finish_reason:'stop',message:{content:n===1?'{':'{"decision":"skip"}'}}]});
+  });
+  assert.notEqual((await check()).statusCode,200);
+  t.mock.timers.tick(60000);
+  assert.deepEqual((await check()).json(),{handled:true});
+  t.mock.timers.tick(600000);
+  assert.deepEqual((await check()).json(),{});
+  phone.journal.add({kind:'location',at:Date.now(),source:'phone',data:{place:'Another synthetic park'}});
+  assert.notEqual((await check()).statusCode,200);
+  t.mock.timers.tick(600000);
+  assert.deepEqual((await check()).json(),{});
+  assert.equal(calls.length,3);
+});
+
+test('Sense does not repeat a dispatched request and still considers a new event during backoff',async t=>{
+  const {check,calls,phone}=senseChecks(t,(req,n)=>{
+    if(n===1)throw Error('Connection failed before dispatch');
+    assert.equal(req.beforeSend(),true);
+    throw Error('Connection dropped after dispatch');
+  });
+  await check();
+  t.mock.timers.tick(1000);
+  phone.journal.add({kind:'sleep',at:Date.now(),source:'phone',data:{napMinutes:30}});
+  await check();
+  t.mock.timers.tick(60000);
+  await check();
+  t.mock.timers.tick(600000);
+  await check();
+  assert.deepEqual(calls,[['place_changed'],['nap_recorded'],['place_changed']]);
+});
+
 for(const trigger of ['idle','event']){
   test('Authorized '+trigger+' turns may ask for context even without a new user message',async t=>{
     const {phone,signal}=fixture(t);

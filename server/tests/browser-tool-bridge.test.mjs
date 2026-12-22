@@ -307,6 +307,72 @@ async function socialTurn(t,protocol,permissions,respond){
 const socialGrants=['moments.publish','moments.user.publish','moments.user.reply','forum.use'];
 const offeredTools=packet=>(packet.tools??[]).flatMap(entry=>entry.functionDeclarations??[entry.function??entry]);
 
+const spendingCases=[
+  ['我不要任何礼物','place_shopping_order',{product:'mug'}],
+  ['不需要你给我转账','give_user_simulated_money',{cents:100}],
+  ['我不同意你给我转账','give_user_simulated_money',{cents:100}],
+  ['我拒收你的转账','give_user_simulated_money',{cents:100}],
+  ['这笔转账我拒收','give_user_simulated_money',{cents:100}],
+  ['我不授权你替我下单','place_shopping_order',{product:'mug'}],
+  ['I decline your transfer.','give_user_simulated_money',{cents:100}],
+  ['不需要你送我礼物','place_shopping_order',{product:'mug'}],
+  ['不用给我点外卖','place_takeout_order',{dish:'beef-noodles'}]
+];
+const spendingTools=[...new Set(spendingCases.map(([,name])=>name))];
+test('PRIVATE spending refusal removes even previously selected tools and preserves unrelated reads',async()=>{
+  const {privateGiftTools}=await import('../dist/core/tool-selection.js');
+  const read={name:'get_character_schedule'},tools=[read,...spendingTools.map(name=>({name}))];
+  for(const phrase of [...spendingCases.map(([text])=>text),'不要给我转钱','我不收红包','不需要任何禮物','I do not need any gifts.',
+    '我不同意你給我轉帳','我拒收你的紅包','我不愿意你替我下单','这份礼物我不要','我谢绝礼物','我只想查看上次转账记录',
+    'I refuse your gift.',"I won't accept any money."]){
+    assert.deepEqual(privateGiftTools(tools,tools,phrase,spendingTools),[read],phrase);
+  }
+  for(const phrase of ['今天特别想收到你的礼物。','给我转账吧','请帮我点一份午餐。','我同意你给我转账。',
+    '我不同意你的观点，帮我点餐。','I decline the invitation. Please order lunch.']){
+    assert.deepEqual(privateGiftTools(tools,[read],phrase,spendingTools),tools,phrase);
+  }
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test('PRIVATE spending refusal '+protocol+' excludes spending with or without a catalog and rejects fabricated calls',async t=>{
+    const catalog={tools:spendingTools,prices:{mug:1500,'beef-noodles':2000}};
+    let forced;
+    const {start,outbound}=await socialTurn(t,protocol,['shopping.order','wallet.gift','takeout.order','character.schedule.read'],
+      ()=>responses(protocol,0,forced?[[forced]]:[]));
+    for(const [text,name,args] of spendingCases){
+      for(const personal of [{catalog},undefined]){
+        const flow=await start(text,[],undefined,personal);
+        const result=(await flow.next()).value;
+        await flow.return();
+        assert.equal(result.event,'done',text);
+        const names=offeredTools(outbound.at(-1)).map(tool=>tool.name);
+        assert.deepEqual(names.filter(tool=>spendingTools.includes(tool)),[],text);
+        assert.ok(names.includes('read_daily_checkins'),text);
+        assert.doesNotMatch(JSON.stringify(outbound.at(-1)),/currentPrices/);
+        if(!personal){
+          forced={name,args};
+          const attempt=await start(text,[],undefined,personal);
+          const response=(await attempt.next()).value;
+          await attempt.return();
+          assert.equal(response.event,'error',text);
+          forced=undefined;
+        }
+      }
+      forced={name,args};
+      const flow=await start(text,[],undefined,{catalog});
+      const result=(await flow.next()).value;
+      await flow.return();
+      assert.equal(result.event,'error',text);
+      forced=undefined;
+    }
+    const flow=await start('今天特别想收到你的礼物，想吃午餐。',[],undefined,{catalog});
+    assert.equal((await flow.next()).value.event,'done');
+    await flow.return();
+    const names=offeredTools(outbound.at(-1)).map(tool=>tool.name);
+    for(const tool of spendingTools)assert.ok(names.includes(tool),tool);
+  });
+}
+
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   for(const reply of [false,true])test('PRIVATE social '+protocol+' cancels rejected user '+(reply?'reply':'post')+' without another route',async t=>{
     const draft={name:reply?'draft_user_reply':'draft_user_moment',args:{text:'Synthetic reviewed text'}};
@@ -4467,7 +4533,7 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     return page;
   };
   const first=await fresh();
-  const scopes=['shopping.order','takeout.order','calendar.read','garden.read','notes.read','moments.user.publish','moments.user.reply','theme.change','moments.publish'];
+  const scopes=['shopping.order','takeout.order','wallet.gift','calendar.read','garden.read','notes.read','moments.user.publish','moments.user.reply','theme.change','moments.publish'];
   await first.locator('[data-app-batch]').click({timeout:3000});
   await first.locator('#snow-select-options [role=option]').nth(1).click({timeout:3000});
   await pageChecked(first,'garden.read');
@@ -4485,8 +4551,33 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
   const second=await fresh();
   await pageChecked(second,'moments.user.publish');
   assert.equal(await second.locator('[data-app-permission]:checked').count(),scopes.length);
-  const result=await second.evaluate(async()=>{
+  const result=await second.evaluate(async cases=>{
     globalThis.go('chat','a');
+    const spendingState=()=>{
+      const {wallet,shopping,deliveryOrders,messages,roles}=JSON.parse(localStorage.getItem('xiaoshouji-demo-v1'));
+      return {wallet,shopping,deliveryOrders,messages,roles};
+    };
+    const before=spendingState(),results=[];
+    for(const [text,name,args] of cases){
+      const turnId=crypto.randomUUID(),handlers=globalThis.testHandlers(turnId);
+      if(!handlers.has(name))throw Error('Missing grant: '+name);
+      const job={message:{turnId,role:'a',author:'user',text},attempted:new Set()};
+      globalThis.observeTurnWrites(handlers,job);
+      globalThis.watchActions(handlers,job);
+      const tools=globalThis.characterCatalog(handlers)?.tools??[];
+      const run=handlers.get(name);
+      if(run)await run(args,AbortSignal.timeout(4000),{deadline:Date.now()+4000});
+      const local=globalThis.testHandlers(crypto.randomUUID());
+      globalThis.removeDeclinedSpending(local,text);
+      if(local.has(name)||!local.has('read_daily_checkins')||!handlers.has('read_daily_checkins'))throw Error('Wrong refusal scope: '+text);
+      results.push({tools,registered:!!run});
+    }
+    for(const text of ['我同意你给我转账。','我不同意你的观点，帮我点餐。']){
+      const handlers=globalThis.testHandlers(crypto.randomUUID());
+      globalThis.watchActions(handlers,{message:{text},attempted:new Set()});
+      if(!cases.every(([,name])=>handlers.has(name)))throw Error('Allowed request blocked: '+text);
+    }
+    const refusal={before,after:spendingState(),results};
     const run=async(tool,args)=>globalThis.testHandlers().get(tool)(args,AbortSignal.timeout(4000),{deadline:Date.now()+4000});
     const read=()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1'));
     const funds=JSON.stringify(read().wallet);
@@ -4518,8 +4609,10 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     if(!invite.includes('data-together-guess')||invite.includes('upstream_connection_failed'))throw Error('invitation stranded');
     const log=saved.couples.a.garden.careHistory;
     const bonus=globalThis.dailyTasks(log[0].at).some(entry=>entry.task===log[0].task&&entry.goal===1);
-    return {log,bonus,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
-  });
+    return {refusal,log,bonus,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
+  },spendingCases);
+  assert.deepEqual(result.refusal.after,result.refusal.before);
+  assert.deepEqual(result.refusal.results,spendingCases.map(()=>({tools:[],registered:false})));
   assert.equal(result.rejected,0);
   assert.equal(result.date.date,'2026-04-01');
   assert.equal(result.diary.excerpt,'sample diary');

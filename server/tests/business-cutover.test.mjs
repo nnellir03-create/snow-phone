@@ -14,7 +14,7 @@ import {importCandidate,auditCandidate} from '../dist/business/migration-audit.j
 import {openAuthority,publishCandidate} from '../dist/business/authority.js';
 import {backupLibrary} from '../dist/business/library-backup.js';
 
-async function setup(t){
+async function setup(t,{observeShare=false}={}){
   const root=await mkdtemp(join(tmpdir(),'snow-phone-restart-'));
   const base=join(root,'base'),live=join(root,'live');
   const seed=new ProfileRepository(join(root,'seed.sqlite3'),join(root,'media'));
@@ -51,8 +51,12 @@ async function setup(t){
       if(!route.request().isNavigationRequest())return route.continue();
       const res=await route.fetch();
       // Test-only handles to the original module closure. No replacement storage or save functions.
-      const html=(await res.text()).replace('async function save(avatarUpdate){',
+      let html=(await res.text()).replace('async function save(avatarUpdate){',
         'globalThis.testPage={state,save,go,get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){');
+      if(observeShare)html=html.replace('async function save(avatarUpdate){',
+        'Object.assign(globalThis.testPage,{openMusicShare,replies:[]});async function save(avatarUpdate){')
+        .replace('async function replyToPrivateMessage(message, replaced){',
+          'async function replyToPrivateMessage(message, replaced){globalThis.testPage.replies.push(message.id);return;');
       await route.fulfill({response:res,body:html});
     });
     await page.goto(origin+path);
@@ -62,6 +66,97 @@ async function setup(t){
     return {page,repo:authority.repo,receipts,errors};
   };
 }
+
+for(const mode of ['committed','not received','interleaved','rejected','receipt offline','retry denied','gateway'])test('Music share retries after lost acknowledgements: '+mode,async t=>{
+  const boot=await setup(t,{observeShare:true});
+  const {page,receipts,errors}=await boot();
+  const writes=[],responses=[];
+  let offline=true;
+  await page.route('**/business/page-receipt?*',route=>offline?route.abort():route.fallback());
+  await page.route('**/business/page',async route=>{
+    if(route.request().method()!=='PUT')return route.fallback();
+    writes.push(route.request().postDataJSON());
+    if(writes.length===1){
+      if(mode==='rejected')return route.fulfill({status:413,json:{error:{code:'invalid_local_request'}}});
+      if(mode!=='not received')responses.push((await route.fetch()).status());
+      if(mode==='gateway')return route.fulfill({status:504,body:'Gateway Timeout'});
+      return route.abort();
+    }
+    if(mode==='retry denied'&&writes.length===2)return route.fulfill({status:403,json:{error:'csrf_invalid'}});
+    const response=await route.fetch();
+    responses.push(response.status());
+    return route.fulfill({response});
+  });
+  const open=title=>page.evaluate(title=>{
+    globalThis.testPage.openMusicShare({originalId:'31',title,artist:'Artist'},{text:'Listener comment',author:'Listener'});
+  },title);
+  await open('Original song');
+  const dialog=page.locator('[data-music-share][open]'),send=dialog.locator('[data-share-send]');
+  await dialog.locator('[data-share-recipient="a"]').click();
+  await dialog.locator('textarea').fill('Original note');
+  await send.click();
+  await page.waitForFunction(()=>globalThis.document.querySelector('[data-music-share] [role=status]')?.textContent);
+  const status=await dialog.locator('[role=status]').textContent();
+  const read=()=>page.evaluate(()=>{
+    const {state,replies}=globalThis.testPage;
+    return {shares:state.messages.filter(m=>m.musicShare),replies,name:state.user.name,
+      markers:Object.keys(localStorage).filter(k=>k.startsWith('snow-phone-page-ack:')).length};
+  });
+  assert.deepEqual(await read(),{shares:[],replies:[],name:'原名',markers:mode==='rejected'?0:1});
+  assert.equal(receipts.length,mode==='rejected'?0:1);
+  const first=writes[0].changes.find(c=>c.type==='messages').body.command.messages[0].profile;
+  if(mode==='retry denied'){
+    // A refusal of a later replay says nothing about a PUT whose reply was lost.
+    await send.click();
+    await page.waitForFunction(()=>!globalThis.document.querySelector('[data-share-send]').disabled);
+    assert.equal((await read()).markers,1);
+    assert.equal(await dialog.locator('textarea').isEditable(),false);
+    assert.deepEqual(writes[1],writes[0]);
+  }
+  offline=mode==='receipt offline';
+  if(mode==='rejected'){
+    assert.equal(await dialog.locator('textarea').isEditable(),true);
+    await dialog.locator('textarea').fill('Changed note');
+  }else if(mode==='not received'){
+    await dialog.locator('.sheet-close').click();
+    await dialog.waitFor({state:'detached'});
+    await open('Different song');
+    assert.equal(await dialog.locator('textarea').count(),1);
+    assert.equal(await dialog.locator('textarea').inputValue(),'Original note');
+    assert.equal(await dialog.locator('textarea').isEditable(),false);
+    assert.equal(await dialog.locator('[data-share-change]').isDisabled(),true);
+  }
+  const saveName=()=>page.evaluate(()=>{
+    const {save,state}=globalThis.testPage;
+    state.user.name='Later edit';
+    return save();
+  });
+  if(mode==='interleaved')assert.equal(await saveName(),true);
+  else{
+    await send.click();
+    await page.waitForFunction(()=>!globalThis.document.querySelector('[data-music-share][open]')||
+      !globalThis.document.querySelector('[data-share-send]').disabled);
+  }
+  if(mode!=='rejected'){
+    if(writes[1]?.changes.some(c=>c.type==='messages'))assert.deepEqual(writes[1],writes[0]);
+    assert.match(status,/未确认|待确认|unconfirmed|not confirmed/i);
+  }
+  assert.equal(await dialog.count(),0);
+  if(mode!=='interleaved')assert.equal(await saveName(),true);
+  const result=await read();
+  assert.equal(result.shares.length,1);
+  const message=result.shares[0];
+  if(mode!=='rejected')assert.deepEqual(message,first);
+  assert.equal(message.musicShare.note,mode==='rejected'?'Changed note':'Original note');
+  assert.deepEqual(result.replies,[message.id]);
+  assert.equal(result.markers,0);
+  assert.ok(responses.every(status=>status===200));
+  if(['not received','receipt offline','retry denied'].includes(mode))assert.deepEqual(writes[1],writes[0]);
+  else if(mode!=='rejected')assert.equal(writes.filter(w=>w.changes.some(c=>c.type==='messages')).length,1);
+  assert.deepEqual(errors,[]);
+  await page.reload({waitUntil:'networkidle'});
+  assert.deepEqual(await read(),{shares:[message],replies:[],markers:0,name:'Later edit'});
+});
 
 test('E3 lost PUT and receipt across full browser and Fastify restart reconcile before same-turn retry',async t=>{
   const boot=await setup(t);
@@ -219,6 +314,241 @@ test('PRIVATE appearance and a character JPEG survive a reload',async t=>{
     const {roles,settings:s}=globalThis.testPage.state;
     return [roles[0].name,!!roles[0].avatar,s.font,s.systemFont,s.accent,s.transparency];
   }),['新名字',true,11,'qingke','#2255F1',0]);
+});
+
+const roleImageLimit=3*1024*1024;
+async function roleImages(t){
+  const {page,errors}=await (await setup(t))();
+  await page.evaluate(()=>globalThis.testPage.go('editRole','a'));
+  const png=Buffer.from(await page.evaluate(()=>globalThis.document.createElement('canvas').toDataURL().split(',')[1]),'base64');
+  const file=(name,size=png.length)=>({name,mimeType:'image/png',buffer:Buffer.concat([png],size)});
+  const avatar=page.locator('#roleForm [name=avatar]'),refs=page.locator('#roleForm [name=references]');
+  const save=async()=>{
+    await page.click('button[form=roleForm]');
+    await page.waitForFunction(()=>!globalThis.document.querySelector('#roleForm')?.dataset.busy);
+    return page.textContent('#error');
+  };
+  t.after(()=>assert.deepEqual(errors,[]));
+  return {page,avatar,refs,file,save};
+}
+
+test('Role images accept 3 MiB each, reject a byte over and reopen avatar and references',async t=>{
+  const {page,avatar,refs,file,save}=await roleImages(t);
+  await avatar.setInputFiles(file('portrait.png',roleImageLimit));
+  await refs.setInputFiles([file('reference.png',roleImageLimit-1),file('small.png')]);
+  assert.match(await save(),/已保存角色|saved/i);
+  await refs.setInputFiles([file('too-large.png',roleImageLimit+1)]);
+  assert.match(await save(),/3 (?:Mi?B|M)/);
+  await page.reload({waitUntil:'networkidle'});
+  await page.evaluate(()=>globalThis.testPage.go('editRole','a'));
+  assert.deepEqual(await page.evaluate(()=>{
+    const r=globalThis.testPage.state.roles[0];
+    return [!!r.avatar,r.references.length];
+  }),[true,2]);
+  await page.locator('#roleForm .profile-avatar-picker summary').click();
+  await page.click('[data-role-step="2"]');
+  assert.deepEqual(await page.locator('#roleForm img').evaluateAll(async imgs=>Promise.all(imgs.map(async img=>{
+    await img.decode();
+    return img.naturalWidth;
+  }))),[300,300,300]);
+});
+
+test('Role images remain readable if a mobile file handle expires between selection and save',async t=>{
+  const {page,avatar,refs,file,save}=await roleImages(t);
+  await page.evaluate(()=>{
+    const proto=globalThis.FileReader.prototype,read=proto.readAsDataURL;
+    proto.readAsDataURL=function(file){
+      if(globalThis.handleExpired)return this.dispatchEvent(new Event('error'));
+      return read.call(this,file);
+    };
+  });
+  await avatar.setInputFiles(file('avatar.png'));
+  await refs.setInputFiles([file('ref.png')]);
+  await page.evaluate(()=>{globalThis.handleExpired=true;});
+  assert.match(await save(),/已保存角色|saved/i);
+  assert.match(await save(),/已保存角色|saved/i);
+});
+
+test('Role images report a failed file without replacing the draft and permit reselecting it',async t=>{
+  const {page,avatar,refs,file,save}=await roleImages(t);
+  await page.evaluate(()=>{
+    const proto=globalThis.FileReader.prototype,read=proto.readAsDataURL;
+    proto.readAsDataURL=function(file){
+      if(file.name==='bad.png')return this.dispatchEvent(new Event('error'));
+      if(file.name==='abort.png')return this.dispatchEvent(new Event('abort'));
+      return read.call(this,file);
+    };
+  });
+  await avatar.setInputFiles(file('portrait.png'));
+  await refs.setInputFiles([file('one.png'),file('bad.png')]);
+  assert.match(await save(),/参考图|reference/i);
+  assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles[0].avatar),undefined);
+  await refs.setInputFiles(file('abort.png'));
+  assert.match(await save(),/参考图|reference/i);
+  await refs.setInputFiles(file('ready.png'));
+  assert.match(await save(),/已保存角色|saved/i);
+});
+
+test('New role saves a small camera JPEG after filling a previously missing name',async t=>{
+  const {page,avatar,save}=await roleImages(t);
+  await page.evaluate(()=>globalThis.testPage.go('newRole'));
+  const jpg=await page.evaluate(()=>globalThis.document.createElement('canvas').toDataURL('image/jpeg').split(',')[1]);
+  await avatar.setInputFiles({name:'camera.jpg',mimeType:'image/jpeg',buffer:Buffer.concat([Buffer.from(jpg,'base64')],23799)});
+  assert.match(await save(),/输入角色名字|enter.*name/i);
+  await page.fill('#roleForm [name=name]','Sample');
+  const afterTyping=await page.textContent('#error');
+  assert.match(await save(),/已保存角色|saved/i);
+  await page.reload({waitUntil:'networkidle'});
+  assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles.some(r=>r.name==='Sample'&&!!r.avatar)),true);
+  assert.equal(afterTyping,'');
+});
+
+test('New role accepts supported image bytes from a mislabeled mobile JPG without changing the image',async t=>{
+  const {page,avatar,refs,file,save}=await roleImages(t);
+  await page.evaluate(()=>globalThis.testPage.go('newRole'));
+  await page.fill('#roleForm [name=name]','Sample');
+  const image={...file('mobile.jpg'),mimeType:'image/jpeg'};
+  await avatar.setInputFiles(image);
+  await refs.setInputFiles([file('ref.png'),image]);
+  assert.match(await save(),/已保存角色|saved/i);
+  await page.reload({waitUntil:'networkidle'});
+  await page.evaluate(()=>{
+    const {state,go}=globalThis.testPage;
+    go('editRole',state.roles.find(r=>r.name==='Sample').id);
+  });
+  const urls=await page.locator('#roleForm img').evaluateAll(imgs=>imgs.map(img=>img.src));
+  assert.equal(urls.length,3);
+  for(const url of urls){
+    const result=await page.request.get(url);
+    assert.equal(result.headers()['content-type'].split(';')[0],'image/png');
+    assert.deepEqual(await result.body(),image.buffer);
+  }
+});
+
+test('Role selection rejects unreadable bytes before submission and leaves the previous avatar alone',async t=>{
+  const {page,avatar,refs,file,save}=await roleImages(t);
+  let writes=0;
+  page.on('request',req=>{if(req.url().endsWith('/business/page')&&req.method()==='PUT')writes++;});
+  await avatar.setInputFiles(file('good.png'));
+  await refs.setInputFiles([file('first.png'),{name:'unreadable.jpg',mimeType:'image/jpeg',buffer:Buffer.from('fake photo')}]);
+  assert.match(await save(),/参考图 2|Reference image 2/i);
+  assert.equal(writes,0);
+  assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles[0].avatar),undefined);
+  await page.locator('[data-role-panel="2"] [data-clear-selection]').click();
+  assert.match(await save(),/已保存角色|saved/i);
+  assert.equal(writes,1);
+});
+
+for(const status of [400,413])test('Role submission rejected with '+status+' can be retried without a phantom role or stale photo',async t=>{
+  const {page,avatar,file,save}=await roleImages(t);
+  await page.evaluate(()=>globalThis.testPage.go('newRole'));
+  await page.fill('#roleForm [name=name]','New sample');
+  await avatar.setInputFiles(file('one.png'));
+  let blocked=true;
+  await page.route('**/business/page',route=>{
+    if(!blocked||route.request().method()!=='PUT')return route.continue();
+    blocked=false;
+    return route.fulfill({status,json:{error:{code:status===400?'business_media_type_invalid':'invalid_local_request'}}});
+  });
+  const message=await save();
+  assert.deepEqual(await page.evaluate(()=>globalThis.testPage.state.roles.map(r=>r.id)),['a']);
+  assert.match(message,status===400?/格式|format/i:/过大|too large/i);
+  assert.equal(await page.inputValue('#roleForm [name=name]'),'New sample');
+  await page.locator('#roleForm .profile-avatar-picker summary').click();
+  await page.locator('#roleForm [data-clear-selection]').click();
+  assert.match(await save(),/已保存角色|saved/i);
+  await page.reload({waitUntil:'networkidle'});
+  assert.deepEqual(await page.evaluate(()=>globalThis.testPage.state.roles.map(r=>[r.name,Boolean(r.avatar)])),[['甲',false],['New sample',false]]);
+});
+
+async function pauseRoleWrite(page,reject=false){
+  const gate=Promise.withResolvers();
+  let first=true;
+  await page.route('**/business/page',async route=>{
+    if(!first||route.request().method()!=='PUT')return route.fallback();
+    first=false;
+    await gate.promise;
+    return reject?route.fulfill({status:413,json:{error:{code:'invalid_local_request'}}}):route.fallback();
+  });
+  const started=page.waitForRequest(req=>req.method()==='PUT'&&req.url().endsWith('/business/page'));
+  return {started,release:gate.resolve};
+}
+
+for(const mode of ['create','edit','reject'])test('Role '+mode+' overlaps a message save without losing either committed change',async t=>{
+  const {page,avatar,file,save}=await roleImages(t);
+  if(mode!=='edit')await page.evaluate(()=>globalThis.testPage.go('newRole'));
+  await page.fill('#roleForm [name=name]','Updated role');
+  await avatar.setInputFiles(file('portrait.png'));
+  const hold=await pauseRoleWrite(page,mode==='reject');
+  const submission=save();
+  try{
+    await hold.started;
+    // Start the second save synchronously while the first write is still awaiting its response.
+    await page.evaluate(()=>{
+      const {state,save}=globalThis.testPage;
+      state.messages.push({id:'during-role',role:'a',author:'user',text:'Concurrent message',createdAt:1});
+      globalThis.testPage.messageSave=save();
+    });
+  }finally{hold.release();}
+  const [notice,saved]=await Promise.all([submission,page.evaluate(()=>globalThis.testPage.messageSave)]);
+  assert.match(notice,mode==='reject'?/过大|too large/i:/已保存角色|saved/i);
+  assert.equal(saved,true);
+  const snapshot=()=>page.evaluate(()=>{
+    const {roles,messages}=globalThis.testPage.state;
+    return [roles.map(r=>[r.id,r.name,!!r.avatar]),messages.map(m=>[m.id,m.role,m.text])];
+  });
+  const current=await snapshot();
+  const expected=[['甲',false]];
+  if(mode==='create')expected.push(['Updated role',true]);
+  if(mode==='edit')expected[0]=['Updated role',true];
+  assert.deepEqual(current[0].map(([,name,image])=>[name,image]),expected);
+  assert.equal(current[0][0][0],'a');
+  assert.deepEqual(current[1],[['during-role','a','Concurrent message']]);
+  await page.reload({waitUntil:'networkidle'});
+  assert.deepEqual(await snapshot(),current);
+});
+
+test('Role edit started during a permission revocation cannot restore the old grant',async t=>{
+  const {page}=await roleImages(t);
+  assert.equal(await page.evaluate(()=>{
+    const {state,save}=globalThis.testPage;
+    state.roles[0].permissions={10:true};
+    return save();
+  }),true);
+  await page.evaluate(()=>globalThis.testPage.go('profile','a'));
+  const permission=page.locator('[data-feature-id="listening.read"]');
+  await page.locator('details').filter({has:permission}).locator('summary').click();
+  assert.equal(await permission.isChecked(),true);
+  const hold=await pauseRoleWrite(page);
+  try{
+    await permission.click();
+    await hold.started;
+    await page.evaluate(()=>globalThis.testPage.go('editRole','a'));
+    await page.fill('#roleForm [name=name]','Edited during revocation');
+    await page.click('button[form=roleForm]');
+  }finally{hold.release();}
+  await page.waitForFunction(()=>!globalThis.testPage.saving&&!globalThis.document.querySelector('#roleForm')?.dataset.busy);
+  assert.match(await page.textContent('#error'),/已保存角色|saved/i);
+  const roles=()=>page.evaluate(()=>globalThis.testPage.state.roles.map(r=>[r.id,r.name,r.permissions?.[10]===true]));
+  const expected=[['a','Edited during revocation',false]];
+  assert.deepEqual(await roles(),expected);
+  await page.reload({waitUntil:'networkidle'});
+  assert.deepEqual(await roles(),expected);
+});
+
+test('Chat attachment button has one non-translatable plus icon and still toggles extras',async t=>{
+  const {page}=await (await setup(t))();
+  await page.setViewportSize({width:390,height:845});
+  await page.evaluate(()=>globalThis.testPage.go('chat','a'));
+  const plus=page.locator('#chatForm [data-action=extras]');
+  assert.equal(await plus.count(),1);
+  assert.equal(await plus.textContent(),'');
+  assert.equal(await plus.locator('svg[aria-hidden=true]').count(),1);
+  assert.equal(await plus.evaluate(el=>el.translate),false);
+  await plus.click();
+  assert.equal(await page.locator('#extras').isVisible(),true);
+  await plus.click();
+  assert.equal(await page.locator('#extras').isVisible(),false);
 });
 
 test('PRIVATE font controls start at 13 and allow 10 through 16',async t=>{

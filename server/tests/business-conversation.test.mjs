@@ -90,6 +90,32 @@ test('E2.2 imports exact raw fields, repeated rows, ordered roles, archived turn
   assert.deepEqual((await fresh.request('GET',history)).json().items.map(row=>row.id),rows.map(row=>row.id));
 });
 
+test('Regeneration drops superseded music attachments while preserving the replacement and its source',async t=>{
+  const {request}=await harness(t);
+  assert.equal((await request('POST','/conversation-import',archive())).statusCode,200);
+  const source={id:first.id,revision:1};
+  const song={title:'Synthetic track',artist:'Artist',originalId:'23'};
+  const message=(attemptId,extra={})=>start('music-reply',text('A reply',{turnId:first.turnId,attemptId,...extra}));
+  const send=async operation=>{
+    const response=await request('PUT','/messages',command({...operation,source}));
+    assert.equal(response.statusCode,200,response.body);
+    return (await request('GET','/message?role=char-a&id=music-reply')).json().profile;
+  };
+  const initial=await send({action:'append',messages:[message('one',{listenInvite:song,musicArtwork:'https://p1.music.126.net/example.jpg'})]});
+  assert.deepEqual(initial.listenInvite,song);
+  const replace=(revision,reply)=>send({action:'regenerate',replaces:[{id:'music-reply',revision}],messages:[reply]});
+  const shared=await replace(1,message('two',{musicShare:{song}}));
+  assert.equal(shared.musicArtwork,undefined);
+  assert.equal(shared.listenInvite,undefined);
+  assert.deepEqual(shared.musicShare,{song});
+  const quoted=await replace(2,message('three',{musicQuote:{song,text:'Original quote'}}));
+  assert.equal(quoted.musicShare,undefined);
+  assert.equal(quoted.musicQuote.text,'Original quote');
+  const plain=await replace(3,message('four'));
+  assert.equal(plain.musicQuote,undefined);
+  assert.equal((await request('GET','/message?role=char-a&id=initial')).json().profile.text,first.text);
+});
+
 test('E2.2 writes terminal bubbles atomically and protects revisions, regeneration, memory and deletion',async t=>{
   const {request}=await harness(t);
   assert.equal((await request('POST','/conversation-import',archive())).statusCode,200);

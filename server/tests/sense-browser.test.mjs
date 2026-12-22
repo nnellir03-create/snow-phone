@@ -54,7 +54,7 @@ async function accountPage(t){
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,go,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -88,6 +88,23 @@ async function accountPage(t){
   });
   return {page,roles,ready,errors,gateway,origin};
 }
+
+test('Latest sleep displays only the score recorded with its duration',async t=>{
+  const {page,errors}=await accountPage(t);
+  const render=score=>page.evaluate(score=>{
+    const card=globalThis.document.createElement('div');
+    card.innerHTML=globalThis.testPage.senseRest([
+      {data:{sleepMinutes:390,sleepScore:score}},
+      {data:{sleepMinutes:300,sleepScore:95}}
+    ],[]);
+    return card.querySelector('.sense-night').textContent;
+  },score);
+  const missing=await render(null);
+  assert.match(missing,/6.*30/);
+  assert.doesNotMatch(missing,/95|Score|评分/);
+  assert.match(await render(84),/6.*30.*84/);
+  assert.deepEqual(errors,[]);
+});
 
 async function openSense(page){
   assert.equal(await page.locator('[data-go="sense"]').count(),0);
@@ -309,6 +326,46 @@ test('Account ignores pending replies when a relevant permission changes mid-tur
   await page.evaluate(()=>globalThis.testPage.flushHabitWakeup(Date.now()+120000));
   assert.equal(delivered,2);
   assert.deepEqual(await page.evaluate(()=>globalThis.testPage.state.messages.filter(m=>m.text==='Obsolete').map(m=>m.kind)),[]);
+  assert.deepEqual(errors,[]);
+});
+
+test('Account idle replies recheck local edits, grants and interval without cancelling unrelated roles',async t=>{
+  const {page,roles,ready,errors}=await accountPage(t);
+  const ids=[...roles,randomUUID(),randomUUID()],attempts=[];
+  await page.route('**/api/v1/b2/account-wake',async route=>{
+    const {role}=route.request().postDataJSON();
+    attempts.push(role);
+    await page.evaluate(({id,step})=>{
+      const {state}=globalThis.testPage;
+      if(step===0)state.messages.findLast(m=>m.role===id).text='Edited during generation';
+      if(step===1){
+        const char=state.roles.find(r=>r.id===id);
+        char.permissions={0:false};
+        char.permissions={0:true};
+      }
+      if(step===2)state.roles.find(r=>r.id!==id).nickname='Other role';
+      if(step===3)state.settings.interval=30;
+    },{id:role,step:ids.indexOf(role)});
+    await route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'Idle result',createdAt:Date.now()}}});
+  });
+  await page.evaluate(async ids=>{
+    const {state,save,checkAccountContact}=globalThis.testPage;
+    Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:true});
+    state.roles.push(...ids.slice(2).map((id,i)=>({id,name:'Extra '+i})));
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    for(const id of ids){
+      state.roles.find(r=>r.id===id).permissions={0:true};
+      state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Synthetic',createdAt:Date.now()-120000});
+    }
+    if(!await save())throw Error('Conversation fixture save failed');
+    Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:false});
+    await checkAccountContact();
+  },ids);
+  assert.deepEqual(attempts,ids);
+  const replies=()=>page.evaluate(()=>globalThis.testPage.state.messages.filter(m=>m.text==='Idle result').map(m=>m.role));
+  assert.deepEqual(await replies(),[ids[2]]);
+  await page.reload();await ready();
+  assert.deepEqual(await replies(),[ids[2]]);
   assert.deepEqual(errors,[]);
 });
 

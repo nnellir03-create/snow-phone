@@ -38,10 +38,17 @@ type Context={current:{text:string};history:readonly {text:string;role:string}[]
 
 const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money'];
 export const spendsFunds=(name:string)=>spending.includes(name);
-const noSpending=/(?:不(?:用|要|许|可|能|想|必|允许)|拒绝|禁止|取消|无需|(?<![特分区區识識])[别別]|勿)[^，。！？,.\n]{0,14}(?:[买買]|点|送|下[单單]|[转轉]|付|[发發]|[订訂]|[花给給扣汇]钱|破费|消费)|(?:只|仅|先)(?:是|想|要|需|用|帮我|给我|请|稍微){0,4}(?:看|查|问|聊|说|了解|推荐|读)|(?:查询|查看|看看)(?:.{0,8})(?:订单|余额|流水|钱包|商品|菜单)|(?:不饿|不餓|不吃|不要了|算了|不要礼物|没胃口)|\b(?:no|never|stop|do not|don['’]t|cancel|read.only|only (?:look|read|check)|just (?:look|check|show))\b/iu;
+// Keep these checks in sync with the browser before either side offers spending tools.
+export function declinesSpending(text:string){
+  return !text.trim()||
+    /(?:不(?:用|要|需要?|[许許]|准|可|能|想|希望|必|允[许許]|接受|收|同意|授[权權]|[愿願]意?|[赞贊]成|答[应應]|批准)|拒[绝絕收]|[谢謝][绝絕]|反[对對]|禁止|取消|[无無]需|(?<![特分区區识識])[别別]|勿)[^，。！？；,.!?;\n]{0,16}(?:[买買]|(?<![观觀])[点點]|送|下[单單]|[转轉]|付|[发發]|[订訂]|[花给給扣汇匯][钱錢]|破[费費]|消[费費]|[礼禮]物|[礼禮]品|[红紅]包|外[卖賣]|[赠贈][礼禮款]|[钱錢])/iu.test(text)||
+    /(?:[转轉][账帐賬帳钱錢]|[礼禮][物品]|[红紅]包|外[卖賣]|[订訂][单單]|付款|下[单單])[^，。！？；,.!?;\n]{0,8}(?:不同意|不接受|不要|不收|拒[收绝絕]|[谢謝][绝絕]|免了)|不[转轉][账帐賬帳钱錢]/u.test(text)||
+    /\b(?:refuse|decline|won['’]t|will not|rather not|refrain from)\b[^,;.!?\n]{0,36}\b(?:transfers?|money|payments?|gifts?|orders?|ordering|takeout|purchases?)\b/iu.test(text)||
+    /(?:只|仅|先)(?:是|想|要|需|用|帮我|给我|请|稍微){0,4}(?:看|查|问|聊|说|了解|推荐|读)|(?:查询|查看|看看)(?:.{0,8})(?:订单|余额|流水|钱包|商品|菜单)|(?:不饿|不餓|不吃|不要了|算了|没胃口)|\b(?:no|never|stop|do not|don['’]t|cancel|read.only|only (?:look|read|check)|just (?:look|check|show))\b/iu.test(text);
+}
 export function privateGiftTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],text:string,access:readonly string[]){
   const other=selected.filter(tool=>!spendsFunds(tool.name));
-  if(!text.trim()||noSpending.test(text))return other;
+  if(declinesSpending(text))return other;
   return [...other,...tools.filter(t=>spendsFunds(t.name)&&access.includes(t.name))];
 }
 const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));

@@ -67,9 +67,9 @@ export class SenseAccess {
       const stop=new AbortController();
       reply.raw.once('close',()=>stop.abort());
       const current=()=>this.active(req)&&device===this.hub.find(this.owner)&&!stop.signal.aborted;
-      const response=await device.journal.decide(role,async(events,valid)=>{
+      const response=await device.journal.decide(role,async(events,valid,attempt)=>{
         const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
-          ()=>valid()&&current(),stop.signal,reader);
+          ()=>valid()&&current(),stop.signal,reader,attempt);
         if(!current())return fail(409,'sense_access_revoked');
         return {...result,handled:true};
       });

@@ -13,6 +13,9 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
 -----END PUBLIC KEY-----`;
 
 class LoginError extends Error {}
+class ExpiredLoginError extends LoginError {
+  constructor() { super('网易云登录凭证已失效，请重新登录。'); }
+}
 
 async function cookie() {
   const contents = await fs.readFile(credential, 'utf8').catch(error => {
@@ -22,7 +25,7 @@ async function cookie() {
   return contents.match(/^MUSIC_U=([\x21-\x3a\x3c-\x7e]+)\r?$/m)?.[1] || '';
 }
 
-async function request(endpoint, { form, session } = {}) {
+async function request(endpoint, { form, session, checkSession = false } = {}) {
   const headers = { Referer: origin + '/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' };
   if (session) headers.Cookie = 'MUSIC_U=' + session + '; os=pc';
   const response = await fetch(origin + '/api/' + endpoint, {
@@ -32,8 +35,12 @@ async function request(endpoint, { form, session } = {}) {
     redirect: 'error',
     signal: AbortSignal.timeout(8000)
   });
+  // Keep the existing transport error contract for the like mutation.
+  if (checkSession && endpoint !== 'song/like' && response.status === 401) throw new ExpiredLoginError();
   if (!response.ok) throw Error('NetEase HTTP ' + response.status);
-  return { data: await response.json(), cookies: response.headers.getSetCookie() };
+  const data = await response.json();
+  if (checkSession && [301, 401].includes(Number(data.code))) throw new ExpiredLoginError();
+  return { data, cookies: response.headers.getSetCookie() };
 }
 
 function webForm(payload) {
@@ -220,11 +227,10 @@ async function comments(id) {
   })) };
 }
 
-async function accountRequest(endpoint, form) {
-  const session = await cookie();
+async function accountRequest(endpoint, form, session) {
+  session ??= await cookie();
   if (!session) throw new LoginError('请先登录网易云。');
-  const { data } = await request(endpoint, { session, form });
-  if ([301, 401].includes(Number(data.code))) throw new LoginError('网易云登录凭证已失效，请重新登录。');
+  const { data } = await request(endpoint, { session, form, checkSession: true });
   return data;
 }
 
@@ -232,8 +238,8 @@ function songTrack(song, coverUrl) {
   return {
     originalId: String(song.id),
     title: song.name,
-    artist: (song.ar || []).map(artist => artist.name).join('、'),
-    cover: coverUrl(song.al?.picUrl),
+    artist: (song.ar || song.artists || []).map(artist => artist.name).join('、'),
+    cover: coverUrl(song.al?.picUrl || song.album?.picUrl),
     vip: Number(song.fee) === 1
   };
 }
@@ -244,10 +250,19 @@ async function daily(coverUrl) {
   return { tracks: data.data.dailySongs.map(song => songTrack(song, coverUrl)), more: false };
 }
 
-async function likes() {
-  const data = await accountRequest('song/like/get');
+async function likedIds(session) {
+  const data = await accountRequest('song/like/get', undefined, session);
   if (Number(data.code) !== 200 || !Array.isArray(data.ids)) throw Error('Liked songs request rejected');
-  return { ids: data.ids.map(String) };
+  return data.ids;
+}
+
+async function likes() {
+  return { ids: (await likedIds()).map(String) };
+}
+
+async function likedTracks(offset, coverUrl) {
+  const session = await cookie();
+  return songPage(await likedIds(session), offset, session, coverUrl, true);
 }
 
 async function setLike(id, liked) {
@@ -261,14 +276,14 @@ async function setLike(id, liked) {
 async function playlists(coverUrl) {
   const session = await cookie();
   if (!session) return null;
-  const { data: account } = await request('nuser/account/get', { session });
+  const { data: account } = await request('nuser/account/get', { session, checkSession: true });
   const uid = account.profile?.userId;
   if (!uid) throw new LoginError('网易云登录凭证已失效，请更新本地 MUSIC_U。');
   const groups = { created: [], collected: [] };
   const limit = 50;
   for (let offset = 0; ; offset += limit) {
     const query = new URLSearchParams({ uid, limit, offset });
-    const { data } = await request('user/playlist?' + query, { session });
+    const { data } = await request('user/playlist?' + query, { session, checkSession: true });
     if (Number(data.code) !== 200 || !Array.isArray(data.playlist)) throw Error('Playlist request rejected');
     for (const row of data.playlist) {
       const group = String(row.userId ?? row.creator?.userId) === String(uid) ? groups.created : groups.collected;
@@ -278,25 +293,67 @@ async function playlists(coverUrl) {
   }
 }
 
+const pageSize = 30;
+const catalogItem = item => /^\d{1,20}$/.test(String(item?.id)) && typeof item.name === 'string';
+
+async function featured(offset, coverUrl) {
+  const query = new URLSearchParams({ cat: '全部', order: 'hot', offset, limit: pageSize, total: true });
+  const { data } = await request('playlist/list?' + query);
+  if (Number(data.code) !== 200 || !Array.isArray(data.playlists)) throw Error('Featured playlists rejected');
+  const playlists = data.playlists.slice(0, pageSize).filter(catalogItem).map(row => ({
+    id: String(row.id), name: row.name, cover: coverUrl(row.coverImgUrl),
+    count: Number(row.trackCount) || 0, playCount: Number(row.playCount) || 0
+  }));
+  return { playlists, more: hasNextPage(data, data.playlists, offset) };
+}
+
+async function artists(offset, coverUrl) {
+  const query = new URLSearchParams({ offset, limit: pageSize, total: true });
+  const { data } = await request('artist/top?' + query);
+  if (Number(data.code) !== 200 || !Array.isArray(data.artists)) throw Error('Top artists rejected');
+  const artists = data.artists.slice(0, pageSize).filter(catalogItem).map(row => ({
+    id: String(row.id), name: row.name, cover: coverUrl(row.picUrl || row.img1v1Url)
+  }));
+  return { artists, more: hasNextPage(data, data.artists, offset) };
+}
+
+function hasNextPage(data, rows, offset) {
+  if (!rows.length) return false;
+  if (typeof data.more === 'boolean') return data.more;
+  return Number.isSafeInteger(data.total) ? offset + pageSize < data.total : rows.length >= pageSize;
+}
+
+async function artistTracks(id, offset, coverUrl) {
+  const { data } = await request('artist/top/song?' + new URLSearchParams({ id }));
+  if (Number(data.code) !== 200 || !Array.isArray(data.songs)) throw Error('Artist songs rejected');
+  const tracks = data.songs.slice(offset, offset + pageSize).filter(catalogItem).map(song => songTrack(song, coverUrl));
+  return { tracks, more: offset + pageSize < data.songs.length };
+}
+
 async function playlistTracks(id, offset, coverUrl) {
   const session = await cookie();
-  if (!session) throw new LoginError('请先登录网易云。');
   const query = new URLSearchParams({ id, n: 0, s: 0 });
   const { data } = await request('v6/playlist/detail?' + query, { session });
   if (Number(data.code) !== 200 || !Array.isArray(data.playlist?.trackIds)) throw Error('Playlist detail rejected');
-  const ids = data.playlist.trackIds.slice(offset, offset + 30).map(track => track.id);
-  const more = offset + 30 < data.playlist.trackIds.length;
+  if (!session && Number(data.playlist.privacy) > 0) throw new LoginError('请先登录网易云。');
+  return songPage(data.playlist.trackIds.map(track => track.id), offset, session, coverUrl);
+}
+
+async function songPage(allIds, offset, session, coverUrl, checkSession = false) {
+  const ids = allIds.slice(offset, offset + pageSize).filter(id => /^\d{1,20}$/.test(String(id)));
+  const more = offset + pageSize < allIds.length;
   if (!ids.length) return { tracks: [], more };
   const { data: songs } = await request('v3/song/detail', {
-    session,
+    session, checkSession,
     form: { c: JSON.stringify(ids.map(id => ({ id }))), ids: JSON.stringify(ids) }
   });
   if (Number(songs.code) !== 200 || !Array.isArray(songs.songs)) throw Error('Song detail rejected');
-  const byId = new Map(songs.songs.map(song => [String(song.id), song]));
+  const byId = new Map(songs.songs.filter(catalogItem).map(song => [String(song.id), song]));
   const tracks = ids.map(id => byId.get(String(id))).filter(Boolean).map(song => songTrack(song, coverUrl));
   return { tracks, more };
 }
 
-return { startLogin, checkLogin, loginStatus, logout, search, audio, lyrics, comments, daily, likes, setLike, playlists, playlistTracks, LoginError };
+return { startLogin, checkLogin, loginStatus, logout, search, audio, lyrics, comments, daily, likes, setLike,
+  playlists, playlistTracks, featured, artists, artistTracks, likedTracks, LoginError, ExpiredLoginError };
 }
 module.exports = {...createClient(process.platform==='linux'&&process.env.SP_MUSIC_WORKER==='unix'?'/music':__dirname),createClient};

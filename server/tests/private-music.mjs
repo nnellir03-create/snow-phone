@@ -12,7 +12,7 @@ import {registerMusic} from '../dist/core/private-music.js';
 test('private music keeps origin, session, CSRF, route, credential and media isolation',async t=>{
  const dir=mkdtempSync('/tmp/music-'),path=join(dir,'music.sock'),seen=[];
  process.env.SP_SCOPE='test';writeFileSync(join(dir,'scope'),'test');
- let pause,mediaType='audio/mpeg';
+ let pause,mediaType='audio/mpeg',failure;
  const upstream=createServer(async(req,res)=>{
    if(pause?.match(req.url)){
      const gate=pause;pause=undefined;
@@ -24,6 +24,7 @@ test('private music keeps origin, session, CSRF, route, credential and media iso
      res.writeHead(206,{'Content-Type':mediaType,'Content-Range':'bytes 0-2/5'});res.end('abc');return;
    }
    res.setHeader('Content-Type','application/json');
+   if(failure){res.writeHead(502);res.end(failure);return;}
    res.end(JSON.stringify(req.url.includes('qr/')?{code:803}:req.url.includes('audio')||req.url.includes('action=play')?{url:'/api/music/media/'+randomUUID()}:{ok:true}));
  });
  upstream.listen(path);await once(upstream,'listening');chmodSync(path,0o660);
@@ -50,6 +51,10 @@ test('private music keeps origin, session, CSRF, route, credential and media iso
  const call=(name,headers,method='GET')=>send({url:prefix+name,headers,method});
  const a=await open(),b=await open();
  assert.equal((await call('search?q=a',{host})).statusCode,401);
+ for(const name of ['featured','artists','artist?id=1','hot','liked-tracks']){
+   assert.equal((await call(name,{host})).statusCode,401);
+   assert.equal((await call(name,a,'POST')).statusCode,403);
+ }
  for(const name of ['qr/new','qr/check','qr/verify','like','account/logout','local?action=play']){
    assert.equal((await call(name,{...a,'x-snow-csrf':'bad'},'POST')).statusCode,403);
    assert.equal((await call(name,{...a,origin:'https://other.example'},'POST')).statusCode,403);
@@ -62,9 +67,21 @@ test('private music keeps origin, session, CSRF, route, credential and media iso
  for(const name of ['qr/new','account/logout','like?id=1&liked=true']){
    assert.equal((await call(name,a,'POST')).statusCode,200);
  }
- for(const name of ['account/status','playlists','search?q=test','daily','tracks?id=1','song?id=1','lyrics?id=1','comments?id=1','likes']){
+ for(const name of ['account/status','playlists','search?q=test','daily','tracks?id=1','song?id=1','lyrics?id=1','comments?id=1','likes',
+   'featured?offset=30','artists','artist?id=1','hot','liked-tracks']){
    const r=await call(name,a);assert.equal(r.statusCode,200);assert.equal(r.headers['set-cookie'],undefined);
  }
+ failure=JSON.stringify({code:'music_login_required',error:'untrusted'});
+ for(const route of ['daily','likes','liked-tracks?offset=30','playlists']){
+   const r=await call(route,a);
+   assert.equal(r.statusCode,502);
+   assert.deepEqual(r.json(),{error:'music_login_required'});
+ }
+ assert.deepEqual((await call('hot',a)).json(),{error:'music_unavailable'});
+ for(failure of ['not json','{"code":"other_error"}','{"error":"music_login_required"}']){
+   assert.deepEqual((await call('daily',a)).json(),{error:'music_unavailable'});
+ }
+ failure=undefined;
  const media=(await call('netease-audio?id=1',a)).json().url.slice(prefix.length);
  assert.equal((await call(media,b)).statusCode,403);
  const audio=await call(media,{...a,range:'bytes=0-2'});
