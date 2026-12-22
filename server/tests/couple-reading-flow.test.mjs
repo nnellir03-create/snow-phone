@@ -51,7 +51,10 @@ for(const [protocol,packages,read,write,args] of [
   });
   await app.listen({path:socketPath});
   browser=await chromium.launch();
-  context=await browser.newContext({viewport:{width:390,height:844},isMobile:true});
+  // Exercise the morning interaction without moving the browser ahead of server-issued grants.
+  const offset=(9-new Date().getUTCHours()+36)%24-12;
+  const timezoneId=offset===0?'UTC':'Etc/GMT'+(offset>0?'-':'+')+Math.abs(offset);
+  context=await browser.newContext({timezoneId,viewport:{width:390,height:844},isMobile:true});
   await context.route('**/*',async route=>{
     const info=route.request(),url=new URL(info.url());
     if(url.origin!==origin)return route.abort();
@@ -119,9 +122,6 @@ for(const [protocol,packages,read,write,args] of [
     await page.goto(origin);
     await page.waitForFunction(()=>!!globalThis.flow);
   };
-  const morning=new Date();
-  morning.setHours(9,0,0,0);
-  await page.clock.setFixedTime(morning);
   await load();
   await page.evaluate(async()=>{
     const {flow}=globalThis;
