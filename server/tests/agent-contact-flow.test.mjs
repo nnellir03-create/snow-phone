@@ -71,7 +71,14 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
-      globalThis.flow={state,save,chat:()=>go('chat','a'),
+      globalThis.flow={state,save,
+        // Avoid scheduling an unrelated model request while the seeded note is being committed.
+        saveFixture:async()=>{
+          const previous=desktopPlanBusy;
+          desktopPlanBusy=true;
+          try{return await save()}finally{desktopPlanBusy=previous}
+        },
+        chat:()=>go('chat','a'),
         saved:()=>!outstandingSaves&&!pendingStateSave};
       async function save(avatarUpdate){
         if(globalThis.interruptCall&&state.messages.some(m=>m.author==='char'&&m.agentActivity))
@@ -108,7 +115,7 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
     globalThis.flow.state.settings.behavior8=true;
     globalThis.flow.state.roles.push({id:'a',name:'合成甲',permissions:{}});
     globalThis.flow.state.desktopNotes=[{roleId:'a',author:'合成甲',text:'合成留言',createdAt:Date.now()}];
-    return globalThis.flow.save();
+    return globalThis.flow.saveFixture();
   }),true);
   await page.evaluate(()=>globalThis.flow.chat());
   if(scenario==='interrupted')await page.evaluate(()=>{globalThis.interruptCall=true;});

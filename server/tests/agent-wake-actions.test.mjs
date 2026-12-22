@@ -72,7 +72,14 @@ for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
-      globalThis.flow={state,save,open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
+      globalThis.flow={state,save,
+        // Avoid scheduling an unrelated model request while the seeded note is being committed.
+        saveFixture:async()=>{
+          const previous=desktopPlanBusy;
+          desktopPlanBusy=true;
+          try{return await save()}finally{desktopPlanBusy=previous}
+        },
+        open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
         saved:()=>!outstandingSaves&&!pendingStateSave};
       async function save(avatarUpdate){`);
     await route.fulfill(result);
@@ -90,7 +97,7 @@ for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','
     flow.state.settings.behavior4=true;
     flow.state.roles.push({id:'a',name:'synthetic',permissions:{0:true}});
     flow.state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:Date.now()}];
-    if(!await flow.save())throw Error('save');
+    if(!await flow.saveFixture())throw Error('save');
     await flow.open();
   });
   assert.ok(await page.evaluate(async()=>{

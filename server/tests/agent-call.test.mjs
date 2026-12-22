@@ -54,7 +54,14 @@ test('account calls ring once, wait for consent and retain incoming call outcome
     const responseHeaders={...result.headers};
     for(const h of ['connection','transfer-encoding','content-length'])delete responseHeaders[h];
     const body=info.isNavigationRequest()?result.rawPayload.toString().replace('async function save(avatarUpdate){',`
-      globalThis.callsTest={state,save,ready:id=>canReceiveAgentCall(id),canOffer:id=>mayOfferAgentCall(id),show:(...args)=>showAgentVoiceCall(...args),
+      globalThis.callsTest={state,save,
+        // Avoid scheduling an unrelated model request while the seeded note is being committed.
+        saveFixture:async()=>{
+          const previous=desktopPlanBusy;
+          desktopPlanBusy=true;
+          try{return await save()}finally{desktopPlanBusy=previous}
+        },
+        ready:id=>canReceiveAgentCall(id),canOffer:id=>mayOfferAgentCall(id),show:(...args)=>showAgentVoiceCall(...args),
         saved:()=>!outstandingSaves&&!pendingStateSave,bubbles:()=>state.messages.filter(m=>m.kind==='voiceCall').map(renderBubble)};
       async function save(avatarUpdate){`):result.rawPayload;
     await route.fulfill({status:result.statusCode,headers:responseHeaders,body});
@@ -76,10 +83,11 @@ test('account calls ring once, wait for consent and retain incoming call outcome
   };
   await load();
   assert.equal(await page.evaluate(async()=>{
-    const {state,save}=globalThis.callsTest;
+    const {state,saveFixture}=globalThis.callsTest;
     state.roles.push({id:'a',name:'合成甲',permissions:{}},{id:'b',name:'合成乙',permissions:{}});
     state.settings.systemLanguage='zh-CN';
-    return save();
+    state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:Date.now()}];
+    return saveFixture();
   }),true);
   const show=(id,event)=>page.evaluate(args=>globalThis.callsTest.show(...args),[id,event]);
   const ready=id=>page.evaluate(id=>globalThis.callsTest.ready(id),id);
