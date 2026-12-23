@@ -79,7 +79,13 @@ test('clear one character without rewriting personas, peer comments, book progre
   db.prepare("INSERT INTO notes(id,ordinal,payload) VALUES('shared',0,?)").run(JSON.stringify({body:'mine\nAAA\nBBB',
     signedAppends:[{authorRole:'a',start:5,end:8},{authorRole:'b',start:9,end:12}]}));
   assert.throws(()=>clearInteractions(db,'missing',new Set()));
+  const shared=db.prepare('INSERT INTO moments(id,ordinal,revision,payload) VALUES(?,?,1,?)');
+  shared.run('partial',1,JSON.stringify({visibility:'partial',audience:['a'],mentions:['a'],text:'mine'}));
+  shared.run('public',2,JSON.stringify({visibility:'public',mentions:['a','b'],text:'shared'}));
   clearInteractions(db,'a',new Set());
+  const moment=id=>JSON.parse(db.prepare('SELECT payload FROM moments WHERE id=?').get(id).payload);
+  assert.deepEqual(moment('partial'),{visibility:'private',audience:[],mentions:[],text:'mine'});
+  assert.deepEqual(moment('public'),{visibility:'public',mentions:['b'],text:'shared'});
   const one=table=>db.prepare('SELECT * FROM '+table).get();
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.equal(one('messages').role_id,'b');

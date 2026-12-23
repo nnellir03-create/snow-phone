@@ -59,10 +59,18 @@ export function clearInteractions(db:DatabaseSync,role:string,requests:Set<strin
     run('DELETE FROM moments WHERE role_id=? AND NOT EXISTS(SELECT 1 FROM moment_comments WHERE moment_id=moments.id)',role);
     run(`UPDATE moments SET role_id=NULL,revision=revision+1,
       payload=json_object('id',id,'text','','visibility','private','removedAuthor',json('true')) WHERE role_id=?`,role);
-    for(const row of db.prepare("SELECT id,payload FROM moments WHERE json_type(payload,'$.audience')='array'").all()){
+    for(const row of db.prepare(`SELECT id,payload FROM moments
+      WHERE json_type(payload,'$.audience')='array' OR json_type(payload,'$.mentions')='array'`).all()){
       const post=JSON.parse(String(row.payload));
-      if(post.audience.includes(role)){
-        post.audience=post.audience.filter((id:unknown)=>id!==role);
+      let changed=false;
+      for(const field of ['audience','mentions']){
+        const ids=post[field];
+        if(!Array.isArray(ids)||!ids.includes(role))continue;
+        post[field]=ids.filter(id=>id!==role);
+        changed=true;
+      }
+      if(changed){
+        if(post.visibility==='partial'&&!post.audience?.length)post.visibility='private';
         run('UPDATE moments SET payload=?,revision=revision+1 WHERE id=?',JSON.stringify(post),String(row.id));
       }
     }
