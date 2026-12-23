@@ -64,9 +64,40 @@ const privateNote=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告
 // A concern about forgetting something is not a refusal. A separate objection
 // in this turn or an earlier message still takes precedence over initiative.
 const refused=/[别別](?![忘人]|[又再]忘)|不(?:[要想](?![又再]?忘)|用|許|许|准|写|记|存|必|希望|记录|保存|允许|留)|勿|禁止|无需|取消|停止|算了|do not|don['’]t|never|\bstop\b|no more/iu;
+// Match the object and action in the same clause. A negative about a different
+// activity, or an inability to recall a name, is not a veto on saving the turn.
+const recordingBanZh=/(?<![特分区區识識])[别別]|勿|不(?:要|许|許|准|能|可(?:以)?|[应應][该該]?|得|愿意|希望|允[许許]|想|必|需要?|用)|禁止|[无無]需|拒[绝絕]|不(?=保存|保留|[存记記])/gu;
+const recordingActionZh=/保存|保留|存[储儲档檔下入]|留[存档檔]|[记記][住录錄下忆憶]|[写寫][入进進下]|(?<![日笔筆忘标標])[存记記](?=$|[了着啊呀哦吧哈下进進入到在起这這那它我刚剛前上为為作成])/u;
+function refusesRecordingZh(text:string){
+  for(const match of text.matchAll(recordingBanZh)){
+    const start=match.index+match[0].length;
+    // Keep the actor and modifiers intact, e.g. a request not to let a system
+    // make a record. Do not attach a separate positive instruction to the ban.
+    const clause=text.slice(start,start+80).split(/[，。！？；,.!?;\n]/u,1)[0].replace(/\s/gu,'');
+    if(/^(?:你|我|让你|讓你|让我|讓我)?[再又]?忘/u.test(clause))continue;
+    if(recordingActionZh.test(clause))return true;
+  }
+  return false;
+}
+const recordingActionEn=/^(?:(?:ever|again|please|try to|automatically|actually|permanently) ){0,4}(?:sav(?:e|ing)|keep(?:ing)?|remember(?:ing)?|record(?:ing)?|stor(?:e|ing)|retain(?:ing)?|log(?:ging)?|memori[sz](?:e|ing)|write|writing|(?:put|add|commit|send) [^,.!?;]{0,60}\bmemor(?:y|ies))\b/iu;
+const recordingBanEn=/\b(?:(?:do not|don't|never|stop|no(?: more)?)(?: (?:want|need|allow|wish)(?: you| this| that| it)?(?: to)?)?|(?:rather|prefer|ask) (?:you )?(?:did not|didn't|not)(?: to)?|you (?:must not|should not|shouldn't|cannot|can't|may not|mustn't)) /giu;
+// Bound the gap by words within one clause. Modifiers may occur on either
+// side of the auxiliary. Only a passive verb can follow a general inability.
+const passiveBanEn=/\b(?:(?:must|should|shall|may|can|could|would|do|will|is|are) not|cannot|never|(?:mustn|shouldn|shan|can|couldn|wouldn|don|won|isn|aren)'t)(?: [\w'-]+){0,10} (?:saved|kept|remembered|recorded|stored|retained|logged|memori[sz]ed|written down|(?:added to|put in|in) (?:your |my |long[ -]term ){0,2}memor(?:y|ies))\b/iu;
+const directedBanEn=/\b(?:(?:must|should|shall|may|will) not|(?:mustn|shouldn|shan|won)'t|(?:do not|don't) (?:want|need|let|allow)|(?:you|system|app|assistant) (?:cannot|can't|can not|could not|couldn't))(?: [\w'-]+){0,8} (?:save|store|record|retain|keep|remember|log|memori[sz]e|write down)\b/iu;
+export function declinesMemoryRecording(text:string){
+  if(refusesRecordingZh(text))return true;
+  const words=text.replace(/’/gu,"'").replace(/\s+/gu,' ');
+  if(passiveBanEn.test(words)||directedBanEn.test(words))return true;
+  for(const match of words.matchAll(recordingBanEn)){
+    const start=match.index+match[0].length;
+    if(recordingActionEn.test(words.slice(start,start+128)))return true;
+  }
+  return false;
+}
 export function notePrivacyBoundary(text:string){
   // Short refusals can refer back to an earlier turn without naming Notes again.
-  return privateNote.test(text)||refused.test(text);
+  return privateNote.test(text)||refused.test(text)||declinesMemoryRecording(text);
 }
 // Foreground creation only. Preserve the original text for the model.
 const speech=(text:string)=>text.replace(/特[别別](?![写寫记記录錄存留抄])/gu,' ');
@@ -334,4 +365,21 @@ export function asksForCapabilities(text:string){
 }
 export function declinesCall(text:string){
   return /(?:不要|不用|不想|别|禁止|不接|请勿|不许|拒接|勿扰|不方便|拒绝).{0,12}(?:电话|打来|打给|通话|来电|语音|打扰)|^(?:勿扰|别打了|别打来|不要打|不方便)|\b(?:no|never|stop|do not|don['\u2019]t)\s+(?:voice |phone )?(?:call|ring|disturb)/iu.test(text);
+}
+
+// This list only shortens discovery. The live definition, schema, permission,
+// confirmation and execution policy still belong to the regular tool path.
+const quickReads=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule',
+  'get_garden_status','get_garden_tasks','read_notes','read_shared_reading_position',
+  'read_daily_checkins','read_relationship_date','read_character_diary','read_visible_moments',
+  'search_shared_music','recall_character_memory']);
+export const quickRead=(name:string)=>quickReads.has(name);
+export function firstReads(tools:readonly {name:string}[],input:Context,last?:string,changes:readonly string[]=[]){
+  const text=speech(input.current.text.trim());
+  if(!text||stopReading.test(text)||refused.test(text)||privateNote.test(text)||indirectRefusal.test(text))return [];
+  const granted=tools.filter(t=>quickRead(t.name));
+  const relevant=[...chooseTools(granted,{...input,current:{text}},last,changes)];
+  if(topics.music.test(text))relevant.push(...granted.filter(t=>t.name==='search_shared_music'));
+  if(changes.includes('reading'))relevant.push(...granted.filter(t=>t.name==='read_shared_reading_position'));
+  return [...new Set(relevant.map(t=>t.name))].slice(0,6);
 }

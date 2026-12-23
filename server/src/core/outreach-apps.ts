@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import type {runToolTurns,ToolCall} from '../b1/tool-turns.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
+import {sessionBinding} from '../security.ts';
 import {fail} from '../contracts.ts';
 import {readRoleCalendar} from './app-tool-executor.ts';
 import {issueContactNote} from './contact-receipt.ts';
@@ -14,6 +15,7 @@ type Care={started:number;slot:number;task:string};
 type ContactContext={owner:string;history:readonly {author:string;text:string}[]};
 export type Delivery={note?:ReturnType<typeof issueContactNote>;care?:Care;daily?:{kind:'schedule'|'diary';day:string}};
 type OutreachApps={
+  firstReads?:readonly string[];
   available?:(name:string)=>boolean;
   delivery?:(id:string)=>Delivery;
   definitions:Parameters<typeof runToolTurns>[1];
@@ -63,7 +65,11 @@ function savedGarden(repo:ProfileRepository,role:string,local:ReturnType<typeof 
   return {revision:space.revision,care,status,progress:{status:'ok',data:{tasks}}};
 }
 
-export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:number,context?:ContactContext):OutreachApps{
+// Only successful read names survive across proactive turns. Never retain
+// observations, arguments, credentials, grants, prompts or write capabilities.
+type RecentRead={at:number;name:string};
+const recent=new WeakMap<ProfileRepository,Map<string,RecentRead[]>>();
+export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:number,context?:ContactContext,session=context?.owner):OutreachApps{
   const empty={definitions:[],read:denied,verify(){}};
   if(!repo.outreachAccess||!Number.isSafeInteger(now))return empty;
   let local:ReturnType<typeof calendar>,day:string;
@@ -94,6 +100,20 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
   if(context?.owner&&repo.accountDailyTargets&&!context.history.some(m=>m.author==='user'&&notePrivacyBoundary(m.text)))
     definitions.push(...dailyDefinitions(repo.accountDailyTargets(role,zone,now),true));
   if(!definitions.length)return empty;
+  const scope=session&&JSON.stringify([sessionBinding(session),role]);
+  const cache=recent.get(repo)??new Map<string,RecentRead[]>();
+  const eligible=(items:RecentRead[])=>items.filter(({at,name})=>
+    at<=now&&now-at<3600000&&declarations.some(d=>d.name===name));
+  const firstReads=scope?eligible(cache.get(scope)??[]).map(item=>item.name):[];
+  function remember(name:string){
+    if(!scope)return;
+    const items=cache.get(scope)??[];
+    if(items.some(item=>item.at>now))return;
+    cache.delete(scope);
+    if(cache.size>=128)cache.delete(cache.keys().next().value!);
+    cache.set(scope,[{at:now,name},...eligible(items).filter(item=>item.name!==name)].slice(0,3));
+    recent.set(repo,cache);
+  }
   const write=(name:string)=>name==='create_signed_note'||name==='tend_shared_plant'||!!dailyKind(name);
   let staged:ToolCall|undefined;
   const available=(name:string)=>!staged||!write(name);
@@ -135,7 +155,8 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
     else return denied();
     if(!consistentResult(name,args,value,day))return fail(400,'invalid_tool_result_schema');
     verify();
+    remember(name);
     return structuredClone(value);
   }
-  return {definitions,read,verify,delivery,available};
+  return {definitions,read,verify,delivery,available,firstReads};
 }

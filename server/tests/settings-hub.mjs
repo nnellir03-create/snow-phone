@@ -156,6 +156,7 @@ export async function settingsHubChecks(page,username){
     scene:['character-schedule','account-wake','character-diary'][i%3],
     source:['automatic','idle','mcp'][i%3],role:'Ghost',alias:text.label,
     model:i%2?'example-long-model-name-'.repeat(4):text.model,tool:i===2,
+    trace:i===0?{trigger:'tools',offered:5,selected:2,packages:0,receipts:2,connectedMs:10,sentMs:15,headersMs:2400,modelMs:5990,toolMs:112}:undefined,
     bytes:i===1?57344:20480,duration:i===1?5200:6000,http:i===3?504:200,
     status:i===3?'unknown':'ok',outcome:['saved','skipped','save_failed'][i]??null,
     parts:i===2?{}:{current:6380},usage:i===2?{}:i===1?{input:13676,output:111,total:13787}:
@@ -175,6 +176,9 @@ export async function settingsHubChecks(page,username){
   await cards.first().locator('summary').click();
   await cards.first().locator('details[open] .sp-part').waitFor();
   assert.match(await cards.first().innerText(),/6,380/);
+  assert.match(await cards.first().innerText(),/模型选用 2|Selected 2/);
+  assert.match(await cards.first().innerText(),/2,400 ms/);
+  assert.equal(await cards.nth(1).locator('[data-round-details]').count(),0);
   await fits();
   rows[0].duration=7160;
   await find('[data-bill-refresh]').click();

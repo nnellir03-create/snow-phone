@@ -10,6 +10,7 @@
     "test:browser": "node --test tests/storage-browser.cjs tests/behavior-settings.cjs",
     "lint": "eslint . 小手机.html netease-challenge.html",
     "test:all": "node scripts/isolated-suite.mjs all",
+    "test:ci": "node scripts/isolated-suite.mjs ci",
     "test:memory": "npm --prefix server run build && node scripts/isolated-suite.mjs memory",
     "test:browser:install": "playwright install chromium"
   },

@@ -14,7 +14,7 @@ const imageLimit=8*1024*1024;
 const revision=imageConfig.shape.revision;
 const idSchema=z.uuid();
 const draft=z.strictObject({revision,base:imageConfig.shape.base,key:imageConfig.shape.key,id:idSchema.optional()});
-const generation=z.strictObject({prompt:z.string().min(1).max(18000).refine(value=>Boolean(value.trim())),attemptId:z.uuid()});
+const generation=z.strictObject({prompt:z.string().min(1).max(18000).refine(value=>Boolean(value.trim())),attemptId:z.uuid(),expectedRevision:revision.optional()});
 const policy=new EndpointPolicy();
 function canonical(base:string){
   const url=policy.base(base);
@@ -199,6 +199,7 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
   });
   app.post(prefix+'/generate',{bodyLimit:96000},async(req,reply)=>{
     const owner=access.authorize(req),body=parse(generation,req.body),cfg=repository.snapshot();
+    if(body.expectedRevision!==undefined&&body.expectedRevision!==cfg.revision)return fail(409,'image_config_changed');
     return execute(req,reply,{url:new URL('images/generations',cfg.base),key:cfg.key,model:cfg.model,rev:cfg.revision,
       label:cfg.label,prompt:body.prompt,size:cfg.parameters.size,attempt:owner+':'+body.attemptId});
   });

@@ -1,3 +1,4 @@
+import {accountRecall} from '../memory/account-recall.ts';
 import {accountArchives} from './account-archives.ts';
 import {ModelQueue,contact} from './account-jobs.ts';
 import Fastify from 'fastify';
@@ -117,7 +118,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       const chat=foreground();
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
         senseHub,notifications:accounts.notifications,accountTicket:body=>archives.ticket(id,authority.generation,body),accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
-        chat,memoryConfig:memory?{...memory,root:ob}:undefined});
+        chat,memoryConfig:memory?{...memory,root:ob,...accountRecall(root,id,authority.generation)}:undefined});
       await core.ready();
       return {core,device:repository.device!,repo:authority.repo};
     }catch(e){repository?.close();authority.repo.close();throw e}

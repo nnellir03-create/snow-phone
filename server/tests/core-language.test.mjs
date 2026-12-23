@@ -626,3 +626,68 @@ test('private chat enforces reaction permission and the offered emoji list',asyn
   reaction='🎉 🎉';
   assert.equal(await ask('❤️ 🎉'),'');
 });
+
+test('private waits for headers, stream progress and a terminal provider error without replay',async t=>{
+  let sends=0;
+  const invoke=await harness(t,async(_url,request)=>{
+    sends++;
+    t.mock.timers.tick(125000);
+    if(sends===2)return Response.json({error:{message:'synthetic failure'}},{status:503});
+    return new Response(new ReadableStream({
+      start(controller){controller.enqueue(bytes('{"reply":"slow'));},
+      pull(controller){
+        t.mock.timers.tick(125000);
+        controller.enqueue(bytes(' answer"}'));
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      }
+    }),{headers:{'Content-Type':'text/event-stream'}});
+  });
+  t.mock.timers.enable({apis:['setTimeout']});
+  const success=await invoke({...input('slow stream'),stream:true});
+  const failed=await invoke(input('slow failure'));
+  t.mock.timers.reset();
+  assert.equal(sends,2);
+  assert.match(success.body,/event: done/);
+  assert.match(success.body,/slow answer/);
+  assert.equal(failed.json().error.upstreamStatus,503);
+});
+
+test('private chat omits local memory copies only for exact text included in this request',()=>{
+  const builder=new ContextBuilder(),scene=new LanguageScenes().get('private-chat','text');
+  const input={current:{id:'now',text:'Synthetic question'},history:[
+    {role:'user',id:'a',text:'Outside window'},{role:'user',id:'b',text:'Repeated line'},
+    {role:'user',id:'c',text:'Repeated line'},{role:'assistant',id:'d',text:'Distinct answer'}],
+    memories:['Outside window','Repeated line','Synthetic question','Distinct answer',' Repeated line ','Outside window']};
+  const original=structuredClone(input);
+  const build=(value,count=2)=>builder.build('private-chat',scene,value,{input:24000,settings:{history:count}});
+  const result=build(input);
+  assert.deepEqual(result,build({...input,memories:['Outside window',' Repeated line ']}));
+  assert.equal(result.messages.filter(row=>row.content==='Repeated line').length,2);
+  assert.equal(build({...input,memories:['Repeated line']}).tokens.memory,0);
+  assert.ok(build({...input,memories:['Repeated line']},0).tokens.memory>0);
+  assert.deepEqual(input,original);
+});
+
+test('A marked reply only reserves its net cost when the entire original turn fits',()=>{
+  const scene=new LanguageScenes().get('private-chat','text'),builder=new ContextBuilder();
+  const reply='夏'.repeat(400)+'"\\',question='Earlier question',other='Distinct earlier memory';
+  const history=[{role:'user',text:'Older question'},{role:'assistant',text:other},
+    {role:'user',text:question},{role:'assistant',text:reply}];
+  const current={text:'Now'},memories=[reply,other,reply],before=structuredClone({current,history,memories});
+  const build=(values,input=24000,count=1)=>builder.build('private-chat',scene,{current,history,memories:values},
+    {input,settings:{history:count}});
+  const cost=result=>Object.values(result.tokens).reduce((total,n)=>total+n,result.framingEstimate);
+  const control=build([other]);
+  const exact=cost(control);
+  assert.deepEqual(build(memories,exact),control);
+  assert.deepEqual(control.messages.slice(-3),[{role:'user',content:question},{role:'assistant',content:reply},
+    {role:'user',content:'Now'}]);
+  const tooSmall=build(memories,exact-1);
+  assert.equal(tooSmall.tokens.history,0);
+  assert.ok(cost(tooSmall)<=exact-1);
+  assert.equal(tooSmall.messages.filter(m=>m.content===reply||m.content===question).length,0);
+  assert.deepEqual(build([reply],cost(build([]))),build([]));
+  assert.deepEqual(build(memories,24000,2),build([],24000,2));
+  assert.deepEqual({current,history,memories},before);
+});

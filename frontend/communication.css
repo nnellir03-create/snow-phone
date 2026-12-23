@@ -404,6 +404,20 @@ body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
   justify-self:end;
 }
 .sheet-close:hover{background:var(--pill-gray)}
+/* Imported bubbles share the conversation grid, without live message actions. */
+.archive-paging,.archive-time,.archived-notice{
+  justify-self:center;text-align:center;color:var(--muted);font-size:12px;overflow-wrap:anywhere;
+}
+.archive-paging button{
+  padding:9px 14px;min-height:40px;background:transparent;color:var(--accent);font-size:13px;font-weight:600;
+}
+.archive-paging button:disabled{color:var(--muted)}
+.archive-time{margin:6px 0 0;font-variant-numeric:tabular-nums}
+.thread [data-archived-id]{display:grid;min-width:0;gap:5px}
+.thread [data-archived-id]:not(.mine,.archived-notice){justify-self:start}
+.thread [data-archived-id] blockquote{margin:2px 0;border-inline-start:2px solid;padding-inline-start:8px;font-size:13px;opacity:.85}
+.thread [data-archived-id] :is(img,audio){width:230px;min-width:0;max-width:100%;border-radius:12px}
+.thread [data-archived-id] img{aspect-ratio:1;object-fit:contain}
 
 .reaction-picker,.message-actions{display:grid;gap:8px;margin:10px 0}
 .reaction-picker{grid-template-columns:repeat(6,1fr)}

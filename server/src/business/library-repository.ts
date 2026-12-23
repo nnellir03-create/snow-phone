@@ -7,6 +7,7 @@ import {decodeRecord,encodeRecord,fingerprint,mediaSlots,validAnchor,type BookPl
 import {MediaFiles,type MediaObject} from './media-files.ts';
 import type {Profile} from './profile-repository.ts';
 
+import {hasAccountHistory} from './account-history.ts';
 const owners={
   profile:{table:'profiles',sub:'kind',role:"CASE WHEN kind='char' THEN id END",active:'1=1',encoded:false},
   message:{table:'messages',sub:"''",role:'role_id',active:'deleted=0',encoded:false},
@@ -75,7 +76,19 @@ export class LibraryRepository{
       FROM ${config.table} WHERE ${config.active}${key?` AND id=? AND ${config.sub}=?`:''}`)
       .all(...(key?[key.id,key.sub]:[])).map(row=>({...row,kind}) as Owner);
   }
-  private parseOwner(row:Owner){return owners[row.kind].encoded?decodeRecord(row.payload):JSON.parse(row.payload) as Profile;}
+  // Only reference validation and reads may see archived owners. Never pass them to writeOwner.
+  private archivedOwner(key:OwnerKey){
+    if(key.kind!=='message'||key.sub!==''||!hasAccountHistory(this.db))return;
+    return this.db.prepare('SELECT role_id,payload FROM account_history_messages WHERE id=?').get(key.id);
+  }
+  private referenceOwner(ref:Reference){
+    const key={kind:ref.owner_kind,id:ref.owner_id,sub:ref.owner_sub};
+    const owner=this.ownerRows(key.kind,key)[0];
+    if(owner)return owner;
+    const history=this.archivedOwner(key);
+    if(history&&history.role_id===ref.role_id)return {kind:key.kind,payload:String(history.payload)};
+  }
+  private parseOwner(row:Pick<Owner,'kind'|'payload'>){return owners[row.kind].encoded?decodeRecord(row.payload):JSON.parse(row.payload) as Profile;}
   private writeOwner(owner:Owner,value:Profile){
     const config=owners[owner.kind];
     this.db.prepare(`UPDATE ${config.table} SET payload=? WHERE rowid=?`)
@@ -139,7 +152,7 @@ export class LibraryRepository{
   attachPageMedia(media:LibraryImport['media']){
     if(media.size)this.importMedia({media},ownerKinds);
     for(const ref of this.db.prepare("SELECT * FROM media_references WHERE state='published'").all() as Reference[]){
-      const owner=this.ownerRows(ref.owner_kind,{kind:ref.owner_kind,id:ref.owner_id,sub:ref.owner_sub})[0];
+      const owner=this.referenceOwner(ref);
       if(!owner||!marked(at(this.parseOwner(owner),JSON.parse(ref.field)),ref.id))
         this.db.prepare("UPDATE media_references SET state='deleted',revision=revision+1 WHERE id=?").run(ref.id);
     }
@@ -303,18 +316,21 @@ export class LibraryRepository{
       return {id,revision:expected+1,objectId};
     });
   }
-  private reference(id:string){
+  private reference(id:string,access:'read'|'audit'='read'){
     const ref=this.db.prepare('SELECT * FROM media_references WHERE id=?').get(id) as Reference|undefined;
     if(!ref)return fail(404,'business_media_reference_missing');
-    const owner=this.ownerRows(ref.owner_kind,{kind:ref.owner_kind,id:ref.owner_id,sub:ref.owner_sub})[0];
+    const owner=this.referenceOwner(ref);
     if(!owner||ref.state==='deleted')return fail(404,'business_media_reference_missing');
-    if(ref.state==='published'&&!marked(at(this.parseOwner(owner),JSON.parse(ref.field)),id))
+    const profile=this.parseOwner(owner);
+    if(access==='read'&&owner.kind==='message'&&profile.revoked)return fail(404,'business_media_reference_missing');
+    if(ref.state==='published'&&!marked(at(profile,JSON.parse(ref.field)),id))
       return fail(404,'business_media_reference_missing');
     return ref;
   }
   references(key:OwnerKey){
     this.requireActive();
-    if(!this.ownerRows(key.kind,key).length)return fail(404,'business_media_owner_missing');
+    const owner=this.ownerRows(key.kind,key)[0]??this.archivedOwner(key);
+    if(!owner||key.kind==='message'&&JSON.parse(String(owner.payload)).revoked)return fail(404,'business_media_owner_missing');
     const rows=this.db.prepare(`SELECT * FROM media_references WHERE owner_kind=? AND owner_id=? AND owner_sub=?
       ORDER BY field`).all(key.kind,key.id,key.sub) as Reference[];
     return rows.map(row=>({id:row.id,field:JSON.parse(row.field),revision:row.revision,state:row.state,reason:row.reason}));
@@ -324,9 +340,16 @@ export class LibraryRepository{
     const row=this.reference(id);
     return {id,revision:row.revision,state:row.state,reason:row.reason,role:row.role_id};
   }
+  // Integrity checks include withdrawn records but never expose their media.
+  verifyPublishedReference(id:string){
+    this.requireActive();
+    this.publishedMedia(this.reference(id,'audit'));
+  }
   content(id:string){
     this.requireActive();
-    const ref=this.reference(id);
+    return this.publishedMedia(this.reference(id));
+  }
+  private publishedMedia(ref:Reference){
     if(ref.state!=='published'||!ref.object_id)return fail(410,'business_media_missing');
     return this.media(ref.object_id);
   }

@@ -8,7 +8,10 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 type RpcResult={tools?:{name:string}[];content?:{text:string}[]};
-export type RuntimeConfig={approvedImport?:{role:string;space:string;ids:ReadonlySet<string>};root:string;python:string;server:string;domainAliases?:ReadonlyMap<string,typeof import('./jobs.ts').domains[number]>};
+export type AccountReview={role:string;space:string;digests:ReadonlyMap<string,string>};
+export type RuntimeConfig={
+  accountRecall?:()=>AccountReview|undefined;
+  approvedImport?:{role:string;space:string;ids:ReadonlySet<string>};root:string;python:string;server:string;domainAliases?:ReadonlyMap<string,typeof import('./jobs.ts').domains[number]>};
 export type Bucket={id:string;title:string;content:string;domain:string[];tags:string[];importance:number;
   anchor:boolean;pinned:boolean;archived:boolean;created:string;hidden:boolean};
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -100,6 +103,7 @@ export class OBAdapter {
     const list=await this.rpc('tools/list',{});
     if(!tools.every(name=>list.tools?.some((tool:{name:string})=>tool.name===name)))throw Error('Unsupported OB tools');
   }
+  startup(){return this.ready;}
   async health(){
     if(this.closing)throw Error('OB closed');
     if(this.stopping)throw Error('OB stopping');
@@ -161,6 +165,9 @@ export class OBAdapter {
   private async call(name:string,args:object,beforeDispatch?:()=>void){
     await this.health();
     beforeDispatch?.();
+    return this.invoke(name,args);
+  }
+  private async invoke(name:string,args:object){
     const result=await this.rpc('tools/call',{name,arguments:args});
     if(!Array.isArray(result.content))throw Error('Missing OB result');
     return result.content.map(part=>part.text).join('\n');
@@ -170,12 +177,23 @@ export class OBAdapter {
   }
   grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
   breath(query:string){return this.call('breath',{query,max_results:6})}
-  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void){
-    const response=await this.call('breath_search',{query,mode,with_ids:true,max_results:30},beforeDispatch);
+  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void,reviewedAccount=false){
+    const args={query,mode,with_ids:true,max_results:30};
+    let response:string,snapshot:Bucket[]|undefined;
+    if(mode==='automatic'&&reviewedAccount){
+      // Both operations are read-only. Keep the exclusive role queue until both
+      // settle, even when one fails. Never reuse a snapshot across turns.
+      await this.health();
+      beforeDispatch?.();
+      const [result,rows]=await Promise.allSettled([this.invoke('breath_search',args),this.readSnapshot(true)]);
+      if(result.status==='rejected'||rows.status==='rejected')throw Error('OB unavailable');
+      response=result.value;
+      snapshot=rows.value;
+    }else response=await this.call('breath_search',args,beforeDispatch);
     const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
     if(!trailer)return [];
     const ids:string[]=JSON.parse(trailer[1]).bucket_ids;
-    const rows=(await this.list(beforeDispatch)).filter(row=>!row.archived&&!row.hidden);
+    const rows=(snapshot??await this.list(beforeDispatch)).filter(row=>!row.archived&&!row.hidden);
     const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
     return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
   }
@@ -220,9 +238,13 @@ export class OBAdapter {
   async list(beforeDispatch?:()=>void):Promise<Bucket[]>{
     await this.health();
     beforeDispatch?.();
+    return this.readSnapshot(false);
+  }
+  private readSnapshot(fast:boolean):Promise<Bucket[]>{
     const script=fileURLToPath(new URL('../../src/memory/list.py',import.meta.url));
     return new Promise((resolve,reject)=>{
-      const child=spawn(this.config.python,['-B',script],{cwd:this.base,env:this.env,windowsHide:true,timeout:15000});
+      const args=fast?['-B',script,'--fast']:['-B',script];
+      const child=spawn(this.config.python,args,{cwd:this.base,env:this.env,windowsHide:true,timeout:15000});
       let data='';
       child.stdout.setEncoding('utf8').on('data',part=>data+=part);
       child.stderr.resume();
@@ -243,6 +265,10 @@ export class CharacterMemoryManager {
   private retiring=new Map<string,Promise<void>>();
   private idle=new Map<string,NodeJS.Timeout>();
   constructor(private config:RuntimeConfig,private active:(role:string)=>boolean,private space:(role:string)=>string){}
+  // Join a cold process start without waiting on unrelated writes in a warm role queue.
+  startup(role:string){
+    return this.runtimes.get(role)?.startup()??this.run(role,randomUUID(),adapter=>adapter.health());
+  }
   run<T>(role:string,job:string,action:(adapter:OBAdapter)=>Promise<T>):Promise<T>{
     if(this.closing||this.shutdownRequested)return Promise.reject(Error('Memory manager closed'));
     const task=(this.queues.get(role)??Promise.resolve()).catch(()=>{}).then(async()=>{

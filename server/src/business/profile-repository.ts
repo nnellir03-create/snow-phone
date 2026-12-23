@@ -12,7 +12,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {ConversationRepository} from './conversation-repository.ts';
 import {conversationMigration} from './conversation-schema.ts';
 import type {ConversationImport} from './conversation-import.ts';
-import {LifeRepository} from './life-repository.ts';
+import {LifeRepository,localDate} from './life-repository.ts';
 import {lifeMigration} from './life-schema.ts';
 import type {LifeImport} from './life-import.ts';
 import {SocialRepository,forumAuthorEnabled} from './social-repository.ts';
@@ -58,7 +58,7 @@ const migrations=[
   appsMigration
 ];
 
-import {settings as accountSettings} from './wake-repository.ts';
+import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
 import {wakeContext} from '../core/wake-context.ts';
 import {activeSchedule,calendar,conversationDays,validSchedule,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyScope,DailyState} from '../core/account-daily.ts';
@@ -261,6 +261,28 @@ export class ProfileRepository {
     const role=String(rows[0].role_id);
     const profile=this.get('char',role);
     return profile&&JSON.parse(profile.payload).permissions?.[14]===true?role:undefined;
+  }
+  habitCandidate(role:string,stamp:number,now=Date.now()){
+    const settings=accountSettings(this.db);
+    if(!settings.enabled||!Number.isSafeInteger(stamp)||now<stamp+settings.interval||
+      now-stamp-settings.interval>86400000||!this.senseCandidate(role))return;
+    const queue=pending(this.db,role);
+    if(queue.updatedAt!==stamp||!queue.updates||typeof queue.updates!=='object')return;
+    const batch:[string,Record<string,number>][]=[];
+    for(const [day,data] of Object.entries(queue.updates)){
+      if(!localDate(day)||!data||typeof data!=='object')return;
+      const details:Record<string,number>={};
+      for(const [key,value] of Object.entries(data)){
+        if(key==='steps')continue;
+        if(!['waterCups','mealsLogged'].includes(key)||!confirmed(this.db,day,key,value))return;
+        details[key]=value;
+      }
+      if(Object.keys(details).length)batch.push([day,details]);
+      if(batch.length===14)break;
+    }
+    if(!batch.length||queue.attempted!==JSON.stringify([stamp,batch]))return;
+    return {key:JSON.stringify([settings.revision,queue.attempted]),
+      records:batch.map(([date,details])=>({date,...details}))};
   }
   senseCandidate(role:string){
     const entry=this.outreach(role,true);

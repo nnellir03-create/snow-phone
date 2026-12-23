@@ -136,3 +136,30 @@ test('A care proposal is bound to the accepted plant and its current unfilled ca
   assert.equal(repo.social.read('a','garden').couples[0].payload.garden.active.care,3);
   assert.ok(!names(outreachApps(repo,'a',zone,now+1200000,context)).includes('tend_shared_plant'));
 });
+
+test('Recent proactive reads keep names only within an authorized session and role',t=>{
+  const {repo,grants}=fixture(t);
+  const open=(owner='one',role='a',offset=0)=>outreachApps(repo,role,zone,now+offset,undefined,owner);
+  assert.deepEqual(open().firstReads,[]);
+  open().read(call('get_character_schedule'));
+  open().read(call('get_garden_status'));
+  assert.deepEqual(open().firstReads,['get_garden_status','get_character_schedule']);
+  assert.deepEqual(open('two').firstReads,[]);
+  assert.deepEqual(open('one','b').firstReads,[]);
+  assert.deepEqual(open('one','a',3600001).firstReads,[]);
+  grants.remove('a','garden.read');
+  assert.deepEqual(open().firstReads,['get_character_schedule']);
+});
+
+test('Each proactive read expires independently an hour after its own use',t=>{
+  const {repo}=fixture(t);
+  const open=minutes=>outreachApps(repo,'a',zone,now+minutes*60000,undefined,'one');
+  open(0).read(call('get_garden_status'));
+  open(50).read(call('get_character_schedule'));
+  assert.deepEqual(open(59).firstReads,['get_character_schedule','get_garden_status']);
+  assert.deepEqual(open(60).firstReads,['get_character_schedule']);
+  assert.deepEqual(open(70).firstReads,['get_character_schedule']);
+  open(80).read(call('get_garden_status'));
+  assert.deepEqual(open(110).firstReads,['get_garden_status']);
+  assert.deepEqual(open(140).firstReads,[]);
+});

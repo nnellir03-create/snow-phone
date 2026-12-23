@@ -18,7 +18,8 @@ const alive=()=>true;
 const schema={type:'object',properties:{city:{type:'string',description:'Synthetic third-party text',maxLength:20}},required:['city']};
 const sample={name:'Test',tools:[{name:'hello',template:'Hello {{city}}',inputSchema:schema}]};
 const file=manifest=>({action:'preview',filename:'test.zip',
-  base64:Buffer.from(zipSync({'manifest.json':strToU8(JSON.stringify(manifest))})).toString('base64')});
+  // The duplicate check compares archive bytes, including the ZIP timestamp.
+  base64:Buffer.from(zipSync({'manifest.json':strToU8(JSON.stringify(manifest))},{mtime:Date.UTC(2025,0,1)})).toString('base64')});
 function setup(repo,link={}){
   const grants=repo.appGrants(true);
   const db=repo.enablePlugins();

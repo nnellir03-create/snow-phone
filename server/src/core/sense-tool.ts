@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {callModel} from '../b1/client.ts';
+import {ModelTrace} from '../b1/round-trace.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {localTimeToolV1,type timeReader} from './time-tool.ts';
 import {fail} from '../contracts.ts';
@@ -48,9 +49,15 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
 // Reuse the same bounded tool loop on a visible, authorized proactive turn.
 // No scheduled sensor job starts a model call.
 type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
-  available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:()=>void;read:(call:ToolCall)=>Record<string,unknown>
+  firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:()=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
 export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
+  const trace=new ModelTrace();
+  try{return await runOutreach({...request,trace},reader,clock,outreach);}
+  finally{request.meter?.trace(trace.rounds);}
+}
+
+async function runOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
   if(!reader&&!clock&&!outreach)return callModel(request);
   const tools=contextTools(reader,clock);
   const apps=outreach?.apps,plugins=outreach?.plugins;
@@ -63,7 +70,7 @@ export async function callOutreach(request:Parameters<typeof callModel>[0],reade
   const budget=outreach?new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true):undefined;
   const signal=budget?AbortSignal.any([controller.signal,request.signal]):request.signal;
   try{
-    const result=await runToolTurns({...request,messages,signal,agentBudget:budget??request.agentBudget},definitions,async(calls,signal)=>{
+    const result=await runToolTurns({...request,messages,signal,firstReads:apps?.firstReads,agentBudget:budget??request.agentBudget},definitions,async(calls,signal)=>{
       budget?.batch(calls);
       verify();
       if(plugins&&calls.some(c=>plugins.has(c.name)))return plugins.run(calls,signal,budget!);

@@ -182,6 +182,10 @@ test('TTS, STT and image generation are separate requests, catalog reads and ima
   const imageId=picture.configs[0].id;
   await post('image/settings/'+imageId+'/activate',{revision:1});
   await post('image/catalog',{revision:2,base,id:imageId});
+  const stale=await app.inject({method:'POST',url:'/api/v1/b2/image/generate',headers,
+    payload:{attemptId:randomUUID(),prompt:'UNSAVED',expectedRevision:1}});
+  assert.equal(stale.statusCode,409);
+  assert.match(stale.body,/image_config_changed/);
   assert.equal(bill.list().length,0);
   await post('voice/tts',{attemptId:randomUUID(),text:'UNSAVED'},{'x-sp-bill-source':'test','x-sp-bill-purpose':'voice-preview'});
   await post('voice/stt',{attemptId:randomUUID(),mime:'audio/webm',audio:Buffer.from([26,69,223,163,1,2]).toString('base64')});

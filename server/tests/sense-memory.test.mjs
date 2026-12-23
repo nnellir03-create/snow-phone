@@ -234,3 +234,22 @@ test('A sense draft is removed at the observation deadline even without an open 
   assert.equal(row().state,'cancelled');
   assert.equal(row().candidates,null);
 });
+
+test('Habit coalescing checks role, due time, exact queued values and the persisted check-in, with no imported steps',t=>{
+  const {db,repo}=fixture(t);
+  const now=Date.now(),day='2026-10-01',stamp=now-120000;
+  const updates={[day]:{waterCups:2,mealsLogged:1,steps:4990}};
+  const attempted=JSON.stringify([stamp,[[day,{waterCups:2,mealsLogged:1}]]]);
+  repo.transaction(()=>{
+    db.exec("UPDATE app_records SET payload=json_set(payload,'$.interval',1) WHERE id='settings'");
+    const put=db.prepare('INSERT INTO app_records(id,role_id,ordinal,revision,payload,domain) VALUES(?,?,?,1,?,?)');
+    put.run('a','a',1,JSON.stringify({updates,updatedAt:stamp,attempted}),'habit-wakeup');
+    put.run(day,null,2,JSON.stringify({'habit-water':2,'habit-meals':1,'habit-steps':4990}),'habit-checkin');
+  });
+  assert.equal(repo.habitCandidate('b',stamp,now),undefined);
+  assert.equal(repo.habitCandidate('a',stamp+1,now),undefined);
+  assert.equal(repo.habitCandidate('a',stamp,stamp+1000),undefined);
+  assert.deepEqual(repo.habitCandidate('a',stamp,now).records,[{date:day,waterCups:2,mealsLogged:1}]);
+  repo.transaction(()=>db.exec("UPDATE app_records SET payload=json_set(payload,'$.habit-water',3) WHERE domain='habit-checkin'"));
+  assert.equal(repo.habitCandidate('a',stamp,now),undefined);
+});

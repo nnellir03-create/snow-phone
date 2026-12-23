@@ -16,6 +16,9 @@ for (const [address, width] of [
 export const authorizedBodies=new WeakMap<Response,{check:()=>void;protocolDone:()=>void}>();
 export type UpstreamRequest = {
   beforeSend?:()=>boolean;
+  waitForReply?:boolean;
+  onConnected?:()=>void;
+  onSent?:()=>void;
   mcp?:boolean;
   method: 'GET' | 'POST'; headers: Record<string, string>; body?: Uint8Array; signal: AbortSignal;
 };
@@ -99,6 +102,9 @@ function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
         resolve(new Response(body as ReadableStream<Uint8Array> | null, {status, headers}));
       });
       req.on('error', () => reject(input.signal.aborted ? input.signal.reason : new ServiceError(502, 'provider_unreachable')));
+      if(input.onConnected)req.once('socket',socket=>socket.once('secureConnect',input.onConnected!));
+      if(input.onSent)req.once('finish',input.onSent);
+      if(input.waitForReply&&!socketPath)req.setSocketKeepAlive(true,15000);
       if(!input.beforeSend)req.end(input.body);
       else {
         // agent:false creates a fresh TLS socket. Do not queue HTTP headers or

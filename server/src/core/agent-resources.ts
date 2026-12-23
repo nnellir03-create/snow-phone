@@ -78,11 +78,14 @@ export class AgentBudget {
   private reserved=0;
   private usage:Usage={};
   constructor(private readonly limits:AgentGate['limits'],private readonly controller:AbortController,
-    private readonly complex=false,private readonly nestedLimit:0|1=0){}
+    private readonly complex=false,private readonly nestedLimit:0|1=0,private readonly waitForReply=false){}
   step(){
     this.controller.signal.throwIfAborted();
     if(++this.steps>(this.complex?5:3))throw limit('agent_step_limit');
     clearTimeout(this.timer);
+    if(!this.waitForReply)this.armTimer();
+  }
+  private armTimer(){
     this.timer=setTimeout(()=>this.controller.abort(new DirectFailure('agent_step_timeout',504)),this.limits.stepMs);
   }
   model(bytes:number,output:number){
@@ -112,6 +115,8 @@ export class AgentBudget {
       throw limit('agent_summary_budget');
   }
   batch(calls:readonly ToolCall[]){
+    // A slow provider must not spend the time allowed for a local action.
+    if(this.waitForReply){clearTimeout(this.timer);this.armTimer();}
     this.tools+=calls.length;
     if(this.tools>this.limits.toolCalls)throw limit('agent_tool_limit');
     for(const call of calls){

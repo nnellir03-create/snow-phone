@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import type {ModelTrace} from './round-trace.ts';
 import type {BillTask,BillRound} from '../core/token-bill.ts';
 import {ServiceError} from '../contracts.ts';
 import {parseOpenAIStream,usage} from './openai-stream.ts';
@@ -95,6 +96,7 @@ const strictResponse=(protocol:Protocol,value:unknown)=>{
 };
 type ModelRequest={
   meter?:BillTask;
+  trace?:ModelTrace;
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
   messages?: Message[]; protocol?:Protocol; nativeFeatures?:NativeFeatures; onToolTurn?:(parts:Record<string,unknown>[])=>void; nativeParameters?:{top_k?:number;stop?:string[]};
@@ -109,19 +111,20 @@ type ModelRequest={
 
 export async function callModel(options:ModelRequest){
   const round=options.meter?.round(options.messages??[{role:'user',content:'Reply with OK.'}],options.nativeFeatures);
+  const timing=options.trace?.prepare(options.nativeFeatures?.tools?.length??0);
   try{
-    const value=await performModel(options,round);
+    const value=await performModel(options,round,timing);
     round?.finish(true);
     return value;
   }catch(error){
     const code=(error as {code?:string})?.code;
     round?.finish(false,options.signal.aborted||code==='provider_stream_incomplete'||code==='upstream_stream_incomplete');
     throw error;
-  }
+  }finally{timing?.finish();}
 }
 
 async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,model,key,stream,signal,transport,onHeaders,onProgress,
-  parameters,messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}:ModelRequest,round?:BillRound){
+  parameters,messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}:ModelRequest,round?:BillRound,timing?:ReturnType<ModelTrace['prepare']>){
   // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
   const upstream=transport??httpsTransport(new EndpointPolicy());
   const send=round?.wrap(upstream)??upstream;
@@ -153,10 +156,12 @@ async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,
     const report=onUsage;
     onUsage=value=>{report?.(value);agentBudget.observe(value);};
   }
+  timing?.dispatch();
   onDispatch?.(body.byteLength);
   const response = await send(url,{method:'POST',headers:{
     ...(protocol==='openai-compatible'?{Authorization:'Bearer '+key}:nativeHeaders(protocol,key)),'Content-Type':'application/json','Content-Length':String(body.length)
-  },body,signal});
+  },body,signal,onConnected:timing?.onConnected,onSent:timing?.onSent});
+  timing?.headers(response.status);
   try { await onHeaders(response.status); }
   catch(error){void response.body?.cancel().catch(()=>{});throw error;}
   if (!response.ok) {

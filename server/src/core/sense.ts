@@ -10,9 +10,10 @@ import {query} from './sense-tool.ts';
 import type {SenseHub} from './sense-device.ts';
 import type {PluginSource} from './plugin-agent.ts';
 import {decideSense} from './sense-decision.ts';
+import {duringContact,scheduledIdle,type IdleClaim} from './account-jobs.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
-const decision=z.strictObject({proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
+const decision=z.strictObject({habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true}catch{return false}
 })});
 export class SenseAccess {
@@ -53,29 +54,50 @@ export class SenseAccess {
       return {category,status:!records.length?'unavailable':fresh?'live':'recorded',records};
     }};
   }
-  register(app:FastifyInstance,access:LocalAccess,repo:ConfigRepository,transport:Transport,memory?:MemoryService,plugins?:PluginSource){
+  register(app:FastifyInstance,access:LocalAccess,repo:ConfigRepository,transport:Transport,memory?:MemoryService,plugins?:PluginSource,claim?:IdleClaim){
     app.post('/api/v1/b2/sense',async req=>{
       access.authorize(req);
       return this.hub.manage(this.owner,parse(manage,req.body).action,req);
     });
     app.post('/api/v1/b2/sense-contact',async(req,reply)=>{
       access.authorize(req);
-      const {role,zone,...options}=parse(decision,req.body);
+      const {role,zone,habitAt,...options}=parse(decision,req.body);
       const device=this.hub.find(this.owner);
       const reader=device&&this.outreach(req,role);
       if(!device||!reader)return {};
-      if(device.journal.isDeciding(role))return {handled:true};
+      if(device.journal.isDeciding(role))return {handled:true,busy:true};
+      const habit=habitAt===undefined?undefined:this.profiles.habitCandidate(role,habitAt);
+      if(habitAt!==undefined&&!habit)return fail(409,'stale_habit_checkin');
       const stop=new AbortController();
       reply.raw.once('close',()=>stop.abort());
       const current=()=>this.active(req)&&device===this.hub.find(this.owner)&&!stop.signal.aborted;
-      const response=await device.journal.decide(role,async(events,valid,attempt)=>{
-        const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
-          ()=>valid()&&current(),stop.signal,reader,attempt,options.mcp&&options.proactiveActions?
-            {...options,owner:access.authorizedSession(req).id}:options,plugins);
-        if(!current())return fail(409,'sense_access_revoked');
-        return {...result,handled:true};
-      });
-      return response??{};
+      return await duringContact(this.profiles,role,async()=>{
+        let sent=false;
+        const response=await device.journal.decide(role,async(events,valid,attempt)=>{
+          const now=Date.now(),idle=claim&&this.profiles.contactCandidate(role);
+          const reserved=claim&&idle&&idle.time<=now&&claim(idle.key,scheduledIdle(idle.time,idle.interval,now),idle.interval);
+          const eligible=()=>valid()&&current()&&
+            (!reserved||this.profiles.contactCandidate(role)?.fingerprint===idle?.fingerprint)&&
+            (habitAt===undefined||this.profiles.habitCandidate(role,habitAt)?.key===habit?.key);
+          attempt.failure='unsent';
+          try{
+            const tools=!habit&&options.mcp?{...options,owner:access.authorizedSession(req).id}:{};
+            const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
+              eligible,stop.signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.records},plugins);
+            if(!current())return fail(409,'sense_access_revoked');
+            // If nothing fit the joint prompt, leave the mandatory check-in to
+            // its original path. Never do this for a sent or uncertain request.
+            if(habit&&!result.message&&attempt.failure==='unsent'&&eligible())return {};
+            if(reserved&&typeof reserved!=='boolean'&&!result.message&&attempt.failure!=='unsent'&&eligible())reserved.skip();
+            return {...result,handled:true};
+          }finally{
+            sent=attempt.failure!=='unsent';
+            if(reserved&&typeof reserved!=='boolean'&&!sent)reserved.release();
+          }
+        });
+        // A stale observation drops the reply, not the fact that the model was called.
+        return response??(sent?{handled:true}:{});
+      })??{handled:true,busy:true};
     });
   }
 }
