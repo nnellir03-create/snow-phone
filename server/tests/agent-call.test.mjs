@@ -1,3 +1,4 @@
+import {routeGateway} from './gateway-route.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -17,8 +18,9 @@ test('account calls ring once, wait for consent and retain incoming call outcome
   await app.listen({path:socketPath});
   const pool=new Agent({keepAlive:true,maxSockets:3});
   let context,browser;
+  let disposeRoute;
   t.after(async()=>{
-    await context?.unrouteAll({behavior:'wait'});await browser?.close();pool.destroy();await app.close();
+    await disposeRoute?.();await browser?.close();pool.destroy();await app.close();
     rmSync(root,{recursive:true,force:true});
   });
   const signup=async(path,payload)=>{
@@ -34,7 +36,7 @@ test('account calls ring once, wait for consent and retain incoming call outcome
   context=await browser.newContext({viewport:{width:390,height:844},isMobile:true});
   await context.addCookies(login.cookies.map(({name,value})=>({name,value,url:origin})));
   const errors=[],voice=[];
-  await context.route('**/*',async route=>{
+  disposeRoute=await routeGateway(context,async route=>{
     const info=route.request(),url=new URL(info.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname.includes('/voice/'))voice.push(url.pathname);
