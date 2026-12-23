@@ -1,6 +1,10 @@
 # Snow Phone 项目移交说明
 
-## 当前交付
+按任务查[模块索引](MODULE_INDEX.md)。安装与启动看下节，数据操作先看 [README 存储说明](../README.md#存储方式)。部署证据见 [G2 索引](G2_INDEX.md)。追溯 F3 批次看[历史目录](archive/f3/README.md)。
+
+## 已记录的交付范围
+
+以下版本和验收数字仅描述对应批次。核对当前版本时分别检查工作树、远端提交和运行实例。
 
 账号版角色工具、网页前台主动唤醒与应用内语音来电已于 2026-12-22 上线，版本为 `agent-fcdf55936f05`。参见[工具清单和验收记录](ACCOUNT_AGENT_TOOLS.md)。网页回到前台或恢复联网会补查，锁屏或关闭网页期间没有常驻唤醒。本次发布基于本地验收构建，发布时尚未将该批修改同步到 GitHub。
 
@@ -24,33 +28,21 @@ npm.cmd start
 
 在「设置 → 模型与连接」配置并激活文字、语音、生图模型。文字模型支持 OpenAI Compatible、Gemini Native 和 Anthropic Native。使用本地 Qwen3-ASR 时，需在主机上运行现有 ASR 服务，Snow Phone 从回环接口调用。移动端通过现有私有 Tailscale Serve 入口访问 Fastify。Tailscale、模型会话与音乐入口见 [README](../README.md)。
 
-## 代码入口
-
-| 范围 | 入口 |
-| --- | --- |
-| 手机网页、设置、聊天和日程 | [小手机.html](../小手机.html) |
-| HTTP 客户端、登录与 CSRF | [core-client.js](../ai/core-client.js) |
-| Fastify 核心、路由与静态入口 | [app.ts](../server/src/core/app.ts) |
-| 私聊、语言模型请求及上下文 | [private-chat.ts](../server/src/core/private-chat.ts) · [context.ts](../server/src/context.ts) · [prompts.ts](../server/src/prompts.ts) |
-| 定位、天气查询与缓存 | [location.ts](../server/src/core/location.ts) · [weather.ts](../server/src/core/weather.ts) |
-| SQLite 打开、数据路径与配置 | [repository.ts](../server/src/b2/repository.ts) · [location.ts](../server/src/b2/location.ts) |
-| 浏览器存档与备份 | [storage](../storage/) · [README 中的备份流程](../README.md#本地存档备份与恢复) |
-
 ## 数据和权限
 
 - 模型配置与设备定位保存在后端受保护的 SQLite，Windows 默认目录为 `%LOCALAPPDATA%\Snow Phone\config`。模型凭据、会话链接、数据库及 WAL 文件由部署负责人在本机管理。
-- 浏览器聊天存档按访问地址隔离。迁移设备前，从原访问地址导出业务备份，再在目标地址恢复。业务备份与后端配置库分别移交。
+- 旧版浏览器聊天存档按访问地址隔离。账号版还需保留服务端业务库、媒体和记忆根。迁移设备前，从原访问地址导出业务备份，再在目标地址恢复。业务备份与后端配置库分别移交。
 - 角色天气开关随浏览器业务设置保存。地点按浏览器标识在后端保存，设备位置可在天气感知区撤销。定位缓存 30 分钟，天气缓存 15 分钟。精确坐标用于天气供应商查询，模型上下文仅包含天气及位置说明。
 - 热梗辅助使用固定公开查询，从 Hacker News 取得参考资料。测试和移交使用合成存档与合成模型配置。
 
-## 维护与验收
+## 工程验收与历史结果
 
 ```powershell
 npm.cmd run test:browser:install
 npm.cmd run test:all
 ```
 
-交付时本地完整门禁为 **41 项通过**，其中静态分析退出 0、根测试 6 项、服务端 29 项、存档浏览器 1 项、服务端浏览器 5 项。浏览器定位授权与拒绝使用 Chromium 模拟验证。Open-Meteo 已通过真实查询验证。用户随后在本机成功保存了设备定位并取得对应天气，实测位置不记录在移交文档。
+D4 定位批次交付时本地完整门禁为 **41 项通过**，其中静态分析退出 0、根测试 6 项、服务端 29 项、存档浏览器 1 项、服务端浏览器 5 项。浏览器定位授权与拒绝使用 Chromium 模拟验证。Open-Meteo 已通过真实查询验证。用户随后在本机成功保存了设备定位并取得对应天气，实测位置不记录在移交文档。
 
 真实云端语言模型的全协议验收、真实语音联调和 Tailscale 手机实机定位属于待验收项目。CI 状态以 GitHub Actions 实际记录为准。本轮工作记录见 [D4.3 联动报告](MONOLITH_BATCH_D43.md)、[定位验收](MONOLITH_BATCH_D440_LOCATION.md)及[天气验收](MONOLITH_BATCH_D441A.md)。
 

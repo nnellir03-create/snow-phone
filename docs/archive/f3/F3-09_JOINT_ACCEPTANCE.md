@@ -4,9 +4,9 @@
 
 ## 版本与证据
 
-本地 main 从 `2dbbb86fbd0b0b080d20134b3085d5b3e3fd9a42` 快进至 `e991b1532b35b735a98ef777e7908c31b154d47c`，包含 07 通过的 F3-08 R2 `3b016be`。合并后在相同 SHA 隔离构建，复跑选择器、OB 日历、花园及后台 90/90。独立分支 `codex/f3-09` 候选 `902b6608d0118357d8e3264356a5663b7725f7bf` 只新增 [压力测试](server/tests/agent-pressure.mjs) 与 [按需入口](server/tests/browser-tool-bridge.test.mjs)，未合入 main。
+本地 main 从 `2dbbb86fbd0b0b080d20134b3085d5b3e3fd9a42` 快进至 `e991b1532b35b735a98ef777e7908c31b154d47c`，包含 07 通过的 F3-08 R2 `3b016be`。合并后在相同 SHA 隔离构建，复跑选择器、OB 日历、花园及后台 90/90。独立分支 `codex/f3-09` 候选 `902b6608d0118357d8e3264356a5663b7725f7bf` 只新增 [压力测试](../../../server/tests/agent-pressure.mjs) 与 [按需入口](../../../server/tests/browser-tool-bridge.test.mjs)，未合入 main。
 
-[本地证据目录](<local-evidence/F309/>)。Windows、Node 24.13.0、npm 11.20.0、锁定 Playwright Chromium 1208。双锁文件 npm ci --offline，模拟提供商、回环 HTTP、临时数据库及隔离 OB。下列最终命令退出码为 0，交叉用例不相加。
+本地证据目录（本地证据，未随仓库提供 `local-evidence/F309/`）。Windows、Node 24.13.0、npm 11.20.0、锁定 Playwright Chromium 1208。双锁文件 npm ci --offline，模拟提供商、回环 HTTP、临时数据库及隔离 OB。下列最终命令退出码为 0，交叉用例不相加。
 
 |范围|结果与日志|
 |---|---|
@@ -55,6 +55,6 @@
 
 ## 回滚演练
 
-[恢复包](<local-evidence/F309/acceptance.bundle>) 包含 pre-f308-main、f3-08、f3-09 三个 codex 分支。已在独立裸库导入，git fsck --full 通过并逐个核对 SHA。Windows tar 首轮中文路径解包失败，改用 UTF-8 ZIP 在新目录恢复合并前版本，核对页面并按双锁离线重建。recovered.log 7/7 覆盖日历回滚防重、普通聊天插入、OB、后台和 AIS。未操作运行中的数据库或真实存档。
+恢复包（本地证据，未随仓库提供 `local-evidence/F309/acceptance.bundle`） 包含 pre-f308-main、f3-08、f3-09 三个 codex 分支。已在独立裸库导入，git fsck --full 通过并逐个核对 SHA。Windows tar 首轮中文路径解包失败，改用 UTF-8 ZIP 在新目录恢复合并前版本，核对页面并按双锁离线重建。recovered.log 7/7 覆盖日历回滚防重、普通聊天插入、OB、后台和 AIS。未操作运行中的数据库或真实存档。
 
 F3-09 默认不运行压力入口，移除测试环境变量即可。若需退回 F3-08 合并前版本，先停止新任务，保留业务回执和费用台账，在隔离目录从 codex/pre-f308-main 重建并复核配置，未知操作先查证，禁止重放。未推送、部署或切换生产服务。

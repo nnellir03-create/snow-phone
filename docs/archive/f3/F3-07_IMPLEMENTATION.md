@@ -23,7 +23,7 @@ Node 24.13.0、npm 11.20.0、Chromium 1208。两份锁文件离线 npm ci。构�
 |node --test server/tests/wake-agent.test.mjs|21/21|S-wake.log|
 |node deploy/owner-browser.mjs|通过|S-ui.log|
 
-首轮冷启动超时已加入有界就绪等待。早期回归曾丢失 OB 环境路径，恢复配置重跑通过。07 首审发现关闭角色权限仍可派发，修前证据 p1red.log、regrant-red.log。修订后严格要求 permissions[0] 为 true，并复核授权版本。07 独立构建和专项 21/21 通过，[原反例](<local-review/f307p1/corrected.log>)确认关闭时零请求、零预留、零消息。重授权不恢复旧任务，在途撤权丢弃结果。07 结论 APPROVE，仅限隔离验收。
+首轮冷启动超时已加入有界就绪等待。早期回归曾丢失 OB 环境路径，恢复配置重跑通过。07 首审发现关闭角色权限仍可派发，修前证据 p1red.log、regrant-red.log。修订后严格要求 permissions[0] 为 true，并复核授权版本。07 独立构建和专项 21/21 通过，原反例（本地证据，未随仓库提供 `local-review/f307p1/corrected.log`）确认关闭时零请求、零预留、零消息。重授权不恢复旧任务，在途撤权丢弃结果。07 结论 APPROVE，仅限隔离验收。
 
 ## 3. 浏览器边界
 

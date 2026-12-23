@@ -12,7 +12,7 @@
 |06 音乐|sharedPlayback、chatProjection 和浏览器曲目版本|核验真实评论、分享与切歌互斥，页面关闭后无浏览器播放能力|
 |07 多媒体|private-chat.ts 解析 voice 和 image，app.ts 注册独立服务|核验开关、费用与自动描述|
 |08 防重|owner-host.ts、wake-context.ts 与 character-wake.ts|核验未选角色、后台独立任务和跨场景隔离|
-|09 交接|F3-09_JOINT_ACCEPTANCE.md 记录隔离验收|核对 G2 登录、音乐、备份差异，仅准备本地交接|
+|09 交接|[F3-09 联合验收](archive/f3/F3-09_JOINT_ACCEPTANCE.md) 记录隔离验收|核对 G2 登录、音乐、备份差异，仅准备本地交接|
 
 ## F4-06 自主音乐分享验收
 
