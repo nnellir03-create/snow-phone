@@ -3218,6 +3218,8 @@ for(const [protocol,timezoneId] of [['openai-compatible','Asia/Hong_Kong'],['gem
         });
 
       const seed=sample();
+      // The daily desktop planner must not consume a calendar model turn on a slow runner.
+      seed.desktopNotes=[{id:'calendar-note',roleId:calendarRole,createdAt:Date.now(),text:'Synthetic daily note'}];
       seed.events=[{id:'stale',date:'2028-02-01',title:'PRIVATE_STALE',role:calendarRole}];
       await ctx.addInitScript(value=>{
           if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));

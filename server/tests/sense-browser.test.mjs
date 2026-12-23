@@ -56,7 +56,7 @@ async function accountPage(t){
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,attachMusicAudio,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,go,attachMusicAudio,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact,ready:()=>!!state.wallet&&!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -77,7 +77,8 @@ async function accountPage(t){
   await field('username',username);await field('password',password);await form();
   const ready=async()=>{
     await page.locator('meta[name=snow-account]').waitFor({state:'attached'});
-    await page.waitForFunction(()=>!!globalThis.testPage);
+    // Restoring a page with an unconfirmed startup save deliberately forces a reload.
+    await page.waitForFunction(()=>globalThis.testPage?.ready());
   };
   await ready();
   const roles=await page.evaluate(async()=>{

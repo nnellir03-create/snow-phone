@@ -93,7 +93,7 @@ for(const [protocol,packages,read,write,args] of [
           desktopPlanBusy=true;
           try{return await save()}finally{desktopPlanBusy=previous}
         },books:legacyStore.books,chat:()=>go('chat','a'),open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
-        saved:()=>!outstandingSaves&&!pendingStateSave,
+        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave,
         replay:()=>{
           const message=state.messages.findLast(m=>m.role==='a'&&m.author==='user');
           const actions=new Map();
@@ -126,7 +126,8 @@ for(const [protocol,packages,read,write,args] of [
   page.on('pageerror',error=>errors.push(error.message));
   const load=async()=>{
     await page.goto(origin);
-    await page.waitForFunction(()=>!!globalThis.flow);
+    // A book write must not race the separate first-run wallet transaction.
+    await page.waitForFunction(()=>globalThis.flow?.saved()&&!!globalThis.flow.state.wallet);
   };
   await load();
   await page.evaluate(async()=>{
