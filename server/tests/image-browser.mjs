@@ -11,7 +11,11 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 
 const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aaksAAAAASUVORK5CYII=';
 const fixtures=`
+// Keep the real clock but give the unrelated daily note scheduler its completed entry.
+// A competing save during the forum image commit must still trigger the conflict guard.
+state.desktopNotes=[{id:uuid(),roleId:state.roles[0].id,createdAt:Date.now(),text:'Synthetic desktop note'}];
 globalThis.imageFixtures={
+  refreshNote:()=>refreshPlannedDesktopNote(Date.now()),
   async chatMedia(text,voice,image){
     state.settings.replies2=true;
     const char=state.roles[0];
@@ -122,6 +126,37 @@ globalThis.imageFixtures={
     return [manual.photo,garden.image,inspected.images.get(phoneImageKey(char.id,photo)),shopData().images['fixture-product'],forum?.image,moment.photo]
       .map(image=>Boolean(pic(image)));
   },
+  revokeSource(){
+    const photo=state.messages.findLast(row=>row.imageSourceId);
+    state.messages.find(row=>row.id===photo.imageSourceId).revoked=true;
+  },
+  async redraw(change){
+    const message=state.messages.findLast(row=>row.imageSourceId);
+    const source=state.messages.find(row=>row.id===message.imageSourceId);
+    const earlier=state.messages.findLast(row=>row.text==='A red canoe at sunrise');
+    const char=state.roles.find(row=>row.id===message.role);
+    if(change==='edit')source.text+=' with an edit';
+    if(change==='withdraw')earlier.revoked=true;
+    if(change==='permission')char.permissions={...char.permissions,fixture:!char.permissions?.fixture};
+    if(change==='revoke')source.revoked=true;
+    const original=message.photo;
+    const bubble=document.createElement('div');
+    bubble.className='chat-photo';
+    bubble.dataset.bubble=state.messages.indexOf(message);
+    const thumbnail=new Image();
+    thumbnail.className='photo';thumbnail.src=pic(message.photo);
+    bubble.append(thumbnail);
+    const savedPage=page,savedRole=roleId;
+    page='chat';roleId=message.role;
+    try{
+      openChatBubble(bubble);
+      const dialog=document.querySelector('dialog.chat-photo-preview[open]');
+      await dialog.querySelector('[data-preview-regenerate]').onclick();
+      const error=Boolean(dialog.querySelector('[role=status]').textContent);
+      dialog.close();
+      return {error,kept:original===message.photo,source:source.text,keys:Object.keys(message)};
+    }finally{page=savedPage;roleId=savedRole;}
+  },
   enableMoments(){openPage('feed');},
   openShop(){
     const character=shopRole();
@@ -177,7 +212,7 @@ async function startImageServer(t,transport){
 
 test('image settings, visual compatibility and all apps use the active image model', {timeout:45000},async t=>{
   const calls=[],languageCalls=[],voiceCalls=[];
-  let failImage=false,invalidAvatarImage=false,holdPreview,avatarPng;
+  let failImage=false,invalidAvatarImage=false,holdPreview,avatarPng,invalidScene=false,beforeSceneReply;
   const {origin,repository}=await startImageServer(t,async(url,request)=>{
       if(request.method==='GET')return Response.json({data:[{id:'fixture-image-a'}]});
       const body=JSON.parse(Buffer.from(request.body).toString());
@@ -192,7 +227,8 @@ test('image settings, visual compatibility and all apps use the active image mod
       }
       languageCalls.push(body);
       if(body.messages[0].content.includes('visual scene director')){
-        const content=JSON.stringify({description:'A scarlet boat gliding over a lake at dawn.'});
+        await beforeSceneReply?.();
+        const content=JSON.stringify({description:invalidScene?'https://invalid.example.test':'A scarlet boat gliding over a lake at dawn.'});
         return Response.json({choices:[{message:{content}}]});
       }
       const last=body.messages.at(-1).content;
@@ -254,6 +290,8 @@ test('image settings, visual compatibility and all apps use the active image mod
     assert.equal(await shot(name+'-after'),before);
   }
   await settings('imageModel');
+  await page.evaluate(()=>globalThis.imageFixtures.refreshNote());
+  assert.equal(languageCalls.length,0,'the desktop note scheduler has no model work in the image fixture');
   const form=page.locator('#imageModelForm');
   for(const [label,host,model] of [['Image A','first','fixture-image-a'],['Image B','second','fixture-image-b']]){
     await page.locator('[data-image-model=new]').click();
@@ -298,6 +336,19 @@ test('image settings, visual compatibility and all apps use the active image mod
       holdPreview=undefined;
     }
     await page.locator('#view [data-action=back]').click();
+    const directors=()=>languageCalls.filter(call=>call.messages[0].content.includes('visual scene director')).length;
+    const redraw=async(change='',failed=false)=>{
+      const result=await page.evaluate(value=>globalThis.imageFixtures.redraw(value),change);
+      assert.equal(result.error,failed);
+      if(failed)assert.equal(result.kept,true);
+      assert.doesNotMatch(result.keys.join(' '),/scene|prompt|description|cache/i);
+      return result;
+    };
+    if(index===1){
+      const beforeSwitch=directors();
+      await redraw();
+      assert.equal(directors(),beforeSwitch+1,'changing the active image model discards the old scene');
+    }
     const initial=calls.length;
     await page.evaluate(()=>globalThis.imageFixtures.cancelPreview());
     assert.equal(calls.length,initial);
@@ -314,6 +365,40 @@ test('image settings, visual compatibility and all apps use the active image mod
     const host=index===0?'first':'second',model=index===0?'fixture-image-a':'fixture-image-b';
     assert.ok(batch.every(item=>item.url==='https://'+host+'.example.test/custom/v1/images/generations'&&
       item.body.model===model&&item.key==='Bearer synthetic-image-'+host&&item.body.n===1&&item.revision===3+index));
+    const first=directors();
+    await redraw();
+    await redraw();
+    assert.equal(calls.length,initial+8);
+    assert.equal(directors(),first,'two redraws of an unchanged scene require no new language request');
+    failImage=true;
+    try{await redraw('',true);}finally{failImage=false;}
+    assert.equal(calls.length,initial+9,'a failed redraw is never replayed');
+    assert.equal(directors(),first);
+    assert.equal((await redraw('edit')).source,'合成聊天原文 with an edit');
+    assert.equal(directors(),first+1);
+    await redraw('withdraw');
+    assert.equal(directors(),first+2);
+    assert.doesNotMatch(JSON.stringify(languageCalls.at(-1).messages),/A red canoe at sunrise/);
+    await redraw('permission');
+    assert.equal(directors(),first+3);
+    if(index===1){
+      repository.updateActiveParameters(repository.read().revision,{});
+      const beforeInvalid=calls.length;
+      invalidScene=true;
+      try{await redraw('',true);}finally{invalidScene=false;}
+      assert.equal(directors(),first+4,'the language configuration changed');
+      assert.equal(calls.length,beforeInvalid);
+      await redraw();
+      assert.equal(directors(),first+5,'a rejected scene is never reused');
+      const beforeRevoke=calls.length;
+      beforeSceneReply=()=>page.evaluate(()=>globalThis.imageFixtures.revokeSource());
+      try{await redraw('edit',true);}finally{beforeSceneReply=undefined;}
+      assert.equal(calls.length,beforeRevoke,'withdrawal while waiting cancels image generation');
+      assert.equal(directors(),first+6);
+      await redraw('revoke',true);
+      assert.equal(calls.length,beforeRevoke);
+      assert.equal(directors(),first+6);
+    }
   }
   await page.evaluate(()=>globalThis.imageFixtures.openShop());
   const beforeShop=calls.length;

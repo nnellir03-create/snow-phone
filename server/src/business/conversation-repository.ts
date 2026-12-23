@@ -1,3 +1,4 @@
+import {archivedCount,archivedPage,hasAccountHistory,stageAccountHistory} from './account-history.ts';
 import {userActivity} from './wake-repository.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
@@ -69,6 +70,15 @@ export class ConversationRepository{
     return message(this.readMessage(role,id));
   }
 
+  stageAccountHistory(digest:string){
+    return this.transaction(()=>stageAccountHistory(this.db,digest));
+  }
+
+  archivedMessages(role:string,limit:number,after?:MessageCursor){
+    this.ready(role);
+    return archivedPage(this.db,role,limit,after);
+  }
+
   list(role:string,limit:number,after?:MessageCursor){
     this.ready(role);
     const rows=(after
@@ -78,7 +88,8 @@ export class ConversationRepository{
         .all(role,limit+1)) as MessageRow[];
     const items=rows.slice(0,limit);
     const last=items.at(-1);
-    return {items:items.map(row=>row.source_ordinal==null?message(row):{...message(row),historyOnly:true}),next:rows.length>limit&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null};
+    const count=after?0:archivedCount(this.db,role);
+    return {...(count?{archivedCount:count}:{}),items:items.map(row=>row.source_ordinal==null?message(row):{...message(row),historyOnly:true}),next:rows.length>limit&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null};
   }
 
   private call(row:CallRow){
@@ -122,7 +133,9 @@ export class ConversationRepository{
   }
 
   private insertMessage(role:string,id:string,ordinal:number,bubble:number,payload:Profile,source:number|null,legacyId:string|null){
-    if(this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id))return fail(409,'business_message_exists');
+    if(this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)||
+       (hasAccountHistory(this.db)&&this.db.prepare('SELECT 1 FROM account_history_messages WHERE id=?').get(id)))
+      return fail(409,'business_message_exists');
     this.db.prepare(`INSERT INTO messages(id,role_id,ordinal,bubble,revision,payload,author,turn_id,attempt_id,source_ordinal,legacy_id)
       VALUES(?,?,?,?,1,?,?,?,?,?,?)`).run(id,role,ordinal,bubble,JSON.stringify(payload),field(payload.author),
       field(payload.turnId),field(payload.attemptId),source,legacyId);

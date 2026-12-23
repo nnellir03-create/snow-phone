@@ -648,7 +648,7 @@ function desktopChar(){
 let habitDisplayDay=localDay();
 const habitRingCache=new WeakMap();
 const habitModelFields={'habit-water':'waterCups','habit-meals':'mealsLogged','habit-steps':'steps'};
-let lastHabitActivity=Date.now(),habitWakeJob=false;
+let lastHabitActivity=Date.now(),habitWakeJob=false,contactJobRole;
 for(const event of ['pointerdown','keydown']){
   document.addEventListener(event,()=>{lastHabitActivity=Date.now();},{capture:true,passive:true});
 }
@@ -753,7 +753,7 @@ function recordHabit(id,value){
   save();
   return true;
 }
-async function flushHabitWakeup(now=Date.now()){
+function pendingHabitWakeup(now){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
   const interval=Math.min(1440,Math.max(1,Number(state.settings.interval)||60))*60000;
   if(now-lastHabitActivity<interval)return;
@@ -765,11 +765,27 @@ async function flushHabitWakeup(now=Date.now()){
     .filter(([,details])=>Object.keys(details).length):updates).slice(0,14);
   if(!batch.length)return;
   const signature=JSON.stringify([queue.updatedAt,batch]);
+  if(queue.attempted!==signature)return {char,queue,batch,signature,stamp:queue.updatedAt};
+}
+async function flushHabitWakeup(now=Date.now()){
+  const plan=pendingHabitWakeup(now);
+  if(!plan)return;
+  const {char,queue,batch,signature,stamp}=plan;
+  const sense=accountMode&&char.permissions?.[14]===true,permissions=char.permissions;
+  const active=new AbortController();
+  const stop=()=>{if(document.hidden||!navigator.onLine)active.abort();};
   const stillAllowed=()=>state.settings.toggle0&&state.roles.includes(char)&&state.habitWakeups?.[char.id]===queue&&
-    (!accountMode||char.permissions?.[0]===true&&batch.every(([day,data])=>
+    (!accountMode||!document.hidden&&navigator.onLine&&!active.signal.aborted&&contactJobRole!==char.id&&
+      !barPending.has(char.id)&&!chatJobs.has(char.id)&&desktopChar()===char&&char.permissions===permissions&&
+      char.permissions?.[0]===true&&(!sense||char.permissions?.[14]===true)&&queue.updatedAt===stamp&&batch.every(([day,data])=>
       Object.entries(data).every(([key,value])=>queue.updates[day]?.[key]===value)));
-  if(queue.attempted===signature)return;
-  habitWakeJob=true;
+  if(!stillAllowed())return;
+  if(accountMode){
+    document.addEventListener('visibilitychange',stop);
+    window.addEventListener('offline',stop);
+  }
+  habitWakeJob=char.id;
+  let combinedId,saved=false;
   const previousAttempt=queue.attempted;
   queue.attempted=signature;
   try{
@@ -779,14 +795,31 @@ async function flushHabitWakeup(now=Date.now()){
       await save();
       return;
     }
-    const text=(await requestGlobalText('habit-wake-up',{
+    // Only a due, saved batch can join an observation. An empty event queue
+    // falls through to the ordinary check-in without a second model call.
+    const event=sense?await coreModelRequest('/sense-contact',{method:'POST',
+      body:{role:char.id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,habitAt:stamp},
+      signal:AbortSignal.any([active.signal,AbortSignal.timeout(45000)])}):undefined;
+    if(!stillAllowed())return;
+    if(event?.busy){
+      if(queue.attempted===signature){queue.attempted=previousAttempt;await save();}
+      return;
+    }
+    const message=event?.message;
+    if(event?.handled){
+      if(!message||message.role!==char.id||message.author!=='char'||message.kind!=='proactive'||message.revoked||
+        typeof message.id!=='string'||!message.id||typeof message.text!=='string'||!message.text.trim()||
+        !Number.isSafeInteger(message.createdAt)||state.messages.some(m=>m.id===message.id))return;
+      combinedId=message.id;
+    }
+    const text=combinedId?message.text.trim():(await requestGlobalText('habit-wake-up',{
       current:{text:'Send one check-in message about the queued habit records.'},
       history:recentCharText(char.id,8),persona:textPersona({name:name(char),personality:char.personality,background:char.bs,
         relation:char.relation,prompt:char.prompt,...userPersona()}),
       app:{today:localDay(new Date(now)),habitCheckins:JSON.stringify(batch.map(([date,details])=>({date,...details}))),...textResponseLanguage()}
-    },AbortSignal.timeout(35000),undefined,{role:char.id})).trim();
+    },AbortSignal.any([active.signal,AbortSignal.timeout(35000)]),undefined,{role:char.id})).trim();
     if(!text||!stillAllowed())return;
-    const reply={id:uuid(),role:char.id,author:'char',kind:'habitCheckin',text,createdAt:Date.now()};
+    const reply={id:combinedId||uuid(),role:char.id,author:'char',kind:'habitCheckin',text,createdAt:combinedId?message.createdAt:Date.now()};
     const remaining={...queue.updates};
     for(const [day,values] of batch){
       const pending=Object.fromEntries(Object.entries(remaining[day]||{}).filter(([key,value])=>values[key]!==value));
@@ -800,9 +833,17 @@ async function flushHabitWakeup(now=Date.now()){
       state.messages=state.messages.filter(message=>message!==reply);
       return;
     }
+    saved=true;
     lastHabitActivity=Date.now();
     if(page==='messages'||page==='chat'&&roleId===char.id)render();
-  }catch{}finally{habitWakeJob=false;}
+  }catch{}finally{
+    habitWakeJob=false;
+    if(accountMode){
+      document.removeEventListener('visibilitychange',stop);
+      window.removeEventListener('offline',stop);
+      if(combinedId)void modelClient().billResult?.(combinedId,saved?'saved':'save_failed');
+    }
+  }
 }
 function openHabitSteps(){
   const dialog=document.createElement('dialog');
@@ -1117,6 +1158,147 @@ function readCharacterActivity(char,now){
 function currentCharacterSchedule(char,now=new Date()){
   return readCharacterActivity(char,now)||(globalThis.SnowPhoneModelClient?.ownerBudget?voiceAddressText(char.permissions?.[11]?'今日尚未生成，请在后台权限核对任务状态。':'角色尚未开启后台生成日程。',char.permissions?.[11]?'No schedule yet. Check background permissions.':'Schedule generation is off.'):'暂无');
 }
+let archivedChat;
+function archivedChatRow(row,char,clock){
+  const m=row.profile;
+  const t=voiceAddressText,mine=m.author==='user',system=m.author==='system';
+  const sender=system?t('系统','System'):mine?t('我','Me'):name(char);
+  const time=Number.isFinite(m.createdAt)&&Number.isFinite(new Date(m.createdAt).getTime())?clock.format(m.createdAt):'';
+  const article='<article data-keep-language data-archived-id="'+esc(row.id)+'" title="'+esc(sender+(time?' · '+time:''))+'"';
+  if(m.revoked)return article+' class="archived-notice">'+t('消息已撤回','Message withdrawn')+'</article>';
+  // Historical attachments use only the authenticated library, never an imported URL or a live message action.
+  const photo=typeof m.photo==='string'&&pic(m.photo);
+  const clip=m.recording?.base64||m.generatedVoice?.base64;
+  const marker=typeof clip==='string'&&/^(?:snow-phone|nellie)-media:([a-f0-9]{64})$/.exec(clip);
+  const audio=marker&&modelClient().libraryStore({source:'sqlite'}).mediaUrl(marker[1]);
+  const kind=m.importOrigin?.kind;
+  const media=photo?'<img loading="lazy" alt="'+t('图片','Photo')+'" src="'+esc(photo)+'">':
+    m.imageExpired||kind==='image'||kind==='sticker'?'<small>'+t('图片不可用','Image unavailable')+'</small>':'';
+  const voice=audio?'<audio controls preload="none" src="'+esc(audio)+'"></audio>':
+    kind==='voice'?'<small>'+t('语音转写','Voice transcript')+'</small>':'';
+  const transfer=Number.isSafeInteger(m.transferCents)&&m.transferCents>0?
+    '<strong>'+t('转账','Transfer')+' · '+esc(walletMoney(m.transferCents))+'</strong>'+
+      (m.transferNote?'<div class="bubble-text">'+esc(m.transferNote)+'</div>':''):'';
+  const quote=m.replyToId?'<blockquote class="bubble-text">'+
+    (m.replyToContent?esc(m.replyToContent):t('原消息已撤回或不可用','Original message withdrawn or unavailable'))+'</blockquote>':'';
+  const text=m.text?'<div class="bubble-text">'+esc(m.text)+'</div>':'';
+  return article+' class="'+(system?'archived-notice':mine?'bubble mine':'bubble')+'">'+
+    quote+transfer+media+voice+text+'</article>';
+}
+// Keep imported rows in a view-only buffer. They never enter the editable chat or its model context.
+function archiveControls(history){
+  const t=voiceAddressText;
+  if(history.rows.length===history.total)return '';
+  const retry=history.failed?'<span role="alert">'+t('消息加载失败','Could not load messages')+'</span> ':'';
+  const label=history.loading?t('正在加载…','Loading…'):history.failed?t('重试','Retry'):t('加载更早的消息','Load earlier messages');
+  return '<div class="archive-paging">'+retry+'<button type="button" data-older'+(history.loading?' disabled':'')+'>'+label+'</button></div>';
+}
+function diaryNotice(entry){
+  return '<button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">'+
+    voiceAddressText('对方更新了日记','They updated their diary')+'</button>';
+}
+function diaryMoment(entry,part){
+  const stamp=part?.generatedAt;
+  const time=typeof stamp==='number'?stamp:Date.parse(stamp);
+  return Number.isFinite(new Date(time).getTime())?time:diaryTime(entry);
+}
+function chatSignedNotes(id){
+  return notesEntries().filter(n=>n.authorRole===id&&n.authorName&&n.sourceTurn&&
+    (n.source==='chat'||n.source==='idle')&&Number.isFinite(n.createdAt??n.updatedAt))
+    .map(n=>({time:n.createdAt??n.updatedAt,id:n.id})).sort((a,b)=>a.time-b.time);
+}
+function signedNoteNotice(id){
+  return '<button type="button" class="chat-diary-notice" data-open-signed-note="'+esc(id)+'">'+
+    voiceAddressText('对方新建了备忘录','They created a note')+'</button>';
+}
+function inlineHistory(history,rows,from,until,live){
+  const {char,id}=history;
+  const clock=new Intl.DateTimeFormat(systemLocale()==='en'?'en':'zh-CN',{dateStyle:'medium',timeStyle:'short'});
+  const events=[];
+  function add(time,html){
+    if(time>=from&&time<until)events.push({time,html});
+  }
+  // Show the standard notice once per original writing time. Only the diary reader opens the text.
+  for(const entry of orderedDiaries(char)){
+    if(Array.isArray(entry.legacyEntries)&&entry.legacyEntries.length){
+      for(const part of entry.legacyEntries)add(diaryMoment(entry,part),diaryNotice(entry));
+    }else add(diaryTime(entry),diaryNotice(entry));
+  }
+  for(const note of chatSignedNotes(id))add(note.time,signedNoteNotice(note.id));
+  events.sort((a,b)=>a.time-b.time);
+  let index=0,html='',previous;
+  function through(time){
+    while(index<events.length&&events[index].time<=time)html+=events[index++].html;
+  }
+  for(const row of rows){
+    const m=row.profile;
+    through(m.createdAt);
+    if(Number.isFinite(m.createdAt)&&(!previous||m.createdAt-previous>=900000||localDay(new Date(previous))!==localDay(new Date(m.createdAt))))
+      html+='<time class="archive-time">'+esc(clock.format(m.createdAt))+'</time>';
+    html+=archivedChatRow(row,char,clock);
+    previous=m.createdAt;
+  }
+  for(const message of live){
+    through(message.createdAt);
+    html+=renderBubble(message)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
+  }
+  through(Infinity);
+  return html;
+}
+function historyThread(id,total){
+  if(!archivedChat){
+    const char=role(),controller=new AbortController();
+    const history={id,char,total,controller,rows:[],start:Infinity,
+      current:()=>archivedChat===history&&page==='chat'&&roleId===id&&role()===char&&legacyStore.archiveCount(id)===total,
+      close(){controller.abort();if(archivedChat===history)archivedChat=undefined;}
+    };
+    archivedChat=history;
+    queueMicrotask(()=>loadEarlierChat(history));
+  }
+  const h=archivedChat;
+  return archiveControls(h)+inlineHistory(h,h.rows,h.start,Infinity,messages(id))+
+    '<span hidden data-archive-end></span>';
+}
+async function loadEarlierChat(h){
+  if(!h?.current()||h.loading||h.total===h.rows.length)return;
+  h.loading=true;
+  h.failed=false;
+  const button=view.querySelector('#thread [data-older]');
+  if(button)button.disabled=true;
+  try{
+    const {items,next}=await legacyStore.archivedMessages(h.id,h.after,h.controller.signal);
+    if(!h.current())return;
+    const remaining=h.total-h.rows.length-items.length;
+    if(remaining<0||Boolean(next)!==(remaining>0))throw Error('invalid_archive_page');
+    const thread=view.querySelector('#thread'),control=thread?.querySelector('.archive-paging');
+    if(!control)return;
+    const first=!h.rows.length,start=next?items[0].profile.createdAt:-Infinity;
+    const html=inlineHistory(h,items,start,h.start,first?messages(h.id):[]);
+    const anchor=control.nextElementSibling,top=anchor?.getBoundingClientRect().top;
+    const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
+    if(first){
+      const end=thread.querySelector('[data-archive-end]');
+      if(!end)return;
+      const live=document.createRange();
+      live.setStartAfter(control);
+      live.setEndBefore(end);
+      live.deleteContents();
+    }
+    h.rows=items.concat(h.rows);
+    h.start=start;
+    h.after=next;
+    h.loading=false;
+    control.outerHTML=archiveControls(h)+html;
+    if(first&&follow)thread.scrollTop=thread.scrollHeight;
+    else if(anchor?.isConnected)thread.scrollTop+=anchor.getBoundingClientRect().top-top;
+  }catch{
+    if(!h.current())return;
+    h.failed=true;
+    h.loading=false;
+    const control=view.querySelector('#thread .archive-paging');
+    if(control)control.outerHTML=archiveControls(h);
+  }
+}
 function chatInsights(){
   const r=role(), updates=r.chatInsights||{};
   const values=[
@@ -1151,18 +1333,15 @@ function diaryTime(entry){
   return Number.isFinite(end)?Math.min(end,entry.createdAt??end):entry.createdAt;
 }
 function chatTimeline(id){
+  const total=accountMode&&legacyStore.archiveCount?.(id);
+  if(total)return historyThread(id,total);
   const entries=orderedDiaries(role());
-  const notice=entry=>'<button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">'+
-    voiceAddressText('对方更新了日记','They updated their diary')+'</button>';
-  const signed=notesEntries().filter(n=>n.authorRole===id&&n.authorName&&n.sourceTurn&&
-    (n.source==='chat'||n.source==='idle')&&Number.isFinite(n.createdAt??n.updatedAt))
-    .map(n=>({time:n.createdAt??n.updatedAt,id:n.id})).sort((a,b)=>a.time-b.time);
+  const signed=chatSignedNotes(id);
   let next=0;
   function signedThrough(until){
     let html='';
     while(next<signed.length&&signed[next].time<=until){
-      html+='<button type="button" class="chat-diary-notice" data-open-signed-note="'+esc(signed[next++].id)+'">'+
-        voiceAddressText('对方新建了备忘录','They created a note')+'</button>';
+      html+=signedNoteNotice(signed[next++].id);
     }
     return html;
   }
@@ -1176,9 +1355,9 @@ function chatTimeline(id){
   }else index=0;
   return earlier+chat.map(message=>{
     let before='';
-    while(entries[index]&&diaryTime(entries[index])<=message.createdAt)before+=notice(entries[index++]);
+    while(entries[index]&&diaryTime(entries[index])<=message.createdAt)before+=diaryNotice(entries[index++]);
     return before+signedThrough(message.createdAt)+renderBubble(message)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
-  }).join('')+entries.slice(index).map(notice).join('')+signedThrough(Infinity);
+  }).join('')+entries.slice(index).map(diaryNotice).join('')+signedThrough(Infinity);
 }
 function dailyFeedback(status){
   const labels={
@@ -1396,6 +1575,7 @@ async function refreshCharacterDaily(now=new Date(),manualKey){
         const prior=saveVersion;
         saveVersion=await legacyStore.dailyRefresh(prior,state,safe);
         if(prior===saveVersion||page!=='chat'||chatJobs.has(roleId))return;
+        if(archivedChat?.current())return refreshDailyPanel(role(),true);
         const panel=view.querySelector('#chatInsights');
         if(panel){
           const hidden=panel.hidden;
@@ -4142,7 +4322,7 @@ async function replyAtBar(card){
         app:{responseLanguage:chatReplyLanguages.get(state.settings.language),
           texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
           splitBubbles:state.settings.replies2?'enabled':undefined}}
-    },AbortSignal.timeout(60000),undefined,id);
+    },undefined,undefined,id);
     const received=result.turnId===turnId&&result.attemptId===attemptId&&!!result.reply?.bubbles?.length;
     void modelClient().billResult?.(result.requestId,received?'saved':'invalid');
     return received;
@@ -4175,8 +4355,8 @@ async function replyToPrivateMessage(message, replaced){
       .filter(eligibleChatContext).filter(item=>!message.createdAt||item.createdAt<=message.createdAt);
     const prior=[...preceding,...hidden].sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
       .filter(item=>item.text&&(!item.kind||item.kind==='voiceMessage')&&String(item.text).length<=16000).slice(-100);
-    const recent=new Set(prior.slice(-12));
-    const memories=state.settings.behavior0?[...preceding,...hidden].filter(item=>item.remembered&&item.text&&String(item.text).length<=500&&!recent.has(item))
+    // Only the server knows which complete history turns fit this request.
+    const memories=state.settings.behavior0?[...preceding,...hidden].filter(item=>item.remembered&&item.text&&String(item.text).length<=500)
       .slice(-12).map(item=>String(item.text)):[];
     const allowReaction=state.settings.behavior8===true&&!conversation.slice(-5).some(item=>item.aiReaction);
     const projection=object=>Object.fromEntries(Object.entries(object).filter(([,value])=>typeof value==='string'&&value.length<=4000));
@@ -4825,6 +5005,8 @@ function messageMenu(m){
       return;
     }
     if(['delete','commit'].includes(action)){
+      messageImageScenes.delete(m);
+      sceneRowIds.delete(m);
       const job=chatJobs.get(m.role);
       if(job&&(job.message===m||job.siblings.includes(m)))stopChatJob(m.role);
     }
@@ -4954,27 +5136,33 @@ function downloadBlob(blob,filename){
   link.href=url;link.download=filename;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
-async function generateMessageImage(message,signal){
+let messageImageScenes=new WeakMap();
+const sceneRowIds=new WeakMap();
+window.addEventListener('pagehide',()=>{messageImageScenes=new WeakMap();});
+function messageImageContext(message){
+  legacyStore.requireVersion(saveVersion);
+  const char=state.roles.find(item=>item.id===message.role);
+  if(!char||rolePermissionCommit)throw Error('request_cancelled');
   const thread=messages(message.role),index=thread.indexOf(message);
   const allowed=item=>eligibleChatContext(item)&&!legacyStore.isHistoryOnly?.(message.role,item.id)&&
     ['char','user'].includes(item.author)&&!item.kind&&!item.shopOrderId&&!item.deliveryOrderId&&
     typeof item.text==='string'&&item.text.trim();
   if(index<0||!allowed(message))throw Error(systemLocale()==='en'?'Select a text message.':'请选择文字消息。');
-  const selected=[];
+  const selected=[],identity=[];
   for(const item of thread.slice(0,index+1).filter(allowed).slice(-9).reverse()){
     const line={speaker:item.author==='char'?'Character':'User',text:item.text};
     if(JSON.stringify([line,...selected]).length>12000)break;
+    if(!sceneRowIds.has(item))sceneRowIds.set(item,uuid());
+    identity.unshift([sceneRowIds.get(item),item.editedAt,item.revision]);
     selected.unshift(line);
   }
   if(!selected.length)throw Error(systemLocale()==='en'?'Message is too long.':'消息过长。');
-  const settings=await imageAPI('/settings',{signal});
-  if(!settings.activeId)throw Error('image_not_configured');
-  const raw=await requestGlobalText('chat-image-scene',{
-    current:{text:'Describe the visible scene at the last line of the dialogue.'},history:[],
-    app:{dialogue:JSON.stringify(selected)}
-  },signal,undefined,{role:message.role});
-  signal.throwIfAborted();
-  if(!state.messages.includes(message)||!allowed(message))throw Error('request_cancelled');
+  const grants=[...appToolGranted].filter(([,until])=>until>Date.now());
+  const signature=JSON.stringify([message.role,identity,selected,char.permissions,appToolEpoch,
+    appToolBinding?.bindingId,appToolBinding?.revision,grants,state.settings.behavior4,state.user?.shareAvatar]);
+  return {char,selected,signature};
+}
+function validateMessageScene(raw,selected){
   let scene;
   try{scene=JSON.parse(raw.trim().replace(/^`{3}(?:json)?\s*|\s*`{3}$/gi,'')).description;}catch{}
   const compact=value=>value.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu,'');
@@ -4988,7 +5176,42 @@ async function generateMessageImage(message,signal){
       if(/^[a-z]+$/.test(source))return source.length>=2&&scene.normalize('NFKC').toLowerCase().split(/[^a-z]+/).includes(source);
       return source.length>=2&&visual.includes(source);
     }))throw Error('invalid_structured_output');
-  return generateAppImage('Create an original image of this scene without captions or chat interfaces. Visual description: '+scene,signal,'private-chat-image',undefined,{role:message.role});
+  return scene;
+}
+async function generateMessageImage(message,signal){
+  const cache=messageImageScenes,client=modelClient(),user=state.user;
+  const {char,selected,signature}=messageImageContext(message);
+  const check=()=>{
+    signal.throwIfAborted();
+    const context=messageImageContext(message);
+    if(cache!==messageImageScenes||modelClient()!==client||char!==context.char||user!==state.user||signature!==context.signature)
+      throw Error('request_cancelled');
+  };
+  signal.throwIfAborted();
+  const [image,language]=await Promise.all([imageAPI('/settings',{signal}),coreModelRequest('/settings',{signal})]);
+  if(!image.activeId)throw Error('image_not_configured');
+  const material=JSON.stringify([signature,image.activeId,image.revision,language.activeId,language.revision]);
+  const fingerprint=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(material))).join('.');
+  check();
+  const entry=cache.get(message);
+  let scene;
+  if(entry?.fingerprint===fingerprint&&entry.client===client&&entry.char===char&&entry.user===user&&entry.permissions===char.permissions)scene=entry.scene;
+  else{
+    cache.delete(message);
+    let result;
+    const raw=await requestGlobalText('chat-image-scene',{
+      current:{text:'Describe the visible scene at the last line of the dialogue.'},history:[],
+      app:{dialogue:JSON.stringify(selected)}
+    },signal,value=>{result=value;},{role:message.role});
+    check();
+    scene=validateMessageScene(raw,selected);
+    await archiveModelOutput('chat-image-scene','text',raw,result.requestId,message.role);
+    check();
+    if(language.activeId&&Number.isSafeInteger(language.revision)&&Number.isSafeInteger(image.revision))
+      cache.set(message,{fingerprint,client,char,user,permissions:char.permissions,scene});
+  }
+  return generateAppImage('Create an original image of this scene without captions or chat interfaces. Visual description: '+scene,
+    signal,'private-chat-image',undefined,{role:message.role,check,expectedRevision:image.revision});
 }
 function generateChatScene(description,signal,id,role){
   return generateAppImage('Generate an original scene for this fictional conversation. Do not include captions or private information. Description: '+
@@ -4997,12 +5220,12 @@ function generateChatScene(description,signal,id,role){
 async function generateAppImage(prompt,signal,feature,attemptId,options){
   return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
 }
-async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source}={}){
-  await imageAPI('/settings',{signal,autoConnect});
+async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision}={}){
+  if(expectedRevision===undefined)await imageAPI('/settings',{signal,autoConnect});
   signal?.throwIfAborted();
   check?.();
   const result=await imageAPI('/generate',{
-    method:'POST',signal,autoConnect,body:{prompt,attemptId},
+    method:'POST',signal,autoConnect,body:{prompt,attemptId,expectedRevision},
     bill:{role,purpose:feature,source:source??(feature==='image-preview'?'test':feature.startsWith('private-chat-')?'chat':'app')}
   });
   const {image}=result;
@@ -5013,6 +5236,7 @@ async function requestAppImage(prompt,signal,feature='image-preview',attemptId=c
   signal?.throwIfAborted();
   check?.();
   await archiveModelOutput(feature,'image',image,result.detail?.requestId,role);
+  check?.();
   return result;
 }
 async function compactAppImage(source,maxEdge){
@@ -5851,7 +6075,20 @@ const settingsHub=(()=>{
       saved:['ok',tr('成功','Saved')]
     })[row.outcome]||['ok',tr('调用成功','Succeeded')];
   }
-  function composition(parts,id){
+  function roundDetails(trace){
+    if(!trace||!known(trace.offered))return '';
+    const trigger=trace.trigger==='discovery'?tr('展开工具包后','After package discovery'):
+      trace.trigger==='tools'?tr('工具回执后','After tool results'):tr('首次请求','Initial request');
+    const time=(label,value)=>known(value)?label+' '+fmt(value)+' ms':'';
+    const stages=[time(tr('连接就绪','Connected'),trace.connectedMs),time(tr('请求写完','Request written'),trace.sentMs),
+      time(tr('收到响应头','Headers received'),trace.headersMs),time(tr('模型阶段结束','Model stage ended'),trace.modelMs)].filter(Boolean);
+    const counts=[tr('提供工具 ','Offered ')+fmt(trace.offered),tr('模型选用 ','Selected ')+fmt(trace.selected),
+      trace.packages?tr('请求展开包 ','Packages requested ')+fmt(trace.packages):'',
+      tr('有效回执 ','Valid results ')+fmt(trace.receipts),time(tr('工具处理耗时','Tool processing'),trace.toolMs)].filter(Boolean);
+    return '<p data-round-details>'+trigger+' · '+counts.join(' · ')+'</p>'+
+      (stages.length?'<p>'+tr('从本轮开始计时','Elapsed from request start')+' · '+stages.join(' · ')+'</p>':'');
+  }
+  function composition(parts,id,trace){
     const categories=[
       ['current',tr('当前输入','Current input'),'#93abbe'],['history',tr('历史消息','Chat history'),'#b7accc'],
       ['persona',tr('角色与用户资料','Profiles'),'#9cbdb2'],['system',tr('系统指令','System instructions'),'#d0b294'],
@@ -5867,7 +6104,7 @@ const settingsHub=(()=>{
         '</span><span>'+tr('约 ','≈ ')+fmt(parts[key])+'</span></div>').join('')+'<p>'+
       tr('按本地文字估算，不含图片、音频等内容，可能与接口用量不同。','Local text estimate only. Excludes images and audio and may differ from reported usage.')+'</p>';
     return '<details data-bill-parts="'+esc(id)+'"'+(expanded.has(id)?' open':'')+'><summary><strong>'+tr('本次发送构成','Request composition')+'</strong><span>'+
-      tr('查看明细','Details')+'</span><span>'+tr('收起','Less')+'</span>'+icon('down')+'</summary>'+body+'</details>';
+      tr('查看明细','Details')+'</span><span>'+tr('收起','Less')+'</span>'+icon('down')+'</summary>'+roundDetails(trace)+body+'</details>';
   }
   function metrics(usage){
     const cache=usage.cacheRead>0||usage.cacheWrite>0?tr('已缓存','Cached'):
@@ -5889,7 +6126,7 @@ const settingsHub=(()=>{
       '<p>'+sub.join(' · ')+'</p><div class="sp-chips">'+chips+'<span class="sp-'+color+'">'+status+'</span></div>'+
       '<div class="sp-chips"><span>'+report+'</span><span>'+(known(row.duration)?(row.duration/1000).toFixed(1)+'s':unknown())+'</span>'+
       (row.http>=400?'<span>HTTP '+esc(row.http)+'</span>':'')+'</div>'+
-      '<div class="sp-bytes">'+tr('请求体 ','Request size ')+size(row.bytes)+'</div>'+metrics(usage)+composition(row.parts,row.id)+'</article>';
+      '<div class="sp-bytes">'+tr('请求体 ','Request size ')+size(row.bytes)+'</div>'+metrics(usage)+composition(row.parts,row.id,row.trace)+'</article>';
   }
   function list(){
     const rows=requests.filter(r=>(!model||r.model===model)&&(!feature||(feature==='tool'?r.tool:r.scene===feature)));
@@ -14076,6 +14313,7 @@ function fitChatViewport(){
 }
 window.visualViewport?.addEventListener('resize',fitChatViewport);
 function render(){
+  if(archivedChat&&!archivedChat.current())archivedChat.close();
   if(view.querySelector('.snow-music'))musicApp.beforeRender();
   cancelSttRecording(view.querySelector('#chatForm'));
   const coupleScroll=openCouplePanel?(view.querySelector('.couple-modal[open]')?.scrollTop||0):0;
@@ -14594,6 +14832,7 @@ view.addEventListener('beforeinput',e=>{
   }
 });
 document.addEventListener('click',e=>{
+  if(e.target.closest('#thread [data-older]')){void loadEarlierChat(archivedChat);return;}
   const signed=e.target.closest('[data-open-signed-note]');
   if(signed&&page==='chat'){
     const id=signed.dataset.openSignedNote;
@@ -16287,6 +16526,12 @@ async function checkAccountContact(){
     for(const char of state.roles){
       if(visible.signal.aborted||document.hidden||!state.settings.toggle0)break;
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
+      if(habitWakeJob===char.id)continue;
+      const now=Date.now();
+      if(pendingHabitWakeup(now)?.char===char){
+        void flushHabitWakeup(now);
+        continue;
+      }
       const latestTimedText=()=>state.messages.findLast(m=>m.role===char.id&&(m.author==='user'||m.author==='char')&&
         !m.revoked&&typeof m.text==='string'&&m.text&&Number.isSafeInteger(m.createdAt));
       const last=latestTimedText();
@@ -16311,6 +16556,7 @@ async function checkAccountContact(){
         ...(mcp&&{mcp:true,...(proactiveActions&&{proactiveActions:true}),...(mayOfferAgentCall(id)&&{voiceCall:true})})},
         signal:AbortSignal.any([visible.signal,AbortSignal.timeout(45000)])});
       try{
+        contactJobRole=id;
         const event=hadSense?await request('/sense-contact'):undefined;
         if(!current())continue;
         if(event?.handled){
@@ -16335,7 +16581,8 @@ async function checkAccountContact(){
         if(result.voiceCall===true&&!visible.signal.aborted&&!document.hidden&&mayOfferAgentCall(id)&&
            state.settings.toggle0&&char.permissions?.[0]===true&&state.roles.includes(char)&&state.messages.includes(result.message))
           showAgentVoiceCall(id,result.message.id);
-      }catch{/* Retry independently on the next visible pass. */}
+      }catch{/* Another role can still have a valid pending trigger. */}
+      finally{contactJobRole=undefined;}
     }
   }finally{
     document.removeEventListener('visibilitychange',stop);

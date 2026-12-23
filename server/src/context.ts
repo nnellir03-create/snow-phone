@@ -254,9 +254,13 @@ export class ContextBuilder {
       const lore = this.worldbooks.resolvedContext(name, input);
       if (lore) take('worldbook', 'user', 'Worldbook entries\n' + lore);
     }
-    if (name === 'private-chat' && input.memories?.length) {
-      take('memory', 'user', 'Saved local memories\n' + JSON.stringify([...new Set(input.memories)]));
-    }
+    const memories=name==='private-chat'?[...new Set(input.memories)].filter(text=>text!==input.current.text):[];
+    const localMemory=(values:string[])=>'Saved local memories\n'+JSON.stringify(values);
+    const memoryCost=(values:string[])=>values.length?estimate(localMemory(values)):0;
+    // Keep the priority of memories that fit, charging only for text not present
+    // in the candidate history. The original role and message order take priority
+    // over a copy of the same text in a JSON array.
+    const reserve=memoryCost(memories)<=remaining;
 
     const latest = input.history.at(-1);
     const history = input.history.filter(item => !(input.current.id && item.id === input.current.id) &&
@@ -268,14 +272,22 @@ export class ContextBuilder {
       else turns.push([message]);
     }
     const count = (name === 'voice-call-text' ? params.settings.callHistory : params.settings.history) ?? scene.history;
-    const selected: typeof history = [];
-    for (const turn of (count ? turns.slice(-count).reverse() : [])) {
-      const cost = turn.reduce((sum, message) => sum + estimate(message.text), 0);
-      if (cost > remaining) break;
-      selected.unshift(...turn);
-      remaining -= cost;
-      tokens.history += cost;
+    const window=count?turns.slice(-count):[];
+    let first=window.length,cost=0,unseen=memories,unique=memories;
+    for(let index=window.length-1;index>=0;index--){
+      const turn=window[index];
+      cost+=turn.reduce((sum,message)=>sum+estimate(message.text),0);
+      if(cost>remaining)break;
+      if(unseen.length)unseen=unseen.filter(text=>!turn.some(row=>row.text===text));
+      // A longer suffix can free more space by eliminating escaped JSON text.
+      if(reserve&&cost+memoryCost(unseen)>remaining)continue;
+      first=index;
+      tokens.history=cost;
+      unique=unseen;
     }
+    remaining-=tokens.history;
+    if(unique.length)take('memory','user',localMemory(unique));
+    const selected=window.slice(first).flat();
     messages.push(...selected.map(({role, text}) => ({role, content: text})), current);
     return {messages, tokens, framingEstimate: 4};
   }

@@ -21,7 +21,7 @@ export function listen(dir,policy=new EndpointPolicy(),dial=connect){
     }
     client.on('data',read);
     async function handle(){
-      const match=/^(check|open) ([a-z0-9.-]{1,253})\n$/.exec(line);
+      const match=/^(check|open|chat) ([a-z0-9.-]{1,253})\n$/.exec(line);
       if(!match||match[2].split('.').some(label=>label.length>63))throw Error();
       const url=policy.base('https://'+match[2]);
       if(url.hostname!==match[2])throw Error();
@@ -39,7 +39,11 @@ export function listen(dir,policy=new EndpointPolicy(),dial=connect){
         clearTimeout(timer);
         const peer=dial({host:address,port:443,family:4});
         const close=()=>{local.destroy();peer.destroy();};
-        for(const socket of [local,peer])socket.on('error',close).on('close',close).setTimeout(90000,close);
+        for(const socket of [local,peer]){
+          socket.on('error',close).on('close',close);
+          if(match[1]!=='chat')socket.setTimeout(90000,close);
+        }
+        if(match[1]==='chat')peer.setKeepAlive(true,15000);
         local.pipe(peer).pipe(local);
       });
       const timer=setTimeout(()=>one.close(),4000);

@@ -340,7 +340,7 @@ async function openPage(browser,origin){
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
     const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.dailyFixture={state,refreshCharacterDaily,go,readCharacterActivity};async function save(avatarUpdate){');
+      'globalThis.dailyFixture={state,refreshCharacterDaily,refreshPlannedDesktopNote,go,readCharacterActivity};async function save(avatarUpdate){');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);
@@ -452,11 +452,15 @@ test('two roles have distinct durable keys and the second role never sees the fi
   assert.deepEqual(runs(a.repo).map(r=>r.role).sort(),['a','b']);
 });
 test('a real service interval fires after Chromium closes without a browser wakeup',async t=>{
-  const port=await freePort(),start=await fixture(t);
+  const port=await freePort(),start=await fixture(t,dailyBrowserState());
   const a=await start({modes:{schedule:'paused',diary:'paused'}},calls=>reply(calls.length===1?schedule:'后台日记'),port);
   const origin=await a.app.listen({host:'127.0.0.1',port});
   const browser=await chromium.launch();
-  try{await openPage(browser,origin)}finally{await browser.close()}
+  try{
+    const page=await openPage(browser,origin);
+    await page.evaluate(()=>globalThis.dailyFixture.refreshPlannedDesktopNote(Date.now()));
+    assert.equal(a.calls.length,0,'A desktop timer must not use the daily worker fixture');
+  }finally{await browser.close()}
   assert.equal(browser.isConnected(),false);
   a.worker.change('schedule','server');
   a.worker.change('diary','server');

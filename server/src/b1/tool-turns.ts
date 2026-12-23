@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {openPackages} from '../core/app-mcp.ts';
 import {abortable} from '../upstream.ts';
 import type {Usage} from '../contracts.ts';
-import {callModel, DirectFailure} from './client.ts';
+import {callModel, DirectFailure, redact} from './client.ts';
 import type {Continuation, NativeFeatures, Protocol} from './native.ts';
 
 const object = z.record(z.string(), z.unknown());
@@ -14,7 +14,7 @@ const callShape = z.object({
 export type ToolCall = z.infer<typeof callShape> & {callId: string};
 type ToolResult = {callId: string; value: z.infer<typeof object>};
 type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
-type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {describeCapabilities?:(names:string[])=>string};
+type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];describeCapabilities?:(names:string[])=>string};
 
 function parseArguments(value: unknown): unknown {
   if (typeof value !== 'string') return value;
@@ -88,7 +88,7 @@ export async function runToolTurns(
   const tools=new Map(definitions.map(tool=>[tool.name,tool]));
   const wireTools=definitions.map(({name,description,inputSchema})=>({name,description,inputSchema:structuredClone(inputSchema)}));
   if (tools.size!==definitions.length) throw new DirectFailure('duplicate_tool_definition');
-  const packages=activePackages&&openPackages(definitions,activePackages,resolveResults);
+  const packages=activePackages&&openPackages(definitions,activePackages,resolveResults,request.firstReads,request.memoryReference);
   const history: Continuation[]=[];
   const ids=new Set<string>();
   const rounds: RequestMetrics[]=[];
@@ -128,20 +128,30 @@ export async function runToolTurns(
       if(!assistant)return reply;
       if(round===limit)throw new DirectFailure('tool_round_limit');
       const calls=normalize(snapshot.protocol??'openai-compatible',assistant,live?new Map(live.map(t=>[t.name,t])):tools,ids,round);
+      const final=request.replyTool!==undefined&&calls.some(c=>c.name===request.replyTool);
+      if(final&&calls.length!==1)throw new DirectFailure('invalid_tool_arguments');
       // Two business rounds plus at most two package discovery rounds.
       if(packages&&calls.every(call=>call.name==='use_package')&&limit<4)limit++;
       const expected=structuredClone(calls);
       signal.throwIfAborted();
-      const results=await abortable(packages?packages.run(calls,signal):resolveResults(calls,signal),signal);
-      signal.throwIfAborted();
-      if(packages&&calls[0]?.name==='use_package')onDiscovery?.(expected,results);
-      const byId=new Map(results.map(result=>[result.callId,result.value]));
-      if(byId.size!==expected.length||results.length!==expected.length)throw new DirectFailure('invalid_tool_results');
-      history.push({assistant,results:expected.map(call=>{
-        const result=object.safeParse(byId.get(call.callId));
-        if(!result.success)throw new DirectFailure('invalid_tool_results');
-        return {id:call.id,name:call.name,value:structuredClone(result.data)};
-      })});
+      const finish=request.trace?.select(expected);
+      let receipts=0;
+      try{
+        const results=await abortable(packages?packages.run(calls,signal):resolveResults(calls,signal),signal);
+        signal.throwIfAborted();
+        if(packages&&calls[0]?.name==='use_package')onDiscovery?.(expected,results);
+        const byId=new Map(results.map(result=>[result.callId,result.value]));
+        if(byId.size!==expected.length||results.length!==expected.length)throw new DirectFailure('invalid_tool_results');
+        history.push({assistant,results:expected.map(call=>{
+          const result=object.safeParse(byId.get(call.callId));
+          if(!result.success)throw new DirectFailure('invalid_tool_results');
+          return {id:call.id,name:call.name,value:structuredClone(result.data)};
+        })});
+        receipts=results.length;
+        // Only a registered, validated and accepted terminal operation can
+        // end the loop here. The regular reply parser still checks its output.
+        if(final)return JSON.stringify(expected[0].arguments,(_k,v)=>typeof v==='string'?redact(v,request.key):v);
+      }finally{finish?.(receipts);}
     }
     throw new DirectFailure('tool_round_limit');
   } finally {

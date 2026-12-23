@@ -70,7 +70,24 @@ const decision=z.strictObject({decision:z.literal('send'),text:z.string().trim()
 const invitation=decision.extend({amberAction:z.literal('invite').optional()});
 const skipped=z.strictObject({decision:z.literal('skip')});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
-export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
+// Fastify instances own separate repositories. Keep active work local to a
+// single role, including calls arriving from another tab of the same account.
+const ongoing=new WeakMap<ProfileRepository,Set<string>>();
+export async function duringContact<T>(repo:ProfileRepository,role:string,run:()=>Promise<T>){
+  const roles=ongoing.get(repo)??new Set<string>();
+  if(roles.has(role))return;
+  ongoing.set(repo,roles);
+  roles.add(role);
+  try{return await run()}finally{roles.delete(role)}
+}
+export function scheduledIdle(time:number,interval:number,now:number){
+  return interval&&time<=now?now-(now-time)%interval:time;
+}
+export async function contact(...args:Parameters<typeof idleContact>){
+  const {role}=ask.parse(args[0]);
+  return await duringContact(args[1],role,()=>idleContact(...args))??{};
+}
+async function idleContact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
   claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
   const {role,zone,mcp,voiceCall,proactiveActions}=ask.parse(input);
   const now=Date.now();
@@ -78,7 +95,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   if(!before||signal?.aborted||!valid())return {};
   const {key,time,interval,context,timeAware,fingerprint}=before;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
-  const scheduled=interval&&time<=now?now-(now-time)%interval:time;
+  const scheduled=scheduledIdle(time,interval,now);
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
   const payload={localTime,trigger:'idle',...context};
@@ -114,7 +131,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   let apps:ReturnType<typeof outreachApps>|undefined;
   try{
     if(!current())return {};
-    apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?{owner,history:context.history??[]}:undefined):undefined;
+    apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?{owner,history:context.history??[]}:undefined,owner):undefined;
     const pluginTurn=mcp?pluginAgent(plugins,role,current,true,
       (context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
     const clock=timeAware?outreachTime(now,zone,current):undefined;

@@ -69,7 +69,10 @@ type Session={role:string;binding:string;expires:number;order:number};
 export class MemoryService{
   private sessions=new Map<string,Session>();
   private visibility=new Map<string,number>();
-  constructor(readonly writer:MemoryWriter){}
+  constructor(readonly writer:MemoryWriter){
+    // Prewarm only the reviewed, readable role without blocking account startup.
+    void writer.warmAccountRecall?.().catch(()=>{});
+  }
   async rememberSense(role:string,eventId:string,occurredAt:number,summary:string,valid:()=>boolean){
     try{
       this.writer.initialize();
@@ -161,7 +164,7 @@ export class MemoryService{
           };
           check();
           version=this.visibility.get(role);
-          const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined);
+          const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined,w.importApproval(role)?.account);
           check();
           originals=results;
           return this.confirmed(role,results,true).filter(row=>!row.domain.some(d=>d==='fiction'||d==='inference'));
@@ -211,11 +214,23 @@ export class MemoryService{
       w.db.prepare(`SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?
         AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
-    const {rows,originals,current}=await this.lookup(role,attempt,text,signal);
+    // A cold account process can take longer than a search, including after idle
+    // retirement. Start it without any user text and bound only the local startup.
+    const account=w.importApproval(role)?.account&&w.permissions(role).read;
+    let available=true;
+    if(account){
+      const ready=AbortSignal.any([signal,AbortSignal.timeout(10000)]);
+      try{await abortable(w.warmAccountRecall(role),ready)}catch{signal.throwIfAborted();available=false}
+      if(!valid())return fail(409,'memory_stale');
+    }
+    const allowed=account?()=>Boolean(valid()&&w.permissions(role).read&&w.importApproval(role)?.account):undefined;
+    const {rows,originals,current}=available
+      ?await this.lookup(role,attempt,text,signal,allowed)
+      :{rows:[],originals:[],current:()=>true};
     if(!current()||!valid())return fail(409,'memory_stale');
     const {read,auto,value}=w.permissions(role);
     const candidates=track&&auto&&value.retrieve&&value.write&&!value.review
-      ?rows.map(row=>({...row,ref:randomUUID()})):rows;
+      ?rows.map(row=>w.clearance(role,row)==='native'?{...row,ref:randomUUID()}:row):rows;
     const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?candidates:[],value.budget,value.count,memoryPromptsV1.recall);
     const injected=this.formatted(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
@@ -259,12 +274,15 @@ export class MemoryService{
   private confirmed(role:string,rows:Bucket[],forModel=false,original=false){
     // A crash after hold can leave an OB bucket without its SQLite receipt.
     const receipt=this.writer.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
+    const approval=this.writer.importApproval(role);
+    const alias=(id:string,domain:string)=>domain==='ghost_self'&&approval?.account&&approval.allows(id)
+      ?'character_self':this.writer.domainAlias(domain);
     return rows.filter(row=>{
       if(forModel&&(row.hidden||row.archived))return false;
       const decision=this.writer.clearance(role,row);
-      if(decision==='local')return (!forModel||this.writer.reviewed(role,row.id))&&row.domain.length===1&&category(this.writer.domainAlias(row.domain[0]))>0;
+      if(decision==='local')return (!forModel||approval?.allows(row.id))&&row.domain.length===1&&category(alias(row.id,row.domain[0]))>0;
       return decision==='native'&&!!receipt.get(role,row.id);
-    }).map(row=>original?row:{...row,domain:row.domain.map(d=>this.writer.domainAlias(d))});
+    }).map(row=>original?row:{...row,domain:row.domain.map(d=>alias(row.id,d))});
   }
   private formatted(role:string,rows:Bucket[]){
     // Use the same task time as the activity log, never an inferred or client date.
@@ -281,9 +299,10 @@ export class MemoryService{
     w.pruneSense();
     const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_write_records r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
+    const approval=w.importApproval(role);
     const items=this.formatted(role,rows).map(row=>{
       const ids=sources.filter(s=>s.bucket===row.id).map(s=>s.id);
-      return {...row,localOnly:!w.reviewed(role,row.id)&&w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)?.decision==='local',sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
+      return {...row,localOnly:!approval?.allows(row.id)&&w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)?.decision==='local',sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
     const recalls=w.db.prepare('SELECT * FROM memory_recall_logs WHERE role_id=? ORDER BY created DESC LIMIT 100').all(role);
     const jobs=w.db.prepare(`SELECT j.*, (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n

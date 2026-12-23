@@ -56,7 +56,7 @@ async function accountPage(t){
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,attachMusicAudio,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,go,attachMusicAudio,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact,ready:()=>!!state.wallet&&!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -77,7 +77,8 @@ async function accountPage(t){
   await field('username',username);await field('password',password);await form();
   const ready=async()=>{
     await page.locator('meta[name=snow-account]').waitFor({state:'attached'});
-    await page.waitForFunction(()=>!!globalThis.testPage);
+    // Restoring a page with an unconfirmed startup save deliberately forces a reload.
+    await page.waitForFunction(()=>globalThis.testPage?.ready());
   };
   await ready();
   const roles=await page.evaluate(async()=>{
@@ -461,5 +462,41 @@ test('Visible account checks recent conversations independently after a failed s
   await page.reload();await ready();
   const saved=await page.evaluate(messageId=>globalThis.testPage.state.messages.filter(m=>m.id===messageId).map(m=>m.role),id);
   assert.deepEqual(saved,[roles[1]]);
+  assert.deepEqual(errors,[]);
+});
+
+test('One account pass combines an eligible habit with a concurrent sense and idle check, saving one report',async t=>{
+  const {page,roles,ready,errors}=await accountPage(t),id=roles[0],messageId=randomUUID(),requests=[];
+  await page.route('**/api/v1/b2/sense-contact',async route=>{
+    const body=route.request().postDataJSON();
+    requests.push(['sense',body]);
+    await route.fulfill({json:{handled:true,message:{id:messageId,author:'char',role:id,kind:'proactive',text:'Shared care',createdAt:Date.now()}}});
+  });
+  for(const path of ['account-wake','language/habit-wake-up'])await page.route('**/api/v1/b2/'+path,async route=>{
+    requests.push([path]);
+    await route.fulfill({json:{text:'Second call',requestId:randomUUID()}});
+  });
+  await page.evaluate(async id=>{
+    const {state,save,flushHabitWakeup,checkAccountContact,go}=globalThis.testPage;
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    for(const char of state.roles)char.permissions={0:char.id===id,14:true};
+    state.coupleDesktopRoleId=id;
+    state.messages.push({id:crypto.randomUUID(),role:id,author:'user',text:'Earlier',createdAt:Date.now()-300000});
+    go('home',id);
+    const day='2026-10-01';
+    (state.habitCheckins??={})[day]={'habit-water':2};
+    (state.habitWakeups??={})[id]={updatedAt:Date.now()-120000,updates:{[day]:{waterCups:2}}};
+    if(!await save())throw Error('No synthetic fixture');
+    await Promise.all([flushHabitWakeup(Date.now()+120000),checkAccountContact()]);
+    state.settings.toggle0=false;
+  },id);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0][0],'sense');
+  assert.ok(Number.isSafeInteger(requests[0][1].habitAt));
+  assert.doesNotMatch(JSON.stringify(requests),/waterCups|habit-water/);
+  await page.reload();await ready();
+  const saved=await page.evaluate(id=>({queue:globalThis.testPage.state.habitWakeups[id].updates,
+    messages:globalThis.testPage.state.messages.filter(m=>m.text==='Shared care').map(m=>[m.id,m.kind])}),id);
+  assert.deepEqual(saved,{queue:{},messages:[[messageId,'habitCheckin']]});
   assert.deepEqual(errors,[]);
 });

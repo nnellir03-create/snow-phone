@@ -28,6 +28,7 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {registerActivity} from './activity.ts';
 import {fail} from '../contracts.ts';
+import {registerAccountHistory} from '../business/conversation-routes.ts';
 import {registerPageRoutes} from '../business/page-routes.ts';
 import type {openAuthority} from '../business/authority.ts';
 import {registerAmber} from '../business/amber.ts';
@@ -279,7 +280,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       }).register(app,access,accountActive);
     }
     if(accountId&&authority&&accountClaim&&accountActive&&chat){
-      sense?.register(app,access,options.repository,chat.transport,memory,plugins);
+      sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
         const stop=new AbortController();
@@ -288,6 +289,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
           role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins);
       });
     }
+    if(accountId&&authority&&accountActive&&chat)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());

@@ -6,6 +6,7 @@ import {join,dirname} from 'node:path';
 const mode=process.argv[2];
 const targets={
   all:['scripts/test-all.mjs'],
+  ci:['scripts/test-all.mjs',process.argv[3]??'missing'],
   memory:['--test','server/tests/memory-stdio.mjs','server/tests/memory-races.mjs',
     'server/tests/memory-service.mjs','server/tests/memory-live.mjs','tests/memory-browser.cjs']
 };

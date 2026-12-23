@@ -1,21 +1,57 @@
 name: Snow Phone quality
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.run_id }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  quality:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      docs: ${{ steps.scope.outputs.docs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      - name: Classify changes and check documentation
+        id: scope
+        run: node scripts/quality-plan.mjs >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: plan
+    if: needs.plan.outputs.docs == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [browser, server-1, server-2, server-3, server-4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
       - name: Install locked dependencies
         run: |
           npm install --global npm@11.20.0
@@ -25,5 +61,24 @@ jobs:
           npm --prefix server ci
       - name: Install the Playwright Chromium build
         run: npm run test:browser:install -- --with-deps
-      - name: Run quality checks
-        run: npm run test:all
+      - name: Run isolated checks
+        run: npm run test:ci -- ${{ matrix.target }}
+
+  quality:
+    if: always()
+    needs: [plan, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PLAN: ${{ needs.plan.result }}
+      DOCS: ${{ needs.plan.outputs.docs }}
+      CHECKS: ${{ needs.checks.result }}
+    steps:
+      - name: Verify all required results
+        shell: bash
+        run: |
+          case "$PLAN/$DOCS/$CHECKS" in
+            success/true/skipped) test "$GITHUB_EVENT_NAME" = pull_request ;;
+            success/false/success) exit 0 ;;
+            *) exit 1 ;;
+          esac

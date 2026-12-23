@@ -1,5 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
+import {hasAccountHistory} from './account-history.ts';
 import {fail} from '../contracts.ts';
 import {canonical,type ConversationRepository} from './conversation-repository.ts';
 import {record,validId} from './conversation-import.ts';
@@ -157,12 +158,14 @@ export class SocialRepository{
         ?this.db.prepare("SELECT * FROM app_records WHERE domain='couple' AND deleted=0 ORDER BY ordinal,id").all()
         :this.db.prepare("SELECT * FROM app_records WHERE domain='couple' AND id=? AND deleted=0").all(role) as unknown as Row[])
         .map(row=>view(row as Row));
+      const source=area==='all'&&hasAccountHistory(this.db)?
+        this.db.prepare('SELECT id FROM account_history_messages WHERE role_id=? AND keepsake_id=?'):undefined;
       const keepsakes=area==='all'?(role===undefined
         ?this.db.prepare("SELECT * FROM app_records WHERE domain='keepsake' AND deleted=0 ORDER BY ordinal,id").all()
         :this.db.prepare("SELECT * FROM app_records WHERE domain='keepsake' AND role_id=? AND deleted=0 ORDER BY ordinal,id").all(role))
         .map(item=>{
           const row=item as Row;
-          return {...view(row),id:JSON.parse(row.legacy_id??'null'),sourceMessageId:row.source_message_id};
+          return {...view(row),id:JSON.parse(row.legacy_id??'null'),sourceMessageId:row.source_message_id??source?.get(row.role_id,row.id)?.id??null};
         }):undefined;
       const settings=area==='all'&&!role?this.appRecord('social-settings','selection'):undefined;
       const reels=area==='all'&&!role?(this.db.prepare("SELECT * FROM app_records WHERE domain='reel-save' AND deleted=0 ORDER BY ordinal,id")

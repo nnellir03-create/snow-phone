@@ -6,6 +6,7 @@ import {estimateText} from '../context.ts';
 import {privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import {domains} from './jobs.ts';
+import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
 import type {MemoryService,memoryTurn} from './service.ts';
@@ -43,7 +44,9 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   const policy=writer.permissions(role);
   const canRead=policy.read&&policy.value.retrieve;
   const canWrite=policy.auto&&policy.value.write&&!policy.value.review;
-  const offered=definitions.filter(({name})=>reads.has(name)?canRead:canWrite&&(canRead||creates.has(name)));
+  const declined=declinesMemoryRecording(source.text);
+  const offered=definitions.filter(({name})=>reads.has(name)?canRead:canWrite&&(canRead||creates.has(name))&&
+    (!declined||name==='forget_character_memory'));
   if(!offered.length)return;
   let revision=service.revision(role);
   const evidence=new Map<string,Bucket>(),references=new Map<string,Bucket>();
@@ -83,11 +86,15 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     return {items,cost};
   }
   function memories(rows:Bucket[]){
-    const candidates=rows.map(row=>({ref:randomUUID(),title:row.title,content:row.content,anchored:row.anchor}));
+    const candidates=rows.map(row=>({
+      ...(canWrite&&writer.clearance(role,row)==='native'&&{ref:randomUUID()}),
+      title:row.title,content:row.content,anchored:row.anchor
+    }));
     const {items,cost}=select(candidates);
     const used=items.map(item=>{
       const row=rows[candidates.indexOf(item)];
-      references.set(item.ref,row);evidence.set(row.id,row);
+      if(item.ref)references.set(item.ref,row);
+      evidence.set(row.id,row);
       return row;
     });
     if(used.length)service.recordToolRead(role,turn,attempt,used,cost);
@@ -118,10 +125,17 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(!focus)return {status:'unavailable',items:[]};
     const related=graph.edges.filter(e=>e.source===focus.id||e.target===focus.id).sort((a,b)=>b.weight-a.weight);
     const nodes=new Map(graph.nodes.map(n=>[n.id,n]));
-    const {items}=select(related.flatMap(edge=>{
+    const candidates=related.flatMap(edge=>{
       const neighbor=nodes.get(edge.source===focus.id?edge.target:edge.source);
-      return neighbor&&neighbor.buckets.some(id=>focus.buckets.includes(id))?[{concept:neighbor.label}]:[];
-    }));
+      if(!neighbor)return [];
+      const shared=neighbor.buckets.filter(id=>focus.buckets.includes(id));
+      return shared.length?[{item:{concept:neighbor.label},shared}]:[];
+    });
+    const {items}=select(candidates.map(c=>c.item));
+    // A concept also discloses information from its supporting memories.
+    for(const {item,shared} of candidates)if(items.includes(item)){
+      for(const id of shared)evidence.set(id,byId.get(id)!);
+    }
     return {status:items.length?'found':'unavailable',items};
   }
   async function changeFlag(ob:OBAdapter,previous:Bucket,anchored:boolean|undefined,check:()=>void){
@@ -155,6 +169,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(!available().includes(name))return fail(403,'memory_forbidden');
     const parsed=tools[name].safeParse(call.arguments);
     if(!parsed.success)return fail(400,'invalid_tool_arguments');
+    if(reads.has(name)&&(count>=policy.value.count||tokens>=policy.value.budget))
+      return {status:'unavailable',items:[]};
     const args=parsed.data;
     const previous='ref' in args?references.get(args.ref):undefined;
     if('ref' in args&&!previous)return fail(403,'memory_reference_invalid');
@@ -198,5 +214,18 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     check();
     return value;
   }
-  return {definitions:offered,available,has,isWrite,verify,track,use};
+  const canCorrect=()=>!changed&&canWrite&&canRead&&references.size>0;
+  // A model may propose only a category for a short first-person statement.
+  // The writer supplies the exact original and leaves it for human review.
+  const statement=source.text.trim();
+  const canSuggest=()=>!changed&&!evidence.size&&policy.auto&&policy.value.review&&
+    statement.length<=160&&source.text.length<=200&&!notePrivacyBoundary(statement)&&
+    /^(?:我(?:最?喜欢|偏爱|习惯|通常|经常|每天|来自)|I (?:like|love|prefer|usually|often|always|am from) )/iu.test(statement)&&
+    !/[?？@\r\n]|\d{5}|(?:https?:\/\/|www\.|data:)|(?:改成|不再|以前|曾经|instead|used to|no longer)/iu.test(statement)&&
+    writer.mayExtract(role)&&writer.mayAutoWrite(role);
+  const suggest=(domain:'preference'|'fact')=>{
+    verify();
+    if(canSuggest())writer.suggestForReview(role,source,domain,verify);
+  };
+  return {definitions:offered,available,has,isWrite,verify,track,use,canCorrect,canSuggest,suggest};
 }

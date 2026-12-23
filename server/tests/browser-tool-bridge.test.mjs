@@ -72,7 +72,7 @@ async function fixture(t,protocol='openai-compatible',options={}){
       const response=options.respond?await options.respond(outbound.at(-1),request.signal,_url):responses(protocol,outbound.length-1,options.batches);
       options.onResponse?.(response);
       return response;
-    },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:{first:1000,idle:1000,total:options.batches?7000:2500}},options.memory,options.grants);
+    },syntheticToolBridge:options.production?undefined:{deadlineMs:options.timeout},timeouts:options.defaultTiming?undefined:{first:1000,idle:1000,total:options.batches?7000:2500}},options.memory,options.grants);
   let observeClose;
   const chatClosed=new Promise(resolve=>{observeClose=resolve;});
   app.addHook('onRequest',async(req,reply)=>{
@@ -3218,6 +3218,8 @@ for(const [protocol,timezoneId] of [['openai-compatible','Asia/Hong_Kong'],['gem
         });
 
       const seed=sample();
+      // The daily desktop planner must not consume a calendar model turn on a slow runner.
+      seed.desktopNotes=[{id:'calendar-note',roleId:calendarRole,createdAt:Date.now(),text:'Synthetic daily note'}];
       seed.events=[{id:'stale',date:'2028-02-01',title:'PRIVATE_STALE',role:calendarRole}];
       await ctx.addInitScript(value=>{
           if(!localStorage.getItem('xiaoshouji-demo-v1'))localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(value));
@@ -5194,6 +5196,51 @@ test('PRIVATE gateway records sent tools and safe upstream failure without repla
   assert.equal(outbound.length,1);
   assert.equal(end.data.upstreamCode,'service_unavailable');
   assert.equal(end.data.calls,1);
+  assert.equal(end.data.modelRounds[0].status,503);
+  assert.deepEqual(end.data.modelRounds[0].selected,[]);
+  assert.equal(end.data.modelRounds[0].offered,outbound[0].tools.length);
   assert.deepEqual(end.data.toolRounds,[{tools:outbound[0].tools.map(t=>t.function.name),status:503}]);
   assert.doesNotMatch(JSON.stringify(end.data),/private upstream|private input/);
+});
+
+test('slow private gateway waits beyond step, connection and total deadlines, without replay',async t=>{
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const {body,app,outbound,address,common,authentication}=await fixture(t,'openai-compatible',{
+    gateway:true,defaultTiming:true,respond:async(packet,signal)=>{
+      started.resolve(signal);
+      await release.promise;
+      return Response.json({choices:[{message:{content:text},finish_reason:'stop'}]});
+    }
+  });
+  const now=Date.now();
+  t.mock.timers.enable({apis:['setTimeout','Date'],now});
+  const pending=Promise.resolve(app.inject({method:'POST',url:root+'/private-chat',
+    headers:{host:new URL(address).host,...common,...authentication},payload:body}));
+  const signal=await Promise.race([started.promise,pending.then(r=>assert.fail(r.body))]);
+  t.mock.timers.tick(125000);
+  release.resolve();
+  const response=await pending;
+  t.mock.timers.reset();
+  assert.equal(outbound.length,1);
+  assert.equal(outbound[0].stream,false);
+  assert.ok(signal);
+  assert.match(response.body,/event: done/);
+  assert.doesNotMatch(response.body,/event: error/);
+});
+
+test('private model disconnect aborts the upstream before headers and never replays',async t=>{
+  const started=Promise.withResolvers(),ended=Promise.withResolvers();
+  const {body,request,outbound,chatClosed}=await fixture(t,'openai-compatible',{
+    gateway:true,defaultTiming:true,respond:async(_packet,signal)=>{
+      started.resolve();
+      return new Promise((_,reject)=>signal.addEventListener('abort',()=>{ended.resolve();reject(signal.reason);},{once:true}));
+    }
+  });
+  const controller=new AbortController();
+  const response=await request('/private-chat',body,'POST',{},controller.signal);
+  assert.equal(response.status,200);
+  await started.promise;
+  controller.abort();
+  await Promise.all([chatClosed,ended.promise]);
+  assert.equal(outbound.length,1);
 });

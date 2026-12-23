@@ -3,12 +3,12 @@ import {DirectFailure} from '../b1/client.ts';
 import type {runToolTurns,ToolCall} from '../b1/tool-turns.ts';
 import {packagePromptsV1 as prompt} from '../prompts.ts';
 import {pluginCatalog} from './plugin-agent.ts';
-import {domain} from './tool-selection.ts';
+import {domain,quickRead} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 
 type Definitions=Parameters<typeof runToolTurns>[1];
 type Execute=Parameters<typeof runToolTurns>[2];
-const builtins=new Set(['get_local_time','get_user_status','select_image_reply','select_voice_reply']);
+const builtins=new Set(['get_local_time','get_user_status','select_image_reply','select_voice_reply','finish_private_reply']);
 const group=(name:string)=>builtins.has(name)?undefined:name.startsWith('sp_ext_')?'plugins':name==='start_voice_call'?'calls':name==='invite_amber'?'game':
   ['react_to_message','change_character_avatar'].includes(name)?'communication':packageTool(name)?.pack??domain(name)??'memory';
 export const voiceInvitation={
@@ -21,8 +21,11 @@ function selection(name:string,description:string,schema:z.ZodType){
   return {name,description,inputSchema,validateArguments:(value:unknown)=>schema.safeParse(value).success};
 }
 export const amberInvitation=selection('invite_amber',prompt.bar,z.strictObject({}));
+export function reactionChoices(reactions?:string){
+  return [...new Set(reactions?.split(' ').filter(emoji=>/^(?:❤️|👍|👎|😂|‼️|❓|🥰|😭|😮|🔥|🎉|✨)$/u.test(emoji)))];
+}
 export function chatSelections(reactions?:string,avatar=false,bar=false):Definitions{
-  const choices=reactions?.split(' ').filter(emoji=>/^(?:❤️|👍|👎|😂|‼️|❓|🥰|😭|😮|🔥|🎉|✨)$/u.test(emoji))??[];
+  const choices=reactionChoices(reactions);
   return [
     ...(bar?[amberInvitation]:[]),
     ...(choices.length?[selection('react_to_message',prompt.reaction,z.strictObject({
@@ -76,7 +79,12 @@ function server(definitions:Definitions){
   };
 }
 
-export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute){
+export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute,firstReads:readonly string[]=[],memoryReference=false){
+  const early=new Set(firstReads.filter(quickRead));
+  // The host observed a current, writable reference in this turn's context.
+  // Only a correction may skip discovery. The write still needs a receipt.
+  if(memoryReference)early.add('update_character_memory');
+  const offered=new Set<string>();
   // Refresh the catalog each turn. A cached package name carries neither
   // third-party metadata nor the user's current grants.
   active.delete('plugins');
@@ -106,13 +114,19 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
   const list=(key:string)=>connect(key).list(request('tools/list')).result.tools;
   return {
     offer(allowed?:readonly string[]){
+      offered.clear();
       live=(name:string)=>!allowed||allowed.includes(name);
       const visible:Definitions[number][]=[];
       const available:string[]=[];
       for(const [key,bundle] of groups){
         if(!bundle.some(t=>live(t.name)))continue;
-        if(key!=='builtin'&&!active.has(key)){available.push(key);continue;}
-        for(const wire of list(key))if(live(wire.name)){
+        const open=key==='builtin'||active.has(key);
+        if(!open){
+          available.push(key);
+          if(!bundle.some(t=>early.has(t.name)&&live(t.name)))continue;
+        }
+        for(const wire of list(key))if(live(wire.name)&&(open||early.has(wire.name))){
+          offered.add(wire.name);
           const local=bundle.find(t=>t.name===wire.name)!;
           visible.push({...wire,validateArguments:local.validateArguments});
         }
@@ -151,7 +165,7 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
       const pending=new Map<number,string>();
       const prepared=calls.map(call=>{
         const session=sessions.get(group(call.name)??'builtin');
-        if(!session||!live(call.name))throw denied();
+        if(!session||!offered.has(call.name)||!live(call.name))throw denied();
         const entry=request('tools/call',{name:call.name,arguments:call.arguments});
         pending.set(entry.id,call.callId);
         return {...session.prepare(entry),call};

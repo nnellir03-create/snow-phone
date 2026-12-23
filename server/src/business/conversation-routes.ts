@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
-import {parse} from '../contracts.ts';
+import {parse,fail} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
 import type {ProfileService} from './profile-service.ts';
 import type {ConversationRepository} from './conversation-repository.ts';
@@ -30,6 +30,16 @@ function cursor<T>(schema:z.ZodType<T>,value:string|undefined){
   let decoded:unknown;
   try{decoded=JSON.parse(value);}catch{}
   return parse(schema,decoded);
+}
+
+export function registerAccountHistory(app:FastifyInstance,access:LocalAccess,repo:ConversationRepository,
+    active:(req:import('fastify').FastifyRequest)=>boolean){
+  app.get('/api/v1/business/archived-messages',req=>{
+    access.authorize(req);
+    if(!active(req))return fail(401,'session_required');
+    const {role,limit,after}=parse(page,req.query);
+    return repo.archivedMessages(role,limit,cursor(messageCursor,after));
+  });
 }
 
 export function registerConversationRoutes(app:FastifyInstance,access:LocalAccess,

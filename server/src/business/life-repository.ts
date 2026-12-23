@@ -19,7 +19,7 @@ export type LifeChange={domain:LifeDomain|'insights';id:string;role:string|null;
 export type HabitReport={role:string;id:string;message:Profile;
   consumed:{day:string;field:'waterCups'|'mealsLogged'|'steps';value:number}[]};
 
-function localDate(value:unknown):value is string{
+export function localDate(value:unknown):value is string{
   if(typeof value!=='string'||!/^\d{4}-\d\d-\d\d$/.test(value))return false;
   const date=new Date(value+'T00:00:00.000Z');
   return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===value;

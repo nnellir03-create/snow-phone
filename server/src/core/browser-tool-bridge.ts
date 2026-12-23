@@ -164,6 +164,10 @@ export class BrowserToolBridge {
     const notes=stamp.notes?noteScope(stamp.notes,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const reader=stamp.roleRead?roleScope(stamp.roleRead,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const active:Active={reader,notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
+    // The one-minute handshake must still be valid at begin(). Once claimed,
+    // this single-use connection belongs to the live request and its session.
+    // The watcher, permission revisions and individual operation deadlines remain active.
+    connection.expiresAt=Math.min(connection.owner.expiresAt,owner.expiresAt);
     connection.active=active;
     const beforeRound=()=>{
       combined.throwIfAborted();

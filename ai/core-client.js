@@ -194,6 +194,7 @@
     return {
       importBackup:(backup,signal)=>call('/conversation-import',{method:'POST',body:backup,signal}),
       messages:(role,{limit,after,signal}={})=>call(query('/messages',role,{limit,after}),{signal}),
+      archivedMessages:(role,{limit,after,signal}={})=>call(query('/archived-messages',role,{limit,after}),{signal}),
       message:(role,id,signal)=>call(query('/message',role,{id}),{signal}),
       calls:(role,{limit,after,signal}={})=>call(query('/calls',role,{limit,after}),{signal}),
       saveMessages,
@@ -516,7 +517,17 @@
       return (await request(path,{signal,method:'POST',body,autoConnect,bill})).json();
     },
     async privateChat(body,signal,onEvent,role){
-      return this.language('/private-chat',{...body,stream:true},signal,onEvent,true,{role});
+      const controller=new AbortController();
+      const stop=()=>controller.abort();
+      const linked=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+      window.addEventListener('pagehide',stop);
+      window.addEventListener('offline',stop);
+      try{
+        return await this.language('/private-chat',{...body,stream:true},linked,onEvent,true,{role});
+      }finally{
+        window.removeEventListener('pagehide',stop);
+        window.removeEventListener('offline',stop);
+      }
     }
   };
 })();

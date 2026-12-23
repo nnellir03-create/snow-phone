@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {fail,parse,type Message,type TokenSections} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
 import type {Transport} from '../upstream.ts';
+import type {ModelRound} from '../b1/round-trace.ts';
 
 // This database belongs to one account. Keep only scalar metadata and counters.
 // A late response can update a surviving row, never insert a replacement.
@@ -97,6 +98,13 @@ export class TokenBill{
     this.db.prepare(`UPDATE model_requests SET status=?,duration=?,http=?,usage=?,tool=? WHERE id=? AND status='running'`)
       .run(status,duration,http??null,JSON.stringify(usage),Number(tool),id);
   }
+  trace(task:string,rounds:readonly ModelRound[]){
+    const write=this.db.prepare("UPDATE model_requests SET summary=json_set(summary,'$.trace',json(?)) WHERE task=? AND round=?");
+    // Store scalar measurements only, never tool names, arguments or responses.
+    rounds.forEach(({trigger,offered,selected,packages,receipts,connectedMs,sentMs,headersMs,modelMs,toolMs},index)=>{
+      write.run(JSON.stringify({trigger,offered,selected:selected.length,packages,receipts,connectedMs,sentMs,headersMs,modelMs,toolMs}),task,index+1);
+    });
+  }
   result(task:string,outcome:Outcome,fromPage=false){
     // Browser acknowledgements affect only the persistence state of the final answer.
     return this.db.prepare(`UPDATE model_requests SET outcome=? WHERE ordinal=(
@@ -133,6 +141,11 @@ export class TokenBill{
 export class BillTask{
   private sent=0;
   constructor(private bill:TokenBill,readonly id:string,private summary:Summary,private sections?:TokenSections){}
+  trace(rounds:readonly ModelRound[]){
+    if(!rounds.length||!this.sent)return;
+    try{this.bill.trace(this.id,rounds);}
+    catch{/* A late diagnostic cannot affect the answer or trigger a new send. */}
+  }
   result(outcome:Outcome){
     try{return this.bill.result(this.id,outcome);}
     catch{return false;} // An acknowledgement failure must never replay the upstream call.

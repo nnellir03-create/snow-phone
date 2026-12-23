@@ -85,7 +85,7 @@
       data.settings.desktopCardHeights??={};
     }
     data.settings.dailyGenAttempts={};
-    const messages=[],daily=new Map(),historyOnly=new Set();
+    const messages=[],daily=new Map(),historyOnly=new Set(),archivedCounts=new Map();
     for(const role of profiles.roles){
       const details=await life.read(role.id);
       daily.set(role.id,details.collections);
@@ -98,7 +98,11 @@
         let after;
         do{
           const result=await chat[group](role.id,{limit:100,after});
+          // Keep account history outside the editable state and every model-facing projection of it.
+          if(accountPage()&&group==='messages'&&!after&&Number.isSafeInteger(result.archivedCount)&&result.archivedCount>0)
+            archivedCounts.set(role.id,result.archivedCount);
           for(const row of result.items){
+            if(accountPage()&&group==='messages'&&row.historyOnly)conflict();
             const value={...row.profile,id:row.id,role:role.id};
             if(group==='messages'){
               if(row.historyOnly)historyOnly.add(JSON.stringify([role.id,row.id]));
@@ -113,7 +117,7 @@
         }while(after);
       }
     }
-    return {data,profiles,messages,historyOnly,daily,collections,socialRows,appRows,library};
+    return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
   }
   function plan(view,before,after){
     const changes=[];
@@ -436,6 +440,18 @@
         }
       },
       isHistoryOnly:(role,id)=>view.historyOnly.has(JSON.stringify([role,id])),
+      archiveCount:role=>view.archivedCounts.get(role)||0,
+      async archivedMessages(role,after,signal){
+        const expected=current,total=view.archivedCounts.get(role);
+        requireVersion(expected);
+        if(!accountPage()||!total||unconfirmed)conflict();
+        const result=await client.conversationStore({source:'sqlite'}).archivedMessages(role,{limit:100,after,signal});
+        requireVersion(expected);
+        if(unconfirmed||result.total!==total||!Array.isArray(result.items)||!result.items.length||result.items.length>100||
+          result.items.some(row=>!row.id||row.historyOnly!==true||row.role!==role||!row.profile||
+            (row.profile.role!==undefined&&row.profile.role!==role)))conflict();
+        return result;
+      },
       async dailyRefresh(expected,state,canApply){
         requireVersion(expected);
         const next=await head();

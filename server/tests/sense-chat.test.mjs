@@ -117,10 +117,10 @@ test('Latest mode retains only the newest value of each metric and expires indiv
   assert.deepEqual(store.read('sleep',24,true)[0].data,{sleepEnd:now});
 });
 
-function senseChecks(t,transport){
+function senseChecks(t,transport,options={}){
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const {phone}=fixture(t);
-  const repo={senseCandidate:role=>({key:role,context:{}})};
+  const repo={senseCandidate:role=>({key:role,context:{}}),...options.repo};
   const sense=new SenseAccess({find:()=>phone},'owner',repo,()=>true);
   const models=new ConfigRepository(':memory:'),base='https://synthetic.example/v1/';
   const app=Fastify();
@@ -131,10 +131,10 @@ function senseChecks(t,transport){
   sense.register(app,{authorize(){}},models,async(_,req)=>{
     calls.push(JSON.parse(JSON.parse(Buffer.from(req.body)).messages[1].content).observations.map(e=>e.reason));
     return transport(req,calls.length);
-  });
-  const check=(role='role')=>app.inject({method:'POST',url:'/api/v1/b2/sense-contact',payload:{role,zone:'UTC'}});
+  },undefined,undefined,options.claim);
+  const check=(role='role',extra={})=>app.inject({method:'POST',url:'/api/v1/b2/sense-contact',payload:{role,zone:'UTC',...extra}});
   phone.journal.add({kind:'location',at:Date.now(),source:'phone',data:{place:'Synthetic park'}});
-  return {check,calls,phone};
+  return {check,calls,phone,repo,models};
 }
 
 for(const failure of ['not sent','invalid envelope','invalid JSON','invalid decision']){
@@ -255,4 +255,115 @@ test('A character can review an earlier hour of a busy day without extending the
   const output=await session().read(request,signal);
   assert.deepEqual(output.records.map(r=>r.data.steps),[2977]);
   assert.equal(senseToolV1.validateArguments({...request,endingHoursAgo:24}),false);
+});
+
+function jointFixture(t,execute){
+  const history=[{author:'user',text:'See you soon.'}];
+  const idle={key:'slot',time:Date.now()-1000,interval:60000,context:{history},fingerprint:'snapshot'};
+  const requests=[],marks=[];
+  let reserved=false;
+  const claim=(key,time,interval)=>{
+    assert.equal(key,idle.key);
+    assert.equal(time,idle.time);
+    assert.equal(interval,60000);
+    if(reserved)return false;
+    reserved=true;
+    return {release(){marks.push('release');reserved=false},skip(){marks.push('skip')}};
+  };
+  const transport=async req=>{
+    const body=JSON.parse(Buffer.from(req.body));
+    requests.push(JSON.parse(body.messages[1].content));
+    const value=await execute(req,body);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(value)}}]});
+  };
+  const {check,repo,models}=senseChecks(t,transport,{claim,repo:{contactCandidate:()=>idle,
+    habitCandidate:(role,stamp)=>stamp===123?{key:'habit',records:[{date:'2030-03-01',waterCups:2}]}:undefined}});
+  const wake=()=>contact({role:'role',zone:'UTC'},repo,models,(_,req)=>transport(req),claim,()=>true);
+  return {requests,marks,check,wake,repo};
+}
+test('Coincident sense and idle use one decision and share the skip cooldown',async t=>{
+  const f=jointFixture(t,req=>{assert.equal(req.beforeSend(),true);return {decision:'skip'}});
+  assert.deepEqual((await f.check()).json(),{handled:true});
+  await f.wake();
+  assert.equal(f.requests.length,1);
+  assert.deepEqual(f.requests[0].triggers,['sense','idle']);
+  assert.deepEqual(f.marks,['skip']);
+});
+test('Coincident idle claim releases only when the provider could not receive the body',async t=>{
+  const f=jointFixture(t,()=>{throw Error('before dispatch')});
+  await f.check();
+  assert.deepEqual(f.marks,['release']);
+});
+test('Shared outreach excludes an idle race during sense and drops a stale habit receipt',async t=>{
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  const f=jointFixture(t,async req=>{assert.ok(req.beforeSend());started.resolve();await finish.promise;return {decision:'send',text:'Take a pause.'}});
+  const active=f.check('role',{habitAt:123}).then(r=>r);
+  await Promise.race([started.promise,active.then(()=>{throw Error('No combined dispatch')})]);
+  assert.deepEqual(await f.wake(),{});
+  f.repo.habitCandidate=()=>undefined;
+  finish.resolve();
+  assert.ok(!(await active).json().message);
+  assert.equal(f.requests.length,1);
+});
+test('Coincident mandatory habit, sense and idle never offer silent delivery or an extra write',async t=>{
+  const f=jointFixture(t,(req,body)=>{
+    assert.ok(req.beforeSend());
+    assert.equal(body.tools,undefined);
+    assert.doesNotMatch(body.messages[0].content,/"decision":"skip"/);
+    return {decision:'send',text:'Time for a little break.'};
+  });
+  const result=(await f.check('role',{habitAt:123,mcp:true,voiceCall:true})).json();
+  assert.equal(result.message?.text,'Time for a little break.');
+  assert.equal(f.requests.length,1);
+  assert.deepEqual(f.requests[0].triggers,['sense','idle','habit']);
+  assert.deepEqual(f.requests[0].habitCheckins,[{date:'2030-03-01',waterCups:2}]);
+  assert.equal(f.requests[0].memoryAllowed,false);
+});
+test('Coincident habit refuses stale or speculative requests and rejects a skip without consuming a check-in',async t=>{
+  const f=jointFixture(t,req=>{assert.ok(req.beforeSend());return {decision:'skip'}});
+  assert.equal((await f.check('role',{habitAt:999})).statusCode,409);
+  assert.equal(f.requests.length,0);
+  assert.equal((await f.check('role',{habitAt:123})).statusCode,502);
+  assert.equal(f.requests.length,1);
+});
+
+test('Coincident mandatory check-in falls through only before an oversized combined request is sent',async t=>{
+  const f=jointFixture(t,()=>assert.fail('An oversized request must not be dispatched'));
+  f.repo.senseCandidate=()=>({key:'large',context:{history:[{author:'user',text:'x'.repeat(33000)}]}});
+  assert.deepEqual((await f.check('role',{habitAt:123})).json(),{});
+  assert.deepEqual(f.marks,['release']);
+  assert.equal(f.requests.length,0);
+});
+test('Coincident unknown delivery keeps the idle slot and cannot replay a sent decision',async t=>{
+  const f=jointFixture(t,req=>{
+    assert.ok(req.beforeSend());
+    throw Error('Connection lost after send');
+  });
+  await f.check();
+  await f.wake();
+  assert.deepEqual(f.marks,[]);
+  assert.equal(f.requests.length,1);
+});
+
+test('A sent habit decision remains handled when its step snapshot expires at midnight',async t=>{
+  const f=senseChecks(t,req=>{
+    assert.equal(req.beforeSend(),true);
+    t.mock.timers.tick(2000);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({decision:'send',text:'Stale.'})}}]});
+  },{repo:{habitCandidate:()=>({key:'habit',records:[{date:'2030-03-01',waterCups:2}]})}});
+  t.mock.timers.setTime(Date.UTC(2030,2,1,15,59,59));
+  f.phone.journal.add({kind:'activity',source:'xiaomi',at:Date.now(),data:{steps:2200,workoutMinutes:10}});
+  const event=(await f.check('role',{habitAt:123})).json();
+  assert.deepEqual(f.calls,[['workout_recorded']]);
+  assert.deepEqual(event,{handled:true});
+});
+
+test('A sent habit decision cannot fall back to another call when its last observation ages out',async t=>{
+  const f=senseChecks(t,req=>{
+    assert.ok(req.beforeSend());
+    t.mock.timers.tick(86400000);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({decision:'send',text:'Stale.'})}}]});
+  },{repo:{habitCandidate:()=>({key:'habit',records:[{date:'2030-03-01',waterCups:2}]})}});
+  assert.deepEqual((await f.check('role',{habitAt:123})).json(),{handled:true});
+  assert.equal(f.calls.length,1);
 });

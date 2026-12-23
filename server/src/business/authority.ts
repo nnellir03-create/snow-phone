@@ -58,7 +58,7 @@ async function inspect(root:string,info:Pointer,initialize=false){
     const check=new DatabaseSync(filename,{readOnly:true});
     try{
       for(const item of check.prepare('SELECT * FROM media_objects').all())await repo.library!.files.verify(item as MediaObject);
-      for(const ref of check.prepare("SELECT id FROM media_references WHERE state='published'").all())repo.library!.content(String(ref.id));
+      for(const ref of check.prepare("SELECT id FROM media_references WHERE state='published'").all())repo.library!.verifyPublishedReference(String(ref.id));
     }finally{check.close();}
     return repo;
   }catch(error){repo.close();throw error;}

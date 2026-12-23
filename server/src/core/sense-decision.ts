@@ -11,7 +11,7 @@ import {DirectFailure,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {MemoryService} from '../memory/service.ts';
-import {senseDecisionV1} from '../prompts.ts';
+import {habitContactV1,senseDecisionV1} from '../prompts.ts';
 import type {Transport} from '../upstream.ts';
 
 type Observation={id:string;kind:string;at:number;reason:string;data:unknown};
@@ -26,7 +26,7 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string},plugins?:PluginSource):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[]},plugins?:PluginSource):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const candidate=repo.senseCandidate(role);
@@ -42,8 +42,14 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     event:index+1,kind,observedAt:localTime?.format(at)??new Date(at).toISOString(),reason,data
   }));
   memory?.writer.initialize();
-  const memoryAllowed=memory?.writer.active(role)===true&&memory.writer.permissions(role).auto;
-  const request=JSON.stringify({localTime:localTime?.format(now),observations,memoryAllowed,...candidate.context});
+  const memoryAllowed=!options?.habit&&memory?.writer.active(role)===true&&memory.writer.permissions(role).auto;
+  const triggers=['sense',...(options?.idle?['idle']:[]),...(options?.habit?['habit']:[])];
+  const payload={localTime:localTime?.format(now),triggers,habitCheckins:options?.habit,observations,memoryAllowed,...candidate.context};
+  let request=JSON.stringify(payload);
+  while(Buffer.byteLength(request)>32000&&payload.history?.length>1){
+    payload.history=payload.history.slice(1);
+    request=JSON.stringify(payload);
+  }
   if(Buffer.byteLength(request)>32000)return {};
   const snap=models.snapshot(),p=snap.parameters;
   const current=()=>!signal.aborted&&valid()&&recent()&&models.read().revision===snap.revision&&
@@ -51,9 +57,9 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   if(!current())return {};
   const pluginTurn=options?.mcp?pluginAgent(plugins,role,current,true,
     (candidate.context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
-  const clock=candidate.timeAware?outreachTime(now,zone,current):undefined;
+  const clock=!options?.habit&&candidate.timeAware?outreachTime(now,zone,current):undefined;
   const apps=options?.mcp?outreachApps(repo,role,zone,now,options.proactiveActions&&options.owner?
-    {owner:options.owner,history:candidate.context.history??[]}:undefined):undefined;
+    {owner:options.owner,history:candidate.context.history??[]}:undefined,options.owner):undefined;
   let received=false,invited=false;
   const voice=options?.mcp&&options.voiceCall&&!(candidate.context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
     ()=>{invited=true;}:undefined;
@@ -77,7 +83,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const meter=models.bill?.task('sense-contact',snap,{id,role,source:'sense'});
   const output=await callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
-    messages:[{role:'system',content:senseDecisionV1},{role:'user',content:request}],
+    messages:[{role:'system',content:options?.habit?habitContactV1:senseDecisionV1},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
     onHeaders(){},onProgress(){},transport:guarded},reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined).catch(error=>{
@@ -93,6 +99,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const result=decision.safeParse(parsed);
   if(!result.success||result.data.memory&&result.data.memory.event>events.length)return invalid();
   const choice=result.data;
+  if(options?.habit&&(choice.decision!=='send'||choice.memory))return invalid();
   if(choice.memory&&memoryAllowed&&memory){
     const event=events[choice.memory.event-1];
     if(event)await memory.rememberSense(role,event.id,event.at,choice.memory.summary,current);
