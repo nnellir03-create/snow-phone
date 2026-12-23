@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const targets = ['browser', 'server-1', 'server-2', 'server-3', 'server-4'];
+export const targets = ['browser', 'server-1', 'server-2', 'server-3', 'server-4', 'server-5'];
 
 export function docsOnly(event, raw) {
   if (event !== 'pull_request' || !raw || !raw.endsWith('\0')) return false;
@@ -31,10 +31,10 @@ function checkChanges() {
 }
 if (import.meta.main) console.log('docs=' + checkChanges());
 
-// Based on measured integration timings. The fourth group also gets every new or unclassified case.
+// The last group also runs every unclassified integration case.
 const divisions = {
-  'browser-tool-bridge.test.mjs': ['B2[abcd]', 'F304E', 'F304[CDF]|F305'],
-  'character-wake.test.mjs': ['backend runs', 'PRIVATE (?:calendar|simulated)', 'PRIVATE (?:music|star)'],
+  'browser-tool-bridge.test.mjs': ['B2[ab]|F304C', 'F304E', 'F304[DF]|F305', 'B2[cd]'],
+  'character-wake.test.mjs': ['backend runs', 'PRIVATE (?:calendar|simulated)', 'PRIVATE (?:music|star)', 'PRIVATE instant'],
 };
 
 export function serverPlan(target, files) {
@@ -52,7 +52,12 @@ export function serverPlan(target, files) {
       ...(prior.length ? ['--test-skip-pattern=^(?:' + prior.join('|') + ')'] : []),
     ];
   }
-  const ordinary = files.filter(file => !Object.hasOwn(filters, file)).sort().filter((_, i) => i % groups === index);
+  // Keep the longest browser suites apart even when adding a new file changes sort order.
+  const heavy = ['account-browser', 'daily-flow', 'couple-reading-flow', 'business-cutover', 'archived-chat-browser']
+    .map(name => name + '.test.mjs');
+  const ordinary = files.filter(file => !Object.hasOwn(filters, file) && !heavy.includes(file))
+    .sort().filter((_, i) => i % groups === index);
+  if (files.includes(heavy[index])) ordinary.unshift(heavy[index]);
   return { filters, ordinary };
 }
 
