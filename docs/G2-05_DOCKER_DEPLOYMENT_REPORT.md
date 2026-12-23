@@ -25,7 +25,7 @@ Docker Desktop Linux Engine 29.9.2，Compose 5.6.1，amd64 Debian 12，宿主 Li
 
 ## 3. 执行证据
 
-日志保存在工作树同级 logs/，命令参数和每步退出码见 [life2.log](../../logs/life2.log) 和 [results.txt](../../logs/results.txt)。专项覆盖有重叠，不能将编号与独立测试条数相加。所有请求仅使用合成数据，无实际收费请求。
+日志保存在工作树同级 logs/，命令参数和每步退出码见 life2.log（本地证据，未随仓库提供 `../../logs/life2.log`） 和 results.txt（本地证据，未随仓库提供 `../../logs/results.txt`）。专项覆盖有重叠，不能将编号与独立测试条数相加。所有请求仅使用合成数据，无实际收费请求。
 
 |场景|结论|实测证据|
 |---|---|---|

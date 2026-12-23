@@ -1,0 +1,22 @@
+# 模块索引
+
+按关键词检索一行。先定位符号，再按调用关系扩展。启动、权限与回滚见[移交说明](PROJECT_HANDOFF.md)。
+
+| 范围 | 入口 |
+| --- | --- |
+| 手机网页、设置、聊天和日程 | [小手机.html](../小手机.html) |
+| HTTP 客户端、登录与 CSRF | [core-client.js](../ai/core-client.js) |
+| Fastify 核心、路由与静态入口 | [app.ts](../server/src/core/app.ts) |
+| 私聊、语言模型请求及上下文 | [private-chat.ts](../server/src/core/private-chat.ts) · [context.ts](../server/src/context.ts) · [prompts.ts](../server/src/prompts.ts) |
+| 定位、天气查询与缓存 | [location.ts](../server/src/core/location.ts) · [weather.ts](../server/src/core/weather.ts) · [定位测试](../server/tests/location.test.mjs) |
+| SQLite 打开、数据路径与配置 | [repository.ts](../server/src/b2/repository.ts) · [location.ts](../server/src/b2/location.ts) |
+| 浏览器存档与备份 | [storage](../storage/) · [存储方式](../README.md#存储方式) |
+| 账号与会话 | [accounts.ts](../server/src/core/accounts.ts) · [账号测试](../server/tests/accounts.test.mjs) |
+| 工具权限与浏览器桥接 | [工具清单](ACCOUNT_AGENT_TOOLS.md) · [策略](../server/src/core/app-tool-policy.ts) · [桥接测试](../server/tests/browser-tool-bridge.test.mjs) |
+| 唤醒与日程 | [角色唤醒](../server/src/core/character-wake.ts) · [日程](../server/src/core/character-daily.ts) · [唤醒测试](../server/tests/character-wake.test.mjs) |
+| 记忆与后台任务 | [记忆服务](../server/src/memory/service.ts) · [任务](../server/src/memory/jobs.ts) · [重启测试](../server/tests/memory-restart.mjs) |
+| 现实感知与安卓 | [感知说明](REALITY_SENSE.md) · [决策](../server/src/core/sense-decision.ts) · [安卓助手](../android/README.md) |
+| 音乐、语音、生图 | [音乐工具](../server/src/core/music-chat-tools.ts) · [语音](../server/src/core/voice.ts) · [生图](../server/src/core/image.ts) |
+| Amber | [说明](AMBER.md) · [模型](../server/src/core/amber-model.ts) |
+| 业务存储与配置 | [业务资料](../server/src/business/profile-repository.ts) · [配置](../server/src/b2/repository.ts) · [存储说明](../README.md#存储方式) |
+| 部署与版本追溯 | [G2](G2_INDEX.md) · [F3 历史](archive/f3/README.md) · [F4 本地交接](F4_LOCAL_HANDOFF.md) |

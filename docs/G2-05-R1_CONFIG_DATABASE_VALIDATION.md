@@ -20,13 +20,13 @@ SP 0ddb53c6e48e8fedbe6d46eebd4d73522e2aa8b8、OB 3.6.14 115d831d979bf67efc7150f9
 
 |验证|结果|退出码与证据|
 |---|---|---|
-|07 损坏库|check/init/serve 均 1，字节不变|0，[probe07.log](../../r1/probe07.log)|
-|07 错库|三个入口均 1，原表数保持 1，原件不变|0，[wrong07fixed.log](../../r1/wrong07fixed.log)|
-|deploy/config-test.py|22 个通过项，包含 17 个拒绝场景及 5 个正常检查点|0，[config.log](../../r1/config.log)|
+|07 损坏库|check/init/serve 均 1，字节不变|0，probe07.log（本地证据，未随仓库提供 `../../r1/probe07.log`）|
+|07 错库|三个入口均 1，原表数保持 1，原件不变|0，wrong07fixed.log（本地证据，未随仓库提供 `../../r1/wrong07fixed.log`）|
+|deploy/config-test.py|22 个通过项，包含 17 个拒绝场景及 5 个正常检查点|0，config.log（本地证据，未随仓库提供 `../../r1/config.log`）|
 |deploy/refuse.py 与 python deploy/security.py|E3 中断拒绝，15 类排除通过，构建上下文仅 5 个输入|均 0，refuse.log、security.log|
-|python deploy/accept.py snowphone:0ddb53c-g205-r1|随机项目 g205-c56eda2742，单写者、范围、真实 OB、聊天、媒体、队列、重建更新回滚和 SP 崩溃后一次重启恢复健康|0，[life.log](../../r1/life.log)|
+|python deploy/accept.py snowphone:0ddb53c-g205-r1|随机项目 g205-c56eda2742，单写者、范围、真实 OB、聊天、媒体、队列、重建更新回滚和 SP 崩溃后一次重启恢复健康|0，life.log（本地证据，未随仓库提供 `../../r1/life.log`）|
 |deploy/freeze.cjs|20021 ms 拒绝，28026 ms 已退出|0，freeze.log|
-|npm run test:all|7+325+6+5=343/343，失败 0，跳过 0|0，[all.log](../../r1/all.log)|
+|npm run test:all|7+325+6+5=343/343，失败 0，跳过 0|0，all.log（本地证据，未随仓库提供 `../../r1/all.log`）|
 
 新增断言逐次比较目录文件名、inode、mtime_ns、权限与 SHA-256，覆盖损坏、无关、伪版本、缺表缺列、缺触发器、错误状态、外键、参数、能力、附加表、回滚日志和 WAL。有效 WAL 的 revision 17 及 v1 活动配置 revision 7 读回正确。开发探针首轮未预期正常 serve 生成 session-links.txt，因此清场断言失败。调整为保留该文件，仅清理 tmpfs 下明确列出的测试库文件，继续将会话文件纳入防改写比较。保留 test1.log、test2.log。
 

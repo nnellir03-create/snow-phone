@@ -1,10 +1,10 @@
 # Snow Phone development instructions
 
-- Write every Snow Phone-generated model instruction in natural English. This includes system and developer prompts, application and state instructions, behavior constraints, tool definitions and parameter descriptions, output schemas, memory operations, autonomous actions, and model-facing error feedback.
-- Keep UI language, instruction language, and character response language independent. UI language controls display only. Instruction language is English. Character response language comes from explicit user preferences, the character profile, and conversation context.
-- Preserve original user and character personas, messages, user input, worldbook entries, book excerpts, social posts, notes, calendar entries, and memory contents. Wrap them with stable English labels and field names. Size-budget selection may omit context for a single request without rewriting the source.
-- Keep system templates in a versioned prompt registry grouped by scene. Preserve existing semantics, reply style, and output contracts when migrating. Use stable English tool and schema identifiers independent of locale.
-- Apply these rules to all Fastify language scenes and the internal model client. Use the server-side SQLite global configuration for all language calls. Run synthetic language, preservation, schema, and tool-interface tests. Keep user data and credentials out of fixtures and use mock providers unless a real call has been explicitly authorized.
+## Start with the task
+
+- Check the branch and working changes. Search [the module index](docs/MODULE_INDEX.md) for one matching row. Read the linked entry point and the relevant symbol or test first. Expand only along a dependency, changed contract or failing case. For setup, recovery or release, open the relevant [handoff section](docs/PROJECT_HANDOFF.md). Read archives only for a named historical question.
+- Before touching models, tools, prompts, context, user content or language tests, follow [the model rules](docs/MODEL_RULES.md). Keep generated instructions in English and preserve original user and character content.
+- For documentation-only changes check links, affected references and the diff. For code changes start with focused checks. Keep the full acceptance gate for implementation and release. Report checks actually run and any gaps.
 
 ## Engineering quality
 
