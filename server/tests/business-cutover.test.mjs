@@ -60,8 +60,8 @@ async function setup(t,{observeShare=false}={}){
         'globalThis.testPage={state,save,go,get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){');
       if(observeShare)html=html.replace('async function save(avatarUpdate){',
         'Object.assign(globalThis.testPage,{openMusicShare,replies:[]});async function save(avatarUpdate){')
-        .replace('async function replyToPrivateMessage(message, replaced){',
-          'async function replyToPrivateMessage(message, replaced){globalThis.testPage.replies.push(message.id);return;');
+        .replace(/async function replyToPrivateMessage\([^)]*\)\{/,
+          '$&globalThis.testPage.replies.push(message.id);return;');
       await route.fulfill({response:res,body:html});
     });
     await page.goto(origin+path);

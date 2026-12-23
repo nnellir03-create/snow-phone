@@ -178,6 +178,57 @@ test('A lost trace reply is reconciled only against the exact original and resul
   assert.deepEqual((await view()).items[0].sourceIds.sort(),['a0','a1']);
 });
 
+for(const mode of ['automatic','explicit','wake'])test('Withdrawn chat evidence stays in memory management but out of '+mode+' recall',async t=>{
+  const {writer,service,ref,remember,ob,rows,view,sql}=fixture(t);
+  sql(`INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}');
+    UPDATE messages SET payload=json_set(payload,'$.author','user','$.text','Walk in the hills') WHERE id='a0'`);
+  assert.equal((await remember(0)).status,'saved');
+  ob.search=async()=>structuredClone(rows);
+  const signal=AbortSignal.timeout(5000),binding={...ref,message:'a1'};
+  async function recall(){
+    const attempt=randomUUID();
+    if(mode==='wake'){
+      const result=await service.wakeRecall('a','a1','Question 1',signal,()=>true);
+      return {text:JSON.stringify(result.value),valid:result.valid};
+    }
+    if(mode==='explicit'){
+      const session=service.openTools('owner',binding,'turn1',attempt);
+      const result=await session.use({name:'recall_character_memory',arguments:{query:'hills'}},signal);
+      return {text:JSON.stringify(result),valid:session.verify};
+    }
+    const built={messages:[{role:'user',content:'Question 1'}],tokens:{memory:0}};
+    const valid=await service.recall('owner',binding,'turn1',attempt,'Question 1',built,signal);
+    return {text:JSON.stringify(built.messages),valid};
+  }
+  const before=await recall();
+  assert.match(before.text,/Walk in the hills/);
+  const original=structuredClone(rows);
+  writer.repo.conversations.saveMessages('a',randomUUID(),{action:'withdraw',targets:[{id:'a0',revision:1}]});
+  assert.doesNotMatch((await recall()).text,/Walk in the hills/);
+  if(mode==='wake')assert.equal(before.valid(),false);
+  else assert.throws(before.valid,e=>e.code==='memory_stale');
+  assert.deepEqual(rows,original);
+  assert.equal((await view()).items[0].text,item.content);
+});
+
+test('Only explicitly linked memories are excluded, even when the extraction job has several sources',async t=>{
+  const {writer,service,sql,rows,remember}=fixture(t);
+  await remember(0);
+  const copies=[{id:'independent',sources:['a1']},{id:'unknown',sources:[]},{id:'mixed',sources:['a0','a1']}];
+  sql(`INSERT INTO memory_source_map SELECT role_id,job,'a1',1 FROM memory_source_map WHERE message='a0';
+    UPDATE messages SET revision=revision+1,payload='{"revoked":true,"text":""}' WHERE id='a0'`);
+  writer.repo.transaction(()=>{
+    for(const {id,sources} of copies){
+      const row={...rows[0],id};
+      writer.db.prepare(`INSERT INTO memory_write_records SELECT role_id,job,?,?,?
+        FROM memory_write_records WHERE role_id='a' AND bucket='bucket'`).run(id,id,JSON.stringify(sources));
+      writer.recordDecision('a',row,'native');
+      rows.push(row);
+    }
+  });
+  assert.deepEqual(service.modelRows('a',rows).map(r=>r.id),['independent','unknown']);
+});
+
 test('Automatic recall can immediately correct its own current reference with two requests and a confirmed receipt',async t=>{
   const {service,ref,remember,ob,rows,sent,writer,policy}=fixture(t);
   await remember(0);

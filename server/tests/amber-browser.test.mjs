@@ -46,7 +46,10 @@ async function fixture(t){
     ...Array(17).fill(undefined),{
       snapshot:(...args)=>service.snapshot(...args),
       gameSnapshot:(...args)=>service.gameSnapshot(...args),
-    },()=>true);
+    },()=>true,undefined,{
+      chatContext:(...args)=>service.repo.conversations.chatContext(...args),
+      chatSourceCurrent:(...args)=>service.repo.conversations.chatSourceCurrent(...args)
+    });
   t.after(async()=>{await model.close();models.close();});
   const root=mkdtempSync(join(tmpdir(),'sp-ui-')),origin='https://phone.example';
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');

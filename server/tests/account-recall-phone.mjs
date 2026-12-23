@@ -35,7 +35,7 @@ async function archiveFixture(root){
     author:i%60===43?'system':i%2?'char':'user',...specials[i+1]
   }));
   const state={user:{name:'Synthetic'},roles:['a','b'].map(id=>({id,name:id,permissions:{}})),messages,
-    settings:{behavior8:true,behavior0:true,behavior1:false},desktopNotes:[{roleId:'a',author:'a',text:'Synthetic note',createdAt:Date.now()}]};
+    settings:{behavior8:true,behavior0:true,behavior1:false,history:0},desktopNotes:[{roleId:'a',author:'a',text:'Synthetic note',createdAt:Date.now()}]};
   const source=await snapshot.capture({readRaw:()=>JSON.stringify(state),books:async()=>[]},'synthetic');
   const repo=new ProfileRepository(join(root,'source'),join(root,'media'));
   const base=join(root,'base'),target=join(root,'candidate'),live=join(root,'business');
@@ -51,7 +51,7 @@ async function archiveFixture(root){
   }finally{repo.close()}
 }
 
-test('An account phone automatically recalls approved records but never archived chat or revoked memories',{timeout:90000},async t=>{
+test('An account phone applies private history windows independently of approved recall and memory revocation',{timeout:90000},async t=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'sp-chat-')));
   const authority=await archiveFixture(root),repository=new ConfigRepository(join(root,'models.sqlite3'));
   const base='https://model.example.test/v1/',protocol='openai-compatible';
@@ -66,7 +66,7 @@ test('An account phone automatically recalls approved records but never archived
       const recalled=input.body.toString().includes('lilac festival');
       unlinkSync(join(root,'approved-recall',account+'.json'));
       const blocked=input.beforeSend?.()===false;
-      checkSend.resolve({recalled,blocked});
+      checkSend.resolve({recalled,blocked,archive:input.body.toString().match(/Archive only [0-9]+/g)});
       throw Error('Cancelled synthetic dispatch');
     }
     if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
@@ -186,9 +186,11 @@ test('An account phone automatically recalls approved records but never archived
   assert.ok(second);
   assert.ok(third&&fourth);
   assert.deepEqual(errors,[]);
+  // Four live turns leave one older turn in this private window.
+  await page.evaluate(()=>{globalThis.fixture.state.settings.history=5;});
   revoke=true;
   // A memory-only account request without optional app tools still needs the send-time check.
   await page.locator('#chatForm textarea[name=message]').fill('clocktower');
   await page.locator('#chatForm .chat-send[type=submit]').click();
-  assert.deepEqual(await checkSend.promise,{recalled:true,blocked:true});
+  assert.deepEqual(await checkSend.promise,{recalled:true,blocked:true,archive:['Archive only 5085']});
 });

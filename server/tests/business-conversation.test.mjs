@@ -319,3 +319,82 @@ test('Chromium uses isolated storage for terminal private replies and discards a
   assert.deepEqual(profiles.filter(row=>row.author==='char').map(row=>row.text),['临时回复','第二气泡']);
   assert.equal(received.length,3);
 });
+
+test('Only the sender can withdraw fresh messages and a mixed batch fails atomically',async t=>{
+  const {request}=await harness(t);
+  const send=async cmd=>request('PUT','/messages',command(cmd));
+  assert.equal((await request('POST','/conversation-import',archive())).statusCode,200);
+  for(const [id,author] of [['a','user'],['b','user'],['r','char']]){
+    assert.equal((await send({action:'append',messages:[start(id,{author,text:'body '+id})]})).statusCode,200);
+  }
+  const withdraw=(...ids)=>send({action:'withdraw',targets:ids.map(id=>({id,revision:1}))});
+  assert.equal((await withdraw('a','r')).statusCode,403);
+  assert.equal((await withdraw('initial')).statusCode,403);
+  assert.equal((await send({action:'edit',target:{id:'r',revision:1},patch:{revoked:true}})).statusCode,403);
+  assert.equal((await withdraw('a','b')).statusCode,200);
+  const rows=(await request('GET',history)).json().items;
+  for(const id of ['a','b']){
+    const entry=rows.find(row=>row.id===id);
+    assert.equal(entry.profile.revoked,true);
+    assert.equal(entry.profile.text,'');
+    assert.equal((await send({action:'edit',target:{id,revision:2},patch:{text:'復活'}})).statusCode,403);
+  }
+  assert.equal(rows.find(row=>row.id==='r').profile.text,'body r');
+});
+
+test('The reply receipt binds withdrawals to the agent, exact role, session, source and attempt',async t=>{
+  const {request,businessProfiles}=await harness(t);
+  const {issueChatReceipt}=await import('../dist/business/chat-actions.js');
+  assert.equal((await request('POST','/conversation-import',archive())).statusCode,200);
+  const repo=businessProfiles.conversations,role='char-a';
+  const add=(id,author,turnId)=>repo.saveMessages(role,randomUUID(),{action:'append',
+    messages:[start(id,{id,role,author,text:id,turnId})]});
+  add('mine','user','user-turn');
+  add('theirs','char');
+  add('previous','char');
+  add('request','user','turn');
+  const ref=id=>({id,revision:1});
+  const issue=ids=>issueChatReceipt(repo,'session',{role,source:'request',turn:'turn',attempt:'attempt',
+    bubbles:['Visible'],quotes:[{index:0,refs:[{id:'mine',preview:'mine'}]}],
+    withdraw:ids.map(ref),retract:[]});
+  const commits=[];
+  const write=(ids,receipt=issue(ids),session='session',overrides={})=>repo.saveMessages(role,randomUUID(),{
+    action:'agent-reply',receipt,source:ref('request'),withdraw:ids.map(ref),
+    messages:[start('out',{id:'out',author:'char',turnId:'turn',attemptId:'attempt',quotes:[{id:'mine'}],text:'Visible'})],
+    ...overrides},{session,afterCommit:fn=>commits.push(fn)});
+  const ids=['previous','theirs'];
+  const receipt=issue(ids);
+  assert.throws(()=>write(['theirs','mine']),/app_tool_permission_denied/);
+  assert.throws(()=>write(ids,receipt,'different'),/app_tool_permission_denied/);
+  assert.throws(()=>write(['mine'],receipt),/app_tool_permission_denied/);
+  assert.throws(()=>write(ids,receipt,'session',{source:ref('mine')}),/app_tool_permission_denied/);
+  assert.throws(()=>write(ids,receipt,'session',{messages:[]}),/app_tool_permission_denied/);
+  assert.equal(commits.length,0);
+  for(const id of [...ids,'mine'])assert.equal(repo.get(role,id).profile.text,id);
+  write(ids,receipt);
+  assert.equal(commits.length,1);
+  commits[0]();
+  assert.throws(()=>write(ids,receipt),/app_tool_permission_denied/);
+  for(const id of ids)assert.equal(repo.get(role,id).profile.revoked,true);
+  assert.equal(repo.get(role,'mine').profile.text,'mine');
+  assert.deepEqual(repo.get(role,'out').profile.quotes,[{id:'mine'}]);
+  assert.throws(()=>write(['out'],issue(['out'])),/business_message_exists|business_attempt_already_saved/);
+  assert.equal(repo.get(role,'out').profile.text,'Visible');
+});
+
+test('A change between selecting a message and committing the reply invalidates the receipt',async t=>{
+  const {request,businessProfiles}=await harness(t);
+  const {issueChatReceipt}=await import('../dist/business/chat-actions.js');
+  assert.equal((await request('POST','/conversation-import',archive())).statusCode,200);
+  const repo=businessProfiles.conversations,role='char-a';
+  for(const [id,author] of [['answer','char'],['input','user']])
+    repo.saveMessages(role,randomUUID(),{action:'append',messages:[start(id,{id,role,author,text:id,turnId:id})]});
+  const context=repo.chatContext({role,id:'input'},'input','input',2);
+  const withdraw=[{id:'answer',revision:1}];
+  const receipt=issueChatReceipt(repo,'session',{role,source:'input',turn:'input',attempt:'attempt',
+    bubbles:[],withdraw,quotes:[],retract:[],verify:context.verify});
+  repo.saveMessages(role,randomUUID(),{action:'edit',target:{id:'input',revision:1},patch:{text:'Edited after the model replied'}});
+  assert.throws(()=>repo.saveMessages(role,randomUUID(),{action:'agent-reply',receipt,withdraw,
+    messages:[],source:{id:'input',revision:2}},{session:'session',afterCommit:()=>{}}),/app_tool_permission_denied/);
+  assert.equal(repo.get(role,'answer').profile.text,'answer');
+});

@@ -98,7 +98,7 @@
         let after;
         do{
           const result=await chat[group](role.id,{limit:100,after});
-          // Keep account history outside the editable state and every model-facing projection of it.
+          // The server selects archive context separately. Imported rows stay outside editable state.
           if(accountPage()&&group==='messages'&&!after&&Number.isSafeInteger(result.archivedCount)&&result.archivedCount>0)
             archivedCounts.set(role.id,result.archivedCount);
           for(const row of result.items){
@@ -119,7 +119,7 @@
     }
     return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
   }
-  function plan(view,before,after){
+  function plan(view,before,after,delivery){
     const changes=[];
     const add=(type,body)=>changes.push({type,body:{...body,operationId:uuid()}});
     const app=command=>add('app',{command});
@@ -228,13 +228,38 @@
     for(const entry of fresh)if(entry.kind==='transfer')app({action:'ledger',revision:walletRevision++,value:entry,
       messages:links(row=>row.transferId===entry.id.slice('transfer:'.length))});
     const reference=row=>({id:row.id,revision:prior.get(row.id)?.revision});
+    const stored=profile=>{
+      if(!profile.quotePreviews)return profile;
+      const copy={...profile};
+      delete copy.quotePreviews;
+      return copy;
+    };
+    if(delivery){
+      const {role,source,attemptId,receipt,withdraw,replaces}=delivery;
+      const sourceRow=prior.get(source);
+      if(!sourceRow||sourceRow.role!==role||sourceRow.profile.revoked)conflict();
+      const messages=after.messages.filter(m=>m.role===role&&m.author==='char'&&m.attemptId===attemptId)
+        .map(m=>({id:m.id,profile:stored(m)}));
+      for(const item of [...messages,...withdraw,...replaces])linked.add(item.id);
+      add('messages',{role,command:{action:'agent-reply',receipt,source:reference(sourceRow),messages,
+        withdraw,...(replaces.length?{replaces:replaces.map(reference)}:{})}});
+    }
+    const withdrawals=new Map();
+    for(const m of after.messages){
+      if(!m.revoked||linked.has(m.id)||prior.get(m.id)?.profile.revoked)continue;
+      if(m.author!=='user'||!prior.has(m.id))conflict();
+      if(!withdrawals.has(m.role))withdrawals.set(m.role,[]);
+      withdrawals.get(m.role).push(reference(m));
+      linked.add(m.id);
+    }
+    for(const [role,targets] of withdrawals)add('messages',{role,command:{action:'withdraw',targets}});
     for(const row of after.messages){
       if(linked.has(row.id)||row.author!=='char'||!row.turnId||!row.attemptId||prior.get(row.id)?.profile.attemptId===row.attemptId)continue;
       const matches=item=>item.role===row.role&&item.turnId===row.turnId;
       const source=before.messages.find(item=>matches(item)&&item.author==='user');
       if(!source)continue;
       const group=after.messages.filter(item=>matches(item)&&item.author==='char'&&item.attemptId===row.attemptId);
-      const messages=group.map(profile=>({id:profile.id,profile}));
+      const messages=group.map(profile=>({id:profile.id,profile:stored(profile)}));
       const original=prior.get(row.id)?.profile;
       const old=original?before.messages.filter(item=>item.id===row.id||
         (original.attemptId&&item.role===row.role&&item.attemptId===original.attemptId&&item.author==='char')):[];
@@ -246,10 +271,11 @@
       if(linked.has(id))return;
       const role=(value||old).role;
       const target={id,revision:prior.get(id)?.revision};
-      if(!old)add('messages',{role,command:{action:'append',messages:[{id,profile:value}]}});
+      if(!old)add('messages',{role,command:{action:'append',messages:[{id,profile:stored(value)}]}});
       else if(!value)add('messages',{role,command:{action:'delete',target}});
       else{
-        const patch=Object.fromEntries(entries(value).filter(([key,item])=>!same(item,old[key])));
+        const patch=Object.fromEntries(entries(stored(value)).filter(([key,item])=>!same(item,old[key])));
+        if(!Object.keys(patch).length)return;
         if(old.author==='user'&&!old.turnId&&patch.turnId&&Object.keys(patch).length===1)
           add('turn',{role,target,turnId:patch.turnId});
         else add('messages',{role,command:{action:'edit',target,patch}});
@@ -277,6 +303,11 @@
     if(!same(stamp,await head()))conflict();
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
+    // Notify sibling tabs without broadcasting message data. Only a verified
+    // SQLite snapshot may replace a local message with a withdrawal notice.
+    const channel=accountPage()&&typeof BroadcastChannel==='function'?
+      new BroadcastChannel('snow-phone-withdrawals-'+generation):undefined;
+    controller.signal.addEventListener('abort',()=>channel?.close(),{once:true});
     const requireVersion=expected=>{if(stale||expected!==current||controller.signal.aborted)conflict();};
     client.confirmRestoredPage=async()=>{
       if(stale||unconfirmed||controller.signal.aborted)return false;
@@ -439,6 +470,36 @@
           for(const row of rows||[])if(row&&typeof row==='object'&&!row.id)row.id=uuid();
         }
       },
+      chatActions:true,
+      onWithdrawal(listener){if(channel)channel.onmessage=listener;},
+      async chatWithdrawals(expected,checkRemote){
+        if(!accountPage()||unconfirmed||stale||controller.signal.aborted)return;
+        requireVersion(expected);
+        let data=view.data;
+        if(checkRemote){
+          const next=await head();
+          if(next.generation!==generation)conflict();
+          if(!same(next,stamp)){
+            data=(await load(client)).data;
+            if(!same(next,await head()))conflict();
+          }
+          requireVersion(expected);
+        }
+        const removed=keyed(data.messages.filter(row=>row.revoked));
+        if(!removed.size)return;
+        const saved=JSON.parse(current.raw),withdrawals=[];
+        for(const [i,old] of saved.messages.entries()){
+          const row=removed.get(old.id);
+          if(old.revoked||!row||old.role!==row.role||old.author!==row.author)continue;
+          const {id,role,author,turnId,attemptId,createdAt}=row;
+          const notice={id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
+          saved.messages[i]=notice;
+          withdrawals.push(notice);
+        }
+        if(!withdrawals.length)return;
+        current={generation,raw:JSON.stringify(saved)};
+        return {version:current,withdrawals};
+      },
       isHistoryOnly:(role,id)=>view.historyOnly.has(JSON.stringify([role,id])),
       archiveCount:role=>view.archivedCounts.get(role)||0,
       async archivedMessages(role,after,signal){
@@ -511,7 +572,7 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery}={}){
         requireVersion(expected);
         if(unconfirmed?.share&&(unconfirmed.share!==share||unconfirmed.raw!==raw))conflict();
         const retry=!!share&&unconfirmed?.share===share;
@@ -528,7 +589,7 @@
           }
         }
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
-          plan(view,view.data,mergeEdits(before,after,view.data)):plan(view,before,after);
+          plan(view,view.data,mergeEdits(before,after,view.data),delivery):plan(view,before,after,delivery);
         if(changes.length){
           const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes};
           unconfirmed={raw,changes,batch,share};
@@ -543,6 +604,8 @@
           unconfirmed=undefined;
           // A committed operation remains successful if a later writer invalidates our view.
           try{await refresh();}catch{stale=true;}
+          if(channel&&!controller.signal.aborted&&changes.some(({type,body})=>type==='messages'&&
+            (body.command.action==='withdraw'||body.command.withdraw?.length)))channel.postMessage(null);
         }else if(!same(stamp,await head()))conflict();
         current={generation,raw};
         return current;

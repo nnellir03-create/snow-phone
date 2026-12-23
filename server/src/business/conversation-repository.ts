@@ -1,3 +1,5 @@
+import {chatContext} from './chat-context.ts';
+import {canWithdraw,checkChatReceipt,validateQuotes,withdrawn,withPreviews,type AgentReply} from './chat-actions.ts';
 import {archivedCount,archivedPage,hasAccountHistory,stageAccountHistory} from './account-history.ts';
 import {userActivity} from './wake-repository.ts';
 import type {DatabaseSync} from 'node:sqlite';
@@ -11,6 +13,8 @@ type CallRow={source_ordinal:number|null;id:string;role_id:string;ordinal:number
 type Ref={id:string;revision:number};
 type MessageInput={id:string;profile:Profile};
 type MessageCommand=
+  |AgentReply
+  |{action:'withdraw';targets:Ref[]}
   |{action:'append';messages:MessageInput[];source?:Ref}
   |{action:'regenerate';source:Ref;replaces:Ref[];messages:MessageInput[]}
   |{action:'edit';target:Ref;patch:Profile}
@@ -22,6 +26,14 @@ export type CallCursor={ordinal:number;id:string};
 const message=(row:MessageRow)=>({id:row.id,role:row.role_id,revision:row.revision,
   profile:JSON.parse(row.payload) as Profile});
 const stringOrNull=(value:unknown)=>JSON.stringify(value)??null;
+
+// Published local stores keep imported rows in messages. Only detached
+// migration candidates can reconcile these rows or their attachments.
+export function requireWritableMessage(db:DatabaseSync,id:string){
+  if(db.prepare(`SELECT 1 FROM messages WHERE id=? AND source_ordinal IS NOT NULL
+      AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name='recovery_head')`).get(id))
+    return fail(403,'app_tool_permission_denied');
+}
 
 export function canonical(value:unknown):unknown{
   if(Array.isArray(value))return value.map(canonical);
@@ -65,9 +77,26 @@ export class ConversationRepository{
     return row;
   }
 
+  chatContext(source:{role:string;id:string},turnId:string,text:string,history:number|undefined){
+    return chatContext(this.db,source,turnId,text,history);
+  }
+
+  chatSourceCurrent(source:{role:string;id:string},turn:string,text:string){
+    return !!this.db.prepare(`SELECT 1 FROM messages WHERE id=? AND role_id=? AND turn_id=? AND author='user'
+      AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+      AND NOT coalesce(json_extract(payload,'$.revoked'),0) AND json_extract(payload,'$.text')=?`)
+      .get(source.id,source.role,turn,text);
+  }
+
+  private readable(row:MessageRow){
+    const out=message(row);
+    if(row.source_ordinal==null)out.profile=withPreviews(this.db,row.role_id,out.profile);
+    return out;
+  }
+
   get(role:string,id:string){
     this.ready(role);
-    return message(this.readMessage(role,id));
+    return this.readable(this.readMessage(role,id));
   }
 
   stageAccountHistory(digest:string){
@@ -89,7 +118,7 @@ export class ConversationRepository{
     const items=rows.slice(0,limit);
     const last=items.at(-1);
     const count=after?0:archivedCount(this.db,role);
-    return {...(count?{archivedCount:count}:{}),items:items.map(row=>row.source_ordinal==null?message(row):{...message(row),historyOnly:true}),next:rows.length>limit&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null};
+    return {...(count?{archivedCount:count}:{}),items:items.map(row=>row.source_ordinal==null?this.readable(row):{...message(row),historyOnly:true}),next:rows.length>limit&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null};
   }
 
   private call(row:CallRow){
@@ -159,6 +188,7 @@ export class ConversationRepository{
 
   private checkRevision(role:string,ref:Ref){
     const row=this.readMessage(role,ref.id);
+    if(row.source_ordinal!==null)requireWritableMessage(this.db,ref.id);
     if(ref.revision!==row.revision)return fail(409,'business_revision_conflict');
     return row;
   }
@@ -198,8 +228,43 @@ export class ConversationRepository{
     });
   }
 
-  saveMessages(role:string,operationId:string,command:MessageCommand){
+  private withdraw(role:string,targets:Ref[],actor:'user'|'char'){
+    if(new Set(targets.map(t=>t.id)).size!==targets.length)return fail(400,'business_revision_conflict');
+    const rows=targets.map(t=>this.checkRevision(role,t));
+    for(const row of rows){
+      if(row.author!==actor||row.source_ordinal!==null||!canWithdraw(JSON.parse(row.payload)))
+        return fail(403,'app_tool_permission_denied');
+    }
+    const media=rows.length&&this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media_references'").get()?
+      this.db.prepare("UPDATE media_references SET state='deleted',revision=revision+1 WHERE owner_kind='message' AND owner_id=? AND state!='deleted'"):undefined;
+    return rows.map(row=>{
+      media?.run(row.id);
+      const value=withdrawn(JSON.parse(row.payload));
+      this.db.prepare('UPDATE messages SET payload=?,revision=revision+1 WHERE id=? AND role_id=?')
+        .run(JSON.stringify(value),row.id,role);
+      this.setMessageMemory(role,row.id,false);
+      return {id:row.id,revision:row.revision+1,revoked:true};
+    });
+  }
+
+  saveMessages(role:string,operationId:string,command:MessageCommand,web?:{session:string;afterCommit?:(action:()=>void)=>void}){
     return this.mutate(role,operationId,{kind:'messages',...command},()=>{
+      if(command.action==='withdraw')return this.withdraw(role,command.targets,'user');
+      if(command.action==='agent-reply'){
+        if(!web?.afterCommit)return fail(403,'app_tool_permission_denied');
+        const consume=checkChatReceipt(this,web.session,role,command);
+        const source=this.checkRevision(role,command.source);
+        if(source.source_ordinal!==null)return fail(403,'app_tool_permission_denied');
+        this.withdraw(role,command.withdraw,'char');
+        const {replaces}=command;
+        const messages=command.messages.map(({id,profile})=>({id,profile:profile.revoked?withdrawn(profile):profile}));
+        const result=messages.length?this.saveBatch(role,{source:command.source,messages,
+          ...(replaces?{action:'regenerate',replaces}:{action:'append'})}):[];
+        web.afterCommit(consume);
+        return result;
+      }
+      if(web&&'messages' in command&&command.messages.some(({profile:p})=>p.revoked||
+         p.author!=='user'&&p.quotes!==undefined))return fail(403,'app_tool_permission_denied');
       if(command.action==='append'&&!command.source){
         for(const {id,profile} of command.messages)userActivity(this.db,role,id,profile);
       }
@@ -211,6 +276,8 @@ export class ConversationRepository{
         return {id:row.id,revision:row.revision+1,deleted:true};
       }
       const patch=command.action==='remember'?{remembered:command.remembered}:command.patch;
+      if(web&&(JSON.parse(row.payload).revoked||['revoked','quotes','quotePreviews'].some(k=>Object.hasOwn(patch,k))))
+        return fail(403,'app_tool_permission_denied');
       for(const key of ['id','role','author','turnId','attemptId','createdAt'])
         if(Object.hasOwn(patch,key))return fail(400,'business_message_identity_immutable');
       if(Object.hasOwn(patch,'toysInvite')){
@@ -238,6 +305,11 @@ export class ConversationRepository{
 
   private saveBatch(role:string,command:Extract<MessageCommand,{action:'append'|'regenerate'}>){
     const source=command.source&&this.checkRevision(role,command.source);
+    if(source&&JSON.parse(source.payload).revoked)return fail(409,'business_message_source_mismatch');
+    for(const {profile} of command.messages){
+      if(Object.hasOwn(profile,'quotePreviews'))return fail(400,'business_message_identity_mismatch');
+      validateQuotes(this.db,role,profile);
+    }
     const first=command.messages[0]?.profile;
     if(!first)return fail(400,'business_empty_message_batch');
     if(!source&&command.messages.length!==1)return fail(400,'business_message_source_required');
@@ -261,6 +333,7 @@ export class ConversationRepository{
       return fail(409,'business_attempt_already_saved');
     if(command.action==='regenerate'){
       const targets=command.replaces.map(ref=>this.checkRevision(role,ref));
+      if(targets.some(row=>JSON.parse(row.payload).revoked))return fail(409,'business_regenerate_conflict');
       const original=targets[0];
       if(!source||!original||targets.some(row=>row.author!=='char'||row.turn_id!==original.turn_id||row.attempt_id!==original.attempt_id)
         ||(original.turn_id&&source.turn_id!==original.turn_id)||source.ordinal>=original.ordinal
@@ -295,6 +368,8 @@ export class ConversationRepository{
         const previous=JSON.parse(target.payload) as Profile;
         if(previous.charMedia&&typeof previous.charMedia==='object'&&'kind' in previous.charMedia&&previous.charMedia.kind==='image')
           delete previous.photo;
+        delete previous.quotes;
+        delete previous.quotePreviews;
         delete previous.agentActivity;
         delete previous.charMedia;
         delete previous.generatedVoice;
@@ -306,7 +381,7 @@ export class ConversationRepository{
         delete previous.musicArtwork;
         delete previous.songComment;
         delete previous.gameInvite;
-        const replacement:Profile={...previous,...payload,...(Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};
+        const replacement:Profile={...(profile.revoked?{}:previous),...payload,...(Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};
         this.db.prepare(`UPDATE messages SET payload=?,ordinal=?,bubble=?,revision=revision+1,turn_id=?,attempt_id=?,
            replaces_attempt=? WHERE id=?`).run(JSON.stringify(replacement),ordinal,bubble,field(profile.turnId),field(profile.attemptId),
           previousAttempt,id);

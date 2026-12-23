@@ -2,7 +2,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
 import {record} from './conversation-import.ts';
-import {canonical} from './conversation-repository.ts';
+import {canonical,requireWritableMessage} from './conversation-repository.ts';
 import {decodeRecord,encodeRecord,fingerprint,mediaSlots,validAnchor,type BookPlan,type LibraryImport} from './library-import.ts';
 import {MediaFiles,type MediaObject} from './media-files.ts';
 import type {Profile} from './profile-repository.ts';
@@ -90,6 +90,7 @@ export class LibraryRepository{
   }
   private parseOwner(row:Pick<Owner,'kind'|'payload'>){return owners[row.kind].encoded?decodeRecord(row.payload):JSON.parse(row.payload) as Profile;}
   private writeOwner(owner:Owner,value:Profile){
+    if(owner.kind==='message')requireWritableMessage(this.db,owner.id);
     const config=owners[owner.kind];
     this.db.prepare(`UPDATE ${config.table} SET payload=? WHERE rowid=?`)
       .run(config.encoded?encodeRecord(value):JSON.stringify(value),owner.rowid);
@@ -305,6 +306,7 @@ export class LibraryRepository{
         (['recording','generatedVoice','audio'].includes(slot)?!file.mime.startsWith('audio/'):!file.mime.startsWith('image/')))
         return fail(400,'business_media_slot_invalid');
       const value=this.parseOwner(row);
+      if(key.kind==='message'&&value.revoked)return fail(404,'business_media_owner_missing');
       const current=at(value,field);
       if(existing?.state==='published'&&!marked(current,existing.id))return fail(409,'business_media_reference_stale');
       if(!existing&&current!==undefined&&current!==''&&!mediaSlots(value).some(slot=>JSON.stringify(slot.path)===JSON.stringify(field)))

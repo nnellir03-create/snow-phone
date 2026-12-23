@@ -274,6 +274,13 @@ export class MemoryService{
   private confirmed(role:string,rows:Bucket[],forModel=false,original=false){
     // A crash after hold can leave an OB bucket without its SQLite receipt.
     const receipt=this.writer.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
+    // A job can produce unrelated memories. Check the evidence for this bucket only.
+    // Withdrawal changes the message revision, so match its stable identity across revisions.
+    const withdrawn=forModel&&this.writer.db.prepare(`SELECT 1 FROM memory_write_records r
+      JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
+      JOIN messages m ON m.role_id=s.role_id AND m.id=s.message
+      WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))
+        AND json_extract(m.payload,'$.revoked')=1 LIMIT 1`);
     const approval=this.writer.importApproval(role);
     const alias=(id:string,domain:string)=>domain==='ghost_self'&&approval?.account&&approval.allows(id)
       ?'character_self':this.writer.domainAlias(domain);
@@ -281,7 +288,7 @@ export class MemoryService{
       if(forModel&&(row.hidden||row.archived))return false;
       const decision=this.writer.clearance(role,row);
       if(decision==='local')return (!forModel||approval?.allows(row.id))&&row.domain.length===1&&category(alias(row.id,row.domain[0]))>0;
-      return decision==='native'&&!!receipt.get(role,row.id);
+      return decision==='native'&&!!receipt.get(role,row.id)&&!(withdrawn&&withdrawn.get(role,row.id));
     }).map(row=>original?row:{...row,domain:row.domain.map(d=>alias(row.id,d))});
   }
   private formatted(role:string,rows:Bucket[]){

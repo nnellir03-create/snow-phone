@@ -62,6 +62,30 @@ test('raw imports remain sealed, even on the account foreground',async context=>
   const t=await prepare(context,false);
   await assert.rejects(openForeground(await t.open()),/Foreground access unavailable/);
 });
+test('Published local imports remain read-only when a page quotes them',async context=>{
+  const fixture=await prepare(context,false);
+  const authority=await fixture.open();
+  const c=authority.repo.conversations;
+  try{
+    const target={id:'m0',revision:c.get(role,'m0').revision};
+    const write=command=>c.saveMessages(role,randomUUID(),command,{session:'owner'});
+    write({action:'append',messages:[{id:'live',profile:{author:'user',text:'Follow-up',quotes:[{id:target.id}]}}]});
+    for(const command of [{action:'edit',target,patch:{text:'Changed'}},{action:'delete',target},
+      {action:'remember',target,remembered:true},{action:'withdraw',targets:[target]}])
+      assert.throws(()=>write(command),e=>e.code==='app_tool_permission_denied');
+    assert.throws(()=>c.bindUserTurn(role,randomUUID(),target,'new-turn'),e=>e.code==='app_tool_permission_denied');
+    const {db,library}=authority.repo;
+    const file=db.prepare("SELECT object_id FROM media_references WHERE owner_kind='message' AND owner_id='m4'").get();
+    const key={kind:'message',id:target.id,sub:''};
+    assert.throws(()=>library.setReference(randomUUID(),key,['photo'],0,library.uploadedMedia(file.object_id)),
+      e=>e.code==='app_tool_permission_denied');
+    assert.equal(c.get(role,target.id).revision,target.revision);
+    assert.deepEqual(library.references(key),[]);
+    assert.equal(c.get(role,target.id).profile.photo,undefined);
+    assert.equal(c.get(role,target.id).profile.text,'synthetic 0');
+  }finally{authority.repo.close()}
+});
+
 test('an isolated account history starts and reopens without making an old message writable',async context=>{
   const t=await prepare(context,true);
   const a=await t.open();
@@ -145,4 +169,27 @@ test('Withdrawn history media stays inaccessible through old reference IDs after
       if(!i)a.repo.transaction(()=>library.attachPageMedia(new Map()));
     }finally{a.repo.close()}
   }
+});
+
+test('Direct image withdrawal detaches only that message reference before a restart',async context=>{
+  const fixture=await prepare(context,true);
+  const first=await fixture.open();
+  const {library,db,conversations}=first.repo;
+  const id='live-image',key={kind:'message',id,sub:''};
+  try{
+    conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id,profile:{id,role,author:'user',text:'Image'}}]});
+    const object=db.prepare("SELECT object_id FROM media_references WHERE owner_kind='message' AND owner_id='m4'").get();
+    library.setReference(randomUUID(),key,['photo'],0,library.uploadedMedia(object.object_id));
+    const [image]=library.references(key);
+    assert.equal(library.content(image.id).mime,'image/png');
+    conversations.saveMessages(role,randomUUID(),{action:'withdraw',targets:[{id,revision:conversations.get(role,id).revision}]},{session:'owner'});
+    assert.equal(db.prepare('SELECT state FROM media_references WHERE id=?').get(image.id).state,'deleted');
+    assert.throws(()=>library.content(image.id));
+  }finally{first.repo.close()}
+  const next=await fixture.open();
+  try{
+    const [{id:shared}]=next.repo.library.references({...key,id:'m4'});
+    assert.equal(next.repo.library.content(shared).mime,'image/png');
+    assert.equal(next.repo.conversations.get(role,id).profile.revoked,true);
+  }finally{next.repo.close()}
 });

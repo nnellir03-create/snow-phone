@@ -179,15 +179,20 @@ for(const [protocol,mode] of [
     flow.state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:Date.now()}];
     flow.state.roles.push({id:'a',name:'synthetic',permissions:{0:idle,11:!idle,12:true}},{id:'b',name:'other',permissions:{11:true,12:true}});
     const dates=[];
+    let toWithdraw;
     for(const age of [0,7,8,3,4,5]){
       const d=new Date();
       d.setDate(d.getDate()-age);
       dates.push([d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'));
       if(!age)continue;
       flow.state.messages.push({role:age===3?'b':'a',id:globalThis.crypto.randomUUID(),author:'user',createdAt:d.getTime(),
-        text:age===7?'第七天的云朵':age===3?'private other':'data day '+age,...(age===4?{revoked:true}:{})});
+        text:age===7?'第七天的云朵':age===3?'private other':'data day '+age});
+      if(age===4)toWithdraw=flow.state.messages.at(-1);
     }
     if(!await flow.saveFixture())throw Error('fixture failed');
+    // Exercise the ordinary sender-only withdrawal path, including its revision check.
+    Object.assign(toWithdraw,{revoked:true,text:''});
+    if(!await flow.saveFixture())throw Error('fixture withdrawal failed');
     await flow.open();
     const input=globalThis.document.querySelector('[data-app-permission="character.schedule.read"]');
     if(!input.checked){input.checked=true;await flow.grant(input);}
