@@ -1,3 +1,4 @@
+import {registerPhoneAssets} from './phone-assets.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -106,6 +107,7 @@ async function mobile(t,books=[]){
       if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/'))
         assert.equal(req.headers['x-snow-phone-generation'],authority.generation);
     });
+    registerPhoneAssets(host);
     for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
       host.get(url,async(_req,reply)=>{
         let content=await readFile(new URL('../../'+(url==='/'?'小手机.html':url.slice(1)),import.meta.url),'utf8');

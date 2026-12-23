@@ -39,7 +39,7 @@ export default [
     'book-engine/', 'voice-runtime/', 'mpv/'] },
   { files: ['小手机.html', 'netease-challenge.html'], processor: inlineScripts },
   {
-    files: ['小手机.html/*.js', 'netease-challenge.html/*.js', 'ai/*.js', 'storage/*.js'],
+    files: ['小手机.html/*.js', 'netease-challenge.html/*.js', 'ai/*.js', 'frontend/*.js', 'storage/*.js'],
     languageOptions: {
       sourceType: 'script',
       globals: {
@@ -51,6 +51,10 @@ export default [
     },
     rules: noUndefined,
   },
+  { files: ['小手机.html/*.js'], languageOptions: { globals: {
+    createPhoneCatalog: 'readonly', createPhoneLocalization: 'readonly', createPhoneClock: 'readonly',
+    createWalletHelpers: 'readonly', createPhoneFonts: 'readonly',
+  } } },
   { files: ['storage/*.js'], languageOptions: { globals: globals.commonjs } },
   {
     files: ['*.cjs', '*.mjs', 'scripts/*.mjs', 'tests/*.cjs', 'server/tests/*.mjs'],

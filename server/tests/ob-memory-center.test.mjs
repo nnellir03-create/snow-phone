@@ -1,3 +1,4 @@
+import {phoneAssets} from './phone-assets.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -96,6 +97,7 @@ async function openCenter(t,{organize=true,labels=concepts}={}){
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
     const path=url.pathname;
+    if(phoneAssets.has(path))return route.fulfill({path:fileURLToPath(new URL('../../'+phoneAssets.get(path),import.meta.url))});
     if(path==='/')return route.fulfill({path:file('小手机.html')});
     if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(path))return route.fulfill({path:file(path.slice(1))});
     if(path==='/ai/core-client.js')return route.fulfill({contentType:'application/javascript',body:client+'\nSnowPhoneModelClient.memoryEnabled=true;'});

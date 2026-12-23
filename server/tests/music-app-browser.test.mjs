@@ -1,3 +1,5 @@
+import {phoneAssets} from './phone-assets.mjs';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
@@ -36,6 +38,7 @@ async function openMusic(t,loggedIn=false,seed,bindings){
       bindings.push({role,channel});
       return route.fulfill({json:{binding:'synthetic-'+role,channel}});
     }
+    if(phoneAssets.has(path))return route.fulfill({path:fileURLToPath(new URL('../../'+phoneAssets.get(path),import.meta.url))});
     if(assets.has(path))return route.fulfill({contentType:'text/javascript; charset=utf-8',body:assets.get(path)});
     if(path==='/api/v1/b2/session')return route.fulfill({json:{csrf:'synthetic'}});
     if(!path.startsWith(prefix))return route.fulfill({status:404,json:{}});

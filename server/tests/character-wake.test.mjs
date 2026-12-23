@@ -1,3 +1,4 @@
+import {registerPhoneAssets} from './phone-assets.mjs';
 import {wakeSeal} from '../dist/business/wake-budget.js';
 const fixtureBudget=repo=>({seal:wakeSeal(repo.db),enabled:true,legacyFixture:true,tariff:'mock-v1'});
 import test from 'node:test';
@@ -998,6 +999,7 @@ for(const mode of ['create','move','cancel','decline','no lookup','mismatch','du
    registerBrowserToolBridge(host,access,bridge);
    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+   registerPhoneAssets(host);
    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
@@ -1149,6 +1151,7 @@ for(const mode of ['saved','failed save','wrong content','wrong operation','auto
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
     host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+    registerPhoneAssets(host);
     for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
       host.get(url,async(_req,reply)=>{
         const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
@@ -1324,6 +1327,7 @@ for(const mode of ['invite','direct','comment','share','quote','switch','playlis
    registerBrowserToolBridge(host,access,bridge);
    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+   registerPhoneAssets(host);
    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
@@ -1470,6 +1474,7 @@ for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE s
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
     host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+    registerPhoneAssets(host);
     for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
       host.get(url,async(_req,reply)=>{
         const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
@@ -1565,6 +1570,7 @@ for(const mode of ['match','decline','revoke','refuse','no grant','fallback','fo
    registerBrowserToolBridge(host,access,bridge);
    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+   registerPhoneAssets(host);
    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;

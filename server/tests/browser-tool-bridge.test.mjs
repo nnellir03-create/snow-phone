@@ -1,3 +1,4 @@
+import {registerPhoneAssets} from './phone-assets.mjs';
 import {registerWriteTests} from './local-write-cases.mjs';
 import {CalendarTrialRepository} from '../dist/core/app-tool-executor.js';
 import {calendarRole,trial,range,sample} from './calendar-trial.mjs';
@@ -4777,6 +4778,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPhoneAssets(host);
     for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
       host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
         .type((path.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8').send(readFileSync(new URL('../../'+file,import.meta.url))));
@@ -4965,6 +4967,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPhoneAssets(host);
     for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
       host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
         .type((path.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8').send(readFileSync(new URL('../../'+file,import.meta.url))));
@@ -5061,6 +5064,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPhoneAssets(host);
     for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
       host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
         .type((path.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8').send(readFileSync(new URL('../../'+file,import.meta.url))));
