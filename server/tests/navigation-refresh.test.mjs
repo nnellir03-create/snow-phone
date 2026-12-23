@@ -70,6 +70,7 @@ async function setup(t,payday){
       await route.fulfill({response,body:html});
     });
     await page.goto(origin,{waitUntil:'networkidle'});
+    await page.waitForFunction(()=>typeof globalThis.readSample==='function');
     return page;
   }
   return {repo,open};
@@ -86,6 +87,18 @@ for(const [title,scene,control,value] of samples)test('PRIVATE leave during '+sc
   const {open}=await setup(t);
   const page=await open();
   await page.evaluate(sample=>{globalThis.sample=sample;},{scene,value});
+  // Hold the first forum write until the model has returned after navigation.
+  const release=Promise.withResolvers();
+  let held=false;
+  const forum=scene==='forum-generate';
+  if(forum)await page.route('**/business/page',async route=>{
+    const req=route.request();
+    if(req.method()==='PUT'&&req.postData().includes('forum-welcome')&&!req.postData().includes('晴天样例')){
+      held=true;
+      await release.promise;
+    }
+    await route.fallback();
+  });
   if(title==='朋友圈'){
     await page.locator('#dock [data-go=messages]').tap();
     await page.locator('#dock [data-go=feed]').tap();
@@ -104,10 +117,13 @@ for(const [title,scene,control,value] of samples)test('PRIVATE leave during '+sc
   await page.waitForFunction(()=>Boolean(globalThis.releaseSample));
   await page.evaluate(()=>globalThis.navBack());
   assert.equal(await page.locator(control).count(),0);
-  const stored=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
-  await page.evaluate(()=>globalThis.releaseSample());
+  if(forum)assert.ok(held,'missing initial forum save');
+  const stored=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT'&&
+    (!forum||r.request().postData().includes(token)));
+  try{await page.evaluate(()=>globalThis.releaseSample());}finally{release.resolve();}
   assert.equal((await stored).status(),200);
   await page.waitForFunction(()=>globalThis.savedRefresh());
   await page.reload({waitUntil:'networkidle'});
+  await page.waitForFunction(()=>typeof globalThis.readSample==='function');
   assert.ok(await page.evaluate(token=>globalThis.readSample().includes(token),token),'lost result after leaving');
 });

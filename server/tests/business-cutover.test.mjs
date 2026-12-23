@@ -14,6 +14,11 @@ import {importCandidate,auditCandidate} from '../dist/business/migration-audit.j
 import {openAuthority,publishCandidate} from '../dist/business/authority.js';
 import {backupLibrary} from '../dist/business/library-backup.js';
 
+async function reloadReady(page){
+  await page.reload({waitUntil:'networkidle'});
+  await page.waitForFunction(()=>Boolean(globalThis.testPage?.state));
+}
+
 async function setup(t,{observeShare=false}={}){
   const root=await mkdtemp(join(tmpdir(),'snow-phone-restart-'));
   const base=join(root,'base'),live=join(root,'live');
@@ -61,6 +66,9 @@ async function setup(t,{observeShare=false}={}){
     });
     await page.goto(origin+path);
     await page.waitForLoadState('networkidle');
+    // SQLite bootstrap can still be pending when network activity stops.
+    await page.waitForFunction(share=>Boolean(globalThis.testPage?.state)&&
+      (!share||typeof globalThis.testPage.openMusicShare==='function'),observeShare);
     assert.deepEqual(errors,[]);
     assert.ok(await page.evaluate(()=>!!globalThis.testPage));
     return {page,repo:authority.repo,receipts,errors};
@@ -154,7 +162,7 @@ for(const mode of ['committed','not received','interleaved','rejected','receipt 
   if(['not received','receipt offline','retry denied'].includes(mode))assert.deepEqual(writes[1],writes[0]);
   else if(mode!=='rejected')assert.equal(writes.filter(w=>w.changes.some(c=>c.type==='messages')).length,1);
   assert.deepEqual(errors,[]);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   assert.deepEqual(await read(),{shares:[message],replies:[],markers:0,name:'Later edit'});
 });
 
@@ -309,7 +317,7 @@ test('PRIVATE appearance and a character JPEG survive a reload',async t=>{
     Object.assign(state.settings,{font:11,systemFont:'qingke',accent:'#2255F1',transparency:0});
     return save();
   }),true);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   assert.deepEqual(await page.evaluate(()=>{
     const {roles,settings:s}=globalThis.testPage.state;
     return [roles[0].name,!!roles[0].avatar,s.font,s.systemFont,s.accent,s.transparency];
@@ -339,7 +347,7 @@ test('Role images accept 3 MiB each, reject a byte over and reopen avatar and re
   assert.match(await save(),/已保存角色|saved/i);
   await refs.setInputFiles([file('too-large.png',roleImageLimit+1)]);
   assert.match(await save(),/3 (?:Mi?B|M)/);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   await page.evaluate(()=>globalThis.testPage.go('editRole','a'));
   assert.deepEqual(await page.evaluate(()=>{
     const r=globalThis.testPage.state.roles[0];
@@ -398,7 +406,7 @@ test('New role saves a small camera JPEG after filling a previously missing name
   await page.fill('#roleForm [name=name]','Sample');
   const afterTyping=await page.textContent('#error');
   assert.match(await save(),/已保存角色|saved/i);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles.some(r=>r.name==='Sample'&&!!r.avatar)),true);
   assert.equal(afterTyping,'');
 });
@@ -411,7 +419,7 @@ test('New role accepts supported image bytes from a mislabeled mobile JPG withou
   await avatar.setInputFiles(image);
   await refs.setInputFiles([file('ref.png'),image]);
   assert.match(await save(),/已保存角色|saved/i);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   await page.evaluate(()=>{
     const {state,go}=globalThis.testPage;
     go('editRole',state.roles.find(r=>r.name==='Sample').id);
@@ -457,7 +465,7 @@ for(const status of [400,413])test('Role submission rejected with '+status+' can
   await page.locator('#roleForm .profile-avatar-picker summary').click();
   await page.locator('#roleForm [data-clear-selection]').click();
   assert.match(await save(),/已保存角色|saved/i);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   assert.deepEqual(await page.evaluate(()=>globalThis.testPage.state.roles.map(r=>[r.name,Boolean(r.avatar)])),[['甲',false],['New sample',false]]);
 });
 
@@ -504,7 +512,7 @@ for(const mode of ['create','edit','reject'])test('Role '+mode+' overlaps a mess
   assert.deepEqual(current[0].map(([,name,image])=>[name,image]),expected);
   assert.equal(current[0][0][0],'a');
   assert.deepEqual(current[1],[['during-role','a','Concurrent message']]);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   assert.deepEqual(await snapshot(),current);
 });
 
@@ -532,7 +540,7 @@ test('Role edit started during a permission revocation cannot restore the old gr
   const roles=()=>page.evaluate(()=>globalThis.testPage.state.roles.map(r=>[r.id,r.name,r.permissions?.[10]===true]));
   const expected=[['a','Edited during revocation',false]];
   assert.deepEqual(await roles(),expected);
-  await page.reload({waitUntil:'networkidle'});
+  await reloadReady(page);
   assert.deepEqual(await roles(),expected);
 });
 
@@ -561,7 +569,7 @@ test('PRIVATE font controls start at 13 and allow 10 through 16',async t=>{
     await page.click('[data-font-preset="'+size+'"]');
     assert.equal((await done).status(),200);
     await page.waitForFunction(()=>globalThis.testPage.saving===0);
-    await page.reload({waitUntil:'networkidle'});
+    await reloadReady(page);
     assert.equal(await page.locator('.phone').evaluate(el=>globalThis.getComputedStyle(el).fontSize),size+'px');
     await page.evaluate(()=>globalThis.testPage.go('font'));
   }
@@ -608,7 +616,7 @@ test('PRIVATE system typefaces load locally, retain selection and leave X posts 
   for(const [id,en,zh] of [['qingke','Orbitron','ZCOOL QingKe HuangYou'],['smiley','Roboto Mono','Smiley Sans'],['xihei','Roboto','LXGW Neo XiHei']]){
     await page.click('[data-system-font-choice="'+id+'"]');
     await saved();
-    await page.reload({waitUntil:'networkidle'});
+    await reloadReady(page);
     assert.equal(await key(),id);
     assert.deepEqual(await page.evaluate(async()=>{
       const doc=globalThis.document;

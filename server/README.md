@@ -15,3 +15,9 @@
 | `/api/v1/ai/*` | 已退役的接口，返回 410 |
 
 B1 的低层协议用例保留在测试中。正常启动由 Fastify 核心提供全部正式文字接口。回归运行 `npm run test:all`。部署、数据保护和回滚见 [D2 实施及验证](../docs/MONOLITH_BATCH_D2_STATUS.md)。
+
+## 浏览器回归
+
+在仓库根目录构建服务后，运行 `node --test server/tests/navigation-refresh.test.mjs server/tests/business-cutover.test.mjs`。首次打开和刷新后需等页面的异步存档初始化完成，再访问测试接口。音乐分享用例检查丢失回执后的重试、消息去重和刷新页面后的读回结果。另有独立用例检查浏览器和 Fastify 服务重启后的恢复。
+
+论坛用例在离开页面并返回生成结果前拦住默认帖的写入，只用含新帖样例的 PUT 作为保存凭据，并在刷新后核对内容。论坛等待本次初始化保存，不放宽其他写入的版本和冲突检查。
