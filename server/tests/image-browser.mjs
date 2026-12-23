@@ -22,7 +22,12 @@ globalThis.imageFixtures={
     state.messages.push(message);
     await replyToPrivateMessage(message);
     const replies=state.messages.filter(item=>item.author==='char'&&item.turnId===message.turnId);
-    return replies.map(item=>({text:item.text,media:item.charMedia,photo:Boolean(pic(item.photo)),voice:Boolean(item.generatedVoice)}));
+    return replies.map(item=>{
+      const picture=state.messages.find(row=>row.id&&row.id===item.charMedia?.id);
+      return {text:item.text,media:item.charMedia,photo:Boolean(pic(item.photo)),voice:Boolean(item.generatedVoice),
+        separate:picture&&picture!==item&&picture.author==='char'&&picture.role===item.role&&
+          !picture.text&&!picture.attemptId&&Boolean(pic(picture.photo))};
+    });
   },
   async seedAvatars(){
     const canvas=document.createElement('canvas');
@@ -91,7 +96,11 @@ globalThis.imageFixtures={
     const dialog=document.querySelector('dialog[open] [data-message=image]').closest('dialog');
     dialog.querySelector('[data-message=image]').click();
     if(dialog.querySelector('[data-scene-preview],[data-message=confirmImage]'))throw Error('Unexpected scene review UI');
-    for(let i=0;i<100&&!message.photo;i++)await new Promise(resolve=>setTimeout(resolve,20));
+    const picture=()=>state.messages.find(row=>row.imageSourceId===message.id);
+    for(let i=0;i<100&&!picture()?.photo;i++)await new Promise(resolve=>setTimeout(resolve,20));
+    const manual=picture();
+    if(message.photo||!manual?.id||manual.id===message.id||manual.text||manual.author!==message.author)
+      throw Error('Expected a separate image message');
     state.messages=state.messages.filter(row=>row.text!=='Future message');
     const garden={count:1,charNote:'合成批注'};
     await generateGardenEntry(char,'lemon',garden);
@@ -109,7 +118,7 @@ globalThis.imageFixtures={
     const moment={id:uuid(),text:'合成朋友圈文字',author:char.id,comments:[],createdAt:Date.now()};
     state.posts.push(moment);
     await addMomentImage(moment);
-    return [message.photo,garden.image,inspected.images.get(phoneImageKey(char.id,photo)),shopData().images['fixture-product'],forum?.image,moment.photo]
+    return [manual.photo,garden.image,inspected.images.get(phoneImageKey(char.id,photo)),shopData().images['fixture-product'],forum?.image,moment.photo]
       .map(image=>Boolean(pic(image)));
   },
   enableMoments(){openPage('feed');},
@@ -374,7 +383,8 @@ test('image settings, visual compatibility and all apps use the active image mod
   assert.equal(voiceCalls.at(-1).path,'/v1/text-to-speech/fixture-voice');
   const autoImage=await chat({kind:'image',voice:false,image:true});
   assert.equal(autoImage[1].media.status,'done');
-  assert.equal(autoImage[1].photo,true);
+  assert.equal(autoImage[1].photo,false);
+  assert.equal(autoImage[1].separate,true);
   assert.match(calls.at(-1).body.prompt,/Original green cup/);
   assert.doesNotMatch(calls.at(-1).body.prompt,/multimodal fixture|Second bubble|A red canoe/);
   failImage=true;

@@ -285,6 +285,7 @@ export class ConversationRepository{
         delete previous.agentActivity;
         delete previous.charMedia;
         delete previous.generatedVoice;
+        delete previous.voiceCall;
         delete previous.toysInvite;
         delete previous.listenInvite;
         delete previous.musicShare;

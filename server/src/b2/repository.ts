@@ -63,7 +63,14 @@ const migrateV2=[
 const shape=(row:ConfigRow)=>({id:row.id,label:row.label,base:row.base_url,protocol:row.protocol,model:row.model_id,
   parameters:parametersSchema.parse(JSON.parse(row.parameters_json)),createdAt:row.created_at,updatedAt:row.updated_at,hasKey:true});
 
+import {TokenBill} from '../core/token-bill.ts';
+
 export class ConfigRepository {
+  private accountBill?:TokenBill;
+  get bill(){return this.accountBill;}
+  enableBill(name:(id:string)=>string|undefined){
+    return this.accountBill??=new TokenBill(this.db,name);
+  }
   private readonly db:DatabaseSync;
   readonly voice:VoiceRepository;
   readonly image:ImageRepository;

@@ -199,7 +199,8 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
         return {...summary(),localStatus:200,models:items};
       }
       const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
-      const output=await callModel({url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},model:snapshot.model,key:snapshot.key,stream:body.mode==='sse',
+      const output=await callModel({url,meter:repository.bill?.task('model-test',snapshot,{id:req.id,source:'test'}),
+        protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},model:snapshot.model,key:snapshot.key,stream:body.mode==='sse',
         onUsage(value){actualUsage=value;},
         signal:controller.signal,transport,parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:tokens},
         onHeaders(status){

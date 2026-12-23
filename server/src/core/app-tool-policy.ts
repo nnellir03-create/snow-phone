@@ -1,5 +1,6 @@
 import {writeRole,writeTool,type LocalAction} from './local-write.ts';
 import {noteRole} from './note-scope.ts';
+import {dailyKind,dailyDefinitions} from './daily-tools.ts';
 import {accountPackageTools,packageTool} from './account-package-tools.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -453,6 +454,7 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
 export function validateAppToolResult(name:string,args:Record<string,unknown>,value:unknown){
   const tool=registry.find(item=>item.name===name)??packageTool(name);
   if(!tool||!tool.output.safeParse(value).success)return false;
+  if(dailyKind(name))return (value as {day:string}).day===args.day;
   if(name==='manage_shared_garden')return (value as {task:string}).task===args.task;
   if('defaultLimit' in tool){
     const events=(value as {data:{events:{date:string}[]}}).data.events;
@@ -492,6 +494,14 @@ export class AppToolPolicy {
   private readonly listeners=new Set<()=>void>();
   constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead,private readonly localAction?:LocalAction,private readonly grants?:GrantStore){}
   get privateOwner(){return Boolean(this.grants);}
+  dailyDefinitions(role:string,zone?:string){
+    if(!this.grants?.accountTools||!zone)return [];
+    return dailyDefinitions(this.grants.dailyTargets(role,zone));
+  }
+  dailySaved(role:string,name:string,day:string){
+    const kind=dailyKind(name);
+    return !!kind&&this.grants?.dailySaved(role,kind,day)===true;
+  }
   forumAuthor(id:string){return this.grants?.forumAuthor(id)===true;}
   private parent(scope:Permission){
     // In accounts the character's own schedule must not expose the user's health logs.
@@ -674,8 +684,11 @@ export class AppToolPolicy {
     const candidates=mcp&&this.grants?.accountTools?[...registry,...accountPackageTools]:registry;
     return candidates.filter(tool=>{
       const parent=this.parent(tool.permission);
+      if((binding?.permissions.get(parent)??0)<=now||durable&&!durable.includes(parent))return false;
+      const kind=dailyKind(tool.name);
+      if(kind&&(!binding||!this.grants?.dailyEnabled?.(binding.roleRef,kind)))return false;
       if(!this.privateOwner&&['invite_star_trail','create_signed_note','manage_shared_garden','search_shared_music'].includes(tool.name))return false;
-      return (binding?.permissions.get(parent)??0)>now&&(!durable||durable.includes(parent));
+      return true;
     })
       .map(({name,description,input})=>{
         const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});

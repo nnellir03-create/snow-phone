@@ -1,3 +1,7 @@
+import {routeGateway} from './gateway-route.mjs';
+import {pluginChecks} from './plugin-ui.mjs';
+import {pushFixture,notificationChecks} from './notification-ui.mjs';
+import {settingsHubChecks} from './settings-hub.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,16 +16,18 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
   const root=mkdtempSync(join(tmpdir(),'sp-ui-')),origin='https://phone.example';
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');
   const codes={};
-  const gateway=await accountGateway({root,deliver:async(_,purpose,value)=>{codes[purpose]=value},
+  const fixture=pushFixture();
+  const gateway=await accountGateway({root,pushTransport:fixture.pushTransport,deliver:async(_,purpose,value)=>{codes[purpose]=value},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:r=>r.headers.host==='phone.example'}});
   await gateway.listen({path:socketPath});
 
   const browser=await chromium.launch();
-  t.after(async()=>{await context.unrouteAll({behavior:'wait'});await browser.close();pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true})});
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,locale:'zh-CN'});
+  let disposeRoute;
+  t.after(async()=>{await disposeRoute?.();await browser.close();pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true})});
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-CN'});
   const pool=new Agent({keepAlive:true,maxSockets:3});
   const errors=[];
-  await context.route('**/*',async route=>{
+  disposeRoute=await routeGateway(context,async route=>{
     const requestInfo=route.request(),url=new URL(requestInfo.url());
     if(url.origin!==origin)return route.abort();
     const headers=await requestInfo.allHeaders();
@@ -45,7 +51,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,refreshCharacterDaily,refreshPlannedDesktopNote,chat:id=>go("chat",id),mockDaily:fn=>{requestGlobalText=fn}};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -116,7 +122,10 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     assert.ok(await page.evaluate(image=>globalThis.testPage.state.settings.chatWallpaper===image,chatWallpaper),'saved wallpaper survived');
     await verifyDesktop();
     await page.getByText(/^(设置|Settings)$/).first().click();
-    await page.getByRole('button',{name:/^(退出当前设备|Sign out on this device)$/}).click();
+    await t.test('account drawer, device Keys and the last 30 requests',()=>settingsHubChecks(page,username));
+    const logout=page.locator('.sp-drawer[open] footer').getByRole('button',{name:/^(退出当前账号|Sign out of this account)$/});
+    assert.match(await logout.getAttribute('aria-description'),/仅退出当前设备|on this device only/i);
+    await logout.click();
     await click('忘记密码');
     await field('email','sample@example.org');await click('获取验证码');
     await page.locator('output').getByText(/10 分钟/).waitFor();
@@ -126,6 +135,225 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     await field('username',username);await field('password','x'.repeat(300));await form();
     await page.locator('meta[name=snow-account]').waitFor({state:'attached'});
     await verifyDesktop();
+    // Drive the real account bridge and SQLite writes with a local text stub.
+    const id=await page.evaluate(async()=>{
+      const {state,save,mockDaily,refreshCharacterDaily}=globalThis.testPage;
+      const id=globalThis.crypto.randomUUID(),now=new Date(),previous=new Date(now);
+      if(now.getHours()<20)previous.setDate(previous.getDate()-1);
+      state.roles.push({id,name:'Daily',permissions:{11:true,12:true}});
+      // This account has no server model. A pending desktop note would fetch its empty
+      // settings and invalidate the diary-only device fixture during a timer tick.
+      state.desktopNotes=[{roleId:id,author:'Daily',text:'Synthetic desktop note',createdAt:now.getTime()}];
+      state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Today',createdAt:previous.getTime()});
+      if(!await save())throw Error('seed failed');
+      const owner=globalThis.document.querySelector('meta[name=snow-account]').content;
+      const key='snow.device.v1.'+owner+'.text';
+      globalThis.localStorage.setItem(key,JSON.stringify({active:['mock'],mock:{}}));
+      mockDaily(async scene=>scene==='character-diary'?'Synthetic diary':
+        ['00','05','08','11','14','17','20','23'].map(h=>h+':00 walk').join(String.fromCharCode(10)));
+      await refreshCharacterDaily(now);
+      globalThis.localStorage.removeItem(key);
+      return id;
+    });
+    await page.reload();
+    await page.waitForFunction(()=>!!globalThis.testPage);
+    const daily=await page.evaluate(id=>globalThis.testPage.state.roles.find(r=>r.id===id).chatDaily,id);
+    assert.equal(daily.diaries.length,1);
+    assert.equal(daily.diaries[0].text,'Synthetic diary');
+    assert.match(daily.schedule.text,/23:00 walk/);
+    // A manual backfill is independent of the automatic seven-day window.
+    const [earlier,missing]=await page.evaluate(async id=>{
+      const {state,save,mockDaily,chat}=globalThis.testPage;
+      const owner=globalThis.document.querySelector('meta[name=snow-account]').content;
+      const config={id:globalThis.crypto.randomUUID(),base:'https://model.example.test/v1/',protocol:'openai-compatible',key:'synthetic-only'};
+      globalThis.localStorage.setItem('snow.device.v1.'+owner+'.text',JSON.stringify({active:[config.id],[config.id]:config}));
+      const date=n=>{const d=new Date();d.setDate(d.getDate()-n);return d};
+      const day=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+      const old=date(40);
+      state.messages.unshift({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'A long time ago',createdAt:old.getTime()});
+      if(!await save())throw Error('save old turn');
+      globalThis.dailyCalls=[];
+      mockDaily(async(scene,input)=>{
+        globalThis.dailyCalls.push([scene,input.app.day,...input.history.map(x=>x.text)]);
+        return 'Earlier diary <script>synthetic</script>';
+      });
+      chat(id);
+      return [day(old),day(date(41))];
+    },id);
+    // The desktop timer can run between seeding a synthetic device key and writing the diary.
+    assert.ok(await page.evaluate(async()=>{
+      await globalThis.testPage.refreshPlannedDesktopNote(Date.now());
+      const owner=globalThis.document.querySelector('meta[name=snow-account]').content;
+      const vault=JSON.parse(globalThis.localStorage.getItem('snow.device.v1.'+owner+'.text'));
+      return vault.active?.some(key=>vault[key]?.key==='synthetic-only');
+    }),'the diary fixture must keep its synthetic text model across a desktop tick');
+    const latest=daily.diaries[0].day;
+    const open=page.locator('#chatInsights [data-open-character-diary]');
+    const dialog=page.locator('dialog.character-diary');
+    const selected=dialog.locator('[data-diary-date]');
+    await page.locator('[data-menu=chatInsights]').click();
+    await open.click();
+    assert.equal(await selected.inputValue(),latest);
+    await dialog.locator('[data-diary-missing]').click();
+    assert.equal(await selected.inputValue(),earlier);
+    assert.deepEqual(await page.evaluate(()=>globalThis.dailyCalls),[]);
+    await dialog.locator('[data-diary-next]').click();
+    assert.equal(await selected.inputValue(),latest);
+    await selected.fill(missing);
+    await dialog.getByText(/没有可用于补写的对话|No eligible conversation/).waitFor();
+    assert.equal(await dialog.locator('[data-diary-write]:enabled').count(),0);
+    await selected.fill(earlier);
+    await dialog.locator('[data-diary-write]').click();
+    await dialog.getByText('Earlier diary <script>synthetic</script>').waitFor();
+    assert.equal(await dialog.locator('script,[data-diary-write]').count(),0);
+    await dialog.locator('[data-diary-next]').click();
+    assert.equal(await selected.inputValue(),latest);
+    assert.ok(await dialog.locator('[data-diary-next]').isDisabled());
+    await dialog.locator('[data-diary-previous]').click();
+    assert.equal(await selected.inputValue(),earlier);
+    await dialog.locator('[data-diary-close]').click();
+    await page.locator('[data-menu=chatInsights]').click();
+    assert.equal(await open.getAttribute('data-open-character-diary'),latest);
+    await open.click();
+    assert.equal(await selected.inputValue(),latest);
+    const cdp=await context.newCDPSession(page);
+    async function swipe(dx,dy=0){
+      const box=await dialog.locator('[data-diary-page]').boundingBox();
+      const x=Math.round(box.x+box.width/2-dx/2),y=Math.round(box.y+box.height/2-dy/2);
+      const send=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}]});
+      await send('touchStart',x,y);
+      for(let n=1;n<=5;n++)await send('touchMove',x+n*dx/5,y+n*dy/5);
+      await send('touchEnd');
+    }
+    await swipe(10,60);
+    assert.equal(await selected.inputValue(),latest);
+    await swipe(125);
+    assert.equal(await selected.inputValue(),earlier);
+    await swipe(-125);
+    assert.equal(await selected.inputValue(),latest);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await selected.inputValue(),earlier);
+    assert.deepEqual(await page.evaluate(()=>globalThis.dailyCalls),[['character-diary',earlier,'A long time ago']]);
+    await dialog.locator('[data-diary-close]').click();
+    await page.reload();
+    await page.waitForFunction(()=>!!globalThis.testPage);
+    await page.evaluate(id=>globalThis.testPage.chat(id),id);
+    const notices=page.locator('#thread [data-open-character-diary]');
+    assert.deepEqual(await notices.evaluateAll(nodes=>nodes.map(n=>n.dataset.openCharacterDiary)),[earlier,latest]);
+    await notices.first().click();
+    assert.equal(await selected.inputValue(),earlier);
+    assert.match(await dialog.innerText(),/Earlier diary/);
+    await dialog.locator('[data-diary-close]').click();
+    // Stale tabs must not claim for an ungranted or missing role.
+    assert.equal(await page.evaluate(async()=>{
+      const now=new Date();now.setHours(0,0,0,0);
+      const day=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+      const response=await globalThis.fetch('/api/accounts/claim',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({role:'missing',kind:'schedule',time:now.getTime(),day})});
+      return (await response.json()).claimed;
+    }),false);
+    await t.test('full archive, character history, cross-account replacement and reset',async transferTests=>{
+      const openData=async()=>{
+        await page.getByText(/^(设置|Settings)$/).first().click();
+        await page.locator('[data-settings-menu]').click();
+        await page.locator('[data-hub-page=data]').click();
+        await page.locator('[data-transfer=export]').waitFor();
+      };
+      const confirm=async owner=>{
+        const dialog=page.locator('.sp-dialog[open]');
+        await dialog.getByText(owner,{exact:true}).waitFor();
+        await Promise.all([page.waitForEvent('domcontentloaded'),dialog.locator('[data-confirm-transfer]').click()]);
+        await page.waitForFunction(()=>!!globalThis.testPage);
+      };
+      await page.reload();
+      await page.waitForFunction(()=>!!globalThis.testPage);
+      const source=await page.locator('meta[name=snow-account]').getAttribute('content');
+      const peer=await page.evaluate(async()=>{
+        const {state,save}=globalThis.testPage;
+        const id=globalThis.crypto.randomUUID();
+        state.roles.push({id,name:'Peer',permissions:{}});
+        state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Peer history',createdAt:Date.now()});
+        if(!await save())throw Error('peer save failed');
+        return id;
+      });
+      await transferTests.test('plugin preview, per-character access, ZIP and Operit import',()=>pluginChecks(page,id,peer));
+      await transferTests.test('device notification preferences, subscription and navigation',()=>notificationChecks(page,id,fixture));
+      await openData();
+      await page.emulateMedia({colorScheme:'dark'});
+      await page.setViewportSize({width:320,height:568});
+      assert.equal(await page.locator('[data-clear-role]').evaluate(node=>{
+        const style=globalThis.getComputedStyle(node);
+        return style.backgroundColor===globalThis.getComputedStyle(node.parentElement).backgroundColor&&
+          node.ownerDocument.body.scrollWidth<=320;
+      }),true);
+      await page.emulateMedia({colorScheme:'light'});
+      await page.setViewportSize({width:390,height:844});
+      const download=page.waitForEvent('download');
+      await page.locator('[data-transfer=export]').click();
+      const archive=await download;
+      assert.match(archive.suggestedFilename(),/\.snow$/);
+      const path=await archive.path();
+      assert.ok(path);
+      assert.equal(await page.evaluate(async()=>{
+        const response=await globalThis.fetch('/api/accounts/data/transfer',{method:'POST',
+          headers:{'Content-Type':'application/octet-stream','X-SP-Account':globalThis.document.querySelector('meta[name=snow-account]').content},
+          body:new globalThis.Blob([])});
+        return response.status;
+      }),403);
+      assert.deepEqual(errors.pop(),['/api/accounts/data/transfer',403]);
+      await page.locator('[data-clear-role]').selectOption(id);
+      await page.locator('[data-transfer=clear]').click();
+      await page.locator('.sp-dialog form [data-hub-close]').click();
+      await page.locator('[data-transfer=clear]').click();
+      await confirm(username);
+      const history=()=>page.evaluate(([id,peer])=>{
+        const {roles,messages}=globalThis.testPage.state;
+        return [roles.find(r=>r.id===id)?.name,roles.find(r=>r.id===id)?.chatDaily?.diaries?.length??0,
+          messages.some(m=>m.role===id),messages.some(m=>m.role===peer&&m.text==='Peer history')];
+      },[id,peer]);
+      assert.deepEqual(await history(),['Daily',0,false,true]);
+      await page.getByText(/^(设置|Settings)$/).first().click();
+      await page.locator('[data-settings-menu]').click();
+      await page.locator('[data-account-exit]').click();
+      await click('注册账号');
+      await field('username','recipient');await field('email','recipient@example.org');await click('获取验证码');
+      await page.locator('output').getByText(/10 分钟/).waitFor();
+      await field('code',codes.register);await field('password',password);await form();
+      await page.getByText('操作成功，请登录。').waitFor();
+      await field('username','recipient');await field('password',password);await form();
+      await page.waitForFunction(()=>!!globalThis.testPage);
+      const target=await page.locator('meta[name=snow-account]').getAttribute('content');
+      assert.notEqual(target,source);
+      await page.evaluate(async()=>{
+        const {state,save}=globalThis.testPage;
+        state.roles.push({id:globalThis.crypto.randomUUID(),name:'Old target',permissions:{}});
+        if(!await save())throw Error('target save failed');
+      });
+      await openData();
+      await page.locator('[data-archive-file]').setInputFiles({name:'broken.snow',mimeType:'application/octet-stream',buffer:Buffer.from('broken')});
+      const rejected=page.waitForResponse(r=>r.url().endsWith('/api/accounts/data/transfer'));
+      await page.locator('[data-confirm-transfer]').click();
+      assert.equal((await rejected).status(),400);
+      await page.locator('[data-transfer=import]:enabled').waitFor();
+      assert.deepEqual(errors.pop(),['/api/accounts/data/transfer',400]);
+      await page.reload();
+      await page.waitForFunction(()=>!!globalThis.testPage);
+      assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles[0].name),'Old target');
+      await openData();
+      await page.locator('[data-archive-file]').setInputFiles(path);
+      await confirm('recipient');
+      assert.equal(await page.locator('meta[name=snow-account]').getAttribute('content'),target);
+      assert.deepEqual(await history(),['Daily',2,true,true]);
+      assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles.length),2);
+      await verifyDesktop();
+      await openData();
+      await page.locator('[data-transfer=reset]').click();
+      await confirm('recipient');
+      assert.equal(await page.locator('meta[name=snow-account]').getAttribute('content'),target);
+      assert.equal(await page.evaluate(()=>globalThis.snowAccount.name()),'recipient');
+      assert.deepEqual(await page.evaluate(()=>[globalThis.testPage.state.roles.length,globalThis.testPage.state.messages.length]),[0,0]);
+      await archive.delete();
+    });
     assert.deepEqual(errors,[]);
   }catch(e){console.error(errors.slice(0,8), (await page.locator('body').innerText()).slice(0,200));throw e}
 });

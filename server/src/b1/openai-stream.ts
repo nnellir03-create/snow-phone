@@ -17,7 +17,7 @@ export function usage(data: unknown): Usage | undefined {
   if ([input, output, total].some(value => value !== undefined)) return {input, output, total};
 }
 
-export async function* parseOpenAIStream(response: Response, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+export async function* parseOpenAIStream(response: Response, signal: AbortSignal, observe?:(raw:unknown)=>void): AsyncGenerator<StreamEvent> {
   if (!response.body) return fail(502, 'invalid_provider_stream');
   const guard=authorizedBodies.get(response);
   const reader = response.body.getReader();
@@ -58,6 +58,7 @@ export async function* parseOpenAIStream(response: Response, signal: AbortSignal
         }
         const event = JSON.parse(payload);
         if (!event || typeof event !== 'object' || event.error) return fail(502, 'invalid_provider_stream');
+        if(observe&&event.usage){guard?.check();observe(event.usage);}
         if (event.choices?.[0]?.finish_reason === 'length') return fail(502, 'provider_output_truncated');
         const choice = event.choices?.[0];
         if (choice?.delta?.tool_calls !== undefined) {guard?.check();yield {toolFragments: choice.delta.tool_calls};}

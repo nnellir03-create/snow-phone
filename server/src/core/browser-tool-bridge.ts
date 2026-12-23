@@ -16,6 +16,7 @@ import {abortable} from '../upstream.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import {AppToolGuard,type SyntheticToolSecurity} from './app-tool-guard.ts';
 import {auditTrail} from './app-tool-audit.ts';
+import {dailyKind} from './daily-tools.ts';
 import {classify,consistentResult,forumReadSummary,type ForumRead,type PhonePilot,appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
 
 type Owner = ReturnType<LocalAccess['authorizedSession']>;
@@ -31,7 +32,7 @@ const receipt=z.strictObject({
 });
 type Receipt = z.infer<typeof receipt>;
 type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
-type Stamp = {mcp?:boolean;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
@@ -120,7 +121,10 @@ export class BrowserToolBridge {
     const connection=this.lookup(owner,id);
     if(connection.active)return fail(409,'tool_connection_in_use');
     const audit=auditTrail(this.security?.audit,stamp.accounting?.trace);
-    const available=this.policy.definitions(owner,connection.ref,stamp.mcp).filter(t=>t.name!=='read_notes'||stamp.notes||this.policy.privateOwner);
+    const candidates=this.policy.definitions(owner,connection.ref,stamp.mcp).filter(t=>t.name!=='read_notes'||stamp.notes||this.policy.privateOwner);
+    const daily=()=>this.policy.dailyDefinitions(connection.ref.roleRef,stamp.dailyZone);
+    const choices=candidates.some(tool=>dailyKind(tool.name))?daily():[];
+    const available=candidates.filter(tool=>!dailyKind(tool.name)||choices.some(choice=>choice.name===tool.name));
     if(!available.length){
       audit('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
@@ -144,7 +148,7 @@ export class BrowserToolBridge {
       if(!pinned||booking.plan.version()!==pinned)return fail(409,'tool_state_conflict');
     };
     const readCalendar=booking?this.policy.contractDefinition(owner,connection.ref,'get_calendar_events'):undefined;
-    const enabledDefinitions=projected?(readCalendar?[readCalendar,projected]:[projected]):this.synthetic?definitions:available.map(tool=>({...tool,validateArguments:(value:unknown)=>{
+    const enabledDefinitions=projected?(readCalendar?[readCalendar,projected]:[projected]):this.synthetic?definitions:available.map(tool=>choices.find(choice=>choice.name===tool.name)??({...tool,validateArguments:(value:unknown)=>{
       const valid=this.policy.validateArguments(tool.name,value);
       if(!valid)audit('rejected',undefined,'invalid_tool_arguments');
       return valid;
@@ -201,6 +205,8 @@ export class BrowserToolBridge {
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
+        if(dailyKind(call.name)&&!daily().some(choice=>choice.name===call.name&&choice.validateArguments(call.arguments)))
+          return fail(403,'app_tool_permission_denied');
         if(projected&&(!(calendarQuery?readCalendar!:projected).validateArguments(call.arguments)||reader&&!reader.allows(call.arguments)))return fail(403,'app_tool_permission_denied');
         if(this.guard){
           const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
@@ -443,6 +449,9 @@ export class BrowserToolBridge {
     }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(dailyKind(operation.toolName)&&result.status==='success'&&result.value.status==='saved'&&
+      !this.policy.dailySaved(connection.ref.roleRef,operation.toolName,String(operation.args.day)))
+      return fail(409,'tool_result_invalid');
     if(this.savedNote&&this.privateOwner&&operation.toolName==='append_shared_note'&&result.status==='success'&&
       (typeof result.value.noteId!=='string'||!this.savedNote(result.value.noteId,body.operationId,connection.ref.roleRef,result.value.updatedAt,true)))
       return fail(409,'tool_result_invalid');

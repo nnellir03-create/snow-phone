@@ -1,10 +1,14 @@
+import {pluginAgent,type PluginSource} from './plugin-agent.ts';
+import {pluginPromptsV1} from '../prompts.ts';
 import {amberRequest,amberGuidance,commitAmber,type AmberModel} from './amber-model.ts';
 import type {SenseAccess} from './sense.ts';
 import {contextTools} from './sense-tool.ts';
 import {timeReader} from './time-tool.ts';
-import {privateSenseV1} from '../prompts.ts';
+import {asksForCapabilities} from './tool-selection.ts';
+import {capabilityListV1,privateSenseV1} from '../prompts.ts';
 import {authorizedBodies} from '../upstream.ts';
 import {GenerationRun} from './app-tool-usage.ts';
+import {billRole,billSource,type BillTask} from './token-bill.ts';
 import {playback,writeTool} from './local-write.ts';
 import {AgentTask,recallName,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
@@ -24,6 +28,8 @@ import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
 import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
+import {dailyKind} from './daily-tools.ts';
+import {waitForDaily} from './account-jobs.ts';
 import {packageTool,reservations} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 import {voiceInvitation,pendingCall,chatSelections} from './app-mcp.ts';
@@ -74,7 +80,9 @@ const giftContext=z.strictObject({
   tools:z.array(z.enum(['place_takeout_order','place_shopping_order','give_user_simulated_money'])).min(1).max(3),
   prices:z.record(z.string().regex(/^[a-z-]{1,32}$/),z.number().int().positive().safe()).refine(o=>Object.keys(o).length<=20)
 });
-const personal=z.strictObject({coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
+const personal=z.strictObject({dailyZone:z.string().min(1).max(80).refine(zone=>{
+  try{new Intl.DateTimeFormat('en',{timeZone:zone});return true;}catch{return false;}
+}).optional(),coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
 const eventSlot={date:z.iso.date(),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/)};
 const eventTarget=z.strictObject({title:z.string().trim().min(1).max(80),...eventSlot});
 const calendarDraft=z.union([eventTarget,
@@ -192,7 +200,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   transport:Transport|undefined,headers:Record<string,string>,timeouts={first:30000,idle:20000,total:45000},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
-  timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean){
+  timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource){
   // Cache only package names, never tool definitions, grants or content.
   const packagesByChat=new Map<string,Set<string>>();
   const attempts=new Map<string,number>();
@@ -376,6 +384,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const clock=timeAllowed&&timeBlock&&body.context.time?timeReader(body.context.time,()=>timeAllowed(req)):undefined;
     const contextReads=contextTools(perception,contextEligible?clock:undefined);
+    // The billing header is at most a role hint. A persisted, live user
+    // message and any stronger role bindings must agree before discovery.
+    const boundRole=()=>musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):
+      memoryRole??perception?.role??(matchingAmberRole()?amberRef?.role:undefined);
+    const pluginRole=plugins&&mcp&&!draftOnly?boundRole()??billRole(req):undefined;
+    const pluginTurn=pluginRole&&plugins?pluginAgent(plugins,pluginRole,()=>
+      accountActive?.(req)===true&&repository.snapshot().revision===snapshot.revision&&
+      (!body.toolConnectionId||boundRole()===pluginRole)&&(!memoryRole||memoryRole===pluginRole)&&
+      (!perception||perception.role===pluginRole)&&(!amberRef||amberRef.role===pluginRole)&&
+      plugins.matches(pluginRole,body.turnId,body.input.current.text),false,
+      [body.input.current.text,...body.input.history.slice(-4).filter(m=>m.role==='user').map(m=>m.text)]):undefined;
     let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
     const verifyTurn=()=>{
@@ -394,6 +413,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       evidenceCheck?.();
       memoryTools?.verify();
       contextReads.verify();
+      pluginTurn?.verify();
       if(perception&&body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==perception.role))
         return fail(403,'sense_access_revoked');
       if(pilotTask&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
@@ -403,7 +423,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const provider=foreground&&chat?chat:transport;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
-      const response=await provider(url,bar?{...request,beforeSend:()=>{
+      const response=await provider(url,bar||pluginTurn?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
         try{verifyTurn();return !request.beforeSend||request.beforeSend();}catch{return false;}
       }}:request);
@@ -446,19 +466,21 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const compatibleAIS=name==='private-chat'&&!body.toolConnectionId&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
     const canOfferAmber=!barText&&!!bar?.canInvite&&!bar.event&&!selectedRead&&!declinesTrail(body.input.current.text);
     const selections=mcp&&!draftOnly?chatSelections(body.input.app?.reactions,body.input.app?.avatarChange==='enabled',canOfferAmber):[];
-    const serverTools=mediaOnlyTurn||!!(memoryTools||contextReads.names.length||callAvailable||selections.length)&&!body.toolConnectionId;
+    const serverTools=mediaOnlyTurn||!!(pluginTurn||memoryTools||contextReads.names.length||callAvailable||selections.length)&&!body.toolConnectionId;
     const reserved=new Set<string>();
     let invitedAmber=false,chosenReaction:string|undefined,chosenAvatar:string|undefined;
     const locks=(tool:string,action?:unknown)=>[...reservations(tool,action),...(spendsFunds(tool)?['gift']:[])];
     const amberData=bar?'Amber context\n'+JSON.stringify(bar.context):'';
     const eventLabel=amberEvent&&!barText?'Amber event record\n':'';
-    const plainAIS=compatibleAIS&&(!bar||barText)&&!memoryTools&&!contextReads.names.length;
+    const plainAIS=compatibleAIS&&(!bar||barText)&&!pluginTurn&&!memoryTools&&!contextReads.names.length;
     if(name==='private-chat'&&body.input.app?.media&&!pilotTask){
       if(!mediaKinds.size)delete body.input.app.media;
       else body.input.app.media=[...mediaKinds].join(',');
     }
     let chosenMedia:z.infer<typeof mediaAction>|undefined;
-    const extraRules=(mcp?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?privateSenseV1:'')+(memoryTools?privateMemoryV1.guidance+' ':'')+
+    const describeCapabilities=name==='private-chat'&&!pilotTask&&!selectedRead&&!strict&&!barOnly&&
+      asksForCapabilities(body.input.current.text)?capabilityListV1:undefined;
+    const extraRules=describeCapabilities?'':(pluginTurn?pluginPromptsV1.guidance:'')+(mcp?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?privateSenseV1:'')+(memoryTools?privateMemoryV1.guidance+' ':'')+
       (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
       (mcp?'':musicChoicesV1(listening??[]))+
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
@@ -486,6 +508,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       return value;
     };
     let built=build(body.input);
+    // A daily prompt without any complete conversation turn would be ungrounded.
+    if(accountActive&&(name==='character-diary'||name==='character-schedule')&&!built.tokens.history)
+      return fail(422,'context_budget_exceeded');
     const avatar=body.input.userAvatar;
     if(avatar){
       const bytes=Buffer.from(avatar,'base64');
@@ -535,22 +560,24 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // Per-request progress only. Never include note content or a reason derived from history.
     let noteTool:'filtered'|'offered'|'selected'|'receipt'|undefined;
     let offeredActions:string[]|undefined;
-    const diagnostics=()=>({...detail,blockedTool,noteTool,...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
+    let toolRounds:{tools:string[];status?:number}[]|undefined;
+    const diagnostics=()=>({...detail,blockedTool,noteTool,...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls});
+    let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
     try{
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        mcp,booking:booking&&task?{task,plan:booking,check:()=>{
+        mcp,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
           if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
         }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       if(serverTools){
-        release=await agents.acquire(memoryRole??perception?.role??'media:'+owner,controller.signal);
+        release=await agents.acquire(memoryRole??perception?.role??pluginTurn?.role??'media:'+owner,controller.signal);
         validateMemory();
       }
       if(toolTurn&&musicOwner&&body.toolConnectionId){
@@ -614,7 +641,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       validateMemory();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
-      const request={url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
+      if(repository.bill){
+        const bound=musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
+        meter=repository.bill.task(name,snapshot,{id:req.id,source:billSource(req,name),sections:built.tokens,
+          role:bound??memoryRole??perception?.role??author??billRole(req)});
+      }
+      const request={meter,url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
         model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
@@ -725,26 +757,26 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           name:recallName,description:'Recall relevant memories of this character for the current message. No arguments are needed.',
           inputSchema:{type:'object',properties:{},additionalProperties:false},
           validateArguments:value=>z.strictObject({}).safeParse(value).success
-        }]:[...reads,...formats,...selections,...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions];
+        }]:[...reads,...formats,...selections,...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]];
         if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>d.name);
         if(scopedReads.some(t=>t.name==='create_signed_note'))
           noteTool=definitions.some(t=>t.name==='create_signed_note')?'offered':'filtered';
         if(system&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
         if(system&&!definitions.length)system.content+=' '+noToolsV1;
-        if(system&&definitions.length){
+        if(system&&definitions.length&&!describeCapabilities){
           const guidance=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction(definitions.some(t=>t.name==='create_signed_note'),library&&definitions.some(t=>t.name==='leave_reading_bubble'),
             privateOwner&&definitions.some(t=>t.name==='publish_character_moment'||t.name==='use_x_forum'),!!memoryTools));
           const summary=task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
           system.content+=guidance+summary;
         }
-        const chatRole=musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):memoryRole??perception?.role??(matchingAmberRole()?amberRef?.role:undefined);
+        const chatRole=boundRole()??pluginTurn?.role;
         const packageKey=mcp&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
         const activePackages=mcp?new Set<string>(packageKey?packagesByChat.get(packageKey):undefined):undefined;
         const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
         const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
-        output=await run({...request,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        output=await run({...request,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           if(mcp){
@@ -768,6 +800,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             // Stop SDK tool-error continuation before it masks the resource denial.
             if(localAction==='care')controller.abort(error);
             throw error;
+          }
+          if(pluginTurn&&calls.some(c=>pluginTurn.has(c.name))){
+            validateMemory();
+            toolTurn?.beforeRound();
+            return pluginTurn.run(calls,toolTurn?.signal??controller.signal,budget!);
           }
           if(recall&&reference){
             const [call]=calls;
@@ -827,7 +864,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(choices.length>1||choices.length&&chosenMedia)throw new DirectFailure('duplicate_media_choice',400);
           const actions=calls.filter(call=>!choices.includes(call)&&!memoryCalls.includes(call)&&!observations.includes(call));
           if(!toolTurn&&actions.length)return fail(403,'app_tool_permission_denied');
-          const results=[...memoryResults,...(actions.length?await toolTurn!.resolve(actions):[])];
+          const resolve=()=>toolTurn!.resolve(actions);
+          const appResults=!actions.length?[]:actions.some(call=>dailyKind(call.name))?
+            await waitForDaily(req.raw,controller.signal,resolve):await resolve();
+          const results=[...memoryResults,...appResults];
           if(signing)noteTool='receipt';
           if(choices.length){
             const picture=choices[0]!.name===imageSelection.name;
@@ -839,14 +879,19 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           return results;
         },metrics=>{
           accounting?.rounds(metrics.rounds);
+          if(name==='private-chat'&&metrics.rounds.some(r=>r.tools)){
+            toolRounds=metrics.rounds.map(r=>({tools:r.tools??[],status:r.status}));
+            upstreamStatus=toolRounds.at(-1)?.status;
+          }
           calls=metrics.calls;
           actualUsage=metrics.actualUsage;
         },features,()=>{
           validateMemory();
           if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
+          if(pluginTurn?.done())return [];
           const unlocked=(name:string)=>!mcp||!locks(name).some(lock=>reserved.has(lock));
-          return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...memoryTools?.available()??[],...contextReads.names,
+          return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...memoryTools?.available()??[],...contextReads.names,...pluginTurn?.definitions.map(t=>t.name)??[],
             ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
         },activePackages,(calls,results)=>{
           budget!.batch(calls);
@@ -893,7 +938,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             parsed=replySchema.parse({reply:answer.reply,reaction:answer.reaction,insights:answer.insights});
           }else{
             const visible=parsePrivateReply(output,compatibleAIS);
-            parsed=blockedTool||draftOnly?replySchema.parse({reply:visible.reply}):visible;
+            parsed=blockedTool||draftOnly||describeCapabilities?replySchema.parse({reply:visible.reply}):visible;
           }
         }
         catch{return fail(502,'invalid_structured_output');}
@@ -924,13 +969,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const insights=insightPatch.safeParse(parsed.insights);
         const avatar=avatarAction.safeParse(parsed.avatarAction);
         const allowed=body.input.app?.media?.split(',')??[];
+        const reaction=parsed.reaction.trim().replaceAll('\uFE0F','');
+        const approvedReaction=body.input.app?.reactions?.split(/\s+/)
+          .find(emoji=>emoji.replaceAll('\uFE0F','')===reaction)??'';
         const approvedAvatar=body.input.app?.avatarChange==='enabled'&&avatar.success?avatar.data:undefined;
         if(bar&&(bar.event||parsed.amberAction==='invite'&&canOfferAmber&&!parsed.gameInvite&&!parsed.toysInvite&&!song)){
           commitBar=()=>commitAmber(bar,parsed.amberAction,canOfferAmber,barSession?bubbles:undefined);
         }
         result={...result,avatarSession:approvedAvatar?sessionBinding(owner):undefined,
           ...(built.musicIncluded&&{musicJudgmentCalls:calls>0?1:0}),
-          reply:{bubbles,reaction:parsed.reaction,
+          reply:{bubbles,reaction:approvedReaction,
             ...(inviteCall&&!blockedTool&&!commitBar&&!parsed.toysInvite&&!parsed.gameInvite?{voiceCall:true}:{}),
             ...(game&&{gameInvite:trailInvitation.safeParse(parsed.gameInvite).data}),
             ...(mayOfferToys&&parsed.toysInvite===true&&!song&&toyOffer()&&{toysInvite:true}),
@@ -955,9 +1003,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const card=commitBar();
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
+      if(name==='private-chat'||name==='character-diary'||name==='character-schedule')meter?.result('pending');
       if(!body.stream)return result;
       reply.raw.end(frame('done',result));succeeded=true;return;
     }catch(error){
+      meter?.result(controller.signal.aborted?'discarded':'invalid');
       // Only a still-authorized conversation may see a locally verified outcome.
       if(booking&&task&&toolTurn&&reply.raw.headersSent&&!reply.raw.destroyed&&!toolTurn.signal.aborted&&
         task.summary.effect!=='none'){
@@ -971,7 +1021,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
-      const result={...diagnostics(),code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
+      const result={...diagnostics(),...(failure instanceof DirectFailure?failure.upstream:undefined),
+        code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
       return;

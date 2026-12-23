@@ -602,3 +602,27 @@ test('private chat evaluates all three prior insights every turn and keeps indep
   assert.equal(seen.length,4);
   for(const r of seen)assert.match(r.messages[0].content,/every turn.*independently.*null/i);
 });
+
+test('private chat enforces reaction permission and the offered emoji list',async t=>{
+  const requests=[];
+  let reaction='❤️';
+  const invoke=await harness(t,async(_url,request)=>{
+    requests.push(JSON.parse(request.body));
+    return json(JSON.stringify({reply:'Hello',reaction}));
+  });
+  const ask=async reactions=>{
+    const payload=input('Hi');
+    if(reactions)payload.input.app={reactions};
+    const result=(await invoke(payload)).json().reply;
+    assert.deepEqual(result.bubbles,['Hello']);
+    return result.reaction;
+  };
+  assert.equal(await ask(),'');
+  assert.match(requests[0].messages[0].content,/Set reaction to an empty string/);
+  assert.equal(await ask('🎉 👍'),'');
+  assert.equal(await ask('❤️ 🎉'),'❤️');
+  reaction='❤';
+  assert.equal(await ask('❤️ 🎉'),'❤️');
+  reaction='🎉 🎉';
+  assert.equal(await ask('❤️ 🎉'),'');
+});

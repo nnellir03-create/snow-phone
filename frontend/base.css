@@ -162,12 +162,6 @@ textarea{resize:vertical}
 .bubble{max-width:82%;padding:10px 14px;border-radius:20px 20px 20px 6px;background:var(--neutral-bubble);color:var(--ink);overflow-wrap:anywhere;box-shadow:0 2px 10px rgba(15,23,42,0.05)}
 .mine{justify-self:end;background:var(--action-fill);color:#fff;border-radius:20px 20px 6px 20px;box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 22%,transparent)}
 .photo{max-width:100%;max-height:220px;border-radius:16px}
-.chat-screen [data-open-chat-image]{display:block;max-width:100%;padding:0;margin:0 0 5px;background:transparent;border-radius:16px;line-height:0;cursor:zoom-in}
-body>dialog.chat-image-preview{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;padding:0;border:0;margin:auto;background:#101114;color:white;overflow:hidden}
-.chat-image-preview[open]{display:grid;place-items:center}
-.chat-image-preview::backdrop{background:#101114}
-.chat-image-preview img{display:block;max-width:100vw;max-height:100vh;max-height:100dvh;object-fit:contain}
-.chat-image-preview button{position:absolute;top:calc(env(safe-area-inset-top,0px) + 12px);right:calc(env(safe-area-inset-right,0px) + 12px);width:44px;height:44px;border:1px solid #ffffff45;border-radius:50%;background:#0009;color:white;font-size:28px;line-height:1}
 .error{color:#DC2626;font-size:13px}
 .check{display:flex;gap:10px;margin:0;padding:12px 16px;align-items:center;justify-content:space-between;min-height:46px}
 .check input[type=checkbox]{appearance:none;flex:none;order:1;width:46px;height:28px;border:0;border-radius:99px;background:#D4D4D8;position:relative;margin:0;cursor:pointer;transition:background .18s}

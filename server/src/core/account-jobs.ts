@@ -1,3 +1,4 @@
+import {pluginAgent,type PluginSource} from './plugin-agent.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
@@ -12,11 +13,29 @@ import type {ConfigRepository} from '../b2/repository.ts';
 import {wakePromptV1,amberWakeV1,amberPrivateV1} from '../prompts.ts';
 import type {AmberModel} from './amber-model.ts';
 
+type ChatSlot={release:()=>void;resume:(signal:AbortSignal)=>Promise<()=>void>};
+const chatSlots=new WeakMap<import('node:http').IncomingMessage,ChatSlot>();
+
+// A daily tool uses a second, independently queued language request. Do not
+// hold the parent slot while waiting for its browser receipt.
+export async function waitForDaily<T>(request:import('node:http').IncomingMessage,signal:AbortSignal,work:()=>Promise<T>){
+  const slot=chatSlots.get(request);
+  if(!slot)return work();
+  slot.release();
+  try{return await work();}
+  finally{
+    if(!signal.aborted&&chatSlots.get(request)===slot){
+      const release=await slot.resume(signal);
+      if(chatSlots.get(request)===slot)slot.release=release;
+      else release();
+    }
+  }
+}
 export class ModelQueue {
   private busy=0;
   private pending:{priority:boolean;start:()=>void}[]=[];
   constructor(private slots=4){}
-  async acquire(priority:boolean,signal:AbortSignal){
+  async acquire(priority:boolean,signal:AbortSignal,chat?:import('node:http').IncomingMessage):Promise<()=>void>{
     signal.throwIfAborted();
     if(this.busy>=this.slots){
       await new Promise<void>((resolve,reject)=>{
@@ -27,12 +46,20 @@ export class ModelQueue {
       });
     }else this.busy++;
     let done=false;
-    return ()=>{
+    const release=()=>{
       if(done)return;
       done=true;
       const index=this.pending.findIndex(j=>j.priority);
       const next=this.pending.splice(Math.max(0,index),1)[0];
       if(next)next.start();else this.busy--;
+    };
+    if(!chat)return release;
+    const slot:ChatSlot={release,resume:turn=>this.acquire(true,AbortSignal.any([signal,turn]))};
+    chatSlots.set(chat,slot);
+    return ()=>{
+      if(chatSlots.get(chat)!==slot)return;
+      chatSlots.delete(chat);
+      slot.release();
     };
   }
 }
@@ -44,7 +71,7 @@ const invitation=decision.extend({amberAction:z.literal('invite').optional()});
 const skipped=z.strictObject({decision:z.literal('skip')});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
 export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
-  claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string){
+  claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
   const {role,zone,mcp,voiceCall,proactiveActions}=ask.parse(input);
   const now=Date.now();
   const before=repo.contactCandidate(role);
@@ -71,6 +98,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   }
   const offerBar=bar?.canInvite&&!(context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesTrail(m.text));
   const snap=models.snapshot();
+  const meter=models.bill?.task('account-wake',snap,{id,role,source:'idle'});
   const reserved=claim(key,scheduled,interval);
   if(!reserved)return {};
   const p=snap.parameters;
@@ -87,8 +115,10 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   try{
     if(!current())return {};
     apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?{owner,history:context.history??[]}:undefined):undefined;
+    const pluginTurn=mcp?pluginAgent(plugins,role,current,true,
+      (context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
     const clock=timeAware?outreachTime(now,zone,current):undefined;
-    output=await callOutreach({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+    output=await callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
       protocol:snap.protocol,stream:false,signal:AbortSignal.any([AbortSignal.timeout(35000),...(signal?[signal]:[])]),strictSingle:true,
       messages:[{role:'system',content:offerBar&&!mcp?amberWakeV1:bar?wakePromptV1+amberPrivateV1.shared:wakePromptV1},{role:'user',content:request}],
       nativeParameters:{top_k:p.topK,stop:p.stop},
@@ -96,25 +126,29 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
       onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>{
         try{
           apps?.verify();
+          pluginTurn?.verify();
           if(!current()||req.beforeSend&&!req.beforeSend())return false;
         }catch{return false;}
         // The foreground transport calls this immediately before sending bytes.
         dispatched=true;
         return true;
-      }})},read?.(role),clock,mcp?{voice,apps,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined);
+      }})},read?.(role),clock,mcp?{voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined);
     dispatched=true;
   }finally{
     if(!dispatched&&typeof reserved!=='boolean')reserved.release();
   }
-  if(!current())return {};
-  const parsed=JSON.parse(output);
+  if(!current()){meter?.result('discarded');return {};}
+  let parsed;
+  try{parsed=JSON.parse(output);}catch(error){meter?.result('invalid');throw error;}
   if(skipped.safeParse(parsed).success){
+    meter?.result('skipped');
     if(typeof reserved!=='boolean')reserved.skip();
     return {};
   }
   const result=(offerBar&&!mcp?invitation:decision).safeParse(parsed);
-  if(!result.success)return {};
+  if(!result.success){meter?.result('invalid');return {};}
   const amberCard=bar&&offerBar&&!invited&&(invitedToBar||!mcp&&'amberAction' in result.data&&result.data.amberAction==='invite')?bar.invite():undefined;
   const message={id,role,author:'char',kind:'proactive',text:result.data.text,createdAt:Date.now(),...(amberCard?{amberCard}:{})};
+  meter?.result('pending');
   return {message,...apps?.delivery?.(id),...(invited&&!amberCard?{voiceCall:true}:{})};
 }

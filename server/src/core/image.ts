@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {mediaBill,type TokenBill} from './token-bill.ts';
 import {displayEndpoint,redact} from '../b1/client.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
@@ -77,7 +78,7 @@ function downloadTarget(value:string){
 }
 
 export function registerImage(app:FastifyInstance,access:LocalAccess,repository:ImageRepository,
-  transport:Transport=httpsTransport(policy),approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout=120000){
+  transport:Transport=httpsTransport(policy),approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout=120000,bill?:TokenBill){
   const attempts=new Map<string,number>();
   let inFlight=0;
   const id=(req:FastifyRequest)=>parse(z.object({id:idSchema}),req.params).id;
@@ -103,7 +104,7 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
   });
 
   async function execute(req:FastifyRequest,reply:FastifyReply,options:{
-    url:URL;key:string;model?:string;rev:number;prompt?:string;size?:string;attempt?:string
+    url:URL;key:string;model?:string;label?:string;rev:number;prompt?:string;size?:string;attempt?:string
   }){
     if(inFlight>=3)return fail(429,'image_busy');
     const {url,key,model,rev,prompt,size,attempt}=options, now=Date.now();
@@ -119,13 +120,15 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
     inFlight++;
     const started=performance.now();
     const method=prompt===undefined?'GET':'POST';
+    const round=prompt!==undefined&&model?bill?.task('image-generate',{key,model,label:options.label,protocol:'openai-compatible'},
+      mediaBill(req,'image-generate')).round([{role:'user',content:prompt}]):undefined;
     let calls=0,upstreamStatus:number|undefined,downloadStatus:number|undefined;
     const detail=(localStatus:number)=>({requestId:req.id,method,target:displayEndpoint(url,key),protocol:'openai-compatible',
       model:model?redact(model,key):undefined,revision:rev,localStatus,upstreamStatus,downloadStatus,calls,durationMs:Math.round(performance.now()-started)});
     try{
       signal.throwIfAborted();
       calls++;
-      const response=await abortable(transport(url,{method,signal,
+      const response=await abortable((round?.wrap(transport)??transport)(url,{method,signal,
         headers:{Authorization:'Bearer '+key,...(prompt===undefined?{}:{'Content-Type':'application/json'})},
         body:prompt===undefined?undefined:Buffer.from(JSON.stringify({prompt,model,n:1,size}))}),signal);
       upstreamStatus=response.status;
@@ -148,6 +151,7 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
         const {data}=z.object({data:z.array(z.object({id:z.string().min(1).max(200)})).max(2000)}).parse(result);
         return {items:data.filter(item=>!item.id.includes(key)).map(item=>item.id),detail:detail(200)};
       }
+      round?.observe((result as {usage?:unknown})?.usage);
       const {data,usage}=z.object({data:z.array(z.object({b64_json:z.string().nullable().optional(),url:z.string().max(8192).nullable().optional()})).length(1),
         usage:z.object({input_tokens:z.number().nonnegative().optional(),output_tokens:z.number().nonnegative().optional(),
           total_tokens:z.number().nonnegative().optional()}).optional()}).parse(result);
@@ -178,13 +182,14 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
       }else return fail(502,'image_invalid_upstream_reply');
       const mime=imageMime(bytes);
       if(declared!==undefined&&declared!==mime)return fail(502,'image_invalid_format');
+      round?.finish(true);
       return {image:'data:'+mime+';base64,'+bytes.toString('base64'),detail:detail(200),usage};
     }catch(error){
       const reason=signal.aborted?signal.reason:error;
       const failure=reason instanceof ServiceError?reason:new ServiceError(502,'image_invalid_upstream_reply');
       const code=failure.code==='provider_output_too_large'?'image_too_large':failure.code;
       return reply.code(failure.status).send({error:code,requestId:req.id,detail:detail(failure.status)});
-    }finally{clearTimeout(timer);reply.raw.off('close',disconnect);inFlight--;}
+    }finally{round?.finish(false,signal.aborted);clearTimeout(timer);reply.raw.off('close',disconnect);inFlight--;}
   }
   app.post(prefix+'/catalog',async(req,reply)=>{
     access.authorize(req);
@@ -195,7 +200,7 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
   app.post(prefix+'/generate',{bodyLimit:96000},async(req,reply)=>{
     const owner=access.authorize(req),body=parse(generation,req.body),cfg=repository.snapshot();
     return execute(req,reply,{url:new URL('images/generations',cfg.base),key:cfg.key,model:cfg.model,rev:cfg.revision,
-      prompt:body.prompt,size:cfg.parameters.size,attempt:owner+':'+body.attemptId});
+      label:cfg.label,prompt:body.prompt,size:cfg.parameters.size,attempt:owner+':'+body.attemptId});
   });
 }
 

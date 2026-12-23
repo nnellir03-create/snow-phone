@@ -1045,9 +1045,12 @@ test('SQLite character life feeds the existing private chat and authorized calen
     await read;
     await page.clock.setFixedTime(new Date(nextDay+'T00:00:01+08:00'));
   }finally{release();}
-  const body=(await afterMidnight).postDataJSON();
+  const midnightRequest=await afterMidnight;
+  const body=midnightRequest.postDataJSON();
   assert.deepEqual([body.context.time.localDate,body.context.time.localTime,body.input.app.characterActivity,
     JSON.parse(body.input.app.habitStatus)], [nextDay,'00:00','次日活动00',{waterCups:7}]);
+  // A request event can precede route.continue(). Wait for the streaming headers before closing Chromium.
+  assert.equal((await midnightRequest.response())?.status(),200);
 });
 
 test('E2.4 authorized garden and X tools use the isolated social repository',async t=>{
@@ -5114,7 +5117,10 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
   const [message]=(await saved()).filter(m=>m.photo);
   assert.equal(message.role,'a');
   assert.equal(message.author,'char');
-  assert.equal(message.charMedia.status,'done');
+  const parent=(await saved()).find(row=>row.charMedia?.id===message.id);
+  assert.equal(parent.charMedia.status,'done');
+  assert.equal(parent.photo,undefined);
+  assert.equal(message.text,'');
   assert.equal(message.photo,image);
   await page.reload({waitUntil:'domcontentloaded'});
   await open();
@@ -5157,4 +5163,37 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
  assert.ok(!offered.some(k=>k.startsWith('draft_user_')));
  assert.deepEqual([...done.data.offeredActions].sort(),[...offered].sort());
  assert.equal(done.data.noteTool,'receipt');
+});
+
+test('PRIVATE gateway capability question is a single read-only reply',async t=>{
+  const {body,request,outbound}=await fixture(t,'openai-compatible',{gateway:true,respond:()=>Response.json({
+    choices:[{message:{content:JSON.stringify({reply:'OK',media:{kind:'voice',bubbleIndex:0}})},finish_reason:'stop'}]})});
+  body.input.current.text='看看目前能够调用哪些工具';
+  body.input.app={media:'voice,image'};
+  const flow=events(await request('/private-chat',body));
+  await flow.next();
+  const end=(await flow.next()).value;
+  assert.equal(end.event,'done');
+  assert.equal(outbound.length,1);
+  const packet=outbound[0];
+  assert.equal(packet.tools,undefined);
+  assert.equal(packet.messages.at(-1).content,body.input.current.text);
+  assert.match(packet.messages[0].content,/select_voice_reply/);
+  assert.match(packet.messages[0].content,/select_image_reply/);
+  assert.doesNotMatch(packet.messages[0].content,/create_signed_note/);
+  assert.equal(end.data.reply.media,undefined);
+  assert.deepEqual(end.data.toolRounds,[{tools:[],status:200}]);
+});
+test('PRIVATE gateway records sent tools and safe upstream failure without replay',async t=>{
+  const {body,request,outbound}=await fixture(t,'openai-compatible',{gateway:true,respond:()=>Response.json({
+    error:{code:'service_unavailable',message:'private upstream',param:'private input'}},{status:503})});
+  const flow=events(await request('/private-chat',body));
+  await flow.next();
+  const end=(await flow.next()).value;
+  assert.equal(end.event,'error');
+  assert.equal(outbound.length,1);
+  assert.equal(end.data.upstreamCode,'service_unavailable');
+  assert.equal(end.data.calls,1);
+  assert.deepEqual(end.data.toolRounds,[{tools:outbound[0].tools.map(t=>t.function.name),status:503}]);
+  assert.doesNotMatch(JSON.stringify(end.data),/private upstream|private input/);
 });

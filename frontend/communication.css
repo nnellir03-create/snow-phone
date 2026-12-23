@@ -319,7 +319,25 @@
 @media(prefers-reduced-motion:reduce){.message-saved-heart.just-saved{animation:none}}
 body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .voice-wave i{width:2px;border-radius:3px;background:var(--ink-muted);opacity:.6}
-.reaction-badge{display:block;width:max-content;margin:4px 0 -4px auto;background:var(--surface);color:var(--ink);border-radius:var(--radius-pill);padding:2px 8px;box-shadow:0 2px 6px rgba(15,23,42,0.10);font-size:13px}
+.bubble-reactions{position:absolute;bottom:-8px;left:calc(100% - 13px);display:flex;gap:2px;width:max-content;pointer-events:none;user-select:none;direction:ltr}
+.mine>.bubble-reactions{left:auto;right:calc(100% - 13px)}
+.chat-screen .thread .bubble.chat-photo{width:fit-content;max-width:min(78%,300px);padding:0;background:transparent;box-shadow:none}
+.chat-photo>.photo{display:block;max-height:300px;border-radius:inherit;cursor:zoom-in}
+.chat-photo-preview{position:fixed;inset:0;width:100%;height:100dvh;max-width:none;max-height:none;margin:0;border:0;background:#101012;color:white;padding:max(12px,env(safe-area-inset-top)) 16px max(18px,env(safe-area-inset-bottom))}
+.chat-photo-preview[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px}
+.chat-photo-preview::backdrop{background:#101012}
+.chat-photo-preview img{width:100%;height:100%;min-height:0;object-fit:contain}
+.chat-photo-preview header,.chat-photo-preview footer{display:flex;align-items:center;justify-content:space-between}
+.chat-photo-preview footer{justify-content:center;gap:24px}
+.chat-photo-preview :is(a,button){display:grid;place-items:center;width:46px;height:46px;border-radius:50%;padding:0;color:white;background:#303034}
+.chat-photo-preview [aria-pressed=true]{color:#ff647b}
+.chat-photo-preview button:disabled{opacity:.5}
+.chat-photo-preview a[download]{background:white;color:#141416}
+.chat-photo-preview [role=status]{position:absolute;bottom:calc(80px + env(safe-area-inset-bottom));justify-self:center;max-width:90%;border-radius:14px;padding:8px 14px;background:#101012de;font-size:14px;text-align:center;overflow-wrap:anywhere}
+.chat-photo-preview [role=status]:empty{display:none}
+.saved-face img,.saved-person-preview img{display:block;max-width:100%;max-height:100%;object-fit:contain}
+.reaction-badge{display:block;font:18px/1.2 "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;color:var(--ink);text-shadow:none}
+.bubble-reactions:has(>:nth-child(2)) .reaction-badge{font-size:16px}
 
 /* iOS Bottom Sheet Dialogs */
 .message-dialog{

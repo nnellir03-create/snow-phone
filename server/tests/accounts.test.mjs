@@ -108,9 +108,9 @@ async function gatewayFixture(t){
   }
   let server=await open();
   t.after(async()=>{await server.close();rmSync(root,{recursive:true,force:true})});
-  function send(path,body,cookie=''){
+  function send(path,body,cookie='',extra={}){
     return new Promise((resolve,reject)=>{
-      const req=request({socketPath,path,agent:false,headers:{host:'phone.example',origin,cookie,
+      const req=request({socketPath,path,agent:false,headers:{host:'phone.example',origin,cookie,...extra,
         ...(body?{'content-type':'application/json'}:{})},method:body?'POST':'GET'},res=>{
         let data='';res.setEncoding('utf8');res.on('data',s=>data+=s);
         res.on('end',()=>resolve({status:res.statusCode,data,cookie:res.headers['set-cookie']?.[0]?.split(';')[0]}));
@@ -132,8 +132,59 @@ async function gatewayFixture(t){
     const g=r.data.match(/openSnowPhonePage\("([a-f0-9-]+)"\)/)?.[1];
     assert.ok(g);return g;
   }
-  return {login,generation,send,restart:async()=>{await server.close();server=await open()}};
+  return {root,login,generation,send,restart:async()=>{await server.close();server=await open()}};
 }
+
+test('account request history stays isolated across browser sessions, logout and cold restart',async t=>{
+  const {root,login,generation,send,restart}=await gatewayFixture(t);
+  const list='/api/v1/b2/token-bill',result=list+'/result';
+  const connect=async account=>{
+    const {id}=JSON.parse((await send('/api/accounts/state',{},account)).data);
+    const session=await send('/api/v1/b2/settings-session',{},account,{
+      'sec-fetch-mode':'same-origin','sec-fetch-site':'same-origin','sec-fetch-dest':'empty','x-snow-phone-settings':'1'
+    });
+    assert.equal(session.status,200);
+    const cookies=account+'; '+session.cookie,headers={'x-sp-account':id,'x-snow-csrf':JSON.parse(session.data).csrf};
+    const read=async()=>{
+      const res=await send(list,null,cookies,headers);
+      assert.equal(res.status,200);
+      return JSON.parse(res.data).rows;
+    };
+    return {id,cookies,headers,read};
+  };
+  const first=await login('ledgerOne'),second=await login('ledgerTwo');
+  await generation(first);await generation(second);
+  const a=await connect(first),b=await connect(second);
+  assert.deepEqual(await a.read(),[]);assert.deepEqual(await b.read(),[]);
+  // Seed the same local meter used by providers, in this test's temporary account database only.
+  const models=new ConfigRepository(join(root,a.id,'models.sqlite3'),true);
+  const task=randomUUID();
+  try{
+    const meter=models.enableBill(()=>undefined).task('character-diary',{label:'One',model:'synthetic'},{id:task,source:'manual'});
+    const round=meter.round();
+    await round.wrap(async(_url,input)=>{assert.ok(input.beforeSend());return Response.json({})})(
+      new URL('https://provider.example.test'),{signal:new AbortController().signal,body:Buffer.from('synthetic')});
+    round.observe({prompt_tokens:5});
+    round.finish(true);
+    meter.result('pending');
+  }finally{models.close();}
+  assert.equal((await a.read())[0].task,task);
+  assert.deepEqual(await b.read(),[]);
+  assert.equal((await send(list)).status,401);
+  assert.equal((await send(list,null,b.cookies,a.headers)).status,409);
+  const payload={task,outcome:'save_failed'};
+  assert.equal((await send(result,payload,a.cookies)).status,403);
+  assert.equal((await send(result,{...payload,usage:{}},a.cookies,a.headers)).status,400);
+  assert.equal(JSON.parse((await send(result,payload,b.cookies,b.headers)).data).updated,false);
+  assert.equal((await a.read())[0].outcome,'pending');
+  assert.equal(JSON.parse((await send(result,payload,a.cookies,a.headers)).data).updated,true);
+  await restart();
+  assert.deepEqual(await (await connect(second)).read(),[]);
+  const current=await connect(first),rows=await current.read();
+  assert.deepEqual(rows.map(r=>[r.alias,r.source,r.outcome,r.usage]),[['One','manual','save_failed',{input:5}]]);
+  await send('/api/accounts/logout',{},first);
+  assert.equal((await send(list,null,current.cookies,current.headers)).status,401);
+});
 
 test('gateway uses verified mail, separate phone generations and cold restart',async t=>{
   const {login,generation,send,restart}=await gatewayFixture(t);

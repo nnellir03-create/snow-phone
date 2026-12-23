@@ -36,7 +36,8 @@ export class MemoryExtractor {
     const snapshot=this.repository.snapshot();
     const {protocol,model,key,base,parameters}=snapshot;
     const ticket=this.managed&&scope?this.managed.ticket(scope.role,'memory','memory-'+scope.job,snapshot,Math.min(parameters.tokens??2000,2000)):undefined;
-    const output=await callModel({protocol,model,key,url:target(base,protocol,model,false),stream:false,
+    const meter=this.repository.bill?.task('memory-organize',snapshot,{role:scope?.role,source:'memory'});
+    const output=await callModel({meter,protocol,model,key,url:target(base,protocol,model,false),stream:false,
       signal:AbortSignal.timeout(30000),transport:ticket?ticket.wrap(this.transport!):this.transport,
       onDispatch:bytes=>{
         if(ticket&&this.managed)this.managed.repo.transaction(()=>{scope!.check();ticket.reserve(bytes)});
@@ -46,7 +47,8 @@ export class MemoryExtractor {
       parameters:{temperature:parameters.temperature,max_tokens:Math.min(parameters.tokens??2000,2000),
         top_p:parameters.topP,frequency_penalty:parameters.frequency,presence_penalty:parameters.presence}});
     if(ticket&&!ticket.current())throw Error('Stale extraction');
-    return candidates.parse(JSON.parse(output));
+    try{return candidates.parse(JSON.parse(output));}
+    catch(error){meter?.result('invalid');throw error;}
   }
 }
 

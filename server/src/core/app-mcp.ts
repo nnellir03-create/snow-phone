@@ -2,13 +2,14 @@ import {z} from 'zod';
 import {DirectFailure} from '../b1/client.ts';
 import type {runToolTurns,ToolCall} from '../b1/tool-turns.ts';
 import {packagePromptsV1 as prompt} from '../prompts.ts';
+import {pluginCatalog} from './plugin-agent.ts';
 import {domain} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 
 type Definitions=Parameters<typeof runToolTurns>[1];
 type Execute=Parameters<typeof runToolTurns>[2];
 const builtins=new Set(['get_local_time','get_user_status','select_image_reply','select_voice_reply']);
-const group=(name:string)=>builtins.has(name)?undefined:name==='start_voice_call'?'calls':name==='invite_amber'?'game':
+const group=(name:string)=>builtins.has(name)?undefined:name.startsWith('sp_ext_')?'plugins':name==='start_voice_call'?'calls':name==='invite_amber'?'game':
   ['react_to_message','change_character_avatar'].includes(name)?'communication':packageTool(name)?.pack??domain(name)??'memory';
 export const voiceInvitation={
   name:'start_voice_call',description:prompt.phone,
@@ -76,6 +77,9 @@ function server(definitions:Definitions){
 }
 
 export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute){
+  // Refresh the catalog each turn. A cached package name carries neither
+  // third-party metadata nor the user's current grants.
+  active.delete('plugins');
   let sequence=0,expansions=0;
   let live=(name:string)=>false;
   const request=(method:string,params:Record<string,unknown>={})=>({...rpc,id:++sequence,method,params});
@@ -138,7 +142,8 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
             active.add(key);
             return {package:key,tools:names};
           });
-          return {callId:call.callId,value:{opened}};
+          const metadata=pluginCatalog(opened,definitions);
+          return {callId:call.callId,value:metadata?{opened,untrustedPluginData:metadata}:{opened}};
         });
       }
       // Validate every tools/call before allowing the executor to commit any

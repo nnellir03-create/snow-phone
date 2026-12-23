@@ -16,6 +16,7 @@ for (const [address, width] of [
 export const authorizedBodies=new WeakMap<Response,{check:()=>void;protocolDone:()=>void}>();
 export type UpstreamRequest = {
   beforeSend?:()=>boolean;
+  mcp?:boolean;
   method: 'GET' | 'POST'; headers: Record<string, string>; body?: Uint8Array; signal: AbortSignal;
 };
 export type Transport = (url: URL, req: UpstreamRequest) => Promise<Response>;
@@ -90,6 +91,8 @@ function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
           return;
         }
         const headers = new Headers();
+        if(input.mcp&&typeof response.headers['mcp-session-id']==='string')
+          headers.set('mcp-session-id',response.headers['mcp-session-id']);
         if (response.headers['content-type']) headers.set('content-type', response.headers['content-type']);
         const body = [204, 205, 304].includes(status) ? null : Readable.toWeb(response);
         if (!body) response.resume();

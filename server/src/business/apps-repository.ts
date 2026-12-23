@@ -329,6 +329,8 @@ export class AppsRepository {
         if(value.background==='默认白色'||value.background==='暖杏色'||value.background==='浅紫色')saved.background=value.background;
         if(typeof value.font==='number'&&Number.isInteger(value.font))saved.font=Math.max(10,Math.min(16,value.font));
         if(typeof value.systemFont==='string'&&['xihei','qingke','smiley'].includes(value.systemFont))saved.systemFont=value.systemFont;
+        if(value.appearanceMode==='system'||value.appearanceMode==='light'||value.appearanceMode==='dark')saved.appearanceMode=value.appearanceMode;
+        else if(record(previous)&&Object.hasOwn(previous,'appearanceMode'))saved.appearanceMode=previous.appearanceMode;
         if(typeof value.accent==='string'&&/^#[0-9a-f]{6}$/i.test(value.accent))saved.accent=value.accent;
         if(typeof value.transparency==='number'&&Number.isInteger(value.transparency)&&value.transparency>=0&&value.transparency<=85)
           saved.transparency=value.transparency;
@@ -341,6 +343,9 @@ export class AppsRepository {
           saved.weatherByRole=Object.fromEntries(Object.entries(weather).filter(([role,allow])=>roles.has(role)&&typeof allow==='boolean'));
         }
       }
+      if(id==='settings'&&(!record(saved)||saved.behavior4!==true)&&
+        this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_plugin_grants'").get())
+        this.db.exec('DELETE FROM role_plugin_grants');
       return {revision:this.put(kind,id,null,saved,old).revision};
     }
     if(!record(value))return fail(400,'business_app_value_invalid');

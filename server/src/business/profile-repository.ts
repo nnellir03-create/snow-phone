@@ -1,3 +1,4 @@
+import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {appGrantSchema} from './recovery.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
@@ -59,7 +60,8 @@ const migrations=[
 
 import {settings as accountSettings} from './wake-repository.ts';
 import {wakeContext} from '../core/wake-context.ts';
-import {activeSchedule} from '../core/daily-input.ts';
+import {activeSchedule,calendar,conversationDays,validSchedule,type DailyKind} from '../core/daily-input.ts';
+import type {DailyAvailability,DailyScope,DailyState} from '../core/account-daily.ts';
 export class ProfileRepository {
   private readonly db:DatabaseSync;
   readonly conversations:ConversationRepository;
@@ -144,6 +146,9 @@ export class ProfileRepository {
     const enabled=()=>!accountTools||!!db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get();
     return {
       accountTools,
+      dailyTargets:(role:string,zone:string)=>this.accountDailyTargets(role,zone,Date.now()),
+      dailySaved:(role:string,kind:DailyKind,day:string)=>this.accountDailyState(role,kind,day,{now:Date.now(),mcp:true})==='saved',
+      dailyEnabled:(role:string,kind:DailyKind)=>this.dailyEnabled(role,kind,true),
       forumAuthor:(role:string)=>forumAuthorEnabled(db,role),
       defaults:(scopes:string[])=>this.transaction(()=>{
         if(!enabled()||scopes.some(scope=>!['garden.read','character.schedule.read'].includes(scope)))return fail(403,'app_tool_permission_denied');
@@ -170,6 +175,10 @@ export class ProfileRepository {
         }
         if(!role)db.exec('DELETE FROM role_game_matches');
         else if(!scope||scope==='game.play')db.prepare('DELETE FROM role_game_matches WHERE role=?').run(role);
+        if(!scope&&db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_plugin_grants'").get()){
+          if(!role)db.exec('DELETE FROM role_plugin_grants');
+          else db.prepare('DELETE FROM role_plugin_grants WHERE role=?').run(role);
+        }
         if(!role)db.exec('DELETE FROM role_app_grants;DELETE FROM role_app_defaults');
         else if(scope)db.prepare('DELETE FROM role_app_grants WHERE role=? AND scope=?').run(role,scope);
         else db.prepare('DELETE FROM role_app_grants WHERE role=?').run(role);
@@ -264,6 +273,40 @@ export class ProfileRepository {
     this.recovery?.watch();
     return this.db;
   }
+  dailyAvailable?:DailyAvailability;
+  private dailyEnabled(role:string,kind:DailyKind,mcp:boolean){
+    this.assertActive();
+    const profile=this.get('char',role);
+    if(!profile||JSON.parse(profile.payload).permissions?.[kind==='schedule'?11:12]!==true)return false;
+    return !mcp||this.hasAppGrants&&!!this.db.prepare(`SELECT 1 FROM role_app_grants
+      WHERE role=? AND scope='character.schedule.read' AND EXISTS(SELECT 1 FROM app_records WHERE domain='remaining-app'
+      AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true')`).get(role);
+  }
+  accountDailyState(role:string,kind:DailyKind,day:string,scope?:DailyScope):DailyState{
+    if(!this.dailyEnabled(role,kind,!!scope?.mcp))return 'disabled';
+    if(kind==='diary'){
+      if(this.db.prepare('SELECT 1 FROM role_diaries WHERE role_id=? AND local_day=? AND deleted=0').get(role,day))return 'saved';
+    }else{
+      const row=this.db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
+      const value=row&&JSON.parse(String(row.payload));
+      if(value?.day>=day&&typeof value.text==='string'&&validSchedule(value.text))return 'saved';
+    }
+    if(scope?.zone){
+      const date=kind==='diary'?day:undefined;
+      const days=conversationDays(this.db,role,scope.zone,scope.now,date,date);
+      if(!days.size)return 'no_history';
+    }
+    return 'missing';
+  }
+  accountDailyTargets(role:string,zone:string,now:number){
+    const {schedule:today,diary:regular}=calendar(zone)(now);
+    const first=new Date(Date.parse(today)-7*86400000).toISOString().slice(0,10);
+    const available=(kind:DailyKind,day:string)=>this.dailyAvailable?.(role,kind,day,today,kind==='diary'?regular:today)!==false;
+    const schedule=available('schedule',today)&&this.accountDailyState(role,'schedule',today,{zone,now,mcp:true})==='missing'?[today]:[];
+    const diary=this.dailyEnabled(role,'diary',true)?[...conversationDays(this.db,role,zone,now,first,regular)]
+      .filter(day=>available('diary',day)&&this.accountDailyState(role,'diary',day)==='missing').sort().reverse():[];
+    return {schedule,diary};
+  }
   dailyManaged(kind?:string){
     return Boolean(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='daily_control'").get()&&
       (kind===undefined||this.db.prepare('SELECT 1 FROM daily_control WHERE kind=?').get(kind)));
@@ -275,6 +318,11 @@ export class ProfileRepository {
   }
   enableBackground(){
     this.transaction(()=>this.db.exec(backgroundSchema));
+    this.recovery?.watch();
+    return this.db;
+  }
+  enablePlugins(){
+    this.transaction(()=>this.db.exec(pluginSchemaSQL));
     this.recovery?.watch();
     return this.db;
   }
@@ -297,7 +345,7 @@ export class ProfileRepository {
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
       const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>!amberTables.includes(change.entity)&&change.entity!=='role_game_matches'&&change.entity!=='role_app_defaults'&&change.entity!=='role_app_grants'&&!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
+      if(changes.some(change=>!pluginTables.includes(change.entity)&&!amberTables.includes(change.entity)&&change.entity!=='role_game_matches'&&change.entity!=='role_app_defaults'&&change.entity!=='role_app_grants'&&!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }

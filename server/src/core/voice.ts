@@ -1,6 +1,7 @@
 import {request as httpRequest} from 'node:http';
 import {Readable} from 'node:stream';
 import {z} from 'zod';
+import {mediaBill,type TokenBill,type BillRound} from './token-bill.ts';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
@@ -72,7 +73,7 @@ const privateQwen:Transport=async(url,input)=>{
 };
 
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
-  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false,qwenLinked=false){
+  transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false,qwenLinked=false,bill?:TokenBill){
   const send=transport??httpsTransport(policy);
   function endpoint(form:Pick<z.infer<typeof voiceConfig>,'base'|'protocol'|'capability'>){
     const base=canonical(form.base,form.protocol,form.capability);
@@ -116,6 +117,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
   async function request(req:FastifyRequest,reply:FastifyReply,options:{
     url:URL; key:string; model?:string; bytes?:Uint8Array; contentType?:string; attempt?:string; synthesis?:boolean;
     protocol?:z.infer<typeof voiceProtocol>;
+    round?:BillRound;
     consume:(result:Response,signal:AbortSignal)=>Promise<object>;
   }){
     if(inFlight>=4)return fail(429,'voice_busy');
@@ -149,7 +151,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
         fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(error=>{
           pending.signal.throwIfAborted();
           throw new ServiceError(502,'voice_local_service_unavailable');
-        }):send(url,init),pending.signal);
+        }):(options.round?.wrap(send)??send)(url,init),pending.signal);
       upstreamStatus=response.status;
       if(!response.ok){
         const status=upstreamStatus;
@@ -174,12 +176,14 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       }
       const data=await options.consume(response,pending.signal);
       pending.signal.throwIfAborted();
+      options.round?.finish(true);
       return {...data,detail:{...detail(),localStatus:200}};
     }catch(error){
       const reason=pending.signal.aborted?pending.signal.reason:error;
       const failure=reason instanceof ServiceError?reason:new ServiceError(502,'voice_invalid_upstream_reply');
       return reply.code(failure.status).send({error:failure.code,requestId:req.id,detail:{...detail(),localStatus:failure.status}});
     }finally{
+      options.round?.finish(false,pending.signal.aborted);
       clearTimeout(timer);reply.raw.off('close',disconnect);inFlight--;
     }
   }
@@ -217,7 +221,8 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     const url=new URL('text-to-speech/'+encodeURIComponent(voice)+'?output_format=mp3_44100_128',cfg.base);
     const bytes=Buffer.from(JSON.stringify({text:body.text,model_id:cfg.model,
       voice_settings:Object.keys(cfg.parameters).length?cfg.parameters:undefined}));
-    return request(req,reply,{url,key:cfg.key,model:cfg.model,bytes,contentType:'application/json',attempt:owner+':'+body.attemptId,synthesis:true,
+    const round=bill?.task('voice-tts',cfg,mediaBill(req,'voice-tts')).round([{role:'user',content:body.text}]);
+    return request(req,reply,{round,url,key:cfg.key,model:cfg.model,bytes,contentType:'application/json',attempt:owner+':'+body.attemptId,synthesis:true,
       consume:async(response,signal)=>{
         if(response.headers.get('content-type')?.split(';')[0]!=='audio/mpeg')return fail(502,'voice_invalid_audio');
         const audio=await readBody(response,audioLimit,signal);
@@ -240,7 +245,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     return transcribe(req,reply,owner,form.audio,{...form,base,key});
   });
   async function transcribe(req:FastifyRequest,reply:FastifyReply,owner:string,body:z.infer<typeof upload>,
-    cfg:{base:string;key:string;model:string;protocol:z.infer<typeof voiceProtocol>;revision:number}){
+    cfg:{base:string;key:string;model:string;label?:string;protocol:z.infer<typeof voiceProtocol>;revision:number}){
     const compatible=cfg.protocol==='openai-compatible-stt';
     // The local Qwen server accepts the model field but always uses its single loaded model.
     if(compatible&&cfg.base==='http://127.0.0.1:8000/v1/'&&cfg.model!=='qwen3-asr-1.7b')return fail(422,'voice_model_invalid');
@@ -252,10 +257,13 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     if(body.language)form.append(compatible?'language':'language_code',body.language);
     form.append('file',new Blob([new Uint8Array(audio)],{type:body.mime}),'recording.'+audioTypes[body.mime]);
     const payload=new Response(form);
-    return request(req,reply,{url:new URL(compatible?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
+    const round=bill?.task('voice-stt',cfg,mediaBill(req,'voice-stt')).round();
+    return request(req,reply,{round,url:new URL(compatible?'audio/transcriptions':'speech-to-text',cfg.base),key:cfg.key,model:cfg.model,protocol:cfg.protocol,
       bytes:new Uint8Array(await payload.arrayBuffer()),contentType:payload.headers.get('content-type')!,attempt:owner+':'+body.attemptId,
       consume:async(response,signal)=>{
-        const {text}=z.object({text:z.string().max(30000)}).parse(JSON.parse((await readBody(response,1024*1024,signal)).toString()));
+        const data=JSON.parse((await readBody(response,1024*1024,signal)).toString());
+        round?.observe(data?.usage);
+        const {text}=z.object({text:z.string().max(30000)}).parse(data);
         if(!text.trim())return fail(422,'voice_empty_transcript');
         return {text:redact(text,cfg.key),revision:cfg.revision};
       }});

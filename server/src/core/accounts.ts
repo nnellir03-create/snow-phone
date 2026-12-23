@@ -1,13 +1,19 @@
+import {NotificationHub} from './notifications.ts';
+import type {createPushSender} from './notification-push.ts';
 import {SenseHub} from './sense-device.ts';
 import type {Transport} from '../upstream.ts';
 import {due} from './account-jobs.ts';
+import {accountDaily,dailyTask,type DailyScope,type DailyState} from './account-daily.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 
 type Purpose='register'|'reset';
-type Options={file:string;origin:string;deliver:(email:string,purpose:Purpose,code:string)=>Promise<void>};
+type Options={
+  pushSender?:Awaited<ReturnType<typeof createPushSender>>;
+  dailyState?:(owner:string,role:string,kind:'schedule'|'diary',day:string,scope:DailyScope)=>Promise<DailyState>;
+  file:string;origin:string;deliver:(email:string,purpose:Purpose,code:string)=>Promise<void>};
 const email=z.email().max(254).toLowerCase();
 const username=z.string().trim().regex(/^[\p{L}\p{N}_-]{3,40}$/u).transform(s=>s.normalize('NFC').toLowerCase());
 const password=z.string().nonempty();
@@ -31,7 +37,7 @@ function session(req:FastifyRequest){
   return matches?.length===1?hash(matches[0].slice(cookie.length+1)):'';
 }
 
-export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Options){
+export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender}:Options){
   if(new URL(origin).origin!==origin||!origin.startsWith('https://'))throw Error('Invalid account origin');
   const db=new DatabaseSync(file);
   db.exec(`PRAGMA foreign_keys=ON;
@@ -42,9 +48,15 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
     CREATE TABLE IF NOT EXISTS devices(
       digest TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES accounts(id),expires INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS account_replacements(owner TEXT PRIMARY KEY,stamp TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS resumes(owner TEXT PRIMARY KEY, since INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS claims(owner TEXT NOT NULL,task TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(owner,task)) STRICT;
+    CREATE TABLE IF NOT EXISTS daily_runs(
+      owner TEXT NOT NULL,task TEXT NOT NULL,token TEXT NOT NULL,status TEXT NOT NULL,
+      attempts INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(owner,task)) STRICT;
     CREATE INDEX IF NOT EXISTS account_devices ON devices(owner,expires);`);
+  const notifications=pushSender?new NotificationHub(db,session,pushSender):undefined;
+  const daily=accountDaily(db);
   const codes=new Map<string,{value:string;expires:number;attempts:number}>();
   const limits=new Map<string,{until:number;count:number}>();
   function limit(key:string,count:number,period:number){
@@ -57,6 +69,8 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
     const now=Date.now();
     for(const [k,v] of codes)if(v.expires<=now)codes.delete(k);
     for(const [k,v] of limits)if(v.until<=now)limits.delete(k);
+    db.prepare('DELETE FROM claims WHERE at<?').run(now-86400000);
+    db.prepare('DELETE FROM daily_runs WHERE updated<?').run(now-9*86400000);
     db.prepare('DELETE FROM devices WHERE expires<=?').run(now);
   },60000).unref();
   app.addHook('onClose',async()=>{clearInterval(cleanup);db.close()});
@@ -110,6 +124,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
             if(!active(String(row.id)))db.prepare('INSERT OR REPLACE INTO resumes VALUES(?,?)').run(row.id,now);
             db.prepare('INSERT INTO devices VALUES(?,?,?)').run(next,row.id,now+duration*1000);
             if(prior){
+              notifications?.renew(String(row.id),prior,next,now);
               sense?.renewSession(String(row.id),prior,next,now);
               db.prepare('DELETE FROM devices WHERE digest=?').run(prior);
             }
@@ -148,11 +163,17 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
     const id=identify(req);
     if(!id)return error(401);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return error(409);
+    if(action==='daily-retries')return {tasks:daily.retries(id)};
     if(action==='claim'){
-      const task=z.strictObject({role:z.string().min(1).max(128),kind:z.enum(['diary','schedule']),time:z.number().int()}).safeParse(req.body);
+      const task=dailyTask.safeParse(req.body);
       if(!task.success)return error(400);
-      const {role,kind,time}=task.data;
-      return {claimed:claim(id,JSON.stringify([kind,role,time]),time)};
+      const {role,kind,time,day,zone,token,result,mcp}=task.data;
+      if(!day)return {claimed:claim(id,JSON.stringify([kind,role,time]),time)};
+      if(!!token!==!!result)return error(400);
+      if(zone){try{new Intl.DateTimeFormat('en',{timeZone:zone});}catch{return error(400);}}
+      const actual=await dailyState?.(id,role,kind,day,{zone,now:Date.now(),mcp:!!mcp});
+      if(identify(req)!==id)return error(401);
+      return daily.take(id,{...task.data,day},actual,Date.now());
     }
     if(action==='logout'){
       db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
@@ -191,5 +212,32 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver}:Optio
     sense=hub;
     return hub;
   }
-  return {active,identify,claim,registerSense};
+  function replace(owner:string,stamp:string,role?:string){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      notifications?.replace(owner,role);
+      for(const table of ['claims','daily_runs']){
+        if(role){
+          for(const row of db.prepare('SELECT task FROM '+table+' WHERE owner=?').all(owner)){
+            const key=String(row.task);
+            if(!key.startsWith('['))continue;
+            const task=JSON.parse(key);
+            const target=task[0]==='idle-skip'?JSON.parse(task[1])[0]:
+              ['diary','schedule'].includes(task[0])?task[1]:task[0];
+            if(target===role)db.prepare('DELETE FROM '+table+' WHERE owner=? AND task=?').run(owner,key);
+          }
+        }
+        else db.prepare('DELETE FROM '+table+' WHERE owner=?').run(owner);
+      }
+      if(!role){
+        db.prepare("UPDATE accounts SET settings='{}' WHERE id=?").run(owner);
+        db.prepare('DELETE FROM resumes WHERE owner=?').run(owner);
+        sense?.revoke(owner);
+      }
+      db.prepare('INSERT OR REPLACE INTO account_replacements VALUES(?,?)').run(owner,stamp);
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  const replaced=(owner:string)=>db.prepare('SELECT stamp FROM account_replacements WHERE owner=?').get(owner)?.stamp as string|undefined;
+  return {notifications,active,identify,claim,registerSense,dailyAvailable:daily.available,replace,replaced};
 }

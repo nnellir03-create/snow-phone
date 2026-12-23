@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
-import {ModelQueue,contact,due} from '../dist/core/account-jobs.js';
+import {ModelQueue,contact,due,waitForDaily} from '../dist/core/account-jobs.js';
 
 test('chat gets the next available slot; cancelled work is removed',async()=>{
   const q=new ModelQueue(1),signal=new AbortController().signal;
@@ -105,4 +105,27 @@ test('Account idle contact rechecks eligibility before dispatch and rejects an e
   assert.equal(calls,0);
   assert.deepEqual(await run(()=>true),{});
   assert.equal(calls,1);
+});
+
+
+test('saturated private chat releases its model slot for a daily tool and reacquires it before replying',async()=>{
+  const q=new ModelQueue(1),signal=new AbortController().signal,request={};
+  const close=await q.acquire(true,signal,request);
+  const order=[];
+  const work=waitForDaily(request,signal,async()=>{
+    const release=await q.acquire(false,signal);
+    order.push('daily');
+    release();
+  });
+  try{
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(order,['daily']);
+    await work;
+    const next=q.acquire(false,signal).then(release=>{order.push('next');release()});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(order,['daily']);
+    close();
+    await next;
+    assert.deepEqual(order,['daily','next']);
+  }finally{close();}
 });

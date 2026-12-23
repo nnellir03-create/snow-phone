@@ -1,3 +1,4 @@
+import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
@@ -175,6 +176,10 @@ export async function replayFrozen(target:string,history:string,media:string,exp
         equal(head(db,'main'),current);
         if(changes.some(change=>['role_app_grants','role_app_defaults','role_game_matches'].includes(change.entity)&&!tables.has(change.entity))){
           db.exec(appGrantSchema);
+          tables=schema(db);
+        }
+        if(changes.some(change=>pluginTables.includes(change.entity)&&!tables.has(change.entity))){
+          db.exec(pluginSchemaSQL);
           tables=schema(db);
         }
         if(changes.some(change=>amberTables.includes(change.entity)&&!tables.has(change.entity))){

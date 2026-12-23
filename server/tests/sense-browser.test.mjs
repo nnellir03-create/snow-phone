@@ -1,3 +1,4 @@
+import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,8 +20,9 @@ async function accountPage(t){
   const pool=new Agent({keepAlive:true,maxSockets:3});
   let browser,context;
   // Drain intercepted browser requests before closing the gateway's pipe.
+  let disposeRoute;
   t.after(async()=>{
-    try{await context?.unrouteAll({behavior:'wait'});}
+    try{await disposeRoute?.();}
     finally{
       try{await browser?.close();}
       finally{pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true});}
@@ -30,7 +32,7 @@ async function accountPage(t){
   context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,locale:'zh-CN'});
   const errors=[];
   t.after(()=>{if(errors.length)t.diagnostic(JSON.stringify(errors.slice(0,6)))});
-  await context.route('**/*',async route=>{
+  disposeRoute=await routeGateway(context,async route=>{
     const requestInfo=route.request(),url=new URL(requestInfo.url());
     if(url.origin!==origin)return route.abort();
     const headers=await requestInfo.allHeaders();
@@ -54,7 +56,7 @@ async function accountPage(t){
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,go,attachMusicAudio,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -88,6 +90,40 @@ async function accountPage(t){
   });
   return {page,roles,ready,errors,gateway,origin};
 }
+
+test('A cached return keeps the player and permits a new account save without a reload',async t=>{
+  const {page,ready,errors}=await accountPage(t);
+  await page.evaluate(async()=>{
+    const w=globalThis;
+    // A 30-second PCM clip generated in memory, with no music provider or remote URL.
+    const n=8000*30,b=new ArrayBuffer(44+n),v=new DataView(b);
+    for(const [p,name] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
+      new Uint8Array(b,p,name.length).set(new TextEncoder().encode(name));
+    for(const [p,x] of [[4,n+36],[16,16],[24,8000],[28,8000],[40,n]])v.setUint32(p,x,true);
+    for(const [p,x] of [[20,1],[22,1],[32,1],[34,8]])v.setUint16(p,x,true);
+    new Uint8Array(b,44).fill(128);
+    const audio=w.clip=new w.Audio(URL.createObjectURL(new Blob([b],{type:'audio/wav'})));
+    w.testPage.attachMusicAudio(audio,{title:'Fixture',artist:'Synthetic'},[]);
+    await audio.play();
+    w.testPage.go('home');
+  });
+  assert.equal(await page.evaluate(()=>globalThis.clip.paused),false);
+  await page.evaluate(()=>{
+    for(const type of ['pagehide','pageshow'])globalThis.dispatchEvent(new globalThis.PageTransitionEvent(type,{persisted:true}));
+  });
+  await page.waitForFunction(()=>!globalThis.document.documentElement.hidden);
+  assert.equal(await page.evaluate(async()=>{
+    const {clip,testPage}=globalThis;
+    if(!clip||clip.paused||!testPage)return false;
+    clip.pause();
+    testPage.state.roles.at(-1).nickname='Restored role';
+    return testPage.save();
+  }),true);
+  await page.reload();
+  await ready();
+  assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles.at(-1).nickname),'Restored role');
+  assert.deepEqual(errors,[]);
+});
 
 test('Latest sleep displays only the score recorded with its duration',async t=>{
   const {page,errors}=await accountPage(t);
