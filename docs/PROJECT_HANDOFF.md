@@ -1,6 +1,14 @@
 # Snow Phone 项目移交说明
 
-按任务查[模块索引](MODULE_INDEX.md)。安装与启动看下节，数据操作先看 [README 存储说明](../README.md#存储方式)。部署证据见 [G2 索引](G2_INDEX.md)。追溯 F3 批次看[历史目录](archive/f3/README.md)。
+按任务查[模块索引](MODULE_INDEX.md)。安装与启动见[从源码启动](#从源码启动)，数据操作先看 [README 存储说明](../README.md#存储方式)。部署证据见 [G2 索引](G2_INDEX.md)。追溯 F3 批次看[历史目录](archive/f3/README.md)。
+
+## 2A 前端拆分
+
+[PR #26](https://github.com/nnellir03-create/snow-phone/pull/26) 已合入 main（[7a00b8c](https://github.com/nnellir03-create/snow-phone/commit/7a00b8c6ad5e9b80db2a0a79387bf31fb2c1a7a8)）。本次记录源码合并与测试结果，线上部署版本仍需单独核对。
+
+- [小手机.html](../小手机.html) 仍是入口。按[模块索引](MODULE_INDEX.md)定位 6 份样式和 5 个脚本，分别处理样式层叠、应用目录、界面翻译、本地时间、钱包计算和字体设置。聊天、事件分发、存储初始化与写入仍在入口。
+- 发布和回滚时，入口、[frontend 目录](../frontend/)、[静态资源白名单](../snow-phone-music.cjs)和 [Fastify 路由](../server/src/core/app.ts)须来自同一版本。新增资源时同步更新 `phoneAssets`。保留样式顺序与经典脚本加载顺序，检查本地文件、旧版 HTTP 和账号模式。
+- 本地最终 `npm run test:all` 通过 2,756 项，无跳过。日程请求丢失响应后的重试用例曾失败一次，单文件复测和最终全量复测均通过。合成数据下，390×844 中文首页与 1280×900 英文首页拆分前后截图分别一致。GitHub [分支检查](https://github.com/nnellir03-create/snow-phone/actions/runs/51280310819)和 [PR 检查](https://github.com/nnellir03-create/snow-phone/actions/runs/51280398993)均通过。
 
 ## 已记录的交付范围
 
