@@ -1,5 +1,7 @@
 # 模块索引
 
+[当前状态](../STATUS.md) · [API](API.md) · [Agent](ACCOUNT_AGENT_TOOLS.md) · [记忆](MEMORY.md) · [日历](CALENDAR.md) · [感知](REALITY_SENSE.md) · [部署](DEPLOYMENT.md)
+
 按关键词检索一行。先定位符号，再按调用关系扩展。启动、权限与回滚见[移交说明](PROJECT_HANDOFF.md)。
 
 | 范围 | 入口 |
@@ -15,7 +17,10 @@
 | 定位、天气查询与缓存 | [location.ts](../server/src/core/location.ts) · [weather.ts](../server/src/core/weather.ts) · [定位测试](../server/tests/location.test.mjs) |
 | SQLite 打开、数据路径与配置 | [repository.ts](../server/src/b2/repository.ts) · [location.ts](../server/src/b2/location.ts) |
 | 浏览器存档与备份 | [storage](../storage/) · [存储方式](../README.md#存储方式) |
+| 数据管理、完整存档和角色清空 | [设置](API.md#数据管理) · [转移服务](../server/src/core/account-archives.ts) · [角色历史](../server/src/core/clear-interactions.ts) |
 | 账号与会话 | [accounts.ts](../server/src/core/accounts.ts) · [账号测试](../server/tests/accounts.test.mjs) |
+| 通知、后台推送、关页提醒 | [通知说明](NOTIFICATIONS.md) · [订阅和队列](../server/src/core/notifications.ts) · [事件](../server/src/core/notification-events.ts) · [后台脚本](../server/src/core/notification-worker.ts) · [出站](../server/src/core/notification-push.ts) |
+| 第三方插件、在线 MCP、ZIP 和 Operit .toolpkg | [插件说明](PLUGINS.md) · [安装与授权](../server/src/core/plugins.ts) · [包解析](../server/src/core/plugin-package.ts) · [网络](../server/src/core/plugin-network.ts) · [角色调用](../server/src/core/plugin-agent.ts) |
 | 工具权限与浏览器桥接 | [工具清单](ACCOUNT_AGENT_TOOLS.md) · [策略](../server/src/core/app-tool-policy.ts) · [桥接测试](../server/tests/browser-tool-bridge.test.mjs) |
 | 唤醒与日程 | [角色唤醒](../server/src/core/character-wake.ts) · [日程](../server/src/core/character-daily.ts) · [唤醒测试](../server/tests/character-wake.test.mjs) |
 | 记忆与后台任务 | [记忆服务](../server/src/memory/service.ts) · [任务](../server/src/memory/jobs.ts) · [重启测试](../server/tests/memory-restart.mjs) |
