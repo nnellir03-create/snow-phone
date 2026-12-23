@@ -12044,10 +12044,12 @@ function createForumData(){
   ];
   return {posts,following:['snow-studio'],likes:{},reposts:{},profile:{}};
 }
+let forumInitialSave;
 function forumData(){
   if(state.forum)return state.forum;
   state.forum=createForumData();
-  save();
+  const initial=forumInitialSave=save();
+  void initial.then(()=>{if(forumInitialSave===initial)forumInitialSave=undefined;});
   return state.forum;
 }
 function forumPerson(id,data=forumData()){
@@ -12875,6 +12877,9 @@ async function generateForumPosts(){
   if(forumActive())redrawForum(true);
   try{
     const generated=await requestForumRecords(prefs,AbortSignal.timeout(45000));
+    // The first visit persists the seed posts independently of generation.
+    // Read current forum data only after that write succeeds.
+    if(forumInitialSave&&!await forumInitialSave)throw Error('tool_state_conflict');
     const current=forumData();
     const next={...current,posts:[...current.posts],people:{...current.people}};
     const newPosts=collectForumRecords(next,generated);

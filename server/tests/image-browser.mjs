@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -142,24 +143,42 @@ globalThis.imageFixtures={
 };
 `;
 
+async function startImageServer(t,transport){
+  // The OS can assign the probed port to another worker before Fastify binds.
+  for(let attempt=1; ;attempt++){
+    const listener=createServer();
+    await new Promise((resolve,reject)=>listener.once('error',reject).listen(0,'127.0.0.1',resolve));
+    const {port}=listener.address();
+    await new Promise(resolve=>listener.close(resolve));
+    const origin='http://127.0.0.1:'+port,repository=new ConfigRepository(':memory:');
+    process.env.SNOW_PHONE_MUSIC_PORT=String(port);
+    const base='https://language.example.test/v1/';
+    repository.approve(base,0);
+    const language=repository.save({label:'Synthetic language',base,key:'synthetic-text-key',model:'text-model',protocol:'openai-compatible',parameters:{}},1);
+    repository.activate(language,2);
+    const speech=repository.voice.save({revision:0,label:'Synthetic speech',base:'https://speech.example.test/v1/',key:'synthetic-voice-key',
+      model:'voice-model',protocol:'elevenlabs-native',capability:'tts',voiceId:'fixture-voice',parameters:{}});
+    repository.voice.activate(speech,1);
+    const app=createCore({port,bootstrap:'synthetic_image_browser_access_1234',repository,approveAddress:async()=>{},transport});
+    try{
+      await app.listen({host:'127.0.0.1',port});
+    }catch(error){
+      await app.close();
+      if(error.code!=='EADDRINUSE'||attempt>=3)throw error;
+      // The legacy entry reads its allowed loopback port at module load.
+      const localRequire=createRequire(import.meta.url);
+      delete localRequire.cache[localRequire.resolve('../../snow-phone-music.cjs')];
+      continue;
+    }
+    t.after(async()=>{app.server.closeAllConnections();await app.close();});
+    return {origin,repository};
+  }
+}
+
 test('image settings, visual compatibility and all apps use the active image model', {timeout:45000},async t=>{
-  const listener=createServer().listen(0,'127.0.0.1');
-  await new Promise(resolve=>listener.once('listening',resolve));
-  const {port}=listener.address();
-  await new Promise(resolve=>listener.close(resolve));
-  const origin='http://127.0.0.1:'+port,repository=new ConfigRepository(':memory:');
-  process.env.SNOW_PHONE_MUSIC_PORT=String(port);
-  const base='https://language.example.test/v1/';
-  repository.approve(base,0);
-  const language=repository.save({label:'Synthetic language',base,key:'synthetic-text-key',model:'text-model',protocol:'openai-compatible',parameters:{}},1);
-  repository.activate(language,2);
-  const speech=repository.voice.save({revision:0,label:'Synthetic speech',base:'https://speech.example.test/v1/',key:'synthetic-voice-key',
-    model:'voice-model',protocol:'elevenlabs-native',capability:'tts',voiceId:'fixture-voice',parameters:{}});
-  repository.voice.activate(speech,1);
   const calls=[],languageCalls=[],voiceCalls=[];
   let failImage=false,invalidAvatarImage=false,holdPreview,avatarPng;
-  const app=createCore({port,bootstrap:'synthetic_image_browser_access_1234',repository,approveAddress:async()=>{},
-    transport:async(url,request)=>{
+  const {origin,repository}=await startImageServer(t,async(url,request)=>{
       if(request.method==='GET')return Response.json({data:[{id:'fixture-image-a'}]});
       const body=JSON.parse(Buffer.from(request.body).toString());
       if(url.hostname==='speech.example.test'){
@@ -200,9 +219,7 @@ test('image settings, visual compatibility and all apps use the active image mod
         }):
         JSON.stringify({text:'合成自动配图',imageDescription:'保留模型提供的原始画面描述'});
       return Response.json({choices:[{message:{content}}]});
-    }});
-  await app.listen({host:'127.0.0.1',port});
-  t.after(async()=>{app.server.closeAllConnections();await app.close();});
+    });
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const context=await browser.newContext({viewport:{width:440,height:860},deviceScaleFactor:1});

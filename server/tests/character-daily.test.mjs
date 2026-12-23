@@ -345,6 +345,7 @@ async function openPage(browser,origin){
   });
   await page.goto(origin);
   await page.waitForLoadState('networkidle');
+  await page.waitForFunction(()=>Boolean(globalThis.dailyFixture?.state));
   assert.deepEqual(errors,[]);
   assert.ok(await page.evaluate(()=>Boolean(globalThis.dailyFixture)));
   return page;
@@ -474,7 +475,7 @@ test('a stale restoration without matching proof cannot submit even a fresh key'
 });
 
 test('Chromium loses the response after commit and reads the result on retry',async t=>{
-  const port=await freePort(),start=await fixture(t);
+  const port=await freePort(),start=await fixture(t,dailyBrowserState());
   const a=await start({modes:{schedule:'browser',diary:'paused'}},()=>reply(schedule),port);
   const origin=await a.app.listen({host:'127.0.0.1',port});
   const browser=await chromium.launch();
