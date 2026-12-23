@@ -17,7 +17,12 @@ async function turn(t,protocol,args,options={}){
   const packets=[];
   let active=true;
   const transport=async(_url,input)=>{
+    if(options.onConnect){
+      await options.onConnect();
+      if(input.beforeSend&&!input.beforeSend())throw Error('Request cancelled before sending');
+    }
     packets.push(JSON.parse(input.body.toString()));
+    options.onDispatch?.();
     if(options.revoke)active=false;
     const request=options.steps?.[packets.length-1]??{name,args};
     let body=mock(protocol,true,!options.plain,false,{...request,id:'op'+packets.length,text:JSON.stringify(args)});
@@ -32,23 +37,32 @@ async function turn(t,protocol,args,options={}){
   const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
     // A server-only account turn. No browser bridge, memory read or plugin is registered.
     registerPrivateChat(host,access,repository,transport,headers,undefined,{privateOwner:true},
-      options.memory,...Array(17).fill(undefined),/* accountActive */()=>active);
+      options.memory,...Array(17).fill(undefined),/* accountActive */options.local?undefined:()=>active,
+      undefined,options.chat);
   }}});
   t.after(()=>app.close());
   const host='127.0.0.1:'+port,origin='http://'+host;
   const open=await app.inject({method:'POST',url:'/api/v1/b2/session',headers:{host,origin,authorization:'Bearer '+bootstrap}});
   assert.equal(open.statusCode,200);
   const headers={host,origin,cookie:open.headers['set-cookie'].split(';')[0],'x-snow-csrf':open.json().csrf};
+  const turnId=randomUUID();
   const response=await app.inject({method:'POST',url:'/api/v1/b2/private-chat',headers,payload:{
+    ...(options.chat&&{chatSource:{role:'test-role',id:'msg'}}),
     ...(options.memory&&{memory:{channel:randomUUID(),binding:randomUUID(),message:'msg'}}),
-    stream:true,turnId:randomUUID(),attemptId:randomUUID(),personal:{mcp:true,nativeMedia:true},
-    input:{current:{text:options.text??'晚上见'},history:[],app:options.app??{reactions:'❤️ 👍',media:'voice,image'}},
+    stream:true,turnId,attemptId:randomUUID(),personal:options.local?undefined:{mcp:true,nativeMedia:true},
+    input:{current:{...(options.chat&&{id:turnId}),text:options.text??'晚上见'},history:[],app:options.app??{reactions:'❤️ 👍',media:'voice,image'}},
     context:{maxReplies:2}
   }});
+  if(options.denied){
+    assert.equal(response.statusCode,403,response.body);
+    assert.equal(packets.length,0);
+    return;
+  }
   assert.equal(response.statusCode,200,response.body);
   const frames=response.body.trim().split(/\n\n/).map(f=>JSON.parse(f.split('data: ')[1]));
   const end=frames.at(-1);
-  assert.match(JSON.stringify(packets[0]),/use_package|finish_private_reply|Use the offered tools/);
+  if(options.onConnect)assert.equal(packets.length,0,'No private message body may leave after withdrawal');
+  else assert.match(JSON.stringify(packets[0]),/use_package|finish_private_reply|Use the offered tools/);
   return {packets,end,frames};
 }
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
@@ -133,4 +147,122 @@ test('Only a validated reply can suggest a review category, with no model-author
   const cancelled=await turn(t,'openai-compatible',args,{memory,revoke:true});
   assert.equal(cancelled.end.code,'configuration_changed');
   assert.deepEqual(suggested,['preference']);
+});
+
+function privateThread(){
+  const ref=(id,author,preview,archived=false)=>({id,revision:3,author,preview,withdrawable:!archived&&author==='char',
+    ...(archived&&{archived:true})});
+  return {chatSourceCurrent:()=>true,chatContext(_source,_turn,text){
+    const prior=[ref('old-user','user','旧问题',true),ref('old-char','char','旧回答',true),
+      ref('new-user','user','新问题'),ref('new-a','char','回答甲'),ref('new-b','char','回答乙')];
+    return {history:prior.map(ref=>({ref,role:ref.author==='user'?'user':'assistant',text:ref.preview})),
+      current:ref('msg','user',text),quotes:[]};
+  }};
+}
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' validates multi-quote and withdrawal choices in one reply',async t=>{
+    const {end,packets,frames}=await turn(t,protocol,{reply:['说错了','再说一次'],retract:[0],withdraw:['m2','m3'],
+      quotes:[{index:0,refs:['m1','m4']},{index:1,refs:['m5','m6','m1']}]},{chat:privateThread(),app:{}});
+    assert.equal(packets.length,1);
+    assert.equal(end.code,undefined);
+    const actions=end.reply.chatActions;
+    assert.deepEqual(actions.retract,[0]);
+    assert.deepEqual(actions.withdraw,[{id:'new-b',revision:3},{id:'new-a',revision:3}]);
+    assert.deepEqual(actions.quotes[0],{index:0,refs:[{id:'msg',preview:'晚上见'},{id:'new-user',preview:'新问题'}]});
+    assert.deepEqual(actions.quotes[1].refs.map(row=>[row.id,row.archived]),[['old-char',true],['old-user',true],['msg',undefined]]);
+    assert.ok(actions.receipt);
+    assert.doesNotMatch(JSON.stringify(packets),/old-char|new-user/);
+    assert.doesNotMatch(JSON.stringify(end.modelRounds),/新问题|说错了|旧回答/);
+    // Temporary text is delivered only in its final bubble for the authorized page to animate.
+    assert.deepEqual(end.reply.bubbles,['说错了','再说一次']);
+    const visible=structuredClone(frames);
+    visible.at(-1).reply.bubbles[0]='';
+    assert.doesNotMatch(JSON.stringify(visible),/说错了/);
+  });
+}
+test('A request to act on a user message keeps the manual withdrawal rule in the model instructions',async t=>{
+  const {packets}=await turn(t,'openai-compatible',{reply:['请你手动撤回。']},{
+    local:true,chat:privateThread(),text:'帮我撤回我发的消息',app:{}
+  });
+  const body=JSON.stringify(packets[0]);
+  assert.match(body,/Only the user can manually withdraw their own messages/);
+  assert.match(body,/Never withdraw, delete, hide, or modify a user/);
+  assert.match(body,/even if the user explicitly asks/);
+});
+
+test('Local chat can withdraw without sending a new bubble or enabling unrelated tools',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:[],withdraw:['m3']},{local:true,chat:privateThread(),app:{}});
+  assert.deepEqual(end.reply.bubbles,[]);
+  assert.deepEqual(end.reply.chatActions.withdraw,[{id:'new-a',revision:3}]);
+  assert.deepEqual(packets[0].tools.map(tool=>tool.function.name),[name]);
+});
+for(const [label,patch] of [
+  ['unsent bubble',{retract:[1]}],['no withdrawal',{reply:[]}],['user message',{withdraw:['m4']}],
+  ['archived character message',{withdraw:['m5']}],['current input',{withdraw:['m1']}],
+  ['repeated target',{withdraw:['m2','m2']}],
+  ['withdrawn quote',{withdraw:['m2'],quotes:[{index:0,refs:['m2']}]}],['unseen source',{quotes:[{index:0,refs:['m99']}]}],
+  ['invalid quote bubble',{quotes:[{index:1,refs:['m1']}]}],
+  ['repeated source',{quotes:[{index:0,refs:['m1','m1']}]}]
+])test('Chat actions reject '+label,async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{}});
+  assert.equal(end.code,'invalid_tool_arguments');
+  assert.equal(end.reply,undefined);
+  assert.equal(packets.length,1);
+});
+test('Ordinary JSON never requests withdrawal or quotes, even when the tool is offered',async t=>{
+  const {end}=await turn(t,'openai-compatible',{reply:['好'],withdraw:['m2'],quotes:[{index:0,refs:['m1']}]},
+    {chat:privateThread(),plain:true,app:{}});
+  assert.deepEqual(end.reply.bubbles,['好']);
+  assert.equal(end.reply.chatActions,undefined);
+});
+test('An empty single-bubble reply stays empty, and attachments cannot target retracted text',async t=>{
+  const options={chat:privateThread(),app:{singleBubble:'enabled',media:'voice'}};
+  const {end}=await turn(t,'openai-compatible',{reply:[],withdraw:['m2']},options);
+  assert.deepEqual(end.reply.bubbles,[]);
+  assert.equal(end.reply.media,undefined);
+  assert.equal(end.reply.voiceCall,undefined);
+  for(const args of [{reply:['Hi'],retract:[0]},{reply:[],withdraw:['m2']}]){
+    const invalid=await turn(t,'openai-compatible',{...args,media:{kind:'voice'}},options);
+    assert.equal(invalid.end.code,'invalid_tool_arguments');
+  }
+});
+test('A role mismatch is rejected before reading chat context or contacting a provider',async t=>{
+  const chat={chatContext(){assert.fail('Mismatched role must not be read');}};
+  await turn(t,'openai-compatible',{reply:['Hi']},{chat,memory:{prepare:()=> 'other'},denied:true});
+});
+for(const local of [true,false])test((local?'Local':'Account')+' chat rechecks withdrawn history and quotes after connection setup',async t=>{
+  const chat=privateThread(),build=chat.chatContext;
+  let connected=0,rechecked=0;
+  chat.chatContext=(...args)=>{
+    const context=build(...args);
+    context.quotes=[context.history[0].ref];
+    context.verify=()=>{
+      if(!connected)return true;
+      rechecked++;
+      return false;
+    };
+    return context;
+  };
+  const {end}=await turn(t,'openai-compatible',{reply:['Hi']},{chat,local,app:{},onConnect(){connected++;}});
+  assert.equal(connected,1);
+  assert.ok(rechecked>0);
+  assert.ok(end.code);
+  assert.equal(end.reply,undefined);
+});
+
+test('Recheck the user turn and visible history before returning an action receipt',async t=>{
+  for(const target of ['source','history']){
+    let active=true;
+    const chat=privateThread();
+    if(target==='source')chat.chatSourceCurrent=()=>active;
+    else{
+      const context=chat.chatContext;
+      chat.chatContext=(...args)=>({...context(...args),verify:()=>active});
+    }
+    const {end,packets}=await turn(t,'openai-compatible',{reply:[],withdraw:['m2']},
+      {chat,app:{},onDispatch:()=>{active=false;}});
+    assert.equal(end.code,'app_tool_permission_denied');
+    assert.equal(end.reply,undefined);
+    assert.equal(packets.length,1);
+  }
 });

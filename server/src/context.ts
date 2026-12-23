@@ -2,10 +2,11 @@ import {Buffer} from 'node:buffer';
 import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
+import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
 import {systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
-type BuildOptions = {input:number; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
+type BuildOptions = {input:number; chat?:ChatContext; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
 const forumHandleLimit = 30;
 const forumBioLimit = 200;
 const generatedPosts = z.array(z.object({
@@ -195,7 +196,7 @@ export class ContextBuilder {
       if(JSON.stringify(withoutMusic)===JSON.stringify(baseline.messages.slice(1)))
         return {...candidate,musicIncluded:true};
     }catch(error){
-      if(!(error instanceof ServiceError)||error.code!=='context_budget_exceeded')throw error;
+      if(!(error instanceof ServiceError)||!['context_budget_exceeded','chat_quotes_over_budget'].includes(error.code))throw error;
     }
     return {...baseline,musicIncluded:false};
   }
@@ -254,41 +255,115 @@ export class ContextBuilder {
       const lore = this.worldbooks.resolvedContext(name, input);
       if (lore) take('worldbook', 'user', 'Worldbook entries\n' + lore);
     }
-    const memories=name==='private-chat'?[...new Set(input.memories)].filter(text=>text!==input.current.text):[];
+    const chat=name==='private-chat'?params.chat:undefined;
+    // Keep every visible chat bubble and its reference together in the same budget.
+    // Calls and notices retain their position without receiving an action target.
+    const header='Message references in dialogue order [reference, author, withdrawable], ending with the current message. Null marks a line without a reference.\n';
+    const refs:ChatRef[]=[],lines:string[]=[];
+    const ids=new Map<string,string>();
+    const register=(target:ChatRef)=>{
+      if(!ids.has(target.id))ids.set(target.id,'m'+refs.push(target));
+      return ids.get(target.id)!;
+    };
+    const indexLine=(target?:ChatRef)=>{
+      const line=JSON.stringify(target?[register(target),target.author==='user'?'user':'character',target.withdrawable]:null);
+      lines.push(line);
+      return line;
+    };
+    if(chat){
+      const baseCost=estimate(header+'['+indexLine(chat.current)+']');
+      if(baseCost<=remaining)remaining-=baseCost;
+      else {refs.length=0;lines.length=0;ids.clear();}
+    }
+    // A quoted source can travel as dialogue or as a stand-alone original.
+    // Price the shorter pointer only when its complete turn is actually included.
+    const quoted:{target:ChatRef|null;content:string;pointer:string}[]=[];
+    const quoteCredit=new Map<string,number>();
+    let quoteCost=0;
+    const quoteLabel='Quoted message (reference only)\n';
+    for(const target of chat?.quotes??[]){
+      const content=quoteLabel+JSON.stringify(target?
+        {ref:register(target),author:target.author==='user'?'user':'character',withdrawable:target.withdrawable,text:target.preview}:
+        {unavailable:true});
+      if(!lines.length)return fail(422,'chat_quotes_over_budget');
+      const pointer=target?quoteLabel+JSON.stringify({ref:ids.get(target.id)}):content;
+      const cost=estimate(content);
+      if(target)quoteCredit.set(target.id,(quoteCredit.get(target.id)??0)+cost-estimate(pointer));
+      quoted.push({target,content,pointer});
+      quoteCost+=cost;
+    }
+    const submitted=name==='private-chat'?[...new Set(input.memories)].filter(text=>
+      text!==input.current.text&&!quoted.some(q=>q.target?.preview===text)):[];
+    const memories=chat?chat.localMemories?.(submitted)??[]:submitted;
     const localMemory=(values:string[])=>'Saved local memories\n'+JSON.stringify(values);
     const memoryCost=(values:string[])=>values.length?estimate(localMemory(values)):0;
     // Keep the priority of memories that fit, charging only for text not present
     // in the candidate history. The original role and message order take priority
     // over a copy of the same text in a JSON array.
-    const reserve=memoryCost(memories)<=remaining;
+    const reserve=memoryCost(memories)+quoteCost<=remaining;
 
     const latest = input.history.at(-1);
-    const history = input.history.filter(item => !(input.current.id && item.id === input.current.id) &&
+    const history:ChatEntry[] = chat?.history??input.history.filter(item => !(input.current.id && item.id === input.current.id) &&
       !(item === latest && !item.id && item.role === 'user' && item.text === input.current.text));
-    const turns: typeof history[] = [];
+    const turns: ChatEntry[][] = [];
+    let pending:ChatEntry[]=[],startedByUser=false;
     for (const message of history) {
-      const lastTurn = turns.at(-1);
-      if (message.role === 'assistant' && lastTurn?.[0].role === 'user') lastTurn.push(message);
-      else turns.push([message]);
+      if(message.withdrawn){
+        pending.push({role:'user',withdrawn:true,text:'Withdrawal notice\n'+
+          JSON.stringify({author:message.role==='user'?'user':'character',withdrawn:true})});
+        continue;
+      }
+      if (message.role === 'assistant' && startedByUser) turns.at(-1)!.push(...pending,message);
+      else {
+        turns.push([...pending,message]);
+        startedByUser=message.role==='user';
+      }
+      pending=[];
+    }
+    if(pending.length){
+      if(turns.length)turns.at(-1)!.push(...pending);
+      else turns.push(pending);
     }
     const count = (name === 'voice-call-text' ? params.settings.callHistory : params.settings.history) ?? scene.history;
     const window=count?turns.slice(-count):[];
-    let first=window.length,cost=0,unseen=memories,unique=memories;
+    let first=window.length,cost=0,unseen=memories,unique=memories,refCost=0,visibleRefs=refs.length;
+    let reserved=quoteCost;
     for(let index=window.length-1;index>=0;index--){
       const turn=window[index];
       cost+=turn.reduce((sum,message)=>sum+estimate(message.text),0);
-      if(cost>remaining)break;
+      if(lines.length)for(let i=turn.length-1;i>=0;i--)refCost+=1+Buffer.byteLength(indexLine(turn[i].ref));
+      if(cost+refCost>remaining)break;
+      for(const {ref} of turn)if(ref&&quoteCredit.has(ref.id)){
+        quoteCost-=quoteCredit.get(ref.id)!;
+        quoteCredit.delete(ref.id);
+      }
       if(unseen.length)unseen=unseen.filter(text=>!turn.some(row=>row.text===text));
       // A longer suffix can free more space by eliminating escaped JSON text.
-      if(reserve&&cost+memoryCost(unseen)>remaining)continue;
+      if(cost+refCost+quoteCost+(reserve?memoryCost(unseen):0)>remaining)continue;
+      reserved=refCost+quoteCost;
+      visibleRefs=refs.length;
       first=index;
       tokens.history=cost;
       unique=unseen;
     }
     remaining-=tokens.history;
-    if(unique.length)take('memory','user',localMemory(unique));
+    if(reserved>remaining)return fail(422,'chat_quotes_over_budget');
+    if(unique.length&&memoryCost(unique)+reserved<=remaining)take('memory','user',localMemory(unique));
     const selected=window.slice(first).flat();
+    let chatRefs:Map<string,ChatRef>|undefined;
+    if(chat){
+      chatRefs=new Map();
+      const included=new Set(selected.map(item=>item.ref?.id));
+      for(const {target,content,pointer} of quoted)
+        take('app','user',target&&included.has(target.id)?pointer:content);
+      if(lines.length){
+        remaining+=estimate(header+'['+lines[0]+']');
+        const index=lines.slice(0,selected.length+1).reverse();
+        take('app','user',header+'['+index.join(',')+']');
+        for(let i=0;i<visibleRefs;i++)chatRefs.set('m'+(i+1),refs[i]);
+      }
+    }
     messages.push(...selected.map(({role, text}) => ({role, content: text})), current);
-    return {messages, tokens, framingEstimate: 4};
+    return {messages, tokens, framingEstimate: 4, ...(chatRefs&&{chatRefs})};
   }
 }

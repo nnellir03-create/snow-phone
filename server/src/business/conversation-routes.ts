@@ -16,6 +16,9 @@ const page=z.strictObject({role:id,limit:z.coerce.number().int().min(1).max(100)
 const callCursor=z.strictObject({ordinal:number,id});
 const messageCursor=callCursor.extend({bubble:number});
 const messageCommands=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('withdraw'),targets:z.array(ref).min(1)}),
+  z.strictObject({action:z.literal('agent-reply'),receipt:z.uuid(),source:ref,withdraw:z.array(ref),
+    messages:z.array(row).max(100),replaces:z.array(ref).min(1).max(100).optional()}),
   z.strictObject({action:z.literal('append'),messages,source:ref.optional()}),
   z.strictObject({action:z.literal('regenerate'),messages,source:ref,replaces:z.array(ref).min(1).max(100)}),
   z.strictObject({action:z.literal('edit'),target:ref,patch:profile}),
@@ -62,7 +65,7 @@ export function registerConversationRoutes(app:FastifyInstance,access:LocalAcces
   app.put(prefix+'/messages',{bodyLimit:16*1024*1024},req=>{
     access.authorize(req);
     const {role,operationId,command}=parse(write,req.body);
-    return repo.saveMessages(role,operationId,command);
+    return repo.saveMessages(role,operationId,command,{session:access.authorizedSession(req).id});
   });
   app.get(prefix+'/calls',req=>{
     access.authorize(req);

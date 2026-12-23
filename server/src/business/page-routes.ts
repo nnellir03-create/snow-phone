@@ -101,6 +101,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       }
     }
     access.authorize(req);
+    const chatCommits:(()=>void)[]=[];
     let consume:(()=>void)|undefined;
     const result=repo.transaction(()=>{
       const existing=replay();
@@ -133,7 +134,8 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
           }
           case 'turn':repo.conversations.bindUserTurn(item.body.role,id,item.body.target,item.body.turnId);break;
           case 'messages':{
-            const saved=repo.conversations.saveMessages(item.body.role,id,item.body.command);
+            const saved=repo.conversations.saveMessages(item.body.role,id,item.body.command,
+              {session:access.authorizedSession(req).id,afterCommit:fn=>chatCommits.push(fn)});
             if(contact&&saved.replayed)return fail(409,'business_operation_conflict');
             break;
           }
@@ -154,6 +156,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       repo.recordPage(key,digest,head.sequence+1);
       return {sequence:head.sequence+1,digest};
     });
+    for(const fn of chatCommits)fn();
     consume?.();
     return result;
   });

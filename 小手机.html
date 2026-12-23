@@ -211,7 +211,7 @@ async function changeRolePermission(input){
 async function save(avatarUpdate){
   return saveState({avatarUpdate});
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate}){
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -259,7 +259,8 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate}){
           const roles=current?state.roles.map(r=>r===current?record:r):[...state.roles,record];
           snapshot={...state,roles};
         }
-        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion);
+        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion,delivery?{delivery}:undefined);
+        await syncChatWithdrawals(false);
         if(roleEdit){
           if(current)Object.assign(current,roleEdit.draft);
           else state.roles.push(record);
@@ -1159,13 +1160,120 @@ function currentCharacterSchedule(char,now=new Date()){
   return readCharacterActivity(char,now)||(globalThis.SnowPhoneModelClient?.ownerBudget?voiceAddressText(char.permissions?.[11]?'今日尚未生成，请在后台权限核对任务状态。':'角色尚未开启后台生成日程。',char.permissions?.[11]?'No schedule yet. Check background permissions.':'Schedule generation is off.'):'暂无');
 }
 let archivedChat;
+const chatQuoteDrafts=new Map();
+const quoteUnavailable=()=>voiceAddressText('原消息已撤回或不可用','Original message withdrawn or unavailable');
+function withdrawnLabel(m){
+  if(m.author==='user')return voiceAddressText('你撤回了一条消息','You withdrew a message');
+  const sender=state.roles.find(char=>char.id===m.role);
+  return (sender?name(sender):voiceAddressText('对方','They'))+voiceAddressText('撤回了一条消息',' withdrew a message');
+}
+function quoteText(m){
+  if(!m||m.revoked||!['char','user','assistant'].includes(m.author))return '';
+  if(typeof m.text==='string'&&m.text.trim())return m.text;
+  if(m.photo)return voiceAddressText('图片','Photo');
+  if(m.recording||m.generatedVoice)return voiceAddressText('语音消息','Voice message');
+  if(m.transferCents)return voiceAddressText('转账','Transfer')+' · '+walletMoney(m.transferCents);
+  return voiceAddressText('附件','Attachment');
+}
+function liveQuoteSource(role,ref){
+  return state.messages.find(m=>m.role===role&&m.id===ref.id&&m.attemptId===ref.attemptId&&!m.revoked&&m.author!=='system');
+}
+function quoteBlock(ref,text){
+  const link=text?' tabindex="0" role="button" data-quote-id="'+esc(ref.id)+'"'+
+    (ref.archived?' data-quote-archived':'')+(ref.attemptId?' data-quote-attempt="'+esc(ref.attemptId)+'"':''):'';
+  return '<blockquote class="bubble-text chat-quote" data-keep-language'+link+'>'+esc(text||quoteUnavailable())+'</blockquote>';
+}
+function messageQuotes(m){
+  if(!Array.isArray(m.quotes))return '';
+  return m.quotes.map((ref,index)=>{
+    if(!ref||typeof ref.id!=='string'||!ref.id)return quoteBlock({},'');
+    const match=ref.archived&&archivedChat?.id===m.role&&archivedChat.rows.find(row=>row.id===ref.id);
+    const preview=ref.archived?(match?quoteText(match.profile):m.quotePreviews?.[index]):quoteText(liveQuoteSource(m.role,ref));
+    return quoteBlock(ref,preview);
+  }).join('');
+}
+function draftQuotes(id){
+  const drafts=chatQuoteDrafts.get(id)||[];
+  return drafts.filter(({ref})=>ref.archived||liveQuoteSource(id,ref));
+}
+function draftQuotesHTML(id){
+  const drafts=draftQuotes(id);
+  if(!drafts.length)return '';
+  return '<div class="row"><strong>'+voiceAddressText('引用','Quotes')+' · '+drafts.length+'</strong><button type="button" data-quote-clear>'+
+    voiceAddressText('清空','Clear all')+'</button></div>'+drafts.map(({ref,preview},i)=>'<div class="row">'+
+      quoteBlock(ref,ref.archived?preview:quoteText(liveQuoteSource(id,ref)))+
+      '<button type="button" data-quote-remove="'+i+'" aria-label="'+voiceAddressText('移除引用','Remove quote')+'">×</button></div>').join('');
+}
+function updateQuotes(drafts){
+  if(drafts.length)chatQuoteDrafts.set(roleId,drafts);
+  else chatQuoteDrafts.delete(roleId);
+  const tray=view.querySelector('[data-quote-drafts]');
+  tray.innerHTML=draftQuotesHTML(roleId);
+  tray.scrollTop=tray.scrollHeight;
+}
+function addChatQuote(message,row){
+  if(page!=='chat'||!quoteText(message))return;
+  if(row?(!archivedChat?.current()||!archivedChat.rows.includes(row)):
+    (message.role!==roleId||!state.messages.includes(message)))return;
+  const ref=row?{id:row.id,archived:true}:{id:message.id||(message.id=uuid()),...(message.attemptId&&{attemptId:message.attemptId})};
+  const drafts=draftQuotes(roleId);
+  if(!drafts.some(d=>d.ref.id===ref.id&&d.ref.archived===ref.archived&&d.ref.attemptId===ref.attemptId))
+    drafts.push({ref,preview:row?quoteText(message):undefined});
+  updateQuotes(drafts);
+  view.querySelector('#chatForm textarea[name=message]').focus({preventScroll:true});
+}
+async function locateChatQuote(block){
+  const h=archivedChat,id=roleId,ref={id:block.dataset.quoteId,attemptId:block.dataset.quoteAttempt};
+  let target;
+  if(block.hasAttribute('data-quote-archived')){
+    if(!h?.current())return;
+    const find=()=>view.querySelector('#thread [data-archived-id="'+CSS.escape(ref.id)+'"].bubble');
+    target=find();
+    while(!target&&h.current()&&h.rows.length<h.total){
+      const previous=h.rows.length;
+      await loadEarlierChat(h);
+      if(!h.current()||h.failed||previous===h.rows.length)return;
+      target=find();
+    }
+  }else{
+    const message=liveQuoteSource(id,ref);
+    if(message)target=view.querySelector('#thread [data-bubble="'+state.messages.indexOf(message)+'"]');
+  }
+  if(!target)return;
+  target.scrollIntoView({block:'center'});
+  target.classList.add('source-flash');
+  setTimeout(()=>target.classList.remove('source-flash'),1800);
+}
+function archivedQuoteMenu(node){
+  if(!archivedChat?.current())return;
+  const row=archivedChat.rows.find(item=>item.id===node.dataset.archivedId);
+  if(row)readOnlyQuoteMenu(row.profile,row);
+}
+function readOnlyQuoteMenu(message,row){
+  if(!quoteText(message))return;
+  const dialog=document.createElement('dialog');
+  dialog.className='message-dialog';
+  dialog.setAttribute('aria-label',systemText('消息操作'));
+  dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+systemText('消息操作')+
+    '</b><button class="sheet-close" aria-label="'+systemText('关闭')+'">×</button></div><div class="message-actions">'+
+    '<button type="button" data-message="quote">'+uiIcon('chatQuote')+voiceAddressText('引用','Quote')+'</button></div>';
+  dialog.onclick=e=>{
+    if(!e.target.closest('button')&&e.target!==dialog)return;
+    dialog.close();
+    if(e.target.closest('[data-message=quote]'))addChatQuote(message,row);
+  };
+  dialog.onclose=()=>dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function archivedChatRow(row,char,clock){
   const m=row.profile;
   const t=voiceAddressText,mine=m.author==='user',system=m.author==='system';
   const sender=system?t('系统','System'):mine?t('我','Me'):name(char);
   const time=Number.isFinite(m.createdAt)&&Number.isFinite(new Date(m.createdAt).getTime())?clock.format(m.createdAt):'';
   const article='<article data-keep-language data-archived-id="'+esc(row.id)+'" title="'+esc(sender+(time?' · '+time:''))+'"';
-  if(m.revoked)return article+' class="archived-notice">'+t('消息已撤回','Message withdrawn')+'</article>';
+  if(m.revoked)return article+' class="archived-notice">'+esc(withdrawnLabel({...m,role:char.id}))+'</article>';
   // Historical attachments use only the authenticated library, never an imported URL or a live message action.
   const photo=typeof m.photo==='string'&&pic(m.photo);
   const clip=m.recording?.base64||m.generatedVoice?.base64;
@@ -1179,13 +1287,13 @@ function archivedChatRow(row,char,clock){
   const transfer=Number.isSafeInteger(m.transferCents)&&m.transferCents>0?
     '<strong>'+t('转账','Transfer')+' · '+esc(walletMoney(m.transferCents))+'</strong>'+
       (m.transferNote?'<div class="bubble-text">'+esc(m.transferNote)+'</div>':''):'';
-  const quote=m.replyToId?'<blockquote class="bubble-text">'+
-    (m.replyToContent?esc(m.replyToContent):t('原消息已撤回或不可用','Original message withdrawn or unavailable'))+'</blockquote>':'';
+  const quote=m.replyToId?quoteBlock({id:m.replyToId,archived:true},m.replyToContent):'';
   const text=m.text?'<div class="bubble-text">'+esc(m.text)+'</div>':'';
-  return article+' class="'+(system?'archived-notice':mine?'bubble mine':'bubble')+'">'+
+  return article+(quoteText(m)?' tabindex="0" aria-haspopup="dialog"':'')+
+    ' class="'+(system?'archived-notice':mine?'bubble mine':'bubble char-bubble')+'">'+
     quote+transfer+media+voice+text+'</article>';
 }
-// Keep imported rows in a view-only buffer. They never enter the editable chat or its model context.
+// Keep the paged archive read-only. The server independently selects history for each request.
 function archiveControls(history){
   const t=voiceAddressText;
   if(history.rows.length===history.total)return '';
@@ -1259,8 +1367,12 @@ function historyThread(id,total){
   return archiveControls(h)+inlineHistory(h,h.rows,h.start,Infinity,messages(id))+
     '<span hidden data-archive-end></span>';
 }
-async function loadEarlierChat(h){
-  if(!h?.current()||h.loading||h.total===h.rows.length)return;
+function loadEarlierChat(h){
+  if(!h?.current()||h.total===h.rows.length)return;
+  if(!h.request)h.request=fetchEarlierChat(h).finally(()=>{h.request=undefined;});
+  return h.request;
+}
+async function fetchEarlierChat(h){
   h.loading=true;
   h.failed=false;
   const button=view.querySelector('#thread [data-older]');
@@ -3572,7 +3684,11 @@ function chatMusicCard(m,index){
   return '';
 }
 function renderBubble(m){
-  const isChar=m.author==='char',index=state.messages.indexOf(m);
+  const index=state.messages.indexOf(m);
+  if(typeof displayChatMessage==='function')m=displayChatMessage(m);
+  if(!m)return '';
+  if(m.revoked)return '<div class="archived-notice" data-keep-language>'+esc(withdrawnLabel(m))+'</div>';
+  const isChar=m.author==='char'||m.author==='assistant',quotes=messageQuotes(m);
   const controls=' data-bubble="'+index+'" tabindex="0" aria-label="'+esc(systemText('消息操作'))+'"';
   if(m.author==='system')return '<div class="chat-status-item"'+controls+'><span data-keep-language>'+esc(m.text||'')+'</span></div>';
   const reaction=(emoji,label)=>emoji?'<span class="reaction-badge" role="img" aria-label="'+esc(label+' '+emoji)+'">'+esc(emoji)+'</span>':'';
@@ -3580,7 +3696,8 @@ function renderBubble(m){
   const reactions=reaction(m.reaction,en?'You reacted':'你的表情回应')+reaction(m.aiReaction,en?'Char reacted':'Char 的表情回应');
   const badges=(messageSavedByUser(m)?savedHeart():'')+(reactions?'<span class="bubble-reactions" data-keep-language>'+reactions+'</span>':'');
   const textParts=Array.isArray(m.bubbleParts)&&m.bubbleParts.length?m.bubbleParts:[m.text];
-  const userParts=parts=>parts.map(text=>'<div class="bubble mine"'+controls+'><span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
+  const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+(i?'':quotes)+
+    '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
   const src=pic(m.photo);
   const thumbnail=src?'<img class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
   const photo=thumbnail;
@@ -3591,7 +3708,7 @@ function renderBubble(m){
   }
   if(m.kind==='voiceMessage'&&m.recording){
     const duration=Number.isFinite(m.recording.seconds)?Math.max(1,Math.ceil(m.recording.seconds)):1;
-    const clip='<div class="bubble mine recorded-voice"'+controls+'><button type="button" data-play-voice="'+index+
+    const clip='<div class="bubble mine recorded-voice"'+controls+'>'+(m.voiceCaption?'':quotes)+'<button type="button" data-play-voice="'+index+
       '" aria-label="播放录音" aria-pressed="false">'+sttMicIcon()+'<span class="recorded-voice-wave" aria-hidden="true"></span>'+
       '<span>'+duration+'″</span></button>'+badges+'</div>';
     const caption=m.voiceCaption?userParts(Array.isArray(m.bubbleParts)?textParts:[m.voiceCaption]):'';
@@ -3640,13 +3757,13 @@ function renderBubble(m){
   const wave=[5,8,11,6,9,12,7,10,5,9,12,8,10,6].map(height=>'<i style="height:'+height+'px"></i>').join('');
   if(isChar&&m.charMedia?.kind==='voice'&&m.charMedia.status==='done'&&m.generatedVoice?.base64){
     const label=voiceAddressText('语音消息','Voice message');
-    const voice='<div class="bubble char-bubble" data-character-voice'+(musicCard?'':controls)+'>'+trailCard(m)+toysInviteCard(m,index)+'<button type="button" data-play-voice="'+index+
+    const voice='<div class="bubble char-bubble" data-character-voice'+(musicCard?'':controls)+'>'+quotes+trailCard(m)+toysInviteCard(m,index)+'<button type="button" data-play-voice="'+index+
       '" aria-pressed="false" aria-label="'+label+'">'+sttMicIcon()+'<span class="voice-wave" aria-hidden="true">'+wave+'</span><small>'+label+'</small></button>'+
       '<details><summary>'+voiceAddressText('查看文字','Transcript')+'</summary><span class="bubble-text" data-keep-language>'+esc(m.text)+'</span></details>'+photo+(musicCard?'':badges)+'</div>';
     return musicCard?bundle(voice):voice;
   }
   const bubble='<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+(musicCard?'':controls)+'>'+
-    trailCard(m)+
+    quotes+trailCard(m)+
     toysInviteCard(m,index)+(isChar&&m.songComment&&!m.revoked?'<small data-keep-language>♫ '+esc(m.songComment.title)+' · '+esc(m.songComment.author)+' · '+esc(m.songComment.text)+'</small><br>':'')+
     '<span class="bubble-text">'+esc(m.text)+'</span>'+
     (isChar&&m.text?'<div class="voice-strip"><button type="button" data-play-voice="'+index+'" aria-label="播放语音">▶</button><span class="voice-wave" aria-hidden="true">'+wave+'</span><small data-voice-time>0:00</small></div>':'')+
@@ -3738,6 +3855,8 @@ function textResponseLanguage(){
 function textRequestFailure(error){
   const upstream=error.upstream;
   const help={
+    chat_source_unavailable:['暂时无法核实本轮消息和引用，已保留消息，请稍后重试。','Unable to verify this message and its quotes. Your message is saved. Please retry later.'],
+    chat_quotes_over_budget:['引用内容超出本轮容量，请减少引用后重新发送。','The quotes exceed the available context. Send a new message with fewer quotes.'],
     invalid_provider_stream:['模型回复传输中断或格式异常。请先查看操作结果，再决定是否重试。','The reply stream failed. Check saved actions before retrying.'],
     upstream_connection_failed:['暂时无法连接模型服务，请稍后重试。','Could not connect to the model service. Try again later.'],
     invalid_structured_output:['模型返回的内容格式不完整或无法识别，未自动重试。','The model response was incomplete or unrecognized. No automatic retry was made.'],
@@ -4278,9 +4397,47 @@ function chatResult(id){
     thread.some(item=>item.author==='char'&&item.turnId===turnId))return;
   return {...(current||saved),message,replaced};
 }
+function clearWithdrawnMedia(message){
+  const dialog=document.querySelector('dialog.message-dialog[open][data-message-role]');
+  if(dialog?.dataset.messageRole===message.role&&(dialog.dataset.messageId===message.id||
+      message.author==='user'&&dialog.querySelector('[data-withdraw-item]')))dialog.close();
+  messageImageScenes.delete(message);
+  sceneRowIds.delete(message);
+  clearMessageAudio(message);
+}
+async function syncChatWithdrawals(checkRemote){
+  const result=await legacyStore.chatWithdrawals?.(saveVersion,checkRemote);
+  if(!result)return;
+  saveVersion=result.version;
+  const removed=new Map(result.withdrawals.map(m=>[m.id,m])),roles=new Set();
+  state.messages=state.messages.map(m=>{
+    const notice=removed.get(m.id);
+    if(!notice||m.revoked||notice.role!==m.role||notice.author!==m.author)return m;
+    const job=chatJobs.get(m.role);
+    if(job?.message===m||job?.siblings?.includes(m))stopChatJob(m.role);
+    if(chatResults.get(m.role)?.message===m){
+      chatResults.delete(m.role);
+      rememberChatFailure(m.role,null);
+    }
+    clearWithdrawnMedia(m);
+    roles.add(m.role);
+    return notice;
+  });
+  for(const id of roles)chatQuoteDrafts.set(id,draftQuotes(id));
+  if(page!=='chat'||!roles.has(roleId))return;
+  const thread=view.querySelector('#thread');
+  if(!thread)return;
+  const gap=thread.scrollHeight-thread.scrollTop;
+  thread.innerHTML=chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+  thread.scrollTop=thread.scrollHeight-gap;
+  updateQuotes(draftQuotes(roleId));
+}
+legacyStore.onWithdrawal?.(()=>{
+  void legacyStore.withSaveLock(()=>syncChatWithdrawals(true)).catch(()=>{});
+});
 function retryChat(id){
   const result=chatResult(id);
-  if(result?.error&&!pending.has(id))return replyToPrivateMessage(result.message,result.replaced);
+  if(result?.error&&!pending.has(id))return replyToPrivateMessage(result.message,result.replaced,true);
 }
 function chatJobStatus(id){
   const job=chatJobs.get(id), result=chatResult(id);
@@ -4330,12 +4487,51 @@ async function replyAtBar(card){
   finally{barPending.delete(id);}
 }
 
-async function replyToPrivateMessage(message, replaced){
+// Pending text is visible only in the active chat. The committed message is
+// already a withdrawal notice, so a reload cannot bring the text back.
+const chatPresentation=new WeakMap();
+function displayChatMessage(m){
+  return chatPresentation.has(m)?chatPresentation.get(m):m;
+}
+function withdrawalNotice({id,role,author,turnId,attemptId,createdAt}){
+  return {id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
+}
+async function showChatSequence(replies,temporary,active,signal){
+  if(!temporary.size||!active())return;
+  const refresh=()=>{
+    if(!active())return;
+    const thread=view.querySelector('#thread');
+    if(!thread)return;
+    thread.innerHTML=chatTimeline(roleId)+'<div class="chat-staged">'+chatStagedBubbles(roleId)+'</div>';
+    thread.scrollTop=thread.scrollHeight;
+  };
+  try{
+    for(const reply of replies)chatPresentation.set(reply,null);
+    for(const reply of replies){
+      if(!active()||signal.aborted)break;
+      const visible=temporary.get(reply);
+      if(!visible){chatPresentation.delete(reply);continue;}
+      chatPresentation.set(reply,visible);
+      refresh();
+      await new Promise(resolve=>{
+        const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
+        const timer=setTimeout(done,Math.min(4000,1500+Array.from(visible.text).length*65));
+        signal.addEventListener('abort',done,{once:true});
+      });
+      chatPresentation.delete(reply);
+    }
+  }finally{
+    for(const reply of replies)chatPresentation.delete(reply);
+    refresh();
+  }
+}
+async function replyToPrivateMessage(message, replaced, retry=false){
   const {role:id,text}=message;
   if(pending.has(id))return;
   const controller=new AbortController();
   const siblings=replaced?.attemptId?state.messages.filter(item=>item.role===id&&item.attemptId===replaced.attemptId):
     replaced?[replaced]:[];
+  if(message.revoked||siblings.some(m=>m.revoked))return;
   const originalReplies=siblings.map(item=>({item,text:item.text}));
   const job={controller,message,siblings,notices:[],attempted:new Set(),calendarRequested:hasForegroundTools()&&calendarWriteRequest(text)};
   chatJobs.set(id,job);pending.add(id);chatResults.delete(id);rememberChatFailure(id,null);
@@ -4347,6 +4543,10 @@ async function replyToPrivateMessage(message, replaced){
   // Saving a reply belongs to the original message. Interactive tools still require the active conversation.
   const foreground=()=>valid()&&page==='chat'&&roleId===id;
   try{
+    if(retry||replaced){
+      await legacyStore.withSaveLock(()=>syncChatWithdrawals(true));
+      if(!valid())throw Error('request_cancelled');
+    }
     const char=state.roles.find(entry=>entry.id===id);
     if(!char)throw Error('角色不存在。');
     const conversation=messages(id);
@@ -4514,6 +4714,13 @@ async function replyToPrivateMessage(message, replaced){
       body.personal={...body.personal,amber:{role:id,turnSource:message.id,
         ...(message.kind==='amber'?{eventId:message.amberCard.id}:{})}};
     }
+    // A failed optional capability lookup must not fall back to unchecked browser history.
+    const privateSource=legacyStore.chatActions&&message.id&&!message.musicShare&&message.kind!=='amber'&&
+      !legacyStore.isHistoryOnly?.(id,message.id);
+    if(privateSource&&(capabilities.localActions===undefined||capabilities.chatActions===true&&!restricted)){
+      if(client.memoryEnabled&&!body.memory)throw Error('chat_source_unavailable');
+      body.chatSource={role:id,id:message.id};
+    }else if(message.quotes?.length)throw Error('chat_source_unavailable');
     const observed=!restricted&&handlers?.size?await changedChatApps(reference,handlers,input.app.readingPosition,controller.signal):undefined;
     if(!valid()||observed&&reference!==appToolBinding)throw Error('request_cancelled');
     if(observed?.changes.length)body.changedApps=observed.changes;
@@ -4524,16 +4731,30 @@ async function replyToPrivateMessage(message, replaced){
       if(result.musicJudgmentCalls===1&&result.reply?.musicShare&&music.current())rememberMusicJudgment(music.key);
     }
     if(!valid())throw Error('request_cancelled');
-    if(result.turnId!==turnId||result.attemptId!==attemptId||!result.reply?.bubbles?.length)throw Error('invalid_provider_output');
+    const chatActions=result.reply?.chatActions;
+    if(result.turnId!==turnId||result.attemptId!==attemptId||!Array.isArray(result.reply?.bubbles)||
+       !result.reply.bubbles.length&&!chatActions?.withdraw?.length||chatActions&&(!body.chatSource||!chatActions.receipt))
+      throw Error('invalid_provider_output');
+    const withdrawing=(chatActions?.withdraw||[]).map(ref=>{
+      const target=state.messages.find(m=>m.role===id&&m.id===ref.id&&m.author==='char'&&!m.revoked);
+      if(!target||legacyStore.isHistoryOnly?.(id,target.id)||siblings.includes(target))throw Error('tool_state_conflict');
+      return target;
+    });
     if(observed&&reference===appToolBinding)observed.commit();
     if(body.personal&&!body.personal.amber?.eventId){
       try{await applyTurnChoices(char,message,body.personal,result.reply,handlers,job,foreground);}
       catch{job.notices.push(voiceAddressText('本轮有操作未保存。','An action was not saved.'));}
       if(!valid())throw Error('request_cancelled');
     }
-    await archiveModelOutput('private-chat','text',result.reply,result.requestId,char.id);
+    if(!chatActions)await archiveModelOutput('private-chat','text',result.reply,result.requestId,char.id);
+    else{
+      const archived={...result.reply,bubbles:result.reply.bubbles.filter((_,i)=>!chatActions.retract.includes(i))};
+      delete archived.chatActions;
+      if(archived.bubbles.length)await archiveModelOutput('private-chat','text',archived,result.requestId,char.id);
+    }
     if(!valid())throw Error('request_cancelled');
-    const strategy=job.trailStrategy||result.reply.gameInvite?.strategy;
+    const lastVisible=result.reply.bubbles.length&&!chatActions?.retract.includes(result.reply.bubbles.length-1);
+    const strategy=lastVisible&&(job.trailStrategy||result.reply.gameInvite?.strategy);
     if(body.personal?.game&&strategy&&!job.invite&&!result.reply.musicAction&&!result.reply.toysInvite&&canInviteTrail(message)&&reference===appToolBinding){
       try{
         const offered=await trailRequest({action:'offer',turnId,strategy},reference,controller.signal);
@@ -4548,6 +4769,11 @@ async function replyToPrivateMessage(message, replaced){
         logAction(job,songAction,prepared===false?'declined':songAction==='song_like'?'done':'saved');}
       catch{logAction(job,songAction,'unknown');job.notices.push(voiceAddressText('音乐操作未确认，请核对播放状态和权限。','Music action unconfirmed. Check playback and permissions.'));}
       if(!valid())throw Error('request_cancelled');
+    }
+    if(!lastVisible&&job.musicStaged){
+      delete job.musicStaged;
+      delete job.invite;delete job.sharedSong;delete job.comment;delete job.musicQuoteChoice;
+      for(const entry of job.actions||[])if(entry.outcome==='pending')entry.outcome='cancelled';
     }
     if(job.musicStaged){
       try{
@@ -4565,29 +4791,35 @@ async function replyToPrivateMessage(message, replaced){
     if(result.reply.insights&&Object.keys(result.reply.insights).length){
       char.chatInsights={...oldInsights,...result.reply.insights};
     }
-    const targets=siblings;
+    const targets=result.reply.bubbles.length?siblings:[];
     const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
     if(targets.length)state.messages=state.messages.filter(item=>!targets.includes(item));
     const replies=result.reply.bubbles.map((bubble,index)=>({...targets[index],role:id,text:bubble,author:'char',
       createdAt:targets[index]?.createdAt??Date.now()+index,turnId,attemptId}));
     for(const reply of replies){
       if(reply.charMedia?.kind==='image')delete reply.photo;
+      delete reply.quotes;
+      delete reply.quotePreviews;
       delete reply.agentActivity;
       delete reply.charMedia;
       delete reply.generatedVoice;
       delete reply.voiceCall;
     }
-    if(body.personal?.voiceCall&&result.reply.voiceCall===true)replies[0].voiceCall=true;
+    for(const {index,refs} of chatActions?.quotes||[]){
+      replies[index].quotes=refs.map(({id,archived,attemptId})=>({id,...(archived&&{archived}),...(attemptId&&{attemptId})}));
+      if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
+    }
+    if(replies.length&&body.personal?.voiceCall&&result.reply.voiceCall===true)replies[0].voiceCall=true;
     if(amber){
       for(const bubble of replies)delete bubble.amberCard;
       const card=result.reply.amberCard;
       if(card?.roleId===id&&card.type==='invite')replies.at(-1).amberCard=card;
       if(card?.roleId===id&&message.kind==='amber'&&message.amberCard.id===card.id)message.amberCard=card;
     }
-    attachListeningChoice(replies,job);
+    attachListeningChoice(replies,lastVisible?job:{});
 
     for(const reply of replies)delete reply.gameInvite;
-    if(job.gameInvite&&reference===appToolBinding&&canInviteTrail(message))replies.at(-1).gameInvite=job.gameInvite;
+    if(lastVisible&&job.gameInvite&&reference===appToolBinding&&canInviteTrail(message))replies.at(-1).gameInvite=job.gameInvite;
     attachToysInvitation(replies,char,message,body.personal?.toysRole===id&&result.reply.toysInvite===true&&!job.invite);
     if(replies.some(r=>r.gameInvite?.id))logAction(job,'invite_star_trail','saved');
     else if(job.trailStrategy)logAction(job,'invite_star_trail','unknown');
@@ -4603,9 +4835,18 @@ async function replyToPrivateMessage(message, replaced){
     if(mediaMessage&&media.includes(action.kind)&&charMediaEnabled(action.kind)){
       mediaMessage.charMedia={kind:action.kind,description:action.description,id:uuid(),status:'pending',selectedAt:Date.now()};
     }
+    const temporary=new Map();
+    for(const i of chatActions?.retract||[]){
+      const visible=replies[i];
+      replies[i]=withdrawalNotice(visible);
+      temporary.set(replies[i],visible);
+    }
+    const delivery=chatActions&&{role:id,source:message.id,attemptId,receipt:chatActions.receipt,
+      withdraw:chatActions.withdraw,replaces:targets.map(({id})=>({id}))};
+    if(withdrawing.length)state.messages=state.messages.map(m=>withdrawing.includes(m)?withdrawalNotice(m):m);
     state.messages.splice(index,0,...replies);
     if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
-    if(!await save()){
+    if(!await (delivery?saveState({delivery}):save())){
       state.messages=previous;
       if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
       if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
@@ -4615,6 +4856,9 @@ async function replyToPrivateMessage(message, replaced){
     }
     void client.billResult?.(result.requestId,'saved');
     job.pendingBill=undefined;
+    for(const target of targets)clearMessageAudio(target);
+    for(const target of withdrawing)clearWithdrawnMedia(target);
+    await showChatSequence(replies,temporary,()=>page==='chat'&&roleId===id&&chatJobs.get(id)===job,controller.signal);
     if(body.personal?.voiceCall&&result.reply.voiceCall===true&&mayOfferAgentCall(id)&&page==='chat'&&roleId===id&&!controller.signal.aborted)
       showAgentVoiceCall(id,attemptId);
     const {reply:completedReply,avatarSession,...detail}=result;
@@ -4632,7 +4876,7 @@ async function replyToPrivateMessage(message, replaced){
     const mediaError=mediaMessage?.charMedia?await completeCharMedia(mediaMessage,char,controller.signal):undefined;
     if(result.reply.avatarAction&&job.avatarController&&avatarSession)await completeCharAvatar(result.reply.avatarAction,char,job,avatarSession);
     const quoteChoice=job.musicClaimed?job.musicQuoteChoice:!result.reply.musicAction&&result.reply.musicShare;
-    const musicSaved=music&&quoteChoice?await saveMusicShare(music,quoteChoice,job.musicQuoteChoice&&replies[0]):false;
+    const musicSaved=music&&quoteChoice&&lastVisible?await saveMusicShare(music,quoteChoice,job.musicQuoteChoice&&replies[0]):false;
     if(job.musicQuoteChoice&&musicSaved)rememberMusicJudgment(music.key);
     if(job.musicQuoteChoice&&!musicSaved)job.notices.push(voiceAddressText('乐评分享未保存。','The shared comment was not saved.'));
     if(!mediaError&&mediaMessage?.generatedVoice&&!controller.signal.aborted)job.autoplay=mediaMessage;
@@ -4838,23 +5082,89 @@ function openChatBubble(bubble){
   document.body.append(dialog);
   dialog.showModal();
 }
+function canWithdrawMessage(m){
+  return m.role===roleId&&m.author==='user'&&!m.revoked&&!legacyStore.isHistoryOnly?.(m.role,m.id)&&
+    (!m.kind||['text','voiceMessage','photo','image','sticker'].includes(m.kind))&&
+    !['transferId','transferCents','shopOrderId','deliveryOrderId','gift','amberCard','gameInvite','toysInvite',
+      'voiceCall','listenInvite','musicShare','songComment','musicQuote','forumPostId'].some(key=>m[key]!=null);
+}
+function withdrawSelection(dialog,m){
+  const id=m.role,items=messages(id).filter(canWithdrawMessage);
+  if(!items.includes(m))return;
+  const t=voiceAddressText;
+  dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+
+    t('撤回消息','Withdraw messages')+'</b><button type="button" data-message="close" class="sheet-close" aria-label="'+systemText('关闭')+'">×</button></div>'+
+    '<div class="withdraw-list">'+items.map((item,i)=>'<label><input type="checkbox" data-withdraw-item="'+i+'"'+(item===m?' checked':'')+'>'+
+      '<span data-keep-language>'+esc(quoteText(item)||t('消息','Message'))+'</span></label>').join('')+'</div>'+
+    '<p class="message-status" role="status"></p><button type="button" class="primary" data-withdraw-confirm></button>';
+  const inputs=Array.from(dialog.querySelectorAll('[data-withdraw-item]'));
+  const selected=()=>inputs.filter(input=>input.checked).map(input=>items[Number(input.dataset.withdrawItem)]);
+  const submit=dialog.querySelector('[data-withdraw-confirm]');
+  const status=dialog.querySelector('.message-status');
+  dialog.onchange=()=>{
+    const count=selected().length;
+    submit.textContent=t('确认撤回','Withdraw')+' · '+count;
+    submit.disabled=!count;
+  };
+  dialog.onchange();
+  dialog.querySelector(':checked').scrollIntoView({block:'nearest'});
+  submit.onclick=async e=>{
+    e.stopPropagation();
+    const targets=new Set(selected());
+    if(page!=='chat'||id!==roleId||!targets.size||[...targets].some(row=>!state.messages.includes(row)||!canWithdrawMessage(row))){
+      status.textContent=t('消息已变更，请重新选择。','Messages changed. Select them again.');return;
+    }
+    submit.disabled=true;
+    for(const input of inputs)input.disabled=true;
+    const job=chatJobs.get(id);
+    if(job&&targets.has(job.message))stopChatJob(id);
+    const replaced=new Map();
+    state.messages=state.messages.map(item=>{
+      if(!targets.has(item))return item;
+      const withdrawn=withdrawalNotice(item);
+      replaced.set(withdrawn,item);
+      return withdrawn;
+    });
+    if(!await save()){
+      state.messages=state.messages.map(item=>replaced.get(item)||item);
+      status.textContent=t('未能保存，请重试。','Could not save. Please retry.');
+      for(const input of inputs)input.disabled=false;
+      submit.disabled=false;
+      if(page==='chat'&&roleId===id)render();
+      return;
+    }
+    for(const target of targets)clearWithdrawnMedia(target);
+    chatQuoteDrafts.set(id,draftQuotes(id));
+    if(targets.has(chatResults.get(id)?.message)){
+      chatResults.delete(id);
+      rememberChatFailure(id,null);
+    }
+    dialog.close();
+    if(page==='chat'&&roleId===id)render();
+  };
+}
 function messageMenu(m){
-  if(!m)return;
+  if(!m||m.revoked)return;
+  if(legacyStore.isHistoryOnly?.(m.role,m.id))return readOnlyQuoteMenu(m);
   const isChar=m.author==='char';
   const canClearRemembered=()=>isChar&&m.remembered===true&&m.role===roleId&&state.messages.includes(m)&&
     !legacyStore.isHistoryOnly?.(m.role,m.id);
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog';
+  dialog.dataset.messageRole=m.role;
+  dialog.dataset.messageId=m.id||'';
   dialog.setAttribute('aria-label','消息操作');
   dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="sheet-header"><div class="sheet-header-left"><button class="sheet-close" data-message="reactions" aria-controls="reactionPanel" aria-expanded="false" aria-label="表情回应">☺</button></div><b>消息操作</b><button class="sheet-close" data-message="close" aria-label="关闭">×</button></div>'+
     '<div class="reaction-picker" id="reactionPanel" hidden><div class="reaction-input"><div class="reaction-picker" data-reaction-buttons>'+reactionButtons(m)+'</div><details class="emoji-preference"><summary>自选 12 个常用表情</summary><label class="line">用设备表情键盘输入 12 个不同的表情<input data-emoji-input value="'+esc(savedReactions().join(' '))+'"></label><button class="soft" data-message="saveReactions">保存常用表情</button></details></div></div>'+
     '<div class="message-actions">'+[
+      ...(quoteText(m)?[['quote','chatQuote',voiceAddressText('引用','Quote')]]:[]),
+      ...(canWithdrawMessage(m)?[['withdraw','chatWithdraw',voiceAddressText('撤回','Withdraw')]]:[]),
       ['regen','refresh','重生'],['delete','extraDelete','删除'],['turnMemory','notesFile',systemLocale()==='en'?'Turn memories':'本轮记忆'],
       ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏'],
       ...(canClearRemembered()?[['clearRemembered','notesFile',systemLocale()==='en'?'Remove memory flag':'取消记忆标记']]:[]),
       ['longTerm','layers',systemLocale()==='en'?'Save to long-term memory':'保存为长期记忆']
-    ].filter(([key])=>m.photo&&!m.text?['delete','couple'].includes(key):
-      isChar||['edit','delete','image','couple','longTerm'].includes(key)).map(([key,icon,label])=>{
+    ].filter(([key])=>key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
+      isChar||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
       const saved=key==='couple'&&messageSavedByUser(m);
       const text=saved?'取消收藏':label;
       return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
@@ -4866,6 +5176,7 @@ function messageMenu(m){
     if(e.target===dialog){const box=dialog.getBoundingClientRect();if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)dialog.close();return;}
     const target=e.target.closest('button');
     if(!target)return;
+    if(!dialog.open||m.revoked||!state.messages.includes(m)){dialog.close();return;}
     const status=dialog.querySelector('.message-status');
     if(target.dataset.reaction!==undefined){
       const emoji=savedReactions()[Number(target.dataset.reaction)];
@@ -4873,6 +5184,8 @@ function messageMenu(m){
       save();dialog.close();render();return;
     }
     const action=target.dataset.message;
+    if(action==='quote'){dialog.close();addChatQuote(m);return;}
+    if(action==='withdraw'){withdrawSelection(dialog,m);return;}
     if(action==='clearRemembered'){
       if(!canClearRemembered())return;
       target.disabled=true;
@@ -4995,22 +5308,25 @@ function messageMenu(m){
       }
     }
     if(action==='regen'){
+      if(m.attemptId&&state.messages.some(item=>item.role===m.role&&item.attemptId===m.attemptId&&item.revoked)){
+        status.textContent=voiceAddressText('本轮含已撤回的消息，无法重生。','This reply contains a withdrawn message and cannot be regenerated.');return;
+      }
       const index=state.messages.indexOf(m);
       const prior=state.messages.slice(0,index);
       const user=m.turnId?prior.find(item=>item.role===m.role&&item.author==='user'&&item.turnId===m.turnId):
-        prior.findLast(item=>item.role===m.role&&item.author==='user'&&item.text);
-      if(!user){status.textContent='找不到原始用户消息。';return;}
+        prior.findLast(item=>item.role===m.role&&item.author==='user'&&(item.text||item.revoked));
+      if(!user||user.revoked){status.textContent=quoteUnavailable();return;}
       dialog.close();
       void replyToPrivateMessage(user,m);
       return;
     }
     if(['delete','commit'].includes(action)){
+      clearMessageAudio(m);
       messageImageScenes.delete(m);
       sceneRowIds.delete(m);
       const job=chatJobs.get(m.role);
       if(job&&(job.message===m||job.siblings.includes(m)))stopChatJob(m.role);
     }
-    if(['delete','commit','regen'].includes(action)){messageAudio.delete(m);if(currentSpeech?.message===m)stopSpeech();}
     if(deletedPhotoIndex>=0){
       target.disabled=true;
       if(!await save()){
@@ -5030,7 +5346,18 @@ function activeVoice(settings,kind){
   if(!profile)throw Error(kind==='tts'?'请先激活语音合成配置。':'请先激活语音识别配置。');
   return profile;
 }
+function clearMessageAudio(message){
+  messageAudio.get(message)?.controller.abort();
+  messageAudio.delete(message);
+  if(currentSpeech?.message===message)stopSpeech();
+}
 async function voiceBlob(message){
+  const {id,role,text,attemptId}=message;
+  const verify=()=>{
+    if(message.revoked||message.id!==id||message.role!==role||message.attemptId!==attemptId||
+       message.text!==text||(id||message.author)&&!state.messages.includes(message))throw Error('request_cancelled');
+  };
+  verify();
   if(message.kind==='voiceMessage'||message.generatedVoice){
     const {mime,base64}=(message.kind==='voiceMessage'?message.recording:message.generatedVoice)||{};
     if(!['audio/webm','audio/mp4','audio/ogg','audio/wav','audio/mpeg'].includes(mime)||typeof base64!=='string'){
@@ -5040,17 +5367,21 @@ async function voiceBlob(message){
     return new Blob([Uint8Array.from(atob(base64),char=>char.charCodeAt(0))],{type:mime});
   }
   if(!message.text)throw Error('这条消息没有可朗读的文字。');
-  const text=message.text;
   const character=state.roles.find(r=>r.id===message.role);
   const settings=await voiceAPI('/settings');
+  if(id&&legacyStore.chatWithdrawals)await legacyStore.withSaveLock(()=>syncChatWithdrawals(true));
+  verify();
   const config=activeVoice(settings,'tts');
   const voiceId=character?.voiceId||config.voiceId;
   if(!voiceId)throw Error('请先为角色或语音配置填写 Voice ID。');
   const signature=JSON.stringify([text,voiceId,character?.voiceBase,settings.revision,config.id]);
   const reusable=messageAudio.get(message);
   if(reusable?.signature===signature)return reusable.audio;
-  const audio=requestVoice({text,billRole:message.role,voiceId:character?.voiceId,voiceBase:character?.voiceBase,expectedRevision:settings.revision,feature:'private-chat-tts'});
-  const entry={signature,audio};
+  if(reusable)clearMessageAudio(message);
+  const controller=new AbortController();
+  const audio=requestVoice({text,billRole:message.role,voiceId:character?.voiceId,voiceBase:character?.voiceBase,
+    expectedRevision:settings.revision,feature:'private-chat-tts',signal:controller.signal});
+  const entry={signature,audio,controller};
   messageAudio.set(message,entry);
   try{return await audio;}
   catch(error){if(messageAudio.get(message)===entry)messageAudio.delete(message);throw error;}
@@ -5258,7 +5589,7 @@ function chat(){
     :'<button type="submit" class="primary round-button chat-send" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3m-6 6 6-6 6 6"/></svg></button>';
   return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">‹</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+menuKey('chatInsights','角色动态')+chatInsights()+'</div>'+
   '<div class="chat-thread"><div class="thread" id="thread">'+chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div></div></div>'+
-  chatExtras()+'<form id="chatForm" class="row glass composer"><button type="button" class="soft round-button" data-action="extras" translate="no" aria-label="更多聊天功能" aria-controls="extras" aria-expanded="false">'+uiIcon('plus')+'</button>'+
+  chatExtras()+'<section data-quote-drafts aria-live="polite">'+draftQuotesHTML(roleId)+'</section><form id="chatForm" class="row glass composer"><button type="button" class="soft round-button" data-action="extras" translate="no" aria-label="更多聊天功能" aria-controls="extras" aria-expanded="false">'+uiIcon('plus')+'</button>'+
   '<button type="button" class="soft stt-record" data-stt-record aria-label="按住录音" aria-pressed="false">'+sttMicIcon()+'</button>'+
   '<textarea name="message" rows="1" enterkeyhint="enter" aria-label="消息" autocomplete="off" placeholder="输入消息"></textarea>'+sendButton+
   '<section class="chat-dictation" hidden><div class="chat-dictation-head"><p data-voice-status role="status"></p>'+
@@ -5270,6 +5601,8 @@ function chat(){
 
 function uiIcon(key){
   const paths={
+    chatQuote:'<path d="M10 5 3 12l7 7v-5c6 0 9 2 11 5-1-8-5-10-11-10Z"/>',
+    chatWithdraw:'<path d="M9 4 3 10l6 6M3 10h12a6 6 0 0 1 0 12h-4"/>',
     plus:'<path d="M4 12h16M12 4v16"/>',
     diaryBook:'<path d="M5 3h14v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM4 19a2 2 0 0 1 2-2h13M10 3v8l2.5-2L15 11V3"/>',
     diaryDate:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M7 14h2m3 0h1m3 0h1M7 17h2m3 0h1"/>',
@@ -6328,7 +6661,7 @@ const settingsHub=(()=>{
         typeof data.category!=='string'||!(['test','proactive','calendar','moments','diary','plugin'].includes(data.category)||Object.hasOwn(pushTypes,data.category)))return;
     const chatForm=view.querySelector('#chatForm');
     if(sttRecording||document.querySelector('dialog[open],.voice-call')||outstandingSaves||pendingStateSave||
-        pushState?.busy||chatForm&&(chatStaged.get(roleId)?.length||chatRecordingDrafts.has(chatForm)||pending.has(roleId))||
+        pushState?.busy||chatForm&&(chatStaged.get(roleId)?.length||draftQuotes(roleId).length||chatRecordingDrafts.has(chatForm)||pending.has(roleId))||
         [...view.querySelectorAll('textarea,input:not([type=hidden])')].some(el=>el.value!==el.defaultValue))return;
     const {category,role}=data;
     if(['chat','proactive','call','diary'].includes(category)){
@@ -10766,8 +11099,9 @@ function musicCardTrack(message){
   return song;
 }
 function musicChatPreview(message){
+  if(message?.revoked)return withdrawnLabel(message);
   const share=message?.musicShare;
-  if(!share?.song||message.revoked||message.author!=='user')return message?.text;
+  if(!share?.song||message.author!=='user')return message?.text;
   return ['♫ '+share.song.title,share.song.artist,share.note].filter(Boolean).join(' · ');
 }
 // The memory service checks the persisted text against the chat input, including on later turns.
@@ -14787,6 +15121,7 @@ view.addEventListener('pointerdown',e=>{
     },550)};
     return;
   }
+  if(e.target.closest('.chat-quote'))return;
   const bubble=e.target.closest('[data-bubble]');
   if(bubble?.classList.contains('recorded-voice')&&e.isPrimary&&e.button===0){
     const play=bubble.querySelector('[data-play-voice]');
@@ -14800,7 +15135,7 @@ view.addEventListener('pointerdown',e=>{
   if(!bubble||e.target.closest('button')||e.button!==0)return;
   const startX=e.clientX,startY=e.clientY;
   press={startX,startY,timer:setTimeout(()=>{
-    const text=bubble.querySelector('.bubble-text');
+    const text=bubble.querySelector('.bubble-text:not(.chat-quote)');
     const selection=window.getSelection();
     if(!text?.textContent||!selection)return;
     const range=document.createRange();range.selectNodeContents(text);
@@ -14821,6 +15156,9 @@ view.addEventListener('keydown',e=>{
   if(e.key==='Delete'&&e.target.matches('.forum-post-text')){
     e.preventDefault();showForumDelete(e.target.closest('[data-forum-post]').dataset.forumPost);return;
   }
+  if(e.target.matches('[data-quote-id], [data-archived-id][tabindex]')&&['Enter',' '].includes(e.key)){
+    e.preventDefault();e.target.click();return;
+  }
   if(e.target.matches('[data-bubble]')&&['Enter',' '].includes(e.key)){
     e.preventDefault();openChatBubble(e.target);
   }
@@ -14833,6 +15171,16 @@ view.addEventListener('beforeinput',e=>{
 });
 document.addEventListener('click',e=>{
   if(e.target.closest('#thread [data-older]')){void loadEarlierChat(archivedChat);return;}
+  const quote=e.target.closest('.chat-screen .chat-quote');
+  if(quote){
+    if(quote.hasAttribute('data-quote-id')&&!window.getSelection()?.toString())void locateChatQuote(quote);
+    return;
+  }
+  const removeQuote=e.target.closest('[data-quote-remove]');
+  if(removeQuote){updateQuotes(draftQuotes(roleId).filter((_,i)=>i!==Number(removeQuote.dataset.quoteRemove)));return;}
+  if(e.target.closest('[data-quote-clear]')){updateQuotes([]);return;}
+  const archived=e.target.closest('#thread [data-archived-id][tabindex]');
+  if(archived&&!e.target.closest('audio')&&!window.getSelection()?.toString()){archivedQuoteMenu(archived);return;}
   const signed=e.target.closest('[data-open-signed-note]');
   if(signed&&page==='chat'){
     const id=signed.dataset.openSignedNote;
@@ -16225,6 +16573,11 @@ view.addEventListener('submit',async e=>{
       }
       f.dataset.saving='true';
       const message={role:id,text:msg,author:'user',createdAt:Date.now(),turnId:uuid()};
+      const drafts=draftQuotes(id);
+      if(drafts.length){
+        message.quotes=drafts.map(d=>d.ref);
+        if(drafts.some(d=>d.ref.archived))message.quotePreviews=drafts.map(d=>d.preview??null);
+      }
       if(parts.length>1)message.bubbleParts=parts;
       if(recording)Object.assign(message,{kind:'voiceMessage',recording,voiceCaption:caption});
       state.messages.push(message);
@@ -16234,6 +16587,7 @@ view.addEventListener('submit',async e=>{
           return;
         }
         chatStaged.delete(id);
+        chatQuoteDrafts.delete(id);
         chatRecordingDrafts.delete(f);
         if(page==='chat'&&roleId===id)await replyToPrivateMessage(message);
       }finally{delete f.dataset.saving;}

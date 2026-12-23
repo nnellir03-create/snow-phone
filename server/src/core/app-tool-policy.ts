@@ -718,10 +718,10 @@ export class AppToolPolicy {
   }
 }
 
-export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction,generation=false,reader?:import('./role-read.ts').RoleRead,grants?:GrantStore){
+export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,strict=false,musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notes=false,serverCalendar=false,action?:LocalAction,generation=false,reader?:import('./role-read.ts').RoleRead,grants?:GrantStore,chatActions=false){
   const policy=new AppToolPolicy(Date.now,strict,reader,action,grants);
   const prefix='/api/v1/b2/app-tools';
-  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
+  app.get(prefix+'/capabilities',()=>({localActions:true,chatContext:true,readingForum:true,...(chatActions&&{chatActions:true}),...(musicListRole&&{musicListRole}),...(forumPilot&&{forumPilot}),
     ...(action&&{localWrite:{role:writeRole,tool:writeTool(action),action,...(generation&&{generation:true})}}),
     ...(reader&&{roleRead:{name:reader.name,role:reader.role}}),...(serverCalendar&&{serverCalendar:true}),...(notes&&{noteRole}),...(phonePilot&&{phonePilot:{role:phonePilot.role,app:phonePilot.app}})}));
   app.put(prefix+'/enabled',req=>{

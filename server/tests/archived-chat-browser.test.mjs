@@ -22,7 +22,7 @@ async function archiveFixture(root){
   const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
   const base64=Buffer.from('524946460c000000574156456461746100000000','hex').toString('base64');
   const specials={
-    5083:{revoked:true,text:'Withdrawn body'},5082:{text:'<button>Do not render</button>'},
+    4982:{author:'assistant'},5083:{revoked:true,text:'Withdrawn body'},5082:{text:'<button>Do not render</button>'},
     5081:{photo},5080:{transferCents:1205,text:''},5079:{generatedVoice:{base64,mime:'audio/wav'}},
     5078:{replyToId:'h5083',replyToContent:'Withdrawn body'},5077:{replyToId:'h2',replyToContent:'Available quote'}
   };
@@ -48,7 +48,7 @@ async function archiveFixture(root){
   diaries.unshift(...early);
   const state={user:{name:'Synthetic'},roles:[{id:'a',name:'a',permissions:{},chatDaily:{diaries}},
     {id:'b',name:'b',permissions:{}}],messages,
-    settings:{behavior8:true},desktopNotes:[{roleId:'a',author:'a',text:'Synthetic note',createdAt:Date.now()}]};
+    settings:{behavior8:true,history:0},desktopNotes:[{roleId:'a',author:'a',text:'Synthetic note',createdAt:Date.now()}]};
   const source=await snapshot.capture({readRaw:()=>JSON.stringify(state),books:async()=>[]},'synthetic');
   const repo=new ProfileRepository(join(root,'source'),join(root,'media'));
   const base=join(root,'base'),target=join(root,'candidate'),live=join(root,'business');
@@ -64,19 +64,22 @@ async function archiveFixture(root){
   }finally{repo.close()}
 }
 
-test('account phone shows imported history and only timed diary notices inline without adding it to a new turn',async t=>{
+test('account phone shows imported history and diary notices inline, respecting zero and nonzero private chat windows',async t=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'sp-chat-')));
   const authority=await archiveFixture(root),repository=new ConfigRepository(join(root,'models.sqlite3'));
   const base='https://model.example.test/v1/',protocol='openai-compatible';
   repository.approve(base,repository.read().revision);
   const id=repository.save({base,protocol,label:'synthetic',model:'synthetic',key:'fixture-phone-key',parameters:{}},repository.read().revision);
   repository.activate(id,repository.read().revision);
-  const packets=[],errors=[],pages=[];
+  const packets=[],errors=[],pages=[],submissions=[];
+  let failNext=false;
   const transport=async(url,input)=>{
     if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
     const body=JSON.parse(input.body.toString());
     packets.push(body);
-    const response=mock(protocol,body.stream,false,false,{id:'c',text:JSON.stringify({reply:'Synthetic reply'})});
+    const args=packets.length===4?{reply:['Temporary bubble','Corrected answer'],retract:[0],withdraw:['m2'],
+      quotes:[{index:1,refs:['m1','m3']}]}:packets.length===5?{reply:[],withdraw:['m2']}:undefined;
+    const response=mock(protocol,body.stream,!!args,false,{id:'c',name:'finish_private_reply',args,text:JSON.stringify({reply:'Synthetic reply'})});
     return new Response(response,{headers:{'content-type':body.stream?'text/event-stream':'application/json'}});
   };
   const origin='https://phone.example',host='phone.example',pool=new Agent({keepAlive:true,maxSockets:3});
@@ -84,7 +87,7 @@ test('account phone shows imported history and only timed diary notices inline w
   const app=createCore({port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
-  let browser,disposeRoute,deny=false,hold;
+  let browser,disposeRoute,deny=false,hold,offlineCapabilities=false;
   t.after(async()=>{
     await disposeRoute?.();await browser?.close();pool.destroy();await app.close();
     await rm(root,{recursive:true,force:true});
@@ -95,6 +98,11 @@ test('account phone shows imported history and only timed diary notices inline w
   disposeRoute=await routeGateway(context,async route=>{
     const info=route.request(),url=new URL(info.url());
     if(url.origin!==origin)return route.abort();
+    if(url.pathname.endsWith('/private-chat')&&info.method()==='POST'){
+      submissions.push(info.postData());
+      if(failNext){failNext=false;return route.fulfill({status:503,json:{error:'upstream_connection_failed'}});}
+    }
+    if(offlineCapabilities&&url.pathname.endsWith('/app-tools/capabilities'))return route.fulfill({status:503,json:{}});
     if(url.pathname==='/account-client.js')return route.fulfill({contentType:'text/javascript',body:accountClient});
     if(url.pathname==='/api/v1/b2/sense')return route.fulfill({json:{paired:false}});
     const headers=await info.allHeaders();
@@ -252,6 +260,138 @@ test('account phone shows imported history and only timed diary notices inline w
   assert.deepEqual(timeline.slice(-4,-2),['Archive only 5085','2024-03-13']);
   assert.match(timeline.at(-2),/A new conversation/);
   assert.match(timeline.at(-1),/Synthetic reply/);
+  await page.evaluate(()=>{globalThis.fixture.state.settings.history=2;});
+  await page.locator('#chatForm textarea[name=message]').fill('Continue the conversation');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await page.waitForFunction(()=>globalThis.fixture.ready()&&globalThis.fixture.state.messages.filter(m=>m.author==='char').length===2);
+  assert.equal(packets.length,2);
+  const sent=JSON.stringify(packets.at(-1));
+  assert.match(sent,/Archive only 5085/);
+  assert.match(sent,/A new conversation/);
+  assert.doesNotMatch(sent,/Archive only 5084|Withdrawn body|Do not render|Available quote|Entry after/);
+  const oldUser=thread.locator('[data-archived-id="h5085"]');
+  const color=async locator=>locator.evaluate(el=>{
+    const {backgroundColor,color,borderRadius,padding,boxShadow}=globalThis.getComputedStyle(el);
+    return {backgroundColor,color,borderRadius,padding,boxShadow};
+  });
+  for(const theme of ['dark','light']){
+    await page.evaluate(theme=>{globalThis.document.documentElement.dataset.appearance=theme;},theme);
+    assert.deepEqual(await color(oldUser),await color(thread.locator('[data-bubble].mine').first()));
+    assert.deepEqual(await color(thread.locator('[data-archived-id="h5076"].char-bubble')),
+      await color(thread.locator('[data-bubble].char-bubble').first()));
+  }
+  await older.click();
+  const oldTarget=thread.locator('[data-archived-id="h4982"]');
+  await oldTarget.click();
+  const menu=page.locator('dialog.message-dialog[open]');
+  assert.deepEqual(await menu.locator('[data-message]').evaluateAll(nodes=>nodes.map(el=>el.dataset.message)),['quote']);
+  await menu.locator('[data-message=quote]').click();
+  await oldUser.click();
+  await menu.locator('[data-message=quote]').click();
+  assert.deepEqual(await page.locator('[data-quote-drafts] blockquote').allTextContents(),['Archive only 4982','Archive only 5085']);
+  offlineCapabilities=true;
+  await page.locator('#chatForm textarea[name=message]').fill('Two archive references');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await page.waitForFunction(()=>globalThis.fixture.ready()&&globalThis.fixture.state.messages.filter(m=>m.author==='char').length===3);
+  offlineCapabilities=false;
+  assert.match(JSON.stringify(packets.at(-1)),/Archive only 4982/);
+  await page.reload();
+  await page.waitForFunction(()=>!!globalThis.fixture);
+  await openChat('a');
+  await rows.nth(99).waitFor({state:'attached'});
+  assert.equal(await oldTarget.count(),0);
+  const quotes=thread.locator('[data-bubble].mine blockquote');
+  assert.deepEqual(await quotes.allTextContents(),['Archive only 4982','Archive only 5085']);
+  await quotes.first().click();
+  await thread.locator('[data-archived-id="h4982"].source-flash').waitFor();
+  assert.equal(await rows.count(),200);
+  await thread.getByText('Two archive references',{exact:true}).click();
+  await menu.locator('[data-message=withdraw]').click();
+  await menu.locator('[data-withdraw-confirm]').click();
+  await menu.waitFor({state:'hidden'});
+  assert.equal(await quotes.count(),0);
+  assert.equal(await oldTarget.count(),1);
+  await page.reload();
+  await page.waitForFunction(()=>!!globalThis.fixture);
+  assert.equal(await page.evaluate(()=>globalThis.fixture.state.messages.filter(m=>m.revoked&&m.text==='').length),1);
+  await openChat('a');
+  await rows.nth(99).waitFor({state:'attached'});
+  await page.evaluate(()=>{
+    const f=globalThis.fixture;
+    Object.assign(f.state.settings,{history:4,maxReplies:2,replies2:true});
+    f.sawInterim=false;
+    const observer=new globalThis.MutationObserver(()=>{
+      if(globalThis.document.querySelector('#thread')?.innerText.includes('Temporary bubble')){
+        f.sawInterim=true;
+        observer.disconnect();
+      }
+    });
+    observer.observe(globalThis.document.querySelector('#view'),{childList:true,subtree:true});
+  });
+  const send=async text=>{
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+    await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  };
+  const agentCount=()=>page.evaluate(()=>globalThis.fixture.state.messages.filter(m=>m.author==='char').length);
+  await send('Correct the previous answer');
+  await page.waitForFunction(()=>globalThis.fixture.sawInterim);
+  await thread.getByText('Corrected answer',{exact:true}).waitFor();
+  const kept=thread.locator('[data-bubble].char-bubble').filter({hasText:'Corrected answer'});
+  assert.equal(await kept.locator('blockquote').count(),2);
+  assert.equal(await kept.locator('blockquote').first().innerText(),'Correct the previous answer');
+  assert.doesNotMatch(await thread.innerText(),/Temporary bubble/);
+  assert.equal(await agentCount(),5);
+  assert.equal(await page.evaluate(()=>globalThis.fixture.state.messages.filter(m=>m.author==='char'&&m.revoked).length),2);
+  await send('Withdraw without a reply');
+  await page.waitForFunction(()=>globalThis.fixture.ready()&&
+    globalThis.fixture.state.messages.filter(m=>m.author==='char'&&m.revoked).length===3);
+  assert.equal(await agentCount(),5);
+  assert.equal(packets.length,5);
+  assert.doesNotMatch(JSON.stringify(packets.at(-1)),/Temporary bubble|Two archive references/);
+  await page.reload();
+  await page.waitForFunction(()=>!!globalThis.fixture);
+  await openChat('a');
+  assert.equal(await agentCount(),5);
+  assert.equal(await page.evaluate(()=>globalThis.fixture.state.messages.filter(m=>m.revoked&&m.text==='').length),4);
+  assert.doesNotMatch(await thread.innerText(),/Temporary bubble|Corrected answer|Two archive references/);
+  // The other tab keeps its own copy of the original and an already-saved quote.
+  await thread.getByText('Correct the previous answer',{exact:true}).click();
+  await menu.locator('[data-message=quote]').click();
+  await send('A live quote');
+  await page.waitForFunction(()=>globalThis.fixture.ready()&&globalThis.fixture.state.messages.filter(m=>m.author==='char').length===6);
+  const liveQuote=thread.locator('[data-bubble].mine blockquote').last();
+  assert.equal(await liveQuote.innerText(),'Correct the previous answer');
+  const remote=await context.newPage();
+  await remote.goto(origin);
+  await remote.waitForFunction(()=>!!globalThis.fixture);
+  await remote.evaluate(()=>globalThis.fixture.chat('a'));
+  const withdrawElsewhere=async text=>{
+    await remote.locator('#thread [data-bubble] > span.bubble-text').filter({hasText:text}).first().click();
+    const dialog=remote.locator('dialog.message-dialog[open]');
+    await dialog.locator('[data-message=withdraw]').click();
+    await dialog.locator('[data-withdraw-confirm]').click();
+    await dialog.waitFor({state:'hidden'});
+  };
+  await thread.locator('[data-bubble] > span.bubble-text').filter({hasText:'Correct the previous answer'}).first().click();
+  await menu.locator('[data-message=edit]').click();
+  assert.equal(await menu.locator('textarea').inputValue(),'Correct the previous answer');
+  await withdrawElsewhere('Correct the previous answer');
+  await page.waitForFunction(()=>!globalThis.fixture.state.messages.some(m=>m.text==='Correct the previous answer'));
+  assert.equal(await menu.count(),0,'Withdrawal closes the obsolete editor');
+  failNext=true;
+  await send('After a remote withdrawal');
+  await page.locator('[data-action=retryChat]').waitFor();
+  assert.doesNotMatch(await thread.innerText(),/Correct the previous answer/);
+  assert.equal(await liveQuote.getAttribute('data-quote-id'),null);
+  assert.doesNotMatch(submissions.at(-1),/Correct the previous answer/);
+  await withdrawElsewhere('Withdraw without a reply');
+  await page.locator('[data-action=retryChat]').click();
+  await page.waitForFunction(()=>globalThis.fixture.ready()&&globalThis.fixture.state.messages.filter(m=>m.author==='char').length===7);
+  assert.doesNotMatch(submissions.at(-1),/Correct the previous answer|Withdraw without a reply/);
+  assert.doesNotMatch(await thread.innerText(),/Correct the previous answer|Withdraw without a reply/);
+  assert.equal(packets.length,7);
+  await remote.close();
   assert.deepEqual(errors,[]);
 });
 
