@@ -5571,7 +5571,6 @@ const settingsHub=(()=>{
     file:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6m-8 10v-7m-3 3 3-3 3 3',
     plugins:'M9 3H5a2 2 0 0 0-2 2v4a2.75 2.75 0 1 1 0 5.5V19a2 2 0 0 0 2 2h4a2.75 2.75 0 1 1 5.5 0H18a2 2 0 0 0 2-2v-4.5a2.75 2.75 0 1 0 0-5.5V5a2 2 0 0 0-2-2h-3.5a2.75 2.75 0 1 1-5.5 0Z',
     notifications:'M5.5 9a6.5 6.5 0 0 1 13 0v2c0 2.75 1.15 4.4 2.05 5.65A.85.85 0 0 1 19.8 18H4.2a.85.85 0 0 1-.75-1.35C4.35 15.4 5.5 13.75 5.5 11Zm4 11.5a3 3 0 0 0 5 0',
-    devices:'M7.5 2.25h9A2.25 2.25 0 0 1 18.75 4.5v15a2.25 2.25 0 0 1-2.25 2.25h-9a2.25 2.25 0 0 1-2.25-2.25v-15A2.25 2.25 0 0 1 7.5 2.25ZM10.5 18.25h3',
     text:'M4 5h16v4M12 5v14m-4 0h8M4 5v4',
     voice:'M3 10v4m4.5-8v12M12 3v18m4.5-14v10m4.5-7v4',
     image:'M6 3.5h12a2.5 2.5 0 0 1 2.5 2.5v12a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 18V6A2.5 2.5 0 0 1 6 3.5Zm-2 13 5-5 4 4 2.5-2.5 5 5M15 8h.01',
@@ -5580,8 +5579,8 @@ const settingsHub=(()=>{
   const icon=key=>paths[key]?'<svg class="sp-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[key]+'"/></svg>':uiIcon(key);
   const labels=()=>({
     data:tr('数据管理','Data management'),plugins:tr('插件','Plugins'),notifications:tr('通知','Notifications'),
-    devices:tr('设备','Devices'),keys:tr('Keys 管理','Keys'),tokenBill:tr('Token 账单','Token usage'),
-    accent:tr('界面颜色','Interface color'),
+    keys:tr('Keys 管理','Keys'),tokenBill:tr('Token 账单','Token usage'),
+    accent:tr('主题','Theme'),
     text:tr('文字模型','Text'),voice:tr('语音模型','Voice'),image:tr('生图模型','Image')
   });
   const ctrl=(attr,label,symbol)=>'<button type="button" '+attr+' aria-label="'+label+'">'+icon(symbol)+'</button>';
@@ -5590,10 +5589,8 @@ const settingsHub=(()=>{
       tr('打开设置侧栏','Open settings menu'),'menu');
   }
   function header(id){
-    return '<header class="sp-top" data-keep-language>'+
-      ctrl('data-action="back"',tr('返回','Back'),'back')+
-      '<h1>'+icon(id)+labels()[id]+'</h1>'+
-      ctrl('data-bill-help aria-haspopup="dialog"',tr('使用说明','Help'),'help')+'</header>';
+    return headingAction(labels()[id],ctrl('class="soft icon-key heading-end" data-bill-help aria-haspopup="dialog"',tr('使用说明','Help'),'help'))
+      .replace('row page-heading','row page-heading sp-top');
   }
   let popup;
   function modal(className,title,html){
@@ -5601,6 +5598,7 @@ const settingsHub=(()=>{
     const dialog=document.createElement('dialog');
     popup=dialog;
     dialog.className=className;
+    dialog.style.setProperty('--font-size',systemFontSize()+'px');
     dialog.setAttribute('aria-label',title);
     dialog.setAttribute('data-keep-language','');
     dialog.innerHTML=html;
@@ -5632,14 +5630,13 @@ const settingsHub=(()=>{
   }
   function drawer(trigger){
     const items=labels(),photo=pic(state.user?.avatar);
-    const row=(key,later=false)=>'<button type="button" data-hub-page="'+key+'"'+(later?' disabled':'')+'>'+
-      icon(({accent:'palette',data:'memVault'})[key]||key)+'<span>'+items[key]+'</span>'+
-      (later?'<span class="sp-later">'+tr('待开放','Coming soon')+'</span>':'')+'</button>';
+    const row=key=>'<button type="button" data-hub-page="'+key+'">'+
+      icon(({accent:'palette',data:'memVault'})[key]||key)+'<span>'+items[key]+'</span></button>';
     const dialog=modal('sp-drawer',tr('设置侧栏','Settings menu'),
       '<header>'+close()+'<span class="sp-user">'+(photo?'<img src="'+esc(photo)+'" alt="">':icon('person'))+
       '</span><strong dir="auto">'+tr('我的账号','My account')+'</strong><small>'+tr('已登录','Signed in')+'</small></header>'+
       '<nav>'+row('data')+row('plugins')+row('keys')+row('notifications')+row('tokenBill')+
-      row('devices',true)+'<hr>'+row('accent')+'</nav>'+
+      row('accent')+'</nav>'+
       '<footer><button type="button" data-account-exit aria-description="'+tr('仅退出当前设备','Sign out on this device only')+'">'+
       icon('exit')+tr('退出当前账号','Sign out of this account')+'</button></footer>');
     trigger.setAttribute('aria-expanded','true');
@@ -5666,7 +5663,7 @@ const settingsHub=(()=>{
     if(page==='notifications')return sheet(tr('关于通知','About notifications'),'<p>'+
       tr('仅为当前账号在本机浏览器开启。你可以先选择通知类型，开启后修改会自动保存。','Enable push for this account and browser only. Choose categories before enabling. Changes save automatically once enabled.')+
       '</p><p>'+tr('关闭页面后，系统推送服务仍可转发已有动态。开启通知不会在后台调用模型。','Your device can receive updates even with the page closed. Enabling notifications does not run the model in the background.')+
-      '</p><p>'+tr('日程提醒使用本机时区。声音和振动取决于系统与勿扰设置。若收不到通知，请检查系统权限并发送测试通知。','Reminders use this device’s time zone. Sound and vibration depend on system and Focus settings. Check permissions and send a test if alerts do not arrive.')+'</p>');
+      '</p><p>'+tr('私聊包含角色主动消息。声音和振动取决于系统与勿扰设置。若收不到通知，请检查系统权限并发送测试通知。','Private chat includes proactive messages. Sound and vibration depend on system and Focus settings. Check permissions and send a test if alerts do not arrive.')+'</p>');
     if(page==='plugins')return sheet(tr('关于插件','About plugins'),'<p>'+
       tr('在线接入支持公开的 HTTPS MCP 地址、插件包和清单。导入 ZIP 或 Operit .toolpkg 时，仅使用兼容的工具。','Connect to a public HTTPS MCP server, package or manifest. ZIP and Operit .toolpkg files can provide compatible tools.')+
       '</p><p>'+tr('安装后请逐个授权角色。角色可自行选择何时调用。停用或卸载将撤销所有角色对此插件的授权。','Grant access individually after installation. Characters can choose when to call a tool. Disabling or uninstalling revokes access for all characters.')+
@@ -5916,10 +5913,10 @@ const settingsHub=(()=>{
       select('model',tr('模型','Model'),tr('全部模型','All models'),model,Array.from(models,id=>[id,id]))+
       '</div><section class="sp-list" data-keep-language>'+list()+'</section>';
   }
-  const pushTypes={
-    chat:['私聊消息','Chat messages'],proactive:['角色主动消息','Proactive messages'],call:['语音来电','Voice calls'],
-    moments:['朋友圈互动','Moments activity'],diary:['日记更新','Diary updates'],calendar:['日程提醒','Calendar reminders'],plugin:['插件通知','Plugin notifications']
-  };
+  const pushTypes={chat:['私聊','Private chat'],call:['语音来电','Voice calls']};
+  function selectedPushTypes(types){
+    return [...(types.includes('chat')||types.includes('proactive')?['chat','proactive']:[]),...(types.includes('call')?['call']:[])];
+  }
   const pushDevice=()=>({language:systemLocale(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'});
   function pushBlock(){
     const ios=/iP(ad|hone|od)/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1;
@@ -5960,8 +5957,8 @@ const settingsHub=(()=>{
         state.connected=await matchingPush(sub,data.subscriptionId)&&(!sub.expirationTime||sub.expirationTime>Date.now());
       }catch{/* A missing local subscription can be reconnected explicitly. */}
     }
-    state.preferences={...data.preferences,...pushDevice()};
-    if(state.connected&&(data.preferences.zone!==state.preferences.zone||data.preferences.language!==state.preferences.language)){
+    state.preferences={...data.preferences,...pushDevice(),types:selectedPushTypes(data.preferences.types)};
+    if(state.connected&&(data.preferences.types.join()!==state.preferences.types.join()||data.preferences.zone!==state.preferences.zone||data.preferences.language!==state.preferences.language)){
       try{await modelClient().notifications({action:'save',preferences:state.preferences});}
       catch(error){state.error=pushError(error);state.retry='save';}
     }
@@ -6039,7 +6036,8 @@ const settingsHub=(()=>{
     if(!pushState||pushState.busy)return;
     const next={...pushState.preferences};
     if(Object.hasOwn(pushTypes,key)){
-      next.types=next.types.includes(key)?next.types.filter(type=>type!==key):[...next.types,key];
+      const group=key==='chat'?['chat','proactive']:[key];
+      next.types=selectedPushTypes(next.types.includes(key)?next.types.filter(type=>!group.includes(type)):[...next.types,...group]);
     }else next[key]=!next[key];
     if(pushState.connected)void pushAction('save',next);
     else{
@@ -6074,7 +6072,7 @@ const settingsHub=(()=>{
       (p.sound?tr('声音和振动以系统设置为准。','Sound and vibration depend on system settings.'):
         tr('关闭声音时，振动也会暂停。','Turning off sound also pauses vibration.'))+' '+
       tr('开启预览后，锁屏上可能显示消息内容。','Previews may show message content on your lock screen.')+'</p>'+
-      '<p>'+tr('设备时区','Device time zone')+' · '+esc(p.zone)+'</p></section>'+
+      '</section>'+
       '<div role="status" aria-live="polite">'+(busy?tr('正在处理…','Working…'):error&&!blocked?
         '<span>'+error+'</span>'+(retry?action('retry',tr('重试','Retry')):''):status||'')+'</div></div>';
   }
@@ -6090,7 +6088,7 @@ const settingsHub=(()=>{
   function openPushTarget(data){
     const account=document.querySelector('meta[name=snow-account]')?.content;
     if(!account||data?.type!=='snow-push-open'||data.account!==account||
-        typeof data.category!=='string'||!(data.category==='test'||Object.hasOwn(pushTypes,data.category)))return;
+        typeof data.category!=='string'||!(['test','proactive','calendar','moments','diary','plugin'].includes(data.category)||Object.hasOwn(pushTypes,data.category)))return;
     const chatForm=view.querySelector('#chatForm');
     if(sttRecording||document.querySelector('dialog[open],.voice-call')||outstandingSaves||pendingStateSave||
         pushState?.busy||chatForm&&(chatStaged.get(roleId)?.length||chatRecordingDrafts.has(chatForm)||pending.has(roleId))||
@@ -6290,8 +6288,8 @@ const settingsHub=(()=>{
     const button=(key,iconId)=>'<button type="button" data-transfer="'+key+'"'+
       (transferring||key==='clear'&&!state.roles.length?' disabled':'')+'>'+icon(iconId)+
       '<span>'+actions[key]+'</span>'+icon('next')+'</button>';
-    return '<header class="sp-top" data-keep-language>'+ctrl('data-action="back"',tr('返回','Back'),'back')+
-      '<h1>'+labels().data+'</h1></header><div class="sp-data" data-keep-language>'+
+    return heading(labels().data).replace('row page-heading','row page-heading sp-top')+
+      '<div class="sp-data" data-keep-language>'+
       '<section><h2>'+tr('完整存档','Full archive')+'</h2><div>'+button('export','memVault')+button('import','reload')+
       '</div><p>'+tr('包含角色、对话、记忆、媒体和应用设置。可在同一服务的其他账号导入。存档不包含登录凭据、本机 Key 和工具授权，请妥善保管。','Includes characters, conversations, memories, media and app settings. You can restore it to another account on this service. Keep it private. Login credentials, device keys and tool grants are excluded.')+
       '</p><input hidden type="file" accept=".snow" data-archive-file></section>'+
@@ -6404,7 +6402,7 @@ const settingsHub=(()=>{
 function settings(){
   const icons={accent:'palette',font:'type',fontFamily:'type',chatBackground:'image',language:'language',general:'tune',replies:'messages',behavior:'me'};
   const groups=[
-    ['外观与排版',[['界面颜色','accent',esc((state.settings.accent||colors[0][1]).toUpperCase())],['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
+    ['外观与排版',[...(accountMode?[]:[[systemLocale()==='en'?'Theme':'主题','accent',themeOptions().find(([id])=>id===currentTheme())[1]]]),['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
     ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置'],...(globalThis.SnowPhoneModelClient?.ownerBudget?[[budgetText('后台权限','Background permissions'),'ownerBudget',budgetText('管理','Manage')]]:[])]],
     ['通用与行为',[['通用设置','general','管理'],['回复表现','replies','调整'],['角色行为','behavior','开关']]]
   ];
@@ -6415,10 +6413,22 @@ function settings(){
   ).join('')+((matchMedia('(display-mode: standalone)').matches||navigator.standalone)?'':'<div class="glass settings-list"><button type="button" class="settings-item" data-action="installSnowPhone">'+
     (systemLocale()==='en'?'Add to Home screen':'添加到手机桌面')+'</button><p id="snowPhoneInstallHelp" role="status" hidden></p></div>');
 }
+const currentTheme=()=>['light','dark'].includes(state.settings.appearanceMode)?state.settings.appearanceMode:'system';
+const themeOptions=()=>systemLocale()==='en'?[['system','System'],['light','White'],['dark','Black']]:
+  [['system','跟随系统'],['light','白色'],['dark','黑色']];
+const themeMedia=matchMedia('(prefers-color-scheme: dark)');
+function applyTheme(){
+  const mode=currentTheme();
+  document.documentElement.dataset.appearance=mode==='system'?(themeMedia.matches?'dark':'light'):mode;
+}
+themeMedia.addEventListener('change',applyTheme);
 function appearance(kind){
   if(kind==='accent'){
     const current=(state.settings.accent||colors[0][1]).toUpperCase();
-    return heading('界面颜色')+
+    return heading(systemLocale()==='en'?'Theme':'主题')+
+      '<div class="glass settings-list theme-options" data-keep-language>'+themeOptions().map(([id,label])=>
+        '<button class="settings-item" type="button" data-theme-choice="'+id+'" aria-pressed="'+(currentTheme()===id)+'">'+
+        '<span>'+label+'</span>'+(currentTheme()===id?'<span aria-hidden="true">✓</span>':'')+'</button>').join('')+'</div>'+
       '<p class="section-label">主题强调色</p>'+
       '<div class="grouped-card" style="padding:14px 16px;gap:12px">'+
       '<div class="row"><span>当前强调色</span><span id="accentPreview" class="accent-dot" role="img" aria-label="'+esc(current)+'"></span></div>'+
@@ -14079,6 +14089,7 @@ function render(){
   const phone=document.querySelector('.phone');
   document.documentElement.lang=systemLocale();
   applySystemFont();
+  applyTheme();
   document.title='Snow Phone';
   document.body.dataset.snowPhoneMotion=state.settings.interfaceMotion===false?'off':'on';
   applyAccent(state.settings.accent||colors[0][1]);
@@ -14893,6 +14904,9 @@ document.addEventListener('click',e=>{
     }catch(error){alert(error.message);}
     })();
     return;
+  }
+  if(b.dataset.themeChoice){
+    state.settings.appearanceMode=b.dataset.themeChoice;save();render();return;
   }
   if(b.dataset.accentPreset){
     state.settings.accent=b.dataset.accentPreset;save();render();return;

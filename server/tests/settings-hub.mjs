@@ -11,7 +11,7 @@ export async function settingsHubChecks(page,username){
   assert.equal(await find('#view .sp-links,#view [data-go="keys"],#view [data-go="tokenBill"]').count(),0);
   assert.equal(await find('#view .settings-group').count(),3);
   assert.deepEqual(await find('.settings-group [data-go]').evaluateAll(links=>links.map(link=>link.dataset.go).filter(key=>key!=='ownerBudget')),
-    ['accent','fontFamily','font','chatBackground','language','textModel','voiceModel','imageModel','general','replies','behavior']);
+    ['fontFamily','font','chatBackground','language','textModel','voiceModel','imageModel','general','replies','behavior']);
   const rightMenu=async()=>{
     assert.equal(await menu.getAttribute('aria-expanded'),'false');
     assert.ok(await heading.evaluate(node=>{
@@ -26,10 +26,13 @@ export async function settingsHubChecks(page,username){
     await menu.click();
     await drawer.getByText(username,{exact:true}).waitFor();
     assert.equal(await menu.getAttribute('aria-expanded'),'true');
+    assert.ok(await drawer.locator('nav button').first().evaluate(el=>
+      globalThis.getComputedStyle(el).fontSize===globalThis.getComputedStyle(el.ownerDocument.querySelector('.phone')).getPropertyValue('--font-size')),'menu follows system size');
     assert.deepEqual(await drawer.locator('nav button').evaluateAll(rows=>rows.map(b=>[b.dataset.hubPage,b.disabled])),
-      [['data',false],['plugins',false],['keys',false],['notifications',false],['tokenBill',false],['devices',true],['accent',false]]);
+      [['data',false],['plugins',false],['keys',false],['notifications',false],['tokenBill',false],['accent',false]]);
     assert.equal(await drawer.locator('[aria-current="page"]').count(),0,'no duplicate home or false selection');
-    assert.equal(await drawer.locator('nav button:disabled').getByText(/^(待开放|Coming soon)$/).count(),1);
+    assert.equal(await drawer.locator('nav hr').count(),0);
+    assert.equal(await drawer.locator('nav button:disabled').getByText(/^(待开放|Coming soon)$/).count(),0);
     assert.equal(await drawer.locator('footer [data-account-exit]').count(),1);
     assert.ok(await drawer.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
   };
@@ -54,6 +57,15 @@ export async function settingsHubChecks(page,username){
   await open();
   await drawer.locator('[data-hub-page="accent"]').click();
   await find('#accentPreview').waitFor();
+  await page.emulateMedia({colorScheme:'light'});
+  await find('[data-theme-choice=dark]').click();
+  assert.equal(await find('.phone').evaluate(el=>globalThis.getComputedStyle(el).colorScheme),'dark');
+  await page.emulateMedia({colorScheme:'dark'});
+  await find('[data-theme-choice=light]').click();
+  assert.equal(await find('.phone').evaluate(el=>globalThis.getComputedStyle(el).colorScheme),'light');
+  await find('[data-theme-choice=system]').click();
+  assert.equal(await find('.phone').evaluate(el=>globalThis.getComputedStyle(el).colorScheme),'dark');
+  await page.emulateMedia({colorScheme:'light'});
   await find('.page-heading .back-key').click();
   await open();
   await drawer.locator('[data-hub-page="tokenBill"]').click();

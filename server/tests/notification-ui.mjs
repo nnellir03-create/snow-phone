@@ -96,7 +96,7 @@ export async function notificationChecks(main,role,{subscription,sends}){
     assert.equal(await action('enable').getAttribute('aria-checked'),'false');
     assert.equal(await pref('preview').getAttribute('aria-checked'),'false');
     assert.deepEqual(await find('.sp-push [data-push-pref]').evaluateAll(rows=>rows.map(r=>r.dataset.pushPref)),
-      ['chat','proactive','call','moments','diary','calendar','plugin','sound','vibrate','preview']);
+      ['chat','call','sound','vibrate','preview']);
     assert.deepEqual(await log(),[]);
     await page.emulateMedia({colorScheme:'dark'});
     await page.setViewportSize({width:320,height:568});
@@ -117,7 +117,8 @@ export async function notificationChecks(main,role,{subscription,sends}){
     await page.emulateMedia({colorScheme:'light'});
     await page.setViewportSize({width:390,height:844});
     await open();
-    await click(pref('plugin'));
+    assert.deepEqual((await read()).preferences.types,['chat','proactive','call']);
+    await click(pref('chat'));
     await click(pref('sound'));
     assert.equal(await pref('vibrate').isDisabled(),true);
     assert.equal(await pref('vibrate').getAttribute('aria-checked'),'false');
@@ -132,7 +133,9 @@ export async function notificationChecks(main,role,{subscription,sends}){
     assert.equal(data.enabled,true);
     assert.equal(data.preferences.sound,false);
     assert.equal(data.preferences.preview,false);
-    assert.equal(data.preferences.types.includes('plugin'),false);
+    assert.deepEqual(data.preferences.types,['call']);
+    await click(pref('chat'));
+    assert.deepEqual([...(await read()).preferences.types].sort(),['call','chat','proactive']);
     assert.equal(data.preferences.zone,await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone));
     assert.equal(data.preferences.language,await page.locator('html').getAttribute('lang'));
     await click(pref('sound'));
@@ -154,7 +157,7 @@ export async function notificationChecks(main,role,{subscription,sends}){
     assert.equal((await read()).enabled,false);
     assert.equal((await log()).at(-1)[0],'unsubscribe');
     assert.equal((await read()).preferences.types.includes('plugin'),false);
-    assert.deepEqual(actions.filter(a=>a!=='state'),['enable','save','save','test','disable']);
+    assert.deepEqual(actions.filter(a=>a!=='state'),['enable','save','save','save','test','disable']);
     await back();
     await find('.page-heading .back-key').click();
     await dispatch({category:'chat',account:'different-account'});

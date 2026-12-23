@@ -15,7 +15,7 @@ const preferences=z.strictObject({
   }),language:z.enum(['zh-CN','en'])
 });
 type Prefs=z.infer<typeof preferences>;
-const defaults:Prefs={types:[...types],sound:true,vibrate:true,preview:false,zone:'UTC',language:'zh-CN'};
+const defaults:Prefs={types:['chat','proactive','call'],sound:true,vibrate:true,preview:false,zone:'UTC',language:'zh-CN'};
 const command=z.union([
   z.strictObject({action:z.enum(['state','disable','test'])}),
   z.strictObject({action:z.literal('enable'),preferences,subscription:z.unknown()}),
