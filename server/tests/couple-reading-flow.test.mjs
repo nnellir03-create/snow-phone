@@ -1,3 +1,4 @@
+import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -45,8 +46,9 @@ for(const [protocol,packages,read,write,args] of [
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
   let browser,context;
+  let disposeRoute;
   t.after(async()=>{
-    await context?.unrouteAll({behavior:'wait'});await browser?.close();pool.destroy();await app.close();
+    await disposeRoute?.();await browser?.close();pool.destroy();await app.close();
     rmSync(root,{recursive:true,force:true});
   });
   await app.listen({path:socketPath});
@@ -55,7 +57,7 @@ for(const [protocol,packages,read,write,args] of [
   const offset=(9-new Date().getUTCHours()+36)%24-12;
   const timezoneId=offset===0?'UTC':'Etc/GMT'+(offset>0?'-':'+')+Math.abs(offset);
   context=await browser.newContext({timezoneId,viewport:{width:390,height:844},isMobile:true});
-  await context.route('**/*',async route=>{
+  disposeRoute=await routeGateway(context,async route=>{
     const info=route.request(),url=new URL(info.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/account-client.js')return route.fulfill({contentType:'text/javascript',body:accountClient});

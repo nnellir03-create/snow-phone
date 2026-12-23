@@ -1,3 +1,4 @@
+import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,11 +44,12 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
   await gateway.listen({path:socketPath});
 
   const browser=await chromium.launch();
-  t.after(async()=>{await context.unrouteAll({behavior:'wait'});await browser.close();pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true})});
+  let disposeRoute;
+  t.after(async()=>{await disposeRoute?.();await browser.close();pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true})});
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,locale:'zh-CN'});
   const pool=new Agent({keepAlive:true,maxSockets:3});
   const errors=[];
-  await context.route('**/*',async route=>{
+  disposeRoute=await routeGateway(context,async route=>{
     const requestInfo=route.request(),url=new URL(requestInfo.url());
     if(url.origin!==origin)return route.abort();
     const headers=await requestInfo.allHeaders();

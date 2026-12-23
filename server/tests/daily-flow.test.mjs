@@ -1,3 +1,4 @@
+import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -88,8 +89,9 @@ for(const [protocol,mode] of [
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
   let browser,context,second;
+  let disposeRoute,disposeSecond;
   t.after(async()=>{
-    await second?.unrouteAll({behavior:'wait'});await context?.unrouteAll({behavior:'wait'});await browser?.close();pool.destroy();await identity.close();await app.close();
+    await disposeSecond?.();await disposeRoute?.();await browser?.close();pool.destroy();await identity.close();await app.close();
     rmSync(root,{recursive:true,force:true});
   });
   await app.listen({path:socketPath});
@@ -149,7 +151,7 @@ for(const [protocol,mode] of [
       async function save(avatarUpdate){`);
     await route.fulfill(result);
   };
-  await context.route('**/*',routePage);
+  disposeRoute=await routeGateway(context,routePage);
   await context.addInitScript(()=>{
      const original=globalThis.fetch;
      globalThis.fetch=function(url,init){
@@ -254,7 +256,7 @@ for(const [protocol,mode] of [
   }
   if(mode==='race'){
     second=await browser.newContext({timezoneId,viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    await second.route('**/*',routePage);
+    disposeSecond=await routeGateway(second,routePage);
     const otherPage=await second.newPage();
     const openOther=async()=>{
       await otherPage.goto(origin);

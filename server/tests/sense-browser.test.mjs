@@ -1,3 +1,4 @@
+import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,8 +20,9 @@ async function accountPage(t){
   const pool=new Agent({keepAlive:true,maxSockets:3});
   let browser,context;
   // Drain intercepted browser requests before closing the gateway's pipe.
+  let disposeRoute;
   t.after(async()=>{
-    try{await context?.unrouteAll({behavior:'wait'});}
+    try{await disposeRoute?.();}
     finally{
       try{await browser?.close();}
       finally{pool.destroy();await gateway.close();rmSync(root,{recursive:true,force:true});}
@@ -30,7 +32,7 @@ async function accountPage(t){
   context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,locale:'zh-CN'});
   const errors=[];
   t.after(()=>{if(errors.length)t.diagnostic(JSON.stringify(errors.slice(0,6)))});
-  await context.route('**/*',async route=>{
+  disposeRoute=await routeGateway(context,async route=>{
     const requestInfo=route.request(),url=new URL(requestInfo.url());
     if(url.origin!==origin)return route.abort();
     const headers=await requestInfo.allHeaders();
