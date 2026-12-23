@@ -136,7 +136,7 @@ export class SenseHub {
     if(!this.devices.has(owner))this.devices.set(owner,new SenseDevice(hash,this.transport,this.mapKey));
     return this.devices.get(owner)!;
   }
-  private revoke(owner:string){
+  revoke(owner:string){
     for(const [code,p] of this.pending)if(p.owner===owner)this.pending.delete(code);
     this.db.prepare('DELETE FROM sense_devices WHERE owner=?').run(owner);
     this.find(owner);

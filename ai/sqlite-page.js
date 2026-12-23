@@ -261,7 +261,9 @@
   globalThis.openSnowPhonePage=async generation=>{
     const client=globalThis.SnowPhoneModelClient;
     const controller=new AbortController();
-    globalThis.addEventListener('pagehide',()=>controller.abort(),{once:true});
+    globalThis.addEventListener('pagehide',event=>{
+      if(!event.persisted)controller.abort();
+    },{signal:controller.signal});
     const head=()=>client.pageTransaction(undefined,controller.signal);
     await client.startBusinessPage(generation);
     await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
@@ -272,6 +274,11 @@
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
     const requireVersion=expected=>{if(stale||expected!==current||controller.signal.aborted)conflict();};
+    client.confirmRestoredPage=async()=>{
+      if(stale||unconfirmed||controller.signal.aborted)return false;
+      await client.startBusinessPage(generation);
+      return same(stamp,await head());
+    };
     const library=view.library;
     const shelf=new Map();
     async function refresh(){

@@ -3,7 +3,8 @@ import {callModel} from '../b1/client.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {localTimeToolV1,type timeReader} from './time-tool.ts';
 import {fail} from '../contracts.ts';
-import {privateSenseV1,packagePromptsV1} from '../prompts.ts';
+import type {pluginAgent} from './plugin-agent.ts';
+import {privateSenseV1,packagePromptsV1,pluginPromptsV1} from '../prompts.ts';
 import {AgentBudget,AgentGate} from './agent-resources.ts';
 import {voiceInvitation,pendingCall,amberInvitation} from './app-mcp.ts';
 import {groups} from './sense-store.ts';
@@ -46,18 +47,18 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
 
 // Reuse the same bounded tool loop on a visible, authorized proactive turn.
 // No scheduled sensor job starts a model call.
-type Outreach={voice?:()=>void;bar?:()=>void;apps?:{
+type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
   available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:()=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
 export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
   if(!reader&&!clock&&!outreach)return callModel(request);
   const tools=contextTools(reader,clock);
-  const apps=outreach?.apps;
+  const apps=outreach?.apps,plugins=outreach?.plugins;
   let voice=outreach?.voice,bar=outreach?.bar;
-  const definitions=[...tools.definitions,...(apps?.definitions??[]),...(voice?[voiceInvitation]:[]),...(bar?[amberInvitation]:[])];
-  const guidance=(reader?privateSenseV1:'')+(outreach?packagePromptsV1.wake:'');
+  const definitions=[...tools.definitions,...(apps?.definitions??[]),...(plugins?.definitions??[]),...(voice?[voiceInvitation]:[]),...(bar?[amberInvitation]:[])];
+  const guidance=(reader?privateSenseV1:'')+(outreach?packagePromptsV1.wake:'')+(plugins?pluginPromptsV1.guidance:'');
   const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
-  const verify=()=>{tools.verify();apps?.verify();};
+  const verify=()=>{tools.verify();apps?.verify();plugins?.verify();};
   const controller=new AbortController();
   const budget=outreach?new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true):undefined;
   const signal=budget?AbortSignal.any([controller.signal,request.signal]):request.signal;
@@ -65,6 +66,7 @@ export async function callOutreach(request:Parameters<typeof callModel>[0],reade
     const result=await runToolTurns({...request,messages,signal,agentBudget:budget??request.agentBudget},definitions,async(calls,signal)=>{
       budget?.batch(calls);
       verify();
+      if(plugins&&calls.some(c=>plugins.has(c.name)))return plugins.run(calls,signal,budget!);
       if(calls.some(c=>c.name===voiceInvitation.name||c.name===amberInvitation.name)){
         const voiceCall=calls[0].name===voiceInvitation.name;
         const invite=voiceCall?voice:bar;
@@ -84,6 +86,7 @@ export async function callOutreach(request:Parameters<typeof callModel>[0],reade
       return responses;
     },()=>{},{},()=>{
       verify();
+      if(plugins?.done())return [];
       return definitions.filter(t=>apps?.available?.(t.name)!==false&&(t.name!==voiceInvitation.name||voice)&&(t.name!==amberInvitation.name||bar)).map(t=>t.name);
     },outreach?new Set():undefined,(calls,results)=>{
       budget?.batch(calls);

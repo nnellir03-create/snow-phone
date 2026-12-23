@@ -14,7 +14,7 @@ button[type=submit]{width:100%;background:#141414;color:white;margin:24px 0 10px
 nav{display:flex;justify-content:space-between}nav button{background:none;border:0;padding:10px 0}
 section+output{margin-top:7px;font-size:12px;color:#555}
 [hidden],output:empty{display:none}output{display:block;margin-top:16px;line-height:1.7}
-</style><main><small>SNOW PHONE</small><header>
+</style><main><small>SNOW PHONE</small><div id="account-actions" hidden><header>
 <button type="button" data-mode="login" aria-label="返回登录" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
 <h1>登录</h1></header><form>
 <label>用户名<input name="username" autocomplete="username" required minlength="3" maxlength="40"></label>
@@ -24,7 +24,7 @@ section+output{margin-top:7px;font-size:12px;color:#555}
 <label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
 <button type="submit">登录</button></form><nav><button data-mode="register">注册账号</button>
 <button data-mode="reset">忘记密码</button></nav>
-<output aria-live="polite"></output><script src="/account.js"></script></main></html>`;
+<output aria-live="polite"></output></div><script src="/account.js"></script></main></html>`;
 
 const reopenFlag='snow.account.reopening';
 export const accountScript=`
@@ -44,7 +44,8 @@ function show(next){
 }
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>show(b.dataset.mode));
 async function post(action,body){
-  const response=await fetch('/api/accounts/'+action,{method:'POST',redirect:'error',mode:'same-origin',
+  const response=await fetch('/api/accounts/'+action,{method:'POST',redirect:'error',mode:'same-origin',referrerPolicy:'same-origin',
+    signal:action==='state'?globalThis.AbortSignal?.timeout?.(8000):undefined,
     headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!response.ok)throw Error(({401:'用户名或密码不正确',409:'用户名或邮箱已使用',429:'操作频繁，请稍后重试',503:'邮件服务暂不可用'})[response.status]||'请检查填写的信息和验证码');
 }
@@ -65,11 +66,13 @@ async function reopen(){
     if(touched)return;
     sessionStorage.setItem(flag,'1');
     location.replace('/');
+    return true;
   }finally{
     for(const name of events)document.removeEventListener(name,stop,true);
   }
 }
-reopen().catch(()=>{/* Leave the login form available when session checks fail. */});
+const revealLogin=()=>{document.querySelector('#account-actions').hidden=false;};
+reopen().then(opening=>{if(!opening)revealLogin();},revealLogin);
 async function busy(task){
   out.textContent='请稍候…';
   const buttons=document.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);
@@ -100,6 +103,54 @@ export const accountClient=`(()=>{
   const load=kind=>JSON.parse(localStorage.getItem(prefix+kind)||'{}');
   const save=(kind,data)=>localStorage.setItem(prefix+kind,JSON.stringify(data));
   const send=window.fetch.bind(window);
+  const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
+  const matches=(item,row)=>item?.id===row?.id&&item?.base===row?.base&&item?.protocol===row?.protocol;
+  // Settings may inspect availability, never read a stored key into a form.
+  window.snowAccount=Object.freeze({
+    async transfer(action,role,file){
+      const {token}=await window.SnowPhoneModelClient.dataTicket(role?{action,role}:{action});
+      const result=await send('/api/accounts/data/transfer',{method:'POST',mode:'same-origin',redirect:'error',
+        referrerPolicy:'same-origin',headers:{'Content-Type':'application/octet-stream','X-SP-Account':user,'X-SP-Transfer':token},
+        body:file||new Blob([])});
+      if(!result.ok||action==='export')await window.SnowPhoneModelClient.resumeBusinessSession();
+      if(!result.ok)throw Error(result.status===409?'busy':'archive_failed');
+      if(action==='export')return result.blob();
+      if(!(await result.json()).ok)throw Error('archive_failed');
+      if(action!=='clear')for(const kind of ['text','voice','image']){
+        try{localStorage.removeItem(prefix+kind);}catch{/* A disabled storage area cannot supply device keys. */}
+      }
+      location.reload();
+    },
+    async name(){
+      const response=await send('/api/accounts/state',{method:'POST',mode:'same-origin',redirect:'error',
+        referrerPolicy:'same-origin',signal:AbortSignal.timeout(8000),
+        headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+      if(response.ok){
+        const data=await response.json();
+        if(data.id===user)return data.username;
+      }
+      return '';
+    },
+    has(kind,row){
+      try{
+        const item=row?.id&&load(kind)[row.id];
+        return !!item&&matches(item,row)&&validKey(item.key);
+      }catch{return false;}
+    },
+    async update(kind,row,key){
+      if(!['text','voice','image'].includes(kind)||!row?.id||key!==null&&!validKey(key))throw Error('bad_input');
+      const path=(kind==='text'?'':'/'+kind)+'/settings';
+      const data=await window.SnowPhoneModelClient.modelSettings(path,{signal:AbortSignal.timeout(10000)});
+      const current=data.configs.find(r=>matches(r,row));
+      if(!current||current.model!==row.model||current.label!==row.label)throw Error('stale_config');
+      const {id,base,protocol}=current;
+      const vault=load(kind);
+      if(key===null)delete vault[id];
+      else vault[id]={id,key,base,protocol};
+      save(kind,vault);
+      if((load(kind)[id]?.key??null)!==key)throw Error('key_not_saved');
+    }
+  });
   let organizing=false;
   const organize=async()=>{
     if(document.hidden||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
@@ -113,12 +164,20 @@ export const accountClient=`(()=>{
   };
   setTimeout(organize,8000);
   setInterval(organize,60000);
-  window.snowClaimDaily=async(role,kind,time)=>{
+  window.snowClaimDaily=async(role,kind,time,options={})=>{
     const vault=load('text');
-    if(!vault.active?.some(id=>vault[id]))return false;
+    if(!options.result&&!vault.active?.some(id=>vault[id]))return options.day?{claimed:false,status:'missing_key'}:false;
     const response=await send('/api/accounts/claim',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({role,kind,time})});
-    return response.ok&&(await response.json()).claimed;
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({role,kind,time,...options}),signal:AbortSignal.timeout(10000)});
+    const result=response.ok?await response.json():{claimed:false};
+    return options.day?result:result.claimed;
+  };
+  window.snowDailyRetries=async()=>{
+    const vault=load('text');
+    if(!vault.active?.some(id=>vault[id]))return [];
+    const result=await send('/api/accounts/daily-retries',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}',signal:AbortSignal.timeout(10000)});
+    return result.ok?(await result.json()).tasks:[];
   };
   window.fetch=async(resource,init={})=>{
     if(typeof resource!=='string')return send(resource,init);
@@ -133,7 +192,7 @@ export const accountClient=`(()=>{
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if(path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
+    if(path!=='/api/v1/b2/settings-session'&&!path.startsWith('/api/v1/b2/token-bill')&&path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
       const ids=id?[id]:vault.active||[];
@@ -161,12 +220,61 @@ export const accountClient=`(()=>{
     }
     return result;
   };
+  window.snowDismissNotifications=async()=>{
+    try{
+      const reg=await navigator.serviceWorker?.getRegistration('/');
+      for(const entry of await reg?.getNotifications?.()??[]){
+        if(entry.data?.account===user||entry.tag==='snow-offline')entry.close();
+      }
+    }catch{/* Device settings may already have revoked access to displayed notifications. */}
+  };
   document.addEventListener('click',async e=>{
     if(!e.target.closest('[data-account-exit]'))return;
     const r=await send('/api/accounts/logout',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
       headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
-    if(r.ok||r.status===401)location.replace('/');
+    if(r.ok||r.status===401){
+      document.documentElement.hidden=true;
+      await Promise.race([window.snowDismissNotifications(),new Promise(resolve=>setTimeout(resolve,1000))]);
+      location.replace('/');
+    }
     else alert('退出失败，请刷新后重试');
   });
-  window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+  // Keep a cached account private until the session and the saved page still match.
+  let restoreId=0,retry;
+  window.addEventListener('pagehide',event=>{
+    if(event.persisted){restoreId++;document.documentElement.hidden=true;}
+  });
+  window.addEventListener('pageshow',event=>{if(event.persisted)void restore();});
+  window.addEventListener('online',()=>{if(retry)void restore();});
+  async function restore(){
+    const attempt=++restoreId;
+    document.documentElement.hidden=true;
+    try{
+      const response=await send('/api/accounts/state',{method:'POST',mode:'same-origin',redirect:'error',
+        referrerPolicy:'same-origin',signal:AbortSignal.timeout(8000),
+        headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+      if(attempt!==restoreId)return;
+      if(response.status===401||response.status===409)return location.replace('/');
+      if(!response.ok||(await response.json()).id!==user)throw Error('account_unavailable');
+      const current=await window.SnowPhoneModelClient?.confirmRestoredPage?.();
+      if(attempt!==restoreId)return;
+      if(current===false)return location.replace('/');
+      if(retry){
+        retry.remove();retry=undefined;
+        document.body.style.removeProperty('display');
+      }
+      document.documentElement.hidden=false;
+    }catch{
+      if(attempt!==restoreId)return;
+      // Do not reveal an unverified account or navigate repeatedly while offline.
+      if(!retry){
+        document.body.style.setProperty('display','none','important');
+        retry=document.createElement('button');
+        retry.textContent='暂时无法恢复，请点此重试';
+        retry.onclick=()=>void restore();
+        document.documentElement.append(retry);
+      }
+      document.documentElement.hidden=false;
+    }
+  }
 })();`;

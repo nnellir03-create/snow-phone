@@ -1,3 +1,4 @@
+import {PluginService} from './plugins.ts';
 import {brotliDecompressSync} from 'node:zlib';
 import {contact,type IdleClaim} from './account-jobs.ts';
 import {registerMusic} from './private-music.ts';
@@ -52,9 +53,11 @@ const fontAssets=new Map<string,()=>Buffer>([
 ]);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({senseHub,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   senseHub?:SenseHub;
+  notifications?:import('./notifications.ts').NotificationHub;
   accountId?:string;
+  accountTicket?:(body:unknown)=>{token:string};
   accountClaim?:IdleClaim;
   accountActive?:(req:import('fastify').FastifyRequest)=>boolean;
   chat?:ReturnType<typeof import('./foreground.ts').foreground>;
@@ -222,8 +225,23 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
     }
     if(ownerRegister){if(!split)throw Error('Invalid budget mode');ownerRegister(app,access);}
     // Account sessions share foreground grants only within their own business database.
+    if(accountTicket&&accountActive&&authority)app.post('/api/v1/business/data-ticket',{bodyLimit:1024},async req=>{
+      access.authorize(req);
+      if(!accountActive(req))return fail(401,'session_required');
+      return accountTicket(req.body);
+    });
     const accountTools=Boolean(accountId&&accountActive&&authority&&chat);
     const grants=ownerRegister||accountTools?authority?.repo.appGrants(accountTools):undefined;
+    if(notifications&&accountActive&&accountId&&authority){
+      app.post('/api/v1/business/notifications',{bodyLimit:8192},async req=>{
+        access.authorize(req);
+        if(!accountActive(req))return fail(401,'session_required');
+        return notifications.manage(req,accountId,authority.repo.watermark()!);
+      });
+    }
+    const plugins=accountId&&authority&&accountActive&&chat?new PluginService(authority.repo,chat,
+      (role,name)=>notifications?.plugin(accountId,role,name)):undefined;
+    if(plugins&&accountActive)plugins.register(app,access,accountActive);
     const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader,grants);
     const activityMode=process.env.SP_PAGE_ACTIVITY;
     if(activityMode!==undefined&&(activityMode!=='unix'||!proxy||!authority||process.env.SP_SCOPE!=='prod'))
@@ -251,14 +269,23 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
       for(let i=0;i<14;i++)assets.set('amber/spirit-'+i+'.jpg','image/jpeg');
       for(const [file,mime] of assets)app.get('/ai/'+file,(_req,reply)=>reply.type(mime).send(readFileSync(new URL(file,clientFile))));
     }
+    if(accountId&&authority&&accountActive&&chat){
+      options.repository.enableBill(id=>{
+        const row=authority.repo.get('char',id);
+        if(!row)return;
+        const role=JSON.parse(row.payload);
+        const label=role.remark||role.nickname||role.name;
+        return typeof label==='string'?label.slice(0,100):undefined;
+      }).register(app,access,accountActive);
+    }
     if(accountId&&authority&&accountClaim&&accountActive&&chat){
-      sense?.register(app,access,options.repository,chat.transport,memory);
+      sense?.register(app,access,options.repository,chat.transport,memory,plugins);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
         const stop=new AbortController();
         reply.raw.once('close',()=>stop.abort());
         return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req)&&!stop.signal.aborted,
-          role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id);
+          role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins);
       });
     }
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
@@ -326,12 +353,12 @@ export function createCore({senseHub,accountId,accountClaim,accountActive,ownerR
         return reply.removeHeader('Content-Security-Policy').type('text/html; charset=utf-8').send(html);
       });
     }
-    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout,Boolean(chat),Boolean(qwen));
-    registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout);
+    registerVoice(app,access,options.repository.voice,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,voiceTimeout,Boolean(chat),Boolean(qwen),options.repository.bill);
+    registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout,options.repository.bill);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
     registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
-      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive);
+      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

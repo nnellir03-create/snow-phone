@@ -56,11 +56,12 @@ async function setup(t,payday){
       if(new URL(route.request().url()).origin!==origin)return route.abort();
       if(!route.request().isNavigationRequest())return route.continue();
       const response=await route.fetch();
-      const html=(await response.text()).replace('async function requestGlobalText(scene,input,signal){',`
+      // Keep the original parameter list when inserting the synthetic text transport.
+      const html=(await response.text()).replace(/async function requestGlobalText\([^)]*\)\{/,`
         globalThis.navBack=()=>navigateBack();
         globalThis.savedRefresh=()=>!pendingStateSave&&!outstandingSaves;
         globalThis.readSample=()=>JSON.stringify([state.posts,state.forum,state.generatedDeliveryShops,state.shopping,state.inspectedPhones?.a?.mode]);
-        async function requestGlobalText(scene,input,signal){
+        $&
           if(globalThis.sample&&scene===globalThis.sample.scene){
             await new Promise(resolve=>{globalThis.releaseSample=resolve;});
             signal.throwIfAborted();

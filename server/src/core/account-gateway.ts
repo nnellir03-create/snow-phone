@@ -1,10 +1,13 @@
+import {accountArchives} from './account-archives.ts';
 import {ModelQueue,contact} from './account-jobs.ts';
 import Fastify from 'fastify';
 import {randomBytes} from 'node:crypto';
 import {mkdir,realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
-import {openAuthority} from '../business/authority.ts';
+import {notificationWorker} from './notification-worker.ts';
+import {createPushSender} from './notification-push.ts';
+import {openAuthority,withNotificationSnapshot} from '../business/authority.ts';
 import {ConfigRepository} from '../b2/repository.ts';
 import {createCore} from './app.ts';
 import {deviceRoute} from './sense-device.ts';
@@ -23,9 +26,22 @@ const idleLifetime=60*60*1000;
 export class AccountHosts<T extends {core:{close():Promise<void>}}>{
   private entries=new Map<string,HostEntry<T>>();
   private stopping=false;
+  private locks=new Map<string,Promise<void>>();
+  async exclusive(id:string,work:()=>Promise<void>){
+    const entry=this.entries.get(id);
+    if(this.stopping||this.locks.has(id)||entry?.users||entry?.closing)return false;
+    const job=Promise.resolve().then(async()=>{
+      if(entry)await this.retire(id,entry);
+      await work();
+    });
+    this.locks.set(id,job);
+    try{await job;return true;}finally{this.locks.delete(id);}
+  }
   constructor(private open:(id:string)=>Promise<T>){}
   async use<R>(id:string,action:(host:T)=>R|Promise<R>):Promise<R>{
     if(this.stopping)throw Error('Account gateway closed');
+    const lock=this.locks.get(id);
+    if(lock){await lock.catch(()=>{});return this.use(id,action);}
     let entry=this.entries.get(id);
     if(entry?.closing){
       // Do not reopen the same SQLite files while the previous memory writer is draining.
@@ -65,14 +81,16 @@ export class AccountHosts<T extends {core:{close():Promise<void>}}>{
   }
   async close(){
     this.stopping=true;
+    await Promise.allSettled(this.locks.values());
     await Promise.all(Array.from(this.entries,([id,entry])=>this.retire(id,entry)));
   }
 }
 type Options={
+  pushTransport?:import('../upstream.ts').Transport;
   root:string;proxy:Edge;deliver:Parameters<typeof registerAccounts>[1]['deliver'];
   memory?:Pick<RuntimeConfig,'server'|'python'>;
 };
-export async function accountGateway({root,proxy,deliver,memory}:Options){
+export async function accountGateway({root,proxy,deliver,memory,pushTransport}:Options){
   const {origin}=proxy;
   await mkdir(root,{recursive:true,mode:0o700});
   root=await realpath(root);
@@ -81,6 +99,7 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
   app.setErrorHandler((_,req,reply)=>{if(!reply.sent)reply.code(500).send({ok:false})});
   const allowed=new WeakSet<import('node:http').IncomingMessage>();
   async function open(id:string){
+    archives.recover(id);
     const folder=join(root,id),business=join(folder,'business');
     await mkdir(business,{recursive:true,mode:0o700});
     if(await realpath(business)!==business)throw Error('Invalid account directory');
@@ -94,12 +113,13 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       repository=new ConfigRepository(join(folder,'models.sqlite3'),true);
       const ob=join(folder,'memory');
       if(memory)await mkdir(ob,{recursive:true,mode:0o700});
+      authority.repo.dailyAvailable=(...args)=>accounts.dailyAvailable(id,...args);
       const chat=foreground();
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
-        senseHub,accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
+        senseHub,notifications:accounts.notifications,accountTicket:body=>archives.ticket(id,authority.generation,body),accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
         chat,memoryConfig:memory?{...memory,root:ob}:undefined});
       await core.ready();
-      return {core,device:repository.device!};
+      return {core,device:repository.device!,repo:authority.repo};
     }catch(e){repository?.close();authority.repo.close();throw e}
   }
   const hosts=new AccountHosts(open);
@@ -118,6 +138,8 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
         .type('text/html; charset=utf-8').send(accountPage);
       return reply.code(401).send({ok:false});
     }
+    if(path==='/snow-phone-push.js'&&req.method==='GET')return reply.header('Service-Worker-Allowed','/').header('X-Content-Type-Options','nosniff')
+      .type('application/javascript; charset=utf-8').send(notificationWorker);
     if(path==='/account-client.js')return reply.type('application/javascript').send(accountClient);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return reply.code(409).send();
     const encoded=req.headers['x-sp-device'];
@@ -134,7 +156,8 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       if(stop.signal.aborted||reply.raw.destroyed)return;
       if(accounts.identify(req)!==id)return reply.code(401).send();
       const model=req.method==='POST'&&/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/.test(path);
-      const release=model?await queue.acquire(path.endsWith('/private-chat'),stop.signal):undefined;
+      const chat=path.endsWith('/private-chat');
+      const release=model?await queue.acquire(chat,stop.signal,chat?req.raw:undefined):undefined;
       try{
         if(stop.signal.aborted||reply.raw.destroyed)return;
         if(accounts.identify(req)!==id)return reply.code(401).send();
@@ -148,7 +171,16 @@ export async function accountGateway({root,proxy,deliver,memory}:Options){
       }finally{release?.()}
     });
   });
-  const accounts=registerAccounts(app,{file:join(root,'identity.sqlite3'),origin,deliver});
+  const pushSender=await createPushSender(root,origin,pushTransport?{transport:pushTransport,approveAddress:async()=>{}}:undefined);
+  const accounts=registerAccounts(app,{pushSender,file:join(root,'identity.sqlite3'),origin,deliver,
+    dailyState:(owner,role,kind,day,scope)=>hosts.use(owner,({repo})=>repo.accountDailyState(role,kind,day,scope))
+  });
+  const archives=accountArchives(root,origin,app,accounts,(id,work)=>hosts.exclusive(id,work));
+  await archives.ready;
+  accounts.notifications?.register(app,origin,(id,read)=>{
+    if(!/^[0-9a-f-]{36}$/.test(id))throw Error('Invalid account');
+    withNotificationSnapshot(join(root,id,'business'),read);
+  });
   const senseHub=accounts.registerSense(foreground().transport,process.env.SP_AMAP_KEY);
   app.get('/account.js',async(_,reply)=>reply.type('application/javascript').send(accountScript));
   return app;

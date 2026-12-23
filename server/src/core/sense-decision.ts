@@ -1,3 +1,4 @@
+import {pluginAgent,type PluginSource} from './plugin-agent.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail,ServiceError} from '../contracts.ts';
@@ -25,7 +26,7 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string}):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string},plugins?:PluginSource):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const candidate=repo.senseCandidate(role);
@@ -48,6 +49,8 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const current=()=>!signal.aborted&&valid()&&recent()&&models.read().revision===snap.revision&&
     repo.senseCandidate(role)?.key===candidate.key&&(!candidate.timeAware||repo.timeAware());
   if(!current())return {};
+  const pluginTurn=options?.mcp?pluginAgent(plugins,role,current,true,
+    (candidate.context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
   const clock=candidate.timeAware?outreachTime(now,zone,current):undefined;
   const apps=options?.mcp?outreachApps(repo,role,zone,now,options.proactiveActions&&options.owner?
     {owner:options.owner,history:candidate.context.history??[]}:undefined):undefined;
@@ -59,6 +62,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     const response=await transport(url,{...req,beforeSend:()=>{
       try{
         apps?.verify();
+        pluginTurn?.verify();
         if(!current()||req.beforeSend&&!req.beforeSend())return false;
       }catch{return false;}
       // The transport can now send the body. A later tool round must never reset this boundary.
@@ -69,19 +73,21 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     received=response.ok;
     return response;
   };
-  const output=await callOutreach({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+  const id=randomUUID();
+  const meter=models.bill?.task('sense-contact',snap,{id,role,source:'sense'});
+  const output=await callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
     messages:[{role:'system',content:senseDecisionV1},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
     parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-    onHeaders(){},onProgress(){},transport:guarded},reader,clock,options?.mcp?{voice,apps}:undefined).catch(error=>{
+    onHeaders(){},onProgress(){},transport:guarded},reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined).catch(error=>{
       if(signal.aborted)return;
       if(received&&(error instanceof DirectFailure||error instanceof ServiceError)&&
         ['invalid_upstream_json','invalid_upstream_reply','empty_upstream_reply'].includes(error.code))attempt.failure='invalid_reply';
       throw error;
     });
-  if(output===undefined||!current())return {};
-  const invalid=()=>{attempt.failure='invalid_reply';return fail(502,'invalid_upstream_reply')};
+  if(output===undefined||!current()){meter?.result('discarded');return {};}
+  const invalid=()=>{meter?.result('invalid');attempt.failure='invalid_reply';return fail(502,'invalid_upstream_reply')};
   let parsed:unknown;
   try{parsed=JSON.parse(output)}catch{return invalid()}
   const result=decision.safeParse(parsed);
@@ -91,7 +97,10 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     const event=events[choice.memory.event-1];
     if(event)await memory.rememberSense(role,event.id,event.at,choice.memory.summary,current);
   }
-  if(choice.decision==='skip'||!current())return {};
-  const id=randomUUID();
+  if(choice.decision==='skip'||!current()){
+    meter?.result(choice.decision==='skip'?'skipped':'discarded');
+    return {};
+  }
+  meter?.result('pending');
   return {...apps?.delivery?.(id),...(invited?{voiceCall:true as const}:{}),message:{id,role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
 }

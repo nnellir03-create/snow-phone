@@ -33,6 +33,15 @@ export function validSchedule(text:string){
     lines[i]!.startsWith(h+':00 ')&&Boolean(lines[i]!.slice(6).trim()));
 }
 
+function selfOrder(db:DatabaseSync,id:string){
+  const order=parse(db.prepare("SELECT payload FROM orders WHERE domain='shopping' AND id=? AND deleted=0").get(id));
+  if(order.recipientId)return order.recipientId==='user';
+  const user=parse(db.prepare("SELECT payload FROM profiles WHERE kind='user'").get());
+  const recipient=typeof order.roleId==='string'?db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(order.roleId):undefined;
+  return ['User',user.nickname,user.name].filter(Boolean).includes(order.recipient)&&
+    (!recipient||name(parse(recipient))!==order.recipient);
+}
+
 export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:string,now:number,grant:string,memory:boolean){
   const role=row.id,local=calendar(zone),day=local(now)[kind];
   const existing=db.prepare('SELECT revision,payload,deleted FROM role_schedules WHERE role_id=?').get(role);
@@ -42,7 +51,6 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
   if(kind==='diary'&&db.prepare('SELECT 1 FROM role_diaries WHERE role_id=? AND local_day=? AND deleted=0').get(role,day))return;
   const char=parse(row);
   const settings=parse(db.prepare("SELECT payload FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0").get());
-  const user=parse(db.prepare("SELECT payload FROM profiles WHERE kind='user'").get());
   const items=[];
   const rows=db.prepare(`SELECT id,payload,revision,created_at,source_ordinal,0 AS source,ordinal,bubble,'' AS parent
     FROM messages WHERE role_id=? AND deleted=0
@@ -54,12 +62,7 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     if(memory&&item.source_ordinal!=null||p.author==='system'||p.revoked||typeof p.text!=='string'||!p.text||p.text.length>16000||
       p.kind&&p.kind!=='voiceMessage'||typeof at!=='number'||!Number.isFinite(at)||at>now||Math.abs(at)>8640000000000000)continue;
     if(kind==='diary'&&local(at).schedule!==day)continue;
-    if(!item.source&&typeof p.shopOrderId==='string'){
-      const order=parse(db.prepare("SELECT payload FROM orders WHERE domain='shopping' AND id=? AND deleted=0").get(p.shopOrderId));
-      const recipient=typeof order.roleId==='string'?db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(order.roleId):undefined;
-      if(order.recipientId?order.recipientId==='user':['User',user.nickname,user.name].filter(Boolean).includes(order.recipient)&&
-        (!recipient||name(parse(recipient))!==order.recipient))continue;
-    }
+    if(!item.source&&typeof p.shopOrderId==='string'&&selfOrder(db,p.shopOrderId))continue;
     items.push({id:item.id,parent:item.parent,revision:item.revision,at,text:p.text,author:p.author,kind:p.kind});
     if(items.length===(kind==='schedule'?12:40))break;
   }
@@ -74,4 +77,28 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
   const revision=kind==='schedule'?Number(existing?.revision??0):0;
   const fingerprint=createHash('sha256').update(JSON.stringify([role,row.revision,grant,zone,kind,revision,items,input])).digest('hex');
   return {input,day,revision,fingerprint};
+}
+
+
+// Only dates leave this check. The generator still uses the authorized browser
+// transcript. A date without a qualifying, saved turn cannot be offered to MCP.
+export function conversationDays(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string){
+  const local=calendar(zone),days=new Set<string>();
+  const start=from?Date.parse(from)-14*3600000:-8640000000000000;
+  const end=to?Math.min(now,Date.parse(to)+38*3600000):now;
+  const rows=db.prepare(`SELECT payload,0 AS voice FROM messages WHERE role_id=? AND deleted=0
+    AND replaced_by_attempt IS NULL AND source_ordinal IS NULL AND created_at BETWEEN ? AND ?
+    UNION ALL SELECT t.payload,1 FROM call_sessions c JOIN call_turns t ON c.id=t.call_id
+    WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.created_at BETWEEN ? AND ?`).iterate(role,start,end,role,start,end);
+  for(const row of rows){
+    const p=parse(row),at=p.createdAt;
+    if((p.author!=='user'&&p.author!=='char')||p.revoked||typeof p.text!=='string'||!p.text.trim()||
+      p.text.length>16000||p.kind&&p.kind!=='voiceMessage'||typeof at!=='number'||!Number.isSafeInteger(at))continue;
+    const day=local(at).schedule;
+    if(from&&day<from||to&&day>to||days.has(day))continue;
+    if(!row.voice&&typeof p.shopOrderId==='string'&&selfOrder(db,p.shopOrderId))continue;
+    days.add(day);
+    if(!from||from===to)break;
+  }
+  return days;
 }

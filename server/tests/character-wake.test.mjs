@@ -73,6 +73,8 @@ async function setup(t,custom={}){
   clock.url='http://127.0.0.1:'+server.address().port;
   const initial={roles:[{id:'a',name:'A',...custom.scheduleFixture&&{chatDaily:{schedule:custom.scheduleFixture}}},{id:'b',name:'privateB'}],user:{name:'U'},notes:[],
     settings:{toggle0:true,interval:1,language:'简体中文'},wallet:{nextSalaryMonth:25000,ledger:[{id:'opening',cents:1000}]},messages:[]};
+  // Joint recovery counts two daily writes and one wake. Keep an unrelated desktop timer out of that count.
+  if(custom.joint)initial.desktopNotes=[{roleId:'a',author:'A',createdAt:now,text:'Synthetic desktop note'}];
   const root=await mkdtemp(join(tmpdir(),'snow-wake-')),live=join(root,'live'),base=join(root,'base');
   const seed=new ProfileRepository(join(root,'seed'),join(root,'media'));
   const input=await snapshot.capture({readRaw:()=>JSON.stringify(initial),books:async()=>[]},'synthetic');

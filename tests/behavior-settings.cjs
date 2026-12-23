@@ -153,3 +153,205 @@ for (const zone of ['UTC','Asia/Hong_Kong']) test('private chat carries local ti
   assert.equal(disabled.context && disabled.context.time, undefined, 'no time data once the switch is off');
   assert.doesNotMatch(JSON.stringify(disabled), /User Local Time Context/);
 });
+
+test('failed private reply survives reopening and retries the same turn without duplicate bubbles', async t => {
+  const origin = await serveStatic(t);
+  const browser = await launch(t);
+  const context = await seededContext(browser, origin, {}, 'UTC');
+  const calls = [];
+  await context.route('**/api/v1/b2/private-chat', route => {
+    const body = route.request().postDataJSON();
+    calls.push(body);
+    if (calls.length !== 3) return route.fulfill({status:503,json:{error:'synthetic_offline'}});
+    const done = {turnId:body.turnId,attemptId:body.attemptId,reply:{bubbles:['Synthetic success']}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(done)+'\n\n'});
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  async function enter() {
+    await page.goto(origin + '/');
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('[data-go=chat][data-role=synthetic-char]').click();
+  }
+  await enter();
+  const send = page.locator('#chatForm .chat-send[type=submit]');
+  const retry = page.locator('#thread [data-action=retryChat]');
+  const input = page.locator('#chatForm textarea[name=message]');
+  await input.fill('Synthetic retry');
+  await send.click();
+  await retry.waitFor();
+  await page.locator('.chat-header .back-key').click();
+  await page.locator('[data-go=chat][data-role=synthetic-char]').click();
+  await retry.waitFor();
+  await enter();
+  assert.equal(await retry.count(),1);
+  assert.match(await page.locator('.chat-reply-status').innerText(),/回复失败/);
+  assert.equal(calls.length,1);
+  await retry.click();
+  await retry.waitFor();
+  await send.click();
+  await page.getByText('Synthetic success',{exact:true}).waitFor();
+  assert.equal(calls.length,3);
+  assert.equal(new Set(calls.map(call=>call.turnId)).size,1);
+  assert.equal(new Set(calls.map(call=>call.attemptId)).size,3);
+  assert.ok(calls.every(call=>call.input.current.text==='Synthetic retry'));
+  await enter();
+  assert.equal(await retry.count(),0);
+  assert.equal(await page.getByText('Synthetic retry',{exact:true}).count(),1);
+  await input.fill('New failure');
+  await send.click();
+  await retry.waitFor();
+  await input.fill('New content');
+  await Promise.all([page.waitForRequest('**/api/v1/b2/private-chat'),send.click()]);
+  await retry.waitFor();
+  assert.equal(calls.at(-1).input.current.text,'New content');
+  assert.notEqual(calls.at(-1).turnId,calls.at(-2).turnId);
+});
+
+test('reaction switch controls Char only and both sides use bare overlapping corners',async t=>{
+  const origin=await serveStatic(t);
+  const browser=await launch(t);
+  const context=await seededContext(browser,origin,{behavior8:false},'UTC');
+  const calls=[];
+  await context.route('**/api/v1/b2/private-chat',route=>{
+    const body=route.request().postDataJSON();
+    calls.push(body);
+    const done={turnId:body.turnId,attemptId:body.attemptId,reply:{bubbles:['Answer '+calls.length],reaction:'❤️'}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(done)+'\n\n'});
+  });
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({width:360,height:780});
+  async function open(enabled){
+    await page.evaluate(({key,enabled})=>{
+      const state=JSON.parse(localStorage.getItem(key));
+      state.settings.behavior8=enabled;
+      localStorage.setItem(key,JSON.stringify(state));
+    },{key:stateKey,enabled});
+    await page.reload();
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('[data-go=chat][data-role=synthetic-char]').click();
+  }
+  async function send(i){
+    await page.locator('#chatForm textarea').first().fill('Question '+i);
+    await page.locator('#chatForm .chat-send').click();
+    await page.getByText('Answer '+i,{exact:true}).waitFor();
+  }
+  await page.goto(origin+'/');
+  await open(false);
+  await send(1);
+  assert.equal(calls[0].input.app?.reactions,undefined);
+  const bubble=text=>page.locator('#thread [data-bubble]').filter({hasText:text});
+  assert.equal(await bubble('Question 1').locator('.reaction-badge').count(),0);
+  await open(true);
+  await send(2);
+  assert.ok(calls[1].input.app.reactions.includes('❤️'));
+  await bubble('Question 2').locator('.reaction-badge').waitFor();
+  await send(3);
+  assert.equal(calls[2].input.app?.reactions,undefined);
+  await open(false);
+  await bubble('Answer 2').click();
+  await page.locator('[data-message=reactions]').click();
+  await page.locator('[data-reaction="1"]').click();
+  for(const [text,mine] of [['Question 2',true],['Answer 2',false]]){
+    const target=bubble(text);
+    await target.locator('.reaction-badge').waitFor();
+    const rect=await target.evaluate(el=>{
+      const item=el.querySelector('.reaction-badge'),style=globalThis.getComputedStyle(item);
+      return {bubble:el.getBoundingClientRect().toJSON(),badge:item.getBoundingClientRect().toJSON(),
+        background:style.backgroundColor,shadow:style.boxShadow};
+    });
+    assert.equal(rect.background,'rgba(0, 0, 0, 0)');
+    assert.equal(rect.shadow,'none');
+    const edge=mine?rect.bubble.left:rect.bubble.right;
+    assert.ok(rect.badge.left<edge&&rect.badge.right>edge);
+    assert.ok(rect.badge.top<rect.bubble.bottom&&rect.badge.bottom>rect.bubble.bottom);
+    assert.ok(rect.badge.left>=0&&rect.badge.right<=360);
+  }
+});
+
+test('chat photos have their own bubble with no empty caption or extra recording controls',async t=>{
+  const origin=await serveStatic(t);
+  const browser=await launch(t);
+  const context=await seededContext(browser,origin,{},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({width:320,height:720});
+  await page.goto(origin+'/');
+  await page.evaluate(key=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    const canvas=globalThis.document.createElement('canvas');
+    canvas.width=600;canvas.height=400;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#689ba2';ctx.fillRect(0,0,600,400);
+    const photo=canvas.toDataURL(),role='synthetic-char';
+    state.messages=[{role,photo,author:'user',text:'',reaction:'👍'},
+      {role,photo,author:'char',text:'Photo caption',charMedia:{kind:'image',status:'done',description:'Photo caption'}}];
+    localStorage.setItem(key,JSON.stringify(state));
+  },stateKey);
+  await page.reload();
+  await page.locator('#dock [data-go=messages]').click();
+  await page.locator('[data-go=chat][data-role=synthetic-char]').click();
+  await page.locator('#thread img.photo').last().waitFor();
+  const photos=page.locator('#thread .bubble:has(img.photo)');
+  assert.equal(await photos.count(),2);
+  assert.equal(await photos.locator('.bubble-text,.voice-strip').count(),0);
+  assert.equal(await photos.locator('.reaction-badge').count(),1);
+  const caption=page.locator('#thread .bubble').filter({hasText:'Photo caption'});
+  assert.equal(await caption.locator('.voice-strip').count(),1);
+  assert.equal(await caption.getAttribute('data-bubble'),await photos.last().getAttribute('data-bubble'));
+  for(const item of await photos.all()){
+    const box=await item.boundingBox(),img=await item.locator('img').boundingBox();
+    assert.ok(Math.abs(box.width-img.width)<1&&Math.abs(box.height-img.height)<1);
+    assert.ok(img.x>=0&&img.x+img.width<=320);
+  }
+  const preview=page.locator('dialog.chat-photo-preview');
+  await photos.first().click();
+  assert.equal(await preview.count(),1);
+  assert.equal(await preview.locator('footer').innerText(),'');
+  assert.equal(await preview.locator('footer svg').count(),3);
+  const favorite=preview.locator('[data-preview-favorite]');
+  await favorite.click();
+  await page.waitForFunction(key=>Object.values(JSON.parse(localStorage.getItem(key)).couples?.['synthetic-char']?.keepsakes||{}).some(row=>row.photo),stateKey);
+  assert.equal(await favorite.getAttribute('aria-pressed'),'true');
+  const original=await photos.first().locator('img').getAttribute('src');
+  assert.equal(await preview.locator('img').getAttribute('src'),original);
+  const [download]=await Promise.all([page.waitForEvent('download'),preview.locator('[download]').click()]);
+  assert.match(download.suggestedFilename(),/\.png$/);
+  assert.equal(readFileSync(await download.path()).toString('base64'),original.split(',')[1]);
+  await preview.locator('[data-preview-close]').click();
+  await preview.waitFor({state:'detached'});
+  await photos.last().focus();
+  await page.keyboard.press('Enter');
+  await preview.waitFor();
+  await page.keyboard.press('Escape');
+  await preview.waitFor({state:'detached'});
+  await photos.last().click();
+  const generated=[];
+  await context.route('**/api/v1/b2/image/settings',route=>route.fulfill({json:{}}));
+  await context.route('**/api/v1/b2/image/generate',route=>{
+    generated.push(route.request().postDataJSON());
+    return generated.length===1?route.fulfill({status:503,json:{error:'synthetic_offline'}}):
+      route.fulfill({json:{image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aaksAAAAASUVORK5CYII='}});
+  });
+  const regenerate=preview.locator('[data-preview-regenerate]');
+  await regenerate.click();
+  await preview.locator('[role=status]').filter({hasText:'synthetic_offline'}).waitFor();
+  assert.equal(await preview.locator('img').getAttribute('src'),original);
+  await regenerate.click();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).messages.at(-1).photo!==JSON.parse(localStorage.getItem(key)).messages[0].photo,stateKey);
+  assert.equal(generated.length,2);
+  assert.ok(generated.every(call=>call.prompt.includes('Photo caption')&&!call.prompt.includes('base64')));
+  assert.notEqual(generated[0].attemptId,generated[1].attemptId);
+  assert.equal(await preview.locator('img').getAttribute('src'),await preview.locator('[download]').getAttribute('href'));
+  await preview.locator('[data-preview-actions]').click();
+  await page.locator('[data-message=reactions]').waitFor();
+  await page.keyboard.press('Escape');
+  await photos.first().click();
+  page.once('dialog',dialog=>dialog.accept('A blue cup'));
+  await regenerate.click();
+  await preview.waitFor({state:'detached'});
+  assert.equal(generated.at(-1).prompt,'A blue cup');
+  assert.equal(await photos.count(),3);
+  assert.equal(await photos.first().locator('img').getAttribute('src'),original);
+});

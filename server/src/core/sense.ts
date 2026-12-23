@@ -8,6 +8,7 @@ import type {ConfigRepository} from '../b2/repository.ts';
 import type {Transport} from '../upstream.ts';
 import {query} from './sense-tool.ts';
 import type {SenseHub} from './sense-device.ts';
+import type {PluginSource} from './plugin-agent.ts';
 import {decideSense} from './sense-decision.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
@@ -52,7 +53,7 @@ export class SenseAccess {
       return {category,status:!records.length?'unavailable':fresh?'live':'recorded',records};
     }};
   }
-  register(app:FastifyInstance,access:LocalAccess,repo:ConfigRepository,transport:Transport,memory?:MemoryService){
+  register(app:FastifyInstance,access:LocalAccess,repo:ConfigRepository,transport:Transport,memory?:MemoryService,plugins?:PluginSource){
     app.post('/api/v1/b2/sense',async req=>{
       access.authorize(req);
       return this.hub.manage(this.owner,parse(manage,req.body).action,req);
@@ -70,7 +71,7 @@ export class SenseAccess {
       const response=await device.journal.decide(role,async(events,valid,attempt)=>{
         const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
           ()=>valid()&&current(),stop.signal,reader,attempt,options.mcp&&options.proactiveActions?
-            {...options,owner:access.authorizedSession(req).id}:options);
+            {...options,owner:access.authorizedSession(req).id}:options,plugins);
         if(!current())return fail(409,'sense_access_revoked');
         return {...result,handled:true};
       });

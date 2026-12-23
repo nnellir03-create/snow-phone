@@ -7,14 +7,21 @@
     const error = new Error(detail?.code || fallback);
     error.requestId = detail?.requestId || requestId;
     error.upstream = detail?.upstream;
+    // The gateway may wrap a provider timeout in a local 502.
+    if(detail?.billing==='unknown'||[408,504,524].includes(detail?.upstreamStatus))error.billing='unknown';
     if(detail?.revision!==undefined)error.detail=detail;
     return error;
   }
-  async function send(path, {method='GET', body, signal, token, keepalive, binary, range, base=prefix}={}) {
+  async function send(path, {method='GET', body, signal, token, keepalive, binary, range, base=prefix, bill}={}) {
     if (!(/*private-origin*/false)&&!localPage()&&!(location.protocol==='https:'&&location.hostname.endsWith('.ts.net'))) {
       throw new Error('model_local_page_required');
     }
     const headers = {};
+    if(bill&&globalThis.SnowPhoneModelClient?.accountTools&&base===prefix){
+      if(typeof bill.purpose==='string'&&/^[a-z-]{1,40}$/.test(bill.purpose))headers['X-SP-Bill-Purpose']=bill.purpose;
+      if(typeof bill.role==='string'&&bill.role.length<=128)headers['X-SP-Bill-Role']=encodeURIComponent(bill.role);
+      if(['manual','mcp','automatic','test','chat'].includes(bill.source))headers['X-SP-Bill-Source']=bill.source;
+    }
     if(businessGeneration&&base==='/api/v1/business')headers['X-Snow-Phone-Generation']=businessGeneration;
     if (csrf) headers['X-Snow-CSRF'] = csrf;
     if (token) headers.Authorization = 'Bearer ' + token;
@@ -71,8 +78,8 @@
       return send(path,options);
     }
   }
-  async function stream(path, body, signal, onEvent,autoConnect) {
-    const response = await request(path,{method:'POST',body,signal,autoConnect});
+  async function stream(path, body, signal, onEvent,autoConnect,bill) {
+    const response = await request(path,{method:'POST',body,signal,autoConnect,bill});
     const reader = response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
     let buffer = '';
     try {
@@ -143,7 +150,7 @@
       return await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
         if(event==='tool_request')void receive(value).catch(error=>{failure=error;stop();});
         else onEvent?.(event,value);
-      },false);
+      },false,{role:reference.roleRef});
     }catch(error){
       throw failure??error;
     }finally{
@@ -366,28 +373,38 @@
 
   globalThis.SnowPhoneModelClient = {
     watchPage(id){
-let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
- const finish=()=>{if(!closed){closed=true;void send('close').catch(()=>{});}};
- const send=(type)=>request('/page-activity',{method:'POST',keepalive:true,signal:AbortSignal.timeout(8000),body:{id,type,seq:++seq},autoConnect:type!=='close'&&!document.hidden});
- const timer=setInterval(async()=>{
-   if(closed||busy)return;
-   busy=true;
-   try{
-     if(sync){
-       const current=await (await send('sync')).json();
-       if(!Number.isSafeInteger(current.seq)||typeof current.id!=='string')throw Error('activity_unavailable');
-       id=current.id;seq=current.seq;sync=false;
-     }else await send('beat');
-     lastBeat=Date.now();
-   }catch{sync=true}
-   finally{busy=false;if(leaving)finish();}
- },1000);
- addEventListener('pagehide',()=>{
-   leaving=true;clearInterval(timer);
-   if(!busy)finish();
- });
- addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
- document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!leaving&&(closed||Date.now()-lastBeat>=300000))location.reload();});
+      let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
+      const send=type=>request('/page-activity',{method:'POST',keepalive:true,signal:AbortSignal.timeout(8000),
+        body:{id,type,seq:++seq},autoConnect:type!=='close'&&!document.hidden});
+      const finish=()=>{if(!closed){closed=true;void send('close').catch(()=>{});}};
+      async function pulse(){
+        if(leaving||busy)return;
+        busy=true;
+        try{
+          if(sync){
+            sync=false;
+            const current=await (await send('sync')).json();
+            if(!Number.isSafeInteger(current.seq)||typeof current.id!=='string')throw Error('activity_unavailable');
+            id=current.id;seq=current.seq;
+          }else await send('beat');
+          lastBeat=Date.now();
+        }catch{sync=true;}
+        finally{busy=false;if(leaving)finish();}
+      }
+      let timer=setInterval(pulse,1000);
+      addEventListener('pagehide',()=>{
+        leaving=true;clearInterval(timer);
+        if(!busy)finish();
+      });
+      addEventListener('pageshow',event=>{
+        if(!event.persisted||!leaving)return;
+        leaving=closed=false;sync=true;
+        timer=setInterval(pulse,1000);
+        void pulse();
+      });
+      document.addEventListener('visibilitychange',()=>{
+        if(!document.hidden&&!leaving&&Date.now()-lastBeat>=300000){sync=true;void pulse();}
+      });
 },
     async musicRequest(route,post=false,body){
       if(!this.privateMusic||!/^([a-z-]+\/)?[a-z-]+(\?.*)?$/.test(route))throw Error('music_route_invalid');
@@ -466,6 +483,18 @@ let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
     conversationStore,
     profileStore,
     privateChatWithTools,
+    async resumeBusinessSession(){
+      await openSession(Error('session_required'));
+    },
+    async notifications(body){
+      return (await request('/notifications',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(20000)})).json();
+    },
+    async plugins(body){
+      return (await request('/plugins',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(30000)})).json();
+    },
+    async dataTicket(body){
+      return (await request('/data-ticket',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(15000)})).json();
+    },
     async modelSettings(path,options){
       return (await request(path,options)).json();
     },
@@ -473,12 +502,21 @@ let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       const session=await (await request('/session',{method:'POST',token})).json();
       csrf=session.csrf;
     },
-    async language(path,body,signal,onEvent,autoConnect=true){
-      if(body.stream)return await stream(path,body,signal,onEvent,autoConnect);
-      return (await request(path,{signal,method:'POST',body,autoConnect})).json();
+    async billResult(task,outcome){
+      // Legacy and local providers can return display-only ids with no account ledger entry.
+      if(!this.accountTools||typeof task!=='string'||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(task))return;
+      try{
+        await request('/token-bill/result',{signal:AbortSignal.timeout(4000),method:'POST',body:{task,outcome},
+          keepalive:true,autoConnect:false});
+      }catch{/* Accounting never retries a model or prevents saving. */}
     },
-    async privateChat(body,signal,onEvent){
-      return this.language('/private-chat',{...body,stream:true},signal,onEvent);
+    async language(path,body,signal,onEvent,autoConnect=true,bill){
+      if(body.stream)return await stream(path,body,signal,onEvent,autoConnect,bill);
+      return (await request(path,{signal,method:'POST',body,autoConnect,bill})).json();
+    },
+    async privateChat(body,signal,onEvent,role){
+      return this.language('/private-chat',{...body,stream:true},signal,onEvent,true,{role});
     }
   };
 })();

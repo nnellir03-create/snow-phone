@@ -341,6 +341,9 @@ export class AppsRepository {
           saved.weatherByRole=Object.fromEntries(Object.entries(weather).filter(([role,allow])=>roles.has(role)&&typeof allow==='boolean'));
         }
       }
+      if(id==='settings'&&(!record(saved)||saved.behavior4!==true)&&
+        this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='role_plugin_grants'").get())
+        this.db.exec('DELETE FROM role_plugin_grants');
       return {revision:this.put(kind,id,null,saved,old).revision};
     }
     if(!record(value))return fail(400,'business_app_value_invalid');

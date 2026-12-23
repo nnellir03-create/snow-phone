@@ -14,7 +14,7 @@ const callShape = z.object({
 export type ToolCall = z.infer<typeof callShape> & {callId: string};
 type ToolResult = {callId: string; value: z.infer<typeof object>};
 type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
-type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'>;
+type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {describeCapabilities?:(names:string[])=>string};
 
 function parseArguments(value: unknown): unknown {
   if (typeof value !== 'string') return value;
@@ -56,7 +56,7 @@ export function normalize(protocol: Protocol, assistant: Continuation['assistant
   });
 }
 
-type RequestMetrics = {durationMs:number; usage?:Usage; completed?:boolean};
+type RequestMetrics = {tools?:string[];status?:number;durationMs:number; usage?:Usage; completed?:boolean};
 export type ToolMetrics = {calls:number; durationMs:number; rounds:RequestMetrics[]; actualUsage?:Usage};
 export function aggregate(rounds: RequestMetrics[]): Usage|undefined {
   const usage: Usage = {};
@@ -98,23 +98,31 @@ export async function runToolTurns(
     for(let round=0;round<=limit;round++){
       signal.throwIfAborted();
       const allowed=beforeRound?.();
-      const live=packages?.offer(allowed);
+      const describe=request.describeCapabilities;
+      if(describe){
+        const system=snapshot.messages?.find(message=>message.role==='system');
+        if(!system)throw new DirectFailure('missing_system_prompt',500);
+        system.content+=describe(wireTools.filter(t=>!allowed||allowed.includes(t.name)).map(t=>t.name));
+      }
+      const live=describe?[]:packages?.offer(allowed);
       const offered=live?live.map(({name,description,inputSchema})=>({name,description,inputSchema})):
         wireTools.filter(tool=>!allowed||allowed.includes(tool.name));
       signal.throwIfAborted();
+      const sentTools=round<limit?offered:[];
+      let status:number|undefined;
       let dispatched=false;
       let usage:Usage|undefined;
       let assistant:Continuation['assistant']|undefined;
       const sentAt=performance.now();
       let reply:string;
       try{
-        reply=await abortable(callModel({...snapshot,onHeaders:()=>{},onProgress:()=>{},
-          nativeFeatures:{...featureSnapshot,history,tools:round<limit&&offered.length?offered:undefined},
+        reply=await abortable(callModel({...snapshot,onHeaders:value=>{status=value;},onProgress:()=>{},
+          nativeFeatures:{...featureSnapshot,history,tools:sentTools.length?sentTools:undefined},
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
-          onToolTurn:parts=>{assistant=parts;}
+          onToolTurn:describe?undefined:parts=>{assistant=parts;}
         }),signal);
       }finally{
-        if(dispatched)rounds.push({durationMs:Math.round(performance.now()-sentAt),usage});
+        if(dispatched)rounds.push({tools:sentTools.map(t=>t.name),status,durationMs:Math.round(performance.now()-sentAt),usage});
       }
       signal.throwIfAborted();
       if(!assistant)return reply;

@@ -19,6 +19,23 @@ function read(root:string){
   if(existsSync(join(root,pending)))throw Error('Incomplete authority switch');
   return pointer.parse(JSON.parse(readFileSync(join(root,active),'utf8')));
 }
+// A scheduled read must not start a model host or keep an idle account core alive.
+export function withNotificationSnapshot(root:string,readSnapshot:(db:DatabaseSync,head:{generation:string;sequence:number})=>void){
+  const {generation}=read(root);
+  const dir=join(root,generation),history=join(dir,'history.sqlite3');
+  if(!existsSync(history))throw Error('Missing account history');
+  const db=new DatabaseSync(existingDatabase(dir),{readOnly:true});
+  try{
+    db.prepare('ATTACH DATABASE ? AS history').run(history);
+    db.exec('PRAGMA query_only=ON; BEGIN');
+    const current=db.prepare('SELECT generation,sequence FROM main.recovery_head WHERE singleton=1 AND EXISTS ('+
+      'SELECT 1 FROM history.recovery_head h WHERE h.generation=main.recovery_head.generation AND '+
+      'h.sequence=main.recovery_head.sequence AND h.digest=main.recovery_head.digest)').get();
+    if(current?.generation!==generation)throw Error('Account history changed');
+    readSnapshot(db,{generation,sequence:Number(current.sequence)});
+  }finally{db.close();}
+}
+
 async function durable(path:string,value:unknown){
   const handle=await open(path,'wx',0o600);
   try{await handle.writeFile(JSON.stringify(value));await handle.sync();}finally{await handle.close();}

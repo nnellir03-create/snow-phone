@@ -325,6 +325,13 @@ export function discoveryReads<T extends {name:string}>(tools:readonly T[],selec
   return [...selected,...tools.filter(t=>ordinary.has(t.name)&&!selected.some(s=>s.name===t.name))];
 }
 
+// Limit the read-only path to standalone capability questions. Mixed action requests use normal selection.
+export function asksForCapabilities(text:string){
+  const question=text.trim().replace(/[？?！!。.]+$/u,'').trim();
+  return /^(?:请|麻烦)?(?:你)?(?:帮我|给我)?(?:看看|看一下|查一下|列出|列一下|说说|告诉我|介绍一下)?(?:你)?(?:目前|现在|当前)?(?:你)?(?:能(?:够)?|可以|可)?(?:调用|使用|用|访问)?(?:的)?(?:有)?(?:哪些|什么|所有|全部)(?:可用的?|能用的?)?(?:工具|功能|能力)(?:列表|清单)?(?:有哪些|是什么|吗|呢)?$/u.test(question)||
+    /^(?:你)?(?:目前|现在|当前)?(?:可用的?|能用的?|能调用的|可以调用的)?(?:工具|功能|能力)(?:列表|清单)?(?:有哪些|有什么|是什么)$/u.test(question)||
+    /^(?:(?:what|which) (?:tools|capabilities) (?:can you (?:use|call)|do you have|are available)|(?:please )?list (?:your |the )?(?:available )?(?:tools|capabilities))(?: right now)?$/i.test(question);
+}
 export function declinesCall(text:string){
   return /(?:不要|不用|不想|别|禁止|不接|请勿|不许|拒接|勿扰|不方便|拒绝).{0,12}(?:电话|打来|打给|通话|来电|语音|打扰)|^(?:勿扰|别打了|别打来|不要打|不方便)|\b(?:no|never|stop|do not|don['\u2019]t)\s+(?:voice |phone )?(?:call|ring|disturb)/iu.test(text);
 }
