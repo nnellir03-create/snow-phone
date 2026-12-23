@@ -1,0 +1,54 @@
+/* OB concept map */
+.phone:has(.mem-map){padding:0}
+.phone>#view.screen:has(.mem-map){display:block;margin:0;overflow:hidden}
+#view:has(.mem-map)>.page-heading{
+  position:absolute;inset:0 0 auto;z-index:2;padding:12px 132px 12px 12px;gap:4px;
+  color:var(--ink);background:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+  border:0;pointer-events:none
+}
+#view:has(.mem-map)>.page-heading .back-key{pointer-events:auto;background:transparent!important;color:inherit!important;font-size:30px}
+#view:has(.mem-map)>.memory-ui{display:block;height:100%}
+.memory-ui .mem-map{
+  --paper:var(--bg-bottom,#fff);
+  position:absolute;inset:0;overflow:hidden;color:var(--ink);user-select:none;
+  background-color:var(--paper);
+  background-image:linear-gradient(#0000000c 1px,transparent 1px),linear-gradient(90deg,#0000000c 1px,transparent 1px),
+    linear-gradient(#00000006 1px,transparent 1px),linear-gradient(90deg,#00000006 1px,transparent 1px);
+  background-size:130px 130px,130px 130px,26px 26px,26px 26px;background-position:center
+}
+.mem-map::before{content:"";position:absolute;inset:0 0 auto;height:90px;background:linear-gradient(var(--paper) 20%,transparent);pointer-events:none}
+.mem-map .mem-graph{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+.mem-map .mem-graph:active{cursor:grabbing}
+.mem-graph #mem-link stop{stop-color:var(--ink-secondary)}
+.mem-graph [data-edge]{stroke:url(#mem-link);pointer-events:none}
+.mem-graph [data-edge].lit{stroke:var(--accent);opacity:.72}
+.mem-graph [data-node]{outline:none;cursor:pointer;fill:#000;-webkit-tap-highlight-color:transparent}
+.mem-graph [data-node] text{
+  font:500 12px var(--system-font,sans-serif);fill:var(--ink-secondary);text-anchor:middle;stroke:var(--paper);
+  stroke-width:4;paint-order:stroke;stroke-linejoin:round
+}
+.mem-graph [data-node] .halo{opacity:.4;fill:url(#mem-glow);pointer-events:none}
+.mem-graph [data-node] .orbit{fill:none;stroke:var(--ink);opacity:0}
+.mem-graph [data-node]:is(.anchor,[aria-pressed=true],:focus-visible,:hover){opacity:1}
+.mem-graph [data-node]:is(.anchor,[aria-pressed=true],:focus-visible,:hover) .orbit{opacity:.68}
+.mem-graph [data-node]:is(.anchor,[aria-pressed=true],:focus-visible,:hover) .halo{opacity:1}
+.mem-graph [data-node]:is(.anchor,[aria-pressed=true],:focus-visible,:hover) text{fill:var(--ink);font-weight:650}
+.mem-graph [data-node][aria-pressed=true] .orbit,.mem-graph [data-node]:focus-visible .orbit{stroke:var(--accent);stroke-width:2;opacity:1}
+.mem-graph .dim{opacity:.23}
+.mem-map .mem-graph-controls{position:absolute;top:10px;right:10px;display:flex}
+.mem-map button,.mem-map .mem-locate{display:grid;place-items:center;padding:0;background:none;color:inherit;width:40px;height:42px;border-radius:0}
+.mem-map .mem-graph-controls svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.mem-map .mem-locate{position:relative}
+.mem-map .mem-locate select{cursor:pointer;position:absolute;inset:0;width:100%;height:100%;opacity:0}
+.mem-map .mem-locate:focus-within{outline:2px solid}
+.mem-map .mem-matches{
+  position:absolute;inset:auto 0 0;padding:8px 20px 16px;background:var(--paper);max-height:32%;overflow:auto;
+  border-top:1px solid #0002;overscroll-behavior:contain
+}
+.mem-map .mem-matches:empty{display:none}
+.mem-map .mem-matches header,.mem-map .mem-matches .mem-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.mem-map .mem-matches .mem-row{width:100%;height:auto;min-height:44px;padding:8px 0;font-size:.94em;font-weight:400;border-top:1px solid #0001}
+.mem-map .mem-empty{position:absolute;inset:25% 12% auto;line-height:1.6;text-align:center}
+.mem-map .mem-empty button{margin:auto;display:inline-block;width:auto;color:var(--ink)}
+.mem-map .mem-empty button span{display:none}
+/* End OB concept map */

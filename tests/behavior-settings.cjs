@@ -10,6 +10,8 @@ const stateKey = 'xiaoshouji-demo-v1';
 const seed = JSON.parse(readFileSync(path.join(__dirname, 'fixtures', 'legacy-save.json'), 'utf8'));
 const files = new Map([
   ['/', ['小手机.html', 'text/html']],
+  ...Array.from(require('../snow-phone-music.cjs').phoneAssets, ([url,file]) =>
+      [url, [file, file.endsWith('.css') ? 'text/css' : 'text/javascript']]),
   ['/storage/legacy-store.js', ['storage/legacy-store.js', 'text/javascript']],
   ['/storage/snapshot.js', ['storage/snapshot.js', 'text/javascript']],
   ['/ai/core-client.js', ['ai/core-client.js', 'text/javascript']]

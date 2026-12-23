@@ -1,3 +1,4 @@
+import {registerPhoneAssets} from './phone-assets.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -84,6 +85,7 @@ async function fixture(t,mode){
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,models,offline,headers,undefined,bridge,...Array(13).fill(undefined),online,repo.conversations);
     host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+    registerPhoneAssets(host);
     for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
       host.get(url,async(_req,reply)=>{
         let content=await readFile(new URL('../../'+(url==='/'?'小手机.html':url.slice(1)),import.meta.url),'utf8');

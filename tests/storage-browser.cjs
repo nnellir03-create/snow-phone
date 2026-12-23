@@ -14,6 +14,8 @@ const key = 'xiaoshouji-demo-v1';
 test('browser origins, legacy entry point, and backup download/verify/restore', async t => {
   const files = new Map([
     ['/', ['小手机.html', 'text/html']],
+    ...Array.from(require('../snow-phone-music.cjs').phoneAssets, ([url,file]) =>
+      [url, [file, file.endsWith('.css') ? 'text/css' : 'text/javascript']]),
     ['/storage/legacy-store.js', ['storage/legacy-store.js', 'text/javascript']],
     ['/storage/snapshot.js', ['storage/snapshot.js', 'text/javascript']],
     ['/ai/core-client.js', ['ai/core-client.js', 'text/javascript']]

@@ -31,7 +31,19 @@ test('existing music entry serves approved scripts and keeps localhost challenge
   const origin = 'http://127.0.0.1:' + port;
   const home = await fetch(origin + '/?maintenance=1');
   assert.equal(home.status, 200);
-  assert.match(await home.text(), /storage\/legacy-store\.js/);
+  const html = await home.text();
+  const files = [...html.matchAll(/(?:href|src)="(frontend\/[^"]+)"/g)].map(match => match[1]);
+  assert.ok(files.some(file => file.endsWith('.css')));
+  assert.ok(files.some(file => file.endsWith('.js')));
+  for (const file of files) {
+    const response = await fetch(origin + '/' + file);
+    assert.equal(response.status, 200, file);
+    assert.match(response.headers.get('content-type'), file.endsWith('.css') ? /^text\/css/ : /^text\/javascript/);
+    assert.equal(await response.text(), require('node:fs').readFileSync(path.join(__dirname, '..', file), 'utf8'));
+  }
+  assert.equal((await fetch(origin + '/frontend/unlisted.js')).status, 404);
+  assert.equal((await fetch(origin + '/' + files[0], {headers:{'Sec-Fetch-Site':'cross-site'}})).status, 403);
+  assert.match(html, /storage\/legacy-store\.js/);
   for (const asset of ['/storage/legacy-store.js', '/storage/snapshot.js',
     '/book-engine/foliate.mjs', '/voice-runtime/speech-segmenter.mjs']) {
     const response = await fetch(origin + asset);

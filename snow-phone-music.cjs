@@ -19,7 +19,22 @@ const tailnetLogin = (process.env.SNOW_PHONE_MUSIC_TAILNET_LOGIN??process.env.NE
 const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js');
 
 const html = path.join(__dirname, '小手机.html');
-const scriptAssets = new Map([
+// Shared exact allowlist for the legacy entry and Fastify.
+const phoneAssets = new Map([
+  'base.css',
+  'communication.css',
+  'apps.css',
+  'layout.css',
+  'memory.css',
+  'overrides.css',
+  'catalog.js',
+  'localization.js',
+  'clock.js',
+  'wallet.js',
+  'fonts.js'
+].map(name => ['/frontend/' + name, 'frontend/' + name]));
+const staticAssets = new Map([
+  ...phoneAssets,
   ['/ai/core-client.js', 'ai/core-client.js'],
   ['/book-engine/foliate.mjs', 'book-engine/foliate.mjs'],
   ['/voice-runtime/speech-segmenter.mjs', 'voice-runtime/speech-segmenter.mjs'],
@@ -355,7 +370,7 @@ async function handleLegacyRequest(req, res) {
   const validMethod=requiresPost
     ? req.method==='POST'&&(fromMusicSocket||(req.headers.origin===expectedOrigin&&req.headers['x-snow-phone-control']==='1'))
     : req.method==='GET';
-  const asset=scriptAssets.get(route);
+  const asset=staticAssets.get(route);
   const webAsset=route==='/'||Boolean(asset);
   // A link in another site can open the app, but it cannot request music APIs.
   const openingHome=route==='/'&&req.method==='GET'&&
@@ -376,7 +391,7 @@ async function handleLegacyRequest(req, res) {
   const media=req.url?.match(/^\/api\/music\/media\/([a-f0-9-]+)$/);
   if(media){await serveMedia(req,res,media[1]);return;}
   if(asset){
-    res.setHeader('Content-Type','text/javascript; charset=utf-8');
+    res.setHeader('Content-Type',asset.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');
     fs.createReadStream(path.join(__dirname,asset)).on('error',()=>res.end()).pipe(res);
     return;
   }
@@ -518,7 +533,7 @@ function accountMusic(root){
   };
 }
 const handleLegacyRequest=createHandler(provider);
-module.exports = {handleLegacyRequest,accountMusic};
+module.exports = {handleLegacyRequest,accountMusic,phoneAssets};
 if (require.main === module) {
 const server = http.createServer(handleLegacyRequest);
 server.on('error', error => {
