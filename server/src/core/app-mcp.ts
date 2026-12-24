@@ -112,7 +112,14 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
     return session;
   }
   const list=(key:string)=>connect(key).list(request('tools/list')).result.tools;
+  function validBatch(calls:readonly ToolCall[]){
+    if(!calls.some(c=>c.name==='use_package'))return true;
+    if(!calls.every(c=>c.name==='use_package'))return false;
+    const requested=calls.flatMap(c=>c.arguments.packages as string[]);
+    return requested.length<=4&&new Set(requested).size===requested.length;
+  }
   return {
+    validBatch,
     offer(allowed?:readonly string[]){
       offered.clear();
       live=(name:string)=>!allowed||allowed.includes(name);
@@ -145,9 +152,7 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
     async run(calls:readonly ToolCall[],signal:AbortSignal){
       signal.throwIfAborted();
       if(calls.some(c=>c.name==='use_package')){
-        const requested=calls.flatMap(c=>c.arguments.packages as string[]);
-        if(calls.some(c=>c.name!=='use_package')||++expansions>2||requested.length>4||
-          new Set(requested).size!==requested.length)throw new DirectFailure('invalid_tool_arguments');
+        if(!validBatch(calls)||++expansions>2)throw new DirectFailure('invalid_tool_arguments');
         return calls.map(call=>{
           const packages=call.arguments.packages as string[];
           const opened=packages.map(key=>{

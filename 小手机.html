@@ -6720,7 +6720,8 @@ const settingsHub=(()=>{
   }
   function roundDetails(trace){
     if(!trace||!known(trace.offered))return '';
-    const trigger=trace.trigger==='discovery'?tr('展开工具包后','After package discovery'):
+    const trigger=trace.trigger==='correction'?tr('工具参数纠错','Tool argument correction'):
+      trace.trigger==='discovery'?tr('展开工具包后','After package discovery'):
       trace.trigger==='tools'?tr('工具回执后','After tool results'):tr('首次请求','Initial request');
     const time=(label,value)=>known(value)?label+' '+fmt(value)+' ms':'';
     const stages=[time(tr('连接就绪','Connected'),trace.connectedMs),time(tr('请求写完','Request written'),trace.sentMs),

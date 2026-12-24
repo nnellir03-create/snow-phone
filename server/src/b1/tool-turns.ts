@@ -1,3 +1,6 @@
+import {isDeepStrictEqual} from 'node:util';
+import {privateCorrectionV1} from '../prompts.ts';
+import {diagnosticTool,type Rejection} from './round-trace.ts';
 import {z} from 'zod';
 import {openPackages} from '../core/app-mcp.ts';
 import {abortable} from '../upstream.ts';
@@ -14,22 +17,40 @@ const callShape = z.object({
 export type ToolCall = z.infer<typeof callShape> & {callId: string};
 type ToolResult = {callId: string; value: z.infer<typeof object>};
 type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
-type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];describeCapabilities?:(names:string[])=>string};
+type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];describeCapabilities?:(names:string[])=>string};
 
-function parseArguments(value: unknown): unknown {
+// Projected tools use action as a permission boundary. Never coach a model
+// past an unavailable operation, even when it fails as a schema mismatch.
+function offersAction(schema:unknown,action:string):boolean{
+  if(!schema||typeof schema!=='object')return false;
+  const {properties,anyOf,oneOf}=schema as {
+    properties?:{action?:{const?:unknown;enum?:unknown[]}};anyOf?:unknown[];oneOf?:unknown[];
+  };
+  const field=properties?.action;
+  return field?.const===action||field?.enum?.includes(action)===true||
+    (anyOf??oneOf??[]).some(branch=>offersAction(branch,action));
+}
+
+class ArgumentFailure extends DirectFailure {
+  constructor(readonly reason:Rejection['reason'],readonly tool?:string){
+    super('invalid_tool_arguments');
+  }
+}
+
+function parseArguments(value: unknown,tool?:string): unknown {
   if (typeof value !== 'string') return value;
   try { return JSON.parse(value); }
-  catch { throw new DirectFailure('invalid_tool_arguments'); }
+  catch { throw new ArgumentFailure('json',tool); }
 }
 
 export function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number): ToolCall[] {
   const raw = protocol === 'openai-compatible'
     ? z.array(z.object({id:z.string(),function:z.object({name:z.string(),arguments:z.string()})})).parse(assistant[0]?.tool_calls)
-      .map(item => ({id:item.id,name:item.function.name,arguments:parseArguments(item.function.arguments)}))
+      .map(item => ({id:item.id,name:item.function.name,arguments:item.function.arguments}))
     : assistant.flatMap(block => {
       if (protocol === 'gemini-native' && 'functionCall' in block) {
         const call = object.safeParse(block.functionCall);
-        if (!call.success) throw new DirectFailure('invalid_tool_arguments');
+        if (!call.success) throw new ArgumentFailure('shape');
         return [{id:call.data.id,name:call.data.name,arguments:call.data.args===undefined?{}:call.data.args}];
       }
       return block.type === 'tool_use' ? [{id:block.id,name:block.name,arguments:block.input}] : [];
@@ -37,8 +58,10 @@ export function normalize(protocol: Protocol, assistant: Continuation['assistant
   if (!raw.length || raw.length > 3) throw new DirectFailure('tool_call_limit');
 
   return raw.map((item, index) => {
-    const parsed = callShape.safeParse(item);
-    if (!parsed.success) throw new DirectFailure('invalid_tool_arguments');
+    const known=typeof item.name==='string'&&tools.has(item.name)?item.name:undefined;
+    const parsed = callShape.safeParse(protocol==='openai-compatible'
+      ? {...item,arguments:parseArguments(item.arguments,known)} : item);
+    if (!parsed.success) throw new ArgumentFailure('shape',known);
     const call = parsed.data;
     if (call.id) {
       if (ids.has(call.id)) throw new DirectFailure('duplicate_tool_call_id');
@@ -51,7 +74,12 @@ export function normalize(protocol: Protocol, assistant: Continuation['assistant
     }
     const tool = tools.get(call.name);
     if (!tool) throw new DirectFailure('tool_not_registered');
-    if (!tool.validateArguments(call.arguments)) throw new DirectFailure('invalid_tool_arguments');
+    if (!tool.validateArguments(call.arguments)){
+      const action=call.arguments.action;
+      if(typeof action==='string'&&!offersAction(tool.inputSchema,action))
+        throw new ArgumentFailure('unavailable_action',call.name);
+      throw new ArgumentFailure('schema',call.name);
+    }
     return {...call,callId:round+':'+index};
   });
 }
@@ -94,10 +122,13 @@ export async function runToolTurns(
   const rounds: RequestMetrics[]=[];
   const started=performance.now();
   try {
-    let limit=2;
-    for(let round=0;round<=limit;round++){
+    let limit=2,corrected=false;
+    let feedback:string|undefined;
+    const completed=new Set<string>();
+    for(let round=0;round<=limit;){
       signal.throwIfAborted();
-      const allowed=beforeRound?.();
+      const available=beforeRound?.();
+      const allowed=corrected?(available??[...tools.keys()]).filter(name=>!completed.has(name)):available;
       const describe=request.describeCapabilities;
       if(describe){
         const system=snapshot.messages?.find(message=>message.role==='system');
@@ -115,8 +146,11 @@ export async function runToolTurns(
       let assistant:Continuation['assistant']|undefined;
       const sentAt=performance.now();
       let reply:string;
+      const correcting=feedback!==undefined;
+      const messages=feedback?snapshot.messages?.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+feedback}:m):snapshot.messages;
+      feedback=undefined;
       try{
-        reply=await abortable(callModel({...snapshot,onHeaders:value=>{status=value;},onProgress:()=>{},
+        reply=await abortable(callModel({...snapshot,messages,onHeaders:value=>{status=value;},onProgress:()=>{},
           nativeFeatures:{...featureSnapshot,history,tools:sentTools.length?sentTools:undefined},
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
           onToolTurn:describe?undefined:parts=>{assistant=parts;}
@@ -125,11 +159,36 @@ export async function runToolTurns(
         if(dispatched)rounds.push({tools:sentTools.map(t=>t.name),status,durationMs:Math.round(performance.now()-sentAt),usage});
       }
       signal.throwIfAborted();
+      // A text fallback can carry unvalidated app actions. Require a corrected tool call.
+      if(!assistant&&correcting)throw new DirectFailure('invalid_tool_arguments');
       if(!assistant)return reply;
       if(round===limit)throw new DirectFailure('tool_round_limit');
-      const calls=normalize(snapshot.protocol??'openai-compatible',assistant,live?new Map(live.map(t=>[t.name,t])):tools,ids,round);
-      const final=request.replyTool!==undefined&&calls.some(c=>c.name===request.replyTool);
-      if(final&&calls.length!==1)throw new DirectFailure('invalid_tool_arguments');
+      // Reject the entire batch before dispatch. Only accepted IDs enter continuation history.
+      const offeredTools=live?new Map(live.map(t=>[t.name,t])):
+        request.correctArguments?new Map(sentTools.map(t=>[t.name,tools.get(t.name)!])):tools;
+      const batchIds=new Set(ids);
+      let calls:ToolCall[],final:boolean;
+      try{
+        calls=normalize(snapshot.protocol??'openai-compatible',assistant,offeredTools,batchIds,round);
+        final=request.replyTool!==undefined&&calls.some(c=>c.name===request.replyTool);
+        if(packages&&!packages.validBatch(calls))throw new ArgumentFailure('package_batch','use_package');
+        if(final&&calls.length!==1)throw new ArgumentFailure('mixed_final',request.replyTool);
+        if(corrected)for(const [i,call] of calls.entries()){
+          if(calls.slice(0,i).some(c=>c.name===call.name&&isDeepStrictEqual(c.arguments,call.arguments)))
+            throw new ArgumentFailure('duplicate',call.name);
+        }
+      }catch(error){
+        if(!(error instanceof ArgumentFailure)||!request.correctArguments)throw error;
+        const {reason}=error;
+        const tool=error.tool&&diagnosticTool(error.tool);
+        const row=request.trace?.rounds.at(-1);
+        if(row)row.rejection={reason,...(tool&&{tool})};
+        if(!tool||reason==='unavailable_action'||corrected||!snapshot.messages?.some(m=>m.role==='system'))throw error;
+        corrected=true;
+        feedback=[privateCorrectionV1.instruction,tool&&'Rejected tool: '+tool+'.',privateCorrectionV1[reason]].filter(Boolean).join(' ');
+        continue;
+      }
+      for(const call of calls)if(call.id)ids.add(call.id);
       // Two business rounds plus at most two package discovery rounds.
       if(packages&&calls.every(call=>call.name==='use_package')&&limit<4)limit++;
       const expected=structuredClone(calls);
@@ -148,6 +207,8 @@ export async function runToolTurns(
           return {id:call.id,name:call.name,value:structuredClone(result.data)};
         })});
         receipts=results.length;
+        for(const call of calls)if(call.name!=='use_package')completed.add(call.name);
+        round++;
         // Only a registered, validated and accepted terminal operation can
         // end the loop here. The regular reply parser still checks its output.
         if(final)return JSON.stringify(expected[0].arguments,(_k,v)=>typeof v==='string'?redact(v,request.key):v);

@@ -95,11 +95,15 @@ for(const [label,patch,options] of [
   ['mixed choices',{},{mix:true}],['session changed',{},{revoke:true}],
   ['choice already made',{},{steps:[{name:'select_voice_reply',args:{}}]}]
 ]){
-  test('Combined reply rejects '+label+' without retry or delivery',async t=>{
+  test('Combined reply rejects '+label+' without delivery after at most one correction',async t=>{
     const {end,packets}=await turn(t,'openai-compatible',{...prompt,...patch},options);
     assert.equal(end.code,options?.revoke?'configuration_changed':options?.steps?'tool_not_registered':'invalid_tool_arguments');
     assert.equal(end.reply,undefined);
-    assert.equal(packets.length,options?.steps?2:1);
+    assert.equal(packets.length,options?.revoke?1:2);
+    if(!options?.steps&&!options?.revoke){
+      assert.equal(end.modelRounds[1].trigger,'correction');
+      assert.ok(end.modelRounds.every(r=>r.receipts===0&&r.rejection));
+    }
   });
 }
 test('Combined account choices ignore unvalidated reply fields',async t=>{
@@ -207,7 +211,8 @@ for(const [label,patch] of [
   const {end,packets}=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{}});
   assert.equal(end.code,'invalid_tool_arguments');
   assert.equal(end.reply,undefined);
-  assert.equal(packets.length,1);
+  assert.equal(packets.length,2);
+  assert.ok(end.modelRounds.every(r=>r.receipts===0));
 });
 test('Ordinary JSON never requests withdrawal or quotes, even when the tool is offered',async t=>{
   const {end}=await turn(t,'openai-compatible',{reply:['好'],withdraw:['m2'],quotes:[{index:0,refs:['m1']}]},
@@ -266,3 +271,18 @@ test('Recheck the user turn and visible history before returning an action recei
     assert.equal(packets.length,1);
   }
 });
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' corrects one rejected private batch without leaking arguments',async t=>{
+    const steps=[{name,args:{...prompt,reaction:'PRIVATE_BAD_VALUE'}},{name,args:prompt}];
+    const {end,packets}=await turn(t,protocol,prompt,{steps});
+    assert.equal(packets.length,2);
+    assert.equal(end.calls,2);
+    assert.deepEqual(end.reply.bubbles,prompt.reply);
+    assert.deepEqual(end.modelRounds[0].rejection,{tool:name,reason:'schema'});
+    assert.deepEqual(end.modelRounds[0].selected,[]);
+    assert.equal(end.modelRounds[0].receipts,0);
+    assert.equal(end.modelRounds[1].trigger,'correction');
+    assert.doesNotMatch(JSON.stringify([end.modelRounds,packets[1]]),/PRIVATE_BAD_VALUE/);
+    assert.match(JSON.stringify(packets[1]),/No tool in the rejected batch ran/);
+  });
+}
