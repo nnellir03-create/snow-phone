@@ -22,6 +22,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   const language=repository.save({label:'Synthetic language',model:'text-model',base:llmBase,key:'synthetic-language-key',
     protocol:'openai-compatible',parameters:{}},1);
   repository.activate(language,2);
+  let rejectCatalog=true;
   const speech=[],chatRequests=[],recordings=[];
   const app=createCore({port,bootstrap,repository,approveAddress:async url=>{
     assert.equal(url.hostname,'voice.example.test');
@@ -42,6 +43,8 @@ test('voice settings match the text template and cached MP3 is reused for downlo
       return Response.json({text:'本地合成测试'});
     }
     assert.equal(request.headers['xi-api-key'],'synthetic-voice-key');
+    if(rejectCatalog&&url.pathname.endsWith('/models'))return Response.json({error:{
+      code:'invalid_request_error',param:'model_id',message:'PRIVATE synthetic-voice-key'}},{status:400});
     if(url.pathname.endsWith('/models'))return Response.json([{model_id:'fixture-tts',can_do_text_to_speech:true}]);
     if(url.pathname.endsWith('/voices'))return Response.json({voices:[{voice_id:'fixture-voice',name:'Fixture voice'}]});
     speech.push({path:url.pathname,body:JSON.parse(Buffer.from(request.body))});
@@ -120,6 +123,10 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await form.locator('[name=label]').fill('Synthetic voice');
   await form.locator('[name=base]').fill('https://voice.example.test/custom/');
   await form.locator('[name=key]').fill('synthetic-voice-key');
+  await form.locator('[data-voice-model=models]').click();
+  await form.getByText(/HTTP 400.*models \/ invalid_request_error \/ model_id/).waitFor();
+  assert.doesNotMatch(await form.innerText(),/PRIVATE|synthetic-voice-key/);
+  rejectCatalog=false;
   await form.locator('[data-voice-model=models]').click();
   await form.locator('#voiceModels option').waitFor({state:'attached'});
   assert.equal(await form.locator('[name=model]').inputValue(),'fixture-tts');

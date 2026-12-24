@@ -11,6 +11,41 @@ import {displayEndpoint,redact} from '../b1/client.ts';
 import {voiceConfig,voiceId,voiceKind,voiceProtocol} from './voice-repository.ts';
 import type {VoiceRepository} from './voice-repository.ts';
 
+// Allow only stable codes and field names. Provider messages may echo speech or credentials.
+const speechErrors:Record<string,string>={
+  voice_not_found:'voice_id_invalid',invalid_voice_id:'voice_id_invalid',
+  model_not_found:'voice_model_invalid',invalid_model_id:'voice_model_invalid',
+  invalid_audio:'voice_invalid_audio',invalid_api_key:'voice_authentication_failed',
+  quota_exceeded:'voice_quota_exceeded',insufficient_quota:'voice_quota_exceeded',
+  insufficient_user_quota:'voice_quota_exceeded',no_available_channel:'voice_channel_unavailable',
+  invalid_request_error:'voice_request_rejected',invalid_request:'voice_request_rejected',
+  invalid_parameter:'voice_request_rejected',validation_error:'voice_request_rejected',
+  invalid_voice_settings:'voice_request_rejected',invalid_stability:'voice_request_rejected',
+  rate_limit_exceeded:'voice_rate_limited',too_many_concurrent_requests:'voice_rate_limited',
+  text_too_long:'voice_text_too_long',voice_not_allowed:'voice_permission_denied',
+  permission_denied:'voice_permission_denied',missing_permissions:'voice_permission_denied'
+};
+const speechFields=new Set(['model','model_id','voice_id','text','voice_settings','stability',
+  'similarity_boost','speed','style','use_speaker_boost','output_format','language_code','file']);
+function speechRejection(raw:unknown){
+  const data=z.record(z.string(),z.unknown()).catch({}).parse(raw);
+  const record=(v:unknown)=>z.record(z.string(),z.unknown()).catch({}).parse(v);
+  const error=record(data.error),detail=record(data.detail),issue=record(Array.isArray(data.detail)?data.detail[0]:null);
+  const loc=Array.isArray(issue.loc)?issue.loc.at(-1):undefined;
+  const upstreamParam=[error.param,detail.param,data.param,loc].flatMap(value=>{
+    if(typeof value!=='string')return [];
+    const field=value.replace(/^voice_settings\./,'');
+    return speechFields.has(field)?[field]:[];
+  }).at(0);
+  const code=[detail.status,detail.code,error.code,data.code,error.type,data.type].find(
+    (value):value is string=>typeof value==='string'&&Object.hasOwn(speechErrors,value));
+  const message=[error.message,detail.message,data.message,data.detail,data.error].filter(v=>typeof v==='string').join(' ');
+  const upstreamCode=code??(/无可用渠道|no available channel/i.test(message)?'no_available_channel':
+    /额度不足|余额不足|insufficient (?:quota|balance)/i.test(message)?'insufficient_quota':
+    upstreamParam||Array.isArray(data.detail)?'validation_error':'unclassified');
+  return {upstreamCode,upstreamParam};
+}
+
 const prefix='/api/v1/b2/voice';
 const revision=z.number().int().nonnegative();
 const audioLimit=10*1024*1024;
@@ -116,7 +151,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
 
   async function request(req:FastifyRequest,reply:FastifyReply,options:{
     url:URL; key:string; model?:string; bytes?:Uint8Array; contentType?:string; attempt?:string; synthesis?:boolean;
-    protocol?:z.infer<typeof voiceProtocol>;
+    protocol?:z.infer<typeof voiceProtocol>;catalog?:'models'|'voices';
     round?:BillRound;
     consume:(result:Response,signal:AbortSignal)=>Promise<object>;
   }){
@@ -137,7 +172,10 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     reply.raw.once('close',disconnect);
     if(reply.raw.destroyed)disconnect();
     const started=performance.now();
-    const detail=()=>({requestId:req.id,target:displayEndpoint(url,key),protocol:options.protocol??'elevenlabs-native',
+    let rejection:ReturnType<typeof speechRejection>|undefined;
+    const operation=options.catalog??(options.synthesis?'tts':'stt');
+    const target=options.synthesis?displayEndpoint(new URL('./',url),key)+'[voice]':displayEndpoint(url,key);
+    const detail=()=>({requestId:req.id,operation,...rejection,target,protocol:options.protocol??'elevenlabs-native',
       model:model?redact(model,key):undefined,method:bytes?'POST':'GET',upstreamStatus,
       durationMs:Math.round(performance.now()-started),timeoutMs,calls});
     try{
@@ -155,20 +193,18 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       upstreamStatus=response.status;
       if(!response.ok){
         const status=upstreamStatus;
-        let supplierCode,groupDenied=false;
+        let groupDenied=false;
+        rejection={upstreamCode:'unclassified',upstreamParam:undefined};
         try{
           const data=JSON.parse((await readBody(response,8192,pending.signal)).toString());
-          supplierCode=data?.detail?.status;
+          rejection=speechRejection(data);
           if(status===403){
             const message=JSON.stringify(data);
             groupDenied=message.includes('令牌')&&message.includes('分组');
           }
         }catch{pending.signal.throwIfAborted();}
         if(groupDenied)throw new ServiceError(502,'voice_token_group_denied');
-        const known:Record<string,string>={voice_not_found:'voice_id_invalid',invalid_voice_id:'voice_id_invalid',
-          model_not_found:'voice_model_invalid',invalid_model_id:'voice_model_invalid',
-          invalid_audio:'voice_invalid_audio',invalid_api_key:'voice_authentication_failed'};
-        const code=(typeof supplierCode==='string'&&Object.hasOwn(known,supplierCode)?known[supplierCode]:undefined)??
+        const code=speechErrors[rejection.upstreamCode]??
           ({401:'voice_authentication_failed',403:'voice_permission_denied',404:'voice_upstream_not_found',
             413:'voice_audio_too_large',415:'voice_invalid_audio',429:'voice_rate_limited'} as Record<number,string>)[status]??
           'voice_upstream_failed';
@@ -195,7 +231,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     const key=repository.draftKey(base.href,form.key,form.id,form.protocol);
     if(form.protocol==='openai-compatible-stt'&&form.mode!=='models')return fail(422,'invalid_request');
     const url=form.mode==='models'?new URL('models',base):new URL(base.href.replace(/\/v\d+\/$/,'/v2/')+'voices');
-    return request(req,reply,{url,key,protocol:form.protocol,consume:async(response,signal)=>{
+    return request(req,reply,{url,key,catalog:form.mode,protocol:form.protocol,consume:async(response,signal)=>{
       const value=JSON.parse((await readBody(response,1024*1024,signal)).toString());
       if(form.protocol==='openai-compatible-stt'){
         const {data}=z.object({data:z.array(z.object({id:z.string().max(200)})).max(2000)}).parse(value);
