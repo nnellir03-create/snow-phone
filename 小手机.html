@@ -4074,6 +4074,11 @@ function textRequestFailure(error){
     voice_cloud_endpoint_required:['云端不能连接你电脑的 127.0.0.1，请填写公网 HTTPS 识别地址。','The cloud app cannot reach your computer at 127.0.0.1. Enter a public HTTPS transcription endpoint.'],
     voice_permission_denied:['语音供应商拒绝访问，请检查权限。','The speech provider denied access. Check its permissions.'],
     voice_authentication_failed:['语音供应商认证失败，请检查 Key。','Speech provider authentication failed. Check the key.'],
+    voice_quota_exceeded:['语音供应商提示额度不足，请检查余额和令牌额度。','Check the speech provider balance and token quota.'],
+    voice_channel_unavailable:['语音供应商没有可用渠道，请核对模型和分组。','No speech provider channel is available. Check the model and group.'],
+    voice_request_rejected:['语音供应商拒绝了请求，请核对参数。','The speech provider rejected the request. Check the parameters.'],
+    voice_text_too_long:['语音供应商提示文字过长。','The speech provider reported that the text is too long.'],
+    voice_upstream_failed:['语音供应商返回错误，未识别具体原因。','The speech provider returned an unrecognized error.'],
     voice_model_invalid:['语音模型 ID 无效。','Invalid speech model ID.'],
     voice_id_invalid:['音色 ID 无效或不兼容。','The Voice ID is invalid or incompatible.'],
     voice_invalid_audio:['语音格式无效。','Invalid audio format.'],
@@ -4096,6 +4101,8 @@ function textRequestFailure(error){
   }[error.message];
   const upstreamStatus=upstream?.status||error.detail?.upstreamStatus;
   return [help?.[systemLocale()==='en'?1:0]||error.message,upstreamStatus>=400&&'HTTP '+upstreamStatus,
+    error.detail?.operation&&['tts','stt','models','voices'].includes(error.detail.operation)&&
+      [error.detail.operation,error.detail.upstreamCode,error.detail.upstreamParam].filter(Boolean).join(' / '),
     upstream?.reportedStatus&&'status_code='+upstream.reportedStatus,
     upstream?.errorType,upstream?.cfRay&&'CF-Ray '+upstream.cfRay,error.requestId].filter(Boolean).join(' · ');
 }

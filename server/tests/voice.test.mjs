@@ -13,9 +13,11 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   const port=8765,origin='http://127.0.0.1:'+port,prefix='/api/v1/b2/voice';
   const bootstrap='synthetic_voice_session_1234567890';
   const seen=[];
+  let rejection;
   let groupDenied=false,status=200,replyType='audio/mpeg',switchTo;
   const app=createCore({port,bootstrap,repository:repo,approveAddress:async()=>{},transport:async(url,request)=>{
     seen.push({url,request});
+    if(rejection)return new Response(rejection,{status:400});
     if(request.method==='GET'&&url.pathname.endsWith('/voices'))return Response.json({voices:[{voice_id:'voice-catalog',name:'Fixture voice'}]});
     if(request.method==='GET')return Response.json([{model_id:'voice-catalog-model',can_do_text_to_speech:true}]);
     if(groupDenied)return Response.json({error:{code:'forbidden',message:'合成令牌没有此分组权限 synthetic-stt-key'}},{status:403});
@@ -54,6 +56,33 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   assert.deepEqual((await ok('POST','/catalog',{...draft,mode:'models'})).items,[{id:'voice-catalog-model',label:'voice-catalog-model'}]);
   assert.deepEqual((await ok('POST','/catalog',{...draft,mode:'voices'})).items,[{id:'voice-catalog',label:'Fixture voice'}]);
   assert.equal(seen.at(-1).url.href,'https://speech.example.test/custom/v2/voices');
+  for(const [payload,reason,field] of [
+    [{error:{code:'invalid_request_error',param:'voice_settings.stability',message:'SECRET'}},'invalid_request_error','stability'],
+    [{detail:[{loc:['body','voice_settings','speed'],msg:'SECRET',input:'PRIVATE'}]},'validation_error','speed'],
+    [{detail:{status:'quota_exceeded',message:'SECRET'}},'quota_exceeded'],
+    [{error:{message:'当前分组下对于模型 SECRET 无可用渠道'}},'no_available_channel'],
+    [{error:{code:'SECRET',param:'PRIVATE',message:'SECRET'}},'unclassified'],
+    ['<html>SECRET</html>','unclassified']
+  ]){
+    rejection=typeof payload==='string'?payload:JSON.stringify(payload);
+    const count=seen.length;
+    const result=await invoke('POST','/tts',speak({text:'PRIVATE'}));
+    assert.equal(result.statusCode,502);
+    assert.equal(result.json().detail.upstreamStatus,400);
+    assert.equal(result.json().detail.upstreamCode,reason);
+    assert.equal(result.json().detail.upstreamParam,field);
+    assert.equal(result.json().detail.operation,'tts');
+    assert.equal(seen.length,count+1);
+    assert.doesNotMatch(result.body,/SECRET|PRIVATE|synthetic-tts-key|default-voice/);
+  }
+  rejection=JSON.stringify({error:{code:'invalid_model_id',message:'SECRET'}});
+  for(const mode of ['models','voices']){
+    const response=await invoke('POST','/catalog',{...draft,mode});
+    assert.equal(response.json().detail.operation,mode);
+    assert.equal(response.json().error,'voice_model_invalid');
+    assert.doesNotMatch(response.body,/SECRET/);
+  }
+  rejection=undefined;
   const explicit=speak({voiceId:'char-voice',voiceBase:'https://speech.example.test/custom/v1/'});
   const result=await ok('POST','/tts',explicit);
   assert.equal(result.mime,'audio/mpeg');
