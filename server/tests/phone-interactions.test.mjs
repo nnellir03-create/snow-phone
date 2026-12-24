@@ -7,26 +7,87 @@ let browser;
 before(async()=>{browser=await chromium.launch()});
 after(async()=>{await browser?.close()});
 
-async function open(t){
+async function open(t,settings={}){
   const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
   page.setDefaultTimeout(4000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
   await page.route(/^https?:/,route=>route.abort());
-  await page.addInitScript(seed=>{
+  await page.addInitScript(({seed,settings})=>{
     globalThis.snowPhoneTestPreview=true;
-    seed.settings.systemLanguage='zh-CN';
+    Object.assign(seed.settings,{systemLanguage:'zh-CN'},settings);
     const char=seed.roles[0];
     Object.assign(char,{remark:'Former alias',nickname:'Nickname'});
     seed.posts=Array.from({length:7},(_,i)=>({id:'p'+i,author:char.id,text:'post '+i,
       photo:i<4?seed.messages[1].photo:'',comments:[]}));
     localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
-  },fixture);
+  },{seed:fixture,settings});
   await page.goto(new URL('../../小手机.html',import.meta.url).href);
   await page.locator('#dock [data-go=messages]').waitFor();
   return page;
 }
+
+async function plainControl(button){
+  assert.deepEqual(await button.evaluate(el=>{
+    const css=globalThis.getComputedStyle(el);
+    return [css.backgroundColor,css.backgroundImage,css.boxShadow,css.backdropFilter];
+  }),['rgba(0, 0, 0, 0)','none','none','none']);
+}
+
+for(const language of ['zh-CN','en']){
+  test('Compact reading import stays on one line with a centered title at maximum font '+language,async t=>{
+    const p=await open(t,{font:16,systemLanguage:language});
+    await p.evaluate(()=>globalThis.go('阅读'));
+    const button=p.locator('[data-book=import]');
+    await button.waitFor();
+    await p.evaluate(()=>globalThis.document.fonts.ready);
+    for(const width of [320,390]){
+      await p.setViewportSize({width,height:700});
+      const metrics=await button.evaluate(el=>{
+        const header=el.closest('.page-heading'),title=header.querySelector('h1');
+        const text=el.ownerDocument.createRange();text.selectNodeContents(el);
+        return {lines:text.getClientRects().length,height:header.offsetHeight,
+          center:Math.abs(title.offsetLeft+title.offsetWidth/2-header.clientWidth/2),
+          fits:el.scrollWidth<=el.clientWidth&&title.offsetLeft+title.offsetWidth<=el.offsetLeft};
+      });
+      assert.equal(metrics.lines,1);
+      assert.ok(metrics.fits&&metrics.height<=54&&metrics.center<=1,JSON.stringify(metrics));
+    }
+    const [picker]=await Promise.all([p.waitForEvent('filechooser'),button.tap()]);
+    assert.equal(await picker.element().getAttribute('accept'),'.epub,.txt,application/epub+zip,text/plain');
+  });
+}
+
+test('Compact message controls, plain menus and matching back arrows across apps',async t=>{
+  const p=await open(t);
+  await p.tap('#dock [data-go=messages]');
+  const dock=p.locator('#dock');
+  assert.ok((await dock.boundingBox()).height<=53);
+  assert.ok((await dock.locator('button').first().boundingBox()).height>=44);
+  const back=async selector=>{
+    const button=p.locator(selector).first();
+    await plainControl(button);
+    const icon=button.locator('svg');
+    const box=await icon.boundingBox();
+    return [box.width,box.height,await icon.locator('path').getAttribute('d')];
+  };
+  const reference=await back('.back-key');
+  await p.locator('[data-role=synthetic-char]').first().tap();
+  assert.deepEqual(await back('.chat-header .back-key'),reference);
+  await plainControl(p.locator('[data-menu=chatInsights]'));
+  const composer=p.locator('#chatForm');
+  const height=(await composer.boundingBox()).height;
+  assert.ok(height>=44&&height<=48);
+  await composer.locator('[name=message]').fill('one\ntwo\nthree');
+  assert.ok((await composer.boundingBox()).height>height);
+  await p.tap('[data-go=profileFromChat]');
+  await plainControl(p.locator('[data-menu=roleMenu]'));
+  await p.evaluate(()=>globalThis.go('听歌'));
+  await p.locator('[data-music-back]').first().waitFor();
+  await p.waitForFunction(()=>!globalThis.document.querySelector('#view.app-opening')?.getAnimations().some(a=>a.playState==='running'));
+  assert.deepEqual(await back('[data-music-back]'),reference);
+});
 
 test('Profile shows original name and finds images behind newer text posts',async t=>{
   const p=await open(t);
@@ -40,6 +101,41 @@ test('Profile shows original name and finds images behind newer text posts',asyn
   assert.equal(await p.locator('.post-preview img').count(),3);
   await p.locator('[data-go=charFeed]').click();
   assert.match(await p.locator('#view').innerText(),/post 6/);
+});
+
+test('Me keeps unrelated local data, cancels drafts and edits an inactive persona without switching',async t=>{
+  const p=await open(t);
+  const read=()=>p.evaluate(()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')));
+  const initial=await read();
+  await p.click('#dock [data-go=messages]');
+  await p.click('#dock [data-go=me]');
+  assert.equal(await p.locator('.profile-hero strong').textContent(),'User');
+  await p.click('.profile-hero');
+  const dialog=p.locator('dialog.identity-editor[open]');
+  await dialog.locator('[name=name]').fill('Discard me');
+  await dialog.locator('[data-cancel]').click();
+  assert.equal((await read()).user,undefined);
+  await p.click('[data-go=identityCards]');
+  await p.click('[data-new-card]');
+  const save=async()=>{
+    await dialog.locator('[type=submit]').click();
+    await dialog.waitFor({state:'detached'});
+  };
+  await dialog.locator('[name=name]').fill('第二张');
+  await dialog.locator('[name=persona]').fill('old text');
+  await save();
+  await p.locator('[data-edit-card]').last().click();
+  const text='  第一行\n'+('雪'.repeat(4001))+'  ';
+  await dialog.locator('[name=persona]').fill(text);
+  await save();
+  assert.equal(await p.locator('[data-edit-card] strong').first().textContent(),'User');
+  await p.click('[data-enable-card]');
+  await p.locator('[data-edit-card] strong').first().getByText('第二张').waitFor();
+  const result=await read();
+  assert.equal(result.user.persona,text);
+  for(const key of ['messages','roles','posts','wallet','futureUnknown'])assert.deepEqual(result[key],initial[key]);
+  await p.click('.page-heading [data-action=back]');
+  assert.equal(await p.locator('.profile-hero strong').textContent(),'第二张');
 });
 
 test('One explanation at a time, with outside dismissal',async t=>{
@@ -117,6 +213,7 @@ test('Only the backdrop of a full-screen preview closes it',async t=>{
   await p.locator('[data-role=synthetic-char]').first().click();
   await p.locator('[data-bubble].chat-photo').first().click();
   const image=p.locator('.chat-photo-preview[open] img');
+  await plainControl(p.locator('.chat-photo-preview [data-preview-actions]'));
   await image.click();
   assert.equal(await image.count(),1);
   await image.click({position:{x:10,y:4}});

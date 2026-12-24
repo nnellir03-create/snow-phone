@@ -229,7 +229,7 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .phone.chat-device .status{padding-bottom:5px}
 .chat-wallpaper .status{color:#fff;text-shadow:0 1px 4px #000,0 0 8px #0009}
 .chat-wallpaper:not(.chat-photo) .status{color:var(--ink);text-shadow:none}
-:is(.phone,.music-library-sheet,.music-comment-sheet) :is(.back-key,.shop-head .row>button:first-child,button[data-phone=back],.music-top button[data-action=back]){
+:is(.phone,.music-library-sheet,.music-comment-sheet) :is(.back-key,button[data-phone=back],button[data-music-back]){
   display:inline-grid;place-items:center;align-self:center;flex:none;
   inline-size:38px;block-size:38px;padding:0!important;
   background:none!important;box-shadow:none!important;border:0!important;backdrop-filter:none!important;

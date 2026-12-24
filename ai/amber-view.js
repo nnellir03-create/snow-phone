@@ -295,7 +295,7 @@
         : english ? englishTitles[page] || englishTitles.roles : titles[page] || titles.roles;
       const action = english && next ? {guide:'Guide',private:'Chat',edit:'Edit',bar:'Bar',roles:'Choose',history:'All',hall:'Games'}[next[0]] : next?.[1];
       const back = english ? 'Back' : '返回';
-      const header = `<header><button type="button" data-amber="back" aria-label="${back}">${page==='hall'?'<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>':'‹ '+back}</button><span class="a-page-name">${heading}</span>
+      const header = `<header><button type="button" data-amber="back" aria-label="${back}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M10 4 6 8l4 4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button><span class="a-page-name">${heading}</span>
         ${next ? `<button type="button" data-amber="page" data-page="${next[0]}">${action}</button>` : ''}</header>`;
       const arched = ['bar','menu','roles','guide','recap'].includes(page);
       const needSession = ['bar','menu','detail','close','games','dice','rps','wheel','flight'].includes(page);

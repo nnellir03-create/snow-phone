@@ -68,6 +68,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     for(const link of ['注册账号','忘记密码']){
       await click(link);
       assert.ok(await page.locator('header button[aria-label="返回登录"] svg').isVisible());
+      assert.equal(await page.locator('header button[aria-label="返回登录"] svg').evaluate(el=>el.clientWidth),16);
       await click('返回登录');
       assert.equal(await page.locator('h1').textContent(),'登录');
     }
@@ -121,9 +122,32 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
       return globalThis.testPage.save();
     },desktop),true);
     assert.equal(await edit(other,{font:15}),true);
+    await t.test('a stale profile dialog keeps its draft without overwriting the newly active card',async()=>{
+      for(const tab of [page,other]){
+        await tab.click('#dock [data-go=messages]');
+        await tab.click('#dock [data-go=me]');
+      }
+      await other.click('.profile-hero');
+      await other.fill('.identity-editor [name=name]','Unsaved other tab');
+      await page.click('[data-go=identityCards]');
+      await page.click('[data-new-card]');
+      await page.fill('.identity-editor [name=name]','Active');
+      await page.fill('.identity-editor [name=persona]','Shared identity');
+      await page.click('.identity-editor [type=submit]');
+      await page.click('[data-enable-card]');
+      await page.waitForFunction(()=>globalThis.testPage.state.user?.name==='Active');
+      await other.waitForFunction(()=>globalThis.testPage.state.user?.name==='Active');
+      assert.equal(await other.locator('.profile-hero strong').textContent(),'Active');
+      assert.equal(await edit(other,{font:15}),true);
+      assert.equal(await other.evaluate(()=>globalThis.testPage.state.user?.persona),'Shared identity');
+      await other.click('.identity-editor [type=submit]');
+      await other.locator('.identity-error:not(:empty)').waitFor();
+      assert.equal(await other.inputValue('.identity-editor [name=name]'),'Unsaved other tab');
+    });
     await other.close();
     await page.reload();
     await page.waitForFunction(()=>!!globalThis.testPage);
+    assert.equal(await page.evaluate(()=>globalThis.testPage.state.user.name),'Active');
     assert.deepEqual(await page.evaluate(()=>[globalThis.testPage.state.settings.font,globalThis.testPage.state.settings.systemFont]),[15,'smiley']);
     assert.ok(await page.evaluate(image=>globalThis.testPage.state.settings.chatWallpaper===image,chatWallpaper),'saved wallpaper survived');
     await verifyDesktop();

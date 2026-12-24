@@ -59,6 +59,7 @@ async function setup(t,{observeShare=false}={}){
       // Test-only handles to the original module closure. No replacement storage or save functions.
       let html=(await res.text()).replace('async function save(avatarUpdate){',
         'globalThis.testPage={state,save,go,voiceBlob,toggleCoupleMessage,discardPhoto(){legacyStore.media.discard(state.messages[0].photo)},withdrawPhoto(){clearWithdrawnMedia(state.messages[0])},renderShelf(){bookShelf=[{id:"book",format:"txt",title:"Sample",cover:state.messages[0].photo}];renderBookView()},get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){if(globalThis.testPage.inspectSave)return globalThis.testPage.inspectSave();');
+      html=html.replace('globalThis.testPage={state,save,go,','globalThis.testPage={state,save,go,requestGlobalText,');
       if(observeShare)html=html.replace('async function save(avatarUpdate){',
         'Object.assign(globalThis.testPage,{openMusicShare,replies:[]});async function save(avatarUpdate){')
         .replace(/async function replyToPrivateMessage\([^)]*\)\{/,
@@ -494,6 +495,94 @@ test('E3 real transfer form loses both acknowledgements, restarts and replays ex
   assert.deepEqual(result,[head.sequence,1,['仅测试用途']]);
   assert.deepEqual(next.repo.watermark(),head);
   assert.equal(next.repo.apps.read().wallet.balance,895);
+});
+
+test('User cards keep active identity, avatars and shared history across SQLite reloads',async t=>{
+  const {page,errors}=await (await setup(t))();
+  await page.setViewportSize({width:360,height:720});
+  const me=async()=>{
+    await page.click('#dock [data-go=messages]');
+    await page.click('#dock [data-go=me]');
+  };
+  const model=()=>page.evaluate(async()=>{
+    const client=globalThis.SnowPhoneModelClient;
+    let request;
+    globalThis.SnowPhoneModelClient={...client,language:async(_,body)=>{request=body.input;return {text:'ok'};}};
+    try{
+      await globalThis.testPage.requestGlobalText('moment-reply',{},new globalThis.AbortController().signal,()=>{});
+      return request;
+    }finally{globalThis.SnowPhoneModelClient=client;}
+  });
+  assert.equal(await page.evaluate(async()=>{
+    const {state,save}=globalThis.testPage;
+    Object.assign(state.user,{persona:'original-only',nickname:'old alias',shareAvatar:false});
+    state.posts.push({id:'earlier',text:'saved post',liked:true,comments:[{id:'earlier-comment',text:'reply'}]});
+    return save();
+  }),true);
+  await me();
+  assert.deepEqual(await page.locator('#view [data-go]').evaluateAll(rows=>rows.map(r=>r.dataset.go)),
+    ['钱包','stickerManagement','chatBackground','identityCards']);
+  const editor=page.locator('dialog.identity-editor[open]');
+  const image=async color=>{
+    const bytes=await page.evaluate(color=>{
+      const c=globalThis.document.createElement('canvas'),ctx=c.getContext('2d');
+      c.width=c.height=8;ctx.fillStyle=color;ctx.fillRect(0,0,8,8);
+      return c.toDataURL().split(',')[1];
+    },color);
+    await editor.locator('input[type=file]').setInputFiles({name:'test.png',mimeType:'image/png',buffer:Buffer.from(bytes,'base64')});
+  };
+  const submit=async()=>{
+    await editor.locator('[type=submit]').click();
+    await editor.waitFor({state:'detached'});
+  };
+  const current=page.locator('[data-edit-card]').first();
+  const switchCard=async name=>{
+    await page.locator('[data-enable-card]').click();
+    await page.waitForFunction(name=>globalThis.testPage.state.user.name===name,name);
+  };
+  await page.click('.profile-hero');
+  await editor.locator('[name=name]').fill('First');
+  await image('red');await submit();
+  assert.equal((await model()).userAvatar,undefined);
+  await page.click('[data-go=identityCards]');
+  await page.click('[data-new-card]');
+  const persona='  new-only\n第二行  ';
+  await editor.locator('[name=name]').fill('Second');
+  await editor.locator('[name=persona]').fill('长'.repeat(4001));
+  assert.match(await editor.locator('[data-count]').textContent(),/4001.*4000/);
+  await editor.locator('[name=persona]').fill(persona);
+  await image('blue');await submit();
+  assert.match(await current.textContent(),/First/);
+  const original=await model();
+  assert.equal(original.persona.userPersona,'original-only');
+  assert.doesNotMatch(JSON.stringify(original),/new-only/);
+  await reloadReady(page);
+  await me();await page.click('[data-go=identityCards]');
+  await switchCard('Second');
+  assert.equal((await model()).userAvatar,undefined);
+  await current.click();
+  await editor.locator('[name=shareAvatar]').check();
+  await submit();
+  await reloadReady(page);
+  const active=await model();
+  assert.equal(active.persona.userName,'Second');
+  assert.equal(active.persona.userPersona,persona);
+  assert.doesNotMatch(JSON.stringify(active),/original-only|old alias/);
+  assert.ok(active.userAvatar);
+  await me();
+  await page.click('#dock [data-go=feed]');
+  const post=page.locator('[data-moment-id=earlier]');
+  assert.equal(await post.locator('.moment-name').textContent(),'Second');
+  assert.match(await post.locator('.moment-likes').textContent(),/Second/);
+  assert.match(await post.locator('.moment-thread').textContent(),/Second.*reply/);
+  await page.click('#dock [data-go=me]');
+  await page.click('[data-go=identityCards]');
+  await switchCard('First');
+  await reloadReady(page);
+  const back=await model();
+  assert.equal(back.persona.userPersona,'original-only');
+  assert.ok(back.userAvatar&&back.userAvatar!==active.userAvatar);
+  assert.deepEqual(errors,[]);
 });
 
 test('PRIVATE appearance and a character JPEG survive a reload',async t=>{
