@@ -5314,7 +5314,7 @@ async function showChatSequence(replies,temporary,active,signal){
       await new Promise(resolve=>{
         const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
         const delay=visible?Math.min(4000,1500+Array.from(visible.text).length*65):
-          Math.min(1250,420+Array.from(reply.text).length*18);
+          Math.min(1000,160+Array.from(reply.text).length*12);
         const timer=setTimeout(done,delay);
         signal.addEventListener('abort',done,{once:true});
       });
