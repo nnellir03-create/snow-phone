@@ -35,6 +35,9 @@ test('Old business backup gains memory tables on replay, then a single role can 
         db.prepare('INSERT INTO memory_facts VALUES(?,?,?,?,?,?)').run(role,'a1','d1','{"entity":"Sample"}','user',123);
         db.prepare('INSERT INTO memory_edges VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(role,'edge','a1','a2','corrects',1,'Reason','d1','d2','user',124);
         db.prepare('INSERT INTO memory_versions VALUES(?,?,?,?,?,?)').run(role,'a1','v1','{"content":"Earlier"}','user',125);
+        db.prepare('INSERT INTO memory_stages VALUES(?,?)').run(role,'{"high":true}');
+        db.prepare('INSERT INTO memory_visible_sources VALUES(?,?,?)').run(role,'a1','d1');
+        db.prepare('INSERT INTO memory_concerns VALUES(?,?,?,?,?,?)').run(role,'topic','attempt','turn',125,126);
       }
     });
     end=repo.watermark();

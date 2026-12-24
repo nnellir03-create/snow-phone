@@ -27,6 +27,8 @@ const lock={lockType,unlockDate:z.iso.datetime({offset:true}).optional()};
 const validLock=(value:{lockType:string;unlockDate?:string})=>(value.lockType==='timed')===(value.unlockDate!==undefined);
 const operation=z.discriminatedUnion('action',[
   ...factActions,
+  z.strictObject({action:z.literal('summarize')}),
+  z.strictObject({action:z.literal('stageReview'),stage:z.uuid(),approve:z.boolean()}),
   z.strictObject({action:z.enum(['view','run','backup','archiveRole'])}),
   z.strictObject({action:z.enum(['approve','retry','reject']),job:z.uuid()}),
   z.strictObject({action:z.literal('settings'),value:settings}),
@@ -95,6 +97,7 @@ export class MemoryService{
     return openMemoryTools(this,owner,ref,turn,attempt);
   }
   revision(role:string){return this.visibility.get(role)??0}
+  observePressure(role:string,input:number,window?:number|null){this.writer.stages.pressure(role,input,window)}
   invalidate(role:string){
     this.index.invalidate(role);
     const revision=this.revision(role)+1;
@@ -320,6 +323,16 @@ export class MemoryService{
         verify:()=>{prior?.verify();facts.verify()}};
       midterm.verify();
     }
+    if(read&&input&&value.stage?.enabled){
+      const prior=midterm;
+      const phase=w.stages.recall(role,text,attempt,turn,input,context,value.budget-tokens-(prior?.tokens??0),
+        value.count-selected.length-(prior?.texts.length??0));
+      if(phase){
+        historyCost+=phase.tokens;
+        midterm={texts:[...prior?.texts??[],...phase.texts],tokens:(prior?.tokens??0)+phase.tokens,
+          verify:()=>{prior?.verify();phase.verify()}};
+      }
+    }
     const injected=this.formatted(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
       .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(injected),tokens+historyCost));
@@ -389,6 +402,12 @@ export class MemoryService{
   private snapshot(role:string,rows:Bucket[]){
     const w=this.writer;
     w.pruneSense();
+    if(w.permissions(role).read&&w.permissions(role).value.retrieve){
+      const witnessed=new Set(w.db.prepare('SELECT bucket FROM memory_visible_sources WHERE role_id=?').all(role).map(v=>v.bucket));
+      const missing=rows.filter(r=>!r.hidden&&!r.archived&&!witnessed.has(r.id)&&w.clearance(role,r)==='native'&&
+        !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
+      if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
+    }
     const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_write_records r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
     const approval=w.importApproval(role);
@@ -405,7 +424,7 @@ export class MemoryService{
     const {read,auto,value}=w.permissions(role);
     const index=this.index.status(role,read&&this.index.encoder?this.modelRows(role,rows):[]);
     return {items,logs,settings:value,effective:{read,auto},index,weights:value.hybrid??standardWeights,facts:factView(w,role,rows),
-      pending:Number(w.pending(role,true)[0]?.total),online:true};
+      stage:w.stages.view(role),pending:Number(w.pending(role,true)[0]?.total),online:true};
   }
   private async savedResult(role:string,job:string,check:()=>string){
     const w=this.writer;
@@ -434,9 +453,12 @@ export class MemoryService{
       return {recorded:!!log,items:log?JSON.parse(String(log.injected)).slice(0,3):[]};
     }
     if(op.action==='settings'&&!isDeepStrictEqual(w.permissions(role).value,op.value)){
+      w.stages.cancel(role);
       w.repo.transaction(()=>w.db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?').run(JSON.stringify(op.value),role));
       this.invalidate(role);
     }
+    if(op.action==='summarize')await w.stages.generate(role,true,check);
+    if(op.action==='stageReview')w.stages.decide(role,op.stage,op.approve);
     if(op.action==='run'||op.action==='save'){
       if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
       if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
@@ -550,6 +572,7 @@ export class MemoryService{
         if(w.clearance(role,bucket)==='local'&&!w.reviewed(role,id))return fail(403,'memory_local_only');
         check();
         if(op.action==='archive'&&bucket.archived!==op.value){
+          if(op.value){w.repo.transaction(()=>w.surface(role,bucket,false));w.stages.invalidateRecord(role,id);}
           this.invalidate(role);
           if(op.value)await ob.archive(id);else await ob.restore(id);
         }
@@ -561,6 +584,7 @@ export class MemoryService{
           await ob.anchor(id,op.value);
         }
         if(op.action==='forget'&&bucket.hidden!==op.value){
+          if(op.value){w.repo.transaction(()=>w.surface(role,bucket,false));w.stages.invalidateRecord(role,id);}
           // Continuations and wake replies may still hold snapshots of the old contents.
           this.invalidate(role);
           await ob.update(id,{dont_surface:+op.value},check);
@@ -576,6 +600,7 @@ export class MemoryService{
       }
       if(op.action==='archiveRole'){
         check();
+        w.stages.cancel(role);
         w.repo.transaction(()=>w.db.prepare('UPDATE memory_runtime_registry SET archived=1 WHERE role_id=?').run(role));
         for(const [key,s] of this.sessions)if(s.role===role)this.sessions.delete(key);
         return {};

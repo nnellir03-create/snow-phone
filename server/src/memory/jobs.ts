@@ -12,10 +12,12 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
 import {bindProposal,detailsSchema,factRows,knownFacts,persistProposal,proposedLink,saveVersion,type Prior,type Proposed} from './facts.ts';
+import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
-  budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional(),structure:z.boolean().optional()});
+  budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional(),structure:z.boolean().optional(),
+  stage:stageOptions.optional()});
 // Only new characters get this policy. Existing write and review decisions are preserved.
 const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:true,budget:1200,review:false,retry:false};
 export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;
@@ -45,25 +47,32 @@ export class MemoryExtractor {
   mayAutoWrite(role:string){return !this.managed||!this.managed.owner||this.allowed(role)}
   allowed(role:string){return this.managed===undefined||!!(this.managed&&this.managed.grant(role,'memory'))}
   async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[]}){
+    return this.generate('memory-organize',serialize(messages,scope?.related),memoryPromptsV1.extract+memoryPromptsV1.organize,candidates,scope);
+  }
+  async summarize(packet:StageInput,scope:StageScope){
+    return this.generate('memory-summary',JSON.stringify(packet),memoryPromptsV1.summarize,stageOutput,scope);
+  }
+  private async generate<T>(scene:'memory-organize'|'memory-summary',data:string,prompt:string,schema:z.ZodType<T>,
+    scope?:{role:string;job:string;check:()=>unknown;signal?:AbortSignal}){
     if(this.managed===false||this.managed&&!scope)throw Error('Background extraction paused');
-    const data=serialize(messages,scope?.related);
     if(Buffer.byteLength(data)>inputLimit)throw Error('Memory input exceeds its byte budget');
     const snapshot=this.repository.snapshot();
     const {protocol,model,key,base,parameters}=snapshot;
     const ticket=this.managed&&scope?this.managed.ticket(scope.role,'memory','memory-'+scope.job,snapshot,Math.min(parameters.tokens??2000,2000)):undefined;
-    const meter=this.repository.bill?.task('memory-organize',snapshot,{role:scope?.role,source:'memory'});
+    const meter=this.repository.bill?.task(scene,snapshot,{role:scope?.role,source:'memory'});
+    const deadline=AbortSignal.timeout(30000);
     const output=await callModel({meter,protocol,model,key,url:target(base,protocol,model,false),stream:false,
-      signal:AbortSignal.timeout(30000),transport:ticket?ticket.wrap(this.transport!):this.transport,
+      signal:scope?.signal?AbortSignal.any([scope.signal,deadline]):deadline,transport:ticket?ticket.wrap(this.transport!):this.transport,
       onDispatch:bytes=>{
         scope?.check();
         if(ticket&&this.managed)this.managed.repo.transaction(()=>{scope!.check();ticket.reserve(bytes)});
       },onHeaders(){},onProgress(){},
-      messages:[{role:'system',content:memoryPromptsV1.extract+memoryPromptsV1.organize},{role:'user',content:data}],
+      messages:[{role:'system',content:prompt},{role:'user',content:data}],
       nativeParameters:{top_k:parameters.topK,stop:parameters.stop},
       parameters:{temperature:parameters.temperature,max_tokens:Math.min(parameters.tokens??2000,2000),
         top_p:parameters.topP,frequency_penalty:parameters.frequency,presence_penalty:parameters.presence}});
     if(ticket&&!ticket.current())throw Error('Stale extraction');
-    try{return candidates.parse(JSON.parse(output));}
+    try{return schema.parse(JSON.parse(output));}
     catch(error){meter?.result('invalid');throw error;}
   }
 }
@@ -72,6 +81,7 @@ const filteredConnections=new WeakSet<MemoryWriter['db']>();
 export class MemoryWriter{
   readonly db;
   readonly manager;
+  readonly stages:Stages;
   // Explicit host aliases are local to the installation, never inferred from a suffix.
   domainAlias(domain:string){
     return this.aliases.get(domain)??domain;
@@ -94,11 +104,13 @@ export class MemoryWriter{
   async shutdown(){
     clearTimeout(this.senseExpiry);
     this.waiting=[];
+    await this.stages.shutdown();
     await Promise.allSettled(this.initializing);
     await this.manager.shutdown();
   }
-  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>,private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map()){
+  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'>>,private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map()){
     this.db=repo.enableMemory();
+    this.stages=new Stages(this,extractor.summarize?.bind(extractor));
     // A restarted server cannot resume a browser's expired permission.
     repo.transaction(()=>{
       this.db.exec("UPDATE memory_jobs SET state='cancelled' WHERE mode='manual' AND state='pending'");
@@ -183,6 +195,15 @@ export class MemoryWriter{
   }
   recordDecision(role:string,row:Bucket,decision:'native'|'local'|'excluded'){
     this.db.prepare('INSERT INTO memory_clearance VALUES(?,?,?,?) ON CONFLICT(role_id,bucket) DO UPDATE SET digest=excluded.digest,decision=excluded.decision').run(role,row.id,this.digest(role,row),decision);
+    this.surface(role,row,decision==='native');
+  }
+  // A saved source is eligible for derived work only after its current OB
+  // version has been observed. An interrupted hide/restore stays closed.
+  surface(role:string,row:Bucket,visible:boolean){
+    if(!visible||row.hidden||row.archived||row.domain.some(d=>['fiction','inference'].includes(this.domainAlias(d))))
+      this.db.prepare('DELETE FROM memory_visible_sources WHERE role_id=? AND bucket=?').run(role,row.id);
+    else this.db.prepare('INSERT INTO memory_visible_sources VALUES(?,?,?) ON CONFLICT(role_id,bucket) DO UPDATE SET digest=excluded.digest')
+      .run(role,row.id,this.digest(role,row));
   }
   // Host-only review. No browser request can supply a vault or promote an import to model input.
   async reviewLegacy(role:string,id:string,expected:string,decision:'local'|'excluded'){
@@ -613,6 +634,15 @@ export class MemoryScheduler{
       if(!w.mayAutoWrite(role))continue;
       const extract=w.mayExtract(role);
       const {auto,value}=w.permissions(role);
+      if(auto&&extract&&value.stage?.enabled){
+        const stage=w.stages.generate(role,false,allowed?()=>{if(!allowed(role))throw Error('Summary paused')}:undefined);
+        if(stage){
+          this.running.add(role);
+          const work=stage.catch(()=>{}).finally(()=>this.running.delete(role));
+          if(allowed)return work;
+          continue;
+        }
+      }
       const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto' AND ?
         AND (? OR length(candidates)>0)
         AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?)) ORDER BY created LIMIT 1`).get(role,+auto,+extract,+value.retry,Date.now());

@@ -15,7 +15,8 @@ export const parametersSchema=z.strictObject({
   temperature:z.number().min(0).max(2).optional(),topP:z.number().min(0).max(1).optional(),
   frequency:z.number().min(-2).max(2).optional(),presence:z.number().min(-2).max(2).optional(),
   topK:z.number().int().min(1).max(1024).optional(),stop:z.array(z.string().min(1).max(200)).max(4).optional(),
-  tokens:z.number().int().min(1).max(128000).optional()
+  tokens:z.number().int().min(1).max(128000).optional(),
+  contextWindow:z.int().min(1024).max(100000000).nullable().optional()
 });
 type ConfigInput={label:string;base:string;key?:string;protocol:Protocol;model:string;parameters:z.infer<typeof parametersSchema>};
 type ConfigRow={id:string;label:string;base_url:string;api_key:string;protocol:Protocol;model_id:string;

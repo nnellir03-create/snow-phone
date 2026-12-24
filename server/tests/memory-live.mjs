@@ -36,6 +36,12 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
     transport:async(_url,request)=>{
       const body=JSON.parse(request.body);
       requests.push(body);
+      if(body.messages[0].content.startsWith('Summarize a new phase')){
+        const {columns,messages}=JSON.parse(body.messages[1].content);
+        return Response.json({choices:[{message:{content:JSON.stringify({
+          sections:[{column:columns[0],text:'Synthetic phase update',sources:[messages[0].id]}],events:[]
+        })}}],usage:{prompt_tokens:21,completion_tokens:7,total_tokens:28}});
+      }
       if(body.messages[0].content.startsWith('Read the saved messages')){
         const {messages}=JSON.parse(body.messages[1].content);
         return Response.json({choices:[{message:{content:JSON.stringify([{content:extract(messages),title:'周末计划',
@@ -679,6 +685,34 @@ test('pending count includes messages beyond one extraction batch',async t=>{
   assert.equal((await invoke('Alpha',{action:'view'})).pending,41);
 });
 
+test('Phase controls support custom fields, paid manual work, review and no duplicate calls',async t=>{
+  const {page,invoke,requests,errors}=await setup(t,sample());
+  const view=await invoke('Alpha',{action:'view'});
+  assert.equal(view.settings.stage,undefined);
+  await invoke('Alpha',{action:'settings',value:{...view.settings,organize:true,review:true,write:false}});
+  await page.evaluate(()=>globalThis.fixture.memoryPreview.open('memory'));
+  await page.click('.page-heading [data-mem=preferences]');
+  await page.click('[data-mem=phase]');
+  await page.check('[data-mem-field=enabled]');
+  await page.fill('[data-fact=columns]','Milestones\nFriends');
+  await page.click('[data-mem=phaseSave]');
+  await page.locator('[data-mem=phaseRun]:enabled').waitFor();
+  await page.click('[data-mem=phaseRun]');
+  await page.locator('[data-mem^="phaseYes:"]').waitFor();
+  await shot(page,'15C-review');
+  await page.locator('[data-mem^="phaseYes:"]').click();
+  await page.locator('[data-mem^="phaseYes:"]').waitFor({state:'detached'});
+  assert.match(await page.locator('.memory-ui').innerText(),/Synthetic phase update/);
+  await page.click('[data-mem=phaseRun]');
+  await page.getByText(/No eligible new messages|没有新的合格消息/).waitFor();
+  const calls=requests.filter(r=>r.messages[0].content.startsWith('Summarize a new phase'));
+  assert.equal(calls.length,1);
+  const input=JSON.parse(calls[0].messages[1].content);
+  assert.deepEqual(input.columns,['Milestones','Friends']);
+  assert.deepEqual(input.messages.map(m=>m.text),['auroracafe']);
+  assert.equal((await invoke('Alpha',{action:'view'})).stage.active.sections[0].column,'Milestones');
+  assert.deepEqual(errors,[]);
+});
 test('Fact editor links verified memories, reverses direction and splits a mistaken merge on a phone',async t=>{
   const state=sample();
   state.messages.push({...state.messages[0],id:randomUUID(),turnId:randomUUID(),text:'Synthetic trip to Cedar Farm',createdAt:4});

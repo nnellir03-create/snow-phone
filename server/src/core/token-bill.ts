@@ -140,6 +140,9 @@ export class TokenBill{
 
 export class BillTask{
   private sent=0;
+  // The largest provider-reported prompt is the high-water mark of this turn.
+  // Neither an output cap nor an estimate of UTF-8 bytes is a context window.
+  peakInput?:number;
   constructor(private bill:TokenBill,readonly id:string,private summary:Summary,private sections?:TokenSections){}
   trace(rounds:readonly ModelRound[]){
     if(!rounds.length||!this.sent)return;
@@ -167,7 +170,7 @@ export class BillTask{
     if(tools)parts.tools=tools;
     return new BillRound(this.bill,this.summary.protocol,Boolean(continuation),(id,bytes,tool)=>{
       this.bill.start(id,this.id,++this.sent,bytes,this.summary,parts,tool);
-    });
+    },input=>{this.peakInput=Math.max(this.peakInput??0,input)});
   }
 }
 
@@ -180,7 +183,7 @@ export class BillRound{
   private signal?:AbortSignal;
   private abort=()=>this.finish(false,true);
   constructor(private bill:TokenBill,private protocol:string|undefined,public tool:boolean,
-    private record:(id:string,bytes:number,tool:boolean)=>void){}
+    private record:(id:string,bytes:number,tool:boolean)=>void,private reportInput?:(n:number)=>void){}
   observe(raw:unknown){readCounters(this.usage,raw,this.protocol);}
   wrap(send:Transport):Transport{
     return async(url,input)=>{
@@ -208,6 +211,7 @@ export class BillRound{
     this.done=true;
     this.signal?.removeEventListener('abort',this.abort);
     const status=success?'ok':uncertain||!this.http||[408,504,524].includes(this.http)?'unknown':'failed';
+    if(success&&this.usage.input!==undefined)this.reportInput?.(this.usage.input);
     try{
       this.bill.finish(this.id,status,Math.max(0,Math.round(performance.now()-this.started)),this.http,this.usage,this.tool);
     }catch{/* The request has left the device. Recovery marks unfinished records unknown. */}

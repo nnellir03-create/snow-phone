@@ -1997,6 +1997,7 @@ const memoryPreview=(()=>{
     breath:['Breath 模拟','Breath'],letters:['Letters','Letters'],composeLetter:['写信','Write a letter'],letterDetail:['信件','Letter'],
     organizer:['记忆整理','Organize memories'],preferences:['记忆设置','Memory settings'],
     ranking:['混合检索','Hybrid recall'],
+    phase:['阶段摘要','Phase summaries'],
     timeline:['人物与时间线','People and timeline'],facts:['依据与版本','Evidence and versions'],edgeEditor:['编辑关系','Edit connection'],
     service:['服务信息','Service information'],advanced:['高级设置','Advanced settings'],
     recalled:['本轮召回','This turn'],saved:['消息收藏','Saved messages'],
@@ -2037,7 +2038,7 @@ const memoryPreview=(()=>{
       s.screen.scroll=view.scrollTop;
       historyStack.push({page,roleId,back,appName,editing,memoryScreen:s.screen});
     }
-    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten'].includes(key)))s.ready=false;
+    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten','phase'].includes(key)))s.ready=false;
     s.screen=screen(key,extra);
     if(page==='memory')openPage('memory');
     else go('memory');
@@ -2626,6 +2627,58 @@ const memoryPreview=(()=>{
     return sync(s,edge?{action:'changeEdge',edge,reverse:action==='reverseEdge',...fields}:
       {action:'connect',source:id,target:fieldValue('target'),...fields},true);
   }
+  function phasePage(s){
+    const p=s.screen,phase=s.stage;
+    if(!phase)return status(tr('阶段摘要当前不可用。','Phase summaries are unavailable.'));
+    const fields={Progress:tr('近期进展','Progress'),Mood:tr('情绪','Mood'),Relationship:tr('关系变化','Relationship'),Promises:tr('约定','Promises')};
+    const d=p.draft??={enabled:false,care:true,columns:Object.keys(fields),...s.settings.stage};
+    const labels={...phaseNames(),promised:tr('已约定','Promised'),resolved:tr('已解决','Resolved')};
+    function section(data,review){
+      if(!data)return '';
+      return group(row(review?tr('等待审核','Review draft'):tr('当前阶段','Current phase'),new Date(data.at).toLocaleString())+
+        data.sections.map(r=>'<strong data-keep-language>'+esc(Object.hasOwn(fields,r.column)?fields[r.column]:r.column)+'</strong><p data-keep-language>'+esc(r.text)+'</p>').join('')+
+        data.events.map(e=>row('<span data-keep-language>'+esc(e.topic)+'</span>',labels[e.state]+(e.on?' · '+esc(e.on):''))+
+          '<p data-keep-language>'+esc(e.text)+'</p>'+status(tr('个人意义','Personal significance')+' '+e.significance+'/10')).join('')+
+        status(tr('已核对的消息','Verified messages')+' · '+data.sources)+
+        (review?btn('phaseYes:'+data.id,tr('确认使用','Approve'),'primary')+btn('phaseNo:'+data.id,tr('忽略','Dismiss')):''));
+    }
+    return group(toggle('enabled',tr('独立生成阶段摘要','Separate phase summaries'),d.enabled)+
+      status(tr('将获准的对话、上一份摘要和相关记忆发送给配置的文字服务，单独计费。需先开启自动整理。','Sends authorized messages, the prior summary and related records to the configured text service. Billed separately. Auto organize is required.'))+
+      toggle('care',tr('适时关心重要事件','Occasional check-ins'),d.care,tr('只在回复中使用。需要时间授权，不单独发消息。','Only when replying with time access. No separate messages.'))+
+      memoryField('columns',tr('摘要栏目，每行一项，最多 8 项','Columns, up to 8, one per line'),d.columns.map(v=>Object.hasOwn(fields,v)?fields[v]:v).join('\n'),'textarea','rows="4" maxlength="400"')+
+      btn('phaseSave',tr('保存设置','Save settings'),'primary')+(p.error?status(p.error):''))+
+      (s.settings.stage?.enabled?group(row(tr('更新条件','Update at'),tr('16 条用户消息或窗口 70%','16 user messages or 70% of context'))+
+        status(tr('重要进展合并 5 分钟。低频对话有新增时，满 24 小时补充。没有新内容不调用。','Important changes are grouped for 5 minutes. Check sparse updates after 24 hours. No request without new material.'))+
+        (phase.rebuild?status(tr('来源变化，旧摘要已停用。','Sources changed. The earlier summary is inactive.')):'')+
+        (!phase.available?status(tr('请检查全局整理、角色整理、模型与写入授权。','Check global and character organization, model and write permissions.')):'')+
+        btn('phaseRun',phase.running?tr('正在总结','Summarizing'):phase.failed?tr('上次失败，重试','Retry failed summary'):tr('立即总结','Summarize now'),
+          'primary',phase.pending||!phase.available||phase.running||s.busy?'disabled':'')+btn('phaseRefresh',tr('刷新','Refresh'))+
+        (p.notice?status(p.notice):''))+section(phase.pending,true)+section(phase.active,false):'');
+  }
+  async function phaseAction(s,action,id){
+    const p=s.screen;
+    if(action==='phaseRefresh')return sync(s);
+    if(action==='phaseSave'){
+      const translated=new Map([[tr('近期进展','Progress'),'Progress'],[tr('情绪','Mood'),'Mood'],[tr('关系变化','Relationship'),'Relationship'],[tr('约定','Promises'),'Promises']]);
+      const columns=fieldValue('columns').split('\n').map(x=>x.trim()).filter(Boolean).map(x=>translated.get(x)||x);
+      p.draft.columns=columns;
+      if(!columns.length||columns.length>8||columns.some(c=>c.length>48)||new Set(columns).size!==columns.length){
+        p.error=tr('请填写 1 至 8 个不重复的栏目，每项最多 48 个字符。','Enter 1–8 distinct columns of up to 48 characters.');
+        return refresh(s);
+      }
+      p.error='';p.notice='';
+      return sync(s,{action:'settings',value:{...s.settings,stage:{...p.draft,columns}}});
+    }
+    if(action==='phaseRun'){
+      const prior=s.stage.active?.id;
+      if(await sync(s,{action:'summarize'})&&s.screen===p){
+        p.notice=!s.stage.pending&&s.stage.active?.id===prior?tr('没有新的合格消息。','No eligible new messages.'):'';
+        refresh(s);
+      }
+      return;
+    }
+    return sync(s,{action:'stageReview',stage:id,approve:action==='phaseYes'});
+  }
   function rankingPage(s){
     const p=s.screen,d=p.draft??={...s.weights},index=s.index;
     const labels={lexical:tr('原检索','Existing ranking'),semantic:tr('本地语义','Local meaning'),tags:tr('标签','Tags'),links:tr('关联','Connections')};
@@ -2672,7 +2725,7 @@ const memoryPreview=(()=>{
           tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')))+
       group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
         option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+
-        (live&&s.facts?link('timeline'):'')+link('service')+link('advanced'))+saveButton;
+        (live&&s.facts?link('timeline'):'')+(live&&s.stage?link('phase'):'')+link('service')+link('advanced'))+saveButton;
   }
   function detailPage(s){
     const p=s.screen,item=s.items.find(i=>i.id===p.id);
@@ -2749,7 +2802,7 @@ const memoryPreview=(()=>{
     if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id)?.localOnly)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
     const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
-      timeline:factPage,facts:factPage,edgeEditor:factPage,
+      timeline:factPage,facts:factPage,edgeEditor:factPage,phase:phasePage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
     if(!s.ready){
@@ -2831,6 +2884,8 @@ const memoryPreview=(()=>{
   async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
+    if(live&&p.key==='phase'&&['phaseSave','phaseRun','phaseYes','phaseNo','phaseRefresh'].includes(action))
+      return phaseAction(s,action,value);
     if(live&&['structure','moreFacts','edgeEdit','edgeFrom','saveEdge','reverseEdge','removeEdge','splitFact','saveFacts'].includes(action))
       return factAction(s,action,value);
     if(action==='letterDetail')return open('letterDetail',{letter:p.data.letters[Number(value)]});
@@ -6651,6 +6706,7 @@ const settingsHub=(()=>{
     'character-schedule':['日程','Schedule'],'character-diary':['日记','Diary'],
     'account-wake':['主动消息判断','Proactive decision'],'sense-contact':['感知消息判断','Awareness decision'],
     'private-chat':['私聊','Private chat'],'memory-organize':['记忆整理','Memory organization'],
+    'memory-summary':['阶段摘要','Stage summary'],
     'voice-tts':['语音合成','Speech synthesis'],'voice-stt':['语音识别','Transcription'],
     'voice-call-text':['语音通话','Voice call'],'image-generate':['生图','Image generation'],
     'chat-image-scene':['图片场景','Image prompt'],'model-test':['模型测试','Model test'],
@@ -7344,6 +7400,8 @@ function general(){
     ['反查手机',reversePeekSettings()],
     ['界面动画','<label class="check"><input type="checkbox" data-setting="interfaceMotion" '+(state.settings.interfaceMotion!==false?'checked':'')+'>开启页面与选项动画</label>'],
     ['文字模型参数','<form id="coreGeneralParameters">'+parameters.filter(([,key])=>coreGenerationKeys.includes(key)).filter(([,key])=>!active||active.protocol==='openai-compatible'||!['frequency','presence'].includes(key)).map(parameterField).join('')+
+      '<label class="line">上下文窗口（Token，可选）<input type="number" min="1024" max="100000000" step="1" data-core-window placeholder="未知时留空" value="'+
+      (active?.parameters.contextWindow??'')+'" '+(!active?'disabled':'')+'></label>'+
       '<button type="submit" class="soft" '+(!active?'disabled':'')+'>保存生成参数</button><p role="status">'+
       esc(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):coreModelError||'请先激活文字模型。')+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
     ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
@@ -8017,13 +8075,16 @@ async function saveCoreGeneralParameters(form){
   const submit=form.querySelector('button');
   if(submit.disabled)return;
   const fields=[...form.querySelectorAll('[data-core-parameter]')].filter(input=>input.valueAsNumber!==Number(input.defaultValue));
-  if(!fields.length)return;
+  const context=form.querySelector('[data-core-window]');
+  if(!fields.length&&context.value===context.defaultValue)return;
   const parameters=Object.fromEntries(fields.map(input=>[input.dataset.coreParameter,input.valueAsNumber]));
+  if(context.value!==context.defaultValue)parameters.contextWindow=context.value?context.valueAsNumber:null;
   submit.disabled=true;
   const status=form.querySelector('[role=status]');
   try{
     coreModelState=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision:coreModelState.revision,parameters}});
     for(const input of fields)input.defaultValue=String(parameters[input.dataset.coreParameter]);
+    context.defaultValue=context.value;
     status.textContent='生成参数已保存。';
   }catch(error){status.textContent=textRequestFailure(error);}
   finally{submit.disabled=false;}

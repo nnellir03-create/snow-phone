@@ -271,3 +271,32 @@ test('only valid account task identifiers can trigger a browser save acknowledge
   await client.billResult(task,'saved');
   assert.deepEqual(seen,[['/api/v1/b2/session',undefined],['/api/v1/b2/token-bill/result',JSON.stringify({task,outcome:'saved'})]]);
 });
+
+test('One phase request is separately metered, with no source text, summary or extra model parameters in the bill',async t=>{
+  const {bill}=fixture(t);
+  const snapshot={...config,base:'https://provider.example.test/v1/',parameters:{contextWindow:8000}};
+  const extractor=new MemoryExtractor({bill,snapshot:()=>snapshot},async(_url,init)=>{
+    assert.ok(init.beforeSend());
+    const body=JSON.parse(init.body);
+    assert.match(body.messages[0].content,/^Summarize a new phase/);
+    assert.doesNotMatch(body.messages[0].content,/私密合成|[\u4e00-\u9fff]/u);
+    assert.match(body.messages[1].content,/私密合成/);
+    assert.equal(body.contextWindow,undefined);
+    return Response.json({choices:[{message:{content:JSON.stringify({sections:[{text:'SYNTHETIC PRIVATE SUMMARY',column:'Mood',sources:['m']}],events:[]})}}],
+      usage:{prompt_tokens:31,completion_tokens:8,total_tokens:39}});
+  });
+  const packet={columns:['Mood'],messages:[{id:'m',author:'user',text:'私密合成'}]};
+  const output=await extractor.summarize(packet,{role:'a',job:randomUUID(),check:()=>true,signal:new AbortController().signal});
+  assert.equal(output.sections.length,1);
+  assert.deepEqual(bill.list().map(r=>[r.source,r.scene,r.role,r.usage.total]),[['memory','memory-summary','Test role',39]]);
+  assert.doesNotMatch(JSON.stringify(bill.list()),/私密合成|SYNTHETIC PRIVATE SUMMARY|fixture-private-key/);
+});
+
+test('Summary pressure uses the largest actual prompt in a turn without summing tool continuations or guessed counts',async t=>{
+  const {task,request}=fixture(t);
+  const meter=task();
+  await callModel(request(meter,()=>reply({completion_tokens:500})));
+  assert.equal(meter.peakInput,undefined);
+  for(const n of [15,92,20])await callModel(request(meter,()=>reply({prompt_tokens:n,completion_tokens:17})));
+  assert.equal(meter.peakInput,92);
+});

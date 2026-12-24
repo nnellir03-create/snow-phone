@@ -152,9 +152,16 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(row.anchor===anchored)return {status:'unchanged'};
     if(anchored&&rows.filter(r=>!r.archived&&r.anchor).length>=24)return {status:'anchor_limit'};
     let pending=false;
-    const dispatch=()=>{check();pending=true;};
+    const dispatch=()=>{
+      check();
+      if(anchored===undefined)writer.repo.transaction(()=>writer.surface(role,row,false));
+      pending=true;
+    };
     try{
-      if(anchored===undefined)await ob.update(row.id,{dont_surface:1},dispatch);
+      if(anchored===undefined){
+        writer.stages.invalidateRecord(role,row.id);
+        await ob.update(row.id,{dont_surface:1},dispatch);
+      }
       else await ob.anchor(row.id,anchored,dispatch);
       check();
       const updated=await ob.get(row.id);
