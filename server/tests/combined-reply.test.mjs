@@ -286,3 +286,10 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     assert.match(JSON.stringify(packets[1]),/No tool in the rejected batch ran/);
   });
 }
+test('Ordinary replies discard unsolicited old and self quotes without losing text or the current user quote',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['OK','See you'],quotes:[
+    {index:0,refs:['m2','m6']},{index:1,refs:['m1','m5']}]},{chat:privateThread(),app:{}});
+  assert.equal(packets.length,1);
+  assert.deepEqual(end.reply.bubbles,['OK','See you']);
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:1,refs:[{id:'msg',preview:'晚上见'}]}]);
+});
