@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {registerPhoneAssets} from './phone-assets.mjs';
 import {wakeSeal} from '../dist/business/wake-budget.js';
 const fixtureBudget=repo=>({seal:wakeSeal(repo.db),enabled:true,legacyFixture:true,tariff:'mock-v1'});
@@ -28,7 +29,7 @@ async function openPage(browser,origin){
   const page=await browser.newPage({timezoneId:'UTC'});
   page.setDefaultTimeout(7000);
   await page.clock.setFixedTime(new Date(now));
-  page.on('dialog',d=>d.dismiss());
+  await onPhoneDialog(page,d=>d.dismiss());
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   await page.route('**/*',async route=>{
@@ -1020,7 +1021,7 @@ for(const mode of ['create','move','cancel','decline','no lookup','mismatch','du
  await page.clock.setFixedTime(new Date(hk));
  await page.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
  const dialogs=[];
- page.on('dialog',d=>{
+ await onPhoneDialog(page,d=>{
    dialogs.push(d.message());
    if(mode==='revoked')grants.remove('a','calendar.read');
    return mode==='decline'?d.dismiss():d.accept();
@@ -1170,7 +1171,7 @@ for(const mode of ['saved','failed save','wrong content','wrong operation','auto
  page.setDefaultTimeout(7000);
  await page.clock.setFixedTime(new Date(now));
  await page.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
- page.on('dialog',d=>d.dismiss());
+ await onPhoneDialog(page,d=>d.dismiss());
  const open=async()=>{
    await page.goto(address,{waitUntil:'networkidle'});
    await page.evaluate(()=>globalThis.openChat());
@@ -1493,7 +1494,7 @@ for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE s
  page.setDefaultTimeout(7000);
  await page.clock.setFixedTime(new Date(now));
  await page.route('**/*',route=>new URL(route.request().url()).origin===address?route.continue():route.abort());
- page.on('dialog',d=>d.dismiss());
+ await onPhoneDialog(page,d=>d.dismiss());
  const open=async()=>{
    await page.goto(address,{waitUntil:'networkidle'});
    await page.evaluate(()=>globalThis.openChat());

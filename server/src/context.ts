@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
-import {memoryPromptsV1,systemPrompt} from './prompts.ts';
+import {isCharacterScene,memoryPromptsV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
 type BuildOptions = {input:number; chat?:ChatContext; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
@@ -243,7 +243,7 @@ export class ContextBuilder {
       return true;
     };
 
-    const rules = systemPrompt(name, {maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+    const rules = systemPrompt(name, {actorKind:input.app?.actorKind,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
@@ -256,9 +256,8 @@ export class ContextBuilder {
     const requiredApp=optionalActivity?'Application context\n'+JSON.stringify(baseApp):appContent;
     if (input.persona) {
       const personaContent='Persona\n'+JSON.stringify(input.persona);
-      const daily=name==='character-diary'||name==='character-schedule';
       const forumAuthor=name==='forum-character-post';
-      const selectFields=daily||name==='private-chat'||forumAuthor;
+      const selectFields=isCharacterScene(name,input.app?.actorKind);
       const personaBudget=remaining-(selectFields&&requiredApp?estimate(requiredApp):0);
       if (estimate(personaContent)<=personaBudget) take('persona','user',personaContent);
       else if (selectFields) {

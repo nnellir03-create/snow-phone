@@ -44,6 +44,7 @@ if(/^https?:$/.test(location.protocol)){
 <nav class="desktop-pagination" id="desktopPagination" aria-label="桌面分页" hidden></nav>
 <nav class="dock" id="dock" aria-label="主导航"></nav>
 </main>
+<script src="frontend/dialogs.js"></script>
 <script src="storage/legacy-store.js"></script>
 <script src="storage/snapshot.js"></script>
 <script src="ai/core-client.js"></script>
@@ -53,6 +54,7 @@ if(/^https?:$/.test(location.protocol)){
 <script src="frontend/wallet.js"></script>
 <script src="frontend/fonts.js"></script>
 <script>
+const phoneDialogs=globalThis.SnowPhoneDialogs;
 const legacyStore=SnowPhoneLegacyStore.createStore();
 if(new URLSearchParams(location.search).get('maintenance')==='1'){
   SnowPhoneSnapshot.mount(document.querySelector('#view'),legacyStore);
@@ -102,7 +104,7 @@ function reportSaveFailure(error){
   }
   if(lastSaveFailure===kind)return;
   lastSaveFailure=kind;
-  alert({
+  phoneDialogs.alert({
     version:'存档版本已变化，本页更改未保存。请先复制刚编辑的内容，再刷新重试。\nThe saved version changed. Copy your edits before reloading.',
     session:'登录已失效，请先保留改动，重新登录后再保存。\nKeep your edits and sign in again before saving.',
     media:'有图片或媒体文件格式不受支持，请重新选择。\nAn unsupported media file was selected. Choose another file.',
@@ -147,8 +149,9 @@ const view=document.querySelector('#view'), dock=document.querySelector('#dock')
 const esc=(s='')=>String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pic=(s)=>legacyStore.readBook&&/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(s)?modelClient().libraryStore({source:'sqlite'}).mediaUrl(s.slice(s.indexOf(':')+1)):/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(s || '') ? esc(s) : '';
 const role=()=>state.roles.find(r=>r.id===roleId);
-const name=r=>r?.remark || r?.nickname || r?.name || 'Char';
-const avatar=r=>pic(r?.avatar) ? '<img class="avatar" alt="" src="'+pic(r.avatar)+'">' : '<span class="avatar" aria-hidden="true">✿</span>';
+const name=r=>r?.nickname || r?.name || 'Char';
+const cachedPictures=html=>legacyStore.media?.pictures(html)??html;
+const avatar=r=>pic(r?.avatar) ? cachedPictures('<img class="avatar" alt="" src="'+pic(r.avatar)+'">') : '<span class="avatar" aria-hidden="true">✿</span>';
 const button=(text,target,cls='soft')=>'<button type="button" class="'+cls+'" data-go="'+target+'">'+text+'</button>';
 const heading=text=>'<div class="row page-heading"><button type="button" class="soft back-key" data-action="back" aria-label="返回">‹</button><h1>'+text+'</h1></div>';
 const headingAction=(title,action)=>heading(title).replace(/<\/div>$/,action+'</div>');
@@ -158,8 +161,8 @@ function infoBubble(text,label=systemLocale()==='en'?'Information':'说明'){
 }
 const menuKey=(id,label)=>'<button type="button" class="soft icon-key heading-end" data-menu="'+id+'" aria-controls="'+id+'" aria-expanded="false" aria-label="'+label+'">⋯</button>';
 const roleMenu=()=>'<div id="roleMenu" class="glass overflow-menu" hidden>'+button('Char 角色设定','editRole')+button('语音配置','roleVoice')+'<button type="button" class="soft" data-action="exportRole">导出角色</button></div>';
-const messages=id=>state.messages.filter(m=>m.role===id&&
-  (!m.shopOrderId||!isSelfShopOrder(state.shopping?.orders?.find(order=>order.id===m.shopOrderId))));
+const visibleInChat=m=>!m.shopOrderId||!isSelfShopOrder(state.shopping?.orders?.find(order=>order.id===m.shopOrderId));
+const messages=id=>state.messages.filter(m=>m.role===id&&visibleInChat(m));
 function eligibleChatContext(item){
   return item.author!=='system'&&!item.revoked&&!(globalThis.SnowPhoneModelClient?.memoryEnabled&&legacyStore.isHistoryOnly?.(item.role??roleId,item.id));
 }
@@ -196,7 +199,7 @@ async function changeRolePermission(input){
     });
     await rolePermissionCommit;
   }catch{
-    alert(enabled?voiceAddressText('未能确认授权，请刷新后核对。','Permission change unconfirmed. Reload to check.'):
+    phoneDialogs.alert(enabled?voiceAddressText('未能确认授权，请刷新后核对。','Permission change unconfirmed. Reload to check.'):
       voiceAddressText('未能确认撤权，原权限可能仍有效。请刷新后核对。','Revocation unconfirmed. The permission may still be active. Reload to check.'));
   }finally{
     rolePermissionCommit=undefined;
@@ -329,7 +332,7 @@ function settleWallet(now=new Date()){
 function runWalletTask(task){
   const run=async()=>{
     if(pendingStateSave||outstandingSaves){
-      alert(systemLocale()==='en'
+      phoneDialogs.alert(systemLocale()==='en'
         ?'Save the pending changes before using the wallet.'
         :'请先保存尚未落盘的更改，再使用钱包。');
       return;
@@ -340,9 +343,9 @@ function runWalletTask(task){
   };
   try{
     return (navigator.locks?navigator.locks.request('snow-phone-wallet',run):Promise.resolve(run()))
-      .catch(error=>{console.error('Wallet operation failed',error);alert(systemText('钱包暂时无法更新。'));});
+      .catch(error=>{console.error('Wallet operation failed',error);phoneDialogs.alert(systemText('钱包暂时无法更新。'));});
   }catch(error){
-    console.error('Wallet operation failed',error);alert(systemText('钱包暂时无法更新。'));
+    console.error('Wallet operation failed',error);phoneDialogs.alert(systemText('钱包暂时无法更新。'));
     return Promise.resolve();
   }
 }
@@ -636,7 +639,7 @@ function editDesktopIcon(label){
     view.querySelector('[data-desktop-app="'+CSS.escape(label)+'"]')?.focus({preventScroll:true});
   });
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function desktopCardOrder(){
   const ids=['ourDays','recent','board'];
@@ -815,8 +818,7 @@ async function flushHabitWakeup(now=Date.now()){
     }
     const text=combinedId?message.text.trim():(await requestGlobalText('habit-wake-up',{
       current:{text:'Send one check-in message about the queued habit records.'},
-      history:recentCharText(char.id,8),persona:textPersona({name:name(char),personality:char.personality,background:char.bs,
-        relation:char.relation,prompt:char.prompt,...userPersona()}),
+      history:recentCharText(char.id,8),persona:chatPersona(char),
       app:{today:localDay(new Date(now)),habitCheckins:JSON.stringify(batch.map(([date,details])=>({date,...details}))),...textResponseLanguage()}
     },AbortSignal.any([active.signal,AbortSignal.timeout(35000)]),undefined,{role:char.id})).trim();
     if(!text||!stillAllowed())return;
@@ -865,7 +867,7 @@ function openHabitSteps(){
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);
   localizeUI(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function importHabitSteps(){
   if(accountMode)return false;
@@ -915,11 +917,11 @@ function home(){
   const roles=new Map(state.roles.map(r=>[r.id,r]));
   let latest;
   for(const message of state.messages){
-    if(message.author!=='char'||!roles.has(message.role)||typeof message.text!=='string'||!message.text.trim())continue;
-    if(message.kind&&!['text','voiceMessage'].includes(message.kind))continue;
+    if(!['char','assistant'].includes(message.author)||!roles.has(message.role)||message.revoked||!visibleInChat(message))continue;
+    if(!(typeof message.text==='string'&&message.text.trim()||message.photo||message.recording||message.generatedVoice))continue;
     if(!latest||(message.createdAt||0)>=(latest.createdAt||0))latest=message;
   }
-  const recent=roles.get(latest?.role), preview=latest?recentDialogue(latest.text):'';
+  const recent=roles.get(latest?.role), preview=latest?recentDialogue(quoteText(latest)):'';
   const char=activePartner(), user=state.user||{name:'User'};
   const userName=user.name||user.nickname||'User';
   const cards={
@@ -980,7 +982,7 @@ async function refreshPlannedDesktopNote(now){
       if(!await save()){delete state.desktopNotePlan;throw Error('留言计划未保存。');}
       const localTime=[when.getHours(),when.getMinutes()].map(value=>String(value).padStart(2,'0')).join(':');
       const result=await requestGlobalText('desktop-note-plan',{current:{text:'Choose a time and write today’s desktop note.'},
-        history:recentCharText(char.id,16),persona:textPersona({name:name(char),personality:char.personality,relation:char.relation}),
+        history:recentCharText(char.id,16),persona:characterPersona(char),
         app:{localTime,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
       const draft=JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
       if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft?.publishAt)||typeof draft.text!=='string'||!draft.text.trim()){
@@ -1016,7 +1018,7 @@ async function createDesktopNote(automatic=false){
       .map(entry=>({role:entry.author==='user'?'user':'assistant',text:entry.text.slice(0,400)}));
     const content=await requestGlobalText('desktop-note',{
       current:{text:'Write a desktop note.'},history,
-      persona:textPersona({name:name(char),personality:char.personality,relation:char.relation}),app:textResponseLanguage()
+      persona:characterPersona(char),app:textResponseLanguage()
     },AbortSignal.timeout(30000),undefined,{role:char.id});
     const text=content.trim().split(/\r?\n/)[0].trim().slice(0,120);
     if(!text)throw Error('文字模型没有返回留言。');
@@ -1034,7 +1036,20 @@ async function createDesktopNote(automatic=false){
 }
 function roleList(target){
   const placeholder=target==='chat'?'搜索消息':'搜索角色';
-  const rows=state.roles.map(r=>'<button class="grouped-row" data-role="'+r.id+'" data-go="'+target+'" data-role-name="'+esc(name(r).toLowerCase())+'">'+avatar(r)+'<span style="flex:1;min-width:0"><b>'+esc(name(r))+'</b><br><small>'+esc(target==='chat'?musicChatPreview(messages(r.id).at(-1)) || (messages(r.id).at(-1)?.photo?'图片消息':'开始聊天'):r.relation)+'</small></span><span class="row-chevron" aria-hidden="true">›</span></button>').join('');
+  const latest=new Map(),roles=state.roles.slice();
+  const time=id=>latest.has(id)?latest.get(id).createdAt||0:-1;
+  if(target==='chat'){
+    for(const message of state.messages){
+      if(!['user','char','assistant'].includes(message.author)||!visibleInChat(message))continue;
+      if((message.createdAt||0)>=time(message.role))latest.set(message.role,message);
+    }
+    roles.sort((a,b)=>time(b.id)-time(a.id));
+  }
+  const lastChatPreview=id=>{
+    const last=latest.get(id);
+    return last?musicChatPreview(last)||quoteText(last):systemText('开始聊天');
+  };
+  const rows=roles.map(r=>'<button class="grouped-row" data-role="'+r.id+'" data-go="'+target+'" data-role-name="'+esc(name(r).toLowerCase())+'">'+avatar(r)+'<span style="flex:1;min-width:0"><b>'+esc(name(r))+'</b><br><small>'+esc(target==='chat'?lastChatPreview(r.id):r.relation)+'</small></span><span class="row-chevron" aria-hidden="true">›</span></button>').join('');
   return '<div class="search-capsule">'+uiIcon('search')+'<input type="search" data-role-filter aria-label="'+placeholder+'" placeholder="'+placeholder+'"></div>'+
     (rows?'<div class="grouped-card">'+rows+'</div>':'<p class="muted" style="text-align:center;padding:24px 0">暂无角色</p>');
 }
@@ -1237,7 +1252,7 @@ async function locateChatQuote(block){
     }
   }else{
     const message=liveQuoteSource(id,ref);
-    if(message)target=view.querySelector('#thread [data-bubble="'+state.messages.indexOf(message)+'"]');
+    if(message)target=locateLiveBubble(message);
   }
   if(!target)return;
   target.scrollIntoView({block:'center'});
@@ -1264,7 +1279,7 @@ function readOnlyQuoteMenu(message,row){
   };
   dialog.onclose=()=>dialog.remove();
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 
 function archivedChatRow(row,char,clock){
@@ -1400,7 +1415,7 @@ async function fetchEarlierChat(h){
     h.start=start;
     h.after=next;
     h.loading=false;
-    control.outerHTML=archiveControls(h)+html;
+    control.outerHTML=archiveControls(h)+cachedPictures(html);
     if(first&&follow)thread.scrollTop=thread.scrollHeight;
     else if(anchor?.isConnected)thread.scrollTop+=anchor.getBoundingClientRect().top-top;
   }catch{
@@ -1430,9 +1445,9 @@ function chatInsights(){
 function showChatSource(source){
     // Session links retain the original object, even when legacy IDs collide.
     const index=state.messages.indexOf(source);
-    if(index<0){alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
+    if(index<0){phoneDialogs.alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
     go('chat',source.role);
-    const bubble=view.querySelector('[data-bubble="'+index+'"]');
+    const bubble=locateLiveBubble(source);
     if(bubble){bubble.classList.add('source-flash');bubble.scrollIntoView({block:'nearest'});}
 }
 function orderedDiaries(char){
@@ -1444,10 +1459,35 @@ function diaryTime(entry){
   const end=Date.parse(entry.day+'T23:59:59.999'+(Array.isArray(entry.periods)?'+08:00':''));
   return Number.isFinite(end)?Math.min(end,entry.createdAt??end):entry.createdAt;
 }
+// Keep large, editable histories in the normal message store. Only render the
+// most recent page initially. Source links can expand the window before scrolling.
+let liveChatWindow;
+function extendLiveChat(source){
+  const thread=view.querySelector('#thread');
+  if(!thread||page!=='chat'||liveChatWindow?.id!==roleId)return;
+  const chat=messages(roleId),limit=source?chat.length-chat.indexOf(source):liveChatWindow.limit+100;
+  if(limit<=liveChatWindow.limit)return;
+  liveChatWindow.limit=limit;
+  const gap=thread.scrollHeight-thread.scrollTop;
+  thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+  thread.scrollTop=thread.scrollHeight-gap;
+}
+function locateLiveBubble(source){
+  const find=()=>view.querySelector('#thread [data-bubble="'+state.messages.indexOf(source)+'"]');
+  if(!find())extendLiveChat(source);
+  return find();
+}
 function chatTimeline(id){
   const total=accountMode&&legacyStore.archiveCount?.(id);
   if(total)return historyThread(id,total);
   const entries=orderedDiaries(role());
+  const chat=messages(id);
+  if(accountMode&&(chat.length>100||entries.some(entry=>entry.legacyEntries?.length))){
+    if(liveChatWindow?.id!==id)liveChatWindow={id,limit:100};
+    const rows=chat.slice(-liveChatWindow.limit);
+    const from=rows.length===chat.length?-Infinity:rows[0].createdAt;
+    return archiveControls({rows,total:chat.length})+inlineHistory({id,char:role()},[],from,Infinity,rows);
+  }
   const signed=chatSignedNotes(id);
   let next=0;
   function signedThrough(until){
@@ -1457,7 +1497,6 @@ function chatTimeline(id){
     }
     return html;
   }
-  const chat=messages(id);
   let index=0,earlier='';
   while(index<entries.length&&diaryTime(entries[index])<chat[0]?.createdAt)index++;
   if(index>1){
@@ -1490,7 +1529,7 @@ function dailyFeedback(status){
 async function writeDailyManually(char,kind,day){
   const key=JSON.stringify([char.id,kind,day]);
   const retry=dailyUnknown.has(key);
-  if(retry&&!confirm(voiceAddressText('上次请求可能已消耗额度。确认再次请求？','The last request may have consumed quota. Retry?')))
+  if(retry&&!await phoneDialogs.confirm(voiceAddressText('上次请求可能已消耗额度。确认再次请求？','The last request may have consumed quota. Retry?')))
     return {status:'unknown'};
   return requestCharacterDaily(char,kind,day,'manual',undefined,undefined,retry);
 }
@@ -1616,7 +1655,7 @@ function openCharacterDiary(day){
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);
   show(selected);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 const dailyCharacterRuns=new Set(),dailyCharacterFailures=new Set();
 const dailyUnknown=new Set(),dailyPending=new Map();
@@ -1653,7 +1692,7 @@ function refreshDailyPanel(char,diary=false){
   const thread=view.querySelector('#thread');
   if(diary&&thread){
     const gap=thread.scrollHeight-thread.scrollTop;
-    thread.innerHTML=chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+    thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
     thread.scrollTop=thread.scrollHeight-gap;
   }
   const panel=view.querySelector('#chatInsights');
@@ -1801,7 +1840,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
       text=pending?.entry.text??await requestGlobalText('character-'+kind,{
         current:{text:kind==='schedule'?'Write the character’s schedule for the supplied day.':'Write the character’s diary for the supplied day.'},
         history:history.map(item=>({role:item.author==='user'?'user':'assistant',text:item.text})),
-        persona:textPersona({name:name(char),personality:char.personality,background:char.bs,relation:char.relation,prompt:char.prompt}),
+        persona:characterPersona(char),
         app:{day,...textResponseLanguage()}
       },signal,accountMode?result=>{generated={text:result.text,requestId:result.requestId};}:undefined,
       {role:char.id,source:manual?'manual':mcp?'mcp':'automatic'});
@@ -2635,7 +2674,7 @@ const memoryPreview=(()=>{
     }
     navigateBack();
   }
-  function click(button){
+  async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
     if(action==='letterDetail')return open('letterDetail',{letter:p.data.letters[Number(value)]});
@@ -2653,7 +2692,7 @@ const memoryPreview=(()=>{
       if(action==='run')return sync(s,{action:'run'});
       if(['approve','reject','retry'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});
       if(action==='delete'){
-        if(item.archived||!confirm(tr('删除会移入归档，可恢复。原消息和收藏将保留。','Move to the archive? You can restore it later. Messages and favorites are kept.')))return;
+        if(item.archived||!await phoneDialogs.confirm(tr('删除会移入归档，可恢复。原消息和收藏将保留。','Move to the archive? You can restore it later. Messages and favorites are kept.')))return;
         return sync(s,{action:'archive',id:item.id,value:true},true);
       }
       if(action==='archive')return sync(s,{action:'archive',id:item.id,value:!item.archived},true);
@@ -2684,7 +2723,7 @@ const memoryPreview=(()=>{
         navigateBack();
         return;
       case 'delete':
-        if(confirm(tr('删除这条示例记忆？聊天原文和收藏会保留。','Delete this sample memory? Chat and favorites will be kept.'))){
+        if(await phoneDialogs.confirm(tr('删除这条示例记忆？聊天原文和收藏会保留。','Delete this sample memory? Chat and favorites will be kept.'))){
           s.items.splice(s.items.indexOf(item),1);
           navigateBack();
         }
@@ -2730,7 +2769,7 @@ const memoryPreview=(()=>{
     else if(input.type==='number'||input.tagName==='SELECT')p.draft[key]=Number(input.value);
     else p.draft[key]=input.value;
   });
-  function fromMessage(m,statusNode){
+  async function fromMessage(m,statusNode){
     const s=session();
     if(m.role!==roleId||!state.messages.includes(m)||!m.text?.trim()){
       statusNode.textContent=tr('没有可保存的文字','No text to save');
@@ -2746,7 +2785,7 @@ const memoryPreview=(()=>{
         statusNode.textContent=tr('无法唯一定位原文','Cannot identify the original message');
         return;
       }
-      if(!confirm(tr('保存为长期记忆？','Save as long-term memory?')))return;
+      if(!await phoneDialogs.confirm(tr('保存为长期记忆？','Save as long-term memory?')))return;
       return sync(s,{action:'save',message:m.id}).then(ok=>{
         statusNode.textContent=ok?tr('已保存','Saved'):tr('保存失败','Save failed');
       });
@@ -2756,7 +2795,7 @@ const memoryPreview=(()=>{
       statusNode.textContent=tr('已在示例记忆库中','Already in sample memories');
       return;
     }
-    if(!confirm(tr('保存为长期记忆？仅本次预览有效。','Save as long-term memory for this preview?')))return;
+    if(!await phoneDialogs.confirm(tr('保存为长期记忆？仅本次预览有效。','Save as long-term memory for this preview?')))return;
     s.items.unshift({id:Date.now(),title:Array.from(m.text).slice(0,22).join(''),text:m.text,category:2,
       date:m.createdAt?localDay(new Date(m.createdAt)):'',source:m});
     s.logs.unshift({type:'saved',time:time()});
@@ -2768,11 +2807,17 @@ const memoryPreview=(()=>{
 
 function profile(){
   const r=role();
-  const posts=state.posts.filter(p=>p.author===r.id).slice(-3).reverse();
-
-  return headingAction('角色主页',menuKey('roleMenu','角色菜单'))+roleMenu()+'<section class="profile-hero">'+avatar(r)+'<div><h1>'+esc(name(r))+'</h1><small>昵称 · '+esc(r.nickname||r.name)+'</small>'+(r.remark?'<br><small>备注 · '+esc(r.remark)+'</small>':'')+'</div></section>'+
-  '<section class="profile-rows"><div class="profile-row"><details><summary>朋友资料</summary><form id="remarkForm">'+field('备注','remark',r.remark)+'<button class="soft">保存备注</button> '+button('编辑角色','editRole')+'</form></details>'+(r.relation?'<p>'+esc(r.relation)+'</p>':'')+'</div>'+
-  '<div class="profile-row"><button class="link" data-go="charFeed">朋友圈 ›</button><div class="post-preview">'+(posts.length?posts.map(p=>pic(p.photo)?'<img alt="动态预览" src="'+pic(p.photo)+'">':'<span>'+esc(p.text)+'</span>').join(''):'<small>暂无动态</small>')+'</div></div>'+
+  const images=[];
+  for(let i=state.posts.length-1;i>=0&&images.length<3;i--){
+    const post=state.posts[i];
+    if(post.author!==r.id)continue;
+    const src=pic(post.photo);
+    if(src)images.push('<img alt="动态预览" src="'+src+'">');
+  }
+  return headingAction('角色主页',menuKey('roleMenu','角色菜单'))+roleMenu()+
+  '<section class="profile-hero">'+avatar(r)+'<h1 data-keep-language>'+esc(r.name||'Char')+'</h1></section>'+
+  '<section class="profile-rows"><div class="profile-row"><button class="link" data-go="charFeed">朋友圈 ›</button>'+
+    (images.length?'<div class="post-preview">'+images.join('')+'</div>':'')+'</div>'+
   '<div class="profile-row">'+button('发消息','chat','profile-action')+'</div>'+
   '<button class="profile-row row" data-mem="memory"><strong>'+systemText('记忆')+'</strong><span>›</span></button>'+
   '<details class="profile-row"><summary>查找聊天内容</summary>'+field('关键词','search')+'<div id="results"></div></details>'+
@@ -2984,17 +3029,18 @@ function privateRoleFlag(char,feature){
   const row=permissionNames.find(([key])=>key===feature);
   return Boolean(row&&char?.permissions?.[row[1]]===true);
 }
-function choosePrivateItem(items,label,describe){
+async function choosePrivateItem(items,label,describe){
   if(!items.length)throw Error('tool_unavailable');
   if(items.length===1)return items[0];
-  const answer=prompt(label+'\n'+items.map((item,i)=>(i+1)+'. '+appToolText(describe(item),45)).join('\n'));
+  const answer=await phoneDialogs.prompt(label+'\n'+items.map((item,i)=>(i+1)+'. '+appToolText(describe(item),45)).join('\n'));
   if(answer===null)throw Object.assign(Error('tool_cancelled'),{declined:true});
   if(!answer||!/^\d+$/.test(answer)||!items[Number(answer)-1])throw Error('tool_cancelled');
   return items[Number(answer)-1];
 }
-function approvePrivateAction(id,description){
-  if(!hasForegroundTools()||roleId!==id||page!=='chat'||!role())throw Error('tool_cancelled');
-  if(!confirm(name(role())+'\n'+description))throw Object.assign(Error('tool_cancelled'),{declined:true});
+async function approvePrivateAction(id,description){
+  const actor=role();
+  if(!hasForegroundTools()||roleId!==id||page!=='chat'||!actor)throw Error('tool_cancelled');
+  if(!await phoneDialogs.confirm(name(actor)+'\n'+description)||roleId!==id||page!=='chat'||role()!==actor)throw Object.assign(Error('tool_cancelled'),{declined:true});
 }
 function privateNotes(source,id){
   const entries=notesEntries(source);
@@ -3006,10 +3052,10 @@ function privateNotes(source,id){
   return entries.filter(n=>typeof n?.id==='string'&&n.id&&n.id.length<=128&&!duplicates.has(n.id)&&
     (!n.authorRole||n.authorRole===id)&&typeof n.body==='string'&&n.body.trim());
 }
-function privateNote(source,id,append){
-  const note=choosePrivateItem(privateNotes(source,id),
+async function privateNote(source,id,append){
+  const note=await choosePrivateItem(privateNotes(source,id),
     voiceAddressText('选择一条备忘录编号','Choose a note number'),item=>item.title||item.body);
-  approvePrivateAction(id,(append?voiceAddressText('追加到备忘录','Append to note'):voiceAddressText('本次向模型分享备忘录摘录','Share an excerpt with the model this time'))+
+  await approvePrivateAction(id,(append?voiceAddressText('追加到备忘录','Append to note'):voiceAddressText('本次向模型分享备忘录摘录','Share an excerpt with the model this time'))+
     '\n'+appToolText(note.title||note.body,80)+(append?'\n\n'+append:''));
   return note;
 }
@@ -3018,25 +3064,25 @@ const privateReads=[
     const day=localDay();
     return {day,...JSON.parse(habitChatContext(snapshot.habitCheckins?.[day]||{})||'{}')};
   }]],
-  ['read_relationship_date',['calendar.read',(snapshot,id)=>{
-    approvePrivateAction(id,voiceAddressText('本次读取双方已设置的纪念日？','Read the saved anniversary this time?'));
+  ['read_relationship_date',['calendar.read',async(snapshot,id)=>{
+    await approvePrivateAction(id,voiceAddressText('本次读取双方已设置的纪念日？','Read the saved anniversary this time?'));
     return {date:relationshipDate(snapshot,id)||null};
   }]],
-  ['read_character_diary',['character.schedule.read',(snapshot,id,{day})=>{
-    approvePrivateAction(id,voiceAddressText('本次分享角色日记摘录？','Share a character diary excerpt this time?')+' '+day);
+  ['read_character_diary',['character.schedule.read',async(snapshot,id,{day})=>{
+    await approvePrivateAction(id,voiceAddressText('本次分享角色日记摘录？','Share a character diary excerpt this time?')+' '+day);
     const entry=snapshot.roles.find(item=>item.id===id)?.chatDaily?.diaries?.find(item=>item.day===day);
     return {day,excerpt:entry?.text?appToolText(entry.text,320):null};
   }]],
-  ['read_shared_reading_position',['book.annotate',(_snapshot,id,_args,_now,target)=>{
+  ['read_shared_reading_position',['book.annotate',async(_snapshot,id,_args,_now,target)=>{
     const book=target??sharedBookForRole(id);
     if(!book||deletingBooks.has(book.id))throw Error('tool_unavailable');
-    approvePrivateAction(id,voiceAddressText('本次读取共读位置？','Read the shared book position this time?')+' '+book.title);
+    await approvePrivateAction(id,voiceAddressText('本次读取共读位置？','Read the shared book position this time?')+' '+book.title);
     const chapter=book.chapters?.findLast(item=>item.offset<=book.anchor)?.title;
     return {chapter:chapter?appToolText(chapter,128):null,anchor:book.anchor};
   }]],
-  ['read_visible_moments',['moments.publish',(snapshot,id)=>{
+  ['read_visible_moments',['moments.publish',async(snapshot,id)=>{
     const excerpts=(snapshot.posts||[]).filter(p=>p.author===id&&canViewMoment(p,id)&&p.text).slice(-3).map(p=>appToolText(p.text,160));
-    approvePrivateAction(id,voiceAddressText('本次分享角色最近的朋友圈摘录？','Share recent character post excerpts this time?')+'\n'+excerpts.join('\n'));
+    await approvePrivateAction(id,voiceAddressText('本次分享角色最近的朋友圈摘录？','Share recent character post excerpts this time?')+'\n'+excerpts.join('\n'));
     return {excerpts};
   }]]
 ];
@@ -3073,10 +3119,10 @@ async function commitPrivateAction(id,tool,args,guard){
     const event={id:uuid(),role:id,title:args.title,date:args.date,time:args.time,repeat:'never',note:''};
     const events=state.events||[];
     if(matchingAgreements(events,event).length)throw Error('already_recorded');
-    approvePrivateAction(id,voiceAddressText('新建日历事件？','Create a calendar event?')+'\n'+event.date+' '+(event.time||systemText('全天'))+'\n'+event.title);
+    await approvePrivateAction(id,voiceAddressText('新建日历事件？','Create a calendar event?')+'\n'+event.date+' '+(event.time||systemText('全天'))+'\n'+event.title);
     fields={events:[...events,event]};result.eventId=event.id;
   }else if(tool==='append_shared_note'){
-    const note=privateNote(state,id,args.text);
+    const note=await privateNote(state,id,args.text);
     const updatedAt=Date.now();
     const body=note.body+'\n'+args.text;
     if(body.length>20000||note.body.endsWith('\n'+args.text))throw Error('tool_state_conflict');
@@ -3103,14 +3149,14 @@ async function commitPrivateAction(id,tool,args,guard){
   }else if(tool==='change_chat_theme'){
     const background={apricot:'暖杏色',lilac:'浅紫色'}[args.theme];
     if(!background||state.settings.chatWallpaper)throw Error('tool_unavailable');
-    approvePrivateAction(id,voiceAddressText('更换全局聊天背景？','Change the global chat background?')+'\n'+background);
+    await approvePrivateAction(id,voiceAddressText('更换全局聊天背景？','Change the global chat background?')+'\n'+background);
     fields={settings:{...state.settings,background}};
   }else{
     const posts=state.posts||[],text=args.text;
     if(tool==='draft_user_reply'){
-      const post=choosePrivateItem(posts.filter(p=>p.id&&p.text&&canViewMoment(p,id)).slice(-20),
+      const post=await choosePrivateItem(posts.filter(p=>p.id&&p.text&&canViewMoment(p,id)).slice(-20),
         voiceAddressText('选择要回复的动态编号','Choose the post number to reply to'),p=>p.text);
-      approvePrivateAction(id,voiceAddressText('以你的身份回复这条朋友圈？','Reply to this post as you?')+'\n'+post.text+'\n\n'+voiceAddressText('回复草稿','Draft reply')+'\n'+text);
+      await approvePrivateAction(id,voiceAddressText('以你的身份回复这条朋友圈？','Reply to this post as you?')+'\n'+post.text+'\n\n'+voiceAddressText('回复草稿','Draft reply')+'\n'+text);
       if(post.comments?.some(c=>!c.author&&c.text===text))throw Error('already_recorded');
       fields={posts:posts.map(p=>p===post?{...p,comments:[...(p.comments||[]),{id:uuid(),text}]}:p)};
     }else{
@@ -3118,7 +3164,7 @@ async function commitPrivateAction(id,tool,args,guard){
       if(!own&&tool!=='draft_user_moment')throw Error('tool_unavailable');
       const post={id:uuid(),text,visibility:'public',comments:[],createdAt:Date.now(),...(own?{author:id}:{audience:[],mentions:[]})};
       if(posts.some(p=>p.author===post.author&&p.text===text&&Date.now()-p.createdAt<60000))throw Error('already_recorded');
-      approvePrivateAction(id,(own?voiceAddressText('以角色身份公开发布朋友圈？','Post publicly as the character?'):voiceAddressText('以你的身份公开发布朋友圈？','Post publicly as you?'))+'\n\n'+text);
+      await approvePrivateAction(id,(own?voiceAddressText('以角色身份公开发布朋友圈？','Post publicly as the character?'):voiceAddressText('以你的身份公开发布朋友圈？','Post publicly as you?'))+'\n\n'+text);
       fields={posts:[...posts,post]};
     }
   }
@@ -3147,7 +3193,7 @@ const appToolReads=new Map([
       const candidates=privateNotes(snapshot,id).filter(note=>!query||String(note.title||'').toLowerCase().includes(query)||note.body.toLowerCase().includes(query));
       if(!candidates.length||Number.isInteger(args.index)&&args.index>=candidates.length)return {notes:[]};
       const notes=Number.isInteger(args.index)?[candidates[args.index]]:candidates;
-      shared=[privateNote({notes},id)];
+      shared=[await privateNote({notes},id)];
     }else shared=await sharedNotesForTurn(snapshot,id,event);
     const filtered=shared.filter(note=>typeof note?.body==='string'&&
       (!query||String(note.title||'').toLowerCase().includes(query)||note.body.toLowerCase().includes(query)));
@@ -3476,7 +3522,7 @@ async function changeAppBatch(select){
         if(!control.checked)return;
       }
     }else if(action==='clear'){
-      if(!appToolBinding||!confirm(t('撤销当前角色全部 App 权限？','Revoke all app access for this character?')))return;
+      if(!appToolBinding||!await phoneDialogs.confirm(t('撤销当前角色全部 App 权限？','Revoke all app access for this character?')))return;
       const next=await appToolRequest('/permissions/revoke','POST',{reference:appToolBinding});
       if(epoch!==appToolEpoch||id!==roleId)return;
       appToolBinding=next;appToolGranted.clear();
@@ -3484,7 +3530,7 @@ async function changeAppBatch(select){
     }else if(action==='default'){
       const scopes=common.filter(scope=>appToolGranted.get(scope)>Date.now());
       const chosen=roleAppScopes().filter(([id])=>scopes.includes(id)).map(row=>row[systemLocale()==='en'?2:1]);
-      if(!confirm(t('新角色默认开启以下权限，已有角色不变。','Defaults for new characters only.')+'\n'+(chosen.join(' / ')||t('全部关闭','All off'))))return;
+      if(!await phoneDialogs.confirm(t('新角色默认开启以下权限，已有角色不变。','Defaults for new characters only.')+'\n'+(chosen.join(' / ')||t('全部关闭','All off'))))return;
       await appToolRequest('/permissions/defaults','PUT',{scopes});
     }
     status.textContent=t('已保存。','Saved.');
@@ -3699,7 +3745,7 @@ function renderBubble(m){
   const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+(i?'':quotes)+
     '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
   const src=pic(m.photo);
-  const thumbnail=src?'<img class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
+  const thumbnail=src?'<img loading="lazy" class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
   const photo=thumbnail;
   if(m.kind==='voiceCall'&&Number.isFinite(m.durationSeconds)){
     const outcome=m.callStatus==='declined'?voiceAddressText('已拒接','Declined'):
@@ -3766,7 +3812,7 @@ function renderBubble(m){
     quotes+trailCard(m)+
     toysInviteCard(m,index)+(isChar&&m.songComment&&!m.revoked?'<small data-keep-language>♫ '+esc(m.songComment.title)+' · '+esc(m.songComment.author)+' · '+esc(m.songComment.text)+'</small><br>':'')+
     '<span class="bubble-text">'+esc(m.text)+'</span>'+
-    (isChar&&m.text?'<div class="voice-strip"><button type="button" data-play-voice="'+index+'" aria-label="播放语音">▶</button><span class="voice-wave" aria-hidden="true">'+wave+'</span><small data-voice-time>0:00</small></div>':'')+
+    (isChar&&m.text||m.generatedVoice?.base64?'<div class="voice-strip"><button type="button" data-play-voice="'+index+'" aria-label="播放语音">▶</button><span class="voice-wave" aria-hidden="true">'+wave+'</span><small data-voice-time>0:00</small></div>':'')+
     (musicCard?'':badges)+'</div>';
   if(musicCard)return bundle(bubble)+imageBubble;
   return (m.author==='user'&&m.text&&!m.kind?'<div class="chat-status-item">'+bubble+chatDeliveryStatus(true)+'</div>':bubble)+imageBubble;
@@ -4030,7 +4076,7 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
         if(deletingBooks.has(reading.id))throw Error('tool_state_conflict');
       };
       check();
-      approvePrivateAction(id,voiceAddressText('本次分享这本书里与该角色最近的两条简短讨论？','Share up to two recent short exchanges with this character from this book?')+' '+reading.title);
+      await approvePrivateAction(id,voiceAddressText('本次分享这本书里与该角色最近的两条简短讨论？','Share up to two recent short exchanges with this character from this book?')+' '+reading.title);
       await guard.permit();
       check();
       const row=await modelClient().libraryStore({source:'sqlite'}).book(reading.id,signal);
@@ -4059,7 +4105,7 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
     return run(args,check,guard.permit);
   }]);
   add('get_couple_overview',async(_args,check,permit)=>{
-    approvePrivateAction(id,voiceAddressText('本次分享情侣空间的互动统计和成就数量？','Share activity totals and achievement counts this time?'));
+    await approvePrivateAction(id,voiceAddressText('本次分享情侣空间的互动统计和成就数量？','Share activity totals and achievement counts this time?'));
     await permit();
     check();
     const thread=messages(id),heat=togetherHeat(thread),date=relationshipDate(state,id);
@@ -4168,7 +4214,7 @@ async function changeCalendarAgreement(id,draft,job,guard){
   if(!remove&&(!calendarSlotValid(updated.date,updated.time)||matchingAgreements(events,updated).length))
     throw Error('invalid_tool_arguments');
   const when=e=>e.date+' '+(e.time||systemText('全天'));
-  approvePrivateAction(id,(remove?voiceAddressText('取消这条日历约定？','Cancel this event?'):
+  await approvePrivateAction(id,(remove?voiceAddressText('取消这条日历约定？','Cancel this event?'):
     voiceAddressText('更改这条日历约定的时间？','Reschedule this event?'))+'\n'+event.title+'\n'+when(event)+(remove?'':' → '+when(updated)));
   verify.permit=async()=>modelClient().modelSettings('/app-tools/permissions/current',{method:'POST',autoConnect:false,
     body:{reference:evidence.reference,tool:'create_calendar_event'},signal:job.controller.signal});
@@ -4398,9 +4444,13 @@ function chatResult(id){
   return {...(current||saved),message,replaced};
 }
 function clearWithdrawnMedia(message){
+  const preview=document.querySelector('dialog.chat-photo-preview[open]');
+  if(preview&&preview.dataset.messageRole===message.role&&preview.dataset.messageId===message.id)preview.close();
   const dialog=document.querySelector('dialog.message-dialog[open][data-message-role]');
   if(dialog?.dataset.messageRole===message.role&&(dialog.dataset.messageId===message.id||
       message.author==='user'&&dialog.querySelector('[data-withdraw-item]')))dialog.close();
+  for(const value of [message.photo,message.recording?.base64,message.generatedVoice?.base64,message.savedVoice?.audio?.base64])
+    legacyStore.media?.discard(value);
   messageImageScenes.delete(message);
   sceneRowIds.delete(message);
   clearMessageAudio(message);
@@ -4428,7 +4478,7 @@ async function syncChatWithdrawals(checkRemote){
   const thread=view.querySelector('#thread');
   if(!thread)return;
   const gap=thread.scrollHeight-thread.scrollTop;
-  thread.innerHTML=chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+  thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
   thread.scrollTop=thread.scrollHeight-gap;
   updateQuotes(draftQuotes(roleId));
 }
@@ -4454,9 +4504,28 @@ function chatJobStatus(id){
     (result.requestId&&result.error&&result.detail?'<button class="soft" data-action="chatUsage">请求详情</button>':'');
 }
 function chatPersona(char){
-  return Object.fromEntries(Object.entries({name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,
-        background:char.bs,relation:char.relation,prompt:char.prompt,foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview,...userPersona()})
-        .filter(([,value])=>typeof value==='string'&&value.length<=16000));
+  return {...characterPersona(char),...userPersona()};
+}
+function characterPersona(char){
+  const budget=18000;
+  const profile={name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,
+        relation:char.relation,prompt:char.prompt,background:char.bs,foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview};
+  const encoder=new TextEncoder();
+  // Preserve short fields. Only the request gets explicitly labelled excerpts of over-budget fields.
+  const fields=Object.fromEntries(Object.entries(profile).filter(([,v])=>typeof v==='string'));
+  const size=value=>encoder.encode(JSON.stringify(value)).length;
+  if(size(fields)<=Math.min(budget,16000))return fields;
+  const bytes=Object.entries(fields).map(([key,value])=>({key,value,cost:size(value)}));
+  for(const {key,value} of bytes.sort((a,b)=>b.cost-a.cost)){
+    if(value.length<=16000&&size(fields)<=budget)continue;
+    if(value.length<=960)continue;
+    delete fields[key];
+    const first=Array.from(value.slice(0,800)).slice(0,320).join('');
+    const last=Array.from(value.slice(-800)).slice(-320).join('');
+    fields[key+'StartExcerpt']=first;
+    fields[key+'EndExcerpt']=last;
+  }
+  return fields;
 }
 
 // The game owns both sides of the transcript. No WeChat message, app action,
@@ -4502,7 +4571,7 @@ async function showChatSequence(replies,temporary,active,signal){
     if(!active())return;
     const thread=view.querySelector('#thread');
     if(!thread)return;
-    thread.innerHTML=chatTimeline(roleId)+'<div class="chat-staged">'+chatStagedBubbles(roleId)+'</div>';
+    thread.innerHTML=cachedPictures(chatTimeline(roleId))+'<div class="chat-staged">'+chatStagedBubbles(roleId)+'</div>';
     thread.scrollTop=thread.scrollHeight;
   };
   try{
@@ -4803,6 +4872,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       delete reply.agentActivity;
       delete reply.charMedia;
       delete reply.generatedVoice;
+      if(reply.savedVoice)reply.savedVoice=null;
       delete reply.voiceCall;
     }
     for(const {index,refs} of chatActions?.quotes||[]){
@@ -5003,6 +5073,8 @@ function openChatBubble(bubble){
   const dialog=document.createElement('dialog');
   const en=systemLocale()==='en';
   dialog.className='chat-photo-preview';
+  dialog.dataset.messageRole=message.role;
+  dialog.dataset.messageId=message.id||'';
   dialog.setAttribute('aria-label',en?'Image preview':'图片预览');
   dialog.innerHTML='<header><button type="button" data-preview-actions aria-label="'+systemText('消息操作')+'">'+uiIcon('photoMore')+
     '</button><button type="button" data-preview-close autofocus aria-label="'+systemText('关闭')+'">'+
@@ -5034,11 +5106,29 @@ function openChatBubble(bubble){
     updateFavorite();
     favorite.disabled=regenerate.disabled=actions.disabled=false;
   };
+  dialog.addEventListener('click',event=>{
+    if(event.target===dialog){dialog.close();return;}
+    if(event.target!==image||!image.naturalWidth||!image.naturalHeight)return;
+    // The image element covers the full grid cell. Only the contained pixels count as the picture.
+    const rect=image.getBoundingClientRect();
+    const scale=Math.min(rect.width/image.naturalWidth,rect.height/image.naturalHeight);
+    if(Math.abs(event.clientX-rect.left-rect.width/2)>image.naturalWidth*scale/2||
+       Math.abs(event.clientY-rect.top-rect.height/2)>image.naturalHeight*scale/2)dialog.close();
+  });
   image.onerror=()=>{
     status.textContent=en?'Unable to load the image.':'图片加载失败。';
     link.removeAttribute('href');
   };
-  image.src=link.href=thumbnail.src;
+  // The thumbnail can be evicted while the preview stays open. Own its URL until close.
+  const original=message.photo;
+  let previewUrl;
+  if(legacyStore.media&&/^(?:snow-phone|nellie)-media:/.test(original)){
+    void legacyStore.media.blob(original).then(blob=>{
+      if(!dialog.open||message.photo!==original||!state.messages.includes(message))return;
+      previewUrl=URL.createObjectURL(blob);
+      image.src=link.href=previewUrl;
+    }).catch(()=>{if(dialog.open&&message.photo===original)image.onerror();});
+  }else image.src=link.href=thumbnail.src;
   link.download='SnowPhone-'+Date.now();
   regenerate.onclick=async()=>{
     if(!state.messages.includes(message)||regenerate.disabled)return;
@@ -5048,8 +5138,8 @@ function openChatBubble(bubble){
     const media=source?.charMedia;
     const description=media?.kind==='image'&&(source===message||media.id===message.id)?media.description:'';
     const custom=!description&&!source?.text;
-    const prompt=custom?window.prompt(en?'Describe a new image. The original will be kept.':'请描述要生成的新图片，原图会保留。')?.trim():'';
-    if(custom&&!prompt)return;
+    const prompt=custom?(await phoneDialogs.prompt(en?'Describe a new image. The original will be kept.':'请描述要生成的新图片，原图会保留。'))?.trim():'';
+    if(custom&&(!prompt||!dialog.open||message.revoked||!state.messages.includes(message)))return;
     favorite.disabled=regenerate.disabled=actions.disabled=true;
     status.textContent=en?'Generating image…':'正在生成图片…';
     try{
@@ -5066,6 +5156,7 @@ function openChatBubble(bubble){
         message.photo=previous;
         throw Error(en?'Could not save image.':'图片未保存。');
       }
+      thumbnail.removeAttribute('srcset');
       thumbnail.src=image.src=link.href=pic(photo);
       link.download='SnowPhone-'+Date.now();
       status.textContent='';
@@ -5078,9 +5169,13 @@ function openChatBubble(bubble){
     dialog.close();
     if(state.messages.includes(message))messageMenu(message);
   };
-  dialog.addEventListener('close',()=>{controller.abort();dialog.remove();},{once:true});
+  dialog.addEventListener('close',()=>{
+    controller.abort();
+    if(previewUrl)URL.revokeObjectURL(previewUrl);
+    dialog.remove();
+  },{once:true});
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function canWithdrawMessage(m){
   return m.role===roleId&&m.author==='user'&&!m.revoked&&!legacyStore.isHistoryOnly?.(m.role,m.id)&&
@@ -5164,7 +5259,7 @@ function messageMenu(m){
       ...(canClearRemembered()?[['clearRemembered','notesFile',systemLocale()==='en'?'Remove memory flag':'取消记忆标记']]:[]),
       ['longTerm','layers',systemLocale()==='en'?'Save to long-term memory':'保存为长期记忆']
     ].filter(([key])=>key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
-      isChar||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
+      isChar||key==='mp3'&&m.recording||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
       const saved=key==='couple'&&messageSavedByUser(m);
       const text=saved?'取消收藏':label;
       return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
@@ -5261,6 +5356,8 @@ function messageMenu(m){
         if(action==='mp3'){
           status.textContent='正在准备语音…';
           const audio=await voiceBlob(m);
+          if(!dialog.open||!state.messages.includes(m)||m.revoked)return;
+          await saveMessageVoice(m,audio);
           const extension={'audio/webm':'webm','audio/mp4':'m4a','audio/ogg':'ogg','audio/wav':'wav','audio/mpeg':'mp3'}[audio.type]||'mp3';
           if(dialog.open){downloadBlob(audio,'语音-'+Date.now()+'.'+extension);status.textContent='已交给浏览器下载。';}
         }else{
@@ -5281,7 +5378,7 @@ function messageMenu(m){
     }
     let deletedPhotoIndex=-1;
     if(action==='delete'){
-      if(!confirm('删除这条消息？'))return;
+      if(!await phoneDialogs.confirm(voiceAddressText('删除这条消息？','Delete this message?'))||!dialog.open||m.revoked||!state.messages.includes(m))return;
       const index=state.messages.indexOf(m);
       if(m.photo)deletedPhotoIndex=index;
       if(index>=0)state.messages.splice(index,1);
@@ -5290,6 +5387,7 @@ function messageMenu(m){
     if(action==='commit'){
       const text=dialog.querySelector('textarea').value.trim();
       if(!text&&m.kind!=='transfer'&&(isChar||!m.musicShare)){status.textContent='请输入消息文字。';return;}
+      if(m.savedVoice?.audio)m.savedVoice=null;
       if(!isChar&&m.musicShare){
         m.musicShare.note=text;
         m.text=musicShareText(m.musicShare);
@@ -5339,7 +5437,7 @@ function messageMenu(m){
     dialog.close();render();
   });
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function activeVoice(settings,kind){
   const profile=settings.configs.find(item=>item.id===settings.active[kind]);
@@ -5358,12 +5456,18 @@ async function voiceBlob(message){
        message.text!==text||(id||message.author)&&!state.messages.includes(message))throw Error('request_cancelled');
   };
   verify();
-  if(message.kind==='voiceMessage'||message.generatedVoice){
-    const {mime,base64}=(message.kind==='voiceMessage'?message.recording:message.generatedVoice)||{};
+  const saved=state.couples?.[role]?.keepsakes?.[id];
+  const favorite=saved&&['user','both'].includes(saved.by)&&saved.text===text&&saved.sourceAttempt===attemptId?saved.audio:null;
+  if(message.kind==='voiceMessage'||message.generatedVoice||message.savedVoice?.audio||favorite){
+    const {mime,base64}=(message.kind==='voiceMessage'?message.recording:message.generatedVoice||message.savedVoice?.audio||favorite)||{};
     if(!['audio/webm','audio/mp4','audio/ogg','audio/wav','audio/mpeg'].includes(mime)||typeof base64!=='string'){
       throw Error('这条消息的录音无法读取。');
     }
-    if(legacyStore.audio&&/^(?:snow-phone|nellie)-media:/.test(base64))return legacyStore.audio(base64);
+    if(legacyStore.audio&&/^(?:snow-phone|nellie)-media:/.test(base64)){
+      const file=await legacyStore.audio(base64);
+      verify();
+      return file;
+    }
     return new Blob([Uint8Array.from(atob(base64),char=>char.charCodeAt(0))],{type:mime});
   }
   if(!message.text)throw Error('这条消息没有可朗读的文字。');
@@ -5394,6 +5498,7 @@ function stopSpeech(){
   if(button.hasAttribute('aria-pressed')){
     button.setAttribute('aria-pressed','false');
     button.setAttribute('aria-label','播放录音');
+    if(button.hasAttribute('data-saved-voice'))button.textContent=voiceAddressText('播放录音','Play audio');
   }else{
     button.textContent='▶';button.setAttribute('aria-label','播放语音');
   }
@@ -5413,7 +5518,10 @@ function showSavedVoiceFallback(button,message){
     save.disabled=true;
     try{
       const file=await voiceBlob(message);
-      if(save.isConnected&&message.generatedVoice&&!message.revoked)downloadBlob(file,'voice.mp3');
+      if(save.isConnected&&message.generatedVoice&&!message.revoked){
+        await saveMessageVoice(message,file);
+        downloadBlob(file,'voice.mp3');
+      }
     }catch{
       status.textContent=voiceAddressText('暂时读不到这条语音，请刷新后再试。','The audio is unavailable. Reload and try again.');
     }finally{save.disabled=false;}
@@ -5430,11 +5538,11 @@ async function playMessageVoice(button,message,automatic=false){
     if(time)time.textContent='生成中';
     button.closest('[data-character-voice]')?.querySelector('[data-voice-fallback]')?.remove();
     const saved=legacyStore.savedVoiceUrl?.(message);
-    const blob=saved?undefined:await voiceBlob(message);
+    const blob=saved&&!legacyStore.media?undefined:await voiceBlob(message);
     if(!button.isConnected||automatic&&(state.settings.toggle1!==true||document.visibilityState!=='visible'||currentSpeech))return;
     stopSpeech();
-    const url=saved?undefined:URL.createObjectURL(blob);
-    const audio=new Audio(saved||url);
+    const url=blob?URL.createObjectURL(blob):undefined;
+    const audio=new Audio(url||saved);
     currentSpeech={audio,url,button,message};
     const update=()=>{const seconds=Math.floor(audio.currentTime);time.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');};
     if(time)audio.addEventListener('timeupdate',update);
@@ -5442,23 +5550,27 @@ async function playMessageVoice(button,message,automatic=false){
     if(button.hasAttribute('aria-pressed'))button.setAttribute('aria-pressed','true');
     else button.textContent='■';
     button.setAttribute('aria-label','停止语音');
+    if(button.hasAttribute('data-saved-voice'))button.textContent=voiceAddressText('停止语音','Stop audio');
     try{await audio.play();}
     catch(error){
       if(currentSpeech?.audio!==audio)return;
       if(!button.isConnected){stopSpeech();return;}
       if(!saved||error.name!=='NotSupportedError')throw error;
-      // A native media stack can omit session cookies. Reuse the original bytes without another model call.
-      const file=await voiceBlob(message);
-      if(currentSpeech?.audio!==audio)return;
-      if(!button.isConnected||message.revoked||automatic&&document.visibilityState!=='visible'){stopSpeech();return;}
-      currentSpeech.url=URL.createObjectURL(file);
-      audio.src=currentSpeech.url;
+      // Some native players need an authenticated URL, others require the original bytes.
+      if(url)audio.src=saved;
+      else{
+        const file=await voiceBlob(message);
+        if(currentSpeech?.audio!==audio)return;
+        if(!button.isConnected||message.revoked||automatic&&document.visibilityState!=='visible'){stopSpeech();return;}
+        currentSpeech.url=URL.createObjectURL(file);
+        audio.src=currentSpeech.url;
+      }
       await audio.play();
     }
   }catch(error){
     if(currentSpeech?.button===button)stopSpeech();
     if(time)time.textContent='未播放';
-    if(!automatic&&button.isConnected&&!(error.name==='NotSupportedError'&&showSavedVoiceFallback(button,message)))alert(error.message);
+    if(!automatic&&button.isConnected&&!(error.name==='NotSupportedError'&&showSavedVoiceFallback(button,message)))phoneDialogs.alert(error.message);
   }
   finally{button.disabled=false;}
 }
@@ -5745,7 +5857,7 @@ async function requestMomentReply(post,comment,parent){
   showStatus('角色正在回复…');
   try{
     const text=await requestGlobalText('moment-reply',{current:{text:comment.text},history:[],
-      persona:textPersona({name:name(char),personality:char.personality,prompt:char.prompt}),
+      persona:characterPersona(char),
       app:textPersona({post:post.text,location:post.location,parentComment:parent?.text,...textResponseLanguage()})},AbortSignal.timeout(35000),undefined,{role:char.id});
     if(!state.posts.includes(post)||!post.comments.includes(comment)||!canViewMoment(post,char.id))return;
     const reply={id:uuid(),author:char.id,text:text.trim().slice(0,500),replyTo:comment.id,createdAt:Date.now()};
@@ -5768,7 +5880,7 @@ async function refreshMoments(button){
   try{
     const previous=state.posts.filter(item=>item.author===char.id).slice(-5).map(item=>item.text);
     const raw=await requestGlobalText('moment-update-with-image',{current:{text:'Write a new post for Moments.'},history:recentCharText(char.id,8),
-      persona:textPersona({name:name(char),personality:char.personality,prompt:char.prompt}),
+      persona:characterPersona(char),
       app:{previousPosts:JSON.stringify(previous).slice(0,8000),...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
     if(!state.roles.includes(char))return;
     let text=raw,description='';
@@ -6058,10 +6170,10 @@ function ownerBudgetPage(){
     '<p>'+t('关闭所有页面后，所选任务可持续调用当前模型并产生费用。不设金额、每日次数或到期限制，可随时撤销。','After all pages close, selected tasks may incur ongoing charges with no spending cap, daily call limit or expiry. Revoke at any time.')+'</p>'+
     choose+'<p role="alert"></p><button class="primary" type="submit" '+(!b.model||!b.roles.length?'disabled':'')+'>'+t('保存并授权','Save and authorize')+'</button></form>';
 }
-document.addEventListener('click',e=>{
+document.addEventListener('click',async e=>{
   if(page!=='ownerBudget'||!e.isTrusted)return;
   if(e.target.closest('[data-budget-choose]'))return openBudgetPicker(e.target.closest('form'));
-  if(e.target.closest('[data-budget-recover]')&&confirm(budgetText('仅在确认失联的页面都已关闭后继续。当前页面关闭后，已授权任务可产生费用。','Confirm that all disconnected pages have closed. Authorized calls may incur charges after this page closes.')))void budgetRequest({recover:true,recovery:budgetState.recovery});
+  if(e.target.closest('[data-budget-recover]')&&await phoneDialogs.confirm(budgetText('仅在确认失联的页面都已关闭后继续。当前页面关闭后，已授权任务可产生费用。','Confirm that all disconnected pages have closed. Authorized calls may incur charges after this page closes.')))void budgetRequest({recover:true,recovery:budgetState.recovery});
   if(e.target.closest('[data-budget-stop]'))void budgetRequest({disable:true});
   if(e.target.closest('[data-budget-refresh]'))void budgetRequest();
 });
@@ -6093,7 +6205,7 @@ function openBudgetPicker(form){
     form.querySelector('[role=alert]').textContent='';
     dialog.close();
   };
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function submitBudget(form){
   if(form.querySelector('[data-budget-picker]').open)return;
@@ -6158,7 +6270,7 @@ const settingsHub=(()=>{
     dialog.style.setProperty('--font-size',systemFontSize()+'px');
     dialog.setAttribute('aria-label',title);
     dialog.setAttribute('data-keep-language','');
-    dialog.innerHTML=html;
+    dialog.innerHTML=cachedPictures(html);
     document.body.append(dialog);
     const fit=()=>{
       if(className!=='sp-drawer')return;
@@ -6178,7 +6290,7 @@ const settingsHub=(()=>{
       if(event.target.closest('[data-hub-close]')||event.target===dialog&&
         (event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom))dialog.close();
     });
-    dialog.showModal();
+    phoneDialogs.show(dialog);
     return dialog;
   }
   const close=()=>ctrl('data-hub-close',tr('关闭','Close'),'close');
@@ -7025,9 +7137,10 @@ function appearance(kind){
 function personalPreference(kind){
   if(kind==='language'){
     const current=state.settings.language||'跟随 User';
-    return headingAction('语言偏好',infoBubble(systemLocale()==='en'?'Reply language is sent as a preference to the text model.':'角色回复语言会作为偏好传给文字模型。'))+'<div class="grouped-card" style="padding:16px"><label class="line">系统语言<select data-setting="systemLanguage">'+
+    const rule=systemLocale()==='en'?'Characters reply in English. Ask for another language for a specific reply or passage.':'角色默认使用英语。你可以要求角色在某次回复或某段内容中临时改用其他语言。';
+    return headingAction('语言偏好',infoBubble(rule))+'<div class="grouped-card" style="padding:16px"><label class="line">系统语言<select data-setting="systemLanguage">'+
       systemLanguages.map(([id,label])=>'<option value="'+id+'" '+(id===systemLocale()?'selected':'')+'>'+label+'</option>').join('')+
-      '</select></label><label class="line">角色回复语言<select data-setting="language">'+['跟随 User','简体中文','繁體中文','English','日本語','한국어'].map(language=>'<option value="'+language+'" '+(language===current?'selected':'')+'>'+language+'</option>').join('')+'</select></label></div>';
+      '</select></label><div class="line">角色回复语言<span>English</span></div><label class="line">'+(systemLocale()==='en'?'Forum stranger language':'论坛路人语言')+'<select data-setting="language">'+['跟随 User','简体中文','繁體中文','English','日本語','한국어'].map(language=>'<option value="'+language+'" '+(language===current?'selected':'')+'>'+language+'</option>').join('')+'</select></label></div>';
   }
   const currentBg=state.settings.background||'默认白色';
   return heading('聊天背景')+
@@ -7528,7 +7641,7 @@ async function manageSense(button){
   const action={sensePair:'pairing',senseUnpair:'unpair',senseStatus:'status'}[button.dataset.action];
   const tr=voiceAddressText,feedback=panel.querySelector('[data-sense-feedback]');
   if(button.dataset.action==='senseClearLegacy'){
-    if(!confirm(tr('清除本浏览器旧天气功能保存的定位和城市？','Clear the previous weather location and city for this browser?')))return;
+    if(!await phoneDialogs.confirm(tr('清除本浏览器旧天气功能保存的定位和城市？','Clear the previous weather location and city for this browser?')))return;
     try{
       await locationRequest('',{method:'DELETE'});
       delete state.settings.weatherLocation;
@@ -7537,7 +7650,7 @@ async function manageSense(button){
     return;
   }
   if(!action)return;
-  if(action==='unpair'&&!confirm(tr('解除配对并清除临时感知记录？既有聊天和长期记忆会保留。','Disconnect and clear temporary observations? Existing chats and memories will remain.')))return;
+  if(action==='unpair'&&!await phoneDialogs.confirm(tr('解除配对并清除临时感知记录？既有聊天和长期记忆会保留。','Disconnect and clear temporary observations? Existing chats and memories will remain.')))return;
   panel.dataset.busy='true';
   feedback.textContent=tr('正在连接…','Connecting…');
   try{
@@ -7690,7 +7803,7 @@ async function coreModelAction(button){
   button.disabled=true;
   try{
     if(action==='activate'||action==='delete'){
-      if(action==='delete'&&!confirm('删除此模型配置？'))return;
+      if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此模型配置？','Delete this model configuration?')))return;
       coreModelState=await coreModelRequest('/settings/'+id+(action==='activate'?'/activate':''),
         {method:action==='activate'?'POST':'DELETE',body:{revision}});
       coreModelEditor=null;coreModelError='';if(page==='textModel')render();return;
@@ -7926,7 +8039,7 @@ async function voiceModelAction(button){
   button.disabled=true;
   try{
     if(action==='delete'||action==='activate'){
-      if(action==='delete'&&!confirm('删除此语音配置？'))return;
+      if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此语音配置？','Delete this voice configuration?')))return;
       voiceModelState=await voiceAPI('/settings/'+id+(action==='activate'?'/activate':''),{
         method:action==='activate'?'POST':'DELETE',body:{revision:voiceModelState.revision}});
       render();return;
@@ -8032,7 +8145,7 @@ async function imageModelAction(button){
   button.disabled=true;
   try{
     if(action==='activate'||action==='delete'){
-      if(action==='delete'&&!confirm('删除此模型配置？'))return;
+      if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此模型配置？','Delete this model configuration?')))return;
       imageModelState=await imageAPI('/settings/'+id+(action==='activate'?'/activate':''),{
         method:action==='activate'?'POST':'DELETE',body:{revision:imageModelState.revision}});
       imageError='';if(page==='imageModel')render();
@@ -8322,7 +8435,7 @@ function refreshGarden(now){
   if(panel.dataset.stamp===stamp||view.querySelector('dialog[open]'))return;
   const body=panel.parentElement;
   const scroll=body.scrollTop,thoughtOpen=panel.querySelector('.garden-thought')?.open;
-  body.innerHTML=gardenScreen(space,char,now);
+  body.innerHTML=cachedPictures(gardenScreen(space,char,now));
   const thought=body.querySelector('.garden-thought');
   if(thought&&thoughtOpen)thought.open=true;
   localizeUI(body);
@@ -8400,7 +8513,7 @@ function updateGardenNote(note,message){
 async function gardenModelText(char,context){
   const text=await requestGlobalText('garden-note',{
     current:{text:'Write a note about the supplied garden record.'},history:[],
-    persona:textPersona({name:name(char),personality:char.personality,background:char.bs,relation:char.relation}),
+    persona:characterPersona(char),
     app:{gardenRecord:JSON.stringify(context),...textResponseLanguage()}
   },AbortSignal.timeout(30000),undefined,{role:char.id});
   if(typeof text!=='string'||!text.trim())throw Error(gardenText('文字模型没有返回正文。','The text model returned no text.'));
@@ -8450,7 +8563,7 @@ async function generateGardenEntry(char,id,entry){
     save();
     const target=output();
     if(target&&state.couples?.[char.id]?.garden?.journal?.[id]===entry){
-      target.innerHTML=gardenJournalOutput(id,entry,char);
+      target.innerHTML=cachedPictures(gardenJournalOutput(id,entry,char));
       target.querySelector('[role=status]').textContent=errors.join(' ');
     }
     if(entry.harvest!==harvest&&typeof entry.charNote!=='string'){
@@ -8520,11 +8633,12 @@ function showCouplePanel(preserveScroll=0){
   if(!dialog||dialog.open)return;
   const panel=openCouplePanel;
   dialog.addEventListener('close',()=>{
+    if(currentSpeech&&dialog.contains(currentSpeech.button))stopSpeech();
     if(!dialog.isConnected)return;
     openCouplePanel='';
     view.querySelector('[data-couple-panel="'+panel+'"]')?.focus({preventScroll:true});
   },{once:true});
-  dialog.showModal();
+  phoneDialogs.show(dialog);
   dialog.scrollTop=preserveScroll;
   const carousel=dialog.querySelector('.saved-carousel');
   if(carousel)setupSavedCarousel(carousel);
@@ -8560,7 +8674,7 @@ function openTogetherPicker(){
   dialog.addEventListener('close',()=>{clearTimeout(timer);dialog.remove();},{once:true});
   document.body.append(dialog);
   localizeUI(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function togetherStatOrder(space){
   return [...new Set([...(space.statOrder||[]).filter(key=>togetherStats.includes(key)),...togetherStats])];
@@ -8656,7 +8770,7 @@ async function refreshDailyInvitation(now=Date.now()){
       if(!await save()){delete invitation.generationAttempted;throw Error('邀请状态未保存。');}
       const choices=invitation.options.map(option=>systemEnglish.get(option)||option);
       const text=await requestGlobalText('together-invite-generate',{current:{text:'Write today’s daily invitation.'},
-        history:recentCharText(char.id,24),persona:textPersona({name:name(char),personality:char.personality,prompt:char.prompt}),
+        history:recentCharText(char.id,24),persona:characterPersona(char),
         app:{invitationKind:invitation.kind,choices:JSON.stringify(choices),correctChoice:choices[invitation.correctIndex],
           ...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
       if(space.invitation!==invitation)return;
@@ -8717,7 +8831,7 @@ async function finishTogetherInvitation(char,invitation,{text='',photo,guess}){
     if(status)status.textContent='Char 正在回复…';
     try{
       reply=await requestGlobalText('together-invite',{current:{text:sentText||(photo?'The user shared a photo.':'Reply to the invitation answer.')},
-        history:[],persona:textPersona({name:name(char),personality:char.personality,prompt:char.prompt}),
+        history:[],persona:characterPersona(char),
         app:textPersona({invitationKind:invitation.kind,question:invitation.question,correctChoice:invitation.kind==='guess'?(systemEnglish.get(choice)||choice):undefined,
           ...textResponseLanguage()})},AbortSignal.timeout(35000),undefined,{role:char.id});
     }catch(error){if(status)status.textContent=textRequestFailure(error);return;}
@@ -8756,7 +8870,9 @@ function savedTogetherCollections(space){
       '<span class="saved-person-preview" data-keep-language>'+savedPreview(entries[0])+'</span></button>';
     const cards=entries.map((item,index)=>{
       const slide=' data-saved-slide'+(index?' hidden':'');
-      if(owner==='user')return '<article class="saved-entry"'+slide+'><div class="saved-face" data-keep-language>'+savedPreview(item)+'</div>'+
+      if(owner==='user')return '<article class="saved-entry"'+slide+'><div class="saved-face" data-keep-language>'+savedPreview(item)+
+        (item.audio?.base64?'<button type="button" class="soft" aria-pressed="false" data-saved-voice="'+esc(item.id)+'">'+
+          voiceAddressText('播放录音','Play audio')+'</button>':'')+'</div>'+
         '<details><summary>我的评价</summary><form data-keepsake-note="'+esc(item.id)+'">'+field('我的评价','note',item.userNote,'textarea')+
         '<button class="soft">保存评价</button></form></details></article>';
       return '<button type="button" class="saved-entry saved-flip"'+slide+' data-keepsake-flip="'+esc(item.id)+'" aria-pressed="false">'+
@@ -8776,6 +8892,12 @@ function savedTogetherCollections(space){
 }
 function setupSavedCarousel(carousel){
   if(carousel.dataset.bound)return;
+  for(const button of carousel.querySelectorAll('[data-saved-voice]')){
+    const item=coupleData().keepsakes[button.dataset.savedVoice];
+    if(!item?.audio)continue;
+    const clip={kind:'voiceMessage',recording:item.audio};
+    button.addEventListener('click',()=>playMessageVoice(button,clip));
+  }
   const slides=[...carousel.querySelectorAll('[data-saved-slide]')];
   if(slides.length<2)return;
   carousel.dataset.bound='true';
@@ -8786,6 +8908,7 @@ function setupSavedCarousel(carousel){
     const destination=Math.max(0,Math.min(index+direction,slides.length-1));
     if(destination===index)return;
     const focused=slides[index].contains(document.activeElement);
+    if(currentSpeech&&slides[index].contains(currentSpeech.button))stopSpeech();
     slides[index].hidden=true;
     index=destination;
     const slide=slides[index];
@@ -8874,25 +8997,64 @@ function coupleScreen(){
     '<div class="together-avatars">'+avatar(char)+avatar(user)+'</div></section>':'')+'<div class="together-body">'+content+'</div>'+
     '<nav class="together-nav" aria-label="情侣空间导航">'+togetherTabs.map(([id,label,icon])=>'<button type="button" data-together-tab="'+id+'"'+(togetherTab===id?' aria-current="page"':'')+'>'+uiIcon(icon)+'<span>'+label+'</span></button>').join('')+'</nav>';
 }
+async function voiceSnapshot(blob){
+  const {mime,audio}=await voiceUpload(blob,new AbortController().signal);
+  return {mime,base64:audio};
+}
+async function saveMessageVoice(message,blob){
+  if(!message.savedVoice){
+    const {text,attemptId}=message;
+    const audio=message.recording||message.generatedVoice?null:await voiceSnapshot(blob);
+    if(message.revoked||!state.messages.includes(message)||message.text!==text||message.attemptId!==attemptId)throw Error('request_cancelled');
+    message.savedVoice=audio?{audio}:true;
+    if(!await save()){
+      delete message.savedVoice;
+      throw Error(voiceAddressText('未能保存语音。','Could not save the audio.'));
+    }
+  }
+  await legacyStore.rememberMedia?.(message,null,blob);
+}
 async function toggleCoupleMessage(message){
   const id=message.id||(message.id=uuid());
   const records=coupleData(message.role).keepsakes;
   const record=records[id];
   const previous=record&&{...record};
   const saved=!messageSavedByUser(message);
+  let picture,voice;
   if(saved){
-    let photo=message.photo;
+    const {role,text,attemptId,recording,generatedVoice,savedVoice,photo:sourcePhoto}=message;
+    const clip=recording||generatedVoice||savedVoice?.audio;
+    const bytes=clip?.base64,mime=clip?.mime,cached=messageAudio.get(message);
+    const current=()=>state.messages.includes(message)&&!message.revoked&&message.id===id&&message.role===role&&
+      message.text===text&&message.attemptId===attemptId&&message.photo===sourcePhoto&&
+      message.recording===recording&&message.generatedVoice===generatedVoice&&message.savedVoice===savedVoice&&
+      (recording||generatedVoice||savedVoice?.audio)===clip&&clip?.base64===bytes&&clip?.mime===mime&&
+      cached===messageAudio.get(message)&&records[id]===record&&coupleData(role).keepsakes===records;
+    if(!current())return;
+    let photo=sourcePhoto;
     if(/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(photo)){
       // The gallery needs its own media reference when the chat picture changes.
       try{
-        const response=await modelClient().libraryStore({source:'sqlite'}).media(photo.split(':')[1]);
-        photo=await imageDataUrl(await response.blob());
-        if(!pic(photo)||!state.messages.includes(message))return;
+        picture=await legacyStore.media.blob(photo);
+        photo=await imageDataUrl(picture);
+        if(!pic(photo)||!current())return;
       }catch{return;}
     }
+    let snapshot;
+    try{
+      if(clip)voice=await voiceBlob(message);
+      else if(cached)voice=await cached.audio;
+      if(!current())return;
+      if(voice)snapshot=await voiceSnapshot(voice);
+      if(!current())return;
+    }catch{return;}
     if(record){record.by='both';record.savedByUserAt=Date.now();}
     else records[id]={id,text:message.text||'',by:'user',savedByUserAt:Date.now()};
     if(photo)records[id].photo=photo;
+    if(snapshot){
+      records[id].audio=snapshot;
+      if(message.attemptId)records[id].sourceAttempt=message.attemptId;
+    }
   }else if(record.by==='both'){
     record.by='char';
     delete record.savedByUserAt;
@@ -8901,6 +9063,13 @@ async function toggleCoupleMessage(message){
     if(previous)records[id]=previous;
     else delete records[id];
     return;
+  }
+  if(saved&&legacyStore.rememberMedia){
+    if(!picture&&pic(message.photo)&&message.photo.startsWith('data:')){
+      const [data,body]=message.photo.split(',');
+      picture=new Blob([Uint8Array.from(atob(body),c=>c.charCodeAt(0))],{type:data.slice(5,data.indexOf(';'))});
+    }
+    await legacyStore.rememberMedia(message,picture,voice,true);
   }
   return saved;
 }
@@ -8991,22 +9160,22 @@ function makeDeliveryReview(order,char){
     /直率|毒舌|嘴硬|傲娇|冷淡|冷静|寡言|话少|惜字如金/.test(personality)?'direct':'gentle';
   const tone={
     playful:{
-      dislike:[dish+'今天从我的回购名单里退场啦。', '报告，'+dish+'和我的舌头没谈拢。'],
-      like:[dish+'命中我的口味，下回还想点！', '好久没遇到这么对胃口的'+dish+'了，记一笔！'],
-      neutral:['先尝了'+dish+'。下回换我来挑一道？',dish+'开吃！这单我先从它下筷。']
+      dislike:[dish+' is officially off my list.', 'Verdict? '+dish+' and I didn’t hit it off.'],
+      like:['I could eat '+dish+' all over again!', 'Adding '+dish+' to my favorites right now!'],
+      neutral:['I tried '+dish+' first. My turn to pick next time?', 'First bite goes to '+dish+'!']
     },
     direct:{
-      dislike:[dish+'不合我口味。下次换一道吧。',dish+'这次试过了，不考虑回点。'],
-      like:[dish+'很合我口味。下回还点这个。',dish+'选得好，我会回点。'],
-      neutral:[dish+'吃到了。今天就先吃这个。','先吃了'+dish+'，还行。']
+      dislike:[dish+' isn’t for me. Let’s try something else.', 'I tried '+dish+'. Once was enough.'],
+      like:[dish+' was good. I’d order it again.', 'Good pick. I liked '+dish+'.'],
+      neutral:['I’ve tried '+dish+'.', 'I started with '+dish+'. It was fine.']
     },
     gentle:{
-      dislike:['我尝了'+dish+'，这道有点不合我的口味。下次我们换一道吧。',dish+'我吃了一点，还是想换个口味，下次一起挑吧。'],
-      like:[dish+'很合我的口味，想把这家记下来。','刚吃了'+dish+'，这道正合我意。下次一起尝吧。'],
-      neutral:['刚尝了'+dish+'，今天这顿吃得挺踏实。','我先尝了'+dish+'。下次有空，我们一起挑菜单吧。']
+      dislike:['I tried '+dish+', but it wasn’t quite my thing.', 'I had a little '+dish+'. Maybe we can pick something else together next time.'],
+      like:['I loved '+dish+'. I’ll remember this place.', 'I really liked '+dish+'. Let’s try it together sometime.'],
+      neutral:['I just had some '+dish+'. That was a comforting meal.', 'I started with '+dish+'. Let’s pick something together next time.']
     }
   };
-  const contrast=disliked&&liked?'不过'+liked.name+'很合我口味。':'';
+  const contrast=disliked&&liked?' I did like '+liked.name+', though.':'';
   const options=tone[style][disliked?'dislike':liked?'like':'neutral'].map(text=>text+contrast);
   const previous=deliveryOrders().find(entry=>entry.id!==order.id&&entry.roleId===order.roleId&&entry.review)?.review;
   const review=options[seed%options.length];
@@ -9041,7 +9210,7 @@ function completeDeliveries(now=Date.now()){
 }
 function appendChatNotice(thread,message){
   const pendingLabel=thread.querySelector('[data-chat-pending]');
-  (pendingLabel||thread).insertAdjacentHTML(pendingLabel?'beforebegin':'beforeend',renderBubble(message));
+  (pendingLabel||thread).insertAdjacentHTML(pendingLabel?'beforebegin':'beforeend',cachedPictures(renderBubble(message)));
 }
 function deliveryChatCard(order,arrived=false){
   const id=esc(order.id);
@@ -9062,7 +9231,7 @@ function decideDeliveryOrder(id,status){
   if(!order||order.status!=='pending'||order.roleId!==roleId||page!=='chat'||!['paid','declined'].includes(status))return;
   if(status==='paid')startDelivery(order);
   else order.status=status;
-  deliveryReply(order,status==='paid'?'好呀，这单我来付。':'这次我没法帮你代付，你可以自己付款再下一单。');
+  deliveryReply(order,status==='paid'?'Sure, I’ll cover this one.':'I can’t cover this one. Could you place a new order and pay for it yourself?');
   save();
   render();
 }
@@ -9253,7 +9422,7 @@ async function placeWalletDelivery(){
   }
   (state.deliveryOrders??={})[order.id]=order;
   state.messages.push({role:recipient.id,deliveryOrderId:order.id,text:'外卖订单 · '+order.shop,author:order.payment==='character'?'char':'user',createdAt:order.createdAt});
-  if(order.status==='delivering')deliveryReply(order,'外卖订单收到啦，谢谢你给我点了'+order.items[0].name+'！');
+  if(order.status==='delivering')deliveryReply(order,'I saw your order. Thanks for getting me '+order.items[0].name+'!');
   if(!await save()){state=previous;return;}
   delivery.orderId=order.id;
   delete delivery.carts[delivery.shop];
@@ -9584,7 +9753,7 @@ function updatePeekVisit(now=performance.now(),visible=!document.hidden){
   const char=state.roles.find(role=>role.id===peekSession.role);
   if(!char)return;
   peekSession.reported=true;
-  const text=systemLocale()==='en'?'Were you looking through my phone just now?':'刚才是你在翻我的手机吗？';
+  const text='Were you looking through my phone just now?';
   state.messages.push({id:uuid(),role:char.id,author:'char',kind:'peekDetected',text,createdAt:Date.now()});
   save();
   const status=view.querySelector('[data-peek-status]');
@@ -9612,7 +9781,7 @@ function openPeekPicker(){
     dialog.close();
     render();
   });
-  document.body.append(dialog);localizeUI(dialog);dialog.showModal();
+  document.body.append(dialog);localizeUI(dialog);phoneDialogs.show(dialog);
 }
 document.addEventListener('visibilitychange',()=>updatePeekVisit());
 function moveReel(direction){
@@ -10036,7 +10205,7 @@ async function prepareListeningChoice(char,job,action,guard){
   }
   if(action.kind==='share')job.sharedSong=musicCardSong(track);
   if(action.kind==='like'){
-    if(guard&&!confirm(voiceAddressText('在你关联的网易云账号中将这首歌标为喜欢？','Like this song on your linked NetEase account?')+
+    if(guard&&!await phoneDialogs.confirm(voiceAddressText('在你关联的网易云账号中将这首歌标为喜欢？','Like this song on your linked NetEase account?')+
       '\n'+track.title+' · '+track.artist))return false;
     if(guard)await guard.permit();
     const recheck=async kind=>{
@@ -10590,7 +10759,7 @@ const musicApp=(()=>{
         button('data-music-put="'+id+'"',musicIcon(k)+label,'music-option')).join('')+
       button('data-share-song',musicIcon('send')+voiceAddressText('分享歌曲','Share song'),'music-option')+'</div>';
     sheet.addEventListener('close',()=>sheet.remove());
-    document.body.append(sheet);localizeUI(sheet);sheet.showModal();
+    document.body.append(sheet);localizeUI(sheet);phoneDialogs.show(sheet);
     const close=bindSheet(sheet);
     sheet.addEventListener('click',e=>{
       if(e.target.closest('[data-share-song]')){
@@ -11197,7 +11366,7 @@ function openMusicShare(track,comment,parent){
   draw();
   if(original&&contact(recipient))showUnconfirmed();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  document.body.append(dialog);dialog.showModal();
+  document.body.append(dialog);phoneDialogs.show(dialog);
   musicApp.bindSheet(dialog);
   dialog.addEventListener('input',e=>{if(e.target.matches('textarea'))note=e.target.value;});
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();},true);
@@ -11289,7 +11458,7 @@ function openMusicPanel(kind){
       close();musicAction({dataset:{music:'track',track:button.dataset.libraryTrack}});
     }
   });
-  document.body.append(dialog);localizeUI(dialog);dialog.showModal();
+  document.body.append(dialog);localizeUI(dialog);phoneDialogs.show(dialog);
   const close=musicApp.bindSheet(dialog);
   if(kind==='comments'&&(track?.id||track?.originalId)){
     const target=dialog.querySelector('[data-song-comments]');
@@ -12202,10 +12371,10 @@ function registerShopNoteTools(actions,id,turnId){
   });
   const signed=()=>privateNotes(state,id).filter(n=>n.authorRole===id&&['chat','idle'].includes(n.source));
   const editable=n=>!n.signedAppends?.length&&!!n.updatedAt&&(n.updatedAt===n.createdAt||n.updatedAt===n.authorEditedAt);
-  register('search_signed_notes','notes.read',args=>{
+  register('search_signed_notes','notes.read',async args=>{
     const result=list('signed',args,signed().map(n=>({keys:[n.title,n.body],record:n,current:()=>signed().includes(n),
       row:{title:text(n.title,50),excerpt:text(n.body,90),editable:editable(n)}})));
-    if(result.rows.length)approvePrivateAction(id,t('本次向模型分享这些署名备忘录摘录？','Share these signed note excerpts with the model this time?')+
+    if(result.rows.length)await approvePrivateAction(id,t('本次向模型分享这些署名备忘录摘录？','Share these signed note excerpts with the model this time?')+
       '\n'+result.rows.map(row=>row.title+'\n'+row.excerpt).join('\n\n'));
     return result;
   });
@@ -12217,12 +12386,12 @@ function registerShopNoteTools(actions,id,turnId){
         if(!editable(note))throw Error('tool_permission_denied');
         const title=args.title??note.title,body=args.text.trim();
         if(!body||body.length>400||title?.length>120)throw Error('invalid_tool_arguments');
-        approvePrivateAction(id,t('确认修改角色署名的备忘录？','Approve this revision to the signed note?')+
+        await approvePrivateAction(id,t('确认修改角色署名的备忘录？','Approve this revision to the signed note?')+
           '\n'+note.title+'\n'+note.body+'\n\n→ '+title+'\n'+body);
         const now=Date.now();
         patch={title,body,updatedAt:now,authorEditedAt:now};
       }else{
-        approvePrivateAction(id,(args.starred?t('收藏这条备忘录？','Star this note?'):t('取消收藏这条备忘录？','Unstar this note?'))+'\n'+note.title);
+        await approvePrivateAction(id,(args.starred?t('收藏这条备忘录？','Star this note?'):t('取消收藏这条备忘录？','Unstar this note?'))+'\n'+note.title);
         patch={starred:args.starred};
       }
       await commitAppToolFields({notes:notesEntries().map(row=>row===note?{...row,...patch}:row)},guard);
@@ -12370,7 +12539,7 @@ function openNoteEditor(id,preview=false){
     viewport.addEventListener('resize',fit);
     viewport.addEventListener('scroll',fit);
   }
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 const toysText=(zh,en)=>systemLocale()==='en'?en:zh;
 function canOfferToys(char,message){
@@ -12520,7 +12689,7 @@ function showToysCharacters(){
     }
   },{once:true});
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function toysScreen(){
   const t=toysText, char=state.roles.find(r=>r.id===toys.charId);
@@ -12568,7 +12737,7 @@ async function sendToysMessage(form){
     const answer=await requestGlobalText('toys-chat',{
       current:{text:content},history:session.history.slice(-30,-1)
         .filter(item=>item.content.length<=16000).map(item=>({role:item.role,text:item.content})),
-      persona:textPersona({name:name(char),personality:char.personality,background:char.bs,relation:char.relation}),
+      persona:characterPersona(char),
       app:session.rules.length<=16000?{interactionPreferences:session.rules}:undefined,
       ...(worldbook&&worldbook.length<=16000&&{worldbook})
     },controller.signal,undefined,{role:char.id});
@@ -12987,7 +13156,7 @@ function showForumComposeSheet(kind){
       '<p>'+t('还没有可用角色','No characters available')+'</p>')+'</div>':
     '<div class="forum-sticker-list">'+((state.settings.stickers||[]).map((src,index)=>pic(src)?'<button type="button" data-choice="'+index+'" aria-label="'+t('选择表情','Choose sticker')+'"><img src="'+pic(src)+'" alt=""></button>':'').join('')||
       '<small>'+t('可在设置里导入表情包。','Import stickers in Settings.')+'</small>')+'</div>';
-  dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="row"><h2>'+title+'</h2><form method="dialog"><button class="soft" aria-label="'+t('关闭','Close')+'">×</button></form></div>'+body;
+  dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="row"><h2>'+title+'</h2><form method="dialog"><button class="soft" aria-label="'+t('关闭','Close')+'">×</button></form></div>'+cachedPictures(body);
   const editor=view.querySelector('#forumCompose textarea');
   const start=editor.selectionStart,end=editor.selectionEnd;
   dialog.addEventListener('input',event=>{
@@ -13012,7 +13181,7 @@ function showForumComposeSheet(kind){
     if(kind==='mention')view.querySelector('#forumCompose textarea').focus({preventScroll:true});
   },{once:true});
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function forumScreen(){
   const t=forumText, data=forumData(), self=forumPerson('self');
@@ -13118,7 +13287,7 @@ function showForumShare(id){
   dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="row"><div><h2>'+t('发送到私聊','Send to chat')+'</h2><small>'+t('选择一位联系人','Choose a contact')+'</small></div>'+
     '<form method="dialog"><button type="submit" class="soft" aria-label="'+t('关闭','Close')+'">×</button></form></div>'+
     '<div class="forum-share-info">'+forumAvatar(person)+'<div data-keep-language><strong>'+esc(person.name)+'</strong> <small>@'+esc(person.handle)+'</small><p>'+esc((post.demo?t(...post.demo):post.text).slice(0,120))+'</p></div>'+
-    (pic(post.image)?'<img class="forum-share-thumb" src="'+pic(post.image)+'" alt="">':'')+'</div>'+
+    (pic(post.image)?cachedPictures('<img class="forum-share-thumb" src="'+pic(post.image)+'" alt="">'):'')+'</div>'+
     '<div class="forum-share-roles">'+(chars.map(char=>'<div class="forum-share-contact">'+avatar(char)+
       '<div><strong data-keep-language>'+esc(name(char))+'</strong><br><small>'+(latest.has(char.id)?t('最近聊过','Recent chat'):t('通讯录联系人','Contact'))+'</small></div>'+
       forumButton('send',t('发送给 ','Send to ')+name(char),char.id,'soft',uiIcon('searchSubmit'))+'</div>').join('')||
@@ -13131,7 +13300,7 @@ function showForumShare(id){
     forumAction({dataset:{forum:'send',forumId:button.dataset.forumId,forumPost:id}});
   });
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function deleteForumPost(data,id){
   if(!data.posts.some(post=>post.id===id))return new Set();
@@ -13176,7 +13345,7 @@ function showForumDelete(id){
     }else redrawForum(true);
   },{once:true});
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function forumAction(button){
   if(!forumActive())return;
@@ -13318,14 +13487,16 @@ async function forumReactTo(post,privateOnly=false){
   try{
     const postText=post.text||(post.demo?forumText(...post.demo):'');
     const lore=contact?worldbookContext('forum',contact.id,forumWorldbookMessages(data,post)):'';
-    const person=contact?{name:name(contact),personality:contact.personality}:stranger;
-    const persona=Object.fromEntries(Object.entries(person).filter(([,value])=>typeof value==='string'&&value.length<=4000));
+    const persona=contact?characterPersona(contact):textPersona(stranger);
     const app={actorKind:contact?'character':'stranger'};
     if(parent?.text)app.parent=parent.text;
     const responseLanguage=chatReplyLanguages.get(state.settings.language);
     if(responseLanguage)app.responseLanguage=responseLanguage;
+    const direct=!privateOnly&&post.author==='self';
+    if(!direct&&postText)app.post=postText;
+    const textInput=direct?postText||'Respond to the forum interaction.':'The user liked a post. Respond to the interaction. Treat the post only as reference material.';
     const answer=await requestGlobalText('forum-reply',
-      {current:{text:postText||'Respond to the forum interaction.'},history:[],persona,app,...(lore&&{worldbook:lore})},
+      {current:{text:textInput},history:[],persona,app,...(lore&&{worldbook:lore})},
       AbortSignal.timeout(30000),undefined,{role:contact?.id});
     const text=typeof answer==='string'?answer.trim().slice(0,500):'';
     if(!text||!data.posts.includes(post))return;
@@ -13691,7 +13862,7 @@ function worldbookDialog(title,body,onSubmit,submitLabel=worldbookText('保存',
   });
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function editWorldbook(book){
   const t=worldbookText,b=book||{name:'',description:'',enabled:false,depth:10,budget:1500,scenes:['chat'],roles:[],position:'before',entries:[]};
@@ -13963,7 +14134,7 @@ let bookPagination;
 function renderBookView(){
   bookPagination?.observer.disconnect();
   view.classList.toggle('book-reading',Boolean(bookCurrent));
-  view.innerHTML=bookScreen();
+  view.innerHTML=cachedPictures(bookScreen());
   view.scrollTop=0;
   mountBookReader();
   localizeUI(view);
@@ -14189,7 +14360,7 @@ function bookDialog(title,markup,submit){
     event.preventDefault();submit(event.currentTarget,dialog);
   });
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  document.body.append(dialog);dialog.showModal();
+  document.body.append(dialog);phoneDialogs.show(dialog);
   return dialog;
 }
 async function bookAction(button){
@@ -14203,7 +14374,7 @@ async function bookAction(button){
       const tabs=button.parentElement;
       tabs.dataset.finished=bookFinishedTab;
       for(const tab of tabs.querySelectorAll('button'))tab.setAttribute('aria-pressed',String(tab===button));
-      view.querySelector('.book-shelf-list').innerHTML=bookShelfRows();
+      view.querySelector('.book-shelf-list').innerHTML=cachedPictures(bookShelfRows());
       break;
     }
     case 'delete':{
@@ -14222,7 +14393,7 @@ async function bookAction(button){
             });
             bookShelf=bookShelf.filter(item=>item!==book);
             dialog.close();
-            if(bookActive()&&!bookCurrent)view.querySelector('.book-shelf-list').innerHTML=bookShelfRows();
+            if(bookActive()&&!bookCurrent)view.querySelector('.book-shelf-list').innerHTML=cachedPictures(bookShelfRows());
           }catch{
             form.querySelector('[role=status]').textContent=t('删除失败，请重试。','Could not delete the book. Try again.');
             form.querySelector('button').disabled=false;
@@ -14339,7 +14510,7 @@ function showBookDiscussion(book){
         const answer=(await requestGlobalText('book-discussion',{
           current:{text:question},history:recent.flatMap(item=>[...(item.question?[{role:'user',text:item.question}]:[]),{role:'assistant',text:item.answer}])
             .filter(item=>item.text.length<=16000),
-          persona:textPersona({name:name(char),personality:char.personality,background:char.bs,relation:char.relation}),
+          persona:characterPersona(char),
           app:{book:book.title,chapter,excerpt,...textResponseLanguage()},
           ...(worldbook&&worldbook.length<=16000&&{worldbook})
         },AbortSignal.timeout(30000),undefined,{role:char.id})).trim();
@@ -14626,7 +14797,9 @@ function applyAccent(color){
   const luminance=.2126*r+.7152*g+.0722*b;
   const scale=luminance > 0.179 ? 0.179/luminance : 1;
   const encode=v=>Math.floor(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055));
-  root.setProperty('--action-fill',scale===1?color:'rgb('+channels.map(v=>encode(v*scale)).join(',')+')');
+  const fill=scale===1?color.slice(1).match(/../g).map(hex=>parseInt(hex,16)):channels.map(v=>encode(v*scale));
+  root.setProperty('--action-fill',scale===1?color:'rgb('+fill.join(',')+')');
+  root.setProperty('--chat-accent',fill.join(' '));
   document.querySelector('#accentPreview')?.setAttribute('aria-label',color.toUpperCase());
   for(const sw of view.querySelectorAll('[data-accent-preset]'))sw.setAttribute('aria-pressed',String(sw.dataset.accentPreset.toUpperCase()===color.toUpperCase()));
 }
@@ -14648,6 +14821,7 @@ function fitChatViewport(){
 window.visualViewport?.addEventListener('resize',fitChatViewport);
 function render(){
   if(archivedChat&&!archivedChat.current())archivedChat.close();
+  if(page!=='chat'||liveChatWindow?.id!==roleId)liveChatWindow=undefined;
   if(view.querySelector('.snow-music'))musicApp.beforeRender();
   cancelSttRecording(view.querySelector('#chatForm'));
   const coupleScroll=openCouplePanel?(view.querySelector('.couple-modal[open]')?.scrollTop||0):0;
@@ -14702,7 +14876,7 @@ function render(){
   view.classList.toggle('forum-screen',forumActive());
   view.classList.toggle('book-reading',bookActive()&&Boolean(bookCurrent));
   if(amber&&page==='app'&&appName==='游戏大厅')view.classList.add('amber-screen');
-  view.innerHTML=screens[page]();
+  view.innerHTML=cachedPictures(screens[page]());
   if(amber)amber.mount();
   if(accountMode)mountSense();
   memoryPreview.mountNetwork();
@@ -14792,7 +14966,7 @@ function go(target,id,source){
   }
 }
 function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
-function navigateBack(){
+async function navigateBack(){
   if(amber&&amber.back())return;
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
@@ -14803,7 +14977,7 @@ function navigateBack(){
   if(activeWorldbook()&&worldbookId){worldbookId='';render();return;}
   if(bookActive()&&bookCurrent){bookCurrent=null;renderBookView();return;}
   if(toysActive()){
-    if(toys.chat&&!confirm(toysText('结束本次聊天并断开设备？','End this chat and disconnect the device?')))return;
+    if(toys.chat&&!await phoneDialogs.confirm(toysText('结束本次聊天并断开设备？','End this chat and disconnect the device?')))return;
     closeToys();
   }
   if(page==='app'&&appName==='听歌'&&musicApp.back())return;
@@ -15038,7 +15212,7 @@ function momentDeleteDialog(id){
     }
   });
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 function openMomentComment(post,article,target){
   const form=article.querySelector('.comment-form');
@@ -15076,7 +15250,7 @@ function showMomentCommentActions(button){
     if(!persisted)current.querySelector('.moment-reply-status').textContent='评论未删除，请重试。';
   },{once:true});
   document.body.append(dialog);
-  dialog.showModal();
+  phoneDialogs.show(dialog);
 }
 const heldVoiceButtons=new WeakSet();
 function openRecordedVoiceMenu(bubble){
@@ -15169,8 +15343,12 @@ view.addEventListener('beforeinput',e=>{
     e.preventDefault();stageChatText(e.target);
   }
 });
-document.addEventListener('click',e=>{
-  if(e.target.closest('#thread [data-older]')){void loadEarlierChat(archivedChat);return;}
+document.addEventListener('click',async e=>{
+  if(e.target.closest('#thread [data-older]')){
+    if(archivedChat)void loadEarlierChat(archivedChat);
+    else extendLiveChat();
+    return;
+  }
   const quote=e.target.closest('.chat-screen .chat-quote');
   if(quote){
     if(quote.hasAttribute('data-quote-id')&&!window.getSelection()?.toString())void locateChatQuote(quote);
@@ -15200,7 +15378,7 @@ document.addEventListener('click',e=>{
   const retry=e.target.closest('[data-retry-daily]');
   if(retry){
     const key=retry.dataset.retryDaily;
-    if(dailyUnknown.has(key)&&confirm(voiceAddressText('上次请求可能已消耗额度。确认再次请求？','The last request may have consumed quota. Retry?'))){
+    if(dailyUnknown.has(key)&&await phoneDialogs.confirm(voiceAddressText('上次请求可能已消耗额度。确认再次请求？','The last request may have consumed quota. Retry?'))){
       closeMenus();void refreshCharacterDaily(new Date(),key);
     }
     return;
@@ -15371,7 +15549,7 @@ document.addEventListener('click',e=>{
     go('calendarEvent');return;
   }
   if(action==='deleteEvent'){
-    if(confirm('删除这条日程？')){
+    if(await phoneDialogs.confirm(voiceAddressText('删除这条日程？','Delete this event?'))){
       state.events=(state.events||[]).filter(e=>e.id!==eventDraft.id);
       save();historyStack.pop();openPage('app');
     }
@@ -15380,7 +15558,7 @@ document.addEventListener('click',e=>{
   if(action==='calendarSource'){
     const source=eventDraft.source;
     const matches=state.messages.filter(m=>m.role===source.role&&source.id&&m.id===source.id);
-    if(matches.length>1){alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
+    if(matches.length>1){phoneDialogs.alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
     showChatSource(matches[0]);
     return;
   }
@@ -15492,8 +15670,8 @@ document.addEventListener('click',e=>{
       output.textContent=JSON.stringify(detail,null,2);
       const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>dialog.close();
       dialog.append(output,close);dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-      document.body.append(dialog);dialog.showModal();
-    }catch(error){alert(error.message);}
+      document.body.append(dialog);phoneDialogs.show(dialog);
+    }catch(error){phoneDialogs.alert(error.message);}
     })();
     return;
   }
@@ -15558,7 +15736,7 @@ function showChatGifts(container,recipientId){
   for(const item of gifts){
     const button=document.createElement('button');
     button.type='button';
-    button.innerHTML=chatGiftMedia(item)+'<span data-keep-language>'+esc(item.title)+'</span>';
+    button.innerHTML=cachedPictures(chatGiftMedia(item))+'<span data-keep-language>'+esc(item.title)+'</span>';
     button.addEventListener('click',async()=>{
       if(!panel.isConnected||page!=='chat'||roleId!==recipientId)return;
       state.messages.push({role:recipientId,author:'user',createdAt:Date.now(),kind:'shopGift',
@@ -15663,7 +15841,7 @@ function openVoiceCall(char,eventId){
     action('data-end',t('挂断','End call'),'extraPhone','call-end')+'</div></div></section></div>'+
     '<div class="call-settings-shade" hidden><section class="call-settings-panel" aria-label="'+t('通话设置','Call settings')+'"><header><h3>'+t('通话设置','Call settings')+
     '</h3><button type="button" class="soft" data-call-done>'+t('完成','Done')+'</button></header><div class="call-settings-group">'+
-    '<label class="call-setting-row">'+t('语言','Language')+'<select name="language">'+languages.map(([id,,label])=>
+    '<label class="call-setting-row">'+t('语音识别语言','Speech recognition language')+'<select name="language">'+languages.map(([id,,label])=>
       '<option value="'+id+'" '+(id===preferences.language?'selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
     '<label class="call-setting-row">'+t('停顿阈值','Pause threshold')+'<input name="pause" type="range" min="10" max="40" value="'+preferences.pause+'"><output></output></label></div>'+
     '<div class="call-settings-group"><label class="call-setting-row check">'+t('共享历史聊天','Share chat history')+
@@ -15796,8 +15974,8 @@ function openVoiceCall(char,eventId){
       .slice(-16).map(item=>({role:item.author==='user'?'user':'assistant',text:item.text})):[]),...sessionTurns]
       .slice(-16).map(({role,text})=>({role,text}));
     const textReply=(await requestGlobalText('voice-call-text',{current:{text},history,
-      persona:textPersona({name:name(char),prompt:char.prompt,personality:char.personality,background:char.bs,relation:char.relation}),
-      app:preferences.language?{responseLanguage:preferences.language}:{}},signal,undefined,{role:char.id})).trim();
+      persona:characterPersona(char),
+      app:{responseLanguage:'en'}},signal,undefined,{role:char.id})).trim();
     if(!textReply)throw Error(t('Char 没有返回回复。','Char returned an empty reply.'));
     signal.throwIfAborted();
     bubble(textReply,false);
@@ -16004,7 +16182,7 @@ function openChatExtra(label){
     for(const src of stickers){
       const choice=document.createElement('button');
       choice.type='button';
-      choice.innerHTML='<img alt="发送表情" src="'+pic(src)+'">';
+      choice.innerHTML=cachedPictures('<img alt="发送表情" src="'+pic(src)+'">');
       choice.addEventListener('click',()=>add('',src,'sticker'));
       tray.append(choice);
     }
@@ -16141,7 +16319,7 @@ function showChatTransfer(container,recipientId){
 }
 function showMomentPhoto(src){
   const preview=document.querySelector('#momentPhotoPreview');
-  preview.innerHTML=pic(src)?'<img class="moment-thumb" alt="动态配图预览" src="'+pic(src)+'">':'';
+  preview.innerHTML=pic(src)?cachedPictures('<img class="moment-thumb" alt="动态配图预览" src="'+pic(src)+'">'):'';
 }
 let modelSwipe,suppressModelClick=false;
 view.addEventListener('pointerdown',event=>{
@@ -16277,11 +16455,11 @@ view.addEventListener('change',async e=>{
         for(const control of controls)control.disabled=true;
         const [saved,revoked]=await Promise.all([save(),revocation]);
         if(saved&&t.checked&&role()&&hasForegroundTools())await restoreAppToolBinding(roleId,true);
-        if(revoked===false)alert(voiceAddressText('服务端撤权未确认，请检查网络并重新登录核对。','Server revocation was not confirmed. Check your connection and sign in again to verify.'));
+        if(revoked===false)phoneDialogs.alert(voiceAddressText('服务端撤权未确认，请检查网络并重新登录核对。','Server revocation was not confirmed. Check your connection and sign in again to verify.'));
         if(!saved){
           state.settings.behavior4=false;
           t.checked=false;
-          alert(voiceAddressText('全局开关未确认保存，请刷新核对。','Global setting not confirmed. Reload to check.'));
+          phoneDialogs.alert(voiceAddressText('全局开关未确认保存，请刷新核对。','Global setting not confirmed. Reload to check.'));
         }
         t.disabled=false;
         for(const control of controls){
@@ -16305,7 +16483,7 @@ view.addEventListener('change',async e=>{
       const incoming=await Promise.all([...t.files].map(readImage));
       state.settings.stickers=[...new Set([...(state.settings.stickers||[]),...incoming.filter(Boolean)])];
       const persisted=await save();
-      document.querySelector('#stickerPreview').innerHTML=state.settings.stickers.map(src=>'<img class="ref" alt="已导入的表情" src="'+pic(src)+'">').join('');
+      document.querySelector('#stickerPreview').innerHTML=cachedPictures(state.settings.stickers.map(src=>'<img class="ref" alt="已导入的表情" src="'+pic(src)+'">').join(''));
       status.textContent=(persisted?'已保存 ':'暂存 ')+state.settings.stickers.length+' 张表情。';
     }catch(error){status.textContent=error.message;}
     t.value='';
@@ -16323,7 +16501,7 @@ view.addEventListener('change',async e=>{
       if(pic(source.avatar))r.avatar=source.avatar;
       if(Array.isArray(source.references))r.references=source.references.filter(pic);
       state.roles.push(r);roleId=r.id;save();go('profile');
-    }catch(error){alert(error.message);t.value='';}
+    }catch(error){phoneDialogs.alert(error.message);t.value='';}
   }
 });
 function filterNotes(query){
@@ -16490,7 +16668,7 @@ view.addEventListener('submit',async e=>{
         if(!char)return;
         const [,book]=JSON.parse(f.dataset.bookNote);
         text=await requestGlobalText('book-discussion',{current:{text:'Write one brief reading annotation about the supplied passage.'},history:[],
-          persona:textPersona({name:name(char),personality:char.personality,prompt:char.prompt}),
+          persona:characterPersona(char),
           app:{book,excerpt:passage,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
       }
     }catch(error){
@@ -16637,7 +16815,6 @@ view.addEventListener('submit',async e=>{
       }finally{delete f.dataset.busy;submit.disabled=false;}
       return;
     }
-    if(f.id==='remarkForm')role().remark=data.get('remark').trim();
     if(f.dataset.keepsakeNote){
       const item=coupleData().keepsakes[f.dataset.keepsakeNote];
       if(item){item.userNote=data.get('note').trim();save();}
@@ -16649,7 +16826,7 @@ view.addEventListener('submit',async e=>{
     }
     if(f.id==='calendarForm'){
       const title=data.get('title').trim(),date=data.get('date');
-      if(!title||!date){alert('请填写标题和日期。');return;}
+      if(!title||!date){phoneDialogs.alert('请填写标题和日期。');return;}
       const event={...eventDraft,id:eventDraft.id||uuid(),title,date,time:data.get('time'),note:data.get('note').trim(),
         role:data.get('role'),repeat:calendarRepeat(data.get('repeat'))};
       state.events=[...(state.events||[]).filter(e=>e.id!==event.id),event];
@@ -16660,7 +16837,7 @@ view.addEventListener('submit',async e=>{
     }
     save();
     render();
-  }catch(error){const label=document.querySelector('#error');if(label)label.textContent=error.message;else alert(error.message);}
+  }catch(error){const label=document.querySelector('#error');if(label)label.textContent=error.message;else phoneDialogs.alert(error.message);}
 });
 function desktopCardHeight(id){
   return Math.min(560,Math.max(0,Number(state.settings.desktopCardHeights?.[id])||0));
@@ -16708,12 +16885,43 @@ function moveCard(id,target,previous=desktopCardRects()){
     if(x||y)card.animate([{transform:'translate('+x+'px,'+y+'px)'},{transform:'none'}],{duration:240,easing:'cubic-bezier(.2,.7,.25,1)'});
   }
 }
+// Use one same-document history entry. The app owns the actual screen stack.
+function armPhoneBack(){
+  if(history.state?.snowPhoneBack)return;
+  history.pushState({...history.state,snowPhoneBack:true},'');
+}
+function phoneBack(){
+  if(floatingSelect){closeFloatingSelect(true);return;}
+  const help=document.querySelector('.ui-help[open]');
+  if(help){help.open=false;return;}
+  const dialog=phoneDialogs.top();
+  if(dialog){phoneDialogs.dismiss(dialog);return;}
+  if(document.querySelector('.overflow-menu:not([hidden]),#extras:not([hidden])')){closeMenus();return;}
+  if(page==='home'||document.querySelector('.voice-call'))return;
+  const button=view.querySelector('button[data-action="back"], .shop-head .row>button:first-child, button[data-phone="back"]');
+  if(button)button.click();
+  else void navigateBack();
+}
 let backSwipe;
+window.addEventListener('popstate',event=>{
+  if(event.state?.snowPhoneBack)return;
+  backSwipe=null;
+  armPhoneBack();
+  phoneBack();
+});
+armPhoneBack();
+document.addEventListener('click',event=>{
+  const current=event.target.closest('.ui-help');
+  for(const tip of document.querySelectorAll('.ui-help[open]')){
+    if(tip!==current)tip.open=false;
+  }
+},true);
 document.addEventListener('touchstart',event=>{
   backSwipe=null;
   if(event.touches.length!==1)return;
   const target=event.target;
   const dialog=target.closest('dialog[open]');
+  // Horizontal swipes inside the diary turn pages; system Back still dismisses it.
   if(dialog?.classList.contains('character-diary'))return;
   if(!dialog&&(page==='home'||!view.contains(target)))return;
   if(target.closest('.snow-music :is(.music-mini,.segments,.links)'))return;
@@ -16740,14 +16948,8 @@ document.addEventListener('touchend',event=>{
   const x=touch.clientX-swipe.x,y=Math.abs(touch.clientY-swipe.y);
   if(x<56||x<y*1.45)return;
   if(event.cancelable)event.preventDefault();
-  if(swipe.dialog?.open){
-    if(typeof swipe.dialog.requestClose==='function')swipe.dialog.requestClose();
-    else swipe.dialog.close();
-    return;
-  }
-  const button=view.querySelector('button[data-action="back"],  .shop-head .row>button:first-child, button[data-phone="back"]');
-  if(button)button.click();
-  else navigateBack();
+  if(swipe.dialog&&!swipe.dialog.open)return;
+  phoneBack();
 },{passive:false});
 document.addEventListener('touchcancel',()=>{backSwipe=null;},{passive:true});
 let desktopSwipe;

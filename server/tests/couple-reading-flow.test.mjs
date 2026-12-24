@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -121,7 +122,7 @@ for(const [protocol,packages,read,write,args] of [
   });
   const page=await context.newPage();
   const prompts=[];
-  page.on('dialog',dialog=>{prompts.push(dialog.message());return dialog.accept();});
+  await onPhoneDialog(page,dialog=>{prompts.push(dialog.message());return dialog.accept();});
   page.setDefaultTimeout(9000);
   page.on('pageerror',error=>errors.push(error.message));
   const load=async()=>{

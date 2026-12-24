@@ -27,7 +27,7 @@ export async function writeRoleLetter(ob:OBAdapter,writer:MemoryWriter,role:stri
   const row=db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(role);
   if(!row||!turn)return {status:'unavailable'};
   const profile=JSON.parse(String(row.payload));
-  const name=[profile.name,profile.remark,profile.nickname].find(x=>typeof x==='string'&&x.trim())?.trim();
+  const name=[profile.name,profile.nickname].find(x=>typeof x==='string'&&x.trim())?.trim();
   const author=name&&!/^(user|human|human-side)$/i.test(name)?name:'AI';
   // A durable reservation precedes dispatch. A lost response cannot justify
   // a second write, and a completed turn must never match an unrelated letter.

@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
@@ -33,7 +34,9 @@ test('the browser stages a single listening card, checks the active track and ve
     return html.slice(from,to);
   };
   // Synthetic playback, a local catalog and an in-memory account. No external requests.
+  await page.addScriptTag({content:readFileSync(new URL('../../frontend/dialogs.js',import.meta.url),'utf8')});
   await page.addScriptTag({content:`(()=>{
+    const phoneDialogs=globalThis.SnowPhoneDialogs;
     const char={id:'a',name:'Synthetic'},role=()=>char,name=char=>char.name,voiceAddressText=(_,en)=>en;
     const track={title:'Sample',artist:'Test',originalId:'8'},musicCardSong=track=>({...track});
     const musicApp={invalidateLikes(){}},chatJobs=new Map(),likeUpdates=new Set(),state={messages:[]};
@@ -80,15 +83,15 @@ test('the browser stages a single listening card, checks the active track and ve
   assert.equal(quote.messages[0].musicQuote.text,'original');
   assert.equal(quote.messages[0].text,'合成文字');
   assert.equal((await run('share_music_comment',{commentId:'2',reflection:'invalid'})).receipt.status,'unavailable');
-  page.once('dialog',dialog=>dialog.dismiss());
+  await oncePhoneDialog(page,dialog=>dialog.dismiss());
   const declined=await run('song_like');
   assert.equal(declined.receipt.status,'declined');
   assert.equal(declined.writes,0);
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   const liked=await run('song_like');
   assert.equal(liked.receipt.status,'ok');
   assert.equal(liked.duplicate.status,'unavailable');
   assert.equal(liked.writes,1);
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   assert.equal((await run('song_like')).writes,1);
 });

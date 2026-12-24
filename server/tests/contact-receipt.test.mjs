@@ -15,7 +15,7 @@ function fixture(t){
   const grants=repo.appGrants(true);
   repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{toggle0:true,behavior4:true}});
   for(const role of ['a','b']){
-    repo.save('char',role,0,{name:role,remark:'Writer '+role,permissions:{0:true}},randomUUID(),randomUUID());
+    repo.save('char',role,0,{name:role,nickname:'Writer '+role,remark:'Ignored old remark',permissions:{0:true}},randomUUID(),randomUUID());
     grants.allow(role,'notes.read');
   }
   const generation=randomUUID();
@@ -115,7 +115,7 @@ test('The real outreach tool stages data until delivery and checks the saved rol
     return apps.delivery(randomUUID()).note;
   };
   const stale=deliver();
-  repo.save('char','a',1,{remark:'Updated',permissions:{0:true}},randomUUID(),randomUUID());
+  repo.save('char','a',1,{nickname:'Updated',remark:'Ignored old remark',permissions:{0:true}},randomUUID(),randomUUID());
   assert.equal((await put(batch(stale))).statusCode,403);
   const note=deliver();
   assert.deepEqual(read('notes'),[]);

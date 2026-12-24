@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -163,7 +164,7 @@ for(const [protocol,mode] of [
   });
   const page=await context.newPage();
   const prompts=[];
-  page.on('dialog',dialog=>{prompts.push(dialog.message());return dialog.accept();});
+  await onPhoneDialog(page,dialog=>{prompts.push(dialog.message());return dialog.accept();});
   page.setDefaultTimeout(9000);
   page.on('pageerror',error=>errors.push(error.message));
   const load=async()=>{
@@ -210,6 +211,7 @@ for(const [protocol,mode] of [
     const notes=await page.evaluate(async()=>{
       const {flow}=globalThis;
       flow.state.desktopNotes=[];
+      Object.assign(flow.state.roles[0],{bs:'night shift at a remote observatory'+'星'.repeat(16001)+'dawn shift ends',prompt:'A'.repeat(4050)+'always address as Nebula'});
       delete flow.state.desktopNotePlan;
       if(!await flow.saveFixture())throw Error('fixture failed');
       await flow.plan(Date.now());
@@ -219,6 +221,10 @@ for(const [protocol,mode] of [
     assert.deepEqual(errors,[]);
     assert.deepEqual(notes,['Synthetic note from provider']);
     assert.equal(packets.length,1);
+    const noteProfile=packets[0].messages.find(message=>message.content.startsWith('Persona\n'));
+    assert.match(noteProfile.content,/night shift at a remote observatory/);
+    assert.match(noteProfile.content,/dawn shift ends/);
+    assert.match(noteProfile.content,/always address as Nebula/);
     const records=repository.bill.list();
     assert.deepEqual(records.map(r=>[r.scene,r.role,r.source,r.status]),[['desktop-note-plan','synthetic','app','ok']]);
     assert.equal(JSON.stringify(records).includes('Synthetic note from provider'),false);

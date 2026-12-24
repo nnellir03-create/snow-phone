@@ -60,13 +60,21 @@
   background:transparent;
 }
 .chat-screen .thread{gap:12px;padding:9px 6px 12px}
+.chat-screen{
+  --chat-neutral:255 255 255;
+  --chat-text:var(--ink);
+}
+[data-appearance=dark] .chat-screen{
+  --chat-neutral:39 39 42;
+  --chat-text:#fafafa;
+}
 .chat-screen .bubble:not(.mine){
-  background:var(--neutral-bubble);
-  color:var(--ink);
+  background:rgb(var(--chat-neutral) / var(--glass-alpha));
+  color:var(--chat-text);
   box-shadow:0 2px 12px rgba(15,23,42,0.06);
 }
 .chat-screen .bubble.mine{
-  background:var(--action-fill);
+  background:rgb(var(--chat-accent,24 24 27) / var(--glass-alpha));
   color:var(--accent-contrast,#fff);
   box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 24%,transparent);
 }
@@ -113,7 +121,8 @@
   padding:18px;border-radius:var(--radius-card);
   background:var(--surface);box-shadow:var(--shadow-card);
 }
-.profile-hero .avatar{width:72px;height:72px;border-radius:50%}
+.profile-hero .avatar{width:72px;height:72px;border-radius:50%;flex:none}
+.profile-hero h1{min-width:0;overflow-wrap:anywhere}
 .profile-rows{display:grid;gap:10px}
 .profile-row{
   padding:14px 16px;
@@ -127,8 +136,8 @@
 .profile-row summary::-webkit-details-marker{display:none}
 .profile-row summary::after{content:"›";color:var(--ink-muted);font-size:18px}
 .post-preview{display:flex;gap:8px;min-width:0;margin-top:10px}
-.post-preview img,.post-preview span{width:64px;height:64px;object-fit:cover;border-radius:14px;background:var(--surface-soft)}
-.post-preview span{overflow:hidden;font-size:11px;padding:6px;overflow-wrap:anywhere;color:var(--ink-secondary)}
+.post-preview img{width:64px;height:64px;object-fit:cover;border-radius:14px;background:var(--surface-soft)}
+
 .profile-action{width:100%;padding:12px;border-radius:var(--radius-pill);background:var(--charcoal);color:#fff;font-weight:650;box-shadow:0 4px 14px rgba(24,24,27,0.16)}
 .user-form{padding:16px;background:var(--surface);border-radius:var(--radius-card);box-shadow:var(--shadow-card);display:grid;gap:6px}
 
@@ -436,6 +445,9 @@ body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .reaction-picker button,.message-actions button{background:var(--surface-soft);border-radius:18px;padding:10px 4px;font-size:12px;font-weight:500;color:var(--ink)}
 .reaction-picker button:hover,.message-actions button:hover{background:var(--pill-gray)}
 .reaction-picker button[aria-pressed=true]{background:var(--charcoal);color:#fff}
+.phone-question p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48dvh;overflow:auto;line-height:1.6}
+.phone-question input{width:100%;margin-bottom:14px}
+.phone-question .row>button{flex:1;min-height:44px}
 .message-dialog textarea{min-height:95px}
 .message-status{min-height:1em;font-size:13px;color:var(--ink-muted)}
 .post-context{background:var(--surface)}

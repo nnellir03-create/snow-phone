@@ -1,3 +1,4 @@
+const {oncePhoneDialog}=require('./phone-dialogs.cjs');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {createServer} = require('node:http');
@@ -89,7 +90,7 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
   await downloadBackup();
   await page.locator('input[type=file]').setInputFiles({name:'synthetic.json', mimeType:'application/json', buffer:backup});
   await page.getByText(/Checksum passed/).waitFor();
-  page.once('dialog', dialog => dialog.accept());
+  await oncePhoneDialog(page, dialog => dialog.accept());
   await page.locator('[data-restore]').click();
   await page.getByText(/Restore committed/).waitFor();
 
@@ -158,15 +159,12 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
   }, key);
   await page.getByText(/session-links[.]txt/).waitFor()
     .catch(async error => { throw new Error((await page.locator('#view').innerText())+'\n'+error.message); });
-  const conflicts=[];
-  const dismissed=new Promise(resolve=>staleTab.once('dialog',async dialog=>{
-    conflicts.push(dialog.message());await dialog.dismiss();resolve();
-  }));
+  const warning=staleTab.locator('dialog[data-phone-question=alert]');
   await staleTab.locator('[data-accent-preset]').last().click();
   assert.ok((await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).messages,key))
     .some(message=>message.text==='合成私聊回归'));
-  await dismissed;
-  assert.match(conflicts[0],/重新加载|Reload/);
+  assert.match(await warning.innerText(),/重新加载|Reload/);
+  await warning.locator('button').click();
   // Restoring an identical raw save still invalidates a tab opened before the restore.
   await staleTab.reload();
   await staleTab.locator('#dock [data-go="settings"]').click();
@@ -178,11 +176,9 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
     await SnowPhoneSnapshot.restore(store,snapshot,{...snapshot,version});
     return store.readRaw();
   });
-  const restoredConflict=new Promise(resolve=>staleTab.once('dialog',async dialog=>{
-    const message=dialog.message();await dialog.dismiss();resolve(message);
-  }));
   await staleTab.locator('[data-accent-preset]').first().click();
-  assert.match(await restoredConflict,/重新加载|Reload/);
+  assert.match(await warning.innerText(),/重新加载|Reload/);
+  await warning.locator('button').click();
   assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),restoredRaw);
   await staleTab.close();
   await page.goto(origin);
@@ -217,11 +213,9 @@ test('browser origins, legacy entry point, and backup download/verify/restore', 
 
   await page.goto(origin + '?maintenance=1');
   await page.evaluate(key => localStorage.setItem(key, '{broken'), key);
-  const alerts = [];
-  page.on('dialog', dialog => { alerts.push(dialog.message()); return dialog.accept(); });
   await page.goto(origin);
   await page.waitForFunction(() => document.querySelector('#view').textContent.trim().length > 0);
-  assert.match(alerts[0], /存档损坏/);
+  assert.match(await page.locator('dialog[data-phone-question=alert]').innerText(), /存档损坏/);
   assert.equal(await page.evaluate(key => localStorage.getItem(key), key), '{broken');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);

@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {createServer} from 'node:net';
 import assert from 'node:assert/strict';
 import {readFileSync,mkdirSync} from 'node:fs';
@@ -250,7 +251,7 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await page.mouse.down();await page.mouse.move(bounds.x+bounds.width-110,bounds.y+bounds.height/2,{steps:5});await page.mouse.up();
   const remove=card.locator('[data-voice-model=delete]');
   await remove.waitFor();
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   await remove.click();
   await card.waitFor({state:'detached'});
   assert.equal(repository.voice.read().active.tts,null);

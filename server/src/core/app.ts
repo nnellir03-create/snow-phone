@@ -275,7 +275,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
         const row=authority.repo.get('char',id);
         if(!row)return;
         const role=JSON.parse(row.payload);
-        const label=role.remark||role.nickname||role.name;
+        const label=role.nickname||role.name;
         return typeof label==='string'?label.slice(0,100):undefined;
       }).register(app,access,accountActive);
     }

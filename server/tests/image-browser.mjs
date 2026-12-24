@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -607,7 +608,7 @@ test('image settings, visual compatibility and all apps use the active image mod
   const box=await cards[1].boundingBox();
   await page.mouse.move(box.x+box.width-15,box.y+box.height/2);await page.mouse.down();
   await page.mouse.move(box.x+box.width-120,box.y+box.height/2,{steps:5});await page.mouse.up();
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   await cards[1].locator('[data-image-model=delete]').click();
   await cards[1].waitFor({state:'detached'});
   assert.equal(repository.image.read().activeId,null);

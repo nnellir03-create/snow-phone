@@ -205,7 +205,13 @@ export class MemoryWriter{
         Number(typeof text==='string'&&declinesMemoryRecording(text)));
       filteredConnections.add(this.db);
     }
+    // A promoted account message may be saved explicitly. Its original reply must
+    // never queue a bulk backfill. A newly generated replacement has a new attempt.
+    const promoted=this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
+    const skipHistory=promoted?`AND NOT EXISTS (SELECT 1 FROM account_message_origins p
+      WHERE p.message_id=m.id AND p.role_id=m.role_id AND p.attempt_id IS m.attempt_id)`:'';
     return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+      ${skipHistory}
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND coalesce(json_extract(payload,'$.kind'),'') IN ('','voiceMessage')

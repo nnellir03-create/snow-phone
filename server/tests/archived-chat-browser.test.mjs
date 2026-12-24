@@ -18,7 +18,7 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 import {mock} from './sdk-provider.mjs';
 
 const total=5085;
-async function archiveFixture(root){
+async function archiveFixture(root,promote){
   const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
   const base64=Buffer.from('524946460c000000574156456461746100000000','hex').toString('base64');
   const specials={
@@ -60,13 +60,30 @@ async function archiveFixture(root){
     assert.equal(repo.conversations.stageAccountHistory(audit.sourceDigest),total);
     const staged=await backupLibrary(repo,target);
     await publishCandidate(live,target,{...audit,...staged});
-    return openAuthority(live);
+    if(!promote)return openAuthority(live);
+    const {execFile}=await import('node:child_process');
+    const {promisify}=await import('node:util');
+    const {fileURLToPath}=await import('node:url');
+    const snapshotDir=join(root,'verified'),stage=join(root,'stage');
+    const account=await openAuthority(live);
+    try{await backupLibrary(account.repo,snapshotDir);}finally{account.repo.close();}
+    const {stdout}=await promisify(execFile)(process.execPath,[
+      fileURLToPath(new URL('../../scripts/promote-account-history.mjs',import.meta.url)),snapshotDir,stage
+    ]);
+    const report=JSON.parse(stdout);
+    assert.equal(report.promoted,total);
+    assert.equal(report.switched,false);
+    const original=await openAuthority(live);
+    try{assert.equal(original.repo.conversations.archivedMessages('a',1).total,total);}finally{original.repo.close();}
+    return openAuthority(join(stage,'business'));
   }finally{repo.close()}
 }
 
-test('account phone shows imported history and diary notices inline, respecting zero and nonzero private chat windows',async t=>{
+test('account phone shows imported history and diary notices inline, respecting zero and nonzero private chat windows',t=>exerciseAccount(t,false));
+test('promoted account chats show the last sender, page earlier messages and persist owner withdrawals',t=>exerciseAccount(t,true));
+async function exerciseAccount(t,promote){
   const root=await realpath(await mkdtemp(join(tmpdir(),'sp-chat-')));
-  const authority=await archiveFixture(root),repository=new ConfigRepository(join(root,'models.sqlite3'));
+  const authority=await archiveFixture(root,promote),repository=new ConfigRepository(join(root,'models.sqlite3'));
   const base='https://model.example.test/v1/',protocol='openai-compatible';
   repository.approve(base,repository.read().revision);
   const id=repository.save({base,protocol,label:'synthetic',model:'synthetic',key:'fixture-phone-key',parameters:{}},repository.read().revision);
@@ -126,7 +143,7 @@ test('account phone shows imported history and diary notices inline, respecting 
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.fixture={state,chat:id=>go("chat",id),ready:()=>!outstandingSaves&&!pendingStateSave};async function save(avatarUpdate){');
+      'globalThis.fixture={state,applyAccent,applyTransparency,chat:id=>go("chat",id),ready:()=>!outstandingSaves&&!pendingStateSave};async function save(avatarUpdate){');
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -146,6 +163,41 @@ test('account phone shows imported history and diary notices inline, respecting 
     assert.deepEqual(names.slice(index-1,index+2),['Archive only '+n,day,'Archive only '+(n+1)]);
   };
   assert.equal(pages.length,0);
+  if(promote){
+    // 5085 is from the user, 5084 is a system notice and 5083 was withdrawn.
+    assert.equal(await page.locator('[data-card=recent] .hero p').innerText(),'<button>Do not render</button>');
+    await page.click('#dock [data-go=messages]');
+    assert.equal(await page.locator('.grouped-row[data-role=a] small').innerText(),'Archive only 5085');
+    await page.click('.grouped-row[data-role=a]');
+    assert.equal(await rows.count(),0);
+    assert.equal(await thread.locator('[data-older]').count(),1);
+    assert.equal(await thread.locator('[data-bubble]').filter({hasText:/^Archive only 1$/}).count(),0);
+    assert.match(await thread.innerText(),/Archive only 5085/);
+    assert.match(await thread.innerText(),/12\.05/);
+    assert.equal(await thread.locator('.chat-quote[data-quote-id=h2]').innerText(),'Archive only 2');
+    assert.equal(await thread.locator('.bubble img.photo').count(),1);
+    assert.equal(await thread.locator('[data-bubble="5078"] [data-play-voice]').count(),1);
+    assert.doesNotMatch(await thread.innerText(),/Withdrawn body|Archive only 4977/);
+    await older.click();
+    assert.match(await thread.innerText(),/Archive only 4977/);
+    await diaryAfter('2024-03-08',4977);
+    await thread.locator('[data-bubble].mine').filter({hasText:'Archive only 5085'}).first().click();
+    const menu=page.locator('dialog.message-dialog[open]');
+    for(const action of ['quote','edit','delete','longTerm','couple','withdraw'])
+      assert.equal(await menu.locator('[data-message='+action+']').count(),1);
+    await menu.locator('[data-message=withdraw]').click();
+    await menu.locator('[data-withdraw-confirm]').click();
+    await menu.waitFor({state:'hidden'});
+    await page.reload();
+    await page.waitForFunction(()=>!!globalThis.fixture);
+    await openChat('a');
+    assert.doesNotMatch(await thread.innerText(),/Archive only 5085|Withdrawn body/);
+    assert.equal(authority.repo.conversations.get('a','h5085').profile.revoked,true);
+    assert.deepEqual(pages,[]);
+    assert.deepEqual(packets,[]);
+    assert.deepEqual(errors,[]);
+    return;
+  }
   await openChat('a');
   assert.equal(await obsolete.count(),0);
   await rows.nth(99).waitFor({state:'attached'});
@@ -280,6 +332,28 @@ test('account phone shows imported history and diary notices inline, respecting 
     assert.deepEqual(await color(thread.locator('[data-archived-id="h5076"].char-bubble')),
       await color(thread.locator('[data-bubble].char-bubble').first()));
   }
+  const oldChar=thread.locator('[data-archived-id="h5076"].char-bubble');
+  const bubblePaint=locator=>locator.evaluate(el=>{
+    const {backgroundColor,color,opacity}=globalThis.getComputedStyle(el);
+    return [backgroundColor,color,opacity];
+  });
+  for(const [appearance,transparency,accent,expectedMine,expectedChar] of [
+    ['dark',40,'#2255F1','rgba(34, 85, 241, 0.6)','rgba(39, 39, 42, 0.6)'],
+    ['light',65,'#124030','rgba(18, 64, 48, 0.35)','rgba(255, 255, 255, 0.35)']
+  ]){
+    await page.evaluate(([appearance,value,accent])=>{
+      globalThis.document.documentElement.dataset.appearance=appearance;
+      globalThis.fixture.applyTransparency(value);
+      globalThis.fixture.applyAccent(accent);
+    },[appearance,transparency,accent]);
+    const minePaint=await bubblePaint(oldUser),charPaint=await bubblePaint(oldChar);
+    assert.equal(minePaint[0],expectedMine);
+    assert.equal(charPaint[0],expectedChar);
+    assert.equal(minePaint[2],'1');
+    assert.equal(charPaint[2],'1');
+    assert.deepEqual(minePaint,await bubblePaint(thread.locator('[data-bubble].mine').first()));
+    assert.deepEqual(charPaint,await bubblePaint(thread.locator('[data-bubble].char-bubble').first()));
+  }
   await older.click();
   const oldTarget=thread.locator('[data-archived-id="h4982"]');
   await oldTarget.click();
@@ -393,7 +467,7 @@ test('account phone shows imported history and diary notices inline, respecting 
   assert.equal(packets.length,7);
   await remote.close();
   assert.deepEqual(errors,[]);
-});
+}
 
 test('A marked local message survives a one-turn history window and appears once with two turns',async t=>{
   const {ContextBuilder,LanguageScenes}=await import('../dist/context.js');

@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
@@ -188,7 +189,7 @@ test('account tools persist per character, respect opt-outs and expose all app h
     assert.equal(order.status,'ok');
     const post='Private synthetic draft';
     let requested=false;
-    page.once('dialog',async dialog=>{requested=dialog.message().includes(post);await dialog.dismiss()});
+    await oncePhoneDialog(page,async dialog=>{requested=dialog.message().includes(post);await dialog.dismiss()});
     await assert.rejects(next('draft_user_moment',{text:post}),/tool_cancelled/);
     assert.equal(requested,true);
     assert.equal((await next('invite_star_trail',{strategy:'careful'})).status,'ready');

@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
@@ -282,7 +283,7 @@ test('Account pairing codes are ephemeral and reality access is opt-in per chara
     Object.values(globalThis.testPage.state.habitCheckins||{}).some(row=>row['habit-steps']===6280)),false);
   await openSense(page);
   await page.locator('[data-go="senseSettings"]').click();
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   await page.locator('[data-action="senseUnpair"]').click();
   await feedback.filter({hasText:/尚未配对|Disconnected/}).waitFor();
   assert.equal((await sync()).statusCode,401);
@@ -325,7 +326,7 @@ test('Leaving settings during disconnect cannot keep the previous readings on sc
   });
   await page.locator('[data-sense-steps] text').first().filter({hasText:/^0$/}).waitFor();
   await page.locator('[data-go="senseSettings"]').click();
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   const pending=page.waitForRequest(req=>req.url().endsWith('/sense')&&req.postDataJSON().action==='unpair');
   await page.locator('[data-action="senseUnpair"]').click();
   await pending;
