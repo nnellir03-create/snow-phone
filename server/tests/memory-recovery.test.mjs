@@ -91,3 +91,18 @@ test('Old business backup gains memory tables on replay, then a single role can 
   try{assert.equal(original.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_edges'").get(),undefined);}
   finally{original.close();}
 });
+
+test('Letter-only stores can initialize without chat, while a live writer indexes parent turns',t=>{
+  const letters=new DatabaseSync(':memory:');
+  t.after(()=>letters.close());
+  letters.exec("CREATE TABLE profiles (kind TEXT,id TEXT,payload TEXT,PRIMARY KEY(kind,id))");
+  letters.exec(memorySchema);
+  assert.deepEqual(letters.prepare("SELECT name FROM sqlite_schema WHERE name='messages'").all(),[]);
+  const repo=new ProfileRepository(':memory:');
+  t.after(()=>repo.close());
+  const db=repo.enableMemory();
+  db.exec(maintainEvidence);
+  db.exec(maintainEvidence);
+  const columns=db.prepare("PRAGMA index_info('memory_turn_parent')").all().map(r=>r.name);
+  assert.deepEqual(columns,['role_id','turn_id']);
+});

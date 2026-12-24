@@ -6,6 +6,17 @@ export type Original=Cursor&{revision:number;author:string;text:string;createdAt
 type Reference={id:string;revision:number};
 export function cursorOf({ordinal,bubble,id}:Cursor):Cursor{return {ordinal,bubble,id}}
 
+// Automatic extraction may split a turn across batches. Check its user lines
+// in the source table, even if they were processed in an earlier batch.
+export const protectedAutomaticSource=`(
+  (m.author='user' AND private_memory_source(json_extract(m.payload,'$.text')))
+  OR (m.author IN ('char','assistant') AND m.turn_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM messages parent WHERE parent.role_id=m.role_id AND parent.turn_id=m.turn_id
+      AND parent.author='user' AND (parent.deleted=1 OR parent.replaced_by_attempt IS NOT NULL
+        OR COALESCE(json_extract(parent.payload,'$.revoked'),0)
+        OR private_memory_source(json_extract(parent.payload,'$.text')))))
+)`;
+
 // Keep the full turn for consent and withdrawal checks, even when only one
 // bubble is in the requested time range. Never return excluded text to a model.
 export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;ids?:string[];from?:number;to?:number;limit?:number;profileId?:string;exceptJob?:string}={}){

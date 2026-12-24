@@ -100,9 +100,11 @@ CREATE TEMP VIEW IF NOT EXISTS memory_isolated_sources AS
     LEFT JOIN main.memory_detached_receipts d ON d.role_id=r.role_id AND d.job=r.job AND d.fingerprint=r.fingerprint
     WHERE s.message IS NULL OR d.job IS NOT NULL;`;
 
-// Only the live writer installs this connection-local trigger. Its changes
+// Letter-only stores have no messages table. Only the live writer needs
+// the parent index and this connection-local trigger. The trigger's changes
 // are journaled as data, so replay must not apply the transition a second time.
 export const maintainEvidence=`
+CREATE INDEX IF NOT EXISTS memory_turn_parent ON messages(role_id,turn_id) WHERE author='user' AND turn_id IS NOT NULL;
 CREATE TEMP TRIGGER IF NOT EXISTS memory_metadata_revision AFTER UPDATE OF revision ON main.messages
 WHEN OLD.id=NEW.id AND OLD.role_id=NEW.role_id AND NEW.revision=OLD.revision+1
   AND OLD.author=NEW.author AND OLD.attempt_id IS NEW.attempt_id AND OLD.turn_id IS NEW.turn_id

@@ -7,13 +7,13 @@ import {callModel,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {Transport} from '../upstream.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
 import {maintainEvidence} from './schema.ts';
 import {locked} from './catalog.ts';
-import {sourceWindow} from './source-window.ts';
+import {protectedAutomaticSource,sourceWindow} from './source-window.ts';
 import {bindProposal,detailsSchema,evidenceGuard,factRows,knownFacts,persistProposal,proposedLink,retired,reviewCorrections,saveVersion,staleReceipts,type Prior,type Proposed} from './facts.ts';
 import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
@@ -91,11 +91,20 @@ export class MemoryExtractor {
   }
 }
 
-const filteredConnections=new WeakSet<MemoryWriter['db']>();
+const filteredConnections=new WeakSet<ReturnType<ProfileRepository['enableMemory']>>();
 export class MemoryWriter{
   readonly db;
   readonly manager;
   readonly stages:Stages;
+  // Every reader of this writer must observe a change of evidence, including
+  // a renewal whose caller never receives the result after commit.
+  private visibility=new Map<string,number>();
+  revision(role:string){return this.visibility.get(role)??0}
+  advanceRevision(role:string){
+    const revision=this.revision(role)+1;
+    this.visibility.set(role,revision);
+    return revision;
+  }
   // Explicit host aliases are local to the installation, never inferred from a suffix.
   domainAlias(domain:string){
     return this.aliases.get(domain)??domain;
@@ -124,6 +133,9 @@ export class MemoryWriter{
   }
   constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'>>,private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map()){
     this.db=repo.enableMemory();
+    // Reopened stores can verify a prior receipt or resume a job before the
+    // scheduler has counted any pending messages on this connection.
+    this.installSourceFilter();
     this.db.exec(maintainEvidence);
     this.stages=new Stages(this,extractor.summarize?.bind(extractor));
     // A restarted server cannot resume a browser's expired permission.
@@ -241,19 +253,20 @@ export class MemoryWriter{
       ? `EXISTS (SELECT 1 FROM account_message_origins p WHERE p.message_id=${table}.id
           AND p.role_id=${table}.role_id AND p.attempt_id IS ${table}.attempt_id)` : '0';
   }
-  source(role:string,id:string){
-    return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages
-      WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql()} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
+  source(role:string,id:string,automatic=false){
+    return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages m
+      WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql().replaceAll('messages.','m.')} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
+      ${automatic?'AND NOT '+protectedAutomaticSource:''}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0) AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
   }
+  private installSourceFilter(){
+    if(filteredConnections.has(this.db))return;
+    this.db.function('private_memory_source',{deterministic:true,directOnly:true},text=>
+      Number(typeof text==='string'&&automaticMemoryBoundary(text)));
+    filteredConnections.add(this.db);
+  }
   pending(role:string,countOnly=false){
-    // Filters belong to the current SQLite connection, including reopened
-    // stores. Apply them before counting or limiting without retaining the text.
-    if(!filteredConnections.has(this.db)){
-      this.db.function('declined_memory',{deterministic:true,directOnly:true},text=>
-        Number(typeof text==='string'&&declinesMemoryRecording(text)));
-      filteredConnections.add(this.db);
-    }
+    this.installSourceFilter();
     // A promoted account message may be saved explicitly. Its original reply must
     // never queue a bulk backfill. A newly generated replacement has a new attempt.
     return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
@@ -264,7 +277,7 @@ export class MemoryWriter{
       AND m.id NOT IN (SELECT message FROM memory_isolated_sources WHERE role_id=? AND revision IS NULL)
       AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
         WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled')
-      AND (author!='user' OR declined_memory(json_extract(payload,'$.text'))=0)
+      AND NOT ${protectedAutomaticSource}
       ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role,role);
   }
   enqueue(role:string,message?:string){
@@ -494,7 +507,7 @@ export class MemoryWriter{
     for(const old of stale)detach.run(role,old.job,old.fingerprint);
     return true;
   }
-  private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void,prior?:Bucket,
+  private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void,finishRenewal:()=>void,prior?:Bucket,
       inspect?:(rows:Bucket[])=>void){
     const fingerprint=fingerprintOf(item.content);
     // A durable random intent permits recovery after hold, never adoption by text alone.
@@ -529,10 +542,14 @@ export class MemoryWriter{
       this.db.prepare('INSERT OR IGNORE INTO memory_write_records VALUES(?,?,?,?,?)').run(role,job,fingerprint,bucket.id,JSON.stringify(item.sources));
       this.recordDecision(role,bucket,'native');
       persistProposal(this,role,bucket,item,job,prior);
-      if(renew&&!evidenceGuard(this,role)(bucket.id))return fail(409,'memory_change_unconfirmed');
+      if(renew){
+        if(!evidenceGuard(this,role)(bucket.id))return fail(409,'memory_change_unconfirmed');
+        this.stages.invalidateRecord(role,bucket.id);
+        finishRenewal();
+      }
       return renew;
     });
-    if(renewed)this.stages.invalidateRecord(role,bucket.id);
+    if(renewed)this.advanceRevision(role);
     return renewed;
   }
   async execute(role:string,job:string,approved=false,authorize?:()=>void){
@@ -593,9 +610,8 @@ export class MemoryWriter{
           }
         }
         return sources.map(s=>{
-          const source=this.source(role,String(s.message));
-          if(!source||source.revision!==s.revision||
-            row.mode==='auto'&&source.author==='user'&&declinesMemoryRecording(source.text)){
+          const source=this.source(role,String(s.message),row.mode==='auto');
+          if(!source||source.revision!==s.revision){
             stale=true;
             throw Error('Source changed');
           }
@@ -710,7 +726,12 @@ export class MemoryWriter{
             dispatched=true;
           }
         };
-        let renewed=false;
+        const finishRenewal=()=>{
+          // Only the single verbatim item of a manual save can be renewed.
+          // Its receipt, old evidence isolation and job state commit together.
+          if(row.mode!=='manual'||items.length!==1)return fail(409,'memory_change_unconfirmed');
+          state('done');
+        };
         for(const item of items){
           checkWrite();
           const inspect=pendingCorrection(item)?(rows:Bucket[])=>{
@@ -720,10 +741,10 @@ export class MemoryWriter{
               throw new ReviewRequired();
             }
           }:undefined;
-          if(await this.write(role,job,ob,item,checkWrite,item.link?priorRows.get(item.link.target):undefined,inspect))renewed=true;
+          if(await this.write(role,job,ob,item,checkWrite,finishRenewal,item.link?priorRows.get(item.link.target):undefined,inspect))
+            return 'renewed' as const;
         }
         state('done');
-        if(renewed)return 'renewed' as const;
       }catch(error){
         if(error instanceof ReviewRequired){state('review');return}
         if(stale||invalidBinding&&row.state==='pending')state('cancelled');

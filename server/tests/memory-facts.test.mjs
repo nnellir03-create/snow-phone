@@ -493,3 +493,167 @@ for(const method of ['edit','corrects'])for(const query of [
   assert.match(answer.text,/Bridge Street/);
   assert.doesNotMatch(answer.text,/Historic Lane/);
 });
+
+for(const fault of ['finish','release','direct','control'])for(const tools of [false,true])
+test('Receipt renewal invalidates prior turns at commit even on '+fault+', tools='+tools,async t=>{
+  const f=memoryFixture(t),text='Cedar clinic Thursday',first=f.add(text);
+  f.configure({organize:true});
+  const bucket=(await f.action({action:'save',message:first})).items[0].id;
+  const original=await f.recall('Cedar clinic',{tools});
+  const ref=original.text.match(/"ref":"([^"]+)"/)?.[1];
+  if(tools)assert.ok(ref);
+  original.verify();
+  const other=f.service.revision('B');
+  drop(f,first);
+  assert.throws(original.verify,e=>e.code==='memory_stale');
+  const fresh=f.add(text);
+  if(fault==='finish'){
+    f.db.exec(`CREATE TEMP TRIGGER fail_finish BEFORE UPDATE OF state ON memory_jobs
+      WHEN NEW.mode='manual' AND NEW.state='done' AND EXISTS (
+        SELECT 1 FROM memory_write_records WHERE role_id=NEW.role_id AND job=NEW.id)
+      BEGIN SELECT RAISE(ABORT,'synthetic finish failure'); END`);
+    await assert.rejects(f.action({action:'save',message:fresh}),/synthetic finish failure/);
+    f.db.exec('DROP TRIGGER fail_finish');
+    const job=f.db.prepare("SELECT id FROM memory_jobs WHERE role_id='A' AND state='failed'").get().id;
+    assert.throws(original.verify,e=>e.code==='memory_stale');
+    assert.deepEqual(f.service.modelRows('A',f.records.A),[]);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM memory_detached_receipts').get().n,0);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM memory_write_records WHERE job=?').get(job).n,0);
+    await f.action({action:'retry',job});
+  }else if(fault==='release'){
+    const run=f.writer.manager.run;
+    f.writer.manager.run=async(...args)=>{
+      await run(...args);
+      throw Error('synthetic error after commit');
+    };
+    await assert.rejects(f.action({action:'save',message:fresh}),/synthetic error after commit/);
+    f.writer.manager.run=run;
+  }else if(fault==='direct'){
+    const job=f.writer.enqueue('A',fresh);
+    await f.writer.execute('A',job);
+  }else await f.action({action:'save',message:fresh});
+  assert.equal(f.service.revision('B'),other);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM memory_detached_receipts').get().n,1);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM memory_jobs WHERE mode='manual' AND state='done'").get().n,2);
+  assert.deepEqual(f.service.modelRows('A',f.records.A).map(b=>b.id),[bucket]);
+  if(tools){
+    await assert.rejects(original.tool.use({name:'update_character_memory',callId:crypto.randomUUID(),
+      arguments:{ref,title:'Changed',content:'Cedar clinic Friday'}},AbortSignal.timeout(2000)),e=>e.code==='memory_stale');
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM memory_versions').get().n,0);
+    assert.equal(f.records.A[0].content,text);
+  }
+  assert.throws(original.verify,e=>e.code==='memory_stale');
+  const current=await f.recall('Cedar clinic',{tools});
+  current.verify();
+  if(tools)assert.ok(current.tool.canCorrect());
+  drop(f,fresh);
+  assert.throws(current.verify,e=>e.code==='memory_stale');
+});
+
+for(const method of ['edit','corrects'])for(const [kind,queries] of Object.entries({
+  one:['原来定的面试地点是哪？','我们原来定的面试地点是哪？','你还记得我们面试之前的地址吗？',
+    '请帮我回顾一下面试的变化','原先约在什么地方面试？','咱们公司面试原来的地址是哪里？',
+    'Where was our original interview address?', 'When did we originally schedule the interview?'],
+  both:['我们面试原来定在哪？那体检原来定在哪里？','What was the previous interview address? Where was the original checkup?'],
+  neither:['我明天面试前会回顾笔记。','明天的面试前我准备回顾一下我们讨论的任务。','我回顾了一下面试的变化。','我们会在面试前查看历史版本。',
+    '我明天去面试，顺便回顾笔记。','我们的地址原来定在哪？','我们原来定的地点是哪？',
+    '面试原本是件好事。','I remember the original interview address.','I will recall the previous interview notes.',
+    'What was our original address?', 'When did we originally schedule it?']
+}))test('Historical recall needs a requested subject, '+method+' '+kind,async t=>{
+  const f=memoryFixture(t);
+  for(const [topic,old,current] of [
+    ['面试 interview','CedarLane','MapleRoad'],['体检 checkup','BeechLane','OakRoad']
+  ]){
+    const item=location=>'我们公司 '+topic+' 地点 地址 our scheduled address '+location;
+    const row=f.remember(item(old));
+    if(method==='edit')await f.action({action:'edit',item:{id:row.id,title:topic,text:item(current),category:2,date:''}});
+    else await f.action(link(f.remember(item(current)).id,row.id));
+  }
+  f.configure({budget:5000,count:8});
+  for(const q of queries){
+    const result=await f.recall(q);
+    assert.equal(result.text.includes('CedarLane'),kind!=='neither',q);
+    assert.equal(result.text.includes('BeechLane'),kind==='both',q);
+    if(kind!=='neither')assert.match(result.text,/MapleRoad/,q);
+  }
+});
+
+for(const author of ['char','assistant'])for(const reason of ['revoked','deleted','replaced','declined','private'])
+test('Automatic extraction excludes an echo of a restricted parent before counting: '+author+' '+reason,async t=>{
+  const sent=[];
+  const f=memoryFixture(t,{extractor:{async extract(rows){sent.push(...rows.map(m=>m.id));return []}}});
+  f.configure({organize:true,review:false,write:true});
+  const source=f.add(reason==='declined'?'这句别记，我想去蓝山。':reason==='private'?
+    'Don’t tell anyone about my hospital appointment.':'Cedar appointment',{hours:200});
+  if(reason==='revoked')drop(f,source);
+  if(reason==='deleted')f.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(source);
+  if(reason==='replaced')f.db.prepare('UPDATE messages SET replaced_by_attempt=? WHERE id=?').run(crypto.randomUUID(),source);
+  const echo=f.add('Cedar reply',{author,turn:source});
+  const unrelated=f.add('Other outing',{author});
+  const separate=f.add('Separate question',{role:'B',author,turn:source});
+  assert.deepEqual(f.writer.pending('A').map(m=>m.id),[unrelated]);
+  assert.equal(f.writer.pending('A',true)[0].total,1);
+  assert.deepEqual(f.writer.pending('B').map(m=>m.id),[separate]);
+  await f.action({action:'run'});
+  assert.deepEqual(sent,[unrelated]);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM memory_source_map WHERE message=?').get(echo).n,0);
+});
+
+for(const point of ['queued','extracting','review','retry','written','history','manual','control'])
+test('An automatic reply cannot outlive the user statement it repeats: '+point,async t=>{
+  let calls=0;
+  const text='Cedar clinic Thursday';
+  const f=memoryFixture(t,{extractor:{async extract(rows){
+    calls++;
+    assert.deepEqual(rows.map(m=>m.id),[echo]);
+    if(point==='extracting')drop(f,source);
+    if(point==='retry'&&calls===1)throw Error('synthetic failure');
+    return [note(text,echo)];
+  }}});
+  f.configure({organize:true,review:point==='review',write:true});
+  const source=f.add('Appointment at Cedar');
+  // Its own user line was already processed in a different scheduling window.
+  f.db.prepare("INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES('A','prior','auto','done',0)").run();
+  f.db.prepare("INSERT INTO memory_source_map VALUES('A','prior',?,1)").run(source);
+  const echo=f.add(text,{author:'char',turn:source});
+  const job=f.writer.enqueue('A',point==='manual'?echo:undefined);
+  assert.ok(job);
+  if(point==='review')await f.writer.execute('A',job);
+  if(point==='retry')await assert.rejects(f.writer.execute('A',job),/synthetic failure/);
+  if(['queued','extracting','review','retry'].includes(point)){
+    if(point!=='extracting')drop(f,source);
+    await assert.rejects(f.writer.execute('A',job,point==='review'));
+    assert.equal(f.db.prepare('SELECT state FROM memory_jobs WHERE id=?').get(job).state,'cancelled');
+    assert.equal(calls,point==='queued'?0:1);
+    assert.equal(f.records.A.length,0);
+    assert.deepEqual(f.writer.pending('A'),[]);
+    return;
+  }
+  await f.writer.execute('A',job);
+  if(point==='history')f.db.prepare("UPDATE memory_jobs SET mode='history' WHERE id=?").run(job);
+  const live=await f.recall('Cedar clinic',{tools:true});
+  assert.equal(live.injected.length,1);
+  live.verify();
+  if(point!=='control')drop(f,source);
+  const visible=['manual','control'].includes(point);
+  if(visible)live.verify();
+  else assert.throws(live.verify,e=>e.code==='memory_stale');
+  assert.equal(f.service.modelRows('A',f.records.A).length,Number(visible));
+  assert.equal((await f.action({action:'exportMemories'})).memories.length,Number(visible));
+  assert.equal((await f.recall('Cedar clinic')).injected.length,Number(visible));
+  assert.equal(f.records.A.length,1);
+});
+
+for(const [message,allowed] of [
+  ['I work at a private school.',true],['We had a private interview at Cedar Clinic.',true],
+  ['保密，我想换份工作。',false],['Keep this private. I am changing jobs.',false],
+  ['This is private. I am changing jobs.',false],['Private: I am changing jobs.',false],
+  ['我喜欢红茶，别忘了记录。',true],['Please do not tell anyone about the trip.',false]
+])test('Automatic recording distinguishes a privacy request from an ordinary description: '+message,t=>{
+  const f=memoryFixture(t);
+  const user=f.add(message);
+  const echo=f.add('Synthetic response',{turn:user,author:'char'});
+  assert.deepEqual(f.writer.pending('A').map(r=>r.id),allowed?[user,echo]:[]);
+  assert.equal(f.writer.pending('A',true)[0].total,allowed?2:0);
+  assert.equal(f.writer.source('A',user).text,message);
+});

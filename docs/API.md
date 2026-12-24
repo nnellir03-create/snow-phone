@@ -62,7 +62,7 @@
 
 `POST /api/v1/business/memory/action` 沿用已绑定的 `ref` 和严格校验的 `operation`。会话、角色和可读范围来自服务器。请求体上限仍为 128 KiB。管理界面、证据和恢复边界见[记忆管理与历史重整](MEMORY.md#记忆管理与历史重整)。
 
-- `save` 手动重存失效来源的同文时重新核验新消息。能独立确认原始内容才更新有效凭证并作废旧请求和引用。受更正、隐藏、锁定等约束而无法重新确认时，返回 409 `memory_change_unconfirmed`。见[记忆证据](MEMORY.md)。
+- `save` 手动重存失效来源的同文时重新核验新消息。能独立确认原始内容才在一次事务中隔离旧凭证、保存新凭证、停用依赖旧依据的摘要并完成任务。提交时旧请求和引用失效，返回响应中断也不会令旧引用恢复。提交失败时整组回退，失败任务可按原流程 `retry`。受更正、隐藏、锁定等约束而无法重新确认时，返回 409 `memory_change_unconfirmed`。见[记忆证据](MEMORY.md)。
 - `writeNote`、`attachDocument` 需要请求 UUID。文档创建与换版需显式授权。更新手写记忆用 `reviseNote`，文档使用 `readDocument`、`replaceDocument`、`documentAccess` 或 `removeDocument`，均核对 ID 和版本。删除还要求确认。
 - `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。
 - `previewHistory` 接受起止本地日期和两个零时偏移，返回预览指纹。`startHistory` 携带原范围、指纹和确认值。`resumeHistory` 按当前任务及下一步 ID 执行。`undoHistory` 只撤销该任务的独立派生项。审批沿用原有记忆审核操作。

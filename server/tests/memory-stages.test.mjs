@@ -542,3 +542,102 @@ for(const [query,keep] of [
   await f.action({action:'summarize'});
   assert.deepEqual(f.stages.view('A').active.events.map(r=>r.state),keep?['waiting']:[]);
 });
+
+for(const [topic,message,accepted] of [
+  ['面试','我的面试还在等通知，妹妹的面试通过了。',false],
+  ['面试','妹妹的面试通过了，我的面试还在等通知。',false],
+  ['面试','小林通过了面试。',false],
+  ['面试','我没说面试通过了。',false],
+  ['面试','我以为面试通过了。',false],
+  ['面试','我希望面试通过了。',false],
+  ['面试','妹妹的面试取消了。',false],
+  ['面试','今天下午我终于通过了面试！',true],
+  ['面试','我刚刚收到通知面试通过了。',true],
+  ['面试','妹妹的面试还没出结果，我的面试通过了。',true],
+  ['妹妹的面试','妹妹的面试通过了，我的面试还在等通知。',true],
+  ['interview','My interview is still pending, but my sister passed her interview.',false],
+  ['interview',"My interview is still pending. My sister's interview was cancelled.",false],
+  ['interview','A friend of mine passed the interview.',false],
+  ['interview','I thought I passed the interview.',false],
+  ['interview','Yesterday I finally passed the interview.',true],
+  ['interview','My interview was cancelled.',true],
+  ["my sister's interview","My sister's interview was cancelled.",true]
+])test('An outcome cannot pass from one person to another: '+topic+' / '+message,async t=>{
+  const state=/取消|cancelled/.test(message)?'cancelled':'resolved';
+  const f=record(t,p=>({sections:[],events:[{topic,text:'Confirmed outcome',state,sources:[p.messages[0].id]}]}));
+  f.add(message);
+  if(!accepted){
+    await assert.rejects(f.action({action:'summarize'}),/Unverified outcome/);
+    assert.equal(f.stages.view('A').active,undefined);
+  }else assert.equal((await f.action({action:'summarize'})).stage.active.events[0].state,state);
+});
+
+for(const [message,keep,show=keep] of [
+  ['我的面试还在等通知，妹妹的面试通过了。',true],
+  ['我没说面试通过了。',true],
+  ['妹妹的面试改期了。',true,false],
+  ['妹妹的面试通过了。',true,false],
+  ['小林通过了面试。',true,false],
+  ['如果我的面试改期了，我会告诉你。',true],
+  ['我的面试改期了吗？',true],
+  ['面试前我把聚餐改到了下周。',true],
+  ['我把面试改到星期五。',false],
+  ['我今天通过了面试！',false],
+  ['我不想再提面试了。',false]
+])test('Only a confirmed change to the same event retires an existing reminder: '+message,async t=>{
+  let calls=0;
+  const f=record(t,p=>++calls===1?interview(p):{sections:[],events:[]});
+  f.add(eventText);await f.action({action:'summarize'});
+  const answer=await f.recall(message,{offset:480});
+  assert.equal(answer.text.includes('等待面试结果'),show);
+  const next=(await f.action({action:'summarize'})).stage.active;
+  assert.deepEqual(next.events.map(e=>e.state),keep?['waiting']:[]);
+});
+
+for(const [topic,parts,pending] of [
+  ['面试',['面试已经结束了。','我还在等通知。'],true],
+  ['面试',['面试已经结束了，但结果还没出来。'],true],
+  ['面试',['面试已经结束了。','面试结果还没出来。'],true],
+  ['面试',['面试已经结束了。','我现在还没收到通知。'],true],
+  ['面试',['面试已经结束了。','我还要等面试结果。'],true],
+  ['面试',['面试结束了。','我们还在等面试结果。'],true],
+  ['面试',['面试结束了。','我暂时还没有收到通知。'],true],
+  ['面试',['面试结束了。','暂时没消息。'],true],
+  ['面试',['面试已经结束了。','我还在等快递通知。'],false],
+  ['面试',['面试已经结束了。','但体检结果还没出来。'],false],
+  ['面试',['面试通过了。','我还在等通知。'],false],
+  ['面试',['面试已经结束了。','还在等通知。','面试通过了！'],false],
+  ['interview',['My interview finished.', 'I am still waiting for a decision.'],true],
+  ['interview',['My interview finished.', "We haven't heard back yet."],true],
+  ['interview',['My interview finished.', "I haven't received the results yet."],true],
+  ['interview',['My interview finished.', "I haven't heard back from the dentist."],false],
+  ['interview',['My interview finished.', 'We are still waiting for our decision.'],true],
+  ['interview',['I completed the interview.', 'The result is still pending.'],true],
+  ['interview',['I completed the interview but the results are not out yet.'],true],
+  ['interview',['I completed the interview.', 'I am waiting for the delivery.'],false],
+  ['interview',['I passed my interview.', 'I am still waiting for a reply.'],false]
+])for(const state of ['resolved','waiting'])test('Separate activity and result messages: '+state+' '+parts.join(' / '),async t=>{
+  const f=record(t,packet=>({sections:[],events:[{topic,state,text:state==='waiting'?'Awaiting decision':'Decision confirmed',
+    sources:packet.messages.filter(m=>m.text.includes(topic)).map(m=>m.id)}]}));
+  for(const part of parts)f.add(part,{hours:0});
+  if(pending&&state==='resolved'){
+    await assert.rejects(f.action({action:'summarize'}),/Unverified outcome/);
+    assert.equal(f.stages.view('A').active,undefined);
+  }else{
+    const active=(await f.action({action:'summarize'})).stage.active;
+    assert.deepEqual(active.events.map(e=>e.state),!pending&&state==='waiting'?[]:[state]);
+  }
+});
+
+for(const follow of ['我还在等通知。','但结果还没出来。','我还要等面试结果。'])
+test('An omitted waiting event survives a separate follow-up: '+follow,async t=>{
+  let calls=0;
+  const f=record(t,p=>++calls===1?interview(p):{sections:[],events:[]});
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  f.add('面试已经结束了。',{hours:0});
+  f.add(follow,{hours:0});
+  const view=await f.action({action:'summarize'});
+  assert.deepEqual(view.stage.active.events.map(e=>e.state),['waiting']);
+  assert.match((await f.recall('面试如何？')).text,/等待面试结果/);
+});

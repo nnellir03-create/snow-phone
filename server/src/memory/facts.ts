@@ -2,7 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
-import {hasTopic} from './midterm-match.ts';
+import {hasTopic,topicKeys} from './midterm-match.ts';
+import {protectedAutomaticSource} from './source-window.ts';
 import type {Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
 
@@ -35,21 +36,49 @@ const names=(v:Details)=>[...new Set([v.entity,...v.aliases??[]].filter((s):s is
 function historicalClauses(text:string){
   const line=normal(text);
   if(/不要|不用|不想|别再|别说|别提|无需|\b(?:no need|never|do not|don['’]t)\b/u.test(line))return [];
-  return line.split(/[,。.;！!\n]|(?<=\?)/u).filter(s=>{
-    if(/回顾|回忆一下|追溯|历史版本|修改记录|原定的(?:时间|日期|地点|地址|安排|计划)$/u.test(s))return true;
-    const ask=/还记得|记不记得|告诉我|想知道|帮我查|查一下|原本是|什么|哪|几|如何|怎么|谁|多久|吗|呢|[?]/u.test(s);
+  return line.split(/[,。.;！!\n]|(?<=\?)|另外|然后|\b(?:and|but)\s+(?=what|when|how|where|which)/u).filter(s=>{
+    if(/^\s*(?:请你?|可以|能不能)?(?:帮我|给我|带我)?(?:回顾|回忆一下|追溯|查一下历史版本)/u.test(s))return true;
+    if(!/会|打算|准备|计划要|想去|查看|复习/u.test(s)&&/(?:原定的(?:时间|日期|地点|地址|安排|计划)|的历史版本|的修改记录)$/u.test(s))return true;
+    const ask=/还记得|记不记得|告诉我|想知道|帮我查|查一下|什么|哪|几|如何|怎么|谁|多久|吗|呢|[?]/u.test(s);
     // "Before" may locate an upcoming task. Require a prior state, a
     // completed arrangement or an explicitly requested earlier value.
     const prior=/(?:原定|曾经|旧版|(?<!没|没有|未)改过|(?:原来|原先|原本|当初|一开始|最早)(?:我|你|我们|你们)?(?:定|约|是|说|的|叫|住|安排|计划|用|喜欢|打算))/u;
     const earlier=/(?:之前|以前|过去)(?:我们|你们|我|你|曾经|最早|本来)?(?:有过|提过|(?:说|讲|定|约|安排|住|叫|做|用)(?:过|的|了|好[的了])|(?:约|定|安排)在|是(?:什么|哪|几|谁|怎么|如何)|的(?:时间|日期|地点|位置|地址|约定|安排|计划|名字|版本|说法))|还记得.{0,20}(?:之前|以前)$/u;
-    if(ask&&(prior.test(s)||earlier.test(s)))return true;
-    const request=/^\s*(?:was|were|did)\b|\b(?:what|where|when|who|which|how|remember|recall|show me|tell me|look up|compare)\b/u.test(s);
+    if(ask&&(prior.test(s)||earlier.test(s)||/历史版本|修改记录/u.test(s)))return true;
+    const request=/^\s*(?:please\s+)?(?:(?:can|could|would|do|did|will)\s+you\s+)?(?:was|were|did|what|where|when|who|which|how|remember|recall|show me|tell me|look up|compare)\b/u.test(s);
     if(/\b(?:should|shall|prepare|preparing|preparations?|bring|will|going to)\b/u.test(s)&&
        !/\b(?:was|were|did|used to|earlier version|recall|remember)\b/u.test(s))return false;
     const before=/\bbefore(?:\s+(?:(?:it|we|i|you)\s+)?(?:was |were )?(?:changed|moved|rescheduled|updated))?\s*\??\s*$/u;
     return request&&(/\b(?:original(?:ly)?|previous(?:ly)?|history|used to|earlier version|formerly)\b/u.test(s)||
       before.test(s)&&/\b(?:was|were|did|remember|recall)\b/u.test(s));
   });
+}
+// Use the same segmented words and stop words as seven-day recall. Score each
+// historical question separately so generic fields and a shared name cannot
+// pull a weaker, unrelated match into the old-version context.
+function requestedHistory(text:string,rows:Bucket[],meta:Map<string,Details>){
+  const selected=new Set<string>();
+  for(const clause of historicalClauses(text).slice(-8)){
+    const topics=topicKeys(clause).filter(word=>![
+      '咱们','大家','原来','原先','原本','当初','最早','原定','过去','曾经','旧版','改过','定在','约在','安排','计划',
+      '版本','历史','修改','记录','变化','回顾','回忆','追溯','地点','地址','地方','时间','日期','位置','名字','名称','哪天','什么时候',
+      'address','date','time','plan','venue','location','place','name','version','original','originally','previous','previously',
+      'former','formerly','earlier','history','schedule','scheduled','recall','show','compare','changed','moved','rescheduled'
+    ].includes(word));
+    if(!topics.length)continue;
+    let best=0;
+    const winners:string[]=[];
+    for(const row of rows){
+      const hay=normal(row.title+' '+row.content+' '+names(meta.get(row.id)??{}).join(' '));
+      const words=new Set<string>(hay.match(/[\p{Script=Latin}\d]+/gu)??[]);
+      const score=topics.filter(t=>/\p{Script=Han}/u.test(t)?hay.includes(t):words.has(t)).length;
+      if(!score||score<best)continue;
+      if(score>best){winners.length=0;best=score;}
+      winners.push(row.id);
+    }
+    for(const id of winners)selected.add(id);
+  }
+  return selected;
 }
 const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu.test(s);
 const suppresses=(type:string)=>type==='corrects'||type==='duplicate';
@@ -74,7 +103,9 @@ export function staleReceipts(w:MemoryWriter){
     LEFT JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job AND s.message=origin.value
     LEFT JOIN messages m ON m.role_id=s.role_id AND m.id=s.message AND m.revision=s.revision
     WHERE r.role_id=? AND r.bucket=? AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
-      OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL)
+      OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL OR (
+        EXISTS (SELECT 1 FROM memory_jobs j WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode IN ('auto','history'))
+        AND ${protectedAutomaticSource}))
       AND NOT EXISTS (SELECT 1 FROM memory_jobs j JOIN memory_intents i ON i.role_id=j.role_id AND i.nonce=j.id
         WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode='sense' AND i.fingerprint=origin.value)`);
 }
@@ -187,11 +218,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
   const linked=new Map<string,number>(),ambiguous=new Set<string>();
   const match=normal(text),people=new Map<string,Bucket[]>(),queryDates=match.match(/\d{4}-\d\d-\d\d/g)??[];
   const direct=new Set<string>(),terms=matches(text).slice(-128);
-  // A second question about a different subject cannot unlock its old
-  // versions. A shared field such as "address" is not a topic by itself.
-  const historyTerms=historicalClauses(text).flatMap(matches).filter(t=>
-    !/^(?:地址|地点|日期|时间|安排|计划|原定|之前|以前|最早|曾经|旧版|哪天|哪里|时候|在哪|定在|还记|记得|什么|address|date|time|plan|venue|when|where|which|previous|original|originally|before|recall|remember|history)$/u.test(t)).slice(-128);
-  const wantsPast=(r:Bucket)=>historyTerms.length>0&&relevance(historyTerms,r,meta.get(r.id)??{})>0;
+  const requested=requestedHistory(text,all,meta);
   for(const row of rows){
     const info=meta.get(row.id)??{};
     for(const name of names(info))if(match.includes(name)){
@@ -224,7 +251,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
       if(direct.has(source.id)||linked.has(source.id)||relevance(terms,target,{})>0){
         linked.set(source.id,4);
         remember(target);
-        if(edge.type==='corrects'&&(wantsPast(source)||wantsPast(target)))
+        if(edge.type==='corrects'&&(requested.has(source.id)||requested.has(target.id)))
           history.set(source.id,{id:target.id,content:target.content,domain:['superseded']});
       }
     }else if(!past.has(target.id)){
@@ -234,9 +261,9 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
       }
     }
   }
-  if(historyTerms.length)for(const v of versionsFor(w,role,rows)){
+  if(requested.size)for(const v of versionsFor(w,role,rows)){
     const current=rows.find(r=>r.id===v.bucket)!;
-    if(ambiguous.has(current.id)||history.has(current.id)||!wantsPast(current)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
+    if(ambiguous.has(current.id)||history.has(current.id)||!requested.has(current.id)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
     if(!v.previous.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))){
       linked.set(current.id,4);
       history.set(current.id,{id:'earlier-'+current.id,content:v.previous.content,domain:['superseded']});

@@ -81,6 +81,7 @@ test('Each request uses one model snapshot. A change while extraction is in flig
     assert.equal(body.messages[1].role,'user');
     assert.match(body.messages[1].content,/Synthetic message 🫖/);
     assert.doesNotMatch(body.messages[0].content,/Synthetic message|🫖/);
+    if(body.model==='model-summary')assert.match(body.messages[0].content,/distinguish the people involved/i);
     if(calls.length===1){started.resolve();await finish.promise}
     const content=body.messages[0].content.startsWith('Summarize')?'{"sections":[],"events":[]}':'[]';
     return Response.json({choices:[{message:{content}}],usage:{prompt_tokens:5,completion_tokens:2,total_tokens:7}});

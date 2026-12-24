@@ -47,42 +47,76 @@ const privateMood=/(?:好累|很累|太累|没力气|难受|别问|先别|不想
 const conversational=/(?:聊聊|聊天|有空|下班|忙完|回来了|回到家|今天怎么样|说点什么|\b(?:chat|talk|how are you|free now|back home|finished work)\b)/iu;
 const recalled=/(?:之前|近况|这段时间|最近我们|还记得|\b(?:remember|catch up|lately|last time)\b)/iu;
 const uncertain=/[?？]|尚未|还没|还在等|有没有|如果|可能|也许|是不是|听说|并未|没有|还未|没能|不确定|没取消|没完成|未完成|要是|假如|会不会|希望|吗|嘛|\b(?:maybe|might|perhaps|if|unless|not|never|still waiting|could|wish|hope|whether|no longer)\b|n['’]t\b/iu;
-const planChanged=/(?:改到|改为|改期|不想再提|先别问|别再问|\b(?:rescheduled|changed to|moved to|don't ask)\b)/iu;
+const planChanged=/(?:改到|改为|改期|\b(?:rescheduled|changed to|moved to)\b)/iu;
+const optOut=/不想再提|先别问|别再问|\b(?:do not|don['’]t) ask\b/iu;
 // Test the statement about this event, not a question elsewhere in the turn.
 // Keep conditions scoped to the sentence even if it contains a comma.
-const conditional=/如果|要是|假如|万一|是不是真的|真的吗|\b(?:if|unless|whether|suppose|imagine)\b/iu;
+const conditional=/如果|要是|假如|万一|是不是真的|真的吗|没说|以为|\b(?:if|unless|whether|suppose|imagine|thought)\b/iu;
 const adjacent=(s:string)=>s.length<=36&&/^(?:\s|已经?|这次|那次|这场|那场|终于|今天|刚刚?|顺利|被|也|才|都|我|的|这份|\b(?:a|the|this|that|my|our|has|have|had|was|is|been|got|finally|now|officially|already|just|successfully|today|from|for|about)\b)*$/iu.test(s);
 // "Finished my interview prep" has a different object from "finished my interview".
 const endsHere=(s:string)=>/^(?:了|啦|啊|呀|呢|哦|咯|today|yesterday|just now|this morning|this afternoon|this evening)?[。.!;”"’]*$/iu.test(s.trim());
 // Finishing the interview need not settle the decision. Only an adjacent
 // statement of uncertainty qualifies, not a wait for an unrelated delivery.
 const activity=/结束|完成|做完|\b(?:finished|completed)\b/iu;
-const awaiting=/^(?:我?(?:现在|目前)?(?:正在|还在|还要|仍在|仍然在|在)?等(?:待|着)?(?:结果|通知|回音|答复|消息|回复|回信)|(?:还没|尚未|没)(?:有|出|收到|等到)?(?:结果|通知|消息|回复)|(?:(?:i(?:['’]m| am)?|we(?:['’]re| are)?|am|are)\s+)?(?:still\s+)?waiting\s+(?:to hear back|for\s+(?:(?:the|a|my)\s+)?(?:results?|decision|answer|reply|news)\b))/iu;
-function affirms(text:string,topic:string,signal:RegExp){
+function awaitingDecision(text:string,topic:string){
+  // The next eligible user line can qualify the end of the activity. It can
+  // never supply a positive outcome or stand in for evidence from the model.
+  const line=normalized(text).replace(/^(?:但(?:是)?|不过|可是|而且|but\b|and\b)\s*/u,'')
+    .replace(topic,'').replace(/\s+/gu,' ').trim();
+  const n=line.replace(/^(?:我们|我)?(?:现在|目前|暂时)?/u,'');
+  return /^(?:(?:正在|还在|还要|仍在|仍然在|在)?等(?:待|着)?(?:结果|通知|回音|答复|消息|回复|回信)|(?:还没|尚未|没)(?:有)?(?:出|收到|等到)?(?:结果|通知|消息|回复)|(?:结果|通知|消息|回复)(?:还没|尚未|没|还未)(?:出来|出|到|收到|有|公布|下来))/u.test(n)||
+    /^(?:(?:i(?:['’]m| am)?|we(?:['’]re| are)?|am|are)\s+)?(?:still\s+)?waiting\s+(?:to hear back|for\s+(?:(?:the|a|my|our)\s+)?(?:results?|decision|answer|reply|news)\b)/u.test(line)||
+    /^(?:(?:i|we) )?(?:have not|haven['’]t) (?:heard back|received (?:the )?(?:results?|decision|answer|reply))(?: yet)?[.!]*$/u.test(line)||
+    /^(?:(?:the|my|our) )?(?:results?|decision|reply) (?:is|are) (?:still pending|not (?:in|out|available))\b/u.test(line);
+}
+function followingUser(messages:StageInput['messages'],i:number){
+  const next=messages[i+1];
+  return next?.author==='user'?next.text:'';
+}
+// Only a first-person or neutral lead can confirm an unqualified topic.
+// A different owner must be part of the quoted topic itself.
+const speakerLead=(s:string)=>s.length<=64&&adjacent(s.replace(
+  /(?:收到|接到)了?通知|刚才|这回|这周|上周|下周|昨[天晚]|前天|今早|上午|下午|晚上|早上|这个|咱们|我们|本人|把|\b(?:(?:i|we)(?:['’]ve)?|yesterday|morning|afternoon|evening|last week)\b/giu,' '));
+function* mentions(text:string,topic:string){
   const sentences=normalized(text).split(/(?<=[。.!?;\n])/u);
   for(const [s,sentence] of sentences.entries()){
-    if(conditional.test(sentence))continue;
-    const clauses=sentence.split(/[,、]|但是|而且|不过|然后|可是|\b(?:and|but|while|then)\b/iu);
+    const clauses=sentence.split(/[,、]|但(?:是)?|而且|不过|然后|可是|\b(?:and|but|while|then)\b/iu).filter(s=>s.trim());
     for(const [i,clause] of clauses.entries()){
       const at=clause.indexOf(topic);
-      if(at<0||uncertain.test(clause))continue;
+      if(at<0)continue;
       const before=clause.slice(0,at),after=clause.slice(at+topic.length);
       if(/^[a-z]/u.test(topic)&&/[\w-]$/u.test(before)||/[a-z]$/u.test(topic)&&/^[\w-]/u.test(after))continue;
-      const left=signal.exec(before),right=signal.exec(after);
-      const direct=left&&adjacent(before.slice(left.index+left[0].length))&&endsHere(after)?left:
-        right&&adjacent(after.slice(0,right.index))&&endsHere(after.slice(right.index+right[0].length))?right:undefined;
-      if(!direct)continue;
-      const next=clauses[i+1]??sentences[s+1]??'';
-      if(activity.test(direct[0])&&awaiting.test(next.trim()))continue;
-      return true;
+      yield {before,after,clause,sentence,next:clauses[i+1]??sentences[s+1]??''};
     }
+  }
+}
+function otherOwner(text:string,topic:string){
+  let other=false;
+  for(const {before} of mentions(text,topic)){
+    const verb=completed.exec(before)??cancelled.exec(before);
+    const lead=verb?before.slice(0,verb.index):before;
+    if(speakerLead(lead)||/(?:我|我们|咱们|本人)的\s*$/u.test(lead))return false;
+    if(!verb&&!/(?:的|['’]s|(?:^|\s)(?:his|her|their|your))\s*$/iu.test(lead))return false;
+    other=true;
+  }
+  return other;
+}
+function affirms(text:string,topic:string,signal:RegExp,following=''){
+  for(const {before,after,clause,sentence,next} of mentions(text,topic)){
+    if(conditional.test(sentence)||uncertain.test(clause))continue;
+    const left=signal.exec(before),right=signal.exec(after);
+    const direct=left&&speakerLead(before.slice(0,left.index))&&adjacent(before.slice(left.index+left[0].length))&&endsHere(after)?left:
+      right&&speakerLead(before)&&adjacent(after.slice(0,right.index))&&
+        (signal===planChanged||endsHere(after.slice(right.index+right[0].length)))?right:undefined;
+    if(!direct||activity.test(direct[0])&&awaitingDecision(next.trim()||following,topic))continue;
+    return true;
   }
   return false;
 }
-function changes(text:string,topic:string){
-  if(affirms(text,topic,completed)||affirms(text,topic,cancelled))return 'ended';
-  if(normalized(text).split(/[,。.!?;、\n]|但是|不过|然后|\b(?:and|but|while|then)\b/iu)
-    .some(clause=>clause.includes(topic)&&planChanged.test(clause)))return 'changed';
+function changes(text:string,topic:string,following=''){
+  if(affirms(text,topic,completed,following)||affirms(text,topic,cancelled))return 'ended';
+  if(affirms(text,topic,planChanged))return 'changed';
+  for(const {clause} of mentions(text,topic))if(optOut.test(clause))return 'changed';
 }
 function* laterPages(w:MemoryWriter,role:string,after:Cursor){
   for(;;){
@@ -100,7 +134,10 @@ function staleTopics(w:MemoryWriter,role:string,phase:Phase,turn:string){
     for(const m of page){
       if(m.reason||m.author!=='user')continue;
       const text=normalized(m.text);
-      for(const topic of topics)if(text.includes(topic)&&(m.turn!==turn||changes(text,topic)))stale.add(topic);
+      for(const topic of topics)if(text.includes(topic)){
+        const other=otherOwner(text,topic);
+        if(m.turn===turn?other||changes(text,topic):!other)stale.add(topic);
+      }
       if(stale.size===topics.length)return stale;
     }
   }
@@ -124,8 +161,10 @@ function proof(result:Result,packet:StageInput){
         throw Error('Unverified event');
       const closure=r.state==='resolved'?completed:r.state==='cancelled'?cancelled:undefined;
       if(closure){
-        const latest=packet.messages.findLast(m=>m.author==='user'&&normalized(m.text).includes(topic));
-        if(!latest||!r.sources.includes(latest.id)||!affirms(latest.text,topic,closure))throw Error('Unverified outcome');
+        const i=packet.messages.findLastIndex(m=>m.author==='user'&&normalized(m.text).includes(topic));
+        const latest=packet.messages[i];
+        if(!latest||!r.sources.includes(latest.id)||!affirms(latest.text,topic,closure,followingUser(packet.messages,i)))
+          throw Error('Unverified outcome');
       }
       events.add(topic);
     }
@@ -138,9 +177,9 @@ function extend(next:Result,messages:StageInput['messages'],previous?:Phase):Res
   const topics=new Set([...prior.events,...next.events].map(e=>normalized(e.topic)));
   const changed=new Set<string>(),ended=new Set<string>();
   for(const topic of topics){
-    for(const m of messages){
+    for(const [i,m] of messages.entries()){
       if(m.author!=='user'||!normalized(m.text).includes(topic))continue;
-      const update=changes(m.text,topic);
+      const update=changes(m.text,topic,followingUser(messages,i));
       if(update==='ended')ended.add(topic);
       if(update)changed.add(topic);
     }

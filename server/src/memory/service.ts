@@ -85,7 +85,6 @@ type Session={role:string;binding:string;expires:number;order:number};
 
 export class MemoryService{
   private sessions=new Map<string,Session>();
-  private visibility=new Map<string,number>();
   readonly index:LocalIndex;
   constructor(readonly writer:MemoryWriter,encoder:Encoder|undefined=configuredEncoder()){
     this.index=new LocalIndex(encoder);
@@ -103,13 +102,11 @@ export class MemoryService{
   openTools(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string){
     return openMemoryTools(this,owner,ref,turn,attempt);
   }
-  revision(role:string){return this.visibility.get(role)??0}
+  revision(role:string){return this.writer.revision(role)}
   observePressure(role:string,input:number,window?:number|null){this.writer.stages.pressure(role,input,window)}
   invalidate(role:string){
     this.index.invalidate(role);
-    const revision=this.revision(role)+1;
-    this.visibility.set(role,revision);
-    return revision;
+    return this.writer.advanceRevision(role);
   }
   bind(owner:string,channel:string,role:string,expires:number,order:number){
     const w=this.writer;
@@ -181,7 +178,7 @@ export class MemoryService{
     const w=this.writer;
     const permission=w.permissions(role);
     let pool:Bucket[]=[],observed:Bucket[]=[];
-    let rows:Bucket[]=[],originals:Bucket[]=[],version=this.visibility.get(role);
+    let rows:Bucket[]=[],originals:Bucket[]=[],version=this.revision(role);
     if(permission.read){
       let timer:NodeJS.Timeout|undefined,expired=false;
       try{
@@ -190,7 +187,7 @@ export class MemoryService{
             if(allowed&&(expired||signal.aborted||!allowed()))throw Error('Inactive wake');
           };
           check();
-          version=this.visibility.get(role);
+          version=this.revision(role);
           let snapshot:Bucket[]=[];
           const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined,w.importApproval(role)?.account,
             inspect?rows=>{snapshot=rows}:undefined);
@@ -205,7 +202,7 @@ export class MemoryService{
       }catch{rows=[]}finally{clearTimeout(timer)}
     }
     signal.throwIfAborted();
-    return {rows,originals,pool,observed,current:()=>version===this.visibility.get(role)};
+    return {rows,originals,pool,observed,current:()=>version===this.revision(role)};
   }
   library(role:string,query:string){
     const w=this.writer,p=w.permissions(role);
@@ -534,13 +531,13 @@ export class MemoryService{
       if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
       if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
       const job=w.enqueue(role,op.action==='save'?op.message:undefined);
-      if(job&&await w.execute(role,job,false,check)==='renewed')this.invalidate(role);
+      if(job&&await w.execute(role,job,false,check)==='renewed')this.index.invalidate(role);
       if(job&&op.action==='save')return this.savedResult(role,job,check);
     }
     if(op.action==='approve'||op.action==='retry'){
       const status=w.db.prepare('SELECT state FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job)?.state;
       if(status!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
-      if(await w.execute(role,op.job,op.action==='approve',check)==='renewed')this.invalidate(role);
+      if(await w.execute(role,op.job,op.action==='approve',check)==='renewed')this.index.invalidate(role);
       if(op.action==='retry'&&w.db.prepare("SELECT 1 FROM memory_jobs WHERE role_id=? AND id=? AND mode='manual'").get(role,op.job))
         return this.savedResult(role,op.job,check);
     }
