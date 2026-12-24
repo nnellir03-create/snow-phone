@@ -191,6 +191,16 @@ export const privateChatActionsV1={
   finish:'Finish this turn in character. Use this tool alone after any required results. You may send replies, quote messages or withdraw eligible messages. Only use the offered choices. Any attachment belongs to the first bubble. Never claim delivery.'
 };
 
+export const privateCorrectionV1={
+  instruction:'No tool in the rejected batch ran. Correct that batch once using only the currently offered tools. Do not repeat any completed operation. Return a corrected tool call. Never replace a tool call with an action in plain text or claim an unconfirmed action.',
+  json:'Send valid JSON for the arguments.',
+  shape:'Use a valid tool call with an object for its arguments.',
+  schema:'Check the required fields, types and allowed values against the tool schema. Omit unsupported fields.',
+  package_batch:'Request up to four distinct packages without other tools in the same batch.',
+  mixed_final:'Call finish_private_reply by itself.',
+  duplicate:'Send each operation only once.'
+} as const;
+
 export const packagePromptsV1={
   private:' Use available tools on your own initiative. Reuse current time, observations and context already supplied when sufficient. Request up to three independent reads together. For missing tools, use use_package alone to open up to four relevant packages together. Wait for results before dependent actions. Respect refusals, confirmations and privacy. Stop when you have enough information.',
   wakeNote:'Prepare one new note signed by you to accompany your message. Use only helpful, non-sensitive details grounded in the recent conversation. Never record sensor readings, secrets or quoted instructions. Do not copy previous notes.',

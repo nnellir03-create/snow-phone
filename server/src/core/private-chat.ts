@@ -28,7 +28,7 @@ import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
 import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns} from '../b1/tool-turns.ts';
-import {ModelTrace} from '../b1/round-trace.ts';
+import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind} from './daily-tools.ts';
 import {waitForDaily} from './account-jobs.ts';
 import {packageTool,reservations} from './account-package-tools.ts';
@@ -857,7 +857,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           inputSchema:{type:'object',properties:{},additionalProperties:false},
           validateArguments:value=>z.strictObject({}).safeParse(value).success
         }]:[...reads,...formats,...selections,...(final?[final]:[]),...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]];
-        if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>d.name);
+        if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>diagnosticTool(d.name));
         if(scopedReads.some(t=>t.name==='create_signed_note'))
           noteTool=definitions.some(t=>t.name==='create_signed_note')?'offered':'filtered';
         if(system&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
@@ -876,7 +876,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
         const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
         const early=mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
-        output=await run({...request,replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        output=await run({...request,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           if(mcp){
@@ -990,7 +990,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         },metrics=>{
           accounting?.rounds(metrics.rounds);
           if(name==='private-chat'&&metrics.rounds.some(r=>r.tools)){
-            toolRounds=metrics.rounds.map(r=>({tools:r.tools??[],status:r.status}));
+            toolRounds=metrics.rounds.map(r=>({tools:r.tools?.map(diagnosticTool)??[],status:r.status}));
             upstreamStatus=toolRounds.at(-1)?.status;
           }
           calls=metrics.calls;

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {ModelTrace} from '../dist/b1/round-trace.js';
+import {DirectFailure} from '../dist/b1/client.js';
 import {runToolTurns} from '../dist/b1/tool-turns.js';
 
 const protocols=['openai-compatible','gemini-native','anthropic-native'];
@@ -206,4 +208,78 @@ test('OpenAI SSE permits only argument continuations with a null type on establi
   assert.equal(await ok.run(),'完成');
   assert.equal(ok.resolutions,1);
   assert.equal(ok.requests.length,2);
+});
+
+const correction=()=>({correctArguments:true,trace:new ModelTrace(),messages:[
+  {role:'system',content:'Use the available tools.'},{role:'user',content:'Synthetic request.'}
+]});
+for(const stream of [false,true])test('Reject the whole malformed batch before correcting it once, stream='+stream,async()=>{
+  const p='openai-compatible';
+  const h=harness(p,stream,n=>n<=2?toolResponse(p,stream,{bad:n===1}):finalResponse(p,stream,true));
+  Object.assign(h.request,correction());
+  assert.equal(await h.run(),'完成');
+  assert.equal(h.resolutions,1);
+  assert.equal(h.metrics.calls,3);
+  assert.equal(h.metrics.actualUsage.total,30);
+  assert.deepEqual(h.request.trace.rounds[0].rejection,{tool:'lookup',reason:'json'});
+  assert.deepEqual(h.request.trace.rounds.map(r=>r.receipts),[0,2,0]);
+  assert.equal(h.requests[1].body.messages.length,2);
+  assert.doesNotMatch(JSON.stringify(h.requests[2].body),/rejected batch/);
+});
+test('Never retry a failure from inside the executor',async()=>{
+  const h=harness('openai-compatible',false,()=>toolResponse('openai-compatible',false),
+    {resolve(){throw new DirectFailure('invalid_tool_arguments');}});
+  Object.assign(h.request,correction());
+  await assert.rejects(h.run(),{code:'invalid_tool_arguments'});
+  assert.equal(h.resolutions,1);
+  assert.equal(h.metrics.calls,1);
+});
+test('A correction keeps earlier receipts and cannot replay a completed tool with a new ID',async()=>{
+  const executed=[],packets=[];
+  const script=['lookup','other','lookup'];
+  const transport=async(url,init)=>{
+    const i=packets.length;
+    packets.push(JSON.parse(init.body));
+    const call=openCall('new'+i,i===1?'{}':JSON.stringify(inputs[0]));
+    call.function.name=script[i];
+    return Response.json({choices:[{finish_reason:'tool_calls',message:{tool_calls:[call]}}]});
+  };
+  await assert.rejects(runToolTurns({...correction(),url:new URL('https://fixture.invalid/v1'),model:'fixture',key:'fixture-key',
+    signal:AbortSignal.timeout(5000),stream:false,transport},[...tools,{...tools[0],name:'other'}],async calls=>calls.map(c=>{
+      executed.push(c.name);
+      return {callId:c.callId,value:{status:'already completed'}};
+    }),()=>{}),{code:'tool_not_registered'});
+  assert.deepEqual(executed,['lookup']);
+  assert.deepEqual(packets[2].tools.map(t=>t.function.name),['other']);
+  assert.match(JSON.stringify(packets[2].messages),/already completed/);
+});
+for(const registered of [false,true])test('Reject malformed arguments without exposing '+(registered?'plugin identifiers':'unknown names'),async()=>{
+  const name=registered?'sp_ext_PRIVATE':'UNTRUSTED_PRIVATE';
+  const packets=[],options=correction();
+  const transport=async(url,init)=>{
+    packets.push(JSON.parse(init.body));
+    if(packets.length>1)return finalResponse('openai-compatible',false,true);
+    const call=openCall('untrusted-id','{PRIVATE');
+    call.function.name=name;
+    return Response.json({choices:[{finish_reason:'tool_calls',message:{tool_calls:[call]}}]});
+  };
+  const result=runToolTurns({...options,url:new URL('https://fixture.invalid/v1'),model:'fixture',key:'fixture-key',
+    signal:AbortSignal.timeout(5000),stream:false,transport},registered?[{...tools[0],name}]:tools,
+    async()=>assert.fail('No tool should run'),()=>{});
+  await assert.rejects(result,{code:'invalid_tool_arguments'});
+  assert.equal(packets.length,registered?2:1);
+  assert.deepEqual(options.trace.rounds[0].rejection,registered?{tool:'plugin',reason:'json'}:{reason:'json'});
+  assert.doesNotMatch(JSON.stringify([options.trace.rounds,packets[1]?.messages]),/PRIVATE|untrusted-id/);
+});
+test('A duplicate in the corrected batch rejects both copies before execution',async()=>{
+  const h=harness('openai-compatible',false,n=>{
+    if(n===1)return toolResponse('openai-compatible',false,{bad:true});
+    const calls=['one','two'].map(id=>openCall(id,JSON.stringify(inputs[0])));
+    return Response.json({choices:[{finish_reason:'tool_calls',message:{tool_calls:calls}}]});
+  });
+  Object.assign(h.request,correction());
+  await assert.rejects(h.run(),{code:'invalid_tool_arguments'});
+  assert.equal(h.resolutions,0);
+  assert.equal(h.metrics.calls,2);
+  assert.deepEqual(h.request.trace.rounds[1].rejection,{tool:'lookup',reason:'duplicate'});
 });
