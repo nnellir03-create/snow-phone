@@ -2674,7 +2674,8 @@ const memoryPreview=(()=>{
       return group(row(esc(new Date(b.created).toLocaleString()),names[b.state])+
         (b.state==='undone'?'':'<details><summary>'+tr('外部资料 ','External entries ')+records.length+tr(' · 关系 ',' · Links ')+edges.length+'</summary>'+
           records.map(i=>'<p data-keep-language><b>'+esc(i.title)+'</b><br>'+esc(i.text)+'</p>').join('')+edges.join('')+'</details>'+
-          '<div class="mem-buttons">'+(b.state==='review'?btn('fileApprove:'+b.id,tr('复核并授权','Approve access')):'')+
+          (b.stale?'<p class="mem-hint">'+tr('本批与本地资料有冲突。请撤销导入，再重新预览文件。','This batch conflicts with local material. Undo the import and preview the file again.')+'</p>':'')+
+          '<div class="mem-buttons">'+(b.state==='review'&&!b.stale?btn('fileApprove:'+b.id,tr('复核并授权','Approve access')):'')+
           btn('fileUndo:'+b.id,tr('撤销导入','Undo import'),'soft mem-danger')+'</div>'));
     }).join('');
     return group(row(tr('当前角色','Character'),'<span data-keep-language>'+esc(name(role()))+'</span>')+
@@ -2981,7 +2982,7 @@ const memoryPreview=(()=>{
         status(tr('主机未配置本地模型，当前沿用原检索。','Local model not configured. Using existing recall.'))) +
       (empty?status(tr('模拟和重建需要记忆读取与扩展检索权限。','Enable memory reading and extended search to preview or rebuild.')):
         group('<label class="line">'+tr('模拟长期记忆检索','Preview long-term recall')+'<input data-mem-preview maxlength="256" value="'+esc(p.query)+'"></label>'+
-          '<p class="mem-hint">'+tr('按当前草稿试算，不发送聊天消息。实际入选还受本轮对话与中期原文影响。','Preview unsaved weights. Actual results also depend on the dialogue and seven-day excerpts.')+'</p>'+
+          '<p class="mem-hint">'+tr('按草稿权重和可用纠正工具试算，不发送消息。实际入选还受本轮对话、工具和七天原文影响。','Preview draft weights with eligible correction tools. No message is sent. Actual results depend on the dialogue, tools and seven-day excerpts.')+'</p>'+
           btn('rankPreview',tr('试算排名','Preview ranking'),'soft',disabled)))+
       nativeStatus(p)+(p.data?.unavailable?status(tr('模型暂时不可用，显示原检索。','Model unavailable. Showing original results.')):'')+
       (p.data&&!hits.length?status(tr('没有匹配的记忆','No matches')):counts+hits.join(''));

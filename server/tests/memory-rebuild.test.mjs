@@ -167,3 +167,26 @@ test('An oversized turn is excluded intact and leaves subsequent messages eligib
   await begin(f,p);
   assert.deepEqual(f.calls[0].messages.map(r=>r.text),['tea']);
 });
+
+for(const mode of ['edited','locked','excluded','no-undo'])test('Only a retained history record follows reactions after undo: '+mode,async t=>{
+  const f=setup(t),id=add(f,'我喜欢热茶');
+  f.db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}')");
+  const edit=(revision,patch)=>f.repo.conversations.saveMessages('A',crypto.randomUUID(),{action:'edit',target:{id,revision},patch});
+  const batch=(await begin(f,await preview(f))).rebuilds[0];
+  const item=(await f.action({action:'approve',job:batch.steps[0].job})).items[0];
+  if(mode==='locked')await f.action({action:'lockProfile',bucket:item.id,locked:true});
+  if(mode==='edited'||mode==='no-undo')
+    await f.action({action:'edit',item:{id:item.id,text:'现在我喜欢抹茶',title:'Tea',category:1,date:''}});
+  if(mode!=='no-undo')await undo(f,batch);
+  const visible=async()=> (await f.action({action:'view'})).items.filter(r=>r.readable).map(r=>r.id);
+  const expect=mode==='excluded'?[]:[item.id];
+  assert.deepEqual(await visible(),expect);
+  edit(1,{reaction:'like'});
+  edit(2,{reaction:'heart'});
+  assert.deepEqual(await visible(),expect);
+  assert.equal(f.db.prepare("SELECT revision FROM memory_source_map WHERE message=?").get(id).revision,mode==='excluded'?1:3);
+  if(mode==='edited')assert.match((await f.recall('抹茶')).text,/现在我喜欢抹茶/);
+  edit(3,{text:'这句话已经改过'});
+  edit(4,{reaction:'star'});
+  assert.deepEqual(await visible(),[]);
+});

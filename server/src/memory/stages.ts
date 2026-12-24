@@ -48,24 +48,41 @@ const conversational=/(?:聊聊|聊天|有空|下班|忙完|回来了|回到家|
 const recalled=/(?:之前|近况|这段时间|最近我们|还记得|\b(?:remember|catch up|lately|last time)\b)/iu;
 const uncertain=/[?？]|尚未|还没|还在等|有没有|如果|可能|也许|是不是|听说|并未|没有|还未|没能|不确定|没取消|没完成|未完成|要是|假如|会不会|希望|吗|嘛|\b(?:maybe|might|perhaps|if|unless|not|never|still waiting|could|wish|hope|whether|no longer)\b|n['’]t\b/iu;
 const planChanged=/(?:改到|改为|改期|不想再提|先别问|别再问|\b(?:rescheduled|changed to|moved to|don't ask)\b)/iu;
-// A result in another sentence or for another task cannot close this event.
+// Test the statement about this event, not a question elsewhere in the turn.
+// Keep conditions scoped to the sentence even if it contains a comma.
+const conditional=/如果|要是|假如|万一|是不是真的|真的吗|\b(?:if|unless|whether|suppose|imagine)\b/iu;
+const adjacent=(s:string)=>s.length<=36&&/^(?:\s|已经?|这次|那次|这场|那场|终于|今天|刚刚?|顺利|被|也|才|都|我|的|这份|\b(?:a|the|this|that|my|our|has|have|had|was|is|been|got|finally|now|officially|already|just|successfully|today|from|for|about)\b)*$/iu.test(s);
+// "Finished my interview prep" has a different object from "finished my interview".
+const endsHere=(s:string)=>/^(?:了|啦|啊|呀|呢|哦|咯|today|yesterday|just now|this morning|this afternoon|this evening)?[。.!;”"’]*$/iu.test(s.trim());
+// Finishing the interview need not settle the decision. Only an adjacent
+// statement of uncertainty qualifies, not a wait for an unrelated delivery.
+const activity=/结束|完成|做完|\b(?:finished|completed)\b/iu;
+const awaiting=/^(?:我?(?:现在|目前)?(?:正在|还在|还要|仍在|仍然在|在)?等(?:待|着)?(?:结果|通知|回音|答复|消息|回复|回信)|(?:还没|尚未|没)(?:有|出|收到|等到)?(?:结果|通知|消息|回复)|(?:(?:i(?:['’]m| am)?|we(?:['’]re| are)?|am|are)\s+)?(?:still\s+)?waiting\s+(?:to hear back|for\s+(?:(?:the|a|my)\s+)?(?:results?|decision|answer|reply|news)\b))/iu;
 function affirms(text:string,topic:string,signal:RegExp){
-  const line=normalized(text);
-  if(uncertain.test(line))return false;
-  return line.split(/[,。.!;；、\n]|但是|而且|不过|然后|可是|\b(?:and|but|while|then)\b/iu).some(clause=>{
-    const at=clause.indexOf(topic);
-    if(at<0)return false;
-    const before=clause.slice(0,at),after=clause.slice(at+topic.length);
-    const left=signal.exec(before),right=signal.exec(after);
-    // Do not jump across another subject, object or time clause to reach
-    // the outcome. Prefer leaving a question open to guessing who finished.
-    const adjacent=(s:string)=>s.length<=36&&/^(?:\s|已经?|这次|那次|这场|那场|终于|今天|刚刚?|顺利|被|也|才|都|我|的|这份|\b(?:a|the|this|that|my|our|has|have|had|was|is|been|got|finally|now|officially|already|just|successfully|today|from|for|about)\b)*$/iu.test(s);
-    return !!(left&&adjacent(before.slice(left.index+left[0].length))||right&&adjacent(after.slice(0,right.index)));
-  });
+  const sentences=normalized(text).split(/(?<=[。.!?;\n])/u);
+  for(const [s,sentence] of sentences.entries()){
+    if(conditional.test(sentence))continue;
+    const clauses=sentence.split(/[,、]|但是|而且|不过|然后|可是|\b(?:and|but|while|then)\b/iu);
+    for(const [i,clause] of clauses.entries()){
+      const at=clause.indexOf(topic);
+      if(at<0||uncertain.test(clause))continue;
+      const before=clause.slice(0,at),after=clause.slice(at+topic.length);
+      if(/^[a-z]/u.test(topic)&&/[\w-]$/u.test(before)||/[a-z]$/u.test(topic)&&/^[\w-]/u.test(after))continue;
+      const left=signal.exec(before),right=signal.exec(after);
+      const direct=left&&adjacent(before.slice(left.index+left[0].length))&&endsHere(after)?left:
+        right&&adjacent(after.slice(0,right.index))&&endsHere(after.slice(right.index+right[0].length))?right:undefined;
+      if(!direct)continue;
+      const next=clauses[i+1]??sentences[s+1]??'';
+      if(activity.test(direct[0])&&awaiting.test(next.trim()))continue;
+      return true;
+    }
+  }
+  return false;
 }
 function changes(text:string,topic:string){
-  return affirms(text,topic,completed)||affirms(text,topic,cancelled)||
-    normalized(text).includes(topic)&&planChanged.test(text);
+  if(affirms(text,topic,completed)||affirms(text,topic,cancelled))return 'ended';
+  if(normalized(text).split(/[,。.!?;、\n]|但是|不过|然后|\b(?:and|but|while|then)\b/iu)
+    .some(clause=>clause.includes(topic)&&planChanged.test(clause)))return 'changed';
 }
 function* laterPages(w:MemoryWriter,role:string,after:Cursor){
   for(;;){
@@ -117,15 +134,28 @@ function proof(result:Result,packet:StageInput){
 // The prior phase has already passed review and remains evidence-bound.
 // A missing update never marks an outstanding commitment as finished.
 function extend(next:Result,messages:StageInput['messages'],previous?:Phase):Result{
-  if(!previous)return next;
-  // Silence preserves open commitments. A new outcome, a changed plan or an
-  // explicit refusal invalidates the older prompt even if the model skips it.
-  const changed=previous.result.events.filter(e=>messages.some(m=>m.author==='user'&&changes(m.text,normalized(e.topic))));
+  const prior=previous?.result??{events:[],sections:[]};
+  const topics=new Set([...prior.events,...next.events].map(e=>normalized(e.topic)));
+  const changed=new Set<string>(),ended=new Set<string>();
+  for(const topic of topics){
+    for(const m of messages){
+      if(m.author!=='user'||!normalized(m.text).includes(topic))continue;
+      const update=changes(m.text,topic);
+      if(update==='ended')ended.add(topic);
+      if(update)changed.add(topic);
+    }
+  }
+  // An omitted update and an explicitly repeated waiting prompt must both
+  // yield to a first-hand outcome. Never manufacture a resolution from it.
+  const closed=(e:Topic)=>e.state==='resolved'||e.state==='cancelled';
+  const events=next.events.filter(e=>closed(e)||!ended.has(normalized(e.topic)));
+  const sections=next.sections.filter(s=>![...ended].some(topic=>normalized(s.text).includes(topic)&&
+    !events.some(e=>normalized(e.topic)===topic&&closed(e))));
   return {
-    sections:[...next.sections,...previous.result.sections.filter(s=>!next.sections.some(n=>n.column===s.column)&&
-      !changed.some(e=>normalized(s.text).includes(normalized(e.topic))))].slice(0,8),
-    events:[...next.events,...previous.result.events.filter(e=>!changed.includes(e)&&
-      !next.events.some(n=>normalized(n.topic)===normalized(e.topic)))].slice(0,6)
+    sections:[...sections,...prior.sections.filter(s=>!sections.some(n=>n.column===s.column)&&
+      ![...changed].some(topic=>normalized(s.text).includes(topic)))].slice(0,8),
+    events:[...events,...prior.events.filter(e=>!changed.has(normalized(e.topic))&&
+      !events.some(n=>normalized(n.topic)===normalized(e.topic)))].slice(0,6)
   };
 }
 
@@ -159,7 +189,7 @@ export class Stages{
   }
   private valid(role:string,phase:Phase){
     const w=this.w;
-    if(!validOriginals(w,role,phase.basis.messages))return false;
+    if(!validOriginals(w,role,phase.basis.messages,{stage:true}))return false;
     const allowed=evidenceGuard(w,role);
     const access=w.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=? AND decision='native'");
     return phase.basis.records.every(r=>allowed(r.id)&&!!access.get(role,r.id,r.digest));

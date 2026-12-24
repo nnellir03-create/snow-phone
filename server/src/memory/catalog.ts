@@ -4,7 +4,7 @@ import {fail} from '../contracts.ts';
 import {factRows} from './facts.ts';
 import type {MemoryWriter} from './jobs.ts';
 import type {Bucket} from './ob.ts';
-import {validOriginals} from './source-window.ts';
+import {sourceWindow,validOriginals} from './source-window.ts';
 
 const key=z.string().min(1).max(256);
 const title=z.string().min(1).max(200).refine(s=>!!s.trim());
@@ -56,14 +56,26 @@ export function tagged(pool:Bucket[],meta:Catalog){
 export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,role)){
   const {read,value}=w.permissions(role);
   if(!read||!value.retrieve)return [];
-  const original=w.db.prepare("SELECT DISTINCT m.id,m.author,s.revision FROM memory_write_records r "+
+  const original=w.db.prepare("SELECT DISTINCT m.id,m.author,s.revision FROM memory_live_receipts r "+
     "JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job JOIN messages m ON m.role_id=s.role_id AND m.id=s.message "+
     "WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))");
-  return factRows(w,role,rows).flatMap(row=>{
+  const edited=new Set(w.db.prepare('SELECT DISTINCT bucket FROM memory_versions WHERE role_id=?').all(role).map(r=>r.bucket));
+  const entries=factRows(w,role,rows).flatMap(row=>{
     if(!['preference','fact'].includes(w.domainAlias(row.domain[0])))return [];
     const refs=original.all(role,row.id);
-    if(!refs.some(r=>r.author==='user')||!validOriginals(w,role,refs.map(r=>({id:String(r.id),revision:Number(r.revision)})),row.id))return [];
-    return [{id:row.id,locked:meta.get(row.id)?.locked??false,sources:refs.map(r=>r.id)}];
+    if(!refs.some(r=>r.author==='user'))return [];
+    return [{id:row.id,refs:refs.map(r=>({id:String(r.id),revision:Number(r.revision)}))}];
+  });
+  // Unedited preferences use the same whole-turn checks. Batch those source
+  // windows, keeping each user's edit exception specific to its own bucket.
+  const ids=[...new Set(entries.flatMap(e=>edited.has(e.id)?[]:e.refs.map(r=>r.id)))];
+  const verified=new Map<string,number>();
+  for(let i=0;i<ids.length;i+=200){
+    for(const r of sourceWindow(w,role,{ids:ids.slice(i,i+200)}))if(!r.reason)verified.set(r.id,r.revision);
+  }
+  return entries.flatMap(({id,refs})=>{
+    const valid=edited.has(id)?validOriginals(w,role,refs,{profileId:id}):refs.every(r=>verified.get(r.id)===r.revision);
+    return valid?[{id,locked:meta.get(id)?.locked??false,sources:refs.map(r=>r.id)}]:[];
   });
 }
 
@@ -135,7 +147,8 @@ export function documentInfo(m:Material,meta:Catalog){
   return {id:m.id,title:m.title,version:m.version,authorized:m.authorized,updated:m.updated,
     parts:m.authorized?passages(m.content).length:0,...meta.get(m.id)};
 }
-export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude<CatalogOp,{action:'archiveBatch'}>,domains:readonly string[]){
+export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude<CatalogOp,{action:'archiveBatch'}>,
+    domains:readonly string[],invalidateReviews:(versions:string[])=>void){
   const all=materials(w,role);
   const meta=catalog(w,role);
   if(op.action==='label'){
@@ -153,6 +166,8 @@ export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude
   }
   const now=Date.now();
   const put=(m:Material,label?:Partial<Label>)=>w.repo.transaction(()=>{
+    const prior=all.find(row=>row.id===m.id);
+    invalidateReviews(prior?[prior.content,m.content]:[m.content]);
     saveMaterial(w,role,m);
     if(label)setLabel(w,role,m.id,label);
   });
@@ -180,6 +195,7 @@ export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude
   if(op.action==='replaceDocument')return put({...updated,title:op.title,content:op.content,authorized:true},op);
   if(op.action==='documentAccess')return put({...updated,authorized:op.authorized});
   w.repo.transaction(()=>{
+    invalidateReviews([current.content]);
     w.db.prepare('DELETE FROM memory_materials WHERE role_id=? AND id=?').run(role,current.id);
     w.db.prepare('DELETE FROM memory_catalog WHERE role_id=? AND bucket=?').run(role,current.id);
   });

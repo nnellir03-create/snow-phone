@@ -31,6 +31,7 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
         WHEN ${w.eventSourceSql().replaceAll('messages.','m.')} THEN 'system'
         WHEN m.author NOT IN ('user','char','assistant') OR COALESCE(json_extract(m.payload,'$.kind'),'') NOT IN ('','text','voiceMessage')
           OR COALESCE(json_type(m.payload,'$.text'),'')!='text' OR length(trim(json_extract(m.payload,'$.text')))=0 THEN 'unsupported'
+        WHEN m.id IN (SELECT message FROM memory_isolated_sources WHERE role_id=?) THEN 'restricted'
         WHEN EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
           WHERE s.role_id=m.role_id AND s.message=m.id AND s.job!=? AND (j.state IN ('review','rejected','dispatched','failed')
           OR EXISTS (SELECT 1 FROM memory_write_records r JOIN memory_edges e ON e.role_id=r.role_id AND e.target=r.bucket
@@ -45,7 +46,7 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
             EXISTS (SELECT 1 FROM memory_versions h WHERE h.role_id=r.role_id AND h.bucket=r.bucket AND h.bucket!=?))) THEN 'restricted'
       END AS reason
     FROM messages m WHERE m.role_id=? AND (m.id IN (SELECT id FROM scope) OR m.turn_id IN (SELECT turn_id FROM scope WHERE turn_id IS NOT NULL))
-    ORDER BY m.ordinal,m.bubble,m.id`).all(...args,filter.limit??-1,filter.exceptJob??'',filter.profileId??'',role) as (Original&{selected:number})[];
+    ORDER BY m.ordinal,m.bubble,m.id`).all(...args,filter.limit??-1,role,filter.exceptJob??'',filter.profileId??'',role) as (Original&{selected:number})[];
   const blocked=new Set<string>();
   for(const row of rows){
     if(!row.reason&&memoryPrivacyBoundary(row.text))row.reason='private';
@@ -59,11 +60,17 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
   });
 }
 
-export function validOriginals(w:MemoryWriter,role:string,refs:Reference[],profileId?:string){
+export function validOriginals(w:MemoryWriter,role:string,refs:Reference[],policy:{profileId?:string;stage?:boolean}){
   if(!refs.length)return false;
   const expected=new Map(refs.map(r=>[r.id,r.revision]));
-  const found=sourceWindow(w,role,{ids:[...expected.keys()],profileId});
-  return found.length===expected.size&&found.every(r=>!r.reason&&expected.get(r.id)===r.revision);
+  const found=sourceWindow(w,role,{ids:[...expected.keys()],profileId:policy.profileId});
+  const equivalent=policy.stage&&w.db.prepare(`SELECT 1 FROM memory_stage_revisions
+    WHERE role_id=? AND message=? AND first_revision<=? AND last_revision=?`);
+  return found.length===expected.size&&found.every(r=>{
+    const at=expected.get(r.id);
+    return !r.reason&&at!==undefined&&(at===r.revision||
+      at<r.revision&&equivalent&&!!equivalent.get(role,r.id,at,r.revision));
+  });
 }
 
 // Avoid copying archive or message metadata into a language request.

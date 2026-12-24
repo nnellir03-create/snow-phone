@@ -260,3 +260,64 @@ test('Pending external records have a separate review state and cannot be archiv
   const ok=await approve(f,view.transfers[0].id);
   assert.ok(ok.items.every(i=>!i.hidden&&!i.pendingImport&&i.readable));
 });
+
+for(const action of ['reviseNote','replaceDocument','removeDocument','unrelated'])for(const first of [false,true])
+  test('A pending Operit batch cannot outlive a matching material change: '+action+', first approval='+first,async t=>{
+    const f=memoryFixture(t),file=data();
+    const batch=(await load(f,file)).transfers[0].id;
+    const original=file.memories[0].content.trim().toLowerCase().replaceAll(' ','   ');
+    const request=randomUUID(),ref={id:'material-'+request,version:1};
+    const note=action==='reviseNote'||action==='unrelated',conflict=action!=='unrelated';
+    const fields={title:'Local copy',folder:'',tags:[]};
+    const content=conflict?original:'Some unrelated note';
+    await f.action(note?{action:'writeNote',...fields,request,category:1,content}:
+      {action:'attachDocument',...fields,request,authorized:true,content});
+    if(first&&conflict)await assert.rejects(approve(f,batch),e=>e.status===409&&e.code==='memory_stale');
+    if(note)await f.action({action:'reviseNote',...fields,...ref,content:'A newer statement',category:1});
+    else if(action==='replaceDocument')await f.action({action,...fields,...ref,content:'Newer document',authorized:true});
+    else await f.action({action,...ref,confirm:true});
+    if(!conflict){
+      assert.equal((await approve(f,batch)).transfers[0].state,'active');
+      return;
+    }
+    for(let i=0;i<2;i++)await assert.rejects(approve(f,batch),e=>e.status===409&&e.code==='memory_stale');
+    const view=await f.action({action:'view'});
+    assert.equal(view.transfers[0].state,'review');
+    assert.ok(view.items.filter(m=>m.origin==='imported').every(m=>!m.readable&&m.pendingImport));
+    assert.doesNotMatch(JSON.stringify(await report(f)),/near the lake/i);
+    assert.doesNotMatch((await f.recall('Cedar')).text,/near the lake/i);
+    assert.equal((await undo(f,batch)).transfers[0].state,'undone');
+  });
+
+test('Stale material review is durable, role-local and reversible without persisting the removed source',async t=>{
+  const f=memoryFixture(t),file=data();
+  const other=f.service.bind('owner',randomUUID(),'B',Date.now()+60000,1);
+  const b={action:op=>f.service.handle('owner',other,op)};
+  const batch=(await load(f,file)).transfers[0].id;
+  const independent=(await load(b,file)).transfers[0].id;
+  const request=randomUUID();
+  const note={request,title:'Example',folder:'',tags:[],content:file.memories[0].content};
+  await f.action({action:'attachDocument',authorized:true,...note});
+  await f.action({action:'removeDocument',id:'material-'+request,version:1,confirm:true});
+  assert.equal((await approve(b,independent)).transfers[0].state,'active');
+  const root=await mkdtemp(join(tmpdir(),'memory-review-copy-'));
+  const path=join(root,'copy.sqlite3');
+  await backup(f.db,path);
+  const repo=new ProfileRepository(path),writer=new MemoryWriter(repo,{}, {extract:assert.fail});
+  writer.manager.run=async(_role,_key,fn)=>fn({list:async()=>[]});
+  const service=new MemoryService(writer);
+  try{
+    const binding=service.bind('copy',randomUUID(),'A',Date.now()+60000,1);
+    const copy={action:op=>service.handle('copy',binding,op)};
+    assert.equal((await copy.action({action:'view'})).transfers[0].stale,true);
+    await assert.rejects(approve(copy,batch),e=>e.status===409&&e.code==='memory_stale');
+    assert.deepEqual((await report(copy)).memories,[]);
+    assert.equal((await undo(copy,batch)).transfers[0].state,'undone');
+    assert.equal((await preview(copy,file)).accepted,2);
+    assert.equal(materials(writer,'A').length,0);
+    assert.deepEqual(writer.db.prepare('PRAGMA foreign_key_check').all(),[]);
+    assert.doesNotMatch(writer.db.prepare("SELECT manifest FROM memory_transfers WHERE id=?").get(batch).manifest,/Cedar|lake/);
+  }finally{
+    await writer.shutdown();repo.close();await rm(root,{recursive:true,force:true});
+  }
+});

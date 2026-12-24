@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {memoryFixture} from './memory-15-fixture.mjs';
-import {materialRows,materials} from '../dist/memory/catalog.js';
+import {materialRows,materials,profile} from '../dist/memory/catalog.js';
 
 const note=(content='Greenhouse tea')=>({action:'writeNote',title:'Window',request:randomUUID(),content,category:1,folder:'Garden/Desk',tags:['猕猴桃']});
 const doc=(content='Tangerine field instructions')=>({action:'attachDocument',request:randomUUID(),content,authorized:true,
@@ -192,4 +192,30 @@ test('An attempt replacement cannot become a metadata edit, even if the words ma
   const msg=f.add('Unchanged text',{author:'char'}),old=f.remember('Unchanged text',{sources:[msg]});
   f.db.prepare("UPDATE messages SET revision=2,attempt_id=?,payload=json_set(payload,'$.reaction','⭐') WHERE id=?").run(randomUUID(),msg);
   assert.deepEqual(f.service.modelRows('A',[old]),[]);
+});
+
+test('A profile checks common sources in bounded groups and keeps version exceptions local',async t=>{
+  const f=memoryFixture(t),good=[];
+  const editedSource=f.add('Initial preference');
+  const edited=f.remember('Initial preference',{domain:'preference',sources:[editedSource]});
+  await f.action({action:'edit',item:{id:edited.id,text:'Current preference',category:1,title:'Tea',date:''}});
+  const related=f.add('Another preference in the edited conversation',{turn:editedSource});
+  f.remember('Another preference',{domain:'fact',sources:[related]});
+  const denied=f.add('离开之前说过的话请保密');
+  const linked=f.add('Private echo',{turn:denied,author:'char'});
+  f.remember('Sensitive echo',{domain:'fact',sources:[f.add('Other'),linked]});
+  f.remember('Unmapped',{domain:'preference',sources:[f.add('Unmapped')]});
+  f.db.exec("DELETE FROM memory_source_map WHERE message IN (SELECT id FROM messages WHERE json_extract(payload,'$.text')='Unmapped')");
+  f.remember('Other role',{role:'B',domain:'fact',sources:[f.add('Other role',{role:'B'})]});
+  for(let i=0;i<80;i++){
+    const text='Preference '+i;
+    const row=f.remember(text,{domain:'preference',sources:[f.add(text)]});
+    good.push(row.id);
+  }
+  const calls=t.mock.method(f.writer,'promotedSourceSql');
+  const items=profile(f.writer,'A',f.records.A);
+  assert.deepEqual(items.map(r=>r.id),[edited.id,...good]);
+  assert.ok(calls.mock.callCount()<=3,'Avoid a full source check for every unedited preference. Observed '+calls.mock.callCount());
+  f.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(editedSource);
+  assert.deepEqual(profile(f.writer,'A',f.records.A).map(r=>r.id),good);
 });

@@ -48,10 +48,16 @@ test('Old business backup gains memory tables on replay, then a single role can 
         VALUES('quote','a',1,1,'user','turn','{"text":"Synthetic testimony"}');
         INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES('a','saved','manual','done',130);
         INSERT INTO memory_source_map VALUES('a','saved','quote',1);
-        INSERT INTO memory_write_records VALUES('a','saved','key','a1','["quote"]');`);
+        INSERT INTO memory_write_records VALUES('a','saved','key','a1','["quote"]');
+        INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES('a','past','manual','done',129);
+        INSERT INTO memory_source_map VALUES('a','past','quote',1);
+        INSERT INTO memory_write_records VALUES('a','past','key','a1','["quote"]');
+        INSERT INTO memory_detached_receipts VALUES('a','past','key');`);
     });
     repo.conversations.saveMessages('a',randomUUID(),{action:'edit',target:{id:'quote',revision:1},patch:{reaction:'like'}});
-    assert.equal(db.prepare("SELECT revision FROM memory_source_map WHERE message='quote'").get().revision,2);
+    assert.equal(db.prepare("SELECT revision FROM memory_source_map WHERE message='quote' AND job='saved'").get().revision,2);
+    assert.equal(db.prepare("SELECT revision FROM memory_source_map WHERE message='quote' AND job='past'").get().revision,1);
+    assert.deepEqual(db.prepare('SELECT job FROM memory_live_receipts').all().map(row=>row.job),['saved']);
     end=repo.watermark();
     await backupLibrary(repo,join(root,'latest'));
   }finally{repo.close();}
@@ -65,7 +71,12 @@ test('Old business backup gains memory tables on replay, then a single role can 
       assert.equal(restored.prepare('SELECT count(*) AS n FROM '+name).get().n,2);
     assert.equal(restored.prepare('SELECT type FROM memory_edges WHERE role_id=?').get('a').type,'corrects');
     assert.equal(restored.prepare("SELECT revision FROM messages WHERE id='quote'").get().revision,2);
-    assert.equal(restored.prepare("SELECT revision FROM memory_source_map WHERE message='quote'").get().revision,2);
+    assert.equal(restored.prepare("SELECT revision FROM memory_source_map WHERE message='quote' AND job='saved'").get().revision,2);
+    assert.equal(restored.prepare("SELECT revision FROM memory_source_map WHERE message='quote' AND job='past'").get().revision,1);
+    assert.equal(restored.prepare("SELECT job FROM memory_detached_receipts WHERE role_id='a'").get().job,'past');
+    assert.deepEqual({...restored.prepare("SELECT first_revision,last_revision FROM memory_stage_revisions WHERE role_id='a' AND message='quote'").get()},
+      {first_revision:1,last_revision:2});
+    assert.equal(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_live_receipts'").get(),undefined);
     assert.equal(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_metadata_revision'").get(),undefined);
     clearInteractions(restored,'a',new Set());
     for(const table of memoryTables){

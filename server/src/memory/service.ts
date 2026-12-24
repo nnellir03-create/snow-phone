@@ -10,7 +10,7 @@ import {memoryPromptsV1} from '../prompts.ts';
 import {roleProfileFields} from '../core/wake-context.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
 import {rebuild,rebuildActions,rebuildView,undoRebuild} from './rebuild.ts';
-import {transfer,transferActions,transferRequest,transfers} from './exchange.ts';
+import {invalidateReviews,transfer,transferActions,transferRequest,transfers} from './exchange.ts';
 import {openMemoryTools} from './role-tools.ts';
 import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
@@ -215,7 +215,7 @@ export class MemoryService{
   private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[]|undefined,text:string,
       weights:z.infer<typeof weightsSchema>,linked?:ReadonlyMap<string,number>){
     const byId=new Map(pool.map(row=>[row.id,row]));
-    const labels=catalog(this.writer,role);
+    const labels=this.writer.permissions(role).value.retrieve?catalog(this.writer,role):new Map();
     // Undefined means the optional path is unavailable. Both preview and chat
     // can still use exact labels and explicit timeline links, without expansion.
     const full=matches!==undefined;
@@ -223,6 +223,17 @@ export class MemoryService{
       tags:labels.size&&topical(text)?weights.tags:0,links:linked?.size?weights.links:0};
     const result=fuse(tagged(pool,labels),lexical,matches??[],text,effective,linked,full);
     return {...result,rows:result.rows.map(row=>byId.get(row.id)!)};
+  }
+  private candidates(role:string,rows:Bucket[],facts:ReturnType<typeof rankFacts>|undefined,tools:'live'|'preview'|'none'){
+    const w=this.writer,{auto,value}=w.permissions(role);
+    return rows.map(row=>{
+      const details=facts?.meta.get(row.id);
+      const editable=tools!=='none'&&auto&&value.retrieve&&value.write&&!value.review&&!row.material&&
+        !locked(w,role,row.id)&&w.clearance(role,row)==='native';
+      // Price the exact serialized field in a preview without issuing a usable reference.
+      return {...row,...(details&&{event:{eventOn:details.eventOn,state:details.state,subject:details.entity}}),
+        source:materialSource(row),...(editable&&{ref:tools==='live'?randomUUID():'0'.repeat(36)})};
+    });
   }
   // Server-only. The scheduler binds the trigger, never a model-selected role or query.
   async wakeRecall(role:string,id:string,context:string,signal:AbortSignal,active:()=>boolean){
@@ -290,7 +301,7 @@ export class MemoryService{
       ?await this.lookup(role,attempt,text,signal,allowed,hybrid||organized||extra)
       :{rows:[] as Bucket[],originals:[] as Bucket[],pool:[] as Bucket[],observed:[] as Bucket[],current:()=>true};
     if(!current()||!valid())return fail(409,'memory_stale');
-    const {read,auto,value}=w.permissions(role);
+    const {read,value}=w.permissions(role);
     const check=(batch?:Bucket[])=>{
       signal.throwIfAborted();
       if(!current()||!valid()||!isDeepStrictEqual(initial,w.permissions(role)))fail(409,'memory_stale');
@@ -320,17 +331,14 @@ export class MemoryService{
       }catch{/* Continue with the authorized non-vector channels. */}
       check();
     }
-    if(pool.length&&(hybrid||extra||facts)){
-      originals=this.ranked(role,pool,rows,matches,text,weights,facts?.linked).rows;
+    // Even without an encoder or catalog, disabling lexical hits must still
+    // respect the saved weights and pins. Reuse the authorized OB result set.
+    if(pool.length&&(hybrid||extra||facts)||input&&read&&weights.enabled&&!weights.lexical){
+      const candidates=pool.length?pool:this.modelRows(role,originals);
+      originals=this.ranked(role,candidates,rows,matches,text,weights,facts?.linked).rows;
       rows=this.confirmed(role,originals,true);
     }
-    const candidates=rows.map(row=>{
-      const details=facts?.meta.get(row.id);
-      return {...row,...(details&&{event:{eventOn:details.eventOn,state:details.state,subject:details.entity}}),
-        source:materialSource(row),
-        ...(track&&auto&&value.retrieve&&value.write&&!value.review&&!row.material&&!locked(w,role,row.id)&&
-          w.clearance(role,row)==='native'&&{ref:randomUUID()})};
-    });
+    const candidates=this.candidates(role,rows,facts,track?'live':'none');
     let midterm:MidtermRead|undefined;
     if(read&&input){
       try{midterm=await readMidterm(w,role,ref.message,text,input,context,value.budget,value.count,candidates,
@@ -431,12 +439,12 @@ export class MemoryService{
     const promoted=w.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
     const promotion=promoted?"EXISTS (SELECT 1 FROM account_message_origins p WHERE p.role_id=m.role_id "+
       "AND p.message_id=m.id AND p.attempt_id IS m.attempt_id)":"0";
-    const source=w.db.prepare("SELECT MAX("+promotion+") promoted FROM memory_write_records r "+
+    const source=w.db.prepare("SELECT MAX("+promotion+") promoted FROM memory_live_receipts r "+
       "JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job "+
       "JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision "+
       "WHERE r.role_id=? AND r.bucket=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))");
     const decision=w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?');
-    const latest=this.writer.db.prepare(`SELECT MAX(j.created) AS time FROM memory_write_records r
+    const latest=this.writer.db.prepare(`SELECT MAX(j.created) AS time FROM memory_live_receipts r
       JOIN memory_jobs j ON j.role_id=r.role_id AND j.id=r.job
       WHERE r.role_id=? AND r.bucket=? AND j.mode='auto' AND j.state='done'`);
     return rows.map(row=>{
@@ -457,7 +465,7 @@ export class MemoryService{
         !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
     }
-    const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_write_records r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
+    const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_live_receipts r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
     const approval=w.importApproval(role);
     const all=materials(w,role),meta=catalog(w,role);
@@ -526,13 +534,13 @@ export class MemoryService{
       if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
       if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
       const job=w.enqueue(role,op.action==='save'?op.message:undefined);
-      if(job)await w.execute(role,job,false,check);
+      if(job&&await w.execute(role,job,false,check)==='renewed')this.invalidate(role);
       if(job&&op.action==='save')return this.savedResult(role,job,check);
     }
     if(op.action==='approve'||op.action==='retry'){
       const status=w.db.prepare('SELECT state FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job)?.state;
       if(status!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
-      await w.execute(role,op.job,op.action==='approve',check);
+      if(await w.execute(role,op.job,op.action==='approve',check)==='renewed')this.invalidate(role);
       if(op.action==='retry'&&w.db.prepare("SELECT 1 FROM memory_jobs WHERE role_id=? AND id=? AND mode='manual'").get(role,op.job))
         return this.savedResult(role,op.job,check);
     }
@@ -586,11 +594,7 @@ export class MemoryService{
       const context={messages:[{role:'user' as const,content:op.query}],
         tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(op.query)}};
       const omitted=new Map<string,'count'|'present'|'budget'>();
-      const candidates=result.rows.map(row=>{
-        const details=facts?.meta.get(row.id);
-        return {...row,source:materialSource(row),
-          ...(details&&{event:{eventOn:details.eventOn,state:details.state,subject:details.entity}})};
-      });
+      const candidates=this.candidates(role,this.confirmed(role,result.rows,true),facts,'preview');
       new ContextBuilder().addCharacterMemories(context,candidates,budget,count,
         memoryPromptsV1.recall+(candidates.some(r=>r.material)?memoryPromptsV1.materials:''),omitted);
       const channels:Record<string,number>={lexical:0,semantic:0,tags:0,links:0};
@@ -626,7 +630,7 @@ export class MemoryService{
          op.action==='documentAccess'||op.action==='removeDocument'){
         const rows=this.confirmed(role,await ob.list(check));
         check();
-        const data=applyCatalog(w,role,rows,op,domains);
+        const data=applyCatalog(w,role,rows,op,domains,versions=>invalidateReviews(w,role,versions));
         if(op.action==='readDocument')return data;
         this.invalidate(role);
         return this.snapshot(role,rows);

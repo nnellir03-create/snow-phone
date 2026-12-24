@@ -32,14 +32,20 @@ type Evidence={id:string;author:string;text:string};
 const normal=(s:string)=>s.normalize('NFKC').toLowerCase().trim();
 const names=(v:Details)=>[...new Set([v.entity,...v.aliases??[]].filter((s):s is string=>!!s).map(normal))];
 // A deadline ("before the interview") is not a request for an old version.
-function historical(text:string){
+function historicalClauses(text:string){
   const line=normal(text);
-  if(/不要|不用|不想|别再|别说|别提|无需|\b(?:no need|never|do not|don['’]t)\b/u.test(line))return false;
-  return line.split(/[,。.;！!\n]/u).some(s=>{
+  if(/不要|不用|不想|别再|别说|别提|无需|\b(?:no need|never|do not|don['’]t)\b/u.test(line))return [];
+  return line.split(/[,。.;！!\n]|(?<=\?)/u).filter(s=>{
     if(/回顾|回忆一下|追溯|历史版本|修改记录|原定的(?:时间|日期|地点|地址|安排|计划)$/u.test(s))return true;
     const ask=/还记得|记不记得|告诉我|想知道|帮我查|查一下|原本是|什么|哪|几|如何|怎么|谁|多久|吗|呢|[?]/u.test(s);
-    if(ask&&/(?:原来|原先|原本|原定|当初|一开始|曾经|旧版|改过|最早(?=定|约|是|说|的)|(?:之前|以前|过去)(?:我|你|我们|你们|曾经|最早|本来)?(?:是|有过|说|提过|讲|定|约|安排|住|叫|做|用|的)|还记得.{0,20}(?:之前|以前)$)/u.test(s))return true;
+    // "Before" may locate an upcoming task. Require a prior state, a
+    // completed arrangement or an explicitly requested earlier value.
+    const prior=/(?:原定|曾经|旧版|(?<!没|没有|未)改过|(?:原来|原先|原本|当初|一开始|最早)(?:我|你|我们|你们)?(?:定|约|是|说|的|叫|住|安排|计划|用|喜欢|打算))/u;
+    const earlier=/(?:之前|以前|过去)(?:我们|你们|我|你|曾经|最早|本来)?(?:有过|提过|(?:说|讲|定|约|安排|住|叫|做|用)(?:过|的|了|好[的了])|(?:约|定|安排)在|是(?:什么|哪|几|谁|怎么|如何)|的(?:时间|日期|地点|位置|地址|约定|安排|计划|名字|版本|说法))|还记得.{0,20}(?:之前|以前)$/u;
+    if(ask&&(prior.test(s)||earlier.test(s)))return true;
     const request=/^\s*(?:was|were|did)\b|\b(?:what|where|when|who|which|how|remember|recall|show me|tell me|look up|compare)\b/u.test(s);
+    if(/\b(?:should|shall|prepare|preparing|preparations?|bring|will|going to)\b/u.test(s)&&
+       !/\b(?:was|were|did|used to|earlier version|recall|remember)\b/u.test(s))return false;
     const before=/\bbefore(?:\s+(?:(?:it|we|i|you)\s+)?(?:was |were )?(?:changed|moved|rescheduled|updated))?\s*\??\s*$/u;
     return request&&(/\b(?:original(?:ly)?|previous(?:ly)?|history|used to|earlier version|formerly)\b/u.test(s)||
       before.test(s)&&/\b(?:was|were|did|remember|recall)\b/u.test(s));
@@ -61,18 +67,21 @@ export function retired(w:MemoryWriter,role:string){
   return new Set(w.db.prepare("SELECT target FROM memory_edges WHERE role_id=? AND type IN ('corrects','duplicate')")
     .all(role).map(r=>String(r.target)));
 }
-export function evidenceGuard(w:MemoryWriter,role:string,includePast=false){
-  const excluded=includePast?new Set<string>():retired(w,role);
-  const receipt=w.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
+export function staleReceipts(w:MemoryWriter){
   // A regenerated bubble can retain its ID. Start with the exact sources of
   // this record, so a missing mapping or changed revision also fails closed.
-  const stale=w.db.prepare(`SELECT 1 FROM memory_write_records r JOIN json_each(r.sources) origin
+  return w.db.prepare(`SELECT DISTINCT r.job,r.fingerprint FROM memory_live_receipts r JOIN json_each(r.sources) origin
     LEFT JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job AND s.message=origin.value
     LEFT JOIN messages m ON m.role_id=s.role_id AND m.id=s.message AND m.revision=s.revision
     WHERE r.role_id=? AND r.bucket=? AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
       OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM memory_jobs j JOIN memory_intents i ON i.role_id=j.role_id AND i.nonce=j.id
-        WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode='sense' AND i.fingerprint=origin.value) LIMIT 1`);
+        WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode='sense' AND i.fingerprint=origin.value)`);
+}
+export function evidenceGuard(w:MemoryWriter,role:string,includePast=false){
+  const excluded=includePast?new Set<string>():retired(w,role);
+  const receipt=w.db.prepare('SELECT 1 FROM memory_live_receipts WHERE role_id=? AND bucket=?');
+  const stale=staleReceipts(w);
   return (id:string)=>!excluded.has(id)&&!!receipt.get(role,id)&&!stale.get(role,id);
 }
 
@@ -155,7 +164,7 @@ export function factView(w:MemoryWriter,role:string,raw:Bucket[]){
   const rows=factRows(w,role,raw,true),past=retired(w,role),meta=detailsFor(w,role,rows);
   const sources=w.db.prepare(`SELECT MIN(m.created_at) AS sentAt,
     COUNT(DISTINCT CASE WHEN m.author='user' THEN COALESCE(m.turn_id,m.id) END) AS direct,
-    COUNT(DISTINCT m.id) AS n FROM memory_write_records r
+    COUNT(DISTINCT m.id) AS n FROM memory_live_receipts r
     JOIN memory_source_map s ON s.job=r.job AND s.role_id=r.role_id
     JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND s.revision=m.revision
     WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))`);
@@ -178,7 +187,11 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
   const linked=new Map<string,number>(),ambiguous=new Set<string>();
   const match=normal(text),people=new Map<string,Bucket[]>(),queryDates=match.match(/\d{4}-\d\d-\d\d/g)??[];
   const direct=new Set<string>(),terms=matches(text).slice(-128);
-  const wantsPast=historical(text);
+  // A second question about a different subject cannot unlock its old
+  // versions. A shared field such as "address" is not a topic by itself.
+  const historyTerms=historicalClauses(text).flatMap(matches).filter(t=>
+    !/^(?:地址|地点|日期|时间|安排|计划|原定|之前|以前|最早|曾经|旧版|哪天|哪里|时候|在哪|定在|还记|记得|什么|address|date|time|plan|venue|when|where|which|previous|original|originally|before|recall|remember|history)$/u.test(t)).slice(-128);
+  const wantsPast=(r:Bucket)=>historyTerms.length>0&&relevance(historyTerms,r,meta.get(r.id)??{})>0;
   for(const row of rows){
     const info=meta.get(row.id)??{};
     for(const name of names(info))if(match.includes(name)){
@@ -211,7 +224,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
       if(direct.has(source.id)||linked.has(source.id)||relevance(terms,target,{})>0){
         linked.set(source.id,4);
         remember(target);
-        if(edge.type==='corrects'&&wantsPast)
+        if(edge.type==='corrects'&&(wantsPast(source)||wantsPast(target)))
           history.set(source.id,{id:target.id,content:target.content,domain:['superseded']});
       }
     }else if(!past.has(target.id)){
@@ -221,9 +234,9 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
       }
     }
   }
-  if(wantsPast)for(const v of versionsFor(w,role,rows)){
+  if(historyTerms.length)for(const v of versionsFor(w,role,rows)){
     const current=rows.find(r=>r.id===v.bucket)!;
-    if(ambiguous.has(current.id)||history.has(current.id)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
+    if(ambiguous.has(current.id)||history.has(current.id)||!wantsPast(current)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
     if(!v.previous.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))){
       linked.set(current.id,4);
       history.set(current.id,{id:'earlier-'+current.id,content:v.previous.content,domain:['superseded']});

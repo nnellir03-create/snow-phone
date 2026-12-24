@@ -357,6 +357,14 @@ for(const [state,update,accepted] of [
   ['cancelled','面试前我把周末聚餐取消了。',false],['resolved','面试可能通过了。',false],
   ['resolved','面试终于通过了。',true],['resolved','我通过了这次面试。',true],
   ['resolved','面试通过了吗？',false],['resolved','面试还没通过了审核。',false],
+  ['resolved','我完成了面试准备。',false],['cancelled','我取消了面试提醒。',false],
+  ['resolved','完成了那场面试的复盘。',false],['resolved','面试准备都完成了。',false],
+  ['resolved','如果明天，面试通过了，我会告诉你。',false],
+  ['resolved','面试通过了！现在有空聊聊吗？',true],
+  ['resolved','面试终于通过了，现在有空吗？',true],
+  ['cancelled','之前还在等消息。面试取消了！能聊聊吗？',true],
+  ['resolved','你在吗？我通过了这次面试。',true],
+  ['resolved','我完成了面试准备，你有空吗？',false],
   ['resolved','面试通过了！',true],['cancelled','我已经取消了面试。',true]
 ])test('A claimed '+state+' outcome must refer to the same event in a user statement: '+update,async t=>{
   const f=record(t,async packet=>({sections:[],events:[{topic:'面试',text:'面试进展',state,
@@ -375,6 +383,10 @@ for(const [state,update,accepted] of [
 for(const [sentence,valid] of [
   ['I finished my interview.',true],['My interview finally finished!',true],['The interview was cancelled.',true],
   ['I finished the package before my interview.',false],['My interview is next week but I already finished the test.',false],
+  ['I finished my interview prep.',false],['I cancelled the interview reminder.',false],
+  ['I completed my interview preparation.',false],['The pre-interview was cancelled.',false],
+  ['I finished my interview! Can we chat?',true],['Did you hear? My interview was cancelled.',true],
+  ['I passed my interview, are you free?',true],['If I passed my interview, could we celebrate?',false],
   ["I haven't finished my interview.",false],['Have I passed the interview?',false]
 ])test('A stage must attribute the outcome to the topic in the same English clause: '+sentence,async t=>{
   const f=record(t,async p=>({sections:[],events:[{topic:'interview',text:'Interview update',sources:[p.messages[0].id],
@@ -416,4 +428,117 @@ test('A fresh result in the current user turn does not receive an outdated event
   f.add(eventText);await f.action({action:'summarize'});
   const result=await f.recall('面试通过了，想聊聊天',{offset:480});
   assert.doesNotMatch(result.text,/等待面试结果|unresolved/);
+});
+
+for(const mode of ['active','review','in-flight','later-phase','control'])
+test('A stage uses the same evidence across metadata changes without another scheduler charge: '+mode,async t=>{
+  const {MemoryScheduler}=await import('../dist/memory/jobs.js');
+  const f=record(t,p=>{
+    if(mode==='in-flight'&&f.packets.length===1)edit(1,{reaction:'like'});
+    return make(p);
+  });
+  f.db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}')");
+  if(mode==='review')f.configure({review:true,write:false});
+  const id=f.add('First important interview',{hours:0});
+  const edit=(revision,patch)=>f.repo.conversations.saveMessages('A',crypto.randomUUID(),{action:'edit',target:{id,revision},patch});
+  for(let i=0;i<15;i++)f.add('interview '+i,{hours:0});
+  const scheduler=new MemoryScheduler(f.writer);
+  const tick=()=>scheduler.tick(r=>r==='A');
+  await tick();
+  assert.equal(f.packets.length,1);
+  const kind=mode==='review'?'pending':'active';
+  const original=f.stages.view('A')[kind];
+  assert.ok(original);
+  if(mode!=='control'){
+    if(mode!=='in-flight')edit(1,{reaction:'like'});
+    edit(2,{reaction:'star'});
+    f.db.prepare("UPDATE messages SET revision=4,payload=? WHERE id=?").run(JSON.stringify({
+      ...JSON.parse(f.db.prepare('SELECT payload FROM messages WHERE id=?').get(id).payload),remembered:true}),id);
+  }
+  await tick();
+  assert.equal(f.packets.length,1);
+  assert.deepEqual(f.stages.view('A')[kind],original);
+  if(mode==='review')await f.action({action:'stageReview',stage:original.id,approve:true});
+  if(mode==='later-phase'){
+    f.add('More information',{hours:0});
+    await f.action({action:'summarize'});
+    assert.equal(f.packets.length,2);
+    assert.ok(f.packets[1].previous);
+  }
+  if(mode==='control')return;
+  edit(4,{text:'Updated evidence'});
+  edit(5,{reaction:'heart'});
+  assert.equal(f.stages.view('A').active,undefined);
+  assert.equal(f.stages.view('A').rebuild,true);
+});
+
+for(const mode of ['omitted','carried','updated','uncertain','different','separate'])
+test('Current outcome and a separate question stay independent before and after summarization: '+mode,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-23T12:00:00Z')});
+  let calls=0;
+  const f=record(t,p=>{
+    if(++calls===1)return interview(p);
+    if(!['carried','updated'].includes(mode))return {sections:[],events:[]};
+    const source=p.messages.find(m=>m.text.includes('面试'));
+    const state=mode==='updated'?'resolved':'waiting',text=state==='waiting'?'还在等待面试结果':'面试已通过';
+    return {sections:[{column:'Progress',text,sources:[source.id]}],
+      events:[{topic:'面试',text,state,sources:[source.id]}]};
+  });
+  f.add(eventText);await f.action({action:'summarize'});
+  const open=mode==='uncertain'||mode==='different';
+  const query=mode==='uncertain'?'面试通过了吗？现在有空聊聊吗？':
+    mode==='different'?'我完成了面试准备。现在有空聊聊吗？':
+    mode==='separate'?'你在吗？我通过了面试！':'面试通过了！现在有空聊聊吗？';
+  const result=await f.recall(query,{offset:480});
+  if(open)assert.match(result.text,/等待面试结果/);
+  else assert.doesNotMatch(result.text,/等待面试结果|unresolved/);
+  await f.action({action:'summarize'});
+  assert.equal(calls,2);
+  const active=f.stages.view('A').active;
+  assert.deepEqual(active.events.map(e=>e.state),open?['waiting']:mode==='updated'?['resolved']:[]);
+  if(!open){
+    assert.doesNotMatch(JSON.stringify(active),/等待面试结果/);
+    assert.doesNotMatch((await f.recall('今天下班了，想聊聊',{offset:480})).text,/等待面试结果|unresolved/);
+  }
+  if(mode==='updated')assert.match((await f.recall('面试情况')).text,/面试已通过/);
+});
+
+for(const [topic,message,kind] of [
+  ['面试','面试已经结束了，还在等通知。','pending'],
+  ['面试','已经完成了这次面试。正在等待结果。','pending'],
+  ['interview','The interview finished. I am still waiting for the result.','pending'],
+  ['interview','I completed my interview and am waiting for a decision.','pending'],
+  ['面试','面试已经结束，收到结果了。','resolved'],
+  ['面试','面试通过了！还在等快递通知。','resolved'],
+  ['面试','面试还没出结果，快递已经送到了。','pending'],
+  ['interview','I passed my interview. Still waiting for the delivery.','resolved']
+])for(const state of ['waiting','resolved'])test('Distinguish completing an activity and learning the outcome: '+state+' '+message,async t=>{
+  const f=memoryFixture(t,{extractor:{async summarize(p){
+    return {sections:[],events:[{topic,text:state==='waiting'?'Waiting for a decision':'Decision known',state,
+      sources:[p.messages[0].id]}]};
+  }}});
+  f.configure({organize:true,stage:{enabled:true,care:true,columns:['Progress']}});
+  f.add(message);
+  if(state==='resolved'&&kind==='pending'){
+    await assert.rejects(f.action({action:'summarize'}),/Unverified outcome/);
+    assert.equal(f.writer.stages.view('A').active,undefined);
+    return;
+  }
+  const result=await f.action({action:'summarize'});
+  assert.deepEqual(result.stage.active.events.map(e=>e.state),kind==='resolved'&&state==='waiting'?[]:[state]);
+});
+
+for(const [query,keep] of [
+  ['还在等面试通知。聚餐改到下周了。',true],
+  ['聚餐改期了，面试还没有结果。',true],
+  ['面试改到下周了，聚餐照旧。',false],
+  ['我不想再提面试了。',false]
+])test('A changed arrangement must refer to the same open event: '+query,async t=>{
+  let calls=0;
+  const f=record(t,p=>++calls===1?interview(p):{sections:[],events:[]});
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  f.add(query,{hours:0});
+  await f.action({action:'summarize'});
+  assert.deepEqual(f.stages.view('A').active.events.map(r=>r.state),keep?['waiting']:[]);
 });

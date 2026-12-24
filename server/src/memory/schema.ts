@@ -1,5 +1,5 @@
 export const memoryTables=['memory_runtime_registry','memory_settings','memory_jobs','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents',
-  'memory_facts','memory_edges','memory_versions','memory_stages','memory_concerns','memory_visible_sources',
+  'memory_detached_receipts','memory_facts','memory_edges','memory_versions','memory_stages','memory_stage_revisions','memory_concerns','memory_visible_sources',
   'memory_catalog','memory_materials','memory_rebuilds','memory_transfers'];
 const role="role_id TEXT NOT NULL REFERENCES memory_runtime_registry(role_id)";
 export const memorySchema=`
@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS memory_versions(
 CREATE TABLE IF NOT EXISTS memory_stages(
   ${role} PRIMARY KEY, value TEXT NOT NULL CHECK(json_valid(value))
 ) STRICT;
+CREATE TABLE IF NOT EXISTS memory_stage_revisions(
+  ${role}, message TEXT NOT NULL, first_revision INTEGER NOT NULL, last_revision INTEGER NOT NULL,
+  PRIMARY KEY(role_id,message), CHECK(first_revision<last_revision)
+) STRICT;
 CREATE TABLE IF NOT EXISTS memory_visible_sources(
   ${role}, bucket TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(role_id,bucket)
 ) STRICT;
@@ -74,11 +78,27 @@ CREATE TABLE IF NOT EXISTS memory_write_records(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS memory_duplicate ON memory_write_records(role_id,fingerprint);
 CREATE INDEX IF NOT EXISTS memory_receipt ON memory_write_records(role_id,bucket);
+CREATE TABLE IF NOT EXISTS memory_detached_receipts(
+  ${role}, job TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(role_id,job,fingerprint),
+  FOREIGN KEY(role_id,job,fingerprint) REFERENCES memory_write_records(role_id,job,fingerprint)
+) STRICT;
 CREATE TABLE IF NOT EXISTS memory_recall_logs(
   ${role}, attempt TEXT NOT NULL, turn TEXT NOT NULL, message TEXT NOT NULL, created INTEGER NOT NULL,
   injected TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(role_id,attempt),
   FOREIGN KEY(role_id,message) REFERENCES messages(role_id,id)
-) STRICT;`;
+) STRICT;
+-- A read-only check may run before a writer has been constructed.
+CREATE TEMP VIEW IF NOT EXISTS memory_live_receipts AS
+  SELECT r.* FROM main.memory_write_records r WHERE NOT EXISTS(
+    SELECT 1 FROM main.memory_detached_receipts d WHERE d.role_id=r.role_id AND d.job=r.job AND d.fingerprint=r.fingerprint
+  );
+CREATE TEMP VIEW IF NOT EXISTS memory_isolated_sources AS
+  SELECT r.role_id,origin.value AS message,s.revision FROM main.memory_write_records r
+    JOIN main.memory_jobs j ON j.role_id=r.role_id AND j.id=r.job AND j.mode!='sense'
+    JOIN json_each(r.sources) origin
+    LEFT JOIN main.memory_source_map s ON s.role_id=r.role_id AND s.job=r.job AND s.message=origin.value
+    LEFT JOIN main.memory_detached_receipts d ON d.role_id=r.role_id AND d.job=r.job AND d.fingerprint=r.fingerprint
+    WHERE s.message IS NULL OR d.job IS NOT NULL;`;
 
 // Only the live writer installs this connection-local trigger. Its changes
 // are journaled as data, so replay must not apply the transition a second time.
@@ -93,7 +113,18 @@ WHEN OLD.id=NEW.id AND OLD.role_id=NEW.role_id AND NEW.revision=OLD.revision+1
 BEGIN
   UPDATE memory_source_map SET revision=NEW.revision
     WHERE role_id=OLD.role_id AND message=OLD.id AND revision=OLD.revision
-      AND EXISTS (SELECT 1 FROM memory_write_records r JOIN memory_jobs j ON r.role_id=j.role_id AND r.job=j.id
-        WHERE r.role_id=OLD.role_id AND r.job=memory_source_map.job AND j.state='done'
+      AND EXISTS (SELECT 1 FROM memory_live_receipts r JOIN memory_jobs j ON r.role_id=j.role_id AND r.job=j.id
+        WHERE r.role_id=OLD.role_id AND r.job=memory_source_map.job
+        AND (j.state='done' OR (j.mode='history' AND j.state='undone' AND EXISTS (
+          SELECT 1 FROM memory_clearance c WHERE c.role_id=r.role_id AND c.bucket=r.bucket AND c.decision='native')))
         AND OLD.id IN (SELECT value FROM json_each(r.sources)));
+  -- One contiguous run of metadata updates proves equivalence, including while
+  -- a model request is in flight. Any intervening change starts a new run.
+  INSERT INTO memory_stage_revisions(role_id,message,first_revision,last_revision)
+    SELECT OLD.role_id,OLD.id,OLD.revision,NEW.revision
+    WHERE EXISTS (SELECT 1 FROM memory_settings WHERE role_id=OLD.role_id AND json_extract(value,'$.stage.enabled')=1)
+       OR EXISTS (SELECT 1 FROM memory_stages WHERE role_id=OLD.role_id)
+    ON CONFLICT(role_id,message) DO UPDATE SET
+      first_revision=CASE WHEN last_revision=OLD.revision THEN first_revision ELSE OLD.revision END,
+      last_revision=NEW.revision;
 END;`;

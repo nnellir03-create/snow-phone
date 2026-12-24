@@ -62,16 +62,17 @@
 
 `POST /api/v1/business/memory/action` 沿用已绑定的 `ref` 和严格校验的 `operation`。会话、角色和可读范围来自服务器。请求体上限仍为 128 KiB。管理界面、证据和恢复边界见[记忆管理与历史重整](MEMORY.md#记忆管理与历史重整)。
 
+- `save` 手动重存失效来源的同文时重新核验新消息。能独立确认原始内容才更新有效凭证并作废旧请求和引用。受更正、隐藏、锁定等约束而无法重新确认时，返回 409 `memory_change_unconfirmed`。见[记忆证据](MEMORY.md)。
 - `writeNote`、`attachDocument` 需要请求 UUID。文档创建与换版需显式授权。更新手写记忆用 `reviseNote`，文档使用 `readDocument`、`replaceDocument`、`documentAccess` 或 `removeDocument`，均核对 ID 和版本。删除还要求确认。
 - `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。
 - `previewHistory` 接受起止本地日期和两个零时偏移，返回预览指纹。`startHistory` 携带原范围、指纹和确认值。`resumeHistory` 按当前任务及下一步 ID 执行。`undoHistory` 只撤销该任务的独立派生项。审批沿用原有记忆审核操作。
 
-- `rankPreview` 返回当前授权范围内的分路命中数 `channels` 和候选 `hits`。候选含标题、原名次 `prior`（无原路命中时省略）、合并名次 `rank`、分项 `parts` 和选择结果 `reason`。文档额外返回当前版本与段落，试算不更改正式权重。试算与实际召回共用置顶、各路权重和本地编码失败时的排序。关闭的通道不能通过概念扩展间接命中。
+- `rankPreview` 返回当前授权范围内的分路命中数 `channels` 和候选 `hits`。候选含标题、原名次 `prior`（无原路命中时省略）、合并名次 `rank`、分项 `parts` 和选择结果 `reason`。文档额外返回当前版本与段落，试算不更改正式权重。试算与实际召回共用置顶、各路权重和本地编码失败时的排序。关闭的通道不能通过概念扩展间接命中。试算按普通私聊对可纠正条目计入引用字段字节数，不签发引用。
 
 `POST /api/v1/business/memory/transfer` 沿用同一权限校验和 `{ref,operation}`，只接受[单角色迁移](MEMORY.md#单角色迁移与高级查询)动作。专用请求体上限为 4 MiB 加 4096 字节外层开销。文件上限为 4 MiB、5000 项记忆和 20000 条关系。其他管理请求仍走原限制。
 
 - `exportMemories` 返回 Operit 1.0 JSON。顶层有 `version`、`exportDate`、`memories` 和 `links`。允许上游省略默认版本号，拒绝未知字段和不兼容版本。
-- `previewImport` 提交 `file`，返回各条目处理结果、统计和预览指纹。`importMemories` 再提交文件、`preview` 和 `confirm: true`。过期预览返回 409。待审条目在管理页的 `items` 带有 `pendingImport: true`，不计入已遗忘，不可供模型读取、批量归档或改标签。`reviewTransfer` 和 `undoTransfer` 要求批次 UUID `batch` 及显式确认。`reviewTransfer` 按当前库和历史版本重新查重，冲突时整批返回 409 `memory_stale`，可撤销待审批次再预览。已批准批次撤销后仍保留原 UUID 和内容指纹。
+- `previewImport` 提交 `file`，返回各条目处理结果、统计和预览指纹。`importMemories` 再提交文件、`preview` 和 `confirm: true`。过期预览返回 409。待审条目在管理页的 `items` 带有 `pendingImport: true`，不计入已遗忘，不可供模型读取、批量归档或改标签。`reviewTransfer` 和 `undoTransfer` 要求批次 UUID `batch` 及显式确认。`reviewTransfer` 按当前库和历史版本重新查重，冲突时整批返回 409 `memory_stale`，可撤销待审批次再预览。等待期间发生同角色同文资料冲突时，`transfers` 中相应批次带 `stale: true`。即使资料再换版或已删除，原批次也不能直接批准。已批准批次撤销后仍保留原 UUID 和内容指纹。
 
 角色设置 `advancedQueries` 按需扩展 `recall_character_memory`。高级筛选参数为 `title`、`folderPath`、`startTime`、`endTime`、`chunkIndex`、`chunkRange`、`direction`、`linkType` 和 `limit`。续查只接受本轮 `snapshotId` 和可选的 `limit`，每页最多 10 项，含外层字段的结果按 UTF-8 字节数加 12 估算，上限 3400，仍受当前角色剩余额度限制。结果不含可写引用。
 

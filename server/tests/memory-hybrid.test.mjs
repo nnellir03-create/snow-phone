@@ -281,3 +281,71 @@ test('A promoted source cannot pass lexical midterm recall when the encoder is a
   f.db.prepare("INSERT INTO account_message_origins VALUES('A',?,NULL)").run(id);
   assert.equal((await f.recall('打预防针的时间？')).text,'');
 });
+
+for(const mode of ['absent','catalog','failed','pin','off','plain','unrelated'])
+test('Zero lexical weight has one fallback order with or without an unrelated catalog: '+mode,async t=>{
+  const encoder=mode==='failed'?{...fake(),encode:async()=>{throw Error('offline')}}:undefined;
+  const f=memoryFixture(t,{encoder});
+  const item=f.remember('Cedar clinic Thursday');
+  const other=f.remember('Orchard weekend',{pinned:mode==='pin'});
+  const weights={...standardWeights,enabled:mode!=='off',lexical:mode==='plain'?1:0};
+  f.configure({hybrid:weights,structure:false});
+  const query='Cedar clinic';
+  const compare=async()=>{
+    const trial=await f.action({action:'rankPreview',weights,query});
+    const expected=mode==='pin'?[other.id]:['off','plain'].includes(mode)?[item.id]:[];
+    assert.deepEqual(trial.hits.filter(h=>h.selected).map(r=>r.id),expected);
+    for(const tools of [false,true])assert.deepEqual((await f.recall(query,{tools})).injected.map(r=>r.id),expected);
+  };
+  if(mode!=='catalog')await compare();
+  if(['catalog','unrelated','plain','off','pin'].includes(mode)){
+    await f.action({action:'label',ids:[other.id],tags:['Other'],folder:'Garden'});
+    await compare();
+  }
+});
+for(const mode of ['absent','failed-query','failed-passage','off','plain','semantic'])
+test('A disabled seven-day lexical channel stays disabled during vector fallback: '+mode,async t=>{
+  const encoder=mode==='absent'?undefined:fake();
+  if(mode.startsWith('failed')){
+    const encode=encoder.encode;
+    encoder.encode=async batch=>{
+      if(mode==='failed-query'||batch.some(s=>s.startsWith('passage: ')))throw Error('offline');
+      return encode(batch);
+    };
+  }
+  const f=memoryFixture(t,{encoder});
+  f.add('Cedar clinic Thursday');
+  f.configure({hybrid:{...standardWeights,enabled:mode!=='off',lexical:mode==='plain'?1:0}});
+  const chat=await f.recall('Cedar clinic');
+  assert.equal(chat.text.includes('Thursday'),['plain','off','semantic'].includes(mode));
+});
+
+for(const mode of ['direct','review','locked','read-only','disabled','event','material'])
+test('Ranking preview prices correction references only for editable chat memories: '+mode,async t=>{
+  const f=memoryFixture(t);
+  const query='Cedar clinic',content=query+' Thursday';
+  if(mode==='material')await f.action({action:'writeNote',request:crypto.randomUUID(),title:'Visit',folder:'',tags:[],category:2,content});
+  else{
+    const row=f.remember(content);
+    if(mode==='locked')f.db.prepare("INSERT INTO memory_catalog VALUES('A',?,'','[]',1)").run(row.id);
+    if(mode==='event')await f.action({action:'describe',bucket:row.id,details:{state:'waiting',eventOn:'2026-12-24'}});
+  }
+  f.configure({organize:mode!=='disabled',review:mode==='review',write:mode!=='read-only',budget:8000});
+  const base=(await f.recall(query)).context.tokens.memory;
+  const live=await f.recall(query,{tools:true});
+  const exact=live.context.tokens.memory;
+  const editable=['direct','event'].includes(mode);
+  assert.ok(base>0);
+  assert.equal(live.tool.canCorrect(),editable);
+  assert.equal(exact-base,editable?45:0);
+  for(const budget of new Set([base,exact-1,exact])){
+    f.configure({budget});
+    const forecast=await f.action({action:'rankPreview',query,weights:standardWeights});
+    assert.equal(forecast.hits.length,1);
+    assert.doesNotMatch(JSON.stringify(forecast),/"ref"|Thursday/);
+    const actual=await f.recall(query,{tools:true});
+    assert.equal(actual.injected.length,Number(budget>=exact));
+    assert.equal(forecast.hits[0].reason,budget>=exact?'selected':'budget');
+    assert.equal(forecast.hits[0].selected,actual.injected.length===1);
+  }
+});

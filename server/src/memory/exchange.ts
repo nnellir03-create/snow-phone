@@ -31,13 +31,27 @@ type Transfer=z.infer<typeof transferRequest>;
 type File=z.infer<typeof operitFile>;
 type Entry=z.infer<typeof entry>;
 type Link=z.infer<typeof link>;
-type Manifest={state:'review'|'active'|'undone';entries:{uuid:string;fingerprint:string}[];links:Link[]};
+type Manifest={state:'review'|'active'|'undone';stale?:boolean;entries:{uuid:string;fingerprint:string}[];links:Link[]};
 const materialId=(uuid:string)=>'material-external-'+uuid;
 const fingerprint=(text:string)=>hash(text.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 const edgeKey=(l:Link)=>JSON.stringify([l.sourceUuid,l.targetUuid,l.type]);
 function batches(w:MemoryWriter,role:string){
   return w.db.prepare('SELECT * FROM memory_transfers WHERE role_id=? ORDER BY created DESC').all(role)
     .map(r=>({id:String(r.id),created:Number(r.created),manifest:JSON.parse(String(r.manifest)) as Manifest}));
+}
+// Called inside the catalog transaction. Remember only the conflict on the
+// affected review, without retaining removed documents or their fingerprints.
+export function invalidateReviews(w:MemoryWriter,role:string,versions:string[]){
+  const pending=w.db.prepare("SELECT id,manifest FROM memory_transfers WHERE role_id=? "+
+    "AND json_extract(manifest,'$.state')='review' AND json_extract(manifest,'$.stale') IS NOT 1").all(role);
+  if(!pending.length)return;
+  const seen=new Set(versions.map(fingerprint));
+  const update=w.db.prepare('UPDATE memory_transfers SET manifest=? WHERE role_id=? AND id=?');
+  for(const row of pending){
+    const manifest=JSON.parse(String(row.manifest)) as Manifest;
+    if(manifest.entries.some(e=>seen.has(e.fingerprint)))
+      update.run(JSON.stringify({...manifest,stale:true}),role,row.id);
+  }
 }
 export function transfers(w:MemoryWriter,role:string,all:Material[]){
   const endpoints=new Map(all.filter(m=>m.kind==='imported'&&m.external&&!m.archived&&!m.hidden).map(m=>[m.external!.uuid,m]));
@@ -49,7 +63,7 @@ export function transfers(w:MemoryWriter,role:string,all:Material[]){
     const relations=manifest.links.filter(e=>visible(e.sourceUuid)&&visible(e.targetUuid))
       .map(e=>({source:materialId(e.sourceUuid),target:materialId(e.targetUuid),
         type:e.type,description:e.description,weight:e.weight}));
-    return {id,created,state:manifest.state,count:manifest.entries.length,links:relations.length,
+    return {id,created,state:manifest.state,...(manifest.stale&&{stale:true}),count:manifest.entries.length,links:relations.length,
       ids:manifest.state==='undone'?[]:manifest.entries.map(e=>materialId(e.uuid)),relations};
   });
 }
@@ -227,6 +241,7 @@ export function transfer(w:MemoryWriter,role:string,raw:Bucket[],op:Transfer){
   if(op.action==='reviewTransfer'){
     const p=w.permissions(role);
     if(!p.read||!p.value.retrieve||manifest.state!=='review')return fail(403,'memory_search_disabled');
+    if(manifest.stale)return fail(409,'memory_stale');
     // A local edit, withdrawal or another import may have happened after the
     // preview. Exclude only this pending batch and authorize it atomically.
     const {reserved,content}=reservations(w,role,raw,all,namespace(w,role),history,op.batch);

@@ -18,6 +18,9 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   candidates:Parameters<ContextBuilder['addCharacterMemories']>[1],
   rerank?:(texts:string[],lexical:number[],check:()=>void)=>Promise<number[]>):Promise<MidtermRead|undefined>{
   if(memoryPrivacyBoundary(text))return;
+  const weights=writer.permissions(role).value.hybrid;
+  const lexical=!weights?.enabled||weights.lexical>0;
+  if(!lexical&&!rerank)return;
   const longTerm=new Set(candidates.map(row=>row.content));
   const db=writer.db,now=Date.now();
   const source=db.prepare('SELECT ordinal,created_at FROM messages WHERE role_id=? AND id=?').get(role,message);
@@ -32,19 +35,17 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND COALESCE(json_extract(payload,'$.kind'),'') IN ('','text','voiceMessage')
       AND json_type(payload,'$.text')='text' THEN json_extract(payload,'$.text') ELSE '' END AS text,
-    EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
-      WHERE s.role_id=messages.role_id AND s.message=messages.id AND
-        (j.state IN ('review','rejected','failed','dispatched') OR EXISTS (
-          SELECT 1 FROM memory_write_records r WHERE r.role_id=s.role_id AND r.job=s.job
-            AND s.message IN (SELECT value FROM json_each(r.sources))))) AS blocked
+    id IN (SELECT origin.value FROM memory_write_records r JOIN json_each(r.sources) origin WHERE r.role_id=?)
+      OR EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
+        WHERE s.role_id=messages.role_id AND s.message=messages.id AND j.state IN ('review','rejected','failed','dispatched')) AS blocked
     FROM messages WHERE role_id=? AND ordinal<?
       AND author IN ('user','assistant','char')`;
-  const params=[role,source.ordinal];
+  const params=[role,role,source.ordinal];
   // Eligibility uses the full source turn. Only the excerpt has a seven-day cutoff.
   const rows=db.prepare(sql+` AND (created_at BETWEEN ? AND ? OR turn_id IN (
     SELECT turn_id FROM messages WHERE role_id=? AND ordinal<? AND source_ordinal IS NULL
     AND created_at BETWEEN ? AND ? AND turn_id IS NOT NULL)) ORDER BY ordinal DESC,bubble DESC,id DESC`)
-    .all(...params,now-week,end,...params,now-week,end) as Row[];
+    .all(...params,now-week,end,role,source.ordinal,now-week,end) as Row[];
   const blocked=new Set<string>();
   const eligible=rows.filter(row=>{
     if(!row.text.trim()){
@@ -63,7 +64,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  let order=rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes);
+  let order=lexical?rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes):[];
   if(rerank&&eligible.length){
     const existing=context.messages.map(m=>m.content).join('\n');
     const absent=eligible.flatMap((r,i)=>existing.includes(r.text)||existing.includes(JSON.stringify(r.text).slice(1,-1))?[]:[i]);

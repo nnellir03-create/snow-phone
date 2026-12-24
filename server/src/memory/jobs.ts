@@ -14,7 +14,7 @@ import {weightsSchema} from './hybrid.ts';
 import {maintainEvidence} from './schema.ts';
 import {locked} from './catalog.ts';
 import {sourceWindow} from './source-window.ts';
-import {bindProposal,detailsSchema,factRows,knownFacts,persistProposal,proposedLink,reviewCorrections,saveVersion,type Prior,type Proposed} from './facts.ts';
+import {bindProposal,detailsSchema,evidenceGuard,factRows,knownFacts,persistProposal,proposedLink,retired,reviewCorrections,saveVersion,staleReceipts,type Prior,type Proposed} from './facts.ts';
 import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
@@ -261,10 +261,11 @@ export class MemoryWriter{
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND coalesce(json_extract(payload,'$.kind'),'') IN ('','voiceMessage')
+      AND m.id NOT IN (SELECT message FROM memory_isolated_sources WHERE role_id=? AND revision IS NULL)
       AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
         WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled')
       AND (author!='user' OR declined_memory(json_extract(payload,'$.text'))=0)
-      ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role);
+      ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role,role);
   }
   enqueue(role:string,message?:string){
     const {auto,value}=this.permissions(role);
@@ -341,8 +342,8 @@ export class MemoryWriter{
         const rows=await ob.list();
         guard();
         const visible=(row:Bucket)=>!row.hidden&&!row.archived&&row.domain.length===1&&row.domain[0]===domain;
-        const native=(row:Bucket)=>visible(row)&&this.clearance(role,row)==='native'&&
-          !!this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?').get(role,row.id);
+        const backed=evidenceGuard(this,role);
+        const native=(row:Bucket)=>visible(row)&&this.clearance(role,row)==='native'&&backed(row.id);
         const matches=(row:Bucket)=>visible(row)&&row.title===title&&row.content===content;
         // A turn owns one durable intent, independent of the provider attempt id.
         // A lost response can be reconciled by read-back, never by blind replay.
@@ -369,6 +370,7 @@ export class MemoryWriter{
           });
         };
         const duplicates=rows.filter(row=>fingerprintOf(row.content)===fingerprint);
+        if(!intent&&!duplicates.length&&this.previouslyRecorded(role,fingerprint))return denied;
         let result:Bucket|undefined,status:'saved'|'updated'|'unchanged'='unchanged';
         if(prior){
           if(!native(prior)||duplicates.some(row=>row.id!==prior.id))return denied;
@@ -468,6 +470,30 @@ export class MemoryWriter{
       if(!valid())throw Error('Sense event no longer authorized');
     });
   }
+  private previouslyRecorded(role:string,fingerprint:string){
+    return !!this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND fingerprint=?').get(role,fingerprint)||
+      this.db.prepare("SELECT json_extract(previous,'$.content') AS text FROM memory_versions WHERE role_id=?").all(role)
+        .some(v=>typeof v.text==='string'&&fingerprintOf(v.text)===fingerprint);
+  }
+  // OB coalesces equal text. Only a new, fully checked verbatim save can prove
+  // an unmodified bucket again. A partially stale multi-source claim stays
+  // invalid as a unit, and old receipts remain in the exclusion ledger.
+  private renewEvidence(role:string,job:string,bucket:Bucket,item:Candidate){
+    const stale=staleReceipts(this).all(role,bucket.id);
+    if(!stale.length)return false;
+    const manual=this.db.prepare("SELECT 1 FROM memory_jobs WHERE role_id=? AND id=? AND mode='manual'").get(role,job);
+    const altered=this.db.prepare(`SELECT 1 FROM memory_versions WHERE role_id=? AND bucket=?
+      UNION ALL SELECT 1 FROM memory_facts WHERE role_id=? AND bucket=?
+      UNION ALL SELECT 1 FROM memory_edges WHERE role_id=? AND (source=? OR target=?) LIMIT 1`)
+      .get(role,bucket.id,role,bucket.id,role,bucket.id,bucket.id);
+    if(!manual||item.sources.length!==1||this.source(role,item.sources[0])?.text!==item.content||
+       bucket.hidden||bucket.archived||this.clearance(role,bucket)!=='native'||locked(this,role,bucket.id)||altered||
+       bucket.content!==item.content||bucket.title!==item.title||bucket.domain.length!==1||bucket.domain[0]!==item.domain)
+      return fail(409,'memory_change_unconfirmed');
+    const detach=this.db.prepare('INSERT INTO memory_detached_receipts VALUES(?,?,?)');
+    for(const old of stale)detach.run(role,old.job,old.fingerprint);
+    return true;
+  }
   private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void,prior?:Bucket,
       inspect?:(rows:Bucket[])=>void){
     const fingerprint=fingerprintOf(item.content);
@@ -481,23 +507,33 @@ export class MemoryWriter{
     const find=async()=>{
       const snapshot=await ob.list();
       inspect?.(snapshot);
-      return snapshot.find(row=>!row.archived&&
-        (this.clearance(role,row)==='native'||(!row.hidden&&row.tags.includes(tag)&&!this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))&&
-        fingerprintOf(row.content)===fingerprint);
+      const matches=snapshot.filter(row=>fingerprintOf(row.content)===fingerprint);
+      if(!matches.length)return;
+      const row=matches[0];
+      if(matches.length!==1||row.archived||retired(this,role).has(row.id))return fail(409,'memory_change_unconfirmed');
+      if(this.clearance(role,row)==='native'||(!row.hidden&&row.tags.includes(tag)&&
+        !this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))return row;
+      return fail(409,'memory_change_unconfirmed');
     };
     let bucket=await find();
     if(!bucket){
       check();
+      if(this.previouslyRecorded(role,fingerprint))return fail(409,'memory_change_unconfirmed');
       await ob.hold(item.content,item.title,item.domain,item.importance,tag,()=>check(true));
       bucket=await find();
     }
     if(!bucket)throw Error('Write not confirmed');
     check();
-    this.repo.transaction(()=>{
+    const renewed=this.repo.transaction(()=>{
+      const renew=this.renewEvidence(role,job,bucket,item);
       this.db.prepare('INSERT OR IGNORE INTO memory_write_records VALUES(?,?,?,?,?)').run(role,job,fingerprint,bucket.id,JSON.stringify(item.sources));
       this.recordDecision(role,bucket,'native');
       persistProposal(this,role,bucket,item,job,prior);
+      if(renew&&!evidenceGuard(this,role)(bucket.id))return fail(409,'memory_change_unconfirmed');
+      return renew;
     });
+    if(renewed)this.stages.invalidateRecord(role,bucket.id);
+    return renewed;
   }
   async execute(role:string,job:string,approved=false,authorize?:()=>void){
     const checkExtraction=()=>{
@@ -674,6 +710,7 @@ export class MemoryWriter{
             dispatched=true;
           }
         };
+        let renewed=false;
         for(const item of items){
           checkWrite();
           const inspect=pendingCorrection(item)?(rows:Bucket[])=>{
@@ -683,9 +720,10 @@ export class MemoryWriter{
               throw new ReviewRequired();
             }
           }:undefined;
-          await this.write(role,job,ob,item,checkWrite,item.link?priorRows.get(item.link.target):undefined,inspect);
+          if(await this.write(role,job,ob,item,checkWrite,item.link?priorRows.get(item.link.target):undefined,inspect))renewed=true;
         }
         state('done');
+        if(renewed)return 'renewed' as const;
       }catch(error){
         if(error instanceof ReviewRequired){state('review');return}
         if(stale||invalidBinding&&row.state==='pending')state('cancelled');

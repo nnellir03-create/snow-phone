@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryFixture} from './memory-15-fixture.mjs';
+import {sourceWindow} from '../dist/memory/source-window.js';
 
 const link=(source,target,type='corrects',description='')=>({action:'connect',source,target,type,description,weight:1});
 const annotate=(bucket,details)=>({action:'describe',bucket,details});
@@ -315,10 +316,20 @@ for(const mode of ['alias','seventh','during','other','qualified','foreign','lon
 
 for(const method of ['corrects','edit'])for(const [kind,queries] of Object.entries({
   future:['明天面试之前提醒我带证件','面试之前要带什么？','先准备面试，明早之前能办完吗？','我要过去面试，别迟到了',
+    '明天面试之前做什么准备好？','面试之前做哪些准备比较好？','面试之前安排什么练习？','面试之前说什么合适？',
+    '明天面试之前用哪种方式去？','面试之前的准备有哪些？','面试之前是先吃饭还是换衣服？','到面试之前我们做点什么呢？',
+    '面试之前定几点的闹钟好？','周末面试以前我做什么比较好？','面试之前住在哪儿更方便？',
+    'What should I prepare for the interview the day before?', 'Should I review my previous interview notes tomorrow?',
+    'What should I bring to the original interview venue?', 'How can I prepare for the interview before it starts?',
     '面试之前提醒我带什么证件？','面试之前有时间吗？','Remind me before the interview tomorrow','What should I bring before the interview?'],
   neutral:['面试有变化我再说','面试原来这么难','我没改过面试时间','面试最早可以几点开始？',
+    '面试原来这么难吗？','面试之前做完这些题了吗？','我没改过面试时间吧？','面试之前讲什么比较礼貌？',
+    '面试之前的准备？先聊聊吧','不要告诉我面试之前约的地点','Do you know how to prepare for my previous interview format?',
     'I saw the previous interview on TV','I was excited about the previous interview','Do not repeat the previous interview address'],
   explicit:['面试之前定的地址是哪里？','面试原来定在什么时候','回顾一下面试的变化','面试原定的时间',
+    '还记得面试之前约在哪里吗？','我们面试以前约的哪天？','面试之前我们定了什么时间？',
+    '面试原先的地址是什么？','明天的面试原来定在哪里？','面试之前的地址是哪一个？',
+    'When did we originally schedule the interview?', 'What was the previous interview address?',
     'What was the interview address before?', 'Where was the original interview?', 'Recall the previous interview address']
 }))test('Earlier versions require explicit recall intent, '+method+' '+kind,async t=>{
   const f=memoryFixture(t);
@@ -334,4 +345,151 @@ for(const method of ['corrects','edit'])for(const [kind,queries] of Object.entri
       assert.match(result.text,/superseded/i,query);
     }else assert.doesNotMatch(result.text,/Historic Lane|superseded/i,query);
   }
+});
+
+for(const mode of ['edit','revoked','deleted','legacy','missing','partial','regenerate','other-role','control'])
+test('An independent exact save has its own evidence after '+mode,async t=>{
+  const f=memoryFixture(t),text='Cedar clinic Thursday';
+  const first=f.add(text,{author:mode==='regenerate'?'char':'user'});
+  const saved=await f.action({action:'save',message:first});
+  const bucket=saved.items[0].id;
+  const prior=f.db.prepare('SELECT * FROM memory_write_records WHERE bucket=?').get(bucket);
+  assert.equal(saved.items[0].readable,true);
+  if(mode==='partial'){
+    const other=f.add('Cedar');
+    f.db.prepare("INSERT INTO memory_source_map VALUES('A',?,?,1)").run(prior.job,other);
+    f.db.prepare('UPDATE memory_write_records SET sources=? WHERE job=?').run(JSON.stringify([first,other]),prior.job);
+  }
+  if(mode==='other-role')f.remember(text,{role:'B',sources:[f.add(text,{role:'B'})]});
+  if(mode==='missing')f.db.prepare("DELETE FROM memory_source_map WHERE role_id='A' AND message=?").run(first);
+  else if(mode==='legacy')f.db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(first);
+  else if(mode==='revoked')drop(f,first);
+  else if(mode==='deleted')f.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(first);
+  else if(mode==='regenerate')f.db.prepare('UPDATE messages SET attempt_id=?,revision=2 WHERE id=?').run(crypto.randomUUID(),first);
+  else if(mode!=='control'){
+    f.db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}')");
+    f.repo.conversations.saveMessages('A',crypto.randomUUID(),{action:'edit',target:{id:first,revision:1},patch:{text:'Moved to Friday'}});
+  }
+  const live=()=>f.service.modelRows('A',f.records.A).map(r=>r.id);
+  if(mode!=='control')assert.deepEqual(live(),[]);
+  if(mode==='missing'){
+    assert.doesNotMatch((await f.recall('Cedar clinic')).text,/Thursday/);
+    assert.equal(sourceWindow(f.writer,'A',{ids:[first]})[0].reason,'restricted');
+    assert.ok(!f.writer.pending('A').some(s=>s.id===first));
+  }
+  const fresh=mode==='regenerate'?first:f.add(text);
+  if(mode==='edit')assert.match((await f.recall('Cedar clinic')).text,/Thursday/);
+  const result=await f.action({action:'save',message:fresh});
+  assert.equal(result.items.length,1);
+  assert.equal(result.items[0].readable,true);
+  assert.deepEqual(new Set(result.items[0].sourceIds),new Set(mode==='control'?[first,fresh]:[fresh]));
+  assert.equal(result.facts.records.find(v=>v.bucket===bucket).evidence,mode==='control'?2:1);
+  if(mode==='partial'){
+    const [old,other]=JSON.parse(f.db.prepare('SELECT sources FROM memory_write_records WHERE job=?').get(prior.job).sources);
+    assert.deepEqual(sourceWindow(f.writer,'A',{ids:[old,other]}).map(r=>r.reason),['restricted','restricted']);
+  }
+  assert.deepEqual(live(),[bucket]);
+  assert.deepEqual((await f.recall('Cedar clinic')).injected.map(r=>r.id),[bucket]);
+  assert.deepEqual((await f.action({action:'exportMemories'})).memories.map(m=>m.content),[text]);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM memory_write_records WHERE role_id='A' AND bucket=?").get(bucket).n,2);
+  if(mode==='other-role')assert.equal(f.service.modelRows('B',f.records.B).length,1);
+  drop(f,fresh);
+  assert.deepEqual(live(),[]);
+  assert.deepEqual((await f.action({action:'exportMemories'})).memories,[]);
+  assert.doesNotMatch((await f.recall('Cedar clinic')).text,/Thursday/);
+});
+
+for(const mode of ['forgotten','archived','retired','changed','ambiguous','locked','meaning'])
+test('An unavailable or materially different bucket cannot be rescued by a repeated save: '+mode,async t=>{
+  const f=memoryFixture(t),text='Cedar clinic Thursday',first=f.add(text);
+  const bucket=(await f.action({action:'save',message:first})).items[0].id;
+  if(mode==='forgotten'||mode==='archived')
+    await f.action({action:mode==='forgotten'?'forget':'archive',id:bucket,value:true});
+  if(mode==='retired')await f.action(link(f.remember('Moved to Friday').id,bucket));
+  if(mode==='changed')await f.action({action:'edit',item:{id:bucket,title:'Updated',text:'Moved to Friday',category:2,date:'2026-12-15'}});
+  if(mode==='locked')f.db.prepare("INSERT INTO memory_catalog VALUES('A',?,'','[]',1)").run(bucket);
+  if(mode==='meaning')await f.action(annotate(bucket,{eventOn:'2026-12-24',state:'cancelled'}));
+  drop(f,first);
+  const fresh=f.add(mode==='ambiguous'?text.toUpperCase():text);
+  await assert.rejects(f.action({action:'save',message:fresh}),e=>e.code==='memory_change_unconfirmed');
+  assert.equal(f.records.A.filter(r=>r.content===text).length,mode==='changed'?0:1);
+  assert.ok(!(await f.action({action:'view'})).items.some(r=>r.id===bucket&&r.readable));
+  assert.ok(!(await f.action({action:'exportMemories'})).memories.some(r=>r.content===text));
+});
+
+test('An interrupted renewal never discards the exclusion record and retries exactly once',async t=>{
+  const f=memoryFixture(t),text='Cedar clinic Thursday',old=f.add(text);
+  const id=(await f.action({action:'save',message:old})).items[0].id;
+  drop(f,old);
+  const fresh=f.add(text);
+  const job=f.writer.enqueue('A',fresh);
+  f.db.exec("CREATE TEMP TRIGGER stop_renewal BEFORE INSERT ON memory_write_records BEGIN SELECT RAISE(ABORT,'synthetic stop'); END");
+  await assert.rejects(f.writer.execute('A',job),/synthetic stop/);
+  f.db.exec('DROP TRIGGER stop_renewal');
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM memory_detached_receipts").get().n,0);
+  assert.deepEqual(f.service.modelRows('A',f.records.A),[]);
+  await f.writer.execute('A',job);
+  await f.writer.execute('A',job);
+  assert.deepEqual(f.service.modelRows('A',f.records.A).map(r=>r.id),[id]);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM memory_detached_receipts").get().n,1);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM memory_live_receipts").get().n,1);
+});
+
+for(const mode of ['stale','changed'])test('A role tool cannot reaffirm a removed or revised claim: '+mode,async t=>{
+  const f=memoryFixture(t),content='Cedar clinic Thursday',old=f.add(content);
+  const id=(await f.action({action:'save',message:old})).items[0].id;
+  if(mode==='stale')drop(f,old);
+  else await f.action({action:'edit',item:{id,title:'Updated',text:'Moved to Friday',category:2,date:'2026-12-15'}});
+  const fresh=f.add(content);
+  f.configure({organize:true});
+  const proposed={title:content.slice(0,10),domain:'event',content};
+  assert.deepEqual(await f.writer.rememberFromChat('A',fresh,fresh,proposed,()=>{}),{status:'unavailable'});
+  assert.equal(f.records.A.length,1);
+  assert.deepEqual(f.db.prepare('SELECT COUNT(*) AS n FROM memory_write_records').get().n,1);
+});
+
+for(const tools of [false,true])for(const retry of [false,true])
+test('A renewed source cannot validate a pre-renewal request or correction, tools='+tools+' retry='+retry,async t=>{
+  const f=memoryFixture(t),text='Cedar clinic Thursday',first=f.add(text);
+  f.configure({organize:true});
+  await f.action({action:'save',message:first});
+  const original=await f.recall('Cedar clinic',{tools});
+  assert.equal(original.injected.length,1);
+  if(tools)assert.equal(original.tool.canCorrect(),true);
+  original.verify();
+  drop(f,first);
+  assert.throws(original.verify);
+  const fresh=f.add(text);
+  if(retry){
+    const job=f.writer.enqueue('A',fresh);
+    f.db.exec("CREATE TEMP TRIGGER abort_first BEFORE INSERT ON memory_write_records BEGIN SELECT RAISE(ABORT,'resume'); END");
+    await assert.rejects(f.writer.execute('A',job),/resume/);
+    f.db.exec('DROP TRIGGER abort_first');
+    await f.action({action:'retry',job});
+  }else await f.action({action:'save',message:fresh});
+  assert.throws(original.verify,e=>e.code==='memory_stale');
+  const next=await f.recall('Cedar clinic',{tools});
+  assert.equal(next.injected.length,1);
+  next.verify();
+});
+
+for(const method of ['edit','corrects'])for(const query of [
+  '明天面试之前做什么准备好？聚餐原来定在哪里？',
+  '聚餐原来的地址是哪一个？明天面试之前要带什么？',
+  'What should I bring to the interview? Where was the original dinner address?'
+])test('An explicit request for one historical fact does not authorize the other topic: '+method+' '+query,async t=>{
+  const f=memoryFixture(t);
+  for(const [subject,old,current] of [
+    ['面试 interview','Historic Lane','New Road'],['聚餐 dinner','Earlier Park','Bridge Street']
+  ]){
+    const row=f.remember(subject+' 地址 address '+old);
+    const content=subject+' 地址 address '+current;
+    if(method==='edit')await f.action({action:'edit',item:{id:row.id,title:subject,category:2,date:'',text:content}});
+    else await f.action({action:'connect',source:f.remember(content).id,target:row.id,type:'corrects',description:'',weight:1});
+  }
+  f.configure({budget:4000,count:6});
+  const answer=await f.recall(query);
+  assert.match(answer.text,/Earlier Park/);
+  assert.match(answer.text,/Bridge Street/);
+  assert.doesNotMatch(answer.text,/Historic Lane/);
 });

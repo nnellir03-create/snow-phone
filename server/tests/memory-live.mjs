@@ -1224,3 +1224,30 @@ for(const mode of ['bound','retyped','optional','latebind']){
     }
   });
 }
+
+test('A conflicting local note invalidates a pending Operit review and leaves undo available',async t=>{
+  const {page,invoke,errors}=await setup(t,sample());
+  const title='Window',content='Saturday book',request=randomUUID();
+  const fields={title,folder:'',tags:[],category:1};
+  const entry={uuid:randomUUID(),title,content,source:'Book',contentType:'text',folderPath:'',tagNames:[],
+    importance:0.5,credibility:0.8,createdAt:10,updatedAt:11};
+  const file={memories:[entry],exportDate:12,links:[]};
+  const click=key=>page.click('[data-mem='+key+']');
+  await click('library');await click('catalog');await click('transfer');
+  await page.setInputFiles('[data-memory-import]',{name:'local.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(file))});
+  await click('filePreview');await click('fileImport');
+  const approve=page.locator('[data-mem^="fileApprove:"]'),undo=page.locator('[data-mem^="fileUndo:"]');
+  await approve.waitFor();
+  await invoke('Alpha',{action:'writeNote',...fields,request,content});
+  await invoke('Alpha',{action:'reviseNote',...fields,id:'material-'+request,version:1,content:'Another title'});
+  await page.click('.page-heading .back-key');
+  await click('transfer');await undo.waitFor();
+  assert.equal(await approve.count(),0);
+  assert.match(await page.locator('.memory-ui').innerText(),/preview the file again/i);
+  await shot(page,'15R-expired');
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await undo.click();
+  await undo.waitFor({state:'detached'});
+  assert.equal((await invoke('Alpha',{action:'view'})).items.length,1);
+  assert.deepEqual(errors,[]);
+});
