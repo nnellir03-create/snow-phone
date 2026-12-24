@@ -1,0 +1,396 @@
+import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {z} from 'zod';
+import {fail} from '../contracts.ts';
+import {ContextBuilder} from '../context.ts';
+import {memoryPromptsV1} from '../prompts.ts';
+import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {cursorOf,originalInput,sourceWindow,validOriginals,type Cursor,type Original} from './source-window.ts';
+import {hash,type Bucket} from './ob.ts';
+import {detailsFor,evidenceGuard,knownFacts} from './facts.ts';
+import type {MemoryWriter} from './jobs.ts';
+import type {MidtermInput,MidtermRead} from './midterm.ts';
+
+const column=z.string().trim().min(1).max(48);
+export const stageOptions=z.strictObject({enabled:z.boolean(),care:z.boolean(),
+  columns:z.array(column).min(1).max(8).refine(c=>new Set(c).size===c.length)});
+const sources=z.array(z.string().min(1).max(256)).min(1).max(40);
+const text=z.string().trim().min(1).max(400);
+const section=z.strictObject({column,text,sources});
+const event=z.strictObject({topic:z.string().trim().min(2).max(50),text,sources,
+  state:z.enum(['waiting','planned','promised','resolved','cancelled']),on:z.iso.date().optional()});
+export const stageOutput=z.strictObject({sections:z.array(section).max(8),events:z.array(event).max(6)});
+type Result=z.infer<typeof stageOutput>;
+type Topic=Result['events'][number];
+type Content={sections:Omit<Result['sections'][number],'sources'>[];events:Omit<Topic,'sources'>[]};
+type Prior={reference:string;title:string;content:string;domain:string[];details?:object};
+export type StageInput={columns:string[];messages:ReturnType<typeof originalInput>[];previous?:Content;related?:Prior[]};
+export type StageScope={role:string;job:string;check:()=>void;signal:AbortSignal};
+type Model=(data:StageInput,auth:StageScope)=>Promise<Result>;
+type Cite={id:string;revision:number};
+type Basis={messages:Cite[];records:{id:string;digest:string}[]};
+type Phase={id:string;at:number;end:Cursor;columns:string[];result:Result;basis:Basis};
+type State={cursor?:Cursor;active?:Phase;pending?:Phase;high?:boolean;pressure?:boolean;
+  failed?:number;retryAt?:number;rebuild?:boolean;last?:number};
+const mergeDelay=300000,day=86400000;
+const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
+const normalized=(s:string)=>s.normalize('NFKC').trim().toLowerCase();
+const shared=/一起|我们俩|咱们|\b(?:together|our plans?|we agreed)\b/iu;
+const anticipation=/期待|盼|希望|\b(?:excited|hope|looking forward)\b/iu;
+const concern=/担心|害怕|紧张|焦虑|不安|\b(?:worried|nervous|anxious|afraid)\b/iu;
+const promise=/答应|约好|承诺|说好了|\b(?:promised?|agreed|owe you)\b/iu;
+const important=/重要|终于|一定要|结果出了|对我来说|\b(?:important|finally|means a lot|got the results?)\b/iu;
+const completed=/(?:结束了|已经结束了?|收到了?结果|有结果了|出结果了|结果出来了|通过了|没过(?!多久)|没通过|完成了|做完了|录取了|落选了|兑现了|\b(?:finished|completed|passed|failed|resolved|got the results?|heard back|got the job)\b)/iu;
+const cancelled=/(?:取消了|取消啦|已经取消了?|不去了|作废了|\b(?:cancelled|canceled|called off)\b)/iu;
+const urgent=(s:string)=>[promise,important,concern,anticipation,completed,cancelled].some(p=>p.test(s));
+const privateMood=/(?:好累|很累|太累|没力气|难受|别问|先别|不想聊|别提|不要提|安静|陪陪我|难过|烦死|\b(?:tired|exhausted|upset|leave me|let me be|no questions|do not ask|don't ask)\b)/iu;
+const conversational=/(?:聊聊|聊天|有空|下班|忙完|回来了|回到家|今天怎么样|说点什么|\b(?:chat|talk|how are you|free now|back home|finished work)\b)/iu;
+const recalled=/(?:之前|近况|这段时间|最近我们|还记得|\b(?:remember|catch up|lately|last time)\b)/iu;
+const uncertain=/[?？]|尚未|还没|还在等|有没有|如果|可能|也许|是不是|听说|并未|没有|还未|没能|不确定|没取消|没完成|未完成|要是|假如|会不会|希望|吗|嘛|\b(?:maybe|might|perhaps|if|unless|not|never|still waiting|could|wish|hope|whether|no longer)\b|n['’]t\b/iu;
+const planChanged=/(?:改到|改为|改期|不想再提|先别问|别再问|\b(?:rescheduled|changed to|moved to|don't ask)\b)/iu;
+// A result in another sentence or for another task cannot close this event.
+function affirms(text:string,topic:string,signal:RegExp){
+  const line=normalized(text);
+  if(uncertain.test(line))return false;
+  return line.split(/[,。.!;；、\n]|但是|而且|不过|然后|可是|\b(?:and|but|while|then)\b/iu).some(clause=>{
+    const at=clause.indexOf(topic);
+    if(at<0)return false;
+    const before=clause.slice(0,at),after=clause.slice(at+topic.length);
+    const left=signal.exec(before),right=signal.exec(after);
+    // Do not jump across another subject, object or time clause to reach
+    // the outcome. Prefer leaving a question open to guessing who finished.
+    const adjacent=(s:string)=>s.length<=36&&/^(?:\s|已经?|这次|那次|这场|那场|终于|今天|刚刚?|顺利|被|也|才|都|我|的|这份|\b(?:a|the|this|that|my|our|has|have|had|was|is|been|got|finally|now|officially|already|just|successfully|today|from|for|about)\b)*$/iu.test(s);
+    return !!(left&&adjacent(before.slice(left.index+left[0].length))||right&&adjacent(after.slice(0,right.index)));
+  });
+}
+function changes(text:string,topic:string){
+  return affirms(text,topic,completed)||affirms(text,topic,cancelled)||
+    normalized(text).includes(topic)&&planChanged.test(text);
+}
+function* laterPages(w:MemoryWriter,role:string,after:Cursor){
+  for(;;){
+    const page=sourceWindow(w,role,{after,limit:200});
+    yield page;
+    if(page.length<200)return;
+    // Move past the raw page even when every message in it was withdrawn.
+    after=cursorOf(page.at(-1)!);
+  }
+}
+function staleTopics(w:MemoryWriter,role:string,phase:Phase,turn:string){
+  const topics=phase.result.events.map(e=>normalized(e.topic)),stale=new Set<string>();
+  if(!topics.length)return stale;
+  for(const page of laterPages(w,role,phase.end)){
+    for(const m of page){
+      if(m.reason||m.author!=='user')continue;
+      const text=normalized(m.text);
+      for(const topic of topics)if(text.includes(topic)&&(m.turn!==turn||changes(text,topic)))stale.add(topic);
+      if(stale.size===topics.length)return stale;
+    }
+  }
+  return stale;
+}
+function content(result:Result):Content{
+  return {sections:result.sections.map(({column,text})=>({column,text})),
+    events:result.events.map(({topic,text,on,state})=>({topic,text,on,state}))};
+}
+function proof(result:Result,packet:StageInput){
+  const columns=new Set<string>(),events=new Set<string>();
+  for(const r of [...result.sections,...result.events]){
+    if(r.sources.some(id=>!packet.messages.some(m=>m.id===id))||memoryPrivacyBoundary(r.text))throw Error('Invalid summary evidence');
+    if('column' in r){
+      if(!packet.columns.includes(r.column)||columns.has(r.column))throw Error('Unknown or duplicate column');
+      columns.add(r.column);
+    }else{
+      const topic=normalized(r.topic);
+      const evidence=packet.messages.filter(m=>r.sources.includes(m.id)).map(m=>normalized(m.text));
+      if(!evidence.some(s=>s.includes(topic))||r.on&&!evidence.some(s=>s.includes(r.on!))||events.has(topic))
+        throw Error('Unverified event');
+      const closure=r.state==='resolved'?completed:r.state==='cancelled'?cancelled:undefined;
+      if(closure){
+        const latest=packet.messages.findLast(m=>m.author==='user'&&normalized(m.text).includes(topic));
+        if(!latest||!r.sources.includes(latest.id)||!affirms(latest.text,topic,closure))throw Error('Unverified outcome');
+      }
+      events.add(topic);
+    }
+  }
+}
+// The prior phase has already passed review and remains evidence-bound.
+// A missing update never marks an outstanding commitment as finished.
+function extend(next:Result,messages:StageInput['messages'],previous?:Phase):Result{
+  if(!previous)return next;
+  // Silence preserves open commitments. A new outcome, a changed plan or an
+  // explicit refusal invalidates the older prompt even if the model skips it.
+  const changed=previous.result.events.filter(e=>messages.some(m=>m.author==='user'&&changes(m.text,normalized(e.topic))));
+  return {
+    sections:[...next.sections,...previous.result.sections.filter(s=>!next.sections.some(n=>n.column===s.column)&&
+      !changed.some(e=>normalized(s.text).includes(normalized(e.topic))))].slice(0,8),
+    events:[...next.events,...previous.result.events.filter(e=>!changed.includes(e)&&
+      !next.events.some(n=>normalized(n.topic)===normalized(e.topic)))].slice(0,6)
+  };
+}
+
+function significance(event:Topic,all:Original[]){
+  const about=all.filter(m=>m.author==='user'&&normalized(m.text).includes(normalized(event.topic)));
+  const signal=about.map(r=>r.text).join('\n');
+  const repeated=new Set(about.map(m=>m.turn??m.id)).size;
+  const score=1+Number(shared.test(signal))+Number(promise.test(signal))*2+Number(anticipation.test(signal))*2+
+    Number(concern.test(signal))*2+Number(important.test(signal))*3+Math.min(2,Math.max(0,repeated-1));
+  return Math.min(10,score);
+}
+
+export class Stages{
+  private running=new Map<string,{controller:AbortController;done:Promise<void>}>();
+  private closed=false;
+  constructor(private w:MemoryWriter,private model?:Model){}
+  async shutdown(){
+    this.closed=true;
+    for(const entry of this.running.values())entry.controller.abort();
+    await Promise.allSettled([...this.running.values()].map(x=>x.done));
+  }
+  cancel(role:string){this.running.get(role)?.controller.abort()}
+  private state(role:string):State{
+    const row=this.w.db.prepare('SELECT value FROM memory_stages WHERE role_id=?').get(role);
+    return JSON.parse(String(row?.value??'{}'));
+  }
+  private save(role:string,state:State){
+    const w=this.w;
+    w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_stages VALUES(?,?) ON CONFLICT(role_id) DO UPDATE SET value=excluded.value')
+      .run(role,JSON.stringify(state)));
+  }
+  private valid(role:string,phase:Phase){
+    const w=this.w;
+    if(!validOriginals(w,role,phase.basis.messages))return false;
+    const allowed=evidenceGuard(w,role);
+    const access=w.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=? AND decision='native'");
+    return phase.basis.records.every(r=>allowed(r.id)&&!!access.get(role,r.id,r.digest));
+  }
+  private checked(role:string){
+    const state=this.state(role),settings=this.w.permissions(role).value.stage;
+    let changed=false;
+    for(const key of ['active','pending'] as const){
+      const phase=state[key];
+      if(phase&&(!isDeepStrictEqual(phase.columns,settings?.columns)||!this.valid(role,phase))){
+        delete state[key];state.rebuild=true;changed=true;
+        if(key==='active')delete state.cursor;
+      }
+    }
+    if(changed){delete state.failed;delete state.retryAt;this.save(role,state);}
+    return state;
+  }
+  invalidateRecord(role:string,id:string){
+    this.cancel(role);
+    const state=this.state(role);
+    for(const key of ['active','pending'] as const)if(state[key]?.basis.records.some(r=>r.id===id)){
+      delete state[key];state.rebuild=true;
+      if(key==='active')delete state.cursor;
+    }
+    if(state.rebuild)this.save(role,state);
+  }
+  pressure(role:string,input?:number,window?:number|null){
+    if(!this.w.permissions(role).value.stage?.enabled||!window||input===undefined||input<0)return;
+    const state=this.state(role);
+    const high=input>=window*0.7;
+    if(!!state.high===high)return;
+    state.high=high;
+    if(high)state.pressure=true;
+    this.save(role,state);
+  }
+  private available(role:string){
+    const {auto,value}=this.w.permissions(role);
+    return !!(this.model&&!this.closed&&auto&&(value.write||value.review)&&value.stage?.enabled&&this.w.mayExtract(role));
+  }
+  private messages(role:string,state:State){
+    const pages=state.cursor?laterPages(this.w,role,state.cursor):[sourceWindow(this.w,role,{limit:80})];
+    const messages:Original[]=[],rows:Original[]=[];
+    let size=0,full=false;
+    for(const page of pages){
+      for(const row of page){
+        if(row.reason)continue;
+        const n=bytes(originalInput(row))+1;
+        if(n>14500)continue;
+        if(row.author==='user'&&rows.length<16)rows.push(row);
+        if(size+n>15000||messages.length===40)full=true;
+        if(!full){size+=n;messages.push(row);}
+      }
+      if(full&&rows.length>=16)break;
+    }
+    return {messages,rows};
+  }
+  private due(state:State,rows:Original[]){
+    const users=rows.filter(m=>m.author==='user'),now=Date.now();
+    if(!users.length)return false;
+    const fresh=users.find(r=>urgent(r.text));
+    const stamp=(row:Original)=>row.createdAt>0?Math.min(now,row.createdAt):state.last??now;
+    return !!state.rebuild||!!state.pressure||users.length>=16||
+      !!fresh&&now-stamp(fresh)>=mergeDelay||now-stamp(users[0])>=day;
+  }
+  view(role:string){
+    const {value,read}=this.w.permissions(role);
+    const state=value.stage?.enabled?this.checked(role):{};
+    const show=(phase:Phase)=>{
+      const rows=sourceWindow(this.w,role,{ids:phase.basis.messages.map(m=>m.id)});
+      return {id:phase.id,at:phase.at,sections:phase.result.sections,
+        events:phase.result.events.map(event=>({...event,significance:significance(event,rows)})),
+        sources:phase.basis.messages.length};
+    };
+    return {running:this.running.has(role),available:this.available(role),failed:!!state.failed,rebuild:!!state.rebuild,
+      active:read&&state.active?show(state.active):undefined,pending:state.pending?show(state.pending):undefined};
+  }
+  decide(role:string,id:string,approve:boolean){
+    const state=this.checked(role),pending=state.pending;
+    if(!this.available(role)||!pending||id!==pending.id||this.running.has(role))return fail(409,'memory_job_state');
+    if(approve)state.active=pending;
+    state.cursor=pending.end;
+    delete state.pending;
+    this.save(role,state);
+  }
+  // Manual and scheduled triggers share one operation, one review and one cursor.
+  generate(role:string,manual=false,authorize?:()=>unknown):Promise<void>|undefined{
+    const running=this.running.get(role);
+    if(running)return running.done;
+    if(!this.available(role)||!this.w.modelReady('memory-summary')){
+      if(manual)return fail(403,'memory_extraction_paused');
+      return;
+    }
+    const w=this.w,policy=w.permissions(role),state=this.checked(role);
+    if(state.pending||!manual&&state.failed&&(!policy.value.retry||state.failed>=3||(state.retryAt??0)>Date.now()))return;
+    const {messages,rows}=this.messages(role,state);
+    if(!messages.length||!manual&&!this.due(state,rows))return;
+    const controller=new AbortController();
+    const done=this.run(role,manual,state,messages,controller.signal,authorize).finally(()=>this.running.delete(role));
+    this.running.set(role,{controller,done});
+    return done;
+  }
+  private async run(role:string,manual:boolean,state:State,messages:Original[],signal:AbortSignal,authorize?:()=>unknown){
+    const w=this.w,policy=w.permissions(role),job=randomUUID();
+    const columns=policy.value.stage!.columns;
+    const packet:StageInput={columns,messages:messages.map(originalInput)};
+    const added=messages.map(({id,revision})=>({id,revision}));
+    const basis:Basis={messages:added,records:[]};
+    const read=policy.read&&policy.value.retrieve;
+    let previous:Phase|undefined;
+    if(read&&state.active&&state.active.basis.messages.length+messages.length<=320&&state.active.basis.records.length<=60){
+      const prior=content(state.active.result);
+      if(bytes({...packet,previous:prior})<=20000){
+        previous=state.active;
+        packet.previous=prior;
+        basis.messages=[...state.active.basis.messages,...added];
+        basis.records=[...state.active.basis.records];
+      }
+    }
+    const check=()=>{
+      signal.throwIfAborted();
+      authorize?.();
+      if(!w.active(role)||!this.available(role)||!manual&&!w.mayAutoWrite(role)||!isDeepStrictEqual(w.permissions(role),policy)||
+          !this.valid(role,phase))return fail(409,'memory_stale');
+    };
+    const phase:Phase={id:job,at:Date.now(),end:cursorOf(messages.at(-1)!),columns,basis,result:{sections:[],events:[]}};
+    try{
+      check();
+      if(read&&w.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? LIMIT 1').get(role)){
+        const snapshot:Bucket[]=await w.manager.run(role,job,ob=>ob.list(check));
+        check();
+        const known=knownFacts(w,role,snapshot,messages,Math.min(20000-bytes(packet),policy.value.budget));
+        const metadata=policy.value.structure===false?new Map():detailsFor(w,role,[...known.targets.values()]);
+        const related:Prior[]=[];
+        for(const item of known.related){
+          const bucket=known.targets.get(item.reference)!;
+          const next={...item,details:metadata.get(bucket.id)};
+          if(bytes({...packet,related:[...related,next]})>20000||bytes([...related,next])>policy.value.budget)continue;
+          related.push(next);
+          if(!basis.records.some(r=>r.id===bucket.id))basis.records.push({id:bucket.id,digest:w.digest(role,bucket)});
+        }
+        if(related.length)packet.related=related;
+      }
+      check();
+      if(bytes(packet)>20000)throw Error('Phase input too large');
+      const result=stageOutput.parse(await this.model!(packet,{role,job,check,signal}));
+      check();
+      proof(result,packet);
+      const latest=this.state(role);
+      if(latest.pending||latest.active?.id!==state.active?.id||!isDeepStrictEqual(latest.cursor,state.cursor))return fail(409,'memory_stale');
+      phase.result=extend(result,packet.messages,previous);
+      phase.at=Date.now();
+      if(policy.value.review||!policy.value.write)latest.pending=phase;
+      else{latest.active=phase;latest.cursor=phase.end;}
+      latest.last=phase.at;
+      latest.pressure=false;latest.rebuild=false;delete latest.failed;delete latest.retryAt;
+      this.save(role,latest);
+    }catch(error){
+      if(!signal.aborted&&w.active(role)&&isDeepStrictEqual(policy,w.permissions(role))){
+        const latest=this.state(role);
+        if(!this.valid(role,phase)){latest.rebuild=true;}
+        else{
+          latest.failed=(latest.failed??0)+1;
+          latest.retryAt=Date.now()+60000*2**Math.min(5,latest.failed-1);
+        }
+        this.save(role,latest);
+      }
+      throw error;
+    }
+  }
+
+  private asked(role:string,event:Topic){
+    const w=this.w,topic=hash(normalized(event.topic));
+    const record=w.db.prepare('SELECT * FROM memory_concerns WHERE role_id=? AND topic=?').get(role,topic);
+    if(!record)return false;
+    if(record.asked)return true;
+    // A proposal, aborted stream or draft is not a conversation. The persisted
+    // assistant bubble for this exact attempt must actually mention the subject.
+    const replies=w.db.prepare(`SELECT json_extract(payload,'$.text') AS text FROM messages
+      WHERE role_id=? AND turn_id=? AND attempt_id=? AND author IN ('char','assistant') AND deleted=0
+      AND source_ordinal IS NULL AND replaced_by_attempt IS NULL AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`)
+      .all(role,record.turn,record.attempt);
+    const followUp=/(?:后来.{0,12}(?:怎样|怎么样)|有.{0,8}(?:消息|结果)了吗|\bhow (?:did .{0,80} go|was .{0,80}\?)|\b(?:any (?:news|updates?)|did you hear back)\b)/iu;
+    if(!replies.some(r=>typeof r.text==='string'&&(normalized(r.text).includes(normalized(event.topic))||followUp.test(r.text))))return false;
+    w.repo.transaction(()=>w.db.prepare('UPDATE memory_concerns SET asked=? WHERE role_id=? AND topic=?')
+      .run(Date.now(),role,topic));
+    return true;
+  }
+  recall(role:string,query:string,attempt:string,turn:string,input:MidtermInput,
+    context:Parameters<ContextBuilder['addCharacterMemories']>[0],budget:number,count:number):MidtermRead|undefined{
+    const policy=this.w.permissions(role),settings=policy.value.stage;
+    if(!settings?.enabled||!policy.read||!policy.value.retrieve||budget<=0||count<=0||memoryPrivacyBoundary(query))return;
+    const phase=this.checked(role).active;
+    if(!phase)return;
+    const originals=sourceWindow(this.w,role,{ids:phase.basis.messages.map(m=>m.id)});
+    const q=normalized(query);
+    const direct=(s:string)=>q.includes(normalized(s));
+    const dayKnown=input.utcOffsetMinutes!==undefined&&input.timeAllowed?.()!==false;
+    const today=dayKnown?new Date(Date.now()+input.utcOffsetMinutes!*60000).toISOString().slice(0,10):undefined;
+    const low=privateMood.test(q);
+    const stale=staleTopics(this.w,role,phase,turn);
+    const candidates:{id:string;content:string;domain:string[];score:number;care?:Topic}[]=[];
+    for(const [i,e] of phase.result.events.entries()){
+      if(stale.has(normalized(e.topic)))continue;
+      const score=significance(e,originals),explicit=direct(e.topic);
+      const concern=settings.care&&!low&&conversational.test(q)&&score>=3&&dayKnown&&
+        (!e.on||e.on<=today!)&&['planned','waiting','promised'].includes(e.state)&&!explicit&&!this.asked(role,e);
+      if(explicit&&!low||concern)candidates.push({id:'event-'+i,content:e.text,domain:['event',e.state],
+        score:explicit?30+score:score,...(concern?{care:e}:{})});
+    }
+    const terms=q.match(/[\p{L}\p{N}]{2,}/gu)??[];
+    const related=(s:string)=>terms.some(t=>normalized(s).includes(t)||/\p{Script=Han}/u.test(t)&&
+      Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)).some(word=>!['今天','我们','什么','如何'].includes(word)&&s.includes(word)));
+    for(const [i,r] of phase.result.sections.entries()){
+      if([...stale].some(topic=>normalized(r.text).includes(topic)))continue;
+      if(related(r.text)||recalled.test(q)||direct(r.column))
+        candidates.push({id:'section-'+i,content:r.text,domain:['phase',r.column],score:12});
+    }
+    const ranked=candidates.sort((a,b)=>b.score-a.score);
+    const first=ranked[0];
+    if(!first)return;
+    const care=first.care;
+    const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,care?[first]:ranked.filter(r=>!r.care),
+      budget,Math.min(count,care?1:2),care?memoryPromptsV1.care:memoryPromptsV1.stageRead);
+    if(!selected.length)return;
+    if(care)this.w.repo.transaction(()=>this.w.db.prepare(`INSERT INTO memory_concerns VALUES(?,?,?,?,?,NULL)
+      ON CONFLICT(role_id,topic) DO UPDATE SET attempt=excluded.attempt,turn=excluded.turn,offered=excluded.offered
+      WHERE memory_concerns.asked IS NULL`).run(role,hash(normalized(care.topic)),attempt,turn,Date.now()));
+    const verify=()=>{
+      if(this.state(role).active?.id!==phase.id||!this.valid(role,phase)||!isDeepStrictEqual(policy,this.w.permissions(role))||
+         care&&input.timeAllowed?.()===false||!isDeepStrictEqual(stale,staleTopics(this.w,role,phase,turn)))return fail(409,'memory_stale');
+    };
+    return {texts:selected.map(r=>r.content),tokens,verify};
+  }
+}

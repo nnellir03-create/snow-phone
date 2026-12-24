@@ -47,15 +47,19 @@ function fixture(t){
 }
 
 test('Sense memories are scoped by account and character, without synthetic conversation sources',async t=>{
-  const {db,rows,remember,action,policy}=fixture(t);
+  const {db,rows,remember,action,policy,service}=fixture(t);
   policy('a',{}); policy('b',{});
   await Promise.all([remember(),remember(),remember('b')]);
   assert.equal(rows.a.length,1);
   assert.equal(rows.b.length,1);
   assert.equal((await action({action:'view'})).items[0].text,summary);
+  assert.equal(service.modelRows('a',rows.a).length,1,'A valid event receipt does not require a chat source');
   assert.equal(db.prepare('SELECT count(*) AS n FROM messages').get().n,0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM memory_source_map').get().n,0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM memory_write_records').get().n,2);
+  db.exec("DELETE FROM memory_intents WHERE role_id='a' AND fingerprint LIKE 'sense-%'");
+  assert.deepEqual(service.modelRows('a',rows.a),[]);
+  assert.equal(service.modelRows('b',rows.b).length,1);
   const other=fixture(t);
   other.policy('a',{});
   await other.remember();

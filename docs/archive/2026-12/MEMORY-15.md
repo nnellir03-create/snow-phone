@@ -1,0 +1,178 @@
+# 记忆升级本地验证
+
+开发基线为 GitHub main `10214af1662bcc0ac639fb685349624b45b0594d`。使用独立克隆 `feature/memory-15`，原工作区和运行版本未改动。仅使用合成对话、临时业务库和模拟文字服务，未接入用户存档或外部文字模型。下列结果为开发机观察值，GitHub CI 与部署另记。
+
+## 环境和命令
+
+Windows，Node 24.13.0，npm 11.20.0，Playwright 1.58.2 与 Chromium 1208，OB 3.6.14。首次沙箱内 npm 下载因 DNS 失败（退出 1）。在获准环境执行 `npm ci`、`npm --prefix server ci`、`npm run test:browser:install` 和 `npm --prefix server run build`，均退出 0。安装时使用已有缓存，关闭审计和募资提示。可选运行库单独锁定，`npm --prefix server/memory-runtime ci --ignore-scripts` 退出 0。
+
+每批依次检查受影响模块、独立记忆套件与全量回归，计数按命令单列，各组可能重复。失败会阻止进入下一批。下列命令在项目根目录执行，Chromium、临时目录及 OB 均由隔离测试环境指定。
+
+```powershell
+npm --prefix server run build
+node --test server/tests/midterm*.test.mjs server/tests/memory-*.test.mjs server/tests/chat-context.test.mjs server/tests/core-language.test.mjs server/tests/token-bill.test.mjs server/tests/ob-memory-center.test.mjs
+node --test server/tests/memory-account-volume.mjs
+npm run test:memory
+npm run test:all
+```
+
+## 15A 本地检索
+
+- 改动范围为 [运行库](../../../server/memory-runtime/encoder.mjs)及锁文件、[进程调度](../../../server/src/memory/encoder.ts)、[排名与索引](../../../server/src/memory/hybrid.ts)、OB 快照、记忆服务与设置、中期原文、记忆中心、导入菜单、合成测试和记忆文档。未改动 OB 持久化配置或历史原文。
+- 基线独立记忆套件退出 1，49 通过、1 失败、2 项平台跳过。原始 `memory-live.mjs:715` 单测也因入口为 0 失败。修复本地旧回复的只读入口后，后续断言又与服务端补足历史的[现行合同](../../API.md#私聊历史引用和撤回)冲突。关闭历史时继续断言所有请求都没有原文，默认窗口逐项核对问答只在服务端历史出现，两种模式均核实浏览器输入、召回记录和实际提取请求不含导入原文。账号归档仍只能引用。
+- 菜单两项退出 0，媒体硬链接在沙箱内被拒，获准环境中重跑菜单两项及归档与上下文 20 项均通过。混合排序测试发现缺省置顶字段的次序问题和编码中关闭权限的竞态，修复后排名与中期 48 项及 lint 均退出 0。
+- `node --test server/tests/memory-hybrid-local.mjs` 使用固定权重、真实本地 E5 和 OB，预算为三条及 3000 个估算单位。首轮与其他重负载并行时混合检索 29/40，第 95 百分位约 1803 毫秒。改为并行准备本地查询向量与 OB 只读快照，保留同一 1.8 秒检索限制。错峰复测 2 项通过，退出 0。原检索 2/40，语义通道 31/40，混合 32/40（中期 15/20、长期 17/20），预留改写样本从 0/20 提升至 15/20。三组在 20 个无关问题均无命中。混合检索中位数 205 毫秒，第 95 百分位 262 毫秒，60 次常规查询无超时。901 条近期消息的压力场景在约 1813 毫秒完成词面回退。20 条长期记忆冷建索引约 1673 毫秒。单独加载后运行八条样本，进程常驻内存约 470 MiB。这些样本刻意采用改写，不能外推日常命中率。
+- 记忆中心首次并行验证在等待页面时超过原有 10 秒上限，独立套件退出 1。原超时及断言未变，按测试名复测通过。最新受影响模块 136 项通过，897 条合成记忆的重启测试 1 项通过，均退出 0。Windows 条件跳过的两项 Linux 进程测试已在本机禁网、只读 Docker 容器中运行 `node --test /verify/tests/memory-stdio.mjs`，11 项全部通过，退出 0。
+- 单独进程另测 16 条合成中长段落，模型冷加载 1301 毫秒，三次编码分别为 605、327 和 309 毫秒。进程常驻约 478 MiB，Node 的 `process.resourceUsage().maxRSS` 报告峰值 562 MiB。此为当前 CPU 主机的样本值。部署前应核对目标主机可用内存，尤其是多进程实例。
+- 独立记忆 52 项通过、2 项 Linux 专用条件跳过，退出 0。复查发现重建和预览持有 OB 队列，合成阻塞编码测试中两项操作都未释放队列，测试退出 1。将编码移到队列外，复核权限、来源和快照后再使用结果。单项及混合检索、中期回归 61 项通过，退出 0。
+- 首轮 `npm run test:all` 静态检查通过，3123 通过、3 失败，退出 1。合成唤醒、聊天取消导航、转账卡片三处均为 Chromium 打开本地页面超过 7 秒。在三个文件上用 `node --test --test-concurrency=1 --test-name-pattern` 依原测试名串行重跑，3 项均通过，退出 0。后续整套验收仅将本机测试父进程限定为 8 个逻辑处理器（PowerShell `ProcessorAffinity=21845`），沿用原脚本、全部用例和超时。
+- 再次执行本地 E5 对照 2 项和关联回归 137 项，退出 0。原检索 2/40、语义 32/40、混合 33/40，预留样本 15/20，负例 0/20，混合中位数 144 毫秒、第 95 百分位 162 毫秒。两轮分数有波动。启用 E5 的独立记忆套件首次 48 通过、4 失败、2 条件跳过，退出 1。3 项 OB 初始化超时，1 项等待页面超时。保留模型和同一组参数，按名串行复测 4 项，随后 `npm run test:memory` 52 通过、2 条件跳过，两轮均退出 0。
+- 未设置模型目录的标准 `npm run test:all` 重跑退出 0。静态检查通过，基础 18、服务端 3094、存储浏览器 9、服务端浏览器 5，共 3126 通过，零跳过、零失败。通过 15A 后进入 15B。
+
+### 适配主线更新
+
+15A 原检查点 `bdf0d20` 留在 `feature/memory-15-original`。开始 15B 前核对 GitHub，发现主线已合入 #34、#35。沙箱内 Git 解析主机失败，获准后仅在独立克隆取回 `53d810d6c0c6d16d1eae9e722012b61a903c5c9b`。在这条主线上重新应用 15A，得到 `6af73a5`，代码树与 Git 的无冲突三方合并结果一致。转正后的账号历史按新主线规则支持手动记忆，原消息及原回复版本跳过自动批量提取。没有运行转正、切换账号或部署。
+
+- 两套锁文件安装、Chromium 安装和构建均退出 0。关联测试加入 `account-legacy-history.test.mjs` 与 `archived-chat-browser.test.mjs`，150 通过。容量重启 1 通过。独立记忆 53 通过、2 项 Linux 条件跳过。全量 3158（18、3126、9、5）通过，零跳过，全部退出 0。此后在这条主线上进行 15B。
+
+## 15B 组织和更正
+
+- 变更包括 [schema.ts](../../../server/src/memory/schema.ts)、[facts.ts](../../../server/src/memory/facts.ts)、jobs.ts、service.ts、context.ts、prompts.ts、手机记忆中心、memory-live.mjs、[关系测试](../../../server/tests/memory-facts.test.mjs)、[恢复测试](../../../server/tests/memory-recovery.test.mjs)及记忆文档。
+- 先用两项合成测试记录缺少旧版过滤和跨角色关系校验。增加实现后测试发现只有明确日期时漏检，修复后关联 150 项通过。临时 SQLite、OB 和 Chromium 实测手机标注、连线、反向、拆分，单项和独立记忆 54 项通过，2 项 Linux 条件跳过。
+- 审核期间目标已被更新的测试曾在拒绝前多写一个未确认 OB 条目。改为写入前检查现行状态，撤回、编辑、停用、隐藏及再次更正的 5 个分支均通过。完全重复的证据与同名歧义测试初次均失败，分别改为合并来源凭证和强制审核。执行 `node --test server/tests/memory-facts.test.mjs server/tests/memory-recovery.test.mjs` 共 23 项通过，退出 0。旧备份回放、第二次回放零增量、单角色清空、原备份只读验证通过。
+- 第一轮构建、175 项关联（另含账号历史、账号数据、业务恢复）、容量重启 1 项、独立记忆 54 项通过。全量退出 1，3180 通过、1 失败，静态分析另报手机测试的两个浏览器全局变量。改用 `globalThis`。浏览器桥接 `B2c browser anthropic-native peek legacy` 报页面函数未定义，单项复测未复现，未改动桥接或原断言。
+- 追加两人同名、同为面试但完整别名不同的反例，先复现误过滤，再按完整别名消歧。重跑 `npm run lint` 和 3 个定位用例均通过。构建、176 项关联、容量 1 项、独立记忆 54 项（2 个 Linux 条件跳过）通过。保持页面文件不变重跑全量 3182 项（18、3150、9、5），零跳过，均退出 0。
+
+## 15C 阶段摘要和关心
+
+- 变更包括 [stages.ts](../../../server/src/memory/stages.ts)、[source-window.ts](../../../server/src/memory/source-window.ts)、记忆任务、服务、工具和 SQLite 表，文字配置、私聊、计费、提示词、手机摘要页与文字参数，测试 memory-stages、memory-live、memory-recovery、token-bill，以及记忆和 API 文档。旧角色默认关闭阶段摘要。没有调用真实文字服务。
+- 初次触发测试确认缺失模块，初次编译退出 2，调整私聊服务的最小接口后通过。合成时间覆盖第 15/16 条、窗口 69.99% 与 70%、持续高位、重复触发、5 分钟合并和 24 小时补充。首组 15 项通过。手机端最初等待按钮超时，改为进入摘要页时刷新角色设置。实际 Chromium、模拟摘要服务与 OB 复测 1 项通过，计费 12 项通过。
+- 补测发现已隐藏、归档、编辑、升级前隐藏的来源在重建时可能再次被选择，英文关心中文事件也可能漏记。修正后含关联用例 56 项通过。继续补测结果已知时暂停旧提示、拒绝虚构结果和长时钟下的会话重绑。首次在沙箱内运行含恢复的关联组，191 通过、11 个媒体硬链接被拒，退出 1。获准环境重跑 202 项通过。
+- 模型遗漏已结束事件时，先复现旧状态被继承，再用用户的明确结果阻止该状态延续。重新按锁文件安装两套依赖、Chromium 和构建，静态检查、阶段与计费及恢复 39 项、关联 204 项和容量重启 1 项均退出 0。
+- 标准独立记忆 55 通过、2 个 Linux 条件跳过。全量 3210 项（18、3178、9、5）通过，零跳过，均退出 0。恢复回放及清空覆盖摘要、关心凭证与来源可见性。未在真实模型上评估自然度，跨语言关心使用已提交的文字线索判断，未必能识别每一种表达。
+
+## 15D 认知档案、资料与历史重整
+
+- 变更包括 [catalog.ts](../../../server/src/memory/catalog.ts)、[rebuild.ts](../../../server/src/memory/rebuild.ts)、记忆任务、服务、来源窗口、OB 类型、主动工具、中期预算、上下文、提示词、SQLite 表、手机页和样式。合成用例覆盖 memory-catalog、memory-rebuild、memory-live 和 memory-recovery。模块细节见[记忆管理与历史重整](../../MEMORY.md#记忆管理与历史重整)和[动作接口](../../API.md#角色记忆管理)。
+- 初测原有关联 132 项通过。资料撤权的两条新用例最初误选一条无关问候，定位为合成向量对所有输入均返回相同数值。改用互相正交的主题与问候向量，保留空结果断言。历史预览测试最初把乙角色消息算进甲的总数，修正样本计数并校验总数恒等式。替换同时命中保密词的同轮回复样本后，单测区分了直接拒记和同轮排除。
+- 执行 `node --test server/tests/memory-catalog.test.mjs server/tests/memory-rebuild.test.mjs server/tests/memory-recovery.test.mjs`，19 项通过。真实 OB 与 Chromium、模拟语言服务下，两项手机流程通过。首轮静态检查退出 1，浏览器测试改用 `globalThis.document`，并调整批量选框样式。
+- 重装两套依赖、锁定浏览器、构建、19 项专项、静态检查、222 项关联、容量重启 1 项通过，均退出 0。
+- 第一轮独立记忆 56 项通过、1 项失败、2 项 Linux 条件跳过，退出 1，未进入全量。原有 memory-service 第 76 行对比发现新增的来源、可读状态与召回凭证不一致。复用同一格式化函数，省略未定义的资料字段，区分已转正历史来源。保留原断言，`node --test --test-name-pattern="E3 sources|Catalog manages" server/tests/memory-service.mjs server/tests/memory-live.mjs` 两项均通过，退出 0。
+- 重新构建、19 项专项、静态检查、222 项关联和 1 项容量均退出 0。独立记忆第二轮原字段用例通过，合计 56 项通过、1 项失败、2 项 Linux 条件跳过。发送批次用例在初始化等待记忆库入口时超过 10000 ms，尚未调用发送操作，退出 1。未改测试或应用，单独执行 `node --test --test-name-pattern="chat composer persists a batch" server/tests/memory-live.mjs` 通过，退出 0。
+- 原样重跑独立记忆，57 项通过、2 项 Linux 条件跳过。全量 3228 项通过（18、3196、9、5），零失败、零跳过，均退出 0。另核对 390 × 844 合成截图，资料命中从段落跳回原文，批量选中有勾选标记。
+
+## 15E 迁移、查询与分任务模型
+
+- 变更包括 [exchange.ts](../../../server/src/memory/exchange.ts)、[query.ts](../../../server/src/memory/query.ts)、catalog、jobs、ob、rebuild、role-tools、schema、service、stages、context、prompts、b2 的 app 和 repository、core 的 app 和 account-page、手机记忆与文字模型设置、样式和文档。测试涉及 memory-exchange、memory-query、memory-routing、memory-hybrid、memory-recovery 与 memory-live。
+- 以 Operit Android `5311d673a40ab013bec183b727b4ce69e79427b3` 为准，按[可序列化字段、工具参数和边界](../../MEMORY.md#单角色迁移与高级查询)编写兼容层。导入采用待审和撤销流程，禁止文件修改本地事实、权限或用户档案。未引入 Android 环境、第三方提示词或上游源码。未增加独立世界线。
+- 早期构建因只读筛选和旧工具响应的泛型推断不同报 TS2322，修正管理器的返回类型后重建通过。托管、重试、摘要与账单关联 99 项通过。文件预览新增换选用例复现旧按钮仍可点，退出 1。更换文件后立即丢弃预览，核对文件名称并再次预览，定位测试通过。
+- 端点已存在时，两次提交只有关系的文件曾产生重复待审连线。撤销端点后，其他批次仍留有关系描述。分别通过新断言复现，退出 1。预览纳入待复核关系，归档隐藏连线，撤销在同一事务移除关联记录，`node --test server/tests/memory-exchange.test.mjs` 9 项通过，含独立数据库副本回退。
+- 跨批复查发现试算页漏掉已命中的文档，服务端首次没有分路计数。两例初测退出 1。新样本改为先明确上传再撤权，并为首条完整提示和小条目保留 1024 个估算单位，另用超过 3000 字节的条目核对预算排除。页面使用服务端本次复核的标题和段落，避免旧目录漏显。上下文构建器按真实选择过程返回未入选原因。`node --test server/tests/memory-hybrid.test.mjs server/tests/chat-context.test.mjs` 45 项通过。
+- 英文界面模型激活状态原为中文，新增浏览器断言退出 1。修正后运行 `node --test --test-name-pattern="Phone model choices|Operit file preview|Advanced document tool|hybrid ranking previews" server/tests/memory-live.mjs`，4 项通过。核对 390 × 844 截图中的文字模型分配、换选文件预览、资料段落与排名。
+- 正式验收从两套 `npm ci`、Chromium 安装和构建开始。`node --test server/tests/memory-exchange.test.mjs server/tests/memory-query.test.mjs server/tests/memory-routing.test.mjs server/tests/memory-recovery.test.mjs server/tests/token-bill.test.mjs` 33 项通过。`npm run lint` 通过。关联命令在前述基础上加入 `account-legacy-history.test.mjs`、`account-data.test.mjs`、`business-recovery.test.mjs`、`managed.test.mjs` 和 `managed-retry.test.mjs`，304 项通过。容量与重启 1 项通过。独立记忆 60 项通过、2 项仅 Linux 执行。上述各项退出码均为 0。
+
+- 正式 `npm run test:all` 的当前进程限制为 8 个可用逻辑处理器，未修改命令、超时或覆盖范围。静态检查通过，基础 18、服务端 3217、存储浏览器 9、服务端浏览器 5，共 3249 项通过，无失败、取消或跳过。所有子套件及总命令退出 0。
+- 再次执行 `npm --prefix server/memory-runtime ci --ignore-scripts`，指定本地模型目录，单独执行 `npm run test:memory`，仍为 60 通过、2 个 Linux 条件跳过。使用现有的本机 Linux 镜像、禁网和只读挂载，执行 `node --test /verify/tests/memory-stdio.mjs`，11 项通过、零跳过，包含冻结后重启与进程退出前的写入隔离。安装与测试均退出 0。
+
+## 五批合并后的本地向量复测
+
+在同一台开发机上用固定的本地 E5 和真实 OB 重跑 [memory-hybrid-local.mjs](../../../server/tests/memory-hybrid-local.mjs) 三次。每次运行 `node --test server/tests/memory-hybrid-local.mjs`，含三条、3000 个估算单位的对照和 901 条近期消息的压力场景，两项均通过，退出 0。首轮后运行前述带模型的独立记忆与 Linux 检查，第二、三轮依次单独执行。保留首轮较高的延时。
+
+| 轮次 | 20 条冷建索引 | 原检索 P95 | 语义 P95 | 混合中位数 | 混合 P95 | 压力场景词面回退 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1275 ms | 604 ms | 273 ms | 183 ms | 1243 ms | 1808 ms |
+| 2 | 1313 ms | 165 ms | 182 ms | 158 ms | 187 ms | 1818 ms |
+| 3 | 1444 ms | 171 ms | 188 ms | 163 ms | 296 ms | 1814 ms |
+
+- 每轮均使用同一组 40 个改写问题和 20 个无关问题，按最终上下文是否包含预期原文计。原检索 2/40，语义 31/40，混合 32/40（中期 15/20、长期 17/20）。预留的 20 个改写例从原检索 0/20 提高到混合 15/20。各方式每轮无关问题误入均为 0/20，常规请求没有超过 1.8 秒。压力场景保留原检索时限，表中为含结束处理的总耗时。
+- 混合检索三轮未命中样本相同，按 `pairs` 从 0 开始编号。中期为 7、9、10、18、19，涉及眼镜遗失、番茄、露营、护照和比赛。长期为 21、22、39，涉及咖啡甜度、专业和宠物名字。未针对这些例句增加特例或降低阈值。结果仅描述合成样本，尚未验证目标主机吞吐、真机互通和真实角色对话的自然度。
+
+## 整体审查索引
+
+分支 `feature/memory-15` 以 `53d810d` 为最终比较基线。各行都是独立验收，不累加为测试总数。下表列出最后一次成功的结果，较早失败和定位记录见上文。未推送、发起 PR、改动部署或启用真实用户模型。
+
+| 批次 | 主要入口 | 重点回归 | Windows 独立记忆通过数 | 全量通过数 |
+| --- | --- | --- | ---: | ---: |
+| 15A · 6af73a5 | [向量、融合与预算](../../MEMORY.md#本地语义和混合检索) | [资格、取消、降级与试算](../../../server/tests/memory-hybrid.test.mjs) | 53 | 3158 |
+| 15B · 2f0d99c | [实体与纠正](../../MEMORY.md#人物事件和更正) | [证据、更正、同名与拆分](../../../server/tests/memory-facts.test.mjs) | 54 | 3182 |
+| 15C · f092f6b | [摘要与关心](../../MEMORY.md#阶段摘要与自然关心) | [触发、重试、失效与去重](../../../server/tests/memory-stages.test.mjs) | 55 | 3210 |
+| 15D · 9a3b4eb | [管理与历史重整](../../MEMORY.md#记忆管理与历史重整) | [资料与档案](../../../server/tests/memory-catalog.test.mjs) · [重整与撤销](../../../server/tests/memory-rebuild.test.mjs) | 57 | 3228 |
+| 15E · 4be8d70 | [迁移、查询与模型](../../MEMORY.md#单角色迁移与高级查询) | [文件](../../../server/tests/memory-exchange.test.mjs) · [查询](../../../server/tests/memory-query.test.mjs) · [路由](../../../server/tests/memory-routing.test.mjs) | 60 | 3249 |
+
+跨批次请复核 [手机实测](../../../server/tests/memory-live.mjs)、[恢复与清空](../../../server/tests/memory-recovery.test.mjs)和[记忆用量](../../../server/tests/token-bill.test.mjs)。关闭可选能力不撤回已提交给服务的内容。回退旧版本需一起恢复匹配的业务库、模型配置和 OB 备份，避免旧程序绕过新版本的更正和读取限制。
+
+## 15R 首轮审查后的修正
+
+08 首轮以 `53d810d..4be8d70` 核对五批提交，独立合成测试 100 项通过，另有 3 项 P1 和 7 项 P2 可复现，结论为暂缓。原五个提交保持不变。默认历史窗口和历史为零分别核对只读菜单、提取和日志的做法获认可。下列修正统一在独立分支完成，保留断言、时限和原有权限。
+
+| 08 发现 | 修正及反例 | 新增回归 |
+| --- | --- | --- |
+| P1 重生复用 ID | 使用实际私聊重生和编辑接口。自动、主动、导出和临时更正引用均核对原消息及版本。缺失来源停用，感知事件另核对事件凭证。 | [证据](../../../server/tests/memory-facts.test.mjs) · [感知](../../../server/tests/sense-memory.test.mjs) |
+| P1 同名误更正 | 发送给模型的参考仍限六条。按全角色有效身份核对主名和别名，写入前后复核。第七条、复合名称、未指名或执行途中新增的同名信息均可阻止免审。 | [人物](../../../server/tests/memory-facts.test.mjs) |
+| P1 导入等待期间发生冲突 | 批准前排除本批自身，核对现有资料、历史版本、写入凭证和已撤销的授权记录。保留未授权状态，允许丢弃待审预览后重查。 | [迁移](../../../server/tests/memory-exchange.test.mjs) |
+| P2 事件与结果不对应 | 只接受最近相关用户陈述中直接对应本事件的明确结果。覆盖同句另一任务、跨消息、疑问、否定和中英文正例。 | [事件](../../../server/tests/memory-stages.test.mjs) |
+| P2 摘要进度停滞 | 逐页越过 410 条撤回内容，检查自动和手动两条路径，不重复请求。 | [进度](../../../server/tests/memory-stages.test.mjs) |
+| P2 结束后仍关心 | 检查相隔 120 条、401 条和本轮新结果。在送出前发现新进展时使旧提示失效。 | [关心](../../../server/tests/memory-stages.test.mjs) |
+| P2 表情变动导致锁无法解除 | 仅同一有效消息的表情及收藏变化同步已完成凭证。保留失效来源的解锁入口。回放时依据版本与消息同步，不持久化运行连接的触发器。 | [档案](../../../server/tests/memory-catalog.test.mjs) · [恢复](../../../server/tests/memory-recovery.test.mjs) |
+| P2 关闭检索后仍有隐式关联 | 试算、实取和降级共用排序，置顶优先。禁用的通道不提供间接线索。覆盖未配置、不可用、关闭和零权重。 | [混合](../../../server/tests/memory-hybrid.test.mjs) |
+| P2 未来条件触发旧记录 | 需要明确回顾意图。分别验证关系更正和直接编辑的旧版本，以及中文和英文时间条件。 | [版本](../../../server/tests/memory-facts.test.mjs) |
+| P2 待审显示为遗忘 | 待审单独计数和显示，保留读取限制，不可批量归档或更改目录。 | [管理页](../../../server/tests/memory-live.mjs) |
+| 旧档范围 | 只读及已转正原消息不进入七天关键词和向量检索，排除同轮复述。保留正常历史、手动保存及新回复尝试。 | [来源](../../../server/tests/memory-hybrid.test.mjs) · [转正](../../../server/tests/account-legacy-history.test.mjs) |
+
+### 复现与回归记录
+
+- 使用上述文件运行 `node --test`，新反例先失败（退出 1）再修复。私聊证据 3 项、事件凭证 1 项、表情锁定 1 项、身份 4 项和补充 2 项、导入 7 项、管理页 1 项、阶段 7 项、排序 8 项、旧版本 4 项、旧档范围 6 项。追加中英文同句与时间场景另复现 7 项。各组包含重复执行，不能相加。初次生成私聊夹具时漏了导入标记，直接删除被外键阻止，修正夹具后按真实版本变更或缺失来源映射复现。
+- 逐项修复后，来源与感知联合 52 项、扩展身份与写入 116 项、导入 24 项、浏览器 2 项、排序与相关模块 124 项、中英文摘要与时间判定联合 124 项通过，退出均为 0。曾有一条肯定句“我已经取消了面试”被过度过滤，修正对“了”的匹配后复测通过。
+- 旧档回归首次在沙箱内 130 项通过、9 项创建硬链接或符号链接时报 `EPERM`，退出 1。隔离目录中按原命令重跑 139 项全通过，退出 0。恢复补测首次直接用 SQLite `json_set` 写入，记录的 JSON 对象无法作为第 15 个 SQL 参数绑定，退出 1。改用正式 `saveMessages` 接口的文本参数，更新、备份、回放和重复回放均通过，退出 0。未修改通用恢复逻辑，不以此验证任意直接 SQL 写法。
+- 变更集中在 [服务](../../../server/src/memory/service.ts)、[凭证与更正](../../../server/src/memory/facts.ts)、[写入](../../../server/src/memory/jobs.ts)、[元数据](../../../server/src/memory/schema.ts)、[原文](../../../server/src/memory/midterm.ts)、[来源](../../../server/src/memory/source-window.ts)、[摘要](../../../server/src/memory/stages.ts)、[排序](../../../server/src/memory/hybrid.ts)、[档案](../../../server/src/memory/catalog.ts)、[迁移](../../../server/src/memory/exchange.ts)、[英文指令](../../../server/src/prompts.ts)、[手机界面](../../../小手机.html)、上表所列专项测试及对应模块文档。
+
+### 修正验收命令
+
+沿用上文锁定环境和隔离合成数据，按顺序执行，任一步非零即停止。以下两条分别对应修正专项和关联回归。
+
+```powershell
+node --test server/tests/memory-facts.test.mjs server/tests/memory-catalog.test.mjs server/tests/memory-rebuild.test.mjs server/tests/memory-hybrid.test.mjs server/tests/memory-exchange.test.mjs server/tests/memory-stages.test.mjs server/tests/memory-query.test.mjs server/tests/midterm*.test.mjs server/tests/ob-role-writes.test.mjs server/tests/business-conversation.test.mjs server/tests/memory-recovery.test.mjs server/tests/sense-memory.test.mjs
+node --test server/tests/midterm*.test.mjs server/tests/memory-*.test.mjs server/tests/chat-context.test.mjs server/tests/core-language.test.mjs server/tests/token-bill.test.mjs server/tests/ob-memory-center.test.mjs server/tests/account-legacy-history.test.mjs server/tests/account-data.test.mjs server/tests/business-recovery.test.mjs server/tests/managed.test.mjs server/tests/managed-retry.test.mjs server/tests/sense-memory.test.mjs server/tests/business-conversation.test.mjs server/tests/ob-role-writes.test.mjs
+```
+
+- 在 `53d810d` 基线上，根目录及服务端的 `npm ci`、浏览器安装和编译通过。专项 305 项、`npm run lint`、关联 464 项通过。897 条容量回归通过，重启后检索耗时分别为 903、788 毫秒。独立 `npm run test:memory` 通过 60 项，跳过 2 项 Linux 专用测试。各项退出 0。
+- 本地 `npm run test:all` 限测试进程使用 8 个逻辑处理器，静态检查通过，基础 18、服务端 3289、存储浏览器 9、服务端浏览器 5，共 3321 项通过，零失败、取消或跳过。各组及总命令退出 0。新主线的验证另记。
+
+## 主线更新后的复审范围
+
+[PR #36](https://github.com/nnellir03-create/snow-phone/pull/36) 将主线推进到 `508b604594cb0854d8ec23ec8ae49db32b27fd36`。在独立本地分支 `review/memory-15-508b604` 上，以此为第一父提交，整合 `feature/memory-15` 末次修正 `d0468f679da81c0079b5e647f7d4060118765595`。保留六个原始提交。比较主线和集成版本时，差异范围仍为 48 个文件。对照两侧的零上下文差异，四个交集文件中的主线增删均保留，分别是 [API](../../API.md) 10 行、[记忆样式](../../../frontend/memory.css) 4 行、[服务入口](../../../server/src/core/app.ts) 1 行、[手机界面](../../../小手机.html) 213 行。没有向 GitHub 主线写入。
+
+### 33 项功能核对表
+
+| 批次 | 入口与核对范围 | 关键限制 |
+| --- | --- | --- |
+| 15A · 8 项 | 记忆设置中的本地模型状态、七天原文语义、长期语义、混合召回、合并去重、试算、自定权重、索引管理 | 中期向量仅本轮有效，长期按账号和角色隔离。检索共享 1.8 秒期限。 |
+| 15B · 8 项 | 依据与版本中的人物别名、定向关系、时间线、重复合并、更正冲突、旧版本、可信度、手工编辑与拆分关系 | 可信度取决于可核对的证据，事件重要性另算。 |
+| 15C · 7 项 | 阶段摘要、动态重要性、情绪变化、关系进展、事件与承诺、自然关心、自定义栏目与手动总结 | 摘要默认关闭并独立计量。关心只用于合适的当轮回复，未确认的结果保持未知。 |
+| 15D · 7 项 | 管理页的历史重整、认知锁定、提取偏好、目录标签、文档分段、来源授权、手写与批量管理 | 引用资料保留外部来源。重整先核对预计请求与范围，每批独立确认。 |
+| 15E · 3 项 | 单角色 Operit 文件迁移、只读高级筛选和续查、按任务选择文字模型 | 高级查询默认关闭。迁移批准前不可读取。全局模型选择按账号生效，不改变角色权限。 |
+
+保持现有账号与角色隔离，没有新增独立世界线。复用 Operit Android 固定版本的文件结构、公开参数、分路计算、摘要增量和窗口划分规则，具体出处见[记忆模块](../../MEMORY.md)。未复制上游 Android 实现、提示词或测试正文。
+
+### 主线兼容验证
+
+- 再次执行两套锁文件安装、Chromium 安装、编译、305 项修正专项、静态检查、464 项关联和 897 条容量测试，各项退出 0。两次检索分别为 940、849 毫秒。
+- `node --test --test-name-pattern="three characters, automatic batch|Phone model choices|Operit file preview|Catalog manages|History preview|Phase controls|Fact editor|hybrid ranking previews" server/tests/memory-live.mjs` 8 项通过，退出 0。检查了 19 张 390 × 844 合成界面截图，包含记忆主页、来源、摘要审核、关系、文档、迁移、排序和模型配置。早期样本的时间戳为 1 毫秒。
+- 首次 `npm run test:memory` 59 项通过、1 项失败、2 项平台跳过，退出 1。旧回复标记测试在公共准备步骤等待记忆库入口 10 秒超时，尚未执行旧标记断言。未改动程序或放宽等待时间。按 `legacy reply flag` 连续独立复跑两次均通过，再按 `imported history stays|legacy reply flag` 复跑 3 项均通过。完整独立命令复跑 60 项通过、2 项仅 Linux 执行，均退出 0。首次等待超时未能稳定复现，原因未确定。
+- 本地 `npm run test:all` 保持测试进程能使用 8 个逻辑处理器。静态检查通过，基础 18、服务端 3308、存储浏览器 9、服务端浏览器 5，共 3340 项，零失败、取消和跳过。各组与总命令均退出 0。
+
+### 本地 E5 最终复测
+
+可选依赖按锁定版本执行 `npm --prefix server/memory-runtime ci --ignore-scripts`，退出 0。设置仅用于合成回归的 `SNOW_PHONE_MEMORY_MODEL_DIR`。运行三次 `node --test server/tests/memory-hybrid-local.mjs`，各 2 项通过，退出 0。带模型的 `npm run test:memory` 60 项通过，另 2 项为 Linux 专项，退出 0。
+
+| 轮次 | 冷建 20 条 | 原检索命中 | 语义命中 | 混合命中 | 混合中位数 / P95 | 901 条压力场景回退 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1150 ms | 2/40 | 32/40 | 33/40 | 143 / 161 ms | 1803 ms |
+| 2 | 1097 ms | 2/40 | 31/40 | 32/40 | 142 / 151 ms | 1807 ms |
+| 3 | 1088 ms | 2/40 | 31/40 | 32/40 | 142 / 152 ms | 1805 ms |
+
+- 三轮使用相同的 40 个改写问题和 20 个无关问题。混合检索的中期均为 15/20，长期分别为 18/20、17/20、17/20。预留例从 0/20 提升到 15/20，各方式无关问题误命中均为 0/20。每种模式每轮 60 次常规查询均无超时。七天 901 条压力场景触发原有期限回退，表中包含返回开销。
+- 只有第 22 号样本（从 0 计，大学专业）在三轮间发生变化，第一轮命中、后两轮未命中。其余七条未命中与先前报告一致。未改变阈值、样本或预算。结果用于跨版本核对，不能代表所有私聊的命中率或部署主机的速度。
+
+- 使用本机现有 Linux 镜像，禁网、只读挂载当前构建及测试文件，执行 `node --test /verify/tests/memory-stdio.mjs`。11 项通过，零跳过，退出 0。包含 Windows 条件跳过的进程冻结重启、进程退出前保持写入隔离两项。
+- 本批未运行 GitHub CI、目标主机压测、付费文字模型、Android 真机或真实账号存档测试。没有启用用户侧模型或工具、迁移用户数据、推送、发起 PR 或部署。完整候选提交和审查结果在交接中单列。

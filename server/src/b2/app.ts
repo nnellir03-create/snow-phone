@@ -10,7 +10,7 @@ import type {TailnetAccess} from '../security.ts';
 import {EndpointPolicy} from '../upstream.ts';
 import type {Transport} from '../upstream.ts';
 import {callModel,DirectFailure,displayEndpoint,configBase,modelsTarget,target,listModels,redact} from '../b1/client.ts';
-import {ConfigRepository,parametersSchema,protocolSchema} from './repository.ts';
+import {ConfigRepository,memoryRoutes,parametersSchema,protocolSchema} from './repository.ts';
 
 const pre='/api/v1/b2';
 const expectedRevision=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -141,6 +141,12 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
   });
 
   if(core){
+    app.patch(pre+'/settings-memory',async req=>{
+      access.authorize(req);
+      const body=parse(z.strictObject({...revision.shape,...memoryRoutes.shape}),req.body);
+      repository.selectMemoryModels(body.revision,body);
+      return repository.read();
+    });
     app.patch(pre+'/active-parameters',async req=>{
       access.authorize(req);
       const body=parse(z.strictObject({...revision.shape,parameters:parametersSchema}),req.body);

@@ -1,0 +1,13 @@
+{
+  "name": "snow-phone-local-encoder",
+  "private": true,
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": { "node": "24.13.0", "npm": "11.20.0" },
+  "packageManager": "npm@11.20.0",
+  "dependencies": {
+    "@huggingface/tokenizers": "0.3.0",
+    "onnxruntime-node": "1.31.1"
+  }
+}

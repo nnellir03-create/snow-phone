@@ -1,0 +1,337 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {memoryFixture} from './memory-15-fixture.mjs';
+
+const link=(source,target,type='corrects',description='')=>({action:'connect',source,target,type,description,weight:1});
+const annotate=(bucket,details)=>({action:'describe',bucket,details});
+const note=(text,id,rel)=>({title:'Interview',content:text,domain:'event',importance:7,sources:[id],...rel});
+const drop=(f,id)=>f.db.prepare("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.revoked',1) WHERE id=?").run(id);
+
+test('A superseded plan never travels through automatic recall, manual tools or a disabled timeline',async t=>{
+  const f=memoryFixture(t);
+  const old=f.remember('面试原定周六',{sources:[f.add('面试原定周六')]});
+  const m=f.add('面试改到周日');
+  const next=f.remember('面试改到周日',{sources:[m]});
+  const view=await f.action(link(next.id,old.id));
+  assert.ok(view.facts.retired.includes(old.id));
+  for(const structure of [true,false]){
+    f.configure({structure});
+    const chat=await f.recall('面试');
+    assert.match(chat.text,/周日/);
+    assert.doesNotMatch(chat.text,/周六/);
+    assert.deepEqual(f.service.modelRows('A',[old,next]).map(r=>r.id),[next.id]);
+  }
+  f.configure({structure:true});
+  const history=await f.recall('面试原来定在什么时候');
+  assert.match(history.text,/周六/);
+  assert.match(history.text,/周日/);
+  assert.match(history.text,/previous|superseded/i);
+  drop(f,m);
+  assert.throws(history.verify);
+  const revoked=await f.recall('面试');
+  assert.doesNotMatch(revoked.text,/周日|周六/);
+  assert.deepEqual((await f.action({action:'view'})).facts.edges,[]);
+
+});
+
+test('An explicit link cannot cross roles or substitute a missing endpoint',async t=>{
+  const f=memoryFixture(t),a=f.remember('event A'),b=f.remember('event B',{role:'B'});
+  await assert.rejects(f.action(link(a.id,b.id)));
+  await assert.rejects(f.action(link(a.id,a.id)));
+  await assert.rejects(f.action(link(a.id,'unknown')));
+  assert.deepEqual((await f.action({action:'view'})).facts.edges,[]);
+});
+
+test('Two people named Lin are not automatically combined, but a distinct alias identifies one',async t=>{
+  const f=memoryFixture(t);
+  const a=f.remember('小林是同学，养了一只猫。'),b=f.remember('小林是同事，喜欢滑雪。');
+  await f.action(annotate(a.id,{entity:'小林',aliases:['林同学','毕业同桌']}));
+  await f.action(annotate(b.id,{entity:'小林',aliases:['同事小林']}));
+  const one=await f.recall('毕业同桌最近怎么样');
+  assert.match(one.text,/养了一只猫/);
+  assert.doesNotMatch(one.text,/滑雪/);
+  assert.equal((await f.recall('小林')).injected.length,0);
+  assert.deepEqual((await f.recall('同事小林')).injected.map(v=>v.id),[b.id]);
+  const view=await f.action(link(a.id,b.id,'samePerson'));
+  assert.equal(view.facts.edges.length,1);
+  const again=await f.action({action:'disconnect',edge:view.facts.edges[0].id});
+  assert.equal(again.facts.edges.length,0);
+  assert.equal((await f.recall('小林')).injected.length,0);
+});
+
+test('Distinct event, message and memory dates with evidence-based credibility and a dated lookup',async t=>{
+  const f=memoryFixture(t);
+  const message=f.add('2026-11-13 参加集市'),reply=f.add('加油',{author:'char'});
+  const a=f.remember('秋季集市报名',{importance:1,sources:[message]});
+  const b=f.remember('加油',{importance:10,sources:[reply]});
+  const {facts}=await f.action(annotate(a.id,{entity:'秋季集市',eventOn:'2026-11-13',state:'planned'}));
+  const [first,second]=facts.records;
+  assert.equal(second.bucket,b.id);
+  assert.ok(first.credibility>second.credibility);
+  assert.ok(first.sentAt>0);
+  assert.notEqual(first.details.eventOn,first.created);
+  const chat=await f.recall('2026-11-13 有什么事');
+  assert.match(chat.text,/秋季集市报名/);
+  assert.match(chat.text,/planned/);
+  assert.equal((await f.recall('你好')).injected.length,0);
+});
+
+test('A reversible merge preserves evidence, rejects cycles and allows direct split when the other end is gone',async t=>{
+  const f=memoryFixture(t),a=f.remember('热茶不加糖'),b=f.remember('无糖热茶');
+  const view=await f.action(link(a.id,b.id,'duplicate','same order'));
+  assert.equal(view.items.length,2);
+  assert.deepEqual(f.service.modelRows('A',[a,b]),[a]);
+  await assert.rejects(f.action(link(b.id,a.id)));
+  const edge=view.facts.edges[0].id;
+  const opts={action:'changeEdge',edge,reverse:true,type:'related',weight:0.4,description:'updated'};
+  const changed=await f.action(opts);
+  assert.deepEqual(changed.facts.edges.map(e=>[e.source,e.target,e.type,e.weight]),[[b.id,a.id,'related',0.4]]);
+  await f.action({...opts,reverse:false,type:'duplicate'});
+  await f.action({action:'archive',id:b.id,value:true});
+  assert.deepEqual(f.service.modelRows('A',[a,b]),[]);
+  await f.action({action:'split',bucket:a.id});
+  assert.deepEqual(f.service.modelRows('A',[a,b]),[a]);
+});
+
+test('Direct edits retain an earlier version only for an explicit historical question',async t=>{
+  const f=memoryFixture(t),old=f.remember('面试周三',{title:'面试'});
+  const prev=await f.recall('面试');
+  const view=await f.action({action:'edit',item:{id:old.id,title:'面试',text:'面试周五',category:2,date:'2026-11-18'}});
+  assert.throws(prev.verify);
+  assert.equal(view.facts.versions[0].previous.content,'面试周三');
+  assert.doesNotMatch((await f.recall('面试')).text,/周三/);
+  assert.match((await f.recall('面试以前约的哪天')).text,/周三/);
+  f.configure({count:1});
+  assert.doesNotMatch((await f.recall('面试原定的时间')).text,/周三/);
+});
+
+for(const mode of ['corrects','conflict','ambiguous','duplicate','unlisted','disabled','stale'])test('Extraction compares bounded prior evidence, '+mode,async t=>{
+  let prior,offered,source;
+  const f=memoryFixture(t,{extractor:{async extract(messages,scope){
+    offered=scope.related;
+    if(mode==='stale')drop(f,source);
+    const link={target:mode==='unlisted'?'bogus':offered?.[0]?.reference,type:mode==='ambiguous'?'corrects':mode};
+    return [note('面试改到周日',messages.at(-1).id,mode==='disabled'||mode==='stale'?{}:{link})];
+  }}});
+  f.configure({organize:true,review:false,write:true,read:mode!=='disabled'});
+  source=f.add('面试周六');
+  prior=f.remember('面试周六',{sources:[source]});
+  f.remember('private unrelated',{role:'B'});
+  f.remember('面试 hidden',{hidden:true});
+  f.add(mode==='ambiguous'?'面试可能是周日':'面试改到周日');
+  if(['unlisted','stale'].includes(mode)){
+    await assert.rejects(f.action({action:'run'}));
+    assert.equal(f.records.A.length,2);
+    return;
+  }
+  let view=await f.action({action:'run'});
+  if(mode==='disabled'){
+    assert.ok(!offered?.length);
+    assert.equal(view.facts,undefined);
+    return;
+  }
+  assert.deepEqual(offered.map(x=>x.content),['面试周六']);
+  if(mode!=='corrects'){
+    const waiting=view.logs.find(l=>l.type==='review');
+    assert.ok(waiting);
+    assert.equal(view.items.length,2);
+    assert.deepEqual(f.service.modelRows('A',[prior]),[prior]);
+    view=await f.action({action:'approve',job:waiting.job});
+  }
+  assert.equal(view.facts.edges[0].target,prior.id);
+  assert.deepEqual(f.service.modelRows('A',[prior]),[]);
+  assert.deepEqual((await f.recall('面试')).injected.map(r=>r.text),['面试改到周日']);
+});
+
+for(const change of ['withdraw','edit','disable','hide','supersede'])test('A stale comparison is never applied on approval after '+change,async t=>{
+  const f=memoryFixture(t,{extractor:{async extract(messages,scope){
+    return [note('面试改到周五',messages[0].id,{link:{type:'conflict',target:scope.related[0].reference}})];
+  }}});
+  const original=f.add('面试原订周三');
+  const old=f.remember('面试原订周三',{sources:[original]});
+  f.configure({organize:true});
+  f.add('面试可能是周五');
+  const view=await f.action({action:'run'}),job=view.logs.find(log=>log.type==='review').job;
+  if(change==='withdraw')drop(f,original);
+  if(change==='edit')await f.action({action:'edit',item:{id:old.id,title:'面试',text:'面试周日',category:2,date:''}});
+  if(change==='disable')f.configure({read:false});
+  if(change==='hide')await f.action({action:'forget',id:old.id,value:true});
+  if(change==='supersede')await f.action(link(f.remember('面试取消').id,old.id));
+  const length=f.records.A.length;
+  await assert.rejects(f.action({action:'approve',job}));
+  assert.equal(f.records.A.length,length);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM memory_write_records WHERE job=?").get(job).n,0);
+});
+
+test('Auto detection separates planned events and refuses invented dates, aliases and foreign references',async t=>{
+  let details;
+  const f=memoryFixture(t,{extractor:{async extract(messages){return [note(messages[0].text,messages[0].id,{details})]}}});
+  f.configure({organize:true});
+  for(const invented of [{entity:'小王'},{entity:'小林',aliases:['陌生人']},{eventOn:'2026-03-04'}]){
+    details=invented;
+    f.add('小林面试时间待定');
+    await assert.rejects(f.action({action:'run'}));
+  }
+  details={entity:'小林',aliases:['月亮'],eventOn:'2026-12-25',state:'planned'};
+  f.add('小林又叫月亮，面试时间是 2026-12-25');
+  const view=await f.action({action:'run'});
+  assert.deepEqual(view.facts.records[0].details,details);
+  assert.equal(view.items.length,1);
+});
+
+test('A user can unlink a mistaken correction, but cannot connect local-only, hidden or fictional records',async t=>{
+  const f=memoryFixture(t),first=f.remember('Amber ID'),last=f.remember('Blue ID');
+  const view=await f.action(link(last.id,first.id));
+  await f.action({action:'disconnect',edge:view.facts.edges[0].id});
+  assert.equal(f.service.modelRows('A',[first,last]).length,2);
+  f.writer.recordDecision('A',last,'local');
+  for(const row of [last,f.remember('fictional',{domain:'fiction'}),f.remember('secret',{hidden:true})]){
+    await assert.rejects(f.action(link(first.id,row.id)));
+    await assert.rejects(f.action(annotate(row.id,{entity:'Leak'})));
+  }
+  f.configure({retrieve:false});
+  await assert.rejects(f.action(annotate(first.id,{entity:'Leak'})));
+});
+
+test('Matching an identical fact adds an evidence receipt without a self-edge',async t=>{
+  const f=memoryFixture(t,{extractor:{async extract(messages,scope){
+    return [note('面试周六',messages[0].id,{link:{type:'duplicate',target:scope.related[0].reference}})];
+  }}});
+  const m=f.add('面试周六');
+  f.remember('面试周六',{sources:[m]});
+  f.configure({organize:true});
+  f.add('面试周六');
+  const view=await f.action({action:'run'});
+  assert.equal(view.items.length,1);
+  assert.equal(view.facts.edges.length,0);
+  assert.equal(view.facts.records[0].direct,2);
+});
+
+test('Unqualified correction about two people with the same name needs an explicit decision',async t=>{
+  const f=memoryFixture(t,{extractor:{async extract(messages,scope){
+    return [note('小林面试改到周五',messages[0].id,{link:{type:'corrects',target:scope.related[0].reference}})];
+  }}});
+  for(const word of ['同学','同事']){
+    const v=f.remember(word+'小林面试周三');
+    await f.action(annotate(v.id,{entity:'小林',aliases:[word+'小林']}));
+  }
+  f.configure({organize:true});
+  f.add('小林面试改到周五');
+  const view=await f.action({action:'run'});
+  assert.ok(view.logs.some(log=>log.type==='review'));
+  assert.equal(view.items.length,2);
+  assert.deepEqual(view.facts.retired,[]);
+});
+
+test('A specific alias disambiguates people even if both records concern the same subject',async t=>{
+  const f=memoryFixture(t);
+  const student=f.remember('同学小林面试周六');
+  const colleague=f.remember('同事小林面试周日');
+  await f.action(annotate(student.id,{entity:'小林',aliases:['同学小林']}));
+  await f.action(annotate(colleague.id,{entity:'小林',aliases:['同事小林']}));
+  const chat=await f.recall('同学小林面试情况');
+  assert.match(chat.text,/周六/);
+  assert.doesNotMatch(chat.text,/周日/);
+  assert.equal((await f.recall('小林面试情况')).injected.length,0);
+});
+
+for(const mode of ['reuse','new','edit','missing'])test('A replaced conversation source stops supporting a saved fact: '+mode,async t=>{
+  const f=memoryFixture(t),turnId=crypto.randomUUID();
+  f.db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}')");
+  const save=payload=>f.repo.conversations.saveMessages('A',crypto.randomUUID(),payload);
+  const source={id:'ask',revision:1},reply={id:'answer',revision:1};
+  const createdAt=Date.now()-10*86400000;
+  const bubble=(id,text)=>({id,profile:{role:'A',author:'char',text,turnId,attemptId:crypto.randomUUID(),createdAt}});
+  save({action:'append',messages:[{id:source.id,profile:{role:'A',author:'user',text:'Any plans?',turnId,createdAt}}]});
+  save({action:'append',source,messages:[bubble(reply.id,'Cedar event on Sunday')]});
+  const old=f.remember('Cedar event on Sunday',{sources:[source.id,reply.id]});
+  const valid=f.remember('Written in the same turn',{sources:[source.id]});
+  const prior=await f.recall('Cedar event',{current:f.add('Cedar event',{hours:0})});
+  assert.match(prior.text,/Sunday/);
+  if(mode==='edit')save({action:'edit',target:reply,patch:{text:'Cedar event moved to Tuesday'}});
+  else if(mode==='missing')f.db.prepare('DELETE FROM memory_source_map WHERE role_id=? AND message=?').run('A',reply.id);
+  else save({action:'regenerate',source,replaces:[reply],messages:[bubble(mode==='reuse'?reply.id:'second','Cedar event moved to Tuesday')]});
+  assert.deepEqual(f.service.modelRows('A',[old,valid]).map(r=>r.id),[valid.id]);
+  assert.throws(prior.verify);
+  const view=await f.action({action:'view'});
+  assert.equal(view.items.find(r=>r.id===old.id).readable,false);
+  assert.equal(view.facts.records.some(r=>r.bucket===old.id),false);
+  assert.doesNotMatch(JSON.stringify(await f.action({action:'exportMemories'})),/Sunday/);
+  const live=await f.recall('Cedar event');
+  assert.doesNotMatch(live.text,/Sunday/);
+});
+
+for(const mode of ['alias','seventh','during','other','qualified','foreign','longer','no-name','hold'])test('Identity review is independent of the six model references: '+mode,async t=>{
+  const question=mode==='qualified'?'同学小林面试改到周五':mode==='other'||mode==='longer'?'同事小林面试改到周五':
+    mode==='no-name'?'面试改到周五':'小林面试改到周五';
+  const addOther=async()=>{
+    const second=f.remember('同事小林面试周三');
+    await f.action(annotate(second.id,mode==='seventh'?{entity:'小林'}:
+      mode==='longer'||mode==='no-name'?{entity:'同事小林'}:{entity:'同事小林',aliases:['小林']}));
+  };
+  let offered;
+  const f=memoryFixture(t,{extractor:{async extract(messages,scope){
+    offered=scope.related;
+    if(mode==='during')await addOther();
+    const target=offered.find(p=>p.content==='同学小林面试周三');
+    return [note(question,messages[0].id,{link:{type:'corrects',target:target.reference}})];
+  }}});
+  const first=f.remember('同学小林面试周三');
+  await f.action(annotate(first.id,mode==='seventh'||mode==='longer'?{entity:'小林'}:{entity:'同学小林',aliases:['小林']}));
+  if(mode==='seventh')for(let i=0;i<5;i++)f.remember('小林面试周三复习题'+i);
+  if(mode==='foreign'){
+    const row=f.remember('同事小林面试周三',{role:'B'});
+    const b=f.service.bind('owner',crypto.randomUUID(),'B',Date.now()+60000,1);
+    await f.service.handle('owner',b,annotate(row.id,{entity:'同事小林',aliases:['小林']}));
+  }else if(mode==='hold'){
+    const run=f.writer.manager.run;
+    f.writer.manager.run=(role,job,action)=>run(role,job,ob=>action({...ob,hold:async(...args)=>{
+      const value=await ob.hold(...args);
+      await addOther();
+      return value;
+    }}));
+  }else if(mode!=='during')await addOther();
+  f.configure({organize:true,budget:6000});
+  f.add(question);
+  const view=await f.action({action:'run'});
+  assert.ok(offered.length<=6);
+  if(mode==='seventh')assert.equal(offered.length,6);
+  if(['during','seventh','foreign','hold'].includes(mode))assert.ok(!offered.some(p=>p.content==='同事小林面试周三'));
+  if(mode==='qualified'||mode==='foreign'){
+    assert.deepEqual(view.facts.retired,[first.id]);return;
+  }
+  assert.deepEqual(view.facts.retired,[]);
+  const waiting=view.logs.find(log=>log.type==='review');
+  assert.equal(waiting?.review[0].link.type,'conflict');
+  assert.equal(waiting.review[0].link.target,first.id);
+  assert.equal(view.facts.edges.length,0);
+  if(mode==='hold'){
+    assert.ok(!f.service.modelRows('A',f.records.A).some(r=>r.content===question));
+    const approved=await f.action({action:'approve',job:waiting.job});
+    assert.deepEqual(approved.facts.retired,[first.id]);
+    assert.equal(f.records.A.filter(r=>r.content===question).length,1);
+  }
+});
+
+for(const method of ['corrects','edit'])for(const [kind,queries] of Object.entries({
+  future:['明天面试之前提醒我带证件','面试之前要带什么？','先准备面试，明早之前能办完吗？','我要过去面试，别迟到了',
+    '面试之前提醒我带什么证件？','面试之前有时间吗？','Remind me before the interview tomorrow','What should I bring before the interview?'],
+  neutral:['面试有变化我再说','面试原来这么难','我没改过面试时间','面试最早可以几点开始？',
+    'I saw the previous interview on TV','I was excited about the previous interview','Do not repeat the previous interview address'],
+  explicit:['面试之前定的地址是哪里？','面试原来定在什么时候','回顾一下面试的变化','面试原定的时间',
+    'What was the interview address before?', 'Where was the original interview?', 'Recall the previous interview address']
+}))test('Earlier versions require explicit recall intent, '+method+' '+kind,async t=>{
+  const f=memoryFixture(t);
+  const row=f.remember('面试 interview Historic Lane');
+  const current='面试 interview Current Road';
+  if(method==='edit')await f.action({action:'edit',item:{id:row.id,title:'Interview',text:current,category:2,date:'2026-12-14'}});
+  else await f.action(link(f.remember(current).id,row.id));
+  for(const query of queries){
+    const result=await f.recall(query);
+    if(kind==='explicit'){
+      assert.match(result.text,/Historic Lane/,query);
+      assert.match(result.text,/Current Road/,query);
+      assert.match(result.text,/superseded/i,query);
+    }else assert.doesNotMatch(result.text,/Historic Lane|superseded/i,query);
+  }
+});
