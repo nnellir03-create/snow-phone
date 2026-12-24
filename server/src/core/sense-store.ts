@@ -123,7 +123,15 @@ export class SenseJournal {
     const reason=change(row,source,live);
     this.rows.push({...row,id,reason});
     this.rows.sort((a,b)=>b.at-a.at);
-    if(this.rows.length>2048)this.rows.length=2048;
+    if(this.rows.length>2048){
+      // Frequent measurements can otherwise evict both daily reports, even on replay.
+      const midnight=beijingMidnight(now);
+      const steps=this.rows.find(p=>p.kind==='activity'&&currentSteps(p,midnight)&&p.data.steps!==undefined);
+      const sleep=this.rows.find(p=>p.kind==='sleep'&&p.data.sleepMinutes!==undefined);
+      let oldest=this.rows.length-1;
+      while(this.rows[oldest]===steps||this.rows[oldest]===sleep)oldest--;
+      this.rows.splice(oldest,1);
+    }
     return row.at;
   }
   status(){

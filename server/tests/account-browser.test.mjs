@@ -94,6 +94,8 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     },changes);
     const chatWallpaper=await page.evaluate(()=>globalThis.document.createElement('canvas').toDataURL('image/png'));
     assert.equal(await edit(page,{font:11,systemFont:'smiley',chatWallpaper}),true);
+    // This tab still holds the original Chinese face. Changing only English must not replace it.
+    assert.equal(await edit(other,{englishFont:'manrope'}),true);
     const desktop={
       appOrder:['habit-meals','habit-water','habit-steps',null,'感知'],desktopLayoutVersion:5,desktopPageCount:3,
       cards:['board','ourDays','recent'],appIconStyles:{'感知':{shape:'circle',tone:'light'}}
@@ -107,6 +109,10 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
           desktopCardHeights:settings.desktopCardHeights,fontColor:settings.fontColor};
       }),{...desktop,...appearance});
       assert.deepEqual(await page.locator('.desktop-cards [data-card]').evaluateAll(rows=>rows.map(el=>el.dataset.card)),desktop.cards);
+      assert.deepEqual(await page.evaluate(()=>{
+        const {systemFont,englishFont}=globalThis.document.documentElement.dataset;
+        return [systemFont,englishFont];
+      }),['smiley','manrope']);
     };
     assert.equal(await edit(page,appearance),true);
     // A layout-only edit must reach SQLite even when no setting or profile changed.
@@ -121,6 +127,10 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     assert.deepEqual(await page.evaluate(()=>[globalThis.testPage.state.settings.font,globalThis.testPage.state.settings.systemFont]),[15,'smiley']);
     assert.ok(await page.evaluate(image=>globalThis.testPage.state.settings.chatWallpaper===image,chatWallpaper),'saved wallpaper survived');
     await verifyDesktop();
+    const habits=page.locator('.desktop-application-space [data-habit]');
+    assert.equal(await habits.count(),3);
+    assert.ok(await habits.evaluateAll(rows=>rows.every(b=>b.getAttribute('aria-label')&&
+      b.textContent===b.querySelector('.habit-ring strong').textContent&&b.children.length===1)));
     await page.getByText(/^(设置|Settings)$/).first().click();
     await t.test('account drawer, device Keys and the last 30 requests',()=>settingsHubChecks(page,username));
     const logout=page.locator('.sp-drawer[open] footer').getByRole('button',{name:/^(退出当前账号|Sign out of this account)$/});
@@ -357,6 +367,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
       await page.waitForFunction(()=>!!globalThis.testPage);
       const target=await page.locator('meta[name=snow-account]').getAttribute('content');
       assert.notEqual(target,source);
+      assert.equal(await page.evaluate(()=>globalThis.document.documentElement.dataset.englishFont),'roboto');
       await page.evaluate(async()=>{
         const {state,save}=globalThis.testPage;
         state.roles.push({id:globalThis.crypto.randomUUID(),name:'Old target',permissions:{}});

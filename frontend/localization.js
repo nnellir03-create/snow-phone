@@ -100,6 +100,14 @@ User 卡|User card
 世界书|Worldbook
 阅读|Book
 游戏大厅|Games
+游戏|Games
+角色语音配置|Character voice
+角色主页|Character profile
+角色设定|Character settings
+角色菜单|Character menu
+新增模型|Add model
+编辑模型|Edit model
+联系人|Contact
 X 论坛|X Forum
 玩具|Toys
 设置|Settings
@@ -206,9 +214,12 @@ X 论坛|X Forum
 从手机健康应用复制今日步数，或用快捷指令导入。|Copy today's total from your health app, or import it with a shortcut.
 快捷指令导入格式|Shortcut import format
 用今天的日期和步数替换链接里的示例，再用本浏览器打开。|Replace the example date and count, then open the link in this browser.
-01 · 霞鹜新晰黑 / Roboto|01 · LXGW Neo XiHei / Roboto
-02 · 站酷庆科黄油体 / Orbitron|02 · ZCOOL QingKe HuangYou / Orbitron
-03 · 得意黑 / Roboto Mono|03 · Smiley Sans / Roboto Mono
+中文字体|Chinese font
+英文与数字|English and numbers
+霞鹜新晰黑|LXGW Neo XiHei
+站酷庆科黄油体|ZCOOL QingKe HuangYou
+得意黑|Smiley Sans
+系统黑体|System sans
 当前字体|Selected
 聊天背景|Chat wallpaper
 语言偏好|Language preferences

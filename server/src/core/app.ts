@@ -45,6 +45,7 @@ const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const fontAssets=new Map<string,()=>Buffer>([
   ['/fonts/roboto.ttf',()=>readFileSync(new URL('../../../fonts/roboto.ttf.br',import.meta.url))],
+  ['/fonts/manrope.woff2',()=>readFileSync(new URL('../../../fonts/manrope.woff2.br',import.meta.url))],
   ['/fonts/xihei.ttf',()=>readFileSync(new URL('../../../fonts/xihei.ttf.br',import.meta.url))],
   ['/fonts/orbitron.ttf',()=>readFileSync(new URL('../../../fonts/orbitron.ttf.br',import.meta.url))],
   ['/fonts/zcoolqingkehuangyou.ttf',()=>readFileSync(new URL('../../../fonts/zcoolqingkehuangyou.ttf.br',import.meta.url))],

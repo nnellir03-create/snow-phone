@@ -95,7 +95,7 @@ globalThis.createSnowAmber=function(host){
   window.addEventListener('pagehide',skipMotion);
   function model(id=role){
     return {
-      get roles(){return roles();},get userName(){return user();},star:false,role:id,get page(){return screen;},
+      english:host.systemLocale?.()==='en',get roles(){return roles();},get userName(){return user();},star:false,role:id,get page(){return screen;},
       get data(){return cache.get(id)?.data;},
       get recap(){return this.data?.history.find(s=>s.id===recapId);},
       get messages(){return screen==='recap'?archivedMessages(id,this.recap):[];},

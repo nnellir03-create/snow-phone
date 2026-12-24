@@ -33,14 +33,24 @@ body{
 }
 button,input,textarea,select{font:inherit;color:inherit}
 @font-face{font-family:"Roboto";font-weight:100 900;font-display:swap;src:url("/fonts/roboto.ttf?v=d7598e12c5")}
-@font-face{font-family:"LXGW Neo XiHei";font-weight:400;font-display:swap;src:url("/fonts/xihei.ttf?v=2e938517d1")}
+@font-face{font-family:"LXGW Neo XiHei";unicode-range:U+0080-10FFFF;font-weight:400;font-display:swap;src:url("/fonts/xihei.ttf?v=2e938517d1")}
 @font-face{font-family:"Orbitron";font-weight:400 900;font-display:swap;src:url("/fonts/orbitron.ttf?v=f42db2dd16")}
-@font-face{font-family:"ZCOOL QingKe HuangYou";font-weight:400;font-display:swap;src:url("/fonts/zcoolqingkehuangyou.ttf?v=54f0c0df43")}
+@font-face{font-family:"ZCOOL QingKe HuangYou";unicode-range:U+0080-10FFFF;font-weight:400;font-display:swap;src:url("/fonts/zcoolqingkehuangyou.ttf?v=54f0c0df43")}
 @font-face{font-family:"Roboto Mono";font-weight:100 700;font-display:swap;src:url("/fonts/robotomono.ttf?v=66a80e79d1")}
-@font-face{font-family:"Smiley Sans";font-weight:400;font-display:swap;src:url("/fonts/smile.woff2?v=731f229733")}
-:root{--system-font:"Roboto","LXGW Neo XiHei","PingFang SC","Microsoft YaHei",sans-serif;--accent-contrast:#fff;--action-fill:#18181b}
-:root[data-system-font=qingke]{--system-font:"Orbitron","ZCOOL QingKe HuangYou","PingFang SC",sans-serif}
-:root[data-system-font=smiley]{--system-font:"Roboto Mono","Smiley Sans","PingFang SC",sans-serif}
+@font-face{font-family:"Smiley Sans";unicode-range:U+0080-10FFFF;font-weight:400;font-display:swap;src:url("/fonts/smile.woff2?v=731f229733")}
+@font-face{font-family:"Manrope";font-weight:200 800;font-display:swap;src:url("/fonts/manrope.woff2?v=8c2def024c")}
+:root{
+  --english-font:"Roboto";
+  --chinese-font:"LXGW Neo XiHei";
+  --system-font:var(--english-font),var(--chinese-font),"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --accent-contrast:#fff;--action-fill:#18181b
+}
+:root[data-system-font=qingke]{--chinese-font:"ZCOOL QingKe HuangYou"}
+:root[data-system-font=smiley]{--chinese-font:"Smiley Sans"}
+:root[data-system-font=sans]{--chinese-font:system-ui}
+:root[data-english-font=orbitron]{--english-font:"Orbitron"}
+:root[data-english-font=robotomono]{--english-font:"Roboto Mono"}
+:root[data-english-font=manrope]{--english-font:"Manrope"}
 button{cursor:pointer;border:0;transition:transform .14s ease,background-color .18s ease,box-shadow .18s ease,opacity .16s ease}
 button:active:not(:disabled){transform:scale(.97)}
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -81,7 +91,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .card{min-height:102px;background:rgb(255 255 255 / var(--glass-alpha,.84))}
 .card:first-child{min-height:124px}
 .card p{margin:8px 0 0;color:var(--ink-secondary);overflow-wrap:anywhere;font-size:.93em}
-.handle{touch-action:none;cursor:grab;background:var(--surface-soft);color:var(--ink-muted);border-radius:var(--radius-pill);padding:3px 9px;font-size:12px}
 .dragging{opacity:.55;transform:scale(.98)}
 
 .apps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px 6px;margin:18px 0}

@@ -508,7 +508,7 @@ function newCalendarEvent(source){
 const accountMode=Boolean(document.querySelector('meta[name="snow-account"]'));
 const barPending=new Set();
 const amber=accountMode&&globalThis.createSnowAmber?.({
-  view,go,save,pending:barPending,render,gameReply:replyAtBar,back:navigateBack,
+  view,go,save,systemLocale,pending:barPending,render,gameReply:replyAtBar,back:navigateBack,
   roles:()=>state.roles.map(r=>({id:r.id,name:name(r),avatar:r.avatar})),
   user:()=>state.user?.nickname||state.user?.name||'我',conversation:messages,
   active:()=>page==='app'&&appName==='游戏大厅',chat:()=>page==='chat'?roleId:undefined,
@@ -700,9 +700,8 @@ function habitButton(id){
   const displayed=value==null&&id==='habit-steps'?'—':String(value||0);
   const unit=systemLocale()==='en'?{'杯':'cups','餐':'meals','步':'steps'}[widget.unit]:widget.unit;
   return '<button type="button" class="app habit-widget" data-desktop-app="'+id+'" data-habit="'+id+
-    '" aria-label="'+esc(title+' · '+displayed+' '+unit)+'"><span class="habit-ring">'+
-    '<img alt="" draggable="false" src="'+habitRingPng(widget,value||0)+'"><strong>'+displayed+'</strong></span>'+
-    (accountMode?'<span class="sense-home-label">'+(automatic&&value==null?voiceAddressText('等待同步','Waiting'):title)+'</span>':'')+'</button>';
+    '" aria-label="'+esc(title+' · '+(automatic&&value==null?voiceAddressText('等待同步','Waiting for sync'):displayed+' '+unit))+'"><span class="habit-ring">'+
+    '<img alt="" draggable="false" src="'+habitRingPng(widget,value||0)+'"><strong>'+displayed+'</strong></span></button>';
 }
 let habitUndo;
 function showHabitUndo(target){
@@ -838,6 +837,7 @@ async function flushHabitWakeup(now=Date.now()){
     }
     saved=true;
     lastHabitActivity=Date.now();
+    showIncomingMessage(reply);
     if(page==='messages'||page==='chat'&&roleId===char.id)render();
   }catch{}finally{
     habitWakeJob=false;
@@ -928,7 +928,7 @@ function home(){
     ourDays:['Our Days','情侣空间',char?'<div class="our-days"><div class="our-days-person">'+avatar(char)+'<b>'+esc(name(char))+'</b></div>'+
       '<div class="our-days-count"><strong>'+esc(daysTogether())+'</strong><small>相伴天数</small></div>'+
       '<div class="our-days-person">'+avatar(user)+'<b>'+esc(userName)+'</b></div></div>':'<div class="our-days-count our-days-empty" data-keep-language>Not yet</div>'],
-    recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?avatar(recent):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
+    recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?'<span class="recent-name" data-keep-language>'+esc(recent.name||'Char')+'</span>'+voiceAddressText('：',': '):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
     board:['留言板',null,desktopNotePreview()]
   };
   const slots=orderedApps(),count=desktopPageCount(slots);
@@ -937,13 +937,13 @@ function home(){
   const visible=slots.slice(pageStart,desktopPageStart(desktopPage+1));
   const widgets=desktopPage===0?'<div class="desktop-cards">'+desktopCardOrder().map(id=>{
     const [title,target,content,r]=cards[id];
-    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row">'+(target?button(title,target,'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"'):'<span class="card-title">'+title+'</span>')+'<button class="handle" aria-label="调整'+title+'位置，使用方向键">⋮⋮</button></div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'">⤡</button>')+'</article>';
+    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+(target?button(title,target,'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"'):'<span class="card-title">'+title+'</span>')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>';
   }).join('')+'</div>':'';
   const clock=desktopPage===0?'<div class="clock"><strong id="clock"></strong><span id="today" class="pill"></span></div>':'';
   return clock+widgets+'<section class="desktop-application-space" style="--desktop-rows:'+desktopRows+'" tabindex="0" aria-label="滑动切换桌面页"><div class="apps" aria-label="桌面应用">'+visible.map((label,index)=>{
     if(habitIds.includes(label))return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+habitButton(label)+'</div>';
     const target=label==='感知'?'sense':label;
-    const app=label?button(desktopGraphic(label)+'<span class="desktop-app-label">'+esc(label)+'</span>',target,'app').replace('data-go=','data-desktop-app="'+esc(label)+'" data-go='):'';
+    const app=label?button(desktopGraphic(label)+'<span class="desktop-app-label">'+esc(label==='游戏大厅'?'游戏':label)+'</span>',target,'app').replace('data-go=','data-desktop-app="'+esc(label)+'" data-go='):'';
     const editLabel=systemLocale()==='en'?'Edit '+systemText(label)+' icon':'编辑 '+label+' 图标';
     const edit=label?'<button type="button" class="desktop-icon-edit" data-icon-edit="'+esc(label)+'" aria-label="'+esc(editLabel)+'" hidden>'+uiIcon('pencil')+'</button>':'';
     return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+app+edit+'</div>';
@@ -4926,6 +4926,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     }
     void client.billResult?.(result.requestId,'saved');
     job.pendingBill=undefined;
+    if(!targets.length&&!controller.signal.aborted&&!result.reply.voiceCall)showIncomingMessage(replies.findLast(r=>!r.revoked));
     for(const target of targets)clearMessageAudio(target);
     for(const target of withdrawing)clearWithdrawnMedia(target);
     await showChatSequence(replies,temporary,()=>page==='chat'&&roleId===id&&chatJobs.get(id)===job,controller.signal);
@@ -5788,7 +5789,7 @@ function canViewMoment(post,roleId){
 }
 function composeMoment(){
   const people=state.roles.map(role=>'<label class="audience-choice"><input type="checkbox" name="friend" value="'+esc(role.id)+'">'+esc(name(role))+'</label>').join('');
-  return '<form id="postForm" class="moment-composer"><div class="row"><button type="button" class="soft" data-action="back">取消</button><h1>发布动态</h1><button class="primary">发表</button></div>'+
+  return '<form id="postForm" class="moment-composer"><div class="row compose-heading"><button type="button" class="soft" data-action="back">取消</button><h1>发布动态</h1><button class="primary">发表</button></div>'+
     '<textarea name="text" placeholder="这一刻的想法…" aria-label="动态正文" required></textarea>'+
     '<div class="row" style="justify-content:flex-start"><label class="photo-tile" for="momentPhoto">'+uiIcon('image')+'添加图片</label><button type="button" class="soft" data-action="demoMomentPhoto">AI 配图预览</button><span id="momentPhotoPreview"></span></div>'+
     '<input id="momentPhoto" name="photo" type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif">'+
@@ -5927,7 +5928,7 @@ const parameters=[['聊天温度','temperature',0,2,.7,.1],['选词范围 Top-p'
 function settingToggle(label,key,checked=state.settings[key]){
   return '<label class="check"><input type="checkbox" data-setting="'+key+'" '+(checked?'checked':'')+'><span class="check-label">'+esc(systemText(label))+'</span></label>';
 }
-const {systemFonts,currentSystemFont,applySystemFont,fontFamilySettings}=createPhoneFonts(()=>state.settings,heading);
+const {chooseFont,applySystemFont,fontFamilyLabel,fontFamilySettings}=createPhoneFonts(()=>state.settings,heading,systemText);
 let budgetState,budgetBusy=false,budgetNote='';
 const budgetText=(zh,en)=>systemLocale()==='en'?en:zh;
 async function budgetRequest(body){
@@ -6225,6 +6226,47 @@ function submitBudget(form){
   const reads=Object.fromEntries([...form.querySelectorAll("[data-wake-read]")].filter(el=>el.value&&!el.disabled).map(el=>[el.dataset.wakeRead,el.value]));
   void budgetRequest({version:b.version,config:b.config,scope:b.scope,access,reads,unlimited:true,confirmed:true,resume:new FormData(form).has('resume')});
 }
+// One local banner per saved turn. Never forward a chat preview to the OS.
+let incomingTimer;
+function dismissIncoming(){
+  clearTimeout(incomingTimer);
+  document.querySelector('.incoming-card')?.remove();
+}
+function chatComposerBusy(){
+  const form=view.querySelector('#chatForm');
+  return sttRecording||form&&(form.elements.message?.value||chatStaged.get(roleId)?.length||
+    draftQuotes(roleId).length||chatRecordingDrafts.has(form)||pending.has(roleId));
+}
+function showIncomingMessage(message){
+  if(message?.author!=='char'||message.revoked||message.voiceCall||document.hidden||
+     page==='chat'&&roleId===message.role||chatComposerBusy()||document.querySelector('dialog[open],.voice-call'))return;
+  const char=state.roles.find(item=>item.id===message.role);
+  if(char)showMessageCard(char,message);
+}
+function showMessageCard(char,message){
+  dismissIncoming();
+  const card=document.createElement('button');
+  card.className='incoming-card';
+  card.type='button';
+  card.setAttribute('aria-live','polite');
+  const title=document.createElement('b'),label=document.createElement('span');
+  card.setAttribute('data-keep-language','');
+  const time=document.createElement('time');
+  const at=new Date(Number.isSafeInteger(message?.createdAt)?message.createdAt:Date.now());
+  time.dateTime=at.toISOString();
+  time.textContent=at.toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  title.textContent=char?.name||(char?'Char':'Snow Phone');
+  label.textContent=message?quoteText(message):voiceAddressText('这是一条测试消息。','Test message');
+  card.append(title,time,label);
+  card.onclick=()=>{
+    if(char&&state.roles.includes(char)&&!settingsHub.openAlert('chat',char.id))return;
+    dismissIncoming();
+  };
+  view.closest('.phone').append(card);
+  incomingTimer=setTimeout(dismissIncoming,4200);
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)dismissIncoming();});
+
 // Account settings share the existing editors, session and navigation stack.
 const settingsHub=(()=>{
   const tr=(zh,en)=>systemLocale()==='en'?en:zh;
@@ -6742,6 +6784,7 @@ const settingsHub=(()=>{
     return top+'<div class="sp-push" data-keep-language aria-busy="'+busy+'">'+
       '<section><div class="sp-push-list"><button type="button" role="switch" aria-checked="'+enabled+'" data-push-action="'+(enabled?'disable':'enable')+'"'+
       disabled(!enabled&&blocked)+'><strong>'+tr('本机通知','Notifications on this device')+'</strong><i aria-hidden="true"></i></button>'+
+      '<button type="button" data-card-preview>'+tr('预览消息卡片','Preview message card')+'</button>'+
       (connected?action('test',tr('发送测试通知','Send a test notification')):enabled&&!blocked?action('enable',tr('重新连接','Reconnect')):'')+
       '</div><p'+(blocked||enabled&&!connected?' class="sp-push-warn"':'')+'>'+prompt+'</p>'+
       (blocked?'<button type="button" data-hub-reload>'+icon('reload')+tr('重新检查','Check again')+'</button>':'')+'</section>'+
@@ -6771,15 +6814,16 @@ const settingsHub=(()=>{
     const account=document.querySelector('meta[name=snow-account]')?.content;
     if(!account||data?.type!=='snow-push-open'||data.account!==account||
         typeof data.category!=='string'||!(['test','proactive','calendar','moments','diary','plugin'].includes(data.category)||Object.hasOwn(pushTypes,data.category)))return;
-    const chatForm=view.querySelector('#chatForm');
-    if(sttRecording||document.querySelector('dialog[open],.voice-call')||outstandingSaves||pendingStateSave||
-        pushState?.busy||chatForm&&(chatStaged.get(roleId)?.length||draftQuotes(roleId).length||chatRecordingDrafts.has(chatForm)||pending.has(roleId))||
+    openAlert(data.category,data.role);
+  }
+  function openAlert(category,role){
+    if(chatComposerBusy()||document.querySelector('dialog[open],.voice-call')||outstandingSaves||pendingStateSave||pushState?.busy||
         [...view.querySelectorAll('textarea,input:not([type=hidden])')].some(el=>el.value!==el.defaultValue))return;
-    const {category,role}=data;
     if(['chat','proactive','call','diary'].includes(category)){
       if(typeof role==='string'&&state.roles.some(item=>item.id===role))go('chat',role);
       else go('messages');
     }else go(({calendar:'日历',moments:'feed',plugin:'plugins',test:'notifications'})[category]);
+    return true;
   }
   function startPushLinks(){
     const readHash=()=>{
@@ -7051,6 +7095,7 @@ const settingsHub=(()=>{
       const b=event.target.closest('button');
       if(!b)return;
       if(b.matches('[data-settings-menu]'))drawer(b);
+      if(b.matches('[data-card-preview]'))showMessageCard();
       if(b.dataset.pushPref)changePushPreference(b.dataset.pushPref);
       if(b.dataset.pushAction&&pushState){
         if(b.dataset.pushAction==='retry')void pushAction(pushState.retry,pushState.retryPreferences);
@@ -7079,12 +7124,12 @@ const settingsHub=(()=>{
       view.querySelector('.sp-list').innerHTML=list();
     });
   }
-  return {menuButton,enter,bill,keys,keyPrompt,data,plugins,notifications,startPushLinks};
+  return {menuButton,enter,bill,keys,keyPrompt,data,plugins,notifications,startPushLinks,openAlert};
 })();
 function settings(){
   const icons={accent:'palette',font:'type',fontFamily:'type',chatBackground:'image',language:'language',general:'tune',replies:'messages',behavior:'me'};
   const groups=[
-    ['外观与排版',[...(accountMode?[]:[[systemLocale()==='en'?'Theme':'主题','accent',themeOptions().find(([id])=>id===currentTheme())[1]]]),['系统字体','fontFamily',systemFonts[currentSystemFont()].label],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
+    ['外观与排版',[...(accountMode?[]:[[systemLocale()==='en'?'Theme':'主题','accent',themeOptions().find(([id])=>id===currentTheme())[1]]]),['系统字体','fontFamily',fontFamilyLabel()],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
     ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置'],...(globalThis.SnowPhoneModelClient?.ownerBudget?[[budgetText('后台权限','Background permissions'),'ownerBudget',budgetText('管理','Manage')]]:[])]],
     ['通用与行为',[['通用设置','general','管理'],['回复表现','replies','调整'],['角色行为','behavior','开关']]]
   ];
@@ -7418,7 +7463,7 @@ async function locateForWeather(button){
   }finally{button.disabled=false;}
 }
 // Owner-only readings live in this page, never in the business archive or habit queue.
-let senseData,senseFailure=false,senseFetched=0,sensePending;
+let senseData,senseFailure=false,senseFetched=0,sensePending,senseMounted=false;
 function senseToday(at=Date.now()){
   return new Date(at+8*3600000).toISOString().slice(0,10);
 }
@@ -7624,6 +7669,9 @@ function refreshSense(force=false){
     });
 }
 function mountSense(){
+  // The companion can finish uploading daily reports after the home page read.
+  const entering=page==='sense'&&!senseMounted;
+  senseMounted=page==='sense';
   if(page==='senseSettings'){
     showSenseState(senseData);
     const clear=view.querySelector('[data-action="senseClearLegacy"]');
@@ -7633,7 +7681,7 @@ function mountSense(){
       locationRequest().then(data=>{if(clear.isConnected&&(data.device||data.city))clear.hidden=false;}).catch(()=>{});
     }
   }
-  refreshSense();
+  refreshSense(entering&&!sensePending);
 }
 async function manageSense(button){
   const panel=button.closest('[data-sense-panel]');
@@ -9696,9 +9744,9 @@ function inspectPhoneScreen(){
       '<div class="inspect-launch-center"><button type="button" class="inspect-primary" data-action="peekPicker">打开手机</button></div></section>';
   }
   const snapshot=phoneSnapshot(role), data=snapshot.content;
-  const title=phoneApps[section]?.[0]||name(role)+' 的手机';
+  const title=phoneApps[section]?systemText(phoneApps[section][0]):name(role)+voiceAddressText(' 的手机','’s phone');
   const sync=['home','photos','books'].includes(section)?phoneSyncButton(role):'';
-  const header='<header class="inspect-head">'+phoneButton('‹ <span class="sr-only">返回</span>','back')+'<h1>'+esc(systemText(title))+'</h1>'+sync+'</header>';
+  const header='<header class="inspect-head">'+phoneButton('‹ <span class="sr-only">返回</span>','back')+'<h1 data-keep-language>'+esc(title)+'</h1>'+sync+'</header>';
   let body;
   if(section==='home'){
     body='<div class="inspect-home"><time class="inspect-clock" data-inspect-clock>'+peekClock()+'</time><small>'+esc(localDay())+'</small></div>'+
@@ -9718,7 +9766,7 @@ function inspectPhoneScreen(){
     const thread=data.chats[inspected.thread];
     const contactIcon=contact=>'<span class="inspect-chat-mark" aria-hidden="true">'+esc(Array.from(contact||'友')[0])+'</span>';
     const shellHeader='<div class="inspect-chat-bar">'+phoneButton('‹ <span class="sr-only">返回</span>','back')+
-      (thread?contactIcon(thread.contact)+'<div><b>'+esc(thread.contact)+'</b><br><small>'+esc(thread.relation||'联系人')+'</small></div>':'<h1>聊天</h1>')+'</div>';
+      (thread?contactIcon(thread.contact)+'<div data-keep-language><b>'+esc(thread.contact)+'</b><br><small>'+esc(thread.relation||systemText('联系人'))+'</small></div>':'<h1>聊天</h1>')+'</div>';
 
     const threadKey=thread?inspectedThreadKey(role,thread):'';
     const threadMessages=thread?[...thread.messages,...(state.inspectSent?.[threadKey]||[])]:[];
@@ -10263,9 +10311,7 @@ async function acceptListeningCard(button){
     musicIndex=existing>=0?existing:selected<0?0:selected;
     musicInviteRole=char.id;
     musicStatus=name(char)+' 已加入一起听';
-    musicMinimized=true;
-    go('听歌');
-    musicMinimized=false;
+    musicApp.openPlayer();
     await performMusicAction('play',undefined,undefined,undefined,guard);
   }catch{
     if(button.isConnected)button.textContent='♫ '+song.title+' · '+voiceAddressText('暂不可用，点击重试','Unavailable, tap to retry');
@@ -10307,7 +10353,7 @@ const musicApp=(()=>{
   const deviceKey='snow.device.v1.'+(document.querySelector('meta[name="snow-account"]')?.content||'local')+'.music.recent';
   let tab='home',section=0,detail=null,backTo=null,keyword='',search='',visible=new Set(),rows=[],source=null;
   let expired=false;
-  let accountPage,unmountAccount,scroll=0,toastTimer,requestFrame,miniTrack,miniRole,hold;
+  let accountPage,unmountAccount,scroll,toastTimer,requestFrame,miniTrack,miniRole,hold;
   const active=()=>page==='app'&&appName==='听歌'?view.querySelector('.snow-music'):null;
   const motion=()=>state.settings.interfaceMotion!==false&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
   const animate=(el,frames,duration=225)=>motion()?el?.animate(frames,{duration,easing:'cubic-bezier(.22,.75,.18,1)'}):undefined;
@@ -10510,7 +10556,7 @@ const musicApp=(()=>{
     const {route,kind,title}=detail;
     const entry=kind==='recent'?null:use(route,'tracks',kind!=='daily');
     const tracks=entry?entry.data?.tracks||[]:recent().map(resolveRecent);
-    return header(title)+titleRow(kind==='recent'?'仅当前设备':'单曲',tracks.length?button('data-music-all',musicIcon('play')+'播放全部','more'):'')+
+    return header(kind==='artist'||kind==='tracks'?title:systemText(title))+titleRow(kind==='recent'?'仅当前设备':'单曲',tracks.length?button('data-music-all',musicIcon('play')+'播放全部','more'):'')+
       trackList(tracks,entry)+(entry&&tracks.length?footer(entry):'');
   }
   function login(){
@@ -10526,11 +10572,14 @@ const musicApp=(()=>{
       tabs.map(([id,label,key])=>iconButton('data-music-tab="'+id+'"',key,label,'')).join('')+
       '</div></nav></div><div class="note" role="status"></div></div>';
   }
+  function offsets(stage){
+    return {top:stage.scrollTop,rails:[...stage.querySelectorAll('.rail')].map(el=>el.scrollLeft)};
+  }
   function draw(reset=false,dir=0){
     const root=active();
     if(!root)return;
     const stage=root.querySelector('.stage');
-    const y=reset?0:stage.scrollTop,rails=[...stage.querySelectorAll('.rail')].map(el=>el.scrollLeft);
+    const position=reset?null:scroll||offsets(stage);
     const focused=stage.querySelector('.find input:focus');
     const from=focused?.selectionStart,to=focused?.selectionEnd;
     if(tab==='account'&&accountPage&&stage.contains(accountPage))return;
@@ -10543,8 +10592,6 @@ const musicApp=(()=>{
     else if(tab==='home')drawHome(stage);
     else stage.innerHTML=({search:find,account:login})[tab]();
     stage.classList.toggle('is-player',tab==='player'&&!detail);
-    stage.scrollTop=reset?0:y||scroll;scroll=0;
-    if(!reset)stage.querySelectorAll('.rail').forEach((el,i)=>{el.scrollLeft=rails[i]||0;});
     if(focused&&!reset){
       const input=stage.querySelector('.find input');
       input?.focus({preventScroll:true});input?.setSelectionRange(from,to);
@@ -10566,6 +10613,9 @@ const musicApp=(()=>{
     }
     localizeUI(root);
     updateMusic();
+    stage.scrollTop=position?.top||0;
+    stage.querySelectorAll('.rail').forEach((el,i)=>{el.scrollLeft=position?.rails[i]||0;});
+    scroll=null;
   }
   function dispose(keepGesture=false){
     if(!keepGesture)finishSwipe();
@@ -10573,29 +10623,29 @@ const musicApp=(()=>{
     cancelAnimationFrame(requestFrame);
     unmountAccount?.();unmountAccount=null;accountPage=null;
   }
-  function position(){return {tab,section,detail,backTo,scroll:active()?.querySelector('.stage').scrollTop||0};}
   function change(next,item=null,remember=false){
-    const before=position();
-    backTo=remember?before:null;
+    const stage=active()?.querySelector('.stage');
+    backTo=remember?{tab,section,detail,backTo,scroll:stage?offsets(stage):scroll}:null;
     const dir=tabs.findIndex(([id])=>id===next)-tabs.findIndex(([id])=>id===tab);
-    tab=next;detail=item;scroll=0;
+    tab=next;detail=item;scroll=null;
     draw(true,Math.sign(dir)||1);
   }
   function back(){
+    if(tab==='player'&&(!backTo||backTo.fromChat)&&returnToMusicChat())return true;
     if(!backTo){
-      if(tab==='player'&&returnToMusicChat())return true;
       if(detail||tab!=='home'||section){section=0;change('home');return true;}
       return false;
     }
     ({tab,detail,section,scroll,backTo}=backTo);loginReturn=false;
-    const stage=active()?.querySelector('.stage');
-    if(stage)stage.scrollTop=0;
     draw(false,-1);
     return true;
   }
-  function launch(player){
-    loginReturn=false;tab=player?'player':'home';section=0;detail=backTo=null;scroll=0;
-    catalog.clear();likedSongs=undefined;keyword=search='';
+  function openPlayer(){
+    if(tab!=='player')change('player',null,true);
+    if(backTo)backTo.fromChat=page==='chat'&&roleId===musicInviteRole;
+    musicMinimized=true;
+    go('听歌');
+    musicMinimized=false;
   }
   function invalidateLikes(){
     for(const key of ['likes','liked-tracks','playlists'])catalog.delete(key);
@@ -10608,7 +10658,7 @@ const musicApp=(()=>{
       if(changed&&musicTracks().some(t=>t.originalId)){
         stopMusic();neteaseQueue=[];sharedMusicQueue=[];musicIndex=0;musicStatus='';
       }
-      if(changed){keyword=search='';detail=backTo=null;musicShareEpoch++;}
+      if(changed){keyword=search='';detail=backTo=scroll=null;musicShareEpoch++;}
     }
     catalog.set('account/status',{route:'account/status',data:{loggedIn}});
     if(changed&&loggedIn&&tab==='account'&&loginReturn){
@@ -10891,7 +10941,7 @@ const musicApp=(()=>{
     }else if(d.musicList){
       const kind=d.musicList;
       if(kind!=='recent'&&kind!=='hot'&&(!account()||expired)){openLogin();return;}
-      const title=systemText({daily:'每日推荐',hot:'热歌榜','liked-tracks':'我喜欢的音乐',recent:'最近播放'}[kind]);
+      const title={daily:'每日推荐',hot:'热歌榜','liked-tracks':'我喜欢的音乐',recent:'最近播放'}[kind];
       change(tab,{kind,title,route:kind},true);
     }else if(d.musicCollection){
       const key=d.musicCollection,artist=key==='artists';
@@ -10909,9 +10959,10 @@ const musicApp=(()=>{
       if(!document.querySelector('dialog.music-panel[open]'))selectSong(Number(d.musicSong||0));
     }
   }
-  return {screen,draw,update,record,bindSheet,back,launch,session,invalidateLikes,action,expired:()=>expired,
+  return {screen,draw,update,record,bindSheet,back,openPlayer,session,invalidateLikes,action,expired:()=>expired,
     trackChanged(){if(tab==='player')draw();else updateMusic();},
-    beforeRender(){scroll=active()?.querySelector('.stage')?.scrollTop||0;dispose();},
+    // Navigation has already changed the global page, but the outgoing view is still mounted.
+    beforeRender(){scroll=offsets(view.querySelector('.snow-music .stage'));dispose();},
     showStatus(){if(tab!=='player')message(musicStatus);}};
 })();
 function setupNeteaseAccount(dialog){
@@ -12696,14 +12747,14 @@ function toysScreen(){
   const connection='<span class="toys-connection" role="status">'+esc(toysConnection())+'</span>';
   const status='<small role="status">'+esc(toys.status)+'</small>';
   if(toys.chat){
-    return headingAction(esc(char?name(char):'Char'),'<button type="button" class="soft heading-end" data-toys="end">'+t('结束','End')+'</button>')+
+    return headingAction('<span data-keep-language>'+esc(char?name(char):'Char')+'</span>','<button type="button" class="soft heading-end" data-toys="end">'+t('结束','End')+'</button>')+
       '<div class="row toys-info">'+connection+(toys.device?.gatt?.connected?'':'<button class="link" data-toys="connect" '+(toys.busy?'disabled':'')+'>'+t('连接','Connect')+'</button>')+'</div>'+
       '<div class="toys-thread" role="log">'+toys.history.map(m=>'<div class="bubble '+(m.role==='user'?'mine':'')+'" data-keep-language>'+esc(m.content)+'</div>').join('')+
       (toys.pending?'<small>'+t('正在回复…','Replying…')+'</small>':'')+'</div>'+status+
       '<form id="toysChat" class="row composer"><input name="message" maxlength="2000" placeholder="'+t('发消息…','Message…')+'" value="'+esc(toys.draft)+'" required><button class="primary" '+(toys.pending?'disabled':'')+'>'+t('发送','Send')+'</button></form>';
   }
   const protocol=state.settings.toysProtocol;
-  return heading('Toys')+'<section class="toys-setup"><section class="toys-character" aria-label="'+t('关联 Char','Character')+'">'+
+  return heading(t('玩具','Toys'))+'<section class="toys-setup"><section class="toys-character" aria-label="'+t('关联 Char','Character')+'">'+
     (char?avatar(char)+'<strong data-keep-language>'+esc(name(char))+'</strong>':'')+
     (toys.invitationId?'':'<button type="button" class="primary" data-toys="choose-character">'+(char?t('更换角色','Change character'):t('选择角色','Choose a character'))+'</button>')+'</section>'+
     '<section class="toys-device">'+
@@ -13128,7 +13179,7 @@ function forumComposePage(self){
   const tool=(action,label,icon)=>forumButton(action,label,'','forum-reply-tool',icon);
   const pollTool=tool('compose-poll',t('投票','Poll'),uiIcon('forumPoll')).replace('<button ','<button aria-pressed="'+Boolean(poll)+'" ');
   return '<header class="forum-compose-head">'+tool('compose-close',t('关闭','Close'),uiIcon('forumClose'))+
-    '<button type="submit" form="forumCompose" class="primary">'+t('发布','Publish')+'</button></header>'+
+    '<h1>'+t('发帖','New post')+'</h1><button type="submit" form="forumCompose" class="primary">'+t('发布','Publish')+'</button></header>'+
     '<div class="forum-content"><form id="forumCompose" class="forum-form forum-new-post"><div class="forum-compose-editor">'+forumAvatar(self)+
     '<textarea name="text" rows="5" maxlength="1000" aria-label="'+t('正文','Post text')+'" placeholder="'+t('有什么新鲜事？','What’s new?')+'">'+esc(forumView.draft)+'</textarea></div>'+
     '<input type="file" name="photo" hidden accept="image/png,image/jpeg,image/webp,image/gif">'+
@@ -13187,7 +13238,7 @@ function forumScreen(){
   const t=forumText, data=forumData(), self=forumPerson('self');
   if(forumView.screen==='compose'&&!forumView.id)return forumComposePage(self);
   const post=data.posts.find(item=>item.id===forumView.id);
-  let title='X Forum',content='';
+  let title=t('X 论坛','X Forum'),content='';
   if(forumView.screen==='feed'){
     const following=forumView.tab==='following';
     content=forumTabs('tab',[['recommended',t('为你推荐','For you')],['following',t('正在关注','Following')]],forumView.tab)+
@@ -14118,7 +14169,7 @@ function bookScreen(){
       '<div class="book-shelf-list">'+bookShelfRows()+'</div></section>';
   }
   const char=state.roles.find(role=>role.id===b.charId);
-  return headingAction(esc(b.title),'<div class="book-char-slot" '+(char?'':'hidden')+'>'+bookCharButton(char)+'</div><details class="book-menu heading-end"><summary aria-label="'+t('阅读菜单','Reading menu')+'">⋯</summary><div class="book-menu-items">'+
+  return headingAction('<span data-keep-language>'+esc(b.title)+'</span>','<div class="book-char-slot" '+(char?'':'hidden')+'>'+bookCharButton(char)+'</div><details class="book-menu heading-end"><summary aria-label="'+t('阅读菜单','Reading menu')+'">⋯</summary><div class="book-menu-items">'+
     '<button type="button" data-book="settings">'+t('阅读设置','Reading settings')+'</button>'+
     '<button type="button" data-book="invite">'+t('邀请共读','Invite to read together')+'</button>'+
     '<button type="button" data-book="discuss" '+(char?'':'hidden')+'>'+t('聊聊这段','Discuss this passage')+'</button>'+
@@ -14628,7 +14679,7 @@ function trailCard(row){
 function trailScreen(){
   const t=voiceAddressText;
   const choices=state.roles.map(c=>'<button type="button" class="soft" data-trail-role="'+esc(c.id)+'" aria-pressed="'+(c.id===roleId)+'">'+esc(name(c))+'</button>').join('');
-  return heading(t('游戏大厅','Games'))+'<div data-trail-ui><div class="trail-roles">'+choices+'</div><section class="trail-panel" data-trail-live>'+
+  return heading(t('游戏','Games'))+'<div data-trail-ui><div class="trail-roles">'+choices+'</div><section class="trail-panel" data-trail-live>'+
     (role()?t('正在同步对局…','Syncing game…'):t('请先选择一位角色。','Choose a character to play with.'))+'</section></div>';
 }
 function trailBoard(game){
@@ -14726,7 +14777,7 @@ function appScreen(){
   if(forumActive()){
     return forumScreen();
   }
-  const common=heading(esc(appName),'home');
+  const common=heading(esc(appName==='游戏大厅'?'游戏':appName));
   if(appName==='玩具')return toysScreen();
   if(appName==='世界书')return worldbookScreen();
   if(appName==='阅读')return bookScreen();
@@ -14928,6 +14979,7 @@ function render(){
   if(thread) thread.scrollTop=thread.scrollHeight;
 }
 function go(target,id,source){
+  if(target==='chat')dismissIncoming();
   const launching=apps.some(([label])=>label===target);
   const sourceRect=source?.getBoundingClientRect();
   if(target!==page) historyStack.push({page,roleId,back,appName,editing,memoryScreen:memoryPreview.leave()});
@@ -14948,7 +15000,6 @@ function go(target,id,source){
     appName=target;
     if(amber&&target==='游戏大厅'&&page==='home')amber.reset();
     if(target==='外卖')delivery.view='list';
-    if(target==='听歌')musicApp.launch(musicMinimized);
     if(target==='钱包')void openWallet();
     target='app';
   }
@@ -15484,12 +15535,11 @@ document.addEventListener('click',async e=>{
     return;
   }
   if(action==='restoreMusic'){
-    go('听歌');
-    musicMinimized=false;
+    musicApp.openPlayer();
     return;
   }
   if(b.dataset.go==='听歌'&&musicMinimized){
-    go('听歌');
+    go('听歌',undefined,b);
     musicMinimized=false;
     return;
   }
@@ -15684,10 +15734,10 @@ document.addEventListener('click',async e=>{
   if(b.dataset.fontPreset){
     state.settings.font=Number(b.dataset.fontPreset);save();render();return;
   }
-  if(Object.hasOwn(systemFonts,b.dataset.systemFontChoice)){
-    const key=b.dataset.systemFontChoice;
-    state.settings.systemFont=key;save();render();
-    view.querySelector('[data-system-font-choice="'+key+'"]')?.focus({preventScroll:true});
+  const selectedFont=chooseFont(b);
+  if(selectedFont){
+    save();render();
+    view.querySelector(selectedFont)?.focus({preventScroll:true});
     return;
   }
   if(b.dataset.bgPreset){
@@ -16156,9 +16206,7 @@ function openChatExtra(label){
       musicInviteRole=char.id;
       musicStatus=name(char)+' 已加入一起听';
     }
-    musicMinimized=true;
-    go('听歌');
-    musicMinimized=false;
+    musicApp.openPlayer();
     return;
   }
   const add=(text,photo,kind)=>{
@@ -16902,10 +16950,8 @@ function phoneBack(){
   if(button)button.click();
   else void navigateBack();
 }
-let backSwipe;
 window.addEventListener('popstate',event=>{
   if(event.state?.snowPhoneBack)return;
-  backSwipe=null;
   armPhoneBack();
   phoneBack();
 });
@@ -16916,46 +16962,10 @@ document.addEventListener('click',event=>{
     if(tip!==current)tip.open=false;
   }
 },true);
-document.addEventListener('touchstart',event=>{
-  backSwipe=null;
-  if(event.touches.length!==1)return;
-  const target=event.target;
-  const dialog=target.closest('dialog[open]');
-  // Horizontal swipes inside the diary turn pages; system Back still dismisses it.
-  if(dialog?.classList.contains('character-diary'))return;
-  if(!dialog&&(page==='home'||!view.contains(target)))return;
-  if(target.closest('.snow-music :is(.music-mini,.segments,.links)'))return;
-  if(target.closest('input,textarea,select,[contenteditable],.card-resize,.shop-cart-row,.saved-carousel,.model-profile-row,.mem-graph'))return;
-  for(let node=target;node&&node!==view&&node!==dialog;node=node.parentElement){
-    if(node.scrollWidth>node.clientWidth+2&&['auto','scroll'].includes(getComputedStyle(node).overflowX))return;
-  }
-  const touch=event.touches[0];
-  backSwipe={id:touch.identifier,x:touch.clientX,y:touch.clientY,dialog,page};
-},{passive:true});
-document.addEventListener('touchmove',event=>{
-  if(!backSwipe||event.touches.length!==1){backSwipe=null;return;}
-  const touch=event.touches[0];
-  const x=touch.clientX-backSwipe.x,y=Math.abs(touch.clientY-backSwipe.y);
-  if((y>14&&y>=x)||x< -14){backSwipe=null;return;}
-  if(x>18&&x>y*1.45&&event.cancelable)event.preventDefault();
-},{passive:false});
-document.addEventListener('touchend',event=>{
-  const swipe=backSwipe;
-  backSwipe=null;
-  if(!swipe||swipe.page!==page)return;
-  const touch=Array.from(event.changedTouches).find(item=>item.identifier===swipe.id);
-  if(!touch)return;
-  const x=touch.clientX-swipe.x,y=Math.abs(touch.clientY-swipe.y);
-  if(x<56||x<y*1.45)return;
-  if(event.cancelable)event.preventDefault();
-  if(swipe.dialog&&!swipe.dialog.open)return;
-  phoneBack();
-},{passive:false});
-document.addEventListener('touchcancel',()=>{backSwipe=null;},{passive:true});
 let desktopSwipe;
 view.addEventListener('pointerdown',e=>{
   if(page!=='home'||e.button!==0)return;
-  const handle=e.target.closest('.handle');
+  const handle=!e.target.closest('button')&&e.target.closest('.card-heading');
   if(!handle){
     if(!e.target.closest('button,input,select,textarea'))desktopSwipe={id:e.pointerId,x:e.clientX,y:e.clientY};
     return;
@@ -16998,12 +17008,12 @@ view.addEventListener('pointercancel',e=>{
   dragged=null;
 });
 view.addEventListener('keydown',e=>{
-  if(!e.target.matches('.handle')||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
+  if(!e.target.matches('.card-heading')||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
   e.preventDefault();
   const id=e.target.closest('[data-card]').dataset.card;
   const order=desktopCardOrder();
   moveCard(id,order[order.indexOf(id)+(['ArrowUp','ArrowLeft'].includes(e.key)?-1:1)]);
-  document.querySelector('[data-card="'+id+'"] .handle')?.focus();
+  document.querySelector('[data-card="'+id+'"] .card-heading')?.focus();
 });
 const languageObserver=new MutationObserver(changes=>{
   for(const change of changes){
@@ -17124,6 +17134,7 @@ async function checkAccountContact(){
         try{await commitAccountContact(id,result,current,canAct);}
         catch(error){void modelClient().billResult?.(result.message.id,'save_failed');throw error;}
         void modelClient().billResult?.(result.message.id,'saved');
+        showIncomingMessage(result.message);
         if(result.daily){
           const check=()=>{
             if(visible.signal.aborted||document.hidden||!state.settings.toggle0||char.permissions?.[0]!==true||

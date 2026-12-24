@@ -515,6 +515,7 @@ test('PRIVATE appearance and a character JPEG survive a reload',async t=>{
     const {roles,settings:s}=globalThis.testPage.state;
     return [roles[0].name,!!roles[0].avatar,s.font,s.systemFont,s.accent,s.transparency];
   }),['新名字',true,11,'qingke','#2255F1',0]);
+  assert.equal(await page.evaluate(()=>globalThis.document.documentElement.dataset.englishFont),'orbitron');
 });
 
 const roleImageLimit=3*1024*1024;
@@ -783,6 +784,36 @@ test('PRIVATE save conflicts are not reported as browser storage failures',async
   assert.doesNotMatch(message,/浏览器存储不可用/);
 });
 
+test('PRIVATE restores Manrope and keeps Chinese and English typefaces independent after reloading',async t=>{
+  const {page}=await (await setup(t))();
+  const go=()=>page.evaluate(()=>globalThis.testPage.go('fontFamily'));
+  const chosen=()=>page.evaluate(()=>{
+    const {systemFont,englishFont}=globalThis.document.documentElement.dataset;
+    return [systemFont,englishFont];
+  });
+  const saveChoice=async selector=>{
+    await page.click(selector);
+    await page.waitForFunction(()=>globalThis.testPage.saving===0);
+    await reloadReady(page);
+  };
+  await go();
+  assert.equal(await page.locator('[data-english-font-choice="manrope"]').count(),1);
+  assert.deepEqual(await chosen(),['xihei','roboto']);
+  await saveChoice('[data-english-font-choice="manrope"]');
+  assert.deepEqual(await chosen(),['xihei','manrope']);
+  assert.deepEqual(await page.evaluate(async()=>{
+    const family=globalThis.getComputedStyle(globalThis.document.querySelector('.phone')).fontFamily;
+    const faces=await globalThis.document.fonts.load('13px '+family,'Meet 08:30!');
+    return faces.map(face=>face.family.replaceAll('"',''));
+  }),['Manrope']);
+  await go();
+  await saveChoice('[data-system-font-choice="sans"]');
+  assert.deepEqual(await chosen(),['sans','manrope']);
+  await go();
+  await saveChoice('[data-english-font-choice="orbitron"]');
+  assert.deepEqual(await chosen(),['sans','orbitron']);
+});
+
 test('PRIVATE system typefaces load locally, retain selection and leave X posts unchanged',async t=>{
   const {page}=await (await setup(t))();
   await page.setViewportSize({width:375,height:812});
@@ -805,9 +836,14 @@ test('PRIVATE system typefaces load locally, retain selection and leave X posts 
   const key=()=>page.evaluate(()=>globalThis.document.documentElement.dataset.systemFont);
   assert.equal(await key(),'xihei');
   await go('fontFamily');
-  assert.equal(await page.locator('[data-system-font-choice]').count(),3);
+  assert.equal(await page.locator('[data-system-font-choice]').count(),4);
+  assert.equal(await page.locator('[data-english-font-choice]').count(),4);
+  assert.deepEqual(await page.evaluate(()=>['xihei','qingke','smiley','manrope','unknown'].map(systemFont=>
+    globalThis.phoneEnglishFont({systemFont}))),['roboto','orbitron','robotomono','manrope','roboto']);
   for(const [id,en,zh] of [['qingke','Orbitron','ZCOOL QingKe HuangYou'],['smiley','Roboto Mono','Smiley Sans'],['xihei','Roboto','LXGW Neo XiHei']]){
     await page.click('[data-system-font-choice="'+id+'"]');
+    await saved();
+    await page.click('[data-english-font-choice="'+en.toLowerCase().replace(' ','')+'"]');
     await saved();
     await reloadReady(page);
     assert.equal(await key(),id);

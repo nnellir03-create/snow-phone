@@ -22,7 +22,8 @@ const reset=z.strictObject({email,password,code:z.string().regex(/^\d{8}$/)});
 const signup=reset.extend({username});
 const requestCode=z.strictObject({email,purpose:z.enum(['register','reset'])});
 const appearance=z.strictObject({font:z.number().int().min(10).max(16).optional(),
-  systemFont:z.enum(['xihei','qingke','smiley']).optional(),background:z.enum(['默认白色','暖杏色','浅紫色']).optional(),
+  systemFont:z.enum(['xihei','qingke','smiley','sans']).optional(),
+  englishFont:z.enum(['roboto','orbitron','robotomono','manrope']).optional(),background:z.enum(['默认白色','暖杏色','浅紫色']).optional(),
   transparency:z.number().int().min(0).max(85).optional(),interfaceMotion:z.boolean().optional(),
   systemLanguage:z.enum(['zh-CN','en']).optional(),accent:z.string().regex(/^#[\da-f]{6}$/i).optional(),
   fontColor:z.string().regex(/^#[\da-f]{6}$/i).optional()});

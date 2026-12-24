@@ -313,7 +313,7 @@
 #amber-game .ed-board .ed-info{font-size:11px}
 #amber-game .a-hall{padding:8px 13px 15px;background:light-dark(#f8f8f8,#232324)}
 #amber-game:has(.a-hall) header{background:light-dark(#f8f8f8,#232324);color:light-dark(#211f20,#f5f4ef);font-weight:600;letter-spacing:1.2px}
-#amber-game:has(.a-hall) header button{color:inherit}
+#amber-game:has(.a-hall) header button{display:grid;place-items:center;color:inherit;background:none;padding:0}
 #amber-game .lib{display:grid;gap:10px}
 #amber-game .lib .game-banner{position:relative;isolation:isolate;border-radius:12px;overflow:hidden;width:100%;display:block;aspect-ratio:2.6;background:#674135;color:#fffbf1;text-align:left}
 #amber-game .lib .game-banner:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#140f1ba6,transparent 62%);z-index:-1}
@@ -395,6 +395,9 @@
  overscroll-behavior:contain;background:#f6efe3;
 }
 #view.amber-screen:has(.a-hall),#amber-game:has(.a-hall){background:#f8f8f8}
+[data-appearance=dark] #view.amber-screen:has(.a-hall),
+[data-appearance=dark] #amber-game:has(.a-hall),
+[data-appearance=dark] #amber-game .a-hall{color-scheme:dark;background:#232324}
 #amber-game .a-frame form [data-amber-text]{background:transparent!important;border:0!important}
 #amber-game .a-frame form [data-amber-text]:focus-visible{outline:1px solid #ab8048;outline-offset:-5px}
 #amber-game .ed-board :is(input:not([type=checkbox],[type=file]),select,textarea),
