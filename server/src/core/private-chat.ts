@@ -35,7 +35,7 @@ import {packageTool,reservations} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
 import {packagePromptsV1,privateChatActionsV1} from '../prompts.ts';
-import type {ChatRef} from '../business/chat-context.ts';
+import type {ChatContext,ChatRef} from '../business/chat-context.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {issueChatReceipt} from '../business/chat-actions.ts';
 import {discoveryReads,declinesCall,firstReads} from './tool-selection.ts';
@@ -165,11 +165,15 @@ const imageSelection={
   validateArguments:(value:unknown)=>z.strictObject({description:z.string().trim().refine(safeSceneDescription)}).safeParse(value).success
 };
 type ChatSelection={quotes?:{index:number;refs:string[]}[];withdraw?:string[];retract?:number[]};
-function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection){
-  const quotes=(selection.quotes??[]).map(({index,refs:keys})=>({index,refs:keys.map(key=>{
+function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,chat:ChatContext){
+  // Ordinary replies may point back to the user's current message or its explicit sources.
+  // A correction with withdrawals retains the existing multi-message reference contract.
+  const sources=new Set([chat.current,...chat.quotes]);
+  const correcting=!!selection.withdraw?.length;
+  const quotes=(selection.quotes??[]).map(({index,refs:keys})=>({index,refs:keys.filter(key=>correcting||sources.has(refs.get(key)!)).map(key=>{
     const {id,archived,attemptId,preview}=refs.get(key)!;
     return {id,...(archived&&{archived}),...(attemptId&&{attemptId}),preview};
-  })}));
+  })})).filter(q=>q.refs.length);
   const withdraw=(selection.withdraw??[]).map(key=>{
     const {id,revision}=refs.get(key)!;
     return {id,revision};
@@ -907,7 +911,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             toolTurn?.beforeRound();
             const value={status:'accepted'};
             budget!.result(value);
-            if(chatActionsEnabled&&built.chatRefs)messageActions=resolveChatActions(built.chatRefs,calls[0].arguments);
+            if(chatActionsEnabled&&built.chatRefs&&chatContext)messageActions=resolveChatActions(built.chatRefs,calls[0].arguments,chatContext);
             finishedWithTool=true;
             return [{callId:calls[0].callId,value}];
           }
