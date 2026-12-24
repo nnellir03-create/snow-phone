@@ -4670,6 +4670,8 @@ function textRequestFailure(error){
   }[error.message];
   const upstreamStatus=upstream?.status||error.detail?.upstreamStatus;
   return [help?.[systemLocale()==='en'?1:0]||error.message,upstreamStatus>=400&&'HTTP '+upstreamStatus,
+    upstreamStatus===400&&!error.detail?.operation&&error.detail?.upstreamCode&&
+      [error.detail.upstreamCode,error.detail.upstreamParam].filter(Boolean).join(' / '),
     error.detail?.operation&&['tts','stt','models','voices'].includes(error.detail.operation)&&
       [error.detail.operation,error.detail.upstreamCode,error.detail.upstreamParam].filter(Boolean).join(' / '),
     upstream?.reportedStatus&&'status_code='+upstream.reportedStatus,
