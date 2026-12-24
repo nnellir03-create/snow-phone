@@ -6,7 +6,7 @@ import {estimateText} from '../context.ts';
 import {privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import {domains} from './jobs.ts';
-import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
 import {locked,materialSource} from './catalog.ts';
@@ -51,7 +51,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   const policy=writer.permissions(role);
   const canRead=policy.read&&policy.value.retrieve;
   const canWrite=policy.auto&&policy.value.write&&!policy.value.review;
-  const declined=declinesMemoryRecording(source.text);
+  const declined=automaticMemoryBoundary(source.text);
   const offered=definitions.filter(({name})=>reads.has(name)?canRead:canWrite&&(canRead||creates.has(name))&&
     (!declined||name==='forget_character_memory')).map(tool=>
       policy.value.advancedQueries&&tool.name==='recall_character_memory'?advancedDefinition:tool);
@@ -278,11 +278,11 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     check();
     return value;
   }
-  const canCorrect=()=>!changed&&canWrite&&canRead&&references.size>0;
+  const canCorrect=()=>!changed&&!declined&&canWrite&&canRead&&references.size>0;
   // A model may propose only a category for a short first-person statement.
   // The writer supplies the exact original and leaves it for human review.
   const statement=source.text.trim();
-  const canSuggest=()=>!changed&&!evidence.size&&policy.auto&&policy.value.review&&
+  const canSuggest=()=>!changed&&!declined&&!evidence.size&&policy.auto&&policy.value.review&&
     statement.length<=160&&source.text.length<=200&&!notePrivacyBoundary(statement)&&
     /^(?:我(?:最?喜欢|偏爱|习惯|通常|经常|每天|来自)|I (?:like|love|prefer|usually|often|always|am from) )/iu.test(statement)&&
     !/[?？@\r\n]|\d{5}|(?:https?:\/\/|www\.|data:)|(?:改成|不再|以前|曾经|instead|used to|no longer)/iu.test(statement)&&

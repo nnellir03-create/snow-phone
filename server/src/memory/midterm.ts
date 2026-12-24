@@ -5,6 +5,7 @@ import {fail} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
 import {rankMidterm} from './midterm-match.ts';
+import {detachedReply} from './source-window.ts';
 
 const week=168*3600000;
 type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number};
@@ -30,7 +31,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   // turn an archived or promoted message into a native midterm memory.
   const promoted=writer.promotedSourceSql();
   const sql=`SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
-    CASE WHEN source_ordinal IS NULL AND NOT ${promoted}
+    CASE WHEN source_ordinal IS NULL AND NOT ${promoted} AND NOT ${detachedReply('messages')}
       AND deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND COALESCE(json_extract(payload,'$.kind'),'') IN ('','text','voiceMessage')

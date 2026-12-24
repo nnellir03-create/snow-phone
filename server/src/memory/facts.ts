@@ -32,18 +32,37 @@ export type Proposed={sources:string[];content:string;details?:Details;link?:z.i
 type Evidence={id:string;author:string;text:string};
 const normal=(s:string)=>s.normalize('NFKC').toLowerCase().trim();
 const names=(v:Details)=>[...new Set([v.entity,...v.aliases??[]].filter((s):s is string=>!!s).map(normal))];
+// A question may share a verb or question mark without sharing its time
+// qualifier. Keep modifiers local to parallel fields. With a single shared
+// field ("面试和体检原来的地址"), the coordinated subjects still belong together.
+const prior=/(?:原定|曾经|旧版|(?<!没|没有|未)改过|(?:原来|原先|原本|当初|一开始|最早)(?:我|你|我们|你们)?(?:定|约|是|说|的|叫|住|安排|计划|用|喜欢|打算))/u;
+const earlier=/(?:之前|以前|过去)(?:我们|你们|我|你|曾经|最早|本来)?(?:有过|提过|(?:说|讲|定|约|安排|住|叫|做|用)(?:过|的|了|好[的了])|(?:约|定|安排)在|是(?:什么|哪|几|谁|怎么|如何)|的(?:时间|日期|地点|位置|地址|约定|安排|计划|名字|版本|说法))|还记得.{0,20}(?:之前|以前)$/u;
+const earlierField=(part:string)=>prior.test(part)||earlier.test(part)||/历史版本|修改记录|回顾|回忆|追溯|\b(?:original(?:ly)?|previous(?:ly)?|history|used to|earlier version|formerly|before)\b/u.test(part);
+const separateField=/现在|如今|最新|目前|当前|现有|准备|条件|要求|事项|新(?:的|版)|(?:时间|日期|地址|地点|位置|名字|名称|计划|安排|版本)|\b(?:now|new|current|latest|time|date|address|place|location|version|name|schedule|preparations?)(?:s|es)?\b/u;
+function historySubjects(question:string){
+  const parts=question.split(/以及|还有|和|与|跟|、|\b(?:and|versus|vs)\b/u);
+  if(parts.length===1)return parts;
+  const previous=parts.filter(earlierField);
+  if(!previous.length)return [question];
+  if(previous.length===1){
+    const first=parts[0],last=parts.at(-1);
+    if(last===previous[0]&&!parts.slice(0,-1).some(part=>separateField.test(part)))return [question];
+    if(first===previous[0]&&!separateField.test(first)&&!parts.slice(1).some(part=>/当前|最新|目前|现在|现有|现地址|\b(?:new|current|now|latest)\b/u.test(part)))return [question];
+  }
+  return previous;
+}
 // A deadline ("before the interview") is not a request for an old version.
 function historicalClauses(text:string){
   const line=normal(text);
   if(/不要|不用|不想|别再|别说|别提|无需|\b(?:no need|never|do not|don['’]t)\b/u.test(line))return [];
-  return line.split(/[,。.;！!\n]|(?<=\?)|另外|然后|\b(?:and|but)\s+(?=what|when|how|where|which)/u).filter(s=>{
+  return line.split(/[,。.;！!\n]|(?<=\?)|另外|然后|\b(?:and|but)\s+(?=what|when|how|where|which)/u).map(s=>s.trim()).filter(s=>{
+    if(/(?:准备|打算|计划|要不要|会不会|需要|应该|是否要)(?:去|先|再)?(?:查看|查阅|查询|回顾|回忆|复习)/u.test(s))return false;
+    if(/^(?:请你?|可以|能不能)?(?:帮我|给我|替我)?(?:查看|查阅|查询|查找|调出|显示|展示|对比|查一下)/u.test(s)&&earlierField(s))return true;
     if(/^\s*(?:请你?|可以|能不能)?(?:帮我|给我|带我)?(?:回顾|回忆一下|追溯|查一下历史版本)/u.test(s))return true;
     if(!/会|打算|准备|计划要|想去|查看|复习/u.test(s)&&/(?:原定的(?:时间|日期|地点|地址|安排|计划)|的历史版本|的修改记录)$/u.test(s))return true;
     const ask=/还记得|记不记得|告诉我|想知道|帮我查|查一下|什么|哪|几|如何|怎么|谁|多久|吗|呢|[?]/u.test(s);
     // "Before" may locate an upcoming task. Require a prior state, a
     // completed arrangement or an explicitly requested earlier value.
-    const prior=/(?:原定|曾经|旧版|(?<!没|没有|未)改过|(?:原来|原先|原本|当初|一开始|最早)(?:我|你|我们|你们)?(?:定|约|是|说|的|叫|住|安排|计划|用|喜欢|打算))/u;
-    const earlier=/(?:之前|以前|过去)(?:我们|你们|我|你|曾经|最早|本来)?(?:有过|提过|(?:说|讲|定|约|安排|住|叫|做|用)(?:过|的|了|好[的了])|(?:约|定|安排)在|是(?:什么|哪|几|谁|怎么|如何)|的(?:时间|日期|地点|位置|地址|约定|安排|计划|名字|版本|说法))|还记得.{0,20}(?:之前|以前)$/u;
     if(ask&&(prior.test(s)||earlier.test(s)||/历史版本|修改记录/u.test(s)))return true;
     const request=/^\s*(?:please\s+)?(?:(?:can|could|would|do|did|will)\s+you\s+)?(?:was|were|did|what|where|when|who|which|how|remember|recall|show me|tell me|look up|compare)\b/u.test(s);
     if(/\b(?:should|shall|prepare|preparing|preparations?|bring|will|going to)\b/u.test(s)&&
@@ -51,7 +70,7 @@ function historicalClauses(text:string){
     const before=/\bbefore(?:\s+(?:(?:it|we|i|you)\s+)?(?:was |were )?(?:changed|moved|rescheduled|updated))?\s*\??\s*$/u;
     return request&&(/\b(?:original(?:ly)?|previous(?:ly)?|history|used to|earlier version|formerly)\b/u.test(s)||
       before.test(s)&&/\b(?:was|were|did|remember|recall)\b/u.test(s));
-  });
+  }).flatMap(historySubjects);
 }
 // Use the same segmented words and stop words as seven-day recall. Score each
 // historical question separately so generic fields and a shared name cannot
@@ -61,7 +80,7 @@ function requestedHistory(text:string,rows:Bucket[],meta:Map<string,Details>){
   for(const clause of historicalClauses(text).slice(-8)){
     const topics=topicKeys(clause).filter(word=>![
       '咱们','大家','原来','原先','原本','当初','最早','原定','过去','曾经','旧版','改过','定在','约在','安排','计划',
-      '版本','历史','修改','记录','变化','回顾','回忆','追溯','地点','地址','地方','时间','日期','位置','名字','名称','哪天','什么时候',
+      '版本','历史','修改','记录','变化','回顾','回忆','追溯','查看','查阅','查询','显示','展示','分别','地点','地址','地方','时间','日期','位置','名字','名称','哪天','什么时候',
       'address','date','time','plan','venue','location','place','name','version','original','originally','previous','previously',
       'former','formerly','earlier','history','schedule','scheduled','recall','show','compare','changed','moved','rescheduled'
     ].includes(word));

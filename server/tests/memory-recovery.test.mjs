@@ -27,7 +27,15 @@ test('Old business backup gains memory tables on replay, then a single role can 
   try{
     await importCandidate(repo,data,()=>{});
     await backupLibrary(repo,base);
+    // The user may edit the conversation before enabling a memory service.
+    const save=command=>repo.conversations.saveMessages('a',randomUUID(),command);
+    const source={id:'edited-source',revision:1},turnId=randomUUID();
+    save({action:'append',messages:[{id:source.id,profile:{author:'user',text:'Do not record this.',turnId}}]});
+    save({action:'append',source,messages:[{id:'original-reply',
+      profile:{author:'char',text:'A synthetic echo',turnId,attemptId:randomUUID()}}]});
+    save({action:'edit',target:source,patch:{text:'Updated synthetic text'}});
     const db=repo.enableMemory();
+    assert.deepEqual({...db.prepare('SELECT * FROM memory_detached_replies').get()},{role_id:'a',message:'original-reply'});
     db.exec(memorySchema);
     db.exec(maintainEvidence);
     repo.transaction(()=>{
@@ -78,6 +86,8 @@ test('Old business backup gains memory tables on replay, then a single role can 
       {first_revision:1,last_revision:2});
     assert.equal(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_live_receipts'").get(),undefined);
     assert.equal(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_metadata_revision'").get(),undefined);
+    assert.equal(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_parent_edit'").get(),undefined);
+    assert.deepEqual({...restored.prepare('SELECT * FROM memory_detached_replies').get()},{role_id:'a',message:'original-reply'});
     clearInteractions(restored,'a',new Set());
     for(const table of memoryTables){
       if(!restored.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))continue;

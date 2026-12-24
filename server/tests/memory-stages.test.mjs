@@ -641,3 +641,187 @@ test('An omitted waiting event survives a separate follow-up: '+follow,async t=>
   assert.deepEqual(view.stage.active.events.map(e=>e.state),['waiting']);
   assert.match((await f.recall('面试如何？')).text,/等待面试结果/);
 });
+
+// A role asking a question between two user messages does not confirm a result.
+for(const [topic,start,follow,pending] of [
+  ['面试','面试已经结束了。','面试的结果还没有出来。',true],
+  ['面试','面试已经结束了。','我的面试结果还没公布。',true],
+  ['面试','面试结束了。','我还在等通知。',true],
+  ['面试','面试已经结束了。','面试的结果尚未公布。',true],
+  ['面试','面试结束了。','我还没有收到面试的结果。',true],
+  ['面试','面试结束了。','我还在等公司的通知。',true],
+  ['面试','面试结束了。','体检的结果还没有出来。',false],
+  ['面试','面试结束了。','妹妹的面试还在等通知。',false],
+  ['面试','面试通过了。','我还在等通知。',false],
+  ['interview','I finished the interview.','I am still waiting to hear back.',true],
+  ['interview','My interview finished.','My interview results are not out yet.',true],
+  ['interview','My interview finished.','My sister is still waiting for a decision.',false]
+])for(const mode of ['waiting','resolved','omitted'])test('Decision evidence across an assistant turn: '+mode+' '+start+follow,async t=>{
+  let count=0;
+  const f=record(t,p=>{
+    const first=++count===1;
+    if(!first&&mode==='omitted')return {events:[],sections:[]};
+    const state=first?'waiting':mode;
+    return {sections:[],events:[{topic,state,text:state==='waiting'?'Still pending':'Known outcome',
+      sources:p.messages.filter(m=>m.author==='user'&&m.text.toLowerCase().includes(topic)).map(m=>m.id)}]};
+  });
+  f.add(topic+' is important to me.');
+  await f.action({action:'summarize'});
+  const turn=f.add(start,{hours:0});
+  f.add('感觉如何？',{hours:0,author:'char',turn});
+  f.add('How was it?',{hours:0,author:'assistant',turn});
+  f.add(follow,{hours:0});
+  // A later mention makes a claim about the earlier statement insufficient
+  // as explicit evidence, even when the follow-up is about another person.
+  if(mode==='resolved'&&(pending||follow.includes(topic))){
+    await assert.rejects(f.action({action:'summarize'}),/Unverified outcome/);
+    return;
+  }
+  const active=(await f.action({action:'summarize'})).stage.active;
+  assert.deepEqual(active.events.map(e=>e.state),pending?['waiting']:mode==='resolved'?['resolved']:[]);
+});
+
+for(const timing of ['forty','forty-and-reply','size','during','review-later','later'])
+for(const mode of ['waiting','omitted','resolved'])
+test('Decision verification at the stage boundary: '+timing+' '+mode,async t=>{
+  let count=0;
+  const follow='我还在等通知。';
+  const f=record(t,p=>{
+    if(++count===1)return interview(p);
+    if(count===2&&timing==='during')f.add(follow,{hours:0});
+    const source=p.messages.find(m=>m.text==='面试已经结束了。');
+    if(!source||mode==='omitted')return {sections:[],events:[]};
+    return {sections:[],events:[{topic:'面试',state:mode,text:mode==='waiting'?'等待面试结果':'面试已确定结束',sources:[source.id]}]};
+  });
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  if(timing==='review-later')f.configure({review:true});
+  if(timing.startsWith('forty'))for(let i=0;i<39;i++)f.add('Other message '+i,{hours:0});
+  if(timing==='size'){
+    f.add('x'.repeat(13600),{hours:0});
+    f.add('y'.repeat(1110),{hours:0});
+  }
+  const user=f.add('面试已经结束了。',{hours:0});
+  if(timing==='forty-and-reply')f.add('你感觉如何？',{hours:0,turn:user,author:'char'});
+  if(!['during','later','review-later'].includes(timing))f.add(follow,{hours:0});
+  const late=timing.endsWith('later');
+  if(mode==='resolved'&&!late){
+    await assert.rejects(f.action({action:'summarize'}),/Unverified outcome/);
+    assert.deepEqual(f.stages.view('A').active.events.map(e=>e.state),['waiting']);
+  }else{
+    const review=(await f.action({action:'summarize'})).stage.pending;
+    if(late)f.add(follow,{hours:0});
+    if(timing==='review-later'){
+      assert.ok(review);
+      await f.action({action:'stageReview',stage:review.id,approve:true});
+      f.configure({review:false});
+    }
+    assert.deepEqual(f.stages.view('A').active.events.map(e=>e.state),['waiting']);
+    await f.action({action:'summarize'});
+    assert.deepEqual(f.stages.view('A').active.events.map(e=>e.state),['waiting']);
+    assert.match((await f.recall('面试现在怎么样？')).text,/等待面试结果/);
+    assert.doesNotMatch(JSON.stringify(f.packets.at(-1).previous),/面试已确定结束/);
+  }
+  assert.equal(f.packets[1].messages.some(m=>m.text===follow),false);
+  assert.equal(f.packets[1].messages.some(m=>m.id===user),true);
+  if(timing.startsWith('forty'))assert.equal(f.packets[1].messages.length,40);
+  assert.ok(f.packets.every(p=>p.messages.length<=40&&Buffer.byteLength(JSON.stringify(p))<=20000));
+});
+
+for(const [topic,message,own] of [
+  ['面试','我的面试还没出结果。至于妹妹，面试通过了。',false],
+  ['面试','我的面试还在等，至于小林，面试已经结束了。',false],
+  ['面试','说到姐姐，面试取消了。',false],
+  ['面试','关于小夏，面试通过了。',false],
+  ['面试','假设一下，面试通过了，那我就去庆祝。',false],
+  ['面试','假设明天，面试取消了，我会告诉你。',false],
+  ['面试','假定一切顺利，面试通过了。',false],
+  ['面试','假使一切顺利，面试通过了呢？',false],
+  ['面试','试想一下，面试通过了，那该多好。',false],
+  ['面试','假设一下，面试改到下周了。',false],
+  ['面试','妹妹的面试还没出结果。至于我，面试通过了。',true],
+  ['面试','至于妹妹，她还要等，我的面试通过了。',true],
+  ['面试','昨天只是假设。今天我的面试通过了！',true],
+  ['interview','My interview is still pending. As for my sister, the interview was cancelled.',false],
+  ['interview','Hypothetically, I passed the interview and got the job.',false],
+  ['interview','Supposing all goes well, I passed the interview.',false],
+  ['interview','As for me, I passed the interview.',true]
+])for(const mode of message.includes('改到')?['omitted']:['closed','omitted'])test('The scoped speaker and condition govern the event: '+mode+' '+message,async t=>{
+  let count=0;
+  const f=record(t,p=>{
+    if(++count===1)return {sections:[],events:[{topic,state:'waiting',text:'The original pending event',sources:[p.messages[0].id]}]};
+    const state=/取消|cancelled/.test(message)?'cancelled':'resolved';
+    return {sections:[],events:mode==='omitted'?[]:[{topic,state,text:'Final outcome',sources:[p.messages[0].id]}]};
+  });
+  f.add(topic+' is important to me.');await f.action({action:'summarize'});
+  f.add(message,{hours:0});
+  if(!own&&mode==='closed')await assert.rejects(f.action({action:'summarize'}),/Unverified outcome/);
+  else{
+    const active=(await f.action({action:'summarize'})).stage.active;
+    assert.deepEqual(active.events.map(e=>e.state),!own?['waiting']:mode==='omitted'?[]:['resolved']);
+  }
+});
+
+for(const mode of ['across-page','after-reply','during-reply','after-review','during-chat','private','another-role','unrelated','withdrawn'])
+test('Late outcome qualification uses the next eligible user, never the assistant: '+mode,async t=>{
+  let n=0,late;
+  const f=record(t,p=>{
+    if(++n===1)return interview(p);
+    if(n===2)return {sections:[{column:'Progress',text:'面试已确定结束',sources:[p.messages[0].id]}],
+      events:[{topic:'面试',state:'resolved',text:'面试已确定结束',sources:[p.messages[0].id]}]};
+    if(n===3&&mode==='during-reply'){
+      late=f.add('我还在等通知。',{hours:0});
+      f.stages.view('A');
+    }
+    return {sections:[],events:[]};
+  });
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  if(mode==='after-review')f.configure({review:true});
+  const turn=f.add('面试已经结束了。',{hours:0});
+  const atEnd=await f.action({action:'summarize'});
+  if(mode==='after-review'){
+    await f.action({action:'stageReview',stage:atEnd.stage.pending.id,approve:true});
+    f.configure({review:false});
+  }
+  assert.equal(f.stages.view('A').active.events[0].state,'resolved');
+  if(mode==='across-page'){
+    for(let i=0;i<208;i++)f.add('Other synthetic reply '+i,{hours:0,author:'char',turn});
+  }
+  if(mode.endsWith('-reply')){
+    f.add('How are you?',{turn,hours:0,author:'char'});
+    if(mode==='during-reply')await assert.rejects(f.action({action:'summarize'}),e=>e.code==='memory_stale');
+    else await f.action({action:'summarize'});
+  }
+  const request=mode==='during-chat'?await f.recall('面试已经结束了。',{current:turn,tools:true}):undefined;
+  if(request)assert.match(request.text,/面试已确定结束/);
+  if(mode==='unrelated')f.add('先下楼买包咖啡。',{hours:0});
+  if(!late)late=f.add(mode==='private'?'我还在等通知。这件事别记。':'我还在等通知。',{
+    hours:0,role:mode==='another-role'?'B':'A',extra:mode==='withdrawn'?{revoked:true}:{}});
+  if(request)assert.throws(request.verify,e=>e.code==='memory_stale');
+  const waiting=!['private','another-role','unrelated','withdrawn'].includes(mode);
+  const active=f.stages.view('A').active;
+  assert.deepEqual(active.events.map(e=>e.state),waiting?['waiting']:['resolved']);
+  if(waiting)assert.doesNotMatch(JSON.stringify(active),/面试已确定结束/);
+  assert.equal(f.packets.flatMap(p=>p.messages).some(m=>m.id===late),false);
+  assert.equal(n,mode.endsWith('-reply')?3:2);
+});
+
+test('A rejected or unseen event draft is never used as the waiting state after review',async t=>{
+  let n=0;
+  const f=record(t,p=>++n===1?interview(p):{sections:[],events:[{
+    topic:'面试',state:'waiting',text:'Unseen replacement',sources:[p.messages[0].id]
+  }]});
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  f.configure({review:true});
+  f.add('面试已经结束了。',{hours:0});
+  const pending=(await f.action({action:'summarize'})).stage.pending;
+  assert.deepEqual(pending.events,[]);
+  await f.action({action:'stageReview',stage:pending.id,approve:true});
+  f.add('结果还没有出来。',{hours:0});
+  const active=f.stages.view('A').active;
+  assert.deepEqual(active.events.map(e=>e.state),['waiting']);
+  assert.doesNotMatch(JSON.stringify(active),/Unseen replacement/);
+  assert.match(JSON.stringify(active),/等待面试结果/);
+});

@@ -6,10 +6,15 @@ export type Original=Cursor&{revision:number;author:string;text:string;createdAt
 type Reference={id:string;revision:number};
 export function cursorOf({ordinal,bubble,id}:Cursor):Cursor{return {ordinal,bubble,id}}
 
+// A retained reply belongs to the version of the user text it answered.
+export const detachedReply=(alias:'m'|'messages')=>`EXISTS (
+  SELECT 1 FROM memory_detached_replies d WHERE d.role_id=${alias}.role_id AND d.message=${alias}.id)`;
+
 // Automatic extraction may split a turn across batches. Check its user lines
 // in the source table, even if they were processed in an earlier batch.
 export const protectedAutomaticSource=`(
   (m.author='user' AND private_memory_source(json_extract(m.payload,'$.text')))
+  OR ${detachedReply('m')}
   OR (m.author IN ('char','assistant') AND m.turn_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM messages parent WHERE parent.role_id=m.role_id AND parent.turn_id=m.turn_id
       AND parent.author='user' AND (parent.deleted=1 OR parent.replaced_by_attempt IS NOT NULL
@@ -35,7 +40,7 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
       ORDER BY ordinal ${order},bubble ${order},id ${order} LIMIT ?
     ) SELECT m.id,m.ordinal,m.bubble,m.revision,m.author,m.turn_id AS turn,m.created_at AS createdAt,
       m.id IN (SELECT id FROM scope) AS selected,
-      json_extract(m.payload,'$.text') AS text,
+      json_extract(m.payload,'$.text') AS text, ${detachedReply('m')} AS detached,
       CASE WHEN m.source_ordinal IS NOT NULL THEN 'imported'
         WHEN ${w.promotedSourceSql('m')} THEN 'promoted'
         WHEN m.deleted OR m.replaced_by_attempt IS NOT NULL OR COALESCE(json_extract(m.payload,'$.revoked'),0) THEN 'withdrawn'
@@ -57,9 +62,11 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
             EXISTS (SELECT 1 FROM memory_versions h WHERE h.role_id=r.role_id AND h.bucket=r.bucket AND h.bucket!=?))) THEN 'restricted'
       END AS reason
     FROM messages m WHERE m.role_id=? AND (m.id IN (SELECT id FROM scope) OR m.turn_id IN (SELECT turn_id FROM scope WHERE turn_id IS NOT NULL))
-    ORDER BY m.ordinal,m.bubble,m.id`).all(...args,filter.limit??-1,role,filter.exceptJob??'',filter.profileId??'',role) as (Original&{selected:number})[];
+    ORDER BY m.ordinal,m.bubble,m.id`).all(...args,filter.limit??-1,role,filter.exceptJob??'',filter.profileId??'',role) as (Original&{selected:number;detached:number})[];
   const blocked=new Set<string>();
   for(const row of rows){
+    // A detached reply cannot authorize or disqualify the edited user text.
+    if(row.detached){row.reason='restricted';continue;}
     if(!row.reason&&memoryPrivacyBoundary(row.text))row.reason='private';
     if(!row.reason&&Buffer.byteLength(row.text)>14000)row.reason='oversize';
     if(row.reason&&row.turn&&(row.author==='user'||['private','restricted','withdrawn'].includes(row.reason)))blocked.add(row.turn);

@@ -657,3 +657,58 @@ for(const [message,allowed] of [
   assert.equal(f.writer.pending('A',true)[0].total,allowed?2:0);
   assert.equal(f.writer.source('A',user).text,message);
 });
+
+// The two questions share one request verb or question mark, not one date.
+for(const method of ['edit','corrects'])for(const [old,query] of [
+  ['interview','面试原来的地点和体检现在的地点分别在哪？'],
+  ['interview','体检现在的地点和面试原来的地点分别在哪？'],
+  ['interview','面试原先的地址与体检目前的地址是什么？'],
+  ['interview','请告诉我原定的面试地点以及最新的体检地点。'],
+  ['interview','面试原来的地点和体检地点分别在哪？'],
+  ['interview','现在的体检地址、原来的面试地址分别是什么？'],
+  ['interview','请查看入职面试的历史版本'],
+  ['interview','请查一下入职面试的历史版本'],
+  ['interview','可以帮我查看一下入职面试的修改记录吗？'],
+  ['interview','请查询入职面试的历史版本和体检当前的地点。'],
+  ['interview','What was the original interview address and the current checkup address?'],
+  ['interview','Show me the current checkup address and the previous interview address.'],
+  ['checkup','面试的现地址和体检原先的地址分别是什么？'],
+  ['checkup','面试最新的地址和体检之前的地址是哪两个？'],
+  ['checkup','What are the current interview address and the original checkup address?'],
+  ['checkup','面试之前要做哪些准备和体检原来的地点是哪？'],
+  ['checkup','面试准备和体检原来的地点分别是什么？'],
+  ['both','面试原先的地点和体检原来的地点分别在哪？'],
+  ['both','面试和体检原来的地址分别在哪？'],
+  ['both','请查看面试和体检的历史版本。'],
+  ['both','请帮我查看原来定的面试和体检地点。'],
+  ['both','What were the original interview and checkup addresses?'],
+  ['neither','我们会在面试前查看历史版本。'],
+  ['neither','我明天查看入职面试的历史版本。'],
+  ['neither','明天面试前准备查看历史版本吗？'],
+  ['neither','请查看面试之前的准备事项。'],
+  ['neither','请查询面试之前需要做什么？'],
+  ['neither','帮我查一下面试之前要带什么？'],
+  ['neither','请查看明天面试之前的交通情况。'],
+  ['neither','请查看面试原来这么难的原因。'],
+  ['neither','面试和体检现在分别在哪？'],
+  ['neither','I will compare the previous interview address and the current checkup address.'],
+  ['neither','请不要查看入职面试的历史版本。']
+])test('Only the topic requesting an older version gets one: '+method+' '+query,async t=>{
+  const f=memoryFixture(t);
+  for(const [topic,before,after] of [
+    ['入职面试 interview','CedarLane','MapleRoad'],['体检 checkup','BeechLane','OakRoad']
+  ]){
+    const item=location=>'我们公司 '+topic+' 地点 地址 our scheduled address '+location;
+    const row=f.remember(item(before));
+    if(method==='edit')await f.action({action:'edit',item:{id:row.id,title:topic,text:item(after),category:2,date:''}});
+    else await f.action(link(f.remember(item(after)).id,row.id));
+  }
+  f.configure({budget:5000,count:8});
+  const result=await f.recall(query);
+  const earlier=old==='both'?['interview','checkup']:[old];
+  assert.equal(result.text.includes('CedarLane'),earlier.includes('interview'),query);
+  assert.equal(result.text.includes('BeechLane'),earlier.includes('checkup'),query);
+  if(earlier.includes('interview'))assert.match(result.text,/MapleRoad/);
+  if(earlier.includes('checkup'))assert.match(result.text,/OakRoad/);
+  result.verify();
+});

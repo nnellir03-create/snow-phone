@@ -1,8 +1,30 @@
 export const memoryTables=['memory_runtime_registry','memory_settings','memory_jobs','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents',
   'memory_detached_receipts','memory_facts','memory_edges','memory_versions','memory_stages','memory_stage_revisions','memory_concerns','memory_visible_sources',
-  'memory_catalog','memory_materials','memory_rebuilds','memory_transfers'];
+  'memory_catalog','memory_materials','memory_rebuilds','memory_transfers','memory_detached_replies'];
+// Keep only the identity of an obsolete response. A user can edit a message
+// before the memory service is enabled, so install this on the conversation
+// writer too. Recovery replays the row changes, never the temporary triggers.
+const replyTable=`CREATE TABLE IF NOT EXISTS memory_detached_replies(
+  role_id TEXT NOT NULL, message TEXT NOT NULL, PRIMARY KEY(role_id,message)
+) STRICT;`;
+export const trackReplyEdits=`${replyTable}
+CREATE TEMP TRIGGER IF NOT EXISTS memory_parent_edit AFTER UPDATE OF payload ON main.messages
+WHEN OLD.author='user' AND OLD.turn_id IS NOT NULL
+  AND json_extract(OLD.payload,'$.text') IS NOT json_extract(NEW.payload,'$.text')
+BEGIN
+  INSERT OR IGNORE INTO memory_detached_replies(role_id,message)
+    SELECT role_id,id FROM messages WHERE role_id=OLD.role_id AND turn_id=OLD.turn_id
+      AND author IN ('char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL;
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS memory_fresh_reply AFTER UPDATE OF attempt_id ON main.messages
+WHEN OLD.author IN ('char','assistant') AND NEW.attempt_id IS NOT NULL AND OLD.attempt_id IS NOT NEW.attempt_id
+  AND json_extract(OLD.payload,'$.text') IS NOT json_extract(NEW.payload,'$.text')
+BEGIN
+  DELETE FROM memory_detached_replies WHERE role_id=NEW.role_id AND message=NEW.id;
+END;`;
 const role="role_id TEXT NOT NULL REFERENCES memory_runtime_registry(role_id)";
 export const memorySchema=`
+${replyTable}
 CREATE TABLE IF NOT EXISTS memory_runtime_registry(
   role_id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'char' CHECK(kind='char'),
   space TEXT NOT NULL UNIQUE, archived INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(kind,role_id) REFERENCES profiles(kind,id)

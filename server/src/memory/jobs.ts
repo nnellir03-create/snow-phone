@@ -7,7 +7,7 @@ import {callModel,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {Transport} from '../upstream.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {automaticMemoryBoundary,declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
@@ -333,7 +333,7 @@ export class MemoryWriter{
     const denied={status:'unavailable'} as const;
     try{
       const source=this.source(role,message);
-      if(!source||source.author!=='user'||!turn||declinesMemoryRecording(source.text))return denied;
+      if(!source||source.author!=='user'||!turn||automaticMemoryBoundary(source.text))return denied;
       const {domain}=item,title=item.title.normalize().trim().replace(/\s+/g,' '),content=item.content.trim();
       if(!title||title.length>20||!content||content.length>4000||!domains.includes(domain))return denied;
       const prior=previous&&structuredClone(previous);
