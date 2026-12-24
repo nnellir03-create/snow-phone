@@ -679,6 +679,47 @@ test('pending count includes messages beyond one extraction batch',async t=>{
   assert.equal((await invoke('Alpha',{action:'view'})).pending,41);
 });
 
+test('Fact editor links verified memories, reverses direction and splits a mistaken merge on a phone',async t=>{
+  const state=sample();
+  state.messages.push({...state.messages[0],id:randomUUID(),turnId:randomUUID(),text:'Synthetic trip to Cedar Farm',createdAt:4});
+  const {page,invoke,errors}=await setup(t,state);
+  const ids=await page.evaluate(()=>globalThis.fixture.state.messages.filter(m=>m.role==='Alpha').map(m=>m.id));
+  for(const message of ids)await invoke('Alpha',{action:'save',message});
+  const click=key=>page.click('[data-mem="'+key+'"]');
+  await click('library');
+  await page.locator('[data-mem^="detail:"]').first().click();
+  await page.locator('[data-mem^="facts:"]').first().click();
+  await page.fill('[data-fact=entity]','Cedar');
+  await page.fill('[data-fact=aliases]','Fir, Meadow');
+  await page.fill('[data-fact=eventOn]','2026-12-24');
+  await page.selectOption('[data-fact=state]','planned');
+  await shot(page,'15B-facts');
+  await click('saveFacts');
+  await page.locator('[data-mem^="facts:"]').first().click();
+  assert.equal(await page.inputValue('[data-fact=aliases]'),'Fir, Meadow');
+  await click('edgeEdit');
+  await page.selectOption('[data-fact=relation]','related');
+  await page.fill('[data-fact=description]','Same trip');
+  await shot(page,'15B-edge');
+  await click('saveEdge');
+  await page.locator('[data-mem^="edgeEdit:"]').first().click();
+  const [first]=(await invoke('Alpha',{action:'view'})).facts.edges;
+  await page.selectOption('[data-fact=relation]','duplicate');
+  await click('reverseEdge');
+  await page.locator('[data-mem=splitFact]').waitFor();
+  const changed=(await invoke('Alpha',{action:'view'})).facts;
+  assert.equal(changed.edges[0].target,first.source);
+  assert.equal(changed.edges[0].description,'Same trip');
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await click('splitFact');
+  await page.locator('[data-mem=splitFact]').waitFor({state:'detached'});
+  await click('timeline');
+  await page.locator('[data-mem=structure]').waitFor();
+  assert.match(await page.locator('.memory-ui').innerText(),/2026-12-24/);
+  assert.ok(await page.evaluate(()=>globalThis.document.documentElement.scrollWidth<=globalThis.innerWidth));
+  assert.deepEqual((await invoke('Alpha',{action:'view'})).facts.edges,[]);
+  assert.deepEqual(errors,[]);
+});
 test('hybrid ranking previews unsaved weights and saves preferences only for the bound role',async t=>{
   const {page,invoke,errors}=await setup(t,sample());
   const view=await invoke('Alpha',{action:'view'});

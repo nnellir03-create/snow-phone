@@ -1,0 +1,274 @@
+import {randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import {fail} from '../contracts.ts';
+import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {hasTopic} from './midterm-match.ts';
+import type {Bucket} from './ob.ts';
+import type {MemoryWriter} from './jobs.ts';
+
+const key=z.string().min(1).max(256);
+const label=z.string().trim().min(1).max(80);
+export const detailsSchema=z.strictObject({
+  entity:label.optional(),aliases:z.array(label).max(12).optional(),
+  eventOn:z.iso.date().optional(),state:z.enum(['planned','waiting','completed','cancelled','changed','unknown']).optional()
+}).refine(d=>!d.aliases?.length||!!d.entity);
+export const relationTypes=['related','samePerson','before','causes','partOf','updates','corrects','duplicate'] as const;
+export const proposedLink=z.strictObject({target:key,type:z.enum([...relationTypes,'conflict']),
+  description:z.string().max(300).optional()});
+const relation={type:z.enum(relationTypes),weight:z.number().min(0).max(1),description:z.string().max(300)};
+const describe=z.strictObject({action:z.literal('describe'),bucket:key,details:detailsSchema});
+const connect=z.strictObject({action:z.literal('connect'),source:key,target:key,...relation});
+const change=z.strictObject({action:z.literal('changeEdge'),edge:key,reverse:z.boolean(),...relation});
+const unlink=z.strictObject({action:z.literal('disconnect'),edge:key});
+const restore=z.strictObject({action:z.literal('split'),bucket:key});
+export const factActions=[describe,connect,change,unlink,restore] as const;
+type Edit=z.infer<typeof factActions[number]>;
+type Details=z.infer<typeof detailsSchema>;
+type Edge=z.infer<typeof connect> & {id:string;source_digest:string;target_digest:string;origin:string;created:number};
+type Relation=Omit<z.infer<typeof connect>,'action'>;
+export type Prior={reference:string;title:string;content:string;domain:string[]};
+export type Proposed={sources:string[];content:string;details?:Details;link?:z.infer<typeof proposedLink>;targetDigest?:string};
+type Evidence={id:string;author:string;text:string};
+const normal=(s:string)=>s.normalize('NFKC').toLowerCase().trim();
+const names=(v:Details)=>[...new Set([v.entity,...v.aliases??[]].filter((s):s is string=>!!s).map(normal))];
+const historical=(s:string)=>/(?:原来|原先|原定|最早|之前|以前|当初|改过|变化|一开始|回顾|过去|\b(?:before|original(?:ly)?|previous(?:ly)?|history|used to)\b)/iu.test(s);
+const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu.test(s);
+const suppresses=(type:string)=>type==='corrects'||type==='duplicate';
+export const factQuery=(text:string)=>!memoryPrivacyBoundary(text)&&(hasTopic(text)||/\d{4}-\d\d-\d\d/.test(text));
+const matches=(s:string)=>[...new Set(normal(s).match(/[\p{L}\p{N}]{2,}/gu)??[])].flatMap(t=>
+  /\p{Script=Han}/u.test(t)?Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)):[t]).filter(t=>!['这个','那个','你说','我的','什么','记得','原来','the','and','you','what','was'].includes(t));
+function relevance(text:string|string[],row:Bucket,meta:Details){
+  const hay=normal(row.title+' '+row.content+' '+names(meta).join(' '));
+  return (typeof text==='string'?matches(text):text).reduce((n,t)=>n+Number(hay.includes(t)),0);
+}
+
+// The OB receipt remains the authority. Corrections survive a hidden or withdrawn
+// successor. Only an explicit split may reinstate the earlier record.
+export function retired(w:MemoryWriter,role:string){
+  return new Set(w.db.prepare("SELECT target FROM memory_edges WHERE role_id=? AND type IN ('corrects','duplicate')")
+    .all(role).map(r=>String(r.target)));
+}
+export function evidenceGuard(w:MemoryWriter,role:string,includePast=false){
+  const excluded=includePast?new Set<string>():retired(w,role);
+  const receipt=w.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
+  const stale=w.db.prepare(`SELECT 1 FROM memory_write_records r
+    JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
+    JOIN messages m ON m.role_id=s.role_id AND m.id=s.message
+    WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))
+    AND (json_extract(m.payload,'$.revoked')=1 OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL) LIMIT 1`);
+  return (id:string)=>!excluded.has(id)&&!!receipt.get(role,id)&&!stale.get(role,id);
+}
+
+export function factRows(w:MemoryWriter,role:string,rows:Bucket[],includePast=false){
+  const allowed=evidenceGuard(w,role,includePast);
+  return rows.filter(row=>!row.hidden&&!row.archived&&w.clearance(role,row)==='native'&&allowed(row.id)&&
+    !row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
+}
+export function hasFacts(w:MemoryWriter,role:string){
+  return !!w.db.prepare(`SELECT 1 FROM memory_facts WHERE role_id=? UNION ALL SELECT 1 FROM memory_edges WHERE role_id=?
+    UNION ALL SELECT 1 FROM memory_versions WHERE role_id=? LIMIT 1`).get(role,role,role);
+}
+export function saveVersion(w:MemoryWriter,role:string,previous:Bucket,next:Bucket,origin:string){
+  if(w.digest(role,previous)===w.digest(role,next))return;
+  const {title,content,domain,created}=previous;
+  w.db.prepare('INSERT INTO memory_versions VALUES(?,?,?,?,?,?)').run(role,previous.id,randomUUID(),
+    JSON.stringify({title,content,domain,created}),origin,Date.now());
+  // Edges and details carry the old digest. They cannot silently change meaning.
+}
+export function detailsFor(w:MemoryWriter,role:string,rows:Bucket[]){
+  const found=new Map<string,Details>(),lookup=new Map(rows.map(r=>[r.id,r]));
+  for(const data of w.db.prepare('SELECT bucket,digest,details FROM memory_facts WHERE role_id=?').all(role)){
+    const row=lookup.get(String(data.bucket));
+    if(row&&w.digest(role,row)===data.digest)found.set(row.id,detailsSchema.parse(JSON.parse(String(data.details))));
+  }
+  return found;
+}
+function edgesFor(w:MemoryWriter,role:string,rows:Bucket[]){
+  const all=new Map(rows.map(r=>[r.id,r]));
+  const valid=(id:string,digest:string)=>all.has(id)&&w.digest(role,all.get(id)!)===digest;
+  return (w.db.prepare('SELECT * FROM memory_edges WHERE role_id=? ORDER BY created,id').all(role) as unknown as Edge[])
+    .filter(e=>valid(e.source,e.source_digest)&&valid(e.target,e.target_digest));
+}
+function putDetails(w:MemoryWriter,role:string,row:Bucket,details:Details,origin:string){
+  const suffix=origin==='user'?'DO UPDATE SET digest=excluded.digest,details=excluded.details,origin=excluded.origin,updated=excluded.updated':'DO NOTHING';
+  w.db.prepare('INSERT INTO memory_facts VALUES(?,?,?,?,?,?) ON CONFLICT(role_id,bucket) '+suffix)
+    .run(role,row.id,w.digest(role,row),JSON.stringify(detailsSchema.parse(details)),origin,Date.now());
+}
+function putLink(w:MemoryWriter,role:string,from:Bucket,to:Bucket,edge:Relation,origin:string,id:string=randomUUID()){
+  const old=retired(w,role);
+  if(from.id===to.id||old.has(from.id)||old.has(to.id))return fail(409,'memory_link_invalid');
+  if(w.db.prepare('SELECT 1 FROM memory_edges WHERE role_id=? AND source=? AND target=? AND type=?').get(role,from.id,to.id,edge.type))
+    return fail(409,'memory_link_exists');
+  w.db.prepare('INSERT INTO memory_edges VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(role,id,from.id,to.id,edge.type,edge.weight,edge.description,w.digest(role,from),w.digest(role,to),origin,Date.now());
+}
+export function editFacts(w:MemoryWriter,role:string,raw:Bucket[],op:Edit){
+  const p=w.permissions(role);
+  if(!p.read||!p.value.retrieve)return fail(403,'memory_search_disabled');
+  const rows=factRows(w,role,raw,true);
+  const get=(id:string)=>rows.find(r=>r.id===id)??fail(404,'memory_missing');
+  return w.repo.transaction(()=>{
+    if(op.action==='describe')return putDetails(w,role,get(op.bucket),op.details,'user');
+    if(op.action==='connect')return putLink(w,role,get(op.source),get(op.target),op,'user');
+    if(op.action==='split'){
+      get(op.bucket);
+      if(!w.db.prepare("DELETE FROM memory_edges WHERE role_id=? AND target=? AND type IN ('duplicate','corrects')").run(role,op.bucket).changes)
+        return fail(404,'memory_missing');
+      return;
+    }
+    const edge=edgesFor(w,role,rows).find(e=>e.id===op.edge);
+    if(!edge)return fail(404,'memory_missing');
+    w.db.prepare('DELETE FROM memory_edges WHERE role_id=? AND id=?').run(role,edge.id);
+    if(op.action==='changeEdge'){
+      const [source,target]=op.reverse?[edge.target,edge.source]:[edge.source,edge.target];
+      putLink(w,role,get(source),get(target),{...op,source,target},'user',edge.id);
+    }
+  });
+}
+type Version={bucket:string;previous:string;origin:string;changed:number};
+function versionsFor(w:MemoryWriter,role:string,rows:Bucket[]){
+  const valid=new Set(rows.map(r=>r.id));
+  return (w.db.prepare('SELECT bucket,previous,origin,changed FROM memory_versions WHERE role_id=? ORDER BY changed DESC,rowid DESC')
+    .all(role) as Version[]).filter(r=>valid.has(r.bucket)).map(r=>({...r,previous:JSON.parse(r.previous) as Pick<Bucket,'title'|'content'|'domain'|'created'>}));
+}
+
+export function factView(w:MemoryWriter,role:string,raw:Bucket[]){
+  const p=w.permissions(role);
+  if(!p.read||!p.value.retrieve)return;
+  const rows=factRows(w,role,raw,true),past=retired(w,role),meta=detailsFor(w,role,rows);
+  const sources=w.db.prepare(`SELECT MIN(m.created_at) AS sentAt,
+    COUNT(DISTINCT CASE WHEN m.author='user' THEN COALESCE(m.turn_id,m.id) END) AS direct,
+    COUNT(DISTINCT m.id) AS n FROM memory_write_records r
+    JOIN memory_source_map s ON s.job=r.job AND s.role_id=r.role_id
+    JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND s.revision=m.revision
+    WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))`);
+  const records=rows.map(row=>{
+    const {sentAt,direct,n}=sources.get(role,row.id)!;
+    // A display estimate, not a probability. Importance is intentionally absent.
+    const credibility=Number(direct)>1?0.95:Number(direct)?0.85:n?0.55:0.35;
+    return {bucket:row.id,details:meta.get(row.id)??{},sentAt,created:row.created,credibility,evidence:Number(n),direct:Number(direct)};
+  });
+  const edges=edgesFor(w,role,rows).map(({id,source,target,type,weight,description,created})=>({id,source,target,type,weight,description,created}));
+  return {records,edges,versions:versionsFor(w,role,rows),retired:rows.map(r=>r.id).filter(id=>past.has(id))};
+}
+
+// Rank only within a verified snapshot. A shared name is not an identity match.
+// Only one explicit hop is considered, and it cannot connect names by itself.
+export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
+  const all=factRows(w,role,raw,true),past=retired(w,role);
+  const rows=all.filter(r=>!past.has(r.id)),meta=detailsFor(w,role,rows);
+  const edges=edgesFor(w,role,all);
+  const linked=new Map<string,number>(),ambiguous=new Set<string>();
+  const match=normal(text),people=new Map<string,Bucket[]>(),queryDates=match.match(/\d{4}-\d\d-\d\d/g)??[];
+  const direct=new Set<string>(),terms=matches(text).slice(-128);
+  for(const row of rows){
+    const info=meta.get(row.id)??{};
+    for(const name of names(info))if(match.includes(name)){
+      const list=people.get(name)??[];
+      list.push(row);people.set(name,list);
+    }
+    if(info.eventOn&&queryDates.some(d=>d===info.eventOn))linked.set(row.id,3);
+    if(relevance(terms,row,{})>0)direct.add(row.id);
+  }
+  for(const [name,list] of people){
+    const other=match.replaceAll(name,'');
+    // A longer, explicitly recorded name outranks shared topic words. If both
+    // people have an interview, "interview" cannot decide which Lin was meant.
+    const qualified=list.filter(r=>names(meta.get(r.id)??{}).some(n=>n!==name&&people.get(n)?.length===1));
+    const specific=qualified.length?qualified:list.filter(r=>relevance(other,r,meta.get(r.id)??{})>0);
+    const single=list.length===1||list.every(r=>r===list[0]||edges.some(e=>e.type==='samePerson'&&
+      ((e.source===r.id&&e.target===list[0].id)||(e.target===r.id&&e.source===list[0].id))));
+    for(const row of list){
+      if(single||specific.includes(row)&&(specific.length===1||qualified.length>0))linked.set(row.id,3);
+      else ambiguous.add(row.id);
+    }
+  }
+  const dependencies=new Map<string,Bucket>();
+  const history=new Map<string,{id:string;content:string;domain:string[]}>();
+  const remember=(r:Bucket)=>dependencies.set(r.id,r);
+  for(const edge of edges){
+    const source=all.find(r=>r.id===edge.source)!,target=all.find(r=>r.id===edge.target)!;
+    if(past.has(source.id)||ambiguous.has(source.id)||ambiguous.has(target.id)||edge.weight===0)continue;
+    if(suppresses(edge.type)){
+      if(direct.has(source.id)||linked.has(source.id)||relevance(terms,target,{})>0){
+        linked.set(source.id,4);
+        remember(target);
+        if(edge.type==='corrects'&&historical(text))
+          history.set(source.id,{id:target.id,content:target.content,domain:['superseded']});
+      }
+    }else if(!past.has(target.id)){
+      for(const [a,b] of [[source,target],[target,source]])if(direct.has(a.id)||people.size&&linked.get(a.id)===3){
+        linked.set(b.id,Math.max(linked.get(b.id)??0,edge.weight));
+        remember(a);
+      }
+    }
+  }
+  if(historical(text))for(const v of versionsFor(w,role,rows)){
+    const current=rows.find(r=>r.id===v.bucket)!;
+    if(ambiguous.has(current.id)||history.has(current.id)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
+    if(!v.previous.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))){
+      linked.set(current.id,4);
+      history.set(current.id,{id:'earlier-'+current.id,content:v.previous.content,domain:['superseded']});
+    }
+  }
+  for(const id of ambiguous)linked.delete(id);
+  const verify=()=>{
+    if(factRows(w,role,[...dependencies.values()],true).length!==dependencies.size)
+      return fail(409,'memory_stale');
+  };
+  return {linked,ambiguous,meta,history,verify};
+}
+
+export function knownFacts(w:MemoryWriter,role:string,raw:Bucket[],messages:Evidence[],remaining:number){
+  const rows=factRows(w,role,raw),meta=detailsFor(w,role,rows);
+  const query=[...new Set(messages.flatMap(m=>matches(m.text).slice(-24)))].slice(-256);
+  const ranked=rows.filter(r=>!memoryPrivacyBoundary(r.content))
+    .map(row=>({row,score:relevance(query,row,meta.get(row.id)??{})})).filter(h=>h.score>0).sort((a,b)=>b.score-a.score);
+  const related:Prior[]=[],targets=new Map<string,Bucket>();
+  for(const {row} of ranked){
+    const reference='prior'+(related.length+1);
+    const entry={reference,title:row.title,content:row.content,domain:row.domain};
+    if(Buffer.byteLength(JSON.stringify({related:[...related,entry]}))>remaining)continue;
+    related.push(entry);targets.set(reference,row);
+    if(related.length===6)break;
+  }
+  return {related,targets};
+}
+
+export function bindProposal(w:MemoryWriter,role:string,item:Proposed,messages:Evidence[],targets:Map<string,Bucket>){
+  const sources=messages.filter(m=>item.sources.includes(m.id));
+  const evidence=sources.map(m=>normal(m.text)).join('\n');
+  // Extracted identities and dates must occur in the source. In particular the
+  // model cannot manufacture an absolute date from a relative time expression.
+  if(item.details){
+    if(names(item.details).some(n=>!evidence.includes(n)))throw Error('Unknown entity');
+    if(item.details.eventOn&&!evidence.includes(item.details.eventOn))throw Error('Unsupported date');
+  }
+  if(!item.link)return;
+  const target=targets.get(item.link.target);
+  if(!target)throw Error('Unknown memory reference');
+  if(normal(target.content)===normal(item.content)&&item.link.type==='duplicate'){
+    delete item.link;
+    return;
+  }
+  if(normal(target.content)===normal(item.content))throw Error('Invalid self link');
+  item.link.target=target.id;
+  item.targetDigest=w.digest(role,target);
+  if(item.link.type==='corrects'){
+    const meta=detailsFor(w,role,[...targets.values()]);
+    const name=meta.get(target.id)?.entity;
+    const ambiguous=name&&[...meta.entries()].some(([id,d])=>id!==target.id&&names(d).includes(normal(name)));
+    const explicit=sources.some(m=>m.author==='user'&&decisive(m.text)&&
+      !/[?？]|可能|也许|好像|听说|\b(?:maybe|might|perhaps)\b/iu.test(m.text));
+    if(!explicit||ambiguous)item.link.type='conflict';
+  }
+}
+export function persistProposal(w:MemoryWriter,role:string,bucket:Bucket,item:Proposed,origin:string,prior?:Bucket){
+  if(item.details)putDetails(w,role,bucket,item.details,origin);
+  const edge=item.link;
+  if(!edge)return;
+  if(!prior||prior.id!==edge.target||item.targetDigest!==w.digest(role,prior)||
+      factRows(w,role,[prior,bucket]).length!==2||prior.id===bucket.id)throw Error('Memory reference changed');
+  putLink(w,role,bucket,prior,{source:bucket.id,target:prior.id,type:edge.type==='conflict'?'corrects':edge.type,
+    weight:1,description:edge.description??''},origin);
+}

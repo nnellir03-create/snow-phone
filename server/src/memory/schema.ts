@@ -1,4 +1,5 @@
-export const memoryTables=['memory_runtime_registry','memory_settings','memory_jobs','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents'];
+export const memoryTables=['memory_runtime_registry','memory_settings','memory_jobs','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents',
+  'memory_facts','memory_edges','memory_versions'];
 const role="role_id TEXT NOT NULL REFERENCES memory_runtime_registry(role_id)";
 export const memorySchema=`
 CREATE TABLE IF NOT EXISTS memory_runtime_registry(
@@ -14,6 +15,21 @@ CREATE TABLE IF NOT EXISTS memory_intents(
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_settings(
   ${role} PRIMARY KEY, value TEXT NOT NULL CHECK(json_valid(value))
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_facts(
+  ${role}, bucket TEXT NOT NULL, digest TEXT NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)),
+  origin TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(role_id,bucket)
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_edges(
+  ${role}, id TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL, type TEXT NOT NULL,
+  weight REAL NOT NULL CHECK(weight BETWEEN 0 AND 1), description TEXT NOT NULL,
+  source_digest TEXT NOT NULL, target_digest TEXT NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL,
+  PRIMARY KEY(role_id,id), UNIQUE(role_id,source,target,type), CHECK(source<>target)
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_edge_target ON memory_edges(role_id,target,type);
+CREATE TABLE IF NOT EXISTS memory_versions(
+  ${role}, bucket TEXT NOT NULL, id TEXT NOT NULL, previous TEXT NOT NULL CHECK(json_valid(previous)),
+  origin TEXT NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(role_id,bucket,id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_jobs(
   ${role}, id TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL,

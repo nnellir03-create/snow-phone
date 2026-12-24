@@ -1948,7 +1948,7 @@ const memoryPreview=(()=>{
     return ref;
   }
   async function sync(s,operation={action:'view'},back=false){
-    if(s.busy)return false;
+    if(s.busy||sessions.get(roleId)!==s)return false;
     const id=roleId;
     const originalScreen=s.screen;
     s.busy=true;
@@ -1974,7 +1974,7 @@ const memoryPreview=(()=>{
       }
       const turn=log=>({tokens:log?.tokens??0,injected:log?.injected||[]});
       const logs=data.logs.map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
-      Object.assign(s,data,{logs,turn:turn(data.logs.find(l=>l.type==='recall')),
+      Object.assign(s,{facts:null},data,{logs,turn:turn(data.logs.find(l=>l.type==='recall')),
         result:failure,testResult:tr('已连接','Connected')});
       if(failure)return false;
       if(back&&page==='memory'&&s.screen===originalScreen)navigateBack();
@@ -1997,6 +1997,7 @@ const memoryPreview=(()=>{
     breath:['Breath 模拟','Breath'],letters:['Letters','Letters'],composeLetter:['写信','Write a letter'],letterDetail:['信件','Letter'],
     organizer:['记忆整理','Organize memories'],preferences:['记忆设置','Memory settings'],
     ranking:['混合检索','Hybrid recall'],
+    timeline:['人物与时间线','People and timeline'],facts:['依据与版本','Evidence and versions'],edgeEditor:['编辑关系','Edit connection'],
     service:['服务信息','Service information'],advanced:['高级设置','Advanced settings'],
     recalled:['本轮召回','This turn'],saved:['消息收藏','Saved messages'],
     detail:['记忆详情','Memory details'],editor:['编辑记忆','Edit memory']
@@ -2524,6 +2525,107 @@ const memoryPreview=(()=>{
     return '<label class="mem-row">'+text+'<select data-mem-field="'+key+'">'+choices.map(([id,caption])=>
       '<option value="'+id+'" '+(id===value?'selected':'')+'>'+caption+'</option>').join('')+'</select></label>';
   }
+  const relationNames=()=>({related:tr('相关','Related to'),samePerson:tr('同一人物','Same person'),before:tr('发生在此前','Happened before'),
+    causes:tr('导致','Causes'),partOf:tr('属于','Part of'),updates:tr('后续进展','Follow-up to'),corrects:tr('更正旧记录','Corrects'),
+    duplicate:tr('合并重复项','Merge duplicate')});
+  const phaseNames=()=>({'':tr('未指定','Unspecified'),planned:tr('已计划','Planned'),waiting:tr('等结果','Waiting'),
+    completed:tr('已完成','Completed'),cancelled:tr('已取消','Cancelled'),changed:tr('有变更','Changed'),unknown:tr('未知','Unknown')});
+  const fieldValue=key=>view.querySelector('[data-fact="'+key+'"]')?.value??'';
+  function memoryField(key,caption,value='',type='text',attrs=''){
+    const props=' data-fact="'+key+'" '+attrs;
+    return '<label class="line">'+caption+(type==='textarea'?'<textarea'+props+' data-keep-language>'+esc(value)+'</textarea>':
+      '<input type="'+type+'"'+props+' value="'+esc(String(value))+'">')+'</label>';
+  }
+  function memoryChoice(key,caption,value,options){
+    return '<label class="mem-row">'+caption+'<select data-fact="'+key+'">'+Object.entries(options).map(([id,text])=>
+      '<option value="'+esc(id)+'" '+(value===id?'selected':'')+'>'+esc(text)+'</option>').join('')+'</select></label>';
+  }
+  function factPage(s){
+    const p=s.screen,book=s.facts;
+    if(!book)return status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.'));
+    const record=id=>book.records.find(r=>r.bucket===id);
+    const memory=id=>s.items.find(r=>r.id===id);
+    const short=id=>{const m=memory(id);return m?m.title+' · '+m.text.slice(0,40):'—';};
+    const retired=id=>book.retired.includes(id);
+    const labels=phaseNames(),relations=relationNames();
+    if(p.key==='timeline'){
+      const events=book.records.filter(r=>r.details.eventOn||r.details.state||r.details.entity||retired(r.bucket))
+        .sort((a,b)=>(b.details.eventOn||'').localeCompare(a.details.eventOn||'')||(b.sentAt||0)-(a.sentAt||0));
+      const controls=btn('structure',s.settings.structure===false?tr('启用时间线召回','Enable timeline recall'):tr('暂停时间线召回','Pause timeline recall'),'soft');
+      const connections=book.edges.slice(0,p.limit).map(e=>group(row(relations[e.type],String(e.weight))+
+        link('facts:'+esc(e.source),'<span data-keep-language>'+esc(short(e.source))+'</span>')+
+        link('facts:'+esc(e.target),'<span data-keep-language>↳ '+esc(short(e.target))+'</span>')+
+        btn('edgeFrom:'+e.id,tr('修改关系','Edit link')))).join('');
+      return group(row(tr('角色关系与事件','Connections and events'),book.edges.length+' / '+events.length)+controls+
+        status(tr('从任一记忆详情标注人物、日期或添加连线。暂停后仍会排除旧版本。','Edit a memory to add a name, date or link. Older versions stay excluded while paused.')))+
+        events.slice(0,p.limit).map(({bucket,details:d})=>group(row(esc(d.eventOn||tr('未注明日期','Undated')),retired(bucket)?tr('历史版本','Superseded'):labels[d.state||''])+
+          link('facts:'+esc(bucket),'<span data-keep-language>'+esc(short(bucket))+'</span>'))).join('')+
+        connections+(Math.max(events.length,book.edges.length)>p.limit?btn('moreFacts',tr('更多','More')):'')+
+        group(link('library',tr('从记忆库选择','Choose from library')));
+    }
+    const id=p.id,info=record(id);
+    if(!info)return status(tr('这条记忆当前不可用。','This record is unavailable.'));
+    const d=info.details,out=book.edges.filter(e=>e.source===id||e.target===id);
+    const lines=out.map(edge=>{
+      const other=edge.source===id?edge.target:edge.source;
+      return group(row(edge.source===id?'→ '+relations[edge.type]:'← '+relations[edge.type],String(edge.weight))+
+        link('facts:'+esc(other),'<span data-keep-language>'+esc(short(other))+'</span>')+
+        (edge.description?'<p data-keep-language>'+esc(edge.description)+'</p>':'')+
+        btn('edgeEdit:'+edge.id,tr('修改关系','Edit link'))+btn('removeEdge:'+edge.id,tr('断开','Disconnect'),'soft mem-danger'));
+    }).join('');
+    if(p.key==='edgeEditor'){
+      const edge=out.find(e=>e.id===p.edge);
+      if(p.edge&&!edge)return status(tr('关系已失效','Link unavailable'));
+      const options=Object.fromEntries(book.records.filter(r=>r.bucket!==id&&!retired(r.bucket)).map(r=>[r.bucket,short(r.bucket)]));
+      if(!edge&&!Object.keys(options).length)return status(tr('暂时没有另一条可连接的记忆。','There is no other eligible memory yet.'));
+      return group('<strong data-keep-language>'+esc(short(edge?.source||id))+'</strong>'+
+        memoryChoice('relation',tr('关系','Relation'),edge?.type||'related',relations)+
+        (edge?'<p data-keep-language>→ '+esc(short(edge.target))+'</p>':memoryChoice('target',tr('指向','Target'),'',options))+
+        memoryField('weight',tr('关联强度','Weight'),edge?.weight??1,'number','min="0" max="1" step="0.01" required')+
+        memoryField('description',tr('关系依据','Reason'),edge?.description||'','textarea','maxlength="300"')+
+        status(tr('更正或合并后只召回箭头起点。可以在旧记录中拆分。','A correction or merge keeps the first record current. Split it later from the older record.'))+
+        btn('saveEdge',tr('保存关系','Save link'),'primary')+(edge?btn('reverseEdge',tr('反向并保存','Reverse and save')):''));
+    }
+    const versions=book.versions.filter(v=>v.bucket===id);
+    return group('<strong data-keep-language>'+esc(short(id))+'</strong>'+
+      row(tr('可信度估计','Evidence rating'),Math.round(info.credibility*100)+'/100 · '+info.evidence+tr(' 条依据',info.evidence===1?' source':' sources'))+
+      row(tr('原消息时间','Source sent'),info.sentAt?new Date(info.sentAt).toLocaleString():'—')+row(tr('记忆创建','Created'),Number.isNaN(Date.parse(info.created))?esc(info.created):new Date(info.created).toLocaleString())+
+      (retired(id)?btn('splitFact',tr('恢复为独立记忆','Restore as separate memory')):''))+
+      group(memoryField('entity',tr('人物或事件','Person or event'),d.entity||'','text','maxlength="80"')+
+        memoryField('aliases',tr('别名，用逗号分隔','Aliases, comma separated'),(d.aliases||[]).join(', '))+
+        memoryField('eventOn',tr('事件发生日期','Event date'),d.eventOn||'','date')+
+        memoryChoice('state',tr('进展','Progress'),d.state||'',labels)+
+        btn('saveFacts',tr('保存标注','Save details'),'primary'))+
+      group((retired(id)?'':link('edgeEdit',tr('添加有向关系','Add a directed link')))+link('timeline'))+lines+
+      versions.map(v=>group(row(tr('更正前','Before edit'),new Date(v.changed).toLocaleString())+
+        '<p data-keep-language>'+esc(v.previous.title)+' · '+esc(v.previous.content)+'</p>')).join('');
+  }
+  async function factAction(s,action,value){
+    const {id,edge}=s.screen;
+    if(action==='moreFacts'){s.screen.limit+=20;return refresh(s);}
+    if(action==='structure')return sync(s,{action:'settings',value:{...s.settings,structure:s.settings.structure===false}});
+    if(action==='edgeEdit')return open('edgeEditor',{id,edge:value});
+    if(action==='edgeFrom'){
+      const edge=s.facts?.edges.find(e=>e.id===value);
+      if(edge)return open('edgeEditor',{id:edge.source,edge:value});
+      return;
+    }
+    if(action==='saveFacts'){
+      const text=key=>fieldValue(key).trim()||undefined;
+      const aliases=fieldValue('aliases').split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+      if(aliases.length&&!text('entity')){view.querySelector('[data-fact=entity]').focus();return;}
+      return sync(s,{action:'describe',bucket:id,details:{entity:text('entity'),aliases,eventOn:text('eventOn'),state:text('state')}},true);
+    }
+    if(action==='splitFact'||action==='removeEdge'){
+      if(await phoneDialogs.confirm(tr('断开这条关系？更正或合并过的旧记录将可以再次召回。','Disconnect this link? A previously superseded record could be recalled again.')))
+        return sync(s,action==='splitFact'?{action:'split',bucket:id}:{action:'disconnect',edge:value});
+      return;
+    }
+    if(!view.querySelector('[data-fact=weight]').reportValidity())return;
+    const fields={type:fieldValue('relation'),description:fieldValue('description'),weight:Number(fieldValue('weight'))};
+    return sync(s,edge?{action:'changeEdge',edge,reverse:action==='reverseEdge',...fields}:
+      {action:'connect',source:id,target:fieldValue('target'),...fields},true);
+  }
   function rankingPage(s){
     const p=s.screen,d=p.draft??={...s.weights},index=s.index;
     const labels={lexical:tr('原检索','Existing ranking'),semantic:tr('本地语义','Local meaning'),tags:tr('标签','Tags'),links:tr('关联','Connections')};
@@ -2569,7 +2671,8 @@ const memoryPreview=(()=>{
         s.settings.organize&&(!s.settings.write||s.settings.review)?tr('原有审核设置已保留，可在高级设置中开启直接入库。','Review is still on. Enable direct saving in Advanced settings.'):
           tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')))+
       group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
-        option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+link('service')+link('advanced'))+saveButton;
+        option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+
+        (live&&s.facts?link('timeline'):'')+link('service')+link('advanced'))+saveButton;
   }
   function detailPage(s){
     const p=s.screen,item=s.items.find(i=>i.id===p.id);
@@ -2591,6 +2694,7 @@ const memoryPreview=(()=>{
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
     return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+'</strong><small>'+label(item.category)+' · '+(esc(item.date)||tr('日期未知','Unknown date'))+
       '</small><span data-keep-language>'+esc(item.text)+'</span>'+organizedByCharacter(item)+'</section>'+
+      (live&&s.facts?.records.some(r=>r.bucket===item.id)?group(link('facts:'+esc(item.id),title('facts'))):'')+
       (item.localOnly?group(status(tr('仅本地查阅，不参与自动召回','Local only. Excluded from automatic recall.'))+row(tr('锚点','Anchor'),item.anchor?'✓':'—')):
       group(toggle('pin',tr('置顶','Pinned'),item.pin)+toggle('anchor',tr('锚点','Anchor'),item.anchor)+
         (item.archived?'':toggle('forget',tr('主动遗忘','Forget'),item.hidden,tr('保留原文，停止自动召回。关闭后可再次召回。','Keep this memory out of automatic recall until restored.')))))+source+(item.localOnly?'':
@@ -2618,7 +2722,12 @@ const memoryPreview=(()=>{
     const disabled=s.busy?'disabled':'';
     const actions=s.logs.map((log,i)=>{
       if(log.type==='review')return group('<strong>'+tr('待审核记忆','Review memory')+'</strong>'+
-        log.review.map(item=>'<p data-keep-language>'+esc(item.content)+'</p>').join('')+
+        log.review.map(item=>{
+          const prior=item.link&&s.facts?.records.some(r=>r.bucket===item.link.target)&&s.items.find(r=>r.id===item.link.target);
+          const relation=item.link?.type==='conflict'?tr('冲突 · 确认后新记录将替代旧记录','Conflict · Approval replaces the earlier record'):relationNames()[item.link?.type];
+          return '<p data-keep-language>'+esc(item.content)+'</p>'+(item.link?status(esc(relation||'')+' · '+
+            (prior?'<span data-keep-language>'+esc(prior.text)+'</span>':tr('旧记录不可用','Prior record unavailable'))):'');
+        }).join('')+
         btn('approve:'+i,tr('确认写入','Approve'),'soft',disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
       if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+btn('retry:'+i,tr('重试','Retry'),'soft',disabled));
       return '';
@@ -2640,6 +2749,7 @@ const memoryPreview=(()=>{
     if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id)?.localOnly)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
     const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
+      timeline:factPage,facts:factPage,edgeEditor:factPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
     if(!s.ready){
@@ -2721,6 +2831,8 @@ const memoryPreview=(()=>{
   async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
+    if(live&&['structure','moreFacts','edgeEdit','edgeFrom','saveEdge','reverseEdge','removeEdge','splitFact','saveFacts'].includes(action))
+      return factAction(s,action,value);
     if(action==='letterDetail')return open('letterDetail',{letter:p.data.letters[Number(value)]});
     if(action==='reloadOB')return loadNative(s,p,{action:p.key==='network'?'network':'inbox'});
     if(p.key==='ranking'&&live){

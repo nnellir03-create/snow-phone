@@ -39,6 +39,14 @@
 2. 将 [multilingual-e5-small 的固定版本](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx)（MIT）中的 `model_qint8_avx512_vnni.onnx`、`tokenizer.json` 和 `tokenizer_config.json` 放入部署主机上的专用只读目录，设置 `SNOW_PHONE_MEMORY_MODEL_DIR` 为该目录绝对路径。[加载器](../server/memory-runtime/encoder.mjs)核对三份文件的 SHA-256。运行时不自动下载。原始权重和依赖不进入 Git。
 3. 在隔离测试安装上运行 `node --test server/tests/memory-hybrid-local.mjs`，检查中文与英文改写、无关误召回、索引与时延。常规 CI 使用[模拟向量与授权测试](../server/tests/memory-hybrid.test.mjs)。需要回退时可关闭当前角色的混合检索，或去掉主机模型目录配置并重启相应实例。原记忆库无须转换。
 
+## 人物、事件和更正
+
+从「记忆详情 → 依据与版本」标注人物、别名、事件日期和进展。单独列出最早的有效原消息时间、记忆创建时间和事件日期。可信度估计根据有效证据分级，多轮用户原话 95、单轮用户原话 85、其他有效对话 55、没有可核实消息 35。分值方便核对来源，不代表真实概率，不改变重要度和权限。记忆设置里的「人物与时间线」收录已标注或被更正的条目。
+
+- [结构化关联](../server/src/memory/facts.ts)沿用 OB 条目和概念网络。SQLite 只维护角色内的人工或有证据的标注、定向连线与编辑前版本。与 [Operit 的查询字段](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/examples/types/results.d.ts#L1915-L1989)对应，关系区分来源、目标、类型、关联强度和描述。角色和原文指纹由服务端核对。
+- 经「自动读取」「扩展检索」授权，[提取任务](../server/src/memory/jobs.ts)可在原有请求中附上少量相关的合法原生记录，对照[上游记忆库](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/api/chat/library/MemoryLibrary.kt#L401-L537)的旧记录比较流程。最多六条，与新增消息合计不超过 20,000 UTF-8 字节。原文可能随提取请求发送给所配置的文字服务。相关记录不能充当新证据，未知引用、未在证据中出现的人名或绝对日期不能直接写入。保留英文字段和[版本化指令](../server/src/prompts.ts)。
+- 同名不合并。跨条目的重复合并、同一人物关系和未确定的更正强制送审。选择「确认写入」解决冲突时，以新记录为准。用户可以变更关系、反向、断开或拆分。更正和合并关系从现行条目指向旧条目，源记录失效时也不会自动恢复旧条目。直接编辑与角色工具更正保留原版本。旧版仅在明确询问过去且仍有合法依据时，作为单独的过去记录使用，共享条数与上下文预算。
+- 「暂停时间线召回」停止结构化扩展和新标注提取。读取、归档、隐藏、撤回和已更正条目过滤继续生效。自动整理的独立审核、全局设置和单角色绑定保持原样。清空交互与恢复记录包含 [SQLite 附加表](../server/src/memory/schema.ts)。要退回旧程序，应使用升级前匹配的业务库和 OB 备份，不能用旧程序直接读取含有新更正的库。
 ## 账号版旧记忆的逐条授权
 
 账号服务从[主机授权清单](../server/src/memory/account-recall.ts)读取旧记忆的召回范围。账号导出包、上传接口和 OB 文件本身都不能授予召回权限。清单只记录范围、记忆 ID 和摘要，不含正文。
