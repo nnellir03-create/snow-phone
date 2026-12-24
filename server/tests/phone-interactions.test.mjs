@@ -141,13 +141,15 @@ test('Outside a delete confirmation cancels only the confirmation and never dele
   assert.deepEqual(await p.locator('[data-bubble]').allTextContents(),before);
 });
 
-test('Real touch swipe and browser Back unwind a photo, a conversation and a draft one layer at a time',async t=>{
+test('Right swipes leave the page intact and browser Back unwinds a photo, a conversation and a draft one layer at a time',async t=>{
   const p=await open(t);
   const client=await p.context().newCDPSession(p);
   const swipe=async(x,y)=>{
-    const send=(type,points)=>client.send('Input.dispatchTouchEvent',{type,touchPoints:points});
+    // Slow the finger before release so Chromium's native fling cannot consume the next tap.
+    let timestamp=Date.now()/1000-1;
+    const send=(type,points)=>client.send('Input.dispatchTouchEvent',{type,touchPoints:points,timestamp:timestamp+=.08});
     await send('touchStart',[{x,y}]);
-    for(const d of [12,32,56,92,134,161])await send('touchMove',[{x:x+d,y}]);
+    for(const d of [12,32,56,92,134,161,162,163])await send('touchMove',[{x:x+d,y}]);
     await send('touchEnd',[]);
   };
   await p.locator('#dock [data-go=messages]').tap();
@@ -158,11 +160,17 @@ test('Real touch swipe and browser Back unwind a photo, a conversation and a dra
   const preview=p.locator('.chat-photo-preview[open]');
   await preview.waitFor();
   await swipe(60,300);
+  assert.equal(await preview.count(),1);
+  await p.goBack();
   await preview.waitFor({state:'detached'});
+  assert.equal(await p.locator('#thread').count(),1);
+  await swipe(70,320);
   assert.equal(await p.locator('#thread').count(),1);
   await p.goBack();
   await p.locator('#dock [data-go=messages].selected').waitFor();
   await swipe(70,320);
+  assert.equal(await p.locator('#dock [data-go=messages].selected').count(),1);
+  await p.goBack();
   await p.locator('.desktop-view').waitFor();
   await p.goBack();
   assert.equal(await p.locator('.desktop-view').count(),1);
@@ -173,6 +181,9 @@ test('Real touch swipe and browser Back unwind a photo, a conversation and a dra
   const box=await editor.boundingBox();
   await swipe(box.x+15,box.y+12);
   const discard=p.locator('dialog[data-phone-question=confirm][open]');
+  assert.equal(await discard.count(),0);
+  assert.equal(await editor.locator('textarea').inputValue(),'draft for swipe');
+  await p.goBack();
   await discard.locator('[value=cancel]').tap();
   assert.equal(await editor.locator('textarea').inputValue(),'draft for swipe');
 });

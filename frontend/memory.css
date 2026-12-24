@@ -2,7 +2,7 @@
 .phone:has(.mem-map){padding:0}
 .phone>#view.screen:has(.mem-map){display:block;margin:0;overflow:hidden}
 #view:has(.mem-map)>.page-heading{
-  position:absolute;inset:0 0 auto;z-index:2;padding:12px 132px 12px 12px;gap:4px;
+  position:absolute;inset:0 0 auto;z-index:2;padding:12px;gap:4px;
   color:var(--ink);background:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
   border:0;pointer-events:none
 }
@@ -35,7 +35,7 @@
 .mem-graph [data-node]:is(.anchor,[aria-pressed=true],:focus-visible,:hover) text{fill:var(--ink);font-weight:650}
 .mem-graph [data-node][aria-pressed=true] .orbit,.mem-graph [data-node]:focus-visible .orbit{stroke:var(--accent);stroke-width:2;opacity:1}
 .mem-graph .dim{opacity:.23}
-.mem-map .mem-graph-controls{position:absolute;top:10px;right:10px;display:flex}
+.mem-map .mem-graph-controls{position:absolute;top:56px;right:10px;display:flex}
 .mem-map button,.mem-map .mem-locate{display:grid;place-items:center;padding:0;background:none;color:inherit;width:40px;height:42px;border-radius:0}
 .mem-map .mem-graph-controls svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .mem-map .mem-locate{position:relative}

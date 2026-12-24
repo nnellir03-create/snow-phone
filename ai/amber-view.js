@@ -6,10 +6,15 @@
   'use strict';
 
   const titles = {
-    hall: '游戏大厅', roles: '一起喝一杯', bar: '吧台', recap: '当晚回顾',
+    hall: '游戏', roles: '一起喝一杯', bar: '吧台', recap: '当晚回顾',
     history: '往期酒局', guide: '指南', close: '结束营业', menu: '酒单',
     detail: '点酒', edit: '自定义酒吧', games: '游戏桌',
     dice: '游戏桌', rps: '游戏桌', wheel: '游戏桌', flight: '游戏桌'
+  };
+  const englishTitles = {
+    hall:'Games', roles:'Have a Drink', recap:'Recap', history:'History', guide:'Guide',
+    close:'Closing time', menu:'Drinks', detail:'Order', edit:'Customize bar',
+    games:'Game table', dice:'Game table', rps:'Game table', wheel:'Game table', flight:'Game table'
   };
   const stages = ['清醒', '浅尝', '微醺', '醉了', '酣醉', '断片'];
   const stock = {bar: 'AMBER', subtitle: 'AFTERHOURS'};
@@ -150,7 +155,7 @@
 
     const arrow = (name,caption) => `<span class="a-banner"><span><strong>${name}</strong><small>${caption}</small></span><i>›</i></span>`;
     screens.hall = () => `<div class="a-hall"><div class="lib">
-      <button type="button" class="game-banner amber" data-amber="page" data-page="roles">${mast(cfg)}${arrow('一起喝一杯','和喜欢的人坐在吧台前')}</button>
+      <button type="button" class="game-banner amber" data-amber="page" data-page="roles">${mast(cfg)}${arrow(vm.english?'Have a Drink':'一起喝一杯',vm.english?'Sit at the bar with someone special':'和喜欢的人坐在吧台前')}</button>
       ${vm.star ? `<button type="button" class="game-banner starlight" data-amber="page" data-page="star">${arrow('摘星径','把今晚的星星连起来')}</button>` : ''}
     </div></div>`;
     const avatar = (person,i) => {
@@ -285,9 +290,13 @@
         history:['hall','大厅'], guide:['hall','大厅']
       };
       const next = Object.hasOwn(right,page) ? right[page] : ['bar','吧台'];
-      const heading = page === 'bar' ? '与'+role+'的吧台' : titles[page] || '一起喝一杯';
-      const header = `<header><button type="button" data-amber="back">‹ 返回</button><span class="a-page-name">${heading}</span>
-        ${next ? `<button type="button" data-amber="page" data-page="${next[0]}">${next[1]}</button>` : ''}</header>`;
+      const english = vm.english;
+      const heading = page === 'bar' ? (english ? 'At the bar with '+role : '与'+role+'的吧台')
+        : english ? englishTitles[page] || englishTitles.roles : titles[page] || titles.roles;
+      const action = english && next ? {guide:'Guide',private:'Chat',edit:'Edit',bar:'Bar',roles:'Choose',history:'All',hall:'Games'}[next[0]] : next?.[1];
+      const back = english ? 'Back' : '返回';
+      const header = `<header><button type="button" data-amber="back" aria-label="${back}">${page==='hall'?'<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>':'‹ '+back}</button><span class="a-page-name">${heading}</span>
+        ${next ? `<button type="button" data-amber="page" data-page="${next[0]}">${action}</button>` : ''}</header>`;
       const arched = ['bar','menu','roles','guide','recap'].includes(page);
       const needSession = ['bar','menu','detail','close','games','dice','rps','wheel','flight'].includes(page);
       let content = '';

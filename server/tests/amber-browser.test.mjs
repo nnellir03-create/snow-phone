@@ -168,6 +168,22 @@ test('Amber in the account phone isolates chat, settles once and shares only a r
       return save();
     },role),true);
     await go('游戏大厅');
+    const hall=page.locator('#amber-game header');
+    assert.match(await hall.locator('.a-page-name').innerText(),/^(游戏|Games)$/);
+    assert.equal(await hall.locator('button').count(),1);
+    assert.equal(await hall.locator('button').innerText(),'');
+    assert.match(await hall.locator('button').getAttribute('aria-label'),/^(返回|Back)$/);
+    const colors=await hall.evaluate(el=>{
+      const root=el.ownerDocument.documentElement;
+      const original=root.dataset.appearance;
+      const values=['light','dark'].map(theme=>{
+        root.dataset.appearance=theme;
+        return globalThis.getComputedStyle(el.querySelector('button')).color;
+      });
+      root.dataset.appearance=original;
+      return values;
+    });
+    assert.notEqual(colors[0],colors[1],'the back arrow follows the phone theme');
     for(const width of [320,736]){
       await page.setViewportSize({width,height:844});
       const ratio=await page.locator('.game-banner.amber').evaluate(el=>el.offsetWidth/el.offsetHeight);

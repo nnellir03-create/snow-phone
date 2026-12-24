@@ -381,6 +381,83 @@ test('A late playlist response after logout cannot restore old songs or playback
   assert.ok(await page.evaluate(()=>globalThis.playingAudio.paused));
 });
 
+test('Reopening Music from the desktop reuses the home feed and its scroll position while audio continues',async t=>{
+  const {page,tab,song,playing}=await openMusic(t,true);
+  await song(daily[0]).click();
+  await playing(daily[0]);
+  await page.locator('[data-music-collection="artists"]').waitFor();
+  const stage=page.locator('.snow-music .stage');
+  await page.addStyleTag({content:'.snow-music .stage{max-height:320px}'});
+  const y=await stage.evaluate(el=>{el.scrollTop=160;return el.scrollTop;});
+  assert.ok(y>0);
+  const requests=[];
+  page.on('request',r=>{const op=new URL(r.url()).pathname.slice(prefix.length);if(['daily','hot','featured','artists'].includes(op))requests.push(op);});
+  await page.goBack();
+  await page.locator('[data-desktop-app="听歌"]').click();
+  assert.equal(await tab('home').getAttribute('aria-current'),'page');
+  assert.equal(await song(daily[0]).count(),1);
+  assert.equal(await stage.evaluate(el=>el.scrollTop),y);
+  await playing(daily[0]);
+  assert.deepEqual(requests,[]);
+});
+
+test('Restoring the player preserves the paged collection and its Back path',async t=>{
+  const {page,song,playing}=await openMusic(t,true);
+  const first=Array.from({length:30},(_,i)=>({...hot[0],title:'Page one '+(i+1),originalId:String(i+1)}));
+  const offsets=await playlistPages(page,[first,search]);
+  await page.locator('[data-music-fetch="tracks?id=502"]').click();
+  await song(search[1]).click();
+  await playing(search[1]);
+  const stage=page.locator('.snow-music .stage');
+  const y=await stage.evaluate(el=>el.scrollTop);
+  assert.ok(y>0);
+  await page.locator('[data-music-expand]').click();
+  await page.locator('[data-action="minimizeMusic"]').click();
+  await page.locator('[data-action="restoreMusic"]').click();
+  await page.locator('#musicPlay').waitFor();
+  await page.locator('[data-music-back]').click();
+  assert.equal(await song(search[1]).count(),1);
+  assert.equal(await stage.evaluate(el=>el.scrollTop),y);
+  assert.deepEqual(offsets,[0,30]);
+  await page.goBack();
+  await page.locator('[data-music-collection="featured"]').waitFor();
+  await playing(search[1]);
+});
+
+test('Reopening Music restores the search draft and the last submitted results without a new search',async t=>{
+  const {page,tab,song}=await openMusic(t,true);
+  const queries=[];
+  page.on('request',r=>{const url=new URL(r.url());if(url.pathname===prefix+'search')queries.push(url.searchParams.get('q'));});
+  await tab('search').click();
+  const input=page.locator('[data-music-search] input');
+  await input.fill('Song');
+  await input.press('Enter');
+  await song(search[1]).waitFor();
+  await input.fill('New draft');
+  await page.evaluate(()=>globalThis.go('home'));
+  await page.locator('[data-desktop-app="听歌"]').click();
+  assert.equal(await tab('search').getAttribute('aria-current'),'page');
+  assert.equal(await input.inputValue(),'New draft');
+  assert.equal(await song(search[1]).count(),1);
+  assert.deepEqual(queries,['Song']);
+});
+
+test('Opening shared listening from chat returns to that chat even with a minimized playlist',async t=>{
+  const {page,song,playing}=await openMusic(t,true,{roles:[{id:'a',name:'Synthetic Listener',permissions:{}}],messages:[]});
+  await page.locator('[data-music-collection="featured"]').click();
+  await song(hot[0]).click();
+  await playing(hot[0]);
+  await page.locator('[data-music-expand]').click();
+  await page.locator('[data-action="minimizeMusic"]').click();
+  await page.evaluate(()=>globalThis.go('chat','a'));
+  await page.locator('[data-action="extras"]').click();
+  await page.locator('[data-extra="一起听歌"]').click();
+  await page.locator('#musicPlay').waitFor();
+  await page.goBack();
+  assert.equal(await page.locator('#thread').count(),1);
+  await playing(hot[0]);
+});
+
 test('Restoring the shared player keeps the next playlist page',async t=>{
   const {page,tab,song,playing}=await openMusic(t,true);
   const late=tracks('Later',101);
@@ -779,4 +856,17 @@ test('The home selector and bottom navigation follow a touch drag and commit on 
   await drag(tab('search'),tab('library'));
   await page.locator('[data-music-list="recent"]').waitFor();
   assert.equal(await tab('library').getAttribute('aria-current'),'page');
+});
+
+test('A retained built-in music view follows the current interface language',async t=>{
+  const {page,tab}=await openMusic(t,true);
+  await tab('library').click();
+  await page.locator('[data-music-list="recent"]').click();
+  const title=page.locator('.snow-music .heading h1');
+  const before=await title.innerText();
+  assert.match(before,/^(最近播放|Recently played)$/);
+  await page.evaluate(()=>globalThis.go('language'));
+  await page.locator('[data-setting=systemLanguage]').selectOption(before==='最近播放'?'en':'zh-CN');
+  await page.evaluate(()=>globalThis.go('听歌'));
+  assert.equal(await title.innerText(),before==='最近播放'?'Recently played':'最近播放');
 });

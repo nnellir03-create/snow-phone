@@ -86,6 +86,11 @@ export async function notificationChecks(main,role,{subscription,sends}){
     await page.goto(new URL('/#snow-push='+encodeURIComponent(JSON.stringify(target)),main.url()).href);
     await ready();
     assert.equal(new URL(page.url()).hash,'');
+    await find('[data-card-preview]').click();
+    assert.match(await find('.incoming-card').innerText(),/测试|Test/);
+    assert.equal(sends.length,0);
+    await find('.incoming-card').click();
+    assert.equal(await find('.incoming-card').count(),0);
     const worker=await page.evaluate(async()=>{
       const response=await globalThis.fetch('/snow-phone-push.js');
       return {allowed:response.headers.get('service-worker-allowed'),status:response.status,

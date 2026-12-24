@@ -1,4 +1,7 @@
 import test from 'node:test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import Fastify from 'fastify';
@@ -14,9 +17,12 @@ const active=()=>true;
 
 function fixture(t){
   t.mock.timers.enable({apis:['Date'],now});
+  return serve(t,':memory:');
+}
+function serve(t,file){
   const app=Fastify(),mail=new Map();
   t.after(()=>app.close());
-  const accounts=registerAccounts(app,{file:':memory:',origin,
+  const accounts=registerAccounts(app,{file,origin,
     deliver:async(email,purpose,code)=>{mail.set(purpose+email,code)}});
   const hub=accounts.registerSense(async()=>assert.fail('Unexpected provider request'));
   // In the gateway this handler is attached to the authenticated account's application.
@@ -53,7 +59,7 @@ function fixture(t){
     assert.match(token,/^[\w-]{43}$/);
     return token;
   };
-  return {hub,account,register,pair,post,manage,companion};
+  return {hub,account,register,pair,post,manage,companion,close:()=>app.close()};
 }
 
 test('sense pairing requires a current account session, an unused five-minute code and a native request',async t=>{
@@ -186,6 +192,62 @@ test('The dashboard reads only the signed-in owner’s existing observations wit
   assert.deepEqual(await summary(),{...empty,paired:true});
   await account('logout',{},cookie);
   await summary({cookie},{},403);
+});
+
+test('A paired companion can replay daily reports after the account service restarts',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const root=mkdtempSync(join(tmpdir(),'sp-sense-')),file=join(root,'accounts.sqlite');
+  try{
+    const first=serve(t,file);
+    const {cookie}=await first.register('restart');
+    const token=await first.pair(cookie);
+    const samples=[
+      {kind:'body',source:'xiaomi',at:now,data:{heartRate:71,spo2:98}},
+      {kind:'activity',source:'xiaomi',at:now-minute,data:{steps:0}},
+      {kind:'sleep',source:'xiaomi',at:now-10*minute,data:{sleepMinutes:405}}
+    ];
+    await first.companion('sync',{samples},token);
+    const initial=await first.manage(cookie,'summary');
+    assert.equal(initial.records.sleep[0].data.sleepMinutes,405);
+    assert.equal(initial.records.activity[0].data.steps,0);
+    await first.close();
+    const second=serve(t,file);
+    const empty=await second.manage(cookie,'summary');
+    assert.equal(empty.paired,true);
+    assert.deepEqual(empty.ready,[]);
+    await second.companion('sync',{samples},token);
+    assert.deepEqual(await second.manage(cookie,'summary'),initial);
+  }finally{
+    t.after(()=>rmSync(root,{recursive:true,force:true}));
+  }
+});
+
+test('A full sense journal keeps late Xiaomi steps and main sleep beside frequent body readings',()=>{
+  let clock=now;
+  const journal=new SenseJournal(()=>clock);
+  const steps={kind:'activity',source:'xiaomi',at:now-10*60*minute,data:{steps:3500}};
+  const sleep={kind:'sleep',source:'xiaomi',at:now-12*60*minute,data:{sleepMinutes:405}};
+  journal.add(steps);
+  journal.add(sleep);
+  for(let i=0;i<2048;i++)journal.add({kind:'body',source:'xiaomi',at:now-i*15000,data:{heartRate:71,spo2:98}});
+  journal.add({kind:'activity',source:'xiaomi',at:now,data:{calories:205}});
+  journal.add({kind:'sleep',source:'xiaomi',at:now,data:{napMinutes:20}});
+  journal.add({kind:'activity',source:'phone',at:now,data:{steps:123}});
+  const daily=()=>[journal.summary().records.activity.find(r=>r.data.steps!=null)?.data.steps,
+    journal.summary().records.sleep.find(r=>r.data.sleepMinutes!=null)?.data.sleepMinutes];
+  assert.deepEqual(daily(),[3500,405]);
+  journal.add({...steps,at:steps.at+minute,data:{steps:3600}});
+  journal.add({...sleep,at:sleep.at+minute,data:{sleepMinutes:415}});
+  journal.add(steps);
+  journal.add(sleep);
+  assert.deepEqual(daily(),[3600,415]);
+  const {records}=journal.summary();
+  assert.deepEqual(records.body[0].data,{heartRate:71,spo2:98});
+  assert.ok(Object.values(records).flat().length<=2048);
+  clock+=4*60*minute;
+  assert.deepEqual(daily(),[undefined,415]);
+  clock+=8*60*minute+minute;
+  assert.deepEqual(daily(),[undefined,undefined]);
 });
 
 test('Only current Beijing-day Xiaomi steps are visible, including zero and independent workout fields',async()=>{

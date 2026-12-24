@@ -117,11 +117,12 @@ body[data-snow-phone-motion=off] :is(#view.app-opening,.extras,.overflow-menu){a
 }
 body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 @media(prefers-reduced-motion:reduce){.desktop-cards .card{transition:none}}
-.desktop-cards .card>.row:first-child{align-items:start}
+.desktop-cards .card-heading{align-items:center;min-height:26px;cursor:grab;touch-action:none;user-select:none}
+.desktop-cards .card-heading:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .desktop-card-content{display:grid;align-content:center;min-width:0;text-align:start}
 .desktop-cards .card>.row>.link{min-width:0;color:#000;font-size:15px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
 .desktop-cards .card{min-height:var(--card-height,0px);padding-bottom:23px}
-.card-resize{position:absolute;bottom:0;right:0;width:42px;height:29px;background:none;color:var(--ink-secondary);touch-action:none;cursor:ns-resize}
+.card-resize{display:grid;place-items:center;position:absolute;bottom:0;right:0;width:42px;height:29px;background:none;color:var(--ink-secondary);touch-action:none;cursor:ns-resize}
 .garden-care-icons{position:absolute;inset:8px auto 8px 5px;display:grid;align-content:center;gap:4px}
 .garden-care-icons button,.garden-toolbar .garden-refresh{width:44px;height:44px;border-radius:50%;background:#fff;color:#243724}
 .garden-care-icons button.is-highlighted{background:#253b28;color:#fff}
@@ -145,11 +146,11 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .together-stat [data-couple-panel=date]{display:block;margin-left:auto}
 .takeout-shop-hero{background:#18181b;color:#fff}
 .takeout-shop-hero :is(h2,p,small){color:inherit}
-.desktop-cards .card .handle{flex:none}
 .desktop-cards .card p{margin:2px 0 0;font-size:.79rem;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
-.desktop-cards .card[data-card=recent] .hero{justify-content:flex-start;align-items:start;gap:8px}
-.desktop-cards .card[data-card=recent] .hero .avatar{width:24px;height:24px;border-radius:50%;flex:none}
-.desktop-cards .card[data-card=recent] .hero p{min-width:0}
+.desktop-cards .card[data-card=recent]{padding-block:8px 12px}
+.desktop-cards .card[data-card=recent] .hero{display:block;margin-top:4px;font-size:.84rem;line-height:1.55;overflow-wrap:anywhere;color:var(--ink-secondary)}
+.desktop-cards .card[data-card=recent] .recent-name{font-weight:400;color:var(--ink)}
+.desktop-cards .card[data-card=recent] .hero p{display:inline;font:inherit;margin:0}
 .desktop-cards .card.card-dragging{z-index:14;opacity:.91;box-shadow:0 4px 9px -2px rgb(24 24 27 / .14),0 14px 28px -8px rgb(24 24 27 / .23);pointer-events:none;transform:translate(var(--card-x,0),var(--card-y,0)) scale(1.025)}
 .desktop-cards .card.card-drop{box-shadow:0 2px 6px -2px rgb(24 24 27 / .14),0 10px 22px -9px rgb(24 24 27 / .20)}
 .our-days{display:grid;grid-template-columns:minmax(0,1fr) minmax(58px,.9fr) minmax(0,1fr);gap:4px;align-items:center;text-align:center;margin-top:3px}
@@ -160,7 +161,7 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .our-days-count strong{font-size:1.7rem;color:var(--ink);font-variant-numeric:tabular-nums}
 .our-days-empty{min-height:68px;place-items:center;color:var(--ink-secondary)}
 .our-days-count small{color:var(--ink-secondary)}
-.desktop-application-space{display:flex;flex:none;flex-direction:column;gap:10px;touch-action:pan-y}
+.desktop-application-space{container-type:inline-size;display:flex;flex:none;flex-direction:column;gap:10px;touch-action:pan-y}
 .desktop-application-space .apps{margin:0;gap:12px 8px;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(68px,auto)}
 .desktop-view:not(.desktop-app-page) .apps{grid-template-columns:repeat(3,minmax(0,1fr))}
 .desktop-application-space .habit-widget{width:100%;gap:5px;color:var(--ink)}
@@ -178,12 +179,18 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .desktop-icon-edit .ui-icon{width:17px;height:17px;padding:3px;border-radius:50%;background:var(--surface);box-shadow:0 1px 4px #0002}
 .apps.reordering .desktop-icon-edit{pointer-events:none}
 .desktop-application-space .app .desktop-app-icon{width:min(100%,48px);border-radius:15px}
-.desktop-application-space .app{font-size:13px;font-weight:600}
+.desktop-application-space .app:not(.habit-widget){
+  gap:8px;font-size:clamp(11px,3.2cqi,12px);font-weight:400;line-height:1.2;
+}
 .desktop-application-space .desktop-app-label{display:block;max-width:100%;text-align:center;overflow-wrap:anywhere}
 .desktop-application-space .app .desktop-app-icon[data-shape=circle]{border-radius:50%}
 .desktop-application-space .app .desktop-app-icon[data-shape=square]{border-radius:8px}
-.desktop-view.desktop-app-page .desktop-application-space{flex:1 0 auto;padding-top:12px}
-.desktop-app-page .desktop-application-space .apps{flex:1;gap:0;grid-template-rows:repeat(var(--desktop-rows),minmax(72px,1fr))}
+.desktop-view.desktop-app-page .desktop-application-space{flex:1 0 0;min-height:0;padding-top:12px}
+/* Keep the original tiles and the empty drop targets. Extra height stays below the grid. */
+.desktop-app-page .desktop-application-space .apps{
+  flex:1;min-height:0;gap:clamp(13px,4.2cqi,17px) 0;
+  grid-template-rows:repeat(var(--desktop-rows),minmax(min-content,68px));
+}
 .phone.moments-device{padding-inline:0;padding-top:0}
 .moments-device>.status,.moments-device>.dock{margin-inline:16px}
 .moments-device>#view{margin-block:0}
@@ -202,7 +209,6 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .desktop-board article p{margin:6px 0 0}
 @media(max-height:730px){
   .desktop-view .clock{padding-top:8px}
-  .desktop-application-space .app{font-size:12px}
 }
 @keyframes desktop-page-slide{from{opacity:.5;transform:translateX(var(--desktop-slide-offset))}to{opacity:1;transform:none}}
 .desktop-slide-next{--desktop-slide-offset:26%}
@@ -283,7 +289,6 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .phone .search-capsule input{min-width:0}
 .phone .grouped-row .row-chevron{flex:none}
 .check>.check-label{min-width:0;overflow-wrap:anywhere;line-height:1.3}
-.desktop-application-space .app{gap:4px;line-height:1.2}
 .phone>#view.screen:not(.chat-screen){grid-auto-rows:max-content}
 .phone>#view.screen.notes-screen{display:flex;flex-direction:column;overflow:hidden}
 .notes-screen>.page-heading,.notes-search,.notes-add{flex:none}

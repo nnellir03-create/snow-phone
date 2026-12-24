@@ -127,6 +127,37 @@ test('A cached return keeps the player and permits a new account save without a 
   assert.deepEqual(errors,[]);
 });
 
+test('Reopening Sense after a partial sync picks up new Xiaomi steps and main sleep immediately',async t=>{
+  const {page,errors}=await accountPage(t);
+  const now=Date.UTC(2026,0,5,12);
+  await page.clock.setFixedTime(now);
+  const sample=(data,age=0)=>({source:'xiaomi',measuredAt:new Date(now-age).toISOString(),data});
+  const records={body:[sample({heartRate:71,spo2:98})],
+    activity:[sample({calories:205})],sleep:[sample({napMinutes:20})]};
+  await page.route('**/api/v1/b2/sense',route=>route.fulfill({json:{paired:true,records}}));
+  await page.evaluate(()=>{
+    globalThis.testPage.go('sense');
+    globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
+  });
+  const dashboard=page.locator('[data-sense-dashboard]');
+  const steps=dashboard.locator('[data-sense-steps]'),sleep=dashboard.locator('.sense-night .sense-value');
+  await dashboard.locator('.sense-metrics').filter({hasText:'205'}).waitFor();
+  assert.match(await steps.innerText(),/等待同步|Waiting/);
+  assert.match(await steps.getAttribute('aria-label'),/等待同步|Waiting/);
+  assert.equal(await steps.locator('text').first().textContent(),'—');
+  assert.equal(await sleep.innerText(),'—');
+  await page.evaluate(()=>globalThis.testPage.go('home'));
+  records.activity.push(sample({steps:6280},60000));
+  records.sleep.push(sample({sleepMinutes:441},3600000));
+  await page.evaluate(()=>globalThis.testPage.go('sense'));
+  await steps.filter({hasText:/6,?280/}).waitFor();
+  assert.match(await sleep.innerText(),/7.*21/);
+  const text=await dashboard.innerText();
+  assert.match(text,/71/);
+  assert.match(text,/98/);
+  assert.deepEqual(errors,[]);
+});
+
 test('Latest sleep displays only the score recorded with its duration',async t=>{
   const {page,errors}=await accountPage(t);
   const render=score=>page.evaluate(score=>{

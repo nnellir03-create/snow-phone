@@ -33,10 +33,14 @@ test('account persistence, archive isolation, current-device logout and password
   await call('save',{changes:{background:'默认白色',font:13}},a);
   await call('save',{changes:{font:15}},phone);
   await call('save',{changes:{apiKey:'never'}},a,400);
+  await call('save',{changes:{englishFont:'invalid'}},a,400);
   await call('state',{},a,403,'https://other.example');
   await app.close();app=open();
   assert.deepEqual((await call('state',{},a)).settings,{background:'默认白色',font:15});
   assert.deepEqual((await call('state',{},b)).settings,{});
+  await call('save',{changes:{englishFont:'manrope'}},a);
+  await call('save',{changes:{systemFont:'sans'}},phone);
+  assert.deepEqual((await call('state',{},a)).settings,{background:'默认白色',font:15,systemFont:'sans',englishFont:'manrope'});
   const {id}=await call('state',{},a);
   await call('logout',{},a);
   assert.equal(app.accounts.active(id),true);

@@ -83,6 +83,8 @@
       data.cards??=['ourDays','recent','board'];
       data.appIconStyles??={};
       data.settings.desktopCardHeights??={};
+      // Treat a legacy pair's English face as the baseline, not a Chinese-only edit in a stale tab.
+      data.settings.englishFont??=globalThis.phoneEnglishFont(data.settings);
     }
     data.settings.dailyGenAttempts={};
     const messages=[],daily=new Map(),historyOnly=new Set(),archivedCounts=new Map();
