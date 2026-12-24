@@ -679,6 +679,32 @@ test('pending count includes messages beyond one extraction batch',async t=>{
   assert.equal((await invoke('Alpha',{action:'view'})).pending,41);
 });
 
+test('hybrid ranking previews unsaved weights and saves preferences only for the bound role',async t=>{
+  const {page,invoke,errors}=await setup(t,sample());
+  const view=await invoke('Alpha',{action:'view'});
+  assert.ok(view.index);
+  await page.click('.page-heading [data-mem=preferences]');
+  await page.click('[data-mem=ranking]');
+  const semantic=page.locator('[data-ob=semantic]');
+  await semantic.focus();
+  await semantic.press('End');
+  assert.equal(await semantic.inputValue(),'3');
+  await page.fill('[data-mem-preview]','coffee');
+  const preview=page.waitForResponse(r=>r.url().endsWith('/memory/action')&&r.request().postDataJSON().operation.action==='rankPreview');
+  await page.click('[data-mem=rankPreview]');
+  assert.equal((await preview).status(),200);
+  assert.equal((await invoke('Alpha',{action:'view'})).settings.hybrid,undefined);
+  await page.click('[data-mem=resetWeights]');
+  assert.equal(await semantic.inputValue(),'1');
+  await semantic.press('ArrowRight');
+  await page.click('[data-mem=saveWeights]');
+  await page.locator('[data-mem=ranking]').waitFor();
+  assert.equal((await invoke('Alpha',{action:'view'})).settings.hybrid.semantic,1.05);
+  await page.evaluate(()=>globalThis.fixture.go('chat','Beta'));
+  assert.equal((await invoke('Beta',{action:'view'})).settings.hybrid,undefined);
+  assert.deepEqual(errors,[]);
+});
+
 test('nonpreset settings match the server before save and after switching roles',async t=>{
   const {page,invoke,errors}=await setup(t,sample());
   const keys=['interval','idle','count'];
@@ -702,8 +728,9 @@ test('nonpreset settings match the server before save and after switching roles'
   assert.deepEqual(errors,[]);
 });
 
-test('imported history stays searchable and absent from composer and extraction after reload',async t=>{
+for(const history of [undefined,0])test('imported history stays searchable and absent from composer and extraction after reload, history '+(history??'default'),async t=>{
   const state=sample();
+  if(history!==undefined)state.settings.history=history;
   state.messages=[];
   const imported=[{id:'archive',role:'Alpha',author:'user',text:'archivedskylark',createdAt:1,remembered:true},
     {id:'archive-reply',role:'Alpha',author:'char',text:'archivedskylark reply',createdAt:2,remembered:true}];
@@ -715,6 +742,14 @@ test('imported history stays searchable and absent from composer and extraction 
   await page.locator('[data-bubble]').last().press('Enter');
   assert.equal(await page.locator('[data-message=turnMemory]').count(),1);
   assert.equal(await page.locator('[data-message=clearRemembered]').count(),0);
+  const calls=[];
+  const inspect=r=>{if(r.url().includes('/business/memory/'))calls.push(r.url());};
+  page.on('request',inspect);
+  await page.click('[data-message=turnMemory]');
+  assert.match(await page.locator('.message-dialog .message-status').innerText(),/没有本轮召回记录|No recall log/);
+  assert.deepEqual(calls,[]);
+  page.off('request',inspect);
+  assert.equal(await page.locator('[data-message=longTerm],[data-message=edit],[data-message=delete]').count(),0);
   await page.click('[data-message=close]');
   const request=page.waitForResponse(r=>r.url().endsWith('/private-chat'));
   await page.fill('#chatForm textarea[name=message]','new question');
@@ -724,7 +759,27 @@ test('imported history stays searchable and absent from composer and extraction 
   assert.ok(!response.request().postData().includes('archivedskylark'));
   await page.locator('[data-chat-pending]').waitFor({state:'hidden'});
   assert.equal((await invoke('Alpha',{action:'view'})).pending,2);
-  assert.ok(!JSON.stringify(requests).includes('archivedskylark'),requests.filter(r=>JSON.stringify(r).includes('archivedskylark')).map(r=>r.messages[0].content.slice(0,100)).join());
+  // The server fills a nonempty recent-dialogue window independently of both
+  // browser memory flags and extraction. No other section may carry this text.
+  const chat=requests.find(r=>r.messages[0].content.startsWith('Reply in character.'));
+  assert.ok(chat);
+  if(history===0){
+    assert.equal(response.request().postDataJSON().context.history,0);
+    assert.ok(!JSON.stringify(requests).includes('archivedskylark'),requests.filter(r=>JSON.stringify(r).includes('archivedskylark')).map(r=>r.messages[0].content.slice(0,100)).join());
+  }else{
+    assert.deepEqual(chat.messages.filter(m=>m.content.includes('archivedskylark')).map(m=>[m.role,m.content]),
+      [['user','archivedskylark'],['assistant','archivedskylark reply']]);
+    assert.ok(!JSON.stringify(requests.filter(r=>r!==chat)).includes('archivedskylark'));
+  }
+  const view=await invoke('Alpha',{action:'view'});
+  assert.deepEqual(view.items,[]);
+  assert.ok(!JSON.stringify(view.logs).includes('archivedskylark'));
+  await invoke('Alpha',{action:'settings',value:{...view.settings,organize:true,review:true}});
+  await invoke('Alpha',{action:'run'});
+  const extraction=requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages'));
+  assert.equal(extraction.length,1);
+  assert.ok(JSON.stringify(extraction).includes('new question'));
+  assert.ok(!JSON.stringify(extraction).includes('archivedskylark'));
   assert.deepEqual(errors,[]);
 });
 

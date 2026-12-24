@@ -177,10 +177,11 @@ export class OBAdapter {
   }
   grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
   breath(query:string){return this.call('breath',{query,max_results:6})}
-  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void,reviewedAccount=false){
+  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void,reviewedAccount=false,
+      inspect?:(rows:Bucket[])=>void){
     const args={query,mode,with_ids:true,max_results:30};
     let response:string,snapshot:Bucket[]|undefined;
-    if(mode==='automatic'&&reviewedAccount){
+    if(mode==='automatic'&&(reviewedAccount||inspect)){
       // Both operations are read-only. Keep the exclusive role queue until both
       // settle, even when one fails. Never reuse a snapshot across turns.
       await this.health();
@@ -191,9 +192,10 @@ export class OBAdapter {
       snapshot=rows.value;
     }else response=await this.call('breath_search',args,beforeDispatch);
     const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
-    if(!trailer)return [];
-    const ids:string[]=JSON.parse(trailer[1]).bucket_ids;
+    if(!trailer&&!inspect)return [];
+    const ids:string[]=trailer?JSON.parse(trailer[1]).bucket_ids:[];
     const rows=(snapshot??await this.list(beforeDispatch)).filter(row=>!row.archived&&!row.hidden);
+    inspect?.(rows);
     const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
     return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
   }

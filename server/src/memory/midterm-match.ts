@@ -39,6 +39,8 @@ function terms(text:string){
   return {keys:[...keys],phrases:[...phrases]};
 }
 
+export function hasTopic(text:string){return terms(text).keys.length>0}
+
 function dayHint(query:string){
   if(/前天|\bday before yesterday\b/u.test(query))return 2;
   if(/昨天|昨晚|\byesterday\b/u.test(query))return 1;

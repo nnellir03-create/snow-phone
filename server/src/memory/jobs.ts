@@ -10,10 +10,11 @@ import {memoryPromptsV1} from '../prompts.ts';
 import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
+import {weightsSchema} from './hybrid.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
-  budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean()});
+  budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional()});
 // Only new characters get this policy. Existing write and review decisions are preserved.
 const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:true,budget:1200,review:false,retry:false};
 export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;

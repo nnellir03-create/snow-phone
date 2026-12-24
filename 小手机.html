@@ -1266,14 +1266,22 @@ function archivedQuoteMenu(node){
 }
 function readOnlyQuoteMenu(message,row){
   if(!quoteText(message))return;
+  // A migrated local reply can explain the missing recall log. Account archive rows remain quote-only.
+  const localReply=!row&&message.author==='char'&&legacyStore.isHistoryOnly?.(message.role,message.id);
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog';
   dialog.setAttribute('aria-label',systemText('消息操作'));
   dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+systemText('消息操作')+
-    '</b><button class="sheet-close" aria-label="'+systemText('关闭')+'">×</button></div><div class="message-actions">'+
-    '<button type="button" data-message="quote">'+uiIcon('chatQuote')+voiceAddressText('引用','Quote')+'</button></div>';
+    '</b><button class="sheet-close" '+(localReply?'data-message="close" ':'')+'aria-label="'+systemText('关闭')+'">×</button></div><div class="message-actions">'+
+    '<button type="button" data-message="quote">'+uiIcon('chatQuote')+voiceAddressText('引用','Quote')+'</button>'+
+    (localReply?'<button type="button" data-message="turnMemory">'+uiIcon('notesFile')+voiceAddressText('本轮记忆','Turn memories')+'</button>':'')+
+    '</div><p class="message-status" role="status"></p>';
   dialog.onclick=e=>{
     if(!e.target.closest('button')&&e.target!==dialog)return;
+    if(localReply&&e.target.closest('[data-message=turnMemory]')){
+      dialog.querySelector('.message-status').textContent=voiceAddressText('这条消息没有本轮召回记录。','No recall log for this message.');
+      return;
+    }
     dialog.close();
     if(e.target.closest('[data-message=quote]'))addChatQuote(message,row);
   };
@@ -1988,6 +1996,7 @@ const memoryPreview=(()=>{
     forgotten:['主动遗忘','Forget'],anchors:['Anchor','Anchor'],network:['记忆网络','Memory network'],
     breath:['Breath 模拟','Breath'],letters:['Letters','Letters'],composeLetter:['写信','Write a letter'],letterDetail:['信件','Letter'],
     organizer:['记忆整理','Organize memories'],preferences:['记忆设置','Memory settings'],
+    ranking:['混合检索','Hybrid recall'],
     service:['服务信息','Service information'],advanced:['高级设置','Advanced settings'],
     recalled:['本轮召回','This turn'],saved:['消息收藏','Saved messages'],
     detail:['记忆详情','Memory details'],editor:['编辑记忆','Edit memory']
@@ -2106,7 +2115,13 @@ const memoryPreview=(()=>{
           s.screen.notice=operation.action==='sendLetter'?tr('信件已保存','Letter saved'):tr('信件锁已更新','Letter lock updated');
           void loadNative(s,s.screen,{action:'inbox'});
         }
-      }else p.data=data;
+      }else if(operation.action==='indexBatch'){
+        s.index=data;
+        p.indexNotice=true;
+      }else{
+        p.data=data;
+        if(operation.action==='rankPreview')s.index=data.index;
+      }
     }catch(error){
       if(error.message==='memory_search_disabled')p.failure=tr('请先在记忆设置的高级设置里开启「扩展记忆检索」。','Enable Extended memory search in Advanced settings.');
       else if(error.message==='memory_letter_lock')p.failure=tr('OB 未接受这次操作，请核对署名、锁的归属和解锁时间。','Check the signature, lock ownership and unlock time.');
@@ -2509,6 +2524,35 @@ const memoryPreview=(()=>{
     return '<label class="mem-row">'+text+'<select data-mem-field="'+key+'">'+choices.map(([id,caption])=>
       '<option value="'+id+'" '+(id===value?'selected':'')+'>'+caption+'</option>').join('')+'</select></label>';
   }
+  function rankingPage(s){
+    const p=s.screen,d=p.draft??={...s.weights},index=s.index;
+    const labels={lexical:tr('原检索','Existing ranking'),semantic:tr('本地语义','Local meaning'),tags:tr('标签','Tags'),links:tr('关联','Connections')};
+    const empty=!s.effective.read||!s.settings.retrieve;
+    const disabled=p.loading||empty?'disabled':'';
+    const input=Object.entries(labels).map(([key,text])=>'<label class="mem-row"><span>'+text+'</span><input type="range" min="0" max="3" step="0.05" value="'+d[key]+'" data-ob="'+key+'"><output>'+d[key].toFixed(2)+'</output></label>').join('');
+    const hits=(p.data?.hits??[]).flatMap(h=>{
+      const item=s.items.find(row=>row.id===h.id&&!row.archived&&!row.hidden);
+      if(!item)return [];
+      const reason=h.duplicate?tr('重复','Duplicate'):h.selected?tr('入选','Selected'):tr('超出预算或已有原文','Over budget or already present');
+      return [group(row('<span data-keep-language>'+esc(item.title)+'</span>',reason)+'<small>'+Object.entries(h.parts).map(([key,x])=>labels[key]+' '+x.toFixed(3)).join(' · ')+'</small>')];
+    });
+    return group(toggle('enabled',tr('混合检索','Hybrid recall'),d.enabled)+input+
+      '<p class="mem-hint">'+tr('按各路排名合并。保存后对当前角色生效。','Combine rankings. Save to apply to this character.')+'</p>'+
+      btn('resetWeights',tr('恢复默认','Reset weights'))+btn('saveWeights',tr('保存','Save'),'primary',p.loading?'disabled':''))+
+      group(index.configured?row(tr('长期索引','Long-term index'),index.ready+' / '+index.total)+
+        '<progress class="mem-meter" value="'+index.ready+'" max="'+Math.max(1,index.total)+'"></progress>'+
+        '<small>'+esc(index.version.split(':')[0])+' · '+index.dimensions+'D · '+tr('待计算 ','Missing ')+index.missing+'</small>'+
+        '<p class="mem-hint">'+tr('长期索引保存在运行内存，重启后可重建。七天原文的向量仅用于当次对话。','The in-memory index can be rebuilt after restart. Seven-day vectors last one turn.')+'</p>'+
+        btn('reindex',tr('重建索引','Rebuild'),'soft',disabled)+
+        (index.missing?btn('indexMore',tr('补齐下一批','Index next batch'),'soft',disabled):''):
+        status(tr('主机未配置本地模型，当前沿用原检索。','Local model not configured. Using existing recall.'))) +
+      (empty?status(tr('模拟和重建需要记忆读取与扩展检索权限。','Enable memory reading and extended search to preview or rebuild.')):
+        group('<label class="line">'+tr('模拟长期记忆检索','Preview long-term recall')+'<input data-mem-preview maxlength="256" value="'+esc(p.query)+'"></label>'+
+          '<p class="mem-hint">'+tr('按当前草稿试算，不发送聊天消息。实际入选还受本轮对话与中期原文影响。','Preview unsaved weights. Actual results also depend on the dialogue and seven-day excerpts.')+'</p>'+
+          btn('rankPreview',tr('试算排名','Preview ranking'),'soft',disabled)))+
+      nativeStatus(p)+(p.data?.unavailable?status(tr('模型暂时不可用，显示原检索。','Model unavailable. Showing original results.')):'')+
+      (p.data&&!hits.length?status(tr('没有匹配的记忆','No matches')):hits.join(''));
+  }
   function settingsPage(s){
     const p=s.screen,d=p.draft??={...s.settings};
     const option=(key,text,presets)=>{
@@ -2525,7 +2569,7 @@ const memoryPreview=(()=>{
         s.settings.organize&&(!s.settings.write||s.settings.review)?tr('原有审核设置已保留，可在高级设置中开启直接入库。','Review is still on. Enable direct saving in Advanced settings.'):
           tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')))+
       group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
-        option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+link('service')+link('advanced'))+saveButton;
+        option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+link('service')+link('advanced'))+saveButton;
   }
   function detailPage(s){
     const p=s.screen,item=s.items.find(i=>i.id===p.id);
@@ -2596,7 +2640,7 @@ const memoryPreview=(()=>{
     if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id)?.localOnly)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
     const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
-      service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage};
+      service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
     if(!s.ready){
       body=status(tr('加载中…','Loading…'));
@@ -2679,6 +2723,26 @@ const memoryPreview=(()=>{
     const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
     if(action==='letterDetail')return open('letterDetail',{letter:p.data.letters[Number(value)]});
     if(action==='reloadOB')return loadNative(s,p,{action:p.key==='network'?'network':'inbox'});
+    if(p.key==='ranking'&&live){
+      if(action==='resetWeights'){
+        p.draft={enabled:true,lexical:1,semantic:1,tags:0.65,links:0.35};p.data=null;p.failure='';
+        return refresh(s);
+      }
+      if(action==='indexMore'||action==='reindex'){
+        return loadNative(s,p,{action:'indexBatch',restart:action==='reindex'});
+      }
+      if(action==='saveWeights'||action==='rankPreview'){
+        if(!p.draft.lexical&&!p.draft.semantic){
+          p.failure=tr('原检索与语义权重至少开启一项。','Set a positive weight for existing or semantic search.');
+          return refresh(s);
+        }
+        if(action==='saveWeights')return sync(s,{action:'settings',value:{...s.settings,hybrid:{...p.draft}}},true);
+        const input=view.querySelector('[data-mem-preview]');
+        if(!input.value.trim()){input.focus();return;}
+        p.query=input.value;
+        return loadNative(s,p,{action:'rankPreview',query:p.query,weights:{...p.draft}});
+      }
+    }
     if(action==='simulate'){
       const input=view.querySelector('[data-ob=query]');
       if(!input.reportValidity()||!input.value.trim()){input.focus();return;}

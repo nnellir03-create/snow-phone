@@ -13,7 +13,7 @@
 
 ## 私聊中期记忆
 
-在已启用记忆服务的普通私聊中，全局记忆读取和角色「自动读取」同时开启即可生效。无需开启自动整理、扩展检索或模型写入。旧角色沿用原设置。没有新增开关，消息菜单的「本轮记忆」仍只展示长期记忆。
+在已启用记忆服务的普通私聊中，全局记忆读取和角色「自动读取」同时开启即可生效。无需开启自动整理、扩展检索或模型写入。旧角色沿用原设置。消息菜单的「本轮记忆」仍只展示长期记忆。单机导入的角色回复只提示没有召回记录。账号归档仍只提供引用。关闭历史不会把旧档提升为记忆来源。
 
 例如，三天前用户说过「周五要去医院复查」，这句话已经离开最近对话窗口。用户说「明天又要去医院了」时，系统可以把当时的原话和同轮回复提供给角色。普通问候、仅有时间词或缺少明确主题时不补充历史。
 
@@ -24,6 +24,20 @@
 - 中期原文只在当前请求中作为背景资料，不授予引用、撤回或修改权限，不另存副本。不会新增模型调用，但选入的文本计入当前请求输入。未命中、空间不足或本地查询失败时继续原有私聊流程。
 
 合成验证先执行 `npm --prefix server run build`，再执行 `node --test server/tests/midterm*.test.mjs`。覆盖[匹配](../server/tests/midterm-match.test.mjs)、[权限与预算](../server/tests/midterm-memory.test.mjs)以及[三协议私聊与工具续轮](../server/tests/midterm-private-chat.test.mjs)。
+
+## 本地语义和混合检索
+
+「记忆设置 → 混合检索」可预览长期候选各路得分、重复项和预算选择结果，保存或重置该角色的权重。模拟与重建需要读取和扩展检索权限。预览不写入聊天，不计入本轮证据。真正回复还要扣除历史、手动引用和中期原文的占用。
+
+[检索合并](../server/src/memory/hybrid.ts)参考 [Operit Android 的分路排名](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/data/repository/MemoryRepository.kt#L1339-L1530)和[分项诊断](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/data/model/MemorySearchDebugInfo.kt)。在授权原文范围内独立计算语义命中，再按名次加权合并原检索、语义、标签和相关概念。置顶、长期纠正权、同轮审核、保密与撤回规则优先。保留 OB 原配置，独立向量检索不受 OB 返回条数限制。没有复制 Operit 源码、提示词或测试正文。其[许可](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/LICENSE)包含额外条款。
+
+向量计算使用当前 Snow Phone 主机的独立 CPU 进程，只通过进程间通信交换数据。主机未配置模型、角色关闭混合检索、模型缺失或超时时使用原检索，不向外部向量 API 发送请求。自动检索共用原有 1.8 秒时间限制。七天内的合格原文在本次请求内计算，长期向量索引按账号实例和角色隔离，只保存指纹和向量，重启后重新计算。每次查询按有效快照比对版本，切换模型或修改原文后旧向量不能命中。自动补齐和手动分批重建期间仍可使用原检索。
+
+### 可选 CPU 运行库
+
+1. 采用锁定的 Node 与 npm，执行 `npm --prefix server/memory-runtime ci --ignore-scripts`。此目录独立于两套必需依赖，使用 [ONNX Runtime Node](https://onnxruntime.ai/docs/get-started/with-javascript/node.html) 1.31.1（MIT）和 [Hugging Face Tokenizers](https://github.com/huggingface/tokenizers.js) 0.3.0（Apache-2.0）。启动子进程前设置 `ORT_DISABLE_TELEMETRY=1`，不继承模型凭据。
+2. 将 [multilingual-e5-small 的固定版本](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx)（MIT）中的 `model_qint8_avx512_vnni.onnx`、`tokenizer.json` 和 `tokenizer_config.json` 放入部署主机上的专用只读目录，设置 `SNOW_PHONE_MEMORY_MODEL_DIR` 为该目录绝对路径。[加载器](../server/memory-runtime/encoder.mjs)核对三份文件的 SHA-256。运行时不自动下载。原始权重和依赖不进入 Git。
+3. 在隔离测试安装上运行 `node --test server/tests/memory-hybrid-local.mjs`，检查中文与英文改写、无关误召回、索引与时延。常规 CI 使用[模拟向量与授权测试](../server/tests/memory-hybrid.test.mjs)。需要回退时可关闭当前角色的混合检索，或去掉主机模型目录配置并重启相应实例。原记忆库无须转换。
 
 ## 账号版旧记忆的逐条授权
 
