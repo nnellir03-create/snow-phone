@@ -8001,9 +8001,969 @@ function readPassivePhoneApp(snapshot,id,args){
   if(hasForegroundTools()&&['shopping','takeout'].includes(args.app)){
     if(!(appToolGranted.get(args.app+'.order')>Date.now()))return {status:'unavailable'};
   }
-  const owned=order=>order?.roleId===id&&(order.role===undefined||order.role===id
-... 64484 bytes omitted ...
-t" class="primary">保存</button></div></form>';
+  const owned=order=>order?.roleId===id&&(order.role===undefined||order.role===id);
+  let info;
+  switch(args.app){
+    case 'shopping':{
+      const now=Date.now();
+      const orders=(snapshot.shopping?.orders||[]).filter(order=>owned(order)&&order.recipientId==='char:'+id&&
+        Number.isFinite(order.shippedAt)&&Number.isFinite(order.arrivesAt));
+      info={orderStatuses:orders.slice(0,4).map(order=>['preparing','shipped','delivered'][shopDeliveryStage(order,now)])};
+      break;
+    }
+    case 'takeout':{
+      const orders=Object.values(snapshot.deliveryOrders||{}).filter(owned);
+      info={orderStatuses:orders.slice(-4).map(order=>order.status)
+        .filter(status=>typeof status==='string'&&Object.hasOwn(deliveryStatuses,status))};
+      break;
+    }
+    case 'worldbook':{
+      const books=Array.isArray(snapshot.worldbooks)?snapshot.worldbooks:[];
+      const allowed=books.filter(book=>book?.enabled===true&&Array.isArray(book.roles)&&(!book.roles.length||book.roles.includes(id)));
+      info={enabledBooks:allowed.length};
+      break;
+    }
+    case 'peek':{
+      const phone=snapshot.inspectedPhones?.[id]?.content;
+      info={saved:Boolean(phone),photos:Array.isArray(phone?.photos)?phone.photos.length:0,
+        posts:Array.isArray(phone?.posts)?phone.posts.length:0};
+      break;
+    }
+    case 'games':info=hasForegroundTools()?{implemented:true,game:'star_trail'}:{implemented:false};break;
+    case 'toys':info={manualConnectionRequired:true};break;
+  }
+  return {status:'ok',summary:JSON.stringify(info)};
+}
+function authorizedPhonePreview(id){
+  const scope=reversePeekScope();
+  if(hasForegroundTools()&&(!state.settings.behavior4||appToolBinding?.roleRef!==id||
+    !(appToolGranted.get('phone.inspect')>Date.now())))return;
+  if(!scope.mode)return;
+  const previews=[
+    ['通讯','communications',()=>({conversation:recentCharText(id,5),
+      moments:state.posts.filter(post=>canViewMoment(post,id)).slice(-3).map(post=>String(post.text||'').slice(0,140))})],
+    ['日历','calendar',()=>upcomingCalendar(id).filter(e=>e.id!=='anniversary').slice(0,5).map(({date,time,title})=>({date,time,title}))],
+    ['钱包','wallet',()=>({balanceCents:walletBalance()})],
+    ['X 论坛','forum',()=> (state.forum?.posts||[]).slice(0,3).map(post=>String(post.text||'').slice(0,120))]
+  ];
+  const allowed=previews.filter(([label])=>reversePeekAllows(label,scope));
+  const data=Object.fromEntries(allowed.map(([,key,read])=>[key,read()]));
+  return JSON.stringify({scope:scope.mode,availableApps:allowed.map(([label])=>label),data}).slice(0,4000);
+}
+function reversePeekSettings(){
+  const scope=reversePeekScope();
+  return '<div class="reverse-peek-panel">'+reversePeekModes.map(([id,label])=>
+    '<label class="reverse-peek-choice"><input type="radio" name="reversePeekMode" value="'+id+'" '+(scope.mode===id?'checked':'')+'><span>'+label+'</span></label>'
+  ).join('')+'<label class="line" id="reversePeekAppField"'+(scope.mode==='app'?'':' hidden')+'>选择允许查看的 App'+
+    '<select id="reversePeekApp"><option value="">选择允许查看的 App</option>'+apps.map(([id])=>
+      '<option value="'+esc(id)+'" '+(scope.app===id?'selected':'')+'>'+esc(id)+'</option>'
+    ).join('')+'</select></label>'+
+    '<div class="row"><button type="button" class="black-pill-action" data-action="clearReversePeek">关闭授权</button></div>'+
+    '<output id="reversePeekStatus" role="status">'+(scope.mode?'':'尚未授权')+'</output></div>';
+}
+function updateReversePeek(scope){
+  state.settings.reversePeek=scope;
+  save();
+  const panel=view.querySelector('.reverse-peek-panel');
+  panel.querySelector('#reversePeekAppField').hidden=scope.mode!=='app';
+  panel.querySelector('#reversePeekApp').value=scope.app;
+  for(const radio of panel.querySelectorAll('input[type=radio]'))radio.checked=radio.value===scope.mode;
+  panel.querySelector('output').textContent=systemText(!scope.mode?'尚未授权':scope.mode==='app'&&!scope.app?'请先选择一个 App。':'');
+}
+function explainedToggle(label,key,description,checked){
+  return '<div class="reply-setting-row">'+infoBubble(description,systemText(label))+settingToggle(label,key,checked)+'</div>';
+}
+let weatherSettingsRole='';
+let weatherLocationState,weatherLocationLoad,weatherPositionRequest;
+let weatherLocationGeneration=0;
+function characterWeatherPreference(id){
+  return (Object.hasOwn(state.settings.weatherByRole||{},id)?
+    state.settings.weatherByRole[id]:state.settings.behavior5)===true;
+}
+function weatherDeviceId(){
+  const key='snow-phone-location-device';
+  let id=localStorage.getItem(key);
+  if(!id){
+    id=localStorage.getItem('nellie-location-device')||uuid();
+    localStorage.setItem(key,id);
+  }
+  return id;
+}
+function locationRequest(suffix='',options){
+  return coreModelRequest('/location/'+weatherDeviceId()+suffix,options);
+}
+function loadWeatherLocation(){
+  weatherLocationLoad??=(async()=>{
+    const status=await locationRequest();
+    const city=state.settings.weatherLocation?.city;
+    if(city&&!status.city){
+      weatherLocationState=await locationRequest('',{method:'PUT',body:{source:'city',city}});
+    }else weatherLocationState=status;
+    if(state.settings.weatherLocation){
+      delete state.settings.weatherLocation;
+      await save();
+    }
+    return weatherLocationState;
+  })().finally(()=>{weatherLocationLoad=undefined;});
+  return weatherLocationLoad;
+}
+function locationStatusText(location){
+  const fix=location?.device;
+  const city=location?.city;
+  if(fix){
+    const date=new Date(fix.capturedAt).toLocaleString(systemLocale());
+    if(fix.valid)return '设备位置 · '+date+(city?' · 备用城市 '+city:'');
+    return (city?'城市 · '+city+' · ':'')+'设备位置已过期 · '+date;
+  }
+  return city?'城市 · '+city:'请填写城市或授权定位';
+}
+function getWeatherDevicePosition(isAllowed,{timeout=5000,maximumAge=0}={}){
+  if(!window.isSecureContext||!navigator.geolocation)return Promise.reject(Error('此页面无法使用设备定位，请通过 HTTPS 打开或填写城市'));
+  weatherPositionRequest??=new Promise((resolve,reject)=>{
+    const generation=weatherLocationGeneration;
+    navigator.geolocation.getCurrentPosition(({coords,timestamp})=>{
+      if(generation!==weatherLocationGeneration||!isAllowed()){
+        reject(Error('位置请求已取消'));
+        return;
+      }
+      resolve(locationRequest('',{method:'PUT',body:{source:'device',fix:{
+        latitude:coords.latitude,longitude:coords.longitude,accuracy:coords.accuracy,capturedAt:timestamp
+      }}}));
+    },reject,{enableHighAccuracy:false,timeout,maximumAge});
+  }).then(status=>{weatherLocationState=status;return status;}).finally(()=>{weatherPositionRequest=undefined;});
+  return weatherPositionRequest;
+}
+async function prepareCharacterWeather(id,signal){
+  if(accountMode)return;
+  if(!characterWeatherPreference(id))return;
+  try{
+    const status=await loadWeatherLocation();
+    signal.throwIfAborted();
+    if(status.device&&characterWeatherPreference(id)){
+      const permission=await navigator.permissions?.query({name:'geolocation'}).catch(()=>undefined);
+      signal.throwIfAborted();
+      if(permission?.state==='denied'){
+        weatherLocationState=await locationRequest('/device',{method:'DELETE',signal});
+      }else if(!status.device.valid&&permission?.state!=='prompt'){
+        try{await getWeatherDevicePosition(()=>!signal.aborted&&characterWeatherPreference(id));}
+        catch(error){
+          if(error?.code===1)weatherLocationState=await locationRequest('/device',{method:'DELETE',signal});
+        }
+      }
+    }
+  }catch{signal.throwIfAborted();}
+  if(characterWeatherPreference(id))return {enabled:true,deviceId:weatherDeviceId()};
+}
+function weatherSetting(){
+  const id=state.roles.find(item=>item.id===weatherSettingsRole)?.id||role()?.id||state.roles[0]?.id;
+  const enabled=Boolean(id&&characterWeatherPreference(id)),location=weatherLocationState;
+  if(enabled&&!location&&!weatherLocationLoad)queueMicrotask(async()=>{
+    try{
+      await loadWeatherLocation();
+      if(page==='behavior')render();
+    }catch{}
+  });
+  return '<div class="reply-setting-row">'+infoBubble('按角色授权。聊天时使用 User 的天气。','天气感知')+
+    '<label class="check"><input type="checkbox" data-weather-enabled="'+esc(id||'')+'" '+(enabled?'checked ':'')+
+    (id?'':'disabled ')+'><span class="check-label">天气感知</span></label></div>'+
+    (state.roles.length>1?'<label class="line">天气感知角色<select data-weather-role>'+state.roles.map(item=>
+      '<option value="'+esc(item.id)+'" '+(item.id===id?'selected':'')+'>'+esc(name(item))+'</option>').join('')+'</select></label>':'')+
+    (enabled?'<div><label class="line">User 所在城市<input data-weather-city maxlength="100" autocomplete="off" placeholder="城市，可加国家或地区" value="'+
+      esc(location?.city||'')+'"></label><div class="row"><button type="button" class="soft" data-action="weatherLocate">使用设备位置</button>'+
+      (location?.device?'<button type="button" class="soft" data-action="weatherRevoke">撤销设备定位</button>':'')+
+      (location?.device||location?.city?'<button type="button" class="soft" data-action="weatherClear">清除位置</button>':'')+
+      '</div><small role="status" data-weather-status>'+esc(locationStatusText(location))+'</small> <small>天气数据：Open-Meteo</small></div>':'');
+}
+async function saveWeatherLocation(city,scope=''){
+  weatherLocationGeneration++;
+  try{
+    await weatherLocationLoad;
+    if(!city)await weatherPositionRequest?.catch(()=>{});
+    weatherLocationState=city?await locationRequest('',{method:'PUT',body:{source:'city',city}}):
+      await locationRequest(scope,{method:'DELETE'});
+    if(scope!=='/device'&&state.settings.weatherLocation){
+      delete state.settings.weatherLocation;
+      await save();
+    }
+    if(page==='behavior')render();
+  }catch(error){
+    const status=view.querySelector('[data-weather-status]');
+    if(status)status.textContent=textRequestFailure(error);
+  }
+}
+async function locateForWeather(button){
+  const status=view.querySelector('[data-weather-status]');
+  button.disabled=true;
+  status.textContent='正在请求定位授权…';
+  const id=view.querySelector('[data-weather-enabled]')?.dataset.weatherEnabled;
+  try{
+    await getWeatherDevicePosition(()=>button.isConnected&&id&&characterWeatherPreference(id),{
+      timeout:25000,maximumAge:300000
+    });
+    if(button.isConnected)render();
+  }catch(error){
+    if(error?.code===1){
+      await saveWeatherLocation(undefined,'/device');
+    }
+    const activeStatus=view.querySelector('[data-weather-status]');
+    if(activeStatus){
+      if(error?.code===1)activeStatus.textContent='未取得设备位置，可填写城市';
+      else if(error?.code===2)activeStatus.textContent='设备定位暂不可用，请检查系统定位服务或填写城市';
+      else if(error?.code===3)activeStatus.textContent='设备定位超时，请重试或填写城市';
+      else activeStatus.textContent=error?.message==='此页面无法使用设备定位，请通过 HTTPS 打开或填写城市'?error.message:
+        '位置未保存 · '+textRequestFailure(error);
+    }
+  }finally{button.disabled=false;}
+}
+// Owner-only readings live in this page, never in the business archive or habit queue.
+let senseData,senseFailure=false,senseFetched=0,sensePending,senseMounted=false;
+function senseToday(at=Date.now()){
+  return new Date(at+8*3600000).toISOString().slice(0,10);
+}
+function senseRows(group){
+  const now=Date.now(),midnight=senseToday(now);
+  return (senseData?.records?.[group]||[]).filter(row=>{
+    const at=Date.parse(row.measuredAt);
+    return at>now-86400000&&(group!=='activity'||senseToday(at)===midnight);
+  });
+}
+function senseSteps(){
+  return senseRows('activity').find(row=>row.source==='xiaomi'&&row.data.steps!=null)?.data.steps;
+}
+function senseTime(at){
+  if(!at)return '—';
+  const date=new Date(at);
+  return (localDay(date)===localDay()?'':voiceAddressText('昨天 ','Yesterday '))+
+    date.toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
+}
+function senseIcon(path,size=22){
+  return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24">'+path+'</svg>';
+}
+function senseHeader(settings=false){
+  const tr=voiceAddressText,label=tr('功能设置','Settings');
+  return '<div class="sense-head"><button data-action="back" aria-label="'+tr('返回','Back')+'">'+
+    backIcon+'</button><b>'+(settings?label:tr('感知','Sense'))+'</b>'+
+    (settings?'':'<button data-go="senseSettings" aria-label="'+label+'">'+
+      senseIcon('<path d="m10 2-.7 2.5-2.1 1.2L4.7 5l-2.1 3.6L4.5 11v2l-1.9 2.4L4.7 19l2.5-.7 2.1 1.2L10 22h4l.7-2.5 2.1-1.2 2.5.7 2.1-3.6-1.9-2.4v-2l1.9-2.4L19.3 5l-2.5.7-2.1-1.2L14 2Z"/><circle cx="12" cy="12" r="3.6"/>')+'</button>')+'</div>';
+}
+function senseHabit(id){
+  const tr=voiceAddressText,widget=habitWidgets[id],steps=id==='habit-steps';
+  const value=steps?senseSteps():habitRecord()[id]??0,amount=value?.toLocaleString('en-US')??'—';
+  const unit=tr(widget.unit,steps?'steps':id==='habit-water'?'cups':'meals');
+  const label=systemText(widget.label),complete=id==='habit-meals'&&value>=widget.goal;
+  const progress=Math.min(100,(value??0)*100/widget.goal);
+  const caption=value==null?tr('等待同步','Waiting for sync'):label+(steps?'':complete?' ✓':' ＋');
+  const tag=steps?'div':'button';
+  return '<'+tag+' data-habit="'+id+'" '+(steps?'data-sense-steps':complete?'aria-disabled="true"':'')+
+    ' aria-label="'+label+' · '+(value==null?caption:amount+' '+unit)+'">'+
+    '<svg aria-hidden="true" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" opacity=".18"/>'+
+    (progress?'<circle cx="50" cy="50" r="46" transform="rotate(-90 50 50)" pathLength="100" stroke-dasharray="'+progress+' 100"/>':'')+
+    '<path transform="translate(40 17) scale(.21)" d="'+widget.icon+'"/>'+
+    '<text x="50" y="62" font-size="'+(amount.length>5?17:21)+'" font-weight="600" text-anchor="middle">'+amount+'</text>'+
+    '<text x="50" y="78" font-size="10" opacity=".8" text-anchor="middle">/ '+widget.goal.toLocaleString('en-US')+' '+unit+'</text></svg>'+
+    '<span>'+caption+'</span></'+tag+'>';
+}
+function senseLine(title,detail=''){
+  return '<div class="sense-line"><b>'+title+'</b><small>'+detail+'</small></div>';
+}
+function senseValue(number,unit=''){
+  return '<span><strong>'+(number??'—')+'</strong> '+(number==null?'':unit)+'</span>';
+}
+function senseHeart(rows){
+  const tr=voiceAddressText,values=rows.filter(r=>r.data.heartRate!=null),latest=values[0];
+  const rates=values.map(r=>r.data.heartRate),lo=Math.min(...rates),hi=Math.max(...rates);
+  const first=Date.parse(values.at(-1)?.measuredAt),span=Date.parse(latest?.measuredAt)-first;
+  let chart='';
+  if(span>0&&rates.length>=3){
+    const points=values.map((r,i)=>[4+166*(Date.parse(r.measuredAt)-first)/span,28-40*(rates[i]-(lo+hi)/2)/Math.max(hi-lo,10)]);
+    chart='<svg width="52%" viewBox="0 0 176 56" aria-hidden="true"><polyline stroke-width="2.5" points="'+points.join(' ')+'"/>'+
+      '<circle cx="170" cy="'+points[0][1]+'" r="3.5" fill="currentColor"/></svg>';
+  }
+  const source=latest?.source==='ble'?tr('蓝牙','Bluetooth'):latest?.source==='xiaomi'?tr('小米运动健康','Mi Fitness'):tr('手机','Phone');
+  return '<div class="sense-box">'+senseLine('<span class="sense-heart">♥</span>'+tr('心率','Heart rate'),latest?source+' · '+senseTime(latest.measuredAt):'—')+
+    '<div class="sense-value">'+senseValue(rates[0],'bpm')+chart+'</div>'+
+    (rates.length>1?'<div class="sense-line sense-rule"><small>'+tr('近 24 小时','Last 24 hours')+'</small><small>'+lo+' – '+hi+' bpm</small></div>':'')+'</div>';
+}
+function senseDuration(minutes){
+  if(minutes==null)return '—';
+  const tr=voiceAddressText,n=Math.round(minutes);
+  return (n>=60?Math.floor(n/60)+' '+tr('小时','h')+' ':'')+n%60+' '+tr('分钟','min');
+}
+function senseRest(rows,body){
+  const tr=voiceAddressText,sleep=rows.find(r=>r.data.sleepMinutes!=null)?.data;
+  const nap=rows.find(r=>r.data.napMinutes!=null),hrv=body.find(r=>r.data.hrv!=null);
+  const interval=[sleep?.sleepStart,sleep?.sleepEnd].every(Boolean)?[sleep.sleepStart,sleep.sleepEnd].map(v=>
+    new Date(v).toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false})).join(' – '):'';
+  const score=sleep?.sleepScore;
+  const minutes=sleep?.sleepMinutes==null?null:Math.round(sleep.sleepMinutes);
+  return '<div class="sense-box ink sense-night"><svg viewBox="0 0 160 150" preserveAspectRatio="none" aria-hidden="true">'+
+    '<path fill="white" d="M108 25a22 22 0 1 0 23 31 26 26 0 0 1-23-31"/><path fill="#494949" d="M0 150Q32 105 62 96T160 63V150"/>'+
+    '<path fill="#303030" d="M0 150Q60 68 105 96T160 90V150"/><path fill="#222" d="M0 150Q110 120 160 83V150"/>'+
+    '<path fill="#ccc" d="M35 24h2v2h-2zM61 69h2v2h-2zM80 12h2v2h-2zM133 8h2v2h-2zM18 94h2v2h-2z"/></svg>'+
+    '<b>'+tr('最近睡眠','Latest sleep')+'</b><div class="sense-value">'+
+    (minutes==null?'—':senseValue(Math.floor(minutes/60),tr('小时','h'))+' '+senseValue(minutes%60,tr('分钟','min')))+'</div>'+
+    '<small>'+[interval,score==null?'':tr('评分 ','Score ')+score].filter(Boolean).join(' · ')+'</small></div>'+
+    '<div class="sense-box">'+senseLine(tr('夜间平均 HRV','Nightly HRV'),hrv?hrv.data.hrv+' ms':'—')+
+    '<div class="sense-rule">'+senseLine(tr('午睡','Nap'),senseDuration(nap?.data.napMinutes))+'</div></div>';
+}
+function senseActivity(rows){
+  const tr=voiceAddressText,steps=rows.filter(r=>r.source==='xiaomi'&&r.data.steps!=null);
+  const metric=key=>rows.find(r=>r.data[key]!=null)?.data[key];
+  const distance=metric('distanceMeters'),workout=rows.find(r=>r.data.workout||r.data.workoutMinutes!=null);
+  // Cumulative reports are not an hourly breakdown. Show only observed totals.
+  const hours=new Map();
+  for(const row of steps){
+    const hour=(new Date(row.measuredAt).getUTCHours()+8)%24;
+    if(!hours.has(hour))hours.set(hour,row.data.steps);
+  }
+  const peak=Math.max(1,...hours.values());
+  const chart=hours.size>=2?'<div class="sense-bars" aria-hidden="true">'+Array.from({length:24},(_,hour)=>
+    '<i style="height:'+((hours.get(hour)||0)/peak*100)+'%"></i>').join('')+
+    '</div><div class="sense-line"><small>00</small><small>06</small><small>12</small><small>18</small><small>24</small></div>'+
+    '<small>'+tr('各时段累计步数 · 北京时间','Cumulative steps · UTC+8')+'</small>':'';
+  const cell=(value,label)=>'<div><b>'+(value??'—')+'</b><small>'+label+'</small></div>';
+  return '<div class="sense-box">'+senseLine(tr('今日活动','Today’s activity'),steps.length?tr('小米运动健康','Mi Fitness')+' · '+senseTime(steps[0].measuredAt):tr('等待同步','Waiting for sync'))+
+    '<div class="sense-value">'+senseValue(steps[0]?.data.steps.toLocaleString('en-US'),tr('步','steps'))+'</div>'+chart+
+    '<div class="sense-metrics sense-rule">'+cell(distance==null?null:(distance/1000).toFixed(2),tr('距离 km','Distance km'))+
+    cell(metric('calories'),tr('消耗 kcal','Energy kcal'))+cell(metric('workoutMinutes'),tr('锻炼 min','Workout min'))+'</div></div>'+
+    (workout?'<div class="sense-box">'+senseLine(esc(workout.data.workout||tr('最近锻炼','Workout')),senseTime(workout.measuredAt)+' · '+senseDuration(workout.data.workoutMinutes))+'</div>':'');
+}
+function senseConditions(place,weather){
+  const tr=voiceAddressText,w=weather?.data,p=place?.data;
+  const names={'Clear sky':'晴','Mainly clear':'晴间多云','Partly cloudy':'多云',Overcast:'阴',Fog:'雾','Depositing rime fog':'雾凇',
+    'Light drizzle':'毛毛雨','Moderate drizzle':'细雨','Dense drizzle':'浓毛毛雨','Light freezing drizzle':'冻毛雨','Dense freezing drizzle':'冻毛雨',
+    'Light rain':'小雨','Moderate rain':'中雨','Heavy rain':'大雨','Light freezing rain':'冻雨','Heavy freezing rain':'强冻雨',
+    'Light snow':'小雪','Moderate snow':'中雪','Heavy snow':'大雪','Snow grains':'米雪','Light rain showers':'阵雨',
+    'Moderate rain showers':'阵雨','Violent rain showers':'强阵雨','Light snow showers':'阵雪','Heavy snow showers':'强阵雪',
+    Thunderstorm:'雷雨','Thunderstorm with light hail':'雷雨伴冰雹','Thunderstorm with heavy hail':'强雷雨伴冰雹',Unknown:'天气未知'};
+  const text=w?esc(tr(Object.hasOwn(names,w.condition)?names[w.condition]:w.condition,w.condition)):tr('等待同步','Waiting for sync');
+  const details=[esc(p?.place),p?.home==null?'':p.home?tr('在家','Home'):tr('外出','Away'),p?.moving?tr('移动中','Moving'):''].filter(Boolean);
+  const rain=w?.precipitationProbabilityPercent;
+  const art=!w||w.condition==='Unknown'?'':'<svg width="72" viewBox="0 0 90 74" aria-hidden="true" style="stroke:none">'+
+    (/clear/i.test(w.condition)?'<circle cx="49" cy="34" r="21" fill="white"/>':'<circle cx="61" cy="25" r="18" fill="#888"/><path fill="white" d="M20 53a13 13 0 0 1 0-26 20 20 0 0 1 39-2 14 14 0 1 1 5 28Z"/>')+
+    (/rain|drizzle|storm/i.test(w.condition)?'<path stroke="white" stroke-width="3" d="m26 60-3 6m21-6-3 6m21-6-3 6"/>':'')+'</svg>';
+  return '<div class="sense-box ink">'+senseLine(tr('地点与天气','Location & weather'),senseTime(weather?.measuredAt))+
+    '<div class="sense-value">'+senseValue(w?.temperatureC==null?null:Math.round(w.temperatureC)+'°')+'<span>'+text+'</span>'+art+'</div>'+
+    (rain==null?'':'<small>'+tr('降水概率 ','Precipitation ')+rain+'%</small>')+
+    '<div class="sense-line sense-rule"><span data-keep-language>'+ (details.join(' · ')||tr('暂无位置','Location unavailable'))+'</span>'+
+    '<small>'+senseTime(place?.measuredAt)+'</small></div></div>';
+}
+function senseDashboard(){
+  const tr=voiceAddressText;
+  habitDisplayDay=localDay();
+  const date=new Date().toLocaleDateString(systemLocale(),{month:'long',day:'numeric',weekday:'long'});
+  const body=senseRows('body');
+  const mini=(key,label,unit)=>{
+    const row=body.find(r=>r.data[key]!=null);
+    return '<div class="sense-box">'+senseLine(label,senseTime(row?.measuredAt))+
+      '<div class="sense-value">'+senseValue(row?.data[key],unit)+'</div></div>';
+  };
+  const status=senseFailure?tr('读取失败，点击重试','Read failed. Retry'):!senseData?tr('正在读取…','Loading…'):
+    !senseData.paired?tr('尚未配对，请在右上角设置中连接设备','Pair your device in Settings above'):'';
+  return '<section class="sense-ui" data-sense-dashboard>'+senseHeader()+
+    '<div class="sense-box ink">'+senseLine(tr('今日习惯','Today’s habits'),date)+
+    '<div class="sense-rings">'+habitIds.map(senseHabit).join('')+'</div></div>'+
+    (status?'<div class="sense-box sense-empty">'+(senseFailure?'<button data-action="senseRetry">'+status+'</button>':status)+'</div>':
+      senseHeart(body)+'<div class="sense-pair">'+mini('spo2',tr('血氧','SpO₂'),'%')+mini('stress',tr('压力','Stress'),tr('分',''))+'</div>'+
+      senseRest(senseRows('sleep'),body)+senseActivity(senseRows('activity'))+
+      senseConditions(senseRows('location')[0],senseRows('weather')[0]))+'</section>';
+}
+function senseSetting(){
+  const tr=voiceAddressText;
+  return '<section class="sense-ui" data-sense-panel>'+senseHeader(true)+
+    '<div class="sense-box ink sense-device-row"><div class="sense-line">'+
+    '<div data-sense-state></div><svg class="sense-device-art" viewBox="0 0 110 110" aria-hidden="true">'+
+    '<circle cx="55" cy="55" r="52" opacity=".14"/><circle cx="55" cy="55" r="42" opacity=".27"/><circle cx="55" cy="55" r="32" opacity=".48"/>'+
+    '<rect x="36" y="19" width="38" height="72" rx="8" fill="#121212" stroke-width="2.5"/>'+
+    '<path d="M50 25h10M50 85h10M42 56h7l4-10 5 18 4-10h6" stroke-width="2.2"/>'+
+    '<g class="sense-tick"><circle cx="74" cy="79" r="12" fill="white" stroke="#121212" stroke-width="3"/>'+
+    '<path d="m69.5 79 3.2 3.2 6-6.4" stroke="#121212" stroke-width="2.3"/></g></svg></div>'+
+    '<button data-action="senseStatus">'+senseIcon('<path d="M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6"/>',18)+tr('检查连接','Check connection')+'</button>'+
+    '<output data-sense-feedback role="status"></output></div><div class="sense-box sense-actions">'+
+    '<button data-action="sensePair">'+senseIcon('<path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm7 0v4m-7 3h4m3 0h.1"/>',18)+tr('生成配对码','Get pairing code')+'</button>'+
+    '<button data-action="senseUnpair" hidden>'+senseIcon('<path d="m15 4 2-2m2 6 3-2M9 20l-2 2m-2-6-3 2M9 9l-3 3a4.3 4.3 0 0 0 6 6l3-3M15 15l3-3a4.3 4.3 0 0 0-6-6L9 9M3 3l18 18"/>',18)+tr('解除配对','Disconnect')+'</button>'+
+    '<button data-action="senseClearLegacy" hidden>'+tr('清除旧天气定位和城市','Clear previous weather location and city')+'</button></div>'+
+    '<div class="sense-box sense-role-note"><b>'+senseIcon('<path d="M12 2 3.8 5.5V12c0 4.4 3.7 8.2 8.2 10 4.5-1.8 8.2-5.6 8.2-10V5.5L12 2Z"/><path d="m8.5 12 2.3 2.3 4.7-5"/>',18)+
+    tr('角色权限','Character permissions')+'</b><p>'+tr('在「角色资料 → 角色权限」中，为每个角色单独开启「现实感知」。','Turn on Reality sense for each character under Profile → Character permissions.')+'</p></div></section>';
+}
+function showSenseState(result){
+  const box=view.querySelector('[data-sense-state]'),tr=voiceAddressText;
+  if(!box)return;
+  const title=!result?(senseFailure?tr('连接失败','Unavailable'):tr('正在连接','Connecting')):
+    result.paired?tr('已配对','Paired'):tr('尚未配对','Not paired');
+  const detail=!result?'':!result.paired?tr('生成配对码连接设备','Generate a code to pair your device'):
+    result.latest?tr('最近记录　','Last reading ')+senseTime(result.latest):tr('暂无记录','No readings');
+  box.closest('.sense-device-row').classList.toggle('paired',Boolean(result?.paired));
+  box.innerHTML='<strong>'+title+'</strong>'+(detail?'<small>'+detail+'</small>':'');
+  view.querySelector('[data-action="senseUnpair"]').hidden=!result?.paired;
+}
+function paintSense(){
+  if(page==='sense'){
+    const scroll=view.scrollTop;
+    view.innerHTML=senseDashboard();
+    view.scrollTop=scroll;
+  }else if(page==='home'){
+    const step=view.querySelector('[data-habit="habit-steps"]');
+    if(step&&!step.closest('.reordering'))step.outerHTML=habitButton('habit-steps');
+  }else if(page==='senseSettings')showSenseState(senseData);
+}
+function refreshSense(force=false){
+  if(document.hidden||!['home','sense','senseSettings'].includes(page))return;
+  if(!force&&(sensePending||Date.now()-senseFetched<30000))return;
+  sensePending?.abort();
+  const pending=sensePending=new AbortController();
+  coreModelRequest('/sense',{method:'POST',body:{action:'summary'},signal:AbortSignal.any([pending.signal,AbortSignal.timeout(12000)])})
+    .then(data=>{if(!pending.signal.aborted){senseData=data;senseFailure=false;}})
+    .catch(()=>{if(!pending.signal.aborted){senseData=undefined;senseFailure=true;}})
+    .finally(()=>{
+      if(pending.signal.aborted)return;
+      sensePending=undefined;senseFetched=Date.now();
+      paintSense();
+    });
+}
+function mountSense(){
+  // The companion can finish uploading daily reports after the home page read.
+  const entering=page==='sense'&&!senseMounted;
+  senseMounted=page==='sense';
+  if(page==='senseSettings'){
+    showSenseState(senseData);
+    const clear=view.querySelector('[data-action="senseClearLegacy"]');
+    const legacy=state.settings.weatherLocation?.city;
+    if(legacy)clear.hidden=false;
+    if(localStorage.getItem('snow-phone-location-device')||localStorage.getItem('nellie-location-device')){
+      locationRequest().then(data=>{if(clear.isConnected&&(data.device||data.city))clear.hidden=false;}).catch(()=>{});
+    }
+  }
+  refreshSense(entering&&!sensePending);
+}
+async function manageSense(button){
+  const panel=button.closest('[data-sense-panel]');
+  if(!panel||panel.dataset.busy)return;
+  const action={sensePair:'pairing',senseUnpair:'unpair',senseStatus:'status'}[button.dataset.action];
+  const tr=voiceAddressText,feedback=panel.querySelector('[data-sense-feedback]');
+  if(button.dataset.action==='senseClearLegacy'){
+    if(!await phoneDialogs.confirm(tr('清除本浏览器旧天气功能保存的定位和城市？','Clear the previous weather location and city for this browser?')))return;
+    try{
+      await locationRequest('',{method:'DELETE'});
+      delete state.settings.weatherLocation;
+      if(await save())button.hidden=true;
+    }catch{feedback.textContent=tr('清除失败，请重试','Could not clear the location. Try again.');}
+    return;
+  }
+  if(!action)return;
+  if(action==='unpair'&&!await phoneDialogs.confirm(tr('解除配对并清除临时感知记录？既有聊天和长期记忆会保留。','Disconnect and clear temporary observations? Existing chats and memories will remain.')))return;
+  panel.dataset.busy='true';
+  feedback.textContent=tr('正在连接…','Connecting…');
+  try{
+    const result=await coreModelRequest('/sense',{method:'POST',body:{action},signal:AbortSignal.timeout(12000)});
+    if(action==='unpair'||action==='status'){
+      sensePending?.abort();sensePending=undefined;
+      if(!result.paired||action==='unpair'){
+        senseData={paired:false};senseFailure=false;
+        paintSense();
+      }
+      senseFetched=0;
+      if(action==='status'&&result.paired)refreshSense(true);
+    }
+    if(!panel.isConnected)return;
+    if(action==='pairing'){
+      const code=document.createElement('strong');
+      code.dataset.senseCode='';
+      code.textContent=result.code;
+      feedback.replaceChildren(code,tr(' · 5 分钟内仅限本人使用。新配对成功后旧设备失效。',' · For your use only. Expires in 5 minutes. Pairing replaces the previous device.'));
+      setTimeout(()=>{if(code.isConnected)feedback.textContent=tr('配对码已过期。','Code expired.');code.textContent='';},300000);
+    }else{
+      showSenseState(result);
+      const labels={body:tr('身体','Body'),sleep:tr('睡眠','Sleep'),activity:tr('运动','Activity'),location:tr('位置','Location'),weather:tr('天气','Weather')};
+      feedback.textContent=!result.paired?tr('尚未配对','Disconnected'):[
+        result.online?tr('已配对，可请求实时读数','Paired, accepting live requests'):tr('已配对，实时通道离线。小米定时同步无需重新配对。','Paired. Live requests are offline. No need to pair again for scheduled Xiaomi sync.'),
+        result.latest?tr('最近记录 ','Last reading ')+new Date(result.latest).toLocaleString():tr('暂无记录','No observations'),
+        result.ready.map(key=>labels[key]).join(' / ')].filter(Boolean).join(' · ');
+    }
+  }catch{feedback.textContent=tr('连接失败，请检查网络和登录状态。','Connection failed. Check your network and sign-in.');}
+  finally{delete panel.dataset.busy;}
+}
+function behavior(kind){
+  const en=systemLocale()==='en';
+  if(kind==='replies'){
+    const descriptions=en?
+      ['Offer optional replies in RP private and group chats.','Tell Char the conversation is happening over text.','Send each paragraph of the model’s reply in a separate chat bubble.']:
+      ['为 RP 私聊和群聊提供可选接话。','让 Char 知道当前是在发线上短信。','将模型回复按段落拆开，每段用一个气泡发回。'];
+    return heading('回复表现')+'<div class="grouped-card">'+optionGroups.replies.map(([key,label],i)=>
+      explainedToggle(label,key,descriptions[i])).join('')+'</div>';
+  }
+  const descriptions=en?[
+    'Let Char draw on saved memories while replying in private chat.',
+    'Allow Char to form long-term memories and update what it has learned from conversations.',
+    accountMode?'Let the character check your local date and time in private chat, proactive messages and observation decisions.':'Let Char use the current date, time and message timestamps when replying.',
+    accountMode?'Manage app tools such as shared reading and shopping. Chat reactions, in-app calls and bar invitations are separate chat features.':'Allow Char to proactively use features across all Snow Phone apps.',
+    'Allow Char to use current weather information in conversation.',
+    'Allow Char to change its own avatar.',
+    'While listening together, Char may share popular song comments in private chat. The decision can use a model call even when nothing is shared.',
+    'Let Char occasionally react to your messages with emoji. Turning this off keeps existing reactions and your own reactions.'
+  ]:[
+    '允许 Char 在私聊回复时参考已保存的记忆。',
+    '允许 Char 从对话中形成长期记忆，并更新已经记住的内容。',
+    accountMode?'允许角色在私聊、主动联系和感知判断时查询你的本地日期和时间。':'让 Char 在聊天时参考当前日期、时间和消息发送时间。',
+    accountMode?'管理共读、购物等应用工具。私聊表情回应、应用内来电和酒局邀请由聊天功能单独处理。':'允许 Char 主动使用 Snow Phone 各个 App 的功能。',
+    '允许 Char 在聊天中参考当前天气。',
+    '允许 Char 自行更换自己的头像。',
+    '一起听歌时，Char 偶尔会把歌曲热评和感想发到私聊。判断是否分享也可能调用模型。',
+    '允许 Char 偶尔给你的消息贴表情。关闭后会保留已有回应，你也仍可手动贴表情。'
+  ];
+  return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map(([key,label],i)=>
+    key==='behavior5'?(accountMode?'':weatherSetting()):explainedToggle(label,key,descriptions[i])).join('')+
+    explainedToggle(en?'Proactive voice':'主动语音','charAutoVoice',en?'Let Char occasionally send audio in private chat.':'允许 Char 偶尔在私聊中使用角色音色发语音。')+
+    explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
+    explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
+}
+let coreModelState,coreModelEditor=null,coreModelError='',coreModelLoading=false;
+const coreGenerationKeys=['temperature','topP','frequency','presence','tokens'];
+const coreModelRequest=(path,options)=>modelClient().modelSettings(path,options);
+async function loadCoreModels(){
+  if(coreModelLoading)return;
+  coreModelLoading=true;
+  try{coreModelState=await coreModelRequest('/settings');coreModelError='';}
+  catch(error){
+    coreModelState=undefined;
+    coreModelError=error.message==='session_required'?'请用配置目录 session-links.txt 的完整链接在此浏览器建立会话。':textRequestFailure(error);
+  }
+  finally{coreModelLoading=false;if(['textModel','general'].includes(page))render();}
+}
+function memoryModelChoices(data){
+  if(!globalThis.SnowPhoneModelClient?.memoryEnabled||!data.configs.length&&!data.memoryModels)return '';
+  const tr=voiceAddressText;
+  const options=data.configs.filter(m=>data.approved?.includes(m.base));
+  const field=(key,text)=>{
+    const selected=data.memoryModels?.[key];
+    const invalid=selected!==undefined&&!options.some(m=>m.id===selected);
+    return '<label class="line">'+text+'<select data-memory-model="'+key+'" required>'+
+      (invalid?'<option value="" selected disabled>'+tr('已停用，请重新选择','Unavailable. Choose again.')+'</option>':'')+
+      '<option value="default" '+(selected===undefined?'selected':'')+'>'+tr('跟随使用中的模型','Follow active model')+'</option>'+
+      options.map(m=>'<option data-keep-language value="'+esc(m.id)+'" '+(selected===m.id?'selected':'')+'>'+esc(m.label+' · '+m.model)+'</option>').join('')+
+      '</select></label>';
+  };
+  return '<section class="glass mem-model-select"><b>'+tr('记忆使用的文字模型','Memory models')+'</b>'+
+    '<p>'+tr('对所有角色生效。聊天仍用上方使用中的模型。选择其他服务会将相应的记忆输入发往该服务。','Applies to all characters. Chat keeps the active model. Memory inputs go to the service selected for each task.')+'</p>'+
+    field('organize',tr('事实提取','Fact extraction'))+field('summary',tr('阶段摘要','Phase summary'))+
+    '<p>'+tr('本地向量模型独立运行。托管任务仍须匹配原授权。用量可在账单中按功能查看。','Local embeddings are separate. Managed tasks still require a matching grant. Filter the bill by feature to see usage.')+'</p>'+
+    '<button type="button" class="primary" data-core-model="memoryRoutes">'+tr('保存记忆模型','Save memory models')+'</button></section>';
+}
+function coreModelPage(){
+  if(!coreModelState){
+    if(!coreModelError){
+      if(!coreModelLoading)queueMicrotask(loadCoreModels);
+      return heading('文字模型设定')+'<p role="status">正在加载…</p>';
+    }
+    return heading('文字模型设定')+'<p role="status">'+esc(coreModelError||'正在加载…')+'</p>'+
+      '<form id="coreModelConnect" class="glass" autocomplete="off"><label class="line">启动链接<input name="link" type="password" required autocomplete="off" placeholder="粘贴 session-links.txt 中的完整链接"></label>'+
+      '<button class="primary">连接设置</button><p role="status"></p></form><button class="soft" data-core-model="reload">重新读取</button>';
+  }
+  const profiles=coreModelState.configs;
+  if(coreModelEditor===null){
+    const cards=profiles.map(item=>'<div class="model-profile-row" data-model-row>'+
+      '<button type="button" class="model-delete" data-model-delete data-core-model="delete" data-id="'+esc(item.id)+'" hidden>'+systemText('删除')+'</button>'+
+      '<div class="glass model-profile-card"><button class="model-profile-edit" data-core-model="edit" data-id="'+esc(item.id)+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+esc(item.model)+'</small></span></button>'+
+      (item.id===coreModelState.activeId?'<span class="model-current">'+voiceAddressText('使用中','Active')+'</span>':
+        '<button class="soft" data-core-model="activate" data-id="'+esc(item.id)+'">'+voiceAddressText('激活','Activate')+'</button>')+'</div></div>').join('');
+    return headingAction('文字模型设定','<button type="button" class="heading-end model-add" data-core-model="new" aria-label="新增模型">＋</button>')+
+      '<section class="model-profiles">'+cards+'</section>'+memoryModelChoices(coreModelState)+'<p data-core-model-status role="status">'+esc(coreModelError)+'</p>';
+  }
+  const item=profiles.find(profile=>profile.id===coreModelEditor)||{};
+  return heading(item.id?'编辑模型':'新增模型')+'<form id="coreModelForm" class="glass" autocomplete="off">'+
+    field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
+    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+settingsHub.keyPrompt('text',item,'输入密钥')+'"></label>'+
+    '<label class="line">协议<select name="protocol"><option value="openai-compatible" '+(item.protocol==='openai-compatible'?'selected':'')+'>OpenAI Compatible</option><option value="gemini-native" '+(item.protocol==='gemini-native'?'selected':'')+'>Gemini Native</option><option value="anthropic-native" '+(item.protocol==='anthropic-native'?'selected':'')+'>Anthropic Native</option></select></label>'+
+    '<label class="line">模型 ID<input name="model" value="'+esc(item.model||'')+'" required></label>'+
+    '<button type="button" class="soft" data-core-model="list">拉取模型</button>'+
+    '<p data-core-model-status role="status">'+esc(coreModelError)+'</p><div class="model-save">'+
+    '<button type="submit" class="primary">保存</button></div></form>';
+}
+function setCoreModelPicker(form,models){
+  const field=form.elements.model;
+  const current=field.value.trim();
+  const input=document.createElement('input');
+  input.name='model';
+  input.required=true;
+  input.value=field.value;
+  if(!models.length){
+    if(field.tagName==='SELECT')field.replaceWith(input);
+    return;
+  }
+  const picker=document.createElement('select');
+  picker.name='model';
+  picker.required=true;
+  const ids=new Set(models);
+  if(current&&!ids.has(current))picker.add(new Option(current,current));
+  for(const id of ids)picker.add(new Option(id,id));
+  picker.add(new Option(systemLocale()==='en'?'Enter model ID manually':'手动输入模型 ID',''));
+  picker.value=current||models[0];
+  input.value=picker.value;
+  picker.addEventListener('change',()=>{
+    if(picker.value){input.value=picker.value;return;}
+    picker.replaceWith(input);
+    input.focus();
+    input.select();
+  });
+  field.replaceWith(picker);
+}
+view.addEventListener('input',event=>{
+  const field=event.target;
+  if(field.form?.id==='coreModelForm'&&['base','key','protocol'].includes(field.name)){
+    setCoreModelPicker(field.form,[]);
+  }
+});
+async function coreModelAction(button){
+  const action=button.dataset.coreModel,id=button.dataset.id,revision=coreModelState?.revision;
+  if(action==='reload'){await loadCoreModels();return;}
+  if(['new','edit'].includes(action)){
+    coreModelEditor=id??'';coreModelError='';render();return;
+  }
+  const status=view.querySelector('[data-core-model-status]');
+  button.disabled=true;
+  try{
+    if(action==='memoryRoutes'){
+      const body={revision};
+      for(const input of view.querySelectorAll('[data-memory-model]')){
+        if(!input.reportValidity())return;
+        body[input.dataset.memoryModel]=input.value==='default'?null:input.value;
+      }
+      coreModelState=await coreModelRequest('/settings-memory',{method:'PATCH',body});
+      coreModelError=voiceAddressText('已保存记忆模型设置。','Memory models saved.');
+      if(page==='textModel')render();
+      return;
+    }
+    if(action==='activate'||action==='delete'){
+      if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此模型配置？','Delete this model configuration?')))return;
+      coreModelState=await coreModelRequest('/settings/'+id+(action==='activate'?'/activate':''),
+        {method:action==='activate'?'POST':'DELETE',body:{revision}});
+      coreModelEditor=null;coreModelError='';if(page==='textModel')render();return;
+    }
+    if(action==='list'){
+      const form=button.form,base=form.elements.base.value.trim(),key=form.elements.key.value.trim();
+      const model=form.elements.model.value,protocol=form.elements.protocol.value;
+      const result=await coreModelRequest('/draft-models',{method:'POST',signal:AbortSignal.timeout(20000),
+        body:{revision,base,protocol,approveUpstream:true,key:key||undefined,id:coreModelEditor||undefined}});
+      if(!form.isConnected||form.elements.protocol.value!==protocol||form.elements.base.value.trim()!==base||form.elements.key.value.trim()!==key)return;
+      if(form.elements.model.value!==model)return;
+      const coreModelChoices=result.models.filter(id=>id.trim());
+      setCoreModelPicker(form,coreModelChoices);
+      status.textContent=coreModelChoices.length?'已拉取 '+coreModelChoices.length+' 个模型。':'未找到可用模型，可以手动填写。';
+    }
+  }catch(error){status.textContent=textRequestFailure(error);}
+  finally{button.disabled=false;}
+}
+async function saveCoreModel(form){
+  const submit=form.querySelector('[type=submit]');
+  if(submit.disabled)return;
+  submit.disabled=true;
+  const fields=new FormData(form);
+  const parameters=coreModelState.configs.find(item=>item.id===coreModelEditor)?.parameters??{};
+  const body={revision:coreModelState.revision,approveUpstream:true,label:fields.get('label').trim(),base:fields.get('base').trim(),
+    key:fields.get('key').trim()||undefined,protocol:fields.get('protocol'),model:fields.get('model').trim(),parameters};
+  form.elements.key.value='';
+  try{
+    coreModelState=await coreModelRequest('/settings'+(coreModelEditor?'/'+coreModelEditor:''),{method:coreModelEditor?'PATCH':'POST',body});
+    coreModelEditor=null;coreModelError='配置已保存。';if(page==='textModel')render();
+  }catch(error){form.querySelector('[data-core-model-status]').textContent=textRequestFailure(error);}
+  finally{submit.disabled=false;}
+}
+async function saveCoreGeneralParameters(form){
+  const submit=form.querySelector('button');
+  if(submit.disabled)return;
+  const fields=[...form.querySelectorAll('[data-core-parameter]')].filter(input=>input.valueAsNumber!==Number(input.defaultValue));
+  const context=form.querySelector('[data-core-window]');
+  if(!fields.length&&context.value===context.defaultValue)return;
+  const parameters=Object.fromEntries(fields.map(input=>[input.dataset.coreParameter,input.valueAsNumber]));
+  if(context.value!==context.defaultValue)parameters.contextWindow=context.value?context.valueAsNumber:null;
+  submit.disabled=true;
+  const status=form.querySelector('[role=status]');
+  try{
+    coreModelState=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision:coreModelState.revision,parameters}});
+    for(const input of fields)input.defaultValue=String(parameters[input.dataset.coreParameter]);
+    context.defaultValue=context.value;
+    status.textContent='生成参数已保存。';
+  }catch(error){status.textContent=textRequestFailure(error);}
+  finally{submit.disabled=false;}
+}
+let voiceModelState,voiceEditor=null,voiceLoading=false,voiceError='';
+const voiceAPI=(path,options)=>coreModelRequest('/voice'+path,options);
+async function loadVoiceModels(){
+  if(voiceLoading)return;
+  voiceLoading=true;
+  try{voiceModelState=await voiceAPI('/settings');voiceError='';}
+  catch(error){voiceModelState=undefined;voiceError=textRequestFailure(error);}
+  finally{voiceLoading=false;if(page==='voiceModel')render();}
+}
+function voiceModelPage(){
+  const title='语音模型设定';
+  if(!voiceModelState){
+    if(!voiceLoading&&!voiceError)queueMicrotask(loadVoiceModels);
+    return heading(title)+'<p role="status">'+esc(voiceError||'正在加载…')+'</p>'+
+      (voiceError?'<button type="button" class="soft" data-voice-model="reload">重新读取</button>':'');
+  }
+  const {configs,active}=voiceModelState;
+  if(voiceEditor===null){
+    return headingAction(title,'<button type="button" class="heading-end model-add" data-voice-model="new" aria-label="新增模型">＋</button>')+
+      '<section class="model-profiles">'+configs.map(item=>{
+        const id=esc(item.id);
+        return '<div class="model-profile-row" data-model-row><button type="button" class="model-delete" data-model-delete data-voice-model="delete" data-id="'+id+'" hidden>'+systemText('删除')+'</button>'+
+          '<div class="glass model-profile-card"><button class="model-profile-edit" data-voice-model="edit" data-id="'+id+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+
+          (item.capability==='tts'?'TTS':'STT')+' · '+esc(item.model)+'</small></span></button>'+
+          (active[item.capability]===item.id?'<span class="model-current">使用中</span>':'<button class="soft" data-voice-model="activate" data-id="'+id+'">激活</button>')+
+          '</div></div>';
+      }).join('')+'</section><p data-voice-status role="status">'+esc(voiceError)+'</p>';
+  }
+  const item=configs.find(row=>row.id===voiceEditor)||{};
+  return heading(item.id?'编辑模型':'新增模型')+'<form id="voiceModelForm" class="glass" autocomplete="off">'+
+    field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
+    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+
+      settingsHub.keyPrompt('voice',item,'按服务要求填写')+'"></label>'+
+    '<label class="line">协议<select name="protocol"><option value="elevenlabs-native">ElevenLabs Native</option><option value="openai-compatible-stt" '+(item.protocol==='openai-compatible-stt'?'selected':'')+'>OpenAI Compatible STT</option></select></label>'+
+    '<label class="line">能力<select name="capability"><option value="tts">语音合成 · TTS</option><option value="stt" '+(item.capability==='stt'?'selected':'')+'>语音识别 · STT</option></select></label>'+
+    '<label class="line">模型 ID<input name="model" list="voiceModels" required value="'+esc(item.model||'')+'"></label>'+
+    '<datalist id="voiceModels"></datalist><button type="button" class="soft" data-voice-model="models">拉取模型</button>'+
+    '<div data-local-stt '+(item.protocol==='openai-compatible-stt'?'':'hidden')+'>'+
+    (globalThis.SnowPhoneModelClient?.qwenLink?'<small>'+voiceAddressText('使用电脑上的 Qwen 时，填写 http://127.0.0.1:8000/v1 ，API Key 留空，密钥仅在电脑端使用。电脑与 Tailscale 需在线。','For desktop Qwen, use http://127.0.0.1:8000/v1. Leave the API key blank. Authentication stays on your computer. Keep the computer and Tailscale online.')+'</small>':'')+
+    (globalThis.SnowPhoneModelClient?.remoteVoiceOnly?'<small>'+voiceAddressText('云端请填写公网 HTTPS 识别地址，例如 https://api.openai.com/v1。127.0.0.1 只在原电脑本机版可用。','Use a public HTTPS transcription endpoint such as https://api.openai.com/v1. Loopback works only in the local edition.')+'</small>':'')+
+    '<label class="line">识别语言<select name="sttLanguage"><option value="">自动</option><option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>'+
+    '<button type="button" class="soft stt-record" data-stt-record aria-pressed="false">'+
+    sttMicIcon()+'按住录音</button></div>'+
+    '<div data-tts-fields '+(item.capability==='stt'?'hidden':'')+'>'+
+    '<label class="line">默认 Voice ID<input name="voiceId" list="voiceChoices" value="'+esc(item.voiceId||'')+'"></label>'+
+    '<datalist id="voiceChoices"></datalist><div class="row"><button type="button" class="soft" data-voice-model="voices">拉取音色</button>'+
+    '<button type="button" class="soft" data-voice-model="sample">试听</button></div>'+
+    '<details><summary>语音参数</summary>'+[['稳定性','stability',0.5],['相似度','similarity_boost',0.75]].map(([label,key,fallback])=>{
+      const saved=item.parameters?.[key], value=saved??fallback;
+      const id='voice-parameter-'+key;
+      return '<label class="line"><span class="parameter-label"><span>'+label+'</span><output for="'+id+'">'+esc(value)+'</output></span>'+
+        '<input id="'+id+'" type="range" name="'+key+'" data-parameter-range '+(saved===undefined?'':'data-voice-parameter-set ')+
+        'step="0.01" min="0" max="1" value="'+esc(value)+'" aria-label="'+label+'"></label>';
+    }).join('')+
+    '</details><div id="audioResult"></div></div>'+
+    '<p data-voice-status role="status"></p><div class="model-save"><button type="submit" class="primary">保存</button></div></form>';
+}
+function voiceAddressText(zh,en){return systemLocale()==='en'?en:zh;}
+function voiceDraft(form){
+  const read=key=>form.elements[key].value.trim();
+  if(globalThis.SnowPhoneModelClient?.remoteVoiceOnly&&read('protocol')==='openai-compatible-stt'&&
+    /^http:\/\//i.test(read('base')))throw Error(voiceAddressText('正式云端无法访问本机服务，请填写公网 HTTPS 识别地址。','This cloud app needs a public HTTPS transcription endpoint.'));
+  const paired=globalThis.SnowPhoneModelClient?.qwenLink&&read('protocol')==='openai-compatible-stt'&&/^http:\/\//i.test(read('base'));
+  return {base:read('base'),key:paired?undefined:read('key')||undefined,protocol:read('protocol'),capability:read('capability'),revision:voiceModelState.revision};
+}
+let sttRecording;
+const chatRecordingDrafts=new WeakMap();
+function sttMicIcon(){
+  return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'+
+    '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v3m-3 0h6"/></svg>';
+}
+async function startSttRecording(button,source){
+  if(sttRecording)return;
+  const form=button.form,status=form.querySelector('[data-voice-status]');
+  const chat=form.id==='chatForm',panel=form.querySelector('.chat-dictation'),transcript=form.elements.dictation;
+  const model=chat?undefined:form.elements.model.value.trim(),bill=chat?{role:roleId,source:'chat',purpose:'dictation'}:{source:'test',purpose:'stt-preview'};
+  let payload;
+  try{if(!chat)payload=voiceDraft(form);}catch(error){status.textContent=error.message;return;}
+  if(chat)panel.hidden=false;
+  if(!chat&&(!model||!payload.base)){status.textContent='请先填写 API 地址及模型 ID。';return;}
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){status.textContent='此浏览器无法录音。';return;}
+  const record={button,source,released:false,cancelled:false,controller:new AbortController()};
+  sttRecording=record;
+  const id=voiceEditor||undefined,language=form.elements.sttLanguage?.value||undefined;
+  let stream,timer;
+  try{
+    status.textContent=chat?'按住麦克风说话，松开识别。':'';
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(record.released||!form.isConnected)return;
+    const mime=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(type=>MediaRecorder.isTypeSupported(type));
+    const recorder=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);
+    const chunks=[];
+    const clipReady=new Promise((resolve,reject)=>{
+      recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
+      recorder.onstop=()=>resolve(new Blob(chunks,{type:recorder.mimeType||chunks[0]?.type}));
+      recorder.onerror=()=>reject(Error('录音失败。'));
+    });
+    record.stop=()=>{
+      if(recorder.state==='inactive')return;
+      record.seconds=(performance.now()-started)/1000;
+      recorder.stop();
+    };
+    recorder.start();
+    const started=performance.now();
+    button.setAttribute('aria-pressed','true');
+    status.textContent=chat?'录音中，松开识别':'录音中，松开发送';
+    timer=setTimeout(()=>{
+      record.cancelled=true;
+      record.stop();
+    },15000);
+    const clip=await clipReady;
+    stream.getTracks().forEach(track=>track.stop());
+    button.setAttribute('aria-pressed','false');
+    if(!form.isConnected)return;
+    if(record.cancelled){
+      if(!chat||!panel.hidden)status.textContent=record.released?'':'录音超过 15 秒，请松开后重试。';
+      return;
+    }
+    if(chat&&performance.now()-started<250){status.textContent='按住麦克风说话，松开识别。';return;}
+    if(!clip.size)throw Error('没有录到声音，请按住麦克风再说话。');
+    const signal=AbortSignal.any([AbortSignal.timeout(50000),record.controller.signal]),start=performance.now();
+    status.textContent='正在识别…';
+    const audio=await voiceUpload(clip,signal,undefined,language);
+    const result=await voiceAPI(chat?'/stt':'/stt/test',{method:'POST',signal,bill,body:chat?audio:{...payload,model,id,audio}});
+    if(!form.isConnected||record.cancelled)return;
+    if(chat){
+      chatRecordingDrafts.set(form,{mime:audio.mime,base64:audio.audio,seconds:record.seconds});
+      transcript.value=result.text;
+      transcript.hidden=false;
+      status.textContent='识别结果';
+    }else status.textContent=result.text+' · '+Math.round(performance.now()-start)+' ms';
+  }catch(error){
+    if(form.isConnected&&!record.cancelled)status.textContent=error.name==='NotAllowedError'?'请允许浏览器使用麦克风。':textRequestFailure(error);
+  }finally{
+    clearTimeout(timer);
+    stream?.getTracks().forEach(track=>track.stop());
+    button.setAttribute('aria-pressed','false');
+    sttRecording=undefined;
+  }
+}
+function releaseSttRecording(button,source,cancelled=false){
+  const record=sttRecording;
+  if(!record||record.button!==button||record.source!==source||record.released)return;
+  record.released=true;
+  record.cancelled=cancelled;
+  record.stop?.();
+}
+view.addEventListener('pointerdown',event=>{
+  const button=event.target.closest('[data-stt-record]');
+  if(!button||event.button!==0||sttRecording)return;
+  button.setPointerCapture(event.pointerId);
+  void startSttRecording(button,event.pointerId);
+});
+for(const type of ['pointerup','pointercancel','lostpointercapture']){
+  view.addEventListener(type,event=>releaseSttRecording(event.target.closest('[data-stt-record]'),event.pointerId,type!=='pointerup'));
+}
+view.addEventListener('keydown',event=>{
+  const button=event.target.closest('[data-stt-record]');
+  if(!button||![' ','Enter'].includes(event.key))return;
+  event.preventDefault();
+  if(!event.repeat)void startSttRecording(button,event.key);
+});
+view.addEventListener('keyup',event=>releaseSttRecording(event.target.closest('[data-stt-record]'),event.key));
+view.addEventListener('contextmenu',event=>{if(event.target.closest('[data-stt-record]'))event.preventDefault();});
+function cancelSttRecording(form){
+  if(!form||sttRecording?.button.form!==form)return;
+  const record=sttRecording;
+  record.cancelled=true;record.released=true;record.stop?.();record.controller.abort();
+}
+view.addEventListener('click',event=>{
+  const button=event.target.closest('[data-dismiss-dictation]');
+  if(!button)return;
+  const form=button.form;
+  cancelSttRecording(form);
+  chatRecordingDrafts.delete(form);
+  form.elements.dictation.value='';
+  form.elements.dictation.hidden=true;
+  form.querySelector('.chat-dictation').hidden=true;
+});
+async function voiceModelAction(button){
+  const {voiceModel:action,id}=button.dataset;
+  if(action==='reload'){voiceError='';await loadVoiceModels();return;}
+  if(action==='new'||action==='edit'){voiceEditor=id??'';voiceError='';render();view.scrollTop=0;return;}
+  const status=view.querySelector('[data-voice-status]');
+  button.disabled=true;
+  try{
+    if(action==='delete'||action==='activate'){
+      if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此语音配置？','Delete this voice configuration?')))return;
+      voiceModelState=await voiceAPI('/settings/'+id+(action==='activate'?'/activate':''),{
+        method:action==='activate'?'POST':'DELETE',body:{revision:voiceModelState.revision}});
+      render();return;
+    }
+    const form=button.form,payload=voiceDraft(form);
+    if(action==='sample'){
+      const config=activeVoice(voiceModelState,'tts');
+      if(config.id!==voiceEditor||config.base!==payload.base||config.model!==form.elements.model.value.trim()||payload.key){
+        throw Error('请先保存并激活此 TTS 配置，再试听。');
+      }
+      const id=form.elements.voiceId.value.trim();
+      const sound=await requestVoice({voiceId:id||undefined,voiceBase:config.base,expectedRevision:voiceModelState.revision});
+      await showVoiceResult(form,status,sound);
+      return;
+    }
+    const items=(await voiceAPI('/catalog',{method:'POST',signal:AbortSignal.timeout(20000),
+      body:{...payload,id:voiceEditor||undefined,mode:action}})).items;
+    if(!form.isConnected||['base','key','protocol','capability'].some(key=>(voiceDraft(form)[key]??'')!==(payload[key]??'')))return;
+    const list=form.querySelector(action==='models'?'#voiceModels':'#voiceChoices');
+    list.replaceChildren(...items.map(item=>new Option(item.label,item.id)));
+    if(!items.length){status.textContent='目录没有可用条目，可手动填写。';return;}
+    const field=form.elements[action==='models'?'model':'voiceId'];
+    if(!field.value.trim())field.value=items[0].id;
+    status.textContent='已拉取 '+items.length+' 项。';
+  }catch(error){if(status)status.textContent=textRequestFailure(error);}
+  finally{button.disabled=false;}
+}
+async function saveVoiceModel(form){
+  const submit=form.querySelector('[type=submit]');
+  if(submit.disabled)return;
+  submit.disabled=true;
+  const status=form.querySelector('[data-voice-status]');
+  try{
+    const read=key=>form.elements[key].value.trim();
+    const body={...voiceDraft(form),label:read('label'),model:read('model'),parameters:{}};
+    if(body.capability==='tts'){
+      body.voiceId=read('voiceId')||undefined;
+      body.parameters={...voiceModelState.configs.find(item=>item.id===voiceEditor)?.parameters};
+      for(const slider of form.querySelectorAll('[data-parameter-range]')){
+        if(slider.hasAttribute('data-voice-parameter-set')||slider.value!==slider.defaultValue){
+          body.parameters[slider.name]=slider.valueAsNumber;
+        }
+      }
+    }
+    voiceModelState=await voiceAPI('/settings'+(voiceEditor?'/'+voiceEditor:''),{method:voiceEditor?'PATCH':'POST',body});
+    form.elements.key.value='';voiceEditor=null;voiceError='';
+    if(page==='voiceModel')render();
+  }catch(error){status.textContent=textRequestFailure(error);}
+  finally{submit.disabled=false;}
+}
+
+let imageModelState,imageEditor=null,imageLoading=false,imageError='',imagePreview;
+const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);
+async function loadImageModels(){
+  if(imageLoading)return;
+  imageLoading=true;
+  try{imageModelState=await imageAPI('/settings');imageError='';}
+  catch(error){imageModelState=undefined;imageError=textRequestFailure(error);}
+  finally{imageLoading=false;if(page==='imageModel')render();}
+}
+function imageModelPage(){
+  const title='生图模型设定';
+  if(!imageModelState){
+    if(!imageLoading&&!imageError)queueMicrotask(loadImageModels);
+    return heading(title)+'<p role="status">'+esc(imageError||'正在加载…')+'</p>'+
+      (imageError?'<button type="button" class="soft" data-image-model="reload">重新读取</button>':'');
+  }
+  if(imageEditor===null){
+    const cards=imageModelState.configs.map(item=>{
+      const id=esc(item.id);
+      return '<div class="model-profile-row" data-model-row><button type="button" class="model-delete" data-model-delete data-image-model="delete" data-id="'+id+'" hidden>'+systemText('删除')+'</button>'+
+        '<div class="glass model-profile-card"><button class="model-profile-edit" data-image-model="edit" data-id="'+id+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+esc(item.model)+'</small></span></button>'+
+        (item.id===imageModelState.activeId?'<span class="model-current">使用中</span>':'<button class="soft" data-image-model="activate" data-id="'+id+'">激活</button>')+'</div></div>';
+    }).join('');
+    return headingAction(title,'<button type="button" class="heading-end model-add" data-image-model="new" aria-label="新增模型">＋</button>')+
+      '<section class="model-profiles">'+cards+'</section><p role="status">'+esc(imageError)+'</p>';
+  }
+  const item=imageModelState.configs.find(profile=>profile.id===imageEditor)||{};
+  return heading(item.id?'编辑模型':'新增模型')+'<form id="imageModelForm" class="glass" autocomplete="off">'+
+    field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
+    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+
+    settingsHub.keyPrompt('image',item,'输入密钥')+'"></label>'+
+    '<label class="line">协议<select name="protocol"><option value="openai-compatible">OpenAI Compatible</option></select></label>'+
+    '<label class="line">模型 ID<input name="model" list="imageModels" value="'+esc(item.model||'')+'" required></label>'+
+    '<datalist id="imageModels"></datalist><button type="button" class="soft" data-image-model="list">拉取模型</button>'+
+    '<label class="line">图片尺寸<input name="size" placeholder="留空使用供应商默认尺寸" value="'+esc(item.parameters?.size||'')+'" pattern="auto|[1-9][0-9]{1,3}x[1-9][0-9]{1,3}"></label>'+
+    (item.id&&item.id===imageModelState.activeId?'<button type="button" class="soft" data-image-model="preview">测试已保存配置</button> '+
+      '<button type="button" class="soft" data-image-model="cancel" hidden>取消生成</button><div data-image-preview></div>'+
+      '<details data-image-diagnostics hidden><summary>请求详情</summary><pre></pre></details>':'')+
+    '<p data-image-status role="status"></p><div class="model-save"><button type="submit" class="primary">保存</button></div></form>';
 }
 function imageDraft(form){
   const read=key=>form.elements[key].value.trim();
