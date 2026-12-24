@@ -63,7 +63,7 @@ export function serverPlan(target, files) {
   const heavy = new Set(lanes.flat().map(name => name + '.test.mjs'));
   // PR run 51559590934: move browser work off lanes 1 and 9 without
   // shifting every other file's round-robin assignment.
-  const pinned = new Map([['sense-browser.test.mjs', 8], ['private-wallet-transfer.test.mjs', 5]]);
+  const pinned = new Map([['sense-browser.test.mjs', 8], ['private-wallet-transfer.test.mjs', 2]]);
   const ordinary = files.filter(file => !Object.hasOwn(filters, file) && !heavy.has(file))
     .sort().filter((file, i) => (pinned.get(file) ?? i % groups + 1) === index + 1);
   ordinary.unshift(...lanes[index].map(name => name + '.test.mjs').filter(file => files.includes(file)));
@@ -77,7 +77,7 @@ export async function runServerGroup(target) {
   // Run the longest cutover scenarios on lane 7. Lane 4 keeps every
   // other case, including future names. Both use their own test process.
   const cutover = 'business-cutover.test.mjs';
-  const media = '^(?:Chat media|A voice favorite|Media reuse|Saving a spoken|User cards|E3 )';
+  const media = '^(?:Chat media|A voice favorite|Media reuse|Saving a spoken|User cards|E3 |Role images )';
   if (files.includes(cutover)) {
     if (target === 'server-4') {
       const position = ordinary.indexOf(cutover);
