@@ -64,7 +64,7 @@ test('account calls ring once, wait for consent and retain incoming call outcome
           try{return await save()}finally{desktopPlanBusy=previous}
         },
         ready:id=>canReceiveAgentCall(id),canOffer:id=>mayOfferAgentCall(id),show:(...args)=>showAgentVoiceCall(...args),
-        saved:()=>!outstandingSaves&&!pendingStateSave,bubbles:()=>state.messages.filter(m=>m.kind==='voiceCall').map(renderBubble)};
+        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave,bubbles:()=>state.messages.filter(m=>m.kind==='voiceCall').map(renderBubble)};
       async function save(avatarUpdate){`):result.rawPayload;
     await route.fulfill({status:result.statusCode,headers:responseHeaders,body});
   });
@@ -81,7 +81,8 @@ test('account calls ring once, wait for consent and retain incoming call outcome
   });
   const load=async()=>{
     await page.goto(origin);
-    await page.waitForFunction(()=>!!globalThis.callsTest).catch(error=>{assert.deepEqual(errors,[]);throw error;});
+    // Finish the initial wallet transaction before seeding the call fixture.
+    await page.waitForFunction(()=>globalThis.callsTest?.saved()&&!!globalThis.callsTest.state.wallet).catch(error=>{assert.deepEqual(errors,[]);throw error;});
   };
   await load();
   assert.equal(await page.evaluate(async()=>{

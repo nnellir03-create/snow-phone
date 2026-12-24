@@ -82,7 +82,7 @@ for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','
           try{return await save()}finally{desktopPlanBusy=previous}
         },
         open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
-        saved:()=>!outstandingSaves&&!pendingStateSave};
+        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};
       async function save(avatarUpdate){`);
     await route.fulfill(result);
   });
@@ -91,7 +91,8 @@ for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','
   page.on('pageerror',error=>errors.push(error.message));
   const load=async()=>{
     await page.goto(origin);
-    await page.waitForFunction(()=>!!globalThis.flow);
+    // Finish the initial wallet transaction before seeding the call fixture.
+    await page.waitForFunction(()=>globalThis.flow?.saved()&&!!globalThis.flow.state.wallet);
   };
   await load();
   await page.evaluate(async()=>{

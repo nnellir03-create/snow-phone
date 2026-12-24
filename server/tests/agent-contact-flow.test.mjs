@@ -81,7 +81,7 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
           try{return await save()}finally{desktopPlanBusy=previous}
         },
         chat:()=>go('chat','a'),
-        saved:()=>!outstandingSaves&&!pendingStateSave};
+        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};
       async function save(avatarUpdate){
         if(globalThis.interruptCall&&state.messages.some(m=>m.author==='char'&&m.agentActivity))
           Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});`);
@@ -92,7 +92,8 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
   page.on('pageerror',error=>errors.push(error.message));
   const load=async()=>{
     await page.goto(origin);
-    await page.waitForFunction(()=>!!globalThis.flow);
+    // Finish the initial wallet transaction before seeding the call fixture.
+    await page.waitForFunction(()=>globalThis.flow?.saved()&&!!globalThis.flow.state.wallet);
   };
   const expectCall=async(role,text)=>{
     const panel=page.locator('.voice-call.ringing');
