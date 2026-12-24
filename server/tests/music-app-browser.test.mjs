@@ -589,6 +589,11 @@ test('Cancelling a music share leaves no message, playback or reply behind',asyn
   await choose('a');
   await dialog.locator('textarea').fill('Unsent draft');
   await page.keyboard.press('Escape');
+  const discard=page.locator('dialog[data-phone-question=confirm][open]');
+  await discard.locator('[value=cancel]').click();
+  assert.equal(await dialog.locator('textarea').inputValue(),'Unsent draft');
+  await page.keyboard.press('Escape');
+  await discard.locator('[value=accept]').click();
   await dialog.waitFor({state:'hidden'});
   assert.equal((await saved()).filter(m=>m.musicShare).length,0);
   assert.equal(requests.length,0);

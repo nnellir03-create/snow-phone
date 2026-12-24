@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync} from 'node:fs';
 import {createServer} from 'node:net';
@@ -33,7 +34,7 @@ test('B2 browser settings persist after refresh and a fresh browser context', {t
   const link=origin+'/#'+bootstrap;
   const context=await browser.newContext();
   const page=await context.newPage();
-  page.on('dialog',dialog=>dialog.accept());
+  await onPhoneDialog(page,dialog=>dialog.accept());
   await page.goto(link);
   await page.getByText('未配置全局模型').waitFor();
   await page.getByLabel('配置名称').fill('Synthetic profile');
@@ -53,7 +54,7 @@ test('B2 browser settings persist after refresh and a fresh browser context', {t
   const fresh=await browser.newContext();
   const next=await fresh.newPage();
   const dialogs=[];
-  next.on('dialog',dialog=>{dialogs.push(dialog.message());return dialog.accept();});
+  await onPhoneDialog(next,dialog=>{dialogs.push(dialog.message());return dialog.accept();});
   await next.goto(link);
   await next.getByText(/当前激活 .* fixture-a/).waitFor();
   await next.getByRole('button',{name:'编辑',exact:true}).click();

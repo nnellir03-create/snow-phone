@@ -31,6 +31,7 @@ const phoneAssets = new Map([
   'localization.js',
   'clock.js',
   'wallet.js',
+  'dialogs.js',
   'fonts.js'
 ].map(name => ['/frontend/' + name, 'frontend/' + name]));
 const staticAssets = new Map([

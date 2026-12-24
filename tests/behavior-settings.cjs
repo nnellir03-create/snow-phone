@@ -1,3 +1,4 @@
+const {oncePhoneDialog}=require('./phone-dialogs.cjs');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {createServer} = require('node:http');
@@ -348,7 +349,7 @@ test('chat photos have their own bubble with no empty caption or extra recording
   await page.locator('[data-message=reactions]').waitFor();
   await page.keyboard.press('Escape');
   await photos.first().click();
-  page.once('dialog',dialog=>dialog.accept('A blue cup'));
+  await oncePhoneDialog(page,dialog=>dialog.accept('A blue cup'));
   await regenerate.click();
   await preview.waitFor({state:'detached'});
   assert.equal(generated.at(-1).prompt,'A blue cup');

@@ -225,8 +225,8 @@
           ' 条阅读记录 / bookshelf records. ' + (selected.raw === null ? '无主存档 / No main save.' : '含主存档 / Includes main save.');
     });
 
-    restoreButton.onclick = () => {
-      if (!confirm('确认目标存档备份已下载，并覆盖当前主存档和书架？\nConfirm the rollback backup was downloaded and replace this save and bookshelf?')) return;
+    restoreButton.onclick = async () => {
+      if (!await globalThis.SnowPhoneDialogs.confirm('确认目标存档备份已下载，并覆盖当前主存档和书架？\nConfirm the rollback backup was downloaded and replace this save and bookshelf?')) return;
       run(async () => {
         try {
           await restore(store, selected, baseline);

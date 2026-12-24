@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -73,7 +74,7 @@ test('Private chat quotes persist by sender and attempt and withdrawn messages s
   page.setDefaultTimeout(5000);
   const origin='http://127.0.0.1:18765',key='xiaoshouji-demo-v1',errors=[];
   page.on('pageerror',error=>errors.push(error.message));
-  page.on('dialog',dialog=>dialog.accept());
+  await onPhoneDialog(page,dialog=>dialog.accept());
   await page.route('**/*',route=>{
     const {origin:where,pathname}=new URL(route.request().url());
     if(where!==origin)return route.abort();

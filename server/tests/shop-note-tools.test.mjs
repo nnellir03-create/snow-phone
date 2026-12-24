@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
@@ -156,7 +157,7 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
       assert.equal(session.offer().some(item=>item.name==='browse_shopping'),false);
       await run('use_package',{packages:['meals','presents','notes']});
     };
-    const approve=()=>page.once('dialog',dialog=>dialog.accept());
+    const approve=()=>oncePhoneDialog(page,dialog=>dialog.accept());
     await begin();
     assert.ok(turn.beforeRound().includes('browse_takeout'));
     const catalog=await run('browse_takeout');
@@ -186,16 +187,16 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
     await run('create_signed_note',{title:'Tomorrow',text:'Library card'});
     turn.close();
     await begin();
-    approve();
+    await approve();
     const result=await run('search_signed_notes',{query:'Library'});
     assert.equal(result.rows.length,1);
-    approve();
+    await approve();
     await run('edit_signed_note',{ref:result.rows[0].ref,text:'Bring a pen'});
     turn.close();
     await begin();
-    approve();
+    await approve();
     const changed=await run('search_signed_notes',{query:'pen'});
-    approve();
+    await approve();
     await run('set_signed_note_star',{ref:changed.rows[0].ref,starred:true});
     turn.close();
     const request=async role=>page.evaluate(async role=>{

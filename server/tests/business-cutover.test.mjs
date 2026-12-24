@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -46,7 +47,7 @@ async function setup(t,{observeShare=false}={}){
     const page=context.pages()[0];
     const receipts=[],errors=[];
     page.on('pageerror',err=>errors.push(err.message));
-    page.on('dialog',dialog=>dialog.dismiss());
+    await onPhoneDialog(page,dialog=>dialog.dismiss());
     page.on('request',request=>{if(request.url().includes('/page-receipt?'))receipts.push(request.url());});
     page.on('response',async response=>{
       if(response.url().endsWith('/business/page')&&response.status()>=400)t.diagnostic(await response.text().catch(()=>''));});
@@ -57,7 +58,7 @@ async function setup(t,{observeShare=false}={}){
       const res=await route.fetch();
       // Test-only handles to the original module closure. No replacement storage or save functions.
       let html=(await res.text()).replace('async function save(avatarUpdate){',
-        'globalThis.testPage={state,save,go,get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){');
+        'globalThis.testPage={state,save,go,voiceBlob,toggleCoupleMessage,discardPhoto(){legacyStore.media.discard(state.messages[0].photo)},withdrawPhoto(){clearWithdrawnMedia(state.messages[0])},renderShelf(){bookShelf=[{id:"book",format:"txt",title:"Sample",cover:state.messages[0].photo}];renderBookView()},get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){if(globalThis.testPage.inspectSave)return globalThis.testPage.inspectSave();');
       if(observeShare)html=html.replace('async function save(avatarUpdate){',
         'Object.assign(globalThis.testPage,{openMusicShare,replies:[]});async function save(avatarUpdate){')
         .replace(/async function replyToPrivateMessage\([^)]*\)\{/,
@@ -74,6 +75,198 @@ async function setup(t,{observeShare=false}={}){
     return {page,repo:authority.repo,receipts,errors};
   };
 }
+
+test('Chat media previews and dynamic pictures honor the current resource lifetime',async t=>{
+  const boot=await setup(t);
+  const {page,errors}=await boot();
+  const downloads=[];
+  page.on('request',req=>{
+    if(new URL(req.url()).pathname==='/api/v1/business/media')downloads.push(req.url());
+  });
+  assert.ok(await page.evaluate(()=>{
+    const {state,save}=globalThis.testPage;
+    const canvas=globalThis.document.createElement('canvas');
+    canvas.width=8;canvas.height=2;
+    state.messages.push({id:'preview',role:'a',author:'user',photo:canvas.toDataURL('image/png'),text:''});
+    return save();
+  }));
+  await reloadReady(page);
+  const preview=page.locator('dialog.chat-photo-preview[open]');
+  const chat=async()=>{
+    await page.evaluate(()=>globalThis.testPage.go('chat','a'));
+    await page.waitForFunction(()=>globalThis.document.querySelector('#thread img.photo')?.naturalWidth===8);
+  };
+  await chat();
+  await t.test('Drawing an existing cover again reuses the media bytes',async()=>{
+    await page.evaluate(()=>globalThis.testPage.renderShelf());
+    await page.waitForFunction(()=>globalThis.document.querySelector('.book-cover img')?.naturalWidth===8);
+    assert.equal(downloads.length,1);
+  });
+  await chat();
+  await t.test('Evicting a thumbnail does not invalidate an open preview or its download',async()=>{
+    await page.locator('#thread img.photo').click();
+    await preview.locator('img').evaluate(img=>img.decode());
+    await page.evaluate(()=>globalThis.testPage.discardPhoto());
+    assert.equal(await preview.locator('a[download]').evaluate(async a=>{
+      const file=await globalThis.fetch(a.href).then(r=>r.blob());
+      return (await globalThis.createImageBitmap(file)).width;
+    }),8);
+  });
+  await t.test('A remote withdrawal closes its preview',async()=>{
+    await page.evaluate(()=>globalThis.testPage.withdrawPhoto());
+    assert.equal(await preview.count(),0);
+  });
+  assert.deepEqual(errors,[]);
+});
+
+test('A voice favorite cannot attach delayed bytes to an edited or replaced message',async t=>{
+  const {page}=await (await setup(t))();
+  for(const key of ['text','attemptId','audio']){
+    const result=await page.evaluate(async key=>{
+      const {state,toggleCoupleMessage}=globalThis.testPage;
+      const clip={mime:'audio/wav',base64:'UklGRgwAAABXQVZFZm10IAAAAAA='};
+      const m={id:'clip-'+key,role:'a',author:'char',text:'Old',attemptId:'old',savedVoice:{audio:clip}};
+      state.messages.push(m);
+      globalThis.testPage.inspectSave=()=>true;
+      const ready=Promise.withResolvers(),resume=Promise.withResolvers();
+      const proto=globalThis.Blob.prototype,original=proto.arrayBuffer;
+      proto.arrayBuffer=async function(){ready.resolve();await resume.promise;return original.call(this)};
+      try{
+        const task=toggleCoupleMessage(m);
+        await ready.promise;
+        if(key==='audio')m.savedVoice.audio={...clip};
+        else m[key]='changed';
+        resume.resolve();
+        return [await task,!!state.couples.a.keepsakes[m.id]];
+      }finally{proto.arrayBuffer=original;}
+    },key);
+    assert.deepEqual(result,[undefined,false],key);
+
+  }
+});
+
+test('Media reuse across navigation, reload, user favorites and withdrawal',async t=>{
+  const boot=await setup(t);
+  const {page,errors}=await boot();
+  const downloads=[];
+  page.on('request',req=>{
+    if(new URL(req.url()).pathname==='/api/v1/business/media'&&req.method()==='GET')downloads.push(req.url());
+  });
+  assert.ok(await page.evaluate(()=>{
+    const {state,save}=globalThis.testPage;
+    const canvas=globalThis.document.createElement('canvas');
+    canvas.width=6;canvas.height=3;
+    const photo=canvas.toDataURL('image/png');
+    state.messages.push({id:'picture',role:'a',author:'user',photo,text:'Picture'},
+      {id:'clip',role:'a',author:'user',kind:'voiceMessage',recording:{mime:'audio/wav',base64:'UklGRgwAAABXQVZFZm10IAAAAAA='},text:'Recording'});
+    return save();
+  }));
+  await reloadReady(page);
+  const visit=async()=>{
+    await page.evaluate(()=>globalThis.testPage.go('chat','a'));
+    await page.waitForFunction(()=>globalThis.document.querySelector('#thread img.photo')?.naturalWidth===6);
+  };
+  const read=()=>page.evaluate(async()=>{
+    const {voiceBlob,state}=globalThis.testPage;
+    const blob=await voiceBlob(state.messages.find(m=>m.id==='clip'));
+    return [blob.type,blob.size];
+  });
+  const favorite=id=>page.evaluate(id=>{
+    const {toggleCoupleMessage,state}=globalThis.testPage;
+    return toggleCoupleMessage(state.messages.find(m=>m.id===id));
+  },id);
+  await visit();
+  assert.deepEqual(await read(),['audio/wav',20]);
+  assert.equal(downloads.length,2);
+  await page.evaluate(()=>globalThis.testPage.go('messages'));
+  await visit();
+  assert.deepEqual(await read(),['audio/wav',20]);
+  assert.equal(downloads.length,2,'Neither the image nor the recording should download twice');
+  await reloadReady(page);
+  await visit();await read();
+  assert.equal(downloads.length,4,'Ordinary media lives only in the current page');
+  assert.equal(await favorite('picture'),true);
+  assert.equal(await favorite('clip'),true);
+  const first=downloads.length;
+  await reloadReady(page);
+  await visit();await read();
+  assert.equal(downloads.length,first,'Only favorited media survives a reload');
+  assert.equal(await favorite('clip'),false);
+  await reloadReady(page);
+  await visit();await read();
+  assert.equal(downloads.length,first+1,'Removing a favorite releases its persistent copy');
+  assert.equal(await favorite('clip'),true);
+  const original=await page.locator('#thread img.photo').getAttribute('src');
+  assert.ok(await page.evaluate(()=>{
+    const canvas=globalThis.document.createElement('canvas');
+    canvas.width=9;canvas.height=3;
+    const {state,save}=globalThis.testPage;
+    state.messages.find(m=>m.id==='picture').photo=canvas.toDataURL('image/png');
+    return save();
+  }));
+  await reloadReady(page);
+  await page.evaluate(()=>globalThis.testPage.go('chat','a'));
+  await page.waitForFunction(()=>globalThis.document.querySelector('#thread img.photo')?.naturalWidth===9);
+  assert.equal(await page.locator('#thread img.photo').getAttribute('src'),original,'A stable field URL may now point to different bytes');
+  const menu=page.locator('dialog.message-dialog[open]');
+  await page.locator('#thread [data-bubble]').first().click();
+  if(await page.locator('dialog.chat-photo-preview[open]').count())await page.locator('[data-preview-actions]').click();
+  await menu.locator('[data-message=withdraw]').click();
+  await menu.locator('[data-withdraw-item]').last().check();
+  await menu.locator('[data-withdraw-confirm]').click();
+  await menu.waitFor({state:'hidden'});
+  await reloadReady(page);
+  const before=downloads.length;
+  const saved=await page.evaluate(async()=>{
+    const {state,voiceBlob}=globalThis.testPage;
+    const {clip,picture}=state.couples.a.keepsakes;
+    const audio=await voiceBlob({kind:'voiceMessage',recording:clip.audio});
+    return [state.messages.filter(m=>m.revoked).length,!!picture.photo,audio.type,audio.size];
+  });
+  assert.deepEqual(saved,[2,true,'audio/wav',20]);
+  assert.equal(downloads.length,before,'Independent saved voice remains available');
+  assert.deepEqual(errors,[]);
+});
+
+test('Saving a spoken message survives reopening and clearing the local cache without a new synthesis',async t=>{
+  const boot=await setup(t);
+  const {page,errors}=await boot();
+  assert.ok(await page.evaluate(async()=>{
+    const {state,save}=globalThis.testPage;
+    state.messages.push({id:'spoken',role:'a',author:'char',text:'Read me'});
+    return save();
+  }));
+  const requests=[],media=[];
+  page.on('request',req=>{
+    if(new URL(req.url()).pathname==='/api/v1/business/media')media.push(req.url());
+  });
+  await page.route('**/b2/voice/settings',route=>route.fulfill({json:{active:{tts:'voice'},revision:1,
+    configs:[{id:'voice',voiceId:'local',base:'https://example.invalid/'}]}}));
+  await page.route('**/b2/voice/tts',route=>{
+    requests.push(route.request().method());
+    return route.fulfill({json:{audio:'UklGRgwAAABXQVZFZm10IAAAAAA=',mime:'audio/wav'}});
+  });
+  const read=()=>page.evaluate(async()=>{
+    const {state,voiceBlob}=globalThis.testPage;
+    const file=await voiceBlob(state.messages.find(m=>m.id==='spoken'));
+    return [file.type,file.size];
+  });
+  assert.deepEqual(await read(),['audio/wav',20]);
+  await page.evaluate(()=>globalThis.testPage.go('chat','a'));
+  await page.getByText('Read me',{exact:true}).click();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.locator('[data-message=mp3]').click()]);
+  await download.delete();
+  assert.deepEqual(requests,['POST']);
+  await reloadReady(page);
+  assert.deepEqual(await read(),['audio/wav',20]);
+  assert.equal(media.length,0,'Manual save persists a device copy');
+  await page.evaluate(()=>globalThis.dispatchEvent(new globalThis.Event('snow-account-closed')));
+  await reloadReady(page);
+  assert.deepEqual(await read(),['audio/wav',20]);
+  assert.deepEqual(requests,['POST']);
+  assert.equal(media.length,1,'After cache removal, load the stored original');
+  assert.deepEqual(errors,[]);
+});
 
 for(const mode of ['committed','not received','interleaved','rejected','receipt offline','retry denied','gateway'])test('Music share retries after lost acknowledgements: '+mode,async t=>{
   const boot=await setup(t,{observeShare:true});
@@ -578,7 +771,7 @@ test('PRIVATE font controls start at 13 and allow 10 through 16',async t=>{
 test('PRIVATE save conflicts are not reported as browser storage failures',async t=>{
   const {page}=await (await setup(t))();
   let message='';
-  page.on('dialog',dialog=>{message=dialog.message();});
+  await onPhoneDialog(page,dialog=>{message=dialog.message();});
   await page.route('**/business/page',route=>route.request().method()==='PUT'?
     route.fulfill({status:409,json:{error:{code:'business_revision_conflict'}}}):route.continue());
   assert.equal(await page.evaluate(()=>{

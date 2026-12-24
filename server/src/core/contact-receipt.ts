@@ -22,7 +22,7 @@ export function issueContactNote(repo:ProfileRepository,owner:string,role:string
   const actor=repo.get('char',role);
   if(!owner||!grant||!actor)return denied();
   const profile=JSON.parse(actor.payload);
-  const authorName=[profile.remark,profile.nickname,profile.name].find(value=>typeof value==='string'&&value.trim())||'Char';
+  const authorName=[profile.nickname,profile.name].find(value=>typeof value==='string'&&value.trim())||'Char';
   const {title,text}=proactiveNoteInput.parse(args);
   const now=Date.now(),sourceOperation=randomUUID();
   const note={id,sourceTurn:id,sourceOperation,source:'idle' as const,authorRole:role,authorName,

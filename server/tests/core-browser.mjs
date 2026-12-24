@@ -1,3 +1,4 @@
+import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
 import {mkdirSync} from 'node:fs';
@@ -126,7 +127,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   });
   page.setDefaultTimeout(5000);
   const dialogs=[];
-  page.on('dialog',dialog=>{dialogs.push(dialog.type());return dialog.dismiss();});
+  await onPhoneDialog(page,dialog=>{dialogs.push(dialog.type());return dialog.dismiss();});
   const key='xiaoshouji-demo-v1';
   const seed={roles:[{id:'alpha',name:'合成甲',gender:'女',bs:'合成人设',prompt:'角色原始提示'},{id:'beta',name:'合成乙'}],
     messages:[{role:'beta',author:'user',text:'另一个角色独有消息'}],posts:[],

@@ -7,6 +7,7 @@ import {runInNewContext} from 'node:vm';
 import {registerAccounts} from '../dist/core/accounts.js';
 
 const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+const persona=html.slice(html.indexOf('function characterPersona('),html.indexOf('async function replyAtBar('));
 const daily=html.slice(html.indexOf('const dailyCharacterRuns='),html.indexOf('// F1 preview.'));
 const schedule=['00','05','08','11','14','17','20','23'].map(h=>h+':00 walk').join('\n');
 const day='2026-06-02',yesterday='2026-06-01';
@@ -32,7 +33,7 @@ async function fixture(t){
   const requests=[];
   function tab(){
     const char={id:'a',permissions:{11:true,12:true}};
-    const ctx={Date,AbortSignal,navigator:{onLine:true},URLSearchParams,location:{search:''},accountMode:true,
+    const ctx={Date,AbortSignal,TextEncoder,navigator:{onLine:true},URLSearchParams,location:{search:''},accountMode:true,
       SnowPhoneModelClient:{},state:{roles:[char],settings:{}},page:'home',roleId:'a',
       modelConversation:()=>[{text:'hello',author:'user',createdAt:morning-12*3600000}],
       localDay:d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),
@@ -45,7 +46,7 @@ async function fixture(t){
     };
     ctx.window=ctx;
     runInNewContext(accountClient.slice(accountClient.indexOf("window.snowClaimDaily="),accountClient.indexOf("window.fetch=")),ctx);
-    runInNewContext(html.slice(html.indexOf('const characterScheduleHours='),html.indexOf('function readCharacterActivity'))+daily,ctx);
+    runInNewContext(persona+html.slice(html.indexOf('const characterScheduleHours='),html.indexOf('function readCharacterActivity'))+daily,ctx);
     return {ctx,char,refresh:()=>ctx.refreshCharacterDaily(new Date(Date.now()))};
   }
   return {tab,claim,requests};

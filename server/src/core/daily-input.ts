@@ -14,9 +14,9 @@ export function calendar(zone:string){
     return {schedule:today,diary:Number(hour)<20?yesterday:today};
   };
 }
-const name=(p:Profile)=>p.remark||p.nickname||p.name||'Char';
+const name=(p:Profile)=>p.nickname||p.name||'Char';
 const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(String(row.payload)):{};
-import {languages} from './wake-context.ts';
+import {languages,roleProfileFields} from './wake-context.ts';
 const scheduleHours=['00','05','08','11','14','17','20','23'];
 export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string){
   const row=db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
@@ -67,9 +67,9 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     if(items.length===(kind==='schedule'?12:40))break;
   }
   if(!items.length)return;
-  const persona=Object.fromEntries(Object.entries({name:char.name||name(char),nickname:char.nickname,gender:char.gender,
-    personality:char.personality,relation:char.relation,background:char.bs,prompt:char.prompt})
-    .filter(([,v])=>typeof v==='string'&&v.length<=16000));
+  const persona=roleProfileFields({name:char.name||name(char),nickname:char.nickname,gender:char.gender,
+    personality:char.personality,relation:char.relation,prompt:char.prompt,background:char.bs,
+    foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview},20000);
   const responseLanguage=languages.get(String(settings.language));
   const input=textInput.parse({current:{text:'Write the character’s '+kind+' for the supplied day.'},persona,
     history:items.reverse().map(i=>({role:i.author==='user'?'user':'assistant',text:i.text})),

@@ -170,7 +170,12 @@ export class SocialRepository{
       const settings=area==='all'&&!role?this.appRecord('social-settings','selection'):undefined;
       const reels=area==='all'&&!role?(this.db.prepare("SELECT * FROM app_records WHERE domain='reel-save' AND deleted=0 ORDER BY ordinal,id")
         .all() as Row[]).map(view):undefined;
-      return {forum,moments,couples,keepsakes,settings:settings&&!settings.deleted?view(settings):undefined,reels};
+      // A new favorite of the same message must still match the last deletion revision.
+      const removed=area==='all'&&role===undefined?this.db.prepare(
+        "SELECT legacy_id,role_id,revision FROM app_records WHERE domain='keepsake' AND deleted=1"
+      ).all().map(row=>({id:JSON.parse(String(row.legacy_id)),role:row.role_id,revision:row.revision})):[];
+      return {forum,moments,couples,keepsakes,settings:settings&&!settings.deleted?view(settings):undefined,reels,
+        ...(removed.length?{removedKeepsakes:removed}:{})};
     }finally{this.db.exec('ROLLBACK');}
   }
 
@@ -434,7 +439,7 @@ export class SocialRepository{
       }
       if(!value||(domain==='couple'&&(Object.hasOwn(value,'keepsakes')||Object.hasOwn(value,'date')))||
         (domain==='reel-save'&&typeof value.saved!=='boolean'))return fail(400,'business_social_record_invalid');
-      const previous=row?payload(row):{};
+      const previous=row&&!row.deleted?payload(row):{};
       const next={...previous,...value};
       if(domain==='couple'&&Object.hasOwn(value,'garden')&&!next.acceptedAt)return fail(409,'business_garden_unavailable');
       if(domain==='keepsake'&&!['user','char','both'].includes(String(next.by)))return fail(400,'business_keepsake_invalid');

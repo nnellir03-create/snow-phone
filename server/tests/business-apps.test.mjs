@@ -296,7 +296,7 @@ for(const scenario of ['wrong-role','object-key','self','self-name']){
     state.messages=[card];
     const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
     const visible=vm.runInNewContext(html.slice(html.indexOf('function isSelfShopOrder('),html.indexOf('function shopProducts('))+
-      html.slice(html.indexOf('const messages=id=>state.messages.filter'),html.indexOf('function modelConversation('))+"messages('b')",{state});
+      html.slice(html.indexOf('const visibleInChat='),html.indexOf('function modelConversation('))+"messages('b')",{state});
     if(scenario.startsWith('self'))assert.equal(visible.length,0);
     if(scenario==='wrong-role')assert.equal(visible[0].shopOrderId,undefined);
     if(scenario==='object-key')assert.equal(state.deliveryOrders[visible[0].deliveryOrderId]?.roleId,'b');

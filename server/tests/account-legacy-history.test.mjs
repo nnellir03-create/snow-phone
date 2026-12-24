@@ -193,3 +193,196 @@ test('Direct image withdrawal detaches only that message reference before a rest
     assert.equal(next.repo.conversations.get(role,id).profile.revoked,true);
   }finally{next.repo.close()}
 });
+
+test('offline account promotion is repeatable and preserves operations, quotes, media and memory boundaries',async context=>{
+  const t=await prepare(context,true,state=>{
+    state.messages[7].replyToContent='synthetic 4';
+    state.messages[9].author='assistant';
+    state.messages[10].turnId='old-turn';
+    state.messages[11].turnId='old-turn';
+    state.messages[5].photo=photo;
+    state.messages[11].replyToId='m5';
+    state.messages[11].replyToContent='withdrawn sentinel';
+  });
+  const source=join(t.root,'snapshot'),output=join(t.root,'promoted'),live=join(t.root,'opened');
+  const before=await t.open();
+  try{
+    before.repo.enableMemory();
+    before.repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[
+      {id:'recent',profile:{role,id:'recent',text:'new question',author:'user',turnId:'t',createdAt:123456,quotes:[{id:'m4',archived:true}]}}
+    ]});
+    await backupLibrary(before.repo,source);
+  }finally{before.repo.close()}
+  const {promoteAccountHistory}=await import('../dist/business/promote-account-history.js');
+  const {verifyLibraryBackup}=await import('../dist/business/library-backup.js');
+  const {MemoryWriter}=await import('../dist/memory/jobs.js');
+  const saved=await verifyLibraryBackup(source);
+  const result=await promoteAccountHistory(source,output);
+  assert.equal(result.count,5086);
+  assert.deepEqual(await verifyLibraryBackup(source),saved);
+  await assert.rejects(promoteAccountHistory(source,output));
+  await assert.rejects(promoteAccountHistory(t.base,join(t.root,'raw-output')));
+  const repeated=join(t.root,'again');
+  const replay=await promoteAccountHistory(output,repeated);
+  assert.equal(replay.count,0);
+  await publishCandidate(live,repeated,replay);
+  const a=await openAuthority(live);
+  const writer=new MemoryWriter(a.repo,{}, {extract(){assert.fail('No extraction')}});
+  try{
+    const c=a.repo.conversations;
+    const write=command=>c.saveMessages(role,randomUUID(),command,{session:'owner'});
+    const row=id=>c.get(role,id);
+    const ref=id=>({id,revision:row(id).revision});
+    const ids=[];
+    let after;
+    do{
+      const page=c.list(role,100,after);
+      assert.ok(page.items.every(m=>!m.historyOnly));
+      ids.push(...page.items.map(m=>m.id));after=page.next;
+    }while(after);
+    assert.deepEqual(ids,[...Array.from({length:5085},(_,i)=>'m'+i),'recent']);
+    assert.equal(c.archivedMessages(role,1).total,0);
+    assert.equal(row('m9').profile.author,'char');
+    assert.equal(row('m5').profile.revoked,true);
+    assert.ok(!JSON.stringify([row('m5'),row('m11')]).includes('sentinel'));
+    assert.deepEqual(row('m7').profile.quotes,[{id:'m4'}]);
+    assert.deepEqual(row('recent').profile.quotes,[{id:'m4'}]);
+    assert.equal(a.repo.social.read().keepsakes[0].sourceMessageId,'m4');
+    const media=row('m4').profile.photo.split(':').at(-1);
+    assert.equal(a.repo.library.content(media).mime,'image/png');
+    assert.equal(c.get(other,'other').profile.text,'other role');
+    assert.throws(()=>c.get(other,'m4'));
+    assert.throws(()=>write({action:'withdraw',targets:[ref('m9')]}));
+    write({action:'edit',target:ref('m4'),patch:{text:'edited'}});
+    write({action:'delete',target:ref('m6')});
+    assert.throws(()=>row('m6'));
+    assert.equal(writer.source(role,'m4').text,'edited');
+    assert.deepEqual(writer.pending(role).map(r=>r.id),['recent']);
+    assert.equal(writer.pending(role,true)[0].total,1);
+    const chat=()=>c.chatContext({role,id:'recent'},'t','new question',6000);
+    assert.equal(chat().quotes[0].preview,'edited');
+    const {turnId}=await import('../dist/contracts.js');
+    const sourceTurn=row('m10').profile.turnId;
+    assert.equal(turnId.safeParse(sourceTurn).success,true);
+    assert.equal(row('m11').profile.turnId,sourceTurn);
+    const oldChat=c.chatContext({role,id:'m10'},sourceTurn,'synthetic 10',3);
+    assert.equal(oldChat.history.find(r=>r.ref?.id==='m9').ref.withdrawable,true);
+    write({action:'withdraw',targets:[ref('m4')]});
+    assert.equal(chat().quotes[0],null);
+    assert.equal(writer.source(role,'m4'),undefined);
+    assert.throws(()=>a.repo.library.content(media));
+    assert.throws(()=>a.repo.library.references({kind:'message',id:'m5',sub:''}));
+    assert.ok(!JSON.stringify(chat()).includes('edited'));
+    write({action:'regenerate',source:ref('m10'),replaces:[ref('m11')],messages:[{
+      id:'m11',profile:{role,author:'char',turnId:sourceTurn,attemptId:randomUUID(),text:'Fresh reply'}
+    }]});
+    assert.equal(row('m11').profile.text,'Fresh reply');
+    assert.deepEqual(writer.pending(role).map(r=>r.id),['m11','recent']);
+  }finally{await writer.shutdown();a.repo.close()}
+  const opened=await openAuthority(live);
+  try{
+    const c=opened.repo.conversations;
+    assert.equal(c.get(role,'m4').profile.revoked,true);
+    assert.equal(c.get(role,'m4').profile.text,'');
+    assert.equal(c.archivedMessages(role,1).total,0);
+    assert.equal(c.chatContext({role,id:'recent'},'t','new question',1).quotes[0],null);
+    const {recoverGeneration}=await import('../dist/business/recovery.js');
+    const generation=join(live,opened.generation),copy=join(t.root,'recovered-copy');
+    const replayed=await recoverGeneration(join(generation,'baseline'),copy,join(generation,'history.sqlite3'),
+      join(generation,'recovery-media'),opened.repo.watermark());
+    assert.ok(replayed>0);
+    const db=new DatabaseSync(join(copy,'snow-phone-business.sqlite3'));
+    try{
+      assert.equal(JSON.parse(db.prepare("SELECT payload FROM messages WHERE id='m4'").get().payload).revoked,true);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM account_history_messages").get().n,0);
+      db.exec('DROP TABLE recovery_head');
+      clearInteractions(db,role,new Set());
+      assert.deepEqual(db.prepare('SELECT message_id FROM account_message_origins').all().map(r=>r.message_id),['other']);
+      assert.equal(db.prepare('PRAGMA foreign_key_check').get(),undefined);
+    }finally{db.close()}
+  }finally{opened.repo.close()}
+});
+
+test('promotion resolves old quoted IDs within their role, never guesses duplicates, and preserves explicit archive IDs',async context=>{
+  const turnId=randomUUID();
+  const fixture=await prepare(context,true,state=>{
+    Object.assign(state.messages[0],{role:other,id:'shared'});
+    Object.assign(state.messages[2],{id:'shared',attemptId:null});
+    Object.assign(state.messages[6],{turnId,replyToId:'shared',replyToContent:'old copy'});
+    state.messages[3].attemptId='replacement';
+    Object.assign(state.messages[10],{turnId:randomUUID(),quotes:[
+      {id:'m3',attemptId:'original'},{id:'m3',attemptId:'replacement'}]});
+    state.messages[8].id=state.messages[9].id='ambiguous';
+    Object.assign(state.messages[12],{turnId:randomUUID(),replyToId:'ambiguous',replyToContent:'ambiguous copy'});
+  });
+  const source=join(fixture.root,'snapshot'),target=join(fixture.root,'candidate2'),live=join(fixture.root,'new');
+  const before=await fixture.open();
+  let stable;
+  try{
+    stable=before.repo.db.prepare('SELECT id FROM account_history_messages WHERE role_id=? AND source_ordinal=2').get(role).id;
+    assert.notEqual(stable,'shared');
+    before.repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[
+      {id:'recent',profile:{role,id:'recent',text:'live',author:'user',turnId:randomUUID(),createdAt:123456,
+        quotes:[{id:stable,archived:true},{id:'ambiguous',archived:true}]}}
+    ]});
+    await backupLibrary(before.repo,source);
+  }finally{before.repo.close()}
+  const {promoteAccountHistory}=await import('../dist/business/promote-account-history.js');
+  const audit=await promoteAccountHistory(source,target);
+  await publishCandidate(live,target,audit);
+  const after=await openAuthority(live);
+  try{
+    const c=after.repo.conversations;
+    const row=id=>c.get(role,id);
+    const quotes=id=>c.chatContext({role,id},row(id).profile.turnId,row(id).profile.text,0).quotes;
+    assert.deepEqual(row('m6').profile.quotes,[{id:stable}]);
+    assert.equal(row(stable).profile.attemptId,undefined);
+    assert.equal(quotes('m6')[0].preview,'synthetic 2');
+    assert.equal(quotes('m12')[0],null);
+    assert.deepEqual(quotes('m10').map(q=>q?.preview??null),[null,'synthetic 3']);
+    assert.ok(!JSON.stringify(row('m12')).includes('ambiguous copy'));
+    assert.deepEqual(quotes('recent').map(q=>q?.preview),['synthetic 2','synthetic 8']);
+    c.saveMessages(role,randomUUID(),{action:'withdraw',targets:[{id:stable,revision:row(stable).revision}]},{session:'owner'});
+    assert.equal(quotes('m6')[0],null);
+    assert.equal(quotes('recent')[0],null);
+    assert.equal(quotes('recent')[1].preview,'synthetic 8');
+    assert.equal(c.get(other,'shared').profile.text,'synthetic 0');
+  }finally{after.repo.close()}
+});
+
+test('promotion blocks remapped and ambiguous keepsakes and reports only the count',async context=>{
+  const fixture=await prepare(context,true,state=>{
+    Object.assign(state.messages[0],{role:other,id:'m4'});
+    state.messages[8].id=state.messages[9].id='ambiguous';
+    state.couples[role].keepsakes.ambiguous={by:'user',text:'saved text'};
+  });
+  const source=join(fixture.root,'snapshot'),target=join(fixture.root,'candidate2');
+  const before=await fixture.open();
+  try{await backupLibrary(before.repo,source);}finally{before.repo.close()}
+  const {promoteAccountHistory}=await import('../dist/business/promote-account-history.js');
+  const {verifyLibraryBackup}=await import('../dist/business/library-backup.js');
+  const {access}=await import('node:fs/promises');
+  const baseline=await verifyLibraryBackup(source);
+  await assert.rejects(promoteAccountHistory(source,target),{message:'Unsafe account keepsake links: 2'});
+  await assert.rejects(access(target),{code:'ENOENT'});
+  assert.deepEqual(await verifyLibraryBackup(source),baseline);
+});
+
+for(const scenario of ['dot-prefixed child','linked parent']){
+  test('offline staging rejects a '+scenario+' inside the source before writing',async context=>{
+    const {symlink,readdir,mkdir}=await import('node:fs/promises');
+    const {execFile}=await import('node:child_process');
+    const {promisify}=await import('node:util');
+    const {fileURLToPath}=await import('node:url');
+    const root=await mkdtemp(join(tmpdir(),'sp-stage-'));
+    context.after(()=>rm(root,{recursive:true,force:true,maxRetries:4}));
+    const source=join(root,'source'),alias=join(root,'alias');
+    await mkdir(source);
+    if(scenario==='linked parent')await symlink(source,alias,process.platform==='win32'?'junction':'dir');
+    const stage=scenario==='linked parent'?join(alias,'candidate'):join(source,'..prefix');
+    await assert.rejects(promisify(execFile)(process.execPath,[
+      fileURLToPath(new URL('../../scripts/promote-account-history.mjs',import.meta.url)),source,stage
+    ]),error=>error.stderr.includes('Choose a separate staging directory'));
+    assert.deepEqual(await readdir(source),[]);
+  });
+}

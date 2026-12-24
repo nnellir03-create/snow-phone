@@ -292,7 +292,7 @@ export class AppsRepository {
       return denied();
     const profile=this.db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(mark.authorRole);
     const owner=profile&&JSON.parse(String(profile.payload));
-    if(!owner||mark.authorName!==(owner.remark||owner.nickname||owner.name||'Char')||
+    if(!owner||mark.authorName!==(owner.nickname||owner.name||'Char')||
         !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='notes.read'").get(mark.authorRole)||
         !this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get()||
         !this.db.prepare("SELECT 1 FROM messages WHERE role_id=? AND turn_id=? AND author='user' AND deleted=0 AND source_ordinal IS NULL AND NOT COALESCE(json_extract(payload,'$.revoked'),0)").get(mark.authorRole,mark.sourceTurn))
@@ -372,7 +372,7 @@ export class AppsRepository {
         AND deleted=0 AND source_ordinal IS NULL AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(author,id);
       if(!source)return fail(409,'business_message_source_mismatch');
       const profile=JSON.parse(String(this.db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(author)?.payload));
-      patch.authorName=profile.remark||profile.nickname||profile.name||'Char';
+      patch.authorName=profile.nickname||profile.name||'Char';
       // Consume only this completed turn, in the same transaction as the note.
       if(hosts.get(this.db)?.managed?.owner===true){
         const state=readControl(this.db,author);

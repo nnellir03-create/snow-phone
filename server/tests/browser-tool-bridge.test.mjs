@@ -733,10 +733,10 @@ test('a browser reload restores all nine checkboxes without another confirmation
     await page.waitForFunction(scope=>globalThis.document.querySelector('[data-app-permission="'+scope+'"]').checked,
       await input.getAttribute('data-app-permission'));
   }
-  await page.evaluate(()=>{
-    globalThis.navigateBack();
-    globalThis.navigateBack();
-  });
+  await page.goBack();
+  await page.locator('#thread').waitFor();
+  await page.goBack();
+  await page.locator('#dock [data-go=messages].selected').waitFor();
   await enterChatProfile();
   assert.equal(await controls.evaluateAll(inputs=>inputs.filter(input=>input.checked).length),9);
   await page.reload({waitUntil:'domcontentloaded'});
@@ -4356,7 +4356,7 @@ test('six app switches recover after a failed capability check without losing ea
   await page.reload();await open();
   await page.waitForFunction(()=>globalThis.document.querySelectorAll('[data-app-permission]:checked').length===7);
   await page.route('**/app-tools/enabled',r=>r.abort());
-  await page.evaluate(()=>{globalThis.alert=text=>{globalThis.notice=text}});
+  await page.evaluate(()=>{globalThis.SnowPhoneDialogs.alert=text=>{globalThis.notice=text}});
   await master.tap();
   await page.waitForFunction(()=>!globalThis.document.querySelector('[data-setting="behavior4"]').disabled);
   assert.match(await page.evaluate(()=>globalThis.notice||''),/撤权|revocation/i);
@@ -4600,10 +4600,10 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     if(!today.day||today.mealsLogged!==2||today.steps!==3400||today.waterCups!==5||gift.status!=='ok'||meal.status!=='ok'||duplicate.status!=='unavailable'||funds!==JSON.stringify(read().wallet)||
       !read().deliveryOrders[meal.orderId]||!read().shopping.orders.some(o=>o.id===gift.orderId))throw Error('gift or habit mismatch');
     const prompts=[];
-    globalThis.confirm=text=>{prompts.push(text);return false};
+    globalThis.SnowPhoneDialogs.confirm=text=>{prompts.push(text);return false};
     try{await run('draft_user_moment',{text:'rejected draft'})}catch{}
     const rejected=read().posts.length;
-    globalThis.confirm=text=>{prompts.push(text);return true};
+    globalThis.SnowPhoneDialogs.confirm=text=>{prompts.push(text);return true};
     await run('draft_user_moment',{text:'accepted draft'});
     await run('draft_user_reply',{text:'accepted reply'});
     await run('publish_character_moment',{text:'char post'});
@@ -4644,7 +4644,7 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
   await pageChecked(third,'calendar.read');
   const effects=await third.evaluate(async()=>{
     globalThis.go('chat','a');
-    globalThis.confirm=()=>true;
+    globalThis.SnowPhoneDialogs.confirm=()=>true;
     return globalThis.autoChoices();
   });
   assert.deepEqual(effects.slice(1),[true,'char','char']);

@@ -340,7 +340,8 @@ export class LibraryRepository{
   describe(id:string){
     this.requireActive();
     const row=this.reference(id);
-    return {id,revision:row.revision,state:row.state,reason:row.reason,role:row.role_id};
+    return {id,revision:row.revision,state:row.state,reason:row.reason,role:row.role_id,
+      digest:row.state==='published'?this.publishedMedia(row).sha256:undefined};
   }
   // Integrity checks include withdrawn records but never expose their media.
   verifyPublishedReference(id:string){

@@ -1,3 +1,4 @@
+const {oncePhoneDialog}=require('./phone-dialogs.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -81,10 +82,10 @@ test('F1 preview uses role-scoped session data and links back to original messag
   await action('archive');
   await action('mode:0');
   await action('detail:2');
-  page.once('dialog', dialog => dialog.dismiss());
+  await oncePhoneDialog(page, dialog => dialog.dismiss());
   await action('delete');
   await visible('雪夜 <b>原文</b>');
-  page.once('dialog', dialog => dialog.accept());
+  await oncePhoneDialog(page, dialog => dialog.accept());
   await action('delete');
   await visible('暂无匹配内容');
   await back();
@@ -95,7 +96,7 @@ test('F1 preview uses role-scoped session data and links back to original messag
   await page.locator('[data-mem-query]').fill('雪夜');
   await action('source:0');
   await page.locator('[data-bubble]').first().press('Enter');
-  page.once('dialog', dialog => dialog.accept());
+  await oncePhoneDialog(page, dialog => dialog.accept());
   await click('[data-message=longTerm]');
   await visible('已保存为长期记忆（示例）');
   await click('[data-message=close]');
@@ -120,7 +121,7 @@ test('F1 preview uses role-scoped session data and links back to original messag
 });
 
 
-test('neutral bubbles stay white and memory labels align at large font sizes', async t => {
+test('chat bubble backgrounds follow theme opacity and memory labels align at large font sizes', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   for (const [width,language] of [[320,'en'],[390,'zh-CN'],[1280,'en']]) {
@@ -137,8 +138,8 @@ test('neutral bubbles stay white and memory labels align at large font sizes', a
     await page.click('#dock [data-go=messages]');
     await page.click('[data-role=synthetic-char]');
     const background = selector => page.locator(selector).first().evaluate(el => globalThis.getComputedStyle(el).backgroundColor);
-    assert.equal(await background('.bubble:not(.mine)'),'rgb(255, 255, 255)');
-    assert.equal(await background('.bubble.mine'),'rgb(34, 85, 241)');
+    assert.equal(await background('.bubble:not(.mine)'),'rgba(255, 255, 255, 0.6)');
+    assert.equal(await background('.bubble.mine'),'rgba(34, 85, 241, 0.6)');
     await page.click('[data-go=profileFromChat]');
     await page.click('[data-mem=memory]');
     await page.waitForSelector('[data-mem=library]');
@@ -188,13 +189,13 @@ test('duplicate IDs preserve exact saved message, including after deletion', asy
   assert.equal(await page.locator('.source-flash').textContent(),'second');
   for (const index of [0,1]) {
     await page.locator('[data-bubble="'+index+'"]').press('Enter');
-    page.once('dialog', dialog => dialog.accept());
+    await oncePhoneDialog(page, dialog => dialog.accept());
     await page.click('[data-message=longTerm]');
     await page.getByText('已保存为长期记忆（示例）').waitFor();
     await page.click('[data-message=close]');
   }
   await page.locator('[data-bubble="0"]').press('Enter');
-  page.once('dialog', dialog => dialog.accept());
+  await oncePhoneDialog(page, dialog => dialog.accept());
   await page.click('[data-message=delete]');
   await page.click('[data-menu=chatInsights]');
   await action('memory');
@@ -296,4 +297,34 @@ test('backfilled diaries follow their day and older entries fold before chat',as
   await page.click('#thread details summary');
   await entries.first().click();
   assert.match(await page.locator('dialog.character-diary').innerText(),/entry 1/);
+});
+
+test('the desktop shows the latest character message and each chat shows its last sender',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  await page.route(/^https?:/,route=>route.abort());
+  const seed=structuredClone(fixture);
+  const role=seed.roles[0].id;
+  seed.roles.push({id:'empty',name:'No messages'},{id:'second',name:'Second'});
+  seed.settings.systemLanguage='zh-CN';
+  seed.messages=[
+    {role:'second',id:'e',author:'user',text:'Most recent question.',createdAt:5},
+    {role,id:'a',author:'char',text:'Earlier.',createdAt:1},
+    {role,id:'b',author:'char',text:'Latest character.',kind:'proactive',createdAt:2},
+    {role,id:'c',author:'user',text:'Latest user.',createdAt:3},
+    {role,id:'d',author:'system',text:'Service notice',createdAt:8}
+  ];
+  await page.addInitScript(data=>{
+    globalThis.snowPhoneTestPreview=true;
+    globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(data));
+  },seed);
+  await page.goto(pathToFileURL(path.resolve(__dirname,'../小手机.html')).href);
+  assert.equal(await page.locator('[data-card=recent] .hero p').innerText(),'Latest character.');
+  await page.click('#dock [data-go=messages]');
+  assert.equal(await page.locator('.grouped-row[data-role=synthetic-char] small').innerText(),'Latest user.');
+  const order=()=>page.locator('.grouped-row[data-role]').evaluateAll(rows=>rows.map(row=>row.dataset.role));
+  assert.deepEqual(await order(),['second',role,'empty']);
+  await page.click('#dock [data-go=contacts]');
+  assert.deepEqual(await order(),[role,'empty','second']);
 });

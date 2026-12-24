@@ -14,11 +14,29 @@ function tokens(s:string){
   const wide=(s.match(/[\u2e80-\u9fff\uac00-\ud7af]/gu)||[]).length;
   return wide+Math.ceil((Array.from(s).length-wide)/4);
 }
+export function roleProfileFields(profile:Record<string,unknown>,budget:number):Record<string,string>{
+  // Preserve short fields. Only the request gets explicitly labelled excerpts of over-budget fields.
+  const fields=Object.fromEntries(Object.entries(profile).filter((entry):entry is [string,string]=>typeof entry[1]==='string'));
+  const size=(value:unknown)=>Buffer.byteLength(JSON.stringify(value));
+  if(size(fields)<=Math.min(budget,16000))return fields;
+  const bytes=Object.entries(fields).map(([key,value])=>({key,value,cost:size(value)}));
+  for(const {key,value} of bytes.sort((a,b)=>b.cost-a.cost)){
+    if(value.length<=16000&&size(fields)<=budget)continue;
+    if(value.length<=960)continue;
+    delete fields[key];
+    const first=Array.from(value.slice(0,800)).slice(0,320).join('');
+    const last=Array.from(value.slice(-800)).slice(-320).join('');
+    fields[key+'StartExcerpt']=first;
+    fields[key+'EndExcerpt']=last;
+  }
+  return fields;
+}
 export function wakeContext(db:DatabaseSync,role:string,p:Record<string,unknown>,language:unknown,history:readonly {text:string}[]){
   const user=JSON.parse(String(db.prepare("SELECT payload FROM profiles WHERE kind='user'").get()?.payload??'{}'));
-  const character={name:plain(p.name),nickname:plain(p.nickname),gender:plain(p.gender),personality:plain(p.personality),
+  const character={...roleProfileFields({name:plain(p.name),nickname:plain(p.nickname),gender:plain(p.gender),personality:plain(p.personality),
     background:plain(p.bs),relation:plain(p.relation),prompt:plain(p.prompt),
-    foodLikes:plain(p.foodLikes),foodDislikes:plain(p.foodDislikes),foodReview:plain(p.foodReview),userName:plain(user.name),
+    foodLikes:plain(p.foodLikes),foodDislikes:plain(p.foodDislikes),foodReview:plain(p.foodReview)},12000),
+    userName:plain(user.name),
     userNickname:plain(user.nickname),userPersona:plain(user.persona)};
   const blocks:string[]=[];
   for(const row of db.prepare('SELECT payload FROM worldbooks WHERE deleted=0 ORDER BY ordinal,id').all()){

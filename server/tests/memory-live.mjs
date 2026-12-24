@@ -1,3 +1,4 @@
+import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp} from 'node:fs/promises';
@@ -359,7 +360,7 @@ test('message menu, persisted edits and flags, stale response and failure retry'
   const waitForAction=key=>page.waitForResponse(r=>r.url().endsWith('/memory/action')&&r.request().postDataJSON().operation.action===key);
   await go('Alpha');
   await page.locator('[data-bubble]').first().press('Enter');
-  page.once('dialog',dialog=>dialog.accept());
+  await oncePhoneDialog(page,dialog=>dialog.accept());
   await page.click('[data-message=longTerm]');
   await page.getByText(/^(已保存|Saved)$/).last().waitFor();
   await page.click('[data-message=close]');

@@ -2,6 +2,8 @@
 
 [网页](../小手机.html) 按需定位 calendarScreen、requestCharacterDaily 和 refreshCharacterDaily。[账号领取](../server/src/core/account-daily.ts)与[工具定义](../server/src/core/daily-tools.ts)分开维护。涉及授权时查 [Agent](ACCOUNT_AGENT_TOOLS.md)。
 
+桌面留言、日程、日历和日记生成前，按当前角色读取性格、背景、关系、补充设定和偏好。超出请求预算的长字段仅在本次上下文中使用标明位置的首尾摘录，保留原文。角色原创内容按[模型规则](MODEL_RULES.md)使用英语。涉及用户日历的写入仍须遵守原有授权和确认流程。
+
 按账号、角色、任务类型和目标日去重。无权限、已有内容、无有效历史、缺少本机配置等情况由程序预检。生成后保存并回读，确认成功才完成。
 
 日程包 `activity` 新增 `generate_character_schedule`，日记包 `diary` 新增 `generate_character_diary`。原来的查询工具仍只读。

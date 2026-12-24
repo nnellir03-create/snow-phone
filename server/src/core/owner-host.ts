@@ -129,7 +129,7 @@ export async function ownerHost(authority:Authority,models:ConfigRepository,root
    const allowed=tasks.filter(t=>profile.permissions?.[bits[t]]===true);
    const organize=allowed.includes('memory')&&gate.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_settings'").get()?
      !!gate.db.prepare("SELECT 1 FROM memory_settings WHERE role_id=? AND json_extract(value,'$.organize')=1").get(id):false;
-   return allowed.length&&/^[a-zA-Z0-9_-]{1,64}$/.test(id)?[{id,name:String(profile.remark||profile.nickname||profile.name||id).slice(0,120),tasks:allowed,organize,revision:row.revision}]:[];
+   return allowed.length&&/^[a-zA-Z0-9_-]{1,64}$/.test(id)?[{id,name:String(profile.nickname||profile.name||id).slice(0,120),tasks:allowed,organize,revision:row.revision}]:[];
   });
  }
  function status(){

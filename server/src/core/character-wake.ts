@@ -140,7 +140,7 @@ export class CharacterWake{
         "SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'"
       ).get();
     const noteGrant=active?this.repo.noteGrant(role):undefined;
-    const noteAuthor=noteGrant===undefined?undefined:[p.remark,p.nickname,p.name].map(plain).find(v=>v?.trim())||'Char';
+    const noteAuthor=noteGrant===undefined?undefined:[p.nickname,p.name].map(plain).find(v=>v?.trim())||'Char';
     const fingerprint=digest([epoch,role,grant,noteGrant,noteAuthor,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
     return {candidate,event,habit,noteAuthor,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
   }

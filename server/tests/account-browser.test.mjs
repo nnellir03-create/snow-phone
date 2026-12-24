@@ -51,7 +51,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,refreshCharacterDaily,refreshPlannedDesktopNote,chat:id=>go("chat",id),mockDaily:fn=>{requestGlobalText=fn}};async function save(avatarUpdate){'));
+      'globalThis.testPage={state,save,media:legacyStore.media,voiceBlob,saveMessageVoice,toggleCoupleMessage,refreshCharacterDaily,refreshPlannedDesktopNote,chat:id=>go("chat",id),mockDaily:fn=>{requestGlobalText=fn}};async function save(avatarUpdate){'));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -276,6 +276,34 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
         if(!await save())throw Error('peer save failed');
         return id;
       });
+      const mediaGets=[];
+      page.on('request',req=>{if(new URL(req.url()).pathname==='/api/v1/business/media')mediaGets.push(req.url());});
+      const checkMedia=async()=>{
+        assert.deepEqual(await page.evaluate(async id=>{
+          const {state,voiceBlob,media}=globalThis.testPage;
+          const message=state.messages.find(m=>m.id==='media-example');
+          const original=await voiceBlob(message);
+          const favorite=state.couples[id].keepsakes['media-example'];
+          const snapshot=await voiceBlob({kind:'voiceMessage',recording:favorite.audio});
+          const image=await globalThis.createImageBitmap(await media.blob(favorite.photo));
+          return [original.type,original.size,snapshot.type,snapshot.size,image.width,image.height];
+        },peer),['audio/wav',20,'audio/wav',20,300,150]);
+      };
+      await transferTests.test('Manual image and audio snapshots have independent archive references',async()=>{
+        assert.ok(await page.evaluate(async role=>{
+          const {state,save,saveMessageVoice,toggleCoupleMessage}=globalThis.testPage;
+          const photo=globalThis.document.createElement('canvas').toDataURL('image/png');
+          const message={role,id:'media-example',author:'char',text:'Attachment',photo};
+          state.messages.push(message);
+          if(!await save())return false;
+          const data=Uint8Array.from(globalThis.atob('UklGRgwAAABXQVZFZm10IAAAAAA='),c=>c.charCodeAt(0));
+          await saveMessageVoice(message,new globalThis.Blob([data],{type:'audio/wav'}));
+          return toggleCoupleMessage(message);
+        },peer));
+        await page.reload();
+        await page.waitForFunction(()=>!!globalThis.testPage);
+        await checkMedia();
+      });
       await transferTests.test('plugin preview, per-character access, ZIP and Operit import',()=>pluginChecks(page,id,peer));
       await transferTests.test('device notification preferences, subscription and navigation',()=>notificationChecks(page,id,fixture));
       await openData();
@@ -312,6 +340,11 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
           messages.some(m=>m.role===id),messages.some(m=>m.role===peer&&m.text==='Peer history')];
       },[id,peer]);
       assert.deepEqual(await history(),['Daily',0,false,true]);
+      await transferTests.test('Clearing another character keeps the peer’s device copies',async()=>{
+        const prior=mediaGets.length;
+        await checkMedia();
+        assert.equal(mediaGets.length,prior);
+      });
       await page.getByText(/^(设置|Settings)$/).first().click();
       await page.locator('[data-settings-menu]').click();
       await page.locator('[data-account-exit]').click();
@@ -345,6 +378,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
       assert.equal(await page.locator('meta[name=snow-account]').getAttribute('content'),target);
       assert.deepEqual(await history(),['Daily',2,true,true]);
       assert.equal(await page.evaluate(()=>globalThis.testPage.state.roles.length),2);
+      await transferTests.test('Imported .snow media plays from the new account without synthesis',checkMedia);
       await verifyDesktop();
       await openData();
       await page.locator('[data-transfer=reset]').click();

@@ -185,7 +185,8 @@
       const {keepsakes,...value}=item?.value||{};
       interaction('couple',role,role,item?value:undefined,keyed(socialRows.couples).get(role));
       diff(indexed(old?.value.keepsakes),indexed(keepsakes),(id,row)=>interaction('keepsake',id,role,row?.value,
-        socialRows.keepsakes.find(entry=>entry.role===role&&entry.id===id)));
+        socialRows.keepsakes.find(entry=>entry.role===role&&entry.id===id)||
+        socialRows.removedKeepsakes?.find(entry=>entry.role===role&&entry.id===id)));
     });
     diff(indexed(before.reelSaves),indexed(after.reelSaves),(id,row)=>interaction('reel-save',id,null,row?{saved:row.value}:undefined,keyed(socialRows.reels).get(id)));
     if(before.togetherRoleId!==after.togetherRoleId||before.coupleDesktopRoleId!==after.coupleDesktopRoleId)
@@ -288,6 +289,178 @@
     });
     return changes;
   }
+  // The reference ID identifies a field, not its contents. Validate the bytes against the
+  // authenticated reference after a new page snapshot, even when the URL didn't change.
+  function pageMedia(generation,library,signal,sequence){
+    // Clearing one character also rotates the account generation. Preserve unrelated
+    // originals in this account only, subject to reference and digest checks on read.
+    const user=document.querySelector('meta[name="snow-account"]')?.content;
+    const name='snow.media.v1.'+(user||'local.'+generation);
+    const entries=new Map(),pins=new Map();
+    let bytes=0,closed=false,connection;
+    const marker=value=>typeof value==='string'&&/^(?:snow-phone|nellie)-media:([a-f0-9]{64})$/.exec(value)?.[1];
+    const clip=m=>m.recording||m.generatedVoice||m.savedVoice?.audio;
+    function discard(id){
+      const entry=entries.get(id);
+      if(!entry)return;
+      entries.delete(id);
+      if(entry.url)URL.revokeObjectURL(entry.url);
+      bytes-=entry.blob?.size||0;
+    }
+    function close(){
+      closed=true;
+      connection?.then(db=>db.close()).catch(()=>{});
+      for(const id of entries.keys())discard(id);
+    }
+    signal.addEventListener('abort',close,{once:true});
+    globalThis.addEventListener('snow-account-closed',()=>{
+      close();
+      try{indexedDB.deleteDatabase(name);}catch{/* No local storage permission. */}
+    },{once:true,signal});
+    async function disk(mode,action){
+      if(closed)return;
+      try{
+        connection??=new Promise((resolve,reject)=>{
+          const request=indexedDB.open(name,1);
+          request.onupgradeneeded=()=>request.result.createObjectStore('files');
+          request.onerror=()=>reject(request.error);
+          request.onsuccess=()=>{
+            const db=request.result;
+            db.onversionchange=()=>{db.close();close();};
+            resolve(db);
+          };
+        });
+        const db=await connection;
+        if(closed)return;
+        return await new Promise((resolve,reject)=>{
+          const tx=db.transaction('files',mode);
+          const request=action(tx.objectStore('files'));
+          tx.oncomplete=()=>resolve(request?.result);
+          tx.onabort=()=>reject(tx.error);
+        });
+      }catch{/* Storage may be disabled or full. Use the authenticated original. */}
+    }
+    async function persist(id,blob,digest){
+      const pin=pins.get(id);
+      if(!pin||closed)return;
+      // A regenerated picture can have the same message ID as its saved original.
+      if(pin!==id){
+        try{if((await library.reference(pin,signal)).digest!==digest)return;}catch{return;}
+      }
+      if(!closed&&pins.get(id)===pin)
+        await disk('readwrite',store=>store.put({digest,blob},pin));
+    }
+    function sync(data,opening=false){
+      const previous=new Set(pins.values());
+      pins.clear();
+      for(const space of Object.values(data.couples||{})){
+        for(const saved of Object.values(space?.keepsakes||{})){
+          if(!['user','both'].includes(saved?.by))continue;
+          for(const id of [marker(saved.photo),marker(saved.audio?.base64)])if(id)pins.set(id,id);
+        }
+      }
+      for(const m of data.messages){
+        if(m.revoked)continue;
+        const saved=data.couples?.[m.role]?.keepsakes?.[m.id];
+        const photo=marker(m.photo),voice=marker(clip(m)?.base64);
+        if(voice&&m.savedVoice)pins.set(voice,voice);
+        if(saved&&['user','both'].includes(saved.by)){
+          if(photo&&marker(saved.photo))pins.set(photo,marker(saved.photo));
+          if(voice&&!m.savedVoice&&marker(saved.audio?.base64))pins.set(voice,marker(saved.audio.base64));
+        }
+      }
+      for(const pin of pins.values())previous.delete(pin);
+      if(opening&&user){
+        // This snapshot is authoritative after a role was cleared on this or another device.
+        void disk('readwrite',store=>{
+          const keys=store.getAllKeys();
+          keys.onsuccess=()=>{for(const key of keys.result)if(!pins.has(key))store.delete(key);};
+        });
+      }else if(previous.size)void disk('readwrite',store=>{
+        for(const id of previous)store.delete(id);
+      });
+    }
+    async function read(id,entry,old){
+      const pin=pins.get(id);
+      if(pin||old?.digest){
+        const ref=await library.reference(id,signal);
+        if(!ref.digest||ref.state!=='published')throw Error('business_media_missing');
+        if(old?.digest===ref.digest)return {blob:old.blob,digest:old.digest};
+        if(pin){
+          const record=await disk('readonly',store=>store.get(pin));
+          if(record?.digest===ref.digest&&record.blob instanceof Blob)return record;
+        }
+      }
+      const response=await library.media(id,{signal});
+      const blob=await response.blob(),digest=response.headers.get('ETag')?.replaceAll('"','');
+      if(digest&&pin&&entries.get(id)===entry)await persist(id,blob,digest);
+      return {blob,digest};
+    }
+    async function get(id){
+      if(!id||closed)throw Error('business_media_invalid');
+      const old=entries.get(id),version=sequence();
+      if(old?.version===version){
+        entries.delete(id);entries.set(id,old);
+        return old.pending;
+      }
+      discard(id);
+      const entry={version};
+      entries.set(id,entry);
+      entry.pending=read(id,entry,old).then(result=>{
+        if(closed||entries.get(id)!==entry)throw Error('request_cancelled');
+        Object.assign(entry,result);
+        bytes+=entry.blob.size;
+        // Keep the last page's working set without growing with the entire archive.
+        for(const [other,item] of entries){
+          if(bytes<=64*1024*1024)break;
+          if(other!==id&&item.blob)discard(other);
+        }
+        return entry;
+      }).catch(error=>{
+        if(entries.get(id)===entry)discard(id);
+        throw error;
+      });
+      return entry.pending;
+    }
+    async function remember(value,blob){
+      const id=marker(value);
+      if(!id||!pins.has(id)||!blob)return;
+      try{
+        const hash=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+        const digest=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+        await persist(id,blob,digest);
+      }catch{/* The independent copy is already saved in the archive. */}
+    }
+    const pattern=/^\/api\/v1\/business\/media\?id=([a-f0-9]{64})$/;
+    // Retain the original URL for previews, downloads and native fallback. Let native
+    // lazy loading choose when to resolve a picture, including long chat histories.
+    const waiting='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+    function pictures(html){
+      return html.replace(/<img\b[^>]*? src="\/api\/v1\/business\/media\?id=([a-f0-9]{64})"/g,(tag,id)=>{
+        if(tag.includes(' srcset='))return tag;
+        const entry=entries.get(id);
+        const src=entry?.version===sequence()&&entry.url||waiting;
+        return tag.replace(' src="',' srcset="'+src+'" src="');
+      });
+    }
+    document.addEventListener('load',async event=>{
+      const image=event.target;
+      if(image.tagName!=='IMG'||image.srcset!==waiting)return;
+      const id=pattern.exec(image.getAttribute('src'))?.[1];
+      if(!id)return;
+      try{
+        const entry=await get(id);
+        if(image.isConnected&&image.srcset===waiting)image.srcset=entry.url??=URL.createObjectURL(entry.blob);
+      }catch{
+        if(image.isConnected&&image.srcset===waiting){
+          image.removeAttribute('src');
+          image.removeAttribute('srcset');
+        }
+      }
+    },{capture:true,signal});
+    return {sync,pictures,close,remember,discard:value=>discard(marker(value)),blob:async value=>(await get(marker(value))).blob};
+  }
+
   globalThis.openSnowPhonePage=async generation=>{
     const client=globalThis.SnowPhoneModelClient;
     const controller=new AbortController();
@@ -315,6 +488,8 @@
       return same(stamp,await head());
     };
     const library=view.library;
+    const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
+    media.sync(view.data,true);
     const shelf=new Map();
     async function refresh(){
       const next=await head();
@@ -323,6 +498,7 @@
       if(!same(next,await head()))conflict();
       view=updated;
       stamp=next;
+      media.sync(view.data);
     }
     async function books(mode,action){
       const signal=controller.signal;
@@ -386,7 +562,14 @@
       await refresh();
     }
     return {
-      books,
+      books,media,
+      async rememberMedia(message,photo,voice,favorite=false){
+        const saved=view.data.couples?.[message.role]?.keepsakes?.[message.id];
+        const row=view.data.messages.find(m=>m.id===message.id&&m.role===message.role);
+        if(photo)await media.remember(saved?.photo,photo);
+        if(voice)await media.remember(favorite?saved?.audio?.base64:
+          row?.recording?.base64||row?.generatedVoice?.base64||row?.savedVoice?.audio?.base64,voice);
+      },
       savedVoiceUrl(message){
         // Use the authenticated media URL for the saved clip. Some WebKit ports cannot play Blob URLs.
         if(stale||unconfirmed||controller.signal.aborted||!message?.id||!message.role||message.revoked)return;
@@ -405,7 +588,7 @@
       },
       async audio(marker){
         if(!/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(marker))throw Error('business_media_invalid');
-        return (await library.media(marker.slice(marker.indexOf(':')+1),{signal:controller.signal})).blob();
+        return media.blob(marker);
       },
       async requireCurrent(){
         requireVersion(current);
@@ -585,7 +768,7 @@
           if(next.sequence!==stamp.sequence||stale){
             const updated=await load(client);
             if(!same(next,await head()))conflict();
-            view=updated;stamp=next;stale=false;
+            view=updated;stamp=next;stale=false;media.sync(view.data);
           }
         }
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?

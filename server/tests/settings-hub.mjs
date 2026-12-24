@@ -122,6 +122,11 @@ export async function settingsHubChecks(page,username){
   },text.id),false);
   text.base=originalBase;
   await page.keyboard.press('Escape');
+  const discard=find('dialog[data-phone-question=confirm][open]');
+  await discard.locator('[value=cancel]').click();
+  assert.equal(await keyInput.inputValue(),'fixture-value-stale');
+  await page.keyboard.press('Escape');
+  await discard.locator('[value=accept]').click();
   await edit('fixture-value-1');
   await edit('fixture-value-2');
   const localValue=()=>page.evaluate(id=>{

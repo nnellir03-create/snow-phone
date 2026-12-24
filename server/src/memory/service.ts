@@ -7,6 +7,7 @@ import type {LocalAccess} from '../security.ts';
 import {abortable} from '../upstream.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
+import {roleProfileFields} from '../core/wake-context.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
 import {openMemoryTools} from './role-tools.ts';
 import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
@@ -119,11 +120,16 @@ export class MemoryService{
     if(!source||!this.writer.source(role,ref.message)||input.current.id!==turn)return fail(403,'memory_source_invalid');
     const row=db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(role);
     const profile=JSON.parse(String(row?.payload));
-    const projection={name:profile.name||profile.remark||profile.nickname||'Char',nickname:profile.nickname,gender:profile.gender,
+    const projection={name:profile.name||profile.nickname||'Char',nickname:profile.nickname,gender:profile.gender,
       personality:profile.personality,background:profile.bs,relation:profile.relation,prompt:profile.prompt,
       foodLikes:profile.foodLikes,foodDislikes:profile.foodDislikes,foodReview:profile.foodReview};
+    const projected=roleProfileFields(projection,18000);
     for(const [field,value] of Object.entries(projection)){
       if(input.persona?.[field]!==undefined&&input.persona[field]!==value)return fail(403,'memory_profile_mismatch');
+      for(const suffix of ['StartExcerpt','EndExcerpt']){
+        const key=field+suffix;
+        if(input.persona?.[key]!==undefined&&input.persona[key]!==projected[key])return fail(403,'memory_profile_mismatch');
+      }
     }
     const history=db.prepare(`SELECT author,json_extract(payload,'$.text') text,json_extract(payload,'$.remembered') remembered,created_at,${this.writer.eventSourceSql()} AS event_source FROM messages
       WHERE role_id=? AND source_ordinal IS NULL AND author IN ('user','assistant','char') AND ordinal<? AND deleted=0 AND replaced_by_attempt IS NULL

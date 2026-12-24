@@ -119,6 +119,7 @@ export const accountClient=`(()=>{
       if(action!=='clear')for(const kind of ['text','voice','image']){
         try{localStorage.removeItem(prefix+kind);}catch{/* A disabled storage area cannot supply device keys. */}
       }
+      if(action!=='clear')window.dispatchEvent(new Event('snow-account-closed'));
       location.reload();
     },
     async name(){
@@ -234,10 +235,11 @@ export const accountClient=`(()=>{
       headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
     if(r.ok||r.status===401){
       document.documentElement.hidden=true;
+      window.dispatchEvent(new Event('snow-account-closed'));
       await Promise.race([window.snowDismissNotifications(),new Promise(resolve=>setTimeout(resolve,1000))]);
       location.replace('/');
     }
-    else alert('退出失败，请刷新后重试');
+    else globalThis.SnowPhoneDialogs.alert('退出失败，请刷新后重试');
   });
   // Keep a cached account private until the session and the saved page still match.
   let restoreId=0,retry;
