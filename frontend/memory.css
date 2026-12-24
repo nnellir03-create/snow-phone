@@ -52,3 +52,15 @@
 .mem-map .mem-empty button{margin:auto;display:inline-block;width:auto;color:var(--ink)}
 .mem-map .mem-empty button span{display:none}
 /* End OB concept map */
+.memory-ui .mem-buttons{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-block:6px}
+.memory-ui .mem-buttons button{width:auto;min-height:42px;flex:1 0 auto;max-width:100%}
+.memory-ui .mem-catalog-entry{display:flex;align-items:center;gap:12px;border-top:1px solid #8882}
+.memory-ui .mem-catalog-entry input[type=checkbox]{appearance:none;display:grid;place-items:center;flex:none;width:24px;height:24px;padding:0;border:1px solid var(--ink-secondary);border-radius:7px}
+.memory-ui .mem-catalog-entry input[type=checkbox]:checked{background:var(--action-fill);border-color:transparent}
+.memory-ui .mem-catalog-entry input[type=checkbox]::before{display:none}
+.memory-ui .mem-catalog-entry input[type=checkbox]:checked::before{display:block;margin:0 0 3px;width:6px;height:12px;background:none;box-shadow:none;border:solid var(--accent-contrast,#fff);border-width:0 2px 2px 0;border-radius:0;transform:rotate(45deg)}
+.memory-ui .mem-entry-link{display:grid;flex:1;text-align:start;min-width:0;gap:4px;padding:12px 0;background:none;color:inherit;overflow-wrap:anywhere}
+.memory-ui .mem-document{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;padding-block:12px}
+.memory-ui .mem-document mark{background:#ffe6a7;color:#352b14}
+.memory-ui input[data-doc-file]{max-width:100%;height:auto}
+.memory-ui [data-cat-alert]:empty{display:none}

@@ -183,7 +183,7 @@ export class ContextBuilder {
       return {selected,tokens};
     }
   }
-  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object}[],
+  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object;source?:object}[],
     budget:number,count:number,instruction:string){
     const selected:typeof rows=[];
     const existing=context.messages.map(m=>m.content).join('\n');
@@ -193,7 +193,7 @@ export class ContextBuilder {
       if(selected.length>=count)break;
       if(!row.content.trim()||existing.includes(row.content)||existing.includes(JSON.stringify(row.content).slice(1,-1))||
         selected.some(other=>other.content===row.content))continue;
-      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event});
+      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event,source:row.source});
       const cost=estimate(content);
       if(cost>remaining)continue;
       context.messages.splice(context.messages.length-1,0,{role:'user',content});

@@ -1,5 +1,6 @@
 export const memoryTables=['memory_runtime_registry','memory_settings','memory_jobs','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents',
-  'memory_facts','memory_edges','memory_versions','memory_stages','memory_concerns','memory_visible_sources'];
+  'memory_facts','memory_edges','memory_versions','memory_stages','memory_concerns','memory_visible_sources',
+  'memory_catalog','memory_materials','memory_rebuilds'];
 const role="role_id TEXT NOT NULL REFERENCES memory_runtime_registry(role_id)";
 export const memorySchema=`
 CREATE TABLE IF NOT EXISTS memory_runtime_registry(
@@ -15,6 +16,18 @@ CREATE TABLE IF NOT EXISTS memory_intents(
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_settings(
   ${role} PRIMARY KEY, value TEXT NOT NULL CHECK(json_valid(value))
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_catalog(
+  ${role}, bucket TEXT NOT NULL, folder TEXT NOT NULL, tags TEXT NOT NULL CHECK(json_valid(tags)),
+  locked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(role_id,bucket)
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_materials(
+  ${role}, id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL CHECK(json_valid(value)),
+  PRIMARY KEY(role_id,id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_rebuilds(
+  ${role}, id TEXT NOT NULL, created INTEGER NOT NULL, plan TEXT NOT NULL CHECK(json_valid(plan)),
+  PRIMARY KEY(role_id,id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_facts(
   ${role}, bucket TEXT NOT NULL, digest TEXT NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)),

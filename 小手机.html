@@ -1998,6 +1998,9 @@ const memoryPreview=(()=>{
     organizer:['记忆整理','Organize memories'],preferences:['记忆设置','Memory settings'],
     ranking:['混合检索','Hybrid recall'],
     phase:['阶段摘要','Phase summaries'],
+    catalog:['管理记忆','Manage memories'],noteForm:['手写记忆','Written memory'],profileView:['角色眼中的我','How they know me'],
+    documents:['参考资料','Documents'],docForm:['编辑资料','Edit document'],docReader:['资料原文','Original document'],
+    captureRules:['提取偏好','Extraction preferences'],rebuild:['历史重整','Rebuild history'],labelForm:['批量整理','Batch edit'],
     timeline:['人物与时间线','People and timeline'],facts:['依据与版本','Evidence and versions'],edgeEditor:['编辑关系','Edit connection'],
     service:['服务信息','Service information'],advanced:['高级设置','Advanced settings'],
     recalled:['本轮召回','This turn'],saved:['消息收藏','Saved messages'],
@@ -2038,7 +2041,7 @@ const memoryPreview=(()=>{
       s.screen.scroll=view.scrollTop;
       historyStack.push({page,roleId,back,appName,editing,memoryScreen:s.screen});
     }
-    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten','phase'].includes(key)))s.ready=false;
+    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents'].includes(key)))s.ready=false;
     s.screen=screen(key,extra);
     if(page==='memory')openPage('memory');
     else go('memory');
@@ -2461,9 +2464,13 @@ const memoryPreview=(()=>{
     return '<small class="mem-origin">'+tr('角色自动整理','Organized by character')+' · '+esc(stamp)+'</small>';
   }
   function card(item){
+    if(item.material?.origin==='document')
+      return btn('catHit:'+session().screen.docs.indexOf(item),'<strong data-keep-language>'+esc(item.title)+'</strong><span data-keep-language class="mem-summary">'+
+        esc(item.text)+'</span><small>'+tr('资料 · 第 ','Document · Paragraph ')+item.material.paragraph+tr(' 段','')+' · v'+item.material.version+'</small>','glass mem-card');
     const marker=[item.pin?tr('置顶','Pinned'):'',item.anchor?tr('锚点','Anchor'):'',item.hidden?tr('已遗忘','Forgotten'):''].filter(Boolean);
     return btn('detail:'+esc(item.id),'<strong data-keep-language>'+esc(item.title)+'</strong><span class="mem-summary" data-keep-language>'+esc(item.text)+'</span><small>'+
-      [label(item.category),esc(item.date)||tr('日期未知','Unknown date'),...marker].join(' · ')+'</small>'+organizedByCharacter(item),'glass mem-card');
+      [label(item.category),esc(item.date)||tr('日期未知','Unknown date'),...marker].join(' · ')+'</small>'+
+      (item.material||item.folder||item.tags?.length?entryInfo(item):'')+organizedByCharacter(item),'glass mem-card');
   }
   function sourceKey(m){
     const sources=session().screen.sources??=[];
@@ -2477,6 +2484,7 @@ const memoryPreview=(()=>{
   function searchLongTerm(s,p){
     clearTimeout(s.searchTimer);
     p.hits=undefined;
+    p.docs=[];
     const query=p.query.trim(),id=roleId;
     if(!live||!['library','history'].includes(p.key)||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
     s.searchTimer=setTimeout(async()=>{
@@ -2486,6 +2494,7 @@ const memoryPreview=(()=>{
         const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}});
         if(id!==roleId||sessions.get(id)!==s||page!=='memory'||s.screen!==p||p.mode!==0||p.query.trim()!==query)return;
         p.hits=new Set(data.items.map(item=>item.id));
+        p.docs=data.items.filter(item=>item.material?.origin==='document');
         const target=view.querySelector('[data-mem-results]');
         if(target)target.innerHTML=results(s);
       }catch{/* Keep local title and text matches when the runtime is unavailable. */}
@@ -2503,8 +2512,10 @@ const memoryPreview=(()=>{
       if(!s.online)return offline();
       list=s.items.filter(i=>Boolean(i.archived)===(p.mode===3)&&(!p.filter||i.category===p.filter)&&
         (p.mode!==1||i.pin)&&(p.mode!==2||i.anchor)&&(p.mode!==4||Number.isFinite(i.autoOrganizedAt))&&
-        (matches(i.title)||matches(i.text)||p.hits?.has(i.id)))
+        (matches(i.title)||matches(i.text)||matches(i.folder)||i.tags?.some(matches)||p.hits?.has(i.id)))
         .sort((a,b)=>Number(!!b.pin)-Number(!!a.pin)||(p.mode===4?b.autoOrganizedAt-a.autoOrganizedAt:0));
+      if(!p.mode&&!p.filter&&p.query&&p.docs)list.push(...p.docs.filter(i=>s.documents?.some(d=>
+        d.authorized&&d.id===i.material.id&&d.version===i.material.version)));
       display=card;
     }
     if(!list.length)return status(tr('暂无匹配内容','No matching entries'));
@@ -2517,7 +2528,8 @@ const memoryPreview=(()=>{
     if(p.key==='library')filters=chips('filter',categories.map((_,i)=>label(i)),p.filter)+
       (p.filters||p.mode?chips('mode',[label(0),tr('置顶','Pinned'),tr('锚点','Anchors'),tr('已归档','Archived'),tr('角色自动整理','Auto-organized')],p.mode):'');
 
-    return search+filters+'<div class="mem-stack" data-mem-results>'+results(s)+'</div>';
+    return search+filters+(p.key==='library'&&live&&s.profile?group(link('catalog')):'')+
+      '<div class="mem-stack" data-mem-results>'+results(s)+'</div>';
   }
   function toggle(key,text,on,hint=''){
     return '<label class="mem-row"><span>'+text+(hint?'<small>'+hint+'</small>':'')+'</span><input type="checkbox" role="switch" data-mem-field="'+key+'" '+(on?'checked':'')+'></label>';
@@ -2540,6 +2552,189 @@ const memoryPreview=(()=>{
   function memoryChoice(key,caption,value,options){
     return '<label class="mem-row">'+caption+'<select data-fact="'+key+'">'+Object.entries(options).map(([id,text])=>
       '<option value="'+esc(id)+'" '+(value===id?'selected':'')+'>'+esc(text)+'</option>').join('')+'</select></label>';
+  }
+  function originName(origin){
+    return ({written:tr('手写','Written'),document:tr('资料','Document'),chat:tr('聊天','Chat'),
+      imported:tr('外部导入','Imported'),promoted:tr('转正旧消息','Promoted history'),
+      legacy:tr('旧库','Legacy'),other:tr('其他来源','Other source')})[origin]||'';
+  }
+  function entryInfo(item){
+    return '<small data-keep-language class="mem-origin">'+[originName(item.origin),item.folder,...(item.tags||[]).map(t=>'#'+t)]
+      .filter(Boolean).map(esc).join(' · ')+'</small>';
+  }
+  function catalogPage(s){
+    const p=s.screen;
+    const editable=s.items.filter(i=>!i.localOnly&&i.origin!=='legacy');
+    const archive=!!p.archive;
+    const folders=[...new Set(editable.map(i=>i.folder||''))].sort();
+    const folder=memoryChoice('filterFolder',tr('所在目录','Folder'),p.folder??'*',
+      Object.fromEntries([['*',tr('全部','All')],...folders.map(f=>[f,f||tr('未分类','Unfiled')])]));
+    const list=editable.filter(i=>!!i.archived===archive&&((p.folder??'*')==='*'||(i.folder||'')===p.folder));
+    const items=list.slice(0,p.limit).map(i=>'<div class="mem-catalog-entry"><input type="checkbox" data-select-entry="'+esc(i.id)+
+      '" aria-label="'+tr('选择 ','Select ')+esc(i.title)+'" '+(p.selected?.has(i.id)?'checked':'')+'>'+
+      btn('detail:'+esc(i.id),'<b data-keep-language>'+esc(i.title)+'</b>'+entryInfo(i),'mem-entry-link')+'</div>').join('');
+    return group(link('noteForm')+link('profileView',title('profileView')+' · '+s.profile.length)+
+      link('documents',title('documents')+' · '+s.documents.length)+link('rebuild')+link('captureRules'))+
+      group('<div class="mem-buttons">'+btn('catSwitch',archive?tr('返回在用记忆','Show active'):tr('查看归档','Show archive'))+
+        '<small data-count>'+tr('已选 ','Selected ')+(p.selected?.size||0)+'</small></div>'+folder+
+        (items||status(tr('这里还没有记忆。','No entries here yet.')))+(list.length>p.limit?btn('more',tr('加载更多','Load more')):''))+
+      group('<div class="mem-buttons">'+btn('catMove',tr('移动','Move'))+btn('catTags',tr('设置标签','Set tags'))+
+        btn('catArchive',archive?tr('恢复已选','Restore selected'):tr('归档已选','Archive selected'))+'</div>'+
+        '<p class="mem-hint">'+tr('最多选择 100 条。归档后暂停召回，保留原文。','Select up to 100. Archiving pauses recall and keeps the original.')+'</p>');
+  }
+  function profilePage(s){
+    const disabled=!s.effective.read||!s.settings.retrieve;
+    const header=group(row(tr('当前角色','Character'),'<span data-keep-language>'+esc(name(role()))+'</span>')+
+      '<p class="mem-hint">'+tr('这里列出由你亲口说明的偏好和事实。锁定后，角色不能自动改写这条记忆。来源撤回后会停用。','Preferences and facts based on your messages. A lock blocks automatic edits. Withdrawing evidence disables the entry.')+'</p>');
+    return header+(disabled?status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.')):s.profile.length?
+      s.profile.map(m=>{
+        const i=s.items.find(i=>i.id===m.id);
+        if(!i)return '';
+        return group('<b data-keep-language>'+esc(i.title)+'</b><p data-keep-language>'+esc(i.text)+'</p>'+
+          row(m.locked?tr('已锁定','Locked'):tr('可自动更新','Automatic edits allowed'),m.sources.length+tr(' 条依据',' sources'))+
+          '<div class="mem-buttons">'+btn('detail:'+esc(i.id),tr('查看依据','Evidence'))+btn('editor:'+esc(i.id),tr('纠正','Correct'))+
+          btn('catLock:'+esc(i.id),m.locked?tr('解除锁定','Unlock'):tr('锁定','Lock'))+'</div>');
+      }).join(''):status(tr('没有可用的用户陈述。','No eligible user statements.')));
+  }
+  function labelFields(entry={}){
+    return memoryField('folder',tr('目录，用 / 分层','Folder, separated by /'),entry.folder||'','text','maxlength="256"')+
+      memoryField('tags',tr('标签，用逗号分隔','Tags, separated by commas'),(entry.tags||[]).join(', '),'text','maxlength="2600"');
+  }
+  function capturePage(s){
+    const p=s.screen;
+    if(p.key==='captureRules')return group(memoryField('preferences',tr('优先记住或忽略什么','What to keep or ignore'),
+      s.settings.selectionPreferences||'','textarea','maxlength="800"')+
+      '<p class="mem-hint">'+tr('用于以后整理。只提供内容偏好，不能改变权限、保密和审核设置。','For future extractions. Preferences cannot change access, privacy or review settings.')+'</p>')+
+      btn('catSaveRules',tr('保存','Save'),'primary');
+    if(p.key==='labelForm')return group(row(tr('已选','Selected'),p.ids.length)+
+      (p.editTags?memoryField('tags',tr('替换标签，用逗号分隔','Replace tags, separated by commas'),p.tags||''):
+        memoryField('folder',tr('目标目录，留空移至未分类','Destination folder, blank to unfile'),p.folder||'','text','maxlength="256"')))+
+      btn('catApplyLabel',tr('应用','Apply'),'primary');
+    const doc=p.key==='docForm';
+    const prior=doc?p.original:s.items.find(i=>i.id===p.id);
+    const fields=memoryField('title',tr('标题','Title'),prior?.title||'','text','maxlength="200" required')+
+      memoryField('content',tr('原文','Text'),prior?.content??prior?.text??'','textarea',doc?'required':'maxlength="16000" required')+
+      (doc?'':memoryChoice('category',tr('分类','Category'),String(prior?.category||1),Object.fromEntries(categories.slice(1).map((_,n)=>[n+1,label(n+1)]))))+
+      labelFields(prior);
+    return group((doc?'<label class="line">'+tr('UTF-8 纯文本，或直接粘贴','UTF-8 text or paste below')+
+      '<input type="file" data-doc-file accept=".txt,.md,text/plain,text/markdown"></label>':'')+fields+
+      '<p class="mem-hint">'+(doc?tr('每份最多 96 KiB（含转义）。保存后仅授权当前角色按段查阅。','Up to 96 KiB including escapes. Only this character can retrieve passages.'):
+        tr('手写内容在回复时标为参考资料。','Written content is labeled as reference material.'))+'</p>')+
+      '<span role="alert" data-cat-alert></span>'+btn(doc?'catAttach':'catWrite',doc?tr('保存并授权','Save and authorize'):tr('保存','Save'),'primary');
+  }
+  function documentPage(s){
+    const p=s.screen;
+    if(p.key==='documents')return btn('docForm',tr('添加资料','Add document'),'primary')+
+      (s.documents.map(d=>group(btn('catRead:'+esc(d.id),'<b data-keep-language>'+esc(d.title)+'</b><small>v'+d.version+' · '+
+        (d.authorized?d.parts+tr(' 段',' passages'):tr('授权已撤销','Access revoked'))+'</small>','mem-entry-link')+
+        entryInfo({...d,origin:'document'})+'<div class="mem-buttons">'+btn('catGrant:'+esc(d.id),d.authorized?tr('撤销授权','Revoke'):tr('重新授权','Authorize'))+
+        btn('catRemove:'+esc(d.id),tr('删除','Delete'),'soft mem-danger')+'</div>')).join('')||status(tr('还没有资料。','No documents yet.')));
+    const d=p.data;
+    if(!d)return nativeStatus(p);
+    const hit=d.ranges.find(x=>x.start===p.range?.start&&x.end===p.range.end&&p.range.version===d.version);
+    const text=hit?esc(d.content.slice(0,hit.start))+'<mark data-hit>'+esc(d.content.slice(hit.start,hit.end))+'</mark>'+esc(d.content.slice(hit.end)):esc(d.content);
+    return group('<b data-keep-language>'+esc(d.title)+'</b>'+row('v'+d.version,hit?tr('第 ','Paragraph ')+hit.paragraph+tr(' 段',''):d.parts+tr(' 段',' passages'))+
+      (hit?btn('catLocate',tr('定位命中段落','Jump to passage')):'')+
+      btn('catReplace',tr('更新版本','New version'))+'<div class="mem-document" data-keep-language>'+text+'</div>');
+  }
+  function historyPage(s){
+    const p=s.screen,preview=p.data;
+    const local=date=>new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    const reasons={promoted:tr('转正旧消息','Promoted history'),imported:tr('只读导入','Read-only import'),private:tr('保密或拒记','Private'),
+      withdrawn:tr('撤回或失效','Withdrawn'),covered:tr('已有处理记录','Already processed'),restricted:tr('受限或同轮排除','Restricted turn'),
+      oversize:tr('超出单批预算','Over budget'),system:tr('系统事件','System event'),unsupported:tr('不支持的类型','Unsupported')};
+    const entries=s.rebuilds.map(b=>{
+      const review=b.steps.filter(j=>j.state==='review').length;
+      const remaining=b.steps.filter(j=>['ready','pending','failed'].includes(j.state)).length;
+      return group(row(esc(b.range.from)+' – '+esc(b.range.through),b.undone?tr('已撤销','Undone'):
+        (b.steps.length-remaining)+' / '+b.steps.length)+
+        (b.undone?'':'<div class="mem-buttons">'+(b.next?btn('catNext:'+b.id,tr('继续下一批','Continue')):'')+
+          (review?btn('organizer',tr('待审 ','Review ')+review):'')+
+          btn('catUndo:'+b.id,tr('撤销此任务','Undo task'),'soft mem-danger')+'</div>'));
+    });
+    return group(memoryField('from',tr('开始日期','From'),p.range?.from||local(new Date(Date.now()-6*86400000)),'date','required')+
+      memoryField('through',tr('结束日期（含当天）','Through (inclusive)'),p.range?.through||local(new Date()),'date','required')+
+      '<p class="mem-hint">'+tr('按当前设备时区。预览不会调用模型。只处理本角色未整理的原生私聊。','Uses device time. Preview is local. Only unprocessed native messages for this character are eligible.')+'</p>'+
+      btn('catPreview',tr('预览范围','Preview'),'soft',p.loading?'disabled':''))+nativeStatus(p)+
+      (preview?group(row(tr('可处理 / 范围内','Eligible / total'),preview.eligible+' / '+preview.total)+
+        Object.entries(preview.excluded).map(([key,n])=>row(reasons[key]||'—',n)).join('')+
+        row(tr('预计模型调用','Estimated calls'),preview.calls)+row(tr('输入估算（字节）','Estimated input bytes'),preview.estimatedInput)+
+        row(tr('输出上限（Token）','Max output tokens'),preview.maxOutput)+
+        (preview.eligible?'<p class="mem-hint">'+tr('每次处理一批，可能计费。其余消息保留到继续或撤销。结果需要审核。','One batch per step. Calls may cost money. Remaining messages are reserved until resumed or undone. Results require review.')+'</p>'+
+          btn('catStart',tr('确认并处理第一批','Confirm and process first batch'),'primary') :'')):'')+entries.join('');
+  }
+  async function catalogAction(s,action,id){
+    const p=s.screen,field=fieldValue;
+    const entry=s.items.find(m=>m.id===id);
+    const d=s.documents.find(m=>m.id===id);
+    const tags=()=>field('tags').split(/[,，]/).map(t=>t.trim()).filter(Boolean);
+    if(action==='catLock')return sync(s,{action:'lockProfile',bucket:id,locked:!entry.locked});
+    if(action==='catSwitch'){p.archive=!p.archive;p.selected=new Set();p.limit=20;return refresh(s);}
+    if(['catMove','catTags','catArchive'].includes(action)){
+      const ids=[...(p.selected||[])];
+      if(!ids.length||ids.length>100){s.result=tr('请选择 1 至 100 条记忆。','Select 1 to 100 entries.');return refresh(s);}
+      if(action!=='catArchive'){
+        const first=s.items.find(i=>i.id===ids[0]);
+        return open('labelForm',{ids,editTags:action==='catTags',folder:first?.folder,tags:first?.tags?.join(', ')});
+      }
+      if(!p.archive&&!await phoneDialogs.confirm(tr('归档已选记忆？原文会保留。','Archive selected entries and keep originals?')))return;
+      if(await sync(s,{action:'archiveBatch',ids,archived:!p.archive})){p.selected.clear();refresh(s);}
+      return;
+    }
+    if(action==='catApplyLabel')return sync(s,{action:'label',ids:p.ids,...(p.editTags?{tags:tags()}:{folder:field('folder')})},true);
+    if(action==='catSaveRules')return sync(s,{action:'settings',value:{...s.settings,selectionPreferences:field('preferences')}},true);
+    if(action==='catWrite'||action==='catAttach'){
+      const doc=action==='catAttach';
+      const prior=doc?p.original:s.items.find(m=>m.id===p.id)?.material;
+      const title=field('title'),input=field('content');
+      const raw=doc?(p.fileContent??prior?.content):undefined;
+      const content=raw?.replace(/\r\n?/g,'\n')===input?raw:input;
+      const warn=text=>{view.querySelector('[data-cat-alert]').textContent=text;};
+      if(!title.trim()||!content.trim())return warn(tr('请填写标题和原文。','Enter a title and text.'));
+      if(doc&&new TextEncoder().encode(JSON.stringify(content)).length>96*1024)return warn(tr('请拆为较小的文档。','Split the document into smaller files.'));
+      const packet={title,content,tags:tags(),folder:field('folder'),...(prior?{id:prior.id,version:prior.version}:{request:p.request??=crypto.randomUUID()})};
+      const operation=doc?{...packet,action:prior?'replaceDocument':'attachDocument',authorized:true}:
+        {...packet,action:prior?'reviseNote':'writeNote',category:Number(field('category'))};
+      const done=await sync(s,operation,true);
+      if(done&&doc&&prior&&s.screen.key==='docReader'){
+        const version=s.documents.find(m=>m.id===prior.id)?.version;
+        if(version)await loadNative(s,s.screen,{action:'readDocument',id:prior.id,version});
+      }
+      return;
+    }
+    if(action==='catLocate')return view.querySelector('[data-hit]')?.scrollIntoView({block:'center'});
+    if(action==='catReplace')return open('docForm',{original:p.data});
+    if(action==='catRead'||action==='catHit'){
+      const range=action==='catHit'?p.docs?.[Number(id)]?.material:undefined;
+      const current=range?s.documents.find(m=>m.id===range.id):d;
+      if(!current)return;
+      open('docReader',{range});
+      return loadNative(s,s.screen,{action:'readDocument',id:current.id,version:current.version});
+    }
+    if(action==='catGrant')return sync(s,{action:'documentAccess',id,version:d.version,authorized:!d.authorized});
+    if(action==='catRemove'){
+      if(await phoneDialogs.confirm(tr('删除这份资料和当前索引？','Delete this document and its current index?')))
+        return sync(s,{action:'removeDocument',id,version:d.version,confirm:true});
+      return;
+    }
+    if(action==='catPreview'||action==='catStart'){
+      const from=field('from'),through=field('through');
+      if(!from||!through||from>through){p.failure=tr('请检查起止日期。','Check the date range.');p.data=null;return refresh(s);}
+      const offset=(day,next=0)=>{
+        const date=new Date(day+'T00:00:00');
+        date.setDate(date.getDate()+next);
+        return -date.getTimezoneOffset();
+      };
+      p.range={from,through,startOffset:offset(from),endOffset:offset(through,1)};
+      if(action==='catPreview'||!p.data||from!==p.data.range.from||through!==p.data.range.through)
+        return loadNative(s,p,{action:'previewHistory',range:p.range});
+      const preview=p.data.preview;
+      p.data=null;
+      return sync(s,{action:'startHistory',range:p.range,preview,confirm:true});
+    }
+    if(action==='catNext')return sync(s,{action:'resumeHistory',batch:id,step:s.rebuilds.find(b=>b.id===id)?.next});
+    if(action==='catUndo'&&await phoneDialogs.confirm(tr('撤销本次历史整理？聊天原文和你后来的独立纠正会保留。','Undo this task? Original messages and later corrections are kept.')))
+      return sync(s,{action:'undoHistory',batch:id,confirm:true});
   }
   function factPage(s){
     const p=s.screen,book=s.facts;
@@ -2725,11 +2920,17 @@ const memoryPreview=(()=>{
           tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')))+
       group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
         option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+
-        (live&&s.facts?link('timeline'):'')+(live&&s.stage?link('phase'):'')+link('service')+link('advanced'))+saveButton;
+        (live&&s.facts?link('timeline'):'')+(live&&s.stage?link('phase'):'')+(live&&s.profile?link('catalog'):'')+link('service')+link('advanced'))+saveButton;
   }
   function detailPage(s){
     const p=s.screen,item=s.items.find(i=>i.id===p.id);
     if(!item)return status(tr('记忆已删除','Memory deleted'));
+    const evidence=item.origin?group(entryInfo(item)+row(tr('本角色可读取','Readable by this character'),
+      item.readable?tr('是','Yes'):tr('否','No'))+(item.locked?status(tr('已锁定自动改写','Automatic edits locked')):'')):'';
+    if(item.material)return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+
+      '</strong><span data-keep-language>'+esc(item.text)+'</span></section>'+evidence+
+      (item.origin==='written'?link('noteForm:'+esc(item.id),tr('编辑手写记忆','Edit note')):'')+
+      btn('archive',item.archived?tr('恢复','Restore'):tr('归档','Archive'));
     if(p.key==='editor'){
       const d=p.draft??={...item};
       return group('<label class="line">'+tr('标题','Title')+'<input required data-mem-field="title" value="'+esc(d.title)+'"></label>'+
@@ -2747,7 +2948,7 @@ const memoryPreview=(()=>{
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
     return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+'</strong><small>'+label(item.category)+' · '+(esc(item.date)||tr('日期未知','Unknown date'))+
       '</small><span data-keep-language>'+esc(item.text)+'</span>'+organizedByCharacter(item)+'</section>'+
-      (live&&s.facts?.records.some(r=>r.bucket===item.id)?group(link('facts:'+esc(item.id),title('facts'))):'')+
+      evidence+(live&&s.facts?.records.some(r=>r.bucket===item.id)?group(link('facts:'+esc(item.id),title('facts'))):'')+
       (item.localOnly?group(status(tr('仅本地查阅，不参与自动召回','Local only. Excluded from automatic recall.'))+row(tr('锚点','Anchor'),item.anchor?'✓':'—')):
       group(toggle('pin',tr('置顶','Pinned'),item.pin)+toggle('anchor',tr('锚点','Anchor'),item.anchor)+
         (item.archived?'':toggle('forget',tr('主动遗忘','Forget'),item.hidden,tr('保留原文，停止自动召回。关闭后可再次召回。','Keep this memory out of automatic recall until restored.')))))+source+(item.localOnly?'':
@@ -2767,21 +2968,26 @@ const memoryPreview=(()=>{
   function recallPage(s){
     const {injected,tokens}=s.turn;
     return group(row(tr('实际注入','Injected'),injected.length)+row(live?tr('Token 估算','Estimated tokens'):tr('Token 消耗','Tokens used'),tokens??'—'))+
-      injected.map(i=>'<article class="glass mem-card" data-keep-language><strong>'+esc(i.title)+'</strong>'+esc(i.text)+'</article>').join('')+
+      injected.map(i=>'<article class="glass mem-card" data-keep-language><strong>'+esc(i.title||originName(i.material?.origin))+'</strong>'+
+        (i.material?tr('只保留来源位置','Source location only')+' · v'+i.material.version:esc(i.text))+'</article>').join('')+
       (live?'':status(tr('示例轮次没有关联原消息','This sample turn has no linked chat message')));
   }
   function organizerPage(s){
     const recall=s.logs.findIndex(l=>l.type==='recall');
     const disabled=s.busy?'disabled':'';
     const actions=s.logs.map((log,i)=>{
-      if(log.type==='review')return group('<strong>'+tr('待审核记忆','Review memory')+'</strong>'+
+      if(log.type==='review'){
+        const locked=log.review.some(m=>m.link&&['corrects','conflict','duplicate'].includes(m.link.type)&&s.items.some(i=>i.id===m.link.target&&i.locked));
+        return group('<strong>'+(log.history?tr('历史重整 · 待审核','Historical memory · Review'):tr('待审核记忆','Review memory'))+'</strong>'+
         log.review.map(item=>{
           const prior=item.link&&s.facts?.records.some(r=>r.bucket===item.link.target)&&s.items.find(r=>r.id===item.link.target);
           const relation=item.link?.type==='conflict'?tr('冲突 · 确认后新记录将替代旧记录','Conflict · Approval replaces the earlier record'):relationNames()[item.link?.type];
           return '<p data-keep-language>'+esc(item.content)+'</p>'+(item.link?status(esc(relation||'')+' · '+
             (prior?'<span data-keep-language>'+esc(prior.text)+'</span>':tr('旧记录不可用','Prior record unavailable'))):'');
         }).join('')+
-        btn('approve:'+i,tr('确认写入','Approve'),'soft',disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
+        (locked?status(tr('关联的档案已锁定。要更新它，请先解除锁定。','Unlock the related profile entry before updating it.')):'')+
+        btn('approve:'+i,tr('确认写入','Approve'),'soft',locked?'disabled':disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
+      }
       if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+btn('retry:'+i,tr('重试','Retry'),'soft',disabled));
       return '';
     }).join('');
@@ -2799,10 +3005,12 @@ const memoryPreview=(()=>{
     if(p.key==='library')end='<div class="heading-end mem-library-tools">'+
       btn('network',uiIcon('memNetwork')+tr('记忆网络','Map'),'model-add','aria-label="'+title('network')+'"')+
       btn('filters',uiIcon('tune'),'model-add','aria-label="'+tr('筛选','Filter')+'" aria-expanded="'+Boolean(p.filters||p.mode)+'"')+'</div>';
-    if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id)?.localOnly)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
+    if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id&&(i.localOnly||i.material)))end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
     const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
       timeline:factPage,facts:factPage,edgeEditor:factPage,phase:phasePage,
+      catalog:catalogPage,profileView:profilePage,noteForm:capturePage,labelForm:capturePage,captureRules:capturePage,
+      documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
     if(!s.ready){
@@ -2884,6 +3092,7 @@ const memoryPreview=(()=>{
   async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
+    if(live&&action.startsWith('cat')&&action!=='catalog')return catalogAction(s,action,value);
     if(live&&p.key==='phase'&&['phaseSave','phaseRun','phaseYes','phaseNo','phaseRefresh'].includes(action))
       return phaseAction(s,action,value);
     if(live&&['structure','moreFacts','edgeEdit','edgeFrom','saveEdge','reverseEdge','removeEdge','splitFact','saveFacts'].includes(action))
@@ -2926,7 +3135,8 @@ const memoryPreview=(()=>{
         if(item.archived||!await phoneDialogs.confirm(tr('删除会移入归档，可恢复。原消息和收藏将保留。','Move to the archive? You can restore it later. Messages and favorites are kept.')))return;
         return sync(s,{action:'archive',id:item.id,value:true},true);
       }
-      if(action==='archive')return sync(s,{action:'archive',id:item.id,value:!item.archived},true);
+      if(action==='archive')return sync(s,item.material?{action:'archiveBatch',ids:[item.id],archived:!item.archived}:
+        {action:'archive',id:item.id,value:!item.archived},true);
     }
     switch(action){
       case 'source':{
@@ -2967,6 +3177,30 @@ const memoryPreview=(()=>{
     const input=event.target;
     if(page!=='memory'||!input.closest('.memory-ui'))return;
     const s=session(),p=s.screen;
+    if(input.dataset.selectEntry){
+      p.selected??=new Set();
+      if(input.checked)p.selected.add(input.dataset.selectEntry);else p.selected.delete(input.dataset.selectEntry);
+      view.querySelector('[data-count]').textContent=tr('已选 ','Selected ')+p.selected.size;
+      return;
+    }
+    if(input.dataset.fact==='filterFolder'){p.folder=input.value;p.limit=20;return refresh(s);}
+    if(input.hasAttribute('data-doc-file')){
+      const file=input.files[0];
+      if(!file)return;
+      const warn=view.querySelector('[data-cat-alert]');
+      if(file.size>96*1024){warn.textContent=tr('请拆为较小的文档。','Split the document into smaller files.');return;}
+      file.arrayBuffer().then(bytes=>{
+        if(sessions.get(roleId)!==s||page!=='memory'||s.screen!==p||file!==input.files[0])return;
+        const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+        if(content.includes('\0'))throw Error('Invalid text');
+        p.fileContent=content;
+        view.querySelector('[data-fact=content]').value=content;
+        const heading=view.querySelector('[data-fact=title]');
+        if(!heading.value)heading.value=file.name.slice(0,200);
+        warn.textContent='';
+      }).catch(()=>{warn.textContent=tr('请选择 UTF-8 纯文本。','Choose UTF-8 plain text.');});
+      return;
+    }
     const field=input.dataset.ob;
     if(field){
       p.draft[field]=input.type==='range'?Number(input.value):input.value;

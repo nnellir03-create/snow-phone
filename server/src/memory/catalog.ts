@@ -1,0 +1,184 @@
+import {isDeepStrictEqual} from 'node:util';
+import {z} from 'zod';
+import {fail} from '../contracts.ts';
+import {factRows} from './facts.ts';
+import type {MemoryWriter} from './jobs.ts';
+import type {Bucket} from './ob.ts';
+import {validOriginals} from './source-window.ts';
+
+const key=z.string().min(1).max(256);
+const title=z.string().min(1).max(200).refine(s=>!!s.trim());
+const category=z.int().min(1).max(8);
+const ids=z.array(key).min(1).max(100).refine(a=>new Set(a).size===a.length);
+export const labels={folder:z.string().max(256),tags:z.array(z.string().min(1).max(80)).max(32)};
+const note={title,content:z.string().min(1).max(16000).refine(s=>!!s.trim()),category,...labels};
+const document={title,content:z.string().min(1).refine(s=>!!s.trim()&&Buffer.byteLength(JSON.stringify(s))<=96*1024),...labels};
+const revision={id:key,version:z.int().positive()};
+export const catalogActions=[
+  z.strictObject({action:z.literal('writeNote'),request:z.uuid(),...note}),
+  z.strictObject({action:z.literal('reviseNote'),...revision,...note}),
+  z.strictObject({action:z.literal('label'),ids,folder:labels.folder.optional(),tags:labels.tags.optional()})
+    .refine(op=>op.folder!==undefined||op.tags!==undefined),
+  z.strictObject({action:z.literal('archiveBatch'),ids,archived:z.boolean()}),
+  z.strictObject({action:z.literal('lockProfile'),bucket:key,locked:z.boolean()}),
+  z.strictObject({action:z.literal('attachDocument'),request:z.uuid(),...document,authorized:z.literal(true)}),
+  z.strictObject({action:z.literal('replaceDocument'),...revision,...document,authorized:z.literal(true)}),
+  z.strictObject({action:z.literal('readDocument'),...revision}),
+  z.strictObject({action:z.literal('documentAccess'),...revision,authorized:z.boolean()}),
+  z.strictObject({action:z.literal('removeDocument'),...revision,confirm:z.literal(true)})
+] as const;
+type CatalogOp=z.infer<typeof catalogActions[number]>;
+export type Material={
+  id:string;kind:'written'|'imported'|'document';title:string;content:string;domain:string;importance:number;
+  created:number;updated:number;version:number;authorized:boolean;archived:boolean;hidden?:boolean;
+};
+export type Label={folder:string;tags:string[];locked:boolean};
+type Catalog=Map<string,Label>;
+export function catalog(w:MemoryWriter,role:string):Catalog{
+  return new Map(w.db.prepare('SELECT * FROM memory_catalog WHERE role_id=?').all(role).map(r=>
+    [String(r.bucket),{folder:String(r.folder),tags:JSON.parse(String(r.tags)),locked:!!r.locked}]));
+}
+export function locked(w:MemoryWriter,role:string,id:string){
+  return !!w.db.prepare('SELECT 1 FROM memory_catalog WHERE role_id=? AND bucket=? AND locked=1').get(role,id);
+}
+export function setLabel(w:MemoryWriter,role:string,id:string,value:Partial<Label>){
+  const old=w.db.prepare('SELECT * FROM memory_catalog WHERE role_id=? AND bucket=?').get(role,id);
+  w.db.prepare('INSERT OR REPLACE INTO memory_catalog VALUES(?,?,?,?,?)').run(role,id,value.folder??String(old?.folder??''),
+    value.tags?JSON.stringify([...new Set(value.tags)]):String(old?.tags??'[]'),+(value.locked??!!old?.locked));
+}
+export function tagged(pool:Bucket[],meta:Catalog){
+  return pool.map(row=>{
+    const label=meta.get(row.material?.id??row.id);
+    return label?{...row,tags:[...row.tags,...label.tags,...label.folder.split('/').filter(Boolean)]}:row;
+  });
+}
+export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,role)){
+  const {read,value}=w.permissions(role);
+  if(!read||!value.retrieve)return [];
+  const original=w.db.prepare("SELECT DISTINCT m.id,m.author,s.revision FROM memory_write_records r "+
+    "JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job JOIN messages m ON m.role_id=s.role_id AND m.id=s.message "+
+    "WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))");
+  return factRows(w,role,rows).flatMap(row=>{
+    if(!['preference','fact'].includes(w.domainAlias(row.domain[0])))return [];
+    const refs=original.all(role,row.id);
+    if(!refs.some(r=>r.author==='user')||!validOriginals(w,role,refs.map(r=>({id:String(r.id),revision:Number(r.revision)})),row.id))return [];
+    return [{id:row.id,locked:meta.get(row.id)?.locked??false,sources:refs.map(r=>r.id)}];
+  });
+}
+
+export function materials(w:MemoryWriter,role:string):Material[]{
+  return w.db.prepare('SELECT * FROM memory_materials WHERE role_id=?').all(role).map(row=>
+    ({...JSON.parse(String(row.value)),kind:row.kind,id:row.id}));
+}
+export function saveMaterial(w:MemoryWriter,role:string,m:Material){
+  const {id,kind,...value}=m;
+  w.db.prepare('INSERT OR REPLACE INTO memory_materials VALUES(?,?,?,?)').run(role,id,kind,JSON.stringify(value));
+}
+// Use source UTF-16 offsets, so the browser and server select the exact same
+// text. Split a long line at a code point boundary, keeping adjacent ranges.
+export function passages(content:string){
+  const result:{paragraph:number;start:number;end:number}[]=[];
+  let paragraph=0;
+  for(const match of content.matchAll(/[^\r\n]+/gu)){
+    if(!match[0].trim())continue;
+    paragraph++;
+    let start=match.index,end=start,bytes=0;
+    for(const symbol of match[0]){
+      const n=Buffer.byteLength(symbol);
+      if(bytes+n>640){
+        if(content.slice(start,end).trim())result.push({paragraph,start,end});
+        start=end;bytes=0;
+      }
+      bytes+=n;end+=symbol.length;
+    }
+    if(content.slice(start,end).trim())result.push({paragraph,start,end});
+  }
+  return result;
+}
+export function materialRows(all:Material[],includeInactive=false,withDocuments=true){
+  return all.flatMap((m):Bucket[]=>{
+    if(!includeInactive&&(!m.authorized||m.archived||m.hidden||['inference','fiction'].includes(m.domain)))return [];
+    const base:Bucket={id:m.id,title:m.title,domain:[m.domain],content:m.content,importance:m.importance,
+      created:new Date(m.created).toISOString(),tags:[],archived:m.archived,hidden:!!m.hidden||!m.authorized,anchor:false,pinned:false,
+      material:{origin:m.kind,id:m.id,version:m.version}};
+    if(m.kind!=='document')return [base];
+    if(!withDocuments||!m.authorized)return [];
+    return passages(m.content).map(range=>({...base,id:m.id+'#'+m.version+'-'+range.start,
+      material:{...base.material!,...range},content:m.content.slice(range.start,range.end)}));
+  });
+}
+export function checkMaterials(w:MemoryWriter,role:string,rows:Bucket[],human=false){
+  const p=w.permissions(role);
+  if(!human&&(!p.read||!p.value.retrieve))return new Set<string>();
+  const expected=new Map(materialRows(materials(w,role),human).map(r=>[r.id,r]));
+  return new Set(rows.filter(r=>r.material&&isDeepStrictEqual(r,expected.get(r.id))).map(r=>r.id));
+}
+export function materialSource(row:Bucket){
+  if(!row.material)return;
+  const {origin,version,paragraph,start,end}=row.material;
+  return {origin,title:row.title,version,paragraph,start,end};
+}
+export function materialMatches(rows:Bucket[],query:string){
+  const norm=(s:string)=>s.normalize('NFKC').toLowerCase();
+  const text=norm(query.trim());
+  const terms=[...new Set((text.match(/[\p{L}\p{N}]{2,}/gu)??[]).flatMap(t=>
+    /\p{Script=Han}/u.test(t)?Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)):[t])
+    .filter(t=>!['什么','记得','这个','那个','我的','一下','怎么','的事','the','you','what','and','was'].includes(t)))].slice(-96);
+  return rows.map(row=>{
+    const hay=norm(row.title+'\n'+row.content);
+    const score=(text&&hay.includes(text)?100:0)+terms.reduce((n,t)=>n+Number(hay.includes(t)),0);
+    return {row,score};
+  }).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score).map(hit=>hit.row);
+}
+export function documentInfo(m:Material,meta:Catalog){
+  return {id:m.id,title:m.title,version:m.version,authorized:m.authorized,updated:m.updated,
+    parts:m.authorized?passages(m.content).length:0,...meta.get(m.id)};
+}
+export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude<CatalogOp,{action:'archiveBatch'}>,domains:readonly string[]){
+  const all=materials(w,role);
+  const meta=catalog(w,role);
+  if(op.action==='label'){
+    for(const id of op.ids){
+      if(!rows.some(r=>r.id===id&&w.clearance(role,r)==='native')&&!all.some(m=>m.id===id))return fail(404,'memory_missing');
+    }
+    w.repo.transaction(()=>{for(const id of op.ids)setLabel(w,role,id,op)});
+    return;
+  }
+  if(op.action==='lockProfile'){
+    if(!profile(w,role,rows,meta).some(p=>p.id===op.bucket))return fail(403,'memory_source_invalid');
+    w.repo.transaction(()=>setLabel(w,role,op.bucket,{locked:op.locked}));
+    return;
+  }
+  const now=Date.now();
+  const put=(m:Material,label?:Partial<Label>)=>w.repo.transaction(()=>{
+    saveMaterial(w,role,m);
+    if(label)setLabel(w,role,m.id,label);
+  });
+  if(op.action==='writeNote'||op.action==='attachDocument'){
+    const id='material-'+op.request;
+    const old=all.find(m=>m.id===id);
+    const kind=op.action==='writeNote'?'written':'document';
+    if(old){
+      if(old.kind!==kind||old.content!==op.content||old.title!==op.title)return fail(409,'memory_stale');
+      return;
+    }
+    return put({id,kind,title:op.title,content:op.content,created:now,updated:now,archived:false,
+      version:1,authorized:true,domain:op.action==='writeNote'?domains[op.category-1]:'document',importance:6},op);
+  }
+  const current=all.find(m=>m.id===op.id);
+  if(!current||current.version!==op.version)return fail(409,'memory_stale');
+  const updated={...current,updated:now,version:current.version+1};
+  if(op.action==='reviseNote'){
+    if(current.kind!=='written')return fail(403,'memory_forbidden');
+    return put({...updated,title:op.title,content:op.content,domain:domains[op.category-1]},op);
+  }
+  if(current.kind!=='document')return fail(403,'memory_forbidden');
+  if(op.action==='readDocument')return {...documentInfo(current,meta),content:current.content,
+    ranges:current.authorized?passages(current.content):[]};
+  if(op.action==='replaceDocument')return put({...updated,title:op.title,content:op.content,authorized:true},op);
+  if(op.action==='documentAccess')return put({...updated,authorized:op.authorized});
+  w.repo.transaction(()=>{
+    w.db.prepare('DELETE FROM memory_materials WHERE role_id=? AND id=?').run(role,current.id);
+    w.db.prepare('DELETE FROM memory_catalog WHERE role_id=? AND bucket=?').run(role,current.id);
+  });
+}

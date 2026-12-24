@@ -50,6 +50,14 @@
 
 [数据测试](../server/tests/account-data.test.mjs)覆盖存档完整性、并发和共享数据保留。[浏览器测试](../server/tests/account-browser.test.mjs)使用合成账号，覆盖导出、取消、角色清空、无效文件、跨账号覆盖和重置。
 
+### 角色记忆管理
+
+`POST /api/v1/business/memory/action` 沿用已绑定的 `ref` 和严格校验的 `operation`。会话、角色和可读范围来自服务器。请求体上限仍为 128 KiB。管理界面、证据和恢复边界见[记忆管理与历史重整](MEMORY.md#记忆管理与历史重整)。
+
+- `writeNote`、`attachDocument` 需要请求 UUID。文档创建与换版需显式授权。更新手写记忆用 `reviseNote`，文档使用 `readDocument`、`replaceDocument`、`documentAccess` 或 `removeDocument`，均核对 ID 和版本。删除还要求确认。
+- `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。
+- `previewHistory` 接受起止本地日期和两个零时偏移，返回预览指纹。`startHistory` 携带原范围、指纹和确认值。`resumeHistory` 按当前任务及下一步 ID 执行。`undoHistory` 只撤销该任务的独立派生项。审批沿用原有记忆审核操作。
+
 ### 本机 Key
 
 文字、语音合成、语音识别和生图配置集中展示。账号启用状态和本机是否有匹配的 Key 分开显示。点「管理」进入原有编辑器。填写、更换和移除本机 Key 不会改变账号端的启用选择，也不发起模型测试。变更前重新读取配置，核对标识、地址、协议、别名和模型。

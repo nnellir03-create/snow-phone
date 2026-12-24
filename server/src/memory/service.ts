@@ -9,12 +9,15 @@ import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {roleProfileFields} from '../core/wake-context.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
+import {rebuild,rebuildActions,rebuildView,undoRebuild} from './rebuild.ts';
 import {openMemoryTools} from './role-tools.ts';
 import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
 import {configuredEncoder,type Encoder} from './encoder.ts';
 import {fuse,LocalIndex,standardWeights,topical,weightsSchema} from './hybrid.ts';
 import {editFacts,evidenceGuard,factActions,factQuery,factView,hasFacts,rankFacts,saveVersion} from './facts.ts';
+import {applyCatalog,catalog,catalogActions,checkMaterials,documentInfo,locked,materialMatches,materialRows,
+  materials,materialSource,profile,saveMaterial,tagged} from './catalog.ts';
 
 const key=z.string().min(1).max(256);
 const reference=z.strictObject({binding:z.uuid(),channel:z.uuid()});
@@ -27,6 +30,8 @@ const lock={lockType,unlockDate:z.iso.datetime({offset:true}).optional()};
 const validLock=(value:{lockType:string;unlockDate?:string})=>(value.lockType==='timed')===(value.unlockDate!==undefined);
 const operation=z.discriminatedUnion('action',[
   ...factActions,
+  ...catalogActions,
+  ...rebuildActions,
   z.strictObject({action:z.literal('summarize')}),
   z.strictObject({action:z.literal('stageReview'),stage:z.uuid(),approve:z.boolean()}),
   z.strictObject({action:z.enum(['view','run','backup','archiveRole'])}),
@@ -200,6 +205,17 @@ export class MemoryService{
     signal.throwIfAborted();
     return {rows,originals,pool,observed,current:()=>version===this.visibility.get(role)};
   }
+  library(role:string,query:string){
+    const w=this.writer,p=w.permissions(role);
+    if(!p.read||!p.value.retrieve)return [];
+    return materialMatches(materialRows(materials(w,role)),query);
+  }
+  private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[],text:string,
+      weights:z.infer<typeof weightsSchema>,linked?:ReadonlyMap<string,number>){
+    const byId=new Map(pool.map(row=>[row.id,row]));
+    const result=fuse(tagged(pool,catalog(this.writer,role)),lexical,matches,text,weights,linked);
+    return {...result,rows:result.rows.map(row=>byId.get(row.id)!)};
+  }
   // Server-only. The scheduler binds the trigger, never a model-selected role or query.
   async wakeRecall(role:string,id:string,context:string,signal:AbortSignal,active:()=>boolean){
     const w=this.writer,source=w.source(role,id);
@@ -253,7 +269,9 @@ export class MemoryService{
     const initial=w.permissions(role),weights=initial.value.hybrid??standardWeights;
     const hybrid=!!(input&&initial.read&&weights.enabled&&this.index.encoder&&topical(text));
     const organized=!!(input&&initial.read&&initial.value.retrieve&&initial.value.structure!==false&&factQuery(text)&&hasFacts(w,role));
-    const allowed=account||hybrid||organized?()=>Boolean(valid()&&w.permissions(role).read&&(!account||w.importApproval(role)?.account)):undefined;
+    const extra=!!(input&&initial.read&&initial.value.retrieve&&topical(text)&&
+      w.db.prepare('SELECT 1 FROM memory_catalog WHERE role_id=? UNION ALL SELECT 1 FROM memory_materials WHERE role_id=? LIMIT 1').get(role,role));
+    const allowed=account||hybrid||organized||extra?()=>Boolean(valid()&&w.permissions(role).read&&(!account||w.importApproval(role)?.account)):undefined;
     const deadline=Date.now()+1800;
     const local=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
     // Start the authorized local query alongside the OB lookup. Keep their
@@ -261,7 +279,7 @@ export class MemoryService{
     const encoding=hybrid&&weights.semantic&&available&&allowed?.()?
       this.index.query(text,local).catch(()=>undefined):undefined;
     let {rows,originals,pool,observed,current}=available
-      ?await this.lookup(role,attempt,text,signal,allowed,hybrid||organized)
+      ?await this.lookup(role,attempt,text,signal,allowed,hybrid||organized||extra)
       :{rows:[] as Bucket[],originals:[] as Bucket[],pool:[] as Bucket[],observed:[] as Bucket[],current:()=>true};
     if(!current()||!valid())return fail(409,'memory_stale');
     const {read,auto,value}=w.permissions(role);
@@ -271,7 +289,14 @@ export class MemoryService{
       if(batch&&this.modelRows(role,batch).length!==batch.length)fail(409,'memory_stale');
     };
     let vector:Float32Array|undefined;
-    if(hybrid||organized)check();
+    if(hybrid||organized||extra)check();
+    if(extra){
+      const documents=materialRows(materials(w,role));
+      const lexical=materialMatches(documents,text);
+      pool.push(...documents);
+      originals.push(...lexical);
+      rows.push(...lexical);
+    }
     const facts=organized&&read&&observed.length?rankFacts(w,role,observed,text):undefined;
     if(facts){
       const allowed=(row:Bucket)=>!facts.ambiguous.has(row.id);
@@ -285,13 +310,19 @@ export class MemoryService{
         vector=await encoding;
         if(pool.length&&(!weights.semantic||vector)){
           const matches=vector?await this.index.search(role,pool,vector,local,check):[];
-          const merged=fuse(pool,rows,matches,text,weights,facts?.linked).rows;
+          const merged=this.ranked(role,pool,rows,matches,text,weights,facts?.linked).rows;
           originals=merged;
           rows=this.confirmed(role,merged,true);
           combined=true;
         }
       }catch{/* Optional local path. Preserve the original OB order on failure. */}
       check();
+    }
+    if(extra&&!combined&&pool.length){
+      const fallback={...weights,lexical:1,semantic:0,tags:weights.enabled?weights.tags:0};
+      originals=this.ranked(role,pool,rows,[],text,fallback,facts?.linked).rows;
+      rows=this.confirmed(role,originals,true);
+      combined=true;
     }
     if(facts&&!combined&&facts.linked.size&&weights.links>0){
       const linked=pool.filter(r=>facts.linked.has(r.id)).sort((a,b)=>facts.linked.get(b.id)!-facts.linked.get(a.id)!);
@@ -301,7 +332,9 @@ export class MemoryService{
     const candidates=rows.map(row=>{
       const details=facts?.meta.get(row.id);
       return {...row,...(details&&{event:{eventOn:details.eventOn,state:details.state,subject:details.entity}}),
-        ...(track&&auto&&value.retrieve&&value.write&&!value.review&&w.clearance(role,row)==='native'&&{ref:randomUUID()})};
+        source:materialSource(row),
+        ...(track&&auto&&value.retrieve&&value.write&&!value.review&&!row.material&&!locked(w,role,row.id)&&
+          w.clearance(role,row)==='native'&&{ref:randomUUID()})};
     });
     let midterm:MidtermRead|undefined;
     if(read&&input){
@@ -311,7 +344,8 @@ export class MemoryService{
       check();
     }
     const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?candidates:[],
-      value.budget-(midterm?.tokens??0),value.count-(midterm?.texts.length??0),memoryPromptsV1.recall);
+      value.budget-(midterm?.tokens??0),value.count-(midterm?.texts.length??0),
+      memoryPromptsV1.recall+(rows.some(r=>r.material)?memoryPromptsV1.materials:''));
     let historyCost=0;
     if(facts&&selected.length){
       const prior=midterm;
@@ -333,7 +367,7 @@ export class MemoryService{
           verify:()=>{prior?.verify();phase.verify()}};
       }
     }
-    const injected=this.formatted(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
+    const injected=this.logItems(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
       .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(injected),tokens+historyCost));
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
@@ -356,7 +390,7 @@ export class MemoryService{
       const log=w.db.prepare('SELECT injected FROM memory_recall_logs WHERE role_id=? AND turn=? AND attempt=?').get(role,turn,attempt);
       if(!log)return;
       const prior=JSON.parse(String(log.injected)) as {id:string}[];
-      const combined=new Map([...prior,...this.formatted(role,rows)].map(item=>[item.id,item]));
+      const combined=new Map([...prior,...this.logItems(role,rows)].map(item=>[item.id,item]));
       w.db.prepare('UPDATE memory_recall_logs SET injected=?, tokens=tokens+? WHERE role_id=? AND turn=? AND attempt=?')
         .run(JSON.stringify([...combined.values()]),tokens,role,turn,attempt);
     });
@@ -379,24 +413,44 @@ export class MemoryService{
     // A job can produce unrelated memories. Check the evidence for this bucket only.
     // Withdrawal changes the message revision, so match its stable identity across revisions.
     const visible=forModel&&evidenceGuard(this.writer,role);
+    const authorized=rows.some(r=>r.material)&&checkMaterials(this.writer,role,rows,!forModel);
     const approval=this.writer.importApproval(role);
     const alias=(id:string,domain:string)=>domain==='ghost_self'&&approval?.account&&approval.allows(id)
       ?'character_self':this.writer.domainAlias(domain);
     return rows.filter(row=>{
+      if(row.material)return authorized&&authorized.has(row.id);
+      if(row.id.startsWith('material-'))return false;
       if(forModel&&(row.hidden||row.archived))return false;
       const decision=this.writer.clearance(role,row);
       if(decision==='local')return (!forModel||approval?.allows(row.id))&&row.domain.length===1&&category(alias(row.id,row.domain[0]))>0;
       return decision==='native'&&(visible?visible(row.id):!!receipt.get(role,row.id));
-    }).map(row=>original?row:{...row,domain:row.domain.map(d=>alias(row.id,d))});
+    }).map(row=>original||row.material?row:{...row,domain:row.domain.map(d=>alias(row.id,d))});
   }
-  private formatted(role:string,rows:Bucket[]){
+  private logItems(role:string,rows:Bucket[]){
+    // Never leave a second copy of a document or an imported note in a recall log.
+    return this.formatted(role,rows,new Set(rows.map(r=>r.id))).map(row=>row.material?{...row,title:'',text:''}:row);
+  }
+  private formatted(role:string,rows:Bucket[],visible=new Set(this.modelRows(role,rows).map(r=>r.id))){
     // Use the same task time as the activity log, never an inferred or client date.
+    const w=this.writer,read=w.permissions(role).read;
+    const promoted=w.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
+    const promotion=promoted?"EXISTS (SELECT 1 FROM account_message_origins p WHERE p.role_id=m.role_id "+
+      "AND p.message_id=m.id AND p.attempt_id IS m.attempt_id)":"0";
+    const source=w.db.prepare("SELECT MAX("+promotion+") promoted FROM memory_write_records r "+
+      "JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job "+
+      "JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision "+
+      "WHERE r.role_id=? AND r.bucket=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))");
+    const decision=w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?');
     const latest=this.writer.db.prepare(`SELECT MAX(j.created) AS time FROM memory_write_records r
       JOIN memory_jobs j ON j.role_id=r.role_id AND j.id=r.job
       WHERE r.role_id=? AND r.bucket=? AND j.mode='auto' AND j.state='done'`);
     return rows.map(row=>{
       const time=latest.get(role,row.id)?.time;
-      return {...format(row),...(typeof time==='number'?{autoOrganizedAt:time}:{})};
+      const history=source.get(role,row.id)?.promoted;
+      const origin=row.material?.origin??(decision.get(role,row.id)?.decision==='local'?'legacy':
+        history===1?'promoted':history===0?'chat':'other');
+      return {...format(row),origin,readable:read&&visible.has(row.id),...(row.material&&{material:row.material}),
+        ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
   }
   private snapshot(role:string,rows:Bucket[]){
@@ -411,19 +465,26 @@ export class MemoryService{
     const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_write_records r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
     const approval=w.importApproval(role);
-    const items=this.formatted(role,rows).map(row=>{
+    const all=materials(w,role),meta=catalog(w,role);
+    const allowed=this.modelRows(role,[...rows,...materialRows(all,true,false)]);
+    const visible=new Set(allowed.map(r=>r.id));
+    const {read,auto,value}=w.permissions(role);
+    const items=this.formatted(role,[...rows,...materialRows(all,true,false)],visible).map(row=>{
       const ids=sources.filter(s=>s.bucket===row.id).map(s=>s.id);
-      return {...row,localOnly:!approval?.allows(row.id)&&w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)?.decision==='local',sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
+      return {...row,...meta.get(row.id),localOnly:!approval?.allows(row.id)&&row.origin==='legacy',
+        sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
     const recalls=w.db.prepare('SELECT * FROM memory_recall_logs WHERE role_id=? ORDER BY created DESC LIMIT 100').all(role);
     const jobs=w.db.prepare(`SELECT j.*, (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n
-      FROM memory_jobs j WHERE role_id=? ORDER BY created DESC LIMIT 100`).all(role);
-    const logs=[...jobs.map(j=>({job:j.id,time:Number(j.created),count:j.n,type:j.mode==='manual'&&j.state==='done'?'saved':j.state,
+      FROM memory_jobs j WHERE role_id=? AND state!='ready' ORDER BY state='review' DESC,created DESC LIMIT 100`).all(role);
+    const logs=[...jobs.map(j=>({job:j.id,time:Number(j.created),count:j.n,...j.mode==='history'?{history:true}:{},type:j.mode==='manual'&&j.state==='done'?'saved':j.state,
       review:j.state==='review'?JSON.parse(String(j.candidates)):undefined})),
       ...recalls.map(r=>({time:Number(r.created),type:'recall',tokens:r.tokens,injected:JSON.parse(String(r.injected))}))].sort((a,b)=>b.time-a.time);
-    const {read,auto,value}=w.permissions(role);
-    const index=this.index.status(role,read&&this.index.encoder?this.modelRows(role,rows):[]);
+    const index=this.index.status(role,read&&this.index.encoder?[...allowed,...value.retrieve?
+      materialRows(all.filter(m=>m.kind==='document')):[]]:[]);
     return {items,logs,settings:value,effective:{read,auto},index,weights:value.hybrid??standardWeights,facts:factView(w,role,rows),
+      profile:profile(w,role,rows,meta),documents:all.filter(m=>m.kind==='document').map(m=>documentInfo(m,meta)),
+      rebuilds:rebuildView(w,role),
       stage:w.stages.view(role),pending:Number(w.pending(role,true)[0]?.total),online:true};
   }
   private async savedResult(role:string,job:string,check:()=>string){
@@ -458,6 +519,11 @@ export class MemoryService{
       this.invalidate(role);
     }
     if(op.action==='summarize')await w.stages.generate(role,true,check);
+    if(op.action==='previewHistory'||op.action==='startHistory'||op.action==='resumeHistory'){
+      const result=await rebuild(w,role,op,check);
+      check();
+      if(result)return result;
+    }
     if(op.action==='stageReview')w.stages.decide(role,op.stage,op.approve);
     if(op.action==='run'||op.action==='save'){
       if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
@@ -492,7 +558,7 @@ export class MemoryService{
       if(op.action==='indexBatch'){
         if(!this.index.encoder)return fail(503,'memory_native_unavailable');
         const rows=await w.manager.run(role,randomUUID(),ob=>ob.list(permitted));
-        const pool=this.modelRows(role,rows);
+        const pool=this.modelRows(role,[...rows,...materialRows(materials(w,role))]);
         permitted();
         if(op.restart)this.index.invalidate(role);
         try{await this.index.update(role,pool,signal,permitted,64)}catch{return fail(503,'memory_native_unavailable')}
@@ -503,7 +569,8 @@ export class MemoryService{
       const hits=await w.manager.run(role,randomUUID(),ob=>ob.search(op.query,'automatic',permitted,
         w.importApproval(role)?.account,rows=>{all=rows}));
       permitted();
-      const pool=this.modelRows(role,all),lexical=this.modelRows(role,hits);
+      const attachments=materialRows(materials(w,role));
+      const pool=this.modelRows(role,[...all,...attachments]),lexical=this.modelRows(role,[...hits,...materialMatches(attachments,op.query)]);
       const hybrid=op.weights.enabled&&this.index.encoder&&topical(op.query);
       let unavailable=false,semantic:{id:string;score:number}[]=[];
       if(hybrid&&op.weights.semantic)try{
@@ -512,17 +579,58 @@ export class MemoryService{
       }catch{unavailable=true}
       permitted();
       const facts=w.permissions(role).value.structure!==false&&factQuery(op.query)&&hasFacts(w,role)?rankFacts(w,role,all,op.query):undefined;
-      const weights=hybrid&&!unavailable?op.weights:{...standardWeights,semantic:0,tags:0,links:facts?op.weights.links:0};
-      const result=fuse(this.modelRows(role,pool).filter(r=>!facts?.ambiguous.has(r.id)),lexical,semantic,op.query,weights,facts?.linked);
+      const weights=hybrid&&!unavailable?op.weights:{...standardWeights,semantic:0,tags:op.weights.enabled&&catalog(w,role).size?op.weights.tags:0,links:facts?op.weights.links:0};
+      const result=this.ranked(role,this.modelRows(role,pool).filter(r=>!facts?.ambiguous.has(r.id)),lexical,semantic,op.query,weights,facts?.linked);
       const {count,budget}=w.permissions(role).value;
       const context={messages:[{role:'user' as const,content:op.query}],
         tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(op.query)}};
-      const {selected}=new ContextBuilder().addCharacterMemories(context,result.rows,budget,count,memoryPromptsV1.recall);
+      const {selected}=new ContextBuilder().addCharacterMemories(context,result.rows,budget,count,
+        memoryPromptsV1.recall+(result.rows.some(r=>r.material)?memoryPromptsV1.materials:''));
       return {unavailable,index:this.index.status(role,pool),hits:result.diagnostics.map(d=>({...d,
         selected:selected.some(s=>s.id===d.id)}))};
     }
     const response=await w.manager.run(role,randomUUID(),async ob=>{
       check();
+      if(op.action==='undoHistory'){
+        const rows=await ob.list(check);
+        check();
+        undoRebuild(w,role,op.batch,rows);
+        this.invalidate(role);
+        return this.snapshot(role,this.confirmed(role,rows));
+      }
+      if(op.action==='writeNote'||op.action==='reviseNote'||op.action==='label'||op.action==='lockProfile'||
+         op.action==='attachDocument'||op.action==='replaceDocument'||op.action==='readDocument'||
+         op.action==='documentAccess'||op.action==='removeDocument'){
+        const rows=this.confirmed(role,await ob.list(check));
+        check();
+        const data=applyCatalog(w,role,rows,op,domains);
+        if(op.action==='readDocument')return data;
+        this.invalidate(role);
+        return this.snapshot(role,rows);
+      }
+      if(op.action==='archiveBatch'){
+        const rows=this.confirmed(role,await ob.list(check));
+        check();
+        const notes=materials(w,role).filter(m=>m.kind!=='document'&&op.ids.includes(m.id));
+        const native=rows.filter(row=>op.ids.includes(row.id)&&w.clearance(role,row)==='native');
+        if(notes.length+native.length!==op.ids.length)return fail(404,'memory_missing');
+        this.invalidate(role);
+        for(const row of native){
+          if(row.archived===op.archived)continue;
+          check();
+          if(op.archived){
+            w.repo.transaction(()=>w.surface(role,row,false));
+            w.stages.invalidateRecord(role,row.id);
+            await ob.archive(row.id);
+          }else await ob.restore(row.id);
+        }
+        const after=this.confirmed(role,await ob.list(check));
+        check();
+        if(native.some(row=>!after.some(r=>r.id===row.id&&r.archived===op.archived)))return fail(409,'memory_change_unconfirmed');
+        w.repo.transaction(()=>{for(const m of notes)if(m.archived!==op.archived)
+          saveMaterial(w,role,{...m,archived:op.archived,updated:Date.now(),version:m.version+1})});
+        return this.snapshot(role,after);
+      }
       if(op.action==='describe'||op.action==='connect'||op.action==='changeEdge'||op.action==='disconnect'||op.action==='split'){
         const rows=await ob.list(check);
         check();
@@ -532,7 +640,19 @@ export class MemoryService{
       }
       if(op.action==='backup'||op.action==='archiveRole')await ob.backup();
       if(op.action==='search'&&!w.permissions(role).value.retrieve)return fail(403,'memory_search_disabled');
-      if(op.action==='search')return {items:this.formatted(role,this.confirmed(role,await ob.search(op.query)))};
+      if(op.action==='search'){
+        const hits=this.confirmed(role,await ob.search(op.query));
+        const meta=catalog(w,role);
+        const rows=meta.size?this.confirmed(role,await ob.list(check)):[];
+        const matches=rows.filter(r=>{
+          const labels=meta.get(r.id);
+          return labels&&[labels.folder,...labels.tags].some(s=>s.toLowerCase().includes(op.query.toLowerCase()));
+        });
+        const docs=materialRows(materials(w,role));
+        const more=materialMatches(docs,op.query);
+        const labelled=tagged(docs,meta).filter(r=>r.tags.some(t=>t.toLowerCase().includes(op.query.toLowerCase())));
+        return {items:this.formatted(role,[...new Map([...hits,...matches,...more,...labelled].map(row=>[row.id,row])).values()])};
+      }
       if(op.action==='network'||op.action==='breath'){
         const permitted=()=>{
           check();

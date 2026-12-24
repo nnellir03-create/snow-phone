@@ -83,11 +83,12 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   let slots=count,available=budget;
   if(copies.size){
     const preview=()=>({messages:[...context.messages],tokens:{...context.tokens},framingEstimate:context.framingEstimate});
-    const {selected}=builder.addCharacterMemories(preview(),candidates,budget,count,memoryPromptsV1.recall);
+    const instruction=memoryPromptsV1.recall+(candidates.some(row=>row.source)?memoryPromptsV1.materials:'');
+    const {selected}=builder.addCharacterMemories(preview(),candidates,budget,count,instruction);
     const keep=selected.findLastIndex(row=>copies.has(row.content))+1;
     if(keep===count)return;
     slots-=keep;
-    available-=builder.addCharacterMemories(preview(),selected,budget,keep,memoryPromptsV1.recall).tokens;
+    available-=builder.addCharacterMemories(preview(),selected,budget,keep,instruction).tokens;
   }
   const result=builder.addMidterm(context,ranked,hit=>hit.turn?
     eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined,budget,slots,available);

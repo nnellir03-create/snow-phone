@@ -9,6 +9,7 @@ import {domains} from './jobs.ts';
 import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selection.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
+import {locked,materialSource} from './catalog.ts';
 import type {MemoryService,memoryTurn} from './service.ts';
 import type {MidtermRead} from './midterm.ts';
 
@@ -92,7 +93,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   function memories(rows:Bucket[]){
     if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
     const candidates=rows.map(row=>({
-      ...(canWrite&&writer.clearance(role,row)==='native'&&{ref:randomUUID()}),
+      ...(canWrite&&!row.material&&!locked(writer,role,row.id)&&writer.clearance(role,row)==='native'&&{ref:randomUUID()}),
+      ...(row.material&&{source:materialSource(row)}),
       title:row.title,content:row.content,anchored:row.anchor
     }));
     const {items,cost}=select(candidates);
@@ -114,7 +116,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(name==='recall_character_memory'){
       const rows=await ob.search(String(args.query),'manual',check);
       check();
-      return memories(service.modelRows(role,rows));
+      return memories(service.modelRows(role,[...rows,...service.library(role,String(args.query))]));
     }
     const rows=service.modelRows(role,await ob.list(check));
     check();
@@ -147,7 +149,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const rows=await ob.list(check);
     check();
     const row=rows.find(r=>r.id===previous.id);
-    if(!row||!isDeepStrictEqual(previous,row)||writer.clearance(role,row)!=='native'||row.pinned)return unavailable;
+    if(!row||!isDeepStrictEqual(previous,row)||writer.clearance(role,row)!=='native'||row.pinned||locked(writer,role,row.id))return unavailable;
     if(anchored===undefined&&row.anchor)return {status:'protected'};
     if(row.anchor===anchored)return {status:'unchanged'};
     if(anchored&&rows.filter(r=>!r.archived&&r.anchor).length>=24)return {status:'anchor_limit'};

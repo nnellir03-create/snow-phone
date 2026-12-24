@@ -13,6 +13,7 @@ export type RuntimeConfig={
   accountRecall?:()=>AccountReview|undefined;
   approvedImport?:{role:string;space:string;ids:ReadonlySet<string>};root:string;python:string;server:string;domainAliases?:ReadonlyMap<string,typeof import('./jobs.ts').domains[number]>};
 export type Bucket={id:string;title:string;content:string;domain:string[];tags:string[];importance:number;
+  material?:{origin:'written'|'document'|'imported';id:string;version:number;paragraph?:number;start?:number;end?:number};
   anchor:boolean;pinned:boolean;archived:boolean;created:string;hidden:boolean};
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const tools=['hold','grow','breath','breath_search','trace','anchor','release','letter_write','letter_read','pulse'];

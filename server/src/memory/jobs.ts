@@ -11,13 +11,15 @@ import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selectio
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
+import {locked} from './catalog.ts';
+import {sourceWindow} from './source-window.ts';
 import {bindProposal,detailsSchema,factRows,knownFacts,persistProposal,proposedLink,saveVersion,type Prior,type Proposed} from './facts.ts';
 import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
   budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional(),structure:z.boolean().optional(),
-  stage:stageOptions.optional()});
+  stage:stageOptions.optional(),selectionPreferences:z.string().max(800).optional()});
 // Only new characters get this policy. Existing write and review decisions are preserved.
 const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:true,budget:1200,review:false,retry:false};
 export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;
@@ -39,15 +41,18 @@ function consolidate(items:Candidate[]){
   }
   return [...distinct.values()];
 }
-const serialize=(messages:Source[],related?:Prior[])=>JSON.stringify({messages,...(related?.length?{related}:{})});
-const fits=(messages:Source[])=>Buffer.byteLength(serialize(messages),'utf8')<=inputLimit;
+const serialize=(messages:Source[],related?:Prior[],selectionPreferences?:string)=>JSON.stringify({messages,
+  ...(selectionPreferences?{selectionPreferences}:{}),...(related?.length?{related}:{})});
+export const extractionSize=(messages:Source[],preferences?:string)=>Buffer.byteLength(serialize(messages,undefined,preferences));
+const fits=(messages:Source[],preferences?:string)=>extractionSize(messages,preferences)<=inputLimit;
 class ReviewRequired extends Error {}
 export class MemoryExtractor {
   constructor(private repository:ConfigRepository,private transport?:Transport,private managed?:ManagedBudget|false){}
   mayAutoWrite(role:string){return !this.managed||!this.managed.owner||this.allowed(role)}
   allowed(role:string){return this.managed===undefined||!!(this.managed&&this.managed.grant(role,'memory'))}
-  async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[]}){
-    return this.generate('memory-organize',serialize(messages,scope?.related),memoryPromptsV1.extract+memoryPromptsV1.organize,candidates,scope);
+  async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[];preferences?:string}){
+    return this.generate('memory-organize',serialize(messages,scope?.related,scope?.preferences),
+      memoryPromptsV1.extract+memoryPromptsV1.organize+(scope?.preferences?memoryPromptsV1.preferences:''),candidates,scope);
   }
   async summarize(packet:StageInput,scope:StageScope){
     return this.generate('memory-summary',JSON.stringify(packet),memoryPromptsV1.summarize,stageOutput,scope);
@@ -266,11 +271,11 @@ export class MemoryWriter{
       for(const row of rows){
         const source=this.source(role,String(row.id));
         if(!source)throw Error('Invalid source');
-        if(!message&&!fits([source])){
+        if(!message&&!fits([source],value.selectionPreferences)){
           record([source],'oversize');
           continue;
         }
-        if(!message&&!fits([...batch,source]))break;
+        if(!message&&!fits([...batch,source],value.selectionPreferences))break;
         batch.push(source);
         if(batch.length>=value.interval)break;
       }
@@ -308,7 +313,7 @@ export class MemoryWriter{
         check();
         const {read,auto,value}=this.permissions(role);
         const now=this.source(role,message);
-        if(!auto||!value.write||value.review||(prior&&!read)||!isDeepStrictEqual(source,now)||
+        if(!auto||!value.write||value.review||(prior&&(!read||locked(this,role,prior.id)))||!isDeepStrictEqual(source,now)||
           !this.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=?').get(role,message,turn))
           throw Error('Memory write no longer authorized');
       };
@@ -478,6 +483,10 @@ export class MemoryWriter{
     const checkExtraction=()=>{
       const row=this.db.prepare('SELECT mode,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
       if(row?.mode==='auto'&&((!row.candidates&&!this.mayExtract(role))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
+      if(row?.mode==='history'){
+        const p=this.permissions(role);
+        if(!authorize||!p.read||!p.value.retrieve||!this.mayExtract(role))fail(403,'memory_extraction_paused');
+      }
     };
     // Do not acquire an OB lease or consume an attempt for a paused extraction.
     checkExtraction();
@@ -486,7 +495,14 @@ export class MemoryWriter{
       entered=true;
       checkExtraction();
       const row=this.db.prepare('SELECT * FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
-      if(!row||!(approved?row.state==='review':['pending','failed'].includes(String(row.state))))return;
+      if(!row||!(approved?row.state==='review':['pending','failed'].includes(String(row.state))||
+         row.mode==='history'&&row.state==='ready'))return;
+      const history=row.mode==='history';
+      const preferences=this.permissions(role).value.selectionPreferences;
+      const historyPlan=history?this.db.prepare("SELECT json_extract(plan,'$.preferences') AS pref FROM memory_rebuilds "+
+        "WHERE role_id=? AND EXISTS(SELECT 1 FROM json_each(plan,'$.steps') WHERE json_extract(value,'$.job')=?)")
+        .get(role,job):undefined;
+      if(history&&historyPlan?.pref!==hash(preferences??''))return fail(409,'memory_stale');
       let invalidBinding=false;
       let dispatched=false;
       const verifyBinding=()=>{
@@ -512,6 +528,14 @@ export class MemoryWriter{
           return [];
         }
         if(!sources.length){stale=true;throw Error('Missing evidence')}
+        if(history){
+          checkExtraction();
+          const fresh=sourceWindow(this,role,{ids:sources.map(s=>String(s.message)),exceptJob:job});
+          if(fresh.length!==sources.length||fresh.some(r=>r.reason)||this.permissions(role).value.selectionPreferences!==preferences){
+            stale=true;
+            throw Error('History changed');
+          }
+        }
         return sources.map(s=>{
           const source=this.source(role,String(s.message));
           if(!source||source.revision!==s.revision||
@@ -532,7 +556,7 @@ export class MemoryWriter{
         this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET attempts=attempts+1,retry_at=? WHERE role_id=? AND id=?')
           .run(Date.now()+60000*2**Math.min(6,Number(row.attempts)),role,job));
         const messages=check();
-        if(row.mode==='auto'&&!row.candidates&&!fits(messages)){
+        if((history||row.mode==='auto')&&!row.candidates&&!fits(messages,preferences)){
           state(messages.length===1?'oversize':'cancelled');
           return;
         }
@@ -541,7 +565,7 @@ export class MemoryWriter{
         const first=messages[0];
         let related:Prior[]|undefined;
         const refs=new Map<string,Bucket>();
-        const remaining=inputLimit-Buffer.byteLength(serialize(messages));
+        const remaining=inputLimit-extractionSize(messages,preferences);
         if(row.mode==='auto'&&!row.candidates&&mayCompare()&&remaining>100&&
            this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? LIMIT 1').get(role)){
           const snapshot=await ob.list();
@@ -555,7 +579,7 @@ export class MemoryWriter{
         check();
         const proposed:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
-          candidates.parse(await this.extractor.extract(messages,{role,job,check,related}));
+          candidates.parse(await this.extractor.extract(messages,{role,job,check,related,preferences}));
         check();
         if(row.mode==='sense'){
           const origin=this.db.prepare("SELECT fingerprint FROM memory_intents WHERE role_id=? AND nonce=?").get(role,job);
@@ -563,7 +587,23 @@ export class MemoryWriter{
             throw Error('Invalid sense evidence');
         }else if(proposed.some(item=>item.sources.some(id=>!messages.some(m=>m.id===id))))throw Error('Invalid evidence');
         // Check every source first. Previously reviewed jobs keep their exact contents.
-        const items=row.mode==='auto'&&!row.candidates?consolidate(proposed):proposed;
+        let items=(history||row.mode==='auto')&&!row.candidates?consolidate(proposed):proposed;
+        if(history){
+          // Historical extraction only adds reviewed observations. Never adopt a
+          // pre-existing bucket or let past statements supersede a later edit.
+          const snapshot=await ob.list();
+          check();
+          const seen=new Set(snapshot.map(r=>fingerprintOf(r.content)));
+          for(const v of this.db.prepare("SELECT json_extract(previous,'$.content') AS content FROM memory_versions WHERE role_id=?").all(role))
+            if(typeof v.content==='string')seen.add(fingerprintOf(v.content));
+          const already=this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND fingerprint=?');
+          items=items.filter(item=>{
+            delete item.link;delete item.details;
+            const key=fingerprintOf(item.content);
+            if(seen.has(key)||already.get(role,key))return false;
+            seen.add(key);return true;
+          });
+        }
         if(row.mode==='auto'&&!row.candidates)for(const item of items){
           if(this.permissions(role).value.structure===false){delete item.details;delete item.link;}
           bindProposal(this,role,item,messages,refs);
@@ -586,6 +626,10 @@ export class MemoryWriter{
         }
         this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?').run(JSON.stringify(items),role,job));
         // Resolve ambiguity before writing any part of the batch.
+        if(history&&!approved&&items.length)throw new ReviewRequired();
+        if(items.some(item=>item.link&&['corrects','conflict','duplicate'].includes(item.link.type)&&locked(this,role,item.link.target))){
+          throw new ReviewRequired();
+        }
         if(!approved&&items.some(item=>item.link&&['conflict','duplicate','samePerson'].includes(item.link.type)))
           throw new ReviewRequired();
         const checkWrite=(dispatch=false)=>{

@@ -8,7 +8,7 @@ export function cursorOf({ordinal,bubble,id}:Cursor):Cursor{return {ordinal,bubb
 
 // Keep the full turn for consent and withdrawal checks, even when only one
 // bubble is in the requested time range. Never return excluded text to a model.
-export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;ids?:string[];from?:number;to?:number;limit?:number}={}){
+export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;ids?:string[];from?:number;to?:number;limit?:number;profileId?:string;exceptJob?:string}={}){
   const promoted=w.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
   const valid=promoted?`WHEN EXISTS (SELECT 1 FROM account_message_origins p
     WHERE p.role_id=m.role_id AND p.message_id=m.id AND p.attempt_id IS m.attempt_id) THEN 'promoted'`:'';
@@ -34,7 +34,7 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
         WHEN m.author NOT IN ('user','char','assistant') OR COALESCE(json_extract(m.payload,'$.kind'),'') NOT IN ('','text','voiceMessage')
           OR COALESCE(json_type(m.payload,'$.text'),'')!='text' OR length(trim(json_extract(m.payload,'$.text')))=0 THEN 'unsupported'
         WHEN EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
-          WHERE s.role_id=m.role_id AND s.message=m.id AND (j.state IN ('review','rejected','dispatched','failed')
+          WHERE s.role_id=m.role_id AND s.message=m.id AND s.job!=? AND (j.state IN ('review','rejected','dispatched','failed')
           OR EXISTS (SELECT 1 FROM memory_write_records r JOIN memory_edges e ON e.role_id=r.role_id AND e.target=r.bucket
             WHERE r.role_id=s.role_id AND r.job=s.job AND s.message IN (SELECT value FROM json_each(r.sources))
             AND e.type IN ('corrects','duplicate')))) THEN 'restricted'
@@ -44,10 +44,10 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
             NOT EXISTS (SELECT 1 FROM memory_visible_sources v JOIN memory_clearance c
               ON c.role_id=v.role_id AND c.bucket=v.bucket AND c.digest=v.digest AND c.decision='native'
               WHERE v.role_id=r.role_id AND v.bucket=r.bucket) OR
-            EXISTS (SELECT 1 FROM memory_versions h WHERE h.role_id=r.role_id AND h.bucket=r.bucket))) THEN 'restricted'
+            EXISTS (SELECT 1 FROM memory_versions h WHERE h.role_id=r.role_id AND h.bucket=r.bucket AND h.bucket!=?))) THEN 'restricted'
       END AS reason
     FROM messages m WHERE m.role_id=? AND (m.id IN (SELECT id FROM scope) OR m.turn_id IN (SELECT turn_id FROM scope WHERE turn_id IS NOT NULL))
-    ORDER BY m.ordinal,m.bubble,m.id`).all(...args,filter.limit??-1,role) as (Original&{selected:number})[];
+    ORDER BY m.ordinal,m.bubble,m.id`).all(...args,filter.limit??-1,filter.exceptJob??'',filter.profileId??'',role) as (Original&{selected:number})[];
   const blocked=new Set<string>();
   for(const row of rows){
     if(!row.reason&&memoryPrivacyBoundary(row.text))row.reason='private';
@@ -61,10 +61,10 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
   });
 }
 
-export function validOriginals(w:MemoryWriter,role:string,refs:Reference[]){
+export function validOriginals(w:MemoryWriter,role:string,refs:Reference[],profileId?:string){
   if(!refs.length)return false;
   const expected=new Map(refs.map(r=>[r.id,r.revision]));
-  const found=sourceWindow(w,role,{ids:[...expected.keys()]});
+  const found=sourceWindow(w,role,{ids:[...expected.keys()],profileId});
   return found.length===expected.size&&found.every(r=>!r.reason&&expected.get(r.id)===r.revision);
 }
 
