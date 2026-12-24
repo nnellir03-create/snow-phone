@@ -40,12 +40,55 @@ const anticipation=/期待|盼|希望|\b(?:excited|hope|looking forward)\b/iu;
 const concern=/担心|害怕|紧张|焦虑|不安|\b(?:worried|nervous|anxious|afraid)\b/iu;
 const promise=/答应|约好|承诺|说好了|\b(?:promised?|agreed|owe you)\b/iu;
 const important=/重要|终于|一定要|结果出了|对我来说|\b(?:important|finally|means a lot|got the results?)\b/iu;
-const completed=/(?:结束了|已经结束|收到了?结果|有结果了|通过了|没过|没通过|完成了|做完了|录取了|落选了|兑现了|\b(?:finished|completed|passed|failed|resolved|got the results?|heard back|got the job)\b)/iu;
-const cancelled=/(?:取消了|取消啦|已经取消|不去了|作废了|\b(?:cancelled|canceled|called off)\b)/iu;
+const completed=/(?:结束了|已经结束了?|收到了?结果|有结果了|出结果了|结果出来了|通过了|没过(?!多久)|没通过|完成了|做完了|录取了|落选了|兑现了|\b(?:finished|completed|passed|failed|resolved|got the results?|heard back|got the job)\b)/iu;
+const cancelled=/(?:取消了|取消啦|已经取消了?|不去了|作废了|\b(?:cancelled|canceled|called off)\b)/iu;
 const urgent=(s:string)=>[promise,important,concern,anticipation,completed,cancelled].some(p=>p.test(s));
 const privateMood=/(?:好累|很累|太累|没力气|难受|别问|先别|不想聊|别提|不要提|安静|陪陪我|难过|烦死|\b(?:tired|exhausted|upset|leave me|let me be|no questions|do not ask|don't ask)\b)/iu;
 const conversational=/(?:聊聊|聊天|有空|下班|忙完|回来了|回到家|今天怎么样|说点什么|\b(?:chat|talk|how are you|free now|back home|finished work)\b)/iu;
 const recalled=/(?:之前|近况|这段时间|最近我们|还记得|\b(?:remember|catch up|lately|last time)\b)/iu;
+const uncertain=/[?？]|尚未|还没|还在等|有没有|如果|可能|也许|是不是|听说|并未|没有|还未|没能|不确定|没取消|没完成|未完成|要是|假如|会不会|希望|吗|嘛|\b(?:maybe|might|perhaps|if|unless|not|never|still waiting|could|wish|hope|whether|no longer)\b|n['’]t\b/iu;
+const planChanged=/(?:改到|改为|改期|不想再提|先别问|别再问|\b(?:rescheduled|changed to|moved to|don't ask)\b)/iu;
+// A result in another sentence or for another task cannot close this event.
+function affirms(text:string,topic:string,signal:RegExp){
+  const line=normalized(text);
+  if(uncertain.test(line))return false;
+  return line.split(/[,。.!;；、\n]|但是|而且|不过|然后|可是|\b(?:and|but|while|then)\b/iu).some(clause=>{
+    const at=clause.indexOf(topic);
+    if(at<0)return false;
+    const before=clause.slice(0,at),after=clause.slice(at+topic.length);
+    const left=signal.exec(before),right=signal.exec(after);
+    // Do not jump across another subject, object or time clause to reach
+    // the outcome. Prefer leaving a question open to guessing who finished.
+    const adjacent=(s:string)=>s.length<=36&&/^(?:\s|已经?|这次|那次|这场|那场|终于|今天|刚刚?|顺利|被|也|才|都|我|的|这份|\b(?:a|the|this|that|my|our|has|have|had|was|is|been|got|finally|now|officially|already|just|successfully|today|from|for|about)\b)*$/iu.test(s);
+    return !!(left&&adjacent(before.slice(left.index+left[0].length))||right&&adjacent(after.slice(0,right.index)));
+  });
+}
+function changes(text:string,topic:string){
+  return affirms(text,topic,completed)||affirms(text,topic,cancelled)||
+    normalized(text).includes(topic)&&planChanged.test(text);
+}
+function* laterPages(w:MemoryWriter,role:string,after:Cursor){
+  for(;;){
+    const page=sourceWindow(w,role,{after,limit:200});
+    yield page;
+    if(page.length<200)return;
+    // Move past the raw page even when every message in it was withdrawn.
+    after=cursorOf(page.at(-1)!);
+  }
+}
+function staleTopics(w:MemoryWriter,role:string,phase:Phase,turn:string){
+  const topics=phase.result.events.map(e=>normalized(e.topic)),stale=new Set<string>();
+  if(!topics.length)return stale;
+  for(const page of laterPages(w,role,phase.end)){
+    for(const m of page){
+      if(m.reason||m.author!=='user')continue;
+      const text=normalized(m.text);
+      for(const topic of topics)if(text.includes(topic)&&(m.turn!==turn||changes(text,topic)))stale.add(topic);
+      if(stale.size===topics.length)return stale;
+    }
+  }
+  return stale;
+}
 function content(result:Result):Content{
   return {sections:result.sections.map(({column,text})=>({column,text})),
     events:result.events.map(({topic,text,on,state})=>({topic,text,on,state}))};
@@ -63,8 +106,10 @@ function proof(result:Result,packet:StageInput){
       if(!evidence.some(s=>s.includes(topic))||r.on&&!evidence.some(s=>s.includes(r.on!))||events.has(topic))
         throw Error('Unverified event');
       const closure=r.state==='resolved'?completed:r.state==='cancelled'?cancelled:undefined;
-      if(closure&&!packet.messages.some(m=>r.sources.includes(m.id)&&m.author==='user'&&closure.test(m.text)&&
-         !/[?？]|尚未|还没|如果|可能|也许|\b(?:maybe|might|if|not yet)\b/iu.test(m.text)))throw Error('Unverified outcome');
+      if(closure){
+        const latest=packet.messages.findLast(m=>m.author==='user'&&normalized(m.text).includes(topic));
+        if(!latest||!r.sources.includes(latest.id)||!affirms(latest.text,topic,closure))throw Error('Unverified outcome');
+      }
       events.add(topic);
     }
   }
@@ -75,9 +120,7 @@ function extend(next:Result,messages:StageInput['messages'],previous?:Phase):Res
   if(!previous)return next;
   // Silence preserves open commitments. A new outcome, a changed plan or an
   // explicit refusal invalidates the older prompt even if the model skips it.
-  const changed=previous.result.events.filter(e=>messages.some(m=>m.author==='user'&&
-    normalized(m.text).includes(normalized(e.topic))&&(completed.test(m.text)||cancelled.test(m.text)||
-      /(?:改到|改为|改期|不想再提|先别问|别再问|\b(?:rescheduled|changed to|moved to|don't ask)\b)/iu.test(m.text))));
+  const changed=previous.result.events.filter(e=>messages.some(m=>m.author==='user'&&changes(m.text,normalized(e.topic))));
   return {
     sections:[...next.sections,...previous.result.sections.filter(s=>!next.sections.some(n=>n.column===s.column)&&
       !changed.some(e=>normalized(s.text).includes(normalized(e.topic))))].slice(0,8),
@@ -157,14 +200,19 @@ export class Stages{
     return !!(this.model&&!this.closed&&auto&&(value.write||value.review)&&value.stage?.enabled&&this.w.mayExtract(role));
   }
   private messages(role:string,state:State){
-    const rows=sourceWindow(this.w,role,{after:state.cursor,limit:state.cursor?200:80}).filter(r=>!r.reason);
-    const messages:Original[]=[];
-    let size=0;
-    for(const row of rows){
-      const n=bytes(originalInput(row))+1;
-      if(n>14500)continue;
-      if(size+n>15000||messages.length===40)break;
-      size+=n;messages.push(row);
+    const pages=state.cursor?laterPages(this.w,role,state.cursor):[sourceWindow(this.w,role,{limit:80})];
+    const messages:Original[]=[],rows:Original[]=[];
+    let size=0,full=false;
+    for(const page of pages){
+      for(const row of page){
+        if(row.reason)continue;
+        const n=bytes(originalInput(row))+1;
+        if(n>14500)continue;
+        if(row.author==='user'&&rows.length<16)rows.push(row);
+        if(size+n>15000||messages.length===40)full=true;
+        if(!full){size+=n;messages.push(row);}
+      }
+      if(full&&rows.length>=16)break;
     }
     return {messages,rows};
   }
@@ -311,10 +359,10 @@ export class Stages{
     const dayKnown=input.utcOffsetMinutes!==undefined&&input.timeAllowed?.()!==false;
     const today=dayKnown?new Date(Date.now()+input.utcOffsetMinutes!*60000).toISOString().slice(0,10):undefined;
     const low=privateMood.test(q);
-    const newer=phase.result.events.length?sourceWindow(this.w,role,{after:phase.end,limit:120}).filter(m=>!m.reason&&m.author==='user'):[];
+    const stale=staleTopics(this.w,role,phase,turn);
     const candidates:{id:string;content:string;domain:string[];score:number;care?:Topic}[]=[];
     for(const [i,e] of phase.result.events.entries()){
-      if(newer.some(m=>m.turn!==turn&&normalized(m.text).includes(normalized(e.topic))))continue;
+      if(stale.has(normalized(e.topic)))continue;
       const score=significance(e,originals),explicit=direct(e.topic);
       const concern=settings.care&&!low&&conversational.test(q)&&score>=3&&dayKnown&&
         (!e.on||e.on<=today!)&&['planned','waiting','promised'].includes(e.state)&&!explicit&&!this.asked(role,e);
@@ -325,6 +373,7 @@ export class Stages{
     const related=(s:string)=>terms.some(t=>normalized(s).includes(t)||/\p{Script=Han}/u.test(t)&&
       Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)).some(word=>!['今天','我们','什么','如何'].includes(word)&&s.includes(word)));
     for(const [i,r] of phase.result.sections.entries()){
+      if([...stale].some(topic=>normalized(r.text).includes(topic)))continue;
       if(related(r.text)||recalled.test(q)||direct(r.column))
         candidates.push({id:'section-'+i,content:r.text,domain:['phase',r.column],score:12});
     }
@@ -340,7 +389,7 @@ export class Stages{
       WHERE memory_concerns.asked IS NULL`).run(role,hash(normalized(care.topic)),attempt,turn,Date.now()));
     const verify=()=>{
       if(this.state(role).active?.id!==phase.id||!this.valid(role,phase)||!isDeepStrictEqual(policy,this.w.permissions(role))||
-         care&&input.timeAllowed?.()===false)return fail(409,'memory_stale');
+         care&&input.timeAllowed?.()===false||!isDeepStrictEqual(stale,staleTopics(this.w,role,phase,turn)))return fail(409,'memory_stale');
     };
     return {texts:selected.map(r=>r.content),tokens,verify};
   }

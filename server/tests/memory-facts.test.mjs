@@ -234,3 +234,104 @@ test('A specific alias disambiguates people even if both records concern the sam
   assert.doesNotMatch(chat.text,/周日/);
   assert.equal((await f.recall('小林面试情况')).injected.length,0);
 });
+
+for(const mode of ['reuse','new','edit','missing'])test('A replaced conversation source stops supporting a saved fact: '+mode,async t=>{
+  const f=memoryFixture(t),turnId=crypto.randomUUID();
+  f.db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}')");
+  const save=payload=>f.repo.conversations.saveMessages('A',crypto.randomUUID(),payload);
+  const source={id:'ask',revision:1},reply={id:'answer',revision:1};
+  const createdAt=Date.now()-10*86400000;
+  const bubble=(id,text)=>({id,profile:{role:'A',author:'char',text,turnId,attemptId:crypto.randomUUID(),createdAt}});
+  save({action:'append',messages:[{id:source.id,profile:{role:'A',author:'user',text:'Any plans?',turnId,createdAt}}]});
+  save({action:'append',source,messages:[bubble(reply.id,'Cedar event on Sunday')]});
+  const old=f.remember('Cedar event on Sunday',{sources:[source.id,reply.id]});
+  const valid=f.remember('Written in the same turn',{sources:[source.id]});
+  const prior=await f.recall('Cedar event',{current:f.add('Cedar event',{hours:0})});
+  assert.match(prior.text,/Sunday/);
+  if(mode==='edit')save({action:'edit',target:reply,patch:{text:'Cedar event moved to Tuesday'}});
+  else if(mode==='missing')f.db.prepare('DELETE FROM memory_source_map WHERE role_id=? AND message=?').run('A',reply.id);
+  else save({action:'regenerate',source,replaces:[reply],messages:[bubble(mode==='reuse'?reply.id:'second','Cedar event moved to Tuesday')]});
+  assert.deepEqual(f.service.modelRows('A',[old,valid]).map(r=>r.id),[valid.id]);
+  assert.throws(prior.verify);
+  const view=await f.action({action:'view'});
+  assert.equal(view.items.find(r=>r.id===old.id).readable,false);
+  assert.equal(view.facts.records.some(r=>r.bucket===old.id),false);
+  assert.doesNotMatch(JSON.stringify(await f.action({action:'exportMemories'})),/Sunday/);
+  const live=await f.recall('Cedar event');
+  assert.doesNotMatch(live.text,/Sunday/);
+});
+
+for(const mode of ['alias','seventh','during','other','qualified','foreign','longer','no-name','hold'])test('Identity review is independent of the six model references: '+mode,async t=>{
+  const question=mode==='qualified'?'同学小林面试改到周五':mode==='other'||mode==='longer'?'同事小林面试改到周五':
+    mode==='no-name'?'面试改到周五':'小林面试改到周五';
+  const addOther=async()=>{
+    const second=f.remember('同事小林面试周三');
+    await f.action(annotate(second.id,mode==='seventh'?{entity:'小林'}:
+      mode==='longer'||mode==='no-name'?{entity:'同事小林'}:{entity:'同事小林',aliases:['小林']}));
+  };
+  let offered;
+  const f=memoryFixture(t,{extractor:{async extract(messages,scope){
+    offered=scope.related;
+    if(mode==='during')await addOther();
+    const target=offered.find(p=>p.content==='同学小林面试周三');
+    return [note(question,messages[0].id,{link:{type:'corrects',target:target.reference}})];
+  }}});
+  const first=f.remember('同学小林面试周三');
+  await f.action(annotate(first.id,mode==='seventh'||mode==='longer'?{entity:'小林'}:{entity:'同学小林',aliases:['小林']}));
+  if(mode==='seventh')for(let i=0;i<5;i++)f.remember('小林面试周三复习题'+i);
+  if(mode==='foreign'){
+    const row=f.remember('同事小林面试周三',{role:'B'});
+    const b=f.service.bind('owner',crypto.randomUUID(),'B',Date.now()+60000,1);
+    await f.service.handle('owner',b,annotate(row.id,{entity:'同事小林',aliases:['小林']}));
+  }else if(mode==='hold'){
+    const run=f.writer.manager.run;
+    f.writer.manager.run=(role,job,action)=>run(role,job,ob=>action({...ob,hold:async(...args)=>{
+      const value=await ob.hold(...args);
+      await addOther();
+      return value;
+    }}));
+  }else if(mode!=='during')await addOther();
+  f.configure({organize:true,budget:6000});
+  f.add(question);
+  const view=await f.action({action:'run'});
+  assert.ok(offered.length<=6);
+  if(mode==='seventh')assert.equal(offered.length,6);
+  if(['during','seventh','foreign','hold'].includes(mode))assert.ok(!offered.some(p=>p.content==='同事小林面试周三'));
+  if(mode==='qualified'||mode==='foreign'){
+    assert.deepEqual(view.facts.retired,[first.id]);return;
+  }
+  assert.deepEqual(view.facts.retired,[]);
+  const waiting=view.logs.find(log=>log.type==='review');
+  assert.equal(waiting?.review[0].link.type,'conflict');
+  assert.equal(waiting.review[0].link.target,first.id);
+  assert.equal(view.facts.edges.length,0);
+  if(mode==='hold'){
+    assert.ok(!f.service.modelRows('A',f.records.A).some(r=>r.content===question));
+    const approved=await f.action({action:'approve',job:waiting.job});
+    assert.deepEqual(approved.facts.retired,[first.id]);
+    assert.equal(f.records.A.filter(r=>r.content===question).length,1);
+  }
+});
+
+for(const method of ['corrects','edit'])for(const [kind,queries] of Object.entries({
+  future:['明天面试之前提醒我带证件','面试之前要带什么？','先准备面试，明早之前能办完吗？','我要过去面试，别迟到了',
+    '面试之前提醒我带什么证件？','面试之前有时间吗？','Remind me before the interview tomorrow','What should I bring before the interview?'],
+  neutral:['面试有变化我再说','面试原来这么难','我没改过面试时间','面试最早可以几点开始？',
+    'I saw the previous interview on TV','I was excited about the previous interview','Do not repeat the previous interview address'],
+  explicit:['面试之前定的地址是哪里？','面试原来定在什么时候','回顾一下面试的变化','面试原定的时间',
+    'What was the interview address before?', 'Where was the original interview?', 'Recall the previous interview address']
+}))test('Earlier versions require explicit recall intent, '+method+' '+kind,async t=>{
+  const f=memoryFixture(t);
+  const row=f.remember('面试 interview Historic Lane');
+  const current='面试 interview Current Road';
+  if(method==='edit')await f.action({action:'edit',item:{id:row.id,title:'Interview',text:current,category:2,date:'2026-12-14'}});
+  else await f.action(link(f.remember(current).id,row.id));
+  for(const query of queries){
+    const result=await f.recall(query);
+    if(kind==='explicit'){
+      assert.match(result.text,/Historic Lane/,query);
+      assert.match(result.text,/Current Road/,query);
+      assert.match(result.text,/superseded/i,query);
+    }else assert.doesNotMatch(result.text,/Historic Lane|superseded/i,query);
+  }
+});

@@ -754,6 +754,14 @@ test('Operit file preview, human review, browser download and undo stay on one c
   const approve=page.locator('[data-mem^="fileApprove:"]');
   await approve.waitFor();
   assert.ok((await invoke('Alpha',{action:'view'})).items.every(i=>!i.readable));
+  const back=()=>page.click('.page-heading .back-key');
+  await back();await back();await back();
+  await hit('forgotten');
+  assert.equal(await page.locator('.mem-list-title b').innerText(),'0');
+  assert.doesNotMatch(await page.locator('.memory-ui').innerText(),/First|Second/);
+  await back();await hit('library');await hit('catalog');
+  assert.equal(await page.locator('[data-select-entry]').count(),0);
+  await hit('transfer');
   await page.locator('.memory-ui summary').first().click();
   assert.equal(await page.locator('.memory-ui details b').count(),2);
   await oncePhoneDialog(page,dialog=>dialog.accept());

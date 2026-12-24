@@ -14,7 +14,7 @@
 
 打开消息操作菜单可引用新旧消息，能连续选多条、逐条取消或清空。点击引用可定位原消息。用户主动选择的引用即使在自动窗口外也会传给模型。已撤回、删除或重生替换的目标显示不可用。引用内容超出输入容量时会提示减少引用后重新发送。
 
-转正的账号消息和新消息遵守相同的编辑、引用、重生和撤回规则。用户可在自己的消息菜单中选「撤回」，勾选一条或多条并确认。角色只能撤回自己发出的消息，不能代用户操作。双方撤回普通消息都不限时，不设单次条数上限。撤回不会撤销订单、转账或其他独立业务操作。已发出的通知、已提交给供应商的请求及另存的收藏或长期记忆不能通过撤回收回。
+转正的账号消息和新消息遵守相同的编辑、引用、重生和撤回规则。原账号历史的转正标记按角色、消息及回复尝试匹配，不能进入七天自动检索或其向量输入。原聊天历史和手动保存仍按各自权限使用。用户可在自己的消息菜单中选「撤回」，勾选一条或多条并确认。角色只能撤回自己发出的消息，不能代用户操作。双方撤回普通消息都不限时，不设单次条数上限。撤回不会撤销订单、转账或其他独立业务操作。已发出的通知、已提交给供应商的请求及另存的收藏或长期记忆不能通过撤回收回。
 
 - 私聊请求的 `chatSource` 用角色和已保存的用户消息绑定当前轮。服务端核对轮次、原文和归属后，从[私聊上下文](../server/src/business/chat-context.ts)读取候选。撤回提示不计入有效轮数，撤回不触发新模型请求。可选工具能力查询失败时仍核实消息来源。无法确认角色绑定时保留已发消息并提示手动重试。
 - 新消息的 `quotes` 存目标 ID、历史标记及适用的回复尝试 ID，旧档引用预览读取时解析。用户批量撤回使用 `withdraw`。角色动作使用带会话回执的 `agent-reply`，随回复在页面事务中提交。见[角色工具](ACCOUNT_AGENT_TOOLS.md#私聊引用与撤回)。
@@ -58,12 +58,12 @@
 - `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。
 - `previewHistory` 接受起止本地日期和两个零时偏移，返回预览指纹。`startHistory` 携带原范围、指纹和确认值。`resumeHistory` 按当前任务及下一步 ID 执行。`undoHistory` 只撤销该任务的独立派生项。审批沿用原有记忆审核操作。
 
-- `rankPreview` 返回当前授权范围内的分路命中数 `channels` 和候选 `hits`。候选含标题、原名次 `prior`（无原路命中时省略）、合并名次 `rank`、分项 `parts` 和选择结果 `reason`。文档额外返回当前版本与段落，试算不更改正式权重。
+- `rankPreview` 返回当前授权范围内的分路命中数 `channels` 和候选 `hits`。候选含标题、原名次 `prior`（无原路命中时省略）、合并名次 `rank`、分项 `parts` 和选择结果 `reason`。文档额外返回当前版本与段落，试算不更改正式权重。试算与实际召回共用置顶、各路权重和本地编码失败时的排序。关闭的通道不能通过概念扩展间接命中。
 
 `POST /api/v1/business/memory/transfer` 沿用同一权限校验和 `{ref,operation}`，只接受[单角色迁移](MEMORY.md#单角色迁移与高级查询)动作。专用请求体上限为 4 MiB 加 4096 字节外层开销。文件上限为 4 MiB、5000 项记忆和 20000 条关系。其他管理请求仍走原限制。
 
 - `exportMemories` 返回 Operit 1.0 JSON。顶层有 `version`、`exportDate`、`memories` 和 `links`。允许上游省略默认版本号，拒绝未知字段和不兼容版本。
-- `previewImport` 提交 `file`，返回各条目处理结果、统计和预览指纹。`importMemories` 再提交文件、`preview` 和 `confirm: true`。过期预览返回 409。待审内容没有读取授权。`reviewTransfer` 和 `undoTransfer` 要求批次 UUID `batch` 及显式确认。
+- `previewImport` 提交 `file`，返回各条目处理结果、统计和预览指纹。`importMemories` 再提交文件、`preview` 和 `confirm: true`。过期预览返回 409。待审条目在管理页的 `items` 带有 `pendingImport: true`，不计入已遗忘，不可供模型读取、批量归档或改标签。`reviewTransfer` 和 `undoTransfer` 要求批次 UUID `batch` 及显式确认。`reviewTransfer` 按当前库和历史版本重新查重，冲突时整批返回 409 `memory_stale`，可撤销待审批次再预览。已批准批次撤销后仍保留原 UUID 和内容指纹。
 
 角色设置 `advancedQueries` 按需扩展 `recall_character_memory`。高级筛选参数为 `title`、`folderPath`、`startTime`、`endTime`、`chunkIndex`、`chunkRange`、`direction`、`linkType` 和 `limit`。续查只接受本轮 `snapshotId` 和可选的 `limit`，每页最多 10 项，含外层字段的结果按 UTF-8 字节数加 12 估算，上限 3400，仍受当前角色剩余额度限制。结果不含可写引用。
 

@@ -11,9 +11,10 @@ import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selectio
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
+import {maintainEvidence} from './schema.ts';
 import {locked} from './catalog.ts';
 import {sourceWindow} from './source-window.ts';
-import {bindProposal,detailsSchema,factRows,knownFacts,persistProposal,proposedLink,saveVersion,type Prior,type Proposed} from './facts.ts';
+import {bindProposal,detailsSchema,factRows,knownFacts,persistProposal,proposedLink,reviewCorrections,saveVersion,type Prior,type Proposed} from './facts.ts';
 import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
@@ -123,6 +124,7 @@ export class MemoryWriter{
   }
   constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'>>,private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map()){
     this.db=repo.enableMemory();
+    this.db.exec(maintainEvidence);
     this.stages=new Stages(this,extractor.summarize?.bind(extractor));
     // A restarted server cannot resume a browser's expired permission.
     repo.transaction(()=>{
@@ -234,6 +236,11 @@ export class MemoryWriter{
     return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get()
       ? "EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=messages.role_id AND w.message_id=messages.id AND json_extract(w.snapshot,'$.kind')='event')" : '0';
   }
+  promotedSourceSql(table:'messages'|'m'='messages'){
+    return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get()
+      ? `EXISTS (SELECT 1 FROM account_message_origins p WHERE p.message_id=${table}.id
+          AND p.role_id=${table}.role_id AND p.attempt_id IS ${table}.attempt_id)` : '0';
+  }
   source(role:string,id:string){
     return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages
       WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql()} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
@@ -249,11 +256,8 @@ export class MemoryWriter{
     }
     // A promoted account message may be saved explicitly. Its original reply must
     // never queue a bulk backfill. A newly generated replacement has a new attempt.
-    const promoted=this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
-    const skipHistory=promoted?`AND NOT EXISTS (SELECT 1 FROM account_message_origins p
-      WHERE p.message_id=m.id AND p.role_id=m.role_id AND p.attempt_id IS m.attempt_id)`:'';
     return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
-      ${skipHistory}
+      AND NOT ${this.promotedSourceSql('m')}
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND coalesce(json_extract(payload,'$.kind'),'') IN ('','voiceMessage')
@@ -464,7 +468,8 @@ export class MemoryWriter{
       if(!valid())throw Error('Sense event no longer authorized');
     });
   }
-  private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void,prior?:Bucket){
+  private async write(role:string,job:string,ob:OBAdapter,item:Candidate,check:(dispatch?:boolean)=>void,prior?:Bucket,
+      inspect?:(rows:Bucket[])=>void){
     const fingerprint=fingerprintOf(item.content);
     // A durable random intent permits recovery after hold, never adoption by text alone.
     const tag=this.repo.transaction(()=>{
@@ -473,9 +478,13 @@ export class MemoryWriter{
     });
     if(this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?').get(role,job,fingerprint))return;
     // Reusing an approved hidden bucket preserves the user's choice across repeated saves.
-    const find=async()=>(await ob.list()).find(row=>!row.archived&&
-      (this.clearance(role,row)==='native'||(!row.hidden&&row.tags.includes(tag)&&!this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))&&
-      fingerprintOf(row.content)===fingerprint);
+    const find=async()=>{
+      const snapshot=await ob.list();
+      inspect?.(snapshot);
+      return snapshot.find(row=>!row.archived&&
+        (this.clearance(role,row)==='native'||(!row.hidden&&row.tags.includes(tag)&&!this.db.prepare('SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id)))&&
+        fingerprintOf(row.content)===fingerprint);
+    };
     let bucket=await find();
     if(!bucket){
       check();
@@ -635,7 +644,17 @@ export class MemoryWriter{
           const changing=items.flatMap(i=>i.link&&['conflict','duplicate','corrects'].includes(i.link.type)?[i.link.target]:[]);
           if(new Set(changing).size!==changing.length)throw Error('Competing replacements for one record');
         }
-        this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?').run(JSON.stringify(items),role,job));
+        const pendingCorrection=(item:Candidate)=>!approved&&item.link?.type==='corrects'&&
+          !this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?')
+            .get(role,job,fingerprintOf(item.content));
+        const corrections=items.filter(pendingCorrection);
+        if(corrections.length){
+          const current=await ob.list();
+          check();
+          reviewCorrections(this,role,current,corrections,messages);
+        }
+        const saveCandidates=()=>this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?').run(JSON.stringify(items),role,job));
+        saveCandidates();
         // Resolve ambiguity before writing any part of the batch.
         if(history&&!approved&&items.length)throw new ReviewRequired();
         if(items.some(item=>item.link&&['corrects','conflict','duplicate'].includes(item.link.type)&&locked(this,role,item.link.target))){
@@ -657,7 +676,14 @@ export class MemoryWriter{
         };
         for(const item of items){
           checkWrite();
-          await this.write(role,job,ob,item,checkWrite,item.link?priorRows.get(item.link.target):undefined);
+          const inspect=pendingCorrection(item)?(rows:Bucket[])=>{
+            checkWrite();
+            if(reviewCorrections(this,role,rows,[item],messages)){
+              saveCandidates();
+              throw new ReviewRequired();
+            }
+          }:undefined;
+          await this.write(role,job,ob,item,checkWrite,item.link?priorRows.get(item.link.target):undefined,inspect);
         }
         state('done');
       }catch(error){

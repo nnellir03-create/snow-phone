@@ -206,3 +206,78 @@ test('Ranking diagnostics show channel counts, rank changes, document locations 
   configure({count:5,budget:8000});
   assert.equal((await preview()).hits.find(h=>h.document).selected,true);
 });
+
+for(const mode of ['off','off-with-structure','no-tags','no-links'])test('Inactive channels cannot seed hidden concept expansion: '+mode,async t=>{
+  const encoder=fake(),f=memoryFixture(t,{encoder});
+  const ids=['garden','school','sailing'].map(s=>f.remember('other item about '+s).id);
+  await f.action({action:'label',ids,folder:'Personal',tags:[]});
+  if(mode==='off-with-structure')await f.action({action:'describe',bucket:ids[0],details:{entity:'小林'}});
+  const weights={...standardWeights,enabled:!mode.startsWith('off'),semantic:0,
+    ...(mode==='no-tags'?{tags:0}:{}),...(mode==='no-links'?{links:0}:{})};
+  f.configure({hybrid:weights,structure:mode==='off-with-structure'});
+  const query='Personal';
+  const trial=await f.action({action:'rankPreview',query,weights});
+  const live=await f.recall(query);
+  assert.equal(trial.channels.links,0);
+  assert.equal(trial.hits.length,mode==='no-links'?3:0);
+  assert.deepEqual(live.injected.map(h=>h.id),trial.hits.filter(h=>h.selected).map(h=>h.id));
+  assert.deepEqual(encoder.inputs,[]);
+});
+for(const mode of ['absent','failed','disabled','zero'])test('Live association and preview use the same pinned ranking: '+mode,async t=>{
+  const encoder=mode==='failed'?{...fake(),encode:async()=>{throw Error('Unavailable')}}:undefined;
+  const f=memoryFixture(t,{encoder}),pin=f.remember('Important pinned preference',{pinned:true});
+  const other=f.remember('Works at the harbor');
+  await f.action({action:'describe',bucket:other.id,details:{entity:'小林'}});
+  const weights={...standardWeights,enabled:mode!=='disabled',links:mode==='zero'?0:2};
+  f.configure({hybrid:weights,structure:true,count:1});
+  const query='小林最近怎么样';
+  const trial=await f.action({action:'rankPreview',query,weights});
+  assert.equal(trial.channels.links,mode==='zero'?0:1);
+  assert.equal(trial.hits[0].id,pin.id);
+  assert.deepEqual((await f.recall(query)).injected.map(h=>h.id),[pin.id]);
+  f.configure({count:2});
+  assert.deepEqual((await f.recall(query)).injected.map(h=>h.id),trial.hits.map(h=>h.id));
+});
+for(const mode of ['no-model','failed'])test('Fallback uses saved weights with explicit tags and disables concept seeds: '+mode,async t=>{
+  const encoder=mode==='failed'?{...fake(),encode:async()=>{throw Error('Unavailable')}}:undefined;
+  const f=memoryFixture(t,{encoder});
+  const first=f.remember('Personal detail'),second=f.remember('New item');
+  await f.action({action:'label',ids:[second.id],folder:'Personal',tags:[]});
+  const weights={...standardWeights,lexical:2.5,tags:1.8};
+  f.configure({hybrid:weights,structure:false});
+  const query='Personal',trial=await f.action({action:'rankPreview',query,weights});
+  assert.equal(trial.channels.links,0);
+  assert.equal(trial.hits[0].parts.lexical,weights.lexical/17);
+  assert.deepEqual(trial.hits.map(r=>r.id),[first.id,second.id]);
+  assert.deepEqual((await f.recall(query)).injected.map(h=>h.id),trial.hits.map(h=>h.id));
+});
+
+for(const type of ['readonly','readonly-echo','promoted','promoted-reply','promoted-echo','new-attempt','other-role','changed'])test(
+  'Seven-day search respects original history coordinates before local encoding: '+type,async t=>{
+    const encoder=fake(),f=memoryFixture(t,{encoder});
+    f.db.exec('CREATE TABLE account_message_origins(role_id TEXT,message_id TEXT,attempt_id TEXT)');
+    const reply=['promoted-reply','new-attempt'].includes(type);
+    const id=f.add('周四去打疫苗 原文',{author:reply?'char':'user'});
+    if(reply)f.db.prepare('UPDATE messages SET attempt_id=? WHERE id=?').run(type==='new-attempt'?'new':'old',id);
+    const bind=()=>f.db.prepare('INSERT INTO account_message_origins VALUES(?,?,?)').run(type==='other-role'?'B':'A',id,reply?'old':null);
+    if(type.startsWith('readonly'))f.db.prepare('UPDATE messages SET source_ordinal=2 WHERE id=?').run(id);
+    else if(type!=='changed')bind();
+    if(type.endsWith('echo'))f.add('疫苗复述',{turn:id,author:'char',hours:1});
+    const result=await f.recall(question);
+    if(['new-attempt','other-role','changed'].includes(type)){
+      assert.match(result.text,/周四去打疫苗/);
+      result.verify();
+      if(type==='changed'){bind();assert.throws(result.verify)}
+    }else{
+      assert.equal(result.text,'');
+      assert.deepEqual(encoder.inputs.filter(s=>s.startsWith('passage:')),[]);
+    }
+    if(type.startsWith('promoted'))assert.ok(f.writer.source('A',id));
+  });
+test('A promoted source cannot pass lexical midterm recall when the encoder is absent',async t=>{
+  const f=memoryFixture(t);
+  f.db.exec('CREATE TABLE account_message_origins(role_id TEXT,message_id TEXT,attempt_id TEXT)');
+  const id=f.add('我周四去打预防针。');
+  f.db.prepare("INSERT INTO account_message_origins VALUES('A',?,NULL)").run(id);
+  assert.equal((await f.recall('打预防针的时间？')).text,'');
+});

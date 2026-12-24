@@ -1962,6 +1962,7 @@ const memoryPreview=(()=>{
         if(operation.action==='view'||sessions.get(id)!==s||id!==roleId)throw error;
         failure=error.message==='memory_anchor_limit'?tr('已达到 24 条锚点上限，请先解除一条。','Release an anchor first. The limit is 24.'):
           error.message==='memory_flag_conflict'?tr('置顶和锚点不能同时开启','Pinned and anchor are mutually exclusive'):
+          error.message==='memory_stale'&&operation.action==='reviewTransfer'?tr('记忆库已变化。请撤销这批待审导入，重新预览并核对文件。','The library has changed. Discard this pending import and preview the file again.'):
           tr('操作未确认，请核对记录。','Operation unconfirmed. Check activity.');
         data=await request({action:'view'});
       }
@@ -2070,7 +2071,7 @@ const memoryPreview=(()=>{
   const status=text=>'<div role="status">'+text+'</div>';
   const link=(key,text=title(key))=>btn(key,text+'<span>›</span>','mem-row');
   const saved=m=>messageSavedByUser(m)||m.remembered;
-  const active=s=>s.items.filter(item=>!item.archived);
+  const active=s=>s.items.filter(item=>!item.archived&&!item.pendingImport);
   const time=()=>new Date().toTimeString().slice(0,5);
   const connection=s=>s.online?tr('已连接','Connected'):tr('连接失败','Connection failed');
   function organizeButton(s){
@@ -2521,7 +2522,7 @@ const memoryPreview=(()=>{
       display=original;
     }else{
       if(!s.online)return offline();
-      list=s.items.filter(i=>Boolean(i.archived)===(p.mode===3)&&(!p.filter||i.category===p.filter)&&
+      list=s.items.filter(i=>!i.pendingImport&&Boolean(i.archived)===(p.mode===3)&&(!p.filter||i.category===p.filter)&&
         (p.mode!==1||i.pin)&&(p.mode!==2||i.anchor)&&(p.mode!==4||Number.isFinite(i.autoOrganizedAt))&&
         (matches(i.title)||matches(i.text)||matches(i.folder)||i.tags?.some(matches)||p.hits?.has(i.id)))
         .sort((a,b)=>Number(!!b.pin)-Number(!!a.pin)||(p.mode===4?b.autoOrganizedAt-a.autoOrganizedAt:0));
@@ -2575,7 +2576,8 @@ const memoryPreview=(()=>{
   }
   function catalogPage(s){
     const p=s.screen;
-    const editable=s.items.filter(i=>!i.localOnly&&i.origin!=='legacy');
+    const editable=s.items.filter(i=>!i.localOnly&&!i.pendingImport&&i.origin!=='legacy');
+    const pending=s.transfers?.filter(b=>b.state==='review').length;
     const archive=!!p.archive;
     const folders=[...new Set(editable.map(i=>i.folder||''))].sort();
     const folder=memoryChoice('filterFolder',tr('所在目录','Folder'),p.folder??'*',
@@ -2585,7 +2587,8 @@ const memoryPreview=(()=>{
       '" aria-label="'+tr('选择 ','Select ')+esc(i.title)+'" '+(p.selected?.has(i.id)?'checked':'')+'>'+
       btn('detail:'+esc(i.id),'<b data-keep-language>'+esc(i.title)+'</b>'+entryInfo(i),'mem-entry-link')+'</div>').join('');
     return group(link('noteForm')+link('profileView',title('profileView')+' · '+s.profile.length)+
-      link('documents',title('documents')+' · '+s.documents.length)+link('rebuild')+link('captureRules')+(s.transfers?link('transfer'):''))+
+      link('documents',title('documents')+' · '+s.documents.length)+link('rebuild')+link('captureRules')+
+      (s.transfers?link('transfer',title('transfer')+(pending?' · '+pending+tr(' 批待复核',' pending'):'')):''))+
       group('<div class="mem-buttons">'+btn('catSwitch',archive?tr('返回在用记忆','Show active'):tr('查看归档','Show archive'))+
         '<small data-count>'+tr('已选 ','Selected ')+(p.selected?.size||0)+'</small></div>'+folder+
         (items||status(tr('这里还没有记忆。','No entries here yet.')))+(list.length>p.limit?btn('more',tr('加载更多','Load more')):''))+
@@ -3008,7 +3011,8 @@ const memoryPreview=(()=>{
     const p=s.screen,item=s.items.find(i=>i.id===p.id);
     if(!item)return status(tr('记忆已删除','Memory deleted'));
     const evidence=item.origin?group(entryInfo(item)+row(tr('本角色可读取','Readable by this character'),
-      item.readable?tr('是','Yes'):tr('否','No'))+(item.locked?status(tr('已锁定自动改写','Automatic edits locked')):'')):'';
+      item.readable?tr('是','Yes'):tr('否','No'))+(item.locked?status(tr('已锁定自动改写','Automatic edits locked'))+
+        btn('catLock:'+esc(item.id),tr('解除锁定','Unlock')):'')):'';
     if(item.material)return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+
       '</strong><span data-keep-language>'+esc(item.text)+'</span></section>'+evidence+
       (item.origin==='written'?link('noteForm:'+esc(item.id),tr('编辑手写记忆','Edit note')):'')+

@@ -220,3 +220,43 @@ test('Pending link-only batches reserve their keys until review or undo without 
   assert.deepEqual(JSON.parse(removed.manifest).links,[]);
   assert.deepEqual((await report(f)).links,[]);
 });
+
+for(const mode of ['forgotten','archived','edited','unchanged','receipt','written','other role'])test('Approval revalidates all imported text after conflicting '+mode,async t=>{
+  const f=memoryFixture(t),file=data();
+  const loaded=await load(f,file),batch=loaded.transfers[0].id;
+  const content=file.memories[0].content;
+  if(mode==='written'){
+    await f.action({action:'writeNote',request:randomUUID(),title:'New',content,category:1,folder:'',tags:[]});
+  }else if(mode==='receipt'){
+    const message=f.add(content);
+    await f.action({action:'save',message});
+    f.records.A.length=0;
+  }else{
+    const prior=f.remember(content,{role:mode==='other role'?'B':'A'});
+    if(mode==='forgotten')await f.action({action:'forget',id:prior.id,value:true});
+    if(mode==='archived')await f.action({action:'archiveBatch',ids:[prior.id],archived:true});
+    if(mode==='edited')await f.action({action:'edit',item:{id:prior.id,title:'Updated',text:'New location.',category:1,date:''}});
+  }
+  if(mode==='other role'){
+    assert.equal((await approve(f,batch)).transfers[0].state,'active');
+    return;
+  }
+  await assert.rejects(approve(f,batch),e=>e.status===409&&e.code==='memory_stale');
+  const view=await f.action({action:'view'});
+  assert.equal(view.transfers[0].state,'review');
+  assert.ok(view.items.filter(i=>i.origin==='imported').every(i=>!i.readable));
+  assert.ok(!(await report(f)).memories.some(m=>m.uuid===file.memories[0].uuid||m.uuid===file.memories[1].uuid));
+  if(!['unchanged','written'].includes(mode))assert.doesNotMatch((await f.recall('Cedar')).text,/near the lake/);
+  assert.equal((await undo(f,batch)).transfers[0].state,'undone');
+  const fresh=await preview(f,file);
+  assert.equal(fresh.accepted,1);
+  assert.equal(fresh.links,0);
+});
+test('Pending external records have a separate review state and cannot be archived as approved material',async t=>{
+  const f=memoryFixture(t),file=data();
+  const view=await load(f,file);
+  assert.ok(view.items.every(i=>!i.hidden&&i.pendingImport&&!i.readable));
+  await assert.rejects(f.action({action:'archiveBatch',ids:[view.items[0].id],archived:true}));
+  const ok=await approve(f,view.transfers[0].id);
+  assert.ok(ok.items.every(i=>!i.hidden&&!i.pendingImport&&i.readable));
+});

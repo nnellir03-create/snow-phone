@@ -350,3 +350,70 @@ test('A confirmed check-in stays quiet after a fresh summary, and opt-out suppre
   assert.doesNotMatch((await f.recall('聊天吧',{offset:480})).text,/unresolved/);
   assert.doesNotMatch((await f.recall('先别问面试',{offset:480})).text,/等待面试结果/);
 });
+
+for(const [state,update,accepted] of [
+  ['resolved','快递取件完成了。',false],['cancelled','周末聚餐已经取消。',false],
+  ['resolved','面试还没通知，快递取件完成了。',false],['resolved','面试那天快递取件完成了。',false],
+  ['cancelled','面试前我把周末聚餐取消了。',false],['resolved','面试可能通过了。',false],
+  ['resolved','面试终于通过了。',true],['resolved','我通过了这次面试。',true],
+  ['resolved','面试通过了吗？',false],['resolved','面试还没通过了审核。',false],
+  ['resolved','面试通过了！',true],['cancelled','我已经取消了面试。',true]
+])test('A claimed '+state+' outcome must refer to the same event in a user statement: '+update,async t=>{
+  const f=record(t,async packet=>({sections:[],events:[{topic:'面试',text:'面试进展',state,
+    sources:packet.messages.map(m=>m.id)}]}));
+  f.add('还在等面试通知。');
+  f.add(update,{hours:0});
+  if(accepted){
+    await f.action({action:'summarize'});
+    assert.equal(f.stages.view('A').active.events[0].state,state);
+  }else{
+    await assert.rejects(f.action({action:'summarize'}));
+    assert.equal(f.stages.view('A').active,undefined);
+    assert.doesNotMatch((await f.recall('面试进展')).text,/面试进展.*(?:resolved|cancelled)/);
+  }
+});
+for(const [sentence,valid] of [
+  ['I finished my interview.',true],['My interview finally finished!',true],['The interview was cancelled.',true],
+  ['I finished the package before my interview.',false],['My interview is next week but I already finished the test.',false],
+  ["I haven't finished my interview.",false],['Have I passed the interview?',false]
+])test('A stage must attribute the outcome to the topic in the same English clause: '+sentence,async t=>{
+  const f=record(t,async p=>({sections:[],events:[{topic:'interview',text:'Interview update',sources:[p.messages[0].id],
+    state:sentence.includes('cancelled')?'cancelled':'resolved'}]}));
+  f.add(sentence);
+  if(valid)await f.action({action:'summarize'});
+  else await assert.rejects(f.action({action:'summarize'}));
+});
+for(const manual of [false,true])test('A summary cursor crosses multiple excluded pages without copying withdrawn messages, manual='+manual,async t=>{
+  const f=record(t);
+  f.add('Initial phase');
+  await f.action({action:'summarize'});
+  for(let i=0;i<410;i++)f.add('Removed private detail '+i,{hours:0,extra:{revoked:true}});
+  await f.stages.generate('A',manual);
+  assert.equal(f.packets.length,1);
+  const ids=Array.from({length:manual?1:16},(_,i)=>f.add('Next user '+i,{hours:0}));
+  await f.stages.generate('A',manual);
+  assert.equal(f.packets.length,2);
+  assert.deepEqual(f.packets[1].messages.map(m=>m.id),ids);
+  assert.doesNotMatch(JSON.stringify(f.packets),/Removed private/);
+  await f.stages.generate('A',true);
+  assert.equal(f.packets.length,2);
+});
+for(const distance of [120,401])test('Latest progress after '+distance+' messages suppresses an old follow-up and invalidates an in-flight hint',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-23T12:00:00Z')});
+  const f=record(t,async packet=>interview(packet));
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  for(let i=0;i<distance;i++)f.add('ordinary message '+i,{hours:0});
+  const waiting=await f.recall('今天有空聊天',{offset:480});
+  assert.match(waiting.text,/unresolved/);
+  f.add('面试通过了！',{hours:0});
+  assert.doesNotMatch((await f.recall('今天下班了',{offset:480})).text,/unresolved|等待面试结果/);
+  assert.throws(waiting.verify);
+  assert.equal(f.packets.length,1);
+});
+test('A fresh result in the current user turn does not receive an outdated event',async t=>{
+  const f=record(t,async packet=>interview(packet));
+  f.add(eventText);await f.action({action:'summarize'});
+  const result=await f.recall('面试通过了，想聊聊天',{offset:480});
+  assert.doesNotMatch(result.text,/等待面试结果|unresolved/);
+});

@@ -115,32 +115,39 @@ export function externalLinks(w:MemoryWriter,role:string,pool:Bucket[]){
   }
   return result;
 }
-function planImport(w:MemoryWriter,role:string,raw:Bucket[],all:Material[],file:File){
-  const {space,entries,links,history}=fileSnapshot(w,role,raw,all);
-  const reserved=new Set<string>(),content=new Set<string>(),permitted=new Set<string>();
+function reservations(w:MemoryWriter,role:string,raw:Bucket[],all:Material[],space:string,
+    history:ReturnType<typeof batches>,except?:string){
+  const reserved=new Set<string>(),content=new Set<string>();
   for(const r of w.db.prepare('SELECT bucket FROM memory_clearance WHERE role_id=?').all(role))
     reserved.add(portableId(space,String(r.bucket)));
   for(const m of all){
+    if(except&&m.external?.batch===except)continue;
     reserved.add(m.external?.uuid??portableId(space,m.id));
     content.add(fingerprint(m.content));
-    if(m.external&&entries.has(m.external.uuid))permitted.add(m.external.uuid);
   }
   for(const row of raw)content.add(fingerprint(row.content));
-  for(const {manifest} of history){
+  for(const {id,manifest} of history){
+    if(id===except)continue;
     for(const old of manifest.entries){
       reserved.add(old.uuid);
       content.add(old.fingerprint);
-    }
-    // Reserve pending relationships for preview only. They are not readable or exportable.
-    if(manifest.state==='review')for(const edge of manifest.links){
-      if(!links.has(edgeKey(edge)))links.set(edgeKey(edge),edge);
     }
   }
   for(const r of w.db.prepare('SELECT fingerprint FROM memory_write_records WHERE role_id=?').all(role))
     content.add(String(r.fingerprint));
   for(const v of w.db.prepare("SELECT json_extract(previous,'$.content') AS body FROM memory_versions WHERE role_id=?").all(role))
     if(typeof v.body==='string')content.add(fingerprint(v.body));
-
+  return {reserved,content};
+}
+function planImport(w:MemoryWriter,role:string,raw:Bucket[],all:Material[],file:File){
+  const {space,entries,links,history}=fileSnapshot(w,role,raw,all);
+  const {reserved,content}=reservations(w,role,raw,all,space,history);
+  const permitted=new Set<string>();
+  for(const m of all)if(m.external&&entries.has(m.external.uuid))permitted.add(m.external.uuid);
+  // Reserve pending relationships for preview only. They are not readable or exportable.
+  for(const {manifest} of history)if(manifest.state==='review')for(const edge of manifest.links){
+    if(!links.has(edgeKey(edge)))links.set(edgeKey(edge),edge);
+  }
   const unique=new Map<string,Entry>(),conflicted=new Set<string>();
   for(const item of file.memories){
     const other=unique.get(item.uuid);
@@ -220,6 +227,11 @@ export function transfer(w:MemoryWriter,role:string,raw:Bucket[],op:Transfer){
   if(op.action==='reviewTransfer'){
     const p=w.permissions(role);
     if(!p.read||!p.value.retrieve||manifest.state!=='review')return fail(403,'memory_search_disabled');
+    // A local edit, withdrawal or another import may have happened after the
+    // preview. Exclude only this pending batch and authorize it atomically.
+    const {reserved,content}=reservations(w,role,raw,all,namespace(w,role),history,op.batch);
+    if(manifest.entries.some(e=>reserved.has(e.uuid)||content.has(e.fingerprint))||
+        changes.some(m=>m.authorized||m.hidden||m.archived))return fail(409,'memory_stale');
     const current=new Set(all.filter(m=>m.kind==='imported'&&m.external&&!m.archived&&!m.hidden&&
       (m.authorized||m.external.batch===op.batch)).map(m=>m.external!.uuid));
     if(manifest.links.some(e=>!current.has(e.sourceUuid)||!current.has(e.targetUuid)))return fail(409,'memory_stale');
@@ -235,7 +247,9 @@ export function transfer(w:MemoryWriter,role:string,raw:Bucket[],op:Transfer){
         w.db.prepare("DELETE FROM memory_materials WHERE role_id=? AND id=? AND kind='imported'").run(role,m.id);
       }
       const update=w.db.prepare('UPDATE memory_transfers SET manifest=? WHERE role_id=? AND id=?');
-      update.run(JSON.stringify({...manifest,state:'undone',links:[]}),role,op.batch);
+      // A never-approved preview can be discarded and checked again. A
+      // previously readable import retains its tombstones after undo.
+      update.run(JSON.stringify({entries:manifest.state==='review'?[]:manifest.entries,state:'undone',links:[]}),role,op.batch);
       // Other imports can reference these endpoints. Remove their incident links in the same transaction.
       for(const {id,manifest:other} of history){
         if(id===op.batch||!refs.size)continue;

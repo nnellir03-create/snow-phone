@@ -9,9 +9,6 @@ export function cursorOf({ordinal,bubble,id}:Cursor):Cursor{return {ordinal,bubb
 // Keep the full turn for consent and withdrawal checks, even when only one
 // bubble is in the requested time range. Never return excluded text to a model.
 export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;ids?:string[];from?:number;to?:number;limit?:number;profileId?:string;exceptJob?:string}={}){
-  const promoted=w.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
-  const valid=promoted?`WHEN EXISTS (SELECT 1 FROM account_message_origins p
-    WHERE p.role_id=m.role_id AND p.message_id=m.id AND p.attempt_id IS m.attempt_id) THEN 'promoted'`:'';
   const args:(number|string)[]=[role];
   let condition='1';
   if(filter.ids){
@@ -28,7 +25,8 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
     ) SELECT m.id,m.ordinal,m.bubble,m.revision,m.author,m.turn_id AS turn,m.created_at AS createdAt,
       m.id IN (SELECT id FROM scope) AS selected,
       json_extract(m.payload,'$.text') AS text,
-      CASE WHEN m.source_ordinal IS NOT NULL THEN 'imported' ${valid}
+      CASE WHEN m.source_ordinal IS NOT NULL THEN 'imported'
+        WHEN ${w.promotedSourceSql('m')} THEN 'promoted'
         WHEN m.deleted OR m.replaced_by_attempt IS NOT NULL OR COALESCE(json_extract(m.payload,'$.revoked'),0) THEN 'withdrawn'
         WHEN ${w.eventSourceSql().replaceAll('messages.','m.')} THEN 'system'
         WHEN m.author NOT IN ('user','char','assistant') OR COALESCE(json_extract(m.payload,'$.kind'),'') NOT IN ('','text','voiceMessage')

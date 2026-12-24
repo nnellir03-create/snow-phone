@@ -79,3 +79,21 @@ CREATE TABLE IF NOT EXISTS memory_recall_logs(
   injected TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(role_id,attempt),
   FOREIGN KEY(role_id,message) REFERENCES messages(role_id,id)
 ) STRICT;`;
+
+// Only the live writer installs this connection-local trigger. Its changes
+// are journaled as data, so replay must not apply the transition a second time.
+export const maintainEvidence=`
+CREATE TEMP TRIGGER IF NOT EXISTS memory_metadata_revision AFTER UPDATE OF revision ON main.messages
+WHEN OLD.id=NEW.id AND OLD.role_id=NEW.role_id AND NEW.revision=OLD.revision+1
+  AND OLD.author=NEW.author AND OLD.attempt_id IS NEW.attempt_id AND OLD.turn_id IS NEW.turn_id
+  AND OLD.replaces_attempt IS NEW.replaces_attempt AND OLD.replaced_by_attempt IS NULL AND NEW.replaced_by_attempt IS NULL
+  AND OLD.deleted=0 AND NEW.deleted=0 AND OLD.source_ordinal IS NEW.source_ordinal
+  AND OLD.payload<>NEW.payload
+  AND json_remove(OLD.payload,'$.reaction','$.aiReaction','$.remembered')=json_remove(NEW.payload,'$.reaction','$.aiReaction','$.remembered')
+BEGIN
+  UPDATE memory_source_map SET revision=NEW.revision
+    WHERE role_id=OLD.role_id AND message=OLD.id AND revision=OLD.revision
+      AND EXISTS (SELECT 1 FROM memory_write_records r JOIN memory_jobs j ON r.role_id=j.role_id AND r.job=j.id
+        WHERE r.role_id=OLD.role_id AND r.job=memory_source_map.job AND j.state='done'
+        AND OLD.id IN (SELECT value FROM json_each(r.sources)));
+END;`;

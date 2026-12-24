@@ -11,7 +11,7 @@ import {importCandidate} from '../dist/business/migration-audit.js';
 import {backupLibrary,verifyLibraryBackup} from '../dist/business/library-backup.js';
 import {recoverGeneration,replayFrozen} from '../dist/business/recovery.js';
 import {clearInteractions} from '../dist/core/clear-interactions.js';
-import {memorySchema,memoryTables} from '../dist/memory/schema.js';
+import {maintainEvidence,memorySchema,memoryTables} from '../dist/memory/schema.js';
 
 const file='snow-phone-business.sqlite3';
 test('Old business backup gains memory tables on replay, then a single role can be cleared without changing the original',async t=>{
@@ -29,6 +29,7 @@ test('Old business backup gains memory tables on replay, then a single role can 
     await backupLibrary(repo,base);
     const db=repo.enableMemory();
     db.exec(memorySchema);
+    db.exec(maintainEvidence);
     repo.transaction(()=>{
       for(const role of ['a','b']){
         db.prepare('INSERT INTO memory_runtime_registry(role_id,space) VALUES(?,?)').run(role,randomUUID());
@@ -43,7 +44,14 @@ test('Old business backup gains memory tables on replay, then a single role can 
         db.prepare('INSERT INTO memory_rebuilds VALUES(?,?,?,?)').run(role,'task',128,'{"steps":[]}');
         db.prepare('INSERT INTO memory_transfers VALUES(?,?,?,?)').run(role,'transfer',129,'{"state":"review","entries":[],"links":[]}');
       }
+      db.exec(`INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload)
+        VALUES('quote','a',1,1,'user','turn','{"text":"Synthetic testimony"}');
+        INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES('a','saved','manual','done',130);
+        INSERT INTO memory_source_map VALUES('a','saved','quote',1);
+        INSERT INTO memory_write_records VALUES('a','saved','key','a1','["quote"]');`);
     });
+    repo.conversations.saveMessages('a',randomUUID(),{action:'edit',target:{id:'quote',revision:1},patch:{reaction:'like'}});
+    assert.equal(db.prepare("SELECT revision FROM memory_source_map WHERE message='quote'").get().revision,2);
     end=repo.watermark();
     await backupLibrary(repo,join(root,'latest'));
   }finally{repo.close();}
@@ -56,6 +64,9 @@ test('Old business backup gains memory tables on replay, then a single role can 
     for(const name of ['memory_catalog','memory_materials','memory_rebuilds','memory_transfers'])
       assert.equal(restored.prepare('SELECT count(*) AS n FROM '+name).get().n,2);
     assert.equal(restored.prepare('SELECT type FROM memory_edges WHERE role_id=?').get('a').type,'corrects');
+    assert.equal(restored.prepare("SELECT revision FROM messages WHERE id='quote'").get().revision,2);
+    assert.equal(restored.prepare("SELECT revision FROM memory_source_map WHERE message='quote'").get().revision,2);
+    assert.equal(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_metadata_revision'").get(),undefined);
     clearInteractions(restored,'a',new Set());
     for(const table of memoryTables){
       if(!restored.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))continue;

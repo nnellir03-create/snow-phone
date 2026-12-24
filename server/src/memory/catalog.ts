@@ -100,7 +100,7 @@ export function materialRows(all:Material[],includeInactive=false,withDocuments=
   return all.flatMap((m):Bucket[]=>{
     if(!includeInactive&&(!m.authorized||m.archived||m.hidden||['inference','fiction'].includes(m.domain)))return [];
     const base:Bucket={id:m.id,title:m.title,domain:[m.domain],content:m.content,importance:m.importance,
-      created:new Date(m.created).toISOString(),tags:[],archived:m.archived,hidden:!!m.hidden||!m.authorized,anchor:false,pinned:false,
+      created:new Date(m.created).toISOString(),tags:[],archived:m.archived,hidden:!!m.hidden,anchor:false,pinned:false,
       material:{origin:m.kind,id:m.id,version:m.version}};
     if(m.kind!=='document')return [base];
     if(!withDocuments||!m.authorized)return [];
@@ -140,13 +140,14 @@ export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude
   const meta=catalog(w,role);
   if(op.action==='label'){
     for(const id of op.ids){
-      if(!rows.some(r=>r.id===id&&w.clearance(role,r)==='native')&&!all.some(m=>m.id===id))return fail(404,'memory_missing');
+      if(!rows.some(r=>r.id===id&&w.clearance(role,r)==='native')&&!all.some(m=>m.id===id&&(m.kind!=='imported'||m.authorized)))return fail(404,'memory_missing');
     }
     w.repo.transaction(()=>{for(const id of op.ids)setLabel(w,role,id,op)});
     return;
   }
   if(op.action==='lockProfile'){
-    if(!profile(w,role,rows,meta).some(p=>p.id===op.bucket))return fail(403,'memory_source_invalid');
+    const release=!op.locked&&meta.get(op.bucket)?.locked&&rows.some(row=>row.id===op.bucket&&w.clearance(role,row)==='native');
+    if(!release&&!profile(w,role,rows,meta).some(p=>p.id===op.bucket))return fail(403,'memory_source_invalid');
     w.repo.transaction(()=>setLabel(w,role,op.bucket,{locked:op.locked}));
     return;
   }

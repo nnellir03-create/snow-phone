@@ -161,3 +161,35 @@ test('Document authorization cannot turn on reading or extended retrieval',async
     assert.ok(!r.tool?.has('recall_character_memory'));
   }
 });
+
+test('A profile lock survives reaction-only changes, can be removed, and never masks a changed source',async t=>{
+  const f=memoryFixture(t);
+  f.db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('fixture','{}','{}')");
+  const message=f.add('Quiet rooms'),row=f.remember('Quiet rooms',{domain:'preference',sources:[message]});
+  const lock=locked=>f.action({action:'lockProfile',bucket:row.id,locked});
+  await lock(true);
+  const edit=(revision,patch)=>f.repo.conversations.saveMessages('A',randomUUID(),{action:'edit',target:{id:message,revision},patch});
+  edit(1,{reaction:'🥰'});
+  const next=await f.action({action:'view'});
+  assert.equal(next.profile[0]?.locked,true);
+  assert.equal(next.facts.records[0].evidence,1);
+  assert.equal(next.items[0].readable,true);
+  edit(2,{aiReaction:'💛',reaction:''});
+  assert.equal((await lock(false)).profile[0]?.locked,false);
+  await lock(true);
+  f.repo.conversations.saveMessages('A',randomUUID(),{action:'remember',target:{id:message,revision:3},remembered:true});
+  assert.equal((await f.action({action:'view'})).profile[0]?.locked,true);
+  edit(4,{reaction:'🌿',text:'Different rooms'});
+  edit(5,{reaction:'😄'});
+  const stale=await f.action({action:'view'});
+  assert.deepEqual(stale.profile,[]);
+  assert.equal(stale.items[0].readable,false);
+  assert.equal((await lock(false)).items[0].locked,false);
+  await assert.rejects(lock(true));
+});
+test('An attempt replacement cannot become a metadata edit, even if the words match',async t=>{
+  const f=memoryFixture(t);
+  const msg=f.add('Unchanged text',{author:'char'}),old=f.remember('Unchanged text',{sources:[msg]});
+  f.db.prepare("UPDATE messages SET revision=2,attempt_id=?,payload=json_set(payload,'$.reaction','⭐') WHERE id=?").run(randomUUID(),msg);
+  assert.deepEqual(f.service.modelRows('A',[old]),[]);
+});

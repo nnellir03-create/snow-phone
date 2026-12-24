@@ -51,14 +51,17 @@ const concepts=(row:Bucket)=>[...new Set([...row.tags.map(t=>t.replace(/^#/,''))
 // Combine independent orders, never raw similarity and OB scores. Only IDs from
 // the authorized snapshot may receive a rank or supply a concept edge.
 export function fuse(rows:Bucket[],lexical:Bucket[],semantic:Hit[],text:string,weights:Weights,
-    linked:ReadonlyMap<string,number>=new Map()){
+    linked:ReadonlyMap<string,number>=new Map(),expand=true){
   const query=clean(text),all=new Map(rows.map(r=>[r.id,r]));
   const byTag=rows.map(r=>({id:r.id,keys:concepts(r)}));
   const tags=byTag.flatMap(r=>{
     const score=r.keys.filter(t=>query.includes(t)).length;
     return score?[{id:r.id,score}]:[];
   }).sort((a,b)=>b.score-a.score);
-  const seeds=new Set([...lexical.slice(0,3),...semantic.slice(0,2),...tags.slice(0,2)].map(x=>x.id));
+  // Disabled channels cannot contribute indirectly through a concept edge.
+  const seeds=new Set(weights.enabled&&expand&&weights.links?[
+    ...weights.lexical?lexical.slice(0,3):[],...weights.semantic?semantic.slice(0,2):[],
+    ...weights.tags?tags.slice(0,2):[]].map(x=>x.id):[]);
   const hints=new Set(byTag.filter(r=>seeds.has(r.id)).flatMap(r=>r.keys));
   const links=byTag.flatMap(r=>{
     const score=(linked.get(r.id)??0)+(seeds.has(r.id)?0:r.keys.filter(t=>hints.has(t)).length);
@@ -78,8 +81,10 @@ export function fuse(rows:Bucket[],lexical:Bucket[],semantic:Hit[],text:string,w
     }
   }
   add('lexical',lexical);
-  add('semantic',semantic);
-  add('tags',tags);
+  if(weights.enabled){
+    add('semantic',semantic);
+    add('tags',tags);
+  }
   add('links',links);
   for(const r of lexical)if(r.pinned&&all.has(r.id)&&!scores.has(r.id))scores.set(r.id,{id:r.id,score:0,parts:{}});
   const ranked=[...scores.values()].sort((a,b)=>Number(!!all.get(b.id)!.pinned)-Number(!!all.get(a.id)!.pinned)||b.score-a.score);

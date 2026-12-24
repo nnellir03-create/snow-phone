@@ -212,10 +212,16 @@ export class MemoryService{
     if(!p.read||!p.value.retrieve)return [];
     return materialMatches(materialRows(materials(w,role)),query);
   }
-  private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[],text:string,
+  private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[]|undefined,text:string,
       weights:z.infer<typeof weightsSchema>,linked?:ReadonlyMap<string,number>){
     const byId=new Map(pool.map(row=>[row.id,row]));
-    const result=fuse(tagged(pool,catalog(this.writer,role)),lexical,matches,text,weights,linked);
+    const labels=catalog(this.writer,role);
+    // Undefined means the optional path is unavailable. Both preview and chat
+    // can still use exact labels and explicit timeline links, without expansion.
+    const full=matches!==undefined;
+    const effective=full?weights:{...weights,lexical:weights.enabled?weights.lexical:1,semantic:0,
+      tags:labels.size&&topical(text)?weights.tags:0,links:linked?.size?weights.links:0};
+    const result=fuse(tagged(pool,labels),lexical,matches??[],text,effective,linked,full);
     return {...result,rows:result.rows.map(row=>byId.get(row.id)!)};
   }
   // Server-only. The scheduler binds the trigger, never a model-selected role or query.
@@ -306,30 +312,17 @@ export class MemoryService{
       rows=rows.filter(allowed);
       originals=originals.filter(allowed);
     }
-    let combined=false;
+    let matches:{id:string;score:number}[]|undefined;
     if(hybrid&&read&&deadline>Date.now()){
       try{
         vector=await encoding;
-        if(pool.length&&(!weights.semantic||vector)){
-          const matches=vector?await this.index.search(role,pool,vector,local,check):[];
-          const merged=this.ranked(role,pool,rows,matches,text,weights,facts?.linked).rows;
-          originals=merged;
-          rows=this.confirmed(role,merged,true);
-          combined=true;
-        }
-      }catch{/* Optional local path. Preserve the original OB order on failure. */}
+        if(pool.length&&(!weights.semantic||vector))matches=vector?await this.index.search(role,pool,vector,local,check):[];
+      }catch{/* Continue with the authorized non-vector channels. */}
       check();
     }
-    if(extra&&!combined&&pool.length){
-      const fallback={...weights,lexical:1,semantic:0,tags:weights.enabled?weights.tags:0};
-      originals=this.ranked(role,pool,rows,[],text,fallback,facts?.linked).rows;
+    if(pool.length&&(hybrid||extra||facts)){
+      originals=this.ranked(role,pool,rows,matches,text,weights,facts?.linked).rows;
       rows=this.confirmed(role,originals,true);
-      combined=true;
-    }
-    if(facts&&!combined&&facts.linked.size&&weights.links>0){
-      const linked=pool.filter(r=>facts.linked.has(r.id)).sort((a,b)=>facts.linked.get(b.id)!-facts.linked.get(a.id)!);
-      originals=[...new Map([...linked,...originals].map(row=>[row.id,row])).values()];
-      rows=this.confirmed(role,originals,true).filter(r=>!r.domain.some(d=>d==='fiction'||d==='inference'));
     }
     const candidates=rows.map(row=>{
       const details=facts?.meta.get(row.id);
@@ -468,12 +461,14 @@ export class MemoryService{
       JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
     const approval=w.importApproval(role);
     const all=materials(w,role),meta=catalog(w,role);
-    const allowed=this.modelRows(role,[...rows,...materialRows(all,true,false)]);
+    const pendingImports=new Set(all.filter(m=>m.kind==='imported'&&!m.authorized).map(m=>m.id));
+    const ownerRows=[...rows,...materialRows(all,true,false)];
+    const allowed=this.modelRows(role,ownerRows);
     const visible=new Set(allowed.map(r=>r.id));
     const {read,auto,value}=w.permissions(role);
-    const items=this.formatted(role,[...rows,...materialRows(all,true,false)],visible).map(row=>{
+    const items=this.formatted(role,ownerRows,visible).map(row=>{
       const ids=sources.filter(s=>s.bucket===row.id).map(s=>s.id);
-      return {...row,...meta.get(row.id),localOnly:!approval?.allows(row.id)&&row.origin==='legacy',
+      return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:!approval?.allows(row.id)&&row.origin==='legacy',
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
     const recalls=w.db.prepare('SELECT * FROM memory_recall_logs WHERE role_id=? ORDER BY created DESC LIMIT 100').all(role);
@@ -571,8 +566,10 @@ export class MemoryService{
       const hits=await w.manager.run(role,randomUUID(),ob=>ob.search(op.query,'automatic',permitted,
         w.importApproval(role)?.account,rows=>{all=rows}));
       permitted();
-      const attachments=materialRows(materials(w,role));
-      const pool=this.modelRows(role,[...all,...attachments]),lexical=this.modelRows(role,[...hits,...materialMatches(attachments,op.query)]);
+      const attachments=topical(op.query)?materialRows(materials(w,role)):[];
+      const facts=w.permissions(role).value.structure!==false&&factQuery(op.query)&&hasFacts(w,role)?rankFacts(w,role,all,op.query):undefined;
+      const pool=this.modelRows(role,[...all,...attachments]).filter(r=>!facts?.ambiguous.has(r.id));
+      const lexical=this.modelRows(role,[...hits,...materialMatches(attachments,op.query)]);
       const hybrid=op.weights.enabled&&this.index.encoder&&topical(op.query);
       let unavailable=false,semantic:{id:string;score:number}[]=[];
       if(hybrid&&op.weights.semantic)try{
@@ -580,13 +577,11 @@ export class MemoryService{
         if(query)semantic=await this.index.search(role,pool,query,signal,permitted);
       }catch{unavailable=true}
       permitted();
-      const facts=w.permissions(role).value.structure!==false&&factQuery(op.query)&&hasFacts(w,role)?rankFacts(w,role,all,op.query):undefined;
-      const weights=hybrid&&!unavailable?op.weights:{...standardWeights,semantic:0,tags:op.weights.enabled&&catalog(w,role).size?op.weights.tags:0,links:facts?op.weights.links:0};
-      const current=this.modelRows(role,pool).filter(r=>!facts?.ambiguous.has(r.id));
+      const current=this.modelRows(role,pool);
       const allowed=new Map(current.map(r=>[r.id,r]));
       const baseline=lexical.filter(r=>allowed.has(r.id));
       const prior=new Map(baseline.map((r,i)=>[r.id,i+1]));
-      const result=this.ranked(role,current,baseline,semantic,op.query,weights,facts?.linked);
+      const result=this.ranked(role,current,baseline,hybrid&&!unavailable?semantic:undefined,op.query,op.weights,facts?.linked);
       const {count,budget}=w.permissions(role).value;
       const context={messages:[{role:'user' as const,content:op.query}],
         tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(op.query)}};
@@ -639,7 +634,7 @@ export class MemoryService{
       if(op.action==='archiveBatch'){
         const rows=this.confirmed(role,await ob.list(check));
         check();
-        const notes=materials(w,role).filter(m=>m.kind!=='document'&&op.ids.includes(m.id));
+        const notes=materials(w,role).filter(m=>m.kind!=='document'&&m.authorized&&op.ids.includes(m.id));
         const native=rows.filter(row=>op.ids.includes(row.id)&&w.clearance(role,row)==='native');
         if(notes.length+native.length!==op.ids.length)return fail(404,'memory_missing');
         this.invalidate(role);

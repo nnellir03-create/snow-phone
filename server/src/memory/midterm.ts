@@ -23,9 +23,12 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const source=db.prepare('SELECT ordinal,created_at FROM messages WHERE role_id=? AND id=?').get(role,message);
   if(!source||typeof source.created_at!=='number')return;
   const end=Math.min(now,source.created_at);
-  // Keep tombstone identities so an assistant echo cannot bypass a user's withdrawal.
+  // Retain excluded turn IDs without their text. A same-turn paraphrase cannot
+  // turn an archived or promoted message into a native midterm memory.
+  const promoted=writer.promotedSourceSql();
   const sql=`SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
-    CASE WHEN deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
+    CASE WHEN source_ordinal IS NULL AND NOT ${promoted}
+      AND deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
       AND COALESCE(json_extract(payload,'$.kind'),'') IN ('','text','voiceMessage')
       AND json_type(payload,'$.text')='text' THEN json_extract(payload,'$.text') ELSE '' END AS text,
@@ -34,7 +37,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
         (j.state IN ('review','rejected','failed','dispatched') OR EXISTS (
           SELECT 1 FROM memory_write_records r WHERE r.role_id=s.role_id AND r.job=s.job
             AND s.message IN (SELECT value FROM json_each(r.sources))))) AS blocked
-    FROM messages WHERE role_id=? AND ordinal<? AND source_ordinal IS NULL
+    FROM messages WHERE role_id=? AND ordinal<?
       AND author IN ('user','assistant','char')`;
   const params=[role,source.ordinal];
   // Eligibility uses the full source turn. Only the excerpt has a seven-day cutoff.
@@ -103,7 +106,8 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
       return fail(403,'memory_stale');
     const next=stamp.get();
     if(!isDeepStrictEqual(next,seen)){
-      if(!isDeepStrictEqual(check.all(...params,hit.turn||null,hit.id),evidence))return fail(403,'memory_stale');
+      if(writer.promotedSourceSql()!==promoted||!isDeepStrictEqual(check.all(...params,hit.turn||null,hit.id),evidence))
+        return fail(403,'memory_stale');
       seen=next;
     }
   };

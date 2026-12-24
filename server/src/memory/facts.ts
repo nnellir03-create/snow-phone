@@ -31,7 +31,20 @@ export type Proposed={sources:string[];content:string;details?:Details;link?:z.i
 type Evidence={id:string;author:string;text:string};
 const normal=(s:string)=>s.normalize('NFKC').toLowerCase().trim();
 const names=(v:Details)=>[...new Set([v.entity,...v.aliases??[]].filter((s):s is string=>!!s).map(normal))];
-const historical=(s:string)=>/(?:原来|原先|原定|最早|之前|以前|当初|改过|变化|一开始|回顾|过去|\b(?:before|original(?:ly)?|previous(?:ly)?|history|used to)\b)/iu.test(s);
+// A deadline ("before the interview") is not a request for an old version.
+function historical(text:string){
+  const line=normal(text);
+  if(/不要|不用|不想|别再|别说|别提|无需|\b(?:no need|never|do not|don['’]t)\b/u.test(line))return false;
+  return line.split(/[,。.;！!\n]/u).some(s=>{
+    if(/回顾|回忆一下|追溯|历史版本|修改记录|原定的(?:时间|日期|地点|地址|安排|计划)$/u.test(s))return true;
+    const ask=/还记得|记不记得|告诉我|想知道|帮我查|查一下|原本是|什么|哪|几|如何|怎么|谁|多久|吗|呢|[?]/u.test(s);
+    if(ask&&/(?:原来|原先|原本|原定|当初|一开始|曾经|旧版|改过|最早(?=定|约|是|说|的)|(?:之前|以前|过去)(?:我|你|我们|你们|曾经|最早|本来)?(?:是|有过|说|提过|讲|定|约|安排|住|叫|做|用|的)|还记得.{0,20}(?:之前|以前)$)/u.test(s))return true;
+    const request=/^\s*(?:was|were|did)\b|\b(?:what|where|when|who|which|how|remember|recall|show me|tell me|look up|compare)\b/u.test(s);
+    const before=/\bbefore(?:\s+(?:(?:it|we|i|you)\s+)?(?:was |were )?(?:changed|moved|rescheduled|updated))?\s*\??\s*$/u;
+    return request&&(/\b(?:original(?:ly)?|previous(?:ly)?|history|used to|earlier version|formerly)\b/u.test(s)||
+      before.test(s)&&/\b(?:was|were|did|remember|recall)\b/u.test(s));
+  });
+}
 const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu.test(s);
 const suppresses=(type:string)=>type==='corrects'||type==='duplicate';
 export const factQuery=(text:string)=>!memoryPrivacyBoundary(text)&&(hasTopic(text)||/\d{4}-\d\d-\d\d/.test(text));
@@ -51,11 +64,15 @@ export function retired(w:MemoryWriter,role:string){
 export function evidenceGuard(w:MemoryWriter,role:string,includePast=false){
   const excluded=includePast?new Set<string>():retired(w,role);
   const receipt=w.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
-  const stale=w.db.prepare(`SELECT 1 FROM memory_write_records r
-    JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
-    JOIN messages m ON m.role_id=s.role_id AND m.id=s.message
-    WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))
-    AND (json_extract(m.payload,'$.revoked')=1 OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL) LIMIT 1`);
+  // A regenerated bubble can retain its ID. Start with the exact sources of
+  // this record, so a missing mapping or changed revision also fails closed.
+  const stale=w.db.prepare(`SELECT 1 FROM memory_write_records r JOIN json_each(r.sources) origin
+    LEFT JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job AND s.message=origin.value
+    LEFT JOIN messages m ON m.role_id=s.role_id AND m.id=s.message AND m.revision=s.revision
+    WHERE r.role_id=? AND r.bucket=? AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
+      OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM memory_jobs j JOIN memory_intents i ON i.role_id=j.role_id AND i.nonce=j.id
+        WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode='sense' AND i.fingerprint=origin.value) LIMIT 1`);
   return (id:string)=>!excluded.has(id)&&!!receipt.get(role,id)&&!stale.get(role,id);
 }
 
@@ -161,6 +178,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
   const linked=new Map<string,number>(),ambiguous=new Set<string>();
   const match=normal(text),people=new Map<string,Bucket[]>(),queryDates=match.match(/\d{4}-\d\d-\d\d/g)??[];
   const direct=new Set<string>(),terms=matches(text).slice(-128);
+  const wantsPast=historical(text);
   for(const row of rows){
     const info=meta.get(row.id)??{};
     for(const name of names(info))if(match.includes(name)){
@@ -193,7 +211,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
       if(direct.has(source.id)||linked.has(source.id)||relevance(terms,target,{})>0){
         linked.set(source.id,4);
         remember(target);
-        if(edge.type==='corrects'&&historical(text))
+        if(edge.type==='corrects'&&wantsPast)
           history.set(source.id,{id:target.id,content:target.content,domain:['superseded']});
       }
     }else if(!past.has(target.id)){
@@ -203,7 +221,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
       }
     }
   }
-  if(historical(text))for(const v of versionsFor(w,role,rows)){
+  if(wantsPast)for(const v of versionsFor(w,role,rows)){
     const current=rows.find(r=>r.id===v.bucket)!;
     if(ambiguous.has(current.id)||history.has(current.id)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
     if(!v.previous.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))){
@@ -254,14 +272,37 @@ export function bindProposal(w:MemoryWriter,role:string,item:Proposed,messages:E
   if(normal(target.content)===normal(item.content))throw Error('Invalid self link');
   item.link.target=target.id;
   item.targetDigest=w.digest(role,target);
-  if(item.link.type==='corrects'){
-    const meta=detailsFor(w,role,[...targets.values()]);
-    const name=meta.get(target.id)?.entity;
-    const ambiguous=name&&[...meta.entries()].some(([id,d])=>id!==target.id&&names(d).includes(normal(name)));
-    const explicit=sources.some(m=>m.author==='user'&&decisive(m.text)&&
+}
+// The model sees at most six references. A decision to retire an existing
+// record must consider every currently authorized identity in this role.
+export function reviewCorrections(w:MemoryWriter,role:string,raw:Bucket[],items:Proposed[],messages:Evidence[]){
+  const pool=factRows(w,role,raw),meta=detailsFor(w,role,pool);
+  const identities=new Map([...meta].map(([id,d])=>[id,names(d)]));
+  let changed=false;
+  for(const item of items){
+    const link=item.link;
+    if(link?.type!=='corrects')continue;
+    const target=pool.find(r=>r.id===link.target);
+    if(!target||item.targetDigest!==w.digest(role,target))throw Error('Correction target changed');
+    const explicit=messages.filter(m=>item.sources.includes(m.id)&&m.author==='user'&&decisive(m.text)&&
       !/[?？]|可能|也许|好像|听说|\b(?:maybe|might|perhaps)\b/iu.test(m.text));
-    if(!explicit||ambiguous)item.link.type='conflict';
+    const own=identities.get(link.target)??[];
+    const others=new Set([...identities].flatMap(([id,values])=>id===link.target?[]:values));
+    // Match full names before shorter aliases, across both the target and
+    // other people. An ambiguous or missing subject requires review.
+    const known=[...new Set([...own,...others])].sort((a,b)=>b.length-a.length);
+    const clear=explicit.length&&explicit.every(message=>{
+      let rest=normal(message.text),identified=!own.length;
+      for(const name of known)if(rest.includes(name)){
+        if(others.has(name))return false;
+        rest=rest.replaceAll(name,' ');
+        identified=true;
+      }
+      return identified;
+    });
+    if(!clear){link.type='conflict';changed=true}
   }
+  return changed;
 }
 export function persistProposal(w:MemoryWriter,role:string,bucket:Bucket,item:Proposed,origin:string,prior?:Bucket){
   if(item.details)putDetails(w,role,bucket,item.details,origin);
