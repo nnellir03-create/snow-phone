@@ -62,5 +62,10 @@
 .memory-ui .mem-entry-link{display:grid;flex:1;text-align:start;min-width:0;gap:4px;padding:12px 0;background:none;color:inherit;overflow-wrap:anywhere}
 .memory-ui .mem-document{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;padding-block:12px}
 .memory-ui .mem-document mark{background:#ffe6a7;color:#352b14}
-.memory-ui input[data-doc-file]{max-width:100%;height:auto}
+.memory-ui input[data-doc-file],.memory-ui input[data-memory-import]{max-width:100%;height:auto}
+.memory-ui details{overflow-wrap:anywhere}
+.memory-ui summary{cursor:pointer;line-height:1.5;padding:10px 0}
 .memory-ui [data-cat-alert]:empty{display:none}
+.mem-model-select{margin-top:16px;display:grid;gap:10px;min-width:0}
+.mem-model-select select{width:100%;min-width:0}
+.mem-model-select p{margin:0;color:var(--ink-secondary);font-size:.9em;line-height:1.55}

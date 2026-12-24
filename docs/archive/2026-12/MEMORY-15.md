@@ -60,3 +60,43 @@ npm run test:all
 - 第一轮独立记忆 56 项通过、1 项失败、2 项 Linux 条件跳过，退出 1，未进入全量。原有 memory-service 第 76 行对比发现新增的来源、可读状态与召回凭证不一致。复用同一格式化函数，省略未定义的资料字段，区分已转正历史来源。保留原断言，`node --test --test-name-pattern="E3 sources|Catalog manages" server/tests/memory-service.mjs server/tests/memory-live.mjs` 两项均通过，退出 0。
 - 重新构建、19 项专项、静态检查、222 项关联和 1 项容量均退出 0。独立记忆第二轮原字段用例通过，合计 56 项通过、1 项失败、2 项 Linux 条件跳过。发送批次用例在初始化等待记忆库入口时超过 10000 ms，尚未调用发送操作，退出 1。未改测试或应用，单独执行 `node --test --test-name-pattern="chat composer persists a batch" server/tests/memory-live.mjs` 通过，退出 0。
 - 原样重跑独立记忆，57 项通过、2 项 Linux 条件跳过。全量 3228 项通过（18、3196、9、5），零失败、零跳过，均退出 0。另核对 390 × 844 合成截图，资料命中从段落跳回原文，批量选中有勾选标记。
+
+## 15E 迁移、查询与分任务模型
+
+- 变更包括 [exchange.ts](../../../server/src/memory/exchange.ts)、[query.ts](../../../server/src/memory/query.ts)、catalog、jobs、ob、rebuild、role-tools、schema、service、stages、context、prompts、b2 的 app 和 repository、core 的 app 和 account-page、手机记忆与文字模型设置、样式和文档。测试涉及 memory-exchange、memory-query、memory-routing、memory-hybrid、memory-recovery 与 memory-live。
+- 以 Operit Android `5311d673a40ab013bec183b727b4ce69e79427b3` 为准，按[可序列化字段、工具参数和边界](../../MEMORY.md#单角色迁移与高级查询)编写兼容层。导入采用待审和撤销流程，禁止文件修改本地事实、权限或用户档案。未引入 Android 环境、第三方提示词或上游源码。未增加独立世界线。
+- 早期构建因只读筛选和旧工具响应的泛型推断不同报 TS2322，修正管理器的返回类型后重建通过。托管、重试、摘要与账单关联 99 项通过。文件预览新增换选用例复现旧按钮仍可点，退出 1。更换文件后立即丢弃预览，核对文件名称并再次预览，定位测试通过。
+- 端点已存在时，两次提交只有关系的文件曾产生重复待审连线。撤销端点后，其他批次仍留有关系描述。分别通过新断言复现，退出 1。预览纳入待复核关系，归档隐藏连线，撤销在同一事务移除关联记录，`node --test server/tests/memory-exchange.test.mjs` 9 项通过，含独立数据库副本回退。
+- 跨批复查发现试算页漏掉已命中的文档，服务端首次没有分路计数。两例初测退出 1。新样本改为先明确上传再撤权，并为首条完整提示和小条目保留 1024 个估算单位，另用超过 3000 字节的条目核对预算排除。页面使用服务端本次复核的标题和段落，避免旧目录漏显。上下文构建器按真实选择过程返回未入选原因。`node --test server/tests/memory-hybrid.test.mjs server/tests/chat-context.test.mjs` 45 项通过。
+- 英文界面模型激活状态原为中文，新增浏览器断言退出 1。修正后运行 `node --test --test-name-pattern="Phone model choices|Operit file preview|Advanced document tool|hybrid ranking previews" server/tests/memory-live.mjs`，4 项通过。核对 390 × 844 截图中的文字模型分配、换选文件预览、资料段落与排名。
+- 正式验收从两套 `npm ci`、Chromium 安装和构建开始。`node --test server/tests/memory-exchange.test.mjs server/tests/memory-query.test.mjs server/tests/memory-routing.test.mjs server/tests/memory-recovery.test.mjs server/tests/token-bill.test.mjs` 33 项通过。`npm run lint` 通过。关联命令在前述基础上加入 `account-legacy-history.test.mjs`、`account-data.test.mjs`、`business-recovery.test.mjs`、`managed.test.mjs` 和 `managed-retry.test.mjs`，304 项通过。容量与重启 1 项通过。独立记忆 60 项通过、2 项仅 Linux 执行。上述各项退出码均为 0。
+
+- 正式 `npm run test:all` 的当前进程限制为 8 个可用逻辑处理器，未修改命令、超时或覆盖范围。静态检查通过，基础 18、服务端 3217、存储浏览器 9、服务端浏览器 5，共 3249 项通过，无失败、取消或跳过。所有子套件及总命令退出 0。
+- 再次执行 `npm --prefix server/memory-runtime ci --ignore-scripts`，指定本地模型目录，单独执行 `npm run test:memory`，仍为 60 通过、2 个 Linux 条件跳过。使用现有的本机 Linux 镜像、禁网和只读挂载，执行 `node --test /verify/tests/memory-stdio.mjs`，11 项通过、零跳过，包含冻结后重启与进程退出前的写入隔离。安装与测试均退出 0。
+
+## 五批合并后的本地向量复测
+
+在同一台开发机上用固定的本地 E5 和真实 OB 重跑 [memory-hybrid-local.mjs](../../../server/tests/memory-hybrid-local.mjs) 三次。每次运行 `node --test server/tests/memory-hybrid-local.mjs`，含三条、3000 个估算单位的对照和 901 条近期消息的压力场景，两项均通过，退出 0。首轮后运行前述带模型的独立记忆与 Linux 检查，第二、三轮依次单独执行。保留首轮较高的延时。
+
+| 轮次 | 20 条冷建索引 | 原检索 P95 | 语义 P95 | 混合中位数 | 混合 P95 | 压力场景词面回退 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1275 ms | 604 ms | 273 ms | 183 ms | 1243 ms | 1808 ms |
+| 2 | 1313 ms | 165 ms | 182 ms | 158 ms | 187 ms | 1818 ms |
+| 3 | 1444 ms | 171 ms | 188 ms | 163 ms | 296 ms | 1814 ms |
+
+- 每轮均使用同一组 40 个改写问题和 20 个无关问题，按最终上下文是否包含预期原文计。原检索 2/40，语义 31/40，混合 32/40（中期 15/20、长期 17/20）。预留的 20 个改写例从原检索 0/20 提高到混合 15/20。各方式每轮无关问题误入均为 0/20，常规请求没有超过 1.8 秒。压力场景保留原检索时限，表中为含结束处理的总耗时。
+- 混合检索三轮未命中样本相同，按 `pairs` 从 0 开始编号。中期为 7、9、10、18、19，涉及眼镜遗失、番茄、露营、护照和比赛。长期为 21、22、39，涉及咖啡甜度、专业和宠物名字。未针对这些例句增加特例或降低阈值。结果仅描述合成样本，尚未验证目标主机吞吐、真机互通和真实角色对话的自然度。
+
+## 整体审查索引
+
+分支 `feature/memory-15` 以 `53d810d` 为最终比较基线。各行都是独立验收，不累加为测试总数。下表列出最后一次成功的结果，较早失败和定位记录见上文。未推送、发起 PR、改动部署或启用真实用户模型。
+
+| 批次 | 主要入口 | 重点回归 | Windows 独立记忆通过数 | 全量通过数 |
+| --- | --- | --- | ---: | ---: |
+| 15A · 6af73a5 | [向量、融合与预算](../../MEMORY.md#本地语义和混合检索) | [资格、取消、降级与试算](../../../server/tests/memory-hybrid.test.mjs) | 53 | 3158 |
+| 15B · 2f0d99c | [实体与纠正](../../MEMORY.md#人物事件和更正) | [证据、更正、同名与拆分](../../../server/tests/memory-facts.test.mjs) | 54 | 3182 |
+| 15C · f092f6b | [摘要与关心](../../MEMORY.md#阶段摘要与自然关心) | [触发、重试、失效与去重](../../../server/tests/memory-stages.test.mjs) | 55 | 3210 |
+| 15D · 9a3b4eb | [管理与历史重整](../../MEMORY.md#记忆管理与历史重整) | [资料与档案](../../../server/tests/memory-catalog.test.mjs) · [重整与撤销](../../../server/tests/memory-rebuild.test.mjs) | 57 | 3228 |
+| 15E · 分支末次提交 | [迁移、查询与模型](../../MEMORY.md#单角色迁移与高级查询) | [文件](../../../server/tests/memory-exchange.test.mjs) · [查询](../../../server/tests/memory-query.test.mjs) · [路由](../../../server/tests/memory-routing.test.mjs) | 60 | 3249 |
+
+跨批次请复核 [手机实测](../../../server/tests/memory-live.mjs)、[恢复与清空](../../../server/tests/memory-recovery.test.mjs)和[记忆用量](../../../server/tests/token-bill.test.mjs)。关闭可选能力不撤回已提交给服务的内容。回退旧版本需一起恢复匹配的业务库、模型配置和 OB 备份，避免旧程序绕过新版本的更正和读取限制。

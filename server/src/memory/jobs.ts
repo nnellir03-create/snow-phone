@@ -19,7 +19,7 @@ import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from '.
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
   budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional(),structure:z.boolean().optional(),
-  stage:stageOptions.optional(),selectionPreferences:z.string().max(800).optional()});
+  stage:stageOptions.optional(),selectionPreferences:z.string().max(800).optional(),advancedQueries:z.boolean().optional()});
 // Only new characters get this policy. Existing write and review decisions are preserved.
 const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:true,budget:1200,review:false,retry:false};
 export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;
@@ -50,6 +50,14 @@ export class MemoryExtractor {
   constructor(private repository:ConfigRepository,private transport?:Transport,private managed?:ManagedBudget|false){}
   mayAutoWrite(role:string){return !this.managed||!this.managed.owner||this.allowed(role)}
   allowed(role:string){return this.managed===undefined||!!(this.managed&&this.managed.grant(role,'memory'))}
+  ready(scene:'memory-organize'|'memory-summary'){
+    if(!this.repository.hasMemoryRoutes?.())return true;
+    try{
+      const snapshot=this.repository.snapshot(undefined,scene);
+      // Existing managed grants are bound to the exact active configuration.
+      return !this.managed||snapshot.id===this.repository.snapshot(snapshot.revision).id;
+    }catch{return false}
+  }
   async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[];preferences?:string}){
     return this.generate('memory-organize',serialize(messages,scope?.related,scope?.preferences),
       memoryPromptsV1.extract+memoryPromptsV1.organize+(scope?.preferences?memoryPromptsV1.preferences:''),candidates,scope);
@@ -61,7 +69,7 @@ export class MemoryExtractor {
     scope?:{role:string;job:string;check:()=>unknown;signal?:AbortSignal}){
     if(this.managed===false||this.managed&&!scope)throw Error('Background extraction paused');
     if(Buffer.byteLength(data)>inputLimit)throw Error('Memory input exceeds its byte budget');
-    const snapshot=this.repository.snapshot();
+    const snapshot=this.repository.snapshot(undefined,scene);
     const {protocol,model,key,base,parameters}=snapshot;
     const ticket=this.managed&&scope?this.managed.ticket(scope.role,'memory','memory-'+scope.job,snapshot,Math.min(parameters.tokens??2000,2000)):undefined;
     const meter=this.repository.bill?.task(scene,snapshot,{role:scope?.role,source:'memory'});
@@ -134,6 +142,9 @@ export class MemoryWriter{
   }
   mayExtract(role:string){
     return !(this.extractor instanceof MemoryExtractor)||this.extractor.allowed(role);
+  }
+  modelReady(scene:'memory-organize'|'memory-summary'){
+    return !(this.extractor instanceof MemoryExtractor)||this.extractor.ready(scene);
   }
   active(role:string){
     return !!this.db.prepare("SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND archived=0").get(role);
@@ -255,7 +266,7 @@ export class MemoryWriter{
     const {auto,value}=this.permissions(role);
     if(message&&!this.source(role,message))throw Error('Invalid source');
     if(!message&&!auto)throw Error('Automatic writing disabled');
-    if(!message&&!this.mayExtract(role))return fail(403,'memory_extraction_paused');
+    if(!message&&(!this.mayExtract(role)||!this.modelReady('memory-organize')))return fail(403,'memory_extraction_paused');
     const record=(sources:Source[],state:string)=>{
       const job=randomUUID();
       this.db.prepare('INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES(?,?,?,?,?)')
@@ -482,7 +493,7 @@ export class MemoryWriter{
   async execute(role:string,job:string,approved=false,authorize?:()=>void){
     const checkExtraction=()=>{
       const row=this.db.prepare('SELECT mode,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
-      if(row?.mode==='auto'&&((!row.candidates&&!this.mayExtract(role))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
+      if(row?.mode==='auto'&&((!row.candidates&&(!this.mayExtract(role)||!this.modelReady('memory-organize')))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
       if(row?.mode==='history'){
         const p=this.permissions(role);
         if(!authorize||!p.read||!p.value.retrieve||!this.mayExtract(role))fail(403,'memory_extraction_paused');
@@ -676,9 +687,9 @@ export class MemoryScheduler{
       const role=String(row.role_id);
       if(this.running.has(role)||allowed&&!allowed(role))continue;
       if(!w.mayAutoWrite(role))continue;
-      const extract=w.mayExtract(role);
+      const extract=w.mayExtract(role)&&w.modelReady('memory-organize');
       const {auto,value}=w.permissions(role);
-      if(auto&&extract&&value.stage?.enabled){
+      if(auto&&value.stage?.enabled&&w.mayExtract(role)){
         const stage=w.stages.generate(role,false,allowed?()=>{if(!allowed(role))throw Error('Summary paused')}:undefined);
         if(stage){
           this.running.add(role);

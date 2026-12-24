@@ -41,6 +41,7 @@ test('Old business backup gains memory tables on replay, then a single role can 
         db.prepare('INSERT INTO memory_catalog VALUES(?,?,?,?,?)').run(role,'a1','Sample','["test"]',1);
         db.prepare('INSERT INTO memory_materials VALUES(?,?,?,?)').run(role,'m1','written','{"title":"Test"}');
         db.prepare('INSERT INTO memory_rebuilds VALUES(?,?,?,?)').run(role,'task',128,'{"steps":[]}');
+        db.prepare('INSERT INTO memory_transfers VALUES(?,?,?,?)').run(role,'transfer',129,'{"state":"review","entries":[],"links":[]}');
       }
     });
     end=repo.watermark();
@@ -52,7 +53,7 @@ test('Old business backup gains memory tables on replay, then a single role can 
   const restored=new DatabaseSync(join(target,file));
   try{
     assert.equal(restored.prepare('SELECT count(*) AS n FROM memory_edges').get().n,2);
-    for(const name of ['memory_catalog','memory_materials','memory_rebuilds'])
+    for(const name of ['memory_catalog','memory_materials','memory_rebuilds','memory_transfers'])
       assert.equal(restored.prepare('SELECT count(*) AS n FROM '+name).get().n,2);
     assert.equal(restored.prepare('SELECT type FROM memory_edges WHERE role_id=?').get('a').type,'corrects');
     clearInteractions(restored,'a',new Set());

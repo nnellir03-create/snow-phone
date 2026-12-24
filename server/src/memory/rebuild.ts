@@ -81,6 +81,7 @@ export function rebuildView(w:MemoryWriter,role:string){
 export async function rebuild(w:MemoryWriter,role:string,op:Preview|Start|Resume,check:()=>void){
   check();
   if(op.action==='previewHistory')return draft(w,role,op.range).summary;
+  if(!w.modelReady('memory-organize'))return fail(403,'memory_extraction_paused');
   if(op.action==='startHistory'){
     const {plan,summary}=draft(w,role,op.range);
     if(!summary.eligible||op.preview!==summary.preview||op.confirm!==true)return fail(409,'memory_stale');

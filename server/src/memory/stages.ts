@@ -200,7 +200,7 @@ export class Stages{
   generate(role:string,manual=false,authorize?:()=>unknown):Promise<void>|undefined{
     const running=this.running.get(role);
     if(running)return running.done;
-    if(!this.available(role)){
+    if(!this.available(role)||!this.w.modelReady('memory-summary')){
       if(manual)return fail(403,'memory_extraction_paused');
       return;
     }

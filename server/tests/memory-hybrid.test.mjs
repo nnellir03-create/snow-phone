@@ -177,3 +177,32 @@ test('Preview lists actual cost decisions without changing settings, and midterm
   assert.equal(live.injected.length,1);
   assert.equal(live.tool.canCorrect(),true);
 });
+
+test('Ranking diagnostics show channel counts, rank changes, document locations and exact exclusion reasons',async t=>{
+  const {action,configure,remember}=memoryFixture(t);
+  const current=remember('coffee'),large=remember('coffee '+'large '.repeat(500)),first=remember('coffee at the lake');
+  remember('coffee at the lake');
+  await action({action:'attachDocument',request:crypto.randomUUID(),authorized:true,title:'Travel',
+    content:'Earlier\nCoffee shop on the coast.',folder:'',tags:[]});
+  const uploaded=await action({action:'attachDocument',request:crypto.randomUUID(),authorized:true,title:'Ignore',
+    content:'coffee private',folder:'',tags:[]});
+  const revoked=uploaded.documents.find(d=>d.title==='Ignore');
+  await action({action:'documentAccess',id:revoked.id,version:revoked.version,authorized:false});
+  configure({count:1,budget:1024});
+  const preview=()=>action({action:'rankPreview',query:'coffee',weights:standardWeights});
+  const result=await preview();
+  assert.deepEqual(result.channels,{lexical:5,semantic:0,tags:0,links:0});
+  assert.equal(result.hits.find(h=>h.id===current.id).reason,'present');
+  assert.equal(result.hits.find(h=>h.id===large.id).reason,'budget');
+  assert.equal(result.hits.find(h=>h.id===first.id).reason,'selected');
+  assert.equal(result.hits.filter(h=>h.reason==='duplicate').length,1);
+  const document=result.hits.find(h=>h.document);
+  assert.equal(document.title,'Travel');
+  assert.equal(document.document.paragraph,2);
+  assert.equal(document.reason,'count');
+  assert.equal(document.prior,5);
+  assert.equal(document.rank,5);
+  assert.doesNotMatch(JSON.stringify(result),/Coffee shop|coffee private|Ignore/);
+  configure({count:5,budget:8000});
+  assert.equal((await preview()).hits.find(h=>h.document).selected,true);
+});

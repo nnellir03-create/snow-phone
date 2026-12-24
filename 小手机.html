@@ -1917,6 +1917,7 @@ const memoryPreview=(()=>{
   const live=Boolean(globalThis.SnowPhoneModelClient?.memoryEnabled);
   const preview=!live&&location.protocol==='file:'&&globalThis.snowPhoneTestPreview===true;
   const unavailable=()=>tr('长期记忆未配置','Long-term memory not configured');
+  const memoryRoute=operation=>['previewImport','importMemories','exportMemories','reviewTransfer','undoTransfer'].includes(operation.action)?'transfer':'action';
   const channel=live?crypto.randomUUID():null;
   let selection,activeRole,order=0;
   function selectMemoryRole(id){
@@ -1954,7 +1955,7 @@ const memoryPreview=(()=>{
     s.busy=true;
     try{
       const ref=await binding(id);
-      const request=operation=>modelClient().memoryRequest('action',{ref,operation});
+      const request=operation=>modelClient().memoryRequest(memoryRoute(operation),{ref,operation});
       let data,failure='';
       try{data=await request(operation);}
       catch(error){
@@ -2001,6 +2002,7 @@ const memoryPreview=(()=>{
     catalog:['管理记忆','Manage memories'],noteForm:['手写记忆','Written memory'],profileView:['角色眼中的我','How they know me'],
     documents:['参考资料','Documents'],docForm:['编辑资料','Edit document'],docReader:['资料原文','Original document'],
     captureRules:['提取偏好','Extraction preferences'],rebuild:['历史重整','Rebuild history'],labelForm:['批量整理','Batch edit'],
+    transfer:['导入与导出','Import and export'],
     timeline:['人物与时间线','People and timeline'],facts:['依据与版本','Evidence and versions'],edgeEditor:['编辑关系','Edit connection'],
     service:['服务信息','Service information'],advanced:['高级设置','Advanced settings'],
     recalled:['本轮召回','This turn'],saved:['消息收藏','Saved messages'],
@@ -2041,7 +2043,7 @@ const memoryPreview=(()=>{
       s.screen.scroll=view.scrollTop;
       historyStack.push({page,roleId,back,appName,editing,memoryScreen:s.screen});
     }
-    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents'].includes(key)))s.ready=false;
+    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents','transfer'].includes(key)))s.ready=false;
     s.screen=screen(key,extra);
     if(page==='memory')openPage('memory');
     else go('memory');
@@ -2111,9 +2113,12 @@ const memoryPreview=(()=>{
       if(!live){p.failure=tr('示例未连接 OB，无法使用此功能。','This preview is not connected to OB.');return;}
       const ref=await binding(id);
       if(!current())return;
-      const data=await modelClient().memoryRequest('action',{ref,operation});
+      const data=await modelClient().memoryRequest(memoryRoute(operation),{ref,operation});
       if(!current())return;
-      if(write){
+      if(operation.action==='exportMemories'){
+        downloadBlob(new Blob([JSON.stringify(data)],{type:'application/json'}),'SnowPhone-memory-'+Date.now()+'.json');
+        p.notice=tr('已生成文件','File prepared');
+      }else if(write){
         if(!data.ok)throw Error('memory_change_unconfirmed');
         navigateBack();
         if(s.screen.key==='letters'){
@@ -2128,12 +2133,18 @@ const memoryPreview=(()=>{
         if(operation.action==='rankPreview')s.index=data.index;
       }
     }catch(error){
-      if(error.message==='memory_search_disabled')p.failure=tr('请先在记忆设置的高级设置里开启「扩展记忆检索」。','Enable Extended memory search in Advanced settings.');
+      if(error.message==='memory_search_disabled')p.failure=tr('请先开启读取和扩展记忆检索。','Enable reading and extended memory search first.');
+      else if(operation.action==='previewImport')p.failure=tr('请检查 Operit 1.0 JSON 的字段和文件大小。','Check the file size and fields in the Operit 1.0 JSON.');
+      else if(operation.action==='exportMemories')p.failure=tr('无法导出，请检查当前角色的读取权限和数据量。','Check read access and the size of the library.');
       else if(error.message==='memory_letter_lock')p.failure=tr('OB 未接受这次操作，请核对署名、锁的归属和解锁时间。','Check the signature, lock ownership and unlock time.');
       else p.failure=write?tr('保存结果未确认，请先返回信箱核对，避免重复写入。','Save unconfirmed. Check the mailbox before trying again.'):tr('无法读取 OB 数据，请稍后重试。','Could not load data from OB. Try again later.');
     }finally{
       p.loading=false;
-      if(current())refresh(s);
+      if(current()){
+        refresh(s);
+        if(operation.action==='rankPreview'||operation.action==='previewImport')
+          view.querySelector('[data-ranking-counts],[data-transfer-preview]')?.scrollIntoView({block:'center'});
+      }
     }
   }
   function nativeStatus(p){
@@ -2574,7 +2585,7 @@ const memoryPreview=(()=>{
       '" aria-label="'+tr('选择 ','Select ')+esc(i.title)+'" '+(p.selected?.has(i.id)?'checked':'')+'>'+
       btn('detail:'+esc(i.id),'<b data-keep-language>'+esc(i.title)+'</b>'+entryInfo(i),'mem-entry-link')+'</div>').join('');
     return group(link('noteForm')+link('profileView',title('profileView')+' · '+s.profile.length)+
-      link('documents',title('documents')+' · '+s.documents.length)+link('rebuild')+link('captureRules'))+
+      link('documents',title('documents')+' · '+s.documents.length)+link('rebuild')+link('captureRules')+(s.transfers?link('transfer'):''))+
       group('<div class="mem-buttons">'+btn('catSwitch',archive?tr('返回在用记忆','Show active'):tr('查看归档','Show archive'))+
         '<small data-count>'+tr('已选 ','Selected ')+(p.selected?.size||0)+'</small></div>'+folder+
         (items||status(tr('这里还没有记忆。','No entries here yet.')))+(list.length>p.limit?btn('more',tr('加载更多','Load more')):''))+
@@ -2636,6 +2647,70 @@ const memoryPreview=(()=>{
     return group('<b data-keep-language>'+esc(d.title)+'</b>'+row('v'+d.version,hit?tr('第 ','Paragraph ')+hit.paragraph+tr(' 段',''):d.parts+tr(' 段',' passages'))+
       (hit?btn('catLocate',tr('定位命中段落','Jump to passage')):'')+
       btn('catReplace',tr('更新版本','New version'))+'<div class="mem-document" data-keep-language>'+text+'</div>');
+  }
+  function transferPage(s){
+    const p=s.screen,data=p.data;
+    const names={review:tr('待复核','Review'),active:tr('已授权','Approved'),undone:tr('已撤销','Undone'),
+      duplicate:tr('重复','Duplicate'),conflict:tr('冲突','Conflict')};
+    const preview=data&&p.file?'<div data-transfer-preview>'+group(row(tr('文件','File'),'<span data-keep-language>'+esc(p.fileName)+'</span>')+
+      row(tr('待导入','To import'),data.accepted)+row(names.duplicate,data.duplicate)+
+      row(names.conflict,data.conflict)+row(tr('有效关系','Valid links'),data.links)+
+      row(tr('端点缺失或不可用','Missing or blocked ends'),data.missing)+row(tr('重复或冲突关系','Duplicate or conflicting links'),data.duplicateLinks+data.linkConflict)+
+      '<details><summary>'+tr('查看条目和来源','Inspect items and sources')+'</summary>'+
+      p.file.memories.map((m,i)=>row('<span data-keep-language>'+esc(m.title)+' · '+esc(m.source)+'</span>',names[data.choices[i]])).join('')+'</details>'+
+      (data.accepted||data.links?btn('fileImport',tr('导入到待复核区','Import for review'),'primary'):'') )+'</div>':'';
+    const lookup=new Map(s.items.map(i=>[i.id,i]));
+    const batches=s.transfers.map(b=>{
+      const records=b.ids.map(id=>lookup.get(id)).filter(Boolean);
+      const edges=b.relations.flatMap(e=>{
+        const from=lookup.get(e.source),to=lookup.get(e.target);
+        if(!from||!to)return [];
+        return ['<p data-keep-language>'+esc(from.title)+' → '+esc(to.title)+' · '+esc(e.type)+' · '+e.weight+
+          '<small>'+esc(e.description)+'</small></p>'];
+      });
+      return group(row(esc(new Date(b.created).toLocaleString()),names[b.state])+
+        (b.state==='undone'?'':'<details><summary>'+tr('外部资料 ','External entries ')+records.length+tr(' · 关系 ',' · Links ')+edges.length+'</summary>'+
+          records.map(i=>'<p data-keep-language><b>'+esc(i.title)+'</b><br>'+esc(i.text)+'</p>').join('')+edges.join('')+'</details>'+
+          '<div class="mem-buttons">'+(b.state==='review'?btn('fileApprove:'+b.id,tr('复核并授权','Approve access')):'')+
+          btn('fileUndo:'+b.id,tr('撤销导入','Undo import'),'soft mem-danger')+'</div>'));
+    }).join('');
+    return group(row(tr('当前角色','Character'),'<span data-keep-language>'+esc(name(role()))+'</span>')+
+      '<p class="mem-hint">'+tr('导出可读的非文档记忆和有效关系。JSON 包含明文，请妥善保管。','Exports readable entries and links without documents. Keep the plain-text JSON private.')+'</p>'+
+      btn('fileExport',tr('导出 Operit JSON','Export Operit JSON')))+
+      group('<label class="line">Operit 1.0 · JSON · 4 MiB<input type="file" data-memory-import accept=".json,application/json"'+(p.loading||s.busy?' disabled':'')+'></label>'+
+        '<p class="mem-hint">'+tr('复核前，角色不能读取导入的记忆。外部内容不能修改原有事实。','Imported entries stay private until reviewed. They cannot change existing facts.')+'</p>'+
+        btn('filePreview',tr('预览文件','Preview file'),'soft',p.loading?'disabled':''))+
+      nativeStatus(p)+(p.notice?status(p.notice):'')+preview+batches;
+  }
+  async function transferAction(s,action,batch){
+    const p=s.screen;
+    if(p.loading||s.busy)return;
+    p.notice='';
+    if(action==='fileExport')return loadNative(s,p,{action:'exportMemories'});
+    if(action==='filePreview'){
+      const file=view.querySelector('[data-memory-import]').files[0];
+      if(!file||file.size>4*1024*1024){p.failure=tr('请选择不超过 4 MiB 的 JSON。','Choose a JSON file up to 4 MiB.');p.data=null;return refresh(s);}
+      const current=()=>page==='memory'&&sessions.get(roleId)===s&&s.screen===p;
+      try{
+        const bytes=await file.arrayBuffer();
+        if(!current()||view.querySelector('[data-memory-import]').files[0]!==file)return;
+        p.file=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+        p.fileName=file.name;
+        return loadNative(s,p,{action:'previewImport',file:p.file});
+      }catch{
+        if(current()){p.data=null;p.failure=tr('无法读取 UTF-8 JSON。','Could not read UTF-8 JSON.');refresh(s);}
+        return;
+      }
+    }
+    if(action==='fileImport'&&p.data&&p.file){
+      const {file,data}=p;
+      p.data=null;p.file=null;p.fileName='';
+      return sync(s,{action:'importMemories',file,preview:data.preview,confirm:true});
+    }
+    if(action==='fileApprove'&&await phoneDialogs.confirm(tr('已核对条目和关系，允许此角色读取这些外部资料？','Have you reviewed the entries and links and want to allow this character to read them?')))
+      return sync(s,{action:'reviewTransfer',batch,confirm:true});
+    if(action==='fileUndo'&&await phoneDialogs.confirm(tr('撤销本批导入并移除本批条目和关系？','Remove the entries and links from this import?')))
+      return sync(s,{action:'undoTransfer',batch,confirm:true});
   }
   function historyPage(s){
     const p=s.screen,preview=p.data;
@@ -2880,11 +2955,16 @@ const memoryPreview=(()=>{
     const empty=!s.effective.read||!s.settings.retrieve;
     const disabled=p.loading||empty?'disabled':'';
     const input=Object.entries(labels).map(([key,text])=>'<label class="mem-row"><span>'+text+'</span><input type="range" min="0" max="3" step="0.05" value="'+d[key]+'" data-ob="'+key+'"><output>'+d[key].toFixed(2)+'</output></label>').join('');
-    const hits=(p.data?.hits??[]).flatMap(h=>{
-      const item=s.items.find(row=>row.id===h.id&&!row.archived&&!row.hidden);
-      if(!item)return [];
-      const reason=h.duplicate?tr('重复','Duplicate'):h.selected?tr('入选','Selected'):tr('超出预算或已有原文','Over budget or already present');
-      return [group(row('<span data-keep-language>'+esc(item.title)+'</span>',reason)+'<small>'+Object.entries(h.parts).map(([key,x])=>labels[key]+' '+x.toFixed(3)).join(' · ')+'</small>')];
+    const reasons={duplicate:tr('重复','Duplicate'),selected:tr('入选','Selected'),present:tr('已有原文','Already present'),
+      budget:tr('超出预算','Over budget'),count:tr('条数已满','Entry limit')};
+    const counts=p.data?.channels?group('<div data-ranking-counts>'+Object.entries(labels)
+      .map(([k,text])=>row(text,p.data.channels[k])).join('')+'</div>'):'';
+    const hits=(p.data?.hits??[]).map(h=>{
+      const doc=h.document;
+      const location=doc?'<small data-passage="'+doc.paragraph+'">'+tr('第 ','Paragraph ')+doc.paragraph+tr(' 段','')+' · v'+doc.version+'</small>':'';
+      return group(row('<span data-keep-language>'+esc(h.title)+'</span>',reasons[h.reason])+location+
+        row(tr('原排名 → 合并排名','Original → Combined'),'<span data-ranking-order>'+(h.prior??'—')+' → '+h.rank+'</span>')+
+        '<small>'+Object.entries(h.parts).map(([key,x])=>labels[key]+' '+x.toFixed(3)).join(' · ')+'</small>');
     });
     return group(toggle('enabled',tr('混合检索','Hybrid recall'),d.enabled)+input+
       '<p class="mem-hint">'+tr('按各路排名合并。保存后对当前角色生效。','Combine rankings. Save to apply to this character.')+'</p>'+
@@ -2901,7 +2981,7 @@ const memoryPreview=(()=>{
           '<p class="mem-hint">'+tr('按当前草稿试算，不发送聊天消息。实际入选还受本轮对话与中期原文影响。','Preview unsaved weights. Actual results also depend on the dialogue and seven-day excerpts.')+'</p>'+
           btn('rankPreview',tr('试算排名','Preview ranking'),'soft',disabled)))+
       nativeStatus(p)+(p.data?.unavailable?status(tr('模型暂时不可用，显示原检索。','Model unavailable. Showing original results.')):'')+
-      (p.data&&!hits.length?status(tr('没有匹配的记忆','No matches')):hits.join(''));
+      (p.data&&!hits.length?status(tr('没有匹配的记忆','No matches')):counts+hits.join(''));
   }
   function settingsPage(s){
     const p=s.screen,d=p.draft??={...s.settings};
@@ -2912,6 +2992,8 @@ const memoryPreview=(()=>{
     };
     const saveButton=btn('apply',tr('保存','Save'),'primary');
     if(p.key==='advanced')return group(toggle('retrieve',tr('扩展记忆检索','Extended memory search'),d.retrieve)+toggle('write',tr('整理后直接入库','Save organized memories directly'),d.write&&!d.review)+
+      (live&&s.transfers?toggle('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,
+        tr('按标题、目录、时间、关系和资料段落查询，共用每轮额度。','Filter by title, folder, time, links or document passages within the same turn budget.')):'')+
       '<label class="mem-row">'+tr('记忆 Token 预算','Memory token budget')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
       toggle('retry',tr('失败重试','Retry failures'),d.retry))+saveButton;
     return group(toggle('read',tr('自动读取','Auto read'),d.read,tr('回复前查找相关记忆','Find memories before replying'))+
@@ -3010,7 +3092,7 @@ const memoryPreview=(()=>{
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
       timeline:factPage,facts:factPage,edgeEditor:factPage,phase:phasePage,
       catalog:catalogPage,profileView:profilePage,noteForm:capturePage,labelForm:capturePage,captureRules:capturePage,
-      documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,
+      documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,transfer:transferPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
     if(!s.ready){
@@ -3074,7 +3156,7 @@ const memoryPreview=(()=>{
       Object.assign(item,p.draft);
     }else{
       const value={...s.settings};
-      const fields=p.key==='advanced'?['retrieve','write','budget','review','retry']:['read','organize','interval','idle','count'];
+      const fields=p.key==='advanced'?['retrieve','write','budget','review','retry','advancedQueries']:['read','organize','interval','idle','count'];
       for(const key of fields)value[key]=p.draft[key];
       if(p.key==='preferences'&&value.organize&&!s.settings.organize&&!p.explicitWrite){
         value.write=true;
@@ -3093,6 +3175,7 @@ const memoryPreview=(()=>{
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
     if(live&&action.startsWith('cat')&&action!=='catalog')return catalogAction(s,action,value);
+    if(live&&action.startsWith('file'))return transferAction(s,action,value);
     if(live&&p.key==='phase'&&['phaseSave','phaseRun','phaseYes','phaseNo','phaseRefresh'].includes(action))
       return phaseAction(s,action,value);
     if(live&&['structure','moreFacts','edgeEdit','edgeFrom','saveEdge','reverseEdge','removeEdge','splitFact','saveFacts'].includes(action))
@@ -3184,6 +3267,11 @@ const memoryPreview=(()=>{
       return;
     }
     if(input.dataset.fact==='filterFolder'){p.folder=input.value;p.limit=20;return refresh(s);}
+    if(input.hasAttribute('data-memory-import')){
+      p.file=null;p.data=null;p.fileName='';p.notice='';p.failure='';
+      view.querySelector('[data-transfer-preview]')?.remove();
+      return;
+    }
     if(input.hasAttribute('data-doc-file')){
       const file=input.files[0];
       if(!file)return;
@@ -8197,6 +8285,25 @@ async function loadCoreModels(){
   }
   finally{coreModelLoading=false;if(['textModel','general'].includes(page))render();}
 }
+function memoryModelChoices(data){
+  if(!globalThis.SnowPhoneModelClient?.memoryEnabled||!data.configs.length&&!data.memoryModels)return '';
+  const tr=voiceAddressText;
+  const options=data.configs.filter(m=>data.approved?.includes(m.base));
+  const field=(key,text)=>{
+    const selected=data.memoryModels?.[key];
+    const invalid=selected!==undefined&&!options.some(m=>m.id===selected);
+    return '<label class="line">'+text+'<select data-memory-model="'+key+'" required>'+
+      (invalid?'<option value="" selected disabled>'+tr('已停用，请重新选择','Unavailable. Choose again.')+'</option>':'')+
+      '<option value="default" '+(selected===undefined?'selected':'')+'>'+tr('跟随使用中的模型','Follow active model')+'</option>'+
+      options.map(m=>'<option data-keep-language value="'+esc(m.id)+'" '+(selected===m.id?'selected':'')+'>'+esc(m.label+' · '+m.model)+'</option>').join('')+
+      '</select></label>';
+  };
+  return '<section class="glass mem-model-select"><b>'+tr('记忆使用的文字模型','Memory models')+'</b>'+
+    '<p>'+tr('对所有角色生效。聊天仍用上方使用中的模型。选择其他服务会将相应的记忆输入发往该服务。','Applies to all characters. Chat keeps the active model. Memory inputs go to the service selected for each task.')+'</p>'+
+    field('organize',tr('事实提取','Fact extraction'))+field('summary',tr('阶段摘要','Phase summary'))+
+    '<p>'+tr('本地向量模型独立运行。托管任务仍须匹配原授权。用量可在账单中按功能查看。','Local embeddings are separate. Managed tasks still require a matching grant. Filter the bill by feature to see usage.')+'</p>'+
+    '<button type="button" class="primary" data-core-model="memoryRoutes">'+tr('保存记忆模型','Save memory models')+'</button></section>';
+}
 function coreModelPage(){
   if(!coreModelState){
     if(!coreModelError){
@@ -8212,10 +8319,10 @@ function coreModelPage(){
     const cards=profiles.map(item=>'<div class="model-profile-row" data-model-row>'+
       '<button type="button" class="model-delete" data-model-delete data-core-model="delete" data-id="'+esc(item.id)+'" hidden>'+systemText('删除')+'</button>'+
       '<div class="glass model-profile-card"><button class="model-profile-edit" data-core-model="edit" data-id="'+esc(item.id)+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+esc(item.model)+'</small></span></button>'+
-      (item.id===coreModelState.activeId?'<span class="model-current">使用中</span>':
-        '<button class="soft" data-core-model="activate" data-id="'+esc(item.id)+'">激活</button>')+'</div></div>').join('');
+      (item.id===coreModelState.activeId?'<span class="model-current">'+voiceAddressText('使用中','Active')+'</span>':
+        '<button class="soft" data-core-model="activate" data-id="'+esc(item.id)+'">'+voiceAddressText('激活','Activate')+'</button>')+'</div></div>').join('');
     return headingAction('文字模型设定','<button type="button" class="heading-end model-add" data-core-model="new" aria-label="新增模型">＋</button>')+
-      '<section class="model-profiles">'+cards+'</section><p data-core-model-status role="status">'+esc(coreModelError)+'</p>';
+      '<section class="model-profiles">'+cards+'</section>'+memoryModelChoices(coreModelState)+'<p data-core-model-status role="status">'+esc(coreModelError)+'</p>';
   }
   const item=profiles.find(profile=>profile.id===coreModelEditor)||{};
   return heading(item.id?'编辑模型':'新增模型')+'<form id="coreModelForm" class="glass" autocomplete="off">'+
@@ -8270,6 +8377,17 @@ async function coreModelAction(button){
   const status=view.querySelector('[data-core-model-status]');
   button.disabled=true;
   try{
+    if(action==='memoryRoutes'){
+      const body={revision};
+      for(const input of view.querySelectorAll('[data-memory-model]')){
+        if(!input.reportValidity())return;
+        body[input.dataset.memoryModel]=input.value==='default'?null:input.value;
+      }
+      coreModelState=await coreModelRequest('/settings-memory',{method:'PATCH',body});
+      coreModelError=voiceAddressText('已保存记忆模型设置。','Memory models saved.');
+      if(page==='textModel')render();
+      return;
+    }
     if(action==='activate'||action==='delete'){
       if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此模型配置？','Delete this model configuration?')))return;
       coreModelState=await coreModelRequest('/settings/'+id+(action==='activate'?'/activate':''),

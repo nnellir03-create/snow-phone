@@ -10,6 +10,7 @@ import {memoryPromptsV1} from '../prompts.ts';
 import {roleProfileFields} from '../core/wake-context.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
 import {rebuild,rebuildActions,rebuildView,undoRebuild} from './rebuild.ts';
+import {transfer,transferActions,transferRequest,transfers} from './exchange.ts';
 import {openMemoryTools} from './role-tools.ts';
 import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
@@ -32,6 +33,7 @@ const operation=z.discriminatedUnion('action',[
   ...factActions,
   ...catalogActions,
   ...rebuildActions,
+  ...transferActions,
   z.strictObject({action:z.literal('summarize')}),
   z.strictObject({action:z.literal('stageReview'),stage:z.uuid(),approve:z.boolean()}),
   z.strictObject({action:z.enum(['view','run','backup','archiveRole'])}),
@@ -248,7 +250,7 @@ export class MemoryService{
   }
   async recall(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string,text:string,
     context:Parameters<ContextBuilder['addCharacterMemories']>[0],signal:AbortSignal,
-    track?:(rows:Bucket[],tokens:number,refs:ReadonlyMap<string,string>,midterm?:MidtermRead)=>void,
+    track?:(rows:Bucket[],tokens:number,refs:ReadonlyMap<string,string>,midterm?:MidtermRead,input?:MidtermInput)=>void,
     input?:MidtermInput){
     const w=this.writer;
     const role=this.current(owner,ref);
@@ -373,7 +375,7 @@ export class MemoryService{
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
     // A turn with native tools tracks both automatic and explicit reads. Its own
     // verified update can retire an old version without clearing unrelated checks.
-    if(track)track(evidence,tokens,new Map(selected.flatMap(row=>row.ref?[[row.id,row.ref] as const]:[])),midterm);
+    if(track)track(evidence,tokens,new Map(selected.flatMap(row=>row.ref?[[row.id,row.ref] as const]:[])),midterm,input);
     return ()=>{
       if(!current()||!valid()||!w.permissions(role).read||this.confirmed(role,evidence,true).length!==selected.length)
         return fail(403,'memory_stale');
@@ -484,7 +486,7 @@ export class MemoryService{
       materialRows(all.filter(m=>m.kind==='document')):[]]:[]);
     return {items,logs,settings:value,effective:{read,auto},index,weights:value.hybrid??standardWeights,facts:factView(w,role,rows),
       profile:profile(w,role,rows,meta),documents:all.filter(m=>m.kind==='document').map(m=>documentInfo(m,meta)),
-      rebuilds:rebuildView(w,role),
+      rebuilds:rebuildView(w,role),transfers:transfers(w,role,all),
       stage:w.stages.view(role),pending:Number(w.pending(role,true)[0]?.total),online:true};
   }
   private async savedResult(role:string,job:string,check:()=>string){
@@ -580,17 +582,43 @@ export class MemoryService{
       permitted();
       const facts=w.permissions(role).value.structure!==false&&factQuery(op.query)&&hasFacts(w,role)?rankFacts(w,role,all,op.query):undefined;
       const weights=hybrid&&!unavailable?op.weights:{...standardWeights,semantic:0,tags:op.weights.enabled&&catalog(w,role).size?op.weights.tags:0,links:facts?op.weights.links:0};
-      const result=this.ranked(role,this.modelRows(role,pool).filter(r=>!facts?.ambiguous.has(r.id)),lexical,semantic,op.query,weights,facts?.linked);
+      const current=this.modelRows(role,pool).filter(r=>!facts?.ambiguous.has(r.id));
+      const allowed=new Map(current.map(r=>[r.id,r]));
+      const baseline=lexical.filter(r=>allowed.has(r.id));
+      const prior=new Map(baseline.map((r,i)=>[r.id,i+1]));
+      const result=this.ranked(role,current,baseline,semantic,op.query,weights,facts?.linked);
       const {count,budget}=w.permissions(role).value;
       const context={messages:[{role:'user' as const,content:op.query}],
         tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(op.query)}};
-      const {selected}=new ContextBuilder().addCharacterMemories(context,result.rows,budget,count,
-        memoryPromptsV1.recall+(result.rows.some(r=>r.material)?memoryPromptsV1.materials:''));
-      return {unavailable,index:this.index.status(role,pool),hits:result.diagnostics.map(d=>({...d,
-        selected:selected.some(s=>s.id===d.id)}))};
+      const omitted=new Map<string,'count'|'present'|'budget'>();
+      const candidates=result.rows.map(row=>{
+        const details=facts?.meta.get(row.id);
+        return {...row,source:materialSource(row),
+          ...(details&&{event:{eventOn:details.eventOn,state:details.state,subject:details.entity}})};
+      });
+      new ContextBuilder().addCharacterMemories(context,candidates,budget,count,
+        memoryPromptsV1.recall+(candidates.some(r=>r.material)?memoryPromptsV1.materials:''),omitted);
+      const channels:Record<string,number>={lexical:0,semantic:0,tags:0,links:0};
+      const ranked=result.diagnostics.map((d,i)=>{
+        for(const key of Object.keys(d.parts))channels[key]++;
+        const row=allowed.get(d.id)!,m=row.material;
+        const reason=d.duplicate?'duplicate':omitted.get(d.id)??'selected';
+        return {...d,title:row.title,selected:reason==='selected',reason,rank:i+1,prior:prior.get(d.id),
+          ...(m?.origin==='document'&&{document:{id:m.id,version:m.version,paragraph:m.paragraph}})};
+      });
+      return {unavailable,index:this.index.status(role,pool),channels,hits:ranked};
     }
     const response=await w.manager.run(role,randomUUID(),async ob=>{
       check();
+      if(op.action==='previewImport'||op.action==='importMemories'||op.action==='exportMemories'||
+        op.action==='reviewTransfer'||op.action==='undoTransfer'){
+        const rows=await ob.list(check);
+        check();
+        const data=transfer(w,role,rows,op);
+        if(data)return data;
+        this.invalidate(role);
+        return this.snapshot(role,this.confirmed(role,rows));
+      }
       if(op.action==='undoHistory'){
         const rows=await ob.list(check);
         check();
@@ -772,6 +800,11 @@ export class MemoryService{
     app.post('/api/v1/business/memory/action',{bodyLimit:128*1024},async req=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation}),req.body);
+      return this.handle(owner,input.ref,input.operation);
+    });
+    app.post('/api/v1/business/memory/transfer',{bodyLimit:4*1024*1024+4096},async req=>{
+      const owner=access.authorize(req);
+      const input=parse(z.strictObject({ref:reference,operation:transferRequest}),req.body);
       return this.handle(owner,input.ref,input.operation);
     });
   }

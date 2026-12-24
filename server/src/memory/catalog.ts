@@ -31,6 +31,7 @@ type CatalogOp=z.infer<typeof catalogActions[number]>;
 export type Material={
   id:string;kind:'written'|'imported'|'document';title:string;content:string;domain:string;importance:number;
   created:number;updated:number;version:number;authorized:boolean;archived:boolean;hidden?:boolean;
+  external?:{uuid:string;batch:string;source:string;contentType:string;credibility:number;importance:number;folderPath:string|null};
 };
 export type Label={folder:string;tags:string[];locked:boolean};
 type Catalog=Map<string,Label>;
@@ -103,8 +104,8 @@ export function materialRows(all:Material[],includeInactive=false,withDocuments=
       material:{origin:m.kind,id:m.id,version:m.version}};
     if(m.kind!=='document')return [base];
     if(!withDocuments||!m.authorized)return [];
-    return passages(m.content).map(range=>({...base,id:m.id+'#'+m.version+'-'+range.start,
-      material:{...base.material!,...range},content:m.content.slice(range.start,range.end)}));
+    return passages(m.content).map((range,chunkIndex)=>({...base,id:m.id+'#'+m.version+'-'+range.start,
+      material:{...base.material!,...range,chunkIndex},content:m.content.slice(range.start,range.end)}));
   });
 }
 export function checkMaterials(w:MemoryWriter,role:string,rows:Bucket[],human=false){

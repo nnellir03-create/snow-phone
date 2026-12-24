@@ -65,6 +65,8 @@ const shape=(row:ConfigRow)=>({id:row.id,label:row.label,base:row.base_url,proto
   parameters:parametersSchema.parse(JSON.parse(row.parameters_json)),createdAt:row.created_at,updatedAt:row.updated_at,hasKey:true});
 
 import {TokenBill} from '../core/token-bill.ts';
+export const memoryRoutes=z.strictObject({organize:z.uuid().nullable(),summary:z.uuid().nullable()});
+export type MemoryScene='memory-organize'|'memory-summary';
 
 export class ConfigRepository {
   private accountBill?:TokenBill;
@@ -87,6 +89,10 @@ export class ConfigRepository {
         if(user_version===0)this.db.exec(v1);
         if(user_version<=1)this.db.exec(migrateV2);
         else if(user_version!==2)throw Error('Unsupported B2 config schema');
+        this.db.exec(`CREATE TABLE IF NOT EXISTS memory_model_routes (
+          scene TEXT PRIMARY KEY CHECK(scene IN ('organize','summary')),
+          config_id TEXT REFERENCES language_model_configs(id) ON DELETE SET NULL
+        ) STRICT`);
       });
       this.db.exec('PRAGMA journal_mode=WAL;');
       this.voice=this.transaction(()=>new VoiceRepository(this.db,this.device));
@@ -119,15 +125,37 @@ export class ConfigRepository {
   read(){
     const state=this.state();
     const rows=this.db.prepare('SELECT * FROM language_model_configs ORDER BY created_at,id').all() as ConfigRow[];
+    const routes=this.db.prepare('SELECT scene,config_id FROM memory_model_routes').all();
     return {activeId:state.active_config_id,revision:state.revision,configs:rows.map(shape),
+      ...(routes.length?{memoryModels:Object.fromEntries(routes.map(r=>[String(r.scene),r.config_id as string|null]))}:{}),
       approved:this.db.prepare('SELECT canonical_base_url AS base FROM approved_llm_upstreams WHERE revoked_at IS NULL ORDER BY canonical_base_url').all().map(row=>row.base)};
   }
-  snapshot(revision?:number){
-    // Pull the active row and its revision in one SQL statement.
+  hasMemoryRoutes(){return !!this.db.prepare('SELECT 1 FROM memory_model_routes LIMIT 1').get()}
+  selectMemoryModels(revision:number,choices:z.infer<typeof memoryRoutes>){
+    this.change(revision,()=>{
+      for(const scene of ['organize','summary'] as const){
+        const id=choices[scene];
+        if(!id){
+          this.db.prepare('DELETE FROM memory_model_routes WHERE scene=?').run(scene);
+          continue;
+        }
+        if(!this.isApproved(this.row(id).base_url))return fail(422,'upstream_approval_required');
+        this.db.prepare('INSERT INTO memory_model_routes VALUES(?,?) ON CONFLICT(scene) DO UPDATE SET config_id=excluded.config_id')
+          .run(scene,id);
+      }
+    });
+  }
+  snapshot(revision?:number,task?:MemoryScene){
+    // Missing route follows the active model. A deleted explicit choice leaves
+    // a null target and cannot silently redirect private data to another model.
+    const scene=task==='memory-summary'?'summary':task==='memory-organize'?'organize':'';
     const linked=this.db.prepare(`SELECT s.revision, c.* FROM language_model_state s
-      LEFT JOIN language_model_configs c ON c.id=s.active_config_id WHERE s.id=1`).get() as ConfigRow&{revision:number};
+      LEFT JOIN memory_model_routes r ON r.scene=?
+      LEFT JOIN language_model_configs c ON c.id=CASE WHEN r.scene IS NULL THEN s.active_config_id ELSE r.config_id END
+      WHERE s.id=1`).get(scene) as ConfigRow&{revision:number};
     if(revision!==undefined&&linked.revision!==revision)return fail(409,'config_changed');
     if(!linked.id)return fail(422,'llm_not_configured');
+    if(scene&&!this.isApproved(linked.base_url))return fail(422,'upstream_approval_required');
     return {...shape(linked),revision:linked.revision,key:this.device?.key(linked.id,linked.base_url,linked.protocol)??linked.api_key};
   }
   isApproved(base:string){

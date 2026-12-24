@@ -1,6 +1,6 @@
 export const memoryTables=['memory_runtime_registry','memory_settings','memory_jobs','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents',
   'memory_facts','memory_edges','memory_versions','memory_stages','memory_concerns','memory_visible_sources',
-  'memory_catalog','memory_materials','memory_rebuilds'];
+  'memory_catalog','memory_materials','memory_rebuilds','memory_transfers'];
 const role="role_id TEXT NOT NULL REFERENCES memory_runtime_registry(role_id)";
 export const memorySchema=`
 CREATE TABLE IF NOT EXISTS memory_runtime_registry(
@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS memory_materials(
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_rebuilds(
   ${role}, id TEXT NOT NULL, created INTEGER NOT NULL, plan TEXT NOT NULL CHECK(json_valid(plan)),
+  PRIMARY KEY(role_id,id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_transfers(
+  ${role}, id TEXT NOT NULL, created INTEGER NOT NULL, manifest TEXT NOT NULL CHECK(json_valid(manifest)),
   PRIMARY KEY(role_id,id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_facts(
