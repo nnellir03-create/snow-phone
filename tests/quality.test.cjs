@@ -82,7 +82,8 @@ test('Node executes each integration case exactly once across all CI groups', as
   const tests=join(root,'server','tests');
   mkdirSync(tests,{recursive:true});
   const names={
-    'browser-tool-bridge.test.mjs':['B2a case','F304E1 case','F304E2 case','F304E2 protected publish','B2d browser','F305 case','B2c case',
+    'business-cutover.test.mjs':['Media reuse case','User cards case','future cutover'],
+    'browser-tool-bridge.test.mjs':['F304C case','B2a case','F304E1 case','F304E2 case','F304E2 protected publish','B2d browser','F305 case','B2c case',
       'openai-compatible F3 garden browser','other bridge case'],
     'character-wake.test.mjs':['backend runs after exit','PRIVATE calendar day','PRIVATE music direct','PRIVATE instant signed note',
       'PRIVATE offline board','PRIVATE star trail match','PRIVATE simulated character funds','PRIVATE queued note','other wake case']

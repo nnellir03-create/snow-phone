@@ -33,9 +33,9 @@ if (import.meta.main) console.log('docs=' + checkChanges());
 
 // The last group also runs every unclassified integration case.
 const divisions = {
-  'browser-tool-bridge.test.mjs': ['B2[ab]|F304C', 'F304E2(?! protected )', 'F304D|F305', 'B2c',
+  'browser-tool-bridge.test.mjs': ['B2[ab]', 'F304E2(?! protected )', 'F304D|F305', 'B2c',
     'F304E1|F304F0[1-6]', '(?:openai-compatible|gemini-native|anthropic-native) F3 |F304F07',
-    'F304E2 protected ', 'B2d'],
+    'F304E2 protected ', 'B2d|F304C'],
   'character-wake.test.mjs': ['backend runs', 'PRIVATE calendar', 'PRIVATE music', 'PRIVATE instant',
     'PRIVATE offline', 'PRIVATE star', 'PRIVATE simulated', 'PRIVATE queued'],
 };
@@ -61,8 +61,11 @@ export function serverPlan(target, files) {
     ['business-cutover'], ['archived-chat-browser'], ['character-daily'], ['amber-browser'],
     ['agent-wake-actions'], ['music-app-browser']];
   const heavy = new Set(lanes.flat().map(name => name + '.test.mjs'));
+  // PR run 51559590934: move browser work off lanes 1 and 9 without
+  // shifting every other file's round-robin assignment.
+  const pinned = new Map([['sense-browser.test.mjs', 8], ['private-wallet-transfer.test.mjs', 5]]);
   const ordinary = files.filter(file => !Object.hasOwn(filters, file) && !heavy.has(file))
-    .sort().filter((_, i) => i % groups === index);
+    .sort().filter((file, i) => (pinned.get(file) ?? i % groups + 1) === index + 1);
   ordinary.unshift(...lanes[index].map(name => name + '.test.mjs').filter(file => files.includes(file)));
   return { filters, ordinary };
 }
@@ -71,6 +74,19 @@ export async function runServerGroup(target) {
   const files = readdirSync('server/tests').filter(name => name.endsWith('.test.mjs'));
   const { filters, ordinary } = serverPlan(target, files);
   if (!ordinary.length) throw Error('Empty server group');
+  // Run the longest cutover scenarios on lane 7. Lane 4 keeps every
+  // other case, including future names. Both use their own test process.
+  const cutover = 'business-cutover.test.mjs';
+  const media = '^(?:Chat media|A voice favorite|Media reuse|Saving a spoken|User cards|E3 )';
+  if (files.includes(cutover)) {
+    if (target === 'server-4') {
+      const position = ordinary.indexOf(cutover);
+      if (position < 0) throw Error('Unexpected cutover assignment');
+      ordinary.splice(position, 1);
+      filters[cutover] = ['--test-skip-pattern=' + media];
+    }
+    if (target === 'server-7') filters[cutover] = ['--test-name-pattern=' + media];
+  }
   const commands = [
     ['server', '--test-concurrency=2', ...ordinary.map(file => 'tests/' + file)],
     ...Object.entries(filters).map(([file, options]) => [file, ...options, 'tests/' + file]),
