@@ -6,7 +6,7 @@ import {wakeSchema,wakeTables} from './wake-schema.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
-import {memoryTables,memorySchema} from '../memory/schema.ts';
+import {memoryTables,memorySchema,trackReplyEdits} from '../memory/schema.ts';
 import {RecoveryLog} from './recovery.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {ConversationRepository} from './conversation-repository.ts';
@@ -81,6 +81,7 @@ export class ProfileRepository {
           this.db.exec(migrations[index]);
           this.db.exec('PRAGMA user_version='+String(index+1));
         }
+        this.db.exec(trackReplyEdits);
       });
     }catch(error){this.db.close();throw error;}
     try{

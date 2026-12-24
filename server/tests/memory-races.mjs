@@ -261,3 +261,18 @@ test('import consent requires exact role, space, bucket and unchanged digest',as
   await w.manager.run('Alpha','drift',ob=>ob.update(row.id,{content:'island modified'}));
   assert.equal(await recall(),0);
 });
+
+test('A new exact save supersedes a stale source without asking OB to duplicate or edit its bucket',async t=>{
+  const text='Cedar clinic Thursday';
+  const {act,db,w}=await setup(t,[text,text]);
+  const id=(await act({action:'save',message:'m0'})).items[0].id;
+  db.prepare("UPDATE messages SET revision=revision+1,payload=? WHERE id='m0'").run(JSON.stringify({text:'Moved to Friday'}));
+  assert.equal((await act({action:'view'})).items[0].readable,false);
+  const result=await act({action:'save',message:'m1'});
+  assert.deepEqual(result.items.map(item=>[item.id,item.readable,item.sourceIds]),[[id,true,['m1']]]);
+  assert.deepEqual((await act({action:'exportMemories'})).memories.map(row=>row.content),[text]);
+  assert.equal((await w.manager.run('Alpha','verify',ob=>ob.list())).length,1);
+  db.exec("UPDATE messages SET deleted=1 WHERE id='m1'");
+  assert.equal((await act({action:'view'})).items[0].readable,false);
+  assert.deepEqual((await act({action:'exportMemories'})).memories,[]);
+});

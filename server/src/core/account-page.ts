@@ -152,13 +152,15 @@ export const accountClient=`(()=>{
       if((load(kind)[id]?.key??null)!==key)throw Error('key_not_saved');
     }
   });
+  const memoryIds=(vault,tasks)=>[...new Set(tasks.flatMap(task=>
+    Object.hasOwn(vault.memoryModels||{},task)?[vault.memoryModels[task]]:vault.active||[]).filter(Boolean))];
   let organizing=false;
   const organize=async()=>{
     if(document.hidden||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
     organizing=true;
     try{
       const vault=load('text');
-      if(vault.active?.some(id=>vault[id]))await window.SnowPhoneModelClient.modelSettings('/account-organize',
+      if(memoryIds(vault,['organize','summary']).some(id=>vault[id]))await window.SnowPhoneModelClient.modelSettings('/account-organize',
         {method:'POST',body:{},signal:AbortSignal.timeout(60000)});
     }catch{/* An offline device can retry while the page is open. */}
     finally{organizing=false;}
@@ -196,7 +198,13 @@ export const accountClient=`(()=>{
     if(path!=='/api/v1/b2/settings-session'&&!path.startsWith('/api/v1/b2/token-bill')&&path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
-      const ids=id?[id]:vault.active||[];
+      let ids=id?[id]:vault.active||[];
+      if(path==='/api/v1/b2/account-organize')ids=memoryIds(vault,['organize','summary']);
+      else if(path==='/api/v1/business/memory/action'){
+        const action=typeof init.body==='string'?JSON.parse(init.body)?.operation?.action:'';
+        ids=action==='summarize'?memoryIds(vault,['summary']):
+          ['run','startHistory','resumeHistory','retry'].includes(action)?memoryIds(vault,['organize']):[];
+      }else if(path.startsWith('/api/v1/business/memory/')||path==='/api/v1/b2/settings-memory')ids=[];
       const keys=ids.map(i=>vault[i]).filter(Boolean);
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
     }
@@ -213,9 +221,13 @@ export const accountClient=`(()=>{
           }
         }
         for(const k of Object.keys(vault)){
-          if(k!=='active'&&!data.configs.some(r=>r.id===k&&r.base===vault[k].base&&r.protocol===vault[k].protocol))delete vault[k];
+          if(k!=='active'&&k!=='memoryModels'&&!data.configs.some(r=>r.id===k&&r.base===vault[k].base&&r.protocol===vault[k].protocol))delete vault[k];
         }
         vault.active=data.active?Object.values(data.active).filter(Boolean):[data.activeId].filter(Boolean);
+        if(kind==='text'){
+          if(data.memoryModels)vault.memoryModels=data.memoryModels;
+          else delete vault.memoryModels;
+        }
         save(kind,vault);
       }
     }
