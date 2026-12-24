@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const targets = ['browser', 'server-1', 'server-2', 'server-3', 'server-4', 'server-5'];
+export const targets = ['browser', 'server-1', 'server-2', 'server-3', 'server-4', 'server-5', 'server-6', 'server-7'];
 
 export function docsOnly(event, raw) {
   if (event !== 'pull_request' || !raw || !raw.endsWith('\0')) return false;
@@ -33,8 +33,10 @@ if (import.meta.main) console.log('docs=' + checkChanges());
 
 // The last group also runs every unclassified integration case.
 const divisions = {
-  'browser-tool-bridge.test.mjs': ['B2[ab]|F304C', 'F304E', 'F304[DF]|F305', 'B2[cd]'],
-  'character-wake.test.mjs': ['backend runs', 'PRIVATE (?:calendar|simulated)', 'PRIVATE (?:music|star)', 'PRIVATE instant'],
+  'browser-tool-bridge.test.mjs': ['B2[ab]|F304C', 'F304E2', 'F304D|F305', 'B2[cd]',
+    'F304E1|F304F0[1-6]', '(?:openai-compatible|gemini-native|anthropic-native) F3 |F304F07'],
+  'character-wake.test.mjs': ['backend runs', 'PRIVATE (?:calendar|simulated)', 'PRIVATE music', 'PRIVATE instant',
+    'PRIVATE offline', 'PRIVATE star'],
 };
 
 export function serverPlan(target, files) {
@@ -53,11 +55,13 @@ export function serverPlan(target, files) {
     ];
   }
   // Keep the longest browser suites apart even when adding a new file changes sort order.
-  const heavy = ['account-browser', 'daily-flow', 'couple-reading-flow', 'business-cutover', 'archived-chat-browser']
-    .map(name => name + '.test.mjs');
-  const ordinary = files.filter(file => !Object.hasOwn(filters, file) && !heavy.includes(file))
+  // Start long timers first. Keep the large browser files off the same worker (run 51467144930).
+  const lanes = [['account-browser','wake-budget'], ['daily-flow'], ['couple-reading-flow','private-forum-refresh','private-book-import'],
+    ['business-cutover'], ['archived-chat-browser','music-app-browser'], ['character-daily'], ['amber-browser']];
+  const heavy = new Set(lanes.flat().map(name => name + '.test.mjs'));
+  const ordinary = files.filter(file => !Object.hasOwn(filters, file) && !heavy.has(file))
     .sort().filter((_, i) => i % groups === index);
-  if (files.includes(heavy[index])) ordinary.unshift(heavy[index]);
+  ordinary.unshift(...lanes[index].map(name => name + '.test.mjs').filter(file => files.includes(file)));
   return { filters, ordinary };
 }
 

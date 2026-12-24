@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [browser, server-1, server-2, server-3, server-4, server-5]
+        target: [browser, server-1, server-2, server-3, server-4, server-5, server-6, server-7]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -60,7 +60,11 @@ jobs:
           npm ci --omit=optional
           npm --prefix server ci
       - name: Install the Playwright Chromium build
-        run: npm run test:browser:install -- --with-deps
+        run: |
+          npm run test:browser:install
+          if ! node -e "require('playwright').chromium.launch().then(browser => browser.close())"; then
+            npm run test:browser:install -- --with-deps
+          fi
       - name: Run isolated checks
         run: npm run test:ci -- ${{ matrix.target }}
 
