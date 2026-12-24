@@ -15,6 +15,7 @@ test('quality runs once for a PR, keeps main acceptance and fails closed on miss
   assert.match(yaml, /needs\.plan\.result/);
   assert.match(yaml, /needs\.checks\.result/);
   assert.match(yaml, /fail-fast: false/);
+  assert.match(yaml, /npm run test:browser:install\r?\n\s+if ! node .*chromium\.launch.*; then\s+npm run test:browser:install -- --with-deps\s+fi/);
   for (const step of yaml.matchAll(/uses: (\S+)/g)) assert.match(step[1], /@[a-f0-9]{40}$/);
   assert.ok(yaml.includes('npm install --global npm@' + require('../package.json').engines.npm));
   for (const step of ['npm ci --omit=optional', 'npm --prefix server ci', 'npm run test:browser:install -- --with-deps'])

@@ -60,7 +60,11 @@ jobs:
           npm ci --omit=optional
           npm --prefix server ci
       - name: Install the Playwright Chromium build
-        run: npm run test:browser:install -- --with-deps
+        run: |
+          npm run test:browser:install
+          if ! node -e "require('playwright').chromium.launch().then(browser => browser.close())"; then
+            npm run test:browser:install -- --with-deps
+          fi
       - name: Run isolated checks
         run: npm run test:ci -- ${{ matrix.target }}
 

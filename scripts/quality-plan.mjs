@@ -56,8 +56,8 @@ export function serverPlan(target, files) {
   }
   // Keep the longest browser suites apart even when adding a new file changes sort order.
   // Start long timers first. Keep the large browser files off the same worker (run 51467144930).
-  const lanes = [['account-browser','wake-budget'], ['daily-flow','music-app-browser'], ['couple-reading-flow','private-forum-refresh'],
-    ['business-cutover','private-book-import'], ['archived-chat-browser'], ['character-daily'], ['amber-browser']];
+  const lanes = [['account-browser','wake-budget'], ['daily-flow'], ['couple-reading-flow','private-forum-refresh','private-book-import'],
+    ['business-cutover'], ['archived-chat-browser','music-app-browser'], ['character-daily'], ['amber-browser']];
   const heavy = new Set(lanes.flat().map(name => name + '.test.mjs'));
   const ordinary = files.filter(file => !Object.hasOwn(filters, file) && !heavy.has(file))
     .sort().filter((_, i) => i % groups === index);
