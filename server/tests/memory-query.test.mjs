@@ -1,0 +1,134 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {memoryFixture} from './memory-15-fixture.mjs';
+import {queryOptions} from '../dist/memory/query.js';
+import {estimateText} from '../dist/context.js';
+
+const name='recall_character_memory';
+const call=(turn,args)=>turn.tool.use({name,arguments:args,callId:randomUUID()},AbortSignal.timeout(3000));
+const prepare=(t,fields={})=>{
+  const f=memoryFixture(t);
+  f.configure({organize:true,advancedQueries:true,budget:3000,...fields});
+  return f;
+};
+const read=f=>f.recall('Hello',{tools:true});
+const attach=(f,content)=>f.action({action:'attachDocument',request:randomUUID(),title:'Field guide',content,
+  authorized:true,tags:['wild'],folder:'Home/Books'});
+test('Advanced schema is opt-in and read-only. The original query keeps the character update flow',async t=>{
+  const f=prepare(t,{advancedQueries:false});
+  f.remember('Lake sunrise',{title:'Morning'});
+  const old=await read(f);
+  const before=old.tool.definitions.find(d=>d.name===name);
+  assert.equal(before.validateArguments({title:'Morning'}),false);
+  assert.deepEqual(Object.keys(before.inputSchema.properties),['query']);
+  f.configure({advancedQueries:true});
+  const next=await read(f);
+  const tool=next.tool.definitions.find(d=>d.name===name);
+  assert.ok(tool.validateArguments({title:'Morning'}));
+  for(const args of [{role:'B',title:'Morning'},{callerCardId:'A',query:'Lake'},{title:'',query:'Lake'},
+    {startTime:'2026-02-30'},{endTime:'2025-04-01 25:59'},{direction:'out'},{chunkRange:'2-0',title:'Book'},
+    {query:'Lake',limit:999},{query:'Lake',snapshotId:randomUUID()},{action:'forget',title:'Morning'},{}])
+    assert.equal(tool.validateArguments(args),false,JSON.stringify(args));
+  assert.equal(queryOptions.safeParse({query:'Lake',limit:1}).success,true);
+  const result=await call(next,{title:'Morning'});
+  assert.equal(result.items.length,1);
+  assert.equal(result.items[0].ref,undefined);
+  assert.equal(next.tool.canCorrect(),false);
+  const again=await read(f);
+  assert.ok((await call(again,{query:'Lake'})).items[0].ref);
+  assert.equal(again.tool.canCorrect(),true);
+});
+test('Paging is bound to this turn, exact folder subtree and snapshot. Every returned byte is charged',async t=>{
+  const f=prepare(t,{count:2});
+  const one=f.remember('One'),two=f.remember('Two'),three=f.remember('Three');
+  f.remember('Other role',{role:'B'});
+  await f.action({action:'label',ids:[one.id,two.id],folder:'Home/Trips',tags:['湖边']});
+  await f.action({action:'label',ids:[three.id],folder:'Homes'});
+  const turn=await read(f);
+  const initial=await call(turn,{folderPath:'Home',limit:1});
+  assert.deepEqual(initial.items.map(i=>i.content),['One']);
+  const newer=f.remember('Four');
+  f.db.prepare("INSERT INTO memory_catalog VALUES('A',?,'Home','[]',0)").run(newer.id);
+  const continued=await call(turn,{snapshotId:initial.snapshotId,limit:10});
+  assert.deepEqual(continued.items.map(i=>i.content),['Two']);
+  assert.equal((await call(turn,{query:'Three'})).status,'unavailable');
+  const {tokens}=f.db.prepare('SELECT tokens FROM memory_recall_logs WHERE attempt=?').get(turn.attempt);
+  assert.equal(tokens,estimateText(JSON.stringify(initial))+estimateText(JSON.stringify(continued)));
+  const next=await read(f);
+  await assert.rejects(call(next,{snapshotId:initial.snapshotId}));
+  await assert.rejects(call(next,{snapshotId:initial.snapshotId,folderPath:'Homes'}));
+  f.configure({read:false});
+  assert.throws(turn.verify);
+  await assert.rejects(call(next,{folderPath:'Home'}));
+});
+test('A duplicate automatic read and an oversized content field do not enter advanced responses',async t=>{
+  const f=prepare(t,{budget:700});
+  f.remember('Petunia trip',{title:'Petunia'});
+  f.remember('x'.repeat(1600),{title:'Big'});
+  const first=await f.recall('Petunia',{tools:true});
+  assert.match(first.text,/Petunia trip/);
+  assert.equal((await call(first,{title:'Petunia'})).status,'unavailable');
+  assert.equal((await call(first,{title:'Big'})).status,'unavailable');
+  f.configure({budget:2});
+  const tiny=await read(f);
+  assert.equal((await call(tiny,{title:'Petunia'})).status,'unavailable');
+});
+test('Direction and link type select one verified neighbor, and a withdrawn anchor invalidates the reference',async t=>{
+  const f=prepare(t);
+  const msg=f.add('Windmill');
+  const focus=f.remember('Windmill',{title:'Mill',sources:[msg]});
+  const a=f.remember('North',{title:'N'}),b=f.remember('South',{title:'S'});
+  const link=(source,target,type)=>f.action({action:'connect',source:source.id,target:target.id,type,weight:0.6,description:'Related'});
+  await link(focus,a,'related');
+  await link(b,focus,'causes');
+  const turn=await read(f);
+  assert.equal((await call(turn,{title:'Mill',direction:'in',linkType:'related'})).status,'unavailable');
+  const incoming=await call(turn,{title:'Mill',direction:'in'});
+  assert.equal(incoming.items[0].content,'South');
+  assert.equal(incoming.items[0].link.type,'causes');
+  assert.equal(incoming.items[0].link.direction,'in');
+  const outgoing=await call(turn,{title:'Mill',linkType:'related',direction:'out'});
+  assert.deepEqual(outgoing.items.map(i=>i.content),['North']);
+  f.db.prepare("UPDATE messages SET payload=json_set(payload,'$.revoked',1) WHERE id=?").run(msg);
+  assert.throws(turn.verify);
+  const next=await read(f);
+  assert.equal((await call(next,{title:'Mill',direction:'both'})).status,'unavailable');
+});
+test('Document chunk indices are zero-based, ranges are inclusive and revocation invalidates continuations',async t=>{
+  const f=prepare(t);
+  const doc=(await attach(f,'First\nSecond\nThird\nFourth')).documents[0];
+  const turn=await read(f);
+  const part=await call(turn,{title:'Field guide',chunkIndex:1});
+  assert.equal(part.items[0].content,'Second');
+  assert.deepEqual(part.items[0].chunkIndices,[1]);
+  assert.equal(part.items[0].ref,undefined);
+  const range=await call(turn,{title:'Field guide',chunkRange:'1-2'});
+  assert.deepEqual(range.items.map(i=>i.content),['Third']);
+  await f.action({action:'documentAccess',id:doc.id,version:doc.version,authorized:false});
+  await assert.rejects(call(turn,{snapshotId:part.snapshotId}));
+  assert.equal((await call(await read(f),{title:'Field guide',chunkRange:'0-3'})).status,'unavailable');
+});
+test('Local date and minute bounds require a current time grant',async t=>{
+  const f=prepare(t);
+  f.remember('early',{created:'2025-12-31T15:59:59.999Z'});
+  f.remember('right',{created:'2025-12-31T16:00:00.000Z'});
+  f.remember('last',{created:'2026-01-01T15:59:59.999Z'});
+  f.remember('late',{created:'2026-01-01T16:00:00.000Z'});
+  const query={startTime:'2026-01-01',endTime:'2026-01-01'};
+  await assert.rejects(call(await read(f),query));
+  const turn=await f.recall('Hello',{tools:true,offset:480});
+  const matching=await call(turn,query);
+  assert.deepEqual(matching.items.map(i=>i.content),['right','last']);
+  const again=await f.recall('Hello',{tools:true,offset:480});
+  const first=await call(again,{...query,endTime:'2026-01-01 00:00'});
+  assert.deepEqual(first.items.map(i=>i.content),['right']);
+  const m=f.add('Now');
+  let grant=true;
+  const tool=f.service.openTools('owner',{...f.ref,message:m},m,randomUUID());
+  tool.track([],0,new Map(),undefined,{recent:[],utcOffsetMinutes:480,timeAllowed:()=>grant});
+  const r=await call({tool},{...query,limit:1});
+  grant=false;
+  assert.throws(tool.verify);
+  await assert.rejects(call({tool},{snapshotId:r.snapshotId}));
+});

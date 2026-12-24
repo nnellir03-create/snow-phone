@@ -264,7 +264,7 @@ function trailingKeyPrefix(text:string,key:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
+  transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
@@ -1131,6 +1131,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
       if(name==='private-chat'||name==='character-diary'||name==='character-schedule')meter?.result('pending');
+      if(contextEligible&&!describeCapabilities&&memoryRole&&memory&&body.memory&&meter?.peakInput!==undefined){
+        try{memory.observePressure?.(memoryRole,meter.peakInput,snapshot.parameters.contextWindow)}
+        catch{/* Optional background work must not interrupt a completed reply. */}
+      }
       if(!body.stream)return result;
       reply.raw.end(frame('done',result));succeeded=true;return;
     }catch(error){

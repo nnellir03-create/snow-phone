@@ -295,7 +295,11 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access,accountId&&authority&&accountActive?{
-      ready:req=>{if(!accountActive(req))return false;options.repository.snapshot();return true},
+      ready:req=>{
+        if(!accountActive(req))return false;
+        if(!options.repository.hasMemoryRoutes())options.repository.snapshot();
+        return true;
+      },
       allowed:role=>JSON.parse(authority.repo.get('char',role)?.payload??'{}').permissions?.[13]===true
     }:undefined);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));

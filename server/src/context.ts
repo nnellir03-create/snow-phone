@@ -183,19 +183,23 @@ export class ContextBuilder {
       return {selected,tokens};
     }
   }
-  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string}[],
-    budget:number,count:number,instruction:string){
+  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object;source?:object}[],
+    budget:number,count:number,instruction:string,omitted?:Map<string,'count'|'present'|'budget'>){
     const selected:typeof rows=[];
     const existing=context.messages.map(m=>m.content).join('\n');
     let remaining=Math.min(budget,memoryRoom(context));
     let tokens=0;
     for(const row of rows){
-      if(selected.length>=count)break;
+      if(selected.length>=count){
+        if(!omitted)break;
+        omitted.set(row.id,'count');
+        continue;
+      }
       if(!row.content.trim()||existing.includes(row.content)||existing.includes(JSON.stringify(row.content).slice(1,-1))||
-        selected.some(other=>other.content===row.content))continue;
-      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref});
+        selected.some(other=>other.content===row.content)){omitted?.set(row.id,'present');continue}
+      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event,source:row.source});
       const cost=estimate(content);
-      if(cost>remaining)continue;
+      if(cost>remaining){omitted?.set(row.id,'budget');continue}
       context.messages.splice(context.messages.length-1,0,{role:'user',content});
       remaining-=cost;
       tokens+=cost;

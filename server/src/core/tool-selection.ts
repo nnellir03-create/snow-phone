@@ -60,7 +60,8 @@ export function privateGiftTools<T extends {name:string}>(tools:readonly T[],sel
 }
 const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));
 // Shared with idle wake-ups. A past description of a note is never new permission.
-const privateNote=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告诉|不外传|不要外傳|只能.{0,6}知道|仅限|只限|(?:你我|我们|我們|咱俩).{0,3}之[间間]|off the record|keep (?:this|it) private|confidential|\b(?:private|secret|secrets)\b|between (?:us|you and me)|no notes?|not for (?:the )?record|密码|密钥|验证码|口令|password|passcode|api[ _-]?key|verification code/iu;
+const privateStatement=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告诉|不外传|不要外傳|只能.{0,6}知道|仅限|只限|(?:你我|我们|我們|咱俩).{0,3}之[间間]|off the record|keep (?:this|it) private|confidential|\bsecrets?\b|between (?:us|you and me)|no notes?|not for (?:the )?record|密码|密钥|验证码|口令|password|passcode|api[ _-]?key|verification code/iu;
+const privateNote=new RegExp(privateStatement.source+'|\\bprivate\\b','iu');
 // A concern about forgetting something is not a refusal. A separate objection
 // in this turn or an earlier message still takes precedence over initiative.
 const refused=/[别別](?![忘人]|[又再]忘)|不(?:[要想](?![又再]?忘)|用|許|许|准|写|记|存|必|希望|记录|保存|允许|留)|勿|禁止|无需|取消|停止|算了|do not|don['’]t|never|\bstop\b|no more/iu;
@@ -95,9 +96,15 @@ export function declinesMemoryRecording(text:string){
   }
   return false;
 }
-export function memoryPrivacyBoundary(text:string){
-  return privateNote.test(text)||declinesMemoryRecording(text)||restrictDisclosure.test(text.replace(/’/gu,"'"))||
+export function automaticMemoryBoundary(text:string){
+  // "Private school" describes an institution. An explicit privacy request
+  // still excludes both the statement and replies to it from extraction.
+  return privateStatement.test(text)||/\b(?:is|was|remain|stay|strictly|keep \w+) private\b|\bprivate\s*(?:[.!?:,]|$)/iu.test(text)||
+    declinesMemoryRecording(text)||restrictDisclosure.test(text.replace(/’/gu,"'"))||
     /(?<![特分区區识識])(?:[别別勿]|不要|不许|不准)(?:再|帮我|替我)?[记記](?!得)/u.test(text);
+}
+export function memoryPrivacyBoundary(text:string){
+  return /\bprivate\b/iu.test(text)||automaticMemoryBoundary(text);
 }
 export function notePrivacyBoundary(text:string){
   // Short refusals can refer back to an earlier turn without naming Notes again.
