@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [browser, server-1, server-2, server-3, server-4, server-5]
+        target: [browser, server-1, server-2, server-3, server-4, server-5, server-6, server-7]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

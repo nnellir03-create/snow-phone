@@ -45,7 +45,8 @@ test('CI assigns every server file and each integration family once, including f
   files.push('future example.test.mjs');
   const groups = targets.filter(target=>target!=='browser').map(target=>serverPlan(target,files));
   assert.throws(()=>serverPlan('server-0',files));
-  const heavy=['account-browser','business-cutover','daily-flow','couple-reading-flow','archived-chat-browser'];
+  const heavy=['account-browser','business-cutover','daily-flow','couple-reading-flow','archived-chat-browser',
+    'character-daily','amber-browser'];
   assert.equal(new Set(heavy.map(name=>groups.findIndex(g=>g.ordinary.includes(name+'.test.mjs')))).size,heavy.length);
   const ordinary=groups.flatMap(group=>group.ordinary);
   const special=['browser-tool-bridge.test.mjs','character-wake.test.mjs'];
@@ -57,7 +58,8 @@ test('CI assigns every server file and each integration family once, including f
       return new RegExp(pattern).test(name)===(flag==='--test-name-pattern');
     }));
     const counts=filters.map(()=>0);
-    for(const name of ['B2a browser','B2c accepted','B2d browser','F304E1','F304D2','F304F','F305','openai-compatible',
+    for(const name of ['B2a browser','B2c accepted','B2d browser','F304E1','F304E2','F304D2','F304F','F305','openai-compatible',
+      'openai-compatible F3 garden browser','PRIVATE offline board','PRIVATE star trail match',
       'PRIVATE music direct','PRIVATE calendar add','PRIVATE instant signed note','backend runs after Chromium',
       'PRIVATE simulated character funds','PRIVATE star trail','future case','测试 🌱','']){
       const matches=filters.map(filter=>filter(name));
@@ -78,8 +80,10 @@ test('Node executes each integration case exactly once across all CI groups', as
   const tests=join(root,'server','tests');
   mkdirSync(tests,{recursive:true});
   const names={
-    'browser-tool-bridge.test.mjs':['B2a case','F304E1 case','F305 case','B2c case','other bridge case'],
-    'character-wake.test.mjs':['backend runs after exit','PRIVATE calendar day','PRIVATE music direct','PRIVATE instant signed note','other wake case']
+    'browser-tool-bridge.test.mjs':['B2a case','F304E1 case','F304E2 case','F305 case','B2c case',
+      'openai-compatible F3 garden browser','other bridge case'],
+    'character-wake.test.mjs':['backend runs after exit','PRIVATE calendar day','PRIVATE music direct','PRIVATE instant signed note',
+      'PRIVATE offline board','PRIVATE star trail match','other wake case']
   };
   for(let i=1;i<targets.length;i++)names['ordinary-'+i+'.test.mjs']=['ordinary '+i];
   for(const [file,labels] of Object.entries(names)){
