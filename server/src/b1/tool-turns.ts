@@ -169,6 +169,16 @@ export async function runToolTurns(
       const batchIds=new Set(ids);
       let calls:ToolCall[],final:boolean;
       try{
+        // Some OpenAI-compatible gateways encode a no-argument selection as null,
+        // an empty list, or a JSON string. Canonicalize only this offered invitation.
+        if(request.correctArguments&&(snapshot.protocol??'openai-compatible')==='openai-compatible'&&offeredTools.has('invite_amber')){
+          const wire=assistant[0]?.tool_calls;
+          if(Array.isArray(wire)&&wire.length===1){
+            const fn=wire[0]?.function;
+            if(fn?.name==='invite_amber'&&typeof fn.arguments==='string'&&/^\s*(?:null|\[\s*\]|"\{\s*\}")\s*$/.test(fn.arguments))
+              fn.arguments='{}';
+          }
+        }
         calls=normalize(snapshot.protocol??'openai-compatible',assistant,offeredTools,batchIds,round);
         final=request.replyTool!==undefined&&calls.some(c=>c.name===request.replyTool);
         if(packages&&!packages.validBatch(calls))throw new ArgumentFailure('package_batch','use_package');

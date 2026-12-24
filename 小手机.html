@@ -1209,9 +1209,10 @@ function quoteBlock(ref,text){
     (ref.archived?' data-quote-archived':'')+(ref.attemptId?' data-quote-attempt="'+esc(ref.attemptId)+'"':''):'';
   return '<blockquote class="bubble-text chat-quote" data-keep-language'+link+'>'+esc(text||quoteUnavailable())+'</blockquote>';
 }
-function messageQuotes(m){
+function messageQuotes(m,part){
   if(!Array.isArray(m.quotes))return '';
   return m.quotes.map((ref,index)=>{
+    if(part!==undefined&&(m.quoteParts?.[index]??0)!==part)return '';
     if(!ref||typeof ref.id!=='string'||!ref.id)return quoteBlock({},'');
     const match=ref.archived&&archivedChat?.id===m.role&&archivedChat.rows.find(row=>row.id===ref.id);
     const preview=ref.archived?(match?quoteText(match.profile):m.quotePreviews?.[index]):quoteText(liveQuoteSource(m.role,ref));
@@ -1931,8 +1932,8 @@ const memoryPreview=(()=>{
   const memoryRoute=operation=>['previewImport','importMemories','exportMemories','reviewTransfer','undoTransfer'].includes(operation.action)?'transfer':'action';
   const channel=live?crypto.randomUUID():null;
   let selection,activeRole,order=0;
-  function selectMemoryRole(id){
-    if(preview||selection&&selection.role===id)return;
+  function selectMemoryRole(id,renew=false){
+    if(preview||!renew&&selection&&selection.role===id)return;
     if(activeRole!==id){
       sessions.clear();
       for(const entry of historyStack)delete entry.memoryScreen;
@@ -1942,7 +1943,11 @@ const memoryPreview=(()=>{
     selection={role:id,order:++order};
     const current=selection;
     current.promise=modelClient().memoryRequest('bind',{role:id,channel,order})
-      .catch(()=>{if(selection===current)selection=undefined;return null;});
+      .catch(error=>{
+        if(selection===current)selection=undefined;
+        current.forbidden=error?.message==='memory_forbidden';
+        return null;
+      });
   }
   // A share can target another conversation without changing the current memory screen.
   const backgroundChannels=new WeakMap();
@@ -1956,6 +1961,7 @@ const memoryPreview=(()=>{
     selectMemoryRole(id);
     const current=selection;
     const ref=await current.promise;
+    if(current.forbidden)throw Error('memory_forbidden');
     if(!ref||selection!==current||id!==roleId)throw Error('memory_stale');
     return ref;
   }
@@ -4446,7 +4452,7 @@ function renderBubble(m){
   const reactions=reaction(m.reaction,en?'You reacted':'你的表情回应')+reaction(m.aiReaction,en?'Char reacted':'Char 的表情回应');
   const badges=(messageSavedByUser(m)?savedHeart():'')+(reactions?'<span class="bubble-reactions" data-keep-language>'+reactions+'</span>':'');
   const textParts=Array.isArray(m.bubbleParts)&&m.bubbleParts.length?m.bubbleParts:[m.text];
-  const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+(i?'':quotes)+
+  const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+messageQuotes(m,i)+
     '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
   const src=pic(m.photo);
   const thumbnail=src?'<img loading="lazy" class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
@@ -4502,7 +4508,7 @@ function renderBubble(m){
   if(imageBubble&&!m.text)return imageBubble;
   if(!isChar&&!m.kind&&textParts.length>1){
     if(imageBubble)return userParts(textParts)+imageBubble;
-    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'><span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>';
+    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>';
   }
   const wave=[5,8,11,6,9,12,7,10,5,9,12,8,10,6].map(height=>'<i style="height:'+height+'px"></i>').join('');
   if(isChar&&m.charMedia?.kind==='voice'&&m.charMedia.status==='done'&&m.generatedVoice?.base64){
@@ -4537,13 +4543,17 @@ function chatDeliveryStatus(read){
   return '<small class="chat-delivery-status">'+labels[systemLocale()==='en'?1:0]+'</small>';
 }
 function chatStagedBubbles(id){
-  return (chatStaged.get(id)||[]).map(text=>'<div class="chat-status-item"><div class="bubble mine"><span class="bubble-text" data-keep-language>'+esc(text)+
+  return (chatStaged.get(id)||[]).map(({text,drafts})=>'<div class="chat-status-item"><div class="bubble mine">'+
+    messageQuotes({role:id,quotes:drafts.map(d=>d.ref),quotePreviews:drafts.map(d=>d.preview)})+
+    '<span class="bubble-text" data-keep-language>'+esc(text)+
     '</span></div>'+chatDeliveryStatus(false)+'</div>').join('');
 }
 function stageChatText(input){
   const text=input.value.trim();
   if(!text)return;
-  chatStaged.set(roleId,[...(chatStaged.get(roleId)||[]),text]);
+  const drafts=draftQuotes(roleId);
+  chatStaged.set(roleId,[...(chatStaged.get(roleId)||[]),{text,drafts}]);
+  if(drafts.length)updateQuotes([]);
   input.value='';
   view.querySelector('.chat-staged').innerHTML=chatStagedBubbles(roleId);
   const thread=view.querySelector('#thread');
@@ -4605,6 +4615,7 @@ function textResponseLanguage(){
 function textRequestFailure(error){
   const upstream=error.upstream;
   const help={
+    memory_forbidden:['角色记忆授权已失效或不可用，请重新进入对话并核对角色权限。','Memory access is unavailable. Reopen the chat and check character permissions.'],
     chat_source_unavailable:['暂时无法核实本轮消息和引用，已保留消息，请稍后重试。','Unable to verify this message and its quotes. Your message is saved. Please retry later.'],
     chat_quotes_over_budget:['引用内容超出本轮容量，请减少引用后重新发送。','The quotes exceed the available context. Send a new message with fewer quotes.'],
     invalid_provider_stream:['模型回复传输中断或格式异常。请先查看操作结果，再决定是否重试。','The reply stream failed. Check saved actions before retrying.'],
@@ -5283,12 +5294,12 @@ function withdrawalNotice({id,role,author,turnId,attemptId,createdAt}){
   return {id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
 }
 async function showChatSequence(replies,temporary,active,signal){
-  if(!temporary.size||!active())return;
+  if((!temporary.size&&replies.length<2)||!active())return;
   const refresh=()=>{
     if(!active())return;
     const thread=view.querySelector('#thread');
     if(!thread)return;
-    thread.innerHTML=cachedPictures(chatTimeline(roleId))+'<div class="chat-staged">'+chatStagedBubbles(roleId)+'</div>';
+    thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
     thread.scrollTop=thread.scrollHeight;
   };
   try{
@@ -5296,12 +5307,15 @@ async function showChatSequence(replies,temporary,active,signal){
     for(const reply of replies){
       if(!active()||signal.aborted)break;
       const visible=temporary.get(reply);
-      if(!visible){chatPresentation.delete(reply);continue;}
-      chatPresentation.set(reply,visible);
+      if(visible)chatPresentation.set(reply,visible);
+      else chatPresentation.delete(reply);
+      if(!visible&&reply===replies.at(-1))break;
       refresh();
       await new Promise(resolve=>{
         const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
-        const timer=setTimeout(done,Math.min(4000,1500+Array.from(visible.text).length*65));
+        const delay=visible?Math.min(4000,1500+Array.from(visible.text).length*65):
+          Math.min(1250,420+Array.from(reply.text).length*18);
+        const timer=setTimeout(done,delay);
         signal.addEventListener('abort',done,{once:true});
       });
       chatPresentation.delete(reply);
@@ -5417,7 +5431,10 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const time=state.settings.behavior2===true?sampleLocalTime(now):undefined;
     const body={turnId,attemptId,input,context:{history:parameters.history,maxReplies:parameters.maxReplies,weather,time}};
     if(memoryPreview.live&&message.id&&message.kind!=='amber'){
-      try{body.memory={...await memoryPreview.binding(id,Boolean(message.musicShare)),message:message.id};}catch{}
+      // Server-side role bindings expire independently of an open chat page.
+      if(!message.musicShare&&id===roleId)memoryPreview.select(id,true);
+      try{body.memory={...await memoryPreview.binding(id,Boolean(message.musicShare)),message:message.id};}
+      catch(error){if(error.message==='memory_forbidden')throw error;}
       if(!valid())throw Error('request_cancelled');
     }
     const playback=restricted||job.listening&&!job.listening.choices.includes('manage')?undefined:sharedPlaybackContext(id);
@@ -5496,7 +5513,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       const daily=handlers?.has('generate_character_diary')||handlers?.has('generate_character_schedule');
       body.personal={...body.personal,mcp:true,...(daily&&{dailyZone:dailyZone()}),...(!replaced&&mayOfferAgentCall(id)&&{voiceCall:true})};
     }
-    if(amber&&message.id&&!message.musicShare&&(!message.kind||['amber','voiceMessage'].includes(message.kind))){
+    if(amber&&(!replaced||message.kind==='amber')&&message.id&&!message.musicShare&&(!message.kind||['amber','voiceMessage'].includes(message.kind))){
       body.personal={...body.personal,amber:{role:id,turnSource:message.id,
         ...(message.kind==='amber'?{eventId:message.amberCard.id}:{})}};
     }
@@ -17555,7 +17572,7 @@ view.addEventListener('submit',async e=>{
     if(f.id==='chatForm'){
       const id=roleId;
       const staged=chatStaged.get(id)||[];
-      const parts=[...staged,data.get('message').trim()].filter(Boolean);
+      const parts=[...staged.map(item=>item.text),data.get('message').trim()].filter(Boolean);
       const caption=parts.join('\n');
       const msg=[caption,data.get('dictation').trim()].filter(Boolean).join('\n');
       const recording=chatRecordingDrafts.get(f);
@@ -17566,9 +17583,12 @@ view.addEventListener('submit',async e=>{
       }
       f.dataset.saving='true';
       const message={role:id,text:msg,author:'user',createdAt:Date.now(),turnId:uuid()};
-      const drafts=draftQuotes(id);
+      const drafts=staged.flatMap((item,part)=>item.drafts
+        .filter(d=>d.ref.archived||liveQuoteSource(id,d.ref)).map(d=>({...d,part})));
+      for(const draft of draftQuotes(id))drafts.push({...draft,part:Math.max(0,parts.length-1)});
       if(drafts.length){
         message.quotes=drafts.map(d=>d.ref);
+        if(parts.length>1)message.quoteParts=drafts.map(d=>d.part);
         if(drafts.some(d=>d.ref.archived))message.quotePreviews=drafts.map(d=>d.preview??null);
       }
       if(parts.length>1)message.bubbleParts=parts;

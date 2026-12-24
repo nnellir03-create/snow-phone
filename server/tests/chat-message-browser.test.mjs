@@ -120,7 +120,12 @@ test('Private chat quotes persist by sender and attempt and withdrawn messages s
   await choose('Another original');
   await page.locator('[data-quote-remove]').last().click();
   assert.equal(await drafts.count(),2);
-  await page.locator('#chatForm textarea[name=message]').fill('Quoting both');
+  const composer=page.locator('#chatForm textarea[name=message]');
+  await composer.fill('Quoting both');
+  await composer.press('Enter');
+  assert.deepEqual(await thread.locator('.chat-staged blockquote').allTextContents(),['User original','Character original']);
+  assert.equal(await drafts.count(),0);
+  assert.equal(await composer.inputValue(),'');
   await page.locator('#chatForm .chat-send[type=submit]').click();
   const quotes=thread.locator('[data-bubble] blockquote');
   await quotes.nth(1).waitFor();
@@ -177,5 +182,70 @@ test('Private chat quotes persist by sender and attempt and withdrawn messages s
   await page.waitForFunction(()=>globalThis.sourceCancelled);
   assert.equal(await page.evaluate(()=>globalThis.replyAttempts),1);
   assert.doesNotMatch(JSON.stringify(await stored()),/Withdraw during generation|Should never be saved/);
+  await choose('Regenerated answer');
+  await composer.fill('Part one');
+  await composer.press('Enter');
+  await choose('Quoting both');
+  await composer.fill('Part two');
+  await composer.press('Enter');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await thread.getByText('Part two',{exact:true}).waitFor();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).messages.at(-1).bubbleParts?.length===2,key);
+  await page.reload();
+  await page.locator('#dock [data-go=messages]').click();
+  await enter('a');
+  for(const [text,source] of [['Part one','Regenerated answer'],['Part two','Quoting both']])
+    assert.deepEqual(await thread.locator('.bubble.mine').filter({hasText:text}).locator('blockquote').allTextContents(),[source]);
   assert.deepEqual(errors,[]);
+});
+test('Ordinary replies appear in order and the whole saved turn survives cancellation',async()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const replies=['First','Second','Third'].map(text=>({text})),frames=[],waits=[];
+  const thread={},signal=new AbortController();
+  const api=runInNewContext(html.slice(html.indexOf('const chatPresentation='),html.indexOf('async function replyToPrivateMessage('))+
+    '\n({showChatSequence,displayChatMessage})',{roleId:'a',view:{querySelector:()=>thread},cachedPictures:s=>s,chatJobStatus:()=>'pending',chatStagedBubbles:()=>'',
+    chatTimeline:()=>frames.push(replies.map(api.displayChatMessage).filter(Boolean).map(r=>r.text)),
+    setTimeout:fn=>waits.push(fn),clearTimeout(){}});
+  const job=api.showChatSequence(replies,new Map(),()=>true,signal.signal);
+  assert.deepEqual(frames[0],['First']);
+  assert.match(thread.innerHTML,/pending/);
+  waits.shift()();
+  await Promise.resolve();
+  assert.deepEqual(frames[1],['First','Second']);
+  signal.abort();
+  await job;
+  assert.deepEqual(replies.map(api.displayChatMessage),replies);
+});
+test('Regeneration omits a fresh Amber invitation but retains an existing event',()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const block=html.slice(html.indexOf('    if(amber&&',html.indexOf('async function replyToPrivateMessage(')),html.indexOf('    // A failed optional capability lookup'));
+  const offer=(replaced,message={id:'m'})=>{
+    const body={};
+    runInNewContext(block,{amber:true,replaced,message,body,id:'a'});
+    return body.personal?.amber;
+  };
+  assert.equal(offer(null).turnSource,'m');
+  assert.equal(offer({}),undefined);
+  assert.equal(offer({},{id:'m',kind:'amber',amberCard:{id:'event'}}).eventId,'event');
+});
+test('Private turns refresh the active role binding and propagate a permission denial',async()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const calls=[];
+  let denied=false;
+  const api=runInNewContext(html.slice(html.indexOf('  const channel=live?crypto.randomUUID()'),html.indexOf('  async function sync(s,operation='))+
+    '\n({selectMemoryRole,binding})',{live:true,preview:false,roleId:'a',crypto:globalThis.crypto,sessions:new Map(),historyStack:[],
+    modelClient:()=>({memoryRequest:async(action,body)=>{calls.push(body);if(denied)throw Error('memory_forbidden');return {binding:'ref'+calls.length,channel:body.channel};}})});
+  api.selectMemoryRole('a');
+  const first=await api.binding('a');
+  const portion=html.slice(html.indexOf('if(memoryPreview.live&&message.id'),html.indexOf('const playback=restricted||job.listening'));
+  const body={};
+  await runInNewContext('(async()=>{'+portion+'})()',{memoryPreview:{live:true,select:api.selectMemoryRole,binding:api.binding},
+    roleId:'a',id:'a',message:{id:'m'},valid:()=>true,body});
+  assert.notEqual(body.memory.binding,first.binding);
+  assert.equal(body.memory.channel,first.channel);
+  assert.deepEqual(calls.map(c=>[c.role,c.order]),[['a',1],['a',2]]);
+  denied=true;
+  await assert.rejects(runInNewContext('(async()=>{'+portion+'})()',{memoryPreview:{live:true,select:api.selectMemoryRole,binding:api.binding},
+    roleId:'a',id:'a',message:{id:'m'},valid:()=>true,body:{}}),/memory_forbidden/);
+  assert.equal(calls.length,3);
 });

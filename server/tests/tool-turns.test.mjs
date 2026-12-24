@@ -283,3 +283,28 @@ test('A duplicate in the corrected batch rejects both copies before execution',a
   assert.equal(h.metrics.calls,2);
   assert.deepEqual(h.request.trace.rounds[1].rejection,{tool:'lookup',reason:'duplicate'});
 });
+import {amberInvitation} from '../dist/core/app-mcp.js';
+for(const args of ['null','"{}"','[]','[1]'])test((args==='[1]'?'Private Amber rejects nonempty arguments after one correction: ':'Private Amber invitation accepts an empty envelope once after discovery: ')+args,async()=>{
+  const packets=[],executed=[];
+  const transport=async(url,init)=>{
+    const n=packets.push(JSON.parse(init.body));
+    const call=openCall('op'+n,n===1?'{"packages":["game"]}':args);
+    call.function.name=n===1?'use_package':'invite_amber';
+    return n===3&&args!=='[1]'?finalResponse('openai-compatible',false,true):
+      Response.json({choices:[{finish_reason:'tool_calls',message:{tool_calls:[call]}}]});
+  };
+  const result=runToolTurns({...correction(),url:new URL('https://fixture.invalid/v1'),model:'fixture',key:'fixture-key',
+    signal:AbortSignal.timeout(5000),stream:false,transport},[amberInvitation],async calls=>calls.map(c=>{
+      executed.push(c.arguments);return {callId:c.callId,value:{status:'pending_delivery'}};
+    }),()=>{},{},()=>['invite_amber'],new Set());
+  if(args==='[1]'){
+    await assert.rejects(result,{code:'invalid_tool_arguments'});
+    assert.deepEqual(executed,[]);
+    assert.equal(packets.length,3);
+    return;
+  }
+  assert.equal(await result,'完成');
+  assert.deepEqual(executed,[{}]);
+  assert.equal(packets.length,3);
+  assert.equal(packets[2].messages.find(m=>m.tool_calls?.[0].id==='op2').tool_calls[0].function.arguments,'{}');
+});
