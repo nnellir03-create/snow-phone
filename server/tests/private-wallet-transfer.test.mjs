@@ -71,10 +71,13 @@ async function chat(page){
   await page.locator('[data-role="a"][data-go="chat"]').first().tap();
   await page.locator('#chatForm').waitFor();
 }
+async function me(page){
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('#dock [data-go=me]').tap();
+}
 async function wallet(page){
-  const selector='[data-desktop-app="钱包"]';
-  if(!await page.locator(selector).count())await page.locator('[data-desktop-page="1"]').tap();
-  await page.locator(selector).tap();
+  await me(page);
+  await page.locator('#view [data-go="钱包"]').tap();
   await page.locator('.wallet-balance').waitFor();
 }
 async function gift(page){
@@ -84,6 +87,42 @@ async function exitChat(page){
   await page.locator('.chat-header [data-action=back]').tap();
   await page.locator('#view [data-action=back]').first().tap();
 }
+test('PRIVATE Me replaces old management links and keeps wallpaper and sticker sending after reload',async t=>{
+  const {open}=await setup(t);
+  const page=await open();
+  const back=()=>page.locator('#view .page-heading [data-action=back]').tap();
+  await page.locator('[data-desktop-page="1"]').tap();
+  await page.locator('[data-desktop-app="通讯"]').waitFor();
+  assert.equal(await page.locator('[data-desktop-app="钱包"]').count(),0);
+  await page.locator('#dock [data-go=settings]').tap();
+  assert.equal(await page.locator('[data-go=chatBackground]').count(),0);
+  await page.locator('[data-go=general]').tap();
+  assert.equal(await page.locator('#stickers,[data-action=chooseStickers]').count(),0);
+  await back();await back();
+  await me(page);
+  await page.locator('[data-go=chatBackground]').tap();
+  await page.locator('[data-bg-preset="暖杏色"]').tap();
+  await back();
+  await page.locator('[data-go=stickerManagement]').tap();
+  const png=await page.evaluate(()=>globalThis.document.createElement('canvas').toDataURL().split(',')[1]);
+  const file={name:'first.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')};
+  const chooser=page.waitForEvent('filechooser');
+  await page.locator('[data-action=chooseStickers]').tap();
+  await (await chooser).setFiles([file,{...file,name:'duplicate.png'}]);
+  await page.locator('#stickerStatus:not(:empty)').waitFor();
+  assert.equal(await page.locator('#stickerStatus').textContent(),
+    await page.locator('html').getAttribute('lang')==='en'?'Saved · 1 sticker':'已保存 1 张表情。');
+  assert.equal(await page.locator('#stickerPreview img').count(),1);
+  await back();
+  await page.locator('[data-go="钱包"]').waitFor();
+  await page.reload({waitUntil:'networkidle'});
+  await chat(page);
+  assert.equal(await page.locator('.phone').evaluate(el=>el.style.getPropertyValue('--chat-wallpaper')),'#FFF6ED');
+  await page.locator('[data-action=extras]').tap();
+  await page.locator('[data-extra="表情包"]').tap();
+  await page.locator('.chat-sticker-tray button').tap();
+  await page.locator('#thread .mine img.photo').waitFor();
+});
 test('PRIVATE salary credited with the wallet open updates income and balance once',async t=>{
   const now=new Date();
   const payday=new Date(now.getFullYear(),now.getMonth()-(now.getDate()<5?1:0),5,0,1);

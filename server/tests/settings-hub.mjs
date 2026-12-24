@@ -11,9 +11,14 @@ export async function settingsHubChecks(page,username){
   assert.equal(await find('#view .sp-links,#view [data-go="keys"],#view [data-go="tokenBill"]').count(),0);
   assert.equal(await find('#view .settings-group').count(),3);
   assert.deepEqual(await find('.settings-group [data-go]').evaluateAll(links=>links.map(link=>link.dataset.go).filter(key=>key!=='ownerBudget')),
-    ['fontFamily','font','chatBackground','language','textModel','voiceModel','imageModel','general','replies','behavior']);
+    ['fontFamily','font','language','textModel','voiceModel','imageModel','general','replies','behavior']);
   const rightMenu=async()=>{
     assert.equal(await menu.getAttribute('aria-expanded'),'false');
+    assert.ok(await menu.evaluate(button=>{
+      const css=globalThis.getComputedStyle(button);
+      return css.backgroundColor==='rgba(0, 0, 0, 0)'&&css.boxShadow==='none'&&
+        button.querySelector('svg').getBoundingClientRect().width<=18&&button.offsetWidth>=36;
+    }),'compact settings menu keeps its hit area without a background');
     assert.ok(await heading.evaluate(node=>{
       const box=node.getBoundingClientRect(),title=node.querySelector('h1').getBoundingClientRect();
       const back=node.querySelector('.back-key').getBoundingClientRect(),menu=node.querySelector('[data-settings-menu]').getBoundingClientRect();

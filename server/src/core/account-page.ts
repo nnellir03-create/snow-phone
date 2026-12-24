@@ -5,7 +5,7 @@ export const accountPage=`<!doctype html><html lang="zh-CN"><meta charset="utf-8
 *{box-sizing:border-box}body{margin:0;color:#161616;background:#fafafa;font:13px system-ui,sans-serif}
 main{margin:auto;width:min(84%,355px);padding:12vh 0 40px}small{font:600 12px monospace;letter-spacing:.16em}
 header{display:flex;align-items:center;gap:6px;margin:32px 0 20px;min-height:44px}
-header button{width:44px;height:44px;padding:10px;margin-left:-16px;border:0;background:none}
+header button{display:grid;place-items:center;width:44px;height:44px;padding:0;margin-left:-16px;border:0;background:none}
 h1{font-size:26px;margin:0}label{display:block;margin-top:16px}
 input,button{font:inherit;border:1px solid #ddd;background:white;color:inherit;border-radius:14px;padding:14px}
 input{display:block;margin-top:7px;width:100%;font-size:16px}input::placeholder{font-size:12px;color:#757575}button{cursor:pointer}button:disabled{opacity:.55}
@@ -15,7 +15,7 @@ nav{display:flex;justify-content:space-between}nav button{background:none;border
 section+output{margin-top:7px;font-size:12px;color:#555}
 [hidden],output:empty{display:none}output{display:block;margin-top:16px;line-height:1.7}
 </style><main><small>SNOW PHONE</small><div id="account-actions" hidden><header>
-<button type="button" data-mode="login" aria-label="返回登录" hidden><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+<button type="button" data-mode="login" aria-label="返回登录" hidden><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4 6 8l4 4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
 <h1>登录</h1></header><form>
 <label>用户名<input name="username" autocomplete="username" required minlength="3" maxlength="40"></label>
 <label hidden>邮箱<input name="email" type="email" autocomplete="email" disabled required></label>

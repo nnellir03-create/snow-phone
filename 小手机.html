@@ -153,7 +153,8 @@ const name=r=>r?.nickname || r?.name || 'Char';
 const cachedPictures=html=>legacyStore.media?.pictures(html)??html;
 const avatar=r=>pic(r?.avatar) ? cachedPictures('<img class="avatar" alt="" src="'+pic(r.avatar)+'">') : '<span class="avatar" aria-hidden="true">✿</span>';
 const button=(text,target,cls='soft')=>'<button type="button" class="'+cls+'" data-go="'+target+'">'+text+'</button>';
-const heading=text=>'<div class="row page-heading"><button type="button" class="soft back-key" data-action="back" aria-label="返回">‹</button><h1>'+text+'</h1></div>';
+const backIcon='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M10 4 6 8l4 4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+const heading=text=>'<div class="row page-heading"><button type="button" class="soft back-key" data-action="back" aria-label="返回">'+backIcon+'</button><h1>'+text+'</h1></div>';
 const headingAction=(title,action)=>heading(title).replace(/<\/div>$/,action+'</div>');
 function infoBubble(text,label=systemLocale()==='en'?'Information':'说明'){
   return '<details class="ui-help"><summary aria-label="'+esc(label)+'">'+
@@ -214,7 +215,7 @@ async function changeRolePermission(input){
 async function save(avatarUpdate){
   return saveState({avatarUpdate});
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery}){
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -241,6 +242,14 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery}
         state.messages.splice(later<0?state.messages.length:later,0,message);
         confirmedShare={message,reply:later<0&&(legacyStore.canReplyToShare?.(message)??true)};
         if(musicShare)return;
+      }
+      if(identityEdit){
+        if(state.user!==identityEdit.before)throw Error('business_revision_conflict');
+        const user=identityEdit.user;
+        saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,user}),saveVersion);
+        state.user=user;
+        avatarModelCache=undefined;
+        return;
       }
       if(dailyUpdate){
         const {char,kind,entry,current}=dailyUpdate;
@@ -286,6 +295,7 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery}
     }
     return true;
   }catch(error){
+    if(identityEdit){identityEdit.error=error.message;return false;}
     if(musicShare||dailyUpdate)return false;
     if(avatarUpdate)return false;
     if(roleEdit&&['business_media_type_invalid','HTTP 413','FST_ERR_CTP_BODY_TOO_LARGE'].includes(error.message)){
@@ -515,7 +525,8 @@ const amber=accountMode&&globalThis.createSnowAmber?.({
   add:m=>state.messages.push(m),remove:m=>{state.messages=state.messages.filter(item=>item!==m);}
 });
 // A desktop shortcut is not a grant to inspect another app.
-const desktopApps=accountMode?[...apps,['感知','<path d="M3 9a9.5 9.5 0 0 1 18 0M3 16a9.6 9.6 0 0 0 18 0M1.5 12.7h6l3-6 3 10.5 3-5.2h6"/>']]:apps;
+const desktopApps=apps.filter(([label])=>label!=='钱包');
+if(accountMode)desktopApps.push(['感知','<path d="M3 9a9.5 9.5 0 0 1 18 0M3 16a9.6 9.6 0 0 0 18 0M1.5 12.7h6l3-6 3 10.5 3-5.2h6"/>']);
 const homeAppCount=3;
 const desktopRows=7;
 const desktopPageSize=desktopRows*4;
@@ -3615,10 +3626,145 @@ window.addEventListener('storage',event=>{
 
 function userProfile(){
   const user=state.user||{};
-  return heading('我的')+'<section class="profile-hero">'+avatar(user)+'<h1>'+esc(user.name||'User')+'</h1></section><form class="user-form" id="userForm">'+
-    field('名字','name',user.name)+'<div class="line profile-avatar-picker">'+forumText('头像','Avatar')+profileImagePicker('avatar',forumText('添加头像','Add one'))+'</div>'+
-    '<label class="check"><input type="checkbox" name="shareAvatar" '+(user.shareAvatar!==false?'checked':'')+'>'+forumText('让 Char 读取头像（需要支持图片输入的文字模型）','Let Char see your avatar (requires an image-capable language model)')+'</label>'+
-    field('User 设定','persona',user.persona,'textarea')+'<button class="primary">保存资料</button><p id="error" role="status"></p></form>';
+  const rows=[['钱包','walletCard','钱包'],['stickerManagement','stickerSheet','表情包'],
+    ['chatBackground','image','聊天背景'],['identityCards','identity',forumText('角色卡','Persona cards')]];
+  return heading('我的')+'<button type="button" class="profile-hero" data-action="editIdentity" aria-haspopup="dialog">'+
+    avatar(user)+'<strong data-keep-language>'+esc(user.name||'User')+'</strong></button>'+
+    '<div class="me-menu">'+rows.map(([target,icon,label])=>'<button type="button" data-go="'+target+'">'+
+      uiIcon(icon)+'<span>'+label+'</span></button>').join('')+'</div>';
+}
+
+// The active card stays in the original profile fields. Only inactive cards live in the map.
+function activeIdentity(user){
+  return {name:user?.name||'User',avatar:user?.avatar||'',persona:user?.persona||'',nickname:user?.nickname||''};
+}
+function identityCards(){
+  const user=state.user,active=user?.activeCardId||'original',t=forumText;
+  const row=([id,card])=>'<div class="identity-row"><button type="button" data-edit-card="'+esc(id)+'" aria-haspopup="dialog">'+
+    avatar(card)+'<strong data-keep-language>'+esc(card.name)+'</strong></button>'+
+    (id===active?'<span class="identity-current">'+t('使用中','Active')+'</span>':
+      '<button type="button" class="soft" data-enable-card="'+esc(id)+'">'+t('启用','Use')+'</button>')+'</div>';
+  return heading(t('角色卡','Persona cards'))+'<div class="identity-list">'+
+    [[active,activeIdentity(user)],...Object.entries(user?.identityCards||{})].map(row).join('')+'</div>'+
+    '<button type="button" class="new-identity" data-new-card aria-haspopup="dialog">'+uiIcon('plus')+t('新建角色卡','New persona card')+'</button>'+
+    '<small class="identity-note">'+t('切换后，所有聊天和朋友圈使用新身份。聊天记录和记忆保持不变。',
+      'Switching updates your identity in all chats and Moments. History and memories are shared.')+'</small>'+
+    '<p class="identity-error" role="status"></p>';
+}
+
+async function commitIdentity(before,changes){
+  const user={...before,...activeIdentity(before),activeCardId:before?.activeCardId||'original',...changes,identityVersion:uuid()};
+  const identityEdit={before,user};
+  if(!await saveState({identityEdit})){
+    if(identityEdit.error==='business_revision_conflict')throw Error(forumText(
+      '资料已在其他页面更新，请复制改动后刷新。','Profile changed in another tab. Copy your edits and reload.'));
+    throw Error(forumText('未能确认保存，请保留当前页面并重试。','Save not confirmed. Keep this page open and retry.'));
+  }
+}
+// SQLite media references belong to a specific field. Reattach the bytes at the new path.
+async function moveIdentity(card){
+  const photo=card.avatar;
+  if(!legacyStore.media||!/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(photo))return card;
+  const blob=await legacyStore.media.blob(photo);
+  return {...card,avatar:await imageDataUrl(blob)};
+}
+async function enableIdentity(button){
+  const before=state.user,id=button.dataset.enableCard,list=button.closest('.identity-list');
+  if(!list||list.inert||!before?.identityCards?.[id])return;
+  const status=view.querySelector('.identity-error'),create=view.querySelector('[data-new-card]');
+  list.inert=true;create.disabled=true;
+  status.textContent=forumText('正在切换…','Switching…');
+  try{
+    const cards={...before.identityCards};
+    const [next,previous]=await Promise.all([moveIdentity(cards[id]),moveIdentity(activeIdentity(before))]);
+    delete cards[id];
+    cards[before.activeCardId]=previous;
+    await commitIdentity(before,{...activeIdentity(next),activeCardId:id,identityCards:cards});
+    if(page==='identityCards')render();
+  }catch(error){
+    status.textContent=error.message||forumText('切换失败，请重试。','Unable to switch. Try again.');
+  }finally{list.inert=false;create.disabled=false;}
+}
+function editIdentity(quick,id){
+  const before=state.user,active=quick||id===(before?.activeCardId||'original');
+  const card=active?activeIdentity(before):id?before?.identityCards?.[id]:{name:'',avatar:'',persona:'',nickname:''};
+  if(!card)return;
+  const t=forumText,dialog=document.createElement('dialog');
+  const title=quick?t('编辑资料','Edit profile'):id?t('编辑角色卡','Edit persona card'):t('新建角色卡','New persona card');
+  dialog.className='message-dialog identity-editor';
+  dialog.setAttribute('aria-labelledby','identityTitle');
+  dialog.innerHTML='<form><h2 id="identityTitle">'+title+'</h2>'+
+    '<div class="identity-photo"><div data-preview>'+avatar(card)+'</div>'+
+    profileImagePicker('avatar',t('更换头像','Change avatar'))+'</div>'+
+    field(t('名字','Name'),'name',card.name)+
+    (quick?'':field(t('我的人设','My persona'),'persona','','textarea')+'<small data-count></small>')+
+    (active?'<label class="check"><span class="check-label">'+t('让 Char 读取头像','Let Char see your avatar')+
+      '<small>'+t('需使用支持图片输入的文字模型','Requires an image-capable language model')+'</small>'+
+      '</span><input type="checkbox" name="shareAvatar" '+(before?.shareAvatar!==false?'checked':'')+'></label>':'')+
+    '<p class="identity-error" role="status"></p><div class="identity-actions"><button type="button" class="soft" data-cancel>'+
+    t('取消','Cancel')+'</button><button type="submit" class="primary">'+t('保存','Save')+'</button></div></form>';
+  const form=dialog.querySelector('form'),photo=form.elements.avatar,persona=form.elements.persona;
+  const status=form.querySelector('[role=status]'),preview=form.querySelector('[data-preview]');
+  const submit=form.querySelector('[type=submit]');
+  let selectedPhoto='';
+  if(persona){
+    persona.value=card.persona;
+    const count=form.querySelector('[data-count]');
+    const measure=()=>{
+      const length=persona.value.length;
+      count.textContent=length+' / 4000'+(length>4000?t(' · 超长人设会保存，但聊天时不会发送给模型。',
+        ' · Saved in full, but omitted from chat requests over this limit.'):'');
+      count.classList.toggle('over-limit',length>4000);
+    };
+    persona.oninput=measure;
+    measure();
+  }
+  photo.onchange=async()=>{
+    const file=photo.files[0];
+    selectedPhoto='';
+    status.textContent='';
+    preview.innerHTML=avatar(card);
+    submit.disabled=Boolean(file);
+    if(!file)return;
+    try{
+      const src=await readImage(file);
+      const image=new Image();
+      image.className='avatar';image.alt='';image.src=src;
+      await image.decode();
+      if(photo.files[0]!==file)return;
+      selectedPhoto=src;
+      preview.replaceChildren(image);
+      submit.disabled=false;
+    }catch{
+      if(photo.files[0]!==file)return;
+      photo.value='';
+      submit.disabled=false;
+      status.textContent=t('请选择不超过 1.5 MB 的 PNG、JPEG、WebP 或 GIF 图片。',
+        'Choose a valid PNG, JPEG, WebP or GIF up to 1.5 MB.');
+    }
+  };
+  form.querySelector('[data-cancel]').onclick=()=>dialog.close();
+  dialog.oncancel=event=>{if(form.inert)event.preventDefault();};
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(form.inert||submit.disabled)return;
+    const name=form.elements.name.value;
+    if(!name.trim()){status.textContent=t('请输入名字。','Enter a name.');form.elements.name.focus();return;}
+    const updated={...card,name,avatar:selectedPhoto||card.avatar};
+    if(persona&&persona.value!==card.persona.replace(/\r\n?/g,'\n'))updated.persona=persona.value;
+    form.inert=true;
+    try{
+      const changes=active?{...updated,shareAvatar:form.elements.shareAvatar.checked}:
+        {identityCards:{...before?.identityCards,[id||uuid()]:updated}};
+      await commitIdentity(before,changes);
+      dialog.close();
+      if(page==='me'||page==='identityCards')render();
+    }catch(error){status.textContent=error.message;}
+    finally{form.inert=false;}
+  };
+  document.body.append(dialog);
+  phoneDialogs.show(dialog);
 }
 
 function messageSavedByUser(message){
@@ -3879,7 +4025,7 @@ async function userAvatarForModel(){
   if(avatarModelCache?.source===source)return avatarModelCache.data;
   const data=(async()=>{
     const img=new Image();
-    img.src=source;
+    img.src=pic(source);
     await img.decode();
     const scale=Math.min(1,192/Math.max(img.naturalWidth,img.naturalHeight));
     const canvas=document.createElement('canvas');
@@ -4456,9 +4602,15 @@ function clearWithdrawnMedia(message){
   clearMessageAudio(message);
 }
 async function syncChatWithdrawals(checkRemote){
-  const result=await legacyStore.chatWithdrawals?.(saveVersion,checkRemote);
+  const result=await legacyStore.chatWithdrawals?.(saveVersion,checkRemote,state.user?.identityVersion);
   if(!result)return;
   saveVersion=result.version;
+  if(result.identity){
+    state.user=result.identity;
+    avatarModelCache=undefined;
+    if(page==='me'||page==='identityCards')render();
+  }
+  if(!result.withdrawals.length)return;
   const removed=new Map(result.withdrawals.map(m=>[m.id,m])),roles=new Set();
   state.messages=state.messages.map(m=>{
     const notice=removed.get(m.id);
@@ -5700,7 +5852,7 @@ function chat(){
   const sendButton=generating
     ?'<button type="button" class="primary round-button chat-send" data-action="cancelChat" aria-label="'+(systemLocale()==='en'?'Stop generating':'停止生成')+'"><svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4" width="12" height="12" rx="1.5"/></svg></button>'
     :'<button type="submit" class="primary round-button chat-send" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3m-6 6 6-6 6 6"/></svg></button>';
-  return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">‹</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+menuKey('chatInsights','角色动态')+chatInsights()+'</div>'+
+  return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">'+backIcon+'</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+menuKey('chatInsights','角色动态')+chatInsights()+'</div>'+
   '<div class="chat-thread"><div class="thread" id="thread">'+chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div></div></div>'+
   chatExtras()+'<section data-quote-drafts aria-live="polite">'+draftQuotesHTML(roleId)+'</section><form id="chatForm" class="row glass composer"><button type="button" class="soft round-button" data-action="extras" translate="no" aria-label="更多聊天功能" aria-controls="extras" aria-expanded="false">'+uiIcon('plus')+'</button>'+
   '<button type="button" class="soft stt-record" data-stt-record aria-label="按住录音" aria-pressed="false">'+sttMicIcon()+'</button>'+
@@ -5730,6 +5882,8 @@ function uiIcon(key){
     togetherPlant:'<path d="M12 21v-8m0 3c-5 0-8-3-8-8 5 0 8 3 8 8Zm0-3c0-5 3-8 8-8 0 5-3 8-8 8Z"/>',
     togetherTrophy:'<path d="M8 4h8v7a4 4 0 1 1-8 0V4Zm0 2H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4m-4 3v4m-4 1h8"/>',
     walletCard:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-14 5h4"/>',
+    stickerSheet:'<path d="M4 4h16v10l-6 6H4zM14 20v-6h6M9 9h.1M15 9h.1M9 12q2 2 4 0"/>',
+    identity:'<rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="9" cy="10" r="2.4"/><path d="M5 17q4-7 8 0m2-8h4m-4 4h3"/>',
     pencil:'<path d="m4 16-1 5 5-1L20 8l-4-4Z M14 6l4 4"/>',
     notesFile:'<path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6m-6 4h6"/>',
     info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
@@ -5800,7 +5954,9 @@ function composeMoment(){
     '</fieldset><fieldset id="momentFriends" hidden><legend>勾选通讯录好友</legend>'+(people||'<small>通讯录暂无好友</small>')+'</fieldset></details></div><p id="error" class="error" role="status"></p></form>';
 }
 function momentAuthor(id){
-  return id?state.roles.find(r=>r.id===id)||{name:'Char'}:state.user||{name:'我'};
+  if(id)return state.roles.find(r=>r.id===id)||{name:'Char'};
+  const user=state.user;
+  return user?.activeCardId?{name:user.name,avatar:user.avatar}:user||{name:'我'};
 }
 function normalizedComment(comment,index){
   return typeof comment==='string'?{id:'legacy-'+index,text:comment}:comment;
@@ -5915,7 +6071,7 @@ function feed(){
   return '<section class="moments"><div class="moments-cover"><button class="cover-target" type="button" data-action="chooseCover" aria-label="更换背景墙">'+
     (cover?'<img src="'+cover+'" alt="">':'<small>点击设置背景墙</small>')+'</button>'+
     '<input type="file" id="momentsCover" accept="image/png,image/jpeg,image/webp,image/gif" hidden>'+
-    '<div class="cover-nav"><button type="button" class="soft back-key" data-action="back" aria-label="返回">‹</button><b>朋友圈</b>'+
+    '<div class="cover-nav"><button type="button" class="soft back-key" data-action="back" aria-label="返回">'+backIcon+'</button><b>朋友圈</b>'+
     '<span class="cover-buttons"><button type="button" class="soft icon-key" data-action="refreshMoments" aria-label="刷新朋友圈">'+uiIcon('refresh')+'</button>'+
     (personal?'':'<button type="button" class="soft icon-key" data-go="composeMoment" aria-label="发布动态">'+uiIcon('camera')+'</button>')+'</span></div>'+
     '<div class="cover-owner"><strong>'+esc(name(owner))+'</strong>'+avatar(owner)+'</div></div>'+
@@ -7127,9 +7283,9 @@ const settingsHub=(()=>{
   return {menuButton,enter,bill,keys,keyPrompt,data,plugins,notifications,startPushLinks,openAlert};
 })();
 function settings(){
-  const icons={accent:'palette',font:'type',fontFamily:'type',chatBackground:'image',language:'language',general:'tune',replies:'messages',behavior:'me'};
+  const icons={accent:'palette',font:'type',fontFamily:'type',language:'language',general:'tune',replies:'messages',behavior:'me'};
   const groups=[
-    ['外观与排版',[...(accountMode?[]:[[systemLocale()==='en'?'Theme':'主题','accent',themeOptions().find(([id])=>id===currentTheme())[1]]]),['系统字体','fontFamily',fontFamilyLabel()],['字体大小','font',systemFontSize()+' px'],['聊天背景','chatBackground',esc(state.settings.background||'默认白色')],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
+    ['外观与排版',[...(accountMode?[]:[[systemLocale()==='en'?'Theme':'主题','accent',themeOptions().find(([id])=>id===currentTheme())[1]]]),['系统字体','fontFamily',fontFamilyLabel()],['字体大小','font',systemFontSize()+' px'],['语言偏好','language',esc(systemLanguages.find(([id])=>id===systemLocale())[1])]]],
     ['模型与连接',[['文字模型设定','textModel','配置'],['语音模型设定','voiceModel','配置'],['生图模型设定','imageModel','配置'],...(globalThis.SnowPhoneModelClient?.ownerBudget?[[budgetText('后台权限','Background permissions'),'ownerBudget',budgetText('管理','Manage')]]:[])]],
     ['通用与行为',[['通用设置','general','管理'],['回复表现','replies','调整'],['角色行为','behavior','开关']]]
   ];
@@ -7197,6 +7353,19 @@ function personalPreference(kind){
     (pic(state.settings.chatWallpaper)?'<img class="photo" alt="聊天背景预览" src="'+pic(state.settings.chatWallpaper)+'"><button type="button" class="soft" data-action="clearWallpaper">移除自定义背景</button>':'')+
     '<p id="wallpaperStatus" role="status"></p></div>';
 }
+function stickerImportHint(){
+  return voiceAddressText('请在消息 › 我的 › 表情包中导入。','Import stickers in Messages › Me › Stickers.');
+}
+function stickerPreviewHTML(){
+  const alt=voiceAddressText('已导入的表情','Imported sticker');
+  return (state.settings.stickers||[]).map(src=>'<img class="ref" alt="'+alt+'" src="'+pic(src)+'">').join('');
+}
+function stickerManagement(){
+  return heading('表情包')+'<div class="grouped-card" style="padding:14px 16px;gap:12px">'+
+    '<button type="button" class="black-pill-action" data-action="chooseStickers">导入表情包</button>'+
+    '<input id="stickers" type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif">'+
+    '<small id="stickerStatus" role="status"></small><div id="stickerPreview">'+stickerPreviewHTML()+'</div></div>';
+}
 function general(){
   if(!coreModelState&&!coreModelLoading&&!coreModelError)queueMicrotask(loadCoreModels);
   const active=coreModelState?.configs.find(item=>item.id===coreModelState.activeId);
@@ -7208,7 +7377,6 @@ function general(){
       '<input id="parameter-'+key+'" '+(serverParameter?'data-core-parameter="'+key+'" '+(!active?'disabled':''):'data-setting="'+key+'"')+
       ' data-parameter-range type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'" aria-label="'+label+'"></label>';
   };
-  const packs=state.settings.stickers||[];
   const sections=[
     ['反查手机',reversePeekSettings()],
     ['界面动画','<label class="check"><input type="checkbox" data-setting="interfaceMotion" '+(state.settings.interfaceMotion!==false?'checked':'')+'>开启页面与选项动画</label>'],
@@ -7218,8 +7386,7 @@ function general(){
     ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
       (accountMode?'Check for messages and voice invitations from enabled characters while this page is visible and online. Checks resume when you return.':'Let Char reach out while you are away, guided by the wake-up interval.'):
       (accountMode?'网页在前台且联网时，已开启主动联系的角色会按间隔判断是否发消息或来电。回到网页会恢复检查。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))],
-    ['语音与通话',settingToggle('语音自动播放','toggle1')+parameterField(parameters.find(([,key])=>key==='callHistory'))],
-    ['导入表情包','<button type="button" class="black-pill-action" data-action="chooseStickers">'+(systemLocale()==='en'?'Choose files':'选择文件')+'</button><input id="stickers" type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif"><small id="stickerStatus" role="status"></small><div id="stickerPreview">'+packs.map(src=>'<img class="ref" alt="已导入的表情" src="'+pic(src)+'">').join('')+'</div>']
+    ['语音与通话',settingToggle('语音自动播放','toggle1')+parameterField(parameters.find(([,key])=>key==='callHistory'))]
   ];
   return heading('通用设置')+'<div class="glass settings-list">'+sections.map(([label,body])=>'<details><summary>'+label+'</summary>'+body+'</details>').join('')+'</div>';
 }
@@ -7489,7 +7656,7 @@ function senseIcon(path,size=22){
 function senseHeader(settings=false){
   const tr=voiceAddressText,label=tr('功能设置','Settings');
   return '<div class="sense-head"><button data-action="back" aria-label="'+tr('返回','Back')+'">'+
-    senseIcon('<path d="M15 5 8 12l7 7"/>')+'</button><b>'+(settings?label:tr('感知','Sense'))+'</b>'+
+    backIcon+'</button><b>'+(settings?label:tr('感知','Sense'))+'</b>'+
     (settings?'':'<button data-go="senseSettings" aria-label="'+label+'">'+
       senseIcon('<path d="m10 2-.7 2.5-2.1 1.2L4.7 5l-2.1 3.6L4.5 11v2l-1.9 2.4L4.7 19l2.5-.7 2.1 1.2L10 22h4l.7-2.5 2.1-1.2 2.5.7 2.1-3.6-1.9-2.4v-2l1.9-2.4L19.3 5l-2.5.7-2.1-1.2L14 2Z"/><circle cx="12" cy="12" r="3.6"/>')+'</button>')+'</div>';
 }
@@ -9297,7 +9464,7 @@ function storeSearch(id,value,label,placeholder=label){
 }
 function storeHeader(title,back,refresh='',search=''){
   return '<header class="shop-head"><div class="row"><button type="button" class="back-key" '+back+
-    ' aria-label="返回">‹</button><h1 class="shop-title">'+esc(title)+'</h1>'+refresh+'</div>'+search+'</header>';
+    ' aria-label="返回">'+backIcon+'</button><h1 class="shop-title">'+esc(title)+'</h1>'+refresh+'</div>'+search+'</header>';
 }
 function deliveryHeader(title,action='back',withSearch=false){
   const back=action==='back'?'data-action="back"':'data-delivery="'+action+'"';
@@ -9706,7 +9873,7 @@ function reelScreen(role,snapshot){
   const data=snapshot.content, posts=data.posts.slice(0,3);
   reelIndex=Math.min(reelIndex,Math.max(posts.length-1,0));
   const post=posts[reelIndex];
-  const back=phoneButton('‹ <span class="sr-only">返回</span>','back');
+  const back=phoneButton(backIcon+'<span class="sr-only">返回</span>','back');
   const sync=phoneSyncButton(role);
   if(!post)return '<section class="reel-stage"><div class="reel-top">'+back+'<b>暂无短视频</b>'+sync+'</div></section>';
   const key=reelKey(role,post),video=localReels.get(key);
@@ -9746,7 +9913,7 @@ function inspectPhoneScreen(){
   const snapshot=phoneSnapshot(role), data=snapshot.content;
   const title=phoneApps[section]?systemText(phoneApps[section][0]):name(role)+voiceAddressText(' 的手机','’s phone');
   const sync=['home','photos','books'].includes(section)?phoneSyncButton(role):'';
-  const header='<header class="inspect-head">'+phoneButton('‹ <span class="sr-only">返回</span>','back')+'<h1 data-keep-language>'+esc(title)+'</h1>'+sync+'</header>';
+  const header='<header class="inspect-head">'+phoneButton(backIcon+'<span class="sr-only">返回</span>','back')+'<h1 data-keep-language>'+esc(title)+'</h1>'+sync+'</header>';
   let body;
   if(section==='home'){
     body='<div class="inspect-home"><time class="inspect-clock" data-inspect-clock>'+peekClock()+'</time><small>'+esc(localDay())+'</small></div>'+
@@ -9765,7 +9932,7 @@ function inspectPhoneScreen(){
   }else if(section==='chat'){
     const thread=data.chats[inspected.thread];
     const contactIcon=contact=>'<span class="inspect-chat-mark" aria-hidden="true">'+esc(Array.from(contact||'友')[0])+'</span>';
-    const shellHeader='<div class="inspect-chat-bar">'+phoneButton('‹ <span class="sr-only">返回</span>','back')+
+    const shellHeader='<div class="inspect-chat-bar">'+phoneButton(backIcon+'<span class="sr-only">返回</span>','back')+
       (thread?contactIcon(thread.contact)+'<div data-keep-language><b>'+esc(thread.contact)+'</b><br><small>'+esc(thread.relation||systemText('联系人'))+'</small></div>':'<h1>聊天</h1>')+'</div>';
 
     const threadKey=thread?inspectedThreadKey(role,thread):'';
@@ -11250,6 +11417,7 @@ function musicLines(lyrics){
   return lines.sort((a,b)=>(a.time??-1)-(b.time??-1));
 }
 function musicIcon(key){
+  if(key==='back')return backIcon;
   const paths={
     send:'<path d="M21.5 2.5 15 21l-4.1-8L3 9zM10.9 13 21 3"/>',
     home:'<path d="M2 10l10-8 10 8M5 8v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/>',
@@ -11262,7 +11430,7 @@ function musicIcon(key){
     renew:'<path d="M21 5v6h-6m6 0a9 9 0 1 0-2 7"/>',
     qnext:'<path d="M4 5h16M4 12h7M4 19h7M15 10l7 5-7 5Z"/>',
     qadd:'<path d="M3 6h14M3 12h9M3 18h8M18 13v8M14 17h8"/>',
-    back:'<path d="m14 5-7 7 7 7"/>',minimize:'<path d="M5 12h14"/>',record:apps.find(([label])=>label==='听歌')[1],plus:'<path d="M12 5v14M5 12h14"/>',
+    minimize:'<path d="M5 12h14"/>',record:apps.find(([label])=>label==='听歌')[1],plus:'<path d="M12 5v14M5 12h14"/>',
     search:'<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
     previous:'<path d="M6 5v14m13-14L8 12l11 7z"/>',next:'<path d="M18 5v14M5 5l11 7-11 7z"/>',
     play:'<path d="m8 5 12 7-12 7z" fill="currentColor"/>',pause:'<path d="M9 5v14m6-14v14" stroke-width="3"/>',
@@ -13150,7 +13318,7 @@ function forumReplyForm(root,self){
   const stickers=state.settings.stickers||[];
   const picker=forumView.stickersOpen?'<div class="forum-sticker-list">'+(stickers.map((src,index)=>pic(src)?
     forumButton('pick-reply-sticker',t('选择表情','Choose sticker'),String(index),'','<img src="'+pic(src)+'" alt="">'):'').join('')||
-    '<small>'+t('可在设置里导入表情包。','Import stickers in Settings.')+'</small>')+'</div>':'';
+    '<small>'+stickerImportHint()+'</small>')+'</div>':'';
   return '<form id="forumCompose" class="forum-form forum-reply-form">'+forumAvatar(self)+
     '<div class="forum-reply-fields"><small class="forum-reply-target">'+t('回复给 ','Replying to ')+'<span data-keep-language>@'+esc(forumPerson(target.author).handle)+'</span>'+
     (target.id!==root.id?forumButton('reply-root',t('改为回复原帖','Reply to original post'),'','link','×'):'')+'</small>'+
@@ -13206,7 +13374,7 @@ function showForumComposeSheet(kind){
     kind==='mention'?'<div class="forum-share-roles">'+(state.roles.map((char,index)=>'<button type="button" class="soft" data-choice="'+index+'">'+avatar(char)+'<span data-keep-language>'+esc(name(char))+'</span></button>').join('')||
       '<p>'+t('还没有可用角色','No characters available')+'</p>')+'</div>':
     '<div class="forum-sticker-list">'+((state.settings.stickers||[]).map((src,index)=>pic(src)?'<button type="button" data-choice="'+index+'" aria-label="'+t('选择表情','Choose sticker')+'"><img src="'+pic(src)+'" alt=""></button>':'').join('')||
-      '<small>'+t('可在设置里导入表情包。','Import stickers in Settings.')+'</small>')+'</div>';
+      '<small>'+stickerImportHint()+'</small>')+'</div>';
   dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="row"><h2>'+title+'</h2><form method="dialog"><button class="soft" aria-label="'+t('关闭','Close')+'">×</button></form></div>'+cachedPictures(body);
   const editor=view.querySelector('#forumCompose textarea');
   const start=editor.selectionStart,end=editor.selectionEnd;
@@ -14881,11 +15049,11 @@ function render(){
   const screens={
     ...(accountMode?{sense:senseDashboard,senseSettings:senseSetting,data:settingsHub.data,plugins:settingsHub.plugins,notifications:settingsHub.notifications,keys:settingsHub.keys,tokenBill:settingsHub.bill}:{}),
     ...(globalThis.SnowPhoneModelClient?.accountTools?{starTrail:trailScreen}:{}),
-    home, messages:()=>heading('消息')+roleList('chat'),
+    home, messages:()=>heading('消息')+roleList('chat'), stickerManagement,
     chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage, ownerBudget:ownerBudgetPage,
     contacts:()=>headingAction('通讯录','<button class="soft icon-key heading-end" data-menu="contactMenu" aria-label="添加角色" aria-controls="contactMenu" aria-expanded="false">＋</button>')+
       '<div id="contactMenu" class="glass overflow-menu" hidden>'+button('创建自定义角色','newRole')+'<button class="soft" data-action="importRole">导入角色</button><input type="file" id="import" accept=".json,application/json" hidden></div>'+roleList('profile'),
-    memory:memoryPreview.pageHTML, form:characterForm, profile, roleVoice, chat, desktopBoard, calendarEvent:eventScreen, feed, charFeed:feed, composeMoment, me:userProfile, settings, app:appScreen
+    memory:memoryPreview.pageHTML, form:characterForm, profile, roleVoice, chat, desktopBoard, calendarEvent:eventScreen, feed, charFeed:feed, composeMoment, me:userProfile, identityCards, settings, app:appScreen
   };
   if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl='';}
   const phone=document.querySelector('.phone');
@@ -14900,7 +15068,7 @@ function render(){
   fitChatViewport();
   const communication=communicationTabs.map(([,target])=>target);
   phone.classList.toggle('sp-detail',accountMode&&['data','plugins','keys','notifications','tokenBill'].includes(page));
-  phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget'].includes(page));
+  phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','stickerManagement','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget'].includes(page));
   phone.classList.toggle('home-device',page==='home');
   phone.classList.toggle('sense-device',page==='sense'||page==='senseSettings');
   phone.classList.toggle('chat-device',page==='chat');
@@ -14911,7 +15079,7 @@ function render(){
   else phone.style.removeProperty('--chat-wallpaper');
   const currentCall=document.querySelector('.voice-call');
   if(currentCall)currentCall.style.background=chatBackdrop().background;
-  phone.classList.toggle('comm-phone',[...communication,'chat','profile','charFeed','form','roleVoice','composeMoment'].includes(page));
+  phone.classList.toggle('comm-phone',[...communication,'chat','profile','charFeed','form','roleVoice','composeMoment','identityCards'].includes(page));
   phone.classList.toggle('moments-device',page==='feed'||page==='charFeed');
   phone.classList.toggle('delivery-phone',page==='app'&&appName==='外卖');
   phone.classList.toggle('shop-device',shopActive());
@@ -15485,6 +15653,9 @@ document.addEventListener('click',async e=>{
   if(b.dataset.roleStep!=null){selectRoleStep(Number(b.dataset.roleStep));return;}
   if(b.dataset.roleFile){b.form?.elements.namedItem(b.dataset.roleFile)?.click();return;}
   const action=b.dataset.action;
+  if(action==='editIdentity'){editIdentity(true);return;}
+  if(b.hasAttribute('data-new-card')||b.dataset.editCard){editIdentity(false,b.dataset.editCard);return;}
+  if(b.dataset.enableCard){void enableIdentity(b);return;}
   if(b.dataset.walletCategory){
     walletView.category=b.dataset.walletCategory;
     walletView.selected=true;
@@ -16224,7 +16395,7 @@ function openChatExtra(label){
   }
   if(label==='表情包'){
     const stickers=state.settings.stickers||[];
-    if(!stickers.length)status.textContent='请在设置 › 通用设置导入表情包。';
+    if(!stickers.length)status.textContent=stickerImportHint();
     const tray=document.createElement('div');
     tray.className='chat-sticker-tray';
     for(const src of stickers){
@@ -16531,8 +16702,12 @@ view.addEventListener('change',async e=>{
       const incoming=await Promise.all([...t.files].map(readImage));
       state.settings.stickers=[...new Set([...(state.settings.stickers||[]),...incoming.filter(Boolean)])];
       const persisted=await save();
-      document.querySelector('#stickerPreview').innerHTML=cachedPictures(state.settings.stickers.map(src=>'<img class="ref" alt="已导入的表情" src="'+pic(src)+'">').join(''));
-      status.textContent=(persisted?'已保存 ':'暂存 ')+state.settings.stickers.length+' 张表情。';
+      if(t.isConnected){
+        document.querySelector('#stickerPreview').innerHTML=cachedPictures(stickerPreviewHTML());
+        const count=state.settings.stickers.length;
+        status.textContent=voiceAddressText((persisted?'已保存 ':'暂存 ')+count+' 张表情。',
+          (persisted?'Saved':'Pending save')+' · '+count+(count===1?' sticker':' stickers'));
+      }
     }catch(error){status.textContent=error.message;}
     t.value='';
     return;
@@ -16736,16 +16911,6 @@ view.addEventListener('submit',async e=>{
       char.voiceId=voiceId;char.voiceBase=voiceBase;
       if(roleDraft?.id===char.id){roleDraft.voiceId=voiceId;roleDraft.voiceBase=voiceBase;}
       f.querySelector('#modelStatus').textContent=await save()?'Voice ID 已保存。':'Voice ID 已暂存。';
-      return;
-    }
-    if(f.id==='userForm'){
-      const userName=data.get('name').trim();
-      if(!userName)throw Error('请输入名字。');
-      const photo=await readImage(data.get('avatar'));
-      state.user={...state.user,name:userName,persona:data.get('persona').trim(),shareAvatar:data.has('shareAvatar')};
-      if(photo)state.user.avatar=photo;
-      const persisted=await save();
-      if(page==='me'){render();document.querySelector('#error').textContent=persisted?'资料已保存。':'资料已暂存。';}
       return;
     }
     if(f.id==='roleForm'){

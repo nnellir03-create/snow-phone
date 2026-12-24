@@ -705,6 +705,15 @@ body>dialog:is(.sp-dialog,.sp-drawer) :where(*) {
 #view .page-heading:has(.book-char-slot:not([hidden])){--edge:96px}
 #view .page-heading .book-char-slot{margin:0 44px 0 0}
 #view .page-heading:has(.primary.heading-end),#view .compose-heading{--edge:72px}
+#view .page-heading:has(.heading-end[data-book=import]){--edge:82px}
+#view [data-book=import]{
+  white-space:nowrap;min-height:36px;padding:6px 11px;line-height:1.25;
+  font-size:clamp(13px,1em,14px);font-weight:550;box-shadow:none;
+}
+#view :is([data-settings-menu],[data-menu=chatInsights],[data-menu=roleMenu],.book-menu summary){
+  background:none;box-shadow:none;border:0;backdrop-filter:none;-webkit-backdrop-filter:none;
+}
+#view [data-settings-menu] .sp-icon{width:17px;height:17px}
 #view .page-heading:has(.mem-library-tools){--edge:106px}
 #view .forum-compose-head{--edge:84px}
 #view .cover-nav{--edge:88px}

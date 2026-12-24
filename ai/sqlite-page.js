@@ -478,8 +478,8 @@
     if(!same(stamp,await head()))conflict();
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
-    // Notify sibling tabs without broadcasting message data. Only a verified
-    // SQLite snapshot may replace a local message with a withdrawal notice.
+    // Notify sibling tabs without sharing profile or message data. Changes
+    // are accepted only from a verified SQLite snapshot.
     const channel=accountPage()&&typeof BroadcastChannel==='function'?
       new BroadcastChannel('snow-phone-withdrawals-'+generation):undefined;
     controller.signal.addEventListener('abort',()=>channel?.close(),{once:true});
@@ -657,22 +657,28 @@
       },
       chatActions:true,
       onWithdrawal(listener){if(channel)channel.onmessage=listener;},
-      async chatWithdrawals(expected,checkRemote){
+      async chatWithdrawals(expected,checkRemote,identityVersion){
         if(!accountPage()||unconfirmed||stale||controller.signal.aborted)return;
         requireVersion(expected);
-        let data=view.data;
+        let data=view.data,updated,next;
         if(checkRemote){
-          const next=await head();
+          next=await head();
           if(next.generation!==generation)conflict();
           if(!same(next,stamp)){
-            data=(await load(client)).data;
+            updated=await load(client);
+            data=updated.data;
             if(!same(next,await head()))conflict();
           }
           requireVersion(expected);
         }
         const removed=keyed(data.messages.filter(row=>row.revoked));
-        if(!removed.size)return;
+        const identityChanged=data.user?.identityVersion&&data.user.identityVersion!==identityVersion;
+        if(!removed.size&&!identityChanged)return;
         const saved=JSON.parse(current.raw),withdrawals=[];
+        if(identityChanged){
+          saved.user=data.user;
+          if(updated){view=updated;stamp=next;media.sync(data);}
+        }
         for(const [i,old] of saved.messages.entries()){
           const row=removed.get(old.id);
           if(old.revoked||!row||old.role!==row.role||old.author!==row.author)continue;
@@ -681,9 +687,9 @@
           saved.messages[i]=notice;
           withdrawals.push(notice);
         }
-        if(!withdrawals.length)return;
+        if(!withdrawals.length&&!identityChanged)return;
         current={generation,raw:JSON.stringify(saved)};
-        return {version:current,withdrawals};
+        return {version:current,withdrawals,identity:identityChanged?structuredClone(saved.user):undefined};
       },
       isHistoryOnly:(role,id)=>view.historyOnly.has(JSON.stringify([role,id])),
       archiveCount:role=>view.archivedCounts.get(role)||0,
@@ -773,6 +779,9 @@
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }
         }
+        // Do not merge a stale card editor into a different active identity.
+        if(account&&before.user?.identityVersion!==after.user?.identityVersion&&
+          before.user?.identityVersion!==view.data.user?.identityVersion)conflict();
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
           plan(view,view.data,mergeEdits(before,after,view.data),delivery):plan(view,before,after,delivery);
         if(changes.length){
@@ -789,8 +798,9 @@
           unconfirmed=undefined;
           // A committed operation remains successful if a later writer invalidates our view.
           try{await refresh();}catch{stale=true;}
-          if(channel&&!controller.signal.aborted&&changes.some(({type,body})=>type==='messages'&&
-            (body.command.action==='withdraw'||body.command.withdraw?.length)))channel.postMessage(null);
+          if(channel&&!controller.signal.aborted&&(before.user?.identityVersion!==after.user?.identityVersion||
+            changes.some(({type,body})=>type==='messages'&&
+              (body.command.action==='withdraw'||body.command.withdraw?.length))))channel.postMessage(null);
         }else if(!same(stamp,await head()))conflict();
         current={generation,raw};
         return current;
