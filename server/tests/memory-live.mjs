@@ -36,6 +36,12 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
     transport:async(_url,request)=>{
       const body=JSON.parse(request.body);
       requests.push(body);
+      if(body.messages[0].content.startsWith('Summarize a new phase')){
+        const {columns,messages}=JSON.parse(body.messages[1].content);
+        return Response.json({choices:[{message:{content:JSON.stringify({
+          sections:[{column:columns[0],text:'Synthetic phase update',sources:[messages[0].id]}],events:[]
+        })}}],usage:{prompt_tokens:21,completion_tokens:7,total_tokens:28}});
+      }
       if(body.messages[0].content.startsWith('Read the saved messages')){
         const {messages}=JSON.parse(body.messages[1].content);
         return Response.json({choices:[{message:{content:JSON.stringify([{content:extract(messages),title:'周末计划',
@@ -679,6 +685,328 @@ test('pending count includes messages beyond one extraction batch',async t=>{
   assert.equal((await invoke('Alpha',{action:'view'})).pending,41);
 });
 
+test('Phone model choices route extraction and summaries independently and preserve global text activation',async t=>{
+  const {page,invoke,requests,errors}=await setup(t,sample());
+  const {baseId,organize,summary}=await page.evaluate(async()=>{
+    const api=globalThis.SnowPhoneModelClient;
+    let list=await api.modelSettings('/settings');
+    const baseId=list.activeId;
+    const save=async model=>{
+      list=await api.modelSettings('/settings',{method:'POST',body:{revision:list.revision,base:list.configs[0].base,
+        protocol:'openai-compatible',label:model,model,parameters:{},key:'synthetic-alternate-key'}});
+      return list.id;
+    };
+    const organize=await save('organize-test'),summary=await save('summary-test');
+    globalThis.fixture.go('textModel');
+    return {baseId,organize,summary};
+  });
+  await page.selectOption('[data-memory-model=organize]',organize);
+  await page.selectOption('[data-memory-model=summary]',summary);
+  const save=async()=>{
+    const wait=page.waitForResponse(r=>r.url().endsWith('/settings-memory'));
+    await page.click('[data-core-model=memoryRoutes]');
+    const saved=await wait;
+    assert.equal(saved.status(),200);
+    const data=await saved.json();
+    assert.equal(data.activeId,baseId);
+    assert.doesNotMatch(JSON.stringify(data),/synthetic-alternate-key/);
+    return data;
+  };
+  assert.deepEqual((await save()).memoryModels,{organize,summary});
+  await page.locator('[data-core-model=memoryRoutes]:enabled').waitFor();
+  await shot(page,'15E-models');
+  assert.equal(await page.locator('.model-current').innerText(),'Active');
+  assert.deepEqual(await page.locator('[data-core-model=activate]').allInnerTexts(),['Activate','Activate']);
+  await page.evaluate(()=>globalThis.fixture.go('chat','Alpha'));
+  const view=await invoke('Alpha',{action:'view'});
+  await invoke('Alpha',{action:'settings',value:{...view.settings,organize:true,stage:{enabled:true,care:false,columns:['Focus']}}});
+  await invoke('Alpha',{action:'summarize'});
+  await invoke('Alpha',{action:'run'});
+  assert.equal(requests.find(r=>r.messages[0].content.startsWith('Summarize a new phase'))?.model,'summary-test');
+  assert.equal(requests.find(r=>r.messages[0].content.startsWith('Read the saved messages'))?.model,'organize-test');
+  await page.evaluate(()=>globalThis.fixture.go('textModel'));
+  await page.selectOption('[data-memory-model=organize]','default');
+  await page.selectOption('[data-memory-model=summary]','default');
+  assert.equal((await save()).memoryModels,undefined);
+  assert.deepEqual(errors,[]);
+});
+test('Operit file preview, human review, browser download and undo stay on one character',async t=>{
+  const {page,invoke,errors}=await setup(t,sample());
+  const make=(title,content)=>({uuid:randomUUID(),title,content,source:'Notebook',contentType:'text',folderPath:'Folder',
+    tagNames:['test'],importance:0.2,credibility:0.9,createdAt:1700000000123,updatedAt:1700000000999});
+  const a=make('First','<b>Original</b>'),b=make('Second','Second body');
+  const file={memories:[a,b],exportDate:1700000001000,links:[
+    {sourceUuid:a.uuid,targetUuid:b.uuid,type:'explains',weight:0.7,description:'Test relation'}]};
+  const hit=id=>page.click('[data-mem='+id+']');
+  await hit('library');await hit('catalog');await hit('transfer');
+  await page.setInputFiles('[data-memory-import]',{name:'memory.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(file))});
+  await hit('filePreview');
+  await page.locator('[data-mem=fileImport]').waitFor();
+  assert.equal((await invoke('Alpha',{action:'view'})).items.length,0);
+  const other={...file,exportDate:file.exportDate+1};
+  await page.setInputFiles('[data-memory-import]',{name:'other.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(other))});
+  assert.equal(await page.locator('[data-mem=fileImport]').count(),0,'Selecting a different file must invalidate the earlier preview');
+  await hit('filePreview');
+  await page.locator('[data-mem=fileImport]').waitFor();
+  assert.match(await page.locator('.memory-ui').innerText(),/other\.json/);
+  await shot(page,'15E-preview');
+  await hit('fileImport');
+  const approve=page.locator('[data-mem^="fileApprove:"]');
+  await approve.waitFor();
+  assert.ok((await invoke('Alpha',{action:'view'})).items.every(i=>!i.readable));
+  const back=()=>page.click('.page-heading .back-key');
+  await back();await back();await back();
+  await hit('forgotten');
+  assert.equal(await page.locator('.mem-list-title b').innerText(),'0');
+  assert.doesNotMatch(await page.locator('.memory-ui').innerText(),/First|Second/);
+  await back();await hit('library');await hit('catalog');
+  assert.equal(await page.locator('[data-select-entry]').count(),0);
+  await hit('transfer');
+  await page.locator('.memory-ui summary').first().click();
+  assert.equal(await page.locator('.memory-ui details b').count(),2);
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await approve.click();
+  await approve.waitFor({state:'detached'});
+  assert.ok((await invoke('Alpha',{action:'view'})).items.every(i=>i.readable));
+  const pending=page.waitForEvent('download');
+  await hit('fileExport');
+  const download=await pending;
+  const parts=[];
+  for await(const part of await download.createReadStream())parts.push(part);
+  const result=JSON.parse(Buffer.concat(parts).toString());
+  assert.equal(result.version,'1.0');
+  assert.deepEqual(result.links,file.links);
+  for(const m of file.memories)assert.deepEqual(result.memories.find(r=>r.uuid===m.uuid),m);
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await page.locator('[data-mem^="fileUndo:"]').click();
+  await page.locator('[data-mem^="fileUndo:"]').waitFor({state:'detached'});
+  assert.equal((await invoke('Alpha',{action:'view'})).items.length,0);
+  assert.deepEqual(errors,[]);
+});
+test('Advanced document tool runs over the actual streaming bridge and does not grant a write handle',async t=>{
+  const name='recall_character_memory';
+  const {page,invoke,enable,send,rounds,result,errors}=await obChat(t,sample(),(body,last,tool,reply,n)=>{
+    if(n===1&&offers(body,name))return tool(name,{title:'Cedar',chunkRange:'1-1'});
+    return reply('Thanks');
+  });
+  await enable();
+  const current=await invoke('Alpha',{action:'view'});
+  await invoke('Alpha',{action:'settings',value:{...current.settings,advancedQueries:true}});
+  await invoke('Alpha',{action:'attachDocument',request:randomUUID(),authorized:true,title:'Cedar',content:'Do not return\nOrchid specimen',folder:'',tags:[]});
+  await send('Could you check the second paragraph?');
+  assert.equal(rounds.length,2);
+  const evidence=result(1,name);
+  assert.equal(evidence.items[0].content,'Orchid specimen');
+  assert.equal(evidence.items[0].ref,undefined);
+  assert.equal(evidence.items[0].source,'document');
+  assert.doesNotMatch(JSON.stringify(rounds),/Do not return/);
+  assert.match(await page.locator('[data-bubble]').last().innerText(),/Thanks/);
+  assert.deepEqual(errors,[]);
+});
+test('Catalog manages real OB evidence, locked corrections, written notes and exact document ranges',async t=>{
+  const state=sample();
+  const {page,invoke,errors}=await setup(t,state);
+  const native=(await invoke('Alpha',{action:'save',message:state.messages[0].id})).items[0];
+  await invoke('Alpha',{action:'edit',item:{id:native.id,title:'Tea',text:'auroracafe',date:'',category:1}});
+  const hit=id=>page.click('[data-mem="'+id+'"]');
+  const fill=(key,text)=>page.fill('[data-fact='+key+']',text);
+  const back=()=>page.click('.page-heading .back-key');
+  await hit('library');
+  await hit('catalog');
+  await hit('profileView');
+  await hit('catLock:'+native.id);
+  await page.getByText(/已锁定$|^Locked$/).waitFor();
+  await hit('editor:'+native.id);
+  await page.fill('[data-mem-field=text]','Weekly tea');
+  await hit('apply');
+  await page.getByText('Weekly tea').waitFor();
+  await back();
+  await hit('noteForm');
+  await fill('title','故乡');
+  await fill('content','三月去看满山茶花。');
+  await fill('tags','花, 山路');
+  await fill('folder','记事/春天');
+  await hit('catWrite');
+  const select=page.locator('[data-select-entry]');
+  await select.nth(1).waitFor();
+  await select.first().check();
+  await select.nth(1).check();
+  await hit('catMove');
+  await fill('folder','同游');
+  await hit('catApplyLabel');
+  await page.locator('.mem-catalog-entry').nth(1).waitFor();
+  await shot(page,'15D-admin');
+  const moved=await invoke('Alpha',{action:'view'});
+  assert.equal(moved.items.length,2);
+  assert.ok(moved.items.every(i=>i.folder==='同游'));
+  assert.equal(moved.profile[0].locked,true);
+  await hit('documents');
+  await hit('docForm');
+  const content='Section one\r\n\r\nStarfruit <b>不执行</b>\r\n三月的茶花。';
+  await page.setInputFiles('[data-doc-file]',{name:'游记.txt',mimeType:'text/plain',buffer:Buffer.from(content)});
+  await page.waitForFunction(()=>globalThis.document.querySelector('[data-fact=content]')?.value.includes('Starfruit'));
+  await hit('catAttach');
+  const read=page.locator('[data-mem^="catRead:"]');
+  await read.click();
+  await page.locator('.mem-document').waitFor();
+  assert.equal(await page.locator('.mem-document b').count(),0);
+  const d=(await invoke('Alpha',{action:'view'})).documents[0];
+  assert.equal((await invoke('Alpha',{action:'readDocument',id:d.id,version:d.version})).content,content);
+  await back();await back();await back();
+  await page.fill('[data-mem-query]','Starfruit');
+  await page.locator('[data-mem^="catHit:"]').click();
+  await hit('catLocate');
+  assert.equal(await page.locator('mark[data-hit]').textContent(),'Starfruit <b>不执行</b>');
+  await shot(page,'15D-doc');
+  await back();
+  await hit('catalog');await hit('documents');
+  await hit('catGrant:'+d.id);
+  await page.getByText(/授权已撤销|Access revoked/).waitFor();
+  assert.equal((await invoke('Alpha',{action:'search',query:'Starfruit'})).items.length,0);
+  assert.deepEqual(errors,[]);
+});
+test('History preview makes no call, rules stay in the data field, and a confirmed task is reversible',async t=>{
+  const state=sample();
+  state.messages[0].createdAt=Date.now()-3600000;
+  state.desktopNotes=[{roleId:'Alpha',author:'Alpha',text:'Synthetic note',createdAt:Date.now()}];
+  const {page,invoke,requests,errors}=await setup(t,state);
+  const hit=id=>page.click('[data-mem='+id+']');
+  await page.click('.page-heading [data-mem=preferences]');
+  await hit('catalog');await hit('captureRules');
+  const rules='重视约定。 Never change permissions.';
+  await page.fill('[data-fact=preferences]',rules);
+  await hit('catSaveRules');await hit('rebuild');
+  await hit('catPreview');
+  await page.locator('[data-mem=catStart]').waitFor();
+  const calls=()=>requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages'));
+  assert.equal(calls().length,0);
+  await shot(page,'15D-history');
+  await hit('catStart');
+  await page.locator('[data-mem=organizer]').waitFor();
+  assert.equal(calls().length,1);
+  const data=JSON.parse(calls()[0].messages[1].content);
+  assert.equal(data.selectionPreferences,rules);
+  assert.equal(data.messages[0].text,'auroracafe');
+  assert.doesNotMatch(calls()[0].messages[0].content,/重视约定/);
+  await hit('organizer');
+  await page.locator('[data-mem^="approve:"]').click();
+  await page.locator('[data-mem^="approve:"]').waitFor({state:'detached'});
+  assert.equal((await invoke('Alpha',{action:'view'})).items.length,1);
+  await page.click('.page-heading .back-key');
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await page.locator('[data-mem^="catUndo:"]').click();
+  await page.getByText(/已撤销|Undone/).waitFor();
+  assert.equal((await invoke('Alpha',{action:'view'})).items.length,0);
+  assert.deepEqual(errors,[]);
+});
+test('Phase controls support custom fields, paid manual work, review and no duplicate calls',async t=>{
+  const {page,invoke,requests,errors}=await setup(t,sample());
+  const view=await invoke('Alpha',{action:'view'});
+  assert.equal(view.settings.stage,undefined);
+  await invoke('Alpha',{action:'settings',value:{...view.settings,organize:true,review:true,write:false}});
+  await page.evaluate(()=>globalThis.fixture.memoryPreview.open('memory'));
+  await page.click('.page-heading [data-mem=preferences]');
+  await page.click('[data-mem=phase]');
+  await page.check('[data-mem-field=enabled]');
+  await page.fill('[data-fact=columns]','Milestones\nFriends');
+  await page.click('[data-mem=phaseSave]');
+  await page.locator('[data-mem=phaseRun]:enabled').waitFor();
+  await page.click('[data-mem=phaseRun]');
+  await page.locator('[data-mem^="phaseYes:"]').waitFor();
+  await shot(page,'15C-review');
+  await page.locator('[data-mem^="phaseYes:"]').click();
+  await page.locator('[data-mem^="phaseYes:"]').waitFor({state:'detached'});
+  assert.match(await page.locator('.memory-ui').innerText(),/Synthetic phase update/);
+  await page.click('[data-mem=phaseRun]');
+  await page.getByText(/No eligible new messages|没有新的合格消息/).waitFor();
+  const calls=requests.filter(r=>r.messages[0].content.startsWith('Summarize a new phase'));
+  assert.equal(calls.length,1);
+  const input=JSON.parse(calls[0].messages[1].content);
+  assert.deepEqual(input.columns,['Milestones','Friends']);
+  assert.deepEqual(input.messages.map(m=>m.text),['auroracafe']);
+  assert.equal((await invoke('Alpha',{action:'view'})).stage.active.sections[0].column,'Milestones');
+  assert.deepEqual(errors,[]);
+});
+test('Fact editor links verified memories, reverses direction and splits a mistaken merge on a phone',async t=>{
+  const state=sample();
+  state.messages.push({...state.messages[0],id:randomUUID(),turnId:randomUUID(),text:'Synthetic trip to Cedar Farm',createdAt:4});
+  const {page,invoke,errors}=await setup(t,state);
+  const ids=await page.evaluate(()=>globalThis.fixture.state.messages.filter(m=>m.role==='Alpha').map(m=>m.id));
+  for(const message of ids)await invoke('Alpha',{action:'save',message});
+  const click=key=>page.click('[data-mem="'+key+'"]');
+  await click('library');
+  await page.locator('[data-mem^="detail:"]').first().click();
+  await page.locator('[data-mem^="facts:"]').first().click();
+  await page.fill('[data-fact=entity]','Cedar');
+  await page.fill('[data-fact=aliases]','Fir, Meadow');
+  await page.fill('[data-fact=eventOn]','2026-12-24');
+  await page.selectOption('[data-fact=state]','planned');
+  await shot(page,'15B-facts');
+  await click('saveFacts');
+  await page.locator('[data-mem^="facts:"]').first().click();
+  assert.equal(await page.inputValue('[data-fact=aliases]'),'Fir, Meadow');
+  await click('edgeEdit');
+  await page.selectOption('[data-fact=relation]','related');
+  await page.fill('[data-fact=description]','Same trip');
+  await shot(page,'15B-edge');
+  await click('saveEdge');
+  await page.locator('[data-mem^="edgeEdit:"]').first().click();
+  const [first]=(await invoke('Alpha',{action:'view'})).facts.edges;
+  await page.selectOption('[data-fact=relation]','duplicate');
+  await click('reverseEdge');
+  await page.locator('[data-mem=splitFact]').waitFor();
+  const changed=(await invoke('Alpha',{action:'view'})).facts;
+  assert.equal(changed.edges[0].target,first.source);
+  assert.equal(changed.edges[0].description,'Same trip');
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await click('splitFact');
+  await page.locator('[data-mem=splitFact]').waitFor({state:'detached'});
+  await click('timeline');
+  await page.locator('[data-mem=structure]').waitFor();
+  assert.match(await page.locator('.memory-ui').innerText(),/2026-12-24/);
+  assert.ok(await page.evaluate(()=>globalThis.document.documentElement.scrollWidth<=globalThis.innerWidth));
+  assert.deepEqual((await invoke('Alpha',{action:'view'})).facts.edges,[]);
+  assert.deepEqual(errors,[]);
+});
+test('hybrid ranking previews unsaved weights and saves preferences only for the bound role',async t=>{
+  const {page,invoke,errors}=await setup(t,sample());
+  await invoke('Alpha',{action:'attachDocument',request:randomUUID(),authorized:true,title:'Roaster list',
+    content:'Other shops\nThe coffee shop near the lake.',folder:'',tags:[]});
+  await page.evaluate(()=>globalThis.fixture.go('chat','Alpha'));
+  await page.evaluate(()=>globalThis.fixture.go('memory','Alpha'));
+  const view=await invoke('Alpha',{action:'view'});
+  assert.ok(view.index);
+  await page.click('.page-heading [data-mem=preferences]');
+  await page.click('[data-mem=ranking]');
+  const semantic=page.locator('[data-ob=semantic]');
+  await semantic.focus();
+  await semantic.press('End');
+  assert.equal(await semantic.inputValue(),'3');
+  await page.fill('[data-mem-preview]','coffee');
+  const preview=page.waitForResponse(r=>r.url().endsWith('/memory/action')&&r.request().postDataJSON().operation.action==='rankPreview');
+  await page.click('[data-mem=rankPreview]');
+  assert.equal((await preview).status(),200);
+  const results=await (await preview).json();
+  assert.equal(results.channels.lexical,1);
+  assert.equal(results.hits[0].document.paragraph,2);
+  await page.locator('[data-mem=rankPreview]:enabled').waitFor();
+  assert.match(await page.locator('.memory-ui').innerText(),/Roaster list/);
+  assert.match(await page.locator('[data-ranking-counts]').innerText(),/1/);
+  assert.match(await page.locator('[data-ranking-order]').first().innerText(),/1 → 1/);
+  assert.equal(await page.locator('[data-passage="2"]').count(),1);
+  await shot(page,'15E-ranking');
+  assert.equal((await invoke('Alpha',{action:'view'})).settings.hybrid,undefined);
+  await page.click('[data-mem=resetWeights]');
+  assert.equal(await semantic.inputValue(),'1');
+  await semantic.press('ArrowRight');
+  await page.click('[data-mem=saveWeights]');
+  await page.locator('[data-mem=ranking]').waitFor();
+  assert.equal((await invoke('Alpha',{action:'view'})).settings.hybrid.semantic,1.05);
+  await page.evaluate(()=>globalThis.fixture.go('chat','Beta'));
+  assert.equal((await invoke('Beta',{action:'view'})).settings.hybrid,undefined);
+  assert.deepEqual(errors,[]);
+});
+
 test('nonpreset settings match the server before save and after switching roles',async t=>{
   const {page,invoke,errors}=await setup(t,sample());
   const keys=['interval','idle','count'];
@@ -702,8 +1030,9 @@ test('nonpreset settings match the server before save and after switching roles'
   assert.deepEqual(errors,[]);
 });
 
-test('imported history stays searchable and absent from composer and extraction after reload',async t=>{
+for(const history of [undefined,0])test('imported history stays searchable and absent from composer and extraction after reload, history '+(history??'default'),async t=>{
   const state=sample();
+  if(history!==undefined)state.settings.history=history;
   state.messages=[];
   const imported=[{id:'archive',role:'Alpha',author:'user',text:'archivedskylark',createdAt:1,remembered:true},
     {id:'archive-reply',role:'Alpha',author:'char',text:'archivedskylark reply',createdAt:2,remembered:true}];
@@ -715,6 +1044,14 @@ test('imported history stays searchable and absent from composer and extraction 
   await page.locator('[data-bubble]').last().press('Enter');
   assert.equal(await page.locator('[data-message=turnMemory]').count(),1);
   assert.equal(await page.locator('[data-message=clearRemembered]').count(),0);
+  const calls=[];
+  const inspect=r=>{if(r.url().includes('/business/memory/'))calls.push(r.url());};
+  page.on('request',inspect);
+  await page.click('[data-message=turnMemory]');
+  assert.match(await page.locator('.message-dialog .message-status').innerText(),/没有本轮召回记录|No recall log/);
+  assert.deepEqual(calls,[]);
+  page.off('request',inspect);
+  assert.equal(await page.locator('[data-message=longTerm],[data-message=edit],[data-message=delete]').count(),0);
   await page.click('[data-message=close]');
   const request=page.waitForResponse(r=>r.url().endsWith('/private-chat'));
   await page.fill('#chatForm textarea[name=message]','new question');
@@ -724,7 +1061,27 @@ test('imported history stays searchable and absent from composer and extraction 
   assert.ok(!response.request().postData().includes('archivedskylark'));
   await page.locator('[data-chat-pending]').waitFor({state:'hidden'});
   assert.equal((await invoke('Alpha',{action:'view'})).pending,2);
-  assert.ok(!JSON.stringify(requests).includes('archivedskylark'),requests.filter(r=>JSON.stringify(r).includes('archivedskylark')).map(r=>r.messages[0].content.slice(0,100)).join());
+  // The server fills a nonempty recent-dialogue window independently of both
+  // browser memory flags and extraction. No other section may carry this text.
+  const chat=requests.find(r=>r.messages[0].content.startsWith('Reply in character.'));
+  assert.ok(chat);
+  if(history===0){
+    assert.equal(response.request().postDataJSON().context.history,0);
+    assert.ok(!JSON.stringify(requests).includes('archivedskylark'),requests.filter(r=>JSON.stringify(r).includes('archivedskylark')).map(r=>r.messages[0].content.slice(0,100)).join());
+  }else{
+    assert.deepEqual(chat.messages.filter(m=>m.content.includes('archivedskylark')).map(m=>[m.role,m.content]),
+      [['user','archivedskylark'],['assistant','archivedskylark reply']]);
+    assert.ok(!JSON.stringify(requests.filter(r=>r!==chat)).includes('archivedskylark'));
+  }
+  const view=await invoke('Alpha',{action:'view'});
+  assert.deepEqual(view.items,[]);
+  assert.ok(!JSON.stringify(view.logs).includes('archivedskylark'));
+  await invoke('Alpha',{action:'settings',value:{...view.settings,organize:true,review:true}});
+  await invoke('Alpha',{action:'run'});
+  const extraction=requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages'));
+  assert.equal(extraction.length,1);
+  assert.ok(JSON.stringify(extraction).includes('new question'));
+  assert.ok(!JSON.stringify(extraction).includes('archivedskylark'));
   assert.deepEqual(errors,[]);
 });
 
@@ -867,3 +1224,30 @@ for(const mode of ['bound','retyped','optional','latebind']){
     }
   });
 }
+
+test('A conflicting local note invalidates a pending Operit review and leaves undo available',async t=>{
+  const {page,invoke,errors}=await setup(t,sample());
+  const title='Window',content='Saturday book',request=randomUUID();
+  const fields={title,folder:'',tags:[],category:1};
+  const entry={uuid:randomUUID(),title,content,source:'Book',contentType:'text',folderPath:'',tagNames:[],
+    importance:0.5,credibility:0.8,createdAt:10,updatedAt:11};
+  const file={memories:[entry],exportDate:12,links:[]};
+  const click=key=>page.click('[data-mem='+key+']');
+  await click('library');await click('catalog');await click('transfer');
+  await page.setInputFiles('[data-memory-import]',{name:'local.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(file))});
+  await click('filePreview');await click('fileImport');
+  const approve=page.locator('[data-mem^="fileApprove:"]'),undo=page.locator('[data-mem^="fileUndo:"]');
+  await approve.waitFor();
+  await invoke('Alpha',{action:'writeNote',...fields,request,content});
+  await invoke('Alpha',{action:'reviseNote',...fields,id:'material-'+request,version:1,content:'Another title'});
+  await page.click('.page-heading .back-key');
+  await click('transfer');await undo.waitFor();
+  assert.equal(await approve.count(),0);
+  assert.match(await page.locator('.memory-ui').innerText(),/preview the file again/i);
+  await shot(page,'15R-expired');
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await undo.click();
+  await undo.waitFor({state:'detached'});
+  assert.equal((await invoke('Alpha',{action:'view'})).items.length,1);
+  assert.deepEqual(errors,[]);
+});

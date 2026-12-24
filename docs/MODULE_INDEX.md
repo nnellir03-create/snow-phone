@@ -25,6 +25,7 @@
 | 唤醒与日程 | [角色唤醒](../server/src/core/character-wake.ts) · [日程](../server/src/core/character-daily.ts) · [唤醒测试](../server/tests/character-wake.test.mjs) |
 | 记忆与后台任务 | [记忆服务](../server/src/memory/service.ts) · [任务](../server/src/memory/jobs.ts) · [重启测试](../server/tests/memory-restart.mjs) |
 | 私聊中期记忆 | [读取规则](MEMORY.md#私聊中期记忆) · [来源和复核](../server/src/memory/midterm.ts) · [本地匹配](../server/src/memory/midterm-match.ts) · [私聊验证](../server/tests/midterm-private-chat.test.mjs) |
+| 中长期混合检索 | [模型安装](MEMORY.md#可选-cpu-运行库) · [进程](../server/src/memory/encoder.ts) · [索引与排名](../server/src/memory/hybrid.ts) · [本地对照](../server/tests/memory-hybrid-local.mjs) |
 | 现实感知与安卓 | [感知说明](REALITY_SENSE.md) · [决策](../server/src/core/sense-decision.ts) · [安卓助手](../android/README.md) |
 | 音乐、语音、生图 | [音乐工具](../server/src/core/music-chat-tools.ts) · [语音](../server/src/core/voice.ts) · [生图](../server/src/core/image.ts) |
 | Amber | [说明](AMBER.md) · [模型](../server/src/core/amber-model.ts) |

@@ -60,7 +60,8 @@ export function privateGiftTools<T extends {name:string}>(tools:readonly T[],sel
 }
 const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));
 // Shared with idle wake-ups. A past description of a note is never new permission.
-const privateNote=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告诉|不外传|不要外傳|只能.{0,6}知道|仅限|只限|(?:你我|我们|我們|咱俩).{0,3}之[间間]|off the record|keep (?:this|it) private|confidential|\b(?:private|secret|secrets)\b|between (?:us|you and me)|no notes?|not for (?:the )?record|密码|密钥|验证码|口令|password|passcode|api[ _-]?key|verification code/iu;
+const privateStatement=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告诉|不外传|不要外傳|只能.{0,6}知道|仅限|只限|(?:你我|我们|我們|咱俩).{0,3}之[间間]|off the record|keep (?:this|it) private|confidential|\bsecrets?\b|between (?:us|you and me)|no notes?|not for (?:the )?record|密码|密钥|验证码|口令|password|passcode|api[ _-]?key|verification code/iu;
+const privateNote=new RegExp(privateStatement.source+'|\\bprivate\\b','iu');
 // A concern about forgetting something is not a refusal. A separate objection
 // in this turn or an earlier message still takes precedence over initiative.
 const refused=/[别別](?![忘人]|[又再]忘)|不(?:[要想](?![又再]?忘)|用|許|许|准|写|记|存|必|希望|记录|保存|允许|留)|勿|禁止|无需|取消|停止|算了|do not|don['’]t|never|\bstop\b|no more/iu;
@@ -95,9 +96,32 @@ export function declinesMemoryRecording(text:string){
   }
   return false;
 }
-export function memoryPrivacyBoundary(text:string){
-  return privateNote.test(text)||declinesMemoryRecording(text)||restrictDisclosure.test(text.replace(/’/gu,"'"))||
+// Keep the prohibition, recipient and disclosure in the same clause. Avoid
+// mistaking "特别", "别忘" or an ordinary description of talking for a veto.
+const disclosureBan=/(?<![特分区區识識])[别別](?![又再]?忘)|勿|不(?:要|能|可(?:以)?|得|准|[许許]|[应應][该該]?|希望|想)|禁止/gu;
+const disclosureTarget=/(?:跟|[对對]|向|和|往|[给給]).{1,12}(?:[说說讲講](?![话話])|提(?:起)?|[谈談]起)|[讲講说說传傳](?:[出開开]|[给給])|[声聲][张張]|[转轉]告|[张張][扬揚]|[转轉]述|告[诉訴]|[透泄洩]露|外[传傳]/u;
+function noRetelling(text:string){
+  if(/守口如瓶|只(?:能|想)?(?:告[诉訴]|[对對]|跟|[让讓])你(?:一[个個]人)?(?:知道|[说說讲講]|一[个個]人)/u.test(text))return true;
+  for(const match of text.matchAll(disclosureBan)){
+    const start=match.index+match[0].length;
+    const clause=text.slice(start,start+48).split(/[，。！？；,.!?;\n]/u,1)[0].replace(/\s/gu,'');
+    if(disclosureTarget.test(clause))return true;
+  }
+  return false;
+}
+// "Private" as a predicate may have a multi-word object or a time qualifier.
+// An attributive adjective in "my private lessons" is not a confidentiality request.
+const privatePredicate=/\b(?:is|was|be|are|were|remains?|stays?|strictly|keep \w+) private\b|\bprivate(?:\s*(?:[.!?:,;。！？，]|$)| (?:for|until|till|between|from|even|please|today|now|forever|and|with|to|at|as|while|just|though)\b)/iu;
+const keepPrivate=/\b(?:keep|kept|keeping|treat|leave|make|consider)\b[^.!?,;。！？；，]{0,160}(?:(?<!\b(?:my|your|a|an|the|our|their|her|his) )\bprivate| to (?:yourself|yourselves|ourselves))\b/iu;
+const noDisclosure=/\b(?:between (?:just )?(?:the (?:two|both) of us|us two|you (?:and|&) me)|(?:never|(?:do|did|must|should|may|can) not|cannot|(?:do|did|must|should|ca)n't)(?: (?:ever|even|please|want|allow|you|anyone|to|publicly|directly|go and)){0,6} (?:share|disclose|tell|reveal|repeat|publish|mention|pass on|let (?:anyone|anybody|others|people|them)(?: else)? know))\b/iu;
+export function automaticMemoryBoundary(text:string){
+  const words=text.normalize('NFKC').replace(/’/gu,"'").replace(/\s+/gu,' ');
+  return privateStatement.test(words)||privatePredicate.test(words)||keepPrivate.test(words)||noDisclosure.test(words)||
+    noRetelling(text)||declinesMemoryRecording(text)||restrictDisclosure.test(words)||
     /(?<![特分区區识識])(?:[别別勿]|不要|不许|不准)(?:再|帮我|替我)?[记記](?!得)/u.test(text);
+}
+export function memoryPrivacyBoundary(text:string){
+  return /\bprivate\b/iu.test(text)||automaticMemoryBoundary(text);
 }
 export function notePrivacyBoundary(text:string){
   // Short refusals can refer back to an earlier turn without naming Notes again.
