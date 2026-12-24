@@ -17,7 +17,7 @@ import {privateMemoryV1} from '../prompts.ts';
 import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
-import {callModel, DirectFailure, displayEndpoint, target, redact} from '../b1/client.ts';
+import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact} from '../b1/client.ts';
 import {catalogName,chatProjection,gardenAction,gardenTask} from './app-tool-policy.ts';
 import {musicChoicesV1} from '../prompts.ts';
 import {starTrailV1} from '../prompts.ts';
@@ -744,7 +744,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         meter=repository.bill.task(name,snapshot,{id:req.id,source:billSource(req,name),sections:built.tokens,
           role:bound??memoryRole??perception?.role??author??billRole(req)});
       }
-      const request={meter,trace,url,protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
+      const request={meter,trace,url,onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
         model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
@@ -757,6 +757,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(body.stream){
           reply.hijack();
           reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
+          detail.target=displayEndpoint(toolEndpoint(url,snapshot.model,snapshot.protocol),snapshot.key);
           await emit('start',detail);
         }
         const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&

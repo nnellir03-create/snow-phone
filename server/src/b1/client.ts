@@ -54,7 +54,7 @@ async function payload(response: Response, signal: AbortSignal, limit = 256 * 10
   catch { throw new DirectFailure('invalid_upstream_json'); }
 }
 
-const envelope = z.object({error:z.object({code:z.string().optional(),type:z.string().optional(),message:z.string().optional(),param:z.unknown().optional()})}).safeParse;
+const envelope = z.object({error:z.object({code:z.string().nullish(),type:z.string().nullish(),message:z.string().nullish(),param:z.unknown().optional()})}).safeParse;
 const generationFields=new Set(['max_tokens','max_completion_tokens','temperature','top_p','frequency_penalty','presence_penalty']);
 function safeMessage(message:string, key:string) {
   const clean=redact(message,key)
@@ -71,6 +71,11 @@ function safeMessage(message:string, key:string) {
 const extra_content=z.object({google:z.object({thought_signature:z.string().min(1)})}).optional().catch(undefined);
 const gatewayCodes=new Set(['service_unavailable','server_error','server_is_overloaded','model_not_found',
   'no_available_channel','invalid_request_error','invalid_function_parameters','unsupported_parameter','unsupported_value','rate_limit_exceeded']);
+const badRequestCodes=new Set([...gatewayCodes,'invalid_value','invalid_type','invalid_parameter','invalid_model',
+  'context_length_exceeded','invalid_json','invalid_tool_call','invalid_request','missing_required_parameter',
+  'invalid_json_schema','unknown_parameter','string_above_max_length','array_above_max_length','content_policy_violation']);
+const badRequestFields=new Set([...generationFields,'model','tools','tool_choice','input','messages','stream',
+  'stream_options','max_output_tokens','parallel_tool_calls','reasoning','reasoning_effort','response_format','text','store']);
 const openAIWireCall=z.object({extra_content,id:z.string().min(1),type:z.literal('function'),function:z.object({name:z.string().min(1),arguments:z.string()})});
 const fragment=z.object({extra_content,index:z.number().int().min(0).max(31),id:z.string().optional(),type:z.literal('function').optional(),function:z.object({name:z.string().optional(),arguments:z.string().optional()}).optional()});
 // Some compatible streams mark argument-only continuations with a null type.
@@ -94,7 +99,65 @@ const strictResponse=(protocol:Protocol,value:unknown)=>{
     z.object({content:z.array(text.extend({type:z.literal('text')})).length(1),stop_reason:z.literal('end_turn').optional()});
   if(!schema.safeParse(value).success)throw new DirectFailure('invalid_upstream_reply');
 };
+export function toolEndpoint(url:URL,model:string,protocol:Protocol){
+  return protocol==='openai-compatible'&&url.href==='https://api.openai.com/v1/chat/completions'&&/^gpt-6(?:[.-]|$)/i.test(model)
+    ?new URL('/v1/responses',url):url;
+}
+
+// Responses keeps state only inside this tool loop. Never persist response IDs or reasoning.
+function responsesBody(model:string,stream:boolean,turns:Message[],features:NativeFeatures,limit?:number){
+  const history=features.history??(features.continuation?[features.continuation]:[]);
+  let index=0;
+  const messages=turns.map(message=>{
+    if(message.role==='system')return message;
+    const position=index++;
+    const images=features.images?.filter(image=>image.messageIndex===position);
+    return images?.length?{role:message.role,content:[{type:'input_text',text:message.content},
+      ...images.map(image=>({type:'input_image',image_url:'data:'+image.mimeType+';base64,'+image.base64}))]}:message;
+  });
+  const input=[...messages,...history.flatMap(turn=>{
+    const items=turn.assistant[0]?.responseItems;
+    if(!Array.isArray(items))throw new DirectFailure('invalid_tool_results');
+    const prior=items.map(item=>item.type==='message'
+      ?{role:'assistant',phase:item.phase??undefined,content:item.content.map((part:{text:string})=>part.text).join('')}
+      :item);
+    return [...prior,...turn.results.map(result=>({
+      type:'function_call_output',call_id:result.id,output:JSON.stringify(result.value)
+    }))];
+  })];
+  return {model,input,stream,store:false,max_output_tokens:limit,
+    tools:features.tools?.map(tool=>({type:'function',name:tool.name,description:tool.description,
+      parameters:tool.inputSchema,strict:false}))};
+}
+
+const responseItem=z.discriminatedUnion('type',[
+  z.object({type:z.literal('reasoning'),encrypted_content:z.string().min(1).nullish(),
+    summary:z.array(z.object({type:z.literal('summary_text'),text:z.string()})).default([])}),
+  z.object({type:z.literal('message'),role:z.literal('assistant'),phase:z.enum(['commentary','final_answer']).nullish(),
+    content:z.array(z.object({type:z.literal('output_text'),text:z.string()}))}),
+  z.object({type:z.literal('function_call'),call_id:z.string().min(1),name:z.string().min(1),arguments:z.string(),
+    status:z.literal('completed').optional()})
+]);
+const responseResult=z.object({status:z.literal('completed'),output:z.array(responseItem),usage:z.record(z.string(),z.unknown()).nullish()});
+async function readResponses(response:Response,signal:AbortSignal,stream:boolean){
+  if(!stream)return payload(response,signal);
+  if(!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')){
+    void response.body?.cancel().catch(()=>{});
+    throw new DirectFailure('upstream_expected_sse');
+  }
+  let terminal:unknown;
+  await readNativeStream(response,signal,frame=>{
+    if(terminal!==undefined)throw new DirectFailure('invalid_upstream_reply');
+    if(frame.type==='response.incomplete')throw new DirectFailure('upstream_output_truncated');
+    if(frame.type==='response.failed'||frame.type==='error')throw new DirectFailure('upstream_failed');
+    // The terminal event contains all items, including complete function arguments.
+    if(frame.type==='response.completed'&&'response' in frame)terminal=frame.response;
+  },()=>terminal!==undefined,true);
+  return terminal;
+}
+
 type ModelRequest={
+  onTarget?:(url:URL)=>void;
   meter?:BillTask;
   trace?:ModelTrace;
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
@@ -123,7 +186,7 @@ export async function callModel(options:ModelRequest){
   }finally{timing?.finish();}
 }
 
-async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,model,key,stream,signal,transport,onHeaders,onProgress,
+async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlockedTool,url,model,key,stream,signal,transport,onHeaders,onProgress,
   parameters,messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}:ModelRequest,round?:BillRound,timing?:ReturnType<ModelTrace['prepare']>){
   // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
   const upstream=transport??httpsTransport(new EndpointPolicy());
@@ -142,7 +205,12 @@ async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,
   const generation=reasoning?{max_completion_tokens:parameters?.max_tokens}:{
     temperature:parameters?.temperature,top_p:parameters?.top_p,frequency_penalty:parameters?.frequency_penalty,
     presence_penalty:parameters?.presence_penalty,max_tokens:parameters?.max_tokens};
-  const body = Buffer.from(JSON.stringify(protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{
+  const actual=nativeFeatures?.tools?.length||nativeFeatures?.history?.length||nativeFeatures?.continuation
+    ?toolEndpoint(url,model,protocol):url;
+  const responses=actual!==url&&nativeFeatures;
+  url=actual;
+  onTarget?.(url);
+  const body = Buffer.from(JSON.stringify(responses?responsesBody(model,stream,turns,nativeFeatures,parameters?.max_tokens):protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{
     ...generation,
     model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
       ...turn.assistant,...turn.results.map(result=>({role:'tool',tool_call_id:result.id,content:JSON.stringify(result.value)}))
@@ -168,12 +236,17 @@ async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,
     let code = response.status>=300&&response.status<400?'provider_redirect':failureCodes[response.status]??'upstream_failed';
     let message: string|undefined;
     const upstream:NonNullable<DirectFailure['upstream']>={upstreamStatus:response.status};
+    if(response.status===400)upstream.upstreamCode='unclassified';
     if (response.headers.get('content-type')?.toLowerCase().includes('json')) {
       try {
         const error = envelope(await payload(response,signal,8192));
         if (error.success) {
           const {code: supplierCode, type, message:rawMessage,param} = error.data.error;
-          if(official && (supplierCode==='unsupported_parameter'||supplierCode==='unsupported_value')){
+          if(response.status===400){
+            upstream.upstreamCode=[supplierCode,type].find(v=>v&&badRequestCodes.has(v))??'unclassified';
+            const root=typeof param==='string'?param.split(/[.\[]/,1)[0]:'';
+            if(badRequestFields.has(root))upstream.upstreamParam=root;
+          }else if(official && (supplierCode==='unsupported_parameter'||supplierCode==='unsupported_value')){
             upstream.upstreamCode=supplierCode;
             if(typeof param==='string'&&generationFields.has(param))upstream.upstreamParam=param;
           }
@@ -186,7 +259,7 @@ async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,
             if ([supplierCode,type].some(value=>modelMissing.has(value ?? ''))) code='upstream_model_not_found';
             else if ([supplierCode,type].some(value=>endpointMissing.has(value ?? ''))) code='upstream_endpoint_not_found';
           }
-          if(rawMessage)message=safeMessage(rawMessage,key);
+          if(rawMessage&&response.status!==400)message=safeMessage(rawMessage,key);
         }
       } catch { signal.throwIfAborted(); }
     } else void response.body?.cancel().catch(()=>{});
@@ -194,6 +267,31 @@ async function performModel({agentBudget,strictSingle,noTools,onBlockedTool,url,
   }
 
   let reply = '';
+  if(responses){
+    const value=await readResponses(response,signal,stream);
+    if((value as {status?:string})?.status==='incomplete')throw new DirectFailure('upstream_output_truncated');
+    const parsed=responseResult.safeParse(value);
+    if(!parsed.success)throw new DirectFailure('invalid_upstream_reply');
+    const {output,usage:counts}=parsed.data;
+    round?.observe(counts);
+    const totals=usage({prompt_tokens:counts?.input_tokens,completion_tokens:counts?.output_tokens,total_tokens:counts?.total_tokens});
+    if(totals)onUsage?.(totals);
+    const calls=output.flatMap(item=>item.type==='function_call'?[{
+      id:item.call_id,type:'function',function:{name:item.name,arguments:item.arguments}
+    }]:[]);
+    const texts=output.filter(item=>item.type==='message').filter(item=>item.phase!=='commentary');
+    reply=texts.flatMap(item=>item.content.map(part=>part.text)).join('');
+    if(calls.length){
+      if(!onToolTurn)throw new DirectFailure('unexpected_tool_call');
+      if(round)round.tool=true;
+      onToolTurn([{role:'assistant',tool_calls:calls,responseItems:output}]);
+    }else{
+      if(strictSingle&&texts.length!==1)throw new DirectFailure('invalid_upstream_reply');
+      if(!reply.trim())throw new DirectFailure('empty_upstream_reply');
+      if(stream)await onProgress(redact(reply,key));
+    }
+    return redact(reply,key);
+  }
   if(protocol!=='openai-compatible'){
     const deltas:string[]=[];
     const reader=nativeResponse(protocol,stream,delta=>{

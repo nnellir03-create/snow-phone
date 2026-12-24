@@ -10,9 +10,9 @@ const name='finish_private_reply';
 const prompt={reply:['好呀','那晚上见'],reaction:'❤️',insights:{thought:'开心',perspective:null,wish:'明天见'}};
 async function turn(t,protocol,args,options={}){
   const repository=new ConfigRepository(':memory:');
-  const base='https://provider.example/v1/',port=8765,bootstrap='synthetic_combined_test_only_001';
+  const base=options.sol?'https://api.openai.com/v1/':'https://provider.example/v1/',port=8765,bootstrap='synthetic_combined_test_only_001';
   repository.approve(base,0);
-  const id=repository.save({base,key:'fixture-key',label:'Synthetic',model:'test',protocol,parameters:{}},1);
+  const id=repository.save({base,key:'fixture-key',label:'Synthetic',model:options.sol?'gpt-6.2-sol':'test',protocol,parameters:{}},1);
   repository.activate(id,2);
   const packets=[];
   let active=true;
@@ -26,6 +26,14 @@ async function turn(t,protocol,args,options={}){
     if(options.revoke)active=false;
     const request=options.steps?.[packets.length-1]??{name,args};
     let body=mock(protocol,true,!options.plain,false,{...request,id:'op'+packets.length,text:JSON.stringify(args)});
+    if(options.sol){
+      assert.equal(_url.href,'https://api.openai.com/v1/responses');
+      if(options.reject)return Response.json({error:{code:'invalid_function_parameters',param:'tools[1].secret_fixture',
+        message:'secret_fixture fixture-key'}},{status:400});
+      body='data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[
+        {type:'function_call',call_id:'call_test',name,arguments:JSON.stringify(args)}
+      ]}})+'\n\n';
+    }
     if(options.mix){
       const [first,...rest]=body.split('\n\n');
       const json=JSON.parse(first.slice(6));
@@ -292,4 +300,23 @@ test('Ordinary replies discard unsolicited old and self quotes without losing te
   assert.equal(packets.length,1);
   assert.deepEqual(end.reply.bubbles,['OK','See you']);
   assert.deepEqual(end.reply.chatActions.quotes,[{index:1,refs:[{id:'msg',preview:'晚上见'}]}]);
+});
+
+for(const reject of [false,true])test('Private Sol reports the Responses endpoint and '+(reject?'safe bad request fields':'the terminal reply'),async t=>{
+  const {end,packets,frames}=await turn(t,'openai-compatible',prompt,{sol:true,reject});
+  assert.equal(packets.length,1);
+  assert.equal(packets[0].store,false);
+  assert.ok(packets[0].tools.some(tool=>tool.name===name));
+  assert.equal(end.target,'https://api.openai.com/v1/responses');
+  assert.equal(frames[0].target,end.target);
+  if(reject){
+    assert.equal(end.upstreamStatus,400);
+    assert.equal(end.upstreamCode,'invalid_function_parameters');
+    assert.equal(end.upstreamParam,'tools');
+    assert.doesNotMatch(JSON.stringify(frames),/secret_fixture|fixture-key/);
+    assert.equal(end.reply,undefined);
+  }else{
+    assert.deepEqual(end.reply.bubbles,prompt.reply);
+    assert.equal(end.modelRounds[0].receipts,1);
+  }
 });
