@@ -1,0 +1,95 @@
+import {isDeepStrictEqual} from 'node:util';
+import {ContextBuilder} from '../context.ts';
+import {memoryPromptsV1} from '../prompts.ts';
+import {fail} from '../contracts.ts';
+import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import type {MemoryWriter} from './jobs.ts';
+import {rankMidterm} from './midterm-match.ts';
+
+const week=168*3600000;
+type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number};
+export type MidtermInput={recent:readonly string[];utcOffsetMinutes?:number;timeAllowed?:()=>boolean};
+export type MidtermRead={texts:readonly string[];tokens:number;verify:()=>void};
+
+// Work only from live, server-owned messages. Receipted sources stay under OB's
+// visibility policy, including after a memory is hidden, archived or corrected.
+export function readMidterm(writer:MemoryWriter,role:string,message:string,text:string,input:MidtermInput,
+  context:Parameters<ContextBuilder['addMidterm']>[0],budget:number,count:number,
+  candidates:Parameters<ContextBuilder['addCharacterMemories']>[1]):MidtermRead|undefined{
+  if(memoryPrivacyBoundary(text))return;
+  const longTerm=new Set(candidates.map(row=>row.content));
+  const db=writer.db,now=Date.now();
+  const source=db.prepare('SELECT ordinal,created_at FROM messages WHERE role_id=? AND id=?').get(role,message);
+  if(!source||typeof source.created_at!=='number')return;
+  const end=Math.min(now,source.created_at);
+  // Keep tombstone identities so an assistant echo cannot bypass a user's withdrawal.
+  const sql=`SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
+    CASE WHEN deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
+      AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
+      AND COALESCE(json_extract(payload,'$.kind'),'') IN ('','text','voiceMessage')
+      AND json_type(payload,'$.text')='text' THEN json_extract(payload,'$.text') ELSE '' END AS text,
+    EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
+      WHERE s.role_id=messages.role_id AND s.message=messages.id AND
+        (j.state IN ('review','rejected','failed','dispatched') OR EXISTS (
+          SELECT 1 FROM memory_write_records r WHERE r.role_id=s.role_id AND r.job=s.job
+            AND s.message IN (SELECT value FROM json_each(r.sources))))) AS blocked
+    FROM messages WHERE role_id=? AND ordinal<? AND source_ordinal IS NULL
+      AND author IN ('user','assistant','char')`;
+  const params=[role,source.ordinal];
+  // Eligibility uses the full source turn. Only the excerpt has a seven-day cutoff.
+  const rows=db.prepare(sql+` AND (created_at BETWEEN ? AND ? OR turn_id IN (
+    SELECT turn_id FROM messages WHERE role_id=? AND ordinal<? AND source_ordinal IS NULL
+    AND created_at BETWEEN ? AND ? AND turn_id IS NOT NULL)) ORDER BY ordinal DESC,bubble DESC,id DESC`)
+    .all(...params,now-week,end,...params,now-week,end) as Row[];
+  const blocked=new Set<string>();
+  const eligible=rows.filter(row=>{
+    if(!row.text.trim()){
+      if(row.author==='user'&&row.turn)blocked.add(row.turn);
+      return false;
+    }
+    // A reply in the same exchange can consume the only slot for a verbatim
+    // long-term hit even if it paraphrases the original instead of quoting it.
+    if(row.blocked||memoryPrivacyBoundary(row.text)||longTerm.has(row.text)){
+      if(row.turn)blocked.add(row.turn);
+      return false;
+    }
+    return typeof row.createdAt==='number'&&row.createdAt>=now-week&&row.createdAt<=end&&
+      Buffer.byteLength(row.text)<=budget*0.4&&![...longTerm].some(content=>content.trim()&&row.text.includes(content));
+  }).filter(row=>!row.turn||!blocked.has(row.turn));
+  const ranked=rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes).map(i=>eligible[i]);
+  if(!ranked.length)return;
+  const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
+  const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
+  let seen=stamp.get();
+  // Price the existing OB order on a scratch context, including correction refs.
+  // Protect the prefix ending at the last verbatim hit even across unrelated turns.
+  const builder=new ContextBuilder();
+  const copies=new Set(rows.filter(row=>row.createdAt>=now-week&&row.createdAt<=end&&longTerm.has(row.text)).map(row=>row.text));
+  let slots=count,available=budget;
+  if(copies.size){
+    const preview=()=>({messages:[...context.messages],tokens:{...context.tokens},framingEstimate:context.framingEstimate});
+    const {selected}=builder.addCharacterMemories(preview(),candidates,budget,count,memoryPromptsV1.recall);
+    const keep=selected.findLastIndex(row=>copies.has(row.content))+1;
+    if(keep===count)return;
+    slots-=keep;
+    available-=builder.addCharacterMemories(preview(),selected,budget,keep,memoryPromptsV1.recall).tokens;
+  }
+  const result=builder.addMidterm(context,ranked,hit=>hit.turn?
+    eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined,budget,slots,available);
+  if(!result)return;
+  const hit=result.selected[0];
+  const evidence=rows.filter(row=>row.id===hit.id||hit.turn&&row.turn===hit.turn);
+  const verify=()=>{
+    const policy=writer.permissions(role);
+    if(!policy.read||policy.value.budget!==budget||policy.value.count!==count||
+       input.utcOffsetMinutes!==undefined&&input.timeAllowed&&!input.timeAllowed()||
+       result.selected.some(row=>row.createdAt<Date.now()-week))
+      return fail(403,'memory_stale');
+    const next=stamp.get();
+    if(!isDeepStrictEqual(next,seen)){
+      if(!isDeepStrictEqual(check.all(...params,hit.turn||null,hit.id),evidence))return fail(403,'memory_stale');
+      seen=next;
+    }
+  };
+  return {texts:result.selected.map(row=>row.text),tokens:result.tokens,verify};
+}

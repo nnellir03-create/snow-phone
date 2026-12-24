@@ -509,7 +509,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
       if(waitForReply)request={...request,waitForReply:true};
-      const response=await provider(url,origin||bar||pluginTurn||accountMemory?{...request,beforeSend:()=>{
+      const response=await provider(url,origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
         try{verifyTurn();return !request.beforeSend||request.beforeSend();}catch{return false;}
       }}:request);
@@ -725,7 +725,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         built.tokens.app+=added;
       }
       if(!amberEvent&&!recall&&memory&&name==='private-chat'&&body.memory){
-        const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,controller.signal,memoryTools?.track);
+        const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
+          utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,
+          timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
+        const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,
+          controller.signal,memoryTools?.track,midterm);
         // A tool continuation reuses the first request, including any recalled memories.
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
       }

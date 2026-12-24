@@ -10,6 +10,7 @@ import {declinesMemoryRecording,notePrivacyBoundary} from '../core/tool-selectio
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
 import type {MemoryService,memoryTurn} from './service.ts';
+import type {MidtermRead} from './midterm.ts';
 
 const query=z.string().trim().min(1).max(256);
 const ref=z.uuid();
@@ -51,6 +52,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   let revision=service.revision(role);
   const evidence=new Map<string,Bucket>(),references=new Map<string,Bucket>();
   let tokens=0,count=0,changed=false;
+  let midterm:MidtermRead|undefined;
   const verify=()=>{
     const current=writer.source(role,message);
     if(service.current(owner,binding)!==role||!current||current.revision!==source.revision||current.text!==source.text||
@@ -58,8 +60,10 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       return fail(403,'memory_source_invalid');
     if(revision!==service.revision(role)||!isDeepStrictEqual(policy,writer.permissions(role))||
       service.modelRows(role,[...evidence.values()]).length!==evidence.size)return fail(403,'memory_stale');
+    midterm?.verify();
   };
-  const track=(rows:Bucket[],cost:number,refs:ReadonlyMap<string,string>)=>{
+  const track=(rows:Bucket[],cost:number,refs:ReadonlyMap<string,string>,prior?:MidtermRead)=>{
+    if(prior){midterm=prior;tokens+=prior.tokens;count+=prior.texts.length;}
     for(const row of rows){
       evidence.set(row.id,row);
       const ref=refs.get(row.id);
@@ -86,6 +90,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     return {items,cost};
   }
   function memories(rows:Bucket[]){
+    if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
     const candidates=rows.map(row=>({
       ...(canWrite&&writer.clearance(role,row)==='native'&&{ref:randomUUID()}),
       title:row.title,content:row.content,anchored:row.anchor

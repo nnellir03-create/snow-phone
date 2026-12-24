@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
-import {systemPrompt} from './prompts.ts';
+import {memoryPromptsV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
 type BuildOptions = {input:number; chat?:ChatContext; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
@@ -154,12 +154,40 @@ export const legacyWorldbookSource: WorldbookSource = {
 const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
+type MemoryContext={tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
+const memoryRoom=(context:MemoryContext)=>24000-(context.framingEstimate??0)-Object.values(context.tokens).reduce((n,cost)=>n+cost,0);
+
 export class ContextBuilder {
-  addCharacterMemories(context:{tokens:TokenSections;messages:Message[]},rows:{id:string;content:string;domain:string[];ref?:string}[],
+  addMidterm<T extends {text:string;author:string;createdAt:number}>(context:MemoryContext,
+    ranked:readonly T[],companion:(hit:T)=>T|undefined,budget:number,count:number,available:number){
+    const limit=Math.min(Math.floor(budget*0.4),Math.min(budget,memoryRoom(context))-(budget-available));
+    const existing=context.messages.map(m=>m.content).join('\n');
+    const duplicate=(row:T)=>existing.includes(row.text)||existing.includes(JSON.stringify(row.text).slice(1,-1));
+    const format=(rows:T[])=>memoryPromptsV1.midterm+'\n'+JSON.stringify(rows.map(row=>({
+      speaker:row.author==='user'?'user':'assistant',sentAt:new Date(row.createdAt).toISOString(),text:row.text
+    })));
+    for(const hit of ranked){
+      if(duplicate(hit))continue;
+      const selected=[hit];
+      let content=format(selected);
+      if(estimate(content)>limit)continue;
+      const other=count>1?companion(hit):undefined;
+      if(other&&other.text!==hit.text&&!duplicate(other)){
+        const pair=[hit,other].sort((a,b)=>a.createdAt-b.createdAt||Number(b.author==='user')-Number(a.author==='user'));
+        const both=format(pair);
+        if(estimate(both)<=limit){content=both;selected.push(other);}
+      }
+      const tokens=estimate(content);
+      context.messages.splice(context.dialogueStart??-1,0,{role:'user',content});
+      context.tokens.memory+=tokens;
+      return {selected,tokens};
+    }
+  }
+  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string}[],
     budget:number,count:number,instruction:string){
     const selected:typeof rows=[];
     const existing=context.messages.map(m=>m.content).join('\n');
-    let remaining=Math.min(budget,24000-Object.values(context.tokens).reduce((n,cost)=>n+cost,0));
+    let remaining=Math.min(budget,memoryRoom(context));
     let tokens=0;
     for(const row of rows){
       if(selected.length>=count)break;
@@ -350,6 +378,7 @@ export class ContextBuilder {
     if(reserved>remaining)return fail(422,'chat_quotes_over_budget');
     if(unique.length&&memoryCost(unique)+reserved<=remaining)take('memory','user',localMemory(unique));
     const selected=window.slice(first).flat();
+    const dialogueStart=messages.length;
     let chatRefs:Map<string,ChatRef>|undefined;
     if(chat){
       chatRefs=new Map();
@@ -364,6 +393,7 @@ export class ContextBuilder {
       }
     }
     messages.push(...selected.map(({role, text}) => ({role, content: text})), current);
-    return {messages, tokens, framingEstimate: 4, ...(chatRefs&&{chatRefs})};
+    const recent=window.slice(Math.max(first,window.length-3)).flat().filter(m=>!m.withdrawn).map(m=>m.text);
+    return {messages,tokens,framingEstimate:4,dialogueStart,recent,...(chatRefs&&{chatRefs})};
   }
 }

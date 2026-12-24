@@ -9,6 +9,7 @@ import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
 import {openMemoryTools} from './role-tools.ts';
+import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
 
 const key=z.string().min(1).max(256);
@@ -206,7 +207,8 @@ export class MemoryService{
   }
   async recall(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,attempt:string,text:string,
     context:Parameters<ContextBuilder['addCharacterMemories']>[0],signal:AbortSignal,
-    track?:(rows:Bucket[],tokens:number,refs:ReadonlyMap<string,string>)=>void){
+    track?:(rows:Bucket[],tokens:number,refs:ReadonlyMap<string,string>,midterm?:MidtermRead)=>void,
+    input?:MidtermInput){
     const w=this.writer;
     const role=this.current(owner,ref);
     const source=w.source(role,ref.message);
@@ -231,17 +233,24 @@ export class MemoryService{
     const {read,auto,value}=w.permissions(role);
     const candidates=track&&auto&&value.retrieve&&value.write&&!value.review
       ?rows.map(row=>w.clearance(role,row)==='native'?{...row,ref:randomUUID()}:row):rows;
-    const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?candidates:[],value.budget,value.count,memoryPromptsV1.recall);
+    let midterm:MidtermRead|undefined;
+    if(read&&input){
+      try{midterm=readMidterm(w,role,ref.message,text,input,context,value.budget,value.count,candidates)}
+      catch{/* Optional local lookup. Never log the query or candidate messages. */}
+    }
+    const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?candidates:[],
+      value.budget-(midterm?.tokens??0),value.count-(midterm?.texts.length??0),memoryPromptsV1.recall);
     const injected=this.formatted(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
       .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(injected),tokens));
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
     // A turn with native tools tracks both automatic and explicit reads. Its own
     // verified update can retire an old version without clearing unrelated checks.
-    if(track)track(evidence,tokens,new Map(selected.flatMap(row=>row.ref?[[row.id,row.ref] as const]:[])));
+    if(track)track(evidence,tokens,new Map(selected.flatMap(row=>row.ref?[[row.id,row.ref] as const]:[])),midterm);
     return ()=>{
       if(!current()||!valid()||!w.permissions(role).read||this.confirmed(role,evidence,true).length!==selected.length)
         return fail(403,'memory_stale');
+      midterm?.verify();
     };
   }
   modelRows(role:string,originals:Bucket[]){
