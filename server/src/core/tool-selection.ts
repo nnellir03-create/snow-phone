@@ -95,6 +95,10 @@ export function declinesMemoryRecording(text:string){
   }
   return false;
 }
+export function memoryPrivacyBoundary(text:string){
+  return privateNote.test(text)||declinesMemoryRecording(text)||restrictDisclosure.test(text.replace(/’/gu,"'"))||
+    /(?<![特分区區识識])(?:[别別勿]|不要|不许|不准)(?:再|帮我|替我)?[记記](?!得)/u.test(text);
+}
 export function notePrivacyBoundary(text:string){
   // Short refusals can refer back to an earlier turn without naming Notes again.
   return privateNote.test(text)||refused.test(text)||declinesMemoryRecording(text);
