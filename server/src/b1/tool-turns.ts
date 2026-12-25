@@ -148,6 +148,7 @@ export async function runToolTurns(
       let assistant:Continuation['assistant']|undefined;
       const sentAt=performance.now();
       let reply:string;
+      let budgetReply=false;
       const correcting=feedback!==undefined;
       const messages=feedback?snapshot.messages?.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+feedback}:m):snapshot.messages;
       feedback=undefined;
@@ -156,12 +157,18 @@ export async function runToolTurns(
           nativeFeatures:{...featureSnapshot,history,tools:sentTools.length?sentTools:undefined},
           textOnly:!correcting&&sentTools.length&&messages&&request.replyBudget?(bytes,output)=>{
             if(!forceReply&&!request.replyBudget!.finishOnly(bytes,output))return;
+            budgetReply=true;
             sentTools=[];
             return messages.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+privateBudgetReplyV1}:m);
           }:undefined,
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
           onToolTurn:describe?undefined:parts=>{assistant=parts;}
         }),signal);
+      }catch(error){
+        // A tool request after budget closure is a resource denial. Never dispatch it.
+        if(budgetReply&&error instanceof DirectFailure&&error.code==='unexpected_tool_call')
+          throw new DirectFailure(error.code,429);
+        throw error;
       }finally{
         if(dispatched)rounds.push({tools:sentTools.map(t=>t.name),status,durationMs:Math.round(performance.now()-sentAt),usage});
       }
