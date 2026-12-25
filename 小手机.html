@@ -333,7 +333,7 @@ function tick(){
 
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 const {sampleLocalTime}=createPhoneClock(localDay);
-const {walletMonth,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet);
+const {walletMonth,settleWalletRecord,walletBalance,walletMoney,walletTab,walletScreen}=createWalletHelpers(localDay,systemLocale,()=>state.wallet);
 let walletSalaryPending=false,walletSalaryRetry=0,walletView={category:'expense'};
 function settleWallet(now=new Date()){
   state.wallet=settleWalletRecord(state.wallet,now);
@@ -389,15 +389,6 @@ function walletPaymentError(){
   const balance=view.querySelector('[data-wallet-balance]');
   if(balance)balance.textContent=walletMoney(walletBalance());
 }
-function walletEntryTime(value){
-  if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return;
-  const time=new Date(value).getTime();
-  if(Number.isFinite(time))return time;
-}
-function walletTab(wallet){
-  const latest=wallet?.ledger.at(-1);
-  return latest?.kind==='transfer'&&latest.cents>0?'income':'expense';
-}
 async function openWallet(){
   const current=walletView={category:walletTab(state.wallet)};
   if(!legacyStore.walletSnapshot)return;
@@ -412,32 +403,6 @@ async function openWallet(){
     current.warning=voiceAddressText('无法核对最新余额，请刷新页面。','Refresh the page to verify the latest balance.');
   }
   if(current===walletView&&page==='app'&&appName==='钱包')render();
-}
-function walletScreen(){
-  const wallet=walletView.wallet??state.wallet;
-  const total=walletMoney(walletBalance(wallet));
-  const income=walletView.category==='income';
-  const entries=(wallet?.ledger||[]).filter(entry=>income?entry.cents>0:entry.cents<0)
-    .map(entry=>({entry,time:walletEntryTime(entry.createdAt)}))
-    .sort((a,b)=>a.time===b.time?0:a.time===undefined?1:b.time===undefined?-1:b.time-a.time);
-  const icons={opening:'walletCard',salary:'walletCard',shopping:'shopCart',takeout:'storefront',transfer:'walletCard'};
-  const titles={opening:'初始资金',salary:'工资入账',shopping:'购物',takeout:'外卖',transfer:'转账'};
-  return heading('钱包')+(walletView.warning?'<p class="error" role="status">'+esc(walletView.warning)+'</p>':'')+
-    '<section class="wallet-summary"><span class="muted">总余额</span>'+
-    '<strong class="wallet-balance">'+total+'</strong><div class="wallet-quick">'+
-    '<button type="button" data-wallet-category="income" aria-pressed="'+income+'">收入</button>'+
-    '<button type="button" data-wallet-category="expense" aria-pressed="'+!income+'">支出</button></div>'+
-    '<div class="wallet-card"><span class="wallet-icon">'+uiIcon('walletCard')+'</span><span>User 卡</span><strong>'+total+'</strong></div></section>'+
-    '<section class="wallet-ledger" aria-label="'+(income?'收入':'支出')+'">'+
-    (entries.map(({entry,time})=>{
-      const amount=(income?'+':'−')+walletMoney(entry.cents);
-      const date=time===undefined?voiceAddressText('时间未记录','Time not recorded'):
-        new Date(time).toLocaleString(systemLocale(),{dateStyle:'medium',timeStyle:'short'});
-      const kind=Object.hasOwn(titles,entry.kind)?entry.kind:income&&entry.id==='opening'?'opening':'';
-      const category=systemText(titles[kind]||(income?'收入':'支出'));
-      return '<div class="wallet-entry"><span class="wallet-icon">'+uiIcon(icons[kind]||'walletCard')+'</span><span><b'+(entry.title?' data-keep-language':'')+'>'+
-        esc(entry.title||category)+'</b><small>'+esc((entry.title?category+' · ':'')+date)+'</small></span><strong>'+amount+'</strong></div>';
-    }).join('')||'<p class="muted">'+(income?'暂无收入':'暂无支出')+'</p>')+'</section>';
 }
 let selectedDay=localDay(), visibleMonth=selectedDay.slice(0,7), eventDraft={};
 const calendarRepeats=[['never','从不循环'],['monthly','每月循环'],['yearly','每年循环']];
@@ -15663,7 +15628,7 @@ function appScreen(){
   if(appName==='游戏大厅'&&globalThis.SnowPhoneModelClient?.ownerBudget)return trailScreen();
   if(appName==='外卖')return deliveryScreen();
   if(appName==='购物')return shopScreen();
-  if(appName==='钱包')return walletScreen();
+  if(appName==='钱包')return walletScreen(walletView,{heading,esc,uiIcon,voiceAddressText,systemText});
   if(appName==='备忘录')return notesScreen();
   if(appName==='日历')return calendarScreen();
   if(appName==='情侣空间')return coupleScreen();

@@ -42,16 +42,18 @@ npm start
 
 ## 合成回归
 
+按[工程验收规则](AGENTS.md#engineering-quality)，修复 Bug 后本地复跑复现用例和受影响的定向测试。代码变更合并前，最新提交必须通过 GitHub PR 完整 CI。合并提交通过 main CI 后，不自动重跑本地全量。仅在改动风险高、覆盖确有缺口或 CI 无法执行时，说明原因并补充必要检查。确需本地全量时才运行以下命令。
+
 ```sh
 npm run test:browser:install
 npm run test:all
 ```
 
-另在独立测试目录设置上述 OB 解释器和服务入口后执行 `npm run test:memory`。禁止将真实数据放入夹具。
+需要验证记忆模块时，在独立测试目录设置上述 OB 解释器和服务入口后执行 `npm run test:memory`。禁止将真实数据放入夹具。
 
-本地完整验收仍用 `npm run test:all`。GitHub Actions 对 PR、合并队列、main 推送和手动运行执行检查，普通分支推送不重复跑。仅修改普通 `.md` 文档的 PR 校验差异和空白，覆盖根目录及各模块的文档。main 始终完整验收。原有 `quality` 检查汇总所有必需结果。
+GitHub Actions 对 PR、合并队列、main 推送和手动运行执行检查，普通分支推送不重复跑。仅修改普通 `.md` 文档的 PR 校验差异和空白，覆盖根目录及各模块的文档。main 始终完整验收。原有 `quality` 检查汇总所有必需结果。
 
-全量 CI 使用同一套锁文件、Node、npm 和 Playwright Chromium。用 `npm run test:ci -- browser` 复现静态、基础和两组浏览器检查。用 `npm run test:ci -- server-1` 至 `server-4` 分别复现四组服务端检查。每组构建服务端，分配普通测试文件，并行运行工具桥接和角色唤醒用例。未分类的新用例进入第四组。不同进程使用独立的合成数据目录。
+全量 CI 使用同一套锁文件、Node、npm 和 Playwright Chromium。用 `npm run test:ci -- browser` 复现静态、基础和两组浏览器检查。用 `npm run test:ci -- server-1` 至 `server-9` 分别复现九组服务端检查。每组构建服务端，分配普通测试文件，并行运行工具桥接和角色唤醒用例。未分类的新用例进入最后一组。不同进程使用独立的合成数据目录。
 
 ## 许可证和第三方内容
 

@@ -47,7 +47,7 @@ import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {fail, ServiceError, modelParams, parse, textInput, turnId} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
-import {ContextBuilder, estimateText, LanguageScenes, parseMusicOffer, parseMusicShare} from '../context.ts';
+import {ContextBuilder, estimateText, LanguageScenes, memoryRoom, parseMusicOffer, parseMusicShare, projectMomentInput} from '../context.ts';
 import {sessionBinding, type LocalAccess} from '../security.ts';
 import type {Transport} from '../upstream.ts';
 import {abortable, EndpointPolicy, httpsTransport, readBody} from '../upstream.ts';
@@ -473,20 +473,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       delete body.input.worldbookLayout;
       delete body.input.worldbookLimited;
     }
-    if(moments){
-      delete body.input.userAvatar;
-      body.input.persona=Object.fromEntries(Object.entries(body.input.persona??{}).filter(([k])=>
-        ['name','personality','gender'].includes(k)));
-      body.input.app=Object.fromEntries(Object.entries(body.input.app??{}).filter(([k])=>
-        (name==='moment-reply'?['post','location','parentComment','responseLanguage']:['responseLanguage']).includes(k)));
-    }
+    if(moments)projectMomentInput(body.input,name==='moment-reply');
     const sceneQuery=()=>{
-      if(gardenNote){
-        try{
-          const record=JSON.parse(body.input.app?.gardenRecord??'{}');
-          return typeof record.species==='string'?record.species.trim().slice(0,120):'';
-        }catch{return ''}
-      }
+      if(gardenNote)return ''; // bindScene reads both species names from the same record.
       const text=body.input.current.text;
       // Automatic publication has no public topic. Never search with its generation instruction.
       if(moments&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
@@ -754,7 +743,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       let sceneContent='';
       if(sceneRead){
-        const room=inputLimit-4-Object.values(built.tokens).reduce((n,v)=>n+v,0);
+        const room=memoryRoom(built);
         const {content,verify,...info}=await sceneRead.readContext(controller.signal,body.context.history??6,room);
         evidenceCheck=verify;
         sceneContext={scope:sceneScope,...info,mode:moments?'style_only':'reference'};
@@ -788,7 +777,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }),
           timeBlock
         ];
-        const totalInput=(context:typeof built)=>Object.values(context.tokens).reduce((sum,value)=>sum+value,4+(memoryReserve??0));
+        const availableRoom=(context:typeof built)=>memoryRoom(context)-(memoryReserve??0);
         const {musicComments,...baselineApp}=body.input.app??{};
         const baseline=built.musicIncluded&&context.some(Boolean)
           ?build({...body.input,app:baselineApp})
@@ -798,9 +787,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         for(const content of context){
           if(!content)continue;
           const tokens=estimateText(content);
-          if(totalInput(baseline)+added+tokens<=inputLimit){selected.push(content);added+=tokens;}
+          if(added+tokens<=availableRoom(baseline)){selected.push(content);added+=tokens;}
         }
-        if(totalInput(built)+added>inputLimit){built=baseline;detail.estimatedInput=built.tokens;}
+        if(added>availableRoom(built)){built=baseline;detail.estimatedInput=built.tokens;}
         built.messages.splice(built.messages.length-1,0,...selected.map(content=>({role:'user' as const,content})));
         built.tokens.app+=added;
       }

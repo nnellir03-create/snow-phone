@@ -195,8 +195,9 @@ export class MemoryService{
     if(scope==='garden'){
       try{
         const record=JSON.parse(input.app?.gardenRecord??'{}');
+        if(typeof record.species==='string')query=record.species.trim().slice(0,120);
         if(typeof record.localSpecies==='string')alias=record.localSpecies.trim().slice(0,60);
-      }catch{/* An unstructured record has no localized species. */}
+      }catch{/* An unstructured record has no species names. */}
     }
     if(scope==='game')query=barText(query);
     const bookQuery=[query,alias,scope==='moments'?input.app?.post:''].filter(Boolean).join(' ');
@@ -214,7 +215,11 @@ export class MemoryService{
     const {value,read}=w.permissions(role);
     const budget=read&&value.retrieve?Math.min(value.budget,scope==='moments'?180:900):0;
     const readContext=async(signal:AbortSignal,history:number,room:number)=>{
-      const active=()=>this.current(owner,ref)===role&&w.permissions(role).read&&isDeepStrictEqual(w.permissions(role).value,value);
+      const active=()=>{
+        if(this.current(owner,ref)!==role)return false;
+        const permissions=w.permissions(role);
+        return permissions.read&&isDeepStrictEqual(permissions.value,value);
+      };
       const empty=(reason:string)=>({content:'',reason,recent:0,memories:0,verify});
       if(!budget||!active())return empty('disabled');
       if(!topical(query))return empty('no_match');
