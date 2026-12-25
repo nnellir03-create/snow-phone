@@ -699,7 +699,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let offeredActions:string[]|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=name==='private-chat'?new ModelTrace():undefined;
-    const diagnostics=()=>({...detail,estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
+    const diagnostics=(code?:string)=>({...detail,...(name==='private-chat'&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
         contextWindow:byTurns?null:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:byTurns?null:inputLimit,
         inputBudgetTokens:byTurns?null:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(built.tokens).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
@@ -955,7 +955,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
         const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
         const early=mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
-        output=await run({...request,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        output=await run({...request,replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           if(mcp){
@@ -1231,7 +1231,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
-      const result={...diagnostics(),...(failure instanceof DirectFailure?failure.upstream:undefined),
+      const result={...diagnostics(failure.code),...(failure instanceof DirectFailure?failure.upstream:undefined),
         code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
