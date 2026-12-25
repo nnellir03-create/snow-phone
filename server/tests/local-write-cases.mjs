@@ -274,6 +274,7 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
     const ctx=await browser.newContext();
     const seed=structuredClone(fixtureSeed);
     seed.roles[0].id=role;
+    if(action==='delete_own')seed.settings.systemLanguage='zh-CN';
     if(trial)seed.settings.charAutoImage=trial.images;
     if(forum(action))seed.forum={posts:[...posts,{id:'other',author:'char:b',text:'PRIVATE_OTHER'}],
       likes:{post:1},following:['author'],reposts:{},charActors:{'char:b':{likes:{other:1}}}};
