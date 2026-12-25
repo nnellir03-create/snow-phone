@@ -207,6 +207,7 @@ export const privateChatActionsV1={
   finish:'Finish this turn in character. Use this tool alone after any required results. You may send replies, quote messages or withdraw eligible messages. Only use the offered choices. Any attachment belongs to the first bubble. Never claim delivery.'
 };
 
+export const privateBudgetReplyV1='Finish now with a JSON object containing only the reply field. No further tools are available. Use only verified results already received. Never claim an unconfirmed action succeeded or invent missing information. If needed, briefly explain what remains unavailable in character.';
 export const privateCorrectionV1={
   instruction:'No tool in the rejected batch ran. Correct that batch once using only the currently offered tools. Do not repeat any completed operation. Return a corrected tool call. Never replace a tool call with an action in plain text or claim an unconfirmed action.',
   json:'Send valid JSON for the arguments.',
