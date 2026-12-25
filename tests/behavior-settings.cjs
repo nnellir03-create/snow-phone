@@ -158,7 +158,7 @@ for (const zone of ['UTC','Asia/Hong_Kong']) test('private chat carries local ti
 test('failed private reply survives reopening and retries the same turn without duplicate bubbles', async t => {
   const origin = await serveStatic(t);
   const browser = await launch(t);
-  const context = await seededContext(browser, origin, {}, 'UTC');
+  const context = await seededContext(browser, origin, {systemLanguage:'zh-CN'}, 'UTC');
   const calls = [];
   await context.route('**/api/v1/b2/private-chat', route => {
     const body = route.request().postDataJSON();
