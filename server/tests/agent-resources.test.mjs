@@ -106,3 +106,36 @@ test('F305F sustained contention preserves priority and releases cancelled waite
     assert.deepEqual(gate.counts,idle);
   }
 });
+
+test('Chat uses token estimates for long Chinese requests, then replaces reservations with actual usage',()=>{
+  const budget=new AgentBudget(new AgentGate().limits,new AbortController(),true,0,true);
+  try{
+    const bytes=Buffer.byteLength('合成对话'.repeat(5300));
+    for(const [input,output] of [[14500,600],[16498,791],[16000,300]]){
+      budget.model(bytes,4096);
+      budget.observe({input,output,total:input+output});
+    }
+    const view=budget.diagnostics();
+    assert.equal(view.usedTokens,48689);
+    assert.equal(view.remainingTokens,196608-48689);
+    assert.equal(view.reportedTokens,48689);
+    assert.equal(view.estimatedTokens,0);
+  }finally{budget.close();}
+});
+test('Missing or partial usage keeps an estimate and summary headroom uses token units',()=>{
+  const budget=new AgentBudget(new AgentGate({tokens:12000}).limits,new AbortController());
+  try{
+    budget.model(6000,1000);
+    budget.observe({input:1200});
+    budget.requireSummary({status:'ok'});
+    assert.equal(budget.diagnostics().usedTokens,3000);
+    budget.model(6000,1000);
+    budget.observe({input:1800,output:20});
+    budget.observe({input:1800,output:20});
+    assert.equal(budget.diagnostics().usedTokens,4820);
+    assert.equal(budget.diagnostics().estimatedTokens,3000);
+    assert.throws(()=>budget.model(30000,1000),{code:'agent_token_limit'});
+    assert.equal(budget.diagnostics().usedTokens,4820);
+    assert.equal(budget.diagnostics().blockedBy,'agent_token_limit');
+  }finally{budget.close();}
+});
