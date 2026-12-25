@@ -83,7 +83,7 @@ async function mobile(t,books=[]){
   const dir=await mkdtemp(join(tmpdir(),'synthetic-moments-'));
   let browser,app;
   t.after(async()=>{await browser?.close();await app?.close();await rm(dir,{recursive:true,force:true,maxRetries:3});});
-  const state={roles:[{id:'a',name:'青禾',personality:'喜爱绘画。',permissions:{}}],user:{name:'小雨'},notes:[],messages:[],
+  const state={roles:[{id:'a',name:'青禾',personality:'喜爱绘画。',relationship:'CANARY',background:'CANARY',permissions:{}}],user:{name:'小雨',persona:'CANARY'},notes:[],messages:[],
     settings:{toggle0:false,toggle1:false,momentsImages:false,systemLanguage:'en'},
     desktopNotes:[{id:'today',roleId:'a',author:'青禾',text:'早安',createdAt:Date.now()}]};
   const input=await snapshot.capture({readRaw:()=>JSON.stringify(state),books:async()=>books},'synthetic');
@@ -159,6 +159,13 @@ test('PRIVATE mobile Moments refresh and reply persist through SQLite reload wit
   await post.locator('[name=comment]').fill('画好了吗？');
   const [answered]=await Promise.all([request('moment-reply'),post.locator('[type=submit]').tap()]);
   assert.equal(answered.status(),200);
+  for(const response of [generated,answered]){
+    const {input}=response.request().postDataJSON();
+    assert.deepEqual(input.history,[]);
+    assert.doesNotMatch(JSON.stringify(input),/CANARY/);
+    assert.equal(input.userAvatar,undefined);
+  }
+  assert.doesNotMatch(JSON.stringify(foreground),/CANARY/);
   await reply.waitFor();
   await open();
   await reply.waitFor();

@@ -16,14 +16,16 @@ const han=/^\p{Script=Han}+$/u;
 const day=86400000;
 
 // Segment only the query. Keep adjacent phrases as ranking evidence, not extra independent hits.
-function terms(text:string){
+const shortFunctionWords=new Set('am an as at be by do go he if in is it me my no of on or so to up us we'.split(' '));
+function terms(text:string,keepShort=false){
   const keys=new Set<string>(),phrases=new Set<string>();
   let previous='',end=0;
   for(const {segment,index,isWordLike} of words.segment(normalize(text.slice(-2048)))){
     if(keys.size>=24)break;
     if(segment===' ')continue;
     const chinese=han.test(segment);
-    if(!isWordLike||noise.has(segment)||(!chinese&&!/^[\p{Script=Latin}][\p{Script=Latin}\d]{2,39}$/u.test(segment))){
+    const short=keepShort&&/^\p{Script=Latin}{2}$/u.test(segment)&&!shortFunctionWords.has(segment);
+    if(!isWordLike||noise.has(segment)||(!chinese&&!short&&!/^[\p{Script=Latin}][\p{Script=Latin}\d]{2,39}$/u.test(segment))){
       previous='';
       continue;
     }
@@ -40,6 +42,10 @@ function terms(text:string){
 }
 
 export function topicKeys(text:string){return terms(text).keys}
+export function fallbackTopicKeys(text:string){
+  // Strip only the possessive suffix in the lookup copy, before segmentation.
+  return terms(text.slice(-2048).replace(/(\p{Script=Latin})['’]s(?![\p{L}\p{N}])/giu,'$1'),true).keys;
+}
 export function hasTopic(text:string){return topicKeys(text).length>0}
 
 function dayHint(query:string){

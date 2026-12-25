@@ -36,7 +36,7 @@ test('Private chat selects complete turns across migration, marks withdrawals wi
   assert.ok(Object.values(longer.tokens).reduce((sum,v)=>sum+v,4)<=budget);
 });
 
-function fixture(t,extraArchive=()=>{},stage=true){
+function fixture(t,extraArchive=()=>{},stage=true,earlier=true){
   const repo=new ProfileRepository(':memory:');
   t.after(()=>repo.close());
   const db=repo.db;
@@ -47,8 +47,10 @@ function fixture(t,extraArchive=()=>{},stage=true){
     db.prepare('INSERT INTO messages (role_id,id,ordinal,author,revision,turn_id,attempt_id,source_ordinal,payload) VALUES(?,?,?,?,1,?,?,?,?)')
       .run(role,id,ordinal,author,payload.turnId??null,payload.attemptId??null,archive?ordinal:null,JSON.stringify(payload));
   };
-  put('start',0,'user','Earlier question',{},'r',true);
-  put('end',1,'char','Earlier answer',{},'r',true);
+  if(earlier){
+    put('start',0,'user','Earlier question',{},'r',true);
+    put('end',1,'char','Earlier answer',{},'r',true);
+  }
   put('removed',2,'user','Hidden text',{revoked:true},'r',true);
   put('system',3,'system','Diary notice',{},'r',true);
   put('other',4,'user','Wrong role',{},'other',true);
@@ -57,6 +59,87 @@ function fixture(t,extraArchive=()=>{},stage=true){
   return {put,db,repo};
 }
 const source={role:'r',id:'now'};
+
+test('account history uses the same expanded input budget before assembly',t=>{
+  // Exactly 50 eligible exchanges plus a notice. The next case includes a 51st.
+  const {put,repo}=fixture(t,undefined,true,false);
+  for(let i=0;i<50;i++){
+    put('question'+i,10+i*2,'user','Q'+i);
+    put('answer'+i,11+i*2,'char','A'+i+'y'.repeat(650));
+  }
+  put('now',120,'user','Now',{turnId:'turn'});
+  const chat=repo.conversations.chatContext(source,'turn','Now',50,54000);
+  assert.equal(chat.history.length,101);
+  assert.equal(chat.history[0].withdrawn,true);
+  assert.equal(chat.history.filter(m=>!m.withdrawn).length,100);
+  const result=build(chat,50,54000);
+  assert.equal(result.selection.includedTurns,50);
+  assert.equal(result.selection.historyReason,'none');
+  const smaller=repo.conversations.chatContext(source,'turn','Now',50,12000);
+  assert.equal(build(smaller,50,12000).selection.historyReason,'budget');
+  assert.ok(smaller.history.length<40);
+});
+
+test('older eligible account history is reported without sending its content or references',t=>{
+  const {put,repo}=fixture(t);
+  for(let i=0;i<50;i++){
+    put('q'+i,10+i*2,'user','Q'+i);
+    put('a'+i,11+i*2,'char','A'+i+'x'.repeat(650));
+  }
+  put('now',120,'user','Now',{turnId:'turn'});
+  const read=(n,limit=54000)=>build(repo.conversations.chatContext(source,'turn','Now',n,limit),n,limit);
+  const full=read(50);
+  assert.equal(full.selection.includedTurns,50);
+  assert.equal(full.selection.historyReason,'turn_limit');
+  assert.doesNotMatch(wire(full),/Earlier question|Earlier answer/);
+  assert.ok(![...full.chatRefs.values()].some(r=>r.id==='start'||r.id==='end'));
+  assert.equal(read(51).selection.historyReason,'none');
+  assert.equal(read(50,12000).selection.historyReason,'budget');
+  assert.equal(read(0).selection.historyReason,'disabled');
+});
+test('withdrawn users delimit intact multi-bubble replies next to normal exchanges',t=>{
+  const {put,repo}=fixture(t);
+  put('gone',10,'user','Secret prior text',{revoked:true});
+  put('one',11,'char','bubble1');
+  put('two',12,'char','bubble2');
+  put('now',13,'user','Now',{turnId:'turn'});
+  const read=n=>build(repo.conversations.chatContext(source,'turn','Now',n),n);
+  const one=read(1);
+  assert.deepEqual(one.messages.slice(-3).map(m=>m.content),['bubble1','bubble2','Now']);
+  assert.equal(one.selection.includedTurns,1);
+  assert.deepEqual([...one.chatRefs.values()].map(r=>r.id),['now','two','one']);
+  assert.match(wire(one),/Withdrawal notice/);
+  assert.doesNotMatch(wire(one),/Secret prior text|Earlier answer/);
+  const both=read(2);
+  assert.equal(both.selection.includedTurns,2);
+  assert.match(wire(both),/Earlier answer/);
+  assert.doesNotMatch(wire(both),/Secret prior text/);
+});
+test('a withdrawn question and two visible bubbles form one exchange at either limit',t=>{
+  const {put,repo}=fixture(t,undefined,true,false);
+  put('gone',10,'user','Secret prior text',{revoked:true});
+  put('one',11,'char','bubble1');
+  put('two',12,'char','bubble2');
+  put('now',13,'user','Now',{turnId:'turn'});
+  for(const n of [1,2]){
+    const b=build(repo.conversations.chatContext(source,'turn','Now',n),n);
+    assert.equal(b.selection.includedTurns,1);
+    assert.deepEqual(b.messages.slice(-3).map(m=>m.content),['bubble1','bubble2','Now']);
+    assert.doesNotMatch(wire(b),/Secret prior text/);
+  }
+});
+
+test('a standalone withdrawal never counts as an exchange',t=>{
+  const {put,repo}=fixture(t,undefined,true,false);
+  put('withdrawn',10,'user','Do not send',{revoked:true});
+  put('now',11,'user','Now',{turnId:'turn'});
+  const result=build(repo.conversations.chatContext(source,'turn','Now',2),2);
+  assert.equal(result.selection.includedTurns,0);
+  assert.equal(result.selection.availableTurns,0);
+  assert.match(wire(result),/Withdrawal notice/);
+  assert.deepEqual([...result.chatRefs.values()].map(r=>r.id),['now']);
+  assert.doesNotMatch(wire(result),/Do not send/);
+});
 
 test('Local SQLite history fills the private window and can be quoted without becoming an action source',t=>{
   const {put,repo}=fixture(t,undefined,false);
@@ -237,6 +320,36 @@ function rememberedFixture(t){
   put('later',31,'char','Later text',mark);
   return {db,repo,chat:()=>repo.conversations.chatContext(source,'turn','Now',0)};
 }
+for(const mode of ['disabled','oversize','oversize-marked'])for(const longFirst of [true,false]){
+  test('verified small memory survives '+mode+' history, long first='+longFirst,t=>{
+    const {put,db,repo}=fixture(t);
+    db.exec(`INSERT INTO app_records(id,ordinal,revision,payload,domain)
+      VALUES('settings',0,1,'{"behavior0":true}','remaining-app')`);
+    const large='L'.repeat(500),short='small',count=mode==='disabled'?0:1;
+    put('large',10,'user',large,{remembered:true});
+    put('short',11,'user',short,{remembered:true});
+    if(mode!=='oversize-marked')put('later',12,'user','later question');
+    put('answer',13,'char','x'.repeat(900));
+    put('now',14,'user','Now',{turnId:'turn'});
+    const run=memories=>{
+      const chat=repo.conversations.chatContext(source,'turn','Now',count,3072);
+      assert.deepEqual(chat.localMemories(memories),memories);
+      const result=new ContextBuilder().build('private-chat',scene,{current:{text:'Now'},history:[],memories},
+        {chat,input:3072,memoryReserve:1200,settings:{history:count}});
+      assert.equal(chat.verify(),true);
+      assert.equal(result.tokens.history,0);
+      assert.equal(result.selection.historyReason,count?'budget':'disabled');
+      assert.ok(Object.values(result.tokens).reduce((sum,n)=>sum+n,4)<=3072);
+      return result;
+    };
+    const control=run([short]);
+    assert.equal(control.tokens.memory,42);
+    const result=run(longFirst?[large,short]:[short,large]);
+    assert.equal(result.tokens.memory,42);
+    assert.deepEqual(result.messages,control.messages);
+  });
+}
+
 test('Bound local memories intersect submitted text with persisted, marked, eligible sources even without a memory service',t=>{
   const {chat}=rememberedFixture(t);
   const result=build(chat(),0,24000,['Saved call','Saved chat','Stale text','Later call','Revoked call','Other contact',
@@ -291,6 +404,7 @@ for(const [label,author,letter,fits] of [
     const chat=repo.conversations.chatContext(source,'turn','Now',1);
     const result=build(chat,1);
     assert.doesNotMatch(wire(result),/Earlier question|Earlier answer|Question before oversized answer/);
+    assert.equal(result.selection.history,fits?'included':'budget');
     assert.equal(result.messages.some(m=>m.content===original),fits);
     assert.equal(result.messages.some(m=>m.content==='Final bubble'),fits);
     assert.deepEqual([...result.chatRefs.values()].map(ref=>ref.id),fits?['now','tail','large']:['now']);
