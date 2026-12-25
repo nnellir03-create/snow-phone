@@ -77,8 +77,8 @@ export class ConversationRepository{
     return row;
   }
 
-  chatContext(source:{role:string;id:string},turnId:string,text:string,history:number|undefined){
-    return chatContext(this.db,source,turnId,text,history);
+  chatContext(source:{role:string;id:string},turnId:string,text:string,history:number|undefined,inputLimit?:number){
+    return chatContext(this.db,source,turnId,text,history,inputLimit);
   }
 
   chatSourceCurrent(source:{role:string;id:string},turn:string,text:string){

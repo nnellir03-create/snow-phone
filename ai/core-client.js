@@ -513,6 +513,14 @@
       }catch{/* Accounting never retries a model or prevents saving. */}
     },
     async language(path,body,signal,onEvent,autoConnect=true,bill){
+      // Apply the public projection after identity selection, before any transport.
+      if(['/language/moment-reply','/language/moment-update','/language/moment-update-with-image'].includes(path)){
+        const {current,persona={},app={}}=body.input;
+        const {name,personality,gender}=persona;
+        const {post,parentComment,location,responseLanguage}=app;
+        body={...body,input:{current,history:[],persona:{name,personality,gender},
+          app:path==='/language/moment-reply'?{post,parentComment,location,responseLanguage}:{responseLanguage}}};
+      }
       if(body.stream)return await stream(path,body,signal,onEvent,autoConnect,bill);
       return (await request(path,{signal,method:'POST',body,autoConnect,bill})).json();
     },

@@ -14,11 +14,11 @@ const pre='/api/v1/b2';
 const base='https://provider.example/custom/';
 const input=text=>({turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text},history:[]},context:{}});
 
-async function harness(t, transport, timeouts, configure, protocol='openai-compatible',model='fixture-model'){
+async function harness(t, transport, timeouts, configure, protocol='openai-compatible',model='fixture-model',limits={}){
   const repository=new ConfigRepository(':memory:');
   repository.approve(base,0);
   const id=repository.save({base,key,label:'Fixture',model,protocol,
-    parameters:protocol==='anthropic-native'?{temperature:0}:{temperature:0,topP:0}},1);
+    parameters:protocol==='anthropic-native'?{temperature:0}:{temperature:0,topP:0,...limits}},1);
   repository.activate(id,2);
   const app=createCore({port,bootstrap,repository,transport,timeouts});
   configure?.(app);
@@ -30,6 +30,59 @@ async function harness(t, transport, timeouts, configure, protocol='openai-compa
   return (payload, scene='private-chat', override={})=>app.inject({method:'POST',url:pre+'/language/'+scene,
     headers:{...headers,...override},payload});
 }
+
+test('active model window controls private history and reserves the configured output',async t=>{
+  const request=input('Next');
+  request.context.history=50;
+  request.input.history=Array.from({length:50},(_,i)=>[
+    {role:'user',text:'Q'+i},{role:'assistant',text:'A'+i+'x'.repeat(650)}
+  ]).flat();
+  for(const [contextWindow,tokens,limit] of [[20000,2000,54000],[6000,2000,12000],[null,2000,24000]]){
+    let sent;
+    const invoke=await harness(t,async(_,req)=>{
+      sent=JSON.parse(req.body);
+      return json('{"reply":["ok"]}');
+    },undefined,undefined,undefined,undefined,{contextWindow,tokens});
+    const result=(await invoke(request)).json();
+    const n=sent.messages.filter(m=>m.role==='assistant').length;
+    assert.equal(n===50,contextWindow===20000);
+    assert.ok(n>0);
+    assert.equal(result.selection.requestedTurns,50);
+    assert.equal(result.selection.includedTurns,n);
+    assert.equal(result.selection.historyReason,n===50?'none':'budget');
+    assert.equal(result.selection.inputBudgetBytes,limit);
+    assert.ok(Object.values(result.estimatedInput).reduce((a,b)=>a+b,4)<=limit);
+    assert.equal(sent.max_tokens,tokens);
+    assert.equal(sent.contextWindow,undefined);
+  }
+});
+test('a small model window cannot silently overrun the output reservation',async t=>{
+  let calls=0;
+  const invoke=await harness(t,async()=>{calls++;return json('{"reply":["ok"]}')},
+    undefined,undefined,undefined,undefined,{contextWindow:4096,tokens:4096});
+  assert.equal((await invoke(input('hello'))).json().error,'context_budget_exceeded');
+  assert.equal(calls,0);
+});
+
+test('private chat sends fitting lore and the latest bubbles, with content-free diagnostics',async t=>{
+  let sent;
+  const invoke=await harness(t,async(_url,request)=>{
+    sent=JSON.parse(request.body).messages;
+    return json('{"reply":["ok"]}');
+  });
+  const body=input('next');
+  const title='【Atlas】',a='\nA\nSecret marker',b='\nB\n'+'星'.repeat(9000);
+  body.input.worldbook=title+a+b;
+  body.input.worldbookLayout=[[title.length,a.length,b.length]];
+  body.input.history=['previous','first bubble','last bubble'].map((text,i)=>({role:i?'assistant':'user',text}));
+  const result=(await invoke(body)).json();
+  assert.equal(result.selection.worldbook,'partial');
+  assert.equal(result.selection.history,'included');
+  assert.equal(result.estimatedTokens.worldbook,Math.ceil(result.estimatedInput.worldbook/3));
+  assert.ok(sent.some(m=>m.content==='Worldbook entries\n'+title+a));
+  assert.deepEqual(sent.slice(-4).map(m=>m.content),['previous','first bubble','last bubble','next']);
+  assert.doesNotMatch(JSON.stringify(result),/Secret marker|last bubble/);
+});
 
 test('private chat keeps array bubbles or splits plain lines only when requested',async t=>{
   const outbound=[];
@@ -281,6 +334,7 @@ test('core gates model transport, keeps history and budgets, and reports redacte
   const result=(await invoke(body)).json();
   assert.deepEqual(result.reply.bubbles,['合成甲']);
   assert.equal(result.estimatedInput.history,0);
+  assert.equal(result.selection.history,'disabled');
   assert.ok(result.estimatedInput.persona>0);
   assert.ok(result.estimatedInput.app>0);
   assert.equal(result.actualUsage,undefined);

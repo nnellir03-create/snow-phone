@@ -1,8 +1,18 @@
 # API、设置与用量
 
+普通私聊先保留必要指令、当前输入、已选人设和应用信息、明确引用，再给能放下的最近完整一轮（含连续回复和引用索引）、手动记忆及已授权召回留空间。世界书按前端既有顺序选择完整条目，跳过超预算项后继续尝试后项，剩余空间从新到旧加入完整历史。旧客户端只发整段世界书时仍按整段处理。新版请求的 `worldbookLayout` 只传标题和条目的 UTF-16 长度，`worldbookLimited` 标记前端预算排除，均不发送给模型。
+
+诊断中 `estimatedInput` 保留含格式开销的 UTF-8 字节估算，`estimatedTokens` 按每项字节数除以 3 向上取整，与供应商实际用量分开。查看 `selection.history`、`includedTurns` 和 `availableTurns` 可区分关闭、无历史、超限、部分或完整带入。轮数只统计进入组装器的历史窗口。世界书的 `selection.worldbook` 区分未命中、预算不足、部分带入和完整带入。这些诊断不包含条目正文或消息内容。
+
 网页 [小手机.html](../小手机.html) 的 settings 和 settingsHub 负责设置入口。请求由 [客户端](../ai/core-client.js) 和 [账号页面桥接](../server/src/core/account-page.ts) 进入 [Fastify](../server/src/core/app.ts)。账号和会话见 [accounts.ts](../server/src/core/accounts.ts)。仅在涉及模型时查[模型规则](MODEL_RULES.md)。
 
 账号版原有「设置」页保留左上角返回键、外观与排版、模型与连接、通用与行为。点右上角菜单打开侧栏。侧栏按顺序提供数据管理、插件、Keys 管理、通知、Token 账单、主题。[插件](PLUGINS.md)支持在线接入、ZIP 与 Operit 工具包导入。[通知](NOTIFICATIONS.md)可按设备选择类型并开启后台推送。账号版仅在侧栏提供「主题」，紧接账单且不加分隔线。单机版仍从原设置页进入。设置和侧栏可跟随系统或手动选白色、黑色，保留强调色和透明度。主题导入留待后续。底部「退出当前账号」只退出当前设备，随后返回原登录页。
+
+### 朋友圈、酒吧和花园上下文
+
+朋友圈发帖与回复、花园留言和酒吧局内请求可携带短期角色绑定 `sceneRef`（binding、channel、role）。服务端从路由和已核实的酒吧会话确定场景。该绑定不能与私聊记忆凭据或工具连接混用。发出请求前重新核对来源和设置，失效时中止。输入沿用模型上下文窗口扣除输出预留后的空间。
+
+`selection.sceneContext` 返回场景、来源数、读取原因和已绑定时的使用方式。朋友圈的 `style_only` 只发送固定语气提示。世界书状态见 `selection.worldbook`，估算用量见 `estimatedTokens.memory` 和 `estimatedTokens.worldbook`。详见 [记忆说明](MEMORY.md)。
 
 ### 私聊历史、引用和撤回
 
@@ -108,7 +118,9 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 
 [账单实现](../server/src/core/token-bill.ts) · [账单测试](../server/tests/token-bill.test.mjs) · [设置测试](../server/tests/settings-hub.mjs)
 
-阶段摘要以 `memory-summary` 单列，事实提取继续使用 `memory-organize`。可在文字模型参数中填写该服务的上下文窗口 `contextWindow`，留空代表未知。它只参与[阶段摘要判断](MEMORY.md#阶段摘要与自然关心)。不向模型传递该参数，也不替代最大输出或扩大私聊输入预算。
+阶段摘要以 `memory-summary` 单列，事实提取继续使用 `memory-organize`。可在文字模型参数中填写该服务的上下文窗口 `contextWindow`，留空代表未知。该值用于[阶段摘要判断](MEMORY.md#阶段摘要与自然关心)及私聊文本输入预算，不向模型传递该参数。私聊按当前请求的 SQLite 模型快照，先扣除最大输出 Token，再按每 Token 约 3 个 UTF-8 字节估算输入空间。窗口留空时仍使用原来的 24,000 字节输入预算。窗口不够容纳输出预留和必要输入时，在发送前返回 `context_budget_exceeded`。该估算用于文本组装，图片、工具定义和后续工具调用会影响供应商实际用量。
+
+普通私聊的「角色动态」和请求详情中的 `selection` 显示本轮读取情况。字段 `requestedTurns` 是请求轮数上限，`includedTurns` 是已组装的完整轮数。字段 `historyReason` 区分关闭读取、可用历史不足、来源无法核实、预算不足和达到轮数上限。一次用户发言及其连续回复气泡合计一轮。撤回的用户消息仍划分回复轮次，正文不参与组装，单独的撤回提示不计轮数。达到上限时只标记是否还有更早的有效对话，不附带额外正文或引用。已核实的私聊优先保留可容纳的最近完整轮，再按去重后的实际开销选择放得下的手动记忆。关闭历史或最近一轮超限时，仍逐条选择已核实的手动记忆，未带入的对话不用于去重。预算字段为 `contextWindow`、`outputReserveTokens`、`inputBudgetTokens`、`inputBudgetBytes`。不保存对话正文副本。
 ### 私聊上下文与配图重生
 
 本地记忆与本轮实际发送的聊天原文完全相同时，只发送对话中的原文。保留独立的重复消息、历史窗口外的记忆和所有原始存档。手动配图只在当前页面复用通过校验的画面描述。更换角色或模型、相关消息变更、授权变化与页面退出都会使复用失效。每次重生使用新的图片请求，失败时保留原图。图片生成可携带 `expectedRevision`，与服务端活动配置版本不符时在请求上游前返回 409。

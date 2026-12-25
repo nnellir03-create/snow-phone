@@ -6,7 +6,7 @@ import {record,validId} from './conversation-import.ts';
 
 export type ChatRef={id:string;archived?:true;attemptId?:string;revision:number;author:string;withdrawable:boolean;preview:string};
 export type ChatEntry={role:'user'|'assistant';text:string;ref?:ChatRef;withdrawn?:true};
-export type ChatContext={history:ChatEntry[];current:ChatRef;quotes:(ChatRef|null)[];
+export type ChatContext={history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;quotes:(ChatRef|null)[];
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
 type Row={id:string;revision:number;ordinal:number;payload:string;attempt_id?:string|null;source_ordinal?:number|null};
 
@@ -18,7 +18,7 @@ function reference(row:Row,message:Record<string,unknown>,archived=false):ChatRe
 }
 
 export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
-    history:number|undefined):ChatContext{
+    history:number|undefined,inputLimit=24000):ChatContext{
   const {role,id}=source;
   const event=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get()
     ? "AND NOT EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=messages.role_id AND w.message_id=messages.id AND json_extract(w.snapshot,'$.kind')='event')" : '';
@@ -75,18 +75,21 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
   }
 
   const rows:ChatEntry[]=[];
-  let needed=history??12,bytes=0,complete=0;
+  let needed=history??12,bytes=0,complete=0,openReply=false,hasEarlierTurn=false;
   if(needed>0)for(const {row,old,isCall} of previous()){
     const item=JSON.parse(row.payload);
     if(!['user','assistant','char'].includes(item.author))continue;
     const author=item.author==='user'?'user':'assistant';
+    const closesReply=author==='user'&&openReply;
     if(item.revoked){
+      if(closesReply){needed--;openReply=false;}
       rows.push({role:author,text:'',withdrawn:true});
       bytes+=12;
     }else{
       if(item.kind&&!['text','voiceMessage','proactive'].includes(item.kind)||typeof item.text!=='string'||!item.text)continue;
       // Notices next to the first included message do not consume an extra turn.
-      if(!needed)break;
+      if(!needed){hasEarlierTurn=true;break;}
+      openReply=author==='assistant';
       rows.push({role:author,text:item.text,...(!isCall&&{ref:reference(row,item,old)})});
       if(author==='user')needed--;
       bytes+=Buffer.byteLength(item.text)+12;
@@ -94,10 +97,10 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
     // The browser's per-item transport limit does not determine turn boundaries.
     // A backwards scan can hit the byte ceiling mid-reply. Discard that whole
     // unfinished turn, keeping newer turns and any adjacent withdrawal notices.
-    if(bytes>24000){rows.length=complete;break;}
-    if(item.revoked?complete===rows.length-1:author==='user')complete=rows.length;
+    if(bytes>inputLimit){rows.length=complete;break;}
+    if(item.revoked?closesReply||complete===rows.length-1:author==='user')complete=rows.length;
   }
-  const result:ChatContext={current:reference(current,message),history:rows.reverse(),quotes};
+  const result:ChatContext={current:reference(current,message),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
   // Only the submitted subset is eligible, including on hosts without MemoryService.
   // Pin the backing record so a later edit, withdrawal or permission change invalidates the send.

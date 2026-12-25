@@ -35,6 +35,9 @@ export const textInput = z.strictObject({
   userAvatar: z.string().max(65536).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
   history: z.array(z.strictObject({id: id.optional(), role: z.enum(['user', 'assistant']), text: section})).max(100),
   worldbook: section.optional(),
+  worldbookLimited: z.boolean().optional(),
+  // UTF-16 lengths of the heading and each complete entry, in wire order.
+  worldbookLayout: z.array(z.array(z.int().min(1).max(16000)).min(2).max(8001)).max(3200).optional(),
   memories: z.array(section.max(500)).max(12).optional(),
   app: z.record(id, section).optional()
 });

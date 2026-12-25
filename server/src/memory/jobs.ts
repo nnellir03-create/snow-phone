@@ -96,6 +96,12 @@ export class MemoryWriter{
   readonly db;
   readonly manager;
   readonly stages:Stages;
+  private failures=new Map<string,string>();
+  failureReason(role:string,job:string){return this.failures.get(JSON.stringify([role,job]))}
+  private recordFailure(role:string,job:string,stage:string){
+    this.failures.set(JSON.stringify([role,job]),stage);
+    if(this.failures.size>100)this.failures.delete(this.failures.keys().next().value!);
+  }
   // Every reader of this writer must observe a change of evidence, including
   // a renewal whose caller never receives the result after commit.
   private visibility=new Map<string,number>();
@@ -583,6 +589,7 @@ export class MemoryWriter{
         try{authorize?.()}catch(error){invalidBinding=true;throw error}
       };
       const sources=this.db.prepare('SELECT * FROM memory_source_map WHERE role_id=? AND job=? ORDER BY rowid').all(role,job);
+      let phase='source';
       let stale=false;
       const priorRows=new Map<string,Bucket>();
       const mayCompare=()=>{
@@ -632,6 +639,7 @@ export class MemoryWriter{
           state(messages.length===1?'oversize':'cancelled');
           return;
         }
+        phase='storage';
         await ob.health();
         check();
         const first=messages[0];
@@ -649,9 +657,11 @@ export class MemoryWriter{
           }
         }
         check();
+        phase='extraction';
         const proposed:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
           candidates.parse(await this.extractor.extract(messages,{role,job,check,related,preferences}));
+        phase='source';
         check();
         if(row.mode==='sense'){
           const origin=this.db.prepare("SELECT fingerprint FROM memory_intents WHERE role_id=? AND nonce=?").get(role,job);
@@ -714,6 +724,7 @@ export class MemoryWriter{
         }
         if(!approved&&items.some(item=>item.link&&['conflict','duplicate','samePerson'].includes(item.link.type)))
           throw new ReviewRequired();
+        phase='storage';
         const checkWrite=(dispatch=false)=>{
           check();
           const policy=this.permissions(role).value;
@@ -748,12 +759,16 @@ export class MemoryWriter{
       }catch(error){
         if(error instanceof ReviewRequired){state('review');return}
         if(stale||invalidBinding&&row.state==='pending')state('cancelled');
-        else if(!invalidBinding)state('failed');
+        else if(!invalidBinding){
+          this.recordFailure(role,job,error instanceof z.ZodError||error instanceof SyntaxError?'invalid_output':phase);
+          state('failed');
+        }
         throw error;
       }
     }).catch(error=>{
       if(!entered&&this.active(role)){
         checkExtraction();
+        this.recordFailure(role,job,'storage');
         this.repo.transaction(()=>this.db.prepare(`UPDATE memory_jobs SET attempts=attempts+1,retry_at=?,state='failed'
           WHERE role_id=? AND id=? AND state IN ('pending','failed')`).run(Date.now()+60000,role,job));
       }
@@ -785,7 +800,8 @@ export class MemoryScheduler{
       }
       const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto' AND ?
         AND (? OR length(candidates)>0)
-        AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?)) ORDER BY created LIMIT 1`).get(role,+auto,+extract,+value.retry,Date.now());
+        AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?))
+        AND (?=0 OR created>=?) ORDER BY created LIMIT 1`).get(role,+auto,+extract,+value.retry,Date.now(),+!!allowed,Date.now()-86400000);
       const pending=auto&&extract?w.pending(role):[];
       const time=(stamp:unknown)=>Number(stamp)||Date.parse(String(stamp))||0;
       const now=Date.now(),idle=value.idle*60000;
@@ -794,7 +810,6 @@ export class MemoryScheduler{
       // batching at the next idle check, even with only a single message.
       const due=pending.length>=value.interval||pending.length>0&&now-last>=idle&&
         (pending.length>=5||now-oldest>=3*idle);
-      if(allowed&&previous&&Number(w.db.prepare('SELECT created FROM memory_jobs WHERE id=?').get(previous.id)?.created)<Date.now()-86400000)continue;
       if(allowed&&!previous&&last<Date.now()-86400000)continue;
       const job=previous?String(previous.id):due?w.enqueue(role):undefined;
       if(!job)continue;

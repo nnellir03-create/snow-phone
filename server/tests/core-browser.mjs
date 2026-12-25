@@ -223,6 +223,10 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.equal(gap.actual,gap.expected);
   assert.match(await page.locator('[data-bubble] + .chat-delivery-status').innerText(),/^(已读|Read)$/);
   assert.equal(await page.locator('[data-action=chatUsage]').count(),0);
+  const diagnostic=await page.locator('#chatInsights [data-history-diagnostic]').textContent();
+  assert.match(diagnostic,/Requested turns: 2/);
+  assert.match(diagnostic,/Included turns: 0/);
+  assert.match(diagnostic,/No eligible history/);
   await send('次轮');
   await page.getByText('合成回复乙',{exact:true}).nth(1).waitFor();
   const directStatus=page.locator('.chat-status-item').filter({has:page.getByText('次轮',{exact:true})})

@@ -1446,6 +1446,22 @@ async function fetchEarlierChat(h){
     if(control)control.outerHTML=archiveControls(h);
   }
 }
+function historyDiagnostic(selection){
+  if(!Number.isInteger(selection?.requestedTurns)||!Number.isInteger(selection.includedTurns))return '';
+  const t=voiceAddressText;
+  const reason={
+    disabled:t('已关闭历史读取','History is off'),
+    budget:t('输入预算不足，已跳过放不下的完整轮次','Input budget exhausted. Only complete turns fit.'),
+    insufficient_history:selection.includedTurns?t('可用历史少于设置轮数','Fewer eligible turns than requested'):t('没有可用历史','No eligible history'),
+    turn_limit:t('已达到设置轮数','Turn limit reached'),
+    unverified_source:t('本轮无法核实对话来源','Conversation source could not be verified'),
+    none:t('已带入设置范围内的全部轮次','All requested turns included')
+  }[selection.historyReason];
+  return '<div class="insight" data-history-diagnostic><b>'+t('本轮上下文','Conversation context')+'</b><p data-keep-language>'+
+    t('设置轮数：','Requested turns: ')+selection.requestedTurns+' · '+t('实际带入：','Included turns: ')+selection.includedTurns+
+    '<br>'+esc(reason||t('未记录原因','No reason recorded'))+
+    (Number.isInteger(selection.inputBudgetTokens)?'<br>'+t('输入预算约 ','Estimated input budget: ')+selection.inputBudgetTokens+' tokens':'')+'</p></div>';
+}
 function chatInsights(){
   const r=role(), updates=r.chatInsights||{};
   const values=[
@@ -1455,6 +1471,7 @@ function chatInsights(){
   ];
   const entry=orderedDiaries(r).at(-1);
   return '<section id="chatInsights" class="glass overflow-menu chat-insights" hidden>'+values.map(([label,text])=>'<div class="insight"><b>'+label+'</b><p data-keep-language>'+esc(text)+'</p></div>').join('')+
+    historyDiagnostic(chatResults.get(roleId)?.detail?.selection)+
     '<div class="insight"><b>日程</b><p data-current-char-schedule data-keep-language>'+esc(currentCharacterSchedule(r))+'</p></div>'+
     (accountMode&&r.permissions?.[11]===true&&!hasDailyEntry(r,'schedule',localDay())?
       '<button type="button" class="soft daily-manual" data-write-schedule>'+voiceAddressText('生成今日日程','Generate today’s schedule')+'</button>':'')+
@@ -1951,12 +1968,14 @@ const memoryPreview=(()=>{
   }
   // A share can target another conversation without changing the current memory screen.
   const backgroundChannels=new WeakMap();
-  async function binding(id,background=false){
+  async function binding(id,background=false,scope='share'){
     if(background){
       const target=state.roles.find(item=>item.id===id);
       if(!target)throw Error('memory_stale');
-      if(!backgroundChannels.has(target))backgroundChannels.set(target,crypto.randomUUID());
-      return modelClient().memoryRequest('bind',{role:id,channel:backgroundChannels.get(target),order:++order});
+      if(!backgroundChannels.has(target))backgroundChannels.set(target,new Map());
+      const channels=backgroundChannels.get(target);
+      if(!channels.has(scope))channels.set(scope,crypto.randomUUID());
+      return modelClient().memoryRequest('bind',{role:id,channel:channels.get(scope),order:++order});
     }
     selectMemoryRole(id);
     const current=selection;
@@ -1991,7 +2010,7 @@ const memoryPreview=(()=>{
           return matches.length===1?matches:[];
         });
       }
-      const turn=log=>({tokens:log?.tokens??0,injected:log?.injected||[]});
+      const turn=log=>({reason:log?.reason,tokens:log?.tokens??0,injected:log?.injected||[]});
       const logs=data.logs.map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
       Object.assign(s,{facts:null},data,{logs,turn:turn(data.logs.find(l=>l.type==='recall')),
         result:failure,testResult:tr('已连接','Connected')});
@@ -2100,6 +2119,7 @@ const memoryPreview=(()=>{
     return group('<div class="mem-person">'+avatar(role())+'<div><strong data-keep-language>'+esc(name(role()))+'</strong><small>Ombre-Brain · '+connection(s)+'</small></div></div>'+
       '<div class="mem-stats">'+stat(items.length,tr('长期记忆','Memories'))+stat(items.filter(i=>i.anchor).length,tr('锚点','Anchors'))+
       btn('saved','<b>'+messages(roleId).filter(saved).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
+      (sceneDiagnostics.has(roleId)?group('<b>'+tr('各场景最近一次带入','Latest context by scene')+'</b>'+sceneUsage(roleId)):'')+
       '<div class="mem-grid mem-home">'+nav('library','memVault',tr('查看、搜索、编辑','Browse and edit'))+
       nav('forgotten','memHidden',tr('遗忘、恢复','Hide and restore'))+
       nav('anchors','memAnchor',tr('已锚定的记忆','Anchored memories'))+
@@ -3015,7 +3035,7 @@ const memoryPreview=(()=>{
     if(p.key==='advanced')return group(toggle('retrieve',tr('扩展记忆检索','Extended memory search'),d.retrieve)+toggle('write',tr('整理后直接入库','Save organized memories directly'),d.write&&!d.review)+
       (live&&s.transfers?toggle('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,
         tr('按标题、目录、时间、关系和资料段落查询，共用每轮额度。','Filter by title, folder, time, links or document passages within the same turn budget.')):'')+
-      '<label class="mem-row">'+tr('记忆 Token 预算','Memory token budget')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
+      '<label class="mem-row">'+tr('记忆预算（字节，含格式）','Memory budget (bytes including formatting)')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
       toggle('retry',tr('失败重试','Retry failures'),d.retry))+saveButton;
     return group(toggle('read',tr('自动读取','Auto read'),d.read,tr('回复前查找相关记忆','Find memories before replying'))+
       toggle('organize',tr('自动整理','Auto organize'),d.organize,
@@ -3029,7 +3049,7 @@ const memoryPreview=(()=>{
     const p=s.screen,item=s.items.find(i=>i.id===p.id);
     if(!item)return status(tr('记忆已删除','Memory deleted'));
     const evidence=item.origin?group(entryInfo(item)+row(tr('本角色可读取','Readable by this character'),
-      item.readable?tr('是','Yes'):tr('否','No'))+(item.locked?status(tr('已锁定自动改写','Automatic edits locked'))+
+      item.readable?tr('是','Yes'):tr('否','No'))+(item.unavailableReason?status(memoryReason(item.unavailableReason)):'')+(item.locked?status(tr('已锁定自动改写','Automatic edits locked'))+
         btn('catLock:'+esc(item.id),tr('解除锁定','Unlock')):'')):'';
     if(item.material)return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+
       '</strong><span data-keep-language>'+esc(item.text)+'</span></section>'+evidence+
@@ -3069,9 +3089,30 @@ const memoryPreview=(()=>{
   function offline(){
     return group(status(tr('连接失败，请检查服务信息','Connection failed. Check service information.'))+link('service')+btn('test',session().testing?tr('测试中…','Testing…'):tr('重试','Retry'),'soft',session().testing?'disabled':''));
   }
+  function memoryReason(reason){
+    switch(reason){
+      case 'disabled':return tr('当前角色未开启记忆读取。','Memory reading is off for this character.');
+      case 'hidden':return tr('这条记忆已隐藏或归档。','This memory is hidden or archived.');
+      case 'permission':return tr('当前角色没有读取授权。','This character lacks read permission.');
+      case 'filtered':return tr('未通过来源或类型检查。','Source or category checks excluded the match.');
+      case 'evidence':return tr('无法核实当前来源或版本，原文已保留。','The source or revision could not be verified. The original is retained.');
+      case 'budget':return tr('匹配内容超出本轮剩余预算。','The match exceeded the remaining budget.');
+      case 'present':return tr('本轮上下文已包含匹配内容。','The context already includes the match.');
+      case 'no_match':return tr('没有匹配到可用记忆。','No eligible memory matched.');
+      case 'timeout':return tr('本轮检索超时。','Retrieval timed out.');
+      case 'unavailable':return tr('本轮检索服务不可用。','Retrieval was unavailable.');
+      case 'other_context':return tr('已带入其他记忆上下文。','Other memory context was included.');
+      case 'source':return tr('核对来源时失败。','Source verification failed.');
+      case 'storage':return tr('写入记忆时失败。','Saving the memory failed.');
+      case 'extraction':return tr('提取记忆时失败。','Memory extraction failed.');
+      case 'invalid_output':return tr('提取结果格式无效。','The extraction format was invalid.');
+      default:return tr('未记录具体原因。','No reason was recorded.');
+    }
+  }
   function recallPage(s){
     const {injected,tokens}=s.turn;
-    return group(row(tr('实际注入','Injected'),injected.length)+row(live?tr('Token 估算','Estimated tokens'):tr('Token 消耗','Tokens used'),tokens??'—'))+
+    return group(row(tr('实际注入','Injected'),injected.length)+row(live?tr('Token 估算','Estimated tokens'):tr('Token 消耗','Tokens used'),live?Math.ceil(tokens/3):tokens??'—'))+
+      (live&&!injected.length?status(memoryReason(s.turn.reason)):'')+
       injected.map(i=>'<article class="glass mem-card" data-keep-language><strong>'+esc(i.title||originName(i.material?.origin))+'</strong>'+
         (i.material?tr('只保留来源位置','Source location only')+' · v'+i.material.version:esc(i.text))+'</article>').join('')+
       (live?'':status(tr('示例轮次没有关联原消息','This sample turn has no linked chat message')));
@@ -3092,7 +3133,7 @@ const memoryPreview=(()=>{
         (locked?status(tr('关联的档案已锁定。要更新它，请先解除锁定。','Unlock the related profile entry before updating it.')):'')+
         btn('approve:'+i,tr('确认写入','Approve'),'soft',locked?'disabled':disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
       }
-      if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+btn('retry:'+i,tr('重试','Retry'),'soft',disabled));
+      if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+status(memoryReason(log.reason))+btn('retry:'+i,tr('重试','Retry'),'soft',disabled));
       return '';
     }).join('');
     const hint=s.effective?.auto===false?tr('请确认已开启全局和当前角色的自动整理，并保存设置。','Enable automatic organization globally and for this character, then save.'):
@@ -4563,9 +4604,43 @@ function modelClient(){
   if(!globalThis.SnowPhoneModelClient)throw Error('model_client_missing');
   return globalThis.SnowPhoneModelClient;
 }
+// Keep diagnostics in this page only. No source strings, provider text or account writes.
+const sceneDiagnostics=new Map();
+async function sceneBinding(role,scope){
+  if(!role||!memoryPreview.live)return;
+  try{return {...await memoryPreview.binding(role,true,scope),role};}catch{return undefined;}
+}
+function recordSceneUsage(role,result){
+  const info=result?.selection?.sceneContext;
+  if(!role||!info||!['game','garden','moments'].includes(info.scope))return;
+  if(!sceneDiagnostics.has(role))sceneDiagnostics.set(role,new Map());
+  sceneDiagnostics.get(role).set(info.scope,{recent:info.recent,memories:info.memories,mode:info.mode,
+    reason:info.reason,book:result.selection.worldbook,turns:result.selection.includedTurns,
+    tokens:(result.estimatedTokens?.memory||0)+(result.estimatedTokens?.worldbook||0)});
+}
+function sceneUsage(role){
+  const data=sceneDiagnostics.get(role);
+  if(!data?.size)return '';
+  const t=voiceAddressText;
+  const labels={moments:t('朋友圈','Moments'),game:t('酒吧','Bar'),garden:t('花园','Garden')};
+  const reasons={disabled:t('读取关闭','Reading off'),unbound:t('未绑定','Unbound'),no_match:t('无匹配','No match'),
+    timeout:t('超时','Timed out'),unavailable:t('检索不可用','Unavailable'),budget:t('预算不足','Over budget')};
+  return [...data].map(([scope,item])=>{
+    const fields=[labels[scope],item.mode==='style_only'?t('仅语气','Style only'):'',
+      scope==='game'?t('局内轮数 ','Game turns ')+item.turns:'',
+      t('近期消息 ','Recent ')+item.recent,t('记忆 ','Memories ')+item.memories,
+      t('世界书 ','Worldbook ')+({included:t('已带入','Included'),partial:t('部分','Partial'),budget:t('超限','Over budget')}[item.book]||t('无','None')),
+      reasons[item.reason],t('补充约 ','Extra ~')+item.tokens+' tokens'];
+    return '<p data-keep-language>'+esc(fields.filter(Boolean).join(' · '))+'</p>';
+  }).join('');
+}
 async function requestGlobalText(scene,input,signal,deferArchive,bill){
   signal.throwIfAborted();
-  const context=scene==='voice-call-text'?{callHistory:state.settings.callHistory}:{};
+  const social=['moment-reply','moment-update-with-image','moment-update'].includes(scene);
+  const contextual=social||scene==='garden-note';
+  const sceneRef=contextual?await sceneBinding(bill?.role,scene):undefined;
+  const context=scene==='voice-call-text'?{callHistory:state.settings.callHistory}:
+    contextual?{history:typeof state.settings.history==='number'?state.settings.history:undefined}:{};
   const autoConnect=!['desktop-note-plan','together-invite-generate'].includes(scene);
   const characterScene=['desktop-note','desktop-note-plan','moment-reply','moment-update-with-image','phone-sync','voice-call-text',
     'book-discussion','toys-chat','together-invite','together-invite-generate','garden-note'].includes(scene)||
@@ -4574,8 +4649,9 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill){
     input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect?await userAvatarForModel():undefined};
   }
   const result=await modelClient().language('/language/'+encodeURIComponent(scene),
-    {turnId:uuid(),attemptId:uuid(),input,context,stream:false},signal,undefined,autoConnect,
+    {turnId:uuid(),attemptId:uuid(),input,context,stream:false,sceneRef},signal,undefined,autoConnect,
     bill);
+  if(contextual)recordSceneUsage(bill?.role,result);
   if(deferArchive)deferArchive(result);
   else await archiveModelOutput(scene,'text',result.text,result.requestId,bill?.role);
   return result.text;
@@ -4617,6 +4693,7 @@ function textRequestFailure(error){
   const help={
     memory_forbidden:['角色记忆授权已失效或不可用，请重新进入对话并核对角色权限。','Memory access is unavailable. Reopen the chat and check character permissions.'],
     chat_source_unavailable:['暂时无法核实本轮消息和引用，已保留消息，请稍后重试。','Unable to verify this message and its quotes. Your message is saved. Please retry later.'],
+    context_budget_exceeded:['当前输入超出可用空间，请检查上下文窗口和最大输出 Token。','The input does not fit. Check the context window and maximum output tokens.'],
     chat_quotes_over_budget:['引用内容超出本轮容量，请减少引用后重新发送。','The quotes exceed the available context. Send a new message with fewer quotes.'],
     invalid_provider_stream:['模型回复传输中断或格式异常。请先查看操作结果，再决定是否重试。','The reply stream failed. Check saved actions before retrying.'],
     upstream_connection_failed:['暂时无法连接模型服务，请稍后重试。','Could not connect to the model service. Try again later.'],
@@ -5258,8 +5335,7 @@ function characterPersona(char){
   return fields;
 }
 
-// The game owns both sides of the transcript. No WeChat message, app action,
-// shared memory lookup, or secondary generation is created by this path.
+// The game owns its transcript. A separate binding permits read-only context.
 async function replyAtBar(card){
   const {roleId:id,turnId,sessionId,text}=card;
   const char=state.roles.find(entry=>entry.id===id);
@@ -5271,14 +5347,14 @@ async function replyAtBar(card){
       .filter(key=>typeof state.settings[key]==='number').map(key=>[key,state.settings[key]]));
     const attemptId=uuid();
     const result=await modelClient().privateChat({
-      turnId,attemptId,context:{...parameters,time},
+      turnId,attemptId,context:{...parameters,time},sceneRef:await sceneBinding(id,'game'),
       personal:{amber:{role:id,turnSource:card.id,eventId:card.id,chatSession:sessionId}},
       input:{current:{id:turnId,text},history:[],persona:chatPersona(char),
-        worldbook:worldbookContext('chat',id,[text],16000)||undefined,
         app:{responseLanguage:chatReplyLanguages.get(state.settings.language),
           texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
           splitBubbles:state.settings.replies2?'enabled':undefined}}
     },undefined,undefined,id);
+    recordSceneUsage(id,result);
     const received=result.turnId===turnId&&result.attemptId===attemptId&&!!result.reply?.bubbles?.length;
     void modelClient().billResult?.(result.requestId,received?'saved':'invalid');
     return received;
@@ -5387,9 +5463,11 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       try{reading=legacyStore.currentReading?await legacyStore.currentReading(id):sharedBookForRole(id);}catch{}
       if(!valid())throw Error('request_cancelled');
     }
-    const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000);
+    const worldbookLayout=[];
+    const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000,worldbookLayout);
     const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
-        text:String(item.text)})),persona:chatPersona(char),worldbook:worldbook||undefined,
+        text:String(item.text)})),persona:chatPersona(char),worldbook:worldbook||undefined,worldbookLayout:worldbookLayout.length?worldbookLayout:undefined,
+        worldbookLimited:worldbookLayout.limited||undefined,
         userAvatar:await userAvatarForModel(),memories,app:projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
           reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
           avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
@@ -6619,10 +6697,9 @@ async function refreshMoments(button){
   momentRefreshJobs.add(char.id);
   button.disabled=true;status.textContent='正在刷新朋友圈…';
   try{
-    const previous=state.posts.filter(item=>item.author===char.id).slice(-5).map(item=>item.text);
-    const raw=await requestGlobalText('moment-update-with-image',{current:{text:'Write a new post for Moments.'},history:recentCharText(char.id,8),
+    const raw=await requestGlobalText('moment-update-with-image',{current:{text:'Write a new post for Moments.'},history:[],
       persona:characterPersona(char),
-      app:{previousPosts:JSON.stringify(previous).slice(0,8000),...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
+      app:textResponseLanguage()},AbortSignal.timeout(35000),undefined,{role:char.id});
     if(!state.roles.includes(char))return;
     let text=raw,description='';
     try{
@@ -9363,7 +9440,7 @@ async function writeGardenText(char,plant,note){
   try{
     if(!await save())return;
     const task=gardenTasks[note.task]||['轻抚叶片','Stroke the leaves'];
-    const text=await gardenModelText(char,{purpose:'Care note',species:gardenPlants[plant.species]?.[1],health:plant.health,
+    const text=await gardenModelText(char,{purpose:'Care note',species:gardenPlants[plant.species]?.[1],localSpecies:gardenPlants[plant.species]?.[0],health:plant.health,
       completedTask:task[1],completedAt:new Date(note.at).toISOString()});
     if(state.couples?.[char.id]?.garden?.active?.note!==note)return;
     note.text=text;
@@ -9384,7 +9461,7 @@ async function generateGardenEntry(char,id,entry){
       (async()=>{
         if(typeof entry.charNote==='string')return;
         try{
-          const note=await gardenModelText(char,{purpose:'Harvest journal comment',species:gardenPlants[id]?.[1],harvest:harvest||{count:entry.count}});
+          const note=await gardenModelText(char,{purpose:'Harvest journal comment',species:gardenPlants[id]?.[1],localSpecies:gardenPlants[id]?.[0],harvest:harvest||{count:entry.count}});
           if(entry.harvest===harvest)entry.charNote=note;
         }catch(error){errors.push(error.message);}
       })(),
@@ -14496,7 +14573,7 @@ async function generateForumPosts(){
   }
 }
 const worldbookText=(zh,en)=>systemLocale()==='en'?en:zh;
-const worldbookScenes={chat:['私聊','Private chat'],toys:['Toys 对话','Toys chat'],forum:['X Forum 互动','X Forum interaction'],moments:['朋友圈','Moments'],book:['共读','Reading together']};
+const worldbookScenes={chat:['私聊','Private chat'],toys:['Toys 对话','Toys chat'],forum:['X Forum 互动','X Forum interaction'],moments:['朋友圈','Moments'],game:['酒吧游戏','Bar game'],garden:['花园','Garden'],book:['共读','Reading together']};
 let worldbookId='';
 const activeWorldbook=()=>page==='app'&&appName==='世界书';
 const littleCloserWorldbook={
@@ -14605,10 +14682,15 @@ function worldbooks(){
   return books;
 }
 function worldbookTokens(value){
-  const wide=(value.match(/[\u2e80-\u9fff\uac00-\ud7af]/gu)||[]).length;
-  return wide+Math.ceil((Array.from(value).length-wide)/4);
+  // Same UTF-8 estimate as the server bill, including supplementary characters.
+  let bytes=0;
+  for(const ch of value){
+    const cp=ch.codePointAt(0);
+    bytes+=cp<128?1:cp<2048?2:cp<65536?3:4;
+  }
+  return Math.ceil(bytes/3);
 }
-function worldbookContext(scene,charId,messages,maxLength=Infinity){
+function worldbookContext(scene,charId,messages,maxLength=Infinity,layout){
   const blocks=[];
   let usedLength=0;
   const normalize=text=>text.normalize('NFKC').toLowerCase();
@@ -14620,16 +14702,22 @@ function worldbookContext(scene,charId,messages,maxLength=Infinity){
     const ordered=[...entries.filter(entry=>entry.mode==='always'),...entries.filter(entry=>entry.mode==='keyword')];
     const title='【'+book.name+'】';
     let used=worldbookTokens(title),block=title;
+    const lengths=[title.length];
     for(const entry of ordered){
       if(entry.mode==='keyword'&&!entry.keywords.some(keyword=>recent.some(message=>message.includes(normalize(keyword)))))continue;
       const text='\n'+entry.name+'\n'+entry.content;
       const cost=worldbookTokens(text);
-      if(used+cost>book.budget||usedLength+(blocks.length?2:0)+block.length+text.length>maxLength)continue;
+      if(used+cost>book.budget||usedLength+(blocks.length?2:0)+block.length+text.length>maxLength){
+        if(layout)layout.limited=true;
+        continue;
+      }
       used+=cost;
+      lengths.push(text.length);
       block+=text;
     }
     if(block!==title){
       usedLength+=(blocks.length?2:0)+block.length;
+      layout?.push(lengths);
       blocks.push(block);
     }
   }
@@ -16509,6 +16597,7 @@ document.addEventListener('click',async e=>{
       dialog.className='message-dialog';
       const output=document.createElement('pre');
       output.style.whiteSpace='pre-wrap';
+      dialog.insertAdjacentHTML('beforeend',historyDiagnostic(detail?.selection));
       output.textContent=JSON.stringify(detail,null,2);
       const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>dialog.close();
       dialog.append(output,close);dialog.addEventListener('close',()=>dialog.remove(),{once:true});
