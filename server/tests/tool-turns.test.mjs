@@ -335,7 +335,7 @@ test('Over-budget batch is never partially dispatched and a text-only retry cann
   const budget=new AgentBudget(new AgentGate({toolCalls:1}).limits,h.controller,true,0,true);
   Object.assign(h.request,{agentBudget:budget,replyBudget:budget,messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Check.'}]});
   try{
-    await assert.rejects(h.run(),{code:'unexpected_tool_call'});
+    await assert.rejects(h.run(),{code:'unexpected_tool_call',status:429});
     assert.equal(h.resolutions,0);
     assert.equal(h.requests.length,2);
     assert.equal(h.requests[1].body.tools,undefined);
