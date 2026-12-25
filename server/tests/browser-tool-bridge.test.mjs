@@ -2542,6 +2542,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         });
         const seed=structuredClone(fixtureSeed);
         seed.roles[0].id=forumRole;
+        if(label==='caps-failure')seed.settings.systemLanguage='zh-CN';
         seed.settings.reversePeek={mode:'all'};
         if(label!=='built-in')seed.forum={
           posts:[
@@ -3036,7 +3037,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       const start=performance.now();
       await page.locator('#chatForm button[type=submit]').click();
       await page.waitForFunction(label=>globalThis.document.querySelector('#thread')?.innerText.includes(label),
-        invalid?'回复失败':reply,{timeout:8500});
+        invalid?(seed.settings.systemLanguage==='zh-CN'?'回复失败':'Reply failed'):reply,{timeout:8500});
       t.diagnostic('visible ms '+Math.round(performance.now()-start));
       assert.deepEqual(extra,[]);
       assert.equal(submissions.length,1);
