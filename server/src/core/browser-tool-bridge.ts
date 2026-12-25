@@ -11,7 +11,7 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import type {LocalAccess} from '../security.ts';
-import {estimateText} from '../context.ts';
+import {receiptLimits} from './agent-resources.ts';
 import {abortable} from '../upstream.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import {AppToolGuard,type SyntheticToolSecurity} from './app-tool-guard.ts';
@@ -332,7 +332,7 @@ export class BrowserToolBridge {
           active.operations.delete(operationId);
         }
       }));
-      if(!this.synthetic&&results.reduce((sum,item)=>sum+estimateText(JSON.stringify(item.value)),0)>2000)return fail(413,'tool_results_too_large');
+      if(!this.synthetic&&results.reduce((sum,item)=>sum+Buffer.byteLength(JSON.stringify(item.value)),0)>receiptLimits.totalBytes)return fail(413,'tool_results_too_large');
       return results;
     };
 
@@ -458,7 +458,7 @@ export class BrowserToolBridge {
 
   private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
     const {active,connection,operation}=this.current(owner,body);
-    if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
+    if(!this.synthetic&&body.result.status==='success'&&Buffer.byteLength(JSON.stringify(body.result.value))>receiptLimits.resultBytes)return fail(413,'tool_result_too_large');
     let result=active.stamp.forumRead&&body.result.status==='success'?
       {...body.result,value:forumReadSummary(active.stamp.forumRead,connection.ref.roleRef,operation.args,body.result.value)}:body.result;
     if(active.stamp.inspection&&result.status==='success'&&result.value.status==='ok'){
@@ -520,7 +520,7 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
     bridge.check(access.authorizedSession(req),parse(operationRef,req.body)));
   if(bridge.requiresPermit)app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
-  app.post(prefix+'/results',{bodyLimit:4096},async req=>{
+  app.post(prefix+'/results',{bodyLimit:receiptLimits.resultBytes+1024},async req=>{
     await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));
     return {ok:true};
   });

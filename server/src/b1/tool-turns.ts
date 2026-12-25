@@ -1,5 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
-import {privateCorrectionV1} from '../prompts.ts';
+import type {AgentBudget} from '../core/agent-resources.ts';
+import {privateCorrectionV1,privateBudgetReplyV1} from '../prompts.ts';
 import {diagnosticTool,type Rejection} from './round-trace.ts';
 import {z} from 'zod';
 import {openPackages} from '../core/app-mcp.ts';
@@ -17,7 +18,7 @@ const callShape = z.object({
 export type ToolCall = z.infer<typeof callShape> & {callId: string};
 type ToolResult = {callId: string; value: z.infer<typeof object>};
 type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
-type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];describeCapabilities?:(names:string[])=>string};
+type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {replyBudget?:AgentBudget;correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];describeCapabilities?:(names:string[])=>string};
 
 // Projected tools use action as a permission boundary. Never coach a model
 // past an unavailable operation, even when it fails as a schema mismatch.
@@ -125,6 +126,7 @@ export async function runToolTurns(
     let limit=2,corrected=false;
     let feedback:string|undefined;
     const completed=new Set<string>();
+    let forceReply=false;
     for(let round=0;round<=limit;){
       signal.throwIfAborted();
       const available=beforeRound?.();
@@ -139,22 +141,34 @@ export async function runToolTurns(
       const offered=live?live.map(({name,description,inputSchema})=>({name,description,inputSchema})):
         wireTools.filter(tool=>!allowed||allowed.includes(tool.name));
       signal.throwIfAborted();
-      const sentTools=round<limit?offered:[];
+      let sentTools=round<limit?offered:[];
       let status:number|undefined;
       let dispatched=false;
       let usage:Usage|undefined;
       let assistant:Continuation['assistant']|undefined;
       const sentAt=performance.now();
       let reply:string;
+      let budgetReply=false;
       const correcting=feedback!==undefined;
       const messages=feedback?snapshot.messages?.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+feedback}:m):snapshot.messages;
       feedback=undefined;
       try{
         reply=await abortable(callModel({...snapshot,messages,onHeaders:value=>{status=value;},onProgress:()=>{},
           nativeFeatures:{...featureSnapshot,history,tools:sentTools.length?sentTools:undefined},
+          textOnly:!correcting&&sentTools.length&&messages&&request.replyBudget?(bytes,output)=>{
+            if(!forceReply&&!request.replyBudget!.finishOnly(bytes,output))return;
+            budgetReply=true;
+            sentTools=[];
+            return messages.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+privateBudgetReplyV1}:m);
+          }:undefined,
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
           onToolTurn:describe?undefined:parts=>{assistant=parts;}
         }),signal);
+      }catch(error){
+        // A tool request after budget closure is a resource denial. Never dispatch it.
+        if(budgetReply&&error instanceof DirectFailure&&error.code==='unexpected_tool_call')
+          throw new DirectFailure(error.code,429);
+        throw error;
       }finally{
         if(dispatched)rounds.push({tools:sentTools.map(t=>t.name),status,durationMs:Math.round(performance.now()-sentAt),usage});
       }
@@ -196,6 +210,12 @@ export async function runToolTurns(
         if(!tool||reason==='unavailable_action'||corrected||!snapshot.messages?.some(m=>m.role==='system'))throw error;
         corrected=true;
         feedback=[privateCorrectionV1.instruction,tool&&'Rejected tool: '+tool+'.',privateCorrectionV1[reason]].filter(Boolean).join(' ');
+        continue;
+      }
+      // A validated batch that cannot fit must never be partially dispatched or replayed.
+      if(!correcting&&request.replyBudget&&!request.replyBudget.fitsBatch(calls.length)){
+        if(forceReply||!sentTools.length||!messages)throw new DirectFailure('agent_tool_limit',429);
+        forceReply=true;
         continue;
       }
       for(const call of calls)if(call.id)ids.add(call.id);

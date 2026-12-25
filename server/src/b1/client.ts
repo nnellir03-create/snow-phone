@@ -158,6 +158,7 @@ async function readResponses(response:Response,signal:AbortSignal,stream:boolean
 
 type ModelRequest={
   onTarget?:(url:URL)=>void;
+  textOnly?:(bytes:number,output:number)=>Message[]|undefined;
   meter?:BillTask;
   trace?:ModelTrace;
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
@@ -172,25 +173,8 @@ type ModelRequest={
   parameters?: Record<'temperature'|'top_p'|'frequency_penalty'|'presence_penalty'|'max_tokens',number|undefined>;
 };
 
-export async function callModel(options:ModelRequest){
-  const round=options.meter?.round(options.messages??[{role:'user',content:'Reply with OK.'}],options.nativeFeatures);
-  const timing=options.trace?.prepare(options.nativeFeatures?.tools?.length??0);
-  try{
-    const value=await performModel(options,round,timing);
-    round?.finish(true);
-    return value;
-  }catch(error){
-    const code=(error as {code?:string})?.code;
-    round?.finish(false,options.signal.aborted||code==='provider_stream_incomplete'||code==='upstream_stream_incomplete');
-    throw error;
-  }finally{timing?.finish();}
-}
-
-async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlockedTool,url,model,key,stream,signal,transport,onHeaders,onProgress,
-  parameters,messages,onUsage,protocol='openai-compatible',nativeParameters,nativeFeatures,onToolTurn,onDispatch}:ModelRequest,round?:BillRound,timing?:ReturnType<ModelTrace['prepare']>){
-  // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
-  const upstream=transport??httpsTransport(new EndpointPolicy());
-  const send=round?.wrap(upstream)??upstream;
+function serializeModel({url,model,stream,parameters,messages,protocol='openai-compatible',nativeParameters,
+  nativeFeatures,onToolTurn,noTools,meter}:ModelRequest){
   const turns=messages??[{role:'user' as const,content:'Reply with OK.'}];
   let messageIndex=0;
   const openAIMessages=protocol==='openai-compatible'&&nativeFeatures?.images?.length?turns.map(message=>{
@@ -208,8 +192,6 @@ async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlocked
   const actual=nativeFeatures?.tools?.length||nativeFeatures?.history?.length||nativeFeatures?.continuation
     ?toolEndpoint(url,model,protocol):url;
   const responses=actual!==url&&nativeFeatures;
-  url=actual;
-  onTarget?.(url);
   const body = Buffer.from(JSON.stringify(responses?responsesBody(model,stream,turns,nativeFeatures,parameters?.max_tokens):protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{
     ...generation,
     model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
@@ -217,7 +199,38 @@ async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlocked
     ])],stream,tool_choice:noTools&&!onToolTurn&&!nativeFeatures?.tools?.length?'none':undefined,
     response_format:noTools&&!onToolTurn&&!nativeFeatures?.tools?.length?{type:'json_object'}:undefined,
     tools:nativeFeatures?.tools?.length?nativeFeatures.tools.map(tool=>({type:'function',function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})):undefined,
-    stream_options:stream&&(round||nativeFeatures?.tools?.length||nativeFeatures?.includeStreamUsage)?{include_usage:true}:undefined}));
+    stream_options:stream&&(meter||nativeFeatures?.tools?.length||nativeFeatures?.includeStreamUsage)?{include_usage:true}:undefined}));
+  return {body,official,responses,actual};
+}
+
+export async function callModel(options:ModelRequest){
+  let wire=serializeModel(options);
+  const messages=options.textOnly?.(wire.body.length,options.parameters?.max_tokens??4096);
+  if(messages){
+    options={...options,messages,nativeFeatures:{...options.nativeFeatures,tools:undefined},onToolTurn:undefined};
+    wire=serializeModel(options);
+  }
+  const round=options.meter?.round(options.messages??[{role:'user',content:'Reply with OK.'}],options.nativeFeatures);
+  const timing=options.trace?.prepare(options.nativeFeatures?.tools?.length??0);
+  try{
+    const value=await performModel(options,wire,round,timing);
+    round?.finish(true);
+    return value;
+  }catch(error){
+    const code=(error as {code?:string})?.code;
+    round?.finish(false,options.signal.aborted||code==='provider_stream_incomplete'||code==='upstream_stream_incomplete');
+    throw error;
+  }finally{timing?.finish();}
+}
+
+async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlockedTool,url,model,key,stream,signal,transport,onHeaders,onProgress,
+  parameters,onUsage,protocol='openai-compatible',nativeFeatures,onToolTurn,onDispatch}:ModelRequest,wire:ReturnType<typeof serializeModel>,round?:BillRound,timing?:ReturnType<ModelTrace['prepare']>){
+  // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
+  const upstream=transport??httpsTransport(new EndpointPolicy());
+  const send=round?.wrap(upstream)??upstream;
+  const {body,official,responses,actual}=wire;
+  url=actual;
+  onTarget?.(url);
   signal.throwIfAborted();
   if(agentBudget){
     agentBudget.model(body.length,parameters?.max_tokens??4096);

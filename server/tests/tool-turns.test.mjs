@@ -308,3 +308,49 @@ for(const args of ['null','"{}"','[]','[1]'])test((args==='[1]'?'Private Amber r
   assert.equal(packets.length,3);
   assert.equal(packets[2].messages.find(m=>m.tool_calls?.[0].id==='op2').tool_calls[0].function.arguments,'{}');
 });
+
+import {AgentBudget,AgentGate} from '../dist/core/agent-resources.js';
+for(const protocol of protocols)test('Private chat finishes with prior results when tool slots run out '+protocol,async()=>{
+  const h=harness(protocol,false,n=>n===1?toolResponse(protocol,false):finalResponse(protocol,false,true),
+    {resolve:calls=>{
+      budget.batch(calls);
+      return calls.map(c=>({callId:c.callId,value:{status:'found'}}));
+    }});
+  const budget=new AgentBudget(new AgentGate({toolCalls:2}).limits,h.controller,true,0,true);
+  Object.assign(h.request,{agentBudget:budget,replyBudget:budget,messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Check.'}]});
+  try{
+    assert.equal(await h.run(),'完成');
+    assert.equal(h.resolutions,1);
+    assert.equal(h.requests.length,2);
+    assert.equal(h.requests[1].body.tools,undefined);
+    assert.match(JSON.stringify(h.requests[1].body),/found/);
+    assert.deepEqual(h.metrics.rounds[1].tools,[]);
+    assert.equal(budget.diagnostics().finalReason,'agent_tool_limit');
+  }finally{budget.close();}
+});
+
+test('Over-budget batch is never partially dispatched and a text-only retry cannot execute tools',async()=>{
+  const protocol='openai-compatible';
+  const h=harness(protocol,false,n=>toolResponse(protocol,false,{prefix:'batch'+n}));
+  const budget=new AgentBudget(new AgentGate({toolCalls:1}).limits,h.controller,true,0,true);
+  Object.assign(h.request,{agentBudget:budget,replyBudget:budget,messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Check.'}]});
+  try{
+    await assert.rejects(h.run(),{code:'unexpected_tool_call',status:429});
+    assert.equal(h.resolutions,0);
+    assert.equal(h.requests.length,2);
+    assert.equal(h.requests[1].body.tools,undefined);
+  }finally{budget.close();}
+});
+test('Low token headroom sends a single text-only request without charging for a discarded tool draft',async()=>{
+  const protocol='openai-compatible';
+  const h=harness(protocol,false,()=>finalResponse(protocol,false,true));
+  const budget=new AgentBudget(new AgentGate({tokens:6000}).limits,h.controller,true,0,true);
+  Object.assign(h.request,{agentBudget:budget,replyBudget:budget,messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Check.'}]});
+  try{
+    assert.equal(await h.run(),'完成');
+    assert.equal(h.requests.length,1);
+    assert.equal(h.requests[0].body.tools,undefined);
+    assert.equal(budget.diagnostics().finalReason,'agent_token_limit');
+    assert.equal(budget.diagnostics().usedTokens,10);
+  }finally{budget.close();}
+});
