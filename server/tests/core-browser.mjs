@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
@@ -566,12 +567,16 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   const temperature=page.locator('#coreGeneralParameters [data-core-parameter=temperature]');
   await temperature.fill('0.3');
   assert.equal(await temperature.inputValue(),'0.3');
-  await page.locator('#coreGeneralParameters [type=submit]').click();
+  assert.equal(await page.locator('#coreGeneralParameters [type=submit]').count(),0);
   await page.getByText('生成参数已保存。').waitFor().catch(async error=>{
     throw new Error(await page.locator('#coreGeneralParameters [role=status]').innerText(),{cause:error});
   });
   assert.equal(repository.snapshot().parameters.temperature,0.3);
   assert.equal(repository.snapshot().parameters.tokens,600);
+  await page.locator('#parameter-tokens').fill('1024');
+  await page.locator('[data-action=back]').first().click();
+  await page.locator('#coreGeneralParameters').waitFor({state:'detached'});
+  assert.equal(repository.snapshot().parameters.tokens,1024);
   await page.goto(origin+'/model-settings/');
   await page.getByRole('button',{name:'测试 SSE',exact:true}).click();
   await page.getByText('已收到模型回复。').waitFor();
@@ -601,6 +606,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await phone.locator('#chatForm .chat-send[type=submit]').click();
   await phone.getByText('合成回复乙',{exact:true}).waitFor();
   assert.equal(seen.at(-1).body.messages.at(-1).content,'合成手机消息');
+  assert.equal(seen.at(-1).body.max_tokens,1024);
   await phone.locator('[data-menu=chatInsights]').click();
   await phone.locator('#chatInsights').getByText('合成新想法',{exact:true}).waitFor();
   assert.equal(seen.length,beforeApps+19+wakeups.length);
@@ -741,4 +747,65 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.equal((await rejected.json()).error,'llm_not_configured');
   assert.deepEqual(dialogs,[]);
   assert.deepEqual(blocked,[]);
+});
+
+test('Generation sliders persist the last value before Back without an explicit save',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:375,height:730},hasTouch:true});
+  page.setDefaultTimeout(5000);
+  const origin='http://127.0.0.1:18765';
+  const config={id:'a',label:'Synthetic',protocol:'openai-compatible',parameters:{}};
+  const state={activeId:'a',configs:[config],revision:7};
+  const pending=Promise.withResolvers(),writes=[];
+  let fail=false;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    const path=url.pathname;
+    if(path==='/'||/^\/(?:ai|storage|frontend)\/[\w.-]+\.(?:js|css)$/.test(path))
+      return route.fulfill({path:fileURLToPath(new URL('../../'+(path==='/'?'小手机.html':path.slice(1)),import.meta.url))});
+    if(path.endsWith('/session')||path.endsWith('/settings-session'))return route.fulfill({json:{csrf:'synthetic'}});
+    if(path.endsWith('/settings'))return route.fulfill({json:state});
+    if(path.endsWith('/active-parameters')){
+      const body=request.postDataJSON();
+      writes.push(body);
+      if(writes.length===1)await pending.promise;
+      if(fail||body.revision!==state.revision)return route.fulfill({status:409,json:{error:'config_changed'}});
+      Object.assign(config.parameters,body.parameters);
+      state.revision++;
+      return route.fulfill({json:state});
+    }
+    return route.fulfill({status:401,json:{error:'fixture'}});
+  });
+  const form=page.locator('#coreGeneralParameters'),tokens=form.locator('[data-core-parameter=tokens]');
+  const open=async()=>{
+    await page.goto(origin);
+    await page.evaluate(()=>globalThis.go('general'));
+    await form.locator('[data-core-parameter=tokens]:enabled').waitFor({state:'attached'});
+    await page.locator('summary').filter({hasText:/文字模型参数|Text model parameters/}).click();
+  };
+  await open();
+  assert.equal(await tokens.inputValue(),'4096');
+  assert.equal(writes.length,0);
+  assert.equal(await form.locator('[type=submit]').count(),0);
+  const started=page.waitForRequest('**/active-parameters');
+  await tokens.fill('2048');
+  await started;
+  await tokens.fill('1024');
+  await form.locator('[data-core-parameter=temperature]').fill('0.3');
+  await page.locator('[data-action=back]').first().click();
+  assert.equal(writes.length,1);
+  pending.resolve();
+  await form.waitFor({state:'detached'});
+  assert.deepEqual(config.parameters,{tokens:1024,temperature:0.3});
+  assert.deepEqual(writes.map(w=>w.revision),[7,8]);
+  await open();
+  assert.equal(await tokens.inputValue(),'1024');
+  fail=true;
+  await tokens.fill('512');
+  await form.locator('[role=status]').filter({hasText:/未保存|not saved/i}).waitFor();
+  assert.equal(await tokens.inputValue(),'512');
+  assert.equal(config.parameters.tokens,1024);
+  assert.equal(writes.length,3);
 });

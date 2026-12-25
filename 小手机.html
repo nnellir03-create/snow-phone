@@ -6750,7 +6750,7 @@ function feed(){
     (posts.length?posts.map(momentPost).join(''):'<p class="moments-empty muted">暂无动态</p>')+'</section>';
 }
 
-const parameters=[['聊天温度','temperature',0,2,.7,.1],['选词范围 Top-p','topP',0,1,1,.05],['重复频率惩罚','frequency',-2,2,0,.1],['新话题惩罚参数','presence',-2,2,0,.1],['最大输出 Token','tokens',1,128000,1024,1],['对话读取轮数','history',0,1000,20,1],['最大回复条数','maxReplies',1,100,3,1],['主动唤醒间隔（分钟）','interval',1,1440,60,1],['通话读取轮数','callHistory',0,1000,10,1]];
+const parameters=[['聊天温度','temperature',0,2,.7,.1],['选词范围 Top-p','topP',0,1,1,.05],['重复频率惩罚','frequency',-2,2,0,.1],['新话题惩罚参数','presence',-2,2,0,.1],['最大输出 Token','tokens',1,128000,4096,1],['对话读取轮数','history',0,1000,20,1],['最大回复条数','maxReplies',1,100,3,1],['主动唤醒间隔（分钟）','interval',1,1440,60,1],['通话读取轮数','callHistory',0,1000,10,1]];
 
 function settingToggle(label,key,checked=state.settings[key]){
   return '<label class="check"><input type="checkbox" data-setting="'+key+'" '+(checked?'checked':'')+'><span class="check-label">'+esc(systemText(label))+'</span></label>';
@@ -8042,9 +8042,10 @@ function stickerManagement(){
 function general(){
   if(!coreModelState&&!coreModelLoading&&!coreModelError)queueMicrotask(loadCoreModels);
   const active=coreModelState?.configs.find(item=>item.id===coreModelState.activeId);
+  const draft=parameterDraft?.id===active?.id?parameterDraft:null;
   const parameterField=([label,key,min,max,initial,step])=>{
     const serverParameter=coreGenerationKeys.includes(key);
-    const stored=Number((serverParameter?active?.parameters[key]:state.settings[key])??initial);
+    const stored=Number((serverParameter?draft?.values[key]??active?.parameters[key]:state.settings[key])??initial);
     const value=Number.isFinite(stored)?Math.max(min,Math.min(max,stored)):initial;
     return '<label class="line"><span class="parameter-label"><span>'+label+'</span><output for="parameter-'+key+'">'+value+'</output></span>'+
       '<input id="parameter-'+key+'" '+(serverParameter?'data-core-parameter="'+key+'" '+(!active?'disabled':''):'data-setting="'+key+'"')+
@@ -8053,9 +8054,9 @@ function general(){
   const sections=[
     ['反查手机',reversePeekSettings()],
     ['界面动画','<label class="check"><input type="checkbox" data-setting="interfaceMotion" '+(state.settings.interfaceMotion!==false?'checked':'')+'>开启页面与选项动画</label>'],
-    ['文字模型参数','<form id="coreGeneralParameters">'+parameters.filter(([,key])=>coreGenerationKeys.includes(key)).filter(([,key])=>!active||active.protocol==='openai-compatible'||!['frequency','presence'].includes(key)).map(parameterField).join('')+
-      '<button type="submit" class="soft" '+(!active?'disabled':'')+'>保存生成参数</button><p role="status">'+
-      esc(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):coreModelError||'请先激活文字模型。')+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
+    ['文字模型参数','<form id="coreGeneralParameters" data-model-id="'+esc(active?.id||'')+'">'+parameters.filter(([,key])=>coreGenerationKeys.includes(key)).filter(([,key])=>!active||active.protocol==='openai-compatible'||!['frequency','presence'].includes(key)).map(parameterField).join('')+
+      '<p role="status">'+
+      esc(draft?.error||(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):coreModelError||'请先激活文字模型。'))+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
     ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
       (accountMode?'Check for messages and voice invitations from enabled characters while this page is visible and online. Checks resume when you return.':'Let Char reach out while you are away, guided by the wake-up interval.'):
       (accountMode?'网页在前台且联网时，已开启主动联系的角色会按间隔判断是否发消息或来电。回到网页会恢复检查。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))],
@@ -8755,20 +8756,59 @@ async function saveCoreModel(form){
   }catch(error){form.querySelector('[data-core-model-status]').textContent=textRequestFailure(error);}
   finally{submit.disabled=false;}
 }
-async function saveCoreGeneralParameters(form){
-  const submit=form.querySelector('button');
-  if(submit.disabled)return;
-  const fields=[...form.querySelectorAll('[data-core-parameter]')].filter(input=>input.valueAsNumber!==Number(input.defaultValue));
-  if(!fields.length)return;
-  const parameters=Object.fromEntries(fields.map(input=>[input.dataset.coreParameter,input.valueAsNumber]));
-  submit.disabled=true;
-  const status=form.querySelector('[role=status]');
+// Keep only edits made by the user. Never materialize defaults on page load.
+let parameterDraft,parameterSave,parameterTimer,parameterLeaving=false;
+function editCoreParameter(input,commit){
+  const id=input.form.dataset.modelId;
+  if(!id||id!==coreModelState?.activeId||input.disabled||!input.checkValidity())return;
+  if(!parameterDraft){
+    const active=coreModelState.configs.find(item=>item.id===id);
+    if(active?.parameters[input.dataset.coreParameter]===input.valueAsNumber)return;
+    parameterDraft={id,values:{}};
+  }
+  if(parameterDraft.id!==id)return;
+  parameterDraft.values[input.dataset.coreParameter]=input.valueAsNumber;
+  parameterDraft.error='';
+  clearTimeout(parameterTimer);
+  if(commit)void flushCoreParameters();
+  else parameterTimer=setTimeout(flushCoreParameters,250);
+}
+function parameterStatus(text){
+  const status=view.querySelector('#coreGeneralParameters [role=status]');
+  if(status)status.textContent=text;
+}
+function flushCoreParameters(){
+  clearTimeout(parameterTimer);
+  if(parameterSave)return parameterSave;
+  if(!parameterDraft)return Promise.resolve(true);
+  parameterSave=writeCoreParameters().finally(()=>{parameterSave=null;});
+  return parameterSave;
+}
+async function writeCoreParameters(){
+  const draft=parameterDraft;
+  parameterStatus(voiceAddressText('正在保存…','Saving…'));
   try{
-    coreModelState=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision:coreModelState.revision,parameters}});
-    for(const input of fields)input.defaultValue=String(parameters[input.dataset.coreParameter]);
-    status.textContent='生成参数已保存。';
-  }catch(error){status.textContent=textRequestFailure(error);}
-  finally{submit.disabled=false;}
+    // Each PATCH advances the configuration revision. Coalesce edits while it is in flight.
+    while(Object.keys(draft.values).length){
+      const {revision,activeId}=coreModelState;
+      if(activeId!==draft.id)throw Error('config_changed');
+      const parameters={...draft.values};
+      const saved=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision,parameters},
+        signal:AbortSignal.timeout(15000)});
+      if(saved.activeId!==draft.id||coreModelState.revision!==revision)throw Error('config_changed');
+      coreModelState=saved;
+      for(const [key,value] of Object.entries(parameters)){
+        if(draft.values[key]===value)delete draft.values[key];
+      }
+    }
+    parameterDraft=null;
+    parameterStatus('生成参数已保存。');
+    return true;
+  }catch(error){
+    draft.error=voiceAddressText('未保存 · ','Not saved · ')+textRequestFailure(error);
+    parameterStatus(draft.error);
+    return false;
+  }
 }
 let voiceModelState,voiceEditor=null,voiceLoading=false,voiceError='';
 const voiceAPI=(path,options)=>coreModelRequest('/voice'+path,options);
@@ -15902,6 +15942,18 @@ function go(target,id,source){
 }
 function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
 async function navigateBack(){
+  if(page==='general'&&parameterDraft){
+    if(parameterLeaving)return;
+    parameterLeaving=true;
+    try{
+      if(!await flushCoreParameters()){
+        if(!await phoneDialogs.confirm(voiceAddressText('模型参数未保存。放弃本次修改并返回？','Changes were not saved. Discard them and go back?')))return;
+        parameterDraft=null;
+        coreModelState=undefined;
+      }
+      if(page!=='general')return;
+    }finally{parameterLeaving=false;}
+  }
   if(amber&&amber.back())return;
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
@@ -17287,6 +17339,7 @@ view.addEventListener('click',event=>{
 },true);
 view.addEventListener('change',async e=>{
   const control=e.target;
+  if(control.matches('[data-core-parameter]')){editCoreParameter(control,true);return;}
   if(control.matches('[data-weather-role]')){
     weatherSettingsRole=control.value;
     render();
@@ -17467,6 +17520,7 @@ view.addEventListener('input',e=>{
   if(e.target.matches('input[type=range]'))updateRangeProgress(e.target);
   if(e.target.matches('[data-parameter-range]')){
     e.target.closest('label').querySelector('output').value=e.target.value;
+    if(e.target.matches('[data-core-parameter]'))editCoreParameter(e.target,false);
     return;
   }
   if(e.target.hasAttribute('data-role-filter')){
@@ -17522,7 +17576,7 @@ view.addEventListener('change',event=>{
   }
 });
 view.addEventListener('submit',async e=>{
-  if(e.target.id==='coreGeneralParameters'){e.preventDefault();void saveCoreGeneralParameters(e.target);return;}
+  if(e.target.id==='coreGeneralParameters'){e.preventDefault();void flushCoreParameters();return;}
   if(e.target.id==='coreModelConnect'){
     e.preventDefault();const form=e.target,input=form.elements.link,button=form.querySelector('button');
     if(button.disabled)return;
