@@ -318,5 +318,7 @@ for(const reject of [false,true])test('Private Sol reports the Responses endpoin
   }else{
     assert.deepEqual(end.reply.bubbles,prompt.reply);
     assert.equal(end.modelRounds[0].receipts,1);
+    assert.ok(end.agentBudget.usedTokens>0);
+    assert.equal(end.agentBudget.usedTokens+end.agentBudget.remainingTokens,end.agentBudget.limitTokens);
   }
 });
