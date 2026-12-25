@@ -562,6 +562,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   assert.ok(repository.read().approved.includes('https://new-model.example.test/v1beta/'));
   await page.evaluate(()=>globalThis.go('general'));
   await page.locator('summary').filter({hasText:/文字模型参数|Text model parameters/}).click();
+  assert.equal(await page.locator('[data-core-window]').count(),0);
   const temperature=page.locator('#coreGeneralParameters [data-core-parameter=temperature]');
   await temperature.fill('0.3');
   assert.equal(await temperature.inputValue(),'0.3');

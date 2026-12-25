@@ -60,6 +60,21 @@ function fixture(t,extraArchive=()=>{},stage=true,earlier=true){
 }
 const source={role:'r',id:'now'};
 
+test('account history defaults to 52 requested complete rounds beyond 24000 bytes',t=>{
+  const {put,repo}=fixture(t,undefined,true,false);
+  for(let i=0;i<52;i++){
+    put('q'+i,10+i*2,'user','Q'+i);
+    put('a'+i,11+i*2,'char','A'+i+'x'.repeat(1000));
+  }
+  put('now',120,'user','Now',{turnId:'turn'});
+  const chat=repo.conversations.chatContext(source,'turn','Now',52);
+  assert.equal(chat.history.filter(m=>!m.withdrawn).length,104);
+  const result=build(chat,52,Infinity);
+  assert.equal(result.selection.includedTurns,52);
+  assert.equal(result.selection.historyReason,'none');
+  assert.ok(result.tokens.history>52000);
+});
+
 test('account history uses the same expanded input budget before assembly',t=>{
   // Exactly 50 eligible exchanges plus a notice. The next case includes a 51st.
   const {put,repo}=fixture(t,undefined,true,false);

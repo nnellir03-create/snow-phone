@@ -31,6 +31,7 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
+const operationRef=receipt.omit({result:true});
 type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
 type Stamp = {mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
@@ -430,7 +431,7 @@ export class BrowserToolBridge {
     catch(error){return rejected(error);}
   }
 
-  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
+  private current(owner:Owner,body:Omit<Receipt,'result'>){
     if(this.calendar||playback(this.localAction))return fail(409,'tool_result_invalid');
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
@@ -443,6 +444,20 @@ export class BrowserToolBridge {
     active.reader?.verify();
     active.notes?.verify();
     checkInspection(active.stamp.inspection,connection.ref.roleRef);
+    return {active,connection,operation};
+  }
+
+  // Recheck a buffered browser event without consuming it, granting a write,
+  // extending its lifetime, or disclosing any tool arguments.
+  check(owner:Owner,body:Omit<Receipt,'result'>){
+    const {operation}=this.current(owner,body);
+    if(!operation.sentToPage||operation.permitted||operation.verifying)return fail(409,'tool_result_invalid');
+    operation.verify?.();
+    return {remainingMs:Math.max(0,operation.deadline-Date.now())};
+  }
+
+  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
+    const {active,connection,operation}=this.current(owner,body);
     if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
     let result=active.stamp.forumRead&&body.result.status==='success'?
       {...body.result,value:forumReadSummary(active.stamp.forumRead,connection.ref.roleRef,operation.args,body.result.value)}:body.result;
@@ -501,6 +516,8 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
+  app.post(prefix+'/check',{bodyLimit:1024},req=>
+    bridge.check(access.authorizedSession(req),parse(operationRef,req.body)));
   if(bridge.requiresPermit)app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
   app.post(prefix+'/results',{bodyLimit:4096},async req=>{

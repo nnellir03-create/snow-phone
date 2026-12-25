@@ -104,11 +104,40 @@
     }
   }
 
+  // The five noninteractive reads can finish an authorized foreground turn.
+  // Unknown, sensitive and write handlers stay foreground-only.
+  const passiveReads=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule',
+    'get_garden_status','get_garden_tasks']);
   async function privateChatWithTools(body,reference,signal,handlers,onEvent){
     const controller=new AbortController();
     const linked=AbortSignal.any([signal,controller.signal]);
     const stop=()=>controller.abort(new Error('tool_cancelled'));
-    const visibility=()=>{if(document.visibilityState==='hidden')stop();};
+    // Only the interactive handler owns foreground permissions. Waiting for
+    // the provider or posting a completed receipt must not cancel the stream.
+    let executing=0,frozen=false,suspensions=0;
+    const hidden=()=>frozen||document.visibilityState==='hidden'||document.hidden;
+    const waiting=new Set();
+    const visibility=()=>{
+      if(hidden()){
+        suspensions++;
+        if(executing)stop();
+      }
+      for(const wake of waiting)wake();
+    };
+    const freeze=()=>{frozen=true;visibility();};
+    const resume=()=>{frozen=false;visibility();};
+    const waitUntilReady=(signal,blocked)=>new Promise((resolve,reject)=>{
+      const wake=()=>{
+        if(!signal.aborted&&blocked())return;
+        waiting.delete(wake);
+        signal.removeEventListener('abort',wake);
+        if(signal.aborted)reject(signal.reason);
+        else resolve();
+      };
+      waiting.add(wake);
+      signal.addEventListener('abort',wake,{once:true});
+      wake();
+    });
     const bridgePost=(path,body,signal)=>request('/app-tools/bridge'+path,{method:'POST',body,signal,autoConnect:false});
     const operations=new Set(), calls=new Set();
     let connection;
@@ -121,31 +150,64 @@
       const remainingMs=event.remainingMs===undefined?event.deadline-Date.now():event.remainingMs;
       if(!Number.isSafeInteger(remainingMs)||remainingMs>60_000)throw new Error('tool_request_invalid');
       if(remainingMs<=0)throw new Error('tool_timed_out');
-      const localDeadline=performance.now()+remainingMs;
+      let localDeadline=performance.now()+remainingMs;
       const handler=handlers.get(event.toolName);
       if(!handler)throw new Error('tool_not_registered');
       operations.add(event.operationId);
       calls.add(event.toolCallId);
       const deadline=AbortSignal.timeout(remainingMs);
-      const operationSignal=AbortSignal.any([linked,deadline]);
+      let operationSignal=AbortSignal.any([linked,deadline]);
+      const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
+      const stamp={connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision};
+      const interactive=!passiveReads.has(event.toolName);
+      const blocked=()=>frozen||interactive&&hidden();
+      if(suspensions||hidden()){
+        // A suspended tab can receive a buffered, already expired event.
+        // The server clock remains authoritative even if the phone's clock differs.
+        let generation;
+        do{
+          while(blocked())await waitUntilReady(operationSignal,blocked);
+          generation=suspensions;
+          operationSignal.throwIfAborted();
+          const start=performance.now();
+          if(start>=localDeadline)throw new Error('tool_timed_out');
+          const check=await (await bridgePost('/check',stamp,operationSignal)).json();
+          if(!Number.isSafeInteger(check.remainingMs)||check.remainingMs<=0)throw new Error('tool_timed_out');
+          localDeadline=Math.min(localDeadline,start+check.remainingMs);
+        }while(blocked()||generation!==suspensions);
+        const left=Math.floor(localDeadline-performance.now());
+        if(left<=0)throw new Error('tool_timed_out');
+        operationSignal=AbortSignal.any([operationSignal,AbortSignal.timeout(left)]);
+      }
+      operationSignal.throwIfAborted();
       let result;
+      if(interactive)executing++;
       try{
         result={status:'success',value:await handler(event.arguments,operationSignal,event)};
       }catch{
         operationSignal.throwIfAborted();
         result={status:'failure',code:'tool_failed'};
-      }
+      }finally{if(interactive)executing--;}
       operationSignal.throwIfAborted();
       if(performance.now()>=localDeadline)throw new Error('tool_timed_out');
-      const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
-      await bridgePost('/results',{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result},operationSignal);
+      try{
+        await bridgePost('/results',{...stamp,result},operationSignal);
+      }catch(error){
+        // A lost HTTP acknowledgement can race a successful SSE continuation.
+        // The server settles missing receipts at the original deadline.
+        const uncertain=error.message==='model_connection_failed'||[408,502,503,504,524].includes(error.status)||
+          (operationSignal.aborted&&!error.status);
+        if(linked.aborted||!uncertain)throw error;
+      }
     };
     window.addEventListener('pagehide',stop);
     window.addEventListener('offline',stop);
     document.addEventListener('visibilitychange',visibility);
-    document.addEventListener('freeze',stop);
+    document.addEventListener('freeze',freeze);
+    document.addEventListener('resume',resume);
     try{
       visibility();
+      while(hidden())await waitUntilReady(linked,hidden);
       connection=await (await bridgePost('/connections',reference,linked)).json();
       return await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
         if(event==='tool_request')void receive(value).catch(error=>{failure=error;stop();});
@@ -158,7 +220,8 @@
       window.removeEventListener('pagehide',stop);
       window.removeEventListener('offline',stop);
       document.removeEventListener('visibilitychange',visibility);
-      document.removeEventListener('freeze',stop);
+      document.removeEventListener('freeze',freeze);
+      document.removeEventListener('resume',resume);
       if(connection)void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
     }
   }

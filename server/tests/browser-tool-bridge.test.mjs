@@ -1565,6 +1565,20 @@ test('late time context keeps priority over optional music in the actual outboun
   assert.doesNotMatch(JSON.stringify(outbound[0]),/musicComments/);
   assert.equal(done.musicJudgmentCalls,undefined);
   assert.equal(done.reply.musicShare,undefined);
+
+  // A long history alone must not suppress either time or music.
+  const renewed=await json(bridge+'/connections',grant.reference);
+  const history=Array.from({length:52},(_,i)=>({role:'user',text:'previous-'+i+'x'.repeat(600)}));
+  const full=await request('/private-chat',{...body,turnId:randomUUID(),attemptId:randomUUID(),
+    toolConnectionId:renewed.connectionId,input:{current:{text:'Next'},history,app:{musicComments}},context:{time,history:52}});
+  const more=[];
+  for await(const event of events(full))more.push(event);
+  const final=more.find(item=>item.event==='done').data;
+  assert.equal(final.selection.includedTurns,52);
+  assert.equal(final.musicJudgmentCalls,1);
+  assert.equal(outbound.length,2);
+  assert.match(JSON.stringify(outbound[1]),/Local time context|Time context|Current local time|capturedAt/);
+  assert.match(JSON.stringify(outbound[1]),/musicComments/);
 });
 
 for(const mode of ['switch','revoke','cancel','failure','wrong-id','denied','cut','invalid','plain','rollback']){
@@ -5243,4 +5257,78 @@ test('private model disconnect aborts the upstream before headers and never repl
   controller.abort();
   await Promise.all([chatClosed,ended.promise]);
   assert.equal(outbound.length,1);
+});
+
+test('foreground recovery checks only the still-authorized in-flight operation without replay',async t=>{
+  const {request,body,outbound,reference}=await fixture(t,'openai-compatible',{timeout:5000});
+  const flow=events(await request('/private-chat',body));
+  await flow.next();
+  const first=receipt((await flow.next()).value),second=receipt((await flow.next()).value);
+  const identity=({...item})=>{delete item.result;return item;};
+  const op=identity(first);
+  const status=await request(bridge+'/check',op);
+  assert.equal(status.status,200);
+  const checked=await status.json();
+  assert.deepEqual(Object.keys(checked),['remainingMs']);
+  assert.ok(checked.remainingMs>0&&checked.remainingMs<=5000);
+  for(const credentials of [{'x-snow-csrf':'wrong'},{origin:'https://wrong.example'},{cookie:''}]){
+    assert.ok([401,403].includes((await request(bridge+'/check',op,'POST',credentials)).status));
+  }
+  for(const field of ['attemptId','turnId','operationId','connectionId','toolCallId','permissionRevision']){
+    assert.ok([409,410].includes((await request(bridge+'/check',{...op,[field]:field==='permissionRevision'?999:randomUUID()})).status));
+  }
+  assert.equal((await request(bridge+'/results',first)).status,200);
+  assert.equal((await request(bridge+'/check',op)).status,409);
+  await request('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+  assert.ok([403,409,410].includes((await request(bridge+'/check',identity(second))).status));
+  assert.equal((await flow.next()).value.event,'error');
+  await flow.return();
+  assert.equal(outbound.length,1);
+});
+
+test('real tool stream resumes from a hidden tab and saves a single continuation without replay', {timeout:15000},async t=>{
+  const gates=[Promise.withResolvers(),Promise.withResolvers()];
+  const arrived=[Promise.withResolvers(),Promise.withResolvers()];
+  let round=0;
+  const {address,outbound}=await fixture(t,'openai-compatible',{defaultTiming:true,timeout:8000,async respond(){
+    const n=round++;
+    arrived[n].resolve();
+    await gates[n].promise;
+    return responses('openai-compatible',n);
+  }});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route(address+'/bridge-fixture',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Bridge fixture</title>'}));
+  await page.goto(address+'/bridge-fixture');
+  await page.addScriptTag({url:address+'/ai/core-client.js'});
+  await page.evaluate(async bootstrap=>{
+    const client=globalThis.SnowPhoneModelClient;
+    await client.connectCore(bootstrap);
+    const post=(path,body,method='POST')=>client.modelSettings('/app-tools'+path,{method,body});
+    await post('/enabled',{enabled:true},'PUT');
+    const binding=await post('/bindings',{clientInstanceId:crypto.randomUUID(),roleRef:'fixture'});
+    const {challengeId}=await post('/permissions/challenges',{reference:binding,permission:'calendar.read'});
+    const {reference}=await post('/permissions',{challengeId},'PUT');
+    globalThis.toggle=hidden=>{
+      Object.defineProperties(globalThis.document,{hidden:{configurable:true,value:hidden},visibilityState:{configurable:true,value:hidden?'hidden':'visible'}});
+      globalThis.document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const seen=globalThis.seen=[];
+    const handler=args=>{seen.push([globalThis.document.hidden,args.text]);return args;};
+    globalThis.job=client.privateChatWithTools({turnId:crypto.randomUUID(),attemptId:crypto.randomUUID(),
+      input:{current:{text:'Synthetic'},history:[]},context:{}},reference,new AbortController().signal,
+      new Map([['test_echo',handler],['test_delay',handler]])).catch(e=>({error:e.message}));
+  },bootstrap);
+  await arrived[0].promise;
+  await page.evaluate(()=>globalThis.toggle(true));
+  gates[0].resolve();
+  await page.evaluate(()=>globalThis.toggle(false));
+  await Promise.race([arrived[1].promise,page.evaluate(()=>globalThis.job).then(e=>assert.fail(JSON.stringify(e)))]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.seen),[[false,'0'],[false,'1']]);
+  await page.evaluate(()=>globalThis.toggle(true));
+  gates[1].resolve();
+  const result=await page.evaluate(()=>globalThis.job);
+  assert.deepEqual(result.reply?.bubbles,['完成']);
+  assert.equal(outbound.length,2);
 });

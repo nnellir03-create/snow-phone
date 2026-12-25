@@ -80,6 +80,28 @@
   color:var(--accent-contrast,#fff);
   box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 24%,transparent);
 }
+.chat-screen [data-chat-typing]{
+  position:relative;justify-self:start;display:flex;align-items:center;gap:4px;
+  padding:13px 15px;border-radius:20px;margin:0 0 4px 3px;
+  background:color-mix(in srgb,rgb(var(--chat-neutral)) 91%,var(--chat-text));color:var(--chat-text);
+  box-shadow:0 2px 12px rgba(15,23,42,.06);pointer-events:none;
+}
+[data-chat-typing]::before,[data-chat-typing]::after{
+  content:"";position:absolute;border-radius:50%;background:inherit;
+}
+[data-chat-typing]::before{width:10px;height:10px;left:1px;bottom:-2px}
+[data-chat-typing]::after{width:5px;height:5px;left:-4px;bottom:-6px}
+[data-chat-typing] i{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.46}
+[data-chat-progress]{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+@media (prefers-reduced-motion:no-preference){
+  [data-snow-phone-motion="on"] [data-chat-typing] i{animation:chat-typing 1.18s ease-in-out infinite}
+  [data-snow-phone-motion="on"] [data-chat-typing] i:nth-child(2){animation-delay:.14s}
+  [data-snow-phone-motion="on"] [data-chat-typing] i:nth-child(3){animation-delay:.28s}
+}
+@keyframes chat-typing{
+  0%,52%,100%{opacity:.28;transform:translateY(0)}
+  26%{opacity:.72;transform:translateY(-2px)}
+}
 .chat-screen .composer,.book-chat .book-chat-form{
   border-radius:28px;
   padding:8px 8px 8px 10px;

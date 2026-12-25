@@ -31,7 +31,29 @@ async function harness(t, transport, timeouts, configure, protocol='openai-compa
     headers:{...headers,...override},payload});
 }
 
-test('active model window controls private history and reserves the configured output',async t=>{
+test('private history follows turns beyond 8000 tokens, including with a retired window',async t=>{
+  for(const contextWindow of [undefined,null,4096]){
+    const request=input('Next');
+    request.context.history=52;
+    request.input.history=Array.from({length:53},(_,i)=>({role:'user',text:'Q'+i+' '+ '雪'.repeat(300)}));
+    let sent;
+    const invoke=await harness(t,async(_,req)=>{
+      sent=JSON.parse(req.body);
+      return json('{"reply":["ok"]}');
+    },undefined,undefined,undefined,undefined,{contextWindow,tokens:1024});
+    const result=(await invoke(request)).json();
+    assert.equal(result.selection.includedTurns,52);
+    assert.equal(result.selection.historyReason,'turn_limit');
+    assert.ok(result.estimatedInput.history>24000);
+    assert.deepEqual(sent.messages.filter(m=>m.content.startsWith('Q')).map(m=>m.content),request.input.history.slice(1).map(m=>m.text));
+    assert.equal(sent.max_tokens,1024);
+    assert.equal(sent.contextWindow,undefined);
+    assert.equal(result.selection.inputBudgetTokens,null);
+    assert.equal(result.selection.inputBudgetBytes,null);
+  }
+});
+
+test('private chat ignores retired windows, preserves output settings and still supports bounded assembly',async t=>{
   const request=input('Next');
   request.context.history=50;
   request.input.history=Array.from({length:50},(_,i)=>[
@@ -45,13 +67,21 @@ test('active model window controls private history and reserves the configured o
     },undefined,undefined,undefined,undefined,{contextWindow,tokens});
     const result=(await invoke(request)).json();
     const n=sent.messages.filter(m=>m.role==='assistant').length;
-    assert.equal(n===50,contextWindow===20000);
+    assert.equal(n,50);
+    const bounded=new ContextBuilder().build('private-chat',new LanguageScenes().get('private-chat','text'),
+      request.input,{input:limit,settings:request.context});
+    const kept=bounded.messages.filter(m=>m.role==='assistant').length;
+    assert.equal(kept===50,contextWindow===20000);
+    assert.ok(kept>0);
+    assert.equal(bounded.selection.includedTurns,kept);
+    assert.equal(bounded.selection.historyReason,kept===50?'none':'budget');
+    assert.ok(Object.values(bounded.tokens).reduce((a,b)=>a+b,4)<=limit);
     assert.ok(n>0);
     assert.equal(result.selection.requestedTurns,50);
     assert.equal(result.selection.includedTurns,n);
     assert.equal(result.selection.historyReason,n===50?'none':'budget');
-    assert.equal(result.selection.inputBudgetBytes,limit);
-    assert.ok(Object.values(result.estimatedInput).reduce((a,b)=>a+b,4)<=limit);
+    assert.equal(result.selection.inputBudgetBytes,null);
+    assert.ok(result.estimatedInput.history>32500);
     assert.equal(sent.max_tokens,tokens);
     assert.equal(sent.contextWindow,undefined);
   }
@@ -60,7 +90,7 @@ test('a small model window cannot silently overrun the output reservation',async
   let calls=0;
   const invoke=await harness(t,async()=>{calls++;return json('{"reply":["ok"]}')},
     undefined,undefined,undefined,undefined,{contextWindow:4096,tokens:4096});
-  assert.equal((await invoke(input('hello'))).json().error,'context_budget_exceeded');
+  assert.equal((await invoke(input('hello'),'moment-reply')).json().error,'context_budget_exceeded');
   assert.equal(calls,0);
 });
 
@@ -76,10 +106,15 @@ test('private chat sends fitting lore and the latest bubbles, with content-free 
   body.input.worldbookLayout=[[title.length,a.length,b.length]];
   body.input.history=['previous','first bubble','last bubble'].map((text,i)=>({role:i?'assistant':'user',text}));
   const result=(await invoke(body)).json();
-  assert.equal(result.selection.worldbook,'partial');
+  const bounded=new ContextBuilder().build('private-chat',new LanguageScenes().get('private-chat','text'),
+    body.input,{input:24000,settings:body.context});
+  assert.equal(bounded.selection.worldbook,'partial');
+  assert.ok(bounded.messages.some(m=>m.content==='Worldbook entries\n'+title+a));
+  assert.deepEqual(bounded.messages.slice(-4).map(m=>m.content),['previous','first bubble','last bubble','next']);
+  assert.equal(result.selection.worldbook,'included');
   assert.equal(result.selection.history,'included');
   assert.equal(result.estimatedTokens.worldbook,Math.ceil(result.estimatedInput.worldbook/3));
-  assert.ok(sent.some(m=>m.content==='Worldbook entries\n'+title+a));
+  assert.ok(sent.some(m=>m.content==='Worldbook entries\n'+title+a+b));
   assert.deepEqual(sent.slice(-4).map(m=>m.content),['previous','first bubble','last bubble','next']);
   assert.doesNotMatch(JSON.stringify(result),/Secret marker|last bubble/);
 });
@@ -133,7 +168,11 @@ test('private chat preserves long persona fields that fit and skips whole oversi
   const response=await invoke(request);
   assert.equal(response.statusCode,200,response.body);
   const persona=outbound[0].messages.find(row=>row.content.startsWith('Persona\n'));
-  assert.deepEqual(JSON.parse(persona.content.slice(8)),{name:'合成角色',prompt:long});
+  assert.deepEqual(JSON.parse(persona.content.slice(8)),request.input.persona);
+  const bounded=new ContextBuilder().build('private-chat',new LanguageScenes().get('private-chat','text'),
+    request.input,{input:24000,settings:request.context});
+  const fitted=bounded.messages.find(row=>row.content.startsWith('Persona\n'));
+  assert.deepEqual(JSON.parse(fitted.content.slice(8)),{name:'合成角色',prompt:long});
 });
 
 test('private chat validates activity limits and omits only the activity when app budget is tight',()=>{
@@ -329,7 +368,7 @@ test('core gates model transport, keeps history and budgets, and reports redacte
   assert.equal((await invoke(body,'private-chat',{'x-snow-csrf':'invalid'})).statusCode,403);
   assert.equal((await invoke(body,'private-chat',{origin:'https://untrusted.invalid'})).statusCode,403);
   assert.equal((await invoke({...body,profile:'fixture'})).statusCode,400);
-  assert.equal((await invoke(input('雪'.repeat(10000)))).json().error,'context_budget_exceeded');
+  assert.equal((await invoke(input('雪'.repeat(10000)),'moment-reply')).json().error,'context_budget_exceeded');
   assert.equal(calls.length,0);
   const result=(await invoke(body)).json();
   assert.deepEqual(result.reply.bubbles,['合成甲']);

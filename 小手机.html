@@ -4656,9 +4656,14 @@ function textResponseLanguage(){
 function textRequestFailure(error){
   const upstream=error.upstream;
   const help={
+    provider_stream_incomplete:['没有收到完整回复。','The reply stream ended early.'],
+    tool_cancelled:['工具操作已中止，请先核对操作结果。','The tool stopped. Check the outcome before trying again.'],
+    tool_timed_out:['工具等待超时，请先核对操作结果。','The tool timed out. Check the outcome before trying again.'],
+    tool_result_invalid:['工具回执已失效，请先核对操作结果。','The tool receipt is no longer valid. Check the outcome before trying again.'],
+    tool_connection_expired:['工具连接已过期。','The tool connection expired.'],
     memory_forbidden:['角色记忆授权已失效或不可用，请重新进入对话并核对角色权限。','Memory access is unavailable. Reopen the chat and check character permissions.'],
     chat_source_unavailable:['暂时无法核实本轮消息和引用，已保留消息，请稍后重试。','Unable to verify this message and its quotes. Your message is saved. Please retry later.'],
-    context_budget_exceeded:['当前输入超出可用空间，请检查上下文窗口和最大输出 Token。','The input does not fit. Check the context window and maximum output tokens.'],
+    context_budget_exceeded:['当前输入超出可用空间，请缩短输入或减少引用。','Shorten the input or include fewer quotes.'],
     chat_quotes_over_budget:['引用内容超出本轮容量，请减少引用后重新发送。','The quotes exceed the available context. Send a new message with fewer quotes.'],
     invalid_provider_stream:['模型回复传输中断或格式异常。请先查看操作结果，再决定是否重试。','The reply stream failed. Check saved actions before retrying.'],
     upstream_connection_failed:['暂时无法连接模型服务，请稍后重试。','Could not connect to the model service. Try again later.'],
@@ -4720,20 +4725,6 @@ function textRequestFailure(error){
     upstream?.errorType,upstream?.cfRay&&'CF-Ray '+upstream.cfRay,error.requestId].filter(Boolean).join(' · ');
 }
 const chatReplyLanguages=new Map([['简体中文','zh-Hans'],['繁體中文','zh-Hant'],['English','en'],['日本語','ja'],['한국어','ko']]);
-function chatStreamPreview(raw){
-  const reply=/"reply"\s*:\s*(\[\s*)?/.exec(raw);
-  if(!reply)return '';
-  let rest=raw.slice(reply.index+reply[0].length);
-  const bubbles=[];
-  while(rest.startsWith('"')){
-    const complete=/^"(?:[^"\\]|\\.)*"/s.exec(rest);
-    if(!complete)break;
-    try{bubbles.push(JSON.parse(complete[0]));}catch{break;}
-    if(!reply[1])break;
-    rest=rest.slice(complete[0].length).replace(/^\s*,\s*/,'');
-  }
-  return bubbles.join('\n');
-}
 const appChangeHistory=new WeakMap();
 async function changedChatApps(reference,handlers,readingPosition,signal){
   const values=new Map(),prior=appChangeHistory.get(reference);
@@ -5263,8 +5254,14 @@ function retryChat(id){
 }
 function chatJobStatus(id){
   const job=chatJobs.get(id), result=chatResult(id);
+  const waiting=job&&!job.delivered;
+  if(waiting||chatPlayback?.id===id&&chatPlayback.replies.some(r=>chatPresentation.get(r)===null)){
+    const label=voiceAddressText('正在输入…','Typing…');
+    return '<div role="status" data-chat-typing'+(waiting?' data-chat-pending':'')+' aria-label="'+esc(label)+'">'+
+      '<i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>'+
+      '<span data-chat-progress aria-live="off"></span></div>';
+  }
   if(job?.media)return '<small role="status">'+(job.media==='voice'?'正在生成语音…':'正在生成配图…')+'</small>';
-  if(job)return '<small role="status" data-chat-pending>正在回复…</small><div data-chat-preview style="white-space:pre-wrap"></div>';
   if(!result)return '';
   const receipt=result.notice?'<small role="status" data-keep-language>'+esc(result.notice)+'</small> ':'';
   if(result.detail?.blockedTool==='with_text'&&!result.error)return receipt+'<small role="status">'+voiceAddressText('已保留文字回复，未执行工具操作。','Text reply kept. No tool action was performed.')+'</small>';
@@ -5330,20 +5327,54 @@ async function replyAtBar(card){
 // Pending text is visible only in the active chat. The committed message is
 // already a withdrawal notice, so a reload cannot bring the text back.
 const chatPresentation=new WeakMap();
+let chatPlayback;
 function displayChatMessage(m){
   return chatPresentation.has(m)?chatPresentation.get(m):m;
 }
 function withdrawalNotice({id,role,author,turnId,attemptId,createdAt}){
   return {id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
 }
-async function showChatSequence(replies,temporary,active,signal){
-  if((!temporary.size&&replies.length<2)||!active())return;
+function animateChatArrival(reply){
+  if(state.settings.interfaceMotion===false||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  // The terminal job replaces the composer and thread in the same tick.
+  requestAnimationFrame(()=>{
+    if(document.hidden||page!=='chat'||roleId!==reply.role)return;
+    const index=state.messages.indexOf(reply);
+    if(index<0)return;
+    const bubble=view.querySelector('#thread [data-bubble="'+index+'"].char-bubble');
+    bubble?.animate?.([
+      {opacity:.15,transform:'translateY(7px) scale(.965)',transformOrigin:'bottom left'},
+      {opacity:1,transform:'translateY(0) scale(1)',transformOrigin:'bottom left'}
+    ],{duration:230,easing:'cubic-bezier(.18,.78,.22,1)'});
+  });
+}
+function presentChatReplies(job,replies,temporary){
+  job.delivered=true;
+  const id=job.message.role;
+  if(!replies.length||page!=='chat'||roleId!==id||document.hidden||job.controller.signal.aborted)return;
+  if(replies.length===1&&!temporary.size)return animateChatArrival(replies[0]);
+  // Only presentation waits. The saved turn is available to the next request immediately.
+  const controller=new AbortController(),{signal}=controller;
+  const playback=chatPlayback={controller,id,job,replies};
+  const active=()=>chatPlayback===playback&&page==='chat'&&roleId===id;
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)controller.abort();},{signal});
+  job.controller.signal.addEventListener('abort',()=>controller.abort(),{signal});
+  void showChatSequence(replies,temporary,active,signal,animateChatArrival).finally(()=>{
+    const play=active()&&!signal.aborted&&playback.autoplay;
+    controller.abort();
+    if(chatPlayback===playback)chatPlayback=undefined;
+    if(play)playCompletedVoice(id,play);
+  });
+}
+async function showChatSequence(replies,temporary,active,signal,arrive){
+  if(!active())return;
   const refresh=()=>{
     if(!active())return;
     const thread=view.querySelector('#thread');
     if(!thread)return;
+    const top=thread.scrollTop,follow=thread.scrollHeight-thread.clientHeight-top<64;
     thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
-    thread.scrollTop=thread.scrollHeight;
+    thread.scrollTop=follow?thread.scrollHeight:top;
   };
   try{
     for(const reply of replies)chatPresentation.set(reply,null);
@@ -5352,12 +5383,13 @@ async function showChatSequence(replies,temporary,active,signal){
       const visible=temporary.get(reply);
       if(visible)chatPresentation.set(reply,visible);
       else chatPresentation.delete(reply);
+      arrive?.(reply);
       if(!visible&&reply===replies.at(-1))break;
       refresh();
       await new Promise(resolve=>{
         const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
         const delay=visible?Math.min(4000,1500+Array.from(visible.text).length*65):
-          Math.min(1000,160+Array.from(reply.text).length*12);
+          Math.min(2600,1050+Array.from(reply.text).length*14);
         const timer=setTimeout(done,delay);
         signal.addEventListener('abort',done,{once:true});
       });
@@ -5443,11 +5475,10 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
         if(event==='delta'&&foreground()){
-          const status=view.querySelector('[data-chat-pending]');
+          const status=view.querySelector('[data-chat-pending] [data-chat-progress]');
           if(status){
-            job.partial=(job.partial||'')+value.text;
-            status.textContent='正在接收回复 · '+job.partial.length;
-            view.querySelector('[data-chat-preview]').textContent=chatStreamPreview(job.partial);
+            job.receivedChars=(job.receivedChars||0)+value.text.length;
+            status.textContent='正在接收回复 · '+job.receivedChars;
           }
         }
     };
@@ -5708,7 +5739,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(!targets.length&&!controller.signal.aborted&&!result.reply.voiceCall)showIncomingMessage(replies.findLast(r=>!r.revoked));
     for(const target of targets)clearMessageAudio(target);
     for(const target of withdrawing)clearWithdrawnMedia(target);
-    await showChatSequence(replies,temporary,()=>page==='chat'&&roleId===id&&chatJobs.get(id)===job,controller.signal);
+    presentChatReplies(job,replies,temporary);
     if(body.personal?.voiceCall&&result.reply.voiceCall===true&&mayOfferAgentCall(id)&&page==='chat'&&roleId===id&&!controller.signal.aborted)
       showAgentVoiceCall(id,attemptId);
     const {reply:completedReply,avatarSession,...detail}=result;
@@ -5733,13 +5764,23 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     chatResults.set(id,{notice:turnStatus(job),requestId:result.requestId,message,replaced,detail:completedReply?{...detail,...(music&&{musicShareSaved:Number(musicSaved)})}:undefined,mediaError});
   }catch(error){
     if(job.pendingBill)void globalThis.SnowPhoneModelClient?.billResult?.(job.pendingBill,'discarded');
+    if(job.delivered){
+      chatResults.set(id,{message,requestId:job.requestId,notice:voiceAddressText(
+        '回复已保存，部分附加操作未完成。','Reply saved. Some additional actions did not finish.')});
+      return;
+    }
     const unsavedActivity=job.track&&job.actions?.length?activityReceipt(job,error.detail):undefined;
     const handled=error?.message==='tool_failed'&&!controller.signal.aborted&&(job.declinedAction||job.unconfirmedTheme);
     if(handled)job.notices.push(job.unconfirmedTheme?
       voiceAddressText('背景保存未确认，请刷新后核对。','Background not confirmed. Reload to check.') :
       declinedToolNotice(job.declinedAction));
+    const interrupted=error.billing==='unknown'||['provider_stream_incomplete','model_connection_failed','tool_timed_out',
+      'tool_result_invalid','tool_cancelled','tool_connection_expired'].includes(error.message)||
+      job.requestId&&['AbortError','TimeoutError','TypeError'].includes(error.name);
+    const warning=interrupted?voiceAddressText(' 未自动重发，重试可能再次计费。',' No automatic retry. You may be charged again if you retry.'):'';
     chatResults.set(id,{notice:turnStatus(job),requestId:job.requestId||error.requestId,message,replaced,detail:error.detail,unsavedActivity,
-      error:handled?'':controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':'回复失败 · '+textRequestFailure(error)});
+      error:handled?'':controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':
+        voiceAddressText('回复失败 · ','Reply failed · ')+textRequestFailure(error)+warning});
     rememberChatFailure(id,chatResults.get(id));
   }finally{
     chatJobs.delete(id);pending.delete(id);
@@ -5750,6 +5791,10 @@ async function replyToPrivateMessage(message, replaced, retry=false){
 }
 function playCompletedVoice(id,message){
   if(state.settings.toggle1!==true||!message?.generatedVoice||currentSpeech||page!=='chat'||roleId!==id||document.visibilityState!=='visible')return;
+  if(chatPlayback?.id===id&&chatPresentation.get(message)===null){
+    chatPlayback.autoplay=message;
+    return;
+  }
   const index=state.messages.indexOf(message);
   const button=index>=0&&view.querySelector('[data-play-voice="'+index+'"]');
   if(button)void playMessageVoice(button,message,true);
@@ -8009,8 +8054,6 @@ function general(){
     ['反查手机',reversePeekSettings()],
     ['界面动画','<label class="check"><input type="checkbox" data-setting="interfaceMotion" '+(state.settings.interfaceMotion!==false?'checked':'')+'>开启页面与选项动画</label>'],
     ['文字模型参数','<form id="coreGeneralParameters">'+parameters.filter(([,key])=>coreGenerationKeys.includes(key)).filter(([,key])=>!active||active.protocol==='openai-compatible'||!['frequency','presence'].includes(key)).map(parameterField).join('')+
-      '<label class="line">上下文窗口（Token，可选）<input type="number" min="1024" max="100000000" step="1" data-core-window placeholder="未知时留空" value="'+
-      (active?.parameters.contextWindow??'')+'" '+(!active?'disabled':'')+'></label>'+
       '<button type="submit" class="soft" '+(!active?'disabled':'')+'>保存生成参数</button><p role="status">'+
       esc(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):coreModelError||'请先激活文字模型。')+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
     ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
@@ -8716,16 +8759,13 @@ async function saveCoreGeneralParameters(form){
   const submit=form.querySelector('button');
   if(submit.disabled)return;
   const fields=[...form.querySelectorAll('[data-core-parameter]')].filter(input=>input.valueAsNumber!==Number(input.defaultValue));
-  const context=form.querySelector('[data-core-window]');
-  if(!fields.length&&context.value===context.defaultValue)return;
+  if(!fields.length)return;
   const parameters=Object.fromEntries(fields.map(input=>[input.dataset.coreParameter,input.valueAsNumber]));
-  if(context.value!==context.defaultValue)parameters.contextWindow=context.value?context.valueAsNumber:null;
   submit.disabled=true;
   const status=form.querySelector('[role=status]');
   try{
     coreModelState=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision:coreModelState.revision,parameters}});
     for(const input of fields)input.defaultValue=String(parameters[input.dataset.coreParameter]);
-    context.defaultValue=context.value;
     status.textContent='生成参数已保存。';
   }catch(error){status.textContent=textRequestFailure(error);}
   finally{submit.disabled=false;}
@@ -15713,6 +15753,8 @@ function fitChatViewport(){
 }
 window.visualViewport?.addEventListener('resize',fitChatViewport);
 function render(){
+  if(chatPlayback&&(page!=='chat'||roleId!==chatPlayback.id||chatJobs.has(roleId)&&chatJobs.get(roleId)!==chatPlayback.job))
+    chatPlayback.controller.abort();
   if(archivedChat&&!archivedChat.current())archivedChat.close();
   if(page!=='chat'||liveChatWindow?.id!==roleId)liveChatWindow=undefined;
   if(view.querySelector('.snow-music'))musicApp.beforeRender();

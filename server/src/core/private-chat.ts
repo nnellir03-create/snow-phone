@@ -323,12 +323,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const snapshot=repository.snapshot();
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
-    // Keep one model snapshot for the history scan, prompt and recall. An
-    // unknown window retains the existing text allowance, not an output cap.
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
     const gardenNote=name==='garden-note';
     const contextWindow=name==='private-chat'||moments||gardenNote?snapshot.parameters.contextWindow:null;
-    const inputLimit=contextWindow==null?24000:(contextWindow-outputBudget)*3;
+    // Private chat uses the requested turn count. Bar events share this route
+    // but retain their own bounded scene context.
+    const byTurns=name==='private-chat'&&!body.personal?.amber?.eventId;
+    const inputLimit=byTurns?Infinity:contextWindow==null?24000:(contextWindow-outputBudget)*3;
     if(inputLimit<=0)return fail(422,'context_budget_exceeded');
     const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
     const pilotTask=body.toolConnectionId?taskPilot:undefined;
@@ -699,8 +700,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=name==='private-chat'?new ModelTrace():undefined;
     const diagnostics=()=>({...detail,estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
-        contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
-        inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
+        contextWindow:byTurns?null:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:byTurns?null:inputLimit,
+        inputBudgetTokens:byTurns?null:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(built.tokens).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
       blockedTool,noteTool,...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls});
@@ -789,7 +790,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           const tokens=estimateText(content);
           if(added+tokens<=availableRoom(baseline)){selected.push(content);added+=tokens;}
         }
-        if(added>availableRoom(built)){built=baseline;detail.estimatedInput=built.tokens;}
+        // Keep optional song comments subordinate to the current turn and live
+        // app context. This threshold never trims history, persona, lore or recall.
+        const musicCrowdsContext=byTurns&&built.musicIncluded&&added>0&&
+          built.tokens.system+built.tokens.current+built.tokens.app+built.framingEstimate+added>24000;
+        if(musicCrowdsContext||added>availableRoom(built)){built=baseline;detail.estimatedInput=built.tokens;}
         built.messages.splice(built.messages.length-1,0,...selected.map(content=>({role:'user' as const,content})));
         built.tokens.app+=added;
       }
