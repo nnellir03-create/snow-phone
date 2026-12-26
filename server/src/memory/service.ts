@@ -41,7 +41,8 @@ const operation=z.discriminatedUnion('action',[
   ...transferActions,
   z.strictObject({action:z.literal('summarize')}),
   z.strictObject({action:z.literal('stageReview'),stage:z.uuid(),approve:z.boolean()}),
-  z.strictObject({action:z.enum(['view','run','backup','archiveRole'])}),
+  z.strictObject({action:z.literal('view'),summary:z.literal(true).optional()}),
+  z.strictObject({action:z.enum(['run','backup','archiveRole'])}),
   z.strictObject({action:z.enum(['approve','retry','reject']),job:z.uuid()}),
   z.strictObject({action:z.literal('settings'),value:settings}),
   z.strictObject({action:z.literal('turn'),message:key}),
@@ -567,7 +568,7 @@ export class MemoryService{
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
   }
-  private snapshot(role:string,rows:Bucket[]){
+  private snapshot(role:string,rows:Bucket[],summary=false){
     const w=this.writer;
     w.pruneSense();
     if(w.permissions(role).read&&w.permissions(role).value.retrieve){
@@ -575,6 +576,20 @@ export class MemoryService{
       const missing=rows.filter(r=>!r.hidden&&!r.archived&&!witnessed.has(r.id)&&w.clearance(role,r)==='native'&&
         !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
+    }
+    if(summary){
+      w.stages.view(role,'validate');
+      // Home counts the owner's hidden items too. Only OB records can be anchors.
+      const notes=w.db.prepare(`SELECT count(*) AS n FROM memory_materials
+        WHERE role_id=? AND kind!='document' AND NOT COALESCE(json_extract(value,'$.archived'),0)
+          AND (kind!='imported' OR json_extract(value,'$.authorized')=1)`).get(role);
+      let count=Number(notes!.n),anchors=0;
+      for(const row of rows){
+        if(row.archived)continue;
+        count++;
+        if(row.anchor)anchors++;
+      }
+      return {online:true,summary:{count,anchors}};
     }
     const approval=w.importApproval(role);
     const all=materials(w,role),meta=catalog(w,role);
@@ -868,6 +883,8 @@ export class MemoryService{
         return {};
       }
       const rows=await ob.list();
+      const summary=op.action==='view'&&op.summary;
+      if(summary)check();
       if(op.action==='edit'&&edited){
         const original=edited;
         const updated=rows.find(row=>row.id===original.id);
@@ -884,7 +901,7 @@ export class MemoryService{
         if(!row||(op.action==='archive'?row.archived:op.action==='pin'?row.pinned:op.action==='forget'?row.hidden:row.anchor)!==op.value)
           return fail(409,'memory_change_unconfirmed');
       }
-      return this.snapshot(role,this.confirmed(role,rows));
+      return this.snapshot(role,this.confirmed(role,rows),summary);
     });
     if(op.action!=='archiveRole')check();
     return response;

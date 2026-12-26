@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {OBAdapter} from '../dist/memory/ob.js';
+import {saveMaterial} from '../dist/memory/catalog.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 
 // Exercise the real adapter's lookup and result parsing without a vault or subprocess.
@@ -98,4 +99,67 @@ test('Management groups current sources per record without repeating joins for e
   assert.deepEqual(profile[0],{id:'first',locked:false,sources:['a','b','z']});
   assert.equal(profile.length,21);
   assert.ok(joins<=3,`Expected at most one source join per view, facts and profile, got ${joins}`);
+});
+
+const summary={action:'view',summary:true};
+
+test('Home counts match the owner list across permissions, inactive sources and local materials',async t=>{
+  const {writer,remember,action,add,db,configure}=memoryFixture(t);
+  assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
+  const source=add('old text');
+  remember('withdrawn source',{sources:[source]});
+  db.prepare("UPDATE messages SET revision=2 WHERE id=?").run(source);
+  remember('hidden',{hidden:true,anchor:true});
+  remember('archived',{archived:true,anchor:true});
+  remember('another role',{role:'B',anchor:true});
+  const legacy=remember('legacy',{anchor:true});
+  writer.recordDecision('A',legacy,'local');
+  remember('changed',{anchor:true}).content='digest mismatch';
+  remember('no receipt',{id:'orphan',anchor:true});
+  db.exec("DELETE FROM memory_write_records WHERE bucket='orphan'");
+  for(const [id,kind,authorized,archived] of [
+    ['note','written',true,false],['retired','written',true,true],['file','document',true,false],
+    ['pending','imported',false,false],['active','imported',true,false]
+  ])saveMaterial(writer,'A',{id:'material-'+id,kind,authorized,archived,title:id,content:id,
+    domain:'fact',created:1,updated:1,version:1,importance:5});
+  for(const flags of [{read:true,retrieve:true},{read:false},{read:true,retrieve:false}]){
+    configure(flags);
+    const active=(await action({action:'view'})).items.filter(i=>!i.archived&&!i.pendingImport);
+    assert.equal(active.length,5);
+    assert.deepEqual((await action(summary)).summary,{count:active.length,anchors:active.filter(i=>i.anchor).length});
+  }
+});
+
+test('Home performs the original evidence maintenance without building management details',async t=>{
+  const {db,remember,action,configure,scans}=management(t);
+  configure({stage:{enabled:true,columns:['Progress'],care:false}});
+  for(let i=0;i<100;i++)remember('record '+i,{id:'r'+i});
+  remember('hidden',{hidden:true});
+  db.exec(`DELETE FROM memory_visible_sources WHERE role_id='A' AND bucket='r0';
+    INSERT INTO memory_jobs(role_id,id,mode,state,created,candidates) VALUES('A','expired','sense','review',1,'[]');
+    INSERT INTO memory_stages VALUES('A','{"active":{"columns":["Old"]},"cursor":{},"failed":1}')`);
+  const queries=t.mock.method(db,'prepare');
+  const result=await action(summary);
+  const sql=queries.mock.calls.map(c=>c.arguments[0]).join('\n');
+  queries.mock.restore();
+  assert.deepEqual(scans,['list']);
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_visible_sources WHERE role_id='A'").get().n,100);
+  assert.equal(db.prepare("SELECT state FROM memory_jobs WHERE id='expired'").get().state,'cancelled');
+  assert.deepEqual(JSON.parse(db.prepare("SELECT value FROM memory_stages WHERE role_id='A'").get().value),{rebuild:true});
+  assert.doesNotMatch(sql,/memory_(?:recall_logs|live_receipts|catalog|facts|versions|rebuilds|transfers)\b/);
+  assert.deepEqual(result,{online:true,summary:{count:101,anchors:0}});
+});
+
+test('A role switch during the home scan rejects the old response before registering sources',async t=>{
+  const {service,ref,ob,remember,db,action}=management(t);
+  remember('one');
+  db.exec("DELETE FROM memory_visible_sources WHERE role_id='A'");
+  const list=ob.list;
+  ob.list=async()=>{
+    const rows=await list();
+    service.bind('owner',ref.channel,'B',Date.now()+60000,2);
+    return rows;
+  };
+  await assert.rejects(action(summary),{code:'memory_forbidden'});
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_visible_sources WHERE role_id='A'").get().n,0);
 });

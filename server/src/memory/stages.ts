@@ -335,9 +335,10 @@ export class Stages{
     return !!state.rebuild||!!state.pressure||users.length>=16||
       !!fresh&&now-stamp(fresh)>=mergeDelay||now-stamp(users[0])>=day;
   }
-  view(role:string){
+  view(role:string,mode:'full'|'validate'='full'){
     const {value,read}=this.w.permissions(role);
     const state=value.stage?.enabled?this.checked(role):{};
+    if(mode==='validate')return;
     const show=(phase:Phase)=>{
       const rows=sourceWindow(this.w,role,{ids:phase.basis.messages.map(m=>m.id)});
       return {id:phase.id,at:phase.at,sections:phase.result.sections,
