@@ -83,18 +83,22 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  const dialogue=context.dialogueStart===undefined?[]:context.messages.slice(context.dialogueStart,-1);
+  const dialogue=context.messages.slice(context.dialogueStart??0,-1);
   const select=(items:Row[],window:Row[])=>{
     let topic:Row[]|undefined;
     const scope=dialogueScope(text,items,Date.now(),input.utcOffsetMinutes,index=>{
       topic=visibleTopic(dialogue,items,window,index);
       return !!topic;
-    });
+    },input.recent);
     if(scope===false)return;
     const pool=scope?scope.allowed.map(i=>items[i]):items;
-    const candidates=scope?scope.sources.map(i=>items[i]):
-      rankMidterm(text,input.recent,pool,now,input.utcOffsetMinutes).map(i=>pool[i]);
-    return {pool,candidates,topic,scoped:!!scope};
+    // A missing predicate can still have a concrete lexical anchor.
+    // Generic question words alone must not identify another event.
+    const candidates=scope?.sources.length?scope.sources.map(i=>items[i]):
+      rankMidterm(text,input.recent,pool,now,input.utcOffsetMinutes).map(i=>pool[i])
+        .filter(row=>!scope||scope.focus.some(word=>row.text.normalize('NFKC').toLowerCase().includes(word)));
+    const timeline=scope?scope.timeline.map(i=>items[i]):items;
+    return {pool,candidates,topic,scoped:!!scope,timeline};
   };
   const initial=select(eligible,rows);
   if(!initial)return;
@@ -116,9 +120,15 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   }
   // Follow updates before context deduplication. A correction already in
   // view must not cause the older original to be selected in its place.
-  const chains=order.map(i=>corrected(eligible,pool[i],text));
-  const ranked=chains.map(chain=>chain.at(-1)!);
-  if(!ranked.length)return;
+  if(!order.length)return;
+  const {timeline}=initial;
+  let selected:ReturnType<typeof corrected<Row>>|undefined;
+  function* ranked(){
+    for(const index of order){
+      selected=corrected(timeline,pool[index],text);
+      yield selected.chain.at(-1)!;
+    }
+  }
   // Price the existing OB order on a scratch context, including correction refs.
   // Protect the prefix ending at the last verbatim hit even across unrelated turns.
   const builder=new ContextBuilder();
@@ -133,11 +143,11 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     slots-=keep;
     available-=builder.addCharacterMemories(preview(),selected,budget,keep,instruction).tokens;
   }
-  const result=builder.addMidterm(context,ranked,hit=>!scoped&&hit.turn?
-    eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined,budget,slots,available);
-  if(!result)return;
+  const result=builder.addMidterm(context,ranked(),hit=>selected?.companion??(!scoped&&hit.turn?
+    eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined),budget,slots,available);
+  if(!result||!selected)return;
   const hit=result.selected[0];
-  const chain=chains[ranked.indexOf(hit)];
+  const {chain}=selected;
   const evidence=rows.filter(row=>row.id===hit.id||hit.turn&&row.turn===hit.turn);
   let checkedMinute=Math.floor(now/60000);
   const verify=()=>{
@@ -158,7 +168,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
       const source=current?.pool.find(row=>row.id===chain[0].id);
       if(!source||!current||!isDeepStrictEqual(current.topic,initial.topic)||
         scoped&&!isDeepStrictEqual(current.candidates,initial.candidates)||
-        !isDeepStrictEqual(corrected(fresh,source,text),chain))
+        !isDeepStrictEqual(corrected(current.timeline,source,text),selected))
         return fail(403,'memory_stale');
     }
     checkedMinute=minute;

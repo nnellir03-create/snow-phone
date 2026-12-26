@@ -94,6 +94,7 @@ test('A long-term semantic paraphrase can match a unique name without an exact p
 
 for(const [query,answer] of [
   ['我喝了什么？','我喝了一杯拿铁。'],
+  ['我今天喝了什么？','我喝了一瓶矿泉水。'],
   ['我今天修理了什么？','我修理了钟。'],
   ['我缝的是什么？','我缝了帽子。']
 ])test('Literal predicates retain short names · '+answer,async t=>{
@@ -139,7 +140,7 @@ test('Editing unrelated dialogue does not invalidate a semantic match',async t=>
   hit.verify();
 });
 
-for(const other of ['同桌喝了红豆汤。','朋友说我喝了红豆汤。','如果我喝了红豆汤就好了。','我想喝红豆汤。','我喝了一瓶矿泉水。'])
+for(const other of ['同桌喝了红豆汤。','朋友说我喝了红豆汤。','如果我喝了红豆汤就好了。','我想喝红豆汤。','我同事喝了一杯可可牛乳。'])
   test('Open question needs attributable evidence · '+other,async t=>{
     const f=setup(t);
     f.add(other,{hours:1});
@@ -166,4 +167,73 @@ for(const [query,old,other] of [
   const result=await f.recall(query);
   assert.ok(result.text.includes(old));
   assert.ok(!result.text.includes(other));
+});
+
+for(const [query,old,update] of [
+  ['我今天读了什么？','我读了《旷野》。','更正，《旷野》是妹妹看的，我看的是《秋水》。'],
+  ['海盐社的面试结果呢？','海盐社的面试我过了。','我说错了，过的是小鹿，我还在等消息。'],
+  ['When is the Aurora meeting?', 'The Aurora meeting is on Tuesday.', 'Actually, it moved to Friday.'],
+  ['我剪了什么？','我剪了窗花。','更正，窗花是邻居剪的，我剪的是喜字。']
+])test('A corrected source must be revalidated without repeating the question · '+query,async t=>{
+  const f=setup(t);
+  f.add(old,{hours:2});
+  const id=f.add('雨过天晴。',{hours:1});
+  const hit=await f.recall(query,{offset:480});
+  assert.ok(hit.text.includes(old));
+  hit.verify();
+  f.db.prepare("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.text',?) WHERE id=?").run(update,id);
+  assert.throws(hit.verify,{code:'memory_stale'});
+  const current=await f.recall(query,{offset:480});
+  assert.ok(current.text.includes(update));
+  current.verify();
+  f.db.prepare('UPDATE messages SET deleted=1,revision=revision+1 WHERE id=?').run(id);
+  assert.throws(current.verify,{code:'memory_stale'});
+});
+
+test('A dated lookup never imports a later day through the correction path',async t=>{
+  const f=setup(t);
+  f.add('我看了《远方》。',{hours:25});
+  const update='更正，《远方》改成《西行》。';
+  f.add(update,{hours:1});
+  const current=await f.recall('我昨天看了什么？',{offset:480});
+  assert.ok(!current.text.includes(update));
+});
+
+for(const verified of [false,true])test('A visible second topic must agree with the authorized timeline · verified='+verified,async t=>{
+  const f=setup(t);
+  const source='我缝了围巾。',later='后来我选了长裙当礼物。';
+  f.add(source,{hours:2});
+  f.add(later,{hours:1,role:verified?'A':'B'});
+  const result=await f.recall('今天聊了挺多，我缝了什么，后来选了什么礼物？',{recent:[later],offset:480});
+  assert.equal(result.text.includes(source),verified);
+  result.verify();
+});
+
+test('A later unrelated conjunction cannot veto a direct answer',async t=>{
+  const f=setup(t);
+  f.add('我读了《晴天》。',{hours:2});
+  f.add('我买了鲜花和水果。',{hours:1});
+  assert.match((await f.recall('我读了什么？')).text,/晴天/);
+});
+
+for(const [query,answer] of [
+  ['我在月桂书店读了什么？','在月桂书店翻完了《风车》。'],
+  ['我在星光剧场看了什么？','星光剧场上演了《飞天》。']
+])test('A shared location can rank a quote with a different predicate · '+query,async t=>{
+  const f=setup(t);
+  f.add(answer,{hours:2});
+  f.add('今天到处都很安静。',{hours:1});
+  const hit=await f.recall(query,{offset:480});
+  assert.ok(hit.text.includes(answer));
+  hit.verify();
+});
+
+test('A different title corrects its own statement, never a neighboring quoted work',async t=>{
+  const f=setup(t);
+  const row='我读了《白鹭》。';
+  f.add(row,{hours:2});
+  f.add('更正，《紫藤》改成《槐树》。',{hours:1});
+  const hit=await f.recall('我读了什么？');
+  assert.ok(hit.text.includes(row));
+  assert.doesNotMatch(hit.text,/紫藤|槐树/);
 });

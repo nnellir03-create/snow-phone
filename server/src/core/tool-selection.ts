@@ -1,4 +1,4 @@
-import {tag} from 'jieba-wasm';
+import {parse} from '../memory/lexicon.ts';
 import {fallbackTopicKeys} from '../memory/midterm-match.ts';
 import {roleEvents,type AppChange} from './agent-runtime.ts';
 
@@ -56,7 +56,7 @@ export type Context={dialogue?:History;current:{text:string};history:History;app
 const wordSegments=new Intl.Segmenter('zh',{granularity:'word'});
 function newObject(text:string){
   if(!/\p{Script=Han}/u.test(text))return false;
-  return tag(text,false).some(t=>t.tag.startsWith('n')||t.tag==='eng'||t.tag==='t');
+  return parse(text).some(t=>t.tag.startsWith('n')||t.tag==='eng'||t.tag==='t');
 }
 function priorUser(input:Context){
   const rows=(input.dialogue??input.history).slice(-4);

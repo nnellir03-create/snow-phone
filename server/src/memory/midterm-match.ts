@@ -1,4 +1,4 @@
-import {cut_all,tag} from 'jieba-wasm';
+import {associations,parse} from './lexicon.ts';
 const words=new Intl.Segmenter('zh',{granularity:'word'});
 const noise=new Set([
   '我 你 他 她 它 的 是 了 啊 吗 呀 吧 呢 和 在 就 也 都 要 去 有 又 还 过 想 很 把 没 不 哦 嗯 嘛',
@@ -101,36 +101,58 @@ export const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|
 // Keep alphanumeric identifiers adjacent to Han text even when they are
 // too short to be useful independent ranking terms.
 const identifiers=(s:string):string[]=>normalize(s).match(/(?<=\p{Script=Han})[a-z\d]+|[a-z\d]+(?=\p{Script=Han})/gu)??[];
-const owner=(s:string)=>s.includes('的')?parse(s.split('的',1)[0]).findLast(t=>t.tag==='nr'||t.tag==='r')?.word:undefined;
+const titles=(s:string)=>Array.from(s.matchAll(/《([^》]+)》/gu),m=>m[1]);
+function owner(text:string){
+  const at=text.indexOf('的');
+  if(at<0)return;
+  const token=parse(text.slice(0,at)).at(-1);
+  if(token?.tag==='nr'||token?.tag==='r')return token.word;
+}
 
-// Follow explicit changes in source order, including an edit whose object
-// names the old value instead of repeating the original predicate.
+// Resolve changes only within the already scoped original messages. A
+// follow-up may depend on the preceding user's words for its subject. Keep
+// both messages in that case instead of treating the edit as a standalone fact.
 export function corrected<T extends Original>(rows:readonly T[],source:T,query:string){
   const chain=[source];
-  if(source.author!=='user')return chain;
+  let companion:T|undefined;
+  if(source.author!=='user')return {chain,companion};
   const keys=topicKeys(query).filter(k=>normalize(source.text).includes(k)&&
     parse(k).some(t=>t.tag.startsWith('n')||t.tag==='eng'));
   const labels=identifiers(source.text);
-  let current=source;
+  const names=titles(source.text);
+  let current=source,adjacent=true;
   for(let i=rows.indexOf(source)-1;i>=0;i--){
     const next=rows[i];
-    if(next.author!=='user'||!decisive(next.text))continue;
+    if(next.author!=='user')continue;
+    const follows=adjacent;
+    adjacent=false;
+    if(!decisive(next.text))continue;
     const value=normalize(next.text);
-    if(!keys.every(k=>value.includes(k))||!labels.every(k=>identifiers(value).includes(k)))continue;
-    if(!topicKeys(current.text).some(key=>!decisive(key)&&value.includes(key)))continue;
     const person=owner(next.text);
     if(person&&person!==(owner(source.text)??'我'))continue;
+    const ids=identifiers(value);
+    if(ids.length&&labels.some(k=>!ids.includes(k)))continue;
+    if(names.length&&titles(value).length&&!names.some(name=>value.includes(name)))continue;
+    const shared=topicKeys(current.text).some(key=>!decisive(key)&&value.includes(key));
+    const anchored=shared&&keys.every(k=>value.includes(k))&&labels.every(k=>ids.includes(k));
+    if(!anchored){
+      // Never link on a shared generic noun if the distinguishing name is
+      // absent. An adjacent edit with an implicit subject needs its context.
+      if(!follows||keys.some(k=>value.includes(k)))continue;
+      if(/[A-Z][a-z]+\s+[a-z]/u.test(next.text.replace(/^[A-Z][a-z]+\b/u,'')))continue;
+      companion=current;
+    }else companion=undefined;
     current=next;
     chain.push(current);
+    adjacent=true;
   }
-  return chain;
+  return {chain,companion};
 }
 
 // Extract open predicates from grammar, keeping the original surface form.
 // The local dictionary runs without HMM inference. It never supplies facts.
 const clauses=/[，。！？,!?；;、\n]/u;
 const interrogative=/什么|啥|哪/u;
-const parse=(text:string)=>tag(text,false).filter(t=>t.word.trim());
 function actionQuestion(query:string){
   if(!interrogative.test(query)||!query.includes('我'))return;
   const parts=query.split(clauses);
@@ -159,12 +181,11 @@ export const hasActionQuestion=(query:string)=>!!actionQuestion(query);
 const tentative=/[没未不猜]|打算|准备|计划|考虑|想要|想买|想选|我要|明天|也许|可能/u;
 const otherDate=/昨天|昨晚|前天|明天|上周|上次|(?:周|星期)[一二三四五六日天]|[零一二三四五六七八九十两\d][年月日号]/u;
 type Original={author:string;text:string;createdAt:number};
-const compound=(verb:string,word:string)=>words.segment(verb+word).containing(0)?.segment===verb+word;
 
-// A different predicate is never a lexical hit by itself. A classifier can
-// connect it to the question only when ICU recognizes the joined word AND
-// the object carries its own description. Keep this as a related quote only.
-function actionMatch(text:string,predicates:Set<string>){
+// Direct quotations need no particular object name, length or measure.
+// A lexical association with another action is weaker and must be grounded
+// by descriptive terms. In either case retain the speaker's complete words.
+function actionMatch(text:string,predicates:Set<string>,related:Set<string>){
   const tokens=parse(text);
   const direct=tokens.findIndex(t=>predicates.has(t.word));
   const aspect=tokens.findIndex(t=>t.tag==='ul'||t.tag==='ug');
@@ -173,6 +194,7 @@ function actionMatch(text:string,predicates:Set<string>){
   const lead=tokens.slice(tokens.slice(0,at).findLastIndex(t=>clauses.test(t.word))+1,at);
   const speaker=lead.findLastIndex(t=>t.tag==='r');
   if(speaker>=0&&lead[speaker].word!=='我'||lead.some(t=>t.tag==='c'))return 'exclude';
+  if(speaker>=0&&lead.slice(speaker+1).some(t=>t.tag.startsWith('n'))&&!lead.some(t=>t.tag==='p'))return 'exclude';
   if(speaker>=0&&lead.slice(0,speaker).some(t=>t.tag==='v'||t.tag==='nr'))return 'exclude';
   if(speaker<0&&lead.some(t=>t.tag==='nr'||t.tag==='a'||direct>=0&&t.tag==='n'))return 'exclude';
   const rest=tokens.slice(at+1);
@@ -187,59 +209,52 @@ function actionMatch(text:string,predicates:Set<string>){
   }
   if(lead.slice(speaker+1).some(t=>t.tag==='v')&&direct>=0)return 'exclude';
   if(!terms.length)return;
+  if(direct<0&&!object.some(t=>related.has(t.word)))return;
   if(rest.some(t=>predicates.has(t.word)||t.tag==='c'))return 'conflict';
-  if(direct<0){
-    const unit=object.find(t=>t.tag==='q');
-    if(!unit||!Array.from(predicates).some(p=>compound(p,unit.word)))return;
-    // An isolated category plus a measure is weak evidence. Look for a
-    // distinct modifier of the noun, never a minimum name length.
-    const phrase=terms.map(t=>t.word).join('');
-    const keys=topicKeys(phrase);
-    return keys.some(k=>keys.some(other=>other!==k&&phrase.indexOf(other)>=phrase.indexOf(k)+k.length))?'related':'exclude';
-  }
-  // A quantified generic activity can be a dictionary verb in its own
-  // right. Require an independent description or name in that case.
-  const verb=tokens[at].word;
-  const routine=(word:string)=>cut_all(word).some(part=>{
-    const [entry]=parse(verb+part);
-    return entry?.word===verb+part&&entry.tag==='v';
-  });
-  if(object.some(t=>t.tag==='m')&&terms.every(t=>t.tag==='n'&&routine(t.word)))return 'exclude';
-  return 'direct';
+  if(direct>=0)return 'direct';
+  const phrase=terms.map(t=>t.word).join('');
+  const keys=topicKeys(phrase);
+  if(keys.some(k=>related.has(k)||keys.some(other=>other!==k&&phrase.indexOf(other)>=phrase.indexOf(k)+k.length)))return 'related';
 }
 
 // Rows are newest first. A veto and an empty lexical ranking are different
 // outcomes. Even a lexical miss can leave eligible originals for local ranking.
 export function dialogueScope(query:string,rows:readonly Original[],now:number,offset:number|undefined,
-  visibleTopic:(index:number)=>boolean){
+  visibleTopic:(index:number)=>boolean,recent:readonly string[]){
   const question=actionQuestion(query);
   if(!question)return question;
   const {predicates,parts,index}=question;
   const hint=dayHint(query);
   if(/(?:周|星期|礼拜)[一二三四五六日天]|\d+[年月日号]/u.test(query)||hint===-1)return false;
+  const date=(at:number)=>Math.floor((at+(offset??0)*60000)/day);
+  const unknownDay=hint!==undefined&&offset===undefined;
+  if(unknownDay&&(hint!==0||!index||dayHint(parts.slice(index).join(' '))!==undefined))return false;
+  const timely=(row:Original)=>unknownDay?now-row.createdAt<day:hint===undefined||date(now)-date(row.createdAt)===hint;
   let anchor:number|undefined;
-  if(hint!==undefined&&offset===undefined){
-    // Only an independent, visible later topic can ground a conversation
-    // recap. It never establishes a calendar date for the earlier event.
-    if(hint!==0||!index||dayHint(parts.slice(index).join(' '))!==undefined)return false;
-    const later=parts.slice(index+1).find(p=>interrogative.test(p));
-    if(!later)return false;
-    const keys=topicKeys(later.split(interrogative).at(-1)!);
-    if(!keys.length)return false;
-    anchor=rows.findIndex((r,i)=>r.author==='user'&&now-r.createdAt<day&&!tentative.test(r.text)&&
-      keys.every(k=>normalize(r.text).includes(k))&&visibleTopic(i));
+  const later=parts.slice(index+1).find(p=>interrogative.test(p));
+  const keys=later?topicKeys(later.split(interrogative).at(-1)!):[];
+  const mentioned=(text:string)=>keys.length>0&&keys.every(k=>normalize(text).includes(k));
+  // A visible second subject establishes sequence only when the saved
+  // user message supports it. Neither client hints nor a character's reply
+  // may resolve competing events or substitute for a calendar date.
+  if(unknownDay||recent.some(mentioned)){
+    if(!later||!keys.length)return false;
+    anchor=rows.findIndex((r,i)=>r.author==='user'&&timely(r)&&!tentative.test(r.text)&&
+      mentioned(r.text)&&visibleTopic(i));
     if(anchor<0)return false;
     // The secondary topic is already in view, not a competing answer.
     for(const verb of predicates)if(later.includes(verb))predicates.delete(verb);
   }
-  const date=(at:number)=>Math.floor((at+(offset??0)*60000)/day);
-  const allowed:number[]=[],sources:number[]=[],denied:string[][]=[];
+  const related=associations(predicates);
+  const focus=parse(parts[index].split(interrogative)[0]).filter(t=>t.tag.startsWith('n')||t.tag==='eng')
+    .map(t=>normalize(t.word));
+  const allowed:number[]=[],sources:number[]=[],denied:string[][]=[],timeline:number[]=[];
   for(const [i,row] of rows.entries()){
-    if(row.author!=='user'||anchor!==undefined&&(now-row.createdAt>=day||anchor===i))continue;
-    if(hint!==undefined&&anchor===undefined&&date(now)-date(row.createdAt)!==hint)continue;
+    if(row.author!=='user'||!timely(row)||anchor===i)continue;
     const value=row.text.trim();
     if(/[？?给帮替送]/u.test(value)||otherDate.test(value))continue;
-    const kind=actionMatch(value,predicates);
+    if(anchor===undefined||i>anchor)timeline.push(i);
+    const kind=actionMatch(value,predicates,related);
     if(kind==='conflict')return false;
     if(typeof kind==='object'){
       if(!kind.denied.length)return false;
@@ -252,7 +267,7 @@ export function dialogueScope(query:string,rows:readonly Original[],now:number,o
   }
   if(new Set(sources.map(i=>rows[i].text)).size>1)return false;
   if(anchor!==undefined&&sources.some(i=>i<=anchor))return false;
-  return {allowed:anchor===undefined?allowed:allowed.filter(i=>i>anchor!),sources,anchor};
+  return {allowed:anchor===undefined?allowed:allowed.filter(i=>i>anchor!),sources,anchor,timeline,focus};
 }
 
 export function rankMidterm(current:string,recent:readonly string[],rows:readonly {text:string;createdAt:number}[],

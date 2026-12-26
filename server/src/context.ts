@@ -252,7 +252,7 @@ function historySelection(count:number,available:number,size:number,first:number
 
 export class ContextBuilder {
   addMidterm<T extends {text:string;author:string;createdAt:number}>(context:MemoryContext,
-    ranked:readonly T[],companion:(hit:T)=>T|undefined,budget:number,count:number,available:number){
+    ranked:Iterable<T>,companion:(hit:T)=>T|undefined,budget:number,count:number,available:number){
     const limit=Math.min(Math.floor(budget*0.4),Math.min(budget,memoryRoom(context))-(budget-available));
     const existing=context.messages.map(m=>m.content).join('\n');
     const duplicate=(row:T)=>existing.includes(row.text)||existing.includes(JSON.stringify(row.text).slice(1,-1));
