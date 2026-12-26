@@ -66,6 +66,30 @@ const home={online:true,summary:{count:1,anchors:0}};
 const library={online:true,items:[{id:'x',title:'Current',text:'Body',category:1,sourceIds:['shared']}],
   settings:{retrieve:true},documents:[],factIds:['x']};
 
+test('memory preferences opened during a slow summary wait for the settings route',async t=>{
+  const settings={online:true,settings:{organize:false,read:true,interval:20,idle:10,count:6},effective:{read:true}};
+  const page=await openMemory(t,['wait',settings],true);
+  await page.waitForFunction(()=>globalThis.pending.length===1);
+  await page.click('[data-mem=preferences]');
+  await page.evaluate(summary=>globalThis.pending[0](summary),home);
+  await page.locator('[data-mem-field=organize],[data-mem=test]').first().waitFor();
+  assert.equal(await page.locator('[data-mem-field=organize]').count(),1);
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[
+    {action:'view',summary:true},{action:'view',section:'settings'}]);
+  await page.click('.page-heading [data-action=back]');
+  await page.locator('.mem-stats').waitFor();
+});
+
+test('leaving memory while preferences wait cancels the pending navigation',async t=>{
+  const page=await openMemory(t,['wait'],true);
+  await page.waitForFunction(()=>globalThis.pending.length===1);
+  await page.click('[data-mem=preferences]');
+  await page.click('.page-heading [data-action=back]');
+  await page.evaluate(summary=>globalThis.pending[0](summary),home);
+  assert.equal(await page.locator('#thread').count(),1);
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
+});
+
 test('Section-aware navigation loads graph titles once, then list, source and timeline only as needed',async t=>{
   const page=await openMemory(t,[home,{nodes:[],edges:[],items:[]},library,
     {...library,facts:{records:[{bucket:'x',details:{},evidence:1,credibility:1}],retired:[],versions:[],edges:[]}}],true);

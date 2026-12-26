@@ -3282,9 +3282,7 @@ const memoryPreview=(()=>{
     if(!s.ready||needsItems){
       body=status(tr('加载中…','Loading…'));
       if(!s.loading){
-        s.loading=true;
-        if(live)void sync(s,viewOperation(s,p.key));
-        else setTimeout(()=>{s.ready=true;refresh(s);},300);
+        s.loading=live?sync(s,viewOperation(s,p.key)):setTimeout(()=>{s.ready=true;refresh(s);},300);
       }
     }else if(!preview&&!s.online){
       end='';
@@ -3358,6 +3356,11 @@ const memoryPreview=(()=>{
   async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=live?s.byId?.get(p.id):s.items.find(i=>i.id===p.id);
+    // The first summary establishes which settings route this server supports.
+    if(live&&action==='preferences'&&s.loading){
+      button.disabled=true;
+      if(!await s.loading||!s.online||page!=='memory'||sessions.get(roleId)!==s||s.screen!==p)return;
+    }
     if(live&&action.startsWith('cat')&&action!=='catalog')return catalogAction(s,action,value);
     if(live&&action.startsWith('file'))return transferAction(s,action,value);
     if(live&&p.key==='phase'&&['phaseSave','phaseRun','phaseYes','phaseNo','phaseRefresh'].includes(action))
