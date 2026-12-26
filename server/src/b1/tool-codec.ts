@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {replyField} from '../core/app-replies.ts';
 import type {Rejection} from './round-trace.ts';
 import type {Continuation, NativeFeatures, Protocol} from './native.ts';
 import {DirectFailure} from './client.ts';
@@ -38,7 +40,14 @@ function parseArguments(value: unknown,tool?:string): unknown {
   catch { throw new ArgumentFailure('json',tool); }
 }
 
-export function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number): ToolCall[] {
+export function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number, allowEmptyInvite=false): ToolCall[] {
+  // Some compatible providers encode a no-argument invitation as a null or empty array.
+  const wire=assistant[0]?.tool_calls;
+  if(allowEmptyInvite&&protocol==='openai-compatible'&&Array.isArray(wire)&&wire.length===1){
+    const fn=wire[0]?.function;
+    if(fn?.name==='invite_amber'&&typeof fn.arguments==='string'&&/^\s*(?:null|\[\s*\]|"\{\s*\}")\s*$/.test(fn.arguments))
+      fn.arguments='{}';
+  }
   const raw = protocol === 'openai-compatible'
     ? z.array(z.object({id:z.string(),function:z.object({name:z.string(),arguments:z.string()})})).parse(assistant[0]?.tool_calls)
       .map(item => ({id:item.id,name:item.function.name,arguments:item.function.arguments}))
@@ -77,4 +86,29 @@ export function normalize(protocol: Protocol, assistant: Continuation['assistant
     }
     return {...call,callId:round+':'+index};
   });
+}
+
+export function rejectDuplicateCalls(calls:readonly ToolCall[]){
+  for(const [i,call] of calls.entries()){
+    if(calls.slice(0,i).some(c=>c.name===call.name&&isDeepStrictEqual(c.arguments,call.arguments)))
+      throw new ArgumentFailure('duplicate',call.name);
+  }
+}
+
+// The reply belongs to this turn, never to the app executor.
+export function takeActionReply(calls:readonly ToolCall[],actions?:readonly string[],final=false){
+  const call=calls.find(c=>actions?.includes(c.name)&&Object.hasOwn(c.arguments,replyField(c.name)));
+  if(!call)return;
+  if(final||calls.length!==1)throw new ArgumentFailure('mixed_final',call.name);
+  const field=replyField(call.name);
+  const value=call.arguments[field];
+  if(typeof value!=='string'||!value.trim()||value.length>16000)throw new ArgumentFailure('schema',call.name);
+  delete call.arguments[field];
+  return value;
+}
+
+export function indexResults(results:readonly ToolResult[],expected:number){
+  const byId=new Map(results.map(result=>[result.callId,result.value]));
+  if(byId.size!==expected||results.length!==expected)throw new DirectFailure('invalid_tool_results');
+  return byId;
 }

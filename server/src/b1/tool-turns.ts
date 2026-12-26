@@ -1,16 +1,15 @@
-import {isDeepStrictEqual} from 'node:util';
 import type {AgentBudget} from '../core/agent-resources.ts';
 import {privateCorrectionV1,privateBudgetReplyV1,privateClosingCorrectionV1} from '../prompts.ts';
 import {diagnosticTool} from './round-trace.ts';
 import {z} from 'zod';
-import {replyField,receiptReply} from '../core/app-replies.ts';
+import {receiptReply} from '../core/app-replies.ts';
 import {openPackages} from '../core/app-mcp.ts';
 import {abortable} from '../upstream.ts';
 import type {Usage} from '../contracts.ts';
 import {callModel, DirectFailure, redact} from './client.ts';
 import type {Continuation, NativeFeatures} from './native.ts';
 
-import {normalize,ArgumentFailure,type ToolCall,type ToolResult,type Tool} from './tool-codec.ts';
+import {normalize,indexResults,rejectDuplicateCalls,takeActionReply,ArgumentFailure,type ToolCall,type ToolResult,type Tool} from './tool-codec.ts';
 export {normalize,type ToolCall} from './tool-codec.ts';
 import {runPrivateDecision} from './private-decision.ts';
 import type {WorkflowContext} from '../core/workflow-tool.ts';
@@ -129,34 +128,13 @@ export async function runToolTurns(
       const batchIds=new Set(ids);
       let calls:ToolCall[],final:boolean,conditionalReply:string|undefined;
       try{
-        // Some OpenAI-compatible gateways encode a no-argument selection as null,
-        // an empty list, or a JSON string. Canonicalize only this offered invitation.
-        if(request.correctArguments&&(snapshot.protocol??'openai-compatible')==='openai-compatible'&&offeredTools.has('invite_amber')){
-          const wire=assistant[0]?.tool_calls;
-          if(Array.isArray(wire)&&wire.length===1){
-            const fn=wire[0]?.function;
-            if(fn?.name==='invite_amber'&&typeof fn.arguments==='string'&&/^\s*(?:null|\[\s*\]|"\{\s*\}")\s*$/.test(fn.arguments))
-              fn.arguments='{}';
-          }
-        }
-        calls=normalize(snapshot.protocol??'openai-compatible',assistant,offeredTools,batchIds,round);
+        const allowEmptyInvite=request.correctArguments&&offeredTools.has('invite_amber');
+        calls=normalize(snapshot.protocol??'openai-compatible',assistant,offeredTools,batchIds,round,allowEmptyInvite);
         final=request.replyTool!==undefined&&calls.some(c=>c.name===request.replyTool);
         if(packages&&!packages.validBatch(calls))throw new ArgumentFailure('package_batch','use_package');
         if(final&&calls.length!==1)throw new ArgumentFailure('mixed_final',request.replyTool);
-        const conditional=calls.filter(c=>request.actionReplies?.includes(c.name)&&Object.hasOwn(c.arguments,replyField(c.name)));
-        if(conditional.length){
-          if(conditional.length!==1||calls.length!==1||final)throw new ArgumentFailure('mixed_final',conditional[0].name);
-          const field=replyField(conditional[0].name);
-          const value=conditional[0].arguments[field];
-          if(typeof value!=='string'||!value.trim()||value.length>16000)throw new ArgumentFailure('schema',conditional[0].name);
-          conditionalReply=value;
-          // The response belongs to this turn, never to the app executor.
-          delete conditional[0].arguments[field];
-        }
-        if(corrected||request.singlePass)for(const [i,call] of calls.entries()){
-          if(calls.slice(0,i).some(c=>c.name===call.name&&isDeepStrictEqual(c.arguments,call.arguments)))
-            throw new ArgumentFailure('duplicate',call.name);
-        }
+        conditionalReply=takeActionReply(calls,request.actionReplies,final);
+        if(corrected)rejectDuplicateCalls(calls);
       }catch(error){
         if(!(error instanceof ArgumentFailure)||!request.correctArguments)throw error;
         const {reason}=error;
@@ -185,8 +163,7 @@ export async function runToolTurns(
         const results=await abortable(packages?packages.run(calls,signal):resolveResults(calls,signal),signal);
         signal.throwIfAborted();
         if(packages&&calls[0]?.name==='use_package')onDiscovery?.(expected,results);
-        const byId=new Map(results.map(result=>[result.callId,result.value]));
-        if(byId.size!==expected.length||results.length!==expected.length)throw new DirectFailure('invalid_tool_results');
+        const byId=indexResults(results,expected.length);
         history.push({assistant,results:expected.map(call=>{
           const result=object.safeParse(byId.get(call.callId));
           if(!result.success)throw new DirectFailure('invalid_tool_results');

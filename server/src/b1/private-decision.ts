@@ -1,11 +1,10 @@
-import {isDeepStrictEqual} from 'node:util';
 import {abortable} from '../upstream.ts';
 import {openPackages} from '../core/app-mcp.ts';
-import {replyField,receiptReply} from '../core/app-replies.ts';
+import {receiptReply} from '../core/app-replies.ts';
 import {runWorkflowTool,workflowName,workflowTool} from '../core/workflow-tool.ts';
 import type {Usage} from '../contracts.ts';
 import {diagnosticTool} from './round-trace.ts';
-import {ArgumentFailure,normalize,type ToolCall,type Tool} from './tool-codec.ts';
+import {ArgumentFailure,normalize,indexResults,rejectDuplicateCalls,takeActionReply,type ToolCall} from './tool-codec.ts';
 import type {runToolTurns,ToolMetrics} from './tool-turns.ts';
 import {callModel,DirectFailure,redact} from './client.ts';
 
@@ -18,21 +17,6 @@ export function privateDecision(request:Parameters<typeof callModel>[0]){
   return abortable(callModel(request),request.signal);
 }
 
-function parseDecision(protocol:Parameters<typeof normalize>[0],parts:Parameters<typeof normalize>[1],tools:Tool[]){
-  // Some compatible providers encode a no-argument invitation as a null or empty array.
-  const wire=parts[0]?.tool_calls;
-  if(protocol==='openai-compatible'&&Array.isArray(wire)&&wire.length===1){
-    const fn=wire[0]?.function;
-    if(fn?.name==='invite_amber'&&typeof fn.arguments==='string'&&/^\s*(?:null|\[\s*\]|"\{\s*\}")\s*$/.test(fn.arguments))
-      fn.arguments='{}';
-  }
-  const calls=normalize(protocol,parts,new Map(tools.map(t=>[t.name,t])),new Set(),0);
-  for(const [i,call] of calls.entries()){
-    if(calls.slice(0,i).some(c=>c.name===call.name&&isDeepStrictEqual(c.arguments,call.arguments)))
-      throw new ArgumentFailure('duplicate',call.name);
-  }
-  return calls;
-}
 type Data=Record<string,unknown>;
 type Params=Parameters<typeof runToolTurns>;
 export async function runPrivateDecision(request:Params[0],definitions:Params[1],resolve:Params[2],
@@ -73,7 +57,9 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
     }
     signal.throwIfAborted();
     if(!parts)return reply;
-    const calls=parseDecision(request.protocol??'openai-compatible',parts,offered);
+    const tools=new Map(offered.map(t=>[t.name,t]));
+    const calls=normalize(request.protocol??'openai-compatible',parts,tools,new Set(),0,true);
+    rejectDuplicateCalls(calls);
     const packages=active&&openPackages(registry,active,resolve,[],false,[],true);
     const dispatch=async(batch:readonly ToolCall[]):Promise<Data[]>=>{
       signal.throwIfAborted();
@@ -85,8 +71,7 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       const input=structuredClone(batch);
       const results=await abortable(packages?packages.run(input,signal):resolve(input,signal),signal);
       signal.throwIfAborted();
-      const byId=new Map(results.map(result=>[result.callId,result.value]));
-      if(byId.size!==batch.length||results.length!==batch.length)throw new DirectFailure('invalid_tool_results');
+      const byId=indexResults(results,batch.length);
       const values=batch.map(call=>{
         const value=byId.get(call.callId);
         if(!value||typeof value!=='object'||Array.isArray(value))throw new DirectFailure('invalid_tool_results');
@@ -101,17 +86,8 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       return send(await runWorkflowTool(first.arguments,workflow,[...reads,...actions],available,dispatch,signal,current));
     }
     const final=calls.some(c=>c.name===request.replyTool);
-    let proposed:string|undefined;
-    for(const call of calls){
-      const field=replyField(call.name);
-      const conditional=request.actionReplies?.includes(call.name)&&Object.hasOwn(call.arguments,field);
-      if((final||conditional)&&calls.length!==1)throw new ArgumentFailure('mixed_final',call.name);
-      if(!conditional)continue;
-      const value=call.arguments[field];
-      if(typeof value!=='string'||!value.trim()||value.length>16000)throw new ArgumentFailure('schema',call.name);
-      proposed=value;
-      delete call.arguments[field];
-    }
+    if(final&&calls.length!==1)throw new ArgumentFailure('mixed_final',first.name);
+    const proposed=takeActionReply(calls,request.actionReplies);
     if(request.replyBudget&&!request.replyBudget.fitsBatch(calls.length))throw new DirectFailure('agent_tool_limit',429);
     const values=await dispatch(calls);
     if(final)return JSON.stringify(first.arguments,(_k,v)=>typeof v==='string'?redact(v,request.key):v);

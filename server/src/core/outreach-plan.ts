@@ -3,7 +3,8 @@ import {privateDecision} from '../b1/private-decision.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import {fail} from '../contracts.ts';
 import {outreachPromptsV2} from '../prompts.ts';
-import {AgentBudget,AgentGate} from './agent-resources.ts';
+import {sendContact} from './agent-runtime.ts';
+import {AgentBudget} from './agent-resources.ts';
 import {amberInvitation,voiceInvitation} from './app-mcp.ts';
 import {appReads} from './app-snapshot.ts';
 import {dailyKind} from './daily-tools.ts';
@@ -17,9 +18,7 @@ import {TurnReads} from './workflow-reads.ts';
 
 export type OutreachHistory=readonly {author:string;text:string}[];
 const operation=z.strictObject({name:z.string(),arguments:z.record(z.string(),z.unknown())});
-const send=z.strictObject({
-  decision:z.literal('send'),
-  text:z.string().trim().min(1).max(300).refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s)),
+const send=sendContact.extend({
   invitation:z.enum(['start_voice_call','invite_amber']).optional()
 });
 // The shared executor validates the condition grammar, references, argument schemas and budget.
@@ -51,7 +50,7 @@ function context(history:OutreachHistory){
 export async function singleOutreach(request:Parameters<typeof privateDecision>[0],reader:SenseReader|undefined,
   clock:ReturnType<typeof timeReader>|undefined,outreach:Outreach|undefined,history:OutreachHistory){
   const controller=new AbortController();
-  const budget=new AgentBudget(new AgentGate({modelCalls:1}).limits,controller,true,0,false,true);
+  const budget=AgentBudget.forOutreach(controller,true);
   const signal=AbortSignal.any([controller.signal,request.signal]);
   const {apps,plugins,voice,bar}=outreach??{};
   const verify=()=>{
@@ -66,7 +65,7 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     const reads=new TurnReads();
     const lookups=allowed&&history.at(-1)?.author==='user'?appReads({input,routes,date:time?.localDate}):[];
     for(const lookup of lookups){
-      const call:ToolCall={...lookup,callId:'context:'+reads.rows().length};
+      const call:ToolCall={...lookup,callId:'context:'+reads.size};
       const sensor=reader&&call.name==='get_user_status'&&call.arguments.mode==='latest';
       const app=apps&&fields.has(call.name)&&apps.definitions.find(d=>d.name===call.name&&d.validateArguments(call.arguments));
       if(!sensor&&!app)continue;

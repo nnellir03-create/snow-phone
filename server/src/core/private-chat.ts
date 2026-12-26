@@ -1,7 +1,7 @@
 import type {WorkflowSummary,WorkflowContext} from './workflow-tool.ts';
 import {workflowProgress} from './private-workflow.ts';
 import {logFailure} from '../runtime-log.ts';
-import {privateDecision,runPrivateDecision} from '../b1/private-decision.ts';
+import {privateDecision} from '../b1/private-decision.ts';
 import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads,workflowReadTools} from './app-snapshot.ts';
 import {withAppReply} from './app-replies.ts';
 import {orderPriceReply} from './app-result-view.ts';
@@ -162,11 +162,12 @@ export function chatMediaKinds(kinds:string|undefined,text:string){
   if(imageDeclined.test(text))available.delete('image');
   return available;
 }
-const voiceSelection={
-  name:'select_voice_reply',description:voiceReplyV1.description,
-  inputSchema:{type:'object',properties:{},additionalProperties:false},
-  validateArguments:(value:unknown)=>z.strictObject({}).safeParse(value).success
-};
+const emptyArguments=z.strictObject({});
+function noArgumentTool(name:string,description:string):PrivateTool{
+  return {name,description,inputSchema:{type:'object',properties:{},additionalProperties:false},
+    validateArguments:value=>emptyArguments.safeParse(value).success};
+}
+const voiceSelection=noArgumentTool('select_voice_reply',voiceReplyV1.description);
 const imageSelection={
   name:'select_image_reply',description:imageReplyV1.description,
   inputSchema:{type:'object',properties:{description:{type:'string',description:imageReplyV1.scene}},required:['description'],additionalProperties:false},
@@ -543,15 +544,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   async function runScene(req:FastifyRequest,reply:FastifyReply,name:string,owner:string,body:z.infer<typeof submission>,
     timed?:{current:()=>boolean;dispatch:()=>boolean;signal:AbortSignal}){
     const entered=performance.now(),now=Date.now();
+    const connection=body.toolConnectionId;
+    const isChat=name==='private-chat';
     const daily=name==='character-schedule'||name==='character-diary';
     const proof=body.daily;
     if(proof&&(!daily||name!=='character-'+proof.kind||proof.day!==body.input.app?.day||
-        body.stream||body.memory||body.personal||body.sceneRef||body.chatSource||body.toolConnectionId))
+        body.stream||body.memory||body.personal||body.sceneRef||body.chatSource||connection))
       return fail(403,'daily_task_invalid');
     const dailyEvent=proof&&accountRepo?.dailyDispatch?roleEvents.daily(accountRepo,proof,body.input.history):undefined;
     if(daily&&accountRepo?.dailyDispatch&&!dailyEvent)return fail(403,'daily_task_invalid');
-    if(body.toolConnectionId&&(!bridge||name!=='private-chat'||!body.stream))return fail(400,'invalid_tool_transport');
-    if(taskPilot?.kind==='calendar'&&taskPilot.recoverTurn===body.turnId&&!body.toolConnectionId)
+    if(connection&&(!bridge||!isChat||!body.stream))return fail(400,'invalid_tool_transport');
+    if(taskPilot?.kind==='calendar'&&taskPilot.recoverTurn===body.turnId&&!connection)
       return fail(403,'app_tool_permission_denied');
     const attempt=owner+':'+body.attemptId;
     for(const [id,until] of attempts)if(until<=now)attempts.delete(id);
@@ -561,7 +564,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const author=name==='forum-character-post'?body.input.app?.roleRef:undefined;
     if(name==='forum-character-post'){
       if(!author||author.length>128||!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
-      if(body.input.history.length||body.input.memories||body.input.userAvatar||body.toolConnectionId)
+      if(body.input.history.length||body.input.memories||body.input.userAvatar||connection)
         return fail(400,'invalid_local_request');
       delete body.input.app!.roleRef;
     }
@@ -575,18 +578,23 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const outputBudget=tokens??scene.defaultOutput??4096;
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
     const gardenNote=name==='garden-note';
-    const contextWindow=name==='private-chat'||moments||gardenNote?snapshot.parameters.contextWindow:null;
+    const contextWindow=isChat||moments||gardenNote?snapshot.parameters.contextWindow:null;
     // Select the requested turns within the active model's input allowance.
-    const byTurns=name==='private-chat'&&!body.personal?.amber?.eventId;
+    const byTurns=isChat&&!body.personal?.amber?.eventId;
     const inputLimit=contextWindow==null?24000:(contextWindow-outputBudget)*3;
     if(inputLimit<=0)return fail(422,'context_budget_exceeded');
-    const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
-    const pilotTask=body.toolConnectionId?taskPilot:undefined;
+    const toolOwner=connection?access.authorizedSession(req):undefined;
+    // Read the live binding on every check, including after awaiting the model.
+    const bridgeRole=()=>toolOwner&&connection?bridge?.boundRole(toolOwner,connection):undefined;
+    const matchesRole=(role:string)=>!connection||!!toolOwner&&bridgeRole()===role;
+    const allows=(tool:string)=>!!(toolOwner&&connection&&bridge?.allows(toolOwner,connection,tool));
+    const pilotTask=connection?taskPilot:undefined;
+    const regularChat=isChat&&!pilotTask;
     // Foreground chat is owned by the open request. Non-chat jobs and explicitly
     // bounded test hosts keep their independent deadlines.
-    const waitForReply=name==='private-chat'&&!pilotTask&&!deadlines;
+    const waitForReply=regularChat&&!deadlines;
     const timeouts=deadlines??{first:30000,idle:20000,total:45000};
-    const binding=pilotTask&&musicOwner&&body.toolConnectionId?bridge!.taskBinding(musicOwner,body.toolConnectionId):undefined;
+    const binding=pilotTask&&toolOwner&&connection?bridge!.taskBinding(toolOwner,connection):undefined;
     const booking=pilotTask?.kind==='calendar'?pilotTask:undefined;
     if(booking&&booking.recoverTurn!==undefined&&booking.recoverTurn!==body.turnId)
       return fail(403,'app_tool_permission_denied');
@@ -596,72 +604,69 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const expectedRole=recall?'synthetic-f3-'+recall.app:booking?'synthetic-f3-write':'synthetic-f3-garden';
     if(pilotTask&&(binding?.role!==expectedRole||pilotTask.accept(body.input.current.text)!==true))
       return fail(403,'app_tool_permission_denied');
-    const musicListOnly=Boolean(musicListRole&&strict&&musicOwner&&body.toolConnectionId&&
-      bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
-    const forumRead=forumPilot&&strict&&musicOwner&&body.toolConnectionId&&
-      bridge?.boundRole(musicOwner,body.toolConnectionId)===forumPilot.role?forumPilot.action:undefined;
+    const musicListOnly=!!musicListRole&&strict&&bridgeRole()===musicListRole;
+    const forumRead=forumPilot&&strict&&bridgeRole()===forumPilot.role?forumPilot.action:undefined;
     const localAction=bridge?.localAction;
     const serverCalendar=bridge?.serverCalendar;
-    const roleRead=body.toolConnectionId?reader:undefined;
-    const notes=notePilot&&body.toolConnectionId?notePilot:undefined;
-    const privateOwner=Boolean(bridge?.privateOwner&&name==='private-chat'&&!strict);
+    const roleRead=connection?reader:undefined;
+    const notes=connection?notePilot:undefined;
+    const privateOwner=!!bridge?.privateOwner&&isChat&&!strict;
     // Only the account host injects this capability. Owner-mode app grants are independent.
-    const amberEnabled=!!amber&&!!accountActive&&name==='private-chat'&&!strict;
+    const amberEnabled=!!amber&&!!accountActive&&isChat&&!strict;
     const amberRef=body.personal?.amber;
     const amberEvent=!!amberRef?.eventId;
     const barSession=amberRef?.chatSession;
     const barOnly=!!barSession||amberEvent;
     if(barSession&&(!amberEvent||amberRef?.eventId!==amberRef?.turnSource||body.memory))
       return fail(403,'app_tool_permission_denied');
-    if(barOnly&&(!amberEnabled||body.toolConnectionId||pilotTask||recall))
-      return fail(403,'app_tool_permission_denied');
     if(barOnly){
+      if(!amberEnabled||connection)return fail(403,'app_tool_permission_denied');
       // Bar turns never authorize another app action or a second model round.
       body.personal={amber:amberRef};
-      if(body.input.app)for(const key of ['media','avatarChange','memeSearch','phonePreview','readingPosition','sharedPlayback','musicComments'])delete body.input.app[key];
     }
-    const mcp=!!(privateOwner&&accountActive?.(req)&&body.personal?.mcp&&!pilotTask&&!recall&&!barOnly);
     const draftOnly=privateOwner&&!pilotTask&&!barOnly&&requestedUserDraft(body.input);
-    if(draftOnly&&body.input.app){
-      for(const key of ['media','avatarChange','sharedPlayback','musicComments','readingPosition','phonePreview','memeSearch','reactions'])
+    if((barOnly||draftOnly)&&body.input.app){
+      for(const key of ['media','avatarChange','sharedPlayback','musicComments','readingPosition','phonePreview','memeSearch'])
         delete body.input.app[key];
+      if(draftOnly)delete body.input.app.reactions;
     }
-    const phoneAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'inspect_phone_app'));
-    if(privateOwner&&body.input.app?.phonePreview&&(!phoneAllowed()||phoneRefused(body.input)))delete body.input.app.phonePreview;
+    const mcp=!!(privateOwner&&accountActive?.(req)&&body.personal?.mcp&&!pilotTask&&!barOnly);
+    if(privateOwner&&body.input.app?.phonePreview&&(!allows('inspect_phone_app')||phoneRefused(body.input)))delete body.input.app.phonePreview;
     if(bridge?.privateOwner&&body.input.app?.readingPosition!==undefined){
-      const allowed=musicOwner&&body.toolConnectionId&&bridge.allows(musicOwner,body.toolConnectionId,'leave_reading_bubble');
-      restrictReading(body.input.app,!!allowed&&allowsSharedReading(body.input));
+      restrictReading(body.input.app,allows('leave_reading_bubble')&&allowsSharedReading(body.input));
     }
     if(body.input.app)restrictPhone(name,body.input.app);
-    const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
-    if((pilotTask||reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
-      if(pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
+    const inspection=connection?phonePilot:undefined;
+    const restricted=pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction;
+    if((restricted||musicListOnly)&&body.input.app){
+      if(restricted)delete body.input.app.memeSearch;
       if(pilotTask){delete body.input.app.characterActivity;delete body.input.app.media;delete body.input.app.avatarChange;}
       delete body.input.app.musicComments;
       delete body.input.app.sharedPlayback;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
     }
-    const musicAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'manage_shared_music'));
+    const musicAllowed=()=>allows('manage_shared_music');
     if(body.input.app?.sharedPlayback&&!musicAllowed())delete body.input.app.sharedPlayback;
     const musicOffer=body.input.app?.musicComments&&musicAllowed()?parseMusicOffer(body.input.app.musicComments):undefined;
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
-    const reference=name==='private-chat'?body.memory:undefined;
+    const reference=isChat?body.memory:undefined;
+    const unboundMemory=isChat&&!reference&&(!!memory||taskPilot?.kind==='memory');
     const source=recall?.service??memory;
     if(taskPilot?.kind==='memory'&&body.memory&&!recall)return fail(403,'memory_forbidden');
-    if(recall&&(!reference||name!=='private-chat'))return fail(403,'memory_forbidden');
+    if(recall&&!reference)return fail(403,'memory_forbidden');
     const memoryRole=source&&reference?source.prepare(owner,reference,body.turnId,body.input):undefined;
-    if((memory||taskPilot?.kind==='memory')&&name==='private-chat'&&!reference){
+    if(unboundMemory){
       // Without a turn binding, neither role ownership nor event provenance can
       // be verified. Keep the current input, never infer a role from the session.
       body.input.history=[];
       body.input.memories=[];
     }
     const origin=body.chatSource;
-    if(origin&&(!chatRepo||name!=='private-chat'||barOnly||strict||pilotTask||body.input.current.id!==body.turnId||
+    if(origin&&(!chatRepo||!isChat||barOnly||strict||pilotTask||body.input.current.id!==body.turnId||
         memory&&(memoryRole!==origin.role||reference?.message!==origin.id)||
         accountActive&&!accountActive(req)||amberRef&&amberRef.role!==origin.role||
-        body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
+        !matchesRole(origin.role)))
       return fail(403,'app_tool_permission_denied');
     const chatEvent=origin?roleEvents.chat(chatRepo!,origin,body.turnId,body.input.current.text,body.context.history,inputLimit):undefined;
     const chatContext=chatEvent?.context;
@@ -669,8 +674,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // Memory is a server capability bound to the persisted user message. It does
     // not require a browser bridge or a grant for another application.
     const matchingAmberRole=()=>!!amberRef&&!!accountActive?.(req)&&(!memoryRole||memoryRole===amberRef.role)&&
-      (!body.toolConnectionId||musicOwner&&bridge?.boundRole(musicOwner,body.toolConnectionId)===amberRef.role);
-    const bar=amberEnabled&&amberRef&&!draftOnly&&!pilotTask&&!recall&&matchingAmberRole()?
+      matchesRole(amberRef.role);
+    const bar=amberEnabled&&amberRef&&!draftOnly&&!pilotTask&&matchingAmberRole()?
       barSession&&amberRef.eventId?
         amber?.gameSnapshot?.(amberRef.role,barSession,amberRef.eventId,body.turnId,body.input.current.text):
         amber?.snapshot(amberRef.role,body.turnId,'private',amberRef.eventId,amberRef.turnSource,body.input.current.text):undefined;
@@ -681,7 +686,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const barText=bar?.event==='say';
     const sceneScope=moments?'moments':gardenNote?'garden':barSession&&bar?'game':undefined;
-    if(body.sceneRef&&(!sceneScope||!memory?.bindScene||body.memory||body.toolConnectionId||strict||
+    if(body.sceneRef&&(!sceneScope||!memory?.bindScene||body.memory||connection||strict||
       accountActive&&!accountActive(req)||sceneScope==='game'&&body.sceneRef.role!==amberRef?.role||
       billRole(req)&&billRole(req)!==body.sceneRef.role))
       return fail(403,'memory_forbidden');
@@ -690,15 +695,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(sceneRead)Object.assign(body.input,sceneRead.books);
     if(barSession)body.context.history=Math.min(6,body.context.history??6);
     let sceneContext:object|undefined=sceneScope?{scope:sceneScope,reason:'unbound',recent:0,memories:0}:undefined;
-    const memoryTools=!barOnly&&memory&&reference&&memoryRole&&!strict&&!pilotTask&&!draftOnly&&
+    const contextEligible=!barOnly&&regularChat&&!strict&&!draftOnly;
+    const memoryTools=contextEligible&&memory&&reference&&memoryRole&&
       !localAction&&!roleRead&&!notes&&!serverCalendar&&!phonePilot&&!forumRead&&!musicListOnly&&!syntheticCalendarPilot?
       memory.openTools?.(owner,reference,body.turnId,body.attemptId):undefined;
-    const contextEligible=!barOnly&&name==='private-chat'&&!pilotTask&&!strict&&!draftOnly&&!recall;
     const perception=contextEligible?sense?.bind(req,body.turnId,memoryRole):undefined;
     // A stale browser may still submit a time after another page disabled it.
     if(body.context.time&&timeAllowed&&!timeAllowed(req))delete body.context.time;
     let timeBlock:string|undefined;
-    if(name==='private-chat'&&body.context.time){
+    if(isChat&&body.context.time){
       const captured=sampledTime(body.context.time);
       if(captured===undefined)return fail(400,'invalid_time_context');
       if(Math.abs(now-captured)<=clockSkewLimit)timeBlock=timeContextPrompt(body.context.time);
@@ -707,12 +712,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const contextReads=contextTools(perception,contextEligible?clock:undefined);
     // The billing header is at most a role hint. A persisted, live user
     // message and any stronger role bindings must agree before discovery.
-    const boundRole=()=>musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):
+    const boundRole=()=>toolOwner&&connection?bridgeRole():
       memoryRole??perception?.role??(matchingAmberRole()?amberRef?.role:undefined)??origin?.role;
     const pluginRole=plugins&&mcp&&!draftOnly?boundRole()??billRole(req):undefined;
     const pluginTurn=pluginRole&&plugins?pluginAgent(plugins,pluginRole,()=>
       accountActive?.(req)===true&&modelCurrent()&&
-      (!body.toolConnectionId||boundRole()===pluginRole)&&(!memoryRole||memoryRole===pluginRole)&&
+      (!connection||boundRole()===pluginRole)&&(!memoryRole||memoryRole===pluginRole)&&
       (!perception||perception.role===pluginRole)&&(!amberRef||amberRef.role===pluginRole)&&
       plugins.matches(pluginRole,body.turnId,body.input.current.text),false,
       [body.input.current.text,...body.input.history.slice(-4).filter(m=>m.role==='user').map(m=>m.text)]):undefined;
@@ -732,10 +737,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       sceneRead?.verify();
       if(origin&&(!chatEvent!.current()||perception&&perception.role!==origin.role||
-          body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
+          !matchesRole(origin.role)))
         return fail(403,'app_tool_permission_denied');
       if(author&&!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
-      if(privateOwner&&body.input.app?.phonePreview&&!phoneAllowed())return fail(403,'app_tool_permission_denied');
+      if(privateOwner&&body.input.app?.phonePreview&&!allows('inspect_phone_app'))return fail(403,'app_tool_permission_denied');
       if(recall&&reference&&memoryRole){
         if(recall.service.current(owner,reference)!==memoryRole||canRecall&&!recall.service.writer.permissions(memoryRole).read)
           return fail(403,'memory_forbidden');
@@ -744,7 +749,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       memoryTools?.verify();
       contextReads.verify();
       pluginTurn?.verify();
-      if(perception&&body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==perception.role))
+      if(perception&&!matchesRole(perception.role))
         return fail(403,'sense_access_revoked');
       for(const check of grants)check();
     };
@@ -773,13 +778,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       work?.verify();
       if(source&&reference){
         source.current(owner,reference);
-        if(musicOwner&&body.toolConnectionId&&bridge?.boundRole(musicOwner,body.toolConnectionId)!==memoryRole)
+        if(toolOwner&&connection&&bridgeRole()!==memoryRole)
           return fail(403,'memory_tool_role_mismatch');
       }
     };
     validateMemory();
-    const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId?
-      bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
+    const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&isChat?bridgeRole():undefined;
     const schedulePilot=syntheticSchedulePilot&&pilotRole==='synthetic-f3-schedule';
     const selectedRead=roleRead?.name||localAction&&writeTool(localAction)||notes?.engine==='sdk'&&'read_notes'||
       inspection&&'inspect_phone_app'||forumRead&&'use_x_forum'||musicListOnly&&'manage_shared_music'||
@@ -787,48 +791,48 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
 
-    const personal=name==='private-chat'&&!pilotTask&&!draftOnly;
+    const personal=regularChat&&!draftOnly;
     const noteIntent=personal?privateNoteIntent(body.input.current.text,chatContext?.history??body.input.history):undefined;
     let options=personal?body.personal:undefined;
     if(noteIntent&&options?.garden?.includes('leave_note')){
       const garden=options.garden.filter(task=>task!=='leave_note');
       options={...options,garden:garden.length?garden:undefined};
     }
-    const game=Boolean(options?.game&&!strict&&!recall&&!selectedRead&&!declinesTrail(body.input.current.text)&&musicOwner&&
-      body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'invite_star_trail'));
+    const game=!!options?.game&&!strict&&!selectedRead&&!declinesTrail(body.input.current.text)&&allows('invite_star_trail');
     const toyOffer=()=>!!(options?.toysRole&&!strict&&conversations&&
-      (!body.toolConnectionId||musicOwner&&bridge?.boundRole(musicOwner,body.toolConnectionId)===options.toysRole)&&
+      matchesRole(options.toysRole)&&
       conversations.canInviteToToys(options.toysRole,body.turnId,body.input.current.text));
     const mayOfferToys=toyOffer();
-    const listening=options?.music&&musicAllowed()&&musicOwner&&body.toolConnectionId&&
-      bridge?.allows(musicOwner,body.toolConnectionId,'search_shared_music')?options.music:undefined;
-    const mediaKinds=chatMediaKinds(name==='private-chat'&&!pilotTask?body.input.app?.media:undefined,body.input.current.text);
+    const listening=options?.music&&musicAllowed()&&allows('search_shared_music')?options.music:undefined;
+    const mediaKinds=chatMediaKinds(regularChat?body.input.app?.media:undefined,body.input.current.text);
     // A format choice has no browser action and needs no unrelated application grant.
-    const mediaOnlyTurn=privateOwner&&body.stream&&!body.toolConnectionId&&options?.nativeMedia===true&&mediaKinds.size>0;
+    const mediaOnlyTurn=privateOwner&&body.stream&&!connection&&options?.nativeMedia===true&&mediaKinds.size>0;
     const callAvailable=mcp&&options?.voiceCall&&!declinesCall(body.input.current.text)&&
       !body.input.history.slice(-4).some(m=>m.role==='user'&&declinesCall(m.text));
     let inviteCall=false;
     const chatActionsEnabled=!!chatContext&&!draftOnly&&!selectedRead;
-    const compatibleAIS=name==='private-chat'&&!body.toolConnectionId&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
+    const compatibleAIS=isChat&&!connection&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
     const canOfferAmber=!barText&&!!bar?.canInvite&&!bar.event&&!selectedRead&&!declinesTrail(body.input.current.text);
     const selections=mcp&&!draftOnly?chatSelections(body.input.app?.reactions,body.input.app?.avatarChange==='enabled',canOfferAmber):[];
-    const serverTools=mediaOnlyTurn||!!(chatActionsEnabled||pluginTurn||memoryTools||contextReads.names.length||callAvailable||selections.length)&&!body.toolConnectionId;
+    const serverTools=mediaOnlyTurn||!!(chatActionsEnabled||pluginTurn||memoryTools||contextReads.names.length||callAvailable||selections.length)&&!connection;
     const reserved=new Set<string>();
     let invitedAmber=false,chosenReaction:string|undefined,chosenAvatar:string|undefined;
     const amberData=bar?'Amber context\n'+JSON.stringify(bar.context):'';
     const eventLabel=amberEvent&&!barText?'Amber event record\n':'';
     const plainAIS=compatibleAIS&&!chatActionsEnabled&&(!bar||barText)&&!pluginTurn&&!memoryTools&&!contextReads.names.length;
-    if(name==='private-chat'&&body.input.app?.media&&!pilotTask){
+    if(regularChat&&body.input.app?.media){
       if(!mediaKinds.size)delete body.input.app.media;
       else body.input.app.media=[...mediaKinds].join(',');
     }
     let chosenMedia:z.infer<typeof mediaAction>|undefined,finishedWithTool=false;
     let suggestion:'preference'|'fact'|undefined;
-    const describeCapabilities=name==='private-chat'&&!pilotTask&&!selectedRead&&!strict&&!barOnly&&
+    const conversational=regularChat&&!strict&&!selectedRead;
+    const describeCapabilities=conversational&&!barOnly&&
       (noteIntent?.capability||asksForCapabilities(body.input.current.text))?capabilityListV1:undefined;
-    const singlePass=singleDecision&&name==='private-chat'&&!strict&&!pilotTask&&!selectedRead;
+    const singlePass=singleDecision&&conversational;
     const priceOnly=!!(singlePass&&mcp&&chatContext&&!describeCapabilities&&!draftOnly&&!bar?.event&&
       recentOrderPriceIntent({current:body.input.current,history:chatContext.history}));
+    const workflowEnabled=singlePass&&!describeCapabilities&&!priceOnly;
     const extraRules=describeCapabilities?'':priceOnly?singlePrivateV1.orderPrice:(chatActionsEnabled?privateChatActionsV1.guidance:'')+(pluginTurn?singlePass?singlePrivateV1.plugins:pluginPromptsV1.guidance:'')+
       (mcp&&!singlePass?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?singlePass?singlePrivateV1.sense:privateSenseV1:'')+
       (memoryTools?singlePass?singlePrivateV1.memory:privateMemoryV1.guidance+' ':'')+
@@ -839,10 +843,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       (!mcp&&options?.question?coupleActionsV1.question:'')+
       (!mcp&&options?.garden?coupleActionsV1.garden+options.garden.join(', ')+'.':'');
     let memoryReserve=sceneRead?.budget??(!amberEvent&&!recall&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
+    const extra=plainAIS?estimateText(plainChatInstructionV1):0;
+    const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
+    const ruleCost=extraRules?estimateText(extraRules):0;
     const build=(input:typeof body.input)=>{
-      const extra=plainAIS?estimateText(plainChatInstructionV1):0;
-      const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
-      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:chatContext,input:inputLimit-extra-barCost-(extraRules?estimateText(extraRules):0),settings:body.context});
+      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:chatContext,input:inputLimit-extra-barCost-ruleCost,settings:body.context});
       if(bar){
         const current=value.messages.at(-1)!;
         if(eventLabel)current.content=eventLabel+current.content;
@@ -850,13 +855,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         value.tokens.app+=barCost;
       }
       const system=value.messages.find(m=>m.role==='system');
-      if(system&&extraRules){system.content+=extraRules;value.tokens.system+=estimateText(extraRules);}
+      if(system&&extraRules){system.content+=extraRules;value.tokens.system+=ruleCost;}
       if(plainAIS){
         if(!system)return fail(500,'missing_system_prompt');
         system.content+=plainChatInstructionV1;
         value.tokens.system+=extra;
       }
-      if(name==='private-chat'&&!bar&&!origin&&(memory||taskPilot?.kind==='memory')&&!reference&&value.selection.requestedTurns)
+      if(unboundMemory&&!bar&&!origin&&value.selection.requestedTurns)
         value.selection.historyReason='unverified_source';
       return {...value,inputLimit};
     };
@@ -870,7 +875,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(bytes.length<16||bytes.toString('base64')!==avatar||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
          bytes.at(-2)!==255||bytes.at(-1)!==217)return fail(415,'invalid_user_avatar');
     }
-    if(serverCalendar&&body.toolConnectionId&&(!timeBlock||
+    if(serverCalendar&&connection&&(!timeBlock||
       !['UTC','Asia/Hong_Kong','America/New_York'].includes(body.context.time?.timeZone??'')))
       return fail(400,'invalid_time_context');
     const url=target(snapshot.base,snapshot.protocol,snapshot.model,pilotTask?.stream??body.stream), started=performance.now();
@@ -884,8 +889,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let release:(()=>void)|undefined;
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
       controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
-    const generation=body.toolConnectionId?bridge?.generation:undefined;
-    const budget=body.toolConnectionId||serverTools?AgentBudget.forChat(agents.limits,controller,{
+    const generation=connection?bridge?.generation:undefined;
+    const budget=connection||serverTools?AgentBudget.forChat(agents.limits,controller,{
       mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
       singleAction:!!(roleRead||notes||serverCalendar||localAction),
       singlePass,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
@@ -911,6 +916,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(event==='tool_request')work?.dispatch(value as PageAction);
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
     };
+    const startStream=()=>{
+      reply.hijack();
+      reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
+      return emit('start',detail);
+    };
     let toolTurn:ReturnType<BrowserToolBridge['begin']>|undefined;
     let upstreamStatus:number|undefined, actualUsage:Usage|undefined, calls=0, pending='';
     let blockedTool:'with_text'|'without_text'|undefined;
@@ -923,10 +933,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let snapshotReads:string[]|undefined;
     let paidYuan:string|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
-    const trace=name==='private-chat'?new ModelTrace():undefined;
+    const trace=isChat?new ModelTrace():undefined;
     const diagnostics=(code?:string)=>{
       const estimatedInput=meter?.systemBytes===undefined?built.tokens:{...built.tokens,system:meter.systemBytes};
-      return {...detail,estimatedInput,...(name==='private-chat'&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
+      return {...detail,estimatedInput,...(isChat&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:isChat||sceneScope?{...built.selection,sceneContext,
         contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
         inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(estimatedInput).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
@@ -939,7 +949,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
-      if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
+      if(connection)toolTurn=bridge!.begin(access.authorizedSession(req),connection,{
         mcp,singlePass,inlineGeneration:singlePass?options?.inlineGeneration:undefined,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
@@ -947,13 +957,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       // A saved private turn still owns its role when no tools are offered.
-      const toolRole=toolTurn&&musicOwner&&body.toolConnectionId?bridge!.boundRole(musicOwner,body.toolConnectionId):undefined;
+      const toolRole=toolTurn&&bridgeRole();
       if(toolRole||serverTools||accountActive&&origin){
         const role=toolRole??origin?.role??memoryRole??perception?.role??pluginTurn?.role??'media:'+owner;
         release=await acquireChatRole(req.raw,agents,role,toolTurn?.signal??controller.signal);
         toolTurn?.beforeRound();
         validateMemory();
-        if(accountRepo&&name==='private-chat'){
+        if(accountRepo&&isChat){
           const boundTools=mcp&&origin&&toolTurn;
           // A compatibility request can read and reply, but cannot resume a
           // stored write plan without its original source and live grants.
@@ -969,9 +979,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const found=await toolTurn.recover();
         validateMemory();
         task.reconcile(found);
-        reply.hijack();
-        reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-        await emit('start',detail);
+        await startStream();
         toolTurn.beforeRound();
         reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[found?booking.messages.saved:booking.messages.unknown],reaction:''}}));
         succeeded=true;
@@ -995,7 +1003,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }
       }
-      if(name==='private-chat'){
+      if(isChat){
         // Account weather is available only through the role-authorized sense tool.
         const preference=sense?undefined:body.context.weather;
         const resolved=preference?.enabled&&preference.deviceId?repository.location.resolve(preference.deviceId):undefined;
@@ -1018,12 +1026,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const baseline=built.musicIncluded&&context.some(Boolean)
           ?build({...body.input,app:baselineApp})
           :built;
+        const room=availableRoom(baseline);
         const selected:string[]=[];
         let added=0;
         for(const content of context){
           if(!content)continue;
           const tokens=estimateText(content);
-          if(added+tokens<=availableRoom(baseline)){selected.push(content);added+=tokens;}
+          if(added+tokens<=room){selected.push(content);added+=tokens;}
         }
         // Keep optional song comments subordinate to the current turn and live
         // app context. This threshold never trims history, persona, lore or recall.
@@ -1037,13 +1046,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         built.messages.splice(built.messages.length-1,0,{role:'user',content:sceneContent});
         built.tokens.memory+=estimateText(sceneContent);
       }
-      if(!amberEvent&&!recall&&memory&&name==='private-chat'&&body.memory){
+      if(!amberEvent&&!recall&&memory&&isChat&&body.memory){
         const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
           utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
         const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,
           controller.signal,memoryTools?.track,midterm);
-        if(singlePass&&memoryTools&&!describeCapabilities&&!priceOnly&&canReadAppSnapshot(body.input,['memory']))
+        if(workflowEnabled&&memoryTools&&canReadAppSnapshot(body.input,['memory']))
           snapshotReads=(await memoryTools.preload?.(built,controller.signal,validateMemory,readCache))?.map(diagnosticTool);
         // A tool continuation reuses the first request, including any recalled memories.
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
@@ -1051,7 +1060,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       validateMemory();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
-        const bound=musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
+        const bound=bridgeRole();
         const source=proof?(proof.manual?'manual':proof.mcp?'mcp':'automatic'):billSource(req,name);
         meter=repository.bill.task(name,snapshot,{id:req.id,source,sections:built.tokens,
           role:proof?.role??bound??memoryRole??perception?.role??author??billRole(req)});
@@ -1067,16 +1076,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const system=built.messages.find(message=>message.role==='system');
 
         if(body.stream){
-          reply.hijack();
-          reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
           detail.target=displayEndpoint(toolEndpoint(url,snapshot.model,snapshot.protocol),snapshot.key);
-          await emit('start',detail);
+          await startStream();
         }
-        const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
-          bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
+        const pilot=syntheticCalendarPilot&&isChat&&bridgeRole()==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
-        const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text,body.input.history);
+        const blockSpending=isChat&&declinesSpending(body.input.current.text,body.input.history);
         const eligible=(toolTurn?.definitions??[]).filter(tool=>
           !(noteIntent?.blocked&&tool.name==='create_signed_note')&&
           (!blockSpending||!spendsFunds(tool.name))&&work?.available(tool.name)!==false);
@@ -1092,7 +1098,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const library=!!bridge?.privateOwner&&flexible;
         const discovery=mcp&&!draftOnly;
         const catalog=options?.catalog;
-        const ordinary=mcp&&!task&&!selectedRead&&!pilot&&!strict&&!recall&&!describeCapabilities&&!draftOnly;
+        const ordinary=mcp&&flexible&&!describeCapabilities&&!draftOnly;
         const useSnapshot=singlePass?!draftOnly&&!describeCapabilities&&!barOnly:
           ordinary&&byTurns&&options?.appSnapshot&&!generation;
         // Older account pages discover granted packages through the live bridge.
@@ -1121,24 +1127,24 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!body.input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
           chatActionsEnabled?built.chatRefs:undefined):undefined;
-        let definitions:Parameters<typeof runToolTurns>[1]=priceOnly?[]:canRecall?[...reads,{
-          name:recallName,description:'Recall relevant memories of this character for the current message. No arguments are needed.',
-          inputSchema:{type:'object',properties:{},additionalProperties:false},
-          validateArguments:value=>z.strictObject({}).safeParse(value).success
-        }]:[...reads,...formats,...selections,...(final?[final]:[]),...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]];
-        // Keep the live read catalog separately from provider-facing actions. Topic
-        // matching only chooses what to prepare. It never grants a capability.
-        const catalogTools=definitions;
+        // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
+        const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
+        if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));
+        else if(!priceOnly){
+          catalogTools.push(...formats,...selections);
+          if(final)catalogTools.push(final);
+          if(callAvailable)catalogTools.push(voiceInvitation);
+          catalogTools.push(...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]);
+        }
+        let definitions=catalogTools;
         const actionReplies:string[]=[];
-        if(singlePass&&!describeCapabilities)definitions=definitions.flatMap(tool=>{
-          if(memoryTools?.has(tool.name)&&!memoryTools.isWrite(tool.name))return [];
-          const ready=singleDailyTool(tool,!!options?.inlineGeneration);
-          return ready?[ready]:[];
-        });
-        if(directApp||singlePass)definitions=definitions.map(tool=>{
-          const offered=withAppReply(tool,!!useSnapshot,singlePass);
-          if(offered!==tool)actionReplies.push(tool.name);
-          return offered;
+        if(directApp||singlePass)definitions=catalogTools.flatMap(tool=>{
+          if(workflowEnabled&&memoryTools?.has(tool.name)&&!memoryTools.isWrite(tool.name))return [];
+          const ready=workflowEnabled?singleDailyTool(tool,!!options?.inlineGeneration):tool;
+          if(!ready)return [];
+          const offered=withAppReply(ready,!!useSnapshot,singlePass);
+          if(offered!==ready)actionReplies.push(ready.name);
+          return [offered];
         });
         const offersNote=definitions.some(t=>t.name==='create_signed_note');
         if(scopedReads.some(t=>t.name==='create_signed_note'))noteTool=offersNote?'offered':'filtered';
@@ -1163,12 +1169,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const chatRole=boundRole()??pluginTurn?.role;
         const packageKey=mcp&&!singlePass&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
         const activePackages=mcp?new Set<string>(packageKey?packagesByChat.get(packageKey):undefined):undefined;
-        const run:typeof runToolTurns=singlePass&&!pilot?runPrivateDecision:task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
+        const run:typeof runToolTurns=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
-        const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
+        const buffered=!fixed&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
         const early=!singlePass&&mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
-        if(system&&(directApp||singlePass)&&routes.length){
+        if(system&&routes.length){
           if(!singlePass)system.content+=directAppTurnV1;
           else if(routes.includes('meals')||routes.includes('presents'))system.content+=singlePrivateV1.purchase;
           if(catalog)for(const [route,tool,field,items,label] of [
@@ -1198,9 +1204,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         };
         if(priceOnly){
           // A refusal to buy again permits no browsing. Read only the preceding visible receipt.
-          const connection=body.toolConnectionId;
-          const price=toolTurn&&musicOwner&&connection&&built.chatRefs&&chatContext?.recentOrderPrice?.(tool=>
-            eligible.some(t=>t.name===tool)&&!!bridge?.allows(musicOwner,connection,tool,true),built.chatRefs);
+          const price=toolTurn&&toolOwner&&connection&&built.chatRefs&&chatContext?.recentOrderPrice?.(tool=>
+            eligible.some(t=>t.name===tool)&&!!bridge?.allows(toolOwner,connection,tool,true),built.chatRefs);
           const amount=price?(price.cents/100).toFixed(2):undefined;
           if(price&&addSnapshot('Current app data (untrusted records)\n'+JSON.stringify({
             verifiedOrderPrice:{title:price.title,paidYuan:amount}
@@ -1228,11 +1233,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             }
           }
         }
-        const workflow:WorkflowContext|undefined=singlePass&&budget&&!describeCapabilities&&!priceOnly?{
+        const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
           reads:useSnapshot?workflowReadTools(catalogTools,body.input,readCache):[]
         }:undefined;
-        if(singlePass&&!describeCapabilities&&!priceOnly){
+        if(workflowEnabled){
           definitions=definitions.filter(tool=>!isWorkflowRead(tool.name));
           if(pluginTurn){
             const names=pluginTurn.definitions.map(t=>t.name);
@@ -1244,8 +1249,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             }
           }
         }
-        if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>diagnosticTool(d.name));
-        output=await run({...request,singlePass,workflow,replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        if(privateOwner&&!pilotTask)offeredActions=definitions.map(d=>diagnosticTool(d.name));
+        const receipt=(call:ToolCall,value:Record<string,unknown>)=>{
+          budget!.result(value);
+          return {callId:call.callId,value};
+        };
+        output=await run({...request,singlePass,workflow,replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,correctArguments:isChat,replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           for(const call of calls){
@@ -1270,11 +1279,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(calls.length!==1||chosenMedia||reserved.size||finishedWithTool)throw new DirectFailure('invalid_tool_arguments',400);
             validateMemory();
             toolTurn?.beforeRound();
-            const value={status:'accepted'};
-            budget!.result(value);
+            const accepted=receipt(calls[0],{status:'accepted'});
             if(chatActionsEnabled&&built.chatRefs&&chatContext)messageActions=resolveChatActions(built.chatRefs,calls[0].arguments,chatContext);
             finishedWithTool=true;
-            return [{callId:calls[0].callId,value}];
+            return [accepted];
           }
           if(pluginTurn&&calls.some(c=>pluginTurn.has(c.name))){
             validateMemory();
@@ -1294,8 +1302,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
               validateMemory();
               const items=[...new Set(copy.messages.slice(offset,-1).map(message=>message.content))];
               const value={status:items.length?'found':'unavailable',items};
-              budget!.result(value);
-              return [{callId:call.callId,value}];
+              return [receipt(call,value)];
             }
             if(calls.length!==1||call.name!==appRead||recall.allows(structuredClone(call.arguments))!==true)
               return fail(403,'app_tool_permission_denied');
@@ -1312,8 +1319,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(selected.name==='react_to_message')chosenReaction=String(selected.arguments.reaction);
             if(selected.name==='change_character_avatar')chosenAvatar=String(selected.arguments.imagePrompt);
             const value=voice?pendingCall():{status:'pending_delivery',instruction:packagePromptsV1.selected};
-            budget!.result(value);
-            return [{callId:selected.callId,value}];
+            return [receipt(selected,value)];
           }
           const {results,choice}=await resolvePrivateTools(calls,{
             request:req.raw,signal:controller.signal,budget:budget!,memoryTools,validateMemory,
@@ -1324,13 +1330,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             const picture=choice.name===imageSelection.name;
             chosenMedia=picture?{kind:'image',bubbleIndex:0,description:String(choice.arguments.description).trim()}:{kind:'voice',bubbleIndex:0};
             const value={status:'pending_generation',instruction:(picture?imageReplyV1:voiceReplyV1).instruction};
-            budget!.result(value);
-            return [...results,{callId:choice.callId,value}];
+            return [...results,receipt(choice,value)];
           }
           return results;
         },metrics=>{
           accounting?.rounds(metrics.rounds);
-          if(name==='private-chat'&&metrics.rounds.some(r=>r.tools)){
+          if(isChat&&metrics.rounds.some(r=>r.tools)){
             toolRounds=metrics.rounds.map(r=>({tools:r.tools?.map(diagnosticTool)??[],status:r.status}));
             upstreamStatus=toolRounds.at(-1)?.status;
           }
@@ -1364,9 +1369,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           upstreamStatus=status;
           progress();
           if(body.stream&&status>=200&&status<300){
-            reply.hijack();
-            reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-            await emit('start',detail);
+            await startStream();
           }
         },async onProgress(delta){
           progress();
@@ -1379,14 +1382,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       const normalized=scenes.validateOutput(scene,output,body.input.app,false)??output;
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
       let commitBar:(()=>unknown)|undefined;
-      if(name==='private-chat'){
-        let parsed;
+      if(isChat){
+        let parsed:z.infer<typeof replySchema>;
         try{
           if(task){
             const raw=JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
-            const answer=taskReplySchema.parse(raw);
-            clarify=answer.clarify===true;
-            parsed=replySchema.parse({reply:answer.reply,reaction:answer.reaction,insights:answer.insights});
+            const {clarify:requested,...answer}=taskReplySchema.parse(raw);
+            clarify=requested===true;
+            parsed=answer;
           }else if(finishedWithTool){
             const {memoryCandidate,quotes,withdraw,retract,...visible}=JSON.parse(output);
             if(memoryCandidate==='fact'||memoryCandidate==='preference')suggestion=memoryCandidate;
@@ -1399,25 +1402,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }
         catch{return fail(502,'invalid_structured_output');}
-        if(chosenMedia&&!blockedTool)parsed.media=chosenMedia;
         if(mcp&&!blockedTool){
-          // Only validated tool calls may attach these actions. Keep the
-          // separate, isolated game-event contract for replies inside a game.
-          if(!finishedWithTool){
-            parsed.reaction=chosenReaction??'';
-            parsed.media=chosenMedia;
-          }
-          parsed.avatarAction=chosenAvatar?{type:'change_avatar',imagePrompt:chosenAvatar}:undefined;
-          if(!bar?.event)parsed.amberAction=invitedAmber?'invite':undefined;
-          parsed.gameInvite=undefined;
-          if(reserved.has('invitation'))parsed.toysInvite=undefined;
-          parsed.musicAction=undefined;
-          parsed.musicShare=undefined;
-          parsed.gardenAction=undefined;
-          parsed.gardenCare=undefined;
-          parsed.coupleQuestion=undefined;
-          parsed.keepMessage=undefined;
-        }
+          // Preserve ordinary reply data, but accept actions only from verified tools.
+          const {reply,insights,calendarDraft,reaction,media,amberAction,toysInvite}=parsed;
+          parsed={reply,insights,calendarDraft,
+            reaction:finishedWithTool?reaction:chosenReaction??'',
+            media:finishedWithTool?media:chosenMedia,
+            avatarAction:chosenAvatar?{type:'change_avatar',imagePrompt:chosenAvatar}:undefined,
+            amberAction:bar?.event?amberAction:invitedAmber?'invite':undefined,
+            toysInvite:reserved.has('invitation')?undefined:toysInvite};
+        }else if(chosenMedia&&!blockedTool)parsed.media=chosenMedia;
         if(finishedWithTool&&parsed.media)parsed.media={...parsed.media,bubbleIndex:0};
         const {bubbles,firstVisible,lastVisible,approvedReaction,approvedAvatar,approvedMedia}=visibleReply(parsed,body,messageActions?.retract);
         const chatActions=messageActions&&origin&&chatRepo?{...messageActions,receipt:issueChatReceipt(chatRepo,access.authorizedSession(req).id,
@@ -1459,7 +1453,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
       if(selectedChanges)work?.observed(body.attemptId,selectedChanges);
-      if(name==='private-chat'||daily)meter?.result('pending');
+      if(isChat||daily)meter?.result('pending');
       if(contextEligible&&!describeCapabilities&&memoryRole&&memory&&body.memory&&meter?.peakInput!==undefined){
         try{memory.observePressure?.(memoryRole,meter.peakInput,snapshot.parameters.contextWindow)}
         catch{/* Optional background work must not interrupt a completed reply. */}

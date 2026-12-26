@@ -1,5 +1,5 @@
 import {pluginAgent,type PluginSource} from './plugin-agent.ts';
-import {accountAgents,roleEvents} from './agent-runtime.ts';
+import {accountAgents,roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -82,10 +82,7 @@ export class ModelQueue {
 }
 export const due=(time:number,now:number,since:number)=>Number.isSafeInteger(time)&&time>=since&&time<=now&&now-time<=86400000;
 const ask=z.strictObject({openedAt:z.int().positive().optional(),inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
-const decision=z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
-  .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))});
-const invitation=decision.extend({amberAction:z.literal('invite').optional()});
-const skipped=z.strictObject({decision:z.literal('skip')});
+const invitation=sendContact.extend({amberAction:z.literal('invite').optional()});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
 export function duringContact<T>(repo:ProfileRepository,role:string,run:(signal:AbortSignal)=>Promise<T>){
   return accountAgents(repo).duringContact(role,run);
@@ -158,12 +155,12 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions,inlineGener
   if(!current()){meter?.result('discarded');return {};}
   let parsed;
   try{parsed=JSON.parse(output);}catch(error){meter?.result('invalid');throw error;}
-  if(skipped.safeParse(parsed).success){
+  if(skipContact.safeParse(parsed).success){
     meter?.result('skipped');
     if(typeof reserved!=='boolean')reserved.skip();
     return {};
   }
-  const result=(offerBar&&!mcp?invitation:decision).safeParse(parsed);
+  const result=(offerBar&&!mcp?invitation:sendContact).safeParse(parsed);
   if(!result.success){meter?.result('invalid');return {};}
   // Revalidate the pending action before an invitation acquires any state.
   const delivery=apps?.delivery?.(id,Date.now());

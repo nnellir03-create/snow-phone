@@ -176,12 +176,6 @@ export class LanguageScenes {
 export interface WorldbookSource {
   resolvedContext(scene: string, input: TextInput): string;
 }
-export interface MemorySource {
-  resolvedContext(scene: string, input: TextInput): string;
-}
-export interface ToolPolicy {
-  allowedTools(scene: string): readonly string[];
-}
 
 // The legacy client supplies only the result of its existing worldbookContext function.
 export const legacyWorldbookSource: WorldbookSource = {
@@ -456,27 +450,27 @@ export class ContextBuilder {
     const initialRefs=refs.length;
     // References are registered newest first. Only the accepted prefix is published.
     const appendTurnRefs=(turn:ChatEntry[])=>{
-      if(!lines.length)return;
-      for(let i=turn.length-1;i>=0;i--){
-        lines.push(registerLine(turn[i].ref));
-      }
-    };
-    const refBytes=(start:number)=>{
+      if(!lines.length)return 0;
       let bytes=0;
-      for(let i=start;i<lines.length;i++)bytes+=1+Buffer.byteLength(lines[i]);
+      for(let i=turn.length-1;i>=0;i--){
+        const line=registerLine(turn[i].ref);
+        lines.push(line);
+        bytes+=1+Buffer.byteLength(line);
+      }
       return bytes;
     };
-    appendTurnRefs(latestTurn);
-    const latestRefs=refBytes(1);
-    let latestCost=latestRefs+latestTurn.reduce((sum,m)=>sum+estimate(m.text),0);
+    const turnCost=(turn:ChatEntry[])=>turn.reduce((sum,m)=>sum+estimate(m.text),0);
+    const latestRefs=appendTurnRefs(latestTurn),latestText=turnCost(latestTurn);
+    let latestCost=latestRefs+latestText;
     for(const id of new Set(latestTurn.map(m=>m.ref?.id)))if(id)latestCost-=quoteCredit.get(id)??0;
     const free=remaining-quoteCost;
-    const keepLatest=name==='private-chat'&&latestCost<=free?latestCost:0;
+    const latestFits=name==='private-chat'&&latestCost<=free;
+    const keepLatest=latestFits?latestCost:0;
     // A verified mark still needs its own space when its turn cannot travel.
     const net=chat&&latestCost>free?memories:memories.filter(text=>!latestTurn.some(m=>m.text===text));
     // Bound chat and recall-aware requests keep the last exchange intact.
     // Legacy unbound marked replies retain their atomic saved-memory fallback.
-    const protectLatest=name==='private-chat'&&latestTurn.length&&latestCost<=free&&
+    const protectLatest=latestFits&&latestTurn.length&&
       (chat||params.memoryReserve!==undefined||net.length===memories.length);
     const saved:string[]=[];
     for(const text of net)if(memoryCost([...saved,text])+keepLatest<=free)saved.push(text);
@@ -499,13 +493,8 @@ export class ContextBuilder {
     let reserved=quoteCost;
     for(let index=window.length-1;index>=0;index--){
       const turn=window[index];
-      cost+=turn.reduce((sum,message)=>sum+estimate(message.text),0);
-      if(index===window.length-1)refCost=latestRefs;
-      else {
-        const start=lines.length;
-        appendTurnRefs(turn);
-        refCost+=refBytes(start);
-      }
+      cost+=turn===latestTurn?latestText:turnCost(turn);
+      refCost+=turn===latestTurn?latestRefs:appendTurnRefs(turn);
       if(cost+refCost>remaining)break;
       for(const {ref} of turn)if(ref&&quoteCredit.has(ref.id)){
         quoteCost-=quoteCredit.get(ref.id)!;

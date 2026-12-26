@@ -1,7 +1,8 @@
+import {runProbe,securityHeaders as headers} from '../b1/probe.ts';
 import {readFileSync} from 'node:fs';
-import {logFailure,observeHttp,requestId} from '../runtime-log.ts';
+import {observeHttp,requestId} from '../runtime-log.ts';
 import Fastify from 'fastify';
-import type {FastifyInstance,FastifyServerOptions} from 'fastify';
+import type {FastifyInstance,FastifyRequest,FastifyServerOptions} from 'fastify';
 import {z} from 'zod';
 import {fail,ServiceError,parse,languageModelIdSchema} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
@@ -24,11 +25,6 @@ const config=z.strictObject({...revision.shape,label:z.string().trim().min(1).ma
   model:languageModelIdSchema,parameters:parametersSchema});
 const action=z.enum(['list','json','sse']);
 const probeInput=z.strictObject({...revision.shape,mode:action,attemptId:z.uuid()});
-const headers={
-  'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
-  'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
-};
-
 export function createB2({port,bootstrap,repository,transport,approveAddress,core}:{
   port:number;bootstrap:string;repository:ConfigRepository;transport?:Transport;
   approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>;
@@ -113,23 +109,18 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
     return repository.read();
   });
 
-  app.post(pre+'/settings',async req=>{
-    access.authorize(req);
-    const data=parse(config,req.body);
-    const base=configBase(data.base,data.protocol).href;
-    const validated=await validateNewUpstream(base,data.approveUpstream);
-    const id=repository.save({...data,base},data.revision,undefined,validated);
-    return {...repository.read(),id};
-  });
   const pathId=(params:unknown)=>parse(z.strictObject({id:z.uuid()}),params).id;
-  app.patch(pre+'/settings/:id',async req=>{
+  async function saveSettings(req:FastifyRequest){
     access.authorize(req);
     const data=parse(config,req.body);
     const base=configBase(data.base,data.protocol).href;
     const validated=await validateNewUpstream(base,data.approveUpstream);
-    repository.save({...data,base},data.revision,pathId(req.params),validated);
-    return repository.read();
-  });
+    const existing=req.method==='PATCH'?pathId(req.params):undefined;
+    const id=repository.save({...data,base},data.revision,existing,validated);
+    return existing?repository.read():{...repository.read(),id};
+  }
+  app.post(pre+'/settings',saveSettings);
+  app.patch(pre+'/settings/:id',saveSettings);
   app.delete(pre+'/settings/:id',async req=>{
     access.authorize(req);
     repository.remove(pathId(req.params),parse(revision,req.body).revision);
@@ -189,51 +180,18 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
     busy=true;
     const detail={requestId:req.id,mode:body.mode,method:body.mode==='list'?'GET':'POST',revision:body.revision,
       protocol:snapshot.protocol,target:displayEndpoint(url,snapshot.key),model:redact(snapshot.model,snapshot.key)};
-    const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(new DirectFailure('upstream_timeout',504)),45000);
-    const closed=()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('test_cancelled',409));};
-    reply.raw.on('close',closed);
-    let upstreamStatus:number|undefined, actualUsage:Usage|undefined;
-    const emit=(name:string,value:unknown)=>{
-      if(!reply.raw.destroyed)reply.raw.write('event: '+name+'\ndata: '+JSON.stringify(value)+'\n\n');
-    };
-    const summary=()=>({...detail,upstreamStatus,durationMs:Math.round(performance.now()-started)});
-    try{
-      if(reply.raw.destroyed)closed();
-      controller.signal.throwIfAborted();
-      if(body.mode==='list'){
-        const items=await listModels(snapshot.base,snapshot.key,controller.signal,transport,status=>{upstreamStatus=status;},snapshot.protocol);
-        return {...summary(),localStatus:200,models:items};
-      }
+    const elapsed=()=>Math.round(performance.now()-started);
+    return runProbe(req,reply,detail,elapsed,45000,()=>{busy=false;},async({signal,onHeaders})=>{
+      if(body.mode==='list')return {models:await listModels(snapshot.base,snapshot.key,signal,transport,onHeaders,snapshot.protocol)};
       const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
+      let actualUsage:Usage|undefined;
       const output=await callModel({url,meter:repository.bill?.task('model-test',snapshot,{id:req.id,source:'test'}),
         protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},model:snapshot.model,key:snapshot.key,stream:body.mode==='sse',
         onUsage(value){actualUsage=value;},
-        signal:controller.signal,transport,parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:tokens},
-        onHeaders(status){
-          upstreamStatus=status;
-          if(body.mode==='sse'&&status>=200&&status<300){
-            reply.hijack();
-            reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-            emit('start',{...summary(),localStatus:200});
-          }
-        },onProgress(){/* The terminal reply is sanitized before display. */}});
-      const result={...summary(),localStatus:200,reply:output,actualUsage};
-      if(body.mode==='sse'){emit('done',result);reply.raw.end();return;}
-      return result;
-    }catch(error){
-      const reason=controller.signal.aborted?controller.signal.reason:error;
-      const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
-      logFailure(req.raw,failure.code);
-      const result={...summary(),localStatus:reply.raw.headersSent?200:failure.status,error:failure.code,
-        upstreamMessage:failure instanceof DirectFailure?failure.upstreamMessage:undefined};
-      if(reply.raw.headersSent){emit('error',result);reply.raw.end();return;}
-      return reply.code(failure.status).send(result);
-    }finally{
-      clearTimeout(timer);
-      reply.raw.off('close',closed);
-      busy=false;
-    }
+        signal,transport,parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:tokens},
+        onHeaders,onProgress(){/* The terminal reply is sanitized before display. */}});
+      return {reply:output,actualUsage};
+    });
   });
   core?.register(app,access,headers);
   return app;

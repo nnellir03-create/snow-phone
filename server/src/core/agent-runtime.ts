@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {AgentGate,type AgentLimits} from './agent-resources.ts';
@@ -5,6 +6,10 @@ import type {DailyProof} from './account-daily.ts';
 import {calendar,localClock} from './daily-input.ts';
 import type {Control,WakeHost} from '../business/wake-repository.ts';
 import type {WakeEvents} from '../business/wake-events.ts';
+
+export const sendContact=z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
+  .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))});
+export const skipContact=z.strictObject({decision:z.literal('skip')});
 
 const changeTools={
   calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble',

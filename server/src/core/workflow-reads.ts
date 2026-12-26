@@ -50,6 +50,7 @@ export class TurnReads{
     const row=this.results.get(readKey(read));
     return row&&structuredClone(row);
   }
+  get size(){return this.results.size}
   rows(){return structuredClone([...this.results.values()])}
   deferred(){return structuredClone([...this.pending.values()])}
   defer({name,arguments:args}:Read){

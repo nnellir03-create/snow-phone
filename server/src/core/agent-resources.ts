@@ -113,8 +113,8 @@ export class AgentBudget {
   static forWake(base:AgentGate['limits'],controller:AbortController){
     return new AgentBudget({...base,modelCalls:1,toolCalls:Math.min(base.toolCalls,2)},controller);
   }
-  static forOutreach(controller:AbortController){
-    return new AgentBudget({...defaults,modelCalls:5},controller,true);
+  static forOutreach(controller:AbortController,singlePass=false){
+    return new AgentBudget({...defaults,modelCalls:singlePass?1:5},controller,true,0,false,singlePass);
   }
   private timer?:ReturnType<typeof setTimeout>;
   private steps=0;
