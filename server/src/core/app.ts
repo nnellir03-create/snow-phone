@@ -1,5 +1,6 @@
 import {PluginService} from './plugins.ts';
-import {brotliDecompressSync} from 'node:zlib';
+import {brotliDecompress} from 'node:zlib';
+import {promisify} from 'node:util';
 import {contact,type IdleClaim} from './account-jobs.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
@@ -44,6 +45,7 @@ import type {TailnetAccess} from '../security.ts';
 const require=createRequire(import.meta.url);
 const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
+const decodeFont=promisify(brotliDecompress);
 const fontAssets=new Map<string,()=>Buffer>([
   ['/fonts/roboto.ttf',()=>readFileSync(new URL('../../../fonts/roboto.ttf.br',import.meta.url))],
   ['/fonts/manrope.woff2',()=>readFileSync(new URL('../../../fonts/manrope.woff2.br',import.meta.url))],
@@ -324,7 +326,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
           sizes:size+'x'+size,type:'image/png',purpose:'any maskable'}))
       }));
     });
-    for(const [url,load] of fontAssets)app.get(url,(req,reply)=>{
+    for(const [url,load] of fontAssets)app.get(url,async(req,reply)=>{
       const bytes=load();
       if(url.endsWith('.txt'))return reply.type('text/plain; charset=utf-8').send(bytes);
       reply.header('Cache-Control','private, max-age=604800').header('Vary','Accept-Encoding')
@@ -332,7 +334,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       if(/(?:^|,)\s*br\s*(?:,|$)/i.test(req.headers['accept-encoding']??'')){
         return reply.header('Content-Encoding','br').send(bytes);
       }
-      return reply.send(brotliDecompressSync(bytes));
+      return reply.send(await decodeFont(bytes));
     });
     for(const [url,icon] of phoneIcons)app.get(url,(_req,reply)=>reply.type('image/png').send(icon));
     for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
