@@ -49,6 +49,7 @@ if(/^https?:$/.test(location.protocol)){
 <script src="storage/snapshot.js"></script>
 <script src="ai/core-client.js"></script>
 <script src="frontend/catalog.js"></script>
+<script src="frontend/desktop.js"></script>
 <script src="frontend/localization.js"></script>
 <script src="frontend/clock.js"></script>
 <script src="frontend/wallet.js"></script>
@@ -527,61 +528,18 @@ const amber=accountMode&&globalThis.createSnowAmber?.({
 // A desktop shortcut is not a grant to inspect another app.
 const desktopApps=apps.filter(([label])=>label!=='钱包');
 if(accountMode)desktopApps.push(['感知','<path d="M3 9a9.5 9.5 0 0 1 18 0M3 16a9.6 9.6 0 0 0 18 0M1.5 12.7h6l3-6 3 10.5 3-5.2h6"/>']);
-const homeAppCount=3;
-const desktopRows=7;
-const desktopPageSize=desktopRows*4;
 const habitWidgets={
   'habit-water':{label:'喝水',goal:8,unit:'杯',icon:'M48 0C35 18 12 42 12 63a36 36 0 0 0 72 0C84 42 61 18 48 0Z'},
   'habit-meals':{label:'三餐',goal:3,unit:'餐',icon:'M14 3h7v25h6V3h7v25h6V3h7v26c0 10-5 17-13 20v43h-8V49c-8-3-12-10-12-20ZM70 3h9v89h-8V57H57V34c0-17 4-26 13-31Z'},
   'habit-steps':{label:'步数',goal:10000,unit:'步',icon:'M31 4c-10 0-15 9-17 19-2 11 0 23 7 29 6 5 15 3 20-4 7-11 6-29 1-38C39 6 35 4 31 4ZM25 61l15-4 4 12c2 7-2 14-8 15-7 2-13-2-14-9ZM69 17c10 0 15 9 17 19 2 11 0 23-7 29-6 5-15 3-20-4-7-11-6-29-1-38 3-4 7-6 11-6ZM75 74l-15-4-4 12c-2 7 2 14 8 15 7 2 13-2 14-9Z'}
 };
 const habitIds=Object.keys(habitWidgets);
-const desktopPageStart=page=>page===0?0:homeAppCount+(page-1)*desktopPageSize;
-const desktopPageFor=slot=>slot<homeAppCount?0:1+Math.floor((slot-homeAppCount)/desktopPageSize);
+const {desktopRows,desktopPageStart,desktopPageFor,desktopLayout}=createDesktopLayout(desktopApps,habitIds);
 let desktopPage=0;
 let desktopSlide='';
 let desktopBoardBusy=false, desktopBoardStatus='';
-function orderedApps(){
-  const labels=[...habitIds,...desktopApps.map(([label])=>label)];
-  const previous=Array.isArray(state.appOrder)?state.appOrder:[];
-  const legacyApps=[...new Set([...previous,...labels].filter(label=>labels.includes(label)&&!habitIds.includes(label)))];
-  let saved=previous;
-  if(state.desktopLayoutVersion===4){
-    const oldPageSize=16;
-    saved=previous.flatMap((label,index)=>{
-      const pageOffset=index-homeAppCount;
-      return pageOffset>=0&&(pageOffset+1)%oldPageSize===0
-        ? [label,...Array(desktopPageSize-oldPageSize).fill(null)]
-        : [label];
-    });
-  }else if(state.desktopLayoutVersion!==5){
-    saved=[...habitIds,...legacyApps];
-  }
-  const seen=new Set();
-  const slotCount=desktopPageStart(Math.max(desktopPageFor(saved.length-1)+1,desktopPageCountHint()));
-  const slots=Array.from({length:slotCount},(_,index)=>{
-    const label=saved[index];
-    if(!labels.includes(label)||seen.has(label))return null;
-    seen.add(label);
-    return label;
-  });
-  for(const label of labels)if(!seen.has(label)){
-    const start=label==='感知'?desktopPageStart(1):0;
-    if(!slots.includes(null,start))slots.push(...Array(desktopPageSize).fill(null));
-    slots[slots.indexOf(null,start)]=label;
-  }
-  return slots;
-}
-function desktopPageCountHint(){
-  const count=Number(state.desktopPageCount);
-  return Number.isSafeInteger(count)&&count>2?count:2;
-}
-function desktopPageCount(slots=orderedApps()){
-  const last=slots.findLastIndex(Boolean);
-  return Math.max(desktopPageFor(last)+1,desktopPageCountHint());
-}
 function changeDesktopPage(direction,allowNew=false){
-  const count=desktopPageCount(),next=desktopPage+direction;
+  const {count}=desktopLayout(state),next=desktopPage+direction;
   if(next<0||(next>=count&&!allowNew))return;
   if(next>=count){state.desktopPageCount=next+1;save();}
   desktopPage=next;
@@ -607,8 +565,8 @@ function editDesktopIcon(label){
   dialog.className='message-dialog desktop-icon-editor';
   dialog.setAttribute('aria-label','编辑 '+label+' 图标');
   const preview=desktopGraphic(label);
-  const slots=orderedApps(), firstPage=desktopPageFor(slots.indexOf(label));
-  const pages=Array.from({length:desktopPageCount(slots)},(_,page)=>{
+  const {slots,count}=desktopLayout(state), firstPage=desktopPageFor(slots.indexOf(label));
+  const pages=Array.from({length:count},(_,page)=>{
     const space=slots.slice(desktopPageStart(page),desktopPageStart(page+1)).includes(null);
     return '<option value="'+page+'" '+(page===firstPage?'selected':space?'':'disabled')+'>第 '+(page+1)+' 页</option>';
   }).join('');
@@ -920,7 +878,7 @@ function daysTogether(){
   const date=relationshipDate(state,activePartner()?.id);
   return date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(date))/86400000)):0;
 }
-function home(){
+function home({slots,count}){
   habitDisplayDay=localDay();
   const roles=new Map(state.roles.map(r=>[r.id,r]));
   let latest;
@@ -939,7 +897,6 @@ function home(){
     recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?'<span class="recent-name" data-keep-language>'+esc(recent.name||'Char')+'</span>'+voiceAddressText('：',': '):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
     board:['留言板',null,desktopNotePreview()]
   };
-  const slots=orderedApps(),count=desktopPageCount(slots);
   desktopPage=Math.min(desktopPage,count-1);
   const pageStart=desktopPageStart(desktopPage);
   const visible=slots.slice(pageStart,desktopPageStart(desktopPage+1));
@@ -10910,7 +10867,7 @@ function finishLayoutDrag(event){
   }
   drag.drop?.classList.remove('app-drop');
   if(event.type!=='pointerup'||!drag.drop)return;
-  const order=orderedApps();
+  const {slots:order}=desktopLayout(state);
   const from=order.indexOf(drag.target.dataset.desktopApp);
   const destination=Number(drag.drop.dataset.desktopPage);
   let to=Number(drag.drop.dataset.appSlot);
@@ -15765,10 +15722,11 @@ function render(){
   const coupleScroll=openCouplePanel?(view.querySelector('.couple-modal[open]')?.scrollTop||0):0;
   const previousDelivery=view.querySelector('.takeout-body');
   const deliveryScroll=previousDelivery?.dataset.deliveryPage===delivery.view?previousDelivery.scrollTop:0;
+  const desktop=page==='home'?desktopLayout(state):null;
   const screens={
     ...(accountMode?{sense:senseDashboard,senseSettings:senseSetting,data:settingsHub.data,plugins:settingsHub.plugins,notifications:settingsHub.notifications,keys:settingsHub.keys,tokenBill:settingsHub.bill}:{}),
     ...(globalThis.SnowPhoneModelClient?.accountTools?{starTrail:trailScreen}:{}),
-    home, messages:()=>heading('消息')+roleList('chat'), stickerManagement,
+    home:()=>home(desktop), messages:()=>heading('消息')+roleList('chat'), stickerManagement,
     chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage, ownerBudget:ownerBudgetPage,
     contacts:()=>headingAction('通讯录','<button class="soft icon-key heading-end" data-menu="contactMenu" aria-label="添加角色" aria-controls="contactMenu" aria-expanded="false">＋</button>')+
       '<div id="contactMenu" class="glass overflow-menu" hidden>'+button('创建自定义角色','newRole')+'<button class="soft" data-action="importRole">导入角色</button><input type="file" id="import" accept=".json,application/json" hidden></div>'+roleList('profile'),
@@ -15826,7 +15784,7 @@ function render(){
   if(page==='home'&&desktopSlide)view.classList.add('desktop-slide-'+desktopSlide);
   const pagination=document.querySelector('#desktopPagination');
   pagination.hidden=page!=='home';
-  pagination.innerHTML=page==='home'?Array.from({length:desktopPageCount()},(_,index)=>{
+  pagination.innerHTML=page==='home'?Array.from({length:desktop.count},(_,index)=>{
     const label=systemLocale()==='en'?'Page '+(index+1):'第 '+(index+1)+' 页';
     return '<button type="button" data-desktop-page="'+index+'" aria-label="'+label+'"'+(index===desktopPage?' aria-current="page"':'')+'></button>';
   }).join(''):'';
@@ -16414,7 +16372,7 @@ document.addEventListener('click',async e=>{
   if(b.dataset.iconEdit){editDesktopIcon(b.dataset.iconEdit);return;}
   if(b.dataset.desktopPage){
     const next=Number(b.dataset.desktopPage);
-    if(Number.isInteger(next)&&next>=0&&next<desktopPageCount())changeDesktopPage(next-desktopPage);
+    if(Number.isInteger(next))changeDesktopPage(next-desktopPage);
     return;
   }
   if(action==='desktopNote'){void refreshPlannedDesktopNote(Date.now());return;}

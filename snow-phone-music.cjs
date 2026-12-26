@@ -28,6 +28,7 @@ const phoneAssets = new Map([
   'memory.css',
   'overrides.css',
   'catalog.js',
+  'desktop.js',
   'localization.js',
   'clock.js',
   'wallet.js',
