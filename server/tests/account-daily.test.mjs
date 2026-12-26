@@ -52,6 +52,119 @@ async function fixture(t){
   return {tab,claim,requests,post};
 }
 
+function timedDaily(tab){
+  const {ctx,char}=tab();
+  const after=ctx.dailyDates(new Date(Date.now()));
+  ctx.state.messages=[];
+  ctx.modelConversation=id=>[...ctx.state.messages.filter(m=>m.role===id),
+    ...(ctx.state.callHistory??[]).filter(c=>c.role===id).flatMap(c=>c.turns)];
+  Object.assign(ctx,{role:()=>char,permissionNames:[['schedule',11],['diary',12]],outstandingSaves:0,
+    pendingStateSave:false,saveVersion:{},view:{querySelectorAll:()=>[],querySelector:()=>null},
+    chatStaged:new Map(),chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
+    pending:new Set(),uuid:()=>String(Date.now()),phoneDialogs:{alert(){}},voiceAddressText:t=>t});
+  ctx.legacyStore.withSaveLock=work=>work();
+  ctx.legacyStore.commitRaw=async()=>({});
+  const submit=html.slice(html.indexOf("if(f.id==='chatForm'){"),html.indexOf("if(f.id==='postForm'){"));
+  runInNewContext(html.slice(html.indexOf('let rolePermissionCommit;'),html.indexOf('async function save(avatarUpdate)'))+
+    'async function chat(f,data){'+submit+'}',ctx);
+  return {ctx,char,
+    tick:()=>ctx.refreshCharacterDaily(new Date(Date.now()),undefined,after),
+    send:()=>ctx.chat({id:'chatForm',dataset:{}},{get:key=>key==='message'?'A new message':''}),
+    allow:(key,enabled=true)=>ctx.changeRolePermission({dataset:{featureId:key===11?'schedule':'diary',permission:String(key)},checked:enabled})};
+}
+
+test('a saved chat can start this page’s missing schedule without backfilling yesterday or another role',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx,tick,send}=timedDaily(tab);
+  ctx.state.roles.push({id:'b',permissions:{11:true,12:true}});
+  ctx.state.messages.push({role:'b',author:'user',text:'Earlier',createdAt:morning-1},
+    {role:'a',author:'user',text:'Yesterday',createdAt:morning-43200000},
+    {role:'a',author:'user',text:'Old fast clock',createdAt:morning+1000});
+  await tick();
+  t.mock.timers.tick(60000);
+  await tick();
+  ctx.save=async()=>false;
+  await send();
+  await tick();
+  assert.deepEqual(requests,[]);
+  ctx.save=async()=>true;
+  await send();
+  await tick();
+  await tick();
+  assert.deepEqual(requests,['character-schedule']);
+});
+
+test('only a confirmed permission change can activate this page’s same-day schedule',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx,char,tick,allow}=timedDaily(tab);
+  ctx.state.messages.push({role:'a',author:'user',text:'Earlier',createdAt:morning-1});
+  char.permissions[11]=false;
+  const commit=ctx.legacyStore.commitRaw;
+  ctx.legacyStore.commitRaw=async()=>{throw Error('unconfirmed')};
+  await allow(11);
+  await tick();
+  assert.equal(char.permissions[11],false);
+  ctx.legacyStore.commitRaw=commit;
+  await allow(11);
+  assert.equal(char.permissions[11],true);
+  await allow(11,false);
+  await tick();
+  assert.deepEqual(requests,[]);
+  await allow(11);
+  await tick();
+  assert.deepEqual(requests,['character-schedule']);
+});
+
+test('granting access without usable history does not arm an old future message',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx,char,tick,allow}=timedDaily(tab);
+  char.permissions[11]=false;
+  ctx.state.messages.push({role:'a',author:'user',text:'Clock ahead',createdAt:morning+1000});
+  await allow(11);
+  t.mock.timers.tick(60000);
+  await tick();
+  assert.deepEqual(requests,[]);
+});
+
+test('only a committed archived call can make an empty role eligible on this page',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx,char,tick}=timedDaily(tab);
+  const start=html.indexOf('if(callStarted||eventId){');
+  const close=html.slice(start,html.indexOf("phone.querySelector('[data-action=extras]')",start));
+  Object.assign(ctx,{char,callStarted:morning-1000,eventId:null,t:s=>s,preferences:{archive:false},
+    sessionTurns:[{role:'user',text:'A call',createdAt:morning}]});
+  runInNewContext('function finishCall(){'+close+'}',ctx);
+  await ctx.finishCall();
+  await tick();
+  ctx.preferences.archive=true;
+  ctx.save=async()=>false;
+  await ctx.finishCall();
+  await tick();
+  assert.deepEqual(requests,[]);
+  ctx.save=async()=>true;
+  await ctx.finishCall();
+  await tick();
+  assert.deepEqual(requests,['character-schedule']);
+});
+
+test('an evening chat can start today’s diary but reopening or withdrawing the only new source cannot',async t=>{
+  const {tab,requests}=await fixture(t);
+  t.mock.timers.tick(13*3600000);
+  const {ctx,char,tick,send}=timedDaily(tab);
+  char.permissions[11]=false;
+  ctx.state.messages.push({role:'a',author:'user',text:'Older',createdAt:morning});
+  await send();
+  ctx.state.messages.at(-1).revoked=true;
+  await tick();
+  await send();
+  const other=timedDaily(tab);
+  other.ctx.state.messages=ctx.state.messages;
+  await other.tick();
+  assert.deepEqual(requests,[]);
+  await tick();
+  assert.deepEqual(requests,['character-diary']);
+});
+
 test('reloading skips earlier failed daily claims but keeps failures from this page eligible',async t=>{
   const {claim,post}=await fixture(t);
   const options={day,mcp:true,zone:Intl.DateTimeFormat().resolvedOptions().timeZone};

@@ -198,6 +198,10 @@ async function changeRolePermission(input){
       const roles=state.roles.map(r=>r===char?{...r,permissions}:r);
       saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,roles}),saveVersion);
       char.permissions=permissions;
+      if(accountMode&&enabled&&(key===11||key===12)){
+        const kind=key===11?'schedule':'diary',now=new Date();
+        dailyChange(char)[kind]=new WeakSet(dailyHistory(char,kind,localDay(now),now));
+      }
     });
     await rolePermissionCommit;
   }catch{
@@ -1643,6 +1647,12 @@ function openCharacterDiary(day){
 }
 const dailyCharacterRuns=new Set(),dailyCharacterFailures=new Set();
 const dailyUnknown=new Set(),dailyPending=new Map();
+// Only local commits count. Loading older history or crossing an old message's timestamp is not a new event.
+const dailyChanges=new WeakMap();
+function dailyChange(char){
+  if(!dailyChanges.has(char))dailyChanges.set(char,{sources:new WeakSet()});
+  return dailyChanges.get(char);
+}
 const dailyZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
 function dailyDates(now){
   const normal=new Date(now),oldest=new Date(now);
@@ -1732,8 +1742,12 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after){
     return requestCharacterDaily(state.roles.find(item=>item.id===id),kind,day,'manual',undefined,undefined,true,now);
   }
   for(const char of state.roles){
+    const change=dailyChanges.get(char);
     for(const kind of ['schedule','diary']){
-      if(!due(kind))continue;
+      if(!due(kind)){
+        if(!change||dates[kind]!==dates.schedule||hasDailyEntry(char,kind,dates[kind]))continue;
+        if(!dailyHistory(char,kind,dates[kind],now).some(item=>change.sources.has(item)||change[kind]?.has(item)))continue;
+      }
       await requestCharacterDaily(char,kind,dates[kind],'auto',undefined,undefined,false,now);
     }
   }
@@ -5868,6 +5882,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       job.pendingBill=undefined;
       throw Error('回复未落盘，请重试。');
     }
+    if(accountMode)for(const reply of replies)dailyChange(char).sources.add(reply);
     if(observed&&reference===appToolBinding)observed.commit();
     void client.billResult?.(result.requestId,'saved');
     job.pendingBill=undefined;
@@ -17221,12 +17236,12 @@ function openVoiceCall(char,eventId){
       const text=callStarted?t('语音通话','Voice call'):unanswered==='missed'?t('未接语音通话','Missed voice call'):t('已拒接语音通话','Declined voice call');
       state.messages.push({id,role:char.id,author:eventId?'char':'user',kind:'voiceCall',text,durationSeconds,createdAt:now,
         ...(eventId?{callEventId:eventId,callStatus:callStarted?'answered':unanswered}:{})});
-      if(preferences.archive&&sessionTurns.length){
-        (state.callHistory??=[]).push({id,role:char.id,startedAt:callStarted,endedAt:now,durationSeconds,
-          turns:sessionTurns.map(turn=>({text:turn.text,author:turn.role==='user'?'user':'char',
-            createdAt:turn.createdAt,remembered:preferences.memory||undefined}))});
-      }
-      void save();
+      const turns=preferences.archive&&sessionTurns.map(turn=>({text:turn.text,author:turn.role==='user'?'user':'char',
+        createdAt:turn.createdAt,remembered:preferences.memory||undefined}));
+      if(turns?.length)(state.callHistory??=[]).push({id,role:char.id,startedAt:callStarted,endedAt:now,durationSeconds,turns});
+      void save().then(saved=>{
+        if(saved&&accountMode&&turns?.length)for(const turn of turns)dailyChange(char).sources.add(turn);
+      });
       if(page==='chat'&&roleId===char.id)render();
     }
     phone.querySelector('[data-action=extras]')?.focus({preventScroll:true});
@@ -17878,6 +17893,8 @@ view.addEventListener('submit',async e=>{
           state.messages=state.messages.filter(item=>item!==message);
           return;
         }
+        const char=state.roles.find(r=>r.id===id);
+        if(accountMode&&char)dailyChange(char).sources.add(message);
         chatStaged.delete(id);
         chatQuoteDrafts.delete(id);
         chatRecordingDrafts.delete(f);
