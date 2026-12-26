@@ -18,7 +18,8 @@ test('the account host cannot inherit a standalone offline worker',()=>{
 });
 
 // Real tab and HTTP disconnects. Only the local transport and the plugin are synthetic.
-for(const pause of ['discovery','invocation'])test('last page closes during '+pause,{timeout:30000},async t=>{
+for(const single of [false,true])for(const pause of ['discovery','invocation'])test(
+  (single?'single decision · ':'')+'last page closes during '+pause,{timeout:30000},async t=>{
   const config=new ConfigRepository(':memory:'),queue=new ModelQueue(1);
   const base='https://synthetic.example/v1/';
   config.approve(base,0);
@@ -44,6 +45,11 @@ for(const pause of ['discovery','invocation'])test('last page closes during '+pa
     calls.push('model');
     const first=calls.length===1;
     if(first&&pause==='discovery'){ready.resolve();await unblock.promise;}
+    if(single){
+      assert.ok(first);
+      const content=JSON.stringify({decision:'send',text:'Synthetic check-in.',action:{name:'sp_ext_lookup',arguments:{}}});
+      return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
+    }
     const name=first?'use_package':'sp_ext_lookup';
     const args=first?{packages:['plugins']}:{};
     return Response.json({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,
@@ -68,7 +74,7 @@ for(const pause of ['discovery','invocation'])test('last page closes during '+pa
         if(claimed.has(key))return false;
         claimed.add(key);
         return true;
-      },()=>!stop.signal.aborted,undefined,stop.signal,undefined,'session',plugin);
+      },()=>!stop.signal.aborted,undefined,stop.signal,undefined,'session',plugin,single);
       res.end('{}');
     }catch(error){
       if(!stop.signal.aborted)ready.reject(error);
@@ -100,7 +106,7 @@ for(const pause of ['discovery','invocation'])test('last page closes during '+pa
   await waiting.promise;
   await other.close();
   await cancelled.promise;
-  const expected=pause==='discovery'?['model']:['model','model','plugin'];
+  const expected=pause==='discovery'?['model']:single?['model','plugin']:['model','model','plugin'];
   assert.deepEqual(calls,expected);
   await active.close();
   await closed.promise;
