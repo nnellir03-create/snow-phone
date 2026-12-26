@@ -26,9 +26,9 @@ test('the account client detaches an accepted task and a new document collects i
   async function open(){
     const p=await context.newPage();
     await p.goto('https://phone.example/');
-    await p.evaluate(()=>{window.snowTaskSupport=true;window.snowRecoverTask=async task=>{window.received=task;return true;};});
+    await p.evaluate(()=>{globalThis.snowTaskSupport=true;globalThis.snowRecoverTask=async task=>{globalThis.received=task;return true;};});
     await p.addScriptTag({content:accountClient});
-    await p.evaluate(()=>window.dispatchEvent(new Event('snow-tasks-ready')));
+    await p.evaluate(()=>globalThis.dispatchEvent(new Event('snow-tasks-ready')));
     return p;
   }
   const first=await open();
@@ -36,7 +36,7 @@ test('the account client detaches an accepted task and a new document collects i
   assert.match(key??'',/^[a-f0-9-]{36}$/);
   await first.close();
   const second=await open();
-  await second.waitForFunction(()=>window.received?.body==='{"answer":"ready"}',null,{timeout:5000});
+  await second.waitForFunction(()=>globalThis.received?.body==='{"answer":"ready"}',null,{timeout:5000});
   await second.waitForLoadState('networkidle');
   assert.deepEqual(sent,['/api/v1/b2/private-chat']);
   assert.equal(controls.filter(x=>x==='ack').length,1);
@@ -53,7 +53,7 @@ test('a completed chat remains recoverable until the business save is confirmed'
     return route.fulfill({json:{reply:{bubbles:['Synthetic answer']}}});
   });
   await page.goto('https://phone.example/');
-  await page.evaluate(()=>{window.snowTaskSupport=true;});
+  await page.evaluate(()=>{globalThis.snowTaskSupport=true;});
   await page.addScriptTag({content:accountClient});
   const turn=()=>page.evaluate(async()=>{
     const attemptId=crypto.randomUUID();
@@ -66,11 +66,11 @@ test('a completed chat remains recoverable until the business save is confirmed'
   assert.deepEqual(actions,[]);
   const posted=action=>page.waitForResponse(r=>r.url().endsWith('/tasks')&&r.request().postDataJSON().action===action);
   const ack=posted('ack');
-  await page.evaluate(id=>window.snowAccount.confirmTurn(id),first);
+  await page.evaluate(id=>globalThis.snowAccount.confirmTurn(id),first);
   await ack;
   await turn();
   const detach=posted('detach');
-  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('pagehide')));
   await detach;
   await page.waitForLoadState('networkidle');
   assert.deepEqual(actions,['ack','detach']);
@@ -84,11 +84,11 @@ test('automatic media and timed writing keep their results until the original ap
     route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'}):route.fulfill({json:{ok:true}}));
   await page.goto('https://phone.example/');
   await page.evaluate(()=>{
-    window.snowTaskSupport=true;
-    window.actions=[];
-    const send=window.fetch.bind(window);
-    window.fetch=(path,init)=>{
-      if(path==='/api/accounts/tasks')window.actions.push(JSON.parse(init.body).action);
+    globalThis.snowTaskSupport=true;
+    globalThis.actions=[];
+    const send=globalThis.fetch.bind(window);
+    globalThis.fetch=(path,init)=>{
+      if(path==='/api/accounts/tasks')globalThis.actions.push(JSON.parse(init.body).action);
       return send(path,init);
     };
   });
@@ -102,8 +102,8 @@ test('automatic media and timed writing keep their results until the original ap
       const response=await fetch('/api/v1/b2/'+path,{method:'POST',headers:{'X-SP-Bill-Purpose':purpose},body:JSON.stringify({attemptId})});
       await response.json();
     }
-    window.dispatchEvent(new Event('pagehide'));
-    return window.actions;
+    globalThis.dispatchEvent(new Event('pagehide'));
+    return globalThis.actions;
   });
   assert.deepEqual(actions,Array(9).fill('detach'));
 });
@@ -115,11 +115,11 @@ test('in-app navigation detaches a running preview while the explicit stop butto
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'}));
   await page.goto('https://phone.example/');
   await page.evaluate(()=>{
-    window.snowTaskSupport=true;
-    window.actions=[];
-    window.fetch=async(path,init)=>{
+    globalThis.snowTaskSupport=true;
+    globalThis.actions=[];
+    globalThis.fetch=async(path,init)=>{
       if(path==='/api/accounts/tasks'){
-        window.actions.push(JSON.parse(init.body).action);
+        globalThis.actions.push(JSON.parse(init.body).action);
         return Response.json({});
       }
       return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason)));
@@ -133,7 +133,7 @@ test('in-app navigation detaches a running preview while the explicit stop butto
       controller.abort(leave?new DOMException('page_detached','AbortError'):undefined);
       await request;
     }
-    return window.actions;
+    return globalThis.actions;
   }),['detach','cancel']);
 });
 

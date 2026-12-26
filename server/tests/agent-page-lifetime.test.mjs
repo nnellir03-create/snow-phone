@@ -37,7 +37,7 @@ test('a paired page owns one passive sense connection and releases it on departu
     const w=globalThis;
     await Promise.all([w.snowAccount.watchSense(),w.snowAccount.watchSense()]);
     const before=w.calls.filter(s=>!s.aborted).length;
-    w.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+    w.dispatchEvent(new globalThis.PageTransitionEvent('pagehide',{persisted:true}));
     return [before,w.calls.filter(s=>!s.aborted).length];
   }),[1,0]);
 });

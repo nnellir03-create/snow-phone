@@ -42,6 +42,10 @@ export function captureTaskContext(req:IncomingMessage,body:unknown){
 export class AccountTasks{
   private jobs=new Map<string,Entry>();
   private sweep=setInterval(()=>this.prune(),30000).unref();
+  hasWork(owner:string,session:string){
+    for(const job of this.jobs.values())if(job.owner===owner&&job.session===session)return true;
+    return false;
+  }
   private drop(job:Entry){
     this.jobs.delete(job.id);
     if(!job.result)job.stop.abort();

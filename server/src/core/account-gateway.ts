@@ -150,7 +150,10 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }
     if(path==='/snow-phone-push.js'&&req.method==='GET')return reply.header('Service-Worker-Allowed','/').header('X-Content-Type-Options','nosniff')
       .type('application/javascript; charset=utf-8').send(notificationWorker);
-    if(path==='/account-client.js')return reply.type('application/javascript').send('window.snowTaskSupport=true;'+accountClient+taskInbox);
+    if(path==='/account-client.js'){
+      const pending=tasks.hasWork(id,accounts.session(req));
+      return reply.type('application/javascript').send('window.snowTaskSupport=true;window.snowTaskPending='+pending+';'+accountClient+taskInbox);
+    }
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return reply.code(409).send();
     const encoded=req.headers['x-sp-device'];
     let keys:unknown=[];

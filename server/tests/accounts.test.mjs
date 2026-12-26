@@ -144,6 +144,8 @@ for(const authenticated of [false,true])test('accepted work outlives its socket 
   const cookie=await login('continuation');
   const {id}=JSON.parse((await send('/api/accounts/state',{},cookie)).data);
   const headers={'x-sp-account':id};
+  const taskScript=async()=>(await send('/account-client.js',null,cookie)).data;
+  assert.ok((await taskScript()).includes('window.snowTaskPending=false;'));
   const control=async body=>JSON.parse((await send('/api/accounts/tasks',body,cookie,headers)).data);
   const key=randomUUID(),reader=randomUUID(),next=randomUUID();
   const path=authenticated?'/api/v1/b2/account-wake':'/api/v1/b2/private-chat';
@@ -173,6 +175,7 @@ for(const authenticated of [false,true])test('accepted work outlives its socket 
   await control({action:'detach',id:key,reader});
   resume.resolve();
   assert.equal(signal.aborted,false);
+  assert.ok((await taskScript()).includes('window.snowTaskPending=true;'));
   const take={action:'take',reader:next};
   let result;
   for(let i=0;i<30&&!result;i++){
@@ -190,6 +193,7 @@ for(const authenticated of [false,true])test('accepted work outlives its socket 
   assert.equal((await send('/api/accounts/tasks',take,cookie,{'x-sp-account':randomUUID()})).status,409);
   await control({action:'ack',id:key,reader:next});
   assert.equal((await control(take)).task,undefined);
+  assert.ok((await taskScript()).includes('window.snowTaskPending=false;'));
 });
 
 test('account request history stays isolated across browser sessions, logout and cold restart',async t=>{

@@ -48,9 +48,10 @@ export const taskClient=`(send,user,session)=>{
     }catch{/* Retry on the next verified return. */}
     finally{if(polling===owner)polling=undefined;}
   }
-  window.addEventListener('snow-tasks-ready',recover);
+  if(window.snowTaskPending!==false)window.addEventListener('snow-tasks-ready',recover);
   window.addEventListener('snow-account-restored',recover);
   window.addEventListener('online',recover);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void recover();});
   async function submit(resource,init){
     const id=crypto.randomUUID(),owner=session();
     owner.throwIfAborted();
