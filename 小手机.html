@@ -693,7 +693,7 @@ function pendingHabitWakeup(now){
 }
 async function senseContact(body,signal,since){
   try{
-    return await coreModelRequest('/sense-contact',{method:'POST',body:since?{...body,openedAt:since}:body,signal});
+    return await coreModelRequest('/sense-contact',{method:'POST',body:since?{...body,openedAt:window.snowAccount?.openedAt??since}:body,signal});
   }catch(error){
     // Older strict request schemas cannot select fresh events. Never resend without the boundary.
     if(!since||error.status!==400)throw error;
@@ -1697,7 +1697,9 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after){
   if(globalThis.snowAccount?.signal.aborted||!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.SnowPhoneModelClient)return;
   const client=globalThis.SnowPhoneModelClient;
   const managed=client.dailyManaged||[];
-  if(managed.length){
+  const dates=dailyDates(now);
+  const due=kind=>!after||dates[kind]>after[kind];
+  if(managed.some(due)){
     try{
       await client.refreshDaily(client.ownerBudget?'Asia/Hong_Kong':Intl.DateTimeFormat().resolvedOptions().timeZone||'',AbortSignal.timeout(75000));
       const safe=()=>!pendingStateSave&&!outstandingSaves;
@@ -1724,10 +1726,9 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after){
     const [id,kind,day]=JSON.parse(manualKey);
     return requestCharacterDaily(state.roles.find(item=>item.id===id),kind,day,'manual',undefined,undefined,true,now);
   }
-  const dates=dailyDates(now);
   for(const char of state.roles){
     for(const kind of ['schedule','diary']){
-      if(after&&dates[kind]===after[kind])continue;
+      if(!due(kind))continue;
       await requestCharacterDaily(char,kind,dates[kind],'auto',undefined,undefined,false,now);
     }
   }
@@ -1737,9 +1738,10 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after){
     const [id,kind,day]=JSON.parse(key);
     if(day!==dates[kind])await requestCharacterDaily(state.roles.find(r=>r.id===id),kind,day,'pending');
   }
-  if(!after&&client.accountTools&&state.settings.behavior4===true&&state.roles.some(r=>r.permissions?.[12]||r.permissions?.[11])){
+  if(client.accountTools&&state.settings.behavior4===true&&state.roles.some(r=>r.permissions?.[12]||r.permissions?.[11])){
     try{
-      for(const {role,kind,day} of await globalThis.snowDailyRetries()){
+      const since=after?(window.snowAccount?.openedAt??openedAt):undefined;
+      for(const {role,kind,day} of await globalThis.snowDailyRetries(since)){
         await requestCharacterDaily(state.roles.find(r=>r.id===role),kind,day,'mcp');
       }
     }catch{/* An unavailable account must not trigger a local retry. */}
@@ -18117,9 +18119,7 @@ function pageEvents(){
 }
 function checkTimedWork(scheduled=false){
   if(away||globalThis.snowAccount?.signal.aborted)return;
-  const now=new Date(),dates=dailyDates(now);
-  if(dates.schedule>openingDaily.schedule||dates.diary>openingDaily.diary)
-    void refreshCharacterDaily(now,undefined,openingDaily);
+  void refreshCharacterDaily(new Date(),undefined,openingDaily);
   if(accountMode)void checkAccountContact({scheduled,since:openedAt});
 }
 function resumePage(){

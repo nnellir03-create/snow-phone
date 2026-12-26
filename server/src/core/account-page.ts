@@ -216,12 +216,14 @@ export const accountClient=`(()=>{
     const result=response.ok?await response.json():{claimed:false};
     return options.day?result:result.claimed;
   };
-  window.snowDailyRetries=async()=>{
+  window.snowDailyRetries=async openedAt=>{
     const vault=load('text');
     if(!vault.active?.some(id=>vault[id]))return [];
     const result=await send('/api/accounts/daily-retries',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}',signal:AbortSignal.timeout(10000)});
-    return result.ok?(await result.json()).tasks:[];
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({openedAt}),signal:AbortSignal.timeout(10000)});
+    if(!result.ok)return [];
+    const data=await result.json();
+    return openedAt===undefined||data.openedAt===openedAt?data.tasks:[];
   };
   window.fetch=async(resource,init={})=>{
     if(typeof resource!=='string')return send(resource,init);
