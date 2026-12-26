@@ -366,10 +366,10 @@ for (const zone of ['UTC','Asia/Hong_Kong']) test('private chat carries local ti
   assert.doesNotMatch(JSON.stringify(disabled), /User Local Time Context/);
 });
 
-test('failed private reply survives reopening and retries the same turn without duplicate bubbles', async t => {
+for(const systemLanguage of ['zh-CN','en'])test('failed private reply survives reopening and retries the same turn without duplicate bubbles '+systemLanguage, async t => {
   const origin = await serveStatic(t);
   const browser = await launch(t);
-  const context = await seededContext(browser, origin, {}, 'UTC');
+  const context = await seededContext(browser, origin, {systemLanguage}, 'UTC');
   const calls = [];
   await context.route('**/api/v1/b2/private-chat', route => {
     const body = route.request().postDataJSON();
@@ -397,7 +397,7 @@ test('failed private reply survives reopening and retries the same turn without 
   await retry.waitFor();
   await enter();
   assert.equal(await retry.count(),1);
-  assert.match(await page.locator('.chat-reply-status').innerText(),/回复失败/);
+  assert.match(await page.locator('.chat-reply-status').innerText(),systemLanguage==='zh-CN'?/回复失败/:/Reply failed/);
   assert.equal(calls.length,1);
   await retry.click();
   await retry.waitFor();
