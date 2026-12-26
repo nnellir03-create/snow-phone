@@ -1,5 +1,6 @@
 import {writeRole,writeTool,type LocalAction} from './local-write.ts';
 import {deliverNow} from './shop-note-tools.ts';
+import {catalogName,songInput} from './music-chat-tools.ts';
 import {noteRole} from './note-scope.ts';
 import {dailyKind,dailyDefinitions} from './daily-tools.ts';
 import {accountPackageTools,packageTool} from './account-package-tools.ts';
@@ -8,6 +9,7 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail, parse} from '../contracts.ts';
+export {catalogName};
 
 const permission = z.enum(['game.play','shopping.order','takeout.order','habits.read','moments.publish','moments.user.publish','moments.user.reply','theme.change','calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','garden.care','calendar.create','notes.append','relationship.date.read','book.position.read','moments.read','diary.read','notes.read','book.annotate','forum.use']);
 type Permission = z.infer<typeof permission>;
@@ -42,11 +44,8 @@ const plant=z.union([
 const tasks=z.strictObject({status:z.enum(['ok','empty']),data:z.strictObject({tasks:z.array(z.strictObject({
   task:z.enum(['water','sun','dust','prune']),goal:z.number().int().min(1).max(2),completed:z.number().int().min(0).max(2)
 }).refine(task=>task.completed<=task.goal)).max(3)})});
-export const catalogName=z.string().trim().min(1).max(80).regex(/^(?!.*\d{7})[^:<>@/\\\r\n]+$/);
-const catalogArgs=z.strictObject({
-  title:catalogName.describe('A public song title only. Never include personal information or private text.'),
-  artist:catalogName.optional().describe('The public artist name when known.')
-}).refine(q=>q.title.length+(q.artist?.length??0)<=119);
+const catalogArgs=songInput('A public song title only. Never include personal information or private text.',
+  'The public artist name when known.');
 const catalogResult=z.union([
   z.strictObject({status:z.literal('unavailable')}),
   z.strictObject({status:z.literal('ok'),tracks:z.array(z.strictObject({title:catalogName,artist:catalogName})).max(4)})
@@ -135,6 +134,7 @@ const forumArgs=z.discriminatedUnion('action',[
 ]).describe('Use the local fictional forum as the current character. Reply to a post or comment by its ID. Locations are fictional labels.');
 export const forumReads=['browse','thread','view_profile','inbox'] as const;
 export type ForumRead=typeof forumReads[number];
+export const isForumRead=(value:unknown)=>forumReads.some(action=>action===value);
 export type ForumPilot={role:string;action:ForumRead};
 
 function validForumRead(args:Record<string,unknown>,value:Record<string,unknown>){
@@ -263,16 +263,22 @@ const registry = [
   {name:'get_garden_tasks',permission:'garden.read',description:'Read recorded progress for today in the shared garden without changing plant state.',input:empty,output:tasks}
 ] as const;
 
+const byName=new Map<string,typeof registry[number]>(registry.map(tool=>[tool.name,tool]));
+const appTool=(name:string)=>byName.get(name)??packageTool(name);
+function inputSchema(input:z.ZodType){
+  const {$schema,...schema}=z.toJSONSchema(input,{io:'input'});
+  return schema;
+}
+
 // The proactive runner uses the same validation as a foreground signed note.
 export const proactiveNoteInput=registry.find(tool=>tool.name==='create_signed_note')!.input;
 
 // Schema only. The outreach runner must check the live role grant before each read.
 export function appReadContract(name:string){
-  const tool=registry.find(item=>item.name===name);
+  const tool=byName.get(name);
   if(!tool||!(tool.name==='get_calendar_events'||tool.name==='get_upcoming_events'||tool.name==='get_character_schedule'||
     tool.name==='get_garden_status'||tool.name==='get_garden_tasks'))return fail(403,'app_tool_permission_denied');
-  const {$schema,...inputSchema}=z.toJSONSchema(tool.input,{io:'input'});
-  return {name:tool.name,permission:tool.permission,description:tool.description,inputSchema,
+  return {name:tool.name,permission:tool.permission,description:tool.description,inputSchema:inputSchema(tool.input),
     validateArguments:(value:unknown)=>tool.input.safeParse(value).success};
 }
 
@@ -314,7 +320,7 @@ const parameterDescriptions=new Map<string,string>([
 ]);
 
 function projectInput(name:string,variant?:string,textOnly=false,generation=false):{input:z.ZodType;description:string}{
-  const entry=registry.find(item=>item.name===name);
+  const entry=byName.get(name);
   if(!entry)return fail(403,'app_tool_permission_denied');
   if(entry.name==='tend_shared_plant'&&!generation)return {description:'Perform the single required care task as your character. You may include your own short message.',input:entry.input.omit({generateNote:true})};
   if(entry.name==='inspect_phone_app'){
@@ -424,7 +430,7 @@ const gardenSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orc
 export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
   if(name==='inspect_phone_app')return validInspection(args,value);
-  if(name==='use_x_forum'&&forumReads.some(action=>action===args.action))return validForumRead(args,value);
+  if(name==='use_x_forum'&&isForumRead(args.action))return validForumRead(args,value);
   if(name==='manage_shared_music'&&args.action==='list')return musicListResult.safeParse(value).success;
   if(name==='manage_shared_music'&&args.action==='create'&&args.queueIndex!==undefined&&value.status==='ok')
     return value.count===1;
@@ -456,7 +462,7 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
 }
 
 export function validateAppToolResult(name:string,args:Record<string,unknown>,value:unknown){
-  const tool=registry.find(item=>item.name===name)??packageTool(name);
+  const tool=appTool(name);
   if(!tool||!tool.output.safeParse(value).success)return false;
   if(dailyKind(name))return (value as {day:string}).day===args.day;
   if(name==='manage_shared_garden')return (value as {task:string}).task===args.task;
@@ -502,7 +508,7 @@ export class AppToolPolicy {
   get privateOwner(){return Boolean(this.grants);}
   receipt(...params:Parameters<GrantStore['receipt']>){
     const [,,name,args]=params;
-    if(name==='use_x_forum'&&forumReads.some(action=>action===args.action))return;
+    if(name==='use_x_forum'&&isForumRead(args.action))return;
     if(this.grants?.accountTools&&name==='manage_shared_music'&&(args.action==='next'||args.action==='previous')){
       // Only the live player can report playback. A stopped player is a valid outcome.
       return (value:Record<string,unknown>)=>value.status==='unavailable'?Object.keys(value).length===1:
@@ -532,7 +538,7 @@ export class AppToolPolicy {
 
   authorize(owner:Owner,ref:Reference,name:string,args:Record<string,unknown>){
     this.requireAllowed(owner,ref,[name]);
-    const tool=registry.find(item=>item.name===name)??packageTool(name);
+    const tool=appTool(name);
     if(!tool)return fail(403,'app_tool_permission_denied');
     const expiresAt=this.binding(owner,ref)?.permissions.get(this.parent(tool.permission));
     if(!expiresAt||expiresAt<=this.clock())return fail(403,'app_tool_permission_denied');
@@ -632,8 +638,8 @@ export class AppToolPolicy {
 
   resume(owner:Owner,clientInstanceId:string,roleRef:string){
     const session=this.session(owner);
+    const previous=session?.pages.get(clientInstanceId);
     if(this.grants&&owner.expiresAt>this.clock()){
-      const previous=session?.pages.get(clientInstanceId);
       const scopes=this.grants.read(roleRef).filter((key):key is Permission=>durableScopes.has(key as Permission));
       if(!scopes.length)return {reference:null,permissions:{}};
       if(previous?.roleRef===roleRef&&!previous.suspended&&!this.departed.has(previous)&&previous.permissions.size===scopes.length&&scopes.every(key=>previous.permissions.has(key))){
@@ -646,7 +652,6 @@ export class AppToolPolicy {
       for(const scope of scopes)binding.permissions.set(scope,owner.expiresAt);
       return {reference,permissions:Object.fromEntries(binding.permissions)};
     }
-    const previous=session?.pages.get(clientInstanceId);
     if(!session?.enabled||previous?.roleRef!==roleRef)return {reference:null,permissions:{}};
     const now=this.clock();
     const permissions=new Map([...previous.permissions].filter(([,expiry])=>expiry>now));
@@ -713,30 +718,22 @@ export class AppToolPolicy {
     const binding=this.binding(owner,ref);
     if(!binding)return fail(403,'app_tool_binding_invalid');
     const session=this.session(owner)!;
-    if(this.grants){
-      this.grants.remove(binding.roleRef,scope);
-      for(const current of this.sessions.values()){
-        for(const [key,pending] of current.challenges)
-          if(pending.reference.roleRef===binding.roleRef)current.challenges.delete(key);
-        for(const page of current.pages.values()){
-          if(page.roleRef!==binding.roleRef)continue;
-          if(scope)page.permissions.delete(scope);else page.permissions.clear();
-          page.revision++;
-        }
+    this.grants?.remove(binding.roleRef,scope);
+    const byRole=this.privateOwner||this.strict;
+    for(const current of this.grants?this.sessions.values():[session]){
+      if(this.grants)for(const [key,pending] of current.challenges)
+        if(pending.reference.roleRef===binding.roleRef)current.challenges.delete(key);
+      for(const page of current.pages.values()){
+        if(byRole?page.roleRef!==binding.roleRef:page!==binding)continue;
+        if(scope)page.permissions.delete(scope);else page.permissions.clear();
+        page.revision++;
       }
-      this.changed();
-      return {...ref,revision:binding.revision};
-    }
-    for(const page of session.pages.values()){
-      if(page!==binding&&(!this.strict||page.roleRef!==binding.roleRef))continue;
-      if(scope)page.permissions.delete(scope);else page.permissions.clear();
-      page.revision++;
     }
     this.changed();
     return {...ref,revision:binding.revision};
   }
 
-  definitions(owner:Owner,ref?:Reference,mcp=false){
+  private granted(owner:Owner,ref?:Reference,mcp=false){
     const binding=ref&&this.binding(owner,ref);
     const now=this.clock();
     // A different device can revoke the durable grant during an active model turn.
@@ -749,31 +746,35 @@ export class AppToolPolicy {
       if(kind&&(!binding||!this.grants?.dailyEnabled?.(binding.roleRef,kind)))return false;
       if(!this.privateOwner&&['invite_star_trail','create_signed_note','manage_shared_garden','search_shared_music'].includes(tool.name))return false;
       return true;
-    })
-      .map(({name,description,input})=>{
-        const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
-        return {name,description,inputSchema};
-      });
+    });
+  }
+
+  // Watchers recheck live grants without rebuilding every model schema.
+  allowedNames(owner:Owner,ref:Reference,mcp=false):string[]{
+    return this.granted(owner,ref,mcp).map(tool=>tool.name);
+  }
+
+  definitions(owner:Owner,ref?:Reference,mcp=false){
+    return this.granted(owner,ref,mcp).map(({name,description,input})=>({name,description,inputSchema:inputSchema(input)}));
   }
 
   // A projection narrows an existing grant. It cannot create a new permission.
   contractDefinition(owner:Owner,ref:Reference,name:string,variant?:string,textOnly=false,generation=false){
     this.requireAllowed(owner,ref,[name]);
     const {input,description}=projectInput(name,variant,textOnly,generation);
-    const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
-    return {name,description,inputSchema,validateArguments:(value:unknown)=>{
+    return {name,description,inputSchema:inputSchema(input),validateArguments:(value:unknown)=>{
       this.requireAllowed(owner,ref,[name]);
       return input.safeParse(value).success&&this.validateArguments(name,value);
     }};
   }
 
   validateArguments(name:string,value:unknown){
-    return (registry.find(tool=>tool.name===name)??packageTool(name))?.input.safeParse(value).success===true;
+    return appTool(name)?.input.safeParse(value).success===true;
   }
 
   requireAllowed(owner:Owner,ref:Reference,names:readonly string[]){
     if(!this.binding(owner,ref))return fail(403,'app_tool_binding_invalid');
-    const allowed=new Set<string>(this.definitions(owner,ref,true).map(tool=>tool.name));
+    const allowed=new Set<string>(this.allowedNames(owner,ref,true));
     if(!names.length||names.some(name=>!allowed.has(name)))return fail(403,'app_tool_permission_denied');
   }
 }
@@ -850,18 +851,23 @@ export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,str
   return policy;
 }
 
+type ChatTool={name:string;validateArguments:(value:unknown)=>boolean};
+function narrow<T extends ChatTool>(tool:T,input:z.ZodType,description:string){
+  return {...tool,description,inputSchema:inputSchema(input),
+    validateArguments:(value:unknown)=>input.safeParse(value).success&&tool.validateArguments(value)};
+}
+
 // An explicit refresh followed by a lookup gets no publishing or account tools.
-export function conversationalForum<T extends {name:string;validateArguments:(value:unknown)=>boolean}>(tool:T,readOnly:boolean,refresh=false){
+export function conversationalForum<T extends ChatTool>(tool:T,readOnly:boolean,refresh=false){
   const actions=refresh?[...forumReads,'refresh']:readOnly?forumReads:[...forumReads,'publish','reply'];
   const input=z.union(actions.map(action=>projectInput(tool.name,action,true).input));
-  const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
   const description='Read visible posts on the local fictional forum as the current character.'+
     (refresh?' '+actionDescriptions.get('refresh'):readOnly?' This turn is read-only.':' When appropriate, independently write one public text post or reply as this character. Reply only to a visible post ID. Never reveal private details.');
-  return {...tool,description,inputSchema,validateArguments:(value:unknown)=>input.safeParse(value).success&&tool.validateArguments(value)};
+  return narrow(tool,input,description);
 }
 
 // Narrow ordinary chat using the same field contracts as explicit app actions.
-export function chatProjection<T extends {name:string;validateArguments:(value:unknown)=>boolean}>(tool:T,text:string,listening:boolean){
+export function chatProjection<T extends ChatTool>(tool:T,text:string,listening:boolean){
   const music=tool.name==='manage_shared_music';
   // A verb in a calendar or notes clause does not describe a playlist operation.
   if(music)text=text.split(/[,，。;；!?！？]|然后|并且|顺便|以及|同时|\b(?:and|then|plus|also)\b/i)
@@ -889,6 +895,5 @@ export function chatProjection<T extends {name:string;validateArguments:(value:u
   if(!action&&!switching)return tool;
   const {input,description}=switching?{input:z.strictObject({action:z.enum(['next','previous'])}),
     description:'Optionally change the current shared track once if the mood warrants it.'}:projectInput(tool.name,action);
-  const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
-  return {...tool,description,inputSchema,validateArguments:(value:unknown)=>input.safeParse(value).success&&tool.validateArguments(value)};
+  return narrow(tool,input,description);
 }

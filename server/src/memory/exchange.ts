@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {factRows,factView} from './facts.ts';
 import {catalog,materials,materialRows,saveMaterial,setLabel,type Material} from './catalog.ts';
-import {hash,type Bucket} from './ob.ts';
+import {contentFingerprint as fingerprint,hash,type Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
 
 // Operit Android 5311d67, MemoryExportModel.kt. Kotlin serialization can omit
@@ -33,7 +33,6 @@ type Entry=z.infer<typeof entry>;
 type Link=z.infer<typeof link>;
 type Manifest={state:'review'|'active'|'undone';stale?:boolean;entries:{uuid:string;fingerprint:string}[];links:Link[]};
 const materialId=(uuid:string)=>'material-external-'+uuid;
-const fingerprint=(text:string)=>hash(text.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 const edgeKey=(l:Link)=>JSON.stringify([l.sourceUuid,l.targetUuid,l.type]);
 function batches(w:MemoryWriter,role:string){
   return w.db.prepare('SELECT * FROM memory_transfers WHERE role_id=? ORDER BY created DESC').all(role)

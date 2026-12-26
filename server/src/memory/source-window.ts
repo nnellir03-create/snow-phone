@@ -45,7 +45,7 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
       CASE WHEN m.source_ordinal IS NOT NULL THEN 'imported'
         WHEN ${w.promotedSourceSql('m')} THEN 'promoted'
         WHEN m.deleted OR m.replaced_by_attempt IS NOT NULL OR COALESCE(json_extract(m.payload,'$.revoked'),0) THEN 'withdrawn'
-        WHEN ${w.eventSourceSql().replaceAll('messages.','m.')} THEN 'system'
+        WHEN ${w.eventSourceSql('m')} THEN 'system'
         WHEN m.author NOT IN ('user','char','assistant') OR COALESCE(json_extract(m.payload,'$.kind'),'') NOT IN ('','text','voiceMessage')
           OR COALESCE(json_type(m.payload,'$.text'),'')!='text' OR length(trim(json_extract(m.payload,'$.text')))=0 THEN 'unsupported'
         WHEN m.id IN (SELECT message FROM memory_isolated_sources WHERE role_id=?) THEN 'restricted'

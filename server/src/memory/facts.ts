@@ -156,7 +156,7 @@ export function factRows(w:MemoryWriter,role:string,rows:Bucket[],includePast=fa
   const allowed=checks?(includePast?checks.live:checks.current):evidenceGuard(w,role,includePast,rows);
   const decision=checks?.decision??w.confirmedDecisions(role,rows);
   return rows.filter(row=>!row.hidden&&!row.archived&&decision(row)==='native'&&allowed(row.id)&&
-    !row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
+    !w.filteredDomain(row));
 }
 export function hasFacts(w:MemoryWriter,role:string){
   return !!w.db.prepare(`SELECT 1 FROM memory_facts WHERE role_id=? UNION ALL SELECT 1 FROM memory_edges WHERE role_id=?
@@ -313,7 +313,7 @@ export function rankFacts(w:MemoryWriter,role:string,raw:Bucket[],text:string){
   if(requested.size)for(const v of versionsFor(w,role,rows)){
     const current=rows.find(r=>r.id===v.bucket)!;
     if(ambiguous.has(current.id)||history.has(current.id)||!requested.has(current.id)||(!direct.has(current.id)&&!linked.has(current.id)))continue;
-    if(!v.previous.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))){
+    if(!w.filteredDomain(v.previous)){
       linked.set(current.id,4);
       history.set(current.id,{id:'earlier-'+current.id,content:v.previous.content,domain:['superseded']});
     }

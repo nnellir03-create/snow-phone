@@ -36,6 +36,18 @@ export const domains={
 export function domain(name:string):Topic|undefined{
   return Object.hasOwn(domains,name)?domains[name as keyof typeof domains]:undefined;
 }
+
+// Preserve first-seen package order and the original order within each package.
+export function groupTools<T extends {name:string}>(tools:readonly T[],route:(name:string)=>string){
+  const groups=new Map<string,T[]>();
+  for(const tool of tools){
+    const key=route(tool.name);
+    const group=groups.get(key);
+    if(group)group.push(tool);
+    else groups.set(key,[tool]);
+  }
+  return groups;
+}
 export type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
 const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money','send_takeout_gift','send_shopping_gift','respond_takeout_proxy'];
@@ -308,7 +320,8 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   const reply=/评论|回复|留言|reply|comment/i.test(text);
   const publish=/发|发布|post|publish/i.test(text);
   const append=appendRequest.test(text);
-  const noNote=!tools.some(t=>t.name==='create_signed_note')||readRequest.test(text)||(append?
+  const hasNoteTool=tools.some(t=>t.name==='create_signed_note');
+  const noNote=!hasNoteTool||readRequest.test(text)||(append?
     notePrivacyBoundary(text)||input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)):
     blocksNewNote(text,input.history));
   const explicit=topics.notes.test(text)&&
@@ -323,8 +336,8 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
     if(name==='invite_star_trail')return false;
     if(name==='search_shared_music')return false;
     if(name==='create_signed_note')return create;
-    if(name==='append_shared_note'&&tools.some(t=>t.name==='create_signed_note'))return append&&!noNote;
-    if(name==='read_notes'&&create&&tools.some(t=>t.name==='create_signed_note'))return false;
+    if(name==='append_shared_note'&&hasNoteTool)return append&&!noNote;
+    if(name==='read_notes'&&create)return false;
     if(name==='manage_shared_garden')return false; // Requires a live target from the couple space.
     if(name==='tend_shared_plant'&&/不要|不用|别|禁止|取消|不许|无需|do not|don't|never|stop/i.test(text))return false;
     if(name.startsWith('place_'))return !negative&&!/别|不想|不饿|不用|不买|不点|不要|只看|查看|查询|记录|订单|history|check|show|list|not hungry/i.test(text)&&topics[name==='place_takeout_order'?'meals':'presents'].test(text);
@@ -349,7 +362,7 @@ export function privateLibraryTools<T extends {name:string}>(available:readonly 
   // Carrying a physical notebook is not a request to open the Notes app.
   // Use the original message for all privacy and refusal checks.
   const statesNote=topics.notes.test(text.replace(/(?:忘(?:了|記|记)?|[带帶拿])[带帶拿]?(?:我的|那[台本])?[笔筆][记記]本(?:[电電][脑腦])?/gu,' '));
-  const priorNote=input.history.slice(-4).reverse().find(m=>m.role==='user'&&matches(m.text).length);
+  const priorNote=input.history.slice(-4).findLast(m=>m.role==='user'&&matches(m.text).length);
   const followsNote=!!priorNote&&topics.notes.test(priorNote.text)&&/这条|這條|那条|那條|这一条|这份|那份|原来那|接着写|追加|续写|that one|append/i.test(text);
   const noteContext=statesNote||followsNote;
   const readOnly=/只看|只查|仅查看|仅看|只读|只讀|read.only/iu.test(text);
@@ -359,17 +372,14 @@ export function privateLibraryTools<T extends {name:string}>(available:readonly 
   if(read||append){
     const create=result.findIndex(t=>t.name==='create_signed_note');
     if(create>=0)result.splice(create,1);
-    if(hasNotes&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
-      !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&(append||topics.notes.test(m.text)))&&
-      !/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i.test(text))add(append?'append_shared_note':'read_notes');
   }
   // Discovery makes the action visible. The browser still asks the user
   // to select and confirm a note before any disclosure or append.
-  if(discovery&&!read&&!append&&hasNotes&&text&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
-    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&topics.notes.test(m.text))&&
+  if((read||append||discovery&&text)&&hasNotes&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
+    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&(append||topics.notes.test(m.text)))&&
     !/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i.test(text)){
-    add('read_notes');
-    if(!readOnly&&!input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)))add('append_shared_note');
+    add(append?'append_shared_note':'read_notes');
+    if(!read&&!append&&!readOnly&&!input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)))add('append_shared_note');
   }
   if(input.app?.readingPosition&&allowsSharedReading(input)&&(discovery||!noteContext||/共读|阅读|书签|book|chapter/i.test(text))){
     add('read_shared_reading_position');

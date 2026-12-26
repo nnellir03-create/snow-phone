@@ -139,14 +139,14 @@ export function sceneMatch(scope:Scope,query:string,alias:string){
 }
 
 export function recentForScene(w:MemoryWriter,role:string,query:string,limit:number,match:ReturnType<typeof sceneMatch>,scope:Scope){
-  if(!limit||memoryPrivacyBoundary(query))return [];
+  if(!limit||memoryPrivacyBoundary(query))return;
   const now=Date.now();
   // Never reintroduce an already managed source through the recent-text path.
   const managed=w.db.prepare('SELECT 1 FROM memory_write_records r,json_each(r.sources) s WHERE r.role_id=? AND s.value=? LIMIT 1');
   const eligible=sourceWindow(w,role,{limit:Math.min(24,limit*3)}).filter(row=>row.author==='user')
     .slice(-limit).filter(row=>!row.reason&&row.createdAt>=now-week&&row.createdAt<=now&&Buffer.byteLength(row.text)<=420&&!managed.get(role,row.id));
-  if(scope!=='moments')return eligible.filter(row=>match(row.text,'chat')).slice(-1);
-  return rankMidterm(query,[],eligible,now).map(i=>eligible[i]).slice(0,1);
+  if(scope!=='moments')return eligible.findLast(row=>match(row.text,'chat'));
+  return eligible[rankMidterm(query,[],eligible,now)[0]];
 }
 
 // A finite style vocabulary is the only projection of private data for Moments.

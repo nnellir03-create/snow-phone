@@ -1,3 +1,5 @@
+import {isForumRead} from './app-tool-policy.ts';
+
 // Display only authorized fields from receipts. Never stringify whole tool responses.
 type Row=Record<string,unknown>;
 type Pair=readonly [string,string];
@@ -5,7 +7,10 @@ type Labels=Readonly<Record<string,Pair>>;
 const row=(x:unknown):x is Row=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const rows=(x:unknown)=>Array.isArray(x)?x.slice(0,12).filter(row):[];
 const join=(...parts:string[])=>parts.filter(Boolean).join(' · ');
-const language=(current:string)=>(zh:string,en:string)=>/[\u3400-\u9fff]/u.test(current)?zh:en;
+export function language(current:string){
+  const chinese=/[\u3400-\u9fff]/u.test(current);
+  return (zh:string,en:string)=>chinese?zh:en;
+}
 type Translate=ReturnType<typeof language>;
 const number=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)?String(value):'';
 const price=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0?'¥'+(value/100).toFixed(2):'';
@@ -96,7 +101,7 @@ export function renderReadResult(name:string,value:Row,current:string,args:Row={
   const plugin=name.startsWith('sp_ext_');
   if(!plugin&&!Object.hasOwn(labels,name))return;
   if(name==='manage_shared_music'&&args.action!=='list'||
-     name==='use_x_forum'&&!['browse','inbox','thread','view_profile'].includes(String(args.action)))return;
+     name==='use_x_forum'&&!isForumRead(String(args.action)))return;
   const label:Pair=plugin?['插件返回的内容','Plugin result']:labels[name];
   const view=(lines:string[],more=false)=>block(t,label,lines,more);
   if(!row(value)||value.status!==undefined&&!['found','ok','live','recorded','empty'].includes(String(value.status)))

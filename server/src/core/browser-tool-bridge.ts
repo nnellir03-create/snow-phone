@@ -81,7 +81,7 @@ export class BrowserToolBridge {
   }
 
   register(owner:Owner,ref:Reference){
-    if(!this.policy.definitions(owner,ref).length){
+    if(!this.policy.allowedNames(owner,ref).length){
       auditTrail(this.security?.audit)('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
     }
@@ -110,7 +110,7 @@ export class BrowserToolBridge {
   allows(owner:Owner,id:string,name:string,mcp=false){
     const connection=this.connections.get(id);
     return Boolean(connection&&connection.owner.id===owner.id&&connection.expiresAt>Date.now()&&
-      this.policy.definitions(owner,connection.ref,mcp).some(tool=>tool.name===name));
+      this.policy.allowedNames(owner,connection.ref,mcp).includes(name));
   }
 
   private close(id:string){
@@ -194,8 +194,8 @@ export class BrowserToolBridge {
       calendar?.verify();
       checkInspection(stamp.inspection,connection.ref.roleRef);
       this.lookup(owner,id);
-      const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref,stamp.mcp)
-        .map(tool=>tool.name).filter(name=>permitted.includes(name));
+      const current=this.synthetic?permitted:this.policy.allowedNames(owner,connection.ref,stamp.mcp)
+        .filter(name=>permitted.includes(name));
       if(!current.length)return fail(403,'app_tool_permission_denied');
       allowed(used.size?[...used]:[current[0]]);
       return current;
@@ -432,15 +432,13 @@ export class BrowserToolBridge {
     if(!this.policy.privateOwner||typeof note.sourceOperation!=='string')return false;
     for(const [id,connection] of this.connections){
       if(connection.owner.id!==owner.id||!connection.active?.operations.has(note.sourceOperation))continue;
-      if(note.source==='append'){
-        const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,'append_shared_note');
-        return operation.sentToPage===true&&connection.ref.roleRef===note.authorRole&&active.stamp.turnId===turnId&&
-          typeof operation.args.text==='string'&&operation.args.text===note.body;
-      }
-      const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,'create_signed_note');
+      const append=note.source==='append';
+      const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,
+        append?'append_shared_note':'create_signed_note');
       const {title,text}=operation.args;
-      return operation.sentToPage===true&&connection.ref.roleRef===note.authorRole&&active.stamp.turnId===turnId&&
-        typeof title==='string'&&typeof text==='string'&&note.title===title.trim()&&note.body===text.trim()&&
+      if(operation.sentToPage!==true||connection.ref.roleRef!==note.authorRole||active.stamp.turnId!==turnId||typeof text!=='string')return false;
+      if(append)return text===note.body;
+      return typeof title==='string'&&note.title===title.trim()&&note.body===text.trim()&&
         Number.isSafeInteger(note.createdAt)&&note.createdAt===note.updatedAt;
     }
     return false;
@@ -518,9 +516,8 @@ export class BrowserToolBridge {
     if(dailyKind(operation.toolName)&&result.status==='success'&&result.value.status==='saved'&&
       !this.policy.dailySaved(connection.ref.roleRef,operation.toolName,String(operation.args.day)))
       return fail(409,'tool_result_invalid');
-    if(active.reader&&result.status==='success'&&!active.reader.matches(operation.args,result.value))
-      return fail(400,'invalid_tool_result_schema');
-    if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
+    if(result.status==='success'&&(active.reader&&!active.reader.matches(operation.args,result.value)||
+      active.notes&&!active.notes.matches(operation.args,result.value)))
       return fail(400,'invalid_tool_result_schema');
     const query=active.stamp.booking&&operation.toolName==='get_calendar_events';
     if(this.requiresPermit&&!query&&result.status==='success'){

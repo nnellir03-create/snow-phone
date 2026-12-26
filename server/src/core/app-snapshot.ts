@@ -3,7 +3,7 @@ import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import type {contextTools} from './sense-tool.ts';
 import {classify} from './app-tool-policy.ts';
-import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,observationCategories,priorLookup,type Context} from './tool-selection.ts';
+import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,groupTools,observationCategories,priorLookup,type Context} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 import {canPrepare,isWorkflowRead,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
 export {TurnReads,isWorkflowRead};
@@ -13,6 +13,8 @@ type Options={
   routes:readonly string[];
   date?:string;
 };
+
+const readRoute=(name:string)=>packageTool(name)?.pack??domain(name);
 
 // Keep both the workflow signature and its host-side validator within the
 // projected grant. The only live branch is a receipt already in this attempt.
@@ -58,7 +60,7 @@ export function workflowReadTools(tools:readonly Tool[],input:Context,cache:Turn
       const status=statusTool(tool,input,cache);
       if(status)reads.push(status);
     }else{
-      const route=packageTool(tool.name)?.pack??domain(tool.name)??'memory';
+      const route=readRoute(tool.name)??'memory';
       if(!routeConsent.has(route))routeConsent.set(route,canReadAppSnapshot(input,[route]));
       if(routeConsent.get(route))reads.push(tool);
     }
@@ -88,15 +90,16 @@ export function appReads({input,routes,date}:Options):Read[]{
     if(orders||existing)add('read_'+app+'_orders');
     if(!orders&&!existing||compare)add('browse_'+app);
   }
-  const daysFor=(key:string)=>{
+  const daysFor=(key:'calendar'|'diary')=>{
     const source=wants('calendar')&&wants('diary')?
       text.split(/[，。！？,!?；;\n]/u).filter(part=>directAppPackages({current:{text:part},history:[]}).includes(key)).join(' '):text;
-    return new Set(source.match(/\b\d{4}-\d{2}-\d{2}\b/gu)??[]);
+    const days=new Set(source.match(/\b\d{4}-\d{2}-\d{2}\b/gu)??[]);
+    if(!days.size&&date&&(key==='diary'||/今天|今日|明天|昨天|\b(?:today|tomorrow|yesterday)\b/iu.test(text)))
+      days.add(relativeDay(text,date));
+    return days;
   };
   if(wants('calendar')&&!/新建|添加|创建|写入|写到|记到|设个|约个|create|save|add/iu.test(text)){
     const days=daysFor('calendar');
-    if(!days.size&&date&&/今天|今日|明天|昨天|\b(?:today|tomorrow|yesterday)\b/iu.test(text))
-      days.add(relativeDay(text,date));
     for(const day of days)add('get_calendar_events',{startDate:day,endDate:day});
     if(!days.size)add('get_upcoming_events');
   }
@@ -131,9 +134,7 @@ export function appReads({input,routes,date}:Options):Read[]{
       if(/位置|进度|读到|书签|章节|chapter|position|bookmark/iu.test(text))add('read_shared_reading_position');
     }
     if(wants('diary')&&!/写.{0,3}日记|generate|create/iu.test(text)){
-      const days=daysFor('diary');
-      if(!days.size&&date)days.add(relativeDay(text,date));
-      for(const day of days)add('read_character_diary',{day});
+      for(const day of daysFor('diary'))add('read_character_diary',{day});
     }
     // A request to refresh a single category does not authorize refreshing
     // other readings mentioned in the same message.
@@ -150,13 +151,7 @@ export function appReads({input,routes,date}:Options):Read[]{
     }
   }
   // Give each requested area a chance before a second lookup in any area.
-  const groups=new Map<string,Read[]>();
-  for(const read of reads){
-    const group=packageTool(read.name)?.pack??domain(read.name)??read.name;
-    const entries=groups.get(group)??[];
-    entries.push(read);
-    groups.set(group,entries);
-  }
+  const groups=groupTools(reads,name=>readRoute(name)??name);
   const ordered:Read[]=[];
   for(let i=0;ordered.length<reads.length;i++)
     for(const entries of groups.values())if(entries[i])ordered.push(entries[i]);

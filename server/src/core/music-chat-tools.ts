@@ -2,11 +2,12 @@ import {z} from 'zod';
 import type {Tool} from '../b1/tool-codec.ts';
 import type {workflowSchema} from './private-workflow.ts';
 
-const catalogText=z.string().trim().min(1).max(80).regex(/^(?!.*\d{7})[^:<>@/\\\r\n]+$/);
-const song=z.strictObject({
-  title:catalogText.describe('The public song title, without private information.'),
-  artist:catalogText.optional().describe('The public artist name, if known.')
-}).refine(value=>value.title.length+(value.artist?.length??0)<=119);
+export const catalogName=z.string().trim().min(1).max(80).regex(/^(?!.*\d{7})[^:<>@/\\\r\n]+$/);
+export function songInput(title:string,artist:string){
+  return z.strictObject({title:catalogName.describe(title),artist:catalogName.optional().describe(artist)})
+    .refine(value=>value.title.length+(value.artist?.length??0)<=119);
+}
+const song=songInput('The public song title, without private information.','The public artist name, if known.');
 const pending=z.strictObject({status:z.enum(['pending_delivery','unavailable'])});
 const empty=z.strictObject({});
 const music={pack:'music',permission:'music.control'} as const;

@@ -97,6 +97,16 @@ type TaskBinding={current:(owner:string,ref:Ref)=>string;initialized:()=>void;so
 const taskReference=z.object({ref:reference,operation:z.object({action:z.string(),message:z.unknown().optional()})});
 const cancellableReads=new Set(['view','search','network','breath','inbox','letters']);
 
+// Dispatch already parsed operations from the same literal actions as the request schema.
+function belongsTo<A extends string>(op:{action:string},schemas:readonly {shape:{action:{value:A}}}[]):op is {action:A}{
+  return schemas.some(schema=>schema.shape.action.value===op.action);
+}
+
+function recallContext(content:string){
+  return {messages:[{role:'user' as const,content}],
+    tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(content)}};
+}
+
 function uniqueAnswer(pool:Bucket[],question:(value:string)=>boolean){
   const hits=pool.filter(row=>question(row.title+' '+row.content));
   return hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content)?hits[0]:undefined;
@@ -243,7 +253,7 @@ export class MemoryService{
       if(!topical(query))return empty('no_match');
       if(room<=12)return empty('budget');
       const match=sceneMatch(scope,query,alias);
-      const recent=recentForScene(w,role,query,history,match,scope)[0];
+      const recent=recentForScene(w,role,query,history,match,scope);
       const weights=value.hybrid??standardWeights;
       const search=(!weights.enabled||weights.lexical)?
         await this.lookup(role,randomUUID(),query,signal,active,true):undefined;
@@ -313,7 +323,8 @@ export class MemoryService{
       weights:z.infer<typeof weightsSchema>,facts?:ReturnType<typeof rankFacts>){
     const linked=facts?.linked;
     const byId=new Map(pool.map(row=>[row.id,row]));
-    const labels=this.writer.permissions(role).value.retrieve?catalog(this.writer,role):new Map();
+    const {retrieve}=this.writer.permissions(role).value;
+    const labels=retrieve?catalog(this.writer,role):new Map();
     // Undefined means the optional path is unavailable. Both preview and chat
     // can still use exact labels and explicit timeline links, without expansion.
     const full=matches!==undefined;
@@ -322,7 +333,7 @@ export class MemoryService{
     // A full-sentence search can miss an exact topic. Use only the same
     // authorized snapshot and do not manufacture matches for generic chatter.
     const question=questionEvidence(text);
-    const fallback=effective.enabled&&effective.lexical&&topical(text)&&this.writer.permissions(role).value.retrieve;
+    const fallback=effective.enabled&&effective.lexical&&retrieve&&topical(text);
     if(question){
       // A native hit is a candidate, not proof of the requested person or date.
       // Check uniqueness against the authorized snapshot, not just the top hits.
@@ -380,8 +391,7 @@ export class MemoryService{
     const {rows,originals,current}=await this.lookup(role,randomUUID(),source.text,signal,permitted);
     if(!permitted())return fail(409,'memory_stale');
     const {value}=w.permissions(role);
-    const built={messages:[{role:'user' as const,content:context}],
-      tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(context)}};
+    const built=recallContext(context);
     const {selected}=new ContextBuilder().addCharacterMemories(built,rows,Math.min(512,value.budget),Math.min(2,value.count),memoryPromptsV1.recall);
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
     const valid=()=>!signal.aborted&&current()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision&&
@@ -415,11 +425,14 @@ export class MemoryService{
       if(!valid())return fail(409,'memory_stale');
     }
     const initial=w.permissions(role),weights=initial.value.hybrid??standardWeights;
-    const hybrid=!!(input&&initial.read&&weights.enabled&&this.index.encoder&&topical(text));
-    const organized=!!(input&&initial.read&&initial.value.retrieve&&initial.value.structure!==false&&factQuery(text)&&hasFacts(w,role));
-    const extra=!!(input&&initial.read&&initial.value.retrieve&&topical(text)&&
+    const canRetrieve=input&&initial.read&&initial.value.retrieve;
+    const hasTopic=input&&initial.read&&topical(text);
+    const hybrid=!!(hasTopic&&weights.enabled&&this.index.encoder);
+    const organized=!!(canRetrieve&&initial.value.structure!==false&&factQuery(text)&&hasFacts(w,role));
+    const extra=!!(canRetrieve&&hasTopic&&
       w.db.prepare('SELECT 1 FROM memory_catalog WHERE role_id=? UNION ALL SELECT 1 FROM memory_materials WHERE role_id=? LIMIT 1').get(role,role));
-    const fallback=!!(input&&initial.read&&initial.value.retrieve&&weights.enabled&&weights.lexical&&topical(text));
+    const fallback=!!(canRetrieve&&hasTopic&&weights.enabled&&weights.lexical);
+    const inspect=hybrid||organized||extra||fallback;
     const allowed=()=>Boolean(valid()&&w.permissions(role).read&&(!account||w.importApproval(role)?.account));
     const deadline=Date.now()+1800;
     const local=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
@@ -428,7 +441,7 @@ export class MemoryService{
     const encoding=hybrid&&weights.semantic&&available&&allowed()?
       this.index.query(text,local).catch(()=>undefined):undefined;
     let {rows,originals,pool,observed,current,failure}=available
-      ?await this.lookup(role,attempt,text,signal,allowed,hybrid||organized||extra||fallback)
+      ?await this.lookup(role,attempt,text,signal,allowed,inspect)
       :{rows:[] as Bucket[],originals:[] as Bucket[],pool:[] as Bucket[],observed:[] as Bucket[],failure:'unavailable',current:()=>true};
     if(!current()||!valid())return fail(409,'memory_stale');
     const {read,value}=w.permissions(role);
@@ -438,7 +451,7 @@ export class MemoryService{
       if(batch&&this.modelRows(role,batch).length!==batch.length)fail(409,'memory_stale');
     };
     let vector:Float32Array|undefined;
-    if(hybrid||organized||extra||fallback)check();
+    if(inspect)check();
     if(extra){
       const documents=materialRows(materials(w,role));
       const selected=track&&initial.value.advancedQueries?privateDocumentRows(text,documents):undefined;
@@ -531,8 +544,7 @@ export class MemoryService{
     };
   }
   modelRows(role:string,originals:Bucket[],checks?:SnapshotEvidence){
-    return this.confirmed(role,originals,true,true,checks)
-      .filter(row=>!row.domain.some(d=>['fiction','inference'].includes(this.writer.domainAlias(d))));
+    return this.confirmed(role,originals,true,true,checks).filter(row=>!this.writer.filteredDomain(row));
   }
   recordToolRead(role:string,turn:string,attempt:string,rows:Bucket[],tokens:number){
     const w=this.writer;
@@ -612,7 +624,7 @@ export class MemoryService{
         refs?.some(r=>r.promoted)?'promoted':refs?'chat':'other');
       const readable=read&&visible.has(row.id);
       const unavailableReason=readable?undefined:!read?'disabled':row.hidden||row.archived?'hidden':
-        row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))?'filtered':
+        w.filteredDomain(row)?'filtered':
         !row.material&&origin!=='legacy'&&decision?.(row)==='native'?'evidence':'permission';
       return {...format(row,row.material?row.domain[0]:this.domain(row.id,row.domain[0],approval)),origin,readable,unavailableReason,...(row.material&&{material:row.material}),
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
@@ -625,8 +637,7 @@ export class MemoryService{
     if(!readOnly&&read&&value.retrieve){
       const unwitnessed=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='native'
         EXCEPT SELECT bucket FROM memory_visible_sources WHERE role_id=?`).all(role,role).map(v=>v.bucket));
-      const missing=rows.filter(r=>!r.hidden&&!r.archived&&unwitnessed.has(r.id)&&w.clearance(role,r)==='native'&&
-        !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
+      const missing=rows.filter(r=>!r.hidden&&!r.archived&&unwitnessed.has(r.id)&&w.clearance(role,r)==='native'&&!w.filteredDomain(r));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
     }
     if(!readOnly&&part&&part!=='settings')w.stages.view(role,'validate');
@@ -689,10 +700,7 @@ export class MemoryService{
       ...recalls.map(r=>({time:Number(r.created),type:'recall',tokens:r.tokens,reason:last&&last.attempt===r.attempt?last.reason:undefined,injected:JSON.parse(String(r.injected))}))].sort((a,b)=>b.time-a.time);
     const pending=Number(w.pending(role,true)[0]?.total);
     if(part==='organizer')return {...common,items,logs,facts,pending};
-    const {index,weights,stage}=indexInfo(allowed);
-    const {profile:entries,rebuilds,transfers:batches}=management();
-    return {items,logs,settings:value,effective:{read,auto},index,weights,facts,profile:entries,documents,
-      rebuilds,transfers:batches,stage,pending,online:true};
+    return {...library,...indexInfo(allowed),...management(),logs,facts,pending};
   }
   private async savedResult(role:string,job:string,check:()=>string){
     const w=this.writer;
@@ -779,7 +787,7 @@ export class MemoryService{
       this.invalidate(role);
     }
     if(op.action==='summarize')await w.stages.generate(role,true,check,signal);
-    if(op.action==='previewHistory'||op.action==='startHistory'||op.action==='resumeHistory'){
+    if(belongsTo(op,rebuildActions)&&op.action!=='undoHistory'){
       const result=await rebuild(w,role,op,check,signal);
       check();
       if(result)return result;
@@ -856,8 +864,7 @@ export class MemoryService{
       const prior=new Map(baseline.map((r,i)=>[r.id,i+1]));
       const result=this.ranked(role,current,baseline,hybrid&&!unavailable?semantic:undefined,op.query,op.weights,facts);
       const {count,budget}=w.permissions(role).value;
-      const context={messages:[{role:'user' as const,content:op.query}],
-        tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(op.query)}};
+      const context=recallContext(op.query);
       const omitted=new Map<string,'count'|'present'|'budget'>();
       const candidates=this.candidates(role,this.confirmed(role,result.rows,true),facts,'preview');
       new ContextBuilder().addCharacterMemories(context,candidates,budget,count,
@@ -875,25 +882,19 @@ export class MemoryService{
     let scoredRows:Bucket[]|undefined;
     const response=await w.manager.run(role,randomUUID(),async ob=>{
       check();
-      if(op.action==='previewImport'||op.action==='importMemories'||op.action==='exportMemories'||
-        op.action==='reviewTransfer'||op.action==='undoTransfer'){
+      if(belongsTo(op,transferActions)||op.action==='undoHistory'||belongsTo(op,factActions)){
         const rows=await ob.list(check);
         check();
-        const data=transfer(w,role,rows,op);
-        if(data)return data;
+        if(op.action==='undoHistory')undoRebuild(w,role,op.batch,rows);
+        else if(belongsTo(op,factActions))editFacts(w,role,rows,op);
+        else{
+          const data=transfer(w,role,rows,op);
+          if(data)return data;
+        }
         this.invalidate(role);
         return this.snapshot(role,this.confirmed(role,rows));
       }
-      if(op.action==='undoHistory'){
-        const rows=await ob.list(check);
-        check();
-        undoRebuild(w,role,op.batch,rows);
-        this.invalidate(role);
-        return this.snapshot(role,this.confirmed(role,rows));
-      }
-      if(op.action==='writeNote'||op.action==='reviseNote'||op.action==='label'||op.action==='lockProfile'||
-         op.action==='attachDocument'||op.action==='replaceDocument'||op.action==='readDocument'||
-         op.action==='documentAccess'||op.action==='removeDocument'){
+      if(belongsTo(op,catalogActions)&&op.action!=='archiveBatch'){
         const rows=this.confirmed(role,await ob.list(check));
         check();
         const data=applyCatalog(w,role,rows,op,domains,versions=>invalidateReviews(w,role,versions));
@@ -923,13 +924,6 @@ export class MemoryService{
         w.repo.transaction(()=>{for(const m of notes)if(m.archived!==op.archived)
           saveMaterial(w,role,{...m,archived:op.archived,updated:Date.now(),version:m.version+1})});
         return this.snapshot(role,after);
-      }
-      if(op.action==='describe'||op.action==='connect'||op.action==='changeEdge'||op.action==='disconnect'||op.action==='split'){
-        const rows=await ob.list(check);
-        check();
-        editFacts(w,role,rows,op);
-        this.invalidate(role);
-        return this.snapshot(role,this.confirmed(role,rows));
       }
       if(op.action==='backup'||op.action==='archiveRole')await ob.backup();
       if(op.action==='search'){
@@ -987,10 +981,13 @@ export class MemoryService{
         if(!bucket||!this.confirmed(role,[bucket]).length)return fail(404,'memory_missing');
         if(w.clearance(role,bucket)==='local'&&!w.reviewed(role,id))return fail(403,'memory_local_only');
         check();
-        if(op.action==='archive'&&bucket.archived!==op.value){
+        if(op.action==='archive'&&bucket.archived!==op.value||op.action==='forget'&&bucket.hidden!==op.value){
           if(op.value){w.repo.transaction(()=>w.surface(role,bucket,false));w.stages.invalidateRecord(role,id);}
+          // Continuations and wake replies may still hold snapshots of the old contents.
           this.invalidate(role);
-          if(op.value)await ob.archive(id);else await ob.restore(id);
+          if(op.action==='forget')await ob.update(id,{dont_surface:+op.value},check);
+          else if(op.value)await ob.archive(id);
+          else await ob.restore(id);
         }
         if(op.action==='anchor'&&bucket.pinned&&op.value||op.action==='pin'&&bucket.anchor&&op.value)return fail(409,'memory_flag_conflict');
         if(op.action==='anchor'){
@@ -998,12 +995,6 @@ export class MemoryService{
             return fail(409,'memory_anchor_limit');
           check();
           await ob.anchor(id,op.value);
-        }
-        if(op.action==='forget'&&bucket.hidden!==op.value){
-          if(op.value){w.repo.transaction(()=>w.surface(role,bucket,false));w.stages.invalidateRecord(role,id);}
-          // Continuations and wake replies may still hold snapshots of the old contents.
-          this.invalidate(role);
-          await ob.update(id,{dont_surface:+op.value},check);
         }
         if(op.action==='pin')await ob.update(id,{pinned:+op.value,importance:op.value?10:6});
         if(op.action==='edit'){

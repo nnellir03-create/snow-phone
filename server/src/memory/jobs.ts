@@ -9,7 +9,7 @@ import type {Transport} from '../upstream.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
-import {CharacterMemoryManager,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
+import {CharacterMemoryManager,contentFingerprint as fingerprintOf,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
 import {maintainEvidence} from './schema.ts';
 import {locked} from './catalog.ts';
@@ -31,7 +31,6 @@ type Source={id:string;revision:number;text:string;author:string};
 type Candidate=z.infer<typeof candidates>[number]&Proposed;
 
 const inputLimit=20000;
-const fingerprintOf=(content:string)=>hash(content.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 function consolidate(items:Candidate[]){
   const distinct=new Map<string,Candidate>();
   for(const item of items){
@@ -115,6 +114,9 @@ export class MemoryWriter{
   domainAlias(domain:string){
     return this.aliases.get(domain)??domain;
   }
+  filteredDomain(row:Pick<Bucket,'domain'>){
+    return row.domain.some(d=>['fiction','inference'].includes(this.domainAlias(d)));
+  }
   private initializing=new Set<Promise<void>>();
   private waiting:string[]=[];
   private warm(){
@@ -143,7 +145,11 @@ export class MemoryWriter{
     this.db=repo.enableMemory();
     // Reopened stores can verify a prior receipt or resume a job before the
     // scheduler has counted any pending messages on this connection.
-    this.installSourceFilter();
+    if(!filteredConnections.has(this.db)){
+      this.db.function('private_memory_source',{deterministic:true,directOnly:true},text=>
+        Number(typeof text==='string'&&automaticMemoryBoundary(text)));
+      filteredConnections.add(this.db);
+    }
     this.db.exec(maintainEvidence);
     this.stages=new Stages(this,extractor.summarize?.bind(extractor));
     if(!account)this.prepareWrite();
@@ -305,7 +311,7 @@ export class MemoryWriter{
   // A saved source is eligible for derived work only after its current OB
   // version has been observed. An interrupted hide/restore stays closed.
   surface(role:string,row:Bucket,visible:boolean){
-    if(!visible||row.hidden||row.archived||row.domain.some(d=>['fiction','inference'].includes(this.domainAlias(d))))
+    if(!visible||row.hidden||row.archived||this.filteredDomain(row))
       this.db.prepare('DELETE FROM memory_visible_sources WHERE role_id=? AND bucket=?').run(role,row.id);
     else this.db.prepare('INSERT INTO memory_visible_sources VALUES(?,?,?) ON CONFLICT(role_id,bucket) DO UPDATE SET digest=excluded.digest')
       .run(role,row.id,this.digest(role,row));
@@ -319,9 +325,9 @@ export class MemoryWriter{
       this.repo.transaction(()=>this.recordDecision(role,row,decision));
     });
   }
-  eventSourceSql(){
+  eventSourceSql(table:'messages'|'m'='messages'){
     return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get()
-      ? "EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=messages.role_id AND w.message_id=messages.id AND json_extract(w.snapshot,'$.kind')='event')" : '0';
+      ? `EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=${table}.role_id AND w.message_id=${table}.id AND json_extract(w.snapshot,'$.kind')='event')` : '0';
   }
   promotedSourceSql(table:'messages'|'m'='messages'){
     return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get()
@@ -330,21 +336,14 @@ export class MemoryWriter{
   }
   source(role:string,id:string,automatic=false){
     return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages m
-      WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql().replaceAll('messages.','m.')} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
+      WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
       ${automatic?'AND NOT '+protectedAutomaticSource:''}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0) AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
   }
-  private installSourceFilter(){
-    if(filteredConnections.has(this.db))return;
-    this.db.function('private_memory_source',{deterministic:true,directOnly:true},text=>
-      Number(typeof text==='string'&&automaticMemoryBoundary(text)));
-    filteredConnections.add(this.db);
-  }
   private pendingFilter(){
-    this.installSourceFilter();
     // A promoted account message may be saved explicitly. Its original reply must
     // never queue a bulk backfill. A newly generated replacement has a new attempt.
-    return `m.role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+    return `m.role_id=? AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
       AND NOT ${this.promotedSourceSql('m')}
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
@@ -475,19 +474,14 @@ export class MemoryWriter{
           if(!native(prior)||duplicates.some(row=>row.id!==prior.id))return denied;
           const current=rows.find(row=>row.id===prior.id);
           const expected={...prior,title,content};
-          if(!current)return denied;
-          if(intent){
-            if(!isDeepStrictEqual(current,expected))return denied;
-            result=current;
-          }else{
-            if(!isDeepStrictEqual(current,prior))return denied;
-            if(matches(current)){reserve();result=current}
-            else{
-              await ob.update(current.id,{title,content},reserve);
-              result=await ob.get(current.id);
-              if(!isDeepStrictEqual(result,expected))return denied;
-              status='updated';
-            }
+          if(!current||!isDeepStrictEqual(current,intent?expected:prior))return denied;
+          result=current;
+          if(!intent&&matches(current))reserve();
+          else if(!intent){
+            await ob.update(current.id,{title,content},reserve);
+            result=await ob.get(current.id);
+            if(!isDeepStrictEqual(result,expected))return denied;
+            status='updated';
           }
         }else if(duplicates.length&&!intent){
           if(duplicates.length!==1||!native(duplicates[0])||!matches(duplicates[0]))return denied;
@@ -642,7 +636,7 @@ export class MemoryWriter{
   async execute(role:string,job:string,approved=false,authorize?:()=>void,signal?:AbortSignal){
     const checkExtraction=()=>{
       signal?.throwIfAborted();
-      const row=this.db.prepare('SELECT mode,state,created,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
+      const row=this.db.prepare('SELECT mode,state,created,candidates,attempts,retry_at FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
       if(row?.mode==='auto'&&((!row.candidates&&(!this.mayExtract(role)||!this.modelReady('memory-organize')))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
       if(row?.mode==='history'){
         const p=this.permissions(role);
@@ -656,8 +650,7 @@ export class MemoryWriter{
     let entered=false;
     return this.manager.run(role,job,async ob=>{
       entered=true;
-      checkExtraction();
-      const row=this.db.prepare('SELECT * FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
+      const row=checkExtraction();
       if(!row||!(approved?row.state==='review':['pending','failed'].includes(String(row.state))||
          row.mode==='history'&&row.state==='ready'))return;
       const history=row.mode==='history';
@@ -781,13 +774,14 @@ export class MemoryWriter{
           if(this.permissions(role).value.structure===false){delete item.details;delete item.link;}
           bindProposal(this,role,item,messages,refs);
         }
+        const recorded=(item:Candidate)=>this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?')
+          .get(role,job,fingerprintOf(item.content));
         if(items.some(item=>item.link)){
           if(!mayCompare()){stale=true;throw Error('Prior access disabled')}
           if(row.candidates){
             const prior=factRows(this,role,await ob.list());
             for(const item of items)if(item.link){
-              if(this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?')
-                .get(role,job,fingerprintOf(item.content)))continue;
+              if(recorded(item))continue;
               const match=prior.find(p=>p.id===item.link!.target&&this.digest(role,p)===item.targetDigest);
               if(!match){stale=true;throw Error('Prior record changed')}
               priorRows.set(match.id,match);
@@ -797,9 +791,7 @@ export class MemoryWriter{
           const changing=items.flatMap(i=>i.link&&['conflict','duplicate','corrects'].includes(i.link.type)?[i.link.target]:[]);
           if(new Set(changing).size!==changing.length)throw Error('Competing replacements for one record');
         }
-        const pendingCorrection=(item:Candidate)=>!approved&&item.link?.type==='corrects'&&
-          !this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? AND fingerprint=?')
-            .get(role,job,fingerprintOf(item.content));
+        const pendingCorrection=(item:Candidate)=>!approved&&item.link?.type==='corrects'&&!recorded(item);
         const corrections=items.filter(pendingCorrection);
         if(corrections.length){
           const current=await ob.list();

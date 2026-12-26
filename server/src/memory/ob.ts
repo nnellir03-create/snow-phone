@@ -17,6 +17,7 @@ export type Bucket={id:string;title:string;content:string;domain:string[];tags:s
   material?:{origin:'written'|'document'|'imported';id:string;version:number;paragraph?:number;start?:number;end?:number;chunkIndex?:number};
   anchor:boolean;pinned:boolean;archived:boolean;created:string;hidden:boolean};
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+export const contentFingerprint=(text:string)=>hash(text.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 const tools=['hold','grow','breath','breath_search','trace','anchor','release','letter_write','letter_read','pulse'];
 function folder(parent:string,name:string){
   const path=join(parent,name);
@@ -177,8 +178,6 @@ export class OBAdapter {
   hold(content:string,title:string,domain:string,importance:number,tag:string,beforeDispatch?:()=>void){
     return this.call('hold',{content,title,domain,importance,tags:tag,valence:0.5,arousal:0.3,why_remembered:'Saved from this conversation.'},beforeDispatch);
   }
-  grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
-  breath(query:string){return this.call('breath',{query,max_results:6})}
   async search(query:string,mode:'automatic'|'manual'|'owner'='manual',beforeDispatch?:()=>void,reviewedAccount=false,
       inspect?:(rows:Bucket[])=>void){
     const args={query,mode:mode==='owner'?'manual':mode,with_ids:true,max_results:30};

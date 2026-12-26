@@ -1,6 +1,7 @@
 import {singlePrivateV1,actionReplyDescriptionV1,cardReplyDescriptionV1} from '../prompts.ts';
 import type {runToolTurns,ToolCall} from '../b1/tool-turns.ts';
-import {renderActionResult,renderReadResult} from './app-result-view.ts';
+import {language,renderActionResult,renderReadResult} from './app-result-view.ts';
+import {isForumRead} from './app-tool-policy.ts';
 export {renderReadResult};
 
 // Only operations with a definitive, validated completion receipt can finish a turn.
@@ -42,7 +43,7 @@ export function verifiedReply(name:string,args:Record<string,unknown>,receipt:Re
     return receipt.status==='ok'&&Array.isArray(receipt.posts)&&receipt.posts.length>0;
   if(name==='manage_shared_music'&&args.action==='list')
     return receipt.status==='ok'&&Array.isArray(receipt.queue)&&Array.isArray(receipt.playlist);
-  if(name==='use_x_forum'&&['browse','inbox','thread','view_profile'].includes(String(args.action)))
+  if(name==='use_x_forum'&&isForumRead(String(args.action)))
     return receipt.status==='ok'&&Array.isArray(receipt.posts);
   if(name==='manage_shared_music'&&args.action==='create'&&args.queueIndex!==undefined&&receipt.count!==1)return false;
   const write=directReplyActions.has(name)||name==='use_x_forum'&&forum.has(String(args.action))||
@@ -53,8 +54,8 @@ export function verifiedReply(name:string,args:Record<string,unknown>,receipt:Re
 // A result may be shown locally but never sent back to the language provider.
 export function receiptReply(calls:readonly ToolCall[],results:Map<string,Record<string,unknown>>,
   proposed:string|undefined,current:string,workflow=false){
-  const chinese=/[\u3400-\u9fff]/u.test(proposed??current);
-  const failure=chinese?'这次操作没能确认成功。':'I could not confirm that the action succeeded. Please check the app.';
+  const t=language(proposed??current);
+  const failure=t('这次操作没能确认成功。','I could not confirm that the action succeeded. Please check the app.');
   if(!calls.length)return failure;
   const displayed:string[]=[];
   let hasReads=false;
@@ -74,7 +75,7 @@ export function receiptReply(calls:readonly ToolCall[],results:Map<string,Record
   if(proposed&&!hasReads)return proposed;
   if(workflow||hasReads)return displayed.join('\n')||failure;
   // Retain the original acknowledgment for clients using the legacy action contract.
-  return chinese?'已处理。':'Done.';
+  return t('已处理。','Done.');
 }
 
 export function withAppReply(tool:Tool,expanded:boolean,single=false):Tool{

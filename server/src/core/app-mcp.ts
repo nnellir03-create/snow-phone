@@ -3,24 +3,21 @@ import {DirectFailure} from '../b1/client.ts';
 import type {runToolTurns,ToolCall} from '../b1/tool-turns.ts';
 import {packagePromptsV1 as prompt} from '../prompts.ts';
 import {pluginCatalog} from './plugin-agent.ts';
-import {domain,quickRead} from './tool-selection.ts';
+import {domain,groupTools,quickRead} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 
 type Definitions=Parameters<typeof runToolTurns>[1];
 type Execute=Parameters<typeof runToolTurns>[2];
 const builtins=new Set(['get_local_time','get_user_status','select_image_reply','select_voice_reply','finish_private_reply']);
-const group=(name:string)=>builtins.has(name)?undefined:name.startsWith('sp_ext_')?'plugins':name==='start_voice_call'?'calls':name==='invite_amber'?'game':
+const group=(name:string)=>builtins.has(name)?'builtin':name.startsWith('sp_ext_')?'plugins':name==='start_voice_call'?'calls':name==='invite_amber'?'game':
   ['react_to_message','change_character_avatar'].includes(name)?'communication':packageTool(name)?.pack??domain(name)??'memory';
-export const voiceInvitation={
-  name:'start_voice_call',description:prompt.phone,
-  inputSchema:{type:'object',properties:{},additionalProperties:false},
-  validateArguments:(value:unknown)=>z.strictObject({}).safeParse(value).success
-};
 function selection(name:string,description:string,schema:z.ZodType){
   const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
   return {name,description,inputSchema,validateArguments:(value:unknown)=>schema.safeParse(value).success};
 }
-export const amberInvitation=selection('invite_amber',prompt.bar,z.strictObject({}));
+const empty=z.strictObject({});
+export const voiceInvitation=selection('start_voice_call',prompt.phone,empty);
+export const amberInvitation=selection('invite_amber',prompt.bar,empty);
 export function reactionChoices(reactions?:string){
   return [...new Set(reactions?.split(' ').filter(emoji=>/^(?:❤️|👍|👎|😂|‼️|❓|🥰|😭|😮|🔥|🎉|✨)$/u.test(emoji)))];
 }
@@ -89,15 +86,10 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
   // third-party metadata nor the user's current grants.
   active.delete('plugins');
   let sequence=0,expansions=0;
-  let live=(name:string)=>false;
+  let live:(name:string)=>boolean=()=>false;
   const request=(method:string,params:Record<string,unknown>={})=>({...rpc,id:++sequence,method,params});
   const sessions=new Map<string,ReturnType<typeof server>>();
-  const groups=new Map<string,Definitions[number][]>();
-  for(const tool of definitions){
-    const key=group(tool.name)??'builtin';
-    if(!groups.has(key))groups.set(key,[]);
-    groups.get(key)!.push(tool);
-  }
+  const groups=groupTools(definitions,group);
   function connect(key:string){
     let session=sessions.get(key);
     if(!session){
@@ -122,7 +114,7 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
     validBatch,
     offer(allowed?:readonly string[]){
       offered.clear();
-      live=(name:string)=>!allowed||allowed.includes(name);
+      live=name=>!allowed||allowed.includes(name);
       const visible:Definitions[number][]=[];
       const available:string[]=[];
       for(const [key,bundle] of groups){
@@ -178,7 +170,7 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
       const prepared=calls.map(call=>{
         if(!offered.has(call.name)||!live(call.name))throw denied();
         if(pending.has(call.callId))throw new DirectFailure('invalid_tool_arguments',400);
-        const key=group(call.name)??'builtin';
+        const key=group(call.name);
         const session=direct?connect(key):sessions.get(key);
         if(!session)throw denied();
         const entry=request('tools/call',{name:call.name,arguments:call.arguments});
