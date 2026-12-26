@@ -5,6 +5,26 @@ import {readFileSync} from 'node:fs';
 import {scheduledIdle} from '../dist/core/account-jobs.js';
 
 const clock=readFileSync(new URL('../../frontend/clock.js',import.meta.url),'utf8');
+test('a delayed opening check and a minute tick issue a single regular poll in either order',()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const regular=html.slice(html.indexOf('function checkTimedWork(){'),html.indexOf('\n}',html.indexOf('function checkTimedWork(){'))+2);
+  const start=html.indexOf('setTimeout(',html.indexOf('settingsHub.startPushLinks();'));
+  const opening=html.slice(start,html.indexOf('},5000);',start)+8);
+  for(const order of ['opening','minute','same-minute']){
+    const calls=[];
+    let delayed;
+    const ctx={openedAt:60000,lastPollMinute:1,away:false,accountMode:true,
+      Date:{now:()=>order==='same-minute'?65000:121000},pollAccount:(changed=false)=>calls.push(changed),
+      setTimeout(fn,ms){assert.equal(ms,5000);delayed=fn;}};
+    vm.runInNewContext(regular+'\n'+opening,ctx);
+    const tick=()=>{if(ctx.lastPollMinute!==Math.floor(ctx.Date.now()/60000))ctx.checkTimedWork();};
+    if(order==='minute')tick();
+    delayed();
+    tick();
+    assert.deepEqual(calls,[order==='same-minute'],order);
+  }
+});
+
 test('coalesced source changes cannot turn into an extra daily timer',async()=>{
   const ctx={navigator:{onLine:true},AbortSignal,snowAccount:{openedAt:1,signal:new AbortController().signal}};
   const {accountWork}=vm.runInNewContext(clock+"\ncreatePhoneClock(()=> 'today')",ctx);

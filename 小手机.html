@@ -18901,7 +18901,12 @@ if(accountMode){
   }
   settingsHub.startPushLinks();
   setInterval(()=>{if(!away)refreshSense();},30000);
-  setTimeout(()=>{if(!away&&lastPollMinute===Math.floor(openedAt/60000))void pollAccount(true);},5000);
+  setTimeout(()=>{
+    if(away||lastPollMinute!==Math.floor(openedAt/60000))return;
+    // A suspended page may deliver both timers together. Let the minute check own that poll.
+    if(lastPollMinute!==Math.floor(Date.now()/60000))checkTimedWork();
+    else void pollAccount(true);
+  },5000);
   window.addEventListener('snow-account-restored',()=>{away=false;resumePage();});
 }
 window.addEventListener('pagehide',()=>{away=true;clearTimeout(timedCheck);});
