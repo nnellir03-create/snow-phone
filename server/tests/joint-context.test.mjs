@@ -198,3 +198,12 @@ test('PRIVATE autoplay only plays a completed voice in the visible current chat'
   presentation.delete(message);play('a',message);
   assert.deepEqual(calls,[message]);
 });
+
+test('Legacy topic inheritance needs a missing subject, not a new request',()=>{
+ const history=[{role:'user',text:'Open my calendar'}];
+ const follow=text=>chooseTools(tools,{current:{text},history}).map(tool=>tool.name);
+ assert.deepEqual(follow('Can you explain gravity?'),[]);
+ assert.deepEqual(follow('Play another song, check the train.'),['manage_shared_music']);
+ assert.deepEqual(follow('听首歌，顺便看一下之前的。'),['manage_shared_music','get_calendar_events','get_upcoming_events']);
+ assert.deepEqual(follow('听首歌，顺便查一下车票。'),['manage_shared_music']);
+});

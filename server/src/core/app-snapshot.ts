@@ -3,7 +3,7 @@ import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import type {contextTools} from './sense-tool.ts';
 import {classify} from './app-tool-policy.ts';
-import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,groupTools,noteLookup,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
+import {calendarContinuation,canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,groupTools,noteLookup,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 import {canPrepare,isWorkflowRead,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
 export {TurnReads,isWorkflowRead};
@@ -98,7 +98,7 @@ export function appReads({input,routes,date}:Options):Read[]{
       days.add(relativeDay(text,date));
     return days;
   };
-  if(wants('calendar')&&inquiry&&!/新建|添加|创建|写入|写到|记到|设个|约个|create|save|add/iu.test(text)){
+  if(wants('calendar')&&(inquiry||calendarContinuation(input))&&!/新建|添加|创建|写入|写到|记到|设个|约个|create|save|add/iu.test(text)){
     const days=daysFor('calendar');
     for(const day of days)add('get_calendar_events',{startDate:day,endDate:day});
     if(!days.size)add('get_upcoming_events');

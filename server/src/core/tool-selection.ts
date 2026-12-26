@@ -54,9 +54,9 @@ type History=readonly {text:string;role:string;withdrawn?:boolean}[];
 export type Context={dialogue?:History;current:{text:string};history:History;app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
 const wordSegments=new Intl.Segmenter('zh',{granularity:'word'});
-function newObject(text:string){
+function newObject(text:string,includeTime=true){
   if(!/\p{Script=Han}/u.test(text))return false;
-  return parse(text).some(t=>t.tag.startsWith('n')||t.tag==='eng'||t.tag==='t');
+  return parse(text).some(t=>t.tag.startsWith('n')||t.tag==='eng'||includeTime&&t.tag==='t');
 }
 function priorUser(input:Context){
   const rows=(input.dialogue??input.history).slice(-4);
@@ -315,7 +315,14 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   // Compatibility hints for older callers only. A clause without an app
   // or a new object can inherit a unique subject, never a permission.
   const clauses=text.split(/[,，。;；!?！？]|\band\b/i).filter(part=>part.trim());
-  const linked=inheritTopic&&clauses.some(part=>!matches(part).length&&!newObject(part));
+  const linked=inheritTopic&&clauses.some(part=>{
+    if(matches(part).length)return false;
+    // A time qualifier on a read does not supply a different subject.
+    // Leave the stricter, independent prefetch checks in priorLookup intact.
+    if(/\p{Script=Han}/u.test(part))return !newObject(part,!readVerb.test(part));
+    if(!readVerb.test(part)&&(wanted.size||!input.history.length&&last))return true;
+    return !fallbackTopicKeys(part.replace(readVerb,' ')).length;
+  });
   let ambiguous=false;
   if(linked){
     // Never fall back to an older grant when the latest subject is unavailable.
@@ -527,10 +534,30 @@ export function recentOrderPriceIntent(input:Context,receipt?:{title:string;trun
   }));
 }
 
+const cancelPlan=/取消(?:了|约定|日程|预约)|\bcancel (?:our|the|that) (?:event|appointment|plan)\b/iu;
+const clockSlot=/(?:[01]?\d|2[0-3])[:：][0-5]\d|[零〇一二三四五六七八九十两兩几幾\d]{1,3}[点點时時]/u;
+// The previous user turn can supply a time slot, never authority to change it.
+// A cancellation without a new time must still identify the same event.
+export function calendarContinuation(input:Context){
+  const prior=priorUser(input);
+  if(!prior||!clockSlot.test(prior.text)||privateNote.test(prior.text)||deniesRead(prior.text))return false;
+  const topics=routeTopics(prior.text);
+  if(topics.size&&!topics.has('calendar'))return false;
+  const {text}=input.current;
+  if(clockSlot.test(text))return true;
+  if(!cancelPlan.test(text))return false;
+  const event=new Set(fallbackTopicKeys(prior.text));
+  return fallbackTopicKeys(text).some(key=>event.has(key));
+}
+function readObjection(text:string,routes:readonly string[]){
+  if(routes.length!==1||routes[0]!=='calendar')return text;
+  // The user may be cancelling a lookup itself. Never drop a cancellation
+  // that governs a subsequent read, or any other objection in the message.
+  return text.replace(cancelPlan,(match,index)=>readVerb.test(text.slice(index+match.length))?match:'');
+}
 export function canReadAppSnapshot(input:Context,routes:readonly string[]){
   const text=speech(input.current.text.trim());
-  const cancelPlan=routes.length===1&&routes[0]==='calendar'&&/取消(?:了|约定|日程|预约)|\bcancel (?:our|the|that) (?:event|appointment|plan)\b/iu.test(text);
-  const objection=cancelPlan?text.replace(/取消|cancel/giu,''):text;
+  const objection=readObjection(text,routes);
   if(!text||privateNote.test(text)||restrictDisclosure.test(text))return false;
   if(refused.test(objection)||indirectRefusal.test(objection)){
     const catalog=catalogOnly(text);
@@ -542,7 +569,11 @@ export function canReadAppSnapshot(input:Context,routes:readonly string[]){
 // A refusal covers every source of a lookup, including automatic recall
 // and any local bookmarks submitted alongside the current message.
 export function declinesLookup(input:Context,routes:readonly string[]){
-  return deniesRead(input.current.text)||input.history.some(message=>
+  const current=input.current.text;
+  // Keep explicit access objections in force even when cancelling an event.
+  const objection=routes[0]==='calendar'&&cancelPlan.test(current)&&calendarContinuation(input)?
+    readObjection(current,routes):current;
+  return deniesRead(objection)||input.history.some(message=>
     message.role==='user'&&clauses(message.text).some(part=>{
       if(!deniesRead(part))return false;
       const excluded=routeTopics(part);
@@ -616,6 +647,7 @@ export function directAppPackages(input:Context){
   const catalog=catalogOnly(text);
   if(catalog)return catalog;
   const wanted=routeTopics(priorLookup(input)??text);
+  if(!wanted.size&&calendarContinuation(input))wanted.add('calendar');
   if(indirectRefusal.test(text)&&!(wanted.size===1&&wanted.has('calendar')&&canReadAppSnapshot(input,['calendar'])))return [];
   // A new purchase is a current action. The last turn can at most identify
   // one catalog; no item, approval, price or receipt crosses the boundary.
