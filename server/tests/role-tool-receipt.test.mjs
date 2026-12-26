@@ -61,6 +61,39 @@ for(const domain of ['shopping','takeout'])for(const mode of ['absent','old','wr
     if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
     else await assert.rejects(result,{code:'tool_result_invalid'});
   });
+
+for(const mode of ['saved','by name','wrong name','in transit','no notification','late shipment','missing flag','not requested','hidden delivery'])
+  test('instant shopping gift · '+mode,async t=>{
+    const {send,turnId,repo}=fixture(t,['shopping.order']);
+    const id='gift-'+turnId,title='Ｍug',cents=1000,named=mode.endsWith('name');
+    const args=named?{productName:mode==='by name'?'mug':'cup'}:{product:'mug'};
+    const deliverNow=!['not requested','hidden delivery'].includes(mode);
+    const result=send(named?'send_shopping_gift':'place_shopping_order',{...args,deliverNow},
+      {status:'ok',orderId:id,title,cents,...(!['missing flag','hidden delivery'].includes(mode)&&{delivered:true})},()=>{
+        repo.apps.apply(randomUUID(),{action:'checkout',role:'a',domain:'shopping',id,walletRevision:0,
+          value:{id,roleId:'a',recipientId:'user',payment:'character',createdAt:10,lines:[{id:'mug',title,cents,qty:1}],
+            shippedAt:mode==='late shipment'?11:10,arrivesAt:mode==='in transit'?20:10,
+            ...(!['in transit','no notification'].includes(mode)&&{notifiedAt:10})},
+          messages:[{id:randomUUID(),role:'a',value:{author:'char',text:'gift',shopOrderId:id}}]});
+      });
+    if(mode==='saved'||mode==='by name')assert.equal((await result)[0].value.delivered,true);
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+
+for(const mode of ['saved','wrong dish','wrong restaurant'])test('named takeout gift · '+mode,async t=>{
+  const {send,turnId,repo}=fixture(t,['takeout.order']);
+  const id='gift-'+turnId,title='无糖豆浆',shop='早餐店';
+  const result=send('send_takeout_gift',{dishName:mode==='wrong dish'?'牛奶':title,shopName:mode==='wrong restaurant'?'其他店':shop},
+    {status:'ok',orderId:id,title,cents:1000},()=>{
+      repo.apps.apply(randomUUID(),{action:'checkout',role:'a',domain:'takeout',id,walletRevision:0,
+        value:{id,roleId:'a',recipientId:'user',payment:'character',createdAt:10,shop,total:10,status:'delivering',
+          deliverAt:20,items:[{name:title,quantity:1,price:5}]},
+        messages:[{id:randomUUID(),role:'a',value:{author:'char',text:'gift',deliveryOrderId:id}}]});
+    });
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
 function fixture(t,permissions=[]){
   const repo=new ProfileRepository(':memory:');
   t.after(()=>repo.close());
@@ -99,6 +132,21 @@ function fixture(t,permissions=[]){
   const stage=(operation,changes)=>bridge.stagePage(owner,operation.operationId,changes);
   return {saveEvent,calendar,send,garden,turnId,repo,stage,bridge,owner,connectionId,reference,policy};
 }
+
+for(const mode of ['saved','missing','extra','blank title','wrong count','not requested'])test('playlist first track · '+mode,async t=>{
+  const {repo,stage,send}=fixture(t,['music.control']);
+  const title='晚风',track={title:mode==='blank title'?'  ':'一首歌',artist:'歌手'};
+  const tracks=mode==='missing'?[]:mode==='extra'?[track,track]:[track];
+  const args={action:'create',title,...(mode!=='not requested'&&{queueIndex:0})};
+  const result=send('manage_shared_music',args,{status:'ok',title,count:mode==='wrong count'?0:tracks.length},operation=>{
+    const command={action:'edit',kind:'playlist',id:'shared:a',role:'a',revision:0,value:{title,tracks}};
+    const operationId=randomUUID(),proof=stage(operation,[{type:'app',body:{command,operationId}}]);
+    repo.apps.apply(operationId,command);
+    if(proof.verify())proof.commit();
+  });
+  if(mode==='saved')assert.equal((await result)[0].value.count,1);
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
 
 for(const mode of ['wrong operation','no commit','other role','late edit','saved'])test('playlist transaction · '+mode,async t=>{
   const {repo,stage,send}=fixture(t,['music.control']);

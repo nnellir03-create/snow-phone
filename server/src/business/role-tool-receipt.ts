@@ -87,6 +87,9 @@ const dishes=new Map(Object.entries({'beef-noodles':'红烧牛肉面','scallion-
   'vegetable-buns':'香菇青菜包','soy-milk':'无糖豆浆','chicken-rice':'照烧鸡腿饭','tomato-beef-rice':'番茄肥牛饭',
   'grape-tea':'满杯葡萄茉莉','bubble-milk':'黑糖珍珠鲜奶'}));
 
+// Match the exact-name lookup used by uniqueNamedGift on the page.
+const giftName=(text:unknown)=>String(text??'').normalize('NFKC').trim().toLocaleLowerCase();
+
 function giftReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fields,selected?:Selection){
   const id='gift-'+turn,shop=name.includes('shopping'),domain=shop?'shopping':'takeout';
   const before=db.prepare('SELECT 1 FROM orders WHERE id=?').get(id);
@@ -99,8 +102,17 @@ function giftReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fi
     if(order.payment!=='character'||order.recipientId!=='user'||order.roleFunds?.role!==role||
        order.roleFunds.delta!==-Number(value.cents)||!item||!linkedMessage(db,role,shop?'shopOrderId':'deliveryOrderId',id))return false;
     if(shop?item.title!==value.title||item.cents!==value.cents:item.name!==value.title||Math.round(order.total*100)!==value.cents)return false;
+    const instant=shop&&args.deliverNow===true;
+    if((value.delivered===true)!==instant)return false;
+    if(instant){
+      const {createdAt,shippedAt,arrivesAt,notifiedAt}=order;
+      if(!Number.isSafeInteger(createdAt)||createdAt<=0||shippedAt!==createdAt||arrivesAt!==createdAt||notifiedAt!==createdAt)return false;
+    }else if(shop&&order.arrivesAt<=order.createdAt)return false;
     if(args.ref)return selected?.name==='browse_'+domain&&selected.row.cents===value.cents&&
       selected.row.title===excerpt(value.title,shop?55:40)&&(shop||selected.row.shop===excerpt(order.shop,40));
+    if(name==='send_shopping_gift')return !!args.productName&&giftName(item.title)===giftName(args.productName);
+    if(name==='send_takeout_gift')return !!args.dishName&&giftName(item.name)===giftName(args.dishName)&&
+      (!args.shopName||giftName(order.shop)===giftName(args.shopName));
     return shop?item.id===args.product:item.name===dishes.get(String(args.dish));
   };
 }
@@ -182,7 +194,12 @@ function pageEffect(db:DatabaseSync,role:string,name:string,args:Fields,changes:
     if(name==='manage_shared_music'){
       if(table!=='shared_playlists'||row.role_id!==role||!Array.isArray(after.tracks)||
         value&&(value.count!==after.tracks.length||value.title!==after.title))return false;
-      if(args.action==='create')return !prior&&after.title===args.title&&after.tracks.length===0;
+      if(args.action==='create'){
+        if(prior||after.title!==args.title)return false;
+        if(args.queueIndex===undefined)return after.tracks.length===0;
+        const title=after.tracks[0]?.title;
+        return after.tracks.length===1&&typeof title==='string'&&!!title.trim();
+      }
       if(before.title!==after.title||!Array.isArray(before.tracks))return false;
       const tracks=after.tracks.slice(),index=args.action==='add'?before.tracks.length:Number(args.playlistIndex);
       if(!tracks[index]?.title)return false;
