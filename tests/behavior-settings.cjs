@@ -934,3 +934,38 @@ test('symbol-only controls avoid loading a Chinese font until actual Chinese tex
   assert.deepEqual(names,['roboto.ttf','xihei.ttf']);
   assert.equal(await input.inputValue(),'保留原文。');
 });
+
+test('reading an old worldbook never replaces an original entry or adds preset books to an unrelated save',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(6000);
+  const original={id:'worldbook-example',name:'原书',enabled:true,depth:5,budget:1000,
+    scenes:['chat'],roles:[],position:'before',entries:[{id:'bookshop',enabled:true,mode:'always',
+      keywords:[],name:'个人条目',content:'原文保留。A quiet bookshop.'}]};
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(({key,original})=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    state.worldbooks=[original];
+    localStorage.setItem(key,JSON.stringify(state));
+  },{key:stateKey,original});
+  await page.goto(origin);
+  const entry=page.locator('[data-desktop-app="世界书"]');
+  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+  await entry.click();
+  await page.locator('[data-world-toggle="worldbook-little-closer"]').waitFor();
+  await page.locator('#view [data-action=back]').first().click();
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=language]').click();
+  await page.locator('[data-setting=systemLanguage]').selectOption('en');
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).settings.systemLanguage==='en',stateKey);
+  const books=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)).worldbooks,stateKey);
+  assert.deepEqual(await books(),[original]);
+  await page.reload();
+  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+  await entry.click();
+  await page.locator('[data-world-toggle="worldbook-little-closer"]').check();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).worldbooks.length===2,stateKey);
+  const saved=await books();
+  assert.equal(saved[1].enabled,true);
+  assert.deepEqual(saved[0],original);
+});
