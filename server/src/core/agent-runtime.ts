@@ -41,9 +41,11 @@ export const roleEvents={
     if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
     return {candidate,habit,event,trigger:habit?'habit':event?'event':'idle'} as const;
   },
-  localDay(zone:string,now:number){
-    const date=calendar(zone),day=date(now).schedule;
-    return ()=>date(Date.now()).schedule===day;
+  // Pin a decision to the originating request and configuration. Only dated
+  // work expires at local midnight. An ordinary private chat may span midnight.
+  eligible(signal:AbortSignal,active:()=>boolean,source?:{current:()=>boolean|undefined},dated?:{zone:string;now:number}){
+    const date=dated&&calendar(dated.zone),day=dated&&date?.(dated.now).schedule;
+    return ()=>!signal.aborted&&(!date||date(Date.now()).schedule===day)&&active()&&(!source||!!source.current());
   },
   daily(repo:ProfileRepository,proof:DailyProof,history:readonly {role:string;text:string}[]){
     if(!repo.dailyDispatch?.(proof,'ready'))return;

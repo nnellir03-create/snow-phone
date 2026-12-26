@@ -674,24 +674,20 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
     const accountMemory=Boolean(accountActive&&memory&&reference);
+    const controller=new AbortController();
+    const bound=dailyEvent||sceneRead||mcp||accountMemory||origin||bar||pilotTask;
+    const current=bound&&roleEvents.eligible(controller.signal,()=>(
+      dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&repository.snapshot().revision===snapshot.revision,dailyEvent);
     const verifyTurn=()=>{
-      if(dailyEvent&&(!accountActive?.(req)||repository.snapshot().revision!==snapshot.revision||!dailyEvent.current()))
-        return fail(409,'daily_task_changed');
-      if(sceneRead){
-        if(accountActive&&!accountActive(req)||repository.snapshot().revision!==snapshot.revision)
-          throw new DirectFailure('configuration_changed',409);
-        sceneRead.verify();
+      if(current&&!current()){
+        if(dailyEvent)return fail(409,'daily_task_changed');
+        throw new DirectFailure('configuration_changed',409);
       }
+      sceneRead?.verify();
       if(origin&&(!chatEvent!.current()||perception&&perception.role!==origin.role||
           body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
         return fail(403,'app_tool_permission_denied');
-      if((mcp||accountMemory||origin&&accountActive)&&!accountActive?.(req)||
-         (mcp||accountMemory||origin)&&repository.snapshot().revision!==snapshot.revision)
-        throw new DirectFailure('configuration_changed',409);
-      if(bar){
-        if(!matchingAmberRole()||!bar.current())return fail(403,'app_tool_permission_denied');
-        if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
-      }
+      if(bar&&(!matchingAmberRole()||!bar.current()))return fail(403,'app_tool_permission_denied');
       if(author&&!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
       if(privateOwner&&body.input.app?.phonePreview&&!phoneAllowed())return fail(403,'app_tool_permission_denied');
       if(recall&&reference&&memoryRole){
@@ -704,7 +700,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       pluginTurn?.verify();
       if(perception&&body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==perception.role))
         return fail(403,'sense_access_revoked');
-      if(pilotTask&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
       for(const check of grants)check();
     };
     const foreground=req.routeOptions.url===prefix||appScenes.has(name);
@@ -827,7 +822,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     attempts.set(attempt,now+60*60*1000);
     let counted=false;
     let release:(()=>void)|undefined;
-    const controller=new AbortController();
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
       controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
     const generation=body.toolConnectionId?bridge?.generation:undefined;
