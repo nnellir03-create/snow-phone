@@ -28,6 +28,7 @@ export class AgentGate {
   }
   get counts(){return {active:this.roles.size,queued:this.waiting.length};}
   private busy(role:string){return this.roles.has(role)||this.contacts.has(role);}
+  mustWait(role:string){return this.busy(role)||this.roles.size>=this.limits.concurrency;}
   // Idle and sense checks skip busy roles before taking a claim. They already
   // hold a gateway slot and must not block a different role's chat tools.
   async duringContact<T>(role:string,run:(signal:AbortSignal)=>Promise<T>):Promise<T|undefined>{
@@ -52,7 +53,7 @@ export class AgentGate {
   }
   async acquire(role:string,signal:AbortSignal,foreground=true):Promise<()=>void>{
     signal.throwIfAborted();
-    if((this.busy(role)||this.roles.size>=this.limits.concurrency)&&this.waiting.length>=this.limits.queue)
+    if(this.mustWait(role)&&this.waiting.length>=this.limits.queue)
       throw limit('agent_queue_full');
     return new Promise((resolve,reject)=>{
       const expires=performance.now()+this.limits.waitMs;

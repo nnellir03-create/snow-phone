@@ -34,7 +34,7 @@ import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedApps
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind} from './daily-tools.ts';
-import {waitForDaily} from './account-jobs.ts';
+import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {packageTool,reservations} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
@@ -729,8 +729,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const inFlight=barSession&&amberRef?.eventId;
     if(inFlight&&pendingBarEvents.has(inFlight))return fail(409,'duplicate_attempt');
     attempts.set(attempt,now+60*60*1000);
-    let counted=!body.toolConnectionId;
-    if(counted)running++;
+    let counted=false;
     let release:(()=>void)|undefined;
     const controller=new AbortController();
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
@@ -788,29 +787,27 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       // A saved private turn still owns its role when no tools are offered.
-      if(serverTools||accountActive&&origin&&!body.toolConnectionId){
-        release=await agents.acquire(origin?.role??memoryRole??perception?.role??pluginTurn?.role??'media:'+owner,controller.signal);
+      const toolRole=toolTurn&&musicOwner&&body.toolConnectionId?bridge!.boundRole(musicOwner,body.toolConnectionId):undefined;
+      if(toolRole||serverTools||accountActive&&origin){
+        const role=toolRole??origin?.role??memoryRole??perception?.role??pluginTurn?.role??'media:'+owner;
+        release=await acquireChatRole(req.raw,agents,role,toolTurn?.signal??controller.signal);
+        toolTurn?.beforeRound();
         validateMemory();
       }
-      if(toolTurn&&musicOwner&&body.toolConnectionId){
-        const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
-        release=await agents.acquire(role,toolTurn.signal);
+      if(running>=4)throw new DirectFailure('too_many_requests',429);
+      running++;
+      counted=true;
+      if(toolTurn&&booking?.recoverTurn&&task){
+        const found=await toolTurn.recover();
+        validateMemory();
+        task.reconcile(found);
+        reply.hijack();
+        reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
+        await emit('start',detail);
         toolTurn.beforeRound();
-        if(running>=4)throw new DirectFailure('too_many_requests',429);
-        running++;
-        counted=true;
-        if(booking?.recoverTurn&&task){
-          const found=await toolTurn.recover();
-          validateMemory();
-          task.reconcile(found);
-          reply.hijack();
-          reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-          await emit('start',detail);
-          toolTurn.beforeRound();
-          reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[found?booking.messages.saved:booking.messages.unknown],reaction:''}}));
-          succeeded=true;
-          return;
-        }
+        reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[found?booking.messages.saved:booking.messages.unknown],reaction:''}}));
+        succeeded=true;
+        return;
       }
       let sceneContent='';
       if(sceneRead){

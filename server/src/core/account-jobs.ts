@@ -18,19 +18,34 @@ import type {AmberModel} from './amber-model.ts';
 type ChatSlot={release:()=>void;resume:(signal:AbortSignal)=>Promise<()=>void>};
 const chatSlots=new WeakMap<import('node:http').IncomingMessage,ChatSlot>();
 
-// A daily tool uses a second, independently queued language request. Do not
-// hold the parent slot while waiting for its browser receipt.
-export async function waitForDaily<T>(request:import('node:http').IncomingMessage,signal:AbortSignal,work:()=>Promise<T>){
+// A browser daily tool can need the last slot even when other chats are queued for its parent role.
+async function withoutModelSlot<T>(request:import('node:http').IncomingMessage,signal:AbortSignal,work:()=>Promise<T>){
   const slot=chatSlots.get(request);
   if(!slot)return work();
   slot.release();
-  try{return await work();}
-  finally{
-    if(!signal.aborted&&chatSlots.get(request)===slot){
-      const release=await slot.resume(signal);
-      if(chatSlots.get(request)===slot)slot.release=release;
-      else release();
-    }
+  const result=await work();
+  signal.throwIfAborted();
+  if(chatSlots.get(request)!==slot)throw new DOMException('Chat closed','AbortError');
+  const release=await slot.resume(signal);
+  if(chatSlots.get(request)!==slot||signal.aborted){
+    release();
+    signal.throwIfAborted();
+    throw new DOMException('Chat closed','AbortError');
+  }
+  slot.release=release;
+  return result;
+}
+export {withoutModelSlot as waitForDaily};
+
+export async function acquireChatRole(request:import('node:http').IncomingMessage,agents:ReturnType<typeof accountAgents>,
+  role:string,signal:AbortSignal){
+  if(!agents.mustWait(role)||!chatSlots.has(request))return agents.acquire(role,signal);
+  let unlock:(()=>void)|undefined;
+  try{
+    return await withoutModelSlot(request,signal,async()=>unlock=await agents.acquire(role,signal));
+  }catch(error){
+    unlock?.();
+    throw error;
   }
 }
 export class ModelQueue {
@@ -55,6 +70,7 @@ export class ModelQueue {
       const next=this.pending.splice(Math.max(0,index),1)[0];
       if(next)next.start();else this.busy--;
     };
+    if(signal.aborted){release();signal.throwIfAborted();}
     if(!chat)return release;
     const slot:ChatSlot={release,resume:turn=>this.acquire(true,AbortSignal.any([signal,turn]))};
     chatSlots.set(chat,slot);
