@@ -5635,6 +5635,15 @@ function applyChatQuotes(replies,chatActions){
     if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
   }
 }
+function refreshRecoveredChat(role){
+  if(page==='messages')return render();
+  if(page!=='chat'||roleId!==role)return;
+  const thread=view.querySelector('#thread');
+  if(!thread)return;
+  const bottom=thread.scrollHeight-thread.scrollTop-thread.clientHeight<2;
+  thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+  if(bottom)thread.scrollTop=thread.scrollHeight;
+}
 async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},result){
   const {bubbles,chatActions}=result.reply;
   if(!turnId||!sourceId||turnId!==result.turnId||attemptId!==result.attemptId||
@@ -5669,7 +5678,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   if(chatResult(role)?.message?.turnId===turnId){chatResults.delete(role);rememberChatFailure(role,null);}
   void modelClient().billResult?.(result.requestId,'saved');
   showIncomingMessage(replies.findLast(m=>!m.revoked));
-  if(page==='chat'&&roleId===role||page==='messages')render();
+  refreshRecoveredChat(role);
   return true;
 }
 async function recoverAccountTask(task){
@@ -5678,6 +5687,8 @@ async function recoverAccountTask(task){
     if(status!==200||!context?.role||!context.attemptId||context.superseded||window.snowAccount?.signal.aborted)return false;
     const result=modelClient().readTaskResult(body,type);
     if(path==='/api/v1/b2/private-chat')return await recoverPrivateReply(context,result);
+    if(path==='/api/v1/b2/image/generate')return await recoverCharMedia('image',context,result,body);
+    if(path==='/api/v1/b2/voice/tts')return await recoverCharMedia('voice',context,result,body);
   }catch{/* Unconfirmed or stale output remains available in the task viewer. */}
   return false;
 }
@@ -6156,7 +6167,56 @@ async function saveChatPhoto(source,photo,id=uuid()){
     throw error;
   }
 }
+async function recoverCharMedia(kind,context,result,body){
+  if(context.purpose!=='private-chat-auto-'+kind)return false;
+  const {role,attemptId}=context;
+  const candidates=data=>data.messages.filter(m=>m.role===role&&m.charMedia?.id===attemptId);
+  const [source,another]=candidates(state);
+  if(!source||another||!source.id||!source.text||source.author!=='char'||source.revoked||
+     source.charMedia.kind!==kind||legacyStore.isHistoryOnly?.(role,source.id))return false;
+  const {id,text,turnId,attemptId:replyAttempt}=source;
+  const digest=await taskTextHash(body);
+  const check=async(data,done=false)=>{
+    const [row,extra]=candidates(data);
+    const char=data.roles.find(item=>item.id===role);
+    if(!char||!row||extra||row.id!==id||row.author!=='char'||row.revoked||row.text!==text||
+       row.turnId!==turnId||row.attemptId!==replyAttempt||row.charMedia.kind!==kind||
+       row.charMedia.status!==(done?'done':'pending')||data.settings?.[kind==='image'?'charAutoImage':'charAutoVoice']!==true)return false;
+    if(done&&(!row.charMedia.generated||row.charMedia.resultHash!==digest))return false;
+    if(kind==='image'){
+      const image=data.messages.find(m=>m.id===attemptId);
+      return done?Boolean(image&&!image.revoked&&image.author==='char'&&image.role===role&&image.kind==='photo'&&
+        image.imageSourceId===id&&image.photo):!image;
+    }
+    return Boolean(row.generatedVoice?.base64)===done&&context.textHash===await taskTextHash(text)&&
+      context.voiceIdHash===await taskTextHash(char.voiceId||'')&&context.voiceBaseHash===await taskTextHash(char.voiceBase||'');
+  };
+  if(source.charMedia.status==='done'){
+    await legacyStore.requireCurrent?.();
+    return check(state,true);
+  }
+  if(!await check(state))return false;
+  const {image,mime,audio}=result;
+  if(kind==='image'){
+    if(typeof image!=='string'||!image.startsWith('data:image/')||!pic(image))return false;
+    const decoded=new Image();
+    decoded.src=image;
+    await decoded.decode();
+  }else if(mime!=='audio/mpeg'||typeof audio!=='string'||!audio||audio.length>Math.ceil(10*1024*1024/3)*4||
+           atob(audio).length>10*1024*1024)return false;
+  const createdAt=Date.now();
+  const saved=await saveRecoveredTask(data=>check(data),data=>{
+    const messages=data.messages.map(m=>m.id===id&&m.role===role?
+      {...m,charMedia:{...m.charMedia,status:'done',generated:true,resultHash:digest},
+        ...(kind==='voice'&&{generatedVoice:{mime,base64:audio}})}:m);
+    if(kind==='image')messages.push({id:attemptId,role,author:'char',kind:'photo',text:'',photo:image,imageSourceId:id,createdAt});
+    return {messages};
+  });
+  if(saved)refreshRecoveredChat(role);
+  return saved;
+}
 async function completeCharMedia(message,char,signal){
+  const session=globalThis.snowAccount?.signal;
   const media=message.charMedia;
   const speaker={id:char.id,voiceId:char.voiceId,voiceBase:char.voiceBase,text:message.text};
   const current=()=>state.messages.includes(message)&&message.charMedia===media;
@@ -6185,13 +6245,15 @@ async function completeCharMedia(message,char,signal){
       media.generated=true;
       media.status='done';
       await saveChatPhoto(message,photo,media.id);
+      globalThis.snowAccount?.confirmTurn?.(media.id);
       return;
     }
     media.generated=true;
     media.status='done';
     if(!await save())throw Error('媒体未保存。');
+    globalThis.snowAccount?.confirmTurn?.(media.id);
   }catch(error){
-    if(!current())return;
+    if(!current()||session?.aborted&&managedTasks)return;
     if(media.status==='done'&&media.kind==='voice')delete message.generatedVoice;
     media.status=signal.aborted||error.message==='request_cancelled'?'cancelled':'failed';
     await save();
@@ -6282,7 +6344,8 @@ function openChatBubble(bubble){
     status.textContent=en?'Generating image…':'正在生成图片…';
     try{
       const {signal}=controller;
-      const photo=description?await generateChatScene(description,signal,uuid(),message.role):
+      const attempt=description&&uuid();
+      const photo=description?await generateChatScene(description,signal,attempt,message.role):
         custom?await generateAppImage(prompt,signal,'private-chat-image',undefined,{role:message.role}):await generateMessageImage(source,signal);
       if(!dialog.open||!state.messages.includes(message)||message.photo!==previous)return;
       if(custom){
@@ -6294,6 +6357,7 @@ function openChatBubble(bubble){
         message.photo=previous;
         throw Error(en?'Could not save image.':'图片未保存。');
       }
+      if(attempt)window.snowAccount?.confirmTurn?.(attempt);
       thumbnail.removeAttribute('srcset');
       thumbnail.src=image.src=link.href=pic(photo);
       link.download='SnowPhone-'+Date.now();
