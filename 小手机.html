@@ -1467,24 +1467,19 @@ function chatTimeline(id){
     earlier='<details style="align-self:center;text-align:center"><summary class="chat-diary-notice">'+label+' ('+index+')</summary>'+
       entries.slice(0,index).map(entry=>'<div><button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">'+esc(entry.day)+'</button></div>').join('')+'</details>';
   }else index=0;
-  const bubbles=indices.map(position=>{
-    const message=state.messages[position];
-    let before='';
-    while(entries[index]&&diaryTime(entries[index])<=message.createdAt)before+=diaryNotice(entries[index++]);
-    return before+signedThrough(message.createdAt)+timelineBubble(position);
-  });
-  return earlier+chatBlocks(bubbles)+entries.slice(index).map(diaryNotice).join('')+signedThrough(Infinity);
-}
-// Keep all source links and text in the DOM. Small grids avoid relaying out the entire
-// history whenever a draft is appended. The latest block always uses its natural height.
-function chatBlocks(bubbles){
+  // Keep all source links and text in the DOM. Small grids let the browser skip layout
+  // outside the viewport. The newest 50–99 bubbles always have their natural height.
   const size=50;
-  if(bubbles.length<=size*2)return bubbles.join('');
-  let html='',i=0;
-  for(;i+2*size<=bubbles.length;i+=size){
-    html+='<div class="chat-history-block">'+bubbles.slice(i,i+size).join('')+'</div>';
+  const grouped=indices.length>size*2?Math.floor((indices.length-size)/size)*size:0;
+  let html=earlier;
+  for(let i=0;i<indices.length;i++){
+    const position=indices[i],message=state.messages[position];
+    if(i<grouped&&i%size===0)html+='<div class="chat-history-block">';
+    while(entries[index]&&diaryTime(entries[index])<=message.createdAt)html+=diaryNotice(entries[index++]);
+    html+=signedThrough(message.createdAt)+timelineBubble(position);
+    if(i<grouped&&(i+1)%size===0)html+='</div>';
   }
-  return html+bubbles.slice(i).join('');
+  return html+entries.slice(index).map(diaryNotice).join('')+signedThrough(Infinity);
 }
 function dailyFeedback(status){
   const labels={
@@ -4559,7 +4554,9 @@ function stageChatText(input){
   if(!text)return;
   const drafts=draftQuotes(roleId);
   const item={text,drafts};
-  chatStaged.set(roleId,[...(chatStaged.get(roleId)||[]),item]);
+  const staged=chatStaged.get(roleId);
+  if(staged)staged.push(item);
+  else chatStaged.set(roleId,[item]);
   if(drafts.length)updateQuotes([]);
   input.value='';
   view.querySelector('.chat-staged').insertAdjacentHTML('beforeend',stagedBubble(roleId,item));
