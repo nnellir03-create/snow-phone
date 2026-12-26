@@ -127,19 +127,27 @@ export function drinkEvidence(query:string,rows:readonly {author:string;text:str
   if(!(subject.endsWith('我')||!subject&&before.includes('我'))||/我们|问我|告诉我|跟我/u.test(subject)||
      /(?:周|星期|礼拜)[一二三四五六日天]|\d+[年月日号]/u.test(query))return [];
   const hint=dayHint(query);
-  // An undated follow-up can refer to the conversation itself. Never infer
-  // the user's calendar day from a rolling window or the server timezone.
-  const recap=offset===undefined&&hint===0&&recent.length>0&&
-    /今天[^，。！？,!?；;]*(?:聊|说)/u.test(before)&&dayHint(clause)===undefined;
-  if(hint!==undefined&&offset===undefined&&!recap)return [];
-  // Offsets have minute resolution. Only link a recap to a recent user
-  // message if no possible local midnight separates the two statements.
-  const anchor=recap?rows.find(row=>row.author==='user'&&recent.includes(row.text)):undefined;
+  // A date on a conversation preamble does not date the drink. Require
+  // another requested topic in a later, visible user statement instead.
+  const recap=offset===undefined&&hint!==undefined;
+  let topics:string[]=[];
+  if(recap){
+    const opening=query.match(/^[^，。！？,!?；;]*今天(?:我们|咱们)?(?:聊|说)[^，。！？,!?；;]*[，。！？,!?；;]/u);
+    if(hint!==0||!opening||opening[0].length>before.length||dayHint(query.slice(opening[0].length))!==undefined)return [];
+    const followup=query.slice(before.length+question[0].length).match(/[，,、；;][^，。！？,!?；;]*?(?:什么|啥|哪种|哪个|哪本)([^，。！？,!?；;]+)/u);
+    if(!followup)return [];
+    topics=topicKeys(followup[1]);
+    if(!topics.length)return [];
+  }
   const date=(at:number)=>Math.floor((at+(offset??0)*60000)/day);
-  let hit:number|undefined;
+  let hit:number|undefined,anchor:number|undefined;
   for(const [i,row] of rows.entries()){
     if(row.author!=='user')continue;
+    // Keep the original age cap without treating it as a calendar day.
     if(recap&&now-row.createdAt>=day)continue;
+    // The authorized window is ordered newest first.
+    if(recap&&anchor===undefined&&recent.includes(row.text)&&!/[？?没未不]|打算|准备/u.test(row.text)&&
+       topics.every(key=>normalize(row.text).includes(key)))anchor=i;
     if(hint!==undefined&&!recap&&(hint<0||date(now)-date(row.createdAt)!==hint))continue;
     const text=row.text.trim();
     if(/[？?给帮替送]|打算|准备|想喝|昨天|昨晚|前天|明天|上周|上次|(?:周|星期)[一二三四五六日天]|[零一二三四五六七八九十两\d][年月日号]/u.test(text))continue;
@@ -159,7 +167,7 @@ export function drinkEvidence(query:string,rows:readonly {author:string;text:str
     hit=i;
   }
   if(hit===undefined)return [];
-  if(recap&&(!anchor||Math.floor(rows[hit].createdAt/60000)!==Math.floor(anchor.createdAt/60000)))return [];
+  if(recap&&(anchor===undefined||anchor>=hit))return [];
   return [hit];
 }
 
