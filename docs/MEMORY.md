@@ -370,3 +370,67 @@ node node_modules/eslint/bin/eslint.js ai/sqlite-page.js 小手机.html server/t
 ```
 
 首次在受限环境内尝试账号测量时，临时推送密钥初始化失败，退出 1。隔离临时目录复测成功，未接触本人存储和账号。实际 OB 进程、上游模型、真机冻结与强杀、部署和最新 GitHub PR CI 均未验证。未执行发布、迁移或推送，保留总体发布阻断。
+
+## 第二轮记忆与跨应用联验
+
+从 `0cfd950` 开始，03 的记忆、插件、业务回执分别为 `35f3b28`、`c662201`、`e4432cc`。[七组应用](ACCOUNT_AGENT_TOOLS.md#第二轮分组联验)保留原有权限和工具接口。未推送、合并、迁移或部署。
+
+### 记忆管理与独立进程
+
+- [首开旧待办](../server/tests/account-memory-opening.test.mjs)复用待整理消息的来源资格。空白、图片、隐私限制、已提升或已处理的消息不能唤醒旧整理或旧阶段摘要。按页面游标检查新增记录，不受首批 40 条限制。已有到期规则和合格新增触发后的批次顺序保留。基线 9/15，6 个预期失败，修复后 15/15。
+- [检索](../server/tests/memory-management.test.mjs)在角色队列释放后复核来源绑定、取消和扩展检索授权。搜索、图谱、评分三个撤权用例及全库核验用例原先失败。现先选中匹配标签，再校验命中记录的原始摘要，103 条合成记录中只涉及 3 个候选 ID。无关标签且无命中时跳过快照。命中和仅标签匹配复用已有安全快速读取器，保留隐藏、归档记录的所有者可见性和原顺序。7 项相关测试通过。
+- [场景授权](../server/tests/memory-scene-access.test.mjs)区分账号空闲、日程日记、托管唤醒、花园与私聊。已授权读取在撤权、换角或取消后不得继续使用。打开页面和调用只读工具不代表同意整理历史。
+- [独立 OB 浏览器](../server/tests/memory-live.mjs)使用 3.6.14 独立进程、临时角色目录、合成消息和模拟模型。基线 29/30，三角色在首页摘要返回前进入设置，原测试单独复现超时。仅将页面资源换为 04 `e51cf60`，原超时和断言不变，单项 1/1、整个专项 30/30。此结果依赖页面修复。未评估真实库、语义检索质量或真实上游。
+
+### 账号端搜索
+
+[原测量脚本](../scripts/measure-memory-account.mjs)使用 5,085 条消息、500 条合成记忆、真实账号网关及模拟 OB。每版连续 7 轮，顺序如下。每轮使用新的浏览器上下文，从输入事件计至目标可见，含防抖和帧等待。表内为毫秒 P50 / P95，样本较少，P95 为观测最大值。
+
+| 动作 | `1be6822` | 03 `e4432cc` 原页面 | 03 配 04 `2cd84f0` 页面 |
+| --- | --- | --- | --- |
+| 搜索 | 222.8 / 235.0 | 221.8 / 223.0 | 123.2 / 131.2 |
+| 首开 | 35.4 / 43.1 | 34.0 / 39.4 | 38.5 / 51.6 |
+| 重进 | 30.5 / 32.9 | 32.2 / 32.5 | 20.6 / 33.1 |
+| 图谱 | 47.8 / 59.8 | 45.2 / 63.5 | 53.0 / 81.3 |
+| 列表 | 47.7 / 49.1 | 31.7 / 47.0 | 37.2 / 48.9 |
+| 翻页 | 5.9 / 7.5 | 5.7 / 6.6 | 5.6 / 13.8 |
+| 详情 | 19.7 / 21.0 | 8.6 / 12.3 | 11.3 / 16.1 |
+| 筛选 | 5.9 / 10.9 | 5.4 / 9.4 | 7.4 / 8.9 |
+| 管理 | 64.1 / 64.4 | 48.1 / 65.6 | 62.5 / 86.4 |
+
+三组搜索每次均为一次请求、一次模拟扫描、208 字节。联合版搜索中位数较基线下降 44.7%，主要来自网页防抖调整。首开、图谱和筛选仍有回退。模拟 OB 无法反映独立进程启动或实际库的读取开销。
+
+### 定向命令与结果
+
+Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6，Windows。根目录和 server 分别执行 `npm ci --offline --no-audit --no-fund`。首次默认缓存缺包退出 1，指定已有缓存后两份锁文件安装均成功。沙箱临时路径不可用、构建进程挂起的尝试退出 1。改用隔离目录，直接执行 TypeScript 构建、定向 ESLint 和差异检查均退出 0。
+
+下列组名对应 `server/tests/<名称>.test.mjs`，各组分开运行，有重叠。工具语言组在最后收紧播放回执和已通知判断前通过，之后用回执组复测受影响路径。独立 OB 只通过环境变量指定测试用 Python 和 server.py。所有库均由测试另建。
+
+```powershell
+node server/node_modules/typescript/bin/tsc -p server/tsconfig.json --pretty false
+node node_modules/eslint/bin/eslint.js server/tests/account-memory-opening.test.mjs server/tests/memory-management.test.mjs server/tests/plugin-agent.test.mjs server/tests/role-tool-receipt.test.mjs
+$groups = @(
+  'role-tool-receipt plugin-agent private-forum-lookup role-effect-replay app-result-view shop-note-tools couple-reading-tools music-chat-tools app-tool-policy core-language sdk-app-contract mcp-package',
+  'account-memory-opening account-memory-read memory-organize-disconnect memory-management memory-browse memory-scene-access memory-account-recall memory-lifecycle memory-stages memory-privacy',
+  'role-tool-receipt app-tool-policy app-tool-guard app-tool-executor plugin-agent role-effect-replay account-tool-boundaries account-tools shop-note-tools music-chat-tools couple-reading-tools role-state-recovery role-chat-recovery',
+  'business-social agent-call agent-last-page sense-device sense-memory daily-tools account-daily role-ledger private-workflow'
+)
+foreach ($group in $groups) {
+  $files = $group.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+  node --test --test-concurrency=1 --test-reporter=spec $files
+  if ($LASTEXITCODE) { throw "Targeted tests failed" }
+}
+node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-stdio.mjs server/tests/memory-races.mjs
+node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-live.mjs
+node scripts/measure-memory-account.mjs 7 5085 500 1be6822
+node scripts/measure-memory-account.mjs 7 5085 500 current
+git diff --check 0cfd950 HEAD
+```
+
+四组依次通过 630/630、485/485、306/306、81/81，均退出 0。独立进程与竞态组 24 项通过，2 项 Linux 进程冻结和终止升级测试在 Windows 跳过，退出 0。未验证这两项。独立 OB 页面组按前文使用 `e51cf60`，账号测量最后一组以 `2cd84f0` 的 `小手机.html` 再运行一次 current。测试时仅在进程内从指定 Git 对象读取相应页面资源。三组测量和修复后的页面组均退出 0。
+
+单独用 04 `dcb75ad` 的页面、适配器及其新测试联验 3/3。再用 02 `8d8a495`、03 `e4432cc`、04 `dcb75ad` 不重叠的源码和测试创建隔离副本。初次缺包元数据导致模块加载失败，另一次静态依赖不全时中止，均退出 1。补齐原文件后编译并执行以下命令，85/85 通过，退出 0。联验未改变分支或原测试。未运行全量或最新 PR CI。
+
+```sh
+node --test --test-concurrency=1 --test-reporter=spec server/tests/private-workflow.test.mjs server/tests/role-chat-recovery.test.mjs server/tests/role-state-recovery.test.mjs server/tests/web-tool-receipts.test.mjs server/tests/memory-browse.test.mjs
+```
