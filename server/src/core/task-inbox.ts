@@ -143,7 +143,12 @@ export const taskInbox=String.raw`
     if(speech&&data.mime==='audio/mpeg'&&mediaFits(data.audio,10*1024*1024))
       return {title,audio:'data:audio/mpeg;base64,'+data.audio};
     if(scene)return {title,text:language(scene,data.text)||unavailable()};
-    if(route==='voice/stt')return {title,text:plain(data.text)||unavailable()};
+    if(route==='voice/stt'||route==='voice/stt/test')return {title,text:plain(data.text)||unavailable()};
+    if(route==='probe'||route==='draft-models'||route==='voice/catalog'||route==='image/catalog'){
+      const items=data.models??data.items;
+      if(Array.isArray(items))return {title,text:tr('已获取 '+items.length+' 项。','Retrieved '+items.length+' items.')};
+      if(route==='probe'&&data.localStatus===200)return {title,text:tr('连接测试成功。','Connection test succeeded.')};
+    }
     if(route==='account-wake'||route==='sense-contact')return {title,text:plain(data.message?.text)||unavailable()};
     return {title,text:unavailable()};
   }

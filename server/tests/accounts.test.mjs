@@ -196,6 +196,20 @@ for(const authenticated of [false,true])test('accepted work outlives its socket 
   assert.ok((await taskScript()).includes('window.snowTaskPending=false;'));
 });
 
+test('managed diagnostics retain inner authorization without entering the account model queue',async t=>{
+  const {login,send}=await gatewayFixture(t);
+  const cookie=await login('diagnostics');
+  const {id}=JSON.parse((await send('/api/accounts/state',{},cookie)).data);
+  const {ModelQueue}=await import('../dist/core/account-jobs.js');
+  const acquire=t.mock.method(ModelQueue.prototype,'acquire');
+  for(const route of ['probe','draft-models','voice/catalog','voice/stt/test','image/catalog','settings','timed-work']){
+    const headers={'x-sp-account':id,'x-sp-task':randomUUID(),'x-sp-reader':randomUUID()};
+    const result=await send('/api/v1/b2/'+route,{},cookie,headers);
+    assert.equal(result.status,['settings','timed-work'].includes(route)?400:401,route);
+  }
+  assert.equal(acquire.mock.callCount(),0);
+});
+
 test('account request history stays isolated across browser sessions, logout and cold restart',async t=>{
   const {root,login,generation,send,restart}=await gatewayFixture(t);
   const list='/api/v1/b2/token-bill',result=list+'/result';

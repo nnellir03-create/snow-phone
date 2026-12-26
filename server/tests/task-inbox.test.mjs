@@ -45,6 +45,21 @@ async function setup(t,lang='zh-CN'){
   return {page,add,answers,toggle,panel,list,show,confirm};
 }
 
+test('account diagnostics show only the outcome, count or transcript',async t=>{
+  const {add,show,confirm,panel}=await setup(t);
+  for(const [path,data,expected] of [
+    ['probe',{localStatus:200,reply:secret},'连接测试成功'],
+    ['draft-models',{models:[secret,secret]},'2 项'],
+    ['voice/catalog',{items:[{id:secret}]},'1 项'],
+    ['voice/stt/test',{text:'合成测试'},'合成测试']
+  ]){
+    await add(root+path,{...data,detail:secret});
+    await show();
+    assert.ok((await panel.innerText()).includes(expected));
+    await confirm();
+  }
+});
+
 test('inbox keeps one pending row per task and requires explicit confirmation after viewing',async t=>{
   const {page,add,answers,toggle,panel,list,show,confirm}=await setup(t);
   const id=randomUUID(),text='<img src="https://invalid.test/x"> 原文\n'+'雪'.repeat(180);

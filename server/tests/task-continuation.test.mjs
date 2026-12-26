@@ -4,6 +4,26 @@ import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
 import {accountClient} from '../dist/core/account-page.js';
 
+test('account diagnostics detach independently of model slots and settings changes',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),managed=[];
+  await page.route('**/*',route=>{
+    const request=route.request();
+    if(request.isNavigationRequest())return route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'});
+    if(request.headers()['x-sp-task'])managed.push(new URL(request.url()).pathname);
+    return route.fulfill({json:{}});
+  });
+  await page.goto('https://phone.example/');
+  await page.evaluate(()=>{globalThis.snowTaskSupport=true;});
+  await page.addScriptTag({content:accountClient});
+  const paths=['probe','draft-models','voice/stt/test','voice/catalog','image/catalog'].map(name=>'/api/v1/b2/'+name);
+  await page.evaluate(async urls=>{
+    for(const url of urls)await fetch(url,{method:'POST',body:'{}'});
+  },[...paths,'/api/v1/b2/settings','/api/v1/b2/timed-work']);
+  assert.deepEqual(managed,paths);
+});
+
 test('the account client detaches an accepted task and a new document collects it without posting again',async t=>{
   const browser=await chromium.launch();
   t.after(()=>browser.close());

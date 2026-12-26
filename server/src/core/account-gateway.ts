@@ -17,7 +17,7 @@ import {ConfigRepository} from '../b2/repository.ts';
 import {createCore} from './app.ts';
 import {deviceRoute} from './sense-device.ts';
 import {registerAccounts} from './accounts.ts';
-import {accountPage,accountScript,accountClient,modelPath} from './account-page.ts';
+import {accountPage,accountScript,accountClient,modelPath,diagnosticPath} from './account-page.ts';
 import {foreground} from './foreground.ts';
 import type {privateProxy} from './private-proxy.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
@@ -165,8 +165,8 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }
     const model=req.method==='POST'&&modelPath.test(path);
     const key=req.headers['x-sp-task'],reader=req.headers['x-sp-reader'];
-    const transfer=req.method==='POST'&&path==='/api/v1/business/memory/transfer';
-    if(key!==undefined&&(!(model||transfer)||typeof key!=='string'||typeof reader!=='string'||!/^[a-f0-9-]{36}$/.test(reader)||
+    const managed=model||req.method==='POST'&&(diagnosticPath.test(path)||path==='/api/v1/business/memory/transfer');
+    if(key!==undefined&&(!managed||typeof key!=='string'||typeof reader!=='string'||!/^[a-f0-9-]{36}$/.test(reader)||
       req.headers.origin!==origin||req.headers['x-sp-account']!==id))return reply.code(400).send();
     const job=typeof key==='string'?tasks.start(id,accounts.session(req),key,path,{},String(reader)):undefined;
     if(key!==undefined&&!job)return reply.code(409).send({ok:false});
