@@ -29,7 +29,7 @@ import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenActio
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
   directAppPackages,discoveryReads,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
-  priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,requestsRead,selectPrivateTools,spendsFunds} from './tool-selection.ts';
+  priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,explicitLookup,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
   directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
   localWriteInstruction,musicChoicesV1,musicListInstruction,noToolsV1,noteReadInstruction,packagePromptsV1,
@@ -1137,13 +1137,19 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const hints=singlePass&&!priceOnly&&!draftOnly&&!describeCapabilities&&!amberEvent?directAppPackages(policyInput):[];
         const preparation=singlePass&&!priceOnly&&!draftOnly&&!describeCapabilities&&!amberEvent?
           appReads({input:policyInput,routes:hints,date:timeBlock?body.context.time?.localDate:undefined}):[];
-        const statusOnly=requestsRead(body.input.current.text)&&preparation.some(r=>r.name==='read_shopping_orders'||r.name==='read_takeout_orders')&&
+        // An existing order is never a new shopping authorization. A pending
+        // payment has its own current-turn receipt and decision, independent
+        // of punctuation. Read-only requests cannot respond to it.
+        const orderOnly=preparation.some(r=>r.name==='read_shopping_orders'||r.name==='read_takeout_orders')&&
           !preparation.some(r=>r.name==='browse_shopping'||r.name==='browse_takeout');
-        const blockSpending=isChat&&(!!repeat||statusOnly||declinesSpending(body.input.current.text,policyInput.history));
+        const lookup=explicitLookup(body.input.current.text);
+        const blockSpending=isChat&&(!!repeat||declinesSpending(body.input.current.text,policyInput.history));
+        const denied=(name:string)=>spendsFunds(name)&&(blockSpending||orderOnly&&
+          (name!=='respond_takeout_proxy'||lookup));
         const eligible=(toolTurn?.definitions??[]).filter(tool=>
           !(noteIntent?.blocked&&tool.name==='create_signed_note')&&
           (!repeat||preparation.some(r=>r.name===tool.name))&&
-          (!statusOnly||tool.name!=='expedite_shopping_gift')&&(!blockSpending||!spendsFunds(tool.name))&&work?.available(tool.name)!==false);
+          (!orderOnly||!lookup||tool.name!=='expedite_shopping_gift')&&!denied(tool.name)&&work?.available(tool.name)!==false);
         const scopedReads=eligible.filter(tool=>{
           if(packageTool(tool.name))return false;
           if(task)return scope.some(name=>name===tool.name);
@@ -1296,6 +1302,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             }
           }
         }
+        if(orderOnly){
+          const rows=readCache?.lookup({name:'read_takeout_orders',arguments:{}})?.rows;
+          const pending=Array.isArray(rows)&&rows.some(row=>row?.status==='pending'&&row.sent===false);
+          if(!pending)definitions=definitions.filter(tool=>tool.name!=='respond_takeout_proxy');
+        }
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
           requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
@@ -1328,7 +1339,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           ...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal
         },definitions,async calls=>{
           if(repeat&&calls.some(call=>!isWorkflowRead(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
-          if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
+          if(calls.some(call=>denied(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           for(const call of calls){
             work?.check(call);

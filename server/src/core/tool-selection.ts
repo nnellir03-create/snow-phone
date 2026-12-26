@@ -540,11 +540,12 @@ export function canReadAppSnapshot(input:Context,routes:readonly string[]){
 // A refusal covers every source of a lookup, including automatic recall
 // and any local bookmarks submitted alongside the current message.
 export function declinesLookup(input:Context,routes:readonly string[]){
-  return deniesRead(input.current.text)||input.history.some(message=>{
-    if(message.role!=='user'||!deniesRead(message.text))return false;
-    const excluded=routeTopics(message.text);
-    return !excluded.size||[...excluded].some(key=>routes.includes(key));
-  });
+  return deniesRead(input.current.text)||input.history.some(message=>
+    message.role==='user'&&clauses(message.text).some(part=>{
+      if(!deniesRead(part))return false;
+      const excluded=routeTopics(part);
+      return !excluded.size||[...excluded].some(key=>routes.includes(key));
+    }));
 }
 
 const observations=[['weather',/天气|气温|weather/iu],['sleep',/睡眠|睡了多久|sleep/iu],
@@ -562,16 +563,18 @@ export function observationCategories(input:Context){
 
 // A read verb allows planning, never execution. A question or a reference by
 // itself is insufficient to disclose earlier app data.
+const clauses=(text:string)=>text.split(/[，。！？；,.!?;\n]/u);
 const readVerb=/查|看|读|找|\b(?:check|read|show|list|find)\b/iu;
 function deniesRead(value:string){
   const text=speech(value);
-  return stopReading.test(text)||refused.test(text)&&readVerb.test(text)&&!catalogOnly(text);
+  return clauses(text).some(part=>stopReading.test(part.trim())||refused.test(part)&&readVerb.test(part));
 }
-export const requestsRead=(text:string)=>readVerb.test(text)||/多少|吗|呢|[?？]|\b(?:where|when|what|how|status)\b/iu.test(text);
+export const explicitLookup=(text:string)=>readVerb.test(text);
+export const requestsRead=(text:string)=>explicitLookup(text)||/多少|吗|呢|[?？]|\b(?:where|when|what|how|status)\b/iu.test(text);
 export function priorLookup(input:Context){
   const current=input.current.text.trim();
   if(!readVerb.test(current)||routeTopics(current).size||newObject(current)||!canReadAppSnapshot(input,[]))return;
-  if(!/\p{Script=Han}/u.test(current)&&fallbackTopicKeys(current.replace(readVerb,' ')).length)return;
+  if(!/\p{Script=Han}/u.test(current)&&(current.search(readVerb)!==0||fallbackTopicKeys(current.replace(readVerb,' ')).length))return;
   const prior=priorUser(input);
   if(!prior)return;
   const text=prior.text.trim();

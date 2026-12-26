@@ -961,3 +961,26 @@ test('Mentioning a place does not automatically share the current garden state',
   assert.deepEqual(events,['model']);
   assert.match(JSON.stringify(packet.tools),/get_garden_status/);
 });
+
+test('A statement about showing something is not a request to retrieve an order',async t=>{
+  const order=cases.find(c=>c.name==='shopping status');
+  const {events,packet}=await chat(t,{...order,chat:accountThread('Check my shopping orders.'),text:'I can show you.'});
+  assert.deepEqual(events,['model']);
+  assert.match(JSON.stringify(packet.tools),/read_shopping_orders/);
+});
+
+test('A declined call does not revoke a separate garden lookup',async t=>{
+  const garden=cases.find(c=>c.read==='get_garden_status');
+  const {events,packet}=await chat(t,{...garden,chat:accountThread('不用给我打电话，帮我看看花园。'),text:'花园现在怎么样？'});
+  assert.deepEqual(events,[[garden.read,{}],'model']);
+  assert.match(JSON.stringify(packet.tools),/get_garden_status/);
+});
+
+for(const text of ['帮我处理这个外卖代付？','能帮我处理这个外卖代付吗？']){
+  test('Punctuation cannot remove a pending payment decision · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,packet}=await chat(t,{...sample,text});
+    assert.deepEqual(events,[[sample.read,{}],'model',[sample.write,sample.args]]);
+    assert.doesNotMatch(JSON.stringify(packet.tools),/place_takeout_order|send_takeout_gift/);
+  });
+}
