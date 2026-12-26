@@ -647,6 +647,22 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   }
 }
 
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' empty catalog never displays a prewritten success claim',async t=>{
+    const goods=cases.find(c=>c.read==='browse_shopping');
+    const plan={steps:[{id:'q',name:goods.read,arguments:{query:'book light'}}],
+      replyAfterSuccess:'I found two options for you.'};
+    const {packets,events,diagnostics,reply}=await chat(t,{...goods,legacyLoop:true,protocol,
+      text:'最近晚上看书有点暗，想先看看有什么选择。',result:{status:'ok',total:0,rows:[]},
+      simulate:()=>new Response(mock(protocol,true,true,false,{name:workflowName,id:'lookup',args:plan}),
+        {headers:{'content-type':'text/event-stream'}})});
+    assert.equal(packets.length,1);
+    assert.equal(diagnostics.code,undefined);
+    assert.deepEqual(events,['model',[goods.read,{query:'book light'}]]);
+    assert.match(reply.bubbles.join(' '),/没有可展示的记录/);
+    assert.doesNotMatch(reply.bubbles.join(' '),/I found two options/);
+  });
+}
 for(const mode of ['success','invalid second','missing receipt','read only','follow pages']){
   test('role-chosen workflow across apps '+mode,async t=>{
     const goods=cases.find(c=>c.read==='browse_shopping');

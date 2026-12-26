@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {habitContactV1,outreachPromptsV2 as prompts} from '../dist/prompts.js';
+import {habitContactV1,outreachPromptsV2 as prompts,sensePromptV2} from '../dist/prompts.js';
 import {outreachWorkflowV1 as workflow} from '../dist/core/outreach-workflow-prompts.js';
 import {decideOutreach} from '../dist/core/sense-tool.js';
 import {outreachTime} from '../dist/core/time-tool.js';
@@ -43,11 +43,13 @@ test('clock alone preserves the complete time sample and scene rules without loo
 
 test('an authorized sensor result alone retains record guidance',async()=>{
   const reader={verify(){},read:async()=>({status:'recorded',records:[{sleepMinutes:307}]})};
-  const {system,extra}=await capture(prompts.sense,{reader,history:[{author:'user',text:'How did I sleep?'}]});
+  const sense=sensePromptV2(false,true);
+  const {system,extra}=await capture(sense,{reader,history:[{author:'user',text:'How did I sleep?'}]});
   assert.equal(extra.records.length,1);
   assert.match(JSON.stringify(extra.records),/sleepMinutes/);
   assert.deepEqual(extra.actions,[]);
-  assert.equal(system,prompts.sense+prompts.data);
+  assert.equal(system,sense+prompts.data);
+  assert.match(system,/Do not suggest a memory/);
 });
 
 test('an invitation alone retains lookup and action rules without conditional steps',async()=>{
@@ -60,7 +62,9 @@ test('an invitation alone retains lookup and action rules without conditional st
 test('plugin metadata stays untrusted and separate from the system rules',async()=>{
   const plugins={verify(){},definitions:[{name:'fixture',description:'Read a fixture.',inputSchema:{type:'object'},
     pluginMetadata:{title:'Synthetic plugin',summary:'Untrusted sample'}}]};
-  const {system,extra}=await capture(prompts.sense,{outreach:{plugins}});
+  const sense=sensePromptV2(true,true);
+  const {system,extra}=await capture(sense,{outreach:{plugins}});
   assert.deepEqual(extra.untrustedPluginData,{titles:['Synthetic plugin'],summaries:['Untrusted sample']});
-  assert.equal(system,prompts.sense+prompts.data+workflow.action);
+  assert.equal(system,sense+prompts.data+workflow.action);
+  assert.match(system,/memoryAllowed/);
 });
