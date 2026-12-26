@@ -14,6 +14,19 @@ function routes(f,device){
   };
 }
 
+for(const op of [{action:'view',section:'library'},{action:'search',query:'tea'},{action:'network'}]){
+  test(`A disconnected ${op.action} skips queued OB work`,async t=>{
+    const raw=new EventEmitter(),f=memoryFixture(t);
+    let calls=0;
+    f.writer.manager.run=async(role,job,run)=>{
+      raw.emit('close');
+      return run({async list(){calls++;return []},async search(){calls++;return []}});
+    };
+    await assert.rejects(routes(f,{}).action(op,raw),{name:'AbortError'});
+    assert.equal(calls,0);
+  });
+}
+
 for(const when of ['lookup','model','retry'])for(const gate of ['account','role']){
   test(`Account organization rechecks the ${gate} grant during ${when}`,async t=>{
     let active=true,calls=0;

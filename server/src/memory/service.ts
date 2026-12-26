@@ -90,6 +90,7 @@ const format=(row:Bucket)=>({id:row.id,title:row.title,text:row.content,category
   anchor:row.anchor,pin:row.pinned,archived:row.archived,hidden:row.hidden});
 type Ref=z.infer<typeof reference>;
 type Session={role:string;binding:string;expires:number;order:number};
+const cancellableReads=new Set(['view','search','network','breath','inbox','letters']);
 
 export class MemoryService{
   private sessions=new Map<string,Session>();
@@ -661,7 +662,11 @@ export class MemoryService{
   async handle(owner:string,ref:Ref,op:z.infer<typeof operation>,signal?:AbortSignal){
     const role=this.current(owner,ref);
     const w=this.writer;
-    const check=()=>this.current(owner,ref);
+    const readSignal=cancellableReads.has(op.action)?signal:undefined;
+    const check=()=>{
+      readSignal?.throwIfAborted();
+      return this.current(owner,ref);
+    };
     if(op.action==='turn'){
       const log=w.db.prepare(`SELECT l.injected FROM messages m JOIN memory_recall_logs l
         ON l.role_id=m.role_id AND l.attempt=m.attempt_id AND l.turn=m.turn_id
@@ -821,13 +826,22 @@ export class MemoryService{
         return this.snapshot(role,this.confirmed(role,rows));
       }
       if(op.action==='backup'||op.action==='archiveRole')await ob.backup();
-      if(op.action==='search'&&!w.permissions(role).value.retrieve)return fail(403,'memory_search_disabled');
-      if(op.action==='search'){
-        let snapshot:Bucket[]|undefined;
-        const hits=this.confirmed(role,await ob.search(op.query,'owner',check,false,rows=>{snapshot=rows}));
+      const permitted=()=>{
         check();
+        if(!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
+      };
+      if(op.action==='search'){
+        permitted();
+        let snapshot:Bucket[]|undefined;
+        const found=await ob.search(op.query,'owner',permitted,false,rows=>{snapshot=rows});
+        permitted();
         const meta=catalog(w,role);
-        const rows=meta.size?this.confirmed(role,snapshot??await ob.list(check)):[];
+        if(meta.size&&!snapshot){
+          snapshot=await ob.list(permitted);
+          permitted();
+        }
+        const hits=this.confirmed(role,found);
+        const rows=meta.size?this.confirmed(role,snapshot!):[];
         const matches=rows.filter(r=>{
           const labels=meta.get(r.id);
           return labels&&[labels.folder,...labels.tags].some(s=>s.toLowerCase().includes(op.query.toLowerCase()));
@@ -838,12 +852,8 @@ export class MemoryService{
         return {items:this.formatted(role,[...new Map([...hits,...matches,...more,...labelled].map(row=>[row.id,row])).values()])};
       }
       if(op.action==='network'||op.action==='breath'){
-        const permitted=()=>{
-          check();
-          if(!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
-        };
         permitted();
-        const rows=this.confirmed(role,await ob.list(),true);
+        const rows=this.confirmed(role,await ob.list(permitted),true,true);
         const ids=rows.map(row=>row.id);
         permitted();
         const result=op.action==='network'?await this.conceptNetwork(ob,ids):await this.breathScores(ob,ids,op);
@@ -914,7 +924,7 @@ export class MemoryService{
         for(const [key,s] of this.sessions)if(s.role===role)this.sessions.delete(key);
         return {};
       }
-      const rows=await ob.list();
+      const rows=await ob.list(op.action==='view'?check:undefined);
       if(op.action==='view'){
         check();
         return this.snapshot(role,this.confirmed(role,rows),op.summary?'summary':op.section);
@@ -972,10 +982,10 @@ export class MemoryService{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation}),req.body);
       if(input.operation.action==='view'&&input.operation.summary)reply.header('X-SP-Memory-Sections','1');
-      const model=['rankPreview','indexBatch'].includes(input.operation.action)||
-        device&&['run','retry','summarize','startHistory','resumeHistory'].includes(input.operation.action);
-      if(model&&reply.raw.destroyed)return;
-      return this.handle(owner,input.ref,input.operation,model?untilClose(reply):undefined);
+      const {action}=input.operation;
+      const cancel=cancellableReads.has(action)||['rankPreview','indexBatch','run','retry','summarize','startHistory','resumeHistory'].includes(action);
+      if(cancel&&reply.raw.destroyed)return;
+      return this.handle(owner,input.ref,input.operation,cancel?untilClose(reply):undefined);
     });
     app.post('/api/v1/business/memory/transfer',{bodyLimit:4*1024*1024+4096},async req=>{
       const owner=access.authorize(req);

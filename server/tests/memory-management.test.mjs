@@ -45,6 +45,27 @@ test('Owner search shares one scan with labels and retains hidden and archived l
   assert.deepEqual(scans,['list','list']);
 });
 
+test('Owner search rechecks retrieval permission after a late OB response',async t=>{
+  const {remember,action,ob,configure}=management(t);
+  const tea=remember('tea');
+  ob.search=async()=>{configure({retrieve:false});return [tea]};
+  await assert.rejects(action({action:'search',query:'tea'}),{code:'memory_search_disabled'});
+});
+
+test('A reviewed alias is checked against its original record on the graph and simulation paths',async t=>{
+  const {remember,action,ob,db,writer}=management(t);
+  const row=remember('private',{id:'alias',domain:'ghost_self'});
+  writer.recordDecision('A',row,'local');
+  const {space}=db.prepare("SELECT space FROM memory_runtime_registry WHERE role_id='A'").get();
+  writer.config.accountRecall=()=>({role:'A',space,digests:new Map([[row.id,writer.digest('A',row)]])});
+  ob.native=async({action,ids})=>{
+    assert.deepEqual(ids,[row.id]);
+    return action==='network'?{mode:'concept',nodes:[],edges:[]}:{threshold:0,total_candidates:1,passed_count:0,results:[]};
+  };
+  for(const op of [{action:'network'},{action:'breath',query:'tea'}])
+    assert.deepEqual((await action({...op,includeItems:true})).items,[{id:row.id,title:row.title}]);
+});
+
 test('Anchor quota uses the lookup scan and a separate scan confirms the write',async t=>{
   const {remember,action,ob,scans}=management(t);
   for(let i=0;i<24;i++)remember('anchor '+i,{anchor:true,archived:i===0});
