@@ -15739,10 +15739,10 @@ function updateRangeProgress(input){
   input.style.setProperty('--range-progress',percent+'%');
 }
 function fitChatViewport(){
-  const viewport=window.visualViewport;
+  const viewport=page==='chat'?window.visualViewport:null;
   const height=viewport?.scale===1&&viewport.height<window.innerHeight-80?viewport.height:null;
   const style=document.documentElement.style;
-  if(height&&page==='chat')style.setProperty('--chat-viewport',height+'px');
+  if(height)style.setProperty('--chat-viewport',height+'px');
   else style.removeProperty('--chat-viewport');
 }
 window.visualViewport?.addEventListener('resize',fitChatViewport);
