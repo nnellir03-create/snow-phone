@@ -17,7 +17,7 @@ import {createCore} from '../dist/core/app.js';
 
 export const origin='https://phone.example';
 
-export async function openAccount(t,state){
+export async function openAccount(t,state,instrument){
   const root=await mkdtemp(join(tmpdir(),'web-arrival-'));
   let app,browser,close;
   t.after(async()=>{
@@ -34,7 +34,7 @@ export async function openAccount(t,state){
   browser=await chromium.launch();
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
     locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
-  const channel=await routeAccount(context,socketPath);
+  const channel=await routeAccount(context,socketPath,undefined,instrument);
   close=channel.close;
   const {failures}=channel;
   const page=await context.newPage();
