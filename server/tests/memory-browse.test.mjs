@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
 import fixture from '../../tests/fixtures/legacy-save.json' with {type:'json'};
 
-async function openMemory(t,replies=[],sections=false){
+async function openMemory(t,replies=[],sections=false,exposeMessages=false){
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
@@ -41,7 +42,12 @@ async function openMemory(t,replies=[],sections=false){
     seed.messages.push({...message('recalled','Withdrawn source'),revoked:true});
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
   },{seed:fixture,replies});
-  await page.goto(new URL('../../小手机.html',import.meta.url).href);
+  const url=new URL('../../小手机.html',import.meta.url);
+  if(exposeMessages)await page.route('**/*.html',route=>route.fulfill({
+    contentType:'text/html; charset=utf-8',body:readFileSync(url,'utf8').replace('const memoryPreview=',
+      'globalThis.getSyntheticMessages=()=>state.messages;const memoryPreview=')
+  }));
+  await page.goto(url.href);
   await page.click('#dock [data-go=messages]');
   await page.click('[data-role=synthetic-char]');
   await page.click('[data-menu=chatInsights]');
@@ -217,4 +223,25 @@ test('memory search keeps the latest repeated query and shows only unambiguous r
   assert.equal(await result.count(),1,'An older search for the same query must not replace the later result');
   await result.click();
   assert.deepEqual(await page.locator('[data-mem^="source:"] .mem-summary').allTextContents(),['Expected']);
+});
+
+test('details retain a shifted source and reject a replaced or edited message with the same ID',async t=>{
+  const page=await openMemory(t,[],false,true);
+  await page.click('[data-mem=library]');
+  const detail=page.locator('[data-mem="detail:second"]');
+  await detail.waitFor();
+  await page.evaluate(()=>globalThis.getSyntheticMessages().unshift({id:'inserted',role:'synthetic-char',author:'user',text:'earlier'}));
+  await detail.click();
+  const originals=page.locator('[data-mem^="source:"] .mem-summary');
+  assert.deepEqual(await originals.allTextContents(),['Expected']);
+  for(const replace of [false,true]){
+    await page.click('.page-heading [data-action=back]');
+    await page.evaluate(replace=>{
+      const rows=globalThis.getSyntheticMessages();
+      if(replace)rows[1]={...rows[1],text:'Expected'};
+      else rows[1].text='corrected';
+    },replace);
+    await detail.click();
+    assert.deepEqual(await originals.allTextContents(),[]);
+  }
 });

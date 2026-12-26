@@ -1,4 +1,4 @@
-// Run node scripts/measure-memory-service.mjs 5 [current|94c2b42|snowphone/00-base] after the server build.
+// Run node scripts/measure-memory-service.mjs 5 [current|1be6822|94c2b42|snowphone/00-base] after the server build.
 // The fixture uses in-memory SQLite and a mock OB list. No browser, process startup or network time.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -58,7 +58,7 @@ for(const size of [8,1000]){
       const count=active.length,anchors=active.filter(r=>r.anchor).length;
       const home=ref==='snowphone/00-base'?full:await measure({action:'view',summary:true});
       if(home!==full)assert.deepEqual(home.value,{online:true,summary:{count,anchors}});
-      const library=ref==='current'?await measure({action:'view',section:'library'}):full;
+      const library=['current','1be6822'].includes(ref)?await measure({action:'view',section:'library'}):full;
       assert.deepEqual(library.value.items,full.value.items);
       console.log(JSON.stringify({ref,size,digest,count,anchors,full:full.stats,home:home.stats,library:library.stats}));
     }
