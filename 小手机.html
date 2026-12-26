@@ -9833,7 +9833,7 @@ function togetherInvitation(space,char,day=localDay()){
   const kind=['guess','photo','answer'][elapsed%3];
   const options=['安静地散步','一起听歌','随便聊聊最近的小事'];
   const correctIndex=(elapsed+String(char.id).length)%options.length;
-  return space.invitation={day,kind,options,correctIndex};
+  return {day,kind,options,correctIndex};
 }
 let dailyInvitationPending=false,dailyInvitationRetryAt=0,retryInvitation;
 async function refreshDailyInvitation(now=Date.now()){
@@ -9841,7 +9841,8 @@ async function refreshDailyInvitation(now=Date.now()){
   if(when.getHours()<17||dailyInvitationPending||now<dailyInvitationRetryAt)return;
   const char=state.roles.find(item=>item.id===state.togetherRoleId),space=char&&state.couples?.[char.id];
   if(!space?.acceptedAt)return;
-  const day=localDay(when),invitation=togetherInvitation(space,char,day);
+  const day=localDay(when),previous=space.invitation;
+  let invitation=togetherInvitation(space,char,day);
   const retry=invitation===retryInvitation;
   if(invitation.done||invitation.generationAttempted&&!retry)return;
   dailyInvitationPending=true;
@@ -9850,14 +9851,20 @@ async function refreshDailyInvitation(now=Date.now()){
     const generate=async()=>{
       const disk=legacyStore.readState()?.couples?.[char.id]?.invitation;
       if(disk?.day===day&&(disk.done||disk.question||disk.generationError||disk.generationAttempted&&!retry)){
-        if(space.invitation===invitation)space.invitation=disk;
+        if(space.invitation===previous)space.invitation=disk;
         return;
       }
       const config=await coreModelRequest('/settings');
       if(!config.activeId)throw Error('llm_not_configured');
+      if(space.invitation!==previous||state.togetherRoleId!==char.id||state.couples?.[char.id]!==space)return;
       if(!retry){
-        invitation.generationAttempted=true;
-        if(!await save()){delete invitation.generationAttempted;throw Error('邀请状态未保存。');}
+        space.invitation=invitation={...invitation,generationAttempted:true};
+        if(!await save()){
+          if(space.invitation===invitation){
+            if(previous===undefined)delete space.invitation;else space.invitation=previous;
+          }
+          throw Error('邀请状态未保存。');
+        }
       }
       retryInvitation=undefined;
       const choices=invitation.options.map(option=>systemEnglish.get(option)||option);
@@ -9873,7 +9880,7 @@ async function refreshDailyInvitation(now=Date.now()){
   }catch(error){
     dailyInvitationRetryAt=now+60000;
     if(error.message==='timed_event_busy')retryInvitation=invitation;
-    else if(invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
+    else if(space.invitation===invitation&&invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
   }finally{
     dailyInvitationPending=false;
     if(page==='app'&&appName==='情侣空间'&&togetherTab==='invites'&&state.togetherRoleId===char.id)render();
@@ -18288,9 +18295,11 @@ function pageEvents(){
   const later=today>openingDay,plan=state.desktopNotePlan;
   completeDeliveries(now);
   refreshGarden(now);
-  if(later||plan?.day===today&&plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute)
+  if(later||plan?.day===today&&(plan===retryPlan&&plan.roleId===desktopChar()?.id||
+    plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute))
     void refreshPlannedDesktopNote(now);
-  if(later||openingMinutes<17*60)void refreshDailyInvitation(now);
+  if(later||openingMinutes<17*60||retryInvitation?.day===today&&retryInvitation===state.couples?.[state.togetherRoleId]?.invitation)
+    void refreshDailyInvitation(now);
   void flushHabitWakeup(now,openedAt);
   tick();
 }
