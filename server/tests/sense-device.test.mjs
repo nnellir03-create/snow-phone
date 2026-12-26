@@ -120,8 +120,14 @@ test('only authenticated pages start passive enrichment, and leaving lets the ac
   await sync;
   await device.sync({samples:[],fix:{latitude:4,longitude:5,accuracy:10,at:Date.now()}},active);
   assert.equal(calls.length,1);
+  const c=await open();
+  const inFlight=device.sync({samples:[],fix:{latitude:7,longitude:8,accuracy:10,at:Date.now()}},active);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].aborted,false);
   device.close();
-  assert.equal(calls[0].aborted,true);
+  assert.equal(calls[1].aborted,true);
+  await c();
+  await inFlight;
 });
 
 test('sense pairing requires a current account session, an unused five-minute code and a native request',async t=>{
