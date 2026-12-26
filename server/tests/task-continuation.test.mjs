@@ -297,6 +297,27 @@ test('a page lost after the last byte but before save cannot strand the unacknow
   assert.deepEqual(take(),{pending:false});
 });
 
+test('a late finish between sweeps cannot extend a timed out task into a fresh result',async t=>{
+  const {AccountTasks}=await import('../dist/core/account-tasks.js');
+  t.mock.timers.enable({apis:['Date'],now:1700000000000});
+  const tasks=new AccountTasks(),reader=randomUUID();
+  t.after(()=>tasks.close());
+  const start=()=>tasks.start('owner','session',randomUUID(),'/api/v1/b2/private-chat',{});
+  const late=start(),onTime=start();
+  late.detach();
+  onTime.detach();
+  t.mock.timers.tick(30*60000-1);
+  onTime.finish(200,'text/plain',Buffer.from('on time'));
+  t.mock.timers.tick(1);
+  late.finish(200,'text/plain',Buffer.from('late'));
+  const take=()=>tasks.control('owner','session',{action:'take',reader});
+  assert.equal(take().task.body,'on time');
+  assert.equal(late.signal.aborted,true);
+  t.mock.timers.tick(60*60000-1);
+  assert.deepEqual(take(),{pending:false});
+  assert.equal(tasks.hasWork('owner','session'),false);
+});
+
 test('pending results have a single reader, are session scoped and honour cancellation',async()=>{
   const {AccountTasks}=await import('../dist/core/account-tasks.js');
   const tasks=new AccountTasks();

@@ -81,6 +81,7 @@ export class AccountTasks{
       detach:()=>{if(!job.detached){job.detached=true;job.until=0;}},
       finish:(status:number,type:string,body:Buffer)=>{
         if(job.stop.signal.aborted||job.result)return;
+        if(job.expires<=Date.now())return this.drop(job);
         let bytes=body.length;
         for(const j of this.jobs.values())bytes+=j.result?.body.length??0;
         job.result=bytes>128*1024*1024?{status:413,type:'text/plain',body:Buffer.alloc(0)}:{status,type,body};
