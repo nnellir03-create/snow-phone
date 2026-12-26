@@ -18067,8 +18067,11 @@ async function checkAccountContact({scheduled=false,since=0}={}){
         if(event?.handled){
           if(!event.message||char.permissions?.[14]!==true)continue;
         }else{
-          const due=last&&last.createdAt+Math.max(1,Number(state.settings.interval)||60)*60000;
-          if(!due||due<=since||Date.now()<due)continue;
+          const interval=Math.max(1,Number(state.settings.interval)||60)*60000;
+          const due=last&&last.createdAt+interval;
+          // Match scheduledIdle on the server. Only the latest interval can trigger a check.
+          const at=Date.now();
+          if(!due||at<due||at-(at-due)%interval<=since)continue;
         }
         const result=event?.handled?event:await coreModelRequest('/account-wake',{method:'POST',body,signal:requestSignal()});
         if(!result.message)continue;
