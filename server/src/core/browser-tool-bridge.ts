@@ -36,7 +36,7 @@ type Stamp = {mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>vo
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
-type Operation = {verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {saved?:(value:Record<string,unknown>)=>boolean;verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -303,6 +303,7 @@ export class BrowserToolBridge {
               operation.finish({status:'success',value});
               return;
             }
+            operation.saved=this.policy.receipt?.(connection.ref.roleRef,stamp.turnId,call.name,call.arguments);
             operation.sentToPage=true;
             return emit('tool_request',{
               ...(local?.generation&&{generation:true}),
@@ -453,6 +454,7 @@ export class BrowserToolBridge {
     }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(operation.saved&&result.status==='success'&&!operation.saved(result.value))return fail(409,'tool_result_invalid');
     if(dailyKind(operation.toolName)&&result.status==='success'&&result.value.status==='saved'&&
       !this.policy.dailySaved(connection.ref.roleRef,operation.toolName,String(operation.args.day)))
       return fail(409,'tool_result_invalid');

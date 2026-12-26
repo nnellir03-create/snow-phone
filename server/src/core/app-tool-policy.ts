@@ -494,6 +494,7 @@ export class AppToolPolicy {
   private readonly listeners=new Set<()=>void>();
   constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead,private readonly localAction?:LocalAction,private readonly grants?:GrantStore){}
   get privateOwner(){return Boolean(this.grants);}
+  get receipt(){return this.grants?.receipt;}
   dailyDefinitions(role:string,zone?:string){
     if(!this.grants?.accountTools||!zone)return [];
     return dailyDefinitions(this.grants.dailyTargets(role,zone));
