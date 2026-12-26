@@ -13,7 +13,7 @@ const observe=Function(html.slice(html.indexOf('const appChangeHistory='),html.i
 const begin=html.indexOf('if(!await (delivery?saveState({delivery}):save()))');
 const end=html.indexOf("void client.billResult?.(result.requestId,'saved')",begin);
 const premature=html.slice(html.indexOf('const observed=!restricted'),begin).split('\n').find(line=>line.includes('observed.commit()'));
-const finish=Function('observed','reference','appToolBinding','save',`return (async()=>{
+const finish=Function('observed','reference','appToolBinding','save','window','attemptId',`return (async()=>{
   const delivery=null,previous=[],state={},oldInsights=undefined,char={},oldReaction=undefined,message={},job={},client={},result={};
   const accountMode=true,replies=[{}];
   ${html.slice(html.indexOf('const dailyChanges='),html.indexOf('const dailyZone='))}
@@ -28,10 +28,19 @@ test('the account page consumes a change only after the matching reply commits',
   (await check('page 1')).commit();
   const next=await check('page 2');
   assert.deepEqual(next.changes,['reading']);
-  await assert.rejects(finish(next,reference,reference,()=>false),/回复未落盘/);
-  await finish(next,reference,{},()=>true);
+  const confirmed=[],browser={snowAccount:{confirmTurn:id=>confirmed.push(id)}};
+  const other=randomUUID(),matching=randomUUID();
+  await assert.rejects(finish(next,reference,reference,()=>false,browser,randomUUID()),/回复未落盘/);
+  assert.deepEqual(confirmed,[]);
+  await finish(next,reference,{},()=>true,browser,other);
+  assert.deepEqual(confirmed,[other]);
   assert.deepEqual((await check('page 2')).changes,['reading']);
-  assert.equal(await finish(next,reference,reference,()=>true),true);
+  const save=Promise.withResolvers();
+  const pending=finish(next,reference,reference,()=>save.promise,browser,matching);
+  assert.deepEqual(confirmed,[other]);
+  save.resolve(true);
+  assert.equal(await pending,true);
+  assert.deepEqual(confirmed,[other,matching]);
   assert.deepEqual((await check('page 2')).changes,[]);
 });
 
