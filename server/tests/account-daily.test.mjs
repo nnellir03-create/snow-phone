@@ -59,13 +59,14 @@ function timedDaily(tab){
   ctx.modelConversation=id=>[...ctx.state.messages.filter(m=>m.role===id),
     ...(ctx.state.callHistory??[]).filter(c=>c.role===id).flatMap(c=>c.turns)];
   Object.assign(ctx,{role:()=>char,permissionNames:[['schedule',11],['diary',12]],outstandingSaves:0,
-    pendingStateSave:false,saveVersion:{},view:{querySelectorAll:()=>[],querySelector:()=>null},
+    pendingStateSave:false,deferredContactSignal:undefined,saveVersion:{},view:{querySelectorAll:()=>[],querySelector:()=>null},
     chatStaged:new Map(),chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
     pending:new Set(),uuid:()=>String(Date.now()),phoneDialogs:{alert(){}},voiceAddressText:t=>t});
   ctx.legacyStore.withSaveLock=work=>work();
   ctx.legacyStore.commitRaw=async()=>({});
   const submit=html.slice(html.indexOf("if(f.id==='chatForm'){"),html.indexOf("if(f.id==='postForm'){"));
-  runInNewContext(html.slice(html.indexOf('let rolePermissionCommit;'),html.indexOf('async function save(avatarUpdate)'))+
+  const finishSave=html.slice(html.indexOf('function finishPageSave('),html.indexOf('const pollAccount='));
+  runInNewContext(finishSave+html.slice(html.indexOf('let rolePermissionCommit;'),html.indexOf('async function save(avatarUpdate)'))+
     'async function chat(f,data){'+submit+'}',ctx);
   return {ctx,char,
     tick:()=>ctx.refreshCharacterDaily(new Date(Date.now()),undefined,after),
