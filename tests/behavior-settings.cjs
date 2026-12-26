@@ -96,6 +96,38 @@ for (const scenario of ['missing', 'overdue']) test('read-only navigation preser
     ['opening', 'salary:2026-07-05'] : ['opening', 'salary:2026-06-05', 'salary:2026-07-05']);
 });
 
+test('an unchanged home minute does not redraw the clock or read the whole save for a published note', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.install({time:new Date('2026-06-06T00:01:00Z')});
+  await page.clock.pauseAt(new Date('2026-06-06T00:02:00Z'));
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.desktopNotes = [{roleId:'synthetic-char', text:'Today', createdAt:Date.now()}];
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.goto(origin);
+  assert.equal(await page.locator('#clock').textContent(), '00:02');
+  assert.equal(await page.locator('#today').textContent(), '6月6日星期六');
+  await page.evaluate(key => {
+    globalThis.clockWrites = globalThis.archiveReads = 0;
+    const observer = new globalThis.MutationObserver(records => { globalThis.clockWrites += records.length; });
+    for (const el of globalThis.document.querySelectorAll('#clock,#today')) observer.observe(el, {childList:true});
+    const read = globalThis.Storage.prototype.getItem;
+    globalThis.Storage.prototype.getItem = function(name) {
+      if (name === key) globalThis.archiveReads++;
+      return read.call(this, name);
+    };
+  }, stateKey);
+  await page.clock.runFor(2100);
+  assert.deepEqual(await page.evaluate(() => [globalThis.clockWrites, globalThis.archiveReads]), [0, 0]);
+  await page.clock.fastForward(60000);
+  assert.equal(await page.locator('#clock').textContent(), '00:03');
+});
+
 test('habit rings paint the saved progress without encoding desktop bitmaps', async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');

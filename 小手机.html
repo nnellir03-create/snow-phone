@@ -315,17 +315,17 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
 }
 function tick(){
   const now=new Date();
-  const visibleSchedule=view.querySelector('[data-current-char-schedule]');
-  if(visibleSchedule)visibleSchedule.textContent=currentCharacterSchedule(role(),now);
   syncWalletSalary(now);
   if((page==='home'||page==='sense')&&habitDisplayDay!==localDay(now)){render();return;}
-  updateShopOrders(now.getTime());
-  const time=now.toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
-  const inspectClock=view.querySelector('[data-inspect-clock]');
-  if(inspectClock)inspectClock.textContent=time;
   updatePeekVisit();
-  if(document.querySelector('#clock')) document.querySelector('#clock').textContent=time;
-  if(document.querySelector('#today')) document.querySelector('#today').textContent=now.toLocaleDateString(systemLocale(),{month:'long',day:'numeric',weekday:'long'});
+  if(document.hidden)return;
+  paintClock(view,now,systemLocale());
+  const visibleSchedule=view.querySelector('[data-current-char-schedule]');
+  if(visibleSchedule){
+    const text=currentCharacterSchedule(role(),now);
+    if(visibleSchedule.textContent!==text)visibleSchedule.textContent=text;
+  }
+  updateShopOrders(now.getTime());
   view.querySelectorAll('[data-delivery-until]').forEach(label=>{
     const seconds=Math.max(0,Math.ceil((Number(label.dataset.deliveryUntil)-now.getTime())/1000));
     label.textContent='剩余 '+Math.floor(seconds/60)+' 分 '+String(seconds%60).padStart(2,'0')+' 秒';
@@ -333,7 +333,7 @@ function tick(){
 }
 
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-const {sampleLocalTime}=createPhoneClock(localDay);
+const {sampleLocalTime,clockTime:peekClock,paintClock}=createPhoneClock(localDay);
 const {walletMonth,salaryThrough,projectedWallet,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet);
 // Catch up old balances on a wallet transaction. Only a new payday should write from the clock.
 const openingPayday=salaryThrough(new Date());
@@ -909,12 +909,14 @@ async function refreshPlannedDesktopNote(now){
   if(desktopPlanBusy||now<desktopPlanRetryAt)return;
   const when=new Date(now),day=localDay(when),char=desktopChar();
   if(!char)return;
+  const published=note=>localDay(new Date(note.createdAt))===day;
+  if(state.desktopNotes?.some(published))return;
   const minutes=when.getHours()*60+when.getMinutes();
   desktopPlanBusy=true;
   const update=async()=>{
     const stored=legacyStore.readState();
     const notes=stored?.desktopNotes??state.desktopNotes??[];
-    if(notes.some(note=>localDay(new Date(note.createdAt))===day))return;
+    if(notes.some(published))return;
     let plan=stored?.desktopNotePlan??state.desktopNotePlan;
     if(plan?.day!==day){
       const config=await coreModelRequest('/settings');
@@ -10641,9 +10643,6 @@ function inspectPhoneScreen(){
 
 const peekLimit=5*60*1000;
 let peekSession=null;
-function peekClock(now=new Date()){
-  return now.toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
-}
 function updatePeekVisit(now=performance.now(),visible=!document.hidden){
   if(!peekSession)return;
   if(peekSession.since!==null)peekSession.elapsed+=now-peekSession.since;
