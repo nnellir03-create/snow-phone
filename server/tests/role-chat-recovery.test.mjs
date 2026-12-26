@@ -57,6 +57,8 @@ function fixture(t,plan){
       repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true,toggle0:false}});
       repo.save('char','a',0,{name:'a',permissions:{11:true}},randomUUID(),randomUUID());
       grants.allow('a','calendar.read');
+      for(const text of plan?.history??[])repo.conversations.saveMessages('a',randomUUID(),{action:'append',
+        messages:[{id:randomUUID(),profile:{role:'a',turnId:randomUUID(),text,author:'user',createdAt:instant-2000}}]});
       if(plan?.hints){
         const initial=randomUUID();
         repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:initial,
@@ -173,6 +175,22 @@ function fixture(t,plan){
   };
   return state;
 }
+
+for(const revoked of [false,true])test('Private note destination · persisted refusal with empty submitted history, revoked='+revoked,async t=>{
+  const state=fixture(t,{single:true,grant:'garden.read',personal:{coupleSpace:true,garden:['leave_note']},
+    history:['帮我留一张署名备忘录。','再写一张备忘录。','刚才那张先别动啊，也别再写一张了。'],
+    message:'像刚才那样再给我留张小纸条。'});
+  const page=state.open();
+  page.grants.allow('a','notes.read');
+  if(revoked)page.grants.remove('a','notes.read');
+  const result=await page.post();
+  assert.match(result.body,/event: done/);
+  assert.equal(state.packets.length,1);
+  const offered=state.packets[0].tools.map(t=>t.function.name);
+  assert.ok(!offered.includes('manage_shared_garden'));
+  assert.ok(!offered.includes('create_signed_note'));
+  assert.ok(offered.includes('create_calendar_event'));
+});
 
 for(const mode of ['saved','revoked','model','approval','source','session'])test('device chat checks a separate signed note request · '+mode,async t=>{
   const title='出门清单',text='明天带图书证。';

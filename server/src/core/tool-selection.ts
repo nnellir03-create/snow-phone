@@ -407,6 +407,25 @@ export function selectPrivateTools<T extends {name:string}>(granted:readonly T[]
   return {changes,tools};
 }
 
+// Keep a follow-up about a memo in Notes even when its grant has disappeared.
+// A plant mentioned in the memo's contents is not a new destination.
+export function privateNoteIntent(text:string,history:Context['history']){
+  const question=text.trim().replace(/[？?！!。.]+$/u,'').trim();
+  if(!/纸条|紙條|便条|便條|备忘|備忘|便签|便箋|[笔筆][记記](?!本)|\b(?:notes?|memos?)\b/iu.test(question))return;
+  if(/(?:花[园園]|植物|盆栽)(?:里|裡|中|上|旁边|给我|給我|帮我|幫我|再){0,4}[留写寫]|(?:留|写|寫).{0,8}(?:到|在)(?:我们的|共享)?花[园園]|\b(?:in|for|on) (?:the |our )?(?:shared )?(?:garden|plant)\b/iu.test(question))return;
+  const follow=/刚才|剛才|之前|上次|那[样樣]|再[给給帮幫留写寫]|\b(?:again|another|as before|like last time)\b/iu.test(question);
+  if(!/写|寫|留|存|记下|記下|新建|创建|新增|追加|\b(?:write|leave|save|create|add|make|jot)\b/iu.test(question))return;
+  const blocked=blocksNewNote(question,history);
+  if(!topics.notes.test(question)){
+    if(!follow)return;
+    const previous=history.findLast(m=>m.role==='user'&&(topics.notes.test(m.text)||topics.garden.test(m.text)));
+    if(previous?!topics.notes.test(previous.text):!blocked)return;
+  }
+  const capability=/^你?(?:[现現]在)?[还還](?:能|可以|能不能)(?:像(?:[刚剛]才|之前|上次)那[样樣])?(?:再|[帮幫给給]我){0,3}[留写寫](?:一?[张張条條个個份])?小?(?:[纸紙][条條]|[备備]忘[录錄]|便签|便箋|[笔筆][记記])[吗嗎呢]$/u.test(question)||
+    /^can you still (?:write|leave|create) (?:me )?(?:a |another )?(?:note|memo)(?: like last time| as before)?$/iu.test(question);
+  return {capability,blocked};
+}
+
 // Limit the read-only path to standalone capability questions. Mixed action requests use normal selection.
 export function asksForCapabilities(text:string){
   const question=text.trim().replace(/[？?！!。.]+$/u,'').trim();

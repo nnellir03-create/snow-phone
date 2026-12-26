@@ -225,6 +225,51 @@ async function chat(t,sample){
 const toolResponse=(name,args)=>new Response(mock('openai-compatible',true,true,false,{id:randomUUID(),name,args}),
   {headers:{'content-type':'text/event-stream'}});
 
+const priorNotes=['帮我写一张署名备忘录。','再写一张备忘录，明天带书。'];
+const refusal='刚才那张先别动啊，也别再写一张了。';
+for(const [scenario,text,prior,grant,expected] of [
+  ['capability after refusal and revocation','你还可以像刚才那样给我留张小纸条吗？',[...priorNotes,refusal],false,'question'],
+  ['revoked','像刚才那样再给我留张小纸条。',priorNotes,false,'blocked'],
+  ['mixed request','你还可以像刚才那样给我留张小纸条吗？顺便修剪一下。',priorNotes,false,'blocked'],
+  ['refused','再像刚才那样给我写张纸条。',[...priorNotes,refusal],true,'blocked'],
+  ['explicit Notes','请在备忘录写下明天给花园浇水。',[],false,'blocked'],
+  ['explicit garden','这次请在花园给我留张小纸条。',[...priorNotes,refusal],false,'leave_note'],
+  ['voluntary care','今天有点累，陪我聊聊吧。',priorNotes,false,'prune'],
+  ['ordinary association','小时候我们常传小纸条。',priorNotes,false,'leave_note']
+])test('Private note destination · '+scenario,async t=>{
+  const name='manage_shared_garden',task=expected==='prune'?'prune':'leave_note';
+  const args=task==='prune'?{task}:{task,message:'晚安。'};
+  const {events,packets,diagnostics}=await chat(t,{scope:'garden.read',additionalGrant:grant?'notes.read':undefined,
+    read:'get_garden_status',result:{status:'empty',data:{plant:null}},
+    text,history:prior.map(text=>({role:'user',text})),personal:{coupleSpace:true,garden:['prune','leave_note']},
+    receipt:{status:'ok',task},simulate(packet){
+      const offered=packet.tools?.find(t=>t.function.name===name)?.function.parameters.properties.task.enum;
+      if(offered?.includes(task))return toolResponse(name,{...args,replyAfterSuccess:'好啦。'});
+      return new Response(mock('openai-compatible',true,false,false,{text:'{"reply":"我知道了。"}'}),
+        {headers:{'content-type':'text/event-stream'}});
+    }});
+  assert.equal(packets.length,1);
+  assert.equal(diagnostics.code,undefined);
+  const reads=scenario==='explicit garden'?[['get_garden_status',{}]]:[];
+  assert.deepEqual(events,[...reads,'model',...expected===task?[[name,args]]:[]]);
+  if(expected==='question')assert.equal(packets[0].tools,undefined);
+  if(expected==='blocked'){
+    const tools=packets[0].tools.map(t=>t.function);
+    assert.ok(!tools.some(t=>t.name==='create_signed_note'));
+    assert.deepEqual(tools.find(t=>t.name===name).parameters.properties.task.enum,['prune']);
+  }
+});
+
+for(const workflow of [false,true])test('Private note destination · reject an unoffered garden message, workflow='+workflow,async t=>{
+  const name='manage_shared_garden',args={task:'leave_note',message:'晚安。'};
+  const {events,diagnostics}=await chat(t,{scope:'garden.read',text:'像刚才那样再给我留张小纸条。',
+    history:priorNotes.map(text=>({role:'user',text})),personal:{coupleSpace:true,garden:['prune','leave_note']},
+    receipt:{status:'ok',task:'leave_note'},simulate:()=>workflow?
+      toolResponse('run_private_workflow',{steps:[{id:'note',name,arguments:args}]}):toolResponse(name,args)});
+  assert.deepEqual(events,['model']);
+  assert.ok(diagnostics.code);
+});
+
 test('Private chat prepares orders and goods before a single decision, even on an older phone',async t=>{
   const shopping=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
   const goods=cases.find(c=>c.read==='browse_shopping');

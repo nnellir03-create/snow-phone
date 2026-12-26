@@ -27,7 +27,7 @@ import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenActio
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesSpending,
   directAppPackages,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
-  privateSocialTools,requestedUserDraft,selectPrivateTools,spendsFunds} from './tool-selection.ts';
+  privateNoteIntent,privateSocialTools,requestedUserDraft,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
   directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
   localWriteInstruction,musicChoicesV1,musicListInstruction,noToolsV1,noteReadInstruction,packagePromptsV1,
@@ -785,7 +785,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
 
-    const options=name==='private-chat'&&!pilotTask&&!draftOnly?body.personal:undefined;
+    const personal=name==='private-chat'&&!pilotTask&&!draftOnly;
+    const noteIntent=personal?privateNoteIntent(body.input.current.text,chatContext?.history??body.input.history):undefined;
+    let options=personal?body.personal:undefined;
+    if(noteIntent&&options?.garden?.includes('leave_note')){
+      const garden=options.garden.filter(task=>task!=='leave_note');
+      options={...options,garden:garden.length?garden:undefined};
+    }
     const game=Boolean(options?.game&&!strict&&!recall&&!selectedRead&&!declinesTrail(body.input.current.text)&&musicOwner&&
       body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'invite_star_trail'));
     const toyOffer=()=>!!(options?.toysRole&&!strict&&conversations&&
@@ -817,7 +823,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let chosenMedia:z.infer<typeof mediaAction>|undefined,finishedWithTool=false;
     let suggestion:'preference'|'fact'|undefined;
     const describeCapabilities=name==='private-chat'&&!pilotTask&&!selectedRead&&!strict&&!barOnly&&
-      asksForCapabilities(body.input.current.text)?capabilityListV1:undefined;
+      (noteIntent?.capability||asksForCapabilities(body.input.current.text))?capabilityListV1:undefined;
     const singlePass=singleDecision&&name==='private-chat'&&!strict&&!pilotTask&&!selectedRead;
     const extraRules=describeCapabilities?'':(chatActionsEnabled?privateChatActionsV1.guidance:'')+(pluginTurn?singlePass?singlePrivateV1.plugins:pluginPromptsV1.guidance:'')+
       (mcp&&!singlePass?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?singlePass?singlePrivateV1.sense:privateSenseV1:'')+
@@ -1064,6 +1070,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
         const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text,body.input.history);
         const eligible=(toolTurn?.definitions??[]).filter(tool=>
+          !(noteIntent?.blocked&&tool.name==='create_signed_note')&&
           (!blockSpending||!spendsFunds(tool.name))&&work?.available(tool.name)!==false);
         const scopedReads=eligible.filter(tool=>{
           if(packageTool(tool.name))return false;
