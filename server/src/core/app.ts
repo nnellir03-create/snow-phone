@@ -367,7 +367,8 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
     registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
-      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,authority?.repo.conversations);
+      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,
+      authority?.repo.conversations,accountId?authority?.repo:undefined);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

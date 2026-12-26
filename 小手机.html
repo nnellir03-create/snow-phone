@@ -1856,7 +1856,8 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
         persona:characterPersona(char),
         app:{day,...textResponseLanguage()}
       },signal,accountMode?result=>{generated={text:result.text,requestId:result.requestId};}:undefined,
-      {role:char.id,source:manual?'manual':mcp?'mcp':'automatic'});
+      {role:char.id,source:manual?'manual':mcp?'mcp':'automatic'},
+      accountMode?{role:char.id,kind,day,time:due,zone:options.zone,token:ticket,mcp,manual}:undefined);
     }catch(error){
       const unknown=signal.aborted||error?.billing==='unknown'||[408,504,524].includes(error?.status)||
         /abort|timeout|timed_out|connection|unreachable|incomplete|HTTP 504|network|cancelled/i.test(error?.name+' '+error?.message);
@@ -4635,7 +4636,7 @@ function sceneUsage(role){
     return '<p data-keep-language>'+esc(fields.filter(Boolean).join(' · '))+'</p>';
   }).join('');
 }
-async function requestGlobalText(scene,input,signal,deferArchive,bill){
+async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
   signal.throwIfAborted();
   const social=['moment-reply','moment-update-with-image','moment-update'].includes(scene);
   const contextual=social||scene==='garden-note';
@@ -4650,7 +4651,7 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill){
     input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect?await userAvatarForModel():undefined};
   }
   const result=await modelClient().language('/language/'+encodeURIComponent(scene),
-    {turnId:uuid(),attemptId:uuid(),input,context,stream:false,sceneRef},signal,undefined,autoConnect,
+    {turnId:uuid(),attemptId:uuid(),input,context,stream:false,sceneRef,...(daily&&{daily})},signal,undefined,autoConnect,
     bill);
   if(contextual)recordSceneUsage(bill?.role,result);
   if(deferArchive)deferArchive(result);

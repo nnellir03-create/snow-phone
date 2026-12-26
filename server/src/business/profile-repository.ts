@@ -60,8 +60,8 @@ const migrations=[
 
 import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
 import {wakeContext} from '../core/wake-context.ts';
-import {activeSchedule,calendar,conversationDays,validSchedule,type DailyKind} from '../core/daily-input.ts';
-import type {DailyAvailability,DailyScope,DailyState} from '../core/account-daily.ts';
+import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type DailyKind} from '../core/daily-input.ts';
+import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 export class ProfileRepository {
   private readonly db:DatabaseSync;
   readonly conversations:ConversationRepository;
@@ -297,6 +297,14 @@ export class ProfileRepository {
     return this.db;
   }
   dailyAvailable?:DailyAvailability;
+  dailyDispatch?:(proof:DailyProof,phase:'ready'|'send'|'sent')=>boolean;
+  dailyStamp(proof:DailyProof,history:readonly {role:string;text:string}[]){
+    const {role,kind,day,zone,mcp}=proof;
+    if(this.accountDailyState(role,kind,day,{now:Date.now(),mcp:!!mcp})!=='missing')return;
+    const items=dailySource(this.db,role,kind,day,zone,history);
+    if(items)return JSON.stringify([this.get('char',role)?.revision,items,
+      mcp&&this.outreachEpoch,mcp&&this.outreachRevocations.get(role)]);
+  }
   private dailyEnabled(role:string,kind:DailyKind,mcp:boolean){
     this.assertActive();
     const profile=this.get('char',role);

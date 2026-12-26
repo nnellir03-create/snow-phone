@@ -240,5 +240,5 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
   const replaced=(owner:string)=>db.prepare('SELECT stamp FROM account_replacements WHERE owner=?').get(owner)?.stamp as string|undefined;
-  return {notifications,active,identify,claim,registerSense,dailyAvailable:daily.available,replace,replaced};
+  return {notifications,active,identify,claim,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
 }

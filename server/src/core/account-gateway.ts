@@ -115,6 +115,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       const ob=join(folder,'memory');
       if(memory)await mkdir(ob,{recursive:true,mode:0o700});
       authority.repo.dailyAvailable=(...args)=>accounts.dailyAvailable(id,...args);
+      authority.repo.dailyDispatch=(proof,phase)=>accounts.dailyDispatch(id,proof,phase);
       const chat=foreground();
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
         senseHub,notifications:accounts.notifications,accountTicket:body=>archives.ticket(id,authority.generation,body),accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,

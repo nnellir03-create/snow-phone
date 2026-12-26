@@ -13,6 +13,8 @@ import {playback,writeTool} from './local-write.ts';
 import {AgentTask,recallName,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {roleEvents} from './agent-runtime.ts';
+import {dailyProof} from './account-daily.ts';
+import type {ProfileRepository} from '../business/profile-repository.ts';
 import {topical} from '../memory/hybrid.ts';
 import {memoryPrivacyBoundary} from './tool-selection.ts';
 import {memoryTurn,sceneReference,type MemoryService} from '../memory/service.ts';
@@ -95,7 +97,7 @@ const calendarDraft=z.union([eventTarget,
   z.strictObject({action:z.literal('move'),target:eventTarget,...eventSlot}),
   z.strictObject({action:z.literal('cancel'),target:eventTarget})]);
 const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256)});
-const submission=z.strictObject({...identity,sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
+const submission=z.strictObject({...identity,daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
   time:timePreference.optional()
@@ -315,7 +317,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
-  chatRepo?:ConversationRepository){
+  chatRepo?:ConversationRepository,accountRepo?:ProfileRepository){
   // Cache only package names, never tool definitions, grants or content.
   const packagesByChat=new Map<string,Set<string>>();
   const attempts=new Map<string,number>();
@@ -345,6 +347,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   async function generate(req:FastifyRequest,reply:FastifyReply,name:string){
     const entered=performance.now();
     const owner=access.authorize(req),body=parse(submission,req.body),now=Date.now();
+    const daily=name==='character-schedule'||name==='character-diary';
+    const proof=body.daily;
+    if(proof&&(!daily||name!=='character-'+proof.kind||proof.day!==body.input.app?.day||
+        body.stream||body.memory||body.personal||body.sceneRef||body.chatSource||body.toolConnectionId))
+      return fail(403,'daily_task_invalid');
+    const dailyEvent=proof&&accountRepo?.dailyDispatch?roleEvents.daily(accountRepo,proof,body.input.history):undefined;
+    if(daily&&accountRepo?.dailyDispatch&&!dailyEvent)return fail(403,'daily_task_invalid');
     if(body.toolConnectionId&&(!bridge||name!=='private-chat'||!body.stream))return fail(400,'invalid_tool_transport');
     if(taskPilot?.kind==='calendar'&&taskPilot.recoverTurn===body.turnId&&!body.toolConnectionId)
       return fail(403,'app_tool_permission_denied');
@@ -570,6 +579,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const grants=new Set<()=>void>();
     const accountMemory=Boolean(accountActive&&memory&&reference);
     const verifyTurn=()=>{
+      if(dailyEvent&&(!accountActive?.(req)||repository.snapshot().revision!==snapshot.revision||!dailyEvent.current()))
+        return fail(409,'daily_task_changed');
       if(sceneRead){
         if(accountActive&&!accountActive(req)||repository.snapshot().revision!==snapshot.revision)
           throw new DirectFailure('configuration_changed',409);
@@ -605,9 +616,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
       if(waitForReply)request={...request,waitForReply:true};
-      const response=await provider(url,origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck?{...request,beforeSend:()=>{
+      const response=await provider(url,dailyEvent||origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
-        try{verifyTurn();return !request.beforeSend||request.beforeSend();}catch{return false;}
+        try{
+          verifyTurn();
+          if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return false;
+          return !dailyEvent||dailyEvent.dispatch();
+        }catch{return false;}
       }}:request);
       const grant=authorizedBodies.get(response);
       if(grant)grants.add(grant.check);
@@ -696,7 +711,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     };
     let built=build(body.input);
     // A daily prompt without any complete conversation turn would be ungrounded.
-    if(accountActive&&(name==='character-diary'||name==='character-schedule')&&!built.tokens.history)
+    if(accountActive&&daily&&!built.tokens.history)
       return fail(422,'context_budget_exceeded');
     const avatar=body.input.userAvatar;
     if(avatar){
@@ -866,8 +881,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
         const bound=musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
-        meter=repository.bill.task(name,snapshot,{id:req.id,source:billSource(req,name),sections:built.tokens,
-          role:bound??memoryRole??perception?.role??author??billRole(req)});
+        const source=proof?(proof.manual?'manual':proof.mcp?'mcp':'automatic'):billSource(req,name);
+        meter=repository.bill.task(name,snapshot,{id:req.id,source,sections:built.tokens,
+          role:proof?.role??bound??memoryRole??perception?.role??author??billRole(req)});
       }
       const request={meter,trace,url,onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
         model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
@@ -1236,7 +1252,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const card=commitBar();
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
-      if(name==='private-chat'||name==='character-diary'||name==='character-schedule')meter?.result('pending');
+      if(name==='private-chat'||daily)meter?.result('pending');
       if(contextEligible&&!describeCapabilities&&memoryRole&&memory&&body.memory&&meter?.peakInput!==undefined){
         try{memory.observePressure?.(memoryRole,meter.peakInput,snapshot.parameters.contextWindow)}
         catch{/* Optional background work must not interrupt a completed reply. */}

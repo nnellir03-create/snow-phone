@@ -10,6 +10,9 @@ export const dailyTask=z.strictObject({
   token:z.uuid().optional(),result:z.enum(['saved','failed','unknown','check']).optional()
 });
 type Task=z.infer<typeof dailyTask>&{day:string};
+export const dailyProof=dailyTask.omit({result:true,confirmUnknown:true}).required({day:true,token:true,zone:true});
+export type DailyProof=z.infer<typeof dailyProof>;
+const sourceOf=(task:Task)=>task.manual?'manual':task.mcp?'mcp':'auto';
 export type DailyScope={now:number;zone?:string;mcp:boolean};
 export type DailyState='saved'|'disabled'|'no_history'|'missing';
 export type DailyAvailability=(role:string,kind:DailyKind,day:string,today:string,regular:string)=>boolean;
@@ -62,15 +65,29 @@ export function accountDaily(db:DatabaseSync){
       WHERE s.owner=? AND s.source='mcp' AND r.status='failed' AND r.attempts<2 AND r.updated<=?
       ORDER BY r.updated`).all(owner,Date.now()-retryDelay);
   }
+  // The existing account claim store survives tab changes and server restarts.
+  // A dispatch marker contains no credential and expires well after the lease.
+  function dispatch(owner:string,task:DailyProof,phase:'ready'|'send'|'sent'){
+    const {role,kind,day,token,time}=task,now=Date.now(),key=keyOf(role,kind,day);
+    const record=row.get(owner,key);
+    if(record?.token!==token||record.status!=='running'||record.source!==sourceOf(task)||
+       Number(record.updated)>now||now-Number(record.updated)>lease||!dailyWindow(task,now))return false;
+    const marker=JSON.stringify([kind,role,day,'dispatch',record.attempts]);
+    if(phase!=='send')return !!db.prepare('SELECT 1 FROM claims WHERE owner=? AND task=?').get(owner,marker)===(phase==='sent');
+    return db.prepare(`INSERT OR IGNORE INTO claims SELECT owner,?,? FROM daily_runs
+      WHERE owner=? AND task=? AND token=? AND status='running' AND EXISTS
+      (SELECT 1 FROM claims WHERE owner=? AND task=? AND at=daily_runs.updated)`)
+      .run(marker,now,owner,key,token,owner,JSON.stringify([kind,role,time])).changes===1;
+  }
   function take(owner:string,task:Task,actual:DailyState|undefined,now:number){
     const {role,kind,day,time,manual,mcp,token,result}=task;
     const key=keyOf(role,kind,day),legacy=JSON.stringify([kind,role,time]);
     const window=dailyWindow(task,now);
     if(result||token){
       const record=row.get(owner,key);
-      if(!result||!token||record?.token!==token||record.status!=='running')return {accepted:false};
-      if(result==='check')return {accepted:!!window&&(!actual||actual==='missing')&&
-        !!mcp===(record.source==='mcp')&&!!manual===(record.source==='manual')};
+      if(!result||!token||record?.token!==token||record.status!=='running'||manual&&mcp||
+         record.source!==sourceOf(task))return {accepted:false};
+      if(result==='check')return {accepted:!!window&&(!actual||actual==='missing')};
       if(result==='saved'&&actual&&actual!=='saved')return {accepted:false};
       const changed=db.prepare("UPDATE daily_runs SET status=?,updated=? WHERE owner=? AND task=? AND token=? AND status='running'")
         .run(actual==='saved'?'saved':result,now,owner,key,token);
@@ -91,11 +108,11 @@ export function accountDaily(db:DatabaseSync){
       db.prepare("INSERT OR REPLACE INTO daily_runs VALUES(?,?,?,'running',?,?)")
         .run(owner,key,ticket,Number(prior?.attempts??0)+1,now);
       db.prepare('INSERT INTO daily_sources VALUES(?,?,?,?,?,?,?)')
-        .run(owner,key,role,kind,day,manual?'manual':mcp?'mcp':'auto',backfill?today:null);
+        .run(owner,key,role,kind,day,sourceOf(task),backfill?today:null);
       db.prepare('INSERT OR REPLACE INTO claims VALUES(?,?,?)').run(owner,legacy,now);
       db.exec('COMMIT');
       return {claimed:true,token:ticket};
     }finally{if(db.isTransaction)db.exec('ROLLBACK');}
   }
-  return {take,available,retries};
+  return {take,available,retries,dispatch};
 }

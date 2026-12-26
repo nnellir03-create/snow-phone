@@ -80,23 +80,41 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
 }
 
 
-// Only dates leave this check. The generator still uses the authorized browser
-// transcript. A date without a qualifying, saved turn cannot be offered to MCP.
-export function conversationDays(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string){
-  const local=calendar(zone),days=new Set<string>();
+// Eligibility and source validation use the same account archive boundaries.
+function* dailyMessages(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string,ordered=false){
+  const local=calendar(zone);
   const start=from?Date.parse(from)-14*3600000:-8640000000000000;
   const end=to?Math.min(now,Date.parse(to)+38*3600000):now;
-  const rows=db.prepare(`SELECT payload,0 AS voice FROM messages WHERE role_id=? AND deleted=0
+  const rows=db.prepare(`SELECT payload,0 AS voice,created_at,ordinal,bubble,id,revision FROM messages WHERE role_id=? AND deleted=0
     AND replaced_by_attempt IS NULL AND source_ordinal IS NULL AND created_at BETWEEN ? AND ?
-    UNION ALL SELECT t.payload,1 FROM call_sessions c JOIN call_turns t ON c.id=t.call_id
-    WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.created_at BETWEEN ? AND ?`).iterate(role,start,end,role,start,end);
+    UNION ALL SELECT t.payload,1,t.created_at,c.ordinal,t.ordinal,t.id,c.revision FROM call_sessions c JOIN call_turns t ON c.id=t.call_id
+    WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.created_at BETWEEN ? AND ?
+    ${ordered?'ORDER BY created_at DESC,voice DESC,ordinal DESC,bubble DESC,id DESC':''}`).iterate(role,start,end,role,start,end);
   for(const row of rows){
     const p=parse(row),at=p.createdAt;
     if((p.author!=='user'&&p.author!=='char')||p.revoked||typeof p.text!=='string'||!p.text.trim()||
       p.text.length>16000||p.kind&&p.kind!=='voiceMessage'||typeof at!=='number'||!Number.isSafeInteger(at))continue;
     const day=local(at).schedule;
-    if(from&&day<from||to&&day>to||days.has(day))continue;
+    if(from&&day<from||to&&day>to)continue;
     if(!row.voice&&typeof p.shopOrderId==='string'&&selfOrder(db,p.shopOrderId))continue;
+    yield {day,id:row.id,revision:row.revision,role:p.author==='user'?'user':'assistant',text:p.text};
+  }
+}
+export function dailySource(db:DatabaseSync,role:string,kind:DailyKind,day:string,zone:string,
+  history:readonly {role:string;text:string}[]){
+  const date=kind==='diary'?day:undefined,limit=date?40:12;
+  if(!history.length||history.length>limit)return;
+  const stamps=[];
+  for(const item of dailyMessages(db,role,zone,Date.now(),date,date,true)){
+    const turn=history[history.length-1-stamps.length];
+    if(item.role!==turn.role||item.text!==turn.text)return;
+    stamps.push([item.id,item.revision]);
+    if(stamps.length===history.length)return stamps;
+  }
+}
+export function conversationDays(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string){
+  const days=new Set<string>();
+  for(const {day} of dailyMessages(db,role,zone,now,from,to)){
     days.add(day);
     if(!from||from===to)break;
   }
