@@ -1,3 +1,5 @@
+import {roleEvents,type AppChange} from './agent-runtime.ts';
+
 // Local hints only. A match can narrow a live grant, never create one.
 const topics={
   game:/摘星径|摘星徑|star trail/i,
@@ -384,15 +386,12 @@ export function discoveryReads<T extends {name:string}>(tools:readonly T[],selec
   return [...selected,...tools.filter(t=>ordinary.has(t.name)&&!selected.some(s=>s.name===t.name))];
 }
 
-const changedAppTools={calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble'};
-
 // App changes can guide selection only when the corresponding tool is already granted.
 export function selectPrivateTools<T extends {name:string}>(granted:readonly T[],input:Context,options:{
-  last?:string;changedApps?:readonly (keyof typeof changedAppTools)[];
+  last?:string;changedApps?:readonly AppChange[];
   calendar?:boolean;listening?:readonly string[];discovery:boolean;library:boolean;savedNotes?:boolean;
 }){
-  const changes=(options.changedApps??[]).filter(key=>
-    (key!=='reading'||input.app?.readingPosition)&&granted.some(tool=>tool.name===changedAppTools[key]));
+  const changes=roleEvents.apps(granted,options.changedApps,!!input.app?.readingPosition);
   let tools=privateChatTools(granted,input,options.last,changes);
   tools=privateCalendarTools(granted,tools,options.calendar===true);
   tools=privateMusicTools(granted,tools,options.listening);

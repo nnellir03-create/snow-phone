@@ -5625,7 +5625,6 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       if(!target||legacyStore.isHistoryOnly?.(id,target.id)||siblings.includes(target))throw Error('tool_state_conflict');
       return target;
     });
-    if(observed&&reference===appToolBinding)observed.commit();
     if(body.personal&&!body.personal.amber?.eventId){
       try{await applyTurnChoices(char,message,body.personal,result.reply,handlers,job,foreground);}
       catch{job.notices.push(voiceAddressText('本轮有操作未保存。','An action was not saved.'));}
@@ -5740,6 +5739,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       job.pendingBill=undefined;
       throw Error('回复未落盘，请重试。');
     }
+    if(observed&&reference===appToolBinding)observed.commit();
     void client.billResult?.(result.requestId,'saved');
     job.pendingBill=undefined;
     if(!targets.length&&!controller.signal.aborted&&!result.reply.voiceCall)showIncomingMessage(replies.findLast(r=>!r.revoked));

@@ -1,4 +1,5 @@
 import {notePrivacyBoundary} from './tool-selection.ts';
+import {roleEvents} from './agent-runtime.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {WakeEvents,type EventHost} from '../business/wake-events.ts';
 import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
@@ -81,17 +82,9 @@ export class CharacterWake{
     if(!row||!grant||typeof grant!=='string')return;
     const lease=host.activity?.(role);
     if(lease&&lease.observed<=now&&lease.until>now&&lease.until-lease.observed<=90000)return;
-    if(prior){
-      // Reconstruct the occupied candidate only for commit validation. New input invalidates the response.
-      if(s.idle&&s.idle.token!==prior.s.idle?.token||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
-      s.idle=prior.s.idle;s.habit=prior.s.habit;
-    }
-    const h=s.habit;
-    const habit=!idleOnly&&h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
-    const event=idleOnly||habit||prior&&!prior.event?undefined:this.events?.pick(role,now,prior?.event?.token);
-    if(this.events?.blocked(role)||prior?.event&&!event)return;
-    const candidate=habit??event??s.idle;
-    if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
+    const selected=roleEvents.managed(role,now,s,host,idleOnly,this.events,prior);
+    if(!selected)return;
+    const {candidate,event,habit,trigger}=selected;
     if(habit){
       const queue=pending(this.db,role);
       if(!habit.items.every(i=>queue.updates?.[i.day]?.[i.field]===i.value&&confirmed(this.db,i.day,i.field,i.value)))return;
@@ -121,7 +114,7 @@ export class CharacterWake{
     const scheduleGrant=host.scheduleGrant?.(role);
     const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
     const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
-      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
+      trigger,activity:event?.summary,records:habit?.items,history};
     if(Buffer.byteLength(JSON.stringify(data))>16384)data.insights=undefined;
     if(Buffer.byteLength(JSON.stringify(data))>16384)data.characterActivity=undefined;
     // Optional lore must not displace the last turn or suppress an otherwise valid wake.

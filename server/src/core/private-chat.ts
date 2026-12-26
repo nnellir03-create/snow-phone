@@ -916,7 +916,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           calendar:options?.calendar,listening,discovery:mcp&&!draftOnly,library,savedNotes:options?.savedNotes
         });
         const changes=selection?.changes??[];
-        if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify([...new Set(changes)]);
+        if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify(changes);
         const reads=selection?.tools.map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
           chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback))??scopedReads;
         if(!task&&!selectedRead&&!pilot&&!strict&&!recall){

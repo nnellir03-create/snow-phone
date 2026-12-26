@@ -3,6 +3,11 @@ import type {ConversationRepository} from '../business/conversation-repository.t
 import {AgentGate,type AgentLimits} from './agent-resources.ts';
 import type {DailyProof} from './account-daily.ts';
 import {calendar} from './daily-input.ts';
+import type {Control,WakeHost} from '../business/wake-repository.ts';
+import type {WakeEvents} from '../business/wake-events.ts';
+
+const changeTools={calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble'};
+export type AppChange=keyof typeof changeTools;
 
 // One repository per open account generation. All tabs use that host's gate.
 const accounts=new WeakMap<ProfileRepository,AgentGate>();
@@ -18,6 +23,24 @@ export function accountAgents(repo:ProfileRepository,limits?:AgentLimits):AgentG
 // A turn reads the existing repository, never a second copy of the role. Each
 // check reads the current grant and source so another tab can invalidate work.
 export const roleEvents={
+  apps(granted:readonly {name:string}[],changes:readonly AppChange[]|undefined,reading:boolean){
+    return [...new Set(changes)].filter(key=>(key!=='reading'||reading)&&granted.some(tool=>tool.name===changeTools[key]));
+  },
+  managed(role:string,now:number,s:Control,host:WakeHost,idleOnly:boolean,events?:WakeEvents,prior?:{event?:{token:string};s:Control}){
+    // Reconstruct the occupied candidate only for commit validation. New input invalidates the response.
+    if(prior){
+      if(s.idle&&s.idle.token!==prior.s.idle?.token||s.habit&&s.habit.token!==prior.s.habit?.token)return;
+      s.idle=prior.s.idle;
+      s.habit=prior.s.habit;
+    }
+    const h=s.habit;
+    const habit=!idleOnly&&h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
+    const event=idleOnly||habit||prior&&!prior.event?undefined:events?.pick(role,now,prior?.event?.token);
+    if(events?.blocked(role)||prior?.event&&!event)return;
+    const candidate=habit??event??s.idle;
+    if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
+    return {candidate,habit,event,trigger:habit?'habit':event?'event':'idle'};
+  },
   localDay(zone:string,now:number){
     const date=calendar(zone),day=date(now).schedule;
     return ()=>date(Date.now()).schedule===day;
