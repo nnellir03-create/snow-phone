@@ -1,8 +1,10 @@
+import {readSnapshot,applyOperation,canonicalDigest} from './operation.ts';
 import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './wake-repository.ts';
-import type {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
-import {canonical,type ConversationRepository} from './conversation-repository.ts';
+import {validSchedule} from '../core/daily-input.ts';
+import type {ConversationRepository} from './conversation-repository.ts';
 import {record} from './conversation-import.ts';
 import {lifeDomains,type LifeDomain,type LifeEntry,type LifeImport} from './life-import.ts';
 import type {Profile} from './profile-repository.ts';
@@ -12,6 +14,12 @@ const tables:Record<LifeDomain,string>={
   'relationship-date':'app_records','habit-checkin':'app_records','habit-wakeup':'app_records',
   'desktop-note-plan':'app_records','daily-attempt':'app_records'
 };
+const viewDomains={
+  all:lifeDomains,
+  calendar:['calendar'],
+  activity:['schedule'],
+  chat:['schedule','habit-checkin']
+} as const;
 const shared=new Set<LifeDomain>(['relationship-date','habit-checkin']);
 type DataRow={id:string;role_id:string|null;ordinal:number;revision:number;deleted:number;payload:string};
 export type LifeChange={domain:LifeDomain|'insights';id:string;role:string|null;expectedRevision:number;
@@ -28,8 +36,17 @@ const publicEntry=(row:DataRow)=>({id:row.id,role:row.role_id,revision:row.revis
 const domainClause=(domain:LifeDomain)=>tables[domain]==='app_records'?{sql:'domain=? AND ',params:[domain]}:{sql:'',params:[]};
 
 export class LifeRepository{
+  private readonly imported;
+  private readonly character;
+
+  // Only table and visibility shape vary. Bind role and domain on every read.
+  private readonly collectionQueries=new Map<string,StatementSync>();
+
   constructor(private readonly db:DatabaseSync,private readonly write:<T>(run:()=>T)=>T,
-    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean){}
+    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean){
+    this.imported=db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL');
+    this.character=db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?");
+  }
 
   import(digest:string,plan:LifeImport){
     const existing=this.db.prepare('SELECT life_summary FROM imports WHERE digest=?').get(digest);
@@ -42,19 +59,19 @@ export class LifeRepository{
   }
 
   private ready(){
-    if(!this.db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL').get())return fail(409,'business_character_life_legacy');
+    if(!this.imported.get())return fail(409,'business_character_life_legacy');
   }
 
   private profile(role:string){
-    const row=this.db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?").get(role);
+    const row=this.character.get(role);
     if(!row)return fail(404,'business_role_missing');
     return {revision:Number(row.revision),payload:JSON.parse(String(row.payload)) as Profile};
   }
 
-  private insert(entry:LifeEntry,revision=1){
+  private insert(entry:LifeEntry){
     const app=tables[entry.domain]==='app_records';
     this.db.prepare(`INSERT INTO ${tables[entry.domain]}(id,role_id,ordinal,revision,legacy_id,payload${app?',domain':''})
-      VALUES(?,?,?,?,?,?${app?',?':''})`).run(entry.id,entry.role,entry.ordinal,revision,entry.legacyId,
+      VALUES(?,?,?,?,?,?${app?',?':''})`).run(entry.id,entry.role,entry.ordinal,1,entry.legacyId,
       JSON.stringify(entry.payload),...(app?[entry.domain]:[]));
   }
 
@@ -65,27 +82,30 @@ export class LifeRepository{
       hash.update(JSON.stringify(row));
     return hash.digest('hex');
   }
-  read(role?:string,view:'all'|'calendar'|'activity'|'chat'='all'){
-    this.db.exec('BEGIN');
-    try{
+  read(role?:string,view:keyof typeof viewDomains='all'){
+    return readSnapshot(this.db,()=>{
       this.ready();
       const actor=role===undefined?undefined:this.profile(role);
       const profile=view==='all'||view==='chat'?actor:undefined;
-      const domains:readonly LifeDomain[]=view==='calendar'?['calendar']:view==='activity'?['schedule']:
-        view==='chat'?['schedule','habit-checkin']:lifeDomains;
-      const collections=Object.fromEntries(domains.map(domain=>{
+      const roleParams=role===undefined?[]:[role];
+      const collections=Object.fromEntries(viewDomains[view].map(domain=>{
         const filter=domainClause(domain);
-        // The signed-in User may read the all-role calendar and the shared desktop board.
-        const condition=role===undefined
-          ?(['calendar','desktop-note','desktop-note-plan'].includes(domain)?'1=1':'role_id IS NULL')
-          :'(role_id=? OR role_id IS NULL)';
-        const rows=this.db.prepare(`SELECT * FROM ${tables[domain]} WHERE ${filter.sql}deleted=0 AND ${condition}
-          ORDER BY ordinal,id`).all(...filter.params,...(role===undefined?[]:[role])) as DataRow[];
+        const sharedBoard=['calendar','desktop-note','desktop-note-plan'].includes(domain);
+        let condition='(role_id=? OR role_id IS NULL)';
+        if(role===undefined)condition=sharedBoard?'1=1':'role_id IS NULL';
+        const sql=`SELECT * FROM ${tables[domain]} WHERE ${filter.sql}deleted=0 AND ${condition}
+          ORDER BY ordinal,id`;
+        let query=this.collectionQueries.get(sql);
+        if(!query){
+          query=this.db.prepare(sql);
+          this.collectionQueries.set(sql,query);
+        }
+        const rows=query.all(...filter.params,...roleParams) as DataRow[];
         return [domain,rows.map(publicEntry)];
       }));
       return {role:role??null,collections,insights:profile?{revision:profile.revision,
         payload:profile.payload.chatInsights??null}:null};
-    }finally{this.db.exec('ROLLBACK');}
+    });
   }
 
   fromPage(operationId:string,changes:LifeChange[],report?:HabitReport,sources?:CheckinSources){
@@ -103,19 +123,13 @@ export class LifeRepository{
   }
 
   mutate(operationId:string,changes:LifeChange[],report?:HabitReport,sources:CheckinSources=new Map()){
-    const digest=createHash('sha256').update(JSON.stringify(canonical({kind:'character-life',changes,report}))).digest('hex');
+    const digest=canonicalDigest({kind:'character-life',changes,report});
     return this.write(()=>{
       this.ready();
-      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
-      if(receipt){
-        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
-        return {result:JSON.parse(String(receipt.result)),replayed:true};
-      }
-      const results=changes.map(change=>this.change(change,sources));
-      const message=report?this.consumeHabitReport(report,changes):null;
-      const result={changes:results,message};
-      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
-      return {result,replayed:false};
+      return applyOperation(this.db,operationId,digest,()=>({
+        changes:changes.map(change=>this.change(change,sources)),
+        message:report?this.consumeHabitReport(report,changes):null
+      }));
     });
   }
 
@@ -146,10 +160,9 @@ export class LifeRepository{
 
   private change(change:LifeChange,sources:CheckinSources){
     const {domain,id,role,expectedRevision,action}=change;
-    if(role!==null)this.profile(role);
+    const profile=role===null?undefined:this.profile(role);
     if(domain==='insights'){
-      if(role===null||role!==id||action!=='save'||!change.payload)return fail(400,'business_life_scope_invalid');
-      const profile=this.profile(role);
+      if(!profile||role!==id||action!=='save'||!change.payload)return fail(400,'business_life_scope_invalid');
       if(profile.revision!==expectedRevision)return fail(409,'business_revision_conflict');
       const payload={...record(profile.payload.chatInsights)&&profile.payload.chatInsights,...change.payload};
       this.db.prepare("UPDATE profiles SET payload=?,revision=revision+1 WHERE kind='char' AND id=?")
@@ -223,12 +236,7 @@ export class LifeRepository{
     if(domain==='diary'||domain==='schedule'){
       if(!localDate(payload.day)||typeof payload.text!=='string'||!payload.text.trim())
         return fail(400,'business_life_payload_invalid');
-      if(domain==='schedule'){
-        const lines=payload.text.trim().split(/\r?\n/);
-        const hours=['00','05','08','11','14','17','20','23'];
-        if(lines.length!==hours.length||lines.some((line,index)=>!line.startsWith(hours[index]+':00 ')||!line.slice(6).trim()))
-          return fail(400,'business_schedule_format_invalid');
-      }
+      if(domain==='schedule'&&!validSchedule(payload.text))return fail(400,'business_schedule_format_invalid');
       if(domain==='schedule'&&localDate(previous.day)&&payload.day<previous.day)
         return fail(409,'business_schedule_stale');
       if(domain==='diary'&&(activate||previous.day!==payload.day)&&this.db.prepare(`SELECT 1 FROM role_diaries

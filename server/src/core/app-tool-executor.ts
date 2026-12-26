@@ -34,7 +34,6 @@ export class CalendarTrialRepository extends ProfileRepository {
     };
     return {verify,execute:(args:Record<string,unknown>)=>{
       verify();
-      if(!calendarRange.safeParse(args).success)return fail(400,'invalid_tool_arguments');
       const result=readRoleCalendar(this,role,args);
       verify();
       return result;

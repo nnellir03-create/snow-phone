@@ -30,7 +30,7 @@ class MiCloud {
   static volatile Thread worker;
   enum Problem {TIMEOUT,EXPIRED,DENIED,LIMITED,UNAVAILABLE,UNSUPPORTED}
   static class Failure extends Exception {final Problem reason;Failure(Problem reason){this.reason=reason;}}
-  static class Batch {boolean partial; List<JSONObject> rows=List.of();}
+  static class Batch {String estimate=""; String diagnostics="今日步数 · 云端未返回日报"; boolean partial; List<JSONObject> rows=List.of();}
   static class Ticket {String browser="synthetic";long expires=Long.MAX_VALUE;}
   MiCloud(MiHttp h){}
   Ticket open(){worker=Thread.currentThread();opens++;return new Ticket();}
@@ -127,6 +127,15 @@ public class MiSyncTest {
     samples.put(new JSONObject().put("source","xiaomi"));
     MiSync.acknowledge(c,samples);
     ok(MiSync.status(c).contains(update),"xiaomi receipt");
+    ok(MiSync.status(c).contains("今日步数 · 云端未返回日报"),"read diagnosis");
+    ok(MiSync.status(c).contains("步数未包含 · 主睡眠未包含"),"body only receipt");
+    samples.put(new JSONObject().put("source","xiaomi").put("data",new JSONObject().put("steps",0)));
+    samples.put(new JSONObject().put("source","xiaomi").put("data",new JSONObject().put("napMinutes",30)));
+    MiSync.acknowledge(c,samples);
+    ok(MiSync.status(c).contains("步数已包含 · 主睡眠未包含"),"zero steps and nap");
+    samples.put(new JSONObject().put("source","xiaomi").put("data",new JSONObject().put("sleepMinutes",360)));
+    MiSync.acknowledge(c,samples);
+    ok(MiSync.status(c).contains("步数已包含 · 主睡眠已包含"),"separate samples");
     pass("upload indicator requires a Xiaomi sample");
     var one=MiSync.collect(c);
     var two=MiSync.collect(c);
@@ -161,6 +170,14 @@ public class MiSyncTest {
     original();
     ok(MiCloud.fetches==1,"empty fetch");
     pass("empty batch preserves file");
+    reset();
+    p.edit().putString("mi.account.v1","existing").apply();
+    XiaomiSource.connected=false;
+    MiCloud.empty=true;
+    login();
+    ok(MiSync.authorized(c)&&"existing".equals(p.getString("mi.account.v1",""))
+        &&Vault.saves==0&&SenseService.clears==0&&p.contains("device"),"reconnect discarded original");
+    pass("empty browser reauthorization keeps the connected account and pairing");
     reset();
     MiCloud.failure=MiCloud.Problem.DENIED;
     login();

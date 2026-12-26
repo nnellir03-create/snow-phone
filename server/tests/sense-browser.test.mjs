@@ -459,9 +459,69 @@ test('Account idle replies recheck local edits, grants and interval without canc
   assert.deepEqual(errors,[]);
 });
 
+test('scheduled account contact can finish while hidden but never starts after page exit',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  const attempts=[];
+  await page.route('**/api/v1/b2/account-wake',route=>{
+    const {role}=route.request().postDataJSON();
+    attempts.push(role);
+    return route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'Background reply',createdAt:Date.now()}}});
+  });
+  const saved=await page.evaluate(async id=>{
+    const {state,save,checkAccountContact}=globalThis.testPage;
+    state.roles.find(r=>r.id===id).permissions={0:true};
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Earlier message',createdAt:Date.now()-120000});
+    if(!await save())throw Error('Fixture not saved');
+    Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true});
+    Object.defineProperty(globalThis.document,'visibilityState',{value:'hidden',configurable:true});
+    globalThis.document.dispatchEvent(new Event('visibilitychange'));
+    await checkAccountContact({scheduled:true});
+    const reply=state.messages.find(m=>m.text==='Background reply');
+    globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pagehide'));
+    if(reply)reply.createdAt-=120000;
+    await checkAccountContact({scheduled:true});
+    return reply?.role;
+  },roles[0]);
+  assert.equal(saved,roles[0]);
+  assert.deepEqual(attempts,[roles[0]]);
+  assert.deepEqual(errors,[]);
+});
+
+test('overlapping scheduled checks coalesce into one follow-up while hidden',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  let attempts=0;
+  await page.route('**/api/v1/b2/account-wake',async route=>{
+    if(++attempts===1)await page.evaluate(async()=>{
+      const {checkAccountContact}=globalThis.testPage;
+      await checkAccountContact({scheduled:true});
+      await checkAccountContact({scheduled:true});
+    });
+    await route.fulfill({json:{}});
+  });
+  await page.evaluate(async id=>{
+    const {state,save,checkAccountContact}=globalThis.testPage;
+    state.roles.find(r=>r.id===id).permissions={0:true};
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    state.messages.push({id:crypto.randomUUID(),role:id,author:'user',text:'Earlier',createdAt:Date.now()-120000});
+    if(!await save())throw Error('Fixture not saved');
+    Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true});
+    await checkAccountContact({scheduled:true});
+  },roles[0]);
+  await page.waitForFunction(()=>!globalThis.testPage.busy());
+  assert.equal(attempts,2);
+  assert.deepEqual(errors,[]);
+});
+
 test('Visible account checks recent conversations independently after a failed sense decision',async t=>{
   const {page,roles,ready,errors,gateway,origin}=await accountPage(t);
   const attempts=[],idle=[],id=randomUUID();
+  await page.route('**/api/v1/b2/timed-work',route=>{
+    const {zone,openedAt}=route.request().postDataJSON(),now=Date.now();
+    assert.ok(openedAt>0&&openedAt<=now);
+    const day=new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(now);
+    return route.fulfill({json:{day,now,tasks:roles.map(role=>({role,day,kind:'sense'}))}});
+  });
   await page.route('**/api/v1/b2/account-wake',async route=>{
     idle.push(route.request().postDataJSON().role);
     await route.fulfill({json:{}});
@@ -488,6 +548,7 @@ test('Visible account checks recent conversations independently after a failed s
     Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:false});
     globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
   });
+  await page.waitForFunction(messageId=>globalThis.testPage.state.messages.some(m=>m.id===messageId),id);
   await page.waitForFunction(()=>!globalThis.testPage.busy());
   assert.deepEqual(attempts,roles);
   assert.deepEqual(idle,[]);
@@ -497,7 +558,7 @@ test('Visible account checks recent conversations independently after a failed s
   assert.deepEqual(errors,[]);
 });
 
-test('One account pass combines an eligible habit with a concurrent sense and idle check, saving one report',async t=>{
+for(const hidden of [false,true])test('One account pass combines an eligible habit with a concurrent sense and idle check, saving one report, hidden='+hidden,async t=>{
   const {page,roles,ready,errors}=await accountPage(t),id=roles[0],messageId=randomUUID(),requests=[];
   await page.route('**/api/v1/b2/sense-contact',async route=>{
     const body=route.request().postDataJSON();
@@ -508,7 +569,7 @@ test('One account pass combines an eligible habit with a concurrent sense and id
     requests.push([path]);
     await route.fulfill({json:{text:'Second call',requestId:randomUUID()}});
   });
-  await page.evaluate(async id=>{
+  await page.evaluate(async ({id,hidden})=>{
     const {state,save,flushHabitWakeup,checkAccountContact,go}=globalThis.testPage;
     Object.assign(state.settings,{toggle0:true,interval:1});
     for(const char of state.roles)char.permissions={0:char.id===id,14:true};
@@ -519,9 +580,10 @@ test('One account pass combines an eligible habit with a concurrent sense and id
     (state.habitCheckins??={})[day]={'habit-water':2};
     (state.habitWakeups??={})[id]={updatedAt:Date.now()-120000,updates:{[day]:{waterCups:2}}};
     if(!await save())throw Error('No synthetic fixture');
-    await Promise.all([flushHabitWakeup(Date.now()+120000),checkAccountContact()]);
+    if(hidden)Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true});
+    await Promise.all([flushHabitWakeup(Date.now()+120000),checkAccountContact({scheduled:hidden})]);
     state.settings.toggle0=false;
-  },id);
+  },{id,hidden});
   assert.equal(requests.length,1);
   assert.equal(requests[0][0],'sense');
   assert.ok(Number.isSafeInteger(requests[0][1].habitAt));
@@ -530,5 +592,46 @@ test('One account pass combines an eligible habit with a concurrent sense and id
   const saved=await page.evaluate(id=>({queue:globalThis.testPage.state.habitWakeups[id].updates,
     messages:globalThis.testPage.state.messages.filter(m=>m.text==='Shared care').map(m=>[m.id,m.kind])}),id);
   assert.deepEqual(saved,{queue:{},messages:[[messageId,'habitCheckin']]});
+  assert.deepEqual(errors,[]);
+});
+
+test('reading Sense settings reuses a legacy location identifier without creating another key',async t=>{
+  const {page,errors}=await accountPage(t);
+  const legacy=randomUUID();
+  await page.evaluate(value=>localStorage.setItem('nellie-location-device',value),legacy);
+  await openSense(page);
+  const status=page.waitForResponse(r=>r.url().endsWith('/location/'+legacy)&&r.request().method()==='GET');
+  await page.locator('[data-go=senseSettings]').click();
+  assert.equal((await status).status(),200);
+  assert.deepEqual(await page.evaluate(()=>[localStorage.getItem('nellie-location-device'),
+    localStorage.getItem('snow-phone-location-device')]),[legacy,null]);
+  assert.deepEqual(errors,[]);
+});
+
+test('automatic Sense polls keep the server opening time across old and new services',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  const role=roles[0],requests=[],messageId=randomUUID();
+  await page.route('**/api/v1/b2/sense-contact',route=>{
+    requests.push(route.request().postDataJSON());
+    if(requests.length===1)return route.fulfill({status:400,json:{error:'unknown_field'}});
+    return route.fulfill({json:{handled:true,message:{id:messageId,author:'char',role,kind:'proactive',text:'Fresh event',createdAt:Date.now()}}});
+  });
+  const result=await page.evaluate(async role=>{
+    const {state,checkAccountContact,save}=globalThis.testPage;
+    const since=Date.now()-1000;
+    for(const char of state.roles)char.permissions={0:char.id===role,14:char.id===role};
+    state.messages.push({id:crypto.randomUUID(),role,author:'user',text:'Earlier',createdAt:Date.now()});
+    Object.assign(state.settings,{toggle0:true,interval:1440});
+    if(!await save())throw Error('No synthetic fixture');
+    const count=()=>state.messages.filter(m=>m.text==='Fresh event').length;
+    await checkAccountContact({scheduled:true,since});
+    const first=count();
+    await checkAccountContact({scheduled:true,since});
+    state.settings.toggle0=false;
+    return {first,second:count(),openedAt:globalThis.snowAccount.openedAt??since};
+  },role);
+  assert.equal(result.first,0);
+  assert.equal(result.second,1);
+  assert.deepEqual(requests.map(r=>r.openedAt),[result.openedAt,result.openedAt]);
   assert.deepEqual(errors,[]);
 });

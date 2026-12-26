@@ -1,12 +1,15 @@
 import {z} from 'zod';
-import {callModel} from '../b1/client.ts';
+import {singleOutreach,type OutreachHistory} from './outreach-plan.ts';
+import {callModel,target} from '../b1/client.ts';
+import {abortable,type Transport} from '../upstream.ts';
+import type {ConfigRepository} from '../b2/repository.ts';
 import {ModelTrace} from '../b1/round-trace.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {localTimeToolV1,type timeReader} from './time-tool.ts';
 import {fail} from '../contracts.ts';
 import type {pluginAgent} from './plugin-agent.ts';
 import {privateSenseV1,packagePromptsV1,pluginPromptsV1} from '../prompts.ts';
-import {AgentBudget,AgentGate} from './agent-resources.ts';
+import {AgentBudget} from './agent-resources.ts';
 import {voiceInvitation,pendingCall,amberInvitation} from './app-mcp.ts';
 import {groups} from './sense-store.ts';
 import type {SenseAccess} from './sense.ts';
@@ -46,28 +49,60 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
   };
 }
 
-// Reuse the same bounded tool loop on a visible, authorized proactive turn.
-// No scheduled sensor job starts a model call.
-type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
-  firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:()=>void;read:(call:ToolCall)=>Record<string,unknown>
+// Only a live and authorized proactive turn may request a decision.
+export type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
+  firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:(at?:number)=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
-export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
+export function decideOutreach(options:{
+  snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
+  system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
+  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;
+},reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
+  const {snap,meter,system,request,signal,current,transport,sent,received}=options;
+  const p=snap.parameters;
+  return callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+    protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
+    messages:[{role:'system',content:system},{role:'user',content:request}],
+    nativeParameters:{top_k:p.topK,stop:p.stop},
+    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
+    onHeaders(){},onProgress(){},transport:async(url,req)=>{
+      received?.(false);
+      const response=await transport(url,{...req,beforeSend:()=>{
+        try{
+          outreach?.apps?.verify(Date.now());
+          outreach?.plugins?.verify();
+          if(req.signal.aborted||!current()||req.beforeSend&&!req.beforeSend())return false;
+          if(options.dispatch&&!options.dispatch())return false;
+        }catch{return false;}
+        sent();
+        return true;
+      }});
+      // A response also proves dispatch for local transports without a pre-send hook.
+      sent();
+      received?.(response.ok);
+      return response;
+    }},reader,clock,outreach,history);
+}
+export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const trace=new ModelTrace();
-  try{return await runOutreach({...request,trace},reader,clock,outreach);}
-  finally{request.meter?.trace(trace.rounds);}
+  try{
+    if(history)return await singleOutreach({...request,trace},reader,clock,outreach,history);
+    return await runOutreach({...request,trace},reader,clock,outreach);
+  }finally{request.meter?.trace(trace.rounds);}
 }
 
 async function runOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
-  if(!reader&&!clock&&!outreach)return callModel(request);
+  request.signal.throwIfAborted();
+  if(!reader&&!clock&&!outreach)return abortable(callModel(request),request.signal);
   const tools=contextTools(reader,clock);
   const apps=outreach?.apps,plugins=outreach?.plugins;
   let voice=outreach?.voice,bar=outreach?.bar;
   const definitions=[...tools.definitions,...(apps?.definitions??[]),...(plugins?.definitions??[]),...(voice?[voiceInvitation]:[]),...(bar?[amberInvitation]:[])];
   const guidance=(reader?privateSenseV1:'')+(outreach?packagePromptsV1.wake:'')+(plugins?pluginPromptsV1.guidance:'');
   const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
-  const verify=()=>{tools.verify();apps?.verify();plugins?.verify();};
+  const verify=()=>{tools.verify();apps?.verify(Date.now());plugins?.verify();};
   const controller=new AbortController();
-  const budget=outreach?new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true):undefined;
+  const budget=outreach?AgentBudget.forOutreach(controller):undefined;
   const signal=budget?AbortSignal.any([controller.signal,request.signal]):request.signal;
   try{
     const result=await runToolTurns({...request,messages,signal,firstReads:apps?.firstReads,agentBudget:budget??request.agentBudget},definitions,async(calls,signal)=>{

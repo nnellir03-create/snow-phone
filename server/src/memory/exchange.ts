@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {factRows,factView} from './facts.ts';
 import {catalog,materials,materialRows,saveMaterial,setLabel,type Material} from './catalog.ts';
-import {hash,type Bucket} from './ob.ts';
+import {contentFingerprint as fingerprint,hash,type Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
 
 // Operit Android 5311d67, MemoryExportModel.kt. Kotlin serialization can omit
@@ -33,7 +33,6 @@ type Entry=z.infer<typeof entry>;
 type Link=z.infer<typeof link>;
 type Manifest={state:'review'|'active'|'undone';stale?:boolean;entries:{uuid:string;fingerprint:string}[];links:Link[]};
 const materialId=(uuid:string)=>'material-external-'+uuid;
-const fingerprint=(text:string)=>hash(text.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 const edgeKey=(l:Link)=>JSON.stringify([l.sourceUuid,l.targetUuid,l.type]);
 function batches(w:MemoryWriter,role:string){
   return w.db.prepare('SELECT * FROM memory_transfers WHERE role_id=? ORDER BY created DESC').all(role)
@@ -170,16 +169,15 @@ function planImport(w:MemoryWriter,role:string,raw:Bucket[],all:Material[],file:
   }
   const accepted:Entry[]=[],connections:Link[]=[];
   let duplicate=0,conflict=0,missing=0,duplicateLinks=0,linkConflict=0;
-  const seen=new Set<string>();
   const choices=file.memories.map(m=>{
     const id=m.uuid;
     const old=entries.get(id);
     if(conflicted.has(id)||old&&!isDeepStrictEqual(old,m)||!old&&reserved.has(id)){
       permitted.delete(id);conflict++;return 'conflict';
     }
-    if(old||seen.has(id)||content.has(fingerprint(m.content))){duplicate++;return 'duplicate'}
-    seen.add(id);
-    content.add(fingerprint(m.content));
+    const digest=fingerprint(m.content);
+    if(old||content.has(digest)){duplicate++;return 'duplicate'}
+    content.add(digest);
     permitted.add(id);
     accepted.push(m);
     return 'review';

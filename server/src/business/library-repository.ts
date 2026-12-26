@@ -1,8 +1,8 @@
+import {applyOperation,canonicalDigest} from './operation.ts';
 import type {DatabaseSync} from 'node:sqlite';
-import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
 import {record} from './conversation-import.ts';
-import {canonical,requireWritableMessage} from './conversation-repository.ts';
+import {requireWritableMessage} from './conversation-repository.ts';
 import {decodeRecord,encodeRecord,fingerprint,mediaSlots,validAnchor,type BookPlan,type LibraryImport} from './library-import.ts';
 import {MediaFiles,type MediaObject} from './media-files.ts';
 import type {Profile} from './profile-repository.ts';
@@ -228,17 +228,10 @@ export class LibraryRepository{
   }
 
   private mutate<T>(operationId:string,command:unknown,save:()=>T){
-    const digest=fingerprint(canonical(command));
+    const digest=canonicalDigest(command);
     return this.transaction(()=>{
       this.requireActive();
-      const old=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
-      if(old){
-        if(old.digest!==digest)return fail(409,'business_operation_conflict');
-        return {result:JSON.parse(String(old.result)) as T,replayed:true};
-      }
-      const result=save();
-      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
-      return {result,replayed:false};
+      return applyOperation(this.db,operationId,digest,save);
     });
   }
 

@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences pref;
     private LinearLayout column;
     private TextView status,time,summary,hr,cloud;
-    private boolean drewCloud,drewLogin,drewExpired;
+    private boolean drewCloud,drewLogin;
     private Button toggle,start,miLogin;
     private EditText code,address;
     private boolean busy;
@@ -95,9 +95,8 @@ public final class MainActivity extends Activity {
     private boolean running(){return SenseService.active!=null||SnapshotJob.enabled(this);}
     private final Runnable refresh=new Runnable(){
         @Override public void run(){
-            boolean expired=MiSync.enabled(MainActivity.this)&&!MiSync.authorized(MainActivity.this);
             if(paired()!=isPairedUi||paired()&&(drewCloud!=MiSync.enabled(MainActivity.this)
-                    ||drewLogin!=MiSync.signingIn()||drewExpired!=expired))draw();
+                    ||drewLogin!=MiSync.signingIn()))draw();
             if(cloud!=null)cloud.setText(MiSync.status(MainActivity.this));
             updateLoginButton();
             boolean active=running();
@@ -184,7 +183,6 @@ public final class MainActivity extends Activity {
     private void drawHealth(){
         drewCloud=MiSync.enabled(this);
         drewLogin=MiSync.signingIn();
-        drewExpired=drewCloud&&!MiSync.authorized(this);
         LinearLayout fit=stack(column,WHITE);
         label(fit,"小米运动健康",19,INK,true);
         cloud=label(fit,MiSync.status(this),14,ACCENT,true);
@@ -194,9 +192,9 @@ public final class MainActivity extends Activity {
             cancel.setOnClickListener(v->{if(MiSync.signingIn())MiSync.cancel();draw();});
             return;
         }
+        addLoginButton(fit);
         if(drewCloud){
             label(fit,"开启后台感知后约每 15 分钟同步一次。5 分钟内重复点击会复用刚读取的摘要。",14,SECOND,false);
-            if(drewExpired)addLoginButton(fit);
             action(fit,"断开小米账号",false,()->{
                 if(!editable())return;
                 new AlertDialog.Builder(this).setTitle("断开小米账号？")
@@ -208,7 +206,6 @@ public final class MainActivity extends Activity {
             return;
         }
         label(fit,"通过浏览器授权，直接读取中国大陆小米账号的健康摘要。",14,SECOND,false);
-        addLoginButton(fit);
         label(fit,"备用方式 · 本机文件",15,INK,true);
         summary=label(fit,XiaomiSource.status(this),14,SECOND,false);
         if(!XiaomiSource.status(this).equals("未连接")){
@@ -231,16 +228,20 @@ public final class MainActivity extends Activity {
         int wait=MiSync.retrySeconds();
         miLogin.setEnabled(wait==0);
         miLogin.setAlpha(wait==0?1f:.6f);
-        String label=drewCloud?"重新连接小米":"连接小米运动健康";
+        String label=drewCloud?"小米网页登录 · 重新连接":"连接小米运动健康";
         String text=wait==0?label:wait+" 秒后可重试";
         if(!text.contentEquals(miLogin.getText()))miLogin.setText(text);
     }
     private void login(){
-        if(!editable())return;
-        new AlertDialog.Builder(this).setTitle("连接小米运动健康")
+        if(running()){
+            note("请先完成同步，再暂停感知。暂停会清除待传摘要。");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(drewCloud?"小米网页登录":"连接小米运动健康")
             .setMessage("助手会打开小米账号网页，请核对网址为 account.xiaomi.com 或其子域名，再由本人确认。请勿分享登录链接。\n\n"
                 +"这里使用非官方接口，可能触发账号验证或因接口变更失效。小米登录凭据的权限可能超出健康数据范围。助手只读取健康摘要，凭据加密保存在手机上，不发给小手机服务器。\n\n"
-                +"首次连接会试读最近 24 小时的身体、睡眠和运动记录。成功后替换原文件授权。点击同步或开启后台感知时，摘要将发送到配对服务，供已授权的角色使用。")
+                +(drewCloud?"新授权试读到有效记录后会替换当前小米授权。取消或试读失败会保留原授权。":"首次连接会试读最近 24 小时的身体、睡眠和运动记录。成功后替换原文件授权。")
+                +"点击同步或开启后台感知时，摘要将发送到配对服务，供已授权的角色使用。")
             .setNegativeButton("取消",null).setPositiveButton("在浏览器中确认",(d,w)->{
                 if(!paired()||!editable())return;
                 MiSync.start(this,this::showConsentPage);

@@ -1,12 +1,16 @@
+import {captureTaskContext} from './account-tasks.ts';
 import {PluginService} from './plugins.ts';
-import {brotliDecompressSync} from 'node:zlib';
+import {brotliCompress,brotliDecompress,constants,gzip} from 'node:zlib';
+import {promisify} from 'node:util';
 import {contact,type IdleClaim} from './account-jobs.ts';
+import {registerTimedWork} from './timed-work.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
 import {archiveAction,archiveTargets} from './archive-write.ts';
 import {roleReads,trialRole} from './role-read.ts';
 import {AgentGate} from './agent-resources.ts';
+import {accountAgents} from './agent-runtime.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
@@ -43,6 +47,12 @@ import type {TailnetAccess} from '../security.ts';
 const require=createRequire(import.meta.url);
 const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
+const decodeFont=promisify(brotliDecompress);
+const encodeBrotli=promisify(brotliCompress),encodeGzip=promisify(gzip);
+const startupReads=new Set(['/','/snow-phone','/nellie','/ai/core-client.js','/ai/sqlite-page.js',
+  '/ai/amber.css','/ai/amber.js','/ai/amber-view.js','/storage/legacy-store.js','/storage/snapshot.js',
+  ...['profiles','messages','message','archived-messages','calls','character-life','remaining-apps','social']
+    .map(name=>'/api/v1/business/'+name)]);
 const fontAssets=new Map<string,()=>Buffer>([
   ['/fonts/roboto.ttf',()=>readFileSync(new URL('../../../fonts/roboto.ttf.br',import.meta.url))],
   ['/fonts/manrope.woff2',()=>readFileSync(new URL('../../../fonts/manrope.woff2.br',import.meta.url))],
@@ -55,7 +65,9 @@ const fontAssets=new Map<string,()=>Buffer>([
 ]);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticLegacyTurns,senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  /** Historical protocol fixtures only. Never read from requests or persisted settings. */
+  syntheticLegacyTurns?:true;
   senseHub?:SenseHub;
   notifications?:import('./notifications.ts').NotificationHub;
   accountId?:string;
@@ -89,6 +101,8 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
   syntheticSchedulePilot?:boolean;
   syntheticCalendarPilot?:boolean|'get_upcoming_events';tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
+  if(accountId&&(managed||wake||daily||backgroundDispatch))throw Error('Account work requires a live page');
+  if(syntheticLegacyTurns&&!options.transport&&!chat?.transport)throw Error('Legacy turn fixtures require an isolated transport');
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
   if(wake&&(!authority||!options.transport))throw Error('Wake requires isolated authority and transport');
@@ -180,10 +194,11 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
-    const agents=new AgentGate(wake?.managed?{...agentLimits,concurrency:1}:agentLimits);
+    const limits=wake?.managed?{...agentLimits,concurrency:1}:agentLimits;
+    const agents=accountId&&authority?accountAgents(authority.repo,limits):new AgentGate(limits);
     const initialize=()=>{
       const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed))):undefined;
+        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed),undefined,!!accountId)):undefined;
       return {memory,
         wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake,agents,memory):undefined,
         dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
@@ -193,6 +208,23 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       ?authority.repo.transaction(initialize):initialize();
     if(authority){
       if(businessProfiles!==authority.repo)throw Error('Inconsistent business generation');
+      // Account page reads only. Leave credentials, task streams, media, errors and ranges untouched.
+      if(accountId)app.addHook('onSend',async(req,reply,body)=>{
+        const route=req.routeOptions.url;
+        if(req.method!=='GET'||!route||!startupReads.has(route)&&!phoneAssets.has(route)||
+           reply.statusCode!==200||req.headers.range||reply.hasHeader('Content-Encoding')||
+           typeof body!=='string'&&!Buffer.isBuffer(body)||Buffer.byteLength(body)<2048)return body;
+        reply.header('Cache-Control','private, no-store').header('Vary','Accept-Encoding');
+        const accepted=(req.headers['accept-encoding']??'').toLowerCase().split(',').map(value=>value.trim());
+        const encoding=accepted.includes('br')?'br':accepted.includes('gzip')?'gzip':undefined;
+        if(!encoding)return body;
+        const packed=encoding==='br'?await encodeBrotli(body,{params:{[constants.BROTLI_PARAM_QUALITY]:4}}):
+          await encodeGzip(body,{level:4});
+        if(packed.length>=Buffer.byteLength(body))return body;
+        reply.removeHeader('Content-Length').header('Content-Encoding',encoding);
+        return packed;
+      });
+      if(accountId)app.addHook('preHandler',async req=>{await captureTaskContext(req.raw,req.body)});
       app.addHook('onRequest',async req=>{
         authority.guard();
         if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/')&&req.headers['x-snow-phone-generation']!==authority.generation)
@@ -232,19 +264,22 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       if(!accountActive(req))return fail(401,'session_required');
       return accountTicket(req.body);
     });
-    const accountTools=Boolean(accountId&&accountActive&&authority&&chat);
+    const hasAccount=!!accountId&&!!authority&&!!accountActive;
+    const accountTools=hasAccount&&!!chat;
     const grants=ownerRegister||accountTools?authority?.repo.appGrants(accountTools):undefined;
-    if(notifications&&accountActive&&accountId&&authority){
+    if(notifications&&hasAccount){
       app.post('/api/v1/business/notifications',{bodyLimit:8192},async req=>{
         access.authorize(req);
         if(!accountActive(req))return fail(401,'session_required');
         return notifications.manage(req,accountId,authority.repo.watermark()!);
       });
     }
-    const plugins=accountId&&authority&&accountActive&&chat?new PluginService(authority.repo,chat,
+    const plugins=accountTools?new PluginService(authority.repo,chat,
       (role,name)=>notifications?.plugin(accountId,role,name)):undefined;
     if(plugins&&accountActive)plugins.register(app,access,accountActive);
-    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader,grants,Boolean(authority&&!syntheticToolSecurity));
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,
+      Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader,grants,
+      Boolean(authority&&!syntheticToolSecurity));
     const activityMode=process.env.SP_PAGE_ACTIVITY;
     if(activityMode!==undefined&&(activityMode!=='unix'||!proxy||!authority||process.env.SP_SCOPE!=='prod'))
       throw Error('Invalid activity mode');
@@ -260,9 +295,9 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     }
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs??(grants?55000:undefined),
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
-    const sense=senseHub&&accountId&&authority&&accountActive?
+    const sense=senseHub&&hasAccount?
       new SenseAccess(senseHub,accountId,authority.repo,accountActive):undefined;
-    const amber=accountId&&authority&&accountActive&&chat?registerAmber(app,access,authority.repo):undefined;
+    const amber=accountTools?registerAmber(app,access,authority.repo):undefined;
     if(amber){
       const assets=new Map([
         ['amber-view.js','text/javascript'],['amber.js','text/javascript'],['amber.css','text/css'],
@@ -271,7 +306,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       for(let i=0;i<14;i++)assets.set('amber/spirit-'+i+'.jpg','image/jpeg');
       for(const [file,mime] of assets)app.get('/ai/'+file,(_req,reply)=>reply.type(mime).send(readFileSync(new URL(file,clientFile))));
     }
-    if(accountId&&authority&&accountActive&&chat){
+    if(accountTools){
       options.repository.enableBill(id=>{
         const row=authority.repo.get('char',id);
         if(!row)return;
@@ -280,21 +315,23 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
         return typeof label==='string'?label.slice(0,100):undefined;
       }).register(app,access,accountActive);
     }
-    if(accountId&&authority&&accountClaim&&accountActive&&chat){
-      sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim);
+    if(accountTools&&accountClaim){
+      registerTimedWork(app,access,authority.repo,accountActive,sense);
+      sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim,!syntheticLegacyTurns);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
+        if(reply.raw.destroyed)return {};
         const stop=new AbortController();
         reply.raw.once('close',()=>stop.abort());
         return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req)&&!stop.signal.aborted,
-          role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins);
+          role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins,!syntheticLegacyTurns);
       });
     }
-    if(accountId&&authority&&accountActive&&chat)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
+    if(accountTools)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
-    memory?.register(app,access,accountId&&authority&&accountActive?{
+    memory?.register(app,access,hasAccount?{
       ready:req=>{
         if(!accountActive(req))return false;
         if(!options.repository.hasMemoryRoutes())options.repository.snapshot();
@@ -320,7 +357,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
           sizes:size+'x'+size,type:'image/png',purpose:'any maskable'}))
       }));
     });
-    for(const [url,load] of fontAssets)app.get(url,(req,reply)=>{
+    for(const [url,load] of fontAssets)app.get(url,async(req,reply)=>{
       const bytes=load();
       if(url.endsWith('.txt'))return reply.type('text/plain; charset=utf-8').send(bytes);
       reply.header('Cache-Control','private, max-age=604800').header('Vary','Accept-Encoding')
@@ -328,7 +365,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       if(/(?:^|,)\s*br\s*(?:,|$)/i.test(req.headers['accept-encoding']??'')){
         return reply.header('Content-Encoding','br').send(bytes);
       }
-      return reply.send(brotliDecompressSync(bytes));
+      return reply.send(await decodeFont(bytes));
     });
     for(const [url,icon] of phoneIcons)app.get(url,(_req,reply)=>reply.type('image/png').send(icon));
     for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
@@ -339,14 +376,15 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
         if(accountId){
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
-          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'"><script src="/account-client.js"></script>');
+          const cursor=memory?' data-memory-after="'+memory.pageCursor()+'"':'';
+          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"'+cursor+'><script src="/account-client.js"></script>');
         }
         if(authority){
           const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';
           if(!html.includes(marker))throw Error('Storage entry missing');
           const start=html.lastIndexOf('<script>',html.indexOf(marker));
           if(start<0)throw Error('Storage script missing');
-          html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
+          html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"'+(accountId?' data-generation="'+authority.generation+'"':'')+'></script><script type="module">'+
             (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
               (qwen?'SnowPhoneModelClient.qwenLink=true;':chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+
@@ -364,8 +402,12 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout,options.repository.bill);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
-      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,authority?.repo.conversations);
+    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,
+      memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,
+      musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,
+      ownerRegister?authority?.repo.conversations:undefined,sense,
+      hasAccount?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,
+      authority?.repo.conversations,accountId?authority?.repo:undefined,!syntheticLegacyTurns);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

@@ -12,6 +12,7 @@ export type ModelRound={
 // Only normalized, registered tool identifiers may enter the ephemeral response.
 export class ModelTrace{
   readonly rounds:ModelRound[]=[];
+  firstDispatchAt?:number;
   constructor(private now=()=>performance.now()){}
   prepare(offered:number){
     let start=0,closed=false;
@@ -20,7 +21,7 @@ export class ModelTrace{
       trigger:!previous?'initial':previous.rejection?'correction':previous.packages?'discovery':'tools'};
     const elapsed=()=>Math.max(0,Math.round(this.now()-start));
     return {
-      dispatch:()=>{start=this.now();this.rounds.push(row);},
+      dispatch:()=>{start=this.now();this.firstDispatchAt??=start;this.rounds.push(row);},
       onConnected:()=>{if(!closed)row.connectedMs=elapsed();},
       onSent:()=>{if(!closed)row.sentMs=elapsed();},
       headers:(status:number)=>{row.headersMs=elapsed();row.status=status;},

@@ -16,6 +16,7 @@ export function reservations(name:string,action?:unknown){
   if(musicWrite(name)||name==='manage_shared_music'&&action!=='list')result.push('music');
   if(['tend_shared_plant','manage_shared_garden','comment_garden_harvest'].includes(name))result.push('garden');
   if(['create_signed_note','edit_signed_note','append_shared_note','set_signed_note_star'].includes(name))result.push('notes');
-  if(['change_character_avatar','react_to_message','couple_question','keep_message','expedite_shopping_gift'].includes(name))result.push(name);
+  if(['change_chat_theme','create_calendar_event','change_character_avatar','react_to_message',
+    'couple_question','keep_message','expedite_shopping_gift'].includes(name))result.push(name);
   return result;
 }

@@ -15,6 +15,33 @@ const entry=(text,role='assistant')=>({role,text,ref:ref(text,role==='user'?'use
 const candidate=(history,quotes=[])=>({current:ref('current','user'),history,quotes});
 const wire=result=>JSON.stringify(result.messages.filter(m=>m.role!=='system'));
 
+test('Compact dialogue references keep quoted slots, authors, withdrawal eligibility and null positions',()=>{
+  const archived=entry('归档「原文」');
+  archived.ref={...archived.ref,archived:true,withdrawable:false};
+  const chat=candidate([entry('First','user'),archived,{role:'assistant',text:'Call'},
+    entry('Recent','user'),entry('Answer')],[archived.ref,ref('Outside','user')]);
+  const result=build(chat,2);
+  const index=result.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  const [legend,rows]=index.content.split('\n');
+  assert.match(legend,/U=user.*C=character.*W=withdrawable character.*null/i);
+  assert.deepEqual(JSON.parse(rows),['m6:U','m2:C',null,'m5:U','m4:W','m1:U']);
+  assert.deepEqual([...result.chatRefs.values()].map(r=>r.id),['current',archived.text,'Outside','Answer','Recent','First']);
+  assert.equal(wire(result).split(archived.text).length-1,1);
+  assert.ok(result.messages.some(m=>m.content==='Quoted message (reference only)\n{"ref":"m2"}'));
+});
+
+test('Serialized references shrink without losing complete turns at a fixed budget',()=>{
+  const chat=candidate(Array.from({length:200},(_,i)=>entry('Message '+i,i%2?'assistant':'user')));
+  const full=build(chat,20);
+  const index=full.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  assert.equal(full.chatRefs.size,41);
+  assert.ok(Buffer.byteLength(JSON.stringify(index))<700,'previous 41-reference message was 1270 bytes');
+  const tight=build(chat,100,4000);
+  assert.ok(tight.chatRefs.size>=27);
+  assert.equal((tight.chatRefs.size-1)%2,0);
+  assert.ok(Object.values(tight.tokens).reduce((sum,v)=>sum+v,tight.framingEstimate)<=4000);
+});
+
 test('Private chat selects complete turns across migration, marks withdrawals without counting or quoting them, and indexes only visible bubbles',()=>{
   const chat=candidate([entry('older','user'),entry('newest saved','user'),entry('first'),entry('second'),
     {role:'assistant',text:'',withdrawn:true},entry('live','user'),{role:'assistant',text:'phone call'}]);
@@ -59,6 +86,21 @@ function fixture(t,extraArchive=()=>{},stage=true,earlier=true){
   return {put,db,repo};
 }
 const source={role:'r',id:'now'};
+
+test('account history defaults to 52 requested complete rounds beyond 24000 bytes',t=>{
+  const {put,repo}=fixture(t,undefined,true,false);
+  for(let i=0;i<52;i++){
+    put('q'+i,10+i*2,'user','Q'+i);
+    put('a'+i,11+i*2,'char','A'+i+'x'.repeat(1000));
+  }
+  put('now',120,'user','Now',{turnId:'turn'});
+  const chat=repo.conversations.chatContext(source,'turn','Now',52);
+  assert.equal(chat.history.filter(m=>!m.withdrawn).length,104);
+  const result=build(chat,52,Infinity);
+  assert.equal(result.selection.includedTurns,52);
+  assert.equal(result.selection.historyReason,'none');
+  assert.ok(result.tokens.history>52000);
+});
 
 test('account history uses the same expanded input budget before assembly',t=>{
   // Exactly 50 eligible exchanges plus a notice. The next case includes a 51st.
@@ -331,10 +373,12 @@ for(const mode of ['disabled','oversize','oversize-marked'])for(const longFirst 
     if(mode!=='oversize-marked')put('later',12,'user','later question');
     put('answer',13,'char','x'.repeat(900));
     put('now',14,'user','Now',{turnId:'turn'});
-    const run=memories=>{
+    // A shorter base prompt leaves room for both marks. Preserve the original
+    // tight-space case at the same 3072-byte cap with a synthetic profile.
+    const run=(memories,persona={background:'P'.repeat(1100)})=>{
       const chat=repo.conversations.chatContext(source,'turn','Now',count,3072);
       assert.deepEqual(chat.localMemories(memories),memories);
-      const result=new ContextBuilder().build('private-chat',scene,{current:{text:'Now'},history:[],memories},
+      const result=new ContextBuilder().build('private-chat',scene,{current:{text:'Now'},history:[],memories,persona},
         {chat,input:3072,memoryReserve:1200,settings:{history:count}});
       assert.equal(chat.verify(),true);
       assert.equal(result.tokens.history,0);
@@ -347,6 +391,11 @@ for(const mode of ['disabled','oversize','oversize-marked'])for(const longFirst 
     const result=run(longFirst?[large,short]:[short,large]);
     assert.equal(result.tokens.memory,42);
     assert.deepEqual(result.messages,control.messages);
+    if(!count){
+      const both=longFirst?[large,short]:[short,large];
+      const saved=run(both,null).messages.find(message=>message.content.startsWith('Saved local memories'));
+      assert.deepEqual(JSON.parse(saved.content.split('\n')[1]),both);
+    }
   });
 }
 

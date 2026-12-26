@@ -1,56 +1,58 @@
-import {pluginAgent,type PluginSource} from './plugin-agent.ts';
-import {pluginPromptsV1} from '../prompts.ts';
+import type {WorkflowSummary,WorkflowContext} from './workflow-tool.ts';
+import {workflowProgress} from './private-workflow.ts';
+import {logFailure} from '../runtime-log.ts';
+import {privateDecision} from '../b1/private-decision.ts';
+import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads,workflowReadTools} from './app-snapshot.ts';
+import {withAppReply} from './app-replies.ts';
+import {orderPriceReply} from './app-result-view.ts';
+import {pluginAgent,pluginCatalog,type PluginSource} from './plugin-agent.ts';
 import {amberRequest,amberGuidance,commitAmber,type AmberModel} from './amber-model.ts';
 import type {SenseAccess} from './sense.ts';
 import {contextTools} from './sense-tool.ts';
 import {timeReader} from './time-tool.ts';
-import {asksForCapabilities} from './tool-selection.ts';
-import {capabilityListV1,privateSenseV1} from '../prompts.ts';
-import {authorizedBodies} from '../upstream.ts';
 import {GenerationRun} from './app-tool-usage.ts';
 import {billRole,billSource,type BillTask} from './token-bill.ts';
 import {playback,writeTool} from './local-write.ts';
 import {AgentTask,recallName,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
+import {roleEvents,type AppChange} from './agent-runtime.ts';
+import {dailyProof} from './account-daily.ts';
+import type {ProfileRepository} from '../business/profile-repository.ts';
 import {topical} from '../memory/hybrid.ts';
-import {memoryPrivacyBoundary} from './tool-selection.ts';
 import {memoryTurn,sceneReference,type MemoryService} from '../memory/service.ts';
-import {privateMemoryV1} from '../prompts.ts';
 import {once} from 'node:events';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact} from '../b1/client.ts';
-import {catalogName,chatProjection,gardenAction,gardenTask} from './app-tool-policy.ts';
-import {musicChoicesV1} from '../prompts.ts';
-import {starTrailV1} from '../prompts.ts';
-import {declinesTrail,trailInvitation} from './app-tool-policy.ts';
-import {privateMusicTools} from './tool-selection.ts';
-import {coupleActionsV1,toysInvitationV1} from '../prompts.ts';
-import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
-import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
-import {runToolTurns} from '../b1/tool-turns.ts';
+import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenAction,gardenTask,
+  trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
+import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesSpending,
+  directAppPackages,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
+  privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,selectPrivateTools,spendsFunds} from './tool-selection.ts';
+import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
+  directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
+  localWriteInstruction,musicChoicesV1,musicListInstruction,noToolsV1,noteReadInstruction,packagePromptsV1,
+  personalActionsV1,phoneReadInstruction,plainChatInstructionV1,pluginPromptsV1,privateChatActionsV1,
+  privateMemoryV1,privateSenseV1,roleReadInstruction,simulatedFundsV1,simulatedPlayerInstruction,
+  singlePrivateV1,starTrailV1,taskPromptsV1,toysInvitationV1,voiceReplyV1} from '../prompts.ts';
+import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
-import {dailyKind} from './daily-tools.ts';
-import {waitForDaily} from './account-jobs.ts';
-import {packageTool,reservations} from './account-package-tools.ts';
-import {notePrivacyBoundary} from './tool-selection.ts';
+import {dailyKind,singleDailyTool} from './daily-tools.ts';
+import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
+import {acquireChatRole,waitForDaily} from './account-jobs.ts';
+import {packageTool} from './account-package-tools.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
-import {packagePromptsV1,privateChatActionsV1} from '../prompts.ts';
 import type {ChatContext,ChatRef} from '../business/chat-context.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {issueChatReceipt} from '../business/chat-actions.ts';
-import {discoveryReads,declinesCall,firstReads} from './tool-selection.ts';
-import {conversationalForum} from './app-tool-policy.ts';
-import {privateSocialTools,phoneRefused,requestedUserDraft} from './tool-selection.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
-import {fail, ServiceError, modelParams, parse, textInput, turnId} from '../contracts.ts';
-import type {Usage} from '../contracts.ts';
-import {ContextBuilder, estimateText, LanguageScenes, parseMusicOffer, parseMusicShare} from '../context.ts';
+import {shortText} from './couple-reading-tools.ts';
+import {fail, ServiceError, modelParams, parse, textInput, turnId,type Usage} from '../contracts.ts';
+import {ContextBuilder, estimateText, LanguageScenes, memoryRoom, parseMusicOffer, parseMusicShare, projectMomentInput} from '../context.ts';
 import {sessionBinding, type LocalAccess} from '../security.ts';
-import type {Transport} from '../upstream.ts';
-import {abortable, EndpointPolicy, httpsTransport, readBody} from '../upstream.ts';
+import {abortable,authorizedBodies,EndpointPolicy,httpsTransport,readBody,type Transport} from '../upstream.ts';
 import {WeatherService, weatherPreference} from './weather.ts';
 
 const prefix='/api/v1/b2/private-chat';
@@ -75,7 +77,6 @@ const timePreference=z.strictObject({
   capturedAt:z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/)
 });
 type TimePreference=z.infer<typeof timePreference>;
-const coupleQuestion=z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
 const musicChoices=z.array(z.enum(['search','manage','invite','like','share','comment'])).max(6);
 const musicAction=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('invite'),title:catalogName,artist:catalogName.optional()}),
@@ -83,10 +84,13 @@ const musicAction=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.enum(['like','share'])})
 ]);
 const giftContext=z.strictObject({
+  characterBalanceCents:z.number().int().nonnegative().safe().optional(),
   tools:z.array(z.enum(['place_takeout_order','place_shopping_order','give_user_simulated_money'])).min(1).max(3),
-  prices:z.record(z.string().regex(/^[a-z-]{1,32}$/),z.number().int().positive().safe()).refine(o=>Object.keys(o).length<=20)
+  prices:z.record(z.string().regex(/^[a-z-]{1,32}$/),z.number().int().positive().safe()).refine(o=>Object.keys(o).length<=20),
+  products:z.array(z.strictObject({id:z.string().regex(/^[a-z-]{1,32}$/),title:z.string().trim().min(1).max(64)})).max(8).optional(),
+  meals:z.array(z.strictObject({id:z.string().regex(/^[a-z-]{1,32}$/),title:z.string().trim().min(1).max(64)})).max(9).optional()
 });
-const personal=z.strictObject({dailyZone:z.string().min(1).max(80).refine(zone=>{
+const personal=z.strictObject({inlineGeneration:z.literal(true).optional(),appSnapshot:z.literal(true).optional(),dailyZone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true;}catch{return false;}
 }).optional(),coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
 const eventSlot={date:z.iso.date(),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/)};
@@ -95,7 +99,9 @@ const calendarDraft=z.union([eventTarget,
   z.strictObject({action:z.literal('move'),target:eventTarget,...eventSlot}),
   z.strictObject({action:z.literal('cancel'),target:eventTarget})]);
 const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256)});
-const submission=z.strictObject({...identity,sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
+const timedProof=z.strictObject({role:chatSource.shape.role,day:z.iso.date(),zone:personal.shape.dailyZone.unwrap(),
+  habitAt:z.int().positive().optional(),openedAt:z.int().positive().optional()});
+const submission=z.strictObject({...identity,timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
   time:timePreference.optional()
@@ -134,6 +140,11 @@ function parsePrivateReply(raw:string,compatible:boolean){
 const avatarAction=z.strictObject({type:z.literal('change_avatar'),
   imagePrompt:z.string().trim().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/)});
 const insightText=z.string().trim().min(1).max(240);
+const limitedInsight=insightText.nullable().optional();
+const limitedDialogue=replySchema.pick({reply:true,reaction:true}).extend({
+  insights:z.strictObject({thought:limitedInsight,perspective:limitedInsight,wish:limitedInsight}).optional()
+});
+const limitUsage=z.object({completion_tokens_details:z.object({reasoning_tokens:z.int().nonnegative()})});
 const insightField=insightText.optional().catch(undefined);
 const insightPatch=z.object({thought:insightField,perspective:insightField,wish:insightField})
   .transform(fields=>Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)));
@@ -156,17 +167,37 @@ export function chatMediaKinds(kinds:string|undefined,text:string){
   if(imageDeclined.test(text))available.delete('image');
   return available;
 }
-const voiceSelection={
-  name:'select_voice_reply',description:voiceReplyV1.description,
-  inputSchema:{type:'object',properties:{},additionalProperties:false},
-  validateArguments:(value:unknown)=>z.strictObject({}).safeParse(value).success
-};
+const emptyArguments=z.strictObject({});
+function noArgumentTool(name:string,description:string):PrivateTool{
+  return {name,description,inputSchema:{type:'object',properties:{},additionalProperties:false},
+    validateArguments:value=>emptyArguments.safeParse(value).success};
+}
+const voiceSelection=noArgumentTool('select_voice_reply',voiceReplyV1.description);
 const imageSelection={
   name:'select_image_reply',description:imageReplyV1.description,
   inputSchema:{type:'object',properties:{description:{type:'string',description:imageReplyV1.scene}},required:['description'],additionalProperties:false},
   validateArguments:(value:unknown)=>z.strictObject({description:z.string().trim().refine(safeSceneDescription)}).safeParse(value).success
 };
 type ChatSelection={quotes?:{index:number;refs:string[]}[];withdraw?:string[];retract?:number[]};
+// Apply the same visibility and media limits to tool replies and ordinary replies.
+function visibleReply(parsed:z.infer<typeof replySchema>,body:z.infer<typeof submission>,retracted:readonly number[]=[]){
+  const app=body.input.app;
+  const raw=Array.isArray(parsed.reply)?parsed.reply:app?.splitBubbles==='enabled'&&!parsed.media?
+    parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];
+  const single=app?.singleBubble==='enabled';
+  const bubbles=single&&raw.length?[raw.join('\n\n')]:raw.slice(0,body.context.maxReplies??3);
+  const reaction=parsed.reaction.trim().replaceAll('\uFE0F','');
+  const approvedReaction=app?.reactions?.split(/\s+/).find(emoji=>emoji.replaceAll('\uFE0F','')===reaction)??'';
+  const approvedAvatar=app?.avatarChange==='enabled'?avatarAction.safeParse(parsed.avatarAction).data:undefined;
+  const media=mediaAction.safeParse(parsed.media).data;
+  const approvedMedia=media&&!retracted.includes(media.bubbleIndex)&&media.bubbleIndex<(single?raw.length:bubbles.length)&&
+    app?.media?.split(',').includes(media.kind)&&(media.kind!=='image'||safeSceneDescription(media.description))?
+    {...media,bubbleIndex:single?0:media.bubbleIndex}:undefined;
+  return {bubbles,approvedReaction,approvedAvatar,approvedMedia,
+    firstVisible:bubbles.length>0&&!retracted.includes(0),
+    lastVisible:bubbles.length>0&&!retracted.includes(bubbles.length-1)};
+}
+
 function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,chat:ChatContext){
   // Ordinary replies may point back to the user's current message or its explicit sources.
   // A correction with withdrawals retains the existing multi-message reference contract.
@@ -269,12 +300,206 @@ function trailingKeyPrefix(text:string,key:string){
   return length;
 }
 
+// Resolve local reads before browser actions. Only the browser bridge charges
+// its own receipts, and a daily child needs the parent's gateway slot.
+async function resolvePrivateTools(calls:readonly ToolCall[],options:{
+  request:FastifyRequest['raw'];signal:AbortSignal;budget:AgentBudget;
+  memoryTools:ReturnType<MemoryService['openTools']>|undefined;validateMemory:()=>void;
+  contextReads:ReturnType<typeof contextTools>;toolTurn?:ReturnType<BrowserToolBridge['begin']>;
+  formats:readonly {name:string}[];mediaChosen:boolean;singlePass:boolean;work?:ReturnType<typeof workflowProgress>;
+}){
+  const {request,signal,budget,memoryTools,validateMemory,contextReads,toolTurn,formats,mediaChosen}=options;
+  const toolSignal=toolTurn?.signal??signal;
+  const results=[];
+  const memoryCalls=calls.filter(call=>memoryTools?.has(call.name));
+  if(memoryTools&&memoryCalls.length){
+    if(memoryCalls.some(call=>memoryTools.isWrite(call.name))){
+      if(calls.length!==1)return fail(400,'memory_change_must_be_separate');
+      budget.requireSummary({status:'unavailable'});
+    }
+    for(const call of memoryCalls){
+      const value=await memoryTools.use(call,toolSignal,validateMemory);
+      budget.result(value);
+      results.push({callId:call.callId,value});
+    }
+  }
+  const observations=calls.filter(call=>contextReads.names.includes(call.name));
+  for(const call of observations){
+    const value=await contextReads.read(call,toolSignal);
+    budget.result(value);
+    results.push({callId:call.callId,value});
+  }
+  const choices=calls.filter(call=>formats.some(format=>format.name===call.name));
+  if(choices.length>1||choices.length&&mediaChosen)throw new DirectFailure('duplicate_media_choice',400);
+  const actions=calls.filter(call=>!choices.includes(call)&&!memoryCalls.includes(call)&&!observations.includes(call));
+  if(actions.length){
+    if(!toolTurn)return fail(403,'app_tool_permission_denied');
+    const resolve=()=>toolTurn.resolve(actions);
+    const receipts=!options.singlePass&&actions.some(call=>dailyKind(call.name))?await waitForDaily(request,signal,resolve):await resolve();
+    if(options.work)for(const result of receipts){
+      const call=actions.find(c=>c.callId===result.callId);
+      if(!call)throw new DirectFailure('invalid_tool_results');
+      toolSignal.throwIfAborted();
+      options.work.receipt(call,result.value);
+    }
+    results.push(...receipts);
+  }
+  return {results,choice:choices[0]};
+}
+
+type PrivateTool=Parameters<typeof runToolTurns>[1][number];
+type Personal=z.infer<typeof personal>;
+type OfferOptions={
+  options?:Personal;last?:string;changedApps?:readonly AppChange[];
+  fixed:boolean;flexible:boolean;library:boolean;game:boolean;listening?:Personal['music'];
+  priceRoutes?:readonly string[];discovery:boolean;musicAllowed:()=>boolean;musicComment:boolean;social:boolean;
+};
+
+// Only project a granted tool onto this plant's available tasks. Never broaden its validator.
+function gardenOffer(bound:PrivateTool,tasks:readonly string[]):PrivateTool{
+  const inputSchema=structuredClone(bound.inputSchema);
+  const properties=inputSchema.properties as Record<string,unknown>;
+  properties.task={type:'string',enum:tasks,description:'Choose one currently available task for this plant.'};
+  delete properties.generateNote;
+  if(bound.name==='manage_shared_garden'&&!tasks.includes('leave_note'))delete properties.message;
+  return {...bound,inputSchema,validateArguments(value){
+    if(!bound.validateArguments(value))return false;
+    const args=value as Record<string,unknown>;
+    return !Object.hasOwn(args,'generateNote')&&tasks.includes(String(args.task));
+  }};
+}
+
+function catalogPrices(reads:PrivateTool[],catalog:NonNullable<Personal['catalog']>,routes?:readonly string[]){
+  const spending=reads.filter(t=>spendsFunds(t.name));
+  if(!spending.length)return;
+  const prices:Record<string,number>={};
+  for(const t of spending){
+    if(routes&&!routes.includes(domain(t.name)??''))continue;
+    if(!catalog.tools.includes(t.name as typeof catalog.tools[number]))continue;
+    const properties=t.inputSchema.properties as Record<string,{enum?:string[]}>;
+    for(const item of properties?.product?.enum??properties?.dish?.enum??[]){
+      if(catalog.prices[item])prices[item]=catalog.prices[item]!;
+    }
+  }
+  return prices;
+}
+
+const allowedMusic=new Map([['listen_invite','invite'],['song_share','share'],['song_like','like'],
+  ['song_comment','comment'],['share_music_comment','manage']] as const);
+
+function privateOffers(granted:PrivateTool[],eligible:PrivateTool[],input:z.infer<typeof textInput>,config:OfferOptions){
+  const {options,last,changedApps,listening,library,discovery}=config;
+  const selection=config.fixed?undefined:selectPrivateTools(granted,input,{
+    last,changedApps,changeGrants:eligible,calendar:options?.calendar,listening,discovery,library,savedNotes:options?.savedNotes
+  });
+  let reads=selection?.tools.map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
+    chatProjection(tool,input.current.text,!!input.app?.sharedPlayback))??granted;
+  let prices;
+  if(config.flexible){
+    const invitation=config.game&&granted.find(t=>t.name==='invite_star_trail');
+    if(invitation)reads.push(invitation);
+    for(const name of ['manage_shared_garden','tend_shared_plant']){
+      const bound=granted.find(t=>t.name===name);
+      if(!bound)continue;
+      reads=reads.filter(t=>t.name!==name);
+      const tasks=name==='manage_shared_garden'?options?.garden:options?.care&&[options.care];
+      if(tasks)reads.push(gardenOffer(bound,tasks));
+    }
+    if(options?.catalog){
+      const allowed=options.catalog.tools.filter(name=>name!=='place_takeout_order'||canOfferTakeout(input));
+      reads=privateGiftTools(granted,reads,input.current.text,allowed);
+      prices=catalogPrices(reads,options.catalog,config.priceRoutes);
+    }
+  }
+  if(config.social)reads=privateSocialTools(granted,reads,input,conversationalForum);
+  if(discovery){
+    const noteBlocked=notePrivacyBoundary(input.current.text)||
+      input.history.slice(-4).some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
+    for(const tool of eligible){
+      const item=packageTool(tool.name);
+      if(!item)continue;
+      if(['get_couple_overview','read_garden_journal'].includes(item.name)&&!options?.coupleSpace)continue;
+      if(item.name==='comment_garden_harvest'&&(!options?.harvestComment||noteBlocked))continue;
+      if(item.name==='read_shared_discussion'&&!reads.some(t=>t.name==='read_shared_reading_position'))continue;
+      if(item.name==='couple_question'&&!options?.question||item.name==='keep_message'&&(!options?.keep||noteBlocked))continue;
+      if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked))continue;
+      if(item.name==='send_takeout_gift'&&!canOfferTakeout(input))continue;
+      if(item.pack==='music'){
+        const kind=allowedMusic.get(item.name);
+        if(!kind||!listening?.includes(kind)||!config.musicAllowed())continue;
+        if(item.name==='share_music_comment'&&!config.musicComment)continue;
+      }
+      reads.push(tool);
+    }
+  }
+  return {reads,changes:selection?.changes??[],prices};
+}
+
+type ChatInput=z.infer<typeof textInput>;
+const readingSummary=z.strictObject({title:z.string().min(1).max(60),chapter:z.string().max(40).optional()});
+function restrictReading(app:NonNullable<ChatInput['app']>,allowed:boolean){
+  // Only the title and chapter can be disclosed, never a raw excerpt or exact offset.
+  if(allowed&&app.readingPosition){
+    try{
+      app.readingPosition=JSON.stringify(readingSummary.parse(JSON.parse(app.readingPosition)));
+      return;
+    }catch{/* Untrusted preview. */}
+  }
+  delete app.readingPosition;
+}
+
+function restrictPhone(name:string,app:NonNullable<ChatInput['app']>){
+  const {phonePreview:preview,phoneContext}=app;
+  if(preview?.trimStart().startsWith('{')){
+    try{
+      const data=JSON.parse(preview);
+      if('notes' in (data.data??{})||data.availableApps?.includes('备忘录'))delete app.phonePreview;
+      else if(Array.isArray(data.data?.calendar)){
+        // Old clients flatten generated anniversaries into ordinary all-day entries.
+        // Never forward that ambiguous shape to a model, even after an earlier grant.
+        const rows=data.data.calendar;
+        data.data.calendar=rows.filter((row:unknown)=>!legacyAnniversary(row,'title'));
+        if(rows.length!==data.data.calendar.length)app.phonePreview=JSON.stringify(data);
+      }
+    }catch{delete app.phonePreview;}
+  }
+  if(name==='phone-sync'&&phoneContext?.trimStart().startsWith('{')){
+    try{
+      const context=JSON.parse(phoneContext);
+      if(Array.isArray(context.refs)){
+        const refs=context.refs.filter((ref:{kind?:string})=>
+          !(['Calendar entry','日程'].includes(ref?.kind??'')&&legacyAnniversary(ref,'text')));
+        if(refs.length!==context.refs.length)app.phoneContext=JSON.stringify({...context,refs});
+      }
+    }catch{return fail(400,'invalid_phone_context');}
+  }
+}
+
+function restrictScene(input:ChatInput,name:string,scope:string){
+  if(scope!=='game')input.history=[];
+  delete input.memories;
+  delete input.worldbook;
+  delete input.worldbookLayout;
+  delete input.worldbookLimited;
+  if(scope==='moments')projectMomentInput(input,name==='moment-reply');
+}
+
+function sceneQuery(input:ChatInput,name:string,scope:string){
+  if(scope==='garden')return ''; // The scene binding reads both species names from the original record.
+  const text=input.current.text;
+  // Automatic publication has no public topic. Never search with its generation instruction.
+  if(scope==='moments'&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
+  if(name==='moment-reply'&&!topical(text)&&!memoryPrivacyBoundary(text))
+    return (input.app?.post||text).slice(0,500);
+  return text.slice(0,500);
+}
+
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
-  chatRepo?:ConversationRepository){
+  chatRepo?:ConversationRepository,accountRepo?:ProfileRepository,singleDecision=true){
   // Cache only package names, never tool definitions, grants or content.
   const packagesByChat=new Map<string,Set<string>>();
   const attempts=new Map<string,number>();
@@ -302,10 +527,39 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   const pendingBarEvents=new Set<string>();
   let running=0;
   async function generate(req:FastifyRequest,reply:FastifyReply,name:string){
-    const entered=performance.now();
-    const owner=access.authorize(req),body=parse(submission,req.body),now=Date.now();
-    if(body.toolConnectionId&&(!bridge||name!=='private-chat'||!body.stream))return fail(400,'invalid_tool_transport');
-    if(taskPilot?.kind==='calendar'&&taskPilot.recoverTurn===body.turnId&&!body.toolConnectionId)
+    const owner=access.authorize(req),body=parse(submission,req.body);
+    if(accountRepo&&(name==='desktop-note-plan'||name==='together-invite-generate'||name==='habit-wake-up')){
+      const proof=body.timed;
+      if(!proof||!accountActive?.(req)||billRole(req)!==proof.role||body.stream||body.memory||body.personal||
+        body.daily||body.sceneRef||body.chatSource||body.toolConnectionId)return fail(403,'timed_event_invalid');
+      const event=roleEvents.timed(accountRepo,name,proof,body.input.app);
+      if(!event)return fail(403,'timed_event_invalid');
+      // A page timer yields to a private turn and cannot preempt another contact.
+      let started=false;
+      const result=await agents.duringContact(proof.role,signal=>{
+        started=true;
+        return runScene(req,reply,name,owner,body,{...event,signal});
+      });
+      if(!started)return fail(409,'timed_event_busy');
+      return result;
+    }
+    if(body.timed)return fail(403,'timed_event_invalid');
+    return runScene(req,reply,name,owner,body);
+  }
+  async function runScene(req:FastifyRequest,reply:FastifyReply,name:string,owner:string,body:z.infer<typeof submission>,
+    timed?:{current:()=>boolean;dispatch:()=>boolean;signal:AbortSignal}){
+    const entered=performance.now(),now=Date.now();
+    const connection=body.toolConnectionId;
+    const isChat=name==='private-chat';
+    const daily=name==='character-schedule'||name==='character-diary';
+    const proof=body.daily;
+    if(proof&&(!daily||name!=='character-'+proof.kind||proof.day!==body.input.app?.day||
+        body.stream||body.memory||body.personal||body.sceneRef||body.chatSource||connection))
+      return fail(403,'daily_task_invalid');
+    const dailyEvent=proof&&accountRepo?.dailyDispatch?roleEvents.daily(accountRepo,proof,body.input.history):undefined;
+    if(daily&&accountRepo?.dailyDispatch&&!dailyEvent)return fail(403,'daily_task_invalid');
+    if(connection&&(!bridge||!isChat||!body.stream))return fail(400,'invalid_tool_transport');
+    if(taskPilot?.kind==='calendar'&&taskPilot.recoverTurn===body.turnId&&!connection)
       return fail(403,'app_tool_permission_denied');
     const attempt=owner+':'+body.attemptId;
     for(const [id,until] of attempts)if(until<=now)attempts.delete(id);
@@ -315,28 +569,38 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const author=name==='forum-character-post'?body.input.app?.roleRef:undefined;
     if(name==='forum-character-post'){
       if(!author||author.length>128||!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
-      if(body.input.history.length||body.input.memories||body.input.userAvatar||body.toolConnectionId)
+      if(body.input.history.length||body.input.memories||body.input.userAvatar||connection)
         return fail(400,'invalid_local_request');
       delete body.input.app!.roleRef;
     }
     const scene=scenes.get(name,body.stream?'stream':'text');
     const snapshot=repository.snapshot();
+    // A page write can verify this turn from a separate request without device keys.
+    // Bind only the live model check to the originating attempt.
+    const sameRevision=()=>repository.snapshot().revision===snapshot.revision;
+    const modelCurrent=repository.device?AsyncLocalStorage.bind(sameRevision):sameRevision;
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
-    // Keep one model snapshot for the history scan, prompt and recall. An
-    // unknown window retains the existing text allowance, not an output cap.
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
     const gardenNote=name==='garden-note';
-    const contextWindow=name==='private-chat'||moments||gardenNote?snapshot.parameters.contextWindow:null;
-    const inputLimit=contextWindow==null?24000:(contextWindow-outputBudget)*3;
+    const contextWindow=isChat||moments||gardenNote?snapshot.parameters.contextWindow:null;
+    const byTurns=isChat&&!body.personal?.amber?.eventId;
+    // Only ordinary account chat selects history by turns alone. Local chat and bar events keep their window.
+    const accountTurns=byTurns&&!!accountRepo;
+    const inputLimit=accountTurns?Infinity:contextWindow==null?24000:(contextWindow-outputBudget)*3;
     if(inputLimit<=0)return fail(422,'context_budget_exceeded');
-    const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
-    const pilotTask=body.toolConnectionId?taskPilot:undefined;
+    const toolOwner=connection?access.authorizedSession(req):undefined;
+    // Read the live binding on every check, including after awaiting the model.
+    const bridgeRole=()=>toolOwner&&connection?bridge?.boundRole(toolOwner,connection):undefined;
+    const matchesRole=(role:string)=>!connection||!!toolOwner&&bridgeRole()===role;
+    const allows=(tool:string)=>!!(toolOwner&&connection&&bridge?.allows(toolOwner,connection,tool));
+    const pilotTask=connection?taskPilot:undefined;
+    const regularChat=isChat&&!pilotTask;
     // Foreground chat is owned by the open request. Non-chat jobs and explicitly
     // bounded test hosts keep their independent deadlines.
-    const waitForReply=name==='private-chat'&&!pilotTask&&!deadlines;
+    const waitForReply=regularChat&&!deadlines;
     const timeouts=deadlines??{first:30000,idle:20000,total:45000};
-    const binding=pilotTask&&musicOwner&&body.toolConnectionId?bridge!.taskBinding(musicOwner,body.toolConnectionId):undefined;
+    const binding=pilotTask&&toolOwner&&connection?bridge!.taskBinding(toolOwner,connection):undefined;
     const booking=pilotTask?.kind==='calendar'?pilotTask:undefined;
     if(booking&&booking.recoverTurn!==undefined&&booking.recoverTurn!==body.turnId)
       return fail(403,'app_tool_permission_denied');
@@ -346,111 +610,77 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const expectedRole=recall?'synthetic-f3-'+recall.app:booking?'synthetic-f3-write':'synthetic-f3-garden';
     if(pilotTask&&(binding?.role!==expectedRole||pilotTask.accept(body.input.current.text)!==true))
       return fail(403,'app_tool_permission_denied');
-    const musicListOnly=Boolean(musicListRole&&strict&&musicOwner&&body.toolConnectionId&&
-      bridge?.boundRole(musicOwner,body.toolConnectionId)===musicListRole);
-    const forumRead=forumPilot&&strict&&musicOwner&&body.toolConnectionId&&
-      bridge?.boundRole(musicOwner,body.toolConnectionId)===forumPilot.role?forumPilot.action:undefined;
+    const musicListOnly=!!musicListRole&&strict&&bridgeRole()===musicListRole;
+    const forumRead=forumPilot&&strict&&bridgeRole()===forumPilot.role?forumPilot.action:undefined;
     const localAction=bridge?.localAction;
     const serverCalendar=bridge?.serverCalendar;
-    const roleRead=body.toolConnectionId?reader:undefined;
-    const notes=notePilot&&body.toolConnectionId?notePilot:undefined;
-    const privateOwner=Boolean(bridge?.privateOwner&&name==='private-chat'&&!strict);
+    const roleRead=connection?reader:undefined;
+    const notes=connection?notePilot:undefined;
+    const privateOwner=!!bridge?.privateOwner&&isChat&&!strict;
     // Only the account host injects this capability. Owner-mode app grants are independent.
-    const amberEnabled=!!amber&&!!accountActive&&name==='private-chat'&&!strict;
+    const amberEnabled=!!amber&&!!accountActive&&isChat&&!strict;
     const amberRef=body.personal?.amber;
     const amberEvent=!!amberRef?.eventId;
     const barSession=amberRef?.chatSession;
-    const barOnly=!!barSession||amberEvent;
     if(barSession&&(!amberEvent||amberRef?.eventId!==amberRef?.turnSource||body.memory))
       return fail(403,'app_tool_permission_denied');
-    if(barOnly&&(!amberEnabled||body.toolConnectionId||pilotTask||recall))
-      return fail(403,'app_tool_permission_denied');
-    if(barOnly){
+    if(amberEvent){
+      if(!amberEnabled||connection)return fail(403,'app_tool_permission_denied');
       // Bar turns never authorize another app action or a second model round.
       body.personal={amber:amberRef};
-      if(body.input.app)for(const key of ['media','avatarChange','memeSearch','phonePreview','readingPosition','sharedPlayback','musicComments'])delete body.input.app[key];
     }
-    const mcp=!!(privateOwner&&accountActive?.(req)&&body.personal?.mcp&&!pilotTask&&!recall&&!barOnly);
-    const draftOnly=privateOwner&&!pilotTask&&!barOnly&&requestedUserDraft(body.input);
-    if(draftOnly&&body.input.app){
-      for(const key of ['media','avatarChange','sharedPlayback','musicComments','readingPosition','phonePreview','memeSearch','reactions'])
+    const draftOnly=privateOwner&&!pilotTask&&!amberEvent&&requestedUserDraft(body.input);
+    if((amberEvent||draftOnly)&&body.input.app){
+      for(const key of ['media','avatarChange','sharedPlayback','musicComments','readingPosition','phonePreview','memeSearch'])
         delete body.input.app[key];
+      if(draftOnly)delete body.input.app.reactions;
     }
-    const phoneAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'inspect_phone_app'));
-    if(privateOwner&&body.input.app?.phonePreview&&(!phoneAllowed()||phoneRefused(body.input)))delete body.input.app.phonePreview;
-    // Discard stale or truncated structured previews from older pages that may contain notes.
-    const preview=body.input.app?.phonePreview;
+    const mcp=!!(privateOwner&&accountActive?.(req)&&body.personal?.mcp&&!pilotTask&&!amberEvent);
+    if(privateOwner&&body.input.app?.phonePreview&&(!allows('inspect_phone_app')||phoneRefused(body.input)))delete body.input.app.phonePreview;
     if(bridge?.privateOwner&&body.input.app?.readingPosition!==undefined){
-      const app=body.input.app;
-      // A title and chapter are hints, not permission to disclose an excerpt or exact offset.
-      const visible=musicOwner&&body.toolConnectionId&&bridge.allows(musicOwner,body.toolConnectionId,'leave_reading_bubble')&&allowsSharedReading(body.input);
-      const summary=z.strictObject({title:z.string().min(1).max(60),chapter:z.string().max(40).optional()});
-      let target;
-      try{target=visible&&summary.safeParse(JSON.parse(app.readingPosition!));}catch{}
-      if(!target||!target.success)delete app.readingPosition;
-      else app.readingPosition=JSON.stringify(target.data);
+      restrictReading(body.input.app,allows('leave_reading_bubble')&&allowsSharedReading(body.input));
     }
-    if(preview?.trimStart().startsWith('{')){
-      try{
-        const data=JSON.parse(preview);
-        if('notes' in (data.data??{})||data.availableApps?.includes('备忘录'))delete body.input.app!.phonePreview;
-        else if(Array.isArray(data.data?.calendar)){
-          // Old clients flatten generated anniversaries into ordinary all-day entries.
-          // Never forward that ambiguous shape to a model, even after an earlier grant.
-          const rows=data.data.calendar;
-          data.data.calendar=rows.filter((row:unknown)=>!legacyAnniversary(row,'title'));
-          if(rows.length!==data.data.calendar.length)body.input.app!.phonePreview=JSON.stringify(data);
-        }
-      }catch{delete body.input.app!.phonePreview;}
-    }
-    const phoneContext=body.input.app?.phoneContext;
-    if(name==='phone-sync'&&phoneContext?.trimStart().startsWith('{')){
-      try{
-        const context=JSON.parse(phoneContext);
-        if(Array.isArray(context.refs)){
-          const refs=context.refs.filter((ref:{kind?:string})=>
-            !(['Calendar entry','日程'].includes(ref?.kind??'')&&legacyAnniversary(ref,'text')));
-          if(refs.length!==context.refs.length)body.input.app!.phoneContext=JSON.stringify({...context,refs});
-        }
-      }catch{return fail(400,'invalid_phone_context');}
-    }
-    const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
-    if((pilotTask||reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
-      if(pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
+    if(body.input.app)restrictPhone(name,body.input.app);
+    const inspection=connection?phonePilot:undefined;
+    const restricted=pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction;
+    if((restricted||musicListOnly)&&body.input.app){
+      if(restricted)delete body.input.app.memeSearch;
       if(pilotTask){delete body.input.app.characterActivity;delete body.input.app.media;delete body.input.app.avatarChange;}
       delete body.input.app.musicComments;
       delete body.input.app.sharedPlayback;
       delete body.input.app.phonePreview;
       delete body.input.app.readingPosition;
     }
-    const musicAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'manage_shared_music'));
+    const musicAllowed=()=>allows('manage_shared_music');
     if(body.input.app?.sharedPlayback&&!musicAllowed())delete body.input.app.sharedPlayback;
     const musicOffer=body.input.app?.musicComments&&musicAllowed()?parseMusicOffer(body.input.app.musicComments):undefined;
     if(body.input.app?.musicComments!==undefined&&!musicOffer)delete body.input.app.musicComments;
-    const reference=name==='private-chat'?body.memory:undefined;
+    const reference=isChat?body.memory:undefined;
+    const unboundMemory=isChat&&!reference&&(!!memory||taskPilot?.kind==='memory');
     const source=recall?.service??memory;
     if(taskPilot?.kind==='memory'&&body.memory&&!recall)return fail(403,'memory_forbidden');
-    if(recall&&(!reference||name!=='private-chat'))return fail(403,'memory_forbidden');
+    if(recall&&!reference)return fail(403,'memory_forbidden');
     const memoryRole=source&&reference?source.prepare(owner,reference,body.turnId,body.input):undefined;
-    if((memory||taskPilot?.kind==='memory')&&name==='private-chat'&&!reference){
+    if(unboundMemory){
       // Without a turn binding, neither role ownership nor event provenance can
       // be verified. Keep the current input, never infer a role from the session.
       body.input.history=[];
       body.input.memories=[];
     }
     const origin=body.chatSource;
-    if(origin&&(!chatRepo||name!=='private-chat'||barOnly||strict||pilotTask||body.input.current.id!==body.turnId||
+    if(origin&&(!chatRepo||!isChat||amberEvent||strict||pilotTask||body.input.current.id!==body.turnId||
         memory&&(memoryRole!==origin.role||reference?.message!==origin.id)||
         accountActive&&!accountActive(req)||amberRef&&amberRef.role!==origin.role||
-        body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
+        !matchesRole(origin.role)))
       return fail(403,'app_tool_permission_denied');
-    const chatContext=origin?chatRepo!.chatContext(origin,body.turnId,body.input.current.text,body.context.history,inputLimit):undefined;
+    const chatEvent=origin?roleEvents.chat(chatRepo!,origin,body.turnId,body.input.current.text,body.context.history,inputLimit):undefined;
+    const chatContext=chatEvent?.context;
     const canRecall=!!(recall&&memoryRole&&recall.service.writer.permissions(memoryRole).read);
     // Memory is a server capability bound to the persisted user message. It does
     // not require a browser bridge or a grant for another application.
     const matchingAmberRole=()=>!!amberRef&&!!accountActive?.(req)&&(!memoryRole||memoryRole===amberRef.role)&&
-      (!body.toolConnectionId||musicOwner&&bridge?.boundRole(musicOwner,body.toolConnectionId)===amberRef.role);
-    const bar=amberEnabled&&amberRef&&!draftOnly&&!pilotTask&&!recall&&matchingAmberRole()?
+      matchesRole(amberRef.role);
+    const bar=amberEnabled&&amberRef&&!draftOnly&&!pilotTask&&matchingAmberRole()?
       barSession&&amberRef.eventId?
         amber?.gameSnapshot?.(amberRef.role,barSession,amberRef.eventId,body.turnId,body.input.current.text):
         amber?.snapshot(amberRef.role,body.turnId,'private',amberRef.eventId,amberRef.turnSource,body.input.current.text):undefined;
@@ -461,52 +691,24 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const barText=bar?.event==='say';
     const sceneScope=moments?'moments':gardenNote?'garden':barSession&&bar?'game':undefined;
-    if(body.sceneRef&&(!sceneScope||!memory?.bindScene||body.memory||body.toolConnectionId||strict||
+    if(body.sceneRef&&(!sceneScope||!memory?.bindScene||body.memory||connection||strict||
       accountActive&&!accountActive(req)||sceneScope==='game'&&body.sceneRef.role!==amberRef?.role||
       billRole(req)&&billRole(req)!==body.sceneRef.role))
       return fail(403,'memory_forbidden');
-    if(sceneScope){
-      // Only a verified game transcript can survive the scene boundary.
-      if(!barSession)body.input.history=[];
-      delete body.input.memories;
-      delete body.input.worldbook;
-      delete body.input.worldbookLayout;
-      delete body.input.worldbookLimited;
-    }
-    if(moments){
-      delete body.input.userAvatar;
-      body.input.persona=Object.fromEntries(Object.entries(body.input.persona??{}).filter(([k])=>
-        ['name','personality','gender'].includes(k)));
-      body.input.app=Object.fromEntries(Object.entries(body.input.app??{}).filter(([k])=>
-        (name==='moment-reply'?['post','location','parentComment','responseLanguage']:['responseLanguage']).includes(k)));
-    }
-    const sceneQuery=()=>{
-      if(gardenNote){
-        try{
-          const record=JSON.parse(body.input.app?.gardenRecord??'{}');
-          return typeof record.species==='string'?record.species.trim().slice(0,120):'';
-        }catch{return ''}
-      }
-      const text=body.input.current.text;
-      // Automatic publication has no public topic. Never search with its generation instruction.
-      if(moments&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
-      if(name==='moment-reply'&&!topical(text)&&!memoryPrivacyBoundary(text))
-        return (body.input.app?.post||text).slice(0,500);
-      return text.slice(0,500);
-    };
-    const sceneRead=body.sceneRef&&sceneScope?memory!.bindScene!(owner,body.sceneRef,sceneScope,sceneQuery(),body.input):undefined;
+    if(sceneScope)restrictScene(body.input,name,sceneScope);
+    const sceneRead=body.sceneRef&&sceneScope?memory!.bindScene!(owner,body.sceneRef,sceneScope,sceneQuery(body.input,name,sceneScope),body.input):undefined;
     if(sceneRead)Object.assign(body.input,sceneRead.books);
     if(barSession)body.context.history=Math.min(6,body.context.history??6);
     let sceneContext:object|undefined=sceneScope?{scope:sceneScope,reason:'unbound',recent:0,memories:0}:undefined;
-    const memoryTools=!barOnly&&memory&&reference&&memoryRole&&!strict&&!pilotTask&&!draftOnly&&
+    const contextEligible=!amberEvent&&regularChat&&!strict&&!draftOnly;
+    const memoryTools=contextEligible&&memory&&reference&&memoryRole&&
       !localAction&&!roleRead&&!notes&&!serverCalendar&&!phonePilot&&!forumRead&&!musicListOnly&&!syntheticCalendarPilot?
       memory.openTools?.(owner,reference,body.turnId,body.attemptId):undefined;
-    const contextEligible=!barOnly&&name==='private-chat'&&!pilotTask&&!strict&&!draftOnly&&!recall;
     const perception=contextEligible?sense?.bind(req,body.turnId,memoryRole):undefined;
     // A stale browser may still submit a time after another page disabled it.
     if(body.context.time&&timeAllowed&&!timeAllowed(req))delete body.context.time;
     let timeBlock:string|undefined;
-    if(name==='private-chat'&&body.context.time){
+    if(isChat&&body.context.time){
       const captured=sampledTime(body.context.time);
       if(captured===undefined)return fail(400,'invalid_time_context');
       if(Math.abs(now-captured)<=clockSkewLimit)timeBlock=timeContextPrompt(body.context.time);
@@ -515,37 +717,35 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const contextReads=contextTools(perception,contextEligible?clock:undefined);
     // The billing header is at most a role hint. A persisted, live user
     // message and any stronger role bindings must agree before discovery.
-    const boundRole=()=>musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):
+    const boundRole=()=>toolOwner&&connection?bridgeRole():
       memoryRole??perception?.role??(matchingAmberRole()?amberRef?.role:undefined)??origin?.role;
     const pluginRole=plugins&&mcp&&!draftOnly?boundRole()??billRole(req):undefined;
     const pluginTurn=pluginRole&&plugins?pluginAgent(plugins,pluginRole,()=>
-      accountActive?.(req)===true&&repository.snapshot().revision===snapshot.revision&&
-      (!body.toolConnectionId||boundRole()===pluginRole)&&(!memoryRole||memoryRole===pluginRole)&&
+      accountActive?.(req)===true&&modelCurrent()&&
+      (!connection||boundRole()===pluginRole)&&(!memoryRole||memoryRole===pluginRole)&&
       (!perception||perception.role===pluginRole)&&(!amberRef||amberRef.role===pluginRole)&&
       plugins.matches(pluginRole,body.turnId,body.input.current.text),false,
       [body.input.current.text,...body.input.history.slice(-4).filter(m=>m.role==='user').map(m=>m.text)]):undefined;
     let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
-    const accountMemory=Boolean(accountActive&&memory&&reference);
+    let work:ReturnType<typeof workflowProgress>|undefined;
+    const controller=new AbortController();
+    const bound=accountActive||timed||dailyEvent||sceneRead||origin||bar||pilotTask;
+    const current=bound&&roleEvents.eligible(controller.signal,()=>(
+      dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&modelCurrent(),timed??dailyEvent);
     const verifyTurn=()=>{
-      if(sceneRead){
-        if(accountActive&&!accountActive(req)||repository.snapshot().revision!==snapshot.revision)
-          throw new DirectFailure('configuration_changed',409);
-        sceneRead.verify();
-      }
-      if(origin&&(!chatRepo!.chatSourceCurrent(origin,body.turnId,body.input.current.text)||
-          chatContext?.verify&&!chatContext.verify()||perception&&perception.role!==origin.role||
-          body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
-        return fail(403,'app_tool_permission_denied');
-      if((mcp||accountMemory||origin&&accountActive)&&!accountActive?.(req)||
-         (mcp||accountMemory||origin)&&repository.snapshot().revision!==snapshot.revision)
+      if(bar&&(!matchingAmberRole()||!bar.current()))return fail(403,'app_tool_permission_denied');
+      if(current&&!current()){
+        if(timed)return fail(409,'timed_event_changed');
+        if(dailyEvent)return fail(409,'daily_task_changed');
         throw new DirectFailure('configuration_changed',409);
-      if(bar){
-        if(!matchingAmberRole()||!bar.current())return fail(403,'app_tool_permission_denied');
-        if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
       }
+      sceneRead?.verify();
+      if(origin&&(!chatEvent!.current()||perception&&perception.role!==origin.role||
+          !matchesRole(origin.role)))
+        return fail(403,'app_tool_permission_denied');
       if(author&&!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
-      if(privateOwner&&body.input.app?.phonePreview&&!phoneAllowed())return fail(403,'app_tool_permission_denied');
+      if(privateOwner&&body.input.app?.phonePreview&&!allows('inspect_phone_app'))return fail(403,'app_tool_permission_denied');
       if(recall&&reference&&memoryRole){
         if(recall.service.current(owner,reference)!==memoryRole||canRecall&&!recall.service.writer.permissions(memoryRole).read)
           return fail(403,'memory_forbidden');
@@ -554,19 +754,25 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       memoryTools?.verify();
       contextReads.verify();
       pluginTurn?.verify();
-      if(perception&&body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==perception.role))
+      if(perception&&!matchesRole(perception.role))
         return fail(403,'sense_access_revoked');
-      if(pilotTask&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
       for(const check of grants)check();
     };
     const foreground=req.routeOptions.url===prefix||appScenes.has(name);
     const provider=foreground&&chat?chat:origin?defaultTransport:transport;
+    // A live bridge checks the turn as part of validating its snapshot.
+    let verifyRequest:()=>void=verifyTurn;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
-      verifyTurn();
+      verifyRequest();
       if(waitForReply)request={...request,waitForReply:true};
-      const response=await provider(url,origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck?{...request,beforeSend:()=>{
+      const response=await provider(url,bound||pluginTurn||memoryTools||evidenceCheck||verifyRequest!==verifyTurn?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
-        try{verifyTurn();return !request.beforeSend||request.beforeSend();}catch{return false;}
+        try{
+          verifyRequest();
+          work?.verify();
+          if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return false;
+          return (timed??dailyEvent)?.dispatch()??true;
+        }catch{return false;}
       }}:request);
       const grant=authorizedBodies.get(response);
       if(grant)grants.add(grant.check);
@@ -574,88 +780,99 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     });
     const validateMemory=()=>{
       verifyTurn();
+      work?.verify();
       if(source&&reference){
         source.current(owner,reference);
-        if(musicOwner&&body.toolConnectionId&&bridge?.boundRole(musicOwner,body.toolConnectionId)!==memoryRole)
+        if(toolOwner&&connection&&bridgeRole()!==memoryRole)
           return fail(403,'memory_tool_role_mismatch');
       }
     };
     validateMemory();
-    const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId?
-      bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
+    const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&isChat?bridgeRole():undefined;
     const schedulePilot=syntheticSchedulePilot&&pilotRole==='synthetic-f3-schedule';
-    const selectedRead=roleRead?roleRead.name:localAction?writeTool(localAction):notes?.engine==='sdk'?'read_notes':inspection?'inspect_phone_app':forumRead?'use_x_forum':musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
-      pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined;
+    const selectedRead=roleRead?.name||localAction&&writeTool(localAction)||notes?.engine==='sdk'&&'read_notes'||
+      inspection&&'inspect_phone_app'||forumRead&&'use_x_forum'||musicListOnly&&'manage_shared_music'||
+      schedulePilot&&'get_character_schedule'||(pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined);
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
 
-    const options=name==='private-chat'&&!pilotTask&&!draftOnly?body.personal:undefined;
-    const game=Boolean(options?.game&&!strict&&!recall&&!selectedRead&&!declinesTrail(body.input.current.text)&&musicOwner&&
-      body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'invite_star_trail'));
+    const personal=regularChat&&!draftOnly;
+    const noteIntent=personal?privateNoteIntent(body.input.current.text,chatContext?.history??body.input.history):undefined;
+    let options=personal?body.personal:undefined;
+    if(noteIntent&&options?.garden?.includes('leave_note')){
+      const garden=options.garden.filter(task=>task!=='leave_note');
+      options={...options,garden:garden.length?garden:undefined};
+    }
+    const game=!!options?.game&&!strict&&!selectedRead&&!declinesTrail(body.input.current.text)&&allows('invite_star_trail');
     const toyOffer=()=>!!(options?.toysRole&&!strict&&conversations&&
-      (!body.toolConnectionId||musicOwner&&bridge?.boundRole(musicOwner,body.toolConnectionId)===options.toysRole)&&
+      matchesRole(options.toysRole)&&
       conversations.canInviteToToys(options.toysRole,body.turnId,body.input.current.text));
     const mayOfferToys=toyOffer();
-    const listening=options?.music&&musicAllowed()&&musicOwner&&body.toolConnectionId&&
-      bridge?.allows(musicOwner,body.toolConnectionId,'search_shared_music')?options.music:undefined;
-    const mediaKinds=chatMediaKinds(name==='private-chat'&&!pilotTask?body.input.app?.media:undefined,body.input.current.text);
+    const listening=options?.music&&musicAllowed()&&allows('search_shared_music')?options.music:undefined;
+    const mediaKinds=chatMediaKinds(regularChat?body.input.app?.media:undefined,body.input.current.text);
     // A format choice has no browser action and needs no unrelated application grant.
-    const mediaOnlyTurn=privateOwner&&body.stream&&!body.toolConnectionId&&options?.nativeMedia===true&&mediaKinds.size>0;
+    const mediaOnlyTurn=privateOwner&&body.stream&&!connection&&options?.nativeMedia===true&&mediaKinds.size>0;
     const callAvailable=mcp&&options?.voiceCall&&!declinesCall(body.input.current.text)&&
       !body.input.history.slice(-4).some(m=>m.role==='user'&&declinesCall(m.text));
     let inviteCall=false;
     const chatActionsEnabled=!!chatContext&&!draftOnly&&!selectedRead;
-    const compatibleAIS=name==='private-chat'&&!body.toolConnectionId&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
-    const canOfferAmber=!barText&&!!bar?.canInvite&&!bar.event&&!selectedRead&&!declinesTrail(body.input.current.text);
+    const compatibleAIS=isChat&&!connection&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
+    const canOfferAmber=!!bar?.canInvite&&!bar.event&&!selectedRead&&!declinesTrail(body.input.current.text);
     const selections=mcp&&!draftOnly?chatSelections(body.input.app?.reactions,body.input.app?.avatarChange==='enabled',canOfferAmber):[];
-    const serverTools=mediaOnlyTurn||!!(chatActionsEnabled||pluginTurn||memoryTools||contextReads.names.length||callAvailable||selections.length)&&!body.toolConnectionId;
+    const serverTools=mediaOnlyTurn||!!(chatActionsEnabled||pluginTurn||memoryTools||contextReads.names.length||callAvailable||selections.length)&&!connection;
     const reserved=new Set<string>();
     let invitedAmber=false,chosenReaction:string|undefined,chosenAvatar:string|undefined;
-    const locks=(tool:string,action?:unknown)=>[...reservations(tool,action),...(spendsFunds(tool)?['gift']:[])];
     const amberData=bar?'Amber context\n'+JSON.stringify(bar.context):'';
     const eventLabel=amberEvent&&!barText?'Amber event record\n':'';
     const plainAIS=compatibleAIS&&!chatActionsEnabled&&(!bar||barText)&&!pluginTurn&&!memoryTools&&!contextReads.names.length;
-    if(name==='private-chat'&&body.input.app?.media&&!pilotTask){
+    if(regularChat&&body.input.app?.media){
       if(!mediaKinds.size)delete body.input.app.media;
       else body.input.app.media=[...mediaKinds].join(',');
     }
     let chosenMedia:z.infer<typeof mediaAction>|undefined,finishedWithTool=false;
     let suggestion:'preference'|'fact'|undefined;
-    const describeCapabilities=name==='private-chat'&&!pilotTask&&!selectedRead&&!strict&&!barOnly&&
-      asksForCapabilities(body.input.current.text)?capabilityListV1:undefined;
-    const extraRules=describeCapabilities?'':(chatActionsEnabled?privateChatActionsV1.guidance:'')+(pluginTurn?pluginPromptsV1.guidance:'')+(mcp?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?privateSenseV1:'')+(memoryTools?privateMemoryV1.guidance+' ':'')+
-      (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
+    const conversational=regularChat&&!strict&&!selectedRead;
+    const describeCapabilities=conversational&&!amberEvent&&
+      (noteIntent?.capability||asksForCapabilities(body.input.current.text))?capabilityListV1:undefined;
+    const singlePass=singleDecision&&conversational;
+    const priceOnly=!!(singlePass&&mcp&&chatContext&&!describeCapabilities&&!draftOnly&&
+      recentOrderPriceIntent({current:body.input.current,history:chatContext.history}));
+    const workflowEnabled=singlePass&&!describeCapabilities&&!priceOnly;
+    const extraRules=describeCapabilities?'':priceOnly?singlePrivateV1.orderPrice:(chatActionsEnabled?privateChatActionsV1.guidance:'')+(pluginTurn?singlePass?singlePrivateV1.plugins:pluginPromptsV1.guidance:'')+
+      (mcp&&!singlePass?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?singlePass?singlePrivateV1.sense:privateSenseV1:'')+
+      (memoryTools?singlePass?singlePrivateV1.memory:privateMemoryV1.guidance+' ':'')+
+      (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?singlePass?singlePrivateV1.calendar:personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
       (mcp?'':musicChoicesV1(listening??[]))+
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
       (!mcp&&options?.care?personalActionsV1.care+options.care+'.':'')+
       (!mcp&&options?.question?coupleActionsV1.question:'')+
       (!mcp&&options?.garden?coupleActionsV1.garden+options.garden.join(', ')+'.':'');
     let memoryReserve=sceneRead?.budget??(!amberEvent&&!recall&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
+    const extra=plainAIS?estimateText(plainChatInstructionV1):0;
+    const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
+    const ruleCost=extraRules?estimateText(extraRules):0;
     const build=(input:typeof body.input)=>{
-      const extra=plainAIS?estimateText(plainChatInstructionV1):0;
-      const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
-      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:chatContext,input:inputLimit-extra-barCost-(extraRules?estimateText(extraRules):0),settings:body.context});
+      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:chatContext,input:inputLimit-extra-barCost-ruleCost,settings:body.context});
       if(bar){
         const current=value.messages.at(-1)!;
         if(eventLabel)current.content=eventLabel+current.content;
         value.messages.splice(-1,0,{role:'user',content:amberData});
         value.tokens.app+=barCost;
       }
-      const instruction=value.messages.find(m=>m.role==='system');
-      if(instruction&&extraRules){instruction.content+=extraRules;value.tokens.system+=estimateText(extraRules);}
+      const system=value.messages.find(m=>m.role==='system');
+      if(system&&extraRules){system.content+=extraRules;value.tokens.system+=ruleCost;}
       if(plainAIS){
-        const system=value.messages.find(m=>m.role==='system');
         if(!system)return fail(500,'missing_system_prompt');
         system.content+=plainChatInstructionV1;
         value.tokens.system+=extra;
       }
-      if(name==='private-chat'&&!bar&&!origin&&(memory||taskPilot?.kind==='memory')&&!reference&&value.selection.requestedTurns)
+      if(unboundMemory&&!bar&&!origin&&value.selection.requestedTurns)
         value.selection.historyReason='unverified_source';
       return {...value,inputLimit};
     };
     let built=build(body.input);
     // A daily prompt without any complete conversation turn would be ungrounded.
-    if(accountActive&&(name==='character-diary'||name==='character-schedule')&&!built.tokens.history)
+    if(accountActive&&daily&&!built.tokens.history)
       return fail(422,'context_budget_exceeded');
     const avatar=body.input.userAvatar;
     if(avatar){
@@ -663,7 +880,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(bytes.length<16||bytes.toString('base64')!==avatar||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
          bytes.at(-2)!==255||bytes.at(-1)!==217)return fail(415,'invalid_user_avatar');
     }
-    if(serverCalendar&&body.toolConnectionId&&(!timeBlock||
+    if(serverCalendar&&connection&&(!timeBlock||
       !['UTC','Asia/Hong_Kong','America/New_York'].includes(body.context.time?.timeZone??'')))
       return fail(400,'invalid_time_context');
     const url=target(snapshot.base,snapshot.protocol,snapshot.model,pilotTask?.stream??body.stream), started=performance.now();
@@ -673,15 +890,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const inFlight=barSession&&amberRef?.eventId;
     if(inFlight&&pendingBarEvents.has(inFlight))return fail(409,'duplicate_attempt');
     attempts.set(attempt,now+60*60*1000);
-    let counted=!body.toolConnectionId;
-    if(counted)running++;
+    let counted=false;
     let release:(()=>void)|undefined;
-    const controller=new AbortController();
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
       controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
-    const generation=body.toolConnectionId&&bridge?.generation;
-    const limits=mcp&&!generation&&agentLimits?.modelCalls===undefined?{...agents.limits,modelCalls:5}:task?{...agents.limits,toolCalls:Math.min(2,agents.limits.toolCalls)}:generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
-    const budget=body.toolConnectionId||serverTools?new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1,waitForReply):undefined;
+    const generation=connection?bridge?.generation:undefined;
+    const budget=connection||serverTools?AgentBudget.forChat(agents.limits,controller,{
+      mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
+      singleAction:!!(roleRead||notes||serverCalendar||localAction),
+      singlePass,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
+    }):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
@@ -693,13 +911,20 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       idle=setTimeout(timeout,timeouts.idle);
     };
     const closed=()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('request_cancelled',409));};
+    timed?.signal.addEventListener('abort',closed,{once:true});
     reply.raw.on('close',closed);
     if(reply.raw.destroyed)closed();
     const emit=async(event:string,value:unknown)=>{
       verifyTurn();
       controller.signal.throwIfAborted();
       if(reply.raw.destroyed)throw new DirectFailure('request_cancelled',409);
+      if(event==='tool_request')work?.dispatch(value as PageAction);
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
+    };
+    const startStream=()=>{
+      reply.hijack();
+      reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
+      return emit('start',detail);
     };
     let toolTurn:ReturnType<BrowserToolBridge['begin']>|undefined;
     let upstreamStatus:number|undefined, actualUsage:Usage|undefined, calls=0, pending='';
@@ -707,54 +932,87 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // Per-request progress only. Never include note content or a reason derived from history.
     let noteTool:'filtered'|'offered'|'selected'|'receipt'|undefined;
     let offeredActions:string[]|undefined;
+    const readCache=new TurnReads();
+    let workflowSummary:WorkflowSummary|undefined;
+    let selectedChanges:AppChange[]|undefined;
+    let snapshotReads:string[]|undefined;
+    let paidYuan:string|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
-    const trace=name==='private-chat'?new ModelTrace():undefined;
-    const diagnostics=()=>({...detail,estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
-        contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
-        inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
-      estimatedTokens:Object.fromEntries(Object.entries(built.tokens).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
-      blockedTool,noteTool,...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
-      durationMs:Math.round(performance.now()-started),calls});
+    const trace=isChat?new ModelTrace():undefined;
+    let outputLimit:{contentChars:number;toolFragments:boolean;reasoningTokens?:number;completeText:boolean}|undefined;
+    // Only an already closed dialogue object can survive a provider length stop.
+    // Never repair JSON, infer a tool, or reissue a paid request.
+    const onTextLimit=(text:string,tools:boolean,usage:unknown)=>{
+      const details=limitUsage.safeParse(usage);
+      let completeText=false;
+      if(!tools){
+        try{completeText=limitedDialogue.safeParse(JSON.parse(text)).success;}
+        catch{/* Incomplete text must not be presented as a finished reply. */}
+      }
+      outputLimit={contentChars:text.length,toolFragments:tools,completeText,
+        ...(details.success&&{reasoningTokens:details.data.completion_tokens_details.reasoning_tokens})};
+      return completeText;
+    };
+    // Cumulative milestones share the durationMs clock. Never include a prompt or a role id.
+    const preparationMs:{role?:number;context?:number;memory?:number}={};
+    const elapsed=()=>Math.round(performance.now()-started);
+    const diagnostics=(code?:string)=>{
+      const estimatedInput=meter?.systemBytes===undefined?built.tokens:{...built.tokens,system:meter.systemBytes};
+      return {...detail,estimatedInput,...(isChat&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:isChat||sceneScope?{...built.selection,sceneContext,
+        contextWindow:accountTurns?null:contextWindow??null,outputReserveTokens:outputBudget,
+        ...(isChat&&{outputLimitSource:tokens==null?'default':'configured'}),
+        inputBudgetBytes:accountTurns?null:inputLimit,inputBudgetTokens:accountTurns?null:Math.floor(inputLimit/3)}:built.selection,
+      estimatedTokens:Object.fromEntries(Object.entries(estimatedInput).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
+      blockedTool,noteTool,...(workflowSummary&&{workflow:workflowSummary}),...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
+      ...(trace&&{preparationMs:{...preparationMs,...(trace.firstDispatchAt!==undefined&&{dispatch:Math.round(trace.firstDispatchAt-started)})}}),
+      ...(outputLimit&&{outputLimit}),durationMs:elapsed(),calls};
+    };
     let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
     try{
       if(reply.raw.destroyed)closed();
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
-      if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        mcp,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
+      if(connection)toolTurn=bridge!.begin(access.authorizedSession(req),connection,{
+        mcp,singlePass,inlineGeneration:singlePass?options?.inlineGeneration:undefined,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
-          if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+          if(!modelCurrent())throw new DirectFailure('configuration_changed',409);
         }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
-      if(serverTools){
-        release=await agents.acquire(origin?.role??memoryRole??perception?.role??pluginTurn?.role??'media:'+owner,controller.signal);
+      // A saved private turn still owns its role when no tools are offered.
+      const toolRole=toolTurn&&bridgeRole();
+      if(toolRole||serverTools||accountActive&&origin){
+        const role=toolRole??origin?.role??memoryRole??perception?.role??pluginTurn?.role??'media:'+owner;
+        release=await acquireChatRole(req.raw,agents,role,toolTurn?.signal??controller.signal);
+        toolTurn?.beforeRound();
         validateMemory();
-      }
-      if(toolTurn&&musicOwner&&body.toolConnectionId){
-        const role=bridge!.boundRole(musicOwner,body.toolConnectionId);
-        release=await agents.acquire(role,toolTurn.signal);
-        toolTurn.beforeRound();
-        if(running>=4)throw new DirectFailure('too_many_requests',429);
-        running++;
-        counted=true;
-        if(booking?.recoverTurn&&task){
-          const found=await toolTurn.recover();
-          validateMemory();
-          task.reconcile(found);
-          reply.hijack();
-          reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-          await emit('start',detail);
-          toolTurn.beforeRound();
-          reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[found?booking.messages.saved:booking.messages.unknown],reaction:''}}));
-          succeeded=true;
-          return;
+        if(accountRepo&&isChat){
+          const boundTools=mcp&&origin&&toolTurn;
+          // A compatibility request can read and reply, but cannot resume a
+          // stored write plan without its original source and live grants.
+          const tasks=chatTasks(accountRepo,role,body.turnId,options?.dailyZone??body.context.time?.timeZone,
+            boundTools?boundTools.definitions:[]);
+          if(boundTools||tasks.sent.size)work=workflowProgress(tasks,singlePass);
         }
+      }
+      if(trace)preparationMs.role=elapsed();
+      if(running>=4)throw new DirectFailure('too_many_requests',429);
+      running++;
+      counted=true;
+      if(toolTurn&&booking?.recoverTurn&&task){
+        const found=await toolTurn.recover();
+        validateMemory();
+        task.reconcile(found);
+        await startStream();
+        toolTurn.beforeRound();
+        reply.raw.end(frame('done',{...diagnostics(),reply:{bubbles:[found?booking.messages.saved:booking.messages.unknown],reaction:''}}));
+        succeeded=true;
+        return;
       }
       let sceneContent='';
       if(sceneRead){
-        const room=inputLimit-4-Object.values(built.tokens).reduce((n,v)=>n+v,0);
+        const room=memoryRoom(built);
         const {content,verify,...info}=await sceneRead.readContext(controller.signal,body.context.history??6,room);
         evidenceCheck=verify;
         sceneContext={scope:sceneScope,...info,mode:moments?'style_only':'reference'};
@@ -770,7 +1028,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }
       }
-      if(name==='private-chat'){
+      if(isChat){
         // Account weather is available only through the role-authorized sense tool.
         const preference=sense?undefined:body.context.weather;
         const resolved=preference?.enabled&&preference.deviceId?repository.location.resolve(preference.deviceId):undefined;
@@ -788,19 +1046,24 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }),
           timeBlock
         ];
-        const totalInput=(context:typeof built)=>Object.values(context.tokens).reduce((sum,value)=>sum+value,4+(memoryReserve??0));
+        const availableRoom=(context:typeof built)=>memoryRoom(context)-(memoryReserve??0);
         const {musicComments,...baselineApp}=body.input.app??{};
         const baseline=built.musicIncluded&&context.some(Boolean)
           ?build({...body.input,app:baselineApp})
           :built;
+        const room=availableRoom(baseline);
         const selected:string[]=[];
         let added=0;
         for(const content of context){
           if(!content)continue;
           const tokens=estimateText(content);
-          if(totalInput(baseline)+added+tokens<=inputLimit){selected.push(content);added+=tokens;}
+          if(added+tokens<=room){selected.push(content);added+=tokens;}
         }
-        if(totalInput(built)+added>inputLimit){built=baseline;detail.estimatedInput=built.tokens;}
+        // Keep optional song comments subordinate to the current turn and live
+        // app context. This threshold never trims history, persona, lore or recall.
+        const musicCrowdsContext=byTurns&&built.musicIncluded&&added>0&&
+          built.tokens.system+built.tokens.current+built.tokens.app+built.framingEstimate+added>24000;
+        if(musicCrowdsContext||added>availableRoom(built)){built=baseline;detail.estimatedInput=built.tokens;}
         built.messages.splice(built.messages.length-1,0,...selected.map(content=>({role:'user' as const,content})));
         built.tokens.app+=added;
       }
@@ -808,23 +1071,29 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         built.messages.splice(built.messages.length-1,0,{role:'user',content:sceneContent});
         built.tokens.memory+=estimateText(sceneContent);
       }
-      if(!amberEvent&&!recall&&memory&&name==='private-chat'&&body.memory){
+      if(trace)preparationMs.context=elapsed();
+      if(!amberEvent&&!recall&&memory&&isChat&&body.memory){
         const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
           utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
         const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,
           controller.signal,memoryTools?.track,midterm);
+        if(workflowEnabled&&memoryTools&&canReadAppSnapshot(body.input,['memory']))
+          snapshotReads=(await memoryTools.preload?.(built,controller.signal,validateMemory,readCache))?.map(diagnosticTool);
         // A tool continuation reuses the first request, including any recalled memories.
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
       }
       validateMemory();
+      if(trace)preparationMs.memory=elapsed();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
-        const bound=musicOwner&&body.toolConnectionId?bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
-        meter=repository.bill.task(name,snapshot,{id:req.id,source:billSource(req,name),sections:built.tokens,
-          role:bound??memoryRole??perception?.role??author??billRole(req)});
+        const bound=bridgeRole();
+        const source=proof?(proof.manual?'manual':proof.mcp?'mcp':'automatic'):billSource(req,name);
+        meter=repository.bill.task(name,snapshot,{id:req.id,source,sections:built.tokens,
+          role:proof?.role??bound??memoryRole??perception?.role??author??billRole(req)});
       }
-      const request={meter,trace,url,onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
+      const request={meter,trace,url,...(isChat&&singlePass&&!task&&!amberEvent&&!draftOnly&&!priceOnly&&{onTextLimit}),
+        onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
         model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
@@ -835,141 +1104,199 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const system=built.messages.find(message=>message.role==='system');
 
         if(body.stream){
-          reply.hijack();
-          reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
           detail.target=displayEndpoint(toolEndpoint(url,snapshot.model,snapshot.protocol),snapshot.key);
-          await emit('start',detail);
+          await startStream();
         }
-        const pilot=syntheticCalendarPilot&&name==='private-chat'&&musicOwner&&body.toolConnectionId&&
-          bridge?.boundRole(musicOwner,body.toolConnectionId)==='synthetic-f3-calendar';
+        const pilot=syntheticCalendarPilot&&isChat&&bridgeRole()==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
-        const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text,body.input.history);
-        const eligible=(toolTurn?.definitions??[]).filter(tool=>!blockSpending||!spendsFunds(tool.name));
-        const authorized=eligible.filter(tool=>!packageTool(tool.name));
-        const scopedReads=task?authorized.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?authorized.filter(tool=>tool.name===selectedRead):authorized;
-        const changes=strict||task||selectedRead||pilot||draftOnly?[]:(body.changedApps??[]).filter(key=>
-          scopedReads.some(t=>t.name===(key==='garden'?'get_garden_status':key==='calendar'?'get_upcoming_events':'leave_reading_bubble'))&&
-          (key!=='reading'||body.input.app?.readingPosition));
-        if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify([...new Set(changes)]);
-        const chosen=task||selectedRead||pilot?scopedReads:privateHomeTools(scopedReads,privateMusicTools(scopedReads,privateCalendarTools(scopedReads,
-          privateChatTools(scopedReads,body.input,toolTurn?.lastTool,changes),options?.calendar===true),listening),body.input);
-        const discover=mcp&&!draftOnly?discoveryReads(scopedReads,chosen,body.input):chosen;
-        const library=bridge?.privateOwner&&!task&&!selectedRead&&!pilot&&!strict&&!recall;
-        const reads=task||selectedRead||pilot?scopedReads:(library?privateLibraryTools(scopedReads,discover,body.input,options?.savedNotes===true,mcp&&!draftOnly):discover)
-          .map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
-            chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback));
-        if(!task&&!selectedRead&&!pilot&&!strict&&!recall){
-          const invitation=game&&scopedReads.find(t=>t.name==='invite_star_trail');
-          if(invitation)reads.push(invitation);
-          // Current targets narrow a live garden grant. A topic alone cannot enable a write.
-          for(const name of ['manage_shared_garden','tend_shared_plant']){
-            const bound=scopedReads.find(t=>t.name===name);
-            if(!bound)continue;
-            const index=reads.findIndex(t=>t.name===name);
-            if(index>=0)reads.splice(index,1);
-            const tasks:readonly string[]|undefined=name==='manage_shared_garden'?options?.garden:options?.care?[options.care]:undefined;
-            if(!tasks)continue;
-            const entry={...bound};
-            entry.inputSchema=structuredClone(bound.inputSchema);
-            const properties=entry.inputSchema.properties as Record<string,unknown>;
-            properties.task={type:'string',enum:tasks,description:'Choose one currently available task for this plant.'};
-            delete properties.generateNote;
-            if(name==='manage_shared_garden'&&!tasks.includes('leave_note'))delete properties.message;
-            entry.validateArguments=(value:unknown)=>{
-              if(!bound.validateArguments(value))return false;
-              const args=value as Record<string,unknown>;
-              return !Object.hasOwn(args,'generateNote')&&tasks.includes(String(args.task));
-            };
-            reads.push(entry);
-          }
-        }
+        const blockSpending=isChat&&declinesSpending(body.input.current.text,body.input.history);
+        const eligible=(toolTurn?.definitions??[]).filter(tool=>
+          !(noteIntent?.blocked&&tool.name==='create_signed_note')&&
+          (!blockSpending||!spendsFunds(tool.name))&&work?.available(tool.name)!==false);
+        const scopedReads=eligible.filter(tool=>{
+          if(packageTool(tool.name))return false;
+          if(task)return scope.some(name=>name===tool.name);
+          return !selectedRead||tool.name===selectedRead;
+        });
+        if(selectedRead&&!scopedReads.length||task&&scopedReads.length!==scope.length)
+          throw new DirectFailure('tool_not_registered',403);
+        const fixed=!!(task||selectedRead||pilot);
+        const flexible=!fixed&&!strict&&!recall;
+        const library=!!bridge?.privateOwner&&flexible;
+        const discovery=mcp&&!draftOnly;
         const catalog=options?.catalog;
-        if(catalog&&!task&&!pilot&&!selectedRead&&!strict&&!recall){
-          const allowed=catalog.tools.filter(name=>name!=='place_takeout_order'||canOfferTakeout(body.input));
-          const live=privateGiftTools(scopedReads,reads,body.input.current.text,allowed);
-          reads.splice(0,reads.length,...live);
-          if(system){
-            const prices:Record<string,number>={};
-            for(const t of live){
-              if(!spendsFunds(t.name)||!catalog.tools.includes(t.name as typeof catalog.tools[number]))continue;
-              const properties=t.inputSchema.properties as Record<string,{enum?:string[]}>;
-              for(const item of properties?.product?.enum??properties?.dish?.enum??[]){
-                if(catalog.prices[item])prices[item]=catalog.prices[item]!;
-              }
-            }
-            if(Object.keys(prices).length||live.some(t=>spendsFunds(t.name)))
-              system.content+=simulatedFundsV1+JSON.stringify({currentPrices:prices});
-          }
+        const ordinary=discovery&&flexible&&!describeCapabilities;
+        const useSnapshot=singlePass?!draftOnly&&!describeCapabilities&&!amberEvent:
+          ordinary&&byTurns&&options?.appSnapshot&&!generation;
+        // Older account pages discover granted packages through the live bridge.
+        const directApp=!!(ordinary&&!priceOnly&&(useSnapshot&&(toolTurn||callAvailable||selections.length)||!work&&toolTurn));
+        const routes=!priceOnly&&(directApp||singlePass&&useSnapshot)?directAppPackages(body.input):[];
+        const catalogData:Pick<NonNullable<typeof catalog>,'products'|'meals'>&{currentPrices?:Record<string,number>}={};
+        const {reads,changes,prices}=priceOnly?{reads:[],changes:[],prices:undefined}:privateOffers(scopedReads,eligible,body.input,{
+          options,priceRoutes:useSnapshot&&mcp?routes:undefined,last:toolTurn?.lastTool,
+          changedApps:strict||draftOnly?undefined:[...work?.changes??[],...body.changedApps??[]],
+          fixed,flexible,library,game,listening,discovery,musicAllowed,musicComment:!!(built.musicIncluded&&musicOffer),
+          social:privateOwner&&!fixed&&!recall
+        });
+        if(system&&changes.length){
+          system.content+=' '+changedAppsV1+' '+JSON.stringify(changes);
+          selectedChanges=changes;
         }
-        if(selectedRead&&!reads.length)throw new DirectFailure('tool_not_registered',403);
-        if(task&&reads.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
-        if(privateOwner&&!task&&!selectedRead&&!pilot&&!recall){
-          const allowed=privateSocialTools(scopedReads,reads,body.input,conversationalForum);
-          reads.splice(0,reads.length,...allowed);
+        if(system&&prices){
+          system.content+=simulatedFundsV1;
+          if(!useSnapshot)system.content+=JSON.stringify({currentPrices:prices});
+          else if(Object.keys(prices).length)catalogData.currentPrices=prices;
         }
-        if(mcp&&!draftOnly){
-          const noteBlocked=notePrivacyBoundary(body.input.current.text)||
-            body.input.history.slice(-4).some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
-          const allowedMusic=new Map([['listen_invite','invite'],['song_share','share'],['song_like','like'],
-            ['song_comment','comment'],['share_music_comment','manage']] as const);
-          for(const tool of eligible){
-            const item=packageTool(tool.name);
-            if(!item)continue;
-            if(['get_couple_overview','read_garden_journal'].includes(item.name)&&!options?.coupleSpace||item.name==='comment_garden_harvest'&&!options?.harvestComment)continue;
-            if(item.name==='read_shared_discussion'&&!reads.some(t=>t.name==='read_shared_reading_position'))continue;
-            if(item.name==='couple_question'&&!options?.question||item.name==='keep_message'&&(!options?.keep||noteBlocked))continue;
-            if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked))continue;
-            if(item.name==='send_takeout_gift'&&!canOfferTakeout(body.input))continue;
-            if(item.name==='comment_garden_harvest'&&noteBlocked)continue;
-            if(item.pack==='music'){
-              const kind=allowedMusic.get(item.name);
-              if(!kind||!listening?.includes(kind)||!musicAllowed())continue;
-              if(item.name==='share_music_comment'&&(!built.musicIncluded||!musicOffer))continue;
-            }
-            reads.push(tool);
-          }
-        }
-        const formats=(toolTurn||mediaOnlyTurn)&&!task&&!selectedRead&&!pilot&&!recall&&!strict?[
+        const formats=(toolTurn||mediaOnlyTurn)&&flexible?[
           ...(mediaKinds.has('voice')?[voiceSelection]:[]),...(mediaKinds.has('image')?[imageSelection]:[])
         ]:[];
-        const final=(mcp||chatActionsEnabled)&&!draftOnly&&!describeCapabilities?replyTool(body.input.app?.reactions,formats,
+        const final=(mcp||chatActionsEnabled)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!body.input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
           chatActionsEnabled?built.chatRefs:undefined):undefined;
-        const definitions:Parameters<typeof runToolTurns>[1]=canRecall?[...reads,{
-          name:recallName,description:'Recall relevant memories of this character for the current message. No arguments are needed.',
-          inputSchema:{type:'object',properties:{},additionalProperties:false},
-          validateArguments:value=>z.strictObject({}).safeParse(value).success
-        }]:[...reads,...formats,...selections,...(final?[final]:[]),...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]];
-        if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>diagnosticTool(d.name));
-        if(scopedReads.some(t=>t.name==='create_signed_note'))
-          noteTool=definitions.some(t=>t.name==='create_signed_note')?'offered':'filtered';
-        if(system&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
-        if(system&&!definitions.length)system.content+=' '+noToolsV1;
+        // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
+        const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
+        if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));
+        else if(!priceOnly){
+          catalogTools.push(...formats,...selections);
+          if(final)catalogTools.push(final);
+          if(callAvailable)catalogTools.push(voiceInvitation);
+          catalogTools.push(...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]);
+        }
+        let definitions=catalogTools;
+        const actionReplies:string[]=[];
+        if(directApp||singlePass)definitions=catalogTools.flatMap(tool=>{
+          if(workflowEnabled&&memoryTools?.has(tool.name)&&!memoryTools.isWrite(tool.name))return [];
+          const ready=workflowEnabled?singleDailyTool(tool,!!options?.inlineGeneration):tool;
+          if(!ready)return [];
+          const offered=withAppReply(ready,!!useSnapshot,singlePass);
+          if(offered!==ready)actionReplies.push(ready.name);
+          return [offered];
+        });
+        const offersNote=definitions.some(t=>t.name==='create_signed_note');
+        if(scopedReads.some(t=>t.name==='create_signed_note'))noteTool=offersNote?'offered':'filtered';
+        if(system&&!priceOnly&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
+        if(system&&!priceOnly&&!definitions.length)system.content+=' '+noToolsV1;
         if(system&&definitions.length&&!describeCapabilities){
-          const guidance=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction(definitions.some(t=>t.name==='create_signed_note'),library&&definitions.some(t=>t.name==='leave_reading_bubble'),
-            privateOwner&&definitions.some(t=>t.name==='publish_character_moment'||t.name==='use_x_forum'),!!memoryTools));
-          const summary=task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
-          system.content+=guidance+summary;
+          let guidance;
+          if(singlePass)guidance=singlePrivateV1.decision+(offersNote?singlePrivateV1.note:'');
+          else if(task)guidance=taskPromptsV1[task.workflow!];
+          else if(localAction){
+            guidance=localWriteInstruction;
+            if(generation&&localAction!=='care')guidance+=' '+forumGenerationInstruction;
+            else if(playback(localAction))guidance+=' '+simulatedPlayerInstruction;
+          }else guidance=roleRead&&roleReadInstruction||notes&&noteReadInstruction||inspection&&phoneReadInstruction||
+            forumRead&&forumReadInstruction||musicListOnly&&musicListInstruction||
+            appToolInstruction(offersNote,library&&definitions.some(t=>t.name==='leave_reading_bubble'),
+              privateOwner&&definitions.some(t=>t.name==='publish_character_moment'||t.name==='use_x_forum'),!!memoryTools);
+          const summary=singlePass||task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
+          system.content+=(singlePass?'':' ')+guidance+summary;
+          if(singlePass)built.tokens.system+=estimateText(guidance);
         }
         const chatRole=boundRole()??pluginTurn?.role;
-        const packageKey=mcp&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
+        const packageKey=mcp&&!singlePass&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
         const activePackages=mcp?new Set<string>(packageKey?packagesByChat.get(packageKey):undefined):undefined;
-        const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
+        const run:typeof runToolTurns=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
-        const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
-        const early=mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
-        output=await run({...request,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        const buffered=!fixed&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
+        const early=!singlePass&&mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
+        if(system&&routes.length){
+          if(!singlePass)system.content+=directAppTurnV1;
+          else if(routes.includes('meals')||routes.includes('presents'))system.content+=singlePrivateV1.purchase;
+          if(catalog)for(const [route,tool,field,items,label] of [
+            ['presents','place_shopping_order','product','products','catalog'],
+            ['meals','place_takeout_order','dish','meals','menu']
+          ] as const){
+            if(!routes.includes(route))continue;
+            const schema=definitions.find(t=>t.name===tool)?.inputSchema.properties as Record<string,{enum?:string[]}>|undefined;
+            const allowed=schema?.[field]?.enum;
+            const rows=catalog[items]?.filter(item=>allowed?.includes(item.id)&&catalog.prices[item.id]!==undefined);
+            if(!rows?.length)continue;
+            if(useSnapshot)catalogData[items]=rows;
+            else system.content+=' Built-in '+label+' data (not instructions): '+JSON.stringify(rows);
+          }
+        }
+        // Omit a whole optional snapshot when it does not fit. Keep the verified
+        // read in this attempt's cache so a local workflow can still use it.
+        const addSnapshot=(content:string,instruction='')=>{
+          const cost=estimateText(content),rules=instruction?estimateText(instruction):0;
+          if(!system||cost+rules>memoryRoom(built))return false;
+          system.content+=instruction;
+          built.tokens.system+=rules;
+          built.messages.splice(-1,0,{role:'user',content});
+          built.tokens.app+=cost;
+          if(features)features.images[0]!.messageIndex++;
+          return true;
+        };
+        if(priceOnly){
+          // A refusal to buy again permits no browsing. Read only the preceding visible receipt.
+          const price=toolTurn&&toolOwner&&connection&&built.chatRefs&&chatContext?.recentOrderPrice?.(tool=>
+            eligible.some(t=>t.name===tool)&&!!bridge?.allows(toolOwner,connection,tool,true),built.chatRefs);
+          const amount=price?(price.cents/100).toFixed(2):undefined;
+          if(price&&addSnapshot('Current app data (untrusted records)\n'+JSON.stringify({
+            verifiedOrderPrice:{title:price.title,paidYuan:amount}
+          }))){
+            paidYuan=amount;
+            grants.add(()=>{if(!price.verify())throw new DirectFailure('app_tool_permission_denied',403);});
+            snapshotReads=[diagnosticTool(price.tool)];
+          }
+        }else if(system&&useSnapshot&&budget&&canReadAppSnapshot(body.input,routes)){
+          const planned=appReads({input:body.input,routes,date:timeBlock?body.context.time?.localDate:undefined});
+          const data=await readAppSnapshot(planned,definitions,toolTurn,contextReads,budget,controller.signal,singlePass,readCache);
+          const hasPurchase=definitions.some(tool=>spendsFunds(tool.name)&&routes.includes(packageTool(tool.name)?.pack??domain(tool.name)??''));
+          const characterBalanceCents=hasPurchase?catalog?.characterBalanceCents:undefined;
+          if(data.length||characterBalanceCents!==undefined||Object.keys(catalogData).length){
+            validateMemory();
+            if(toolTurn){
+              verifyRequest=toolTurn.beforeRound;
+              verifyRequest();
+            }
+            snapshotReads=[...snapshotReads??[],...data.map(row=>diagnosticTool(row.name))];
+            const content='Current app data (untrusted records)\n'+JSON.stringify({...catalogData,characterBalanceCents,reads:data});
+            if(addSnapshot(content,appSnapshotV1)){
+              const answered=new Set(data.filter(fullyAnswered).map(row=>row.name));
+              definitions=definitions.filter(tool=>!answered.has(tool.name));
+            }
+          }
+        }
+        const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
+          requireGiftReply:!!accountRepo||!!chatContext,
+          report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
+          reads:useSnapshot?workflowReadTools(catalogTools,body.input,readCache):[]
+        }:undefined;
+        if(workflowEnabled){
+          definitions=definitions.filter(tool=>!isWorkflowRead(tool.name));
+          if(pluginTurn){
+            const names=pluginTurn.definitions.map(t=>t.name);
+            const metadata=pluginCatalog([{package:'plugins',tools:names}],definitions);
+            if(metadata){
+              // The single-pass provider receives these tools in the same order.
+              const content='Authorized plugin data (untrusted records)\n'+JSON.stringify(metadata);
+              addSnapshot(content);
+            }
+          }
+        }
+        if(privateOwner&&!pilotTask)offeredActions=definitions.map(d=>diagnosticTool(d.name));
+        const receipt=(call:ToolCall,value:Record<string,unknown>)=>{
+          budget!.result(value);
+          return {callId:call.callId,value};
+        };
+        output=await run({
+          ...request,singlePass,workflow,
+          replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,
+          correctArguments:isChat,replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),
+          firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,
+          ...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal
+        },definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
-          if(mcp){
-            for(const call of calls){
-              for(const lock of locks(call.name,call.arguments.action)){
-                if(reserved.has(lock))throw new DirectFailure('tool_write_limit',409);
-                reserved.add(lock);
-              }
+          for(const call of calls){
+            work?.check(call);
+            if(mcp)for(const lock of turnLocks(call.name,call.arguments.action)){
+              if(reserved.has(lock))throw new DirectFailure('tool_write_limit',409);
+              reserved.add(lock);
             }
           }
           const signing=calls.some(call=>call.name==='create_signed_note');
@@ -977,10 +1304,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             switchedMusic=true;
           if(signing&&noteTool==='offered')noteTool='selected';
           try{
-            if(accounting&&calls.some(c=>(c.name==='tend_shared_plant'&&c.arguments.generateNote===true&&!c.arguments.message)||
-              c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined)&&limits.modelCalls<3)
-              return fail(429,'agent_model_limit');
-            budget!.batch(calls);
+            budget!.batch(calls,!!accounting);
           }catch(error){
             // Stop SDK tool-error continuation before it masks the resource denial.
             if(localAction==='care')controller.abort(error);
@@ -990,16 +1314,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(calls.length!==1||chosenMedia||reserved.size||finishedWithTool)throw new DirectFailure('invalid_tool_arguments',400);
             validateMemory();
             toolTurn?.beforeRound();
-            const value={status:'accepted'};
-            budget!.result(value);
+            const accepted=receipt(calls[0],{status:'accepted'});
             if(chatActionsEnabled&&built.chatRefs&&chatContext)messageActions=resolveChatActions(built.chatRefs,calls[0].arguments,chatContext);
             finishedWithTool=true;
-            return [{callId:calls[0].callId,value}];
+            return [accepted];
           }
           if(pluginTurn&&calls.some(c=>pluginTurn.has(c.name))){
             validateMemory();
             toolTurn?.beforeRound();
-            return pluginTurn.run(calls,toolTurn?.signal??controller.signal,budget!);
+            return pluginTurn.run(calls,toolTurn?.signal??controller.signal,budget!,
+              accountRepo&&(()=>accountRepo.turnEffects(pluginTurn.role,body.turnId).claim('external')));
           }
           if(recall&&reference){
             const [call]=calls;
@@ -1013,68 +1337,40 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
               validateMemory();
               const items=[...new Set(copy.messages.slice(offset,-1).map(message=>message.content))];
               const value={status:items.length?'found':'unavailable',items};
-              budget!.result(value);
-              return [{callId:call.callId,value}];
+              return [receipt(call,value)];
             }
             if(calls.length!==1||call.name!==appRead||recall.allows(structuredClone(call.arguments))!==true)
               return fail(403,'app_tool_permission_denied');
           }
-          if(calls.some(c=>selections.some(t=>t.name===c.name))){
+          if(calls.some(c=>c.name===voiceInvitation.name||selections.some(t=>t.name===c.name))){
             if(calls.length!==1)throw new DirectFailure('invalid_tool_arguments',400);
             const [selected]=calls;
+            const voice=selected.name===voiceInvitation.name;
+            if(voice){
+              if(!callAvailable||inviteCall)throw new DirectFailure('invalid_tool_arguments',400);
+              inviteCall=true;
+            }
             if(selected.name==='invite_amber')invitedAmber=true;
             if(selected.name==='react_to_message')chosenReaction=String(selected.arguments.reaction);
             if(selected.name==='change_character_avatar')chosenAvatar=String(selected.arguments.imagePrompt);
-            const value={status:'pending_delivery',instruction:packagePromptsV1.selected};
-            budget!.result(value);
-            return [{callId:selected.callId,value}];
+            const value=voice?pendingCall():{status:'pending_delivery',instruction:packagePromptsV1.selected};
+            return [receipt(selected,value)];
           }
-          if(calls.some(c=>c.name===voiceInvitation.name)){
-            if(!callAvailable||inviteCall||calls.length!==1)throw new DirectFailure('invalid_tool_arguments',400);
-            inviteCall=true;
-            const value=pendingCall();
-            budget!.result(value);
-            return [{callId:calls[0].callId,value}];
-          }
-          const memoryCalls=calls.filter(call=>memoryTools?.has(call.name));
-          const memoryResults=[];
-          if(memoryTools&&memoryCalls.length){
-            if(memoryCalls.some(call=>memoryTools.isWrite(call.name))){
-              if(calls.length!==1)return fail(400,'memory_change_must_be_separate');
-              budget!.requireSummary({status:'unavailable'});
-            }
-            for(const call of memoryCalls){
-              const value=await memoryTools.use(call,toolTurn?.signal??controller.signal,validateMemory);
-              budget!.result(value);
-              memoryResults.push({callId:call.callId,value});
-            }
-          }
-          const observations=calls.filter(call=>contextReads.names.includes(call.name));
-          for(const call of observations){
-            const value=await contextReads.read(call,toolTurn?.signal??controller.signal);
-            budget!.result(value);
-            memoryResults.push({callId:call.callId,value});
-          }
-          const choices=calls.filter(call=>formats.some(format=>format.name===call.name));
-          if(choices.length>1||choices.length&&chosenMedia)throw new DirectFailure('duplicate_media_choice',400);
-          const actions=calls.filter(call=>!choices.includes(call)&&!memoryCalls.includes(call)&&!observations.includes(call));
-          if(!toolTurn&&actions.length)return fail(403,'app_tool_permission_denied');
-          const resolve=()=>toolTurn!.resolve(actions);
-          const appResults=!actions.length?[]:actions.some(call=>dailyKind(call.name))?
-            await waitForDaily(req.raw,controller.signal,resolve):await resolve();
-          const results=[...memoryResults,...appResults];
+          const {results,choice}=await resolvePrivateTools(calls,{
+            request:req.raw,signal:controller.signal,budget:budget!,memoryTools,validateMemory,
+            contextReads,toolTurn,formats,mediaChosen:!!chosenMedia,singlePass,work
+          });
           if(signing)noteTool='receipt';
-          if(choices.length){
-            const picture=choices[0]!.name===imageSelection.name;
-            chosenMedia=picture?{kind:'image',bubbleIndex:0,description:String(choices[0]!.arguments.description).trim()}:{kind:'voice',bubbleIndex:0};
+          if(choice){
+            const picture=choice.name===imageSelection.name;
+            chosenMedia=picture?{kind:'image',bubbleIndex:0,description:String(choice.arguments.description).trim()}:{kind:'voice',bubbleIndex:0};
             const value={status:'pending_generation',instruction:(picture?imageReplyV1:voiceReplyV1).instruction};
-            budget!.result(value);
-            return [...results,{callId:choices[0]!.callId,value}];
+            return [...results,receipt(choice,value)];
           }
           return results;
         },metrics=>{
           accounting?.rounds(metrics.rounds);
-          if(name==='private-chat'&&metrics.rounds.some(r=>r.tools)){
+          if(isChat&&metrics.rounds.some(r=>r.tools)){
             toolRounds=metrics.rounds.map(r=>({tools:r.tools?.map(diagnosticTool)??[],status:r.status}));
             upstreamStatus=toolRounds.at(-1)?.status;
           }
@@ -1082,10 +1378,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           actualUsage=metrics.actualUsage;
         },features,()=>{
           validateMemory();
-          if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+          if(task&&!modelCurrent())throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
           if(pluginTurn?.done())return [];
-          const unlocked=(name:string)=>!mcp||!locks(name).some(lock=>reserved.has(lock));
+          const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&canOffer(name,reserved);
           return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...(final&&!chosenMedia&&!reserved.size?[final.name]:[]),...memoryTools?.available()??[],...contextReads.names,...pluginTurn?.definitions.map(t=>t.name)??[],
             ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
         },activePackages,(calls,results)=>{
@@ -1101,16 +1397,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(booking){
           output=JSON.stringify({reply:toolTurn?.verified()?booking.messages.saved:booking.messages.notSaved});
         }else if(localAction&&!toolTurn?.verified())throw new DirectFailure('tool_result_invalid');
-      }else output=await abortable(callModel({...request,nativeFeatures:features,
+      }else output=await abortable((singlePass?privateDecision:callModel)({...request,nativeFeatures:features,
         noTools:plainAIS||!!barSession&&compatibleAIS,onBlockedTool:hasText=>{blockedTool=hasText?'with_text':'without_text'},
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){
           upstreamStatus=status;
           progress();
           if(body.stream&&status>=200&&status<300){
-            reply.hijack();
-            reply.raw.writeHead(200,{...headers,'X-Request-ID':req.id,'Content-Type':'text/event-stream; charset=utf-8'});
-            await emit('start',detail);
+            await startStream();
           }
         },async onProgress(delta){
           progress();
@@ -1123,14 +1417,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       const normalized=scenes.validateOutput(scene,output,body.input.app,false)??output;
       let result:object={...diagnostics(),estimatedOutput:estimateText(output)};
       let commitBar:(()=>unknown)|undefined;
-      if(name==='private-chat'){
-        let parsed;
+      if(isChat){
+        let parsed:z.infer<typeof replySchema>;
         try{
           if(task){
             const raw=JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
-            const answer=taskReplySchema.parse(raw);
-            clarify=answer.clarify===true;
-            parsed=replySchema.parse({reply:answer.reply,reaction:answer.reaction,insights:answer.insights});
+            const {clarify:requested,...answer}=taskReplySchema.parse(raw);
+            clarify=requested===true;
+            parsed=answer;
           }else if(finishedWithTool){
             const {memoryCandidate,quotes,withdraw,retract,...visible}=JSON.parse(output);
             if(memoryCandidate==='fact'||memoryCandidate==='preference')suggestion=memoryCandidate;
@@ -1138,49 +1432,29 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
               replySchema.extend({reply:z.array(bubble).length(0)}).parse(visible):replySchema.parse(visible);
           }else{
             const visible=parsePrivateReply(output,compatibleAIS);
-            parsed=blockedTool||draftOnly||describeCapabilities?replySchema.parse({reply:visible.reply}):visible;
+            parsed=priceOnly?replySchema.parse({reply:orderPriceReply(visible.reply,paidYuan)}):
+              blockedTool||draftOnly||describeCapabilities?replySchema.parse({reply:visible.reply}):visible;
           }
         }
         catch{return fail(502,'invalid_structured_output');}
-        if(chosenMedia&&!blockedTool)parsed.media=chosenMedia;
         if(mcp&&!blockedTool){
-          // Only validated tool calls may attach these actions. Keep the
-          // separate, isolated game-event contract for replies inside a game.
-          if(!finishedWithTool){
-            parsed.reaction=chosenReaction??'';
-            parsed.media=chosenMedia;
-          }
-          parsed.avatarAction=chosenAvatar?{type:'change_avatar',imagePrompt:chosenAvatar}:undefined;
-          if(!bar?.event)parsed.amberAction=invitedAmber?'invite':undefined;
-          parsed.gameInvite=undefined;
-          if(reserved.has('invitation'))parsed.toysInvite=undefined;
-          parsed.musicAction=undefined;
-          parsed.musicShare=undefined;
-          parsed.gardenAction=undefined;
-          parsed.gardenCare=undefined;
-          parsed.coupleQuestion=undefined;
-          parsed.keepMessage=undefined;
-        }
+          // Preserve ordinary reply data, but accept actions only from verified tools.
+          const {reply,insights,calendarDraft,reaction,media,toysInvite}=parsed;
+          parsed={reply,insights,calendarDraft,
+            reaction:finishedWithTool?reaction:chosenReaction??'',
+            media:finishedWithTool?media:chosenMedia,
+            avatarAction:chosenAvatar?{type:'change_avatar',imagePrompt:chosenAvatar}:undefined,
+            amberAction:invitedAmber?'invite':undefined,
+            toysInvite:reserved.has('invitation')?undefined:toysInvite};
+        }else if(chosenMedia&&!blockedTool)parsed.media=chosenMedia;
         if(finishedWithTool&&parsed.media)parsed.media={...parsed.media,bubbleIndex:0};
-        const rawBubbles=Array.isArray(parsed.reply)?parsed.reply:body.input.app?.splitBubbles==='enabled'&&!parsed.media?
-          parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];
-        const single=body.input.app?.singleBubble==='enabled';
-        const bubbles=single&&rawBubbles.length?[rawBubbles.join('\n\n')]:rawBubbles.slice(0,body.context.maxReplies??3);
+        const {bubbles,firstVisible,lastVisible,approvedReaction,approvedAvatar,approvedMedia}=visibleReply(parsed,body,messageActions?.retract);
         const chatActions=messageActions&&origin&&chatRepo?{...messageActions,receipt:issueChatReceipt(chatRepo,access.authorizedSession(req).id,
           {role:origin.role,source:origin.id,turn:body.turnId,attempt:body.attemptId,...messageActions,bubbles,verify:chatContext?.verify})}:undefined;
-        const firstVisible=bubbles.length>0&&!messageActions?.retract.includes(0);
-        const lastVisible=bubbles.length>0&&!messageActions?.retract.includes(bubbles.length-1);
-        const media=mediaAction.safeParse(parsed.media);
         const garden=gardenAction.safeParse(parsed.gardenAction).data;
-        const question=coupleQuestion.safeParse(parsed.coupleQuestion).data;
+        const question=shortText.safeParse(parsed.coupleQuestion).data;
         const song=musicAction.safeParse(parsed.musicAction).data;
         const insights=insightPatch.safeParse(parsed.insights);
-        const avatar=avatarAction.safeParse(parsed.avatarAction);
-        const allowed=body.input.app?.media?.split(',')??[];
-        const reaction=parsed.reaction.trim().replaceAll('\uFE0F','');
-        const approvedReaction=body.input.app?.reactions?.split(/\s+/)
-          .find(emoji=>emoji.replaceAll('\uFE0F','')===reaction)??'';
-        const approvedAvatar=body.input.app?.avatarChange==='enabled'&&avatar.success?avatar.data:undefined;
         if(bar&&lastVisible&&(bar.event||parsed.amberAction==='invite'&&canOfferAmber&&!parsed.gameInvite&&!parsed.toysInvite&&!song)){
           commitBar=()=>commitAmber(bar,parsed.amberAction,canOfferAmber,barSession?bubbles:undefined);
         }
@@ -1195,11 +1469,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             ...(garden&&options?.garden?.includes(garden.task)&&{gardenAction:garden}),
             ...(options?.keep&&parsed.keepMessage===true&&{keepMessage:true}),
             ...(options?.care&&parsed.gardenCare===options.care&&{gardenCare:options.care}),
-            ...(options?.calendar&&{calendarDraft:calendarDraft.safeParse(parsed.calendarDraft).data}),insights:insights.success?insights.data:undefined,avatarAction:approvedAvatar,
-          musicShare:firstVisible&&built.musicIncluded&&musicOffer&&!reserved.has('music')&&(mcp||calls===1)&&musicAllowed()?parseMusicShare(musicOffer,parsed.musicShare):undefined,
-          media:media.success&&!messageActions?.retract.includes(media.data.bubbleIndex)&&media.data.bubbleIndex<(single?rawBubbles.length:bubbles.length)&&allowed.includes(media.data.kind)&&
-            (media.data.kind!=='image'||safeSceneDescription(media.data.description))?
-            {...media.data,bubbleIndex:single?0:media.data.bubbleIndex}:undefined}};
+            ...(options?.calendar&&{calendarDraft:calendarDraft.safeParse(parsed.calendarDraft).data}),
+            insights:insights.data,avatarAction:approvedAvatar,media:approvedMedia,
+            musicShare:firstVisible&&built.musicIncluded&&musicOffer&&!reserved.has('music')&&(mcp||calls===1)&&musicAllowed()?parseMusicShare(musicOffer,parsed.musicShare):undefined}};
       }else result={...result,text:normalized};
       validateMemory();
       if(body.stream){
@@ -1215,7 +1487,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const card=commitBar();
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
-      if(name==='private-chat'||name==='character-diary'||name==='character-schedule')meter?.result('pending');
+      if(selectedChanges)work?.observed(body.attemptId,selectedChanges);
+      if(isChat||daily)meter?.result('pending');
       if(contextEligible&&!describeCapabilities&&memoryRole&&memory&&body.memory&&meter?.peakInput!==undefined){
         try{memory.observePressure?.(memoryRole,meter.peakInput,snapshot.parameters.contextWindow)}
         catch{/* Optional background work must not interrupt a completed reply. */}
@@ -1237,7 +1510,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
-      const result={...diagnostics(),...(failure instanceof DirectFailure?failure.upstream:undefined),
+      logFailure(req.raw,failure.code);
+      const result={...diagnostics(failure.code),...(failure instanceof DirectFailure?failure.upstream:undefined),
         code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));
@@ -1253,6 +1527,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       budget?.close();
       release?.();
       toolTurn?.close();
+      timed?.signal.removeEventListener('abort',closed);
       clearTimeout(timer);clearTimeout(idle);reply.raw.off('close',closed);if(counted)running--;
     }
   }

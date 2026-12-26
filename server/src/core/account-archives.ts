@@ -1,7 +1,8 @@
 import {createReadStream,createWriteStream,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {lstat,mkdir,mkdtemp,readdir,realpath,rm,copyFile,stat} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {pipeline} from 'node:stream/promises';
 import type {Readable} from 'node:stream';
 import {randomUUID} from 'node:crypto';
@@ -48,9 +49,9 @@ async function snapshot(folder:string,stage:string,role?:string){
   const authority=await openAuthority(join(folder,'business'));
   try{
     authority.repo.backupTo(join(stage,business));
-    const source=new DatabaseSync(join(folder,models),{readOnly:true});
+    const source=openDatabase('models',join(folder,models),{readOnly:true});
     try{source.prepare('VACUUM INTO ?').run(join(stage,models));}finally{source.close();}
-    const config=new DatabaseSync(join(stage,models));
+    const config=openDatabase('models',join(stage,models));
     try{
       if(role){
         if(present(config,'model_requests')){
@@ -66,7 +67,7 @@ async function snapshot(folder:string,stage:string,role?:string){
       }
       config.exec('VACUUM');
     }finally{config.close();}
-    const db=new DatabaseSync(join(stage,business));
+    const db=openDatabase('business',join(stage,business));
     try{
       db.exec('DROP TABLE recovery_head; DELETE FROM operations');
       if(role)clearInteractions(db,role,requests);
@@ -90,7 +91,7 @@ async function snapshot(folder:string,stage:string,role?:string){
 async function prepare(stage:string,next:string){
   const database=join(stage,business);
   for(const file of [database,join(stage,models)]){
-    const db=new DatabaseSync(file,{readOnly:true});
+    const db=openDatabase(file===database?'business':'models',file,{readOnly:true});
     try{
       if(db.prepare('PRAGMA integrity_check').get()?.integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').get())
         throw Error('Archive integrity failure');
@@ -100,7 +101,7 @@ async function prepare(stage:string,next:string){
   const backup=join(stage,'backup');
   try{
     const manifest=await backupLibrary(repo,backup);
-    const db=new DatabaseSync(database,{readOnly:true});
+    const db=openDatabase('business',database,{readOnly:true});
     try{
       const sourceDigest=db.prepare('SELECT digest FROM imports').get()?.digest;
       const files=new Map<string,string>();

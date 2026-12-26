@@ -1,4 +1,6 @@
 import {notePrivacyBoundary} from './tool-selection.ts';
+import {roleEvents,sendContact,skipContact} from './agent-runtime.ts';
+import {outreachContext} from '../context.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {WakeEvents,type EventHost} from '../business/wake-events.ts';
 import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
@@ -31,11 +33,7 @@ export type WakeOptions=WakeHost&{
   attach?:(worker:CharacterWake)=>void;
 };
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const decision=z.discriminatedUnion('decision',[
-  z.strictObject({decision:z.literal('skip')}),
-  z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
-    .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))})
-]);
+const decision=z.discriminatedUnion('decision',[skipContact,sendContact]);
 const noteField=z.string().trim().min(1).refine(s=>!/[<>\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s));
 const noteDecision=z.strictObject({decision:z.literal('note'),title:noteField.max(120),text:noteField.max(400)});
 const plain=(v:unknown)=>typeof v==='string'?v:undefined;
@@ -81,17 +79,9 @@ export class CharacterWake{
     if(!row||!grant||typeof grant!=='string')return;
     const lease=host.activity?.(role);
     if(lease&&lease.observed<=now&&lease.until>now&&lease.until-lease.observed<=90000)return;
-    if(prior){
-      // Reconstruct the occupied candidate only for commit validation. New input invalidates the response.
-      if(s.idle&&s.idle.token!==prior.s.idle?.token||s.habit?.token!==prior.s.habit?.token&&s.habit)return;
-      s.idle=prior.s.idle;s.habit=prior.s.habit;
-    }
-    const h=s.habit;
-    const habit=!idleOnly&&h&&h.due<=now&&now<h.until&&role===host.desktop()?h:undefined;
-    const event=idleOnly||habit||prior&&!prior.event?undefined:this.events?.pick(role,now,prior?.event?.token);
-    if(this.events?.blocked(role)||prior?.event&&!event)return;
-    const candidate=habit??event??s.idle;
-    if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
+    const selected=roleEvents.managed(role,now,s,host,idleOnly,this.events,prior);
+    if(!selected)return;
+    const {candidate,event,habit,trigger}=selected;
     if(habit){
       const queue=pending(this.db,role);
       if(!habit.items.every(i=>queue.updates?.[i.day]?.[i.field]===i.value&&confirmed(this.db,i.day,i.field,i.value)))return;
@@ -121,16 +111,10 @@ export class CharacterWake{
     const scheduleGrant=host.scheduleGrant?.(role);
     const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
     const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
-      trigger:habit?'habit':event?'event':'idle',activity:event?.summary,records:habit?.items,history};
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.insights=undefined;
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.characterActivity=undefined;
-    // Optional lore must not displace the last turn or suppress an otherwise valid wake.
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
-    while(history.length>1&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.character.userPersona=undefined;
-    if((habit||event)&&Buffer.byteLength(JSON.stringify(data))>16384)history.length=0;
-    const content=JSON.stringify(data);
-    if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
+      trigger,activity:event?.summary,records:habit?.items,history};
+    const context=outreachContext(data,trigger);
+    if(!context)return;
+    const content=context.request;
     // Notes use the existing idle request only. Never take over a reminder, check-in or event.
     const refused=history.some(m=>m.author==='user'&&(notePrivacyBoundary(m.text)||
       /不要|别(?:写|记|存|留|保存|记录|放|加|把)|不(?:准|许|用|必|想|要|记录)|无需|禁止|保密|只看|只查|仅查看|只读|do not|don['’]t|never|no notes?|off the record|keep (?:this|it) private|read.only/iu.test(m.text)));
@@ -142,7 +126,7 @@ export class CharacterWake{
     const noteGrant=active?this.repo.noteGrant(role):undefined;
     const noteAuthor=noteGrant===undefined?undefined:[p.nickname,p.name].map(plain).find(v=>v?.trim())||'Char';
     const fingerprint=digest([epoch,role,grant,noteGrant,noteAuthor,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
-    return {candidate,event,habit,noteAuthor,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
+    return {candidate,event,habit,trigger,noteAuthor,characterActivity:context.payload.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
   }
 
   private async run(role:string){
@@ -154,7 +138,7 @@ export class CharacterWake{
     if(scope&&!scope.send)return;
     const controller=new AbortController();
     const signal=AbortSignal.any([this.stop.signal,controller.signal,AbortSignal.timeout(35000)]);
-    const budget=scope?new AgentBudget({...this.agents.limits,modelCalls:1,toolCalls:Math.min(this.agents.limits.toolCalls,2)},controller):undefined;
+    const budget=scope?AgentBudget.forWake(this.agents.limits,controller):undefined;
     let release:(()=>void)|undefined;
     try{
       if(scope){
@@ -167,7 +151,7 @@ export class CharacterWake{
 
   private async decide(role:string,before:NonNullable<ReturnType<CharacterWake['select']>>,signal:AbortSignal,
     budget?:AgentBudget,scope?:{read?:'calendar.read'|'memory.read';send:boolean}){
-    const {candidate,event,habit,content,fingerprint}=before;
+    const {candidate,event,habit,trigger,content,fingerprint}=before;
     const token=candidate.token,id='wake-'+digest([role,token]);
     let valid=()=>true;
     let sent=false,output:string;
@@ -182,7 +166,8 @@ export class CharacterWake{
     };
     try{
       const snap=this.models.snapshot(),p=snap.parameters;
-      ticket=this.host.managed?.ticket(role,habit?'habit':event?'event':'idle',token,snap,Math.min(512,p.tokens??256));
+      const cap=Math.min(512,p.tokens??256);
+      ticket=this.host.managed?.ticket(role,trigger,token,snap,cap);
       let context=content;
       if(scope&&budget){
         if(!ticket)return;
@@ -220,7 +205,7 @@ export class CharacterWake{
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
         messages:[{role:'system',content:(scope?rules+' '+wakeAgentPromptV1:rules)+(before.characterActivity&&Object.hasOwn(JSON.parse(context),'characterActivity')?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
-        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
+        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:cap},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{
           if(this.db.isTransaction)throw Error('Nested wake dispatch');
           this.repo.transaction(()=>{
@@ -228,7 +213,7 @@ export class CharacterWake{
             if(!cur||cur.fingerprint!==fingerprint||signal.aborted||!valid())throw Error('Inactive wake');
             const {s,now,interval}=cur;
             this.db.prepare("INSERT INTO wake_runs VALUES(?,?,'sent',?,?,?)")
-              .run(role,token,now,id,JSON.stringify({fingerprint,kind:habit?'habit':event?'event':'idle',idle:s.idle?.token,items:habit?.items}));
+              .run(role,token,now,id,JSON.stringify({fingerprint,kind:trigger,idle:s.idle?.token,items:habit?.items}));
             if(event)this.events!.occupy(token);
             ticket?.reserve(request.body?.byteLength??0);
             this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);

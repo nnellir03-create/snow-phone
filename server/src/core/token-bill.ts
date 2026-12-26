@@ -3,6 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {fail,parse,type Message,type TokenSections} from '../contracts.ts';
+import {estimateText} from '../context.ts';
 import type {LocalAccess} from '../security.ts';
 import type {Transport} from '../upstream.ts';
 import type {ModelRound} from '../b1/round-trace.ts';
@@ -140,6 +141,7 @@ export class TokenBill{
 
 export class BillTask{
   private sent=0;
+  systemBytes?:number;
   // The largest provider-reported prompt is the high-water mark of this turn.
   // Neither an output cap nor an estimate of UTF-8 bytes is a context window.
   peakInput?:number;
@@ -155,9 +157,12 @@ export class BillTask{
   }
   round(messages:Message[]=[],features?:{tools?:unknown;history?:unknown[];continuation?:unknown}){
     const parts:Parts={};
+    // The final instruction can contain account grants and catalog rules added
+    // after context selection. Count each actual system message once.
+    const system=messages.reduce((n,m)=>m.role==='system'?n+estimateText(m.content):n,0);
     if(this.sections){
       for(const name of ['system','persona','history','worldbook','memory','app','current'] as const){
-        const size=count(this.sections[name]);
+        const size=name==='system'?system:count(this.sections[name]);
         if(size)parts[name]=estimate(size);
       }
     }else messages.forEach(({role,content},i)=>{
@@ -170,6 +175,7 @@ export class BillTask{
     if(tools)parts.tools=tools;
     return new BillRound(this.bill,this.summary.protocol,Boolean(continuation),(id,bytes,tool)=>{
       this.bill.start(id,this.id,++this.sent,bytes,this.summary,parts,tool);
+      if(this.sections)this.systemBytes=system;
     },input=>{this.peakInput=Math.max(this.peakInput??0,input)});
   }
 }

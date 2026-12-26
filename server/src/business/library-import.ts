@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {MediaFiles,bookMime,maxMediaBytes,mediaMime,type MediaObject} from './media-files.ts';
 import {record,validId} from './conversation-import.ts';
-import type {Profile,ImportRow} from './profile-repository.ts';
+import type {Profile} from './profile-repository.ts';
 
 const require=createRequire(import.meta.url);
 const codec=require('../../../storage/snapshot.js') as {encode(value:unknown):unknown;decode(value:unknown):unknown};
@@ -67,13 +67,12 @@ export function validAnchor(anchor:unknown,length:number){
   return anchor===undefined||(Number.isSafeInteger(anchor)&&Number(anchor)>=0&&Number(anchor)<=length);
 }
 
-export async function prepareLibrary(files:MediaFiles,data:Profile,records:unknown[],profiles:ImportRow[]):Promise<LibraryImport>{
+export async function prepareLibrary(files:MediaFiles,data:Profile,records:unknown[],roleIds:ReadonlySet<string>):Promise<LibraryImport>{
   const issues:LibraryImport['issues']=[];
   const books:BookPlan[]=[];
   const archives:Profile[]=[];
   const progress=new Map<string,Profile>();
   const base:Profile[]=[];
-  const roleIds=new Set(profiles.filter(row=>row.row.kind==='char').map(row=>row.row.id));
   for(const item of records){
     if(!record(item)||!validId(item.id)){issues.push({path:'idb',code:'invalid_idb_record',value:item});continue;}
     if(item.recordType==='model-output')archives.push(item);

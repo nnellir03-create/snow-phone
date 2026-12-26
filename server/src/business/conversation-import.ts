@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import type {ImportRow,Profile} from './profile-repository.ts';
+import type {Profile} from './profile-repository.ts';
 
 export const record=(value:unknown):value is Profile=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 export const validId=(id:unknown):id is string=>typeof id==='string'&&id.length<=512&&id.trim().length>0&&!/[\u0000-\u001f]/.test(id);
@@ -10,15 +10,16 @@ export type CallImport=MessageImport&{turns:SourceRow[];endMessageId:string|null
 export type ConversationIssue={kind:'message'|'call'|'call_turn'|'call_link';ordinal:number;code:string;payload:unknown};
 export type ConversationImport={messages:MessageImport[];calls:CallImport[];issues:ConversationIssue[];summary:object};
 
-export function sequence(values:unknown[],digest:string,scope:string){
+export function sequence(values:unknown[],digest:string,scope:string|null,used=new Set<string>()){
+  // Profile IDs predate scoped digests. Reimports must keep those IDs stable.
+  const prefix=scope===null?[digest]:[digest,scope];
   const occupied=new Set(values.flatMap(value=>record(value)&&validId(value.id)?[value.id]:[]));
-  const used=new Set<string>();
   return (payload:Profile,ordinal:number):SourceRow=>{
     let id=validId(payload.id)?payload.id:null;
     if(id===null||used.has(id)){
       let suffix=0;
       do{
-        const key=JSON.stringify([digest,scope,ordinal,suffix++]);
+        const key=JSON.stringify([...prefix,ordinal,suffix++]);
         id='legacy-'+createHash('sha256').update(key).digest('hex').slice(0,32);
       }while(occupied.has(id)||used.has(id));
     }
@@ -27,13 +28,7 @@ export function sequence(values:unknown[],digest:string,scope:string){
   };
 }
 
-export function planConversationImport(data:Profile,digest:string,profiles:ImportRow[]):ConversationImport{
-  const roles=new Map<string,string|null>();
-  for(const {row,legacyId} of profiles){
-    if(row.kind!=='char'||legacyId===null)continue;
-    const original:unknown=JSON.parse(legacyId);
-    if(validId(original))roles.set(original,roles.has(original)?null:row.id);
-  }
+export function planConversationImport(data:Profile,digest:string,roles:ReadonlyMap<string,string|null>):ConversationImport{
   const issues:ConversationIssue[]=[];
   const messages:MessageImport[]=[];
   const calls:CallImport[]=[];

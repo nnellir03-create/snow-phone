@@ -59,6 +59,9 @@
     return openingSettings;
   }
   async function request(path,options={}){
+    // Capture the originating page before session negotiation or a CSRF retry.
+    const page=options.method==='POST'&&globalThis.snowAccount?.modelSignal?.((options.base??prefix)+path,options.signal);
+    if(page)options={...options,signal:page};
     const {method='GET',signal,token,autoConnect=!(businessGeneration&&options.base==='/api/v1/business')}=options;
     if(path==='/session'||token)return send(path,options);
     if(method!=='GET'&&!csrf){
@@ -78,6 +81,24 @@
       return send(path,options);
     }
   }
+  function decodeEvent(frame){
+    const lines=frame.split('\n');
+    const event=lines.find(line=>line.startsWith('event: '))?.slice(7);
+    const value=JSON.parse(lines.find(line=>line.startsWith('data: ')).slice(6));
+    if(event==='error')throw requestError(value,'provider_failed');
+    return {event,value};
+  }
+  function readTaskResult(body,type){
+    if(/^application\/json\b/i.test(type))return JSON.parse(body);
+    if(/^text\/event-stream\b/i.test(type)){
+      for(const frame of body.split('\n\n').slice(0,-1)){
+        if(!frame.trim())continue;
+        const {event,value}=decodeEvent(frame);
+        if(event==='done')return value;
+      }
+    }
+    throw new Error('provider_stream_incomplete');
+  }
   async function stream(path, body, signal, onEvent,autoConnect,bill) {
     const response = await request(path,{method:'POST',body,signal,autoConnect,bill});
     const reader = response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
@@ -90,11 +111,8 @@
         if (buffer.length > 1024*1024) throw new Error('provider_output_too_large');
         let end;
         while ((end = buffer.indexOf('\n\n')) !== -1) {
-          const lines = buffer.slice(0,end).split('\n');
+          const {event,value}=decodeEvent(buffer.slice(0,end));
           buffer = buffer.slice(end+2);
-          const event = lines.find(line=>line.startsWith('event: '))?.slice(7);
-          const value = JSON.parse(lines.find(line=>line.startsWith('data: ')).slice(6));
-          if (event === 'error') throw requestError(value, 'provider_failed');
           if (event === 'done') return value;
           onEvent?.(event,value);
         }
@@ -104,15 +122,45 @@
     }
   }
 
+  // The five noninteractive reads can finish an authorized foreground turn.
+  // Other handlers require a visible page unless explicitly marked by the account tool wrapper.
+  const passiveReads=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule',
+    'get_garden_status','get_garden_tasks']);
   async function privateChatWithTools(body,reference,signal,handlers,onEvent){
     const controller=new AbortController();
-    const linked=AbortSignal.any([signal,controller.signal]);
+    const account=window.snowAccount?.signal;
+    const linked=AbortSignal.any(account?[signal,controller.signal,account]:[signal,controller.signal]);
     const stop=()=>controller.abort(new Error('tool_cancelled'));
-    const visibility=()=>{if(document.visibilityState==='hidden')stop();};
+    // Only the interactive handler owns foreground permissions. Waiting for
+    // the provider or posting a completed receipt must not cancel the stream.
+    let executing=0,frozen=false,suspensions=0;
+    const hidden=()=>frozen||document.visibilityState==='hidden'||document.hidden;
+    const waiting=new Set();
+    const visibility=()=>{
+      if(hidden()){
+        suspensions++;
+        if(executing)stop();
+      }
+      for(const wake of waiting)wake();
+    };
+    const freeze=()=>{frozen=true;visibility();};
+    const resume=()=>{frozen=false;visibility();};
+    const waitUntilReady=(signal,blocked)=>new Promise((resolve,reject)=>{
+      const wake=()=>{
+        if(!signal.aborted&&blocked())return;
+        waiting.delete(wake);
+        signal.removeEventListener('abort',wake);
+        if(signal.aborted)reject(signal.reason);
+        else resolve();
+      };
+      waiting.add(wake);
+      signal.addEventListener('abort',wake,{once:true});
+      wake();
+    });
     const bridgePost=(path,body,signal)=>request('/app-tools/bridge'+path,{method:'POST',body,signal,autoConnect:false});
     const operations=new Set(), calls=new Set();
     let connection;
-    let failure;
+    let failure,completed=false;
     const receive=async(event)=>{
       linked.throwIfAborted();
       if(event.connectionId!==connection.connectionId||event.turnId!==body.turnId||event.attemptId!==body.attemptId||
@@ -121,82 +169,123 @@
       const remainingMs=event.remainingMs===undefined?event.deadline-Date.now():event.remainingMs;
       if(!Number.isSafeInteger(remainingMs)||remainingMs>60_000)throw new Error('tool_request_invalid');
       if(remainingMs<=0)throw new Error('tool_timed_out');
-      const localDeadline=performance.now()+remainingMs;
+      let localDeadline=performance.now()+remainingMs;
       const handler=handlers.get(event.toolName);
       if(!handler)throw new Error('tool_not_registered');
       operations.add(event.operationId);
       calls.add(event.toolCallId);
       const deadline=AbortSignal.timeout(remainingMs);
-      const operationSignal=AbortSignal.any([linked,deadline]);
+      let operationSignal=AbortSignal.any([linked,deadline]);
+      const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
+      const stamp={connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision};
+      const interactive=!passiveReads.has(event.toolName)&&!(globalThis.SnowPhoneModelClient?.accountTools&&handler.backgroundAppTool===true);
+      const blocked=()=>frozen||interactive&&hidden();
+      if(suspensions||hidden()){
+        // A suspended tab can receive a buffered, already expired event.
+        // The server clock remains authoritative even if the phone's clock differs.
+        let generation;
+        do{
+          while(blocked())await waitUntilReady(operationSignal,blocked);
+          generation=suspensions;
+          operationSignal.throwIfAborted();
+          const start=performance.now();
+          if(start>=localDeadline)throw new Error('tool_timed_out');
+          const check=await (await bridgePost('/check',stamp,operationSignal)).json();
+          if(!Number.isSafeInteger(check.remainingMs)||check.remainingMs<=0)throw new Error('tool_timed_out');
+          localDeadline=Math.min(localDeadline,start+check.remainingMs);
+        }while(blocked()||generation!==suspensions);
+        const left=Math.floor(localDeadline-performance.now());
+        if(left<=0)throw new Error('tool_timed_out');
+        operationSignal=AbortSignal.any([operationSignal,AbortSignal.timeout(left)]);
+      }
+      operationSignal.throwIfAborted();
       let result;
+      if(interactive)executing++;
       try{
         result={status:'success',value:await handler(event.arguments,operationSignal,event)};
       }catch{
         operationSignal.throwIfAborted();
         result={status:'failure',code:'tool_failed'};
-      }
+      }finally{if(interactive)executing--;}
       operationSignal.throwIfAborted();
       if(performance.now()>=localDeadline)throw new Error('tool_timed_out');
-      const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
-      await bridgePost('/results',{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result},operationSignal);
+      try{
+        await bridgePost('/results',{...stamp,result},operationSignal);
+      }catch(error){
+        // A lost HTTP acknowledgement can race a successful SSE continuation.
+        // The server settles missing receipts at the original deadline.
+        const uncertain=error.message==='model_connection_failed'||[408,502,503,504,524].includes(error.status)||
+          (operationSignal.aborted&&!error.status);
+        if(linked.aborted||!uncertain)throw error;
+      }
     };
     window.addEventListener('pagehide',stop);
     window.addEventListener('offline',stop);
     document.addEventListener('visibilitychange',visibility);
-    document.addEventListener('freeze',stop);
+    document.addEventListener('freeze',freeze);
+    document.addEventListener('resume',resume);
     try{
       visibility();
+      while(frozen||!account&&hidden())await waitUntilReady(linked,()=>frozen||!account&&hidden());
       connection=await (await bridgePost('/connections',reference,linked)).json();
-      return await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
+      const result=await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
         if(event==='tool_request')void receive(value).catch(error=>{failure=error;stop();});
         else onEvent?.(event,value);
       },false,{role:reference.roleRef});
+      completed=true;
+      return result;
     }catch(error){
       throw failure??error;
     }finally{
-      stop();
+      // A managed stream can finish before the conversation transaction commits.
+      const detached=window.snowTaskSupport&&(account?.aborted||!navigator.onLine||linked.reason?.message==='page_detached');
+      if(!completed||!window.snowTaskSupport)stop();
       window.removeEventListener('pagehide',stop);
       window.removeEventListener('offline',stop);
       document.removeEventListener('visibilitychange',visibility);
-      document.removeEventListener('freeze',stop);
-      if(connection)void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
+      document.removeEventListener('freeze',freeze);
+      document.removeEventListener('resume',resume);
+      if(connection&&!detached)
+        void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
     }
   }
 
-  function profileStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_profile_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_profile_source');
-    const call=async(path,options)=> (await request(path,{...options,base:'/api/v1/business'})).json();
-    return {
-      read:()=>call('/profiles'),
-      importBackup:backup=>call('/import',{method:'POST',body:backup}),
-      saveUser:body=>call('/user',{method:'PUT',body}),
-      saveRole:(id,body)=>call('/roles',{method:'PUT',body:{...body,id}})
+  function browserStore(name,{source='browser',legacy}){
+    if(source==='sqlite')return;
+    if(source!=='browser')throw new Error('invalid_'+name+'_source');
+    if(!legacy)throw new Error('browser_'+name+'_store_required');
+    return legacy;
+  }
+
+  const businessRequest=(path,options)=>request(path,{...options,base:'/api/v1/business'});
+  const json=async(path,options)=>(await businessRequest(path,options)).json();
+  const put=(path,body,signal)=>json(path,{method:'PUT',body,signal});
+  const post=(path,body,signal)=>json(path,{method:'POST',body,signal});
+
+  function profileStore(options={}){
+    return browserStore('profile',options)??{
+      read:signal=>json('/profiles',{signal}),
+      importBackup:backup=>post('/import',backup),
+      saveRole:(id,body)=>put('/roles',{...body,id})
     };
   }
 
-  function conversationStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_conversation_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_conversation_source');
-    const call=async(path,options)=> (await request(path,{...options,base:'/api/v1/business'})).json();
+  function conversationStore(options={}){
+    const browser=browserStore('conversation',options);
+    if(browser)return browser;
     const query=(path,role,params)=>{
       const values=new URLSearchParams({role});
       for(const [key,value] of Object.entries(params))if(value!==undefined)values.set(key,key==='after'?JSON.stringify(value):value);
       return path+'?'+values;
     };
-    const saveMessages=(body,signal)=>call('/messages',{method:'PUT',body,signal});
+    const saveMessages=(body,signal)=>put('/messages',body,signal);
     return {
-      importBackup:(backup,signal)=>call('/conversation-import',{method:'POST',body:backup,signal}),
-      messages:(role,{limit,after,signal}={})=>call(query('/messages',role,{limit,after}),{signal}),
-      archivedMessages:(role,{limit,after,signal}={})=>call(query('/archived-messages',role,{limit,after}),{signal}),
-      message:(role,id,signal)=>call(query('/message',role,{id}),{signal}),
-      calls:(role,{limit,after,signal}={})=>call(query('/calls',role,{limit,after}),{signal}),
+      bulkMessagePages:true,
+      importBackup:(backup,signal)=>post('/conversation-import',backup,signal),
+      messages:(role,{limit,after,signal}={})=>json(query('/messages',role,{limit,after}),{signal}),
+      archivedMessages:(role,{limit,after,signal}={})=>json(query('/archived-messages',role,{limit,after}),{signal}),
+      message:(role,id,signal)=>json(query('/message',role,{id}),{signal}),
+      calls:(role,{limit,after,signal}={})=>json(query('/calls',role,{limit,after}),{signal}),
       saveMessages,
       savePrivateReply({role,source,operationId,turnId,attemptId,replaces,createdAt},result,signal){
         signal?.throwIfAborted();
@@ -207,26 +296,19 @@
           profile:{author:'char',text,turnId,attemptId,createdAt:createdAt+index}}));
         const command=replaces?{action:'regenerate',source,replaces,messages}:{action:'append',source,messages};
         return saveMessages({role,operationId,command},signal);
-      },
-      saveCall:(body,signal)=>call('/calls',{method:'PUT',body,signal})
+      }
     };
   }
 
-  function characterLifeStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_character_life_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_character_life_source');
-    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
-    return {
-      importBackup:(backup,signal)=>call('/character-life-import',{method:'POST',body:backup,signal}),
+  function characterLifeStore(options={}){
+    return browserStore('character_life',options)??{
+      importBackup:(backup,signal)=>post('/character-life-import',backup,signal),
       read:(role,{view='all',signal}={})=>{
         const params=new URLSearchParams({view});
         if(role!==undefined)params.set('role',role);
-        return call('/character-life?'+params,{signal});
+        return json('/character-life?'+params,{signal});
       },
-      save:(body,signal)=>call('/character-life',{method:'PUT',body,signal}),
+      save:(body,signal)=>put('/character-life',body,signal),
       projectRole:(role,{collections,insights})=>{
         const chatDaily={...role.chatDaily};
         if(collections.schedule){
@@ -242,21 +324,11 @@
     };
   }
 
-  function socialStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_social_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_social_source');
-    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
-    const put=(path,body,signal)=>call(path,{method:'PUT',body,signal});
-    return {
-      importBackup:(backup,signal)=>call('/social-import',{method:'POST',body:backup,signal}),
-      read:(role,signal)=>call('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
-      saveMoment:(body,signal)=>put('/social-moment',body,signal),
-      saveForum:(body,signal)=>put('/social-forum',body,signal),
-      saveInteraction:(body,signal)=>put('/social-interaction',body,signal),
-      toolRead:(reference,tool,signal,event)=>call('/social-tool-read',{method:'POST',body:{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal}),
+  function socialStore(options={}){
+    return browserStore('social',options)??{
+      importBackup:(backup,signal)=>post('/social-import',backup,signal),
+      read:(role,signal)=>json('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
+      toolRead:(reference,tool,signal,event)=>post('/social-tool-read',{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal),
       saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
       project:({forum,moments,couples,keepsakes,settings,reels})=>({
         posts:(moments??[]).map(row=>row.payload),forum:forum?.value,
@@ -268,16 +340,10 @@
     };
   }
 
-  function libraryStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_library_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_library_source');
-    const call=(path,options)=>request(path,{...options,base:'/api/v1/business'});
+  function libraryStore(options={}){
+    const browser=browserStore('library',options);
+    if(browser)return browser;
     const query=(path,fields)=>path+'?'+new URLSearchParams(fields);
-    const json=async(path,options)=>(await call(path,options)).json();
-    const put=(path,body,signal)=>json(path,{method:'PUT',body,signal});
     const upload=async(bytes,kind,mime,signal)=>{
       const digest=await crypto.subtle.digest('SHA-256',bytes);
       const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -286,11 +352,11 @@
         {method:'PUT',body:bytes,binary:true,signal});
     };
     return {
-      importBackup:(body,signal)=>json('/library-import',{method:'POST',body,signal}),
+      importBackup:(body,signal)=>post('/library-import',body,signal),
       shelf:(after=-1,limit=30,signal)=>json(query('/books',{after,limit}),{signal}),
       book:(id,signal)=>json(query('/book',{id}),{signal}),
       async body(id,version,signal){
-        const bytes=await (await call(query('/book-body',{id,version}),{signal})).arrayBuffer();
+        const bytes=await (await businessRequest(query('/book-body',{id,version}),{signal})).arrayBuffer();
         const view=new DataView(bytes),parts=[];
         for(let offset=0;offset<bytes.byteLength;offset+=16384){
           const codes=[];
@@ -314,21 +380,15 @@
       archive:(after=-1,limit=30,signal)=>json(query('/library-archive',{after,limit}),{signal}),
       annotations:(role,after=-1,limit=30,signal)=>json(query('/reading-annotations',{role,after,limit}),{signal}),
       mediaUrl:id=>query('/api/v1/business/media',{id}),
-      media:(id,{range,signal}={})=>call(query('/media',{id}),{range,signal})
+      media:(id,{range,signal}={})=>businessRequest(query('/media',{id}),{range,signal})
     };
   }
 
-  function remainingAppsStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_remaining_apps_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_remaining_apps_source');
-    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
-    return {
-      importBackup:(body,signal)=>call('/apps-import',{method:'POST',body,signal}),
-      read:signal=>call('/remaining-apps',{signal}),
-      save:(body,signal)=>call('/remaining-apps',{method:'PUT',body,signal}),
+  function remainingAppsStore(options={}){
+    return browserStore('remaining_apps',options)??{
+      importBackup:(body,signal)=>post('/apps-import',body,signal),
+      read:signal=>json('/remaining-apps',{signal}),
+      save:(body,signal)=>put('/remaining-apps',body,signal),
       project:({apps,notes,worldbooks,playlists,orders,wallet})=>{
         const fields=Object.fromEntries(apps.map(row=>[row.id,row.value]));
         const notesPresent=fields['notes-present'];
@@ -351,7 +411,19 @@
     if(receipt&&(receipt.digest!==expected.digest||receipt.sequence!==expected.sequence))throw Error('business_operation_conflict');
     return receipt;
   }
+  // Verification is read-only. Retire matching markers only after a business action succeeds.
+  let confirmedReceipts=new Map();
+  function clearConfirmedReceipts(){
+    try{
+      for(const [key,raw] of confirmedReceipts){
+        if(localStorage.getItem(key)===raw)localStorage.removeItem(key);
+        confirmedReceipts.delete(key);
+      }
+    }catch{/* A storage error must not turn a verified commit into a failed one. */}
+  }
   async function reconcile(generation,signal){
+    const confirmed=new Map();
+    let sequence=0;
     const prefixes=[ackPrefix(generation),'nellie-page-ack:'+generation+':'];
     for(const key of Object.keys(localStorage)){
       const prefix=prefixes.find(value=>key.startsWith(value));
@@ -365,14 +437,19 @@
       // Reload authoritative state, never recreate the business action from a marker.
       const receipt=await lookupReceipt(id,expected,signal);
       if(receipt){
-        const head=await globalThis.SnowPhoneModelClient.pageTransaction(undefined,signal);
-        if(head.generation!==generation||head.sequence<receipt.sequence)throw Error('business_generation_conflict');
+        confirmed.set(key,raw);
+        sequence=Math.max(sequence,receipt.sequence);
       }
-      if(localStorage.getItem(key)===raw)localStorage.removeItem(key);
     }
+    if(confirmed.size){
+      const head=await globalThis.SnowPhoneModelClient.pageTransaction(undefined,signal);
+      if(head.generation!==generation||head.sequence<sequence)throw Error('business_generation_conflict');
+    }
+    confirmedReceipts=confirmed;
   }
 
   globalThis.SnowPhoneModelClient = {
+    readTaskResult,
     watchPage(id){
       let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       const send=type=>request('/page-activity',{method:'POST',keepalive:true,signal:AbortSignal.timeout(8000),
@@ -411,17 +488,14 @@
       if(!this.privateMusic||!/^([a-z-]+\/)?[a-z-]+(\?.*)?$/.test(route))throw Error('music_route_invalid');
       return request('/music/'+route,{method:post?'POST':'GET',body});
     },
-    reconcile,
-    async refreshDaily(zone,signal){
-      return (await request('/character-daily',{method:'POST',body:{zone},signal,base:'/api/v1/business'})).json();
-    },
+    reconcile,clearConfirmedReceipts,
+    refreshDaily:(zone,signal)=>post('/character-daily',{zone},signal),
     async memoryRequest(path,body,signal){
-      const response=await request('/memory/'+path,{method:'POST',base:'/api/v1/business',body,signal});
+      const response=await businessRequest('/memory/'+path,{method:'POST',body,signal});
+      if(body.operation?.summary)this.memorySections=response.headers.get('X-SP-Memory-Sections')==='1';
       return response.json();
     },
-    async amber(body,signal){
-      return (await request('/amber',{method:'POST',base:'/api/v1/business',body,signal})).json();
-    },
+    amber:(body,signal)=>post('/amber',body,signal),
     async startBusinessPage(generation){
       if(businessGeneration&&businessGeneration!==generation)throw Error('business_generation_conflict');
       businessGeneration=generation;
@@ -473,8 +547,8 @@
       }
       if(result?.digest!==digest||result.sequence!==expected.sequence)
         throw Object.assign(Error('business_operation_conflict'),{unconfirmed:true});
-      // A verified receipt still confirms the save if marker cleanup must wait until reload.
-      try{if(localStorage.getItem(key)===marker)localStorage.removeItem(key);}catch{}
+      confirmedReceipts.set(key,marker);
+      clearConfirmedReceipts();
       return result;
     },
     remainingAppsStore,
@@ -487,15 +561,9 @@
     async resumeBusinessSession(){
       await openSession(Error('session_required'));
     },
-    async notifications(body){
-      return (await request('/notifications',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(20000)})).json();
-    },
-    async plugins(body){
-      return (await request('/plugins',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(30000)})).json();
-    },
-    async dataTicket(body){
-      return (await request('/data-ticket',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(15000)})).json();
-    },
+    notifications:body=>post('/notifications',body,AbortSignal.timeout(20000)),
+    plugins:body=>post('/plugins',body,AbortSignal.timeout(30000)),
+    dataTicket:body=>post('/data-ticket',body,AbortSignal.timeout(15000)),
     async modelSettings(path,options){
       return (await request(path,options)).json();
     },

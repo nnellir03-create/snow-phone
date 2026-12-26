@@ -9,6 +9,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {accountGateway} from '../dist/core/account-gateway.js';
+import {AccountLifeClock} from '../dist/core/daily-input.js';
 import {randomUUID} from 'node:crypto';
 import {request,Agent} from 'node:http';
 
@@ -80,9 +81,53 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     assert.ok(await page.locator('section + output').isVisible());
     await field('code',codes.register);await field('password',password);await form();
     await page.getByText('操作成功，请登录。').waitFor();
+    // Seed only this new context, before the first authenticated navigation.
+    await page.evaluate(()=>{
+      localStorage.setItem('snow-phone-owntracks-password','synthetic-sentinel');
+      localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify({note:'synthetic legacy data'}));
+    });
+    const snapshot=async()=>(await context.storageState({indexedDB:true})).origins;
+    const initial=await snapshot();
+    const watch=t.mock.method(AccountLifeClock.prototype,'watch');
+    const writes=[];
+    const track=req=>{
+      if(req.method()==='PUT'&&new URL(req.url()).pathname==='/api/v1/business/page')writes.push('page');
+    };
+    page.on('request',track);
+    await page.addInitScript(()=>{
+      const mutations=globalThis.openingWrites=[];
+      for(const [type,methods] of [[globalThis.Storage,['setItem','removeItem','clear']],
+        [globalThis.IDBFactory,['deleteDatabase']],[globalThis.IDBObjectStore,['add','put','delete','clear']]]){
+        for(const method of methods){
+          const original=type.prototype[method];
+          type.prototype[method]=function(...args){
+            mutations.push(type.name+'.'+method);
+            return original.apply(this,args);
+          };
+        }
+      }
+    });
     await field('username',username);await field('password',password);await form();
     await page.locator('meta[name=snow-account]').waitFor({state:'attached'});
     await page.waitForLoadState('networkidle');
+    await t.test('first signed-in view, read-only browsing and reload preserve storage and skip business writes',async()=>{
+      for(let pass=0;pass<2;pass++){
+        if(pass)await page.reload();
+        await page.waitForFunction(()=>!!globalThis.testPage);
+        assert.ok(await page.evaluate(()=>Number.isSafeInteger(globalThis.snowAccount.openedAt)));
+        const zone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);
+        assert.ok(watch.mock.calls.some(call=>call.arguments[0]===zone&&call.result?.period.slot));
+        await page.locator('#dock [data-go=messages]').tap();
+        await page.locator('#dock [data-go=me]').tap();
+        await page.locator('[data-go="钱包"]').tap();
+        await page.locator('.wallet-balance').waitFor();
+        await page.waitForLoadState('networkidle');
+        assert.deepEqual(await page.evaluate(()=>globalThis.openingWrites),[]);
+        assert.deepEqual(await snapshot(),initial);
+        assert.deepEqual(writes,[]);
+      }
+    });
+    page.off('request',track);
     await page.reload();
     await page.locator('meta[name=snow-account]').waitFor({state:'attached'});
     await page.waitForFunction(()=>!!globalThis.testPage);

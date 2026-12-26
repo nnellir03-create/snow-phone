@@ -1,5 +1,5 @@
 import {record,sequence,validId,field,type SourceRow} from './conversation-import.ts';
-import type {ImportRow,Profile} from './profile-repository.ts';
+import type {Profile} from './profile-repository.ts';
 
 export type SocialIssue={path:string;code:string;value:unknown};
 export type RoleResolver=(id:unknown)=>string|undefined;
@@ -139,13 +139,7 @@ export function planForum(data:Profile,digest:string,resolve:RoleResolver,issues
   return {meta,actors,posts,edges};
 }
 
-export function planSocialImport(data:Profile,digest:string,profiles:ImportRow[]):SocialPlan{
-  const roles=new Map<string,string|null>();
-  for(const {row,legacyId} of profiles){
-    if(row.kind!=='char'||legacyId===null)continue;
-    const key:unknown=JSON.parse(legacyId);
-    if(validId(key))roles.set(key,roles.has(key)?null:row.id);
-  }
+export function planSocialImport(data:Profile,digest:string,roles:ReadonlyMap<string,string|null>):SocialPlan{
   const resolve:RoleResolver=key=>validId(key)?roles.get(key)??undefined:undefined;
   const issues:SocialIssue[]=[];
   const values=array(data.posts,'posts',issues);

@@ -22,7 +22,7 @@ function fixture(t){
   db.exec(`INSERT INTO profiles VALUES('char','A',0,1,'{}'),('char','B',1,1,'{}');
     INSERT INTO app_records(id,ordinal,revision,payload,domain) VALUES('settings',0,1,'{"behavior0":true}','remaining-app')`);
   const rows=[];
-  writer.manager.run=async(_role,_job,action)=>action({search:async()=>rows});
+  writer.manager.run=async(_role,_job,action)=>action({health:async()=>{},search:async()=>rows});
   const service=new MemoryService(writer);
   const ref={...service.bind('owner',randomUUID(),'A',Date.now()+60000,1),message:'current'};
   const defaults=writer.permissions('A').value;

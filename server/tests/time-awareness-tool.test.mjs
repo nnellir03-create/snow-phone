@@ -42,6 +42,24 @@ function fixture(t){
   return {repo,config,enable,sent,mock};
 }
 
+test('Private chat uses the authorized clock in its only packet without asking for a clock tool',async t=>{
+  const {repo,config,enable,sent,mock}=fixture(t);
+  const app=Fastify();
+  t.after(()=>app.close());
+  registerPrivateChat(app,{authorize:()=> 'owner'},config,mock('{"reply":"好"}'),{},...Array(18).fill(undefined),()=>repo.timeAware());
+  for(const allowed of [true,false]){
+    enable(allowed);
+    const response=await app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{
+      turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text:'现在几点？'},history:[]},context:{time:sample}
+    }});
+    assert.equal(response.statusCode,200,response.body);
+    assert.equal(sent.length,1);
+    const packet=JSON.stringify(sent.pop());
+    assert.equal(packet.includes('User Local Time Context'),allowed);
+    assert.doesNotMatch(packet,/get_local_time/);
+  }
+});
+
 function expectClock(sent){
   assert.equal(sent.length,2);
   const definition=sent[0].tools.find(t=>t.function.name===tool).function;
@@ -57,7 +75,7 @@ test('Account time is independent of device pairing and rechecks the saved switc
   t.after(()=>app.close());
   let revoke=false;
   const transport=mock('{"reply":"好"}',()=>{if(revoke)enable(false)});
-  registerPrivateChat(app,{authorize:()=> 'owner'},config,transport,{},...Array(18).fill(undefined),()=>repo.timeAware());
+  registerPrivateChat(app,{authorize:()=> 'owner'},config,transport,{},...Array(18).fill(undefined),()=>repo.timeAware(),...Array(4).fill(undefined),undefined,false);
   const send=time=>app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{
     turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:{current:{text:'现在几点？'},history:[]},context:{time}
   }});
@@ -95,7 +113,7 @@ test('The account clock and weather tool follow independent saved controls, igno
     sent.push(packet);
     return Response.json({choices:[{finish_reason:'stop',message:{content:'{"reply":"好"}'}}]});
   };
-  registerPrivateChat(app,{authorize:()=> 'owner'},config,transport,{},...Array(17).fill(undefined),sense,()=>repo.timeAware());
+  registerPrivateChat(app,{authorize:()=> 'owner'},config,transport,{},...Array(17).fill(undefined),sense,()=>repo.timeAware(),...Array(4).fill(undefined),undefined,false);
   for(const clock of [true,false])for(const granted of [true,false]){
     enable(clock);
     repo.db.prepare("UPDATE profiles SET payload=? WHERE id='role'").run(JSON.stringify({permissions:{14:granted}}));

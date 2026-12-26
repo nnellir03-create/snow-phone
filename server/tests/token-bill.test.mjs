@@ -59,6 +59,26 @@ test('one task with two provider rounds and one local tool produces exactly two 
   assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM model_requests').all()),/UNSAVED|fixture-private-key|Private output|example.test|read_note|Bearer|cost|price/i);
 });
 
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])
+  test('Tool estimate matches the serialized declaration for '+protocol,async t=>{
+    const {request,task,bill}=fixture(t);
+    const meter=task({}, {...config,protocol});
+    let sent;
+    const input=request(meter,req=>{
+      sent=JSON.parse(req.body);
+      return new Response(mock(protocol,false,false,false,{text:'Hello'}),{headers:{'content-type':'application/json'}});
+    });
+    await callModel({...input,protocol,nativeFeatures:{tools:[{
+      name:'read_item',description:'Read the item selected by the user.',
+      inputSchema:{type:'object',properties:{},additionalProperties:false}
+    }]}});
+    const [row]=bill.list();
+    assert.ok(sent.tools.length);
+    assert.equal(row.parts.tools,Math.ceil(Buffer.byteLength(JSON.stringify(sent.tools))/3));
+    assert.equal(row.bytes,Buffer.byteLength(JSON.stringify(sent)));
+    assert.doesNotMatch(JSON.stringify(row),/read_item|selected by the user/);
+  });
+
 test('preflight refusals create no rows, confirmed refusals and unknown results stay distinct',async t=>{
   const {bill,request}=fixture(t);
   await assert.rejects(callModel({...request(),transport:async()=>{throw Error('rejected before dispatch')}}));

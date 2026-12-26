@@ -77,7 +77,7 @@
 
 在「记忆设置 → 阶段摘要」按角色启用。已有角色默认不增加付费任务。需开启全局和角色自动整理，并允许写入或审核。独立总结会把所选原文交给配置的文字服务，单独记入账单。支持手动总结、1 至 8 个自定义栏目、审核和忽略。暂停该开关后不再生成或注入摘要。原有事实提取继续遵循原开关。
 
-- [触发与合并](../server/src/memory/stages.ts)参考 [Operit Android 的触发判断](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/core/chat/AIMessageManager.kt#L1286-L1327)及[增量输入](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/core/chat/AIMessageManager.kt#L696-L707)。新增 16 条合格用户消息，或实际输入首次从低于窗口的 70% 达到该值，会检查一次。比例仅在用户为当前文字配置填入有效窗口、服务回报实际输入量时参与判断。同一轮取最大输入，不累加各次工具续问。重要变化等待 5 分钟合并，低频新增满 24 小时补充。后两者为本地策略。没有新增不调用，无新增的待审结果不重付。账号沿用在线页面触发与角色授权，本地沿用现有整理调度器。
+- [触发与合并](../server/src/memory/stages.ts)参考 [Operit Android 的触发判断](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/core/chat/AIMessageManager.kt#L1286-L1327)及[增量输入](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/core/chat/AIMessageManager.kt#L696-L707)。新增 16 条合格用户消息，或实际输入首次从低于窗口的 70% 达到该值，会检查一次。比例仅在文字配置已有有效窗口且服务回报实际输入量时参与判断。账号版普通私聊按设置的轮数读取历史，独立版仍保留窗口限制。同一轮取最大输入，不累加各次工具续问。重要变化等待 5 分钟合并，低频新增满 24 小时补充。后两者为本地策略。没有新增不调用，无新增的待审结果不重付。账号沿用在线页面触发与角色授权，本地沿用现有整理调度器。
 - [来源选择](../server/src/memory/source-window.ts)先核对整轮拒记、撤回和角色。旧档、转正原消息、通话、其他媒体、替换版本、已隐藏或更正的旧依据不参与。每次选择最多 40 条合格双方消息。初次从最近 80 条中选取，后续从已处理位置按每页 200 条查找。整页撤回或不合格也会继续，不增加单次输入限额或为空白页发起请求。在允许关联读取时，带入上一份仍有效的阶段及相关可用原生记忆、事件状态。任务总输入不超过 20,000 个 UTF-8 字节。上一阶段依据累计超过 320 条消息或 60 条长期记录时从新阶段开始，避免无限传递历史。只把栏目名称当数据。
 - 发送前、返回后、审核和再次使用时复核证据。生成与审核共享进度，失败不推进。开启重试时保留原有退避思路，最多 3 次尝试，之后可手动重试。失效的摘要立即退出召回，下一次合格调度时从有效材料重算。关闭扩展检索或读取时不向总结模型提供旧摘要和长期材料，也不注入既有摘要。受限来源误入时宁可停用整份摘要。
 - 纯表情或收藏标记变化只记录消息 ID 及连续版本区间，生成中、待审和已生效的摘要都可据此复核，无须再次调用模型。正文修改或替换会中断区间，之后再点表情也不能恢复旧摘要。
@@ -138,3 +138,299 @@
 
 - `node --test server/tests/memory-account-recall.test.mjs` 检查清单范围、内容变更、重启预热及事务回滚。挂起启动的合成测试覆盖撤回消息、关闭读取、撤销清单、取消本轮及启动失败，并确认 OB 未收到查询正文。测试不运行模型。
 - 将 `SNOW_PHONE_OB_SERVER` 和 `SNOW_PHONE_OB_PYTHON` 指向隔离的 OB 3.6.14 测试安装后运行 `node --test server/tests/memory-account-volume.mjs`。该测试创建 897 条合成记忆，保留一条含相同关键词的未授权对照，重开数据库及 OB 进程后检查两次自动回忆和可见总数。应在目标部署环境另测实际时延。
+
+## 独立记忆接入与验收
+
+本节对应 `feature/independent-memory-03`，起点 `94c2b42`。既有 [服务](../server/src/memory/service.ts) 协调角色空间、绑定、读取和回执，[写入器](../server/src/memory/jobs.ts) 管理候选、审核、提取与写后复核。保留角色独立库、SQLite 业务表、模型配置和浏览器存储边界。无需改地址、建表、迁移或刷新缓存。
+
+### 角色入口与来源
+
+下表中读取要求全局 `behavior0` 和角色 `read` 同时开启，自动整理要求 `behavior1` 和角色 `organize` 同时开启。直接入库还需 `write` 且未开启 `review`。角色权限编号沿用现有存档。
+
+| 场景 | 授权和可读来源 | 写入与附加调用 |
+| --- | --- | --- |
+| [账号私聊](../server/src/core/private-chat.ts) | 校验账号、角色、原消息及轮次。短期历史由上下文入口组装。读取开启时可按主题选取七天内的中期原文及授权 OB。扩展检索可按配置使用词法、本地语义、标签、关系、资料和摘要。 | 只允许本轮工具权限内的读取、纠正、锚定和遗忘。自动整理按配置入库或候审，保密、撤回或失效来源不能写。召回不增加文字模型轮次。 |
+| [账号空闲联系](../server/src/core/account-jobs.ts) | 有效账号、联系资格、角色权限 0 和任务凭据。可用人设、获准世界书、角色洞察及筛选后的近期消息。 | 不调用中期或 OB 检索，不写记忆。联系或跳过由原请求决定。 |
+| [托管空闲唤醒](../server/src/core/character-wake.ts) | 须有有效托管票据、`send`、`memory.read`、权限 0 与 13、原授权用户消息及读取开关。只限空闲触发，最多 2 条、512 字节，受更小的角色预算约束。 | 不读中期，不写记忆。事件、习惯或仅有日历授权时禁止这次召回。投递前复核任务、来源和授权。 |
+| [感知](../server/src/core/sense-decision.ts) | 有效设备和事件、联系资格及权限 0 与 14。只使用该次获准的感知摘要和对话上下文，不额外查 OB。 | 仅独立感知可从本轮结果接收可选语义建议。开启自动整理，事件不足 24 小时，至多 240 字符，拒绝明确坐标或身体读数。保存事件凭据，不合成聊天，不再请求模型。 |
+| 习惯与合并触发 | 使用获准角色、近期消息与打卡记录，合并感知时 `memoryAllowed=false`。 | 不因习惯单独读写 OB，不另起记忆生成。 |
+| [日程和日记](../server/src/core/daily-input.ts) | 分别按权限 11、12。合格消息和通话按时间选择，最多 12 条或当日 40 条。启用记忆时排除只读导入，撤回内容不可用。 | 不查 OB 或中期，不回写记忆。无可用输入时保持原逻辑。 |
+| 手动页面 | 当前账号与角色绑定可看所有者记录。搜索、图谱和 Breath 要求扩展检索，排序预览和本地索引还要读取权限。 | 保存原话、浏览、编辑、归档和撤销无需角色决策。手动整理、重试、历史重整和摘要仍走原授权和模型配置。权限 13 约束账号后台整理及角色自主收藏。 |
+
+给角色入口的调用合同如下。调用方沿用原始 `ref`、任务、预算和取消信号，不能用文本或新角色重新构造旧凭据。
+
+- 私聊先调用 `prepare(owner, ref, turn, input)`。随后 `await recall(owner, ref, turn, attempt, text, context, signal, tools?.track, {recent, utcOffsetMinutes, timeAllowed})`，保留返回的复核函数及工具跟踪。来源、授权或版本改变时丢弃候选，写后独立读回。
+- 托管唤醒可用 `await wakeRecall(role, messageId, context, signal, active)`。有结果时在使用 `value` 前执行 `valid()`，并复查原任务的指纹和票据。账号空闲联系不能套用此调用。见[同一角色的正反对照](../server/tests/memory-scene-access.test.mjs)。
+- 感知候选用 `await rememberSense(role, event.id, event.at, choice.memory.summary, current)`，仅在既有决策允许且事件仍有效时调用。禁止把传感器原始数据或模型推断追加为来源。
+- 账号整理仍由有效页面的 `/api/v1/b2/account-organize` 驱动。队列、重试、模型发送及返回后重新验证，断连信号与原截止时间共同生效。见[断连与权限](../server/tests/memory-lifecycle.test.mjs)和[迟到与重试](../server/tests/memory-organize-disconnect.test.mjs)。已送达供应商的请求无法保证撤销或免计费。非账号托管仍沿用原任务授权及调度器，不能从这些局部测试推断全应用在真机强杀后的行为。
+
+### 页面调用
+
+先走原 `memory/bind`，再向 `POST /api/v1/business/memory/action` 传 `{ref,operation}`。仅首页摘要成功返回 `X-SP-Memory-Sections: 1` 时启用分区。旧服务继续使用完整响应。所有形式复用同一绑定和权限检查。
+
+| operation | 返回和使用范围 |
+| --- | --- |
+| `{action:'view'}` | 原完整快照。写后复核及旧客户端保持可用。 |
+| `{action:'view',summary:true}` | `{online:true,summary:{count,anchors}}`。等价于完整列表排除归档与待导入后计数，隐藏项仍计入。保留来源登记、过期感知处理和阶段校验。仅一次 OB 快照，不生成全量正文响应、版本、日志和档案。 |
+| `{action:'view',section:'library'}` | 列表、来源 ID、可查依据的 ID、资料版本和授权状态。正文保留给本地搜索和详情。每次追加 20 张卡片，不重建已显示卡片。 |
+| `section:'timeline' / 'organizer' / 'manage' / 'settings'` | 分别为时间线和依据、整理及召回记录、档案和资料管理、设置及索引状态。与 `summary` 互斥。 |
+| `{action:'network',includeItems:true}` 或 `{action:'breath',query,includeItems:true}` | 从同次获准快照附带 `items:[{id,title}]`，返回前按原分类和来源复核，不重复请求管理快照。无该参数时保持原合同。 |
+
+收藏读当前对话，信箱仅请求信件。详情只显示同角色、唯一、未撤回且仍为同一对象与同一原文的来源。旧搜索按请求身份失效，输入防抖从 280 调为 200 毫秒，慢速连续输入可能产生更多请求。分类变更沿用当前结果。返回时写操作会使旧搜索、图谱及模拟结果失效。已发出的轻量首页计数允许到达，已离开的页面不再消费它。分区、搜索和原生只读请求可取消，手动写入保留复核。
+
+### 测量口径
+
+本地 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。下表为毫秒 P50/P95，中位数取中央两项均值，P95 取向上取整的顺位。按 5 轮一组轮换本地 `snowphone/00-base`、`94c2b42` 与开发版，后续改动另跑当前版，保留前后两次结果。各窗口并行测量，机器负载不同，耗时用于定位，调用数、字节和一致性独立核对。均使用隔离合成数据。
+
+#### Fastify 记忆服务内部
+
+[服务测量脚本](../scripts/measure-memory-service.mjs)直接调用绑定后的服务，模拟 OB 列表并运行内存 SQLite。每版每档 20 轮，计时不含浏览器、HTTP、序列化和 Python。旧版首页或列表复用同一轮等价完整请求的计时。每项均一次扫描。8 条与 1000 条样本各自三版完整响应摘要哈希只有一个值，逐轮检查列表和首页计数。千条样本有 956 个在用条目，包含隐藏、已改版原话和目录标签。非零锚点另见账号端和[管理测试](../server/tests/memory-management.test.mjs)。
+
+| 记忆数及请求 | 00-base | 94c2b42 | 最终后端 | SQLite get/all/run 次数，按三版顺序 |
+| --- | ---: | ---: | ---: | --- |
+| 8 首页 | 7.62/26.12 | 0.79/1.31 | 0.35/0.49 | 183 → 41 → 16 |
+| 8 列表 | 7.62/26.12 | 8.15/25.74 | 1.30/1.55 | 183 → 153 → 35 |
+| 8 完整 | 7.62/26.12 | 8.15/25.74 | 3.32/4.16 | 183 → 153 → 66 |
+| 1000 首页 | 3754.58/5115.06 | 28.24/52.07 | 5.66/7.57 | 18733 → 3017 → 16 |
+| 1000 列表 | 3754.58/5115.06 | 918.22/1237.18 | 30.57/35.11 | 18733 → 14033 → 35 |
+| 1000 完整 | 3754.58/5115.06 | 918.22/1237.18 | 67.92/82.22 | 18733 → 14033 → 78 |
+
+千条完整响应三版均 432800 字节，当前首页 51、列表 287793 字节。首轮交替时开发版完整请求仍需 600.60/774.97 毫秒、182 次 SQL。检查执行计划发现两处按角色扫描来源表。[来源窗口](../server/src/memory/source-window.ts)改用已有 `memory_message_source(role_id,message)` 索引，仍读取同轮上下文，失效依据说明也改成批量核验。优化后单独 20 轮为 96.02/134.11 毫秒，最终后端复查见表。耗时波动不全归因于代码。
+
+#### 浏览器兼容模式与图谱渲染
+
+[兼容测量](../scripts/measure-page.mjs)以回环服务器和固定模拟响应保留浏览器 HTTP 缓存。每版各 20 个新上下文，每个上下文另测一次刷新。计时从点击到统计数字可见，包含退出聊天时的页面处理。当前列为完成详情及搜索更新后的独立复跑。
+
+| 消息/记忆与阶段 | 00-base 首开、重进 | 94c2b42 首开、重进 | 当前首开、重进 |
+| --- | --- | --- | --- |
+| 20/4 | 32/43、31/33 | 31/37、32/32 | 32/39、31/32 |
+| 20/4 刷新 | 31/32、31/33 | 31.5/33、31/32 | 31/32、30/33 |
+| 5085/500 | 354.5/454、347.5/394 | 184/250、162.5/223 | 152.5/208、143.5/165 |
+| 5085/500 刷新 | 346.5/463、332/402 | 178/247、163.5/255 | 144.5/169、139/165 |
+
+大样本相对 00-base 的首开和重进均超过 30% 目标，相对 94c2b42 约为 17% 和 12%。第一轮交替期间的开发版读数是 201/256、193/239，慢于 94c2b42，独立复跑未重现。小样本未达到 30%。三版合成 localStorage 和 IndexedDB 快照前后一致，但探针每次均观察到一次 `Storage.removeItem` 尝试。不能据此承诺本人存储不被写入，继续遵守[首开发布阻断](AGENT_ACCEPTANCE.md)。
+
+另外用 500 节点、4000 边、500 条目在 390 × 844、减少动态效果下比较同步 DOM 操作。预热 3 次后各 20 轮，不包括 HTTP 与下一帧。初次挂载为 6.80/10.20 → 7.65/11.10 → 5.15/9.40，同组切换为 6.10/10.00 → 6.20/8.80 → 2.15/3.60，返回概览为 3.60/6.50 → 3.60/6.00 → 0.85/1.30。低频概念切换仍需重排，4.65/8.50 → 4.25/6.20 → 4.05/6.40，未达 20%。[图谱回归](../server/tests/ob-memory-center.test.mjs)另检键盘焦点、拖动、平移和缩放。
+
+#### 账号页面端到端
+
+[账号测量脚本](../scripts/measure-memory-account.mjs)逐轮新建合成账号、数据库和 Chromium 上下文，浏览器经本地管道进入实际账号网关、Fastify 和 SQLite。邮件及 OB 用替身，不调用模型。Playwright 路由关闭 HTTP 缓存。大样本 Alpha 有 5085 条消息、500 条记忆，Beta 有一条与 Alpha 同编号的记忆。每版各 20 次。计时从点击或输入至目标元素可见，搜索含防抖，切换项从换到 Beta 后点击记忆中心开始，不含退出和选择角色。B 指 94c2b42，C 指本分支最终生产改动 `9fcbc10`。
+
+| 操作 | 00-base | B | C | C 相对 B 的 P50 降幅 | 三版响应字节 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 首开 | 2587.05/3269.9 | 119.25/157 | 36.45/48.5 | 69.4% | 214144 → 51 → 51 |
+| 重进 | 2442.1/3681 | 92.15/112.4 | 31.2/32.5 | 66.1% | 214144 → 51 → 51 |
+| 图谱 | 188.1/279.1 | 730.35/877.4 | 44.35/52.1 | 93.9% | 85417 → 299561 → 104207 |
+| 列表 | 2480.75/3164 | 594.15/733.9 | 38.85/49.5 | 93.5% | 214144 → 214144 → 136578 |
+| 加载更多 | 11.3/19.6 | 10.45/17.7 | 5.85/9.1 | 44.0% | 均 0 |
+| 详情及来源 | 16.25/23.6 | 15.8/21.7 | 12.7/16.2 | 19.6% | 均 0 |
+| 分类筛选 | 12.3/16.1 | 8.65/14 | 5.8/6.9 | 32.9% | 均 0 |
+| 远端搜索 | 306.9/323 | 304.3/311.9 | 223.75/224.6 | 26.5% | 均 208 |
+| 管理 | 2317.65/3201.2 | 622.3/802.7 | 58.7/66.9 | 90.6% | 214144 → 214144 → 150759 |
+| 换角后打开 | 30.5/33.1 | 30.25/32.2 | 30.9/32.7 | -2.1% | 997 → 49 → 49 |
+| Beta 列表 | 30.85/32.9 | 30.85/32.6 | 32/32.8 | -3.7% | 997 → 997 → 496 |
+
+加载更多、详情、筛选均为零请求、零 OB 扫描。其余每项一次请求和一次扫描，只有 B 图谱为两次请求、两次扫描。图谱比 00-base 多带已授权标题。详情相对 00-base 快 21.8%，相对 B 差 0.4 个百分点。换角后的小库仍需绑定当前角色并验证来源，未达到 20%。不通过跨角色缓存消除这次请求。
+
+20 消息、4 记忆的小账号每版仅 5 次，P95 为最大值。首开 53.8/63.2 → 41.8/56.8 → 35/36，重进 30/38.8 → 29.4/30.8 → 31.2/32.4。相对 B 未达到 30%。最终图谱 30.7/31.9、列表 31.1/32.3、详情 11.8/13、筛选 4.2/5.5、搜索 223.4/224.1、管理 30.2/31.5。
+
+第一轮交替的 C 为 `d64cb18` 生产代码，首开、重进、管理和搜索为 42.65/59.7、30.85/33.7、139.2/182.2、306.8/314.8。改用来源索引和较短防抖后，在 `fc5ba78` 和最终版又分别独立测量。前一轮为 42.25/52.3、30.55/33、64.6/82、222.35/232.6。最终复跑请求、扫描和响应字节均与前一轮一致。
+
+### 复现与检查
+
+在工作树根和 server 分别执行 `npm ci --offline --no-audit --no-fund`，再执行 `npm --prefix server run build`。各命令均退出 0。测量前把 `<ref>` 换成 `snowphone/00-base`、`94c2b42` 或 `current`，每个版本使用独立 Node 进程。本地标签和提交从 Git 只读载入，无需切换工作树。
+
+```sh
+node scripts/measure-memory-account.mjs 5 5085 500 <ref>
+node scripts/measure-memory-account.mjs 5 20 4 <ref>
+node scripts/measure-memory-service.mjs 5 <ref>
+node scripts/measure-page.mjs 5 --base
+node --input-type=module -e "import {loadRevision} from './scripts/measure-memory-account.mjs';await loadRevision('94c2b42');await import('./scripts/measure-page.mjs')" synthetic 5
+node scripts/measure-page.mjs 5
+```
+
+大样本和兼容模式每版各四组，独立复测把轮数改为 20。首轮账号大样本、账号小样本和两次独立复测分别通过 60、15、25、25 轮。兼容模式首轮 120 个新上下文、复测 40 个，每个均检查首开与刷新。服务内部首轮 120 组，最终复测 40 组。均退出 0。
+
+以下四条定向命令依次通过 1387、69、20、29 项，退出码均为 0，零失败、取消和跳过。第一与第四组覆盖有重叠。`memory-browser-mock.mjs` 复用原浏览器测试及其断言，替换 OB，不替代真实进程门禁。
+
+```sh
+node --test --test-concurrency=3 server/tests/memory-management.test.mjs server/tests/ob-center.test.mjs server/tests/memory-catalog.test.mjs server/tests/memory-account-recall.test.mjs server/tests/memory-facts.test.mjs server/tests/memory-query.test.mjs server/tests/memory-privacy.test.mjs server/tests/memory-exchange.test.mjs server/tests/memory-hybrid.test.mjs server/tests/memory-lifecycle.test.mjs server/tests/memory-scene-access.test.mjs server/tests/memory-stages.test.mjs server/tests/memory-rebuild.test.mjs server/tests/sense-memory.test.mjs server/tests/memory-organize-disconnect.test.mjs server/tests/midterm-memory.test.mjs server/tests/midterm-private-chat.test.mjs server/tests/memory-recovery.test.mjs server/tests/memory-routing.test.mjs server/tests/memory-browse.test.mjs server/tests/ob-memory-center.test.mjs server/tests/character-output.test.mjs server/tests/chat-context.test.mjs server/tests/account-tool-boundaries.test.mjs server/tests/sense-chat.test.mjs server/tests/account-jobs.test.mjs server/tests/wake-agent.test.mjs server/tests/character-daily.test.mjs server/tests/account-daily.test.mjs server/tests/core-language.test.mjs server/tests/tool-turns.test.mjs server/tests/sdk-app-contract.test.mjs
+node --test --test-concurrency=2 server/tests/ob-role-writes.test.mjs server/tests/midterm-match.test.mjs
+node --test --test-name-pattern='message menu|three characters|legacy reply flag|imported history stays|pending count|same-origin SQLite|autonomous OB keeps|chat composer persists|Phone model choices|Operit file|Advanced document|Catalog manages|History preview|Phase controls|Fact editor|hybrid ranking|nonpreset settings|A conflicting local|no OB configuration' server/tests/memory-browser-mock.mjs
+node --test --test-concurrency=2 server/tests/memory-browse.test.mjs server/tests/ob-memory-center.test.mjs tests/memory-browser.cjs
+```
+
+先复现再改动。100 条资料的列表先出现 429 次 SQL 准备，全撤回时有 233 次，100 条账号旧分类的首页有 202 次授权查询。新增断言验证查询有界、清单撤销和来源变化。页面复现了旧搜索覆盖、编辑后旧命中、分区失败无法重开、显示撤回原话、遗忘后图谱仍保留标题。联测第一次的置顶 409 来自替身将布尔值保留为数字。修正替身后，原测试又暴露了取消已发送的首页请求会令迟到响应检查超时，保留原超时和断言后复跑通过。ESLint 检查改动的 JS、MJS，TypeScript 由服务构建检查。
+
+### 代码审查与集成
+
+相对 `94c2b42`，生产代码服务端 +167/-75，客户端及样式 +170/-61，合计 +337/-136。测试、脚本和文档单列。使用 code-simplifier 和 ponytail-review 复查后的十项结论如下。
+
+1. 大库账号首开、重进、图谱、列表、翻页、筛选、搜索和管理达到目标。小样本、换角、低频图谱重排及详情的部分指标未达标。
+2. 权限、来源版本和异步返回后的复核必须保留。批处理只在同步筛选期间有效。
+3. 重复来源扫描从 SQL 访问路径处理。页面竞态通过请求身份和写后变更标记处理，无新增轮询。
+4. 不引入第二套记忆管理器、独立端点、持久索引或预热机制。
+5. 页面按用途取数，账号授权、角色调度和模型配置仍由原入口负责。页面模块与共享 HTML 仍在同一文件。
+6. 删除图谱额外完整请求、重绘已有列表卡片和不相关页面的管理快照。
+7. 同次只读操作合并授权与证据检查，复用图谱标题及排序。跨写入或跨异步授权边界重新读取。
+8. 重复逐条查询改成批量集合。角色资料来源从逐消息扫描角色表改成按消息索引定位。档案与时间线按 ID 查找，避免逐行线性遍历列表。
+9. 所有者可见性、模型可读性和写后确认必须分开。历史更正的例外仍按单条凭据复核。
+10. 不改账号入口、安全控制、缓存策略、真实存储、旧完整响应及原有断言。真实 OB、真实模型、真机冻结、强杀、跨窗口终验和 GitHub CI 均未验证。
+
+前后端改动可在本地按 Git 顺序集成，测试脚本引用 `8796461`。共享文件只涉及 [客户端记忆请求](../ai/core-client.js)、[记忆页模块](../小手机.html)和[记忆样式](../frontend/memory.css)。联验须保留摘要响应头、只读取消信号和角色上下文复核。现有发布阻断未解除，合并仍要求最新 PR 的完整 CI 通过。
+
+## 集成基线 1be6822 之后的核验
+
+### 权限、来源与页面
+
+[场景权限表](#角色入口与来源)继续适用。账号空闲联系不继承托管空闲唤醒的召回授权。相同角色和输入下，托管凭据可读的 OB 内容不会出现在账号空闲、日程或日记的输入中。独立感知、习惯及合并触发的规则不变。[场景对照](../server/tests/memory-scene-access.test.mjs)同时检查撤权、换角和取消。
+
+- [记忆服务](../server/src/memory/service.ts)在私聊续轮与场景上下文使用前检查原信号。托管召回的 `valid()` 在取消后返回 false。消费方继续核对原始任务、绑定和授权。空闲联系、日程和手动浏览不新增模型请求。
+- 原始域名和标题、内容、标签一起验证。已经逐条获准的 `ghost_self` 在展示阶段映射为 `character_self`。未获准的本地记录保留原限制，原文、归属和存档字节无须重写。见[旧档授权测试](../server/tests/memory-account-recall.test.mjs)。
+- 首页仍按 `!archived && !pendingImport` 统计数量和锚点，隐藏项仍属于所有者。原有来源登记和完整管理响应保留，未改变整理路由、定时器或到期策略。
+- [列表、档案与事实](../server/src/memory/facts.ts)仅在一个同步快照内共用核验结果。按对象核对原始记录，已取代的事实允许进入历史，对当前召回和角色档案继续隐藏。无异步复用，不跨角色、版本或请求。对同一批来源版本的查询，复现时列表 2 次、管理 3 次、完整 3 次。修改后各 1 次。下一次请求会拒绝前一轮后更正的来源，见[查询次数和内容断言](../server/tests/memory-management.test.mjs)。
+- [页面](../小手机.html)对已就绪的首页、列表和图谱只重画记忆区域，打开图谱时合并首屏绘制。布局中与边权相关的平方根从每轮计算改成每条边计算一次，保留原力学迭代和交互。详情用已建立的 ID 集合查条目，来源仍须身份、原文、角色与可见性一致。原位置未变时校验 k 条来源为 O(k)，位置移动时才建立当次集合，降级到 O(n+k)。[详情测试](../server/tests/memory-browse.test.mjs)检查插入前序消息后仍能看到原文，同 ID 的替换、编辑不能冒充旧来源。
+
+### 复测口径
+
+本次工作树从 `1be6822` 快进起步，记忆实现到 `26f5440`。前文 00-base、94c2b42 的数据保留原测量版本。以下表格是重新交替测得，计时为毫秒 P50/P95。使用同机自然负载，无独占 CPU。账号页面有帧调度、Playwright 轮询和 HTTP 转发成本，不能由少一次 SQL 推导可见时间降低同样比例。
+
+合并证据查询前，先用每版各 20 轮账号页复测。大样本管理 P50 为 69.10 → 81.60，图谱 P95 为 80.90 → 68.70。针对管理页重复核验增加了 3 个失败断言后再优化。下表只使用重新运行的完整一组，不与前测拼接。对照次序为基线、当前、当前、基线，每次运行均使用独立进程。合成数据库与模拟 OB 无外部动作。脚本的 `<ref>` 取 `1be6822` 或 `current`。
+
+```sh
+node scripts/measure-memory-service.mjs 10 <ref>
+node scripts/measure-memory-account.mjs 10 5085 500 <ref>
+node scripts/measure-memory-account.mjs 5 20 4 <ref>
+```
+
+#### 服务端内部
+
+每种规模每版 20 轮。完整 JSON 的摘要在同一规模内一致，每次只扫描 OB 一次。
+
+| 条数与视图 | 1be6822 | 26f5440 | SQL 次数 | 字节 |
+| --- | ---: | ---: | ---: | ---: |
+| 8 首页 | 0.63/0.82 | 0.63/0.84 | 16 → 16 | 49 |
+| 8 列表 | 2.13/3.13 | 1.79/2.97 | 35 → 29 | 2501 |
+| 8 完整 | 5.87/19.71 | 4.71/21.45 | 66 → 54 | 4083 |
+| 1000 首页 | 9.52/14.09 | 8/17.05 | 16 → 16 | 51 |
+| 1000 列表 | 51.63/88.9 | 27.98/49.52 | 35 → 29 | 287793 |
+| 1000 完整 | 116.86/136.15 | 65.87/115.98 | 78 → 66 | 432800 |
+
+#### 账号浏览器端到端
+
+按前文的真实 Fastify 账号入口和合成隔离方式测量。20 条消息、4 条记忆每版 10 轮，5085 条消息、500 条记忆每版 20 轮。搜索含原防抖，换角项从进入第二个角色的记忆中心开始计时。
+
+| 操作 | 小账号基线 | 小账号当前 | 大账号基线 | 大账号当前 | 大账号 P50 降幅 | 大账号字节 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 首开 | 36.9/45.4 | 39.3/50.6 | 37.65/54.5 | 39.45/59.2 | -4.8% | 51 |
+| 重进 | 31.55/32.2 | 30.05/31.9 | 31.1/32.3 | 27.7/32 | 10.9% | 51 |
+| 图谱 | 30.75/32.1 | 30.2/31.8 | 45.9/58.3 | 50.05/77.7 | -9.0% | 104207 |
+| 列表 | 31.2/33.2 | 30.8/34.2 | 45.6/52.9 | 44.5/56.6 | 2.4% | 136578 |
+| 加载更多 | 无翻页 | 无翻页 | 5.8/10.9 | 7.2/12.7 | -24.1% | 0 |
+| 详情 | 23.85/27.8 | 22.95/28.9 | 22.2/29 | 23.45/32 | -5.6% | 0 |
+| 分类筛选 | 4.9/11.2 | 6.35/10.7 | 6/8.3 | 6.75/10 | -12.5% | 0 |
+| 远端搜索 | 222.8/234 | 224.25/233.1 | 223.85/234.5 | 222.55/233.5 | 0.6% | 208 |
+| 管理 | 30.8/39.7 | 31/39.3 | 62.35/79.7 | 59.3/71.7 | 4.9% | 150759 |
+| 换角后打开 | 31.45/32.3 | 31.4/32.9 | 31.4/32.5 | 30.65/32.2 | 2.4% | 49 |
+| 第二个角色列表 | 31.35/33.3 | 30.65/33.6 | 31.4/32.6 | 31.45/32.4 | -0.2% | 496 |
+
+测量命令全部退出 0，共 80 组服务测量和 60 个独立账号上下文。每组的摘要与完整定义、列表与完整 items 均由脚本断言。千条记忆中 956 条计入首页，服务端列表和完整视图的 P50 分别下降 45.8% 和 43.6%。首页 P95 升高，不能保证尾延时改善。浏览器两版的请求数、OB 扫描数和响应字节在各规模内一致。翻页、详情和筛选均为零请求，其余测量项各一次请求、一次扫描。
+
+相对这次集成基线，大账号重进、列表和管理的 P50 降低。首开增加 1.80 毫秒，图谱增加 4.15 毫秒，详情增加 1.25 毫秒，翻页和筛选也有回退。未证明在该基线上达到首页及重进 30%、其他操作 20% 的普遍提升。前测与本次图谱 P95 变化方向不同。两版仍要读取实时授权和 OB，图谱仍传递 104207 字节并在浏览器进行布局。未用预热、跨版本缓存、跳过来源检查或缩减样本来消除差异。
+
+### 审查和交接
+
+使用 code-simplifier 和 ponytail-review 对照[账号工具回执](ACCOUNT_AGENT_TOOLS.md#账号角色写入的业务回执)与记忆链路。以 `1be6822` 为比较点，生产路径 `server/src`、`ai`、`小手机.html` 共 13 文件，增加 386 行、删除 99 行、净增 287 行。测试另增 442 行、删 10 行，测量脚本增删各 4 行。未以删除原测试或调低门槛换取通过。
+
+| 核验问题 | 代码或运行依据 |
+| --- | --- |
+| 目标是否达成 | 账号写入的本地证据、取消和记忆来源复核均有合成验证。交互耗时未全面达标。外部持久化、整机冻结及跨分支验收仍无结论。 |
+| 有无过度防御 | 存活轮询只核对授权和连接。写入复核安排在提交、回执和续轮边界。对同一次只读快照重复检查来源的成本已去除。 |
+| 是否补丁式修复 | 依赖现有 SQLite 事务完成验证，签名笔记复用同一回执路径。初始化超时通过明确区分已初始化和原样旧档的夹具定位，未恢复首开写入。 |
+| 有无多余抽象或重复 | 保留各业务不同的证据要求。固定餐品的历史订单仅存菜名，校验代码仍需对应原商品标识。没有增加通用事件表或跨请求缓存。 |
+| 是否解耦 | 页面传递当次操作标识，业务仓库核查数据，桥管理授权和调用顺序。播放器实况仍依赖页面，记忆模块仍在共享 HTML。 |
+| 能删什么 | 删除独立署名笔记查询与桥绑定，去除图谱多余首绘。 |
+| 能合并什么 | 合并同一同步快照中的来源、版本和更正检查。收藏和笔记共用用户消息来源校验。 |
+| 能简化什么 | MCP 结果按调用 ID 映射，由逐项查找 O(n²) 变成预期 O(n)。共读先由 SQLite 筛选候选，再解码并严格比较标记，仍可能扫描讨论正文。 |
+| 必须拆什么 | 当前召回和历史事实、已选和送达、外部未确认和本地已提交分别判断。写后、撤回、切换角色或重启都不能复用旧授权。 |
+| 哪些不该动 | 保持原地址、站点数据、缓存开关及失效规则、权限、手动操作、消息和模型输入原文、测试门槛。01 负责的账号首开自动整理保护不在此改动内。 |
+
+### 版本、命令和结果
+
+沿用两份锁文件的离线 `npm ci --offline --no-audit --no-fund` 安装，清单和锁文件未变。Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。以下完成的定向组均退出 0，零失败、取消和跳过。各组之间有重复，不能累加为独立覆盖数。
+
+- 记忆边界修复后，前文第一条 32 文件命令增加 `server/tests/scene-continuity.test.mjs`，通过 1481/1481。页面改动后，前文模拟 OB 浏览器和三文件页面组分别通过 20/20 与 30/30。
+- 合并查询前新增 3 项按预期失败，退出 1。合并后以下两组分别通过 334/334 和 836/836，覆盖清单授权、历史更正、检索、撤回、生命周期、中期记忆、英文指令、原文和协议。构建、定向 ESLint 与 `git diff --check 1be6822` 均退出 0。
+
+```sh
+npm --prefix server run build
+node --test --test-concurrency=1 server/tests/memory-management.test.mjs server/tests/memory-account-recall.test.mjs server/tests/memory-catalog.test.mjs server/tests/memory-facts.test.mjs server/tests/memory-privacy.test.mjs
+node --test --test-concurrency=1 server/tests/memory-query.test.mjs server/tests/memory-exchange.test.mjs server/tests/memory-routing.test.mjs server/tests/memory-scene-access.test.mjs server/tests/memory-lifecycle.test.mjs server/tests/memory-stages.test.mjs server/tests/memory-hybrid.test.mjs server/tests/midterm-memory.test.mjs server/tests/midterm-private-chat.test.mjs server/tests/core-language.test.mjs server/tests/chat-context.test.mjs server/tests/sdk-app-contract.test.mjs
+node node_modules/eslint/bin/eslint.js ai/sqlite-page.js 小手机.html server/tests/browser-tool-bridge.test.mjs server/tests/role-tool-receipt.test.mjs server/tests/mcp-package.test.mjs server/tests/plugin-agent.test.mjs server/tests/memory-account-recall.test.mjs server/tests/memory-scene-access.test.mjs server/tests/memory-browse.test.mjs scripts/measure-memory-account.mjs scripts/measure-memory-service.mjs server/tests/memory-management.test.mjs
+```
+
+首次在受限环境内尝试账号测量时，临时推送密钥初始化失败，退出 1。隔离临时目录复测成功，未接触本人存储和账号。实际 OB 进程、上游模型、真机冻结与强杀、部署和最新 GitHub PR CI 均未验证。未执行发布、迁移或推送，保留总体发布阻断。
+
+## 第二轮记忆与跨应用联验
+
+从 `0cfd950` 开始，03 的记忆、插件、业务回执分别为 `35f3b28`、`c662201`、`e4432cc`。[七组应用](ACCOUNT_AGENT_TOOLS.md#第二轮分组联验)保留原有权限和工具接口。未推送、合并、迁移或部署。
+
+### 记忆管理与独立进程
+
+- [首开旧待办](../server/tests/account-memory-opening.test.mjs)复用待整理消息的来源资格。空白、图片、隐私限制、已提升或已处理的消息不能唤醒旧整理或旧阶段摘要。按页面游标检查新增记录，不受首批 40 条限制。已有到期规则和合格新增触发后的批次顺序保留。基线 9/15，6 个预期失败，修复后 15/15。
+- [检索](../server/tests/memory-management.test.mjs)在角色队列释放后复核来源绑定、取消和扩展检索授权。搜索、图谱、评分三个撤权用例及全库核验用例原先失败。现先选中匹配标签，再校验命中记录的原始摘要，103 条合成记录中只涉及 3 个候选 ID。无关标签且无命中时跳过快照。命中和仅标签匹配复用已有安全快速读取器，保留隐藏、归档记录的所有者可见性和原顺序。7 项相关测试通过。
+- [场景授权](../server/tests/memory-scene-access.test.mjs)区分账号空闲、日程日记、托管唤醒、花园与私聊。已授权读取在撤权、换角或取消后不得继续使用。打开页面和调用只读工具不代表同意整理历史。
+- [独立 OB 浏览器](../server/tests/memory-live.mjs)使用 3.6.14 独立进程、临时角色目录、合成消息和模拟模型。基线 29/30，三角色在首页摘要返回前进入设置，原测试单独复现超时。仅将页面资源换为 04 `e51cf60`，原超时和断言不变，单项 1/1、整个专项 30/30。此结果依赖页面修复。未评估真实库、语义检索质量或真实上游。
+
+### 账号端搜索
+
+[原测量脚本](../scripts/measure-memory-account.mjs)使用 5,085 条消息、500 条合成记忆、真实账号网关及模拟 OB。每版连续 7 轮，顺序如下。每轮使用新的浏览器上下文，从输入事件计至目标可见，含防抖和帧等待。表内为毫秒 P50 / P95，样本较少，P95 为观测最大值。
+
+| 动作 | `1be6822` | 03 `e4432cc` 原页面 | 03 配 04 `2cd84f0` 页面 |
+| --- | --- | --- | --- |
+| 搜索 | 222.8 / 235.0 | 221.8 / 223.0 | 123.2 / 131.2 |
+| 首开 | 35.4 / 43.1 | 34.0 / 39.4 | 38.5 / 51.6 |
+| 重进 | 30.5 / 32.9 | 32.2 / 32.5 | 20.6 / 33.1 |
+| 图谱 | 47.8 / 59.8 | 45.2 / 63.5 | 53.0 / 81.3 |
+| 列表 | 47.7 / 49.1 | 31.7 / 47.0 | 37.2 / 48.9 |
+| 翻页 | 5.9 / 7.5 | 5.7 / 6.6 | 5.6 / 13.8 |
+| 详情 | 19.7 / 21.0 | 8.6 / 12.3 | 11.3 / 16.1 |
+| 筛选 | 5.9 / 10.9 | 5.4 / 9.4 | 7.4 / 8.9 |
+| 管理 | 64.1 / 64.4 | 48.1 / 65.6 | 62.5 / 86.4 |
+
+三组搜索每次均为一次请求、一次模拟扫描、208 字节。联合版搜索中位数较基线下降 44.7%，主要来自网页防抖调整。首开、图谱和筛选仍有回退。模拟 OB 无法反映独立进程启动或实际库的读取开销。
+
+### 定向命令与结果
+
+Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6，Windows。根目录和 server 分别执行 `npm ci --offline --no-audit --no-fund`。首次默认缓存缺包退出 1，指定已有缓存后两份锁文件安装均成功。沙箱临时路径不可用、构建进程挂起的尝试退出 1。改用隔离目录，直接执行 TypeScript 构建、定向 ESLint 和差异检查均退出 0。
+
+下列组名对应 `server/tests/<名称>.test.mjs`，各组分开运行，有重叠。工具语言组在最后收紧播放回执和已通知判断前通过，之后用回执组复测受影响路径。独立 OB 只通过环境变量指定测试用 Python 和 server.py。所有库均由测试另建。
+
+```powershell
+node server/node_modules/typescript/bin/tsc -p server/tsconfig.json --pretty false
+node node_modules/eslint/bin/eslint.js server/tests/account-memory-opening.test.mjs server/tests/memory-management.test.mjs server/tests/plugin-agent.test.mjs server/tests/role-tool-receipt.test.mjs
+$groups = @(
+  'role-tool-receipt plugin-agent private-forum-lookup role-effect-replay app-result-view shop-note-tools couple-reading-tools music-chat-tools app-tool-policy core-language sdk-app-contract mcp-package',
+  'account-memory-opening account-memory-read memory-organize-disconnect memory-management memory-browse memory-scene-access memory-account-recall memory-lifecycle memory-stages memory-privacy',
+  'role-tool-receipt app-tool-policy app-tool-guard app-tool-executor plugin-agent role-effect-replay account-tool-boundaries account-tools shop-note-tools music-chat-tools couple-reading-tools role-state-recovery role-chat-recovery',
+  'business-social agent-call agent-last-page sense-device sense-memory daily-tools account-daily role-ledger private-workflow'
+)
+foreach ($group in $groups) {
+  $files = $group.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+  node --test --test-concurrency=1 --test-reporter=spec $files
+  if ($LASTEXITCODE) { throw "Targeted tests failed" }
+}
+node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-stdio.mjs server/tests/memory-races.mjs
+node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-live.mjs
+node scripts/measure-memory-account.mjs 7 5085 500 1be6822
+node scripts/measure-memory-account.mjs 7 5085 500 current
+git diff --check 0cfd950 HEAD
+```
+
+四组依次通过 630/630、485/485、306/306、81/81，均退出 0。独立进程与竞态组 24 项通过，2 项 Linux 进程冻结和终止升级测试在 Windows 跳过，退出 0。未验证这两项。独立 OB 页面组按前文使用 `e51cf60`，账号测量最后一组以 `2cd84f0` 的 `小手机.html` 再运行一次 current。测试时仅在进程内从指定 Git 对象读取相应页面资源。三组测量和修复后的页面组均退出 0。
+
+单独用 04 `dcb75ad` 的页面、适配器及其新测试联验 3/3。再用 02 `8d8a495`、03 `e4432cc`、04 `dcb75ad` 不重叠的源码和测试创建隔离副本。初次缺包元数据导致模块加载失败，另一次静态依赖不全时中止，均退出 1。补齐原文件后编译并执行以下命令，85/85 通过，退出 0。联验未改变分支或原测试。未运行全量或最新 PR CI。
+
+```sh
+node --test --test-concurrency=1 --test-reporter=spec server/tests/private-workflow.test.mjs server/tests/role-chat-recovery.test.mjs server/tests/role-state-recovery.test.mjs server/tests/web-tool-receipts.test.mjs server/tests/memory-browse.test.mjs
+```

@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
 import {mkdir,open,rename,unlink} from 'node:fs/promises';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {z} from 'zod';
 import {ProfileRepository} from './profile-repository.ts';
 import {backupLibrary,restoreLibraryBackup,verifyLibraryBackup} from './library-backup.ts';
@@ -24,7 +25,7 @@ export function withNotificationSnapshot(root:string,readSnapshot:(db:DatabaseSy
   const {generation}=read(root);
   const dir=join(root,generation),history=join(dir,'history.sqlite3');
   if(!existsSync(history))throw Error('Missing account history');
-  const db=new DatabaseSync(existingDatabase(dir),{readOnly:true});
+  const db=openDatabase('business',existingDatabase(dir),{readOnly:true});
   try{
     db.prepare('ATTACH DATABASE ? AS history').run(history);
     db.exec('PRAGMA query_only=ON; BEGIN');
@@ -44,7 +45,7 @@ async function inspect(root:string,info:Pointer,initialize=false){
   const directory=join(root,info.generation);
   const filename=existingDatabase(directory);
   const history=join(directory,'history.sqlite3');
-  const db=new DatabaseSync(filename,{readOnly:true});
+  const db=openDatabase('business',filename,{readOnly:true});
   try{
     if(db.prepare('PRAGMA integrity_check').get()?.integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length||
       db.prepare('PRAGMA user_version').get()?.user_version!==7)throw Error('Invalid generation database');
@@ -55,7 +56,7 @@ async function inspect(root:string,info:Pointer,initialize=false){
   const repo=new ProfileRepository(filename,join(directory,'media'),{generation:info.generation,path:history,initialize});
   try{
     repo.library!.files.mirrorTo(join(directory,"recovery-media"));
-    const check=new DatabaseSync(filename,{readOnly:true});
+    const check=openDatabase('business',filename,{readOnly:true});
     try{
       for(const item of check.prepare('SELECT * FROM media_objects').all())await repo.library!.files.verify(item as MediaObject);
       for(const ref of check.prepare("SELECT id FROM media_references WHERE state='published'").all())repo.library!.verifyPublishedReference(String(ref.id));
@@ -102,7 +103,7 @@ export async function publishRecovery(root:string,backup:string,history:string,m
   const stage=join(root,'replayed');
   await recoverGeneration(backup,stage,history,media,expected);
   await durable(join(root,'parent-watermark.json'),expected);
-  const db=new DatabaseSync(join(stage,database));
+  const db=openDatabase('business',join(stage,database));
   let sourceDigest;
   try{
     sourceDigest=db.prepare('SELECT digest FROM imports').get()?.digest;

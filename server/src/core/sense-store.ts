@@ -27,10 +27,10 @@ export const groups=['body','sleep','activity','location','weather'] as const;
 export type Group=typeof groups[number];
 type Measure={kind:Group;source:string;at:number;data:Record<string,string|number|boolean>};
 type Observation={source:string;measuredAt:string;data:Measure['data']};
-type Entry=Measure&{id:string;reason?:string};
+type Entry=Measure&{id:string;reason?:string;receivedAt:number};
 export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply'};
 type Request={id:string;kind:'location'|'heart'};
-type Waiter={request:Request;receivedAt?:number;done:()=>void;promise:Promise<void>};
+type Waiter={request:Request;timer:NodeJS.Timeout;listeners:Set<(at?:number)=>void>;work:AbortController};
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const wet=(v:unknown)=>/rain|drizzle|shower|thunderstorm/i.test(String(v));
 const shortSleep=(v:unknown)=>typeof v==='number'&&v>0&&v<360;
@@ -109,6 +109,9 @@ export class SenseJournal {
     this.prune();
     const now=this.now();
     if(row.at<=now-day||row.at>now+60_000)return;
+    // Device time identifies the sample. The local display time can change on redelivery.
+    const id=fingerprint([row.kind,row.source,row.at,Object.entries(row.data).sort()]);
+    if(this.rows.some(p=>p.id===id))return;
     if(row.kind==='sleep'){
       const {sleepStart:start,sleepEnd:end}=row.data;
       if(Number(start)>now+minute||Number(end)>now+minute||Number(start)>Number(end))return;
@@ -117,11 +120,9 @@ export class SenseJournal {
       if(!Object.keys(row.data).length)return;
     }
     if(row.at>now)row={...row,at:now};
-    const id=fingerprint([row.kind,row.source,row.at,Object.entries(row.data).sort()]);
-    if(this.rows.some(p=>p.id===id))return;
     const source=this.rows.filter(p=>p.kind===row.kind&&p.source===row.source);
     const reason=change(row,source,live);
-    this.rows.push({...row,id,reason});
+    this.rows.push({...row,id,reason,receivedAt:now});
     this.rows.sort((a,b)=>b.at-a.at);
     if(this.rows.length>2048){
       // Frequent measurements can otherwise evict both daily reports, even on replay.
@@ -157,11 +158,13 @@ export class SenseJournal {
     this.prune();
     const now=this.now(),midnight=beijingMidnight(now);
     const end=now-endingHoursAgo*3600000;
-    const rows=this.rows.filter(p=>p.kind===group&&p.at<=end&&p.at>end-hours*3600000);
+    const start=end-hours*3600000;
     const fields=new Set<string>();
     const result=[];
-    for(const row of rows){
+    for(const row of this.rows){
       const {at,source}=row;
+      if(at<=start)break;
+      if(row.kind!==group||at>end)continue;
       const data=Object.fromEntries(Object.entries(visibleData(row,midnight)).filter(([key])=>!latest||!fields.has(key)));
       if(!Object.keys(data).length)continue;
       Object.keys(data).forEach(k=>fields.add(k));
@@ -172,17 +175,34 @@ export class SenseJournal {
     return result;
   }
   isDeciding(role:string){return this.running.has(role)}
-  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>){
-    this.prune();
+  private select(role:string,openedAt:number,sent?:(id:string)=>boolean){
     if(this.running.has(role))return;
     const key=(e:Entry)=>role+':'+e.id;
     const now=this.now(),midnight=beijingMidnight(now);
-    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&this.handled.get(key(e))?.retryAt!==Infinity&&
+    const pending=this.rows.filter((e):e is Entry&{reason:string}=>e.at>now-day&&Boolean(e.reason)&&this.handled.get(key(e))?.retryAt!==Infinity&&
+      (e.kind!=='sleep'||Object.keys(e.data).some(k=>k!=='sleepStart'&&k!=='sleepEnd'||Number(e.data[k])>now-day))&&
       (e.reason!=='walking_increased'||currentSteps(e,midnight)));
     // Coalesce before applying backoff so an older reading cannot bypass it.
-    const events=pending.filter((e,i)=>pending.findIndex(x=>x.reason===e.reason)===i&&
-      (this.handled.get(key(e))?.retryAt??0)<=now).slice(0,8);
-    if(!events.length)return;
+    // The companion can deliver an older measurement for the first time after navigation.
+    const seen=new Set<string>();
+    const events:typeof pending=[];
+    for(const e of pending){
+      if(seen.has(e.reason))continue;
+      seen.add(e.reason);
+      if(e.receivedAt<=openedAt||(this.handled.get(key(e))?.retryAt??0)>now||sent?.(e.id))continue;
+      events.push(e);
+      if(events.length===8)break;
+    }
+    if(events.length)return {key,midnight,pending,events};
+  }
+  due(role:string,openedAt:number,sent:(id:string)=>boolean){
+    return !!this.select(role,openedAt,sent);
+  }
+  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>,openedAt=0,sent?:(id:string)=>boolean){
+    this.prune();
+    const batch=this.select(role,openedAt,sent);
+    if(!batch)return;
+    const {events,pending,midnight,key}=batch;
     const selected=new Set(events.map(e=>e.reason));
     const attempt:SenseAttempt={failure:'unknown'};
     let completed=false;
@@ -220,30 +240,36 @@ export class SenseJournal {
     return this.pending?.request;
   }
   get request(){return this.pending?.request}
+  liveSignal(id:string){return this.pending?.request.id===id?this.pending.work.signal:undefined}
   async refresh(kind:Request['kind'],signal:AbortSignal){
     if(this.onlineUntil<=this.now()||signal.aborted)return;
     if(!this.pending){
-      let resolve!:()=>void;
-      const promise=new Promise<void>(done=>{resolve=done});
-      const timer=setTimeout(()=>this.complete(request.id),18000);
       const request={kind,id:randomUUID()};
-      this.pending={request,promise,done:()=>{clearTimeout(timer);resolve()}};
+      const timer=setTimeout(()=>this.complete(request.id),18000);
+      this.pending={request,timer,listeners:new Set(),work:new AbortController()};
       this.notify?.();
     }
     if(this.pending.request.kind!==kind)return;
     const pending=this.pending;
-    await new Promise<void>(finish=>{
-      const done=()=>{signal.removeEventListener('abort',done);finish()};
-      signal.addEventListener('abort',done,{once:true});
-      void pending.promise.then(done);
+    return new Promise<number|undefined>(finish=>{
+      // Several live pages can share one device request. Withdraw it before another poll sees it.
+      const cancel=()=>{
+        pending.listeners.delete(done);
+        if(!pending.listeners.size)this.complete(pending.request.id);
+        finish(undefined);
+      };
+      const done=(at?:number)=>{signal.removeEventListener('abort',cancel);finish(at);};
+      pending.listeners.add(done);
+      signal.addEventListener('abort',cancel,{once:true});
     });
-    return pending.receivedAt;
   }
   complete(id?:string,measuredAt?:number){
     if(id&&this.pending?.request.id===id){
-      this.pending.receivedAt=measuredAt;
-      this.pending.done();
+      const {timer,listeners,work}=this.pending;
       this.pending=undefined;
+      clearTimeout(timer);
+      work.abort();
+      for(const done of listeners)done(measuredAt);
     }
   }
   close(){

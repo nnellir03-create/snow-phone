@@ -3,9 +3,47 @@ import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
-import {isCharacterScene,memoryPromptsV1,systemPrompt} from './prompts.ts';
+import {isCharacterScene,memoryPromptsV1,privateActivityV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
+
+// Trim only the request copy. The full history still participates in role revalidation.
+export function outreachContext(input:{history?:readonly unknown[];character?:{userPersona?:unknown};
+  insights?:unknown;characterActivity?:unknown;worldbook?:unknown},managed?:'habit'|'event'|'idle'){
+  const limit=managed?16384:32000;
+  const payload={...input};
+  let request=JSON.stringify(payload);
+  const tooLarge=()=>Buffer.byteLength(request)>limit;
+  if(managed)for(const field of ['insights','characterActivity','worldbook'] as const){
+    if(!tooLarge())break;
+    delete payload[field];
+    request=JSON.stringify(payload);
+  }
+  while(tooLarge()&&payload.history&&payload.history.length>1){
+    payload.history=payload.history.slice(1);
+    request=JSON.stringify(payload);
+  }
+  if(managed&&tooLarge()&&payload.character){
+    payload.character={...payload.character,userPersona:undefined};
+    request=JSON.stringify(payload);
+  }
+  if((managed==='habit'||managed==='event')&&tooLarge()){
+    payload.history=[];
+    request=JSON.stringify(payload);
+  }
+  if(tooLarge()||managed==='idle'&&!payload.history?.length)return;
+  return {request,payload};
+}
+
+// Enforce the public contract even for older clients that send private fields.
+export function projectMomentInput(input:TextInput,reply:boolean){
+  const fields=reply?['post','location','parentComment','responseLanguage']:['responseLanguage'];
+  delete input.userAvatar;
+  input.persona=Object.fromEntries(Object.entries(input.persona??{}).filter(([key])=>
+    ['name','personality','gender'].includes(key)));
+  input.app=Object.fromEntries(Object.entries(input.app??{}).filter(([key])=>fields.includes(key)));
+}
+
 type BuildOptions = {input:number; memoryReserve?:number; chat?:ChatContext; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
 const forumHandleLimit = 30;
 const forumBioLimit = 200;
@@ -135,28 +173,12 @@ export class LanguageScenes {
   }
 }
 
-export interface WorldbookSource {
-  resolvedContext(scene: string, input: TextInput): string;
-}
-export interface MemorySource {
-  resolvedContext(scene: string, input: TextInput): string;
-}
-export interface ToolPolicy {
-  allowedTools(scene: string): readonly string[];
-}
-
-// The legacy client supplies only the result of its existing worldbookContext function.
-export const legacyWorldbookSource: WorldbookSource = {
-  resolvedContext: (scene, input) => scene === 'forum-reply' && input.app?.actorKind !== 'character'
-    ? '' : input.worldbook ?? ''
-};
-
 const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
 export type Selection={worldbook?:string;memory?:string;otherMemoryIncluded?:boolean;history?:string;requestedTurns?:number;includedTurns?:number;availableTurns?:number;historyReason?:string};
 type MemoryContext={inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
-const memoryRoom=(context:MemoryContext)=>(context.inputLimit??24000)-(context.framingEstimate??0)-Object.values(context.tokens).reduce((n,cost)=>n+cost,0);
+export const memoryRoom=(context:MemoryContext)=>(context.inputLimit??24000)-(context.framingEstimate??0)-Object.values(context.tokens).reduce((n,cost)=>n+cost,0);
 
 // Old clients send a single opaque block. Never guess boundaries from user text.
 function fitWorldbook(text:string,layout:TextInput['worldbookLayout'],room:number){
@@ -186,6 +208,46 @@ function fitWorldbook(text:string,layout:TextInput['worldbookLayout'],room:numbe
     if(block)blocks.push(block);
   }
   return offset===text.length?blocks.join('\n\n'):'';
+}
+
+function historyWindow(history:ChatEntry[],count:number){
+  const turns: ChatEntry[][] = [];
+  let pending:ChatEntry[]=[],startedByUser=false,withdrawnUser=false;
+  for (const message of history) {
+    if(message.withdrawn){
+      if(message.role==='user')withdrawnUser=true;
+      pending.push({role:'user',withdrawn:true,text:'Withdrawal notice\n'+
+        JSON.stringify({author:message.role==='user'?'user':'character',withdrawn:true})});
+      continue;
+    }
+    if (message.role === 'assistant' && startedByUser&&!withdrawnUser) turns.at(-1)!.push(...pending,message);
+    else {
+      turns.push([...pending,message]);
+      startedByUser=message.role==='user'||withdrawnUser;
+    }
+    pending=[];
+    withdrawnUser=false;
+  }
+  if(pending.length&&turns.length)turns.at(-1)!.push(...pending);
+  const window=count?turns.slice(-count):[];
+  // Keep standalone notices visible without counting them as exchanges.
+  if(count&&!turns.length&&pending.length)window.push(pending);
+  return {window,available:turns.length};
+}
+
+function historySelection(count:number,available:number,size:number,first:number,chat?:ChatContext):Selection{
+  const result:Selection={requestedTurns:count,availableTurns:available,includedTurns:available?size-first:0};
+  if(!count)return {...result,history:'disabled',historyReason:'disabled'};
+  const limited=first>0||chat?.historyLimited;
+  if(!available&&!chat?.historyLimited)result.history='empty';
+  else if(first===size)result.history='budget';
+  else result.history=limited?'partial':'included';
+
+  if(limited)result.historyReason='budget';
+  else if(available<count)result.historyReason='insufficient_history';
+  else if(available>count||chat?.hasEarlierTurn)result.historyReason='turn_limit';
+  else result.historyReason='none';
+  return result;
 }
 
 export class ContextBuilder {
@@ -239,7 +301,6 @@ export class ContextBuilder {
     context.tokens.memory+=tokens;
     return {selected,tokens};
   }
-  constructor(private readonly worldbooks = legacyWorldbookSource) {}
 
   build(name:string,scene:Scene,input:TextInput,params:BuildOptions){
     const {musicComments,...app}=input.app??{};
@@ -278,7 +339,8 @@ export class ContextBuilder {
       return true;
     };
 
-    const rules = systemPrompt(name, {actorKind:input.app?.actorKind,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+    const rules = systemPrompt(name, {actorKind:input.app?.actorKind,phoneContext:input.app?.phoneContext,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+      media: Boolean(input.app?.media),habitStatus: Boolean(input.app?.habitStatus),
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
@@ -309,28 +371,37 @@ export class ContextBuilder {
         if (Object.keys(selected).length) take('persona','user','Persona\n'+JSON.stringify(selected));
       }
     }
-    if (appContent && !take('app', 'user', appContent) &&
-        !(optionalActivity&&requiredApp&&take('app','user',requiredApp))) {
-      return fail(422, 'context_budget_exceeded');
+    // Keep the optional activity and its instruction together, after the persona.
+    let context=requiredApp;
+    if(optionalActivity&&appContent){
+      const cost=Buffer.byteLength(privateActivityV1);
+      if(estimate(appContent)+cost<=remaining){
+        context=appContent;
+        messages[0].content+=privateActivityV1;
+        tokens.system+=cost;
+        remaining-=cost;
+      }
     }
+    if(context&&!take('app','user',context))return fail(422,'context_budget_exceeded');
     const selection:Selection={};
     const chat=name==='private-chat'?params.chat:undefined;
     // Keep every visible chat bubble and its reference together in the same budget.
     // Calls and notices retain their position without receiving an action target.
-    const header='Message references in dialogue order [reference, author, withdrawable], ending with the current message. Null marks a line without a reference.\n';
+    const header='Message references in dialogue order, current last. Use IDs before ":". U=user, C=character, W=withdrawable character, null=no reference.\n';
     const refs:ChatRef[]=[],lines:string[]=[];
     const ids=new Map<string,string>();
     const register=(target:ChatRef)=>{
       if(!ids.has(target.id))ids.set(target.id,'m'+refs.push(target));
       return ids.get(target.id)!;
     };
-    const indexLine=(target?:ChatRef)=>{
-      const line=JSON.stringify(target?[register(target),target.author==='user'?'user':'character',target.withdrawable]:null);
-      lines.push(line);
-      return line;
+    const registerLine=(target?:ChatRef)=>{
+      if(!target)return 'null';
+      const tag=target.author==='user'?'U':target.withdrawable?'W':'C';
+      return JSON.stringify(register(target)+':'+tag);
     };
     if(chat){
-      const baseCost=estimate(header+'['+indexLine(chat.current)+']');
+      lines.push(registerLine(chat.current));
+      const baseCost=estimate(header+'['+lines[0]+']');
       if(baseCost<=remaining)remaining-=baseCost;
       else {refs.length=0;lines.length=0;ids.clear();}
     }
@@ -360,47 +431,35 @@ export class ContextBuilder {
     const latest = input.history.at(-1);
     const history:ChatEntry[] = chat?.history??input.history.filter(item => !(input.current.id && item.id === input.current.id) &&
       !(item === latest && !item.id && item.role === 'user' && item.text === input.current.text));
-    const turns: ChatEntry[][] = [];
-    let pending:ChatEntry[]=[],startedByUser=false,withdrawnUser=false;
-    for (const message of history) {
-      if(message.withdrawn){
-        if(message.role==='user')withdrawnUser=true;
-        pending.push({role:'user',withdrawn:true,text:'Withdrawal notice\n'+
-          JSON.stringify({author:message.role==='user'?'user':'character',withdrawn:true})});
-        continue;
-      }
-      if (message.role === 'assistant' && startedByUser&&!withdrawnUser) turns.at(-1)!.push(...pending,message);
-      else {
-        turns.push([...pending,message]);
-        startedByUser=message.role==='user'||withdrawnUser;
-      }
-      pending=[];
-      withdrawnUser=false;
-    }
-    if(pending.length&&turns.length)turns.at(-1)!.push(...pending);
     const count = (name === 'voice-call-text' ? params.settings.callHistory : params.settings.history) ?? scene.history;
-    const window=count?turns.slice(-count):[];
-    // A standalone notice remains visible without counting as an exchange.
-    if(count&&!turns.length&&pending.length)window.push(pending);
+    const {window,available}=historyWindow(history,count);
     // Quotes and required fields take precedence. Protect the most recent
     // complete turn when possible, then leave the authorized recall its share.
     const latestTurn=window.at(-1)??[];
     const initialRefs=refs.length;
-    const priceRefs=(turn:ChatEntry[])=>{
+    // References are registered newest first. Only the accepted prefix is published.
+    const appendTurnRefs=(turn:ChatEntry[])=>{
+      if(!lines.length)return 0;
       let bytes=0;
-      if(lines.length)for(let i=turn.length-1;i>=0;i--)bytes+=1+Buffer.byteLength(indexLine(turn[i].ref));
+      for(let i=turn.length-1;i>=0;i--){
+        const line=registerLine(turn[i].ref);
+        lines.push(line);
+        bytes+=1+Buffer.byteLength(line);
+      }
       return bytes;
     };
-    const latestRefs=priceRefs(latestTurn);
-    let latestCost=latestRefs+latestTurn.reduce((sum,m)=>sum+estimate(m.text),0);
+    const turnCost=(turn:ChatEntry[])=>turn.reduce((sum,m)=>sum+estimate(m.text),0);
+    const latestRefs=appendTurnRefs(latestTurn),latestText=turnCost(latestTurn);
+    let latestCost=latestRefs+latestText;
     for(const id of new Set(latestTurn.map(m=>m.ref?.id)))if(id)latestCost-=quoteCredit.get(id)??0;
     const free=remaining-quoteCost;
-    const keepLatest=name==='private-chat'&&latestCost<=free?latestCost:0;
+    const latestFits=name==='private-chat'&&latestCost<=free;
+    const keepLatest=latestFits?latestCost:0;
     // A verified mark still needs its own space when its turn cannot travel.
     const net=chat&&latestCost>free?memories:memories.filter(text=>!latestTurn.some(m=>m.text===text));
     // Bound chat and recall-aware requests keep the last exchange intact.
     // Legacy unbound marked replies retain their atomic saved-memory fallback.
-    const protectLatest=name==='private-chat'&&latestTurn.length&&latestCost<=free&&
+    const protectLatest=latestFits&&latestTurn.length&&
       (chat||params.memoryReserve!==undefined||net.length===memories.length);
     const saved:string[]=[];
     for(const text of net)if(memoryCost([...saved,text])+keepLatest<=free)saved.push(text);
@@ -408,10 +467,12 @@ export class ContextBuilder {
     const held=Math.min(params.memoryReserve??0,Math.max(0,free-keepLatest-localReserve));
     remaining-=held;
     if(scene.worldbook){
-      const lore=this.worldbooks.resolvedContext(name,input);
+      const lore=name==='forum-reply'&&input.app?.actorKind!=='character'?'':input.worldbook??'';
       const fitted=lore?fitWorldbook(lore,input.worldbookLayout,free-held-keepLatest-localReserve):'';
       if(fitted)take('worldbook','user','Worldbook entries\n'+fitted);
-      selection.worldbook=!lore&&!input.worldbookLimited?'no_match':!fitted?'budget':lore===fitted&&!input.worldbookLimited?'included':'partial';
+      if(!lore&&!input.worldbookLimited)selection.worldbook='no_match';
+      else if(!fitted)selection.worldbook='budget';
+      else selection.worldbook=lore===fitted&&!input.worldbookLimited?'included':'partial';
     }
     // A marked reply may be expensive in JSON but free inside the latest turn.
     // Keep the net reservation when extending the suffix with older turns.
@@ -421,8 +482,8 @@ export class ContextBuilder {
     let reserved=quoteCost;
     for(let index=window.length-1;index>=0;index--){
       const turn=window[index];
-      cost+=turn.reduce((sum,message)=>sum+estimate(message.text),0);
-      refCost+=index===window.length-1?latestRefs:priceRefs(turn);
+      cost+=turn===latestTurn?latestText:turnCost(turn);
+      refCost+=turn===latestTurn?latestRefs:appendTurnRefs(turn);
       if(cost+refCost>remaining)break;
       for(const {ref} of turn)if(ref&&quoteCredit.has(ref.id)){
         quoteCost-=quoteCredit.get(ref.id)!;
@@ -437,15 +498,7 @@ export class ContextBuilder {
       tokens.history=cost;
       unique=unseen;
     }
-    if(name==='private-chat'){
-      selection.requestedTurns=count;
-      selection.availableTurns=turns.length;
-      selection.includedTurns=turns.length?window.length-first:0;
-      selection.history=!count?'disabled':!turns.length&&!chat?.historyLimited?'empty':
-        first===window.length?'budget':first||chat?.historyLimited?'partial':'included';
-      selection.historyReason=!count?'disabled':first||chat?.historyLimited?'budget':
-        turns.length<count?'insufficient_history':turns.length>count||chat?.hasEarlierTurn?'turn_limit':'none';
-    }
+    if(name==='private-chat')Object.assign(selection,historySelection(count,available,window.length,first,chat));
     remaining-=tokens.history;
     if(reserved>remaining)return fail(422,'chat_quotes_over_budget');
     if(unique.length&&memoryCost(unique)+reserved<=remaining)take('memory','user',localMemory(unique));

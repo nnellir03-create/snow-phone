@@ -1,8 +1,9 @@
+import {readSnapshot,applyOperation,canonical,canonicalDigest} from './operation.ts';
+import {toolSettings} from './apps-schema.ts';
 import type {DatabaseSync} from 'node:sqlite';
-import {createHash} from 'node:crypto';
 import {hasAccountHistory} from './account-history.ts';
 import {fail} from '../contracts.ts';
-import {canonical,type ConversationRepository} from './conversation-repository.ts';
+import type {ConversationRepository} from './conversation-repository.ts';
 import {record,validId} from './conversation-import.ts';
 import {planForum,planMoment,type ForumPlan,type Moment,type SocialPlan,type SocialRecord} from './social-import.ts';
 import type {Profile} from './profile-repository.ts';
@@ -11,7 +12,7 @@ import type {Profile} from './profile-repository.ts';
 export function forumAuthorEnabled(db:DatabaseSync,role:string){
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_app_grants'").get()&&
     db.prepare("SELECT 1 FROM role_app_grants g JOIN profiles p ON g.role=p.id WHERE p.kind='char' AND g.role=? AND g.scope='forum.use'").get(role)&&
-    db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get());
+    db.prepare(`SELECT 1 ${toolSettings}`).get());
 }
 
 type Row={id:string;ordinal:number;revision:number;legacy_id:string|null;role_id:string|null;payload:string;deleted:number;source_message_id?:string|null};
@@ -147,8 +148,7 @@ export class SocialRepository{
   }
 
   read(role?:string,area:'all'|'forum'|'garden'='all'){
-    this.db.exec('BEGIN');
-    try{
+    return readSnapshot(this.db,()=>{
       this.ready();
       if(role!==undefined&&!this.role(role))return fail(404,'business_role_missing');
       const forum=area==='garden'?undefined:this.forum();
@@ -176,21 +176,14 @@ export class SocialRepository{
       ).all().map(row=>({id:JSON.parse(String(row.legacy_id)),role:row.role_id,revision:row.revision})):[];
       return {forum,moments,couples,keepsakes,settings:settings&&!settings.deleted?view(settings):undefined,reels,
         ...(removed.length?{removedKeepsakes:removed}:{})};
-    }finally{this.db.exec('ROLLBACK');}
+    });
   }
 
   private mutate<T>(operationId:string,kind:string,command:unknown,save:()=>T){
-    const digest=createHash('sha256').update(JSON.stringify(canonical({kind,command}))).digest('hex');
+    const digest=canonicalDigest({kind,command});
     return this.transaction(()=>{
       this.ready();
-      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
-      if(receipt){
-        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
-        return {result:JSON.parse(String(receipt.result)) as T,replayed:true};
-      }
-      const result=save();
-      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
-      return {result,replayed:false};
+      return applyOperation(this.db,operationId,digest,save);
     });
   }
 

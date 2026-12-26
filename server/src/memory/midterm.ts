@@ -1,16 +1,39 @@
 import {isDeepStrictEqual} from 'node:util';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {fail} from '../contracts.ts';
+import {fail,type Message} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
-import {rankMidterm} from './midterm-match.ts';
+import {drinkEvidence,rankMidterm} from './midterm-match.ts';
 import {detachedReply} from './source-window.ts';
 
 const week=168*3600000;
-type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number};
+type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number;shopOrderId:string|null};
 export type MidtermInput={recent:readonly string[];utcOffsetMinutes?:number;timeAllowed?:()=>boolean};
 export type MidtermRead={texts:readonly string[];tokens:number;verify:()=>void};
+
+// Match a topic only in the dialogue already selected for this request.
+// A simulated order label corroborates the subject of a gift request, never
+// payment, delivery or permission. Browser-created cards can lack a turn ID.
+function visibleTopic(dialogue:readonly Message[],items:Row[],window:Row[],index:number):Row[]|undefined{
+  const user=items[index];
+  const at=dialogue.findIndex(m=>m.role==='user'&&m.content===user.text);
+  if(at<0)return;
+  if(!/[？?吗呢啥哪]|什么|怎么|是否/u.test(user.text))return [user];
+  if(!/(?:愿意|能|可以|请).{0,32}送(?:给)?我/u.test(user.text))return;
+  for(let j=at+1;dialogue[j]?.role==='assistant';j++){
+    const content=dialogue[j].content;
+    const title=content.match(/^送给你的(?:礼物|模拟订单) · (.{2,})$/u)?.[1];
+    if(!title||!user.text.includes(title))continue;
+    for(let k=index-1;k>=0&&items[k].author!=='user';k--){
+      const card=items[k];
+      if(card.text!==content)continue;
+      if(!user.turn)continue;
+      if(card.turn===user.turn||(!card.turn&&card.shopOrderId==='gift-'+user.turn&&window[window.indexOf(user)-1]===card))
+        return [user,card];
+    }
+  }
+}
 
 // Work only from live, server-owned messages. Receipted sources stay under OB's
 // visibility policy, including after a memory is hidden, archived or corrected.
@@ -23,6 +46,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const lexical=!weights?.enabled||weights.lexical>0;
   if(!lexical&&!rerank)return;
   const longTerm=new Set(candidates.map(row=>row.content));
+  const excerpts=[...longTerm].filter(content=>content.trim());
   const db=writer.db,now=Date.now();
   const source=db.prepare('SELECT ordinal,created_at FROM messages WHERE role_id=? AND id=?').get(role,message);
   if(!source||typeof source.created_at!=='number')return;
@@ -31,6 +55,8 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   // turn an archived or promoted message into a native midterm memory.
   const promoted=writer.promotedSourceSql();
   const sql=`SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
+    CASE WHEN author IN ('char','assistant') AND source_ordinal IS NULL AND turn_id IS NULL
+      AND json_extract(payload,'$.deliveryOrderId') IS NULL THEN json_extract(payload,'$.shopOrderId') END AS shopOrderId,
     CASE WHEN source_ordinal IS NULL AND NOT ${promoted} AND NOT ${detachedReply('messages')}
       AND deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
@@ -43,30 +69,43 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
       AND author IN ('user','assistant','char')`;
   const params=[role,role,source.ordinal];
   // Eligibility uses the full source turn. Only the excerpt has a seven-day cutoff.
-  const rows=db.prepare(sql+` AND (created_at BETWEEN ? AND ? OR turn_id IN (
+  const windowRows=db.prepare(sql+` AND (created_at BETWEEN ? AND ? OR turn_id IN (
     SELECT turn_id FROM messages WHERE role_id=? AND ordinal<? AND source_ordinal IS NULL
-    AND created_at BETWEEN ? AND ? AND turn_id IS NOT NULL)) ORDER BY ordinal DESC,bubble DESC,id DESC`)
-    .all(...params,now-week,end,role,source.ordinal,now-week,end) as Row[];
-  const blocked=new Set<string>();
-  const eligible=rows.filter(row=>{
-    if(!row.text.trim()){
-      if(row.author==='user'&&row.turn)blocked.add(row.turn);
-      return false;
-    }
-    // A reply in the same exchange can consume the only slot for a verbatim
-    // long-term hit even if it paraphrases the original instead of quoting it.
-    if(row.blocked||memoryPrivacyBoundary(row.text)||longTerm.has(row.text)){
-      if(row.turn)blocked.add(row.turn);
-      return false;
-    }
-    return typeof row.createdAt==='number'&&row.createdAt>=now-week&&row.createdAt<=end&&
-      Buffer.byteLength(row.text)<=budget*0.4&&![...longTerm].some(content=>content.trim()&&row.text.includes(content));
-  }).filter(row=>!row.turn||!blocked.has(row.turn));
+    AND created_at BETWEEN ? AND ? AND turn_id IS NOT NULL)) ORDER BY ordinal DESC,bubble DESC,id DESC`);
+  const readWindow=()=>windowRows.all(...params,now-week,end,role,source.ordinal,now-week,end) as Row[];
+  const filterWindow=(rows:Row[])=>{
+    const blocked=new Set<string>();
+    return rows.filter(row=>{
+      if(!row.text.trim()){
+        if(row.author==='user'&&row.turn)blocked.add(row.turn);
+        return false;
+      }
+      // A reply in the same exchange can consume the only slot for a verbatim
+      // long-term hit even if it paraphrases the original instead of quoting it.
+      if(row.blocked||memoryPrivacyBoundary(row.text)||longTerm.has(row.text)){
+        if(row.turn)blocked.add(row.turn);
+        return false;
+      }
+      return typeof row.createdAt==='number'&&row.createdAt>=now-week&&row.createdAt<=end&&
+        Buffer.byteLength(row.text)<=budget*0.4&&!excerpts.some(content=>row.text.includes(content));
+    }).filter(row=>!row.turn||!blocked.has(row.turn));
+  };
+  const rows=readWindow(),eligible=filterWindow(rows);
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  let order=lexical?rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes):[];
-  if(rerank&&eligible.length){
+  const dialogue=context.dialogueStart===undefined?[]:context.messages.slice(context.dialogueStart,-1);
+  const drinks=(items:Row[],window:Row[])=>{
+    let topic:Row[]|undefined;
+    const order=drinkEvidence(text,items,Date.now(),input.utcOffsetMinutes,index=>{
+      topic=visibleTopic(dialogue,items,window,index);
+      return !!topic;
+    });
+    return {order,topic};
+  };
+  const {order:evidenceOrder,topic}=drinks(eligible,rows);
+  let order=lexical?(evidenceOrder??rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes)):[];
+  if(rerank&&eligible.length&&!evidenceOrder){
     const existing=context.messages.map(m=>m.content).join('\n');
     const absent=eligible.flatMap((r,i)=>existing.includes(r.text)||existing.includes(JSON.stringify(r.text).slice(1,-1))?[]:[i]);
     const positions=new Map(absent.map((id,i)=>[id,i]));
@@ -95,11 +134,12 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     slots-=keep;
     available-=builder.addCharacterMemories(preview(),selected,budget,keep,instruction).tokens;
   }
-  const result=builder.addMidterm(context,ranked,hit=>hit.turn?
+  const result=builder.addMidterm(context,ranked,hit=>!evidenceOrder&&hit.turn?
     eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined,budget,slots,available);
   if(!result)return;
   const hit=result.selected[0];
   const evidence=rows.filter(row=>row.id===hit.id||hit.turn&&row.turn===hit.turn);
+  let checkedMinute=Math.floor(now/60000);
   const verify=()=>{
     const policy=writer.permissions(role);
     if(!policy.read||policy.value.budget!==budget||policy.value.count!==count||
@@ -107,11 +147,19 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
        result.selected.some(row=>row.createdAt<Date.now()-week))
       return fail(403,'memory_stale');
     const next=stamp.get();
-    if(!isDeepStrictEqual(next,seen)){
-      if(writer.promotedSourceSql()!==promoted||!isDeepStrictEqual(check.all(...params,hit.turn||null,hit.id),evidence))
+    const changed=!isDeepStrictEqual(next,seen);
+    if(changed&&(writer.promotedSourceSql()!==promoted||!isDeepStrictEqual(check.all(...params,hit.turn||null,hit.id),evidence)))
+      return fail(403,'memory_stale');
+    // Recheck uniqueness on edits and the question's date across midnight.
+    const minute=Math.floor(Date.now()/60000);
+    if(evidenceOrder&&(changed||minute!==checkedMinute)){
+      const window=readWindow(),fresh=filterWindow(window);
+      const current=drinks(fresh,window);
+      if(fresh[current.order?.[0]??-1]?.id!==hit.id||!isDeepStrictEqual(current.topic,topic))
         return fail(403,'memory_stale');
-      seen=next;
     }
+    checkedMinute=minute;
+    seen=next;
   };
   return {texts:result.selected.map(row=>row.text),tokens:result.tokens,verify};
 }

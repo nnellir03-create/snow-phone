@@ -469,7 +469,7 @@ body[data-snow-phone-motion=off] :is(.snow-music .music-record,.snow-music .musi
   font-variant-numeric:tabular-nums;
 }
 .sp-icon{display:block;flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.85}
-.sp-key-group h2{display:flex;align-items:center;justify-content:center;gap:7px;line-height:1.3;margin:0;font-weight:720;color:inherit}
+.sp-key-group h2{display:flex;align-items:center;justify-content:center;gap:7px}
 .sp-dialog header button,.sp-drawer header button{
   display:grid;place-items:center;width:42px;height:42px;border-radius:50%;padding:0;background:transparent;
 }

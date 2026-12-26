@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
-import {factRows} from './facts.ts';
+import {factRows,groupSources,type SnapshotEvidence} from './facts.ts';
 import type {MemoryWriter} from './jobs.ts';
 import type {Bucket} from './ob.ts';
 import {sourceWindow,validOriginals} from './source-window.ts';
@@ -53,17 +53,21 @@ export function tagged(pool:Bucket[],meta:Catalog){
     return label?{...row,tags:[...row.tags,...label.tags,...label.folder.split('/').filter(Boolean)]}:row;
   });
 }
-export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,role)){
+export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,role),checks?:SnapshotEvidence){
   const {read,value}=w.permissions(role);
   if(!read||!value.retrieve)return [];
-  const original=w.db.prepare("SELECT DISTINCT m.id,m.author,s.revision FROM memory_live_receipts r "+
-    "JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job JOIN messages m ON m.role_id=s.role_id AND m.id=s.message "+
-    "WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))");
+  const candidates=factRows(w,role,rows,false,checks).filter(row=>['preference','fact'].includes(w.domainAlias(row.domain[0])));
+  if(!candidates.length)return [];
+  const original=w.db.prepare(`SELECT DISTINCT r.bucket,m.id,m.author,s.revision FROM memory_live_receipts r
+    CROSS JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
+    JOIN messages m ON m.role_id=s.role_id AND m.id=s.message
+    WHERE r.role_id=? AND r.bucket IN (SELECT value FROM json_each(?)) AND s.message IN (SELECT value FROM json_each(r.sources))
+    ORDER BY r.bucket,m.id`).all(role,JSON.stringify(candidates.map(row=>row.id)));
+  const byBucket=groupSources(original);
   const edited=new Set(w.db.prepare('SELECT DISTINCT bucket FROM memory_versions WHERE role_id=?').all(role).map(r=>r.bucket));
-  const entries=factRows(w,role,rows).flatMap(row=>{
-    if(!['preference','fact'].includes(w.domainAlias(row.domain[0])))return [];
-    const refs=original.all(role,row.id);
-    if(!refs.some(r=>r.author==='user'))return [];
+  const entries=candidates.flatMap(row=>{
+    const refs=byBucket.get(row.id);
+    if(!refs?.some(r=>r.author==='user'))return [];
     return [{id:row.id,refs:refs.map(r=>({id:String(r.id),revision:Number(r.revision)}))}];
   });
   // Unedited preferences use the same whole-turn checks. Batch those source

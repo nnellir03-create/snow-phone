@@ -1,16 +1,18 @@
+import {taskCommand,type AccountTasks} from './account-tasks.ts';
 import {NotificationHub} from './notifications.ts';
 import type {createPushSender} from './notification-push.ts';
 import {SenseHub} from './sense-device.ts';
 import type {Transport} from '../upstream.ts';
 import {due} from './account-jobs.ts';
 import {accountDaily,dailyTask,type DailyScope,type DailyState} from './account-daily.ts';
-import {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 
 type Purpose='register'|'reset';
 type Options={
+  tasks?:AccountTasks;
   pushSender?:Awaited<ReturnType<typeof createPushSender>>;
   dailyState?:(owner:string,role:string,kind:'schedule'|'diary',day:string,scope:DailyScope)=>Promise<DailyState>;
   file:string;origin:string;deliver:(email:string,purpose:Purpose,code:string)=>Promise<void>};
@@ -38,9 +40,9 @@ function session(req:FastifyRequest){
   return matches?.length===1?hash(matches[0].slice(cookie.length+1)):'';
 }
 
-export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender}:Options){
+export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender,tasks}:Options){
   if(new URL(origin).origin!==origin||!origin.startsWith('https://'))throw Error('Invalid account origin');
-  const db=new DatabaseSync(file);
+  const db=openDatabase('accounts',file);
   db.exec(`PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS accounts(
       id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,email TEXT UNIQUE NOT NULL,
@@ -78,8 +80,9 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
   let deriving=0;
   let sense:SenseHub|undefined;
   const active=(id:string)=>!!db.prepare('SELECT 1 FROM devices WHERE owner=? AND expires>?').get(id,Date.now());
+  const deviceOwner=db.prepare('SELECT owner FROM devices WHERE digest=? AND expires>?');
   function identify(req:FastifyRequest){
-    return db.prepare('SELECT owner FROM devices WHERE digest=? AND expires>?').get(session(req),Date.now())?.owner as string|undefined;
+    return deviceOwner.get(session(req),Date.now())?.owner as string|undefined;
   }
   app.post('/api/accounts/:action',{bodyLimit:4096},async(req,reply)=>{
     reply.header('Cache-Control','no-store');
@@ -120,6 +123,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
             !db.prepare('SELECT 1 FROM accounts WHERE id=? AND salt=?').get(row.id,row.salt))return error(401);
           const token=randomBytes(32).toString('base64url');
           const prior=session(req),next=hash(token),now=Date.now();
+          let replacedDevice;
           db.exec('BEGIN IMMEDIATE');
           try{
             if(!active(String(row.id)))db.prepare('INSERT OR REPLACE INTO resumes VALUES(?,?)').run(row.id,now);
@@ -127,10 +131,12 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
             if(prior){
               notifications?.renew(String(row.id),prior,next,now);
               sense?.renewSession(String(row.id),prior,next,now);
-              db.prepare('DELETE FROM devices WHERE digest=?').run(prior);
+              replacedDevice=db.prepare('DELETE FROM devices WHERE digest=? RETURNING owner').get(prior);
             }
             db.exec('COMMIT');
           }catch(e){db.exec('ROLLBACK');throw e}
+          // The previous device may belong to another account. An abort cannot be rolled back.
+          if(replacedDevice)tasks?.clear(String(replacedDevice.owner),prior);
           reply.header('Set-Cookie',cookie+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+duration);
           return {ok:true};
         }finally{deriving--}
@@ -151,12 +157,14 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
             .run(randomUUID(),input.data.username as string,email,salt,verifier);
           if(!result.changes)return error(409);
         }else{
+          let changed;
           db.exec('BEGIN IMMEDIATE');
           try{
-            db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE email=?').run(salt,verifier,email);
-            db.prepare('DELETE FROM devices WHERE owner=(SELECT id FROM accounts WHERE email=?)').run(email);
+            changed=db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE email=? RETURNING id').get(salt,verifier,email);
+            if(changed)db.prepare('DELETE FROM devices WHERE owner=?').run(changed.id);
             db.exec('COMMIT');
           }catch(e){db.exec('ROLLBACK');throw e}
+          if(changed)tasks?.clear(String(changed.id));
         }
         return {ok:true};
       }finally{deriving--}
@@ -164,7 +172,36 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     const id=identify(req);
     if(!id)return error(401);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return error(409);
-    if(action==='daily-retries')return {tasks:daily.retries(id)};
+    if(action==='tasks'&&tasks){
+      if(req.headers['x-sp-account']!==id)return error(403);
+      const command=taskCommand.safeParse(req.body);
+      if(!command.success)return error(400);
+      return tasks.control(id,session(req),command.data);
+    }
+    if(action==='sense-page'){
+      if(req.headers['x-sp-account']!==id||!z.strictObject({}).safeParse(req.body).success)return error(403);
+      const device=sense?.find(id);
+      if(!device||reply.raw.destroyed)return {paired:false};
+      // Hold no business host or model slot. A disconnected page loses its vote immediately.
+      const stop=new AbortController();
+      reply.raw.once('close',()=>stop.abort());
+      const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(25000)]);
+      device.watch(signal,()=>identify(req)===id);
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+      return {paired:!stop.signal.aborted&&sense?.peek(id)===device&&identify(req)===id};
+    }
+    if(action==='daily-retries'){
+      const request=z.strictObject({openedAt:z.int().positive().optional()}).safeParse(req.body??{});
+      if(!request.success)return error(400);
+      const {openedAt}=request.data;
+      const tasks=[];
+      for(const task of daily.retries(id,openedAt)){
+        const {role,kind,day}=task;
+        if(!dailyState||await dailyState(id,role,kind,day,{now:Date.now(),mcp:true})==='missing')tasks.push(task);
+      }
+      if(identify(req)!==id)return error(401);
+      return {openedAt,tasks};
+    }
     if(action==='claim'){
       const task=dailyTask.safeParse(req.body);
       if(!task.success)return error(400);
@@ -178,6 +215,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     }
     if(action==='logout'){
       db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
+      tasks?.clear(id,session(req));
       reply.header('Set-Cookie',cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');
       return {ok:true};
     }
@@ -189,15 +227,24 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     const row=db.prepare('SELECT username,settings FROM accounts WHERE id=?').get(id)!;
     return {id,username:row.username,settings:JSON.parse(String(row.settings))};
   });
+  function eligible(owner:string,time:number,now:number){
+    const since=Number(db.prepare('SELECT since FROM resumes WHERE owner=?').get(owner)?.since??now);
+    return active(owner)&&due(time,now,since);
+  }
+  const skipKey=(task:string)=>JSON.stringify(['idle-skip',task]);
+  function idleAvailable(owner:string,task:string,time:number,interval:number){
+    const now=Date.now();
+    return eligible(owner,time,now)&&!db.prepare(`SELECT 1 FROM claims WHERE owner=?
+      AND ((task=? AND at>=?) OR (task=? AND at>?))`).get(owner,task,now-86400000,skipKey(task),now-interval);
+  }
   function claim(owner:string,task:string,time:number,interval?:number){
     const now=Date.now();
-    const since=Number(db.prepare('SELECT since FROM resumes WHERE owner=?').get(owner)?.since??now);
-    if(!active(owner)||!due(time,now,since))return false;
+    if(!eligible(owner,time,now))return false;
     db.prepare('DELETE FROM claims WHERE at<?').run(now-86400000);
     if(interval===undefined)return !!db.prepare('INSERT OR IGNORE INTO claims VALUES(?,?,?)').run(owner,task,now).changes;
     // Keep the original key for in-flight, sent and uncertain attempts. An explicit
     // skip is a cooldown, not a completed delivery. Check it in the same write.
-    const skipped=JSON.stringify(['idle-skip',task]);
+    const skipped=skipKey(task);
     const reserved=db.prepare(`INSERT OR IGNORE INTO claims SELECT ?,?,? WHERE NOT EXISTS
       (SELECT 1 FROM claims WHERE owner=? AND task=? AND at>?)`).run(owner,task,now,owner,skipped,now-interval);
     if(!reserved.changes)return false;
@@ -237,8 +284,9 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
       }
       db.prepare('INSERT OR REPLACE INTO account_replacements VALUES(?,?)').run(owner,stamp);
       db.exec('COMMIT');
+      tasks?.clear(owner);
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
   const replaced=(owner:string)=>db.prepare('SELECT stamp FROM account_replacements WHERE owner=?').get(owner)?.stamp as string|undefined;
-  return {notifications,active,identify,claim,registerSense,dailyAvailable:daily.available,replace,replaced};
+  return {notifications,active,identify,session,claim,idleAvailable,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
 }

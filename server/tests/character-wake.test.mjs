@@ -948,7 +948,8 @@ for(const mode of ['same','revoked','new turn','rollback'])test('PRIVATE instant
 // Use the normal owner page with an isolated SQLite account and no external transport.
 let calendarBrowser;
 test.after(()=>calendarBrowser?.close());
-for(const mode of ['create','move','cancel','decline','no lookup','mismatch','duplicate','recurring','wrong role','revoked','failed save','read only','no grant','follow up','truncated','occupied','missing time'])test('PRIVATE calendar agreement '+mode,async t=>{
+for(const single of [true,false])
+for(const mode of single?['create','move','cancel','follow up','decline','revoked','failed save','duplicate','wrong role','no grant','mismatch','occupied','recurring','missing time','read only']:['create','move','cancel','decline','no lookup','mismatch','duplicate','recurring','wrong role','revoked','failed save','read only','no grant','follow up','truncated','occupied','missing time'])test((single?'Single decision ':'')+'PRIVATE calendar agreement '+mode,async t=>{
  const {createB2}=await import('../dist/b2/app.js');
  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
@@ -984,7 +985,7 @@ for(const mode of ['create','move','cancel','decline','no lookup','mismatch','du
    outbound.push(packet);
    const create=mode==='create';
    const name=create?'create_calendar_event':'get_calendar_events';
-   const args=create?{...target,utcOffsetMinutes:480}:{startDate:target.date,endDate:target.date,...mode==='truncated'&&{limit:1}};
+   const args=create?{...target,utcOffsetMinutes:480,...single&&{replyAfterSuccess:'Synthetic response'}}:{startDate:target.date,endDate:target.date,...mode==='truncated'&&{limit:1}};
    const call={index:0,type:'function',id:'appointment-1',function:{name,arguments:JSON.stringify(args)}};
    const draft=mode==='follow up'?undefined:mode==='cancel'?{action:'cancel',target}:
      {action:'move',target:mode==='mismatch'?{...target,time:'20:30'}:target,...next,...mode==='missing time'&&{time:undefined}};
@@ -1000,7 +1001,7 @@ for(const mode of ['create','move','cancel','decline','no lookup','mismatch','du
    registerPageRoutes(host,access,repo,bridge);
    registerBusinessProfiles(host,access,business,policy,bridge);
    registerBrowserToolBridge(host,access,bridge);
-   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,single);
    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
    registerPhoneAssets(host);
    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
@@ -1040,7 +1041,16 @@ for(const mode of ['create','move','cancel','decline','no lookup','mismatch','du
  await page.waitForFunction(()=>globalThis.chatCalendar.saved());
  const names=outbound[0].tools?.map(t=>t.function.name)??[];
  if(mode==='no grant')assert.deepEqual(names,[]);
- else {
+ else if(single){
+   assert.equal(outbound.length,1);
+   assert.ok(!names.includes('get_calendar_events')&&!names.includes('get_upcoming_events'));
+   if(['move','cancel','follow up'].includes(mode)){
+     const context=outbound[0].messages.find(m=>m.content.startsWith('Current app data'));
+     assert.ok(context,mode);
+     assert.match(context.content,/一起看展/);
+     assert.doesNotMatch(context.content,/Leave this note unchanged/);
+   }
+ }else {
    assert.ok(names.includes('get_calendar_events')&&names.includes('get_upcoming_events'));
    if(mode!=='read only')assert.ok(names.includes('create_calendar_event'));
    assert.ok(JSON.stringify(outbound[0].messages).includes('圣诞节下午三点我们一起看展吧。'));
@@ -1106,7 +1116,9 @@ test('PRIVATE instant signed note provenance is immutable even on ordinary edits
  assert.equal(rows.find(row=>row.id===id).value.source,undefined);
 });
 
-for(const mode of ['saved','failed save','wrong content','wrong operation','autonomous','decline','autonomous failure','dictated recurring problem','unrelated objection','cross topic','casual no action'])test('PRIVATE instant signed note SQLite open chat '+mode,async t=>{
+for(const mode of ['saved','failed save','wrong content','wrong operation','autonomous','decline','autonomous failure','dictated recurring problem','unrelated objection','cross topic','casual no action'])
+for(const single of ['saved','failed save','dictated recurring problem'].includes(mode)?[false,true]:[false])
+test('PRIVATE instant signed note SQLite open chat '+mode+(single?' single':' legacy'),async t=>{
  const dictated=mode==='dictated recurring problem';
  const decline=mode==='decline'||mode==='casual no action';
  const implicit=dictated||decline||['autonomous','autonomous failure','unrelated objection','cross topic'].includes(mode);
@@ -1133,7 +1145,7 @@ for(const mode of ['saved','failed save','wrong content','wrong operation','auto
    const packet=JSON.parse(request.body);
    outbound.push(packet);
    const call={index:0,type:'function',id:'note-1',function:{name:'create_signed_note',
-     arguments:JSON.stringify({title:'Library',text:'Pack the blue library pass.'})}};
+     arguments:JSON.stringify({title:'Library',text:'Pack the blue library pass.',...(single&&{replyAfterSuccess:'Synthetic reply'})})}};
    const tool=!decline&&outbound.length===1&&JSON.stringify(packet.tools??[]).includes('create_signed_note');
    const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
      [{delta:{content:JSON.stringify({reply:'Synthetic reply'})},finish_reason:'stop'}];
@@ -1152,7 +1164,7 @@ for(const mode of ['saved','failed save','wrong content','wrong operation','auto
     registerPageRoutes(host,access,repo,bridge);
     registerBusinessProfiles(host,access,business,policy,bridge);
     registerBrowserToolBridge(host,access,bridge);
-    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,single);
     host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     registerPhoneAssets(host);
     for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
@@ -1204,12 +1216,17 @@ for(const mode of ['saved','failed save','wrong content','wrong operation','auto
    :globalThis.document.querySelector('#thread')?.innerText.includes('Synthetic reply'),failSave);
  // A streamed bubble may already be visible while the page is guarding an outstanding save.
  await page.waitForFunction(()=>globalThis.chatSaved());
+ if(single){
+   assert.equal(outbound.length,1);
+   assert.match(JSON.stringify(outbound[0].tools),/replyAfterSuccess/);
+   if(failSave)assert.doesNotMatch(await page.locator('#thread').innerText(),/Synthetic reply/);
+ }
  if(dictated){
    const messages=JSON.stringify(outbound[0].messages);
    assert.ok(messages.includes(transcript)&&messages.includes('今天特别累'));
    assert.match(JSON.stringify(outbound[0].tools??[]),/create_signed_note/);
    assert.match(messages,/recurring practical problem/);
-   assert.equal(outbound.length,2);
+   assert.equal(outbound.length,single?1:2);
  }
  if(mode==='unrelated objection'){
    assert.ok(JSON.stringify(outbound[0].messages).includes('今天不想出门就在家写小说了'));
@@ -1280,7 +1297,9 @@ for(const mode of ['saved','failed save','wrong content','wrong operation','auto
 // Isolated owner session. Every catalog and audio operation stays in this context.
 let musicBrowser;
 test.after(()=>musicBrowser?.close());
-for(const mode of ['invite','direct','comment','share','quote','switch','playlist','like','already','late','revoked','no grant','refuse','hidden','unconfirmed','card revoked','invalid search','unknown song'])test('PRIVATE music '+mode,async t=>{
+for(const mode of ['invite','direct','comment','share','quote','switch','playlist','like','already','late','revoked','no grant','refuse','hidden','unconfirmed','card revoked','invalid search','unknown song'])
+for(const single of ['invite','card revoked','switch','playlist'].includes(mode)?[false,true]:[true])
+test('PRIVATE music '+mode+(single?' single':' legacy'),async t=>{
  const {createB2}=await import('../dist/b2/app.js');
  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
@@ -1306,10 +1325,14 @@ for(const mode of ['invite','direct','comment','share','quote','switch','playlis
  const transport=async(_url,request)=>{
    const packet=JSON.parse(request.body);
    outbound.push(packet);
-   const search=['invite','card revoked','invalid search'].includes(mode);
+   const search=mode==='invalid search'||!single&&['invite','card revoked'].includes(mode);
    const name=search?'search_shared_music':'manage_shared_music';
    const args=search?{title:mode==='invalid search'?'https://private.invalid/':'Night Road',artist:'Example'}:
      mode==='switch'?{action:'next'}:outbound.length===1?{action:'create',title:'Our songs'}:{action:'add',queueIndex:1};
+   if(single&&!search){
+     if(mode==='playlist')args.queueIndex=1;
+     args.replyAfterSuccess='Synthetic response';
+   }
    const call={index:0,type:'function',id:'song-'+outbound.length,function:{name,arguments:JSON.stringify(args)}};
    const tool=(search||mode==='switch'||mode==='playlist')&&outbound.length<=(mode==='playlist'?2:1)&&packet.tools?.some(t=>t.function.name===name);
    const musicAction=!active?{kind:'invite',title:mode==='unknown song'?'Impossible':'Night Road',artist:'Example'}:
@@ -1328,7 +1351,7 @@ for(const mode of ['invite','direct','comment','share','quote','switch','playlis
    registerPageRoutes(host,access,repo,bridge);
    registerBusinessProfiles(host,access,business,policy,bridge);
    registerBrowserToolBridge(host,access,bridge);
-   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,single);
    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
    registerPhoneAssets(host);
    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
@@ -1396,7 +1419,8 @@ for(const mode of ['invite','direct','comment','share','quote','switch','playlis
    assert.deepEqual(played(),[['netease-audio','?id=43','GET']]);
    assert.deepEqual(await page.evaluate(()=>globalThis.chatMusic.song()),['43',true]);
  }else assert.equal(played().length,0);
- if(mode==='invite'||mode==='card revoked')assert.match(JSON.stringify(outbound[1].messages),/Night Road/);
+ if(single)assert.equal(outbound.length,1);
+ if(!single&&(mode==='invite'||mode==='card revoked'))assert.match(JSON.stringify(outbound[1].messages),/Night Road/);
  if(!active)assert.equal(requests.filter(([op])=>op==='search').length,mode==='invalid search'?0:1);
  if(['late','revoked','no grant','refuse','hidden'].includes(mode))assert.equal(requests.length,mode==='late'?1:0);
  await open();
@@ -1433,7 +1457,11 @@ for(const mode of ['invite','direct','comment','share','quote','switch','playlis
  else assert.ok(!saved.some(m=>m.musicQuote));
 });
 
-for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE simulated character funds '+mode,async t=>{
+// The legacy wire tests inspect a second packet containing the actual receipt.
+// Exercise the same grants, browser storage and ledger with the default protocol too.
+for(const mode of ['present','meal','transfer','decline','read'])
+for(const legacy of ['decline','read'].includes(mode)?[false]:[false,true])
+test('PRIVATE simulated character funds '+mode+(legacy?' legacy continuation':''),async t=>{
  const {createB2}=await import('../dist/b2/app.js');
  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
@@ -1456,7 +1484,8 @@ for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE s
  const transport=async(_url,request)=>{
    const packet=JSON.parse(request.body);
    outbound.push(packet);
-   const call={index:0,type:'function',id:'catalog-1',function:{name,arguments:JSON.stringify(content)}};
+   const args=legacy?content:{...content,replyAfterSuccess:'Synthetic reply'};
+   const call={index:0,type:'function',id:'catalog-1',function:{name,arguments:JSON.stringify(args)}};
    const tool=outbound.length===1&&JSON.stringify(packet.tools??[]).includes(name);
    const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
      [{delta:{content:JSON.stringify({reply:'Synthetic reply'})},finish_reason:'stop'}];
@@ -1475,7 +1504,7 @@ for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE s
     registerPageRoutes(host,access,repo,bridge);
     registerBusinessProfiles(host,access,business,policy,bridge);
     registerBrowserToolBridge(host,access,bridge);
-    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,legacy?false:undefined);
     host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     registerPhoneAssets(host);
     for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
@@ -1509,7 +1538,8 @@ for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE s
  await page.waitForFunction(()=>globalThis.chatSaved());
  const offered=JSON.stringify(outbound[0].tools??[]);
  assert.equal(offered.includes(name),!denied&&!read);
- assert.equal(outbound.length,denied||read?1:2);
+ if(legacy)assert.equal(outbound.length,denied||read?1:2);
+ else assert.equal(outbound.length,1);
  const field=gift?'transferCents':shop?'shopOrderId':'deliveryOrderId';
  const stored=raw().filter(m=>m[field]);
  assert.equal(stored.length,denied||read?0:1);
@@ -1521,18 +1551,23 @@ for(const mode of ['present','meal','transfer','decline','read'])test('PRIVATE s
    assert.deepEqual([entry.items[0].price,entry.packing,entry.fee,entry.total],[8,2,0,10]);
    assert.match(JSON.stringify(outbound[0].messages),/vegetable-buns/);
  }
+ if(!legacy&&shop)assert.match(JSON.stringify(outbound[0].messages),/reading-light/);
  assert.equal(entry.roleFunds.delta,gift?-350:shop?-3990:-1000);
  assert.equal(stored[0][field],gift?350:entry.id);
- assert.ok(JSON.stringify(outbound[1].messages).includes('ok'));
+ if(legacy)assert.ok(JSON.stringify(outbound[1].messages).includes('ok'));
+ else assert.ok(outbound[0].tools.find(t=>t.function.name===name).function.parameters.properties.replyAfterSuccess);
  await open();
  assert.equal(ledger().length,1);
  assert.equal(raw().filter(m=>m[field]).length,1);
+ if(!legacy)assert.equal(outbound.length,1);
 });
 
 // Two independent owner pages share server-authoritative turns. No external provider or payment.
 let trailBrowser;
 test.after(()=>trailBrowser?.close());
-for(const mode of ['match','decline','revoke','refuse','no grant','fallback','forged'])test('PRIVATE star trail '+mode,async t=>{
+for(const mode of ['match','decline','revoke','refuse','no grant','fallback','forged'])
+for(const legacy of ['match','decline','revoke'].includes(mode)?[false,true]:[false])
+test('PRIVATE star trail '+mode+(legacy?' legacy continuation':''),async t=>{
  const {createB2}=await import('../dist/b2/app.js');
  const {registerAppToolPolicy}=await import('../dist/core/app-tool-policy.js');
  const {BrowserToolBridge,registerBrowserToolBridge}=await import('../dist/core/browser-tool-bridge.js');
@@ -1558,7 +1593,8 @@ for(const mode of ['match','decline','revoke','refuse','no grant','fallback','fo
    const name='invite_star_trail',strategy='careful';
    const offered=packet.tools?.some(t=>t.function.name===name);
    const tool=offered&&mode!=='fallback'&&mode!=='forged'&&outbound.length===1;
-   const call={index:0,type:'function',id:'star-1',function:{name,arguments:JSON.stringify({strategy})}};
+   const args=legacy?{strategy}:{strategy,replyWithCard:'Synthetic response'};
+   const call={index:0,type:'function',id:'star-1',function:{name,arguments:JSON.stringify(args)}};
    const gameInvite=mode==='forged'?{strategy,role:'b',score:1000}:{strategy};
    const frames=tool?[{delta:{tool_calls:[call]}},{delta:{},finish_reason:'tool_calls'}]:
      [{delta:{content:JSON.stringify({reply:'Synthetic response',...offered&&{gameInvite}})},finish_reason:'stop'}];
@@ -1571,7 +1607,7 @@ for(const mode of ['match','decline','revoke','refuse','no grant','fallback','fo
    registerPageRoutes(host,access,repo,bridge);
    registerBusinessProfiles(host,access,business,policy,bridge);
    registerBrowserToolBridge(host,access,bridge);
-   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+   registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,legacy?false:undefined);
    host.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
    registerPhoneAssets(host);
    for(const url of ['/','/ai/sqlite-page.js','/ai/core-client.js','/storage/legacy-store.js','/storage/snapshot.js']){
@@ -1603,6 +1639,7 @@ for(const mode of ['match','decline','revoke','refuse','no grant','fallback','fo
  await page.waitForFunction(()=>globalThis.trail.saved());
  const offered=outbound[0].tools?.some(t=>t.function.name==='invite_star_trail')??false;
  assert.equal(offered,!['refuse','no grant'].includes(mode));
+ if(!legacy)assert.equal(outbound.length,1);
  const accept=page.locator('[data-trail-accept]');
  const counts=()=>repo.db.prepare('SELECT COUNT(*) AS count FROM role_game_matches').get().count;
  if(['no grant','refuse','forged'].includes(mode)){
@@ -1610,10 +1647,14 @@ for(const mode of ['match','decline','revoke','refuse','no grant','fallback','fo
    assert.equal(counts(),0);
    return;
  }
+ // Saving the response precedes the card's separate authoritative match check.
+ await accept.waitFor();
  assert.equal(await accept.count(),1);
  assert.equal(counts(),1);
- assert.equal(outbound.length,mode==='fallback'?1:2);
- if(mode!=='fallback')assert.match(JSON.stringify(outbound[1].messages),/ready/);
+ if(legacy){
+   assert.equal(outbound.length,mode==='fallback'?1:2);
+   if(mode!=='fallback')assert.match(JSON.stringify(outbound[1].messages),/ready/);
+ }else assert.ok(outbound[0].tools.find(t=>t.function.name==='invite_star_trail').function.parameters.properties.replyWithCard);
  const read=p=>p.evaluate(()=>globalThis.trail.server({action:'read'}));
  const pending=(await read(page)).game;
  assert.equal(pending.status,'invited');
@@ -1678,7 +1719,8 @@ for(const mode of ['match','decline','revoke','refuse','no grant','fallback','fo
  assert.equal(left.status,'left');
  assert.equal(await send(peer,{...move,version:left.version}),false);
  assert.equal((await read(peer)).game.moves.length,4);
- assert.equal(outbound.length,2);
+ if(legacy)assert.equal(outbound.length,2);
+ else assert.equal(outbound.length,1);
 });
 
 test('PRIVATE star trail six rounds, legal moves, final score and locked result',async()=>{

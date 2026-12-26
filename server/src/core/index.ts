@@ -1,3 +1,4 @@
+import {startRuntimeLog} from '../runtime-log.ts';
 import {ownerHost} from './owner-host.ts';
 import {foreground} from './foreground.ts';
 import {addressApproval} from './address-approval.ts';
@@ -15,6 +16,7 @@ import {createCore} from './app.ts';
 import {ConfigRepository} from '../b2/repository.ts';
 import {privateLocation} from '../b2/location.ts';
 
+startRuntimeLog();
 const port=Number(process.env.SNOW_PHONE_MUSIC_PORT??process.env.NELLIE_MUSIC_PORT??8765);
 if(process.versions.node!=='24.13.0'||!Number.isInteger(port)||port<1024||port>65535||port===8766){
   console.error('Snow Phone core requires Node 24.13.0 and a valid loopback port other than 8766.');

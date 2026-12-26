@@ -1,5 +1,8 @@
 import {socialMigration} from './social-schema.ts';
 
+export const toolSettings=`FROM app_records WHERE domain='remaining-app' AND id='settings'
+  AND deleted=0 AND json_type(payload,'$.behavior4')='true'`;
+
 const parent=(name:string,extra='')=>`CREATE TABLE ${name} (
   id TEXT PRIMARY KEY, role_id TEXT, role_kind TEXT NOT NULL DEFAULT 'char' CHECK(role_kind='char'),
   ordinal INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1,

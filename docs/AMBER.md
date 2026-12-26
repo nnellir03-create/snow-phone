@@ -21,4 +21,4 @@
 
 ## 本地验证
 
-使用项目锁定的 Node、npm 和 Playwright Chromium，在隔离环境运行两份锁文件的 `npm ci`。先用 `npm --prefix server run build` 编译，再运行 `node --test server/tests/amber*.test.mjs`。这些测试用合成账号、临时 SQLite、模拟模型与全新浏览器上下文。完整验收使用 `npm run test:all`。
+使用项目锁定的 Node、npm 和 Playwright Chromium，在隔离环境运行两份锁文件的 `npm ci`。先用 `npm --prefix server run build` 编译，再运行 `node --test server/tests/amber*.test.mjs`。这些测试用合成账号、临时 SQLite、模拟模型与全新浏览器上下文。补充检查与合并门禁遵循[工程验收规则](../AGENTS.md#engineering-quality)。

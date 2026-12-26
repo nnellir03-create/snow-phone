@@ -1,12 +1,16 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {fail} from '../contracts.ts';
+import {recentOrderPriceIntent} from '../core/tool-selection.ts';
 import {hasAccountHistory} from './account-history.ts';
 import {canWithdraw,quotePreview} from './chat-actions.ts';
 import {record,validId} from './conversation-import.ts';
 
 export type ChatRef={id:string;archived?:true;attemptId?:string;revision:number;author:string;withdrawable:boolean;preview:string};
 export type ChatEntry={role:'user'|'assistant';text:string;ref?:ChatRef;withdrawn?:true};
+export type OrderPriceTool='read_shopping_orders'|'read_takeout_orders';
+type OrderPrice={tool:OrderPriceTool;title:string;cents:number;verify:()=>boolean};
 export type ChatContext={history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;quotes:(ChatRef|null)[];
+  recentOrderPrice?:(allowed:(tool:OrderPriceTool)=>boolean,visible?:ReadonlyMap<string,ChatRef>)=>OrderPrice|undefined;
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
 type Row={id:string;revision:number;ordinal:number;payload:string;attempt_id?:string|null;source_ordinal?:number|null};
 
@@ -18,16 +22,17 @@ function reference(row:Row,message:Record<string,unknown>,archived=false):ChatRe
 }
 
 export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
-    history:number|undefined,inputLimit=24000):ChatContext{
+    history:number|undefined,inputLimit=Infinity):ChatContext{
   const {role,id}=source;
   const event=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get()
     ? "AND NOT EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=messages.role_id AND w.message_id=messages.id AND json_extract(w.snapshot,'$.kind')='event')" : '';
   const conversation=`role_id=? AND deleted=0 AND replaced_by_attempt IS NULL
     AND author IN ('user','char','assistant') ${event}`;
   const active=`source_ordinal IS NULL AND ${conversation}`;
-  const current=db.prepare(`SELECT id,ordinal,revision,payload,attempt_id,source_ordinal FROM messages
+  const currentSource=db.prepare(`SELECT id,ordinal,revision,payload,attempt_id,source_ordinal FROM messages
     WHERE ${active} AND id=? AND author='user' AND turn_id=? AND json_extract(payload,'$.text')=?
-    AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,id,turnId,text) as Row|undefined;
+    AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`);
+  const current=currentSource.get(role,id,turnId,text) as Row|undefined;
   if(!current)return fail(409,'business_message_source_mismatch');
   const {ordinal}=current;
   const message=JSON.parse(current.payload);
@@ -149,6 +154,68 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
     }
     seen=now;
     return true;
+  };
+  const verifyContext=result.verify;
+  result.recentOrderPrice=(allowed,visible)=>{
+    const input={current:{text},history:rows};
+    if(!recentOrderPriceIntent(input))return;
+    const start=rows.findLastIndex(m=>m.role==='user'),prior=rows[start]?.ref;
+    if(!prior||prior.archived||rows.slice(start).some(m=>!m.ref||m.ref.archived||m.withdrawn))return;
+    const included=visible&&new Set(Array.from(visible.values(),ref=>ref.id));
+    if(included&&!included.has(prior.id))return;
+    // Bind the only visible card to the preceding live user turn. Never search by title.
+    const card=db.prepare(`SELECT c.id,c.revision,c.payload,u.turn_id FROM messages u
+      JOIN messages c ON c.role_id=u.role_id AND c.ordinal>u.ordinal AND c.ordinal<?
+      WHERE u.role_id=? AND u.id=? AND u.author='user' AND u.revision=? AND u.source_ordinal IS NULL
+        AND u.deleted=0 AND u.replaced_by_attempt IS NULL AND NOT coalesce(json_extract(u.payload,'$.revoked'),0)
+        AND (c.author='user' OR json_type(c.payload,'$.shopOrderId') IS NOT NULL
+          OR json_type(c.payload,'$.deliveryOrderId') IS NOT NULL)
+        AND coalesce(json_extract(c.payload,'$.kind'),'') NOT IN ('shopArrived','deliveryArrived')
+        AND c.deleted=0 AND c.replaced_by_attempt IS NULL AND c.source_ordinal IS NULL
+        AND NOT coalesce(json_extract(c.payload,'$.revoked'),0) LIMIT 2`);
+    const lookup=()=>{
+      if(!verifyContext()||currentSource.get(role,id,turnId,text)?.revision!==current.revision)return;
+      const [row,other]=card.all(ordinal,role,prior.id,prior.revision);
+      if(!row||other||!validId(row.turn_id))return;
+      const ref=rows.slice(start+1).find(m=>m.ref?.id===row.id)?.ref;
+      if(!ref||ref.author!=='char'||ref.revision!==row.revision||included&&!included.has(ref.id))return;
+      if(quotes.some(quote=>quote?.id!==ref.id||quote.archived||quote.revision!==ref.revision))return;
+      const item=JSON.parse(String(row.payload)),shop=!!item.shopOrderId;
+      const orderId='gift-'+row.turn_id,domain=shop?'shopping':'takeout';
+      if(shop===!!item.deliveryOrderId||(shop?item.shopOrderId:item.deliveryOrderId)!==orderId)return;
+      const title=typeof item.text==='string'&&item.text.match(/^送给你的(?:礼物|模拟订单) · (.+)$/u)?.[1];
+      if(!title)return;
+      // A normal turn window may omit old dialogue. Never infer consent from
+      // a single isolated turn or a partial history cut by the byte budget.
+      const giftRequest=shop&&hasEarlierTurn&&bytes<=inputLimit&&rows.slice(0,start).some(m=>
+        m.role==='user'&&m.ref&&!m.ref.archived&&(!included||included.has(m.ref.id)))?rows[start]!.text:undefined;
+      if(!title.trim()||title.length>80||!recentOrderPriceIntent(input,{title,truncated:hasEarlierTurn||bytes>inputLimit,giftRequest}))return;
+      const tool:OrderPriceTool=shop?'read_shopping_orders':'read_takeout_orders';
+      if((shop&&/外卖|\bmeal\b/iu.test(text))||!allowed(tool))return;
+      const orderRow=db.prepare('SELECT payload,revision FROM orders WHERE id=? AND role_id=? AND domain=? AND deleted=0').get(orderId,role,domain);
+      if(!orderRow)return;
+      const order=JSON.parse(String(orderRow.payload));
+      if(order?.id!==orderId||order.roleId!==role||order.payment!=='character'||order.recipientId!=='user'||order.roleFunds?.role!==role)return;
+      const lines=shop?order.lines:order.items;
+      if(!Array.isArray(lines)||lines.length!==1||!lines[0])return;
+      const line=lines[0];
+      if((shop?line.title:line.name)!==title)return;
+      if(shop?line.qty!==1||!Number.isSafeInteger(order.arrivesAt)||
+        order.status!==undefined&&!['shipping','shipped','arrived'].includes(order.status):
+        line.quantity!==1||!['delivering','completed'].includes(order.status)||!Number.isFinite(order.total)||
+        ![line.price,order.fee,order.packing].every(x=>Number.isFinite(x)&&x>=0)||
+        Math.round((line.price+order.fee+order.packing)*100)!==Math.round(order.total*100))return;
+      const cents=shop?line.cents:Math.round(order.total*100);
+      if(!Number.isSafeInteger(cents)||cents<=0||order.roleFunds.delta!==-cents)return;
+      return {tool,title,cents,revision:orderRow.revision};
+    };
+    const price=lookup();
+    if(!price)return;
+    const {tool,title,cents,revision}=price;
+    return {tool,title,cents,verify:()=>{
+      const now=lookup();
+      return now?.tool===tool&&now.title===title&&now.cents===cents&&now.revision===revision;
+    }};
   };
   return result;
 }

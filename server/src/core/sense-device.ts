@@ -22,6 +22,7 @@ class PlaceResolver {
   private next=0;
   constructor(private send:Transport,private key:string|undefined){}
   private async api(path:string,params:Record<string,string>,signal:AbortSignal){
+    signal.throwIfAborted();
     const url=new URL('https://restapi.amap.com/v3/'+path);
     url.search=new URLSearchParams({...params,key:this.key!}).toString();
     const res=await this.send(url,{method:'GET',headers:{Accept:'application/json'},signal});
@@ -31,19 +32,19 @@ class PlaceResolver {
   prune(){
     if(this.previous&&Date.now()-this.previous.at>=900000)this.previous=undefined;
   }
-  async resolve(fix:Fix){
+  async resolve(fix:Fix,signal:AbortSignal){
     if(fix.resolve===false||fix.home===true)return;
     this.prune();
     const now=Date.now(),cell=fix.latitude.toFixed(3)+','+fix.longitude.toFixed(3);
     if(this.previous?.cell===cell&&now-this.previous.at<900000)return this.previous.place;
     if(!this.key||now<this.next||fix.accuracy>250||now-fix.at>=30*60000)return fix.place;
     this.next=now+30000;
-    const signal=AbortSignal.timeout(4500);
     try{
       const point=fix.longitude.toFixed(6)+','+fix.latitude.toFixed(6);
       const {locations}=z.object({status:z.literal('1'),locations:z.string().regex(/^-?[\d.]+,-?[\d.]+$/)}).parse(
         await this.api('assistant/coordinate/convert',{locations:point,coordsys:'gps'},signal));
       const {regeocode:geo}=mapReply.parse(await this.api('geocode/regeo',{location:locations,radius:'150',extensions:'all'},signal));
+      signal.throwIfAborted();
       const {province,city,district,streetNumber}=geo.addressComponent;
       const area=[city||province,district,streetNumber?.street].filter(Boolean).join(' ');
       const names=geo.pois?.map(p=>p.name).filter(Boolean).slice(0,3).join(', ');
@@ -56,6 +57,22 @@ class PlaceResolver {
 
 export class SenseDevice {
   readonly journal=new SenseJournal();
+  private pages=new Map<AbortSignal,()=>boolean>();
+  private readonly paired=new AbortController();
+  private hasPage(){
+    for(const valid of this.pages.values())if(valid())return true;
+    return false;
+  }
+  watch(signal:AbortSignal,valid:()=>boolean){
+    if(signal.aborted)return;
+    this.pages.set(signal,valid);
+    signal.addEventListener('abort',()=>this.pages.delete(signal),{once:true});
+  }
+  close(){
+    this.paired.abort();
+    this.pages.clear();
+    this.journal.close();
+  }
   private readonly weather:WeatherService;
   private readonly places:PlaceResolver;
   syncing=false;
@@ -71,28 +88,38 @@ export class SenseDevice {
   }
   async sync(input:z.infer<typeof syncInput>,active:()=>boolean){
     const {fix,liveId}=input;
-    const isLive=!!liveId&&this.journal.request?.id===liveId;
+    const live=liveId?this.journal.liveSignal(liveId):undefined;
+    if(liveId&&!live)return fail(409,'sense_request_expired');
     const now=Date.now();
     if(input.samples.some(x=>x.at>now+60000)||fix&&fix.at>now+60000)return fail(400,'future_reading');
     let reading:number|undefined;
     for(const sample of [...input.samples].sort((a,b)=>a.at-b.at)){
-      const heart=isLive&&this.journal.request?.kind==='heart'&&sample.source==='ble'&&
+      const heart=!!live&&this.journal.request?.kind==='heart'&&sample.source==='ble'&&
         sample.kind==='body'&&sample.data.heartRate!==undefined;
       const at=this.journal.add(sample,heart);
       if(heart&&at!==undefined)reading=at;
     }
     let place:string|undefined,weather;
     if(fix&&fix.at>now-day){
-      const [name,conditions]=await Promise.all([this.places.resolve(fix),
-        now-fix.at<30*60000?this.weather.context({enabled:true,location:{latitude:fix.latitude,longitude:fix.longitude}},AbortSignal.timeout(4500)).catch(()=>undefined):undefined]);
+      // A paired phone may keep uploading after the last browser has left.
+      // Store its own observation locally, without retaining coordinates for replay.
+      const page=live??(this.hasPage()?this.paired.signal:undefined);
+      let name=fix.home||fix.resolve===false?undefined:fix.place;
+      let conditions;
+      if(page&&!page.aborted){
+        const signal=AbortSignal.any([page,AbortSignal.timeout(4500)]);
+        [name,conditions]=await Promise.all([this.places.resolve(fix,signal),
+          now-fix.at<30*60000?this.weather.context({enabled:true,location:{latitude:fix.latitude,longitude:fix.longitude}},signal).catch(()=>undefined):undefined]);
+      }
       if(!active())return fail(401,'device_unpaired');
+      if(live?.aborted)return {ok:true};
       // Never forward coordinate-like text or a street number from a free-text device label.
       place=name&&!/(?:[-+]?\d{1,3}\.\d+\s*[,， ]\s*[-+]?\d{1,3}\.\d+|\d+\s*(?:号|室|栋|单元)|^\d+\s+\p{L})/u.test(name)?name:undefined;
       if(place||fix.moving!==undefined||fix.home!==undefined){
         const at=this.journal.add({kind:'location',at:fix.at,source:'phone',data:{
           ...(place?{place}:{}),...(fix.home===undefined?{}:{home:fix.home}),
           ...(fix.moving===undefined?{}:{moving:fix.moving}),accuracyMeters:Math.round(fix.accuracy)}});
-        if((place||fix.home!==undefined)&&isLive&&this.journal.request?.kind==='location')reading=at;
+        if((place||fix.home!==undefined)&&live&&this.journal.request?.kind==='location')reading=at;
       }
       if(conditions){
         const {temperatureC,condition,precipitationProbabilityPercent,retrievedAt}=conditions;
@@ -100,7 +127,7 @@ export class SenseDevice {
         this.journal.add({kind:'weather',source:'open-meteo',at:Date.parse(retrievedAt),data:weather});
       }
     }
-    if(isLive)this.journal.complete(liveId,reading);
+    if(live)this.journal.complete(liveId,reading);
     return {ok:true,place,weather,request:this.journal.request};
   }
 }
@@ -128,10 +155,14 @@ export class SenseHub {
   private token(owner:string){
     return this.db.prepare('SELECT token FROM sense_devices b JOIN devices d ON d.digest=b.session AND d.owner=b.owner WHERE b.owner=? AND d.expires>?').get(owner,Date.now())?.token as string|undefined;
   }
+  peek(owner:string){
+    const current=this.devices.get(owner);
+    if(current&&current.binding===this.token(owner))return current;
+  }
   find(owner:string){
     const hash=this.token(owner);
     const old=this.devices.get(owner);
-    if(old&&old.binding!==hash){old.journal.close();this.devices.delete(owner)}
+    if(old&&old.binding!==hash){old.close();this.devices.delete(owner)}
     if(!hash)return;
     if(!this.devices.has(owner))this.devices.set(owner,new SenseDevice(hash,this.transport,this.mapKey));
     return this.devices.get(owner)!;
@@ -160,7 +191,7 @@ export class SenseHub {
       for(const [code,p] of this.pending)if(p.until<=Date.now())this.pending.delete(code);
       for(const id of this.devices.keys())this.find(id)?.prune();
     },60000).unref();
-    app.addHook('onClose',async()=>{clearInterval(cleanup);for(const d of this.devices.values())d.journal.close()});
+    app.addHook('onClose',async()=>{clearInterval(cleanup);for(const d of this.devices.values())d.close()});
     app.post('/api/sense/:action',{bodyLimit:32768},async(req,reply)=>{
       const deny=(status:number)=>reply.code(status).send({ok:false});
       if(!deviceRoute.test(req.url)||req.headers.origin!==origin||req.headers.host!==new URL(origin).host||

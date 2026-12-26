@@ -17,7 +17,8 @@ export function usage(data: unknown): Usage | undefined {
   if ([input, output, total].some(value => value !== undefined)) return {input, output, total};
 }
 
-export async function* parseOpenAIStream(response: Response, signal: AbortSignal, observe?:(raw:unknown)=>void): AsyncGenerator<StreamEvent> {
+export async function* parseOpenAIStream(response: Response, signal: AbortSignal, observe?:(raw:unknown)=>void,
+  onLimit?:(tail:string,tools:boolean,usage:unknown)=>boolean): AsyncGenerator<StreamEvent> {
   if (!response.body) return fail(502, 'invalid_provider_stream');
   const guard=authorizedBodies.get(response);
   const reader = response.body.getReader();
@@ -25,6 +26,7 @@ export async function* parseOpenAIStream(response: Response, signal: AbortSignal
   let buffer = '';
   let data: string[] = [];
   let bytes = 0;
+  let limited=false,tools=false;
   try {
     for (;;) {
       const chunk = await abortable(reader.read(), signal);
@@ -59,8 +61,20 @@ export async function* parseOpenAIStream(response: Response, signal: AbortSignal
         const event = JSON.parse(payload);
         if (!event || typeof event !== 'object' || event.error) return fail(502, 'invalid_provider_stream');
         if(observe&&event.usage){guard?.check();observe(event.usage);}
-        if (event.choices?.[0]?.finish_reason === 'length') return fail(502, 'provider_output_truncated');
         const choice = event.choices?.[0];
+        if(limited&&choice)return fail(502,'invalid_provider_stream');
+        tools||=Boolean(event.choices?.length>1||choice?.delta?.tool_calls!=null||choice?.delta?.function_call!=null||choice?.finish_reason==='tool_calls');
+        if (choice?.finish_reason === 'length') {
+          const totals=usage(event.usage);
+          if(totals){guard?.check();yield {usage:totals};}
+          guard?.check();
+          const tail=choice.delta?.content??'';
+          if(typeof tail!=='string'||!onLimit?.(tail,tools,event.usage))return fail(502, 'provider_output_truncated');
+          // Require the normal [DONE] terminator. Never release a tool fragment here.
+          limited=true;
+          if(tail)yield {delta:tail};
+          continue;
+        }
         if (choice?.delta?.tool_calls !== undefined) {guard?.check();yield {toolFragments: choice.delta.tool_calls};}
         if (choice?.finish_reason === 'tool_calls') {guard?.check();yield {finish: choice.finish_reason};}
         const delta = choice?.delta?.content;

@@ -12,27 +12,37 @@ import {fail,parse,turnId} from '../contracts.ts';
 import {randomInt,randomUUID} from 'node:crypto';
 import {appToolReference,declinesTrail,trailInvitation} from '../core/app-tool-policy.ts';
 import {ProfileRepository} from './profile-repository.ts';
-import {ProfileService,validLegacyId} from './profile-service.ts';
+import {id,revision,payload} from './route-fields.ts';
+import {ProfileService,type ImportScope} from './profile-service.ts';
 
-const write=z.strictObject({expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),operationId:z.uuid(),
-  profile:z.record(z.string(),z.unknown())});
-const roleWrite=write.extend({id:z.string().refine(validLegacyId)});
+const write=z.strictObject({expectedRevision:revision,operationId:z.uuid(),
+  profile:payload});
+const roleWrite=write.extend({id});
 
 export function registerBusinessProfiles(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:AppToolPolicy,bridge:BrowserToolBridge){
   const prefix='/api/v1/business';
   const service=new ProfileService(repo);
-  registerConversationRoutes(app,access,service,repo.conversations);
-  registerLifeRoutes(app,access,service,repo.life);
+  registerConversationRoutes(app,access,repo.conversations);
+  registerLifeRoutes(app,access,repo.life);
   if(policy.privateOwner)registerStarTrail(app,access,repo,policy);
-  registerSocialRoutes(app,access,service,repo.social,policy,bridge);
-  registerAppsRoutes(app,access,service,repo.apps,Boolean(repo.library));
-  if(repo.library)registerLibraryRoutes(app,access,service,repo.library);
+  registerSocialRoutes(app,access,repo.social,bridge);
+  registerAppsRoutes(app,access,repo.apps);
+  if(repo.library)registerLibraryRoutes(app,access,repo.library);
   app.addHook('onClose',async()=>repo.close());
   app.get(prefix+'/profiles',req=>{access.authorize(req);return service.read();});
-  app.post(prefix+'/import',{bodyLimit:48*1024*1024},req=>{
-    access.authorize(req);
-    return service.import(req.body,()=>access.authorize(req));
-  });
+  function registerImport(scope:ImportScope,limit=48){
+    const path=scope==='profiles'?'/import':'/'+scope+'-import';
+    app.post(prefix+path,{bodyLimit:limit*1024*1024},req=>{
+      access.authorize(req);
+      return service.import(req.body,()=>access.authorize(req),scope);
+    });
+  }
+  registerImport('profiles');
+  registerImport('conversation');
+  registerImport('character-life');
+  registerImport('social');
+  if(repo.library)registerImport('library',64);
+  registerImport('apps',64);
   app.put(prefix+'/user',{bodyLimit:8*1024*1024},req=>{
     access.authorize(req);
     const body=parse(write,req.body);

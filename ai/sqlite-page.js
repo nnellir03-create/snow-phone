@@ -20,6 +20,17 @@
     for(const [id,row] of next)if(!same(row,old.get(id)))apply(id,row,old.get(id));
     for(const [id,row] of old)if(!next.has(id))apply(id,undefined,row);
   }
+  // A plan and its publication are one decision. Merging two pages' drafts can
+  // overwrite a confirmed plan or publish it twice under different note IDs.
+  function checkTimedEdits(before,after,latest){
+    const unchanged=data=>same(before.desktopNotePlan,data.desktopNotePlan)&&same(before.desktopNotes,data.desktopNotes);
+    if(!unchanged(after)&&!unchanged(latest))conflict();
+    for(const id of new Set([...Object.keys(before.couples||{}),...Object.keys(after.couples||{})])){
+      const prior=before.couples?.[id]?.invitation;
+      if(!same(prior,after.couples?.[id]?.invitation)&&
+        (!same(prior,latest.couples?.[id]?.invitation)||before.togetherRoleId!==latest.togetherRoleId))conflict();
+    }
+  }
   // Apply only local edits to a newer account revision. Keep independent remote edits.
   function mergeEdits(before,after,latest){
     if(same(before,after))return latest;
@@ -50,30 +61,65 @@
     }
     return after;
   }
-  async function load(client){
+  // A stale tab can be adding the first batch, with no array in its baseline.
+  // Keep store indices stable and put the newest recommendations first.
+  function mergePageEdits(before,after,latest){
+    if(!before.shopping&&after.shopping&&latest.shopping){
+      // Opening Shopping for the first time supplies empty defaults, not a cart deletion.
+      before={...before,shopping:{cart:[],orders:[],addresses:{},recommendations:{}}};
+    }
+    const merged=mergeEdits(before,after,latest);
+    if(merged===latest||merged===after)return merged;
+    const old=before.generatedDeliveryShops??[],stores=after.generatedDeliveryShops;
+    if(stores?.length>old.length&&same(stores.slice(0,old.length),old)){
+      const saved=latest.generatedDeliveryShops??[],names=new Set(saved.map(s=>s.name));
+      merged.generatedDeliveryShops=[...saved,...stores.slice(old.length).filter(s=>!names.has(s.name))];
+    }
+    const shop=after.shopping,current=latest.shopping;
+    if(shop&&current&&merged.shopping&&merged.shopping!==current){
+      const picks=current.recommendations??{};
+      for(const [role,items] of entries(shop.recommendations)){
+        const prior=before.shopping?.recommendations?.[role]??[];
+        if(!Array.isArray(items)||!Array.isArray(prior)||!Array.isArray(picks[role]))continue;
+        const added=items.length-prior.length;
+        if(added<=0||!same(items.slice(added),prior))continue;
+        const ids=new Set(picks[role].map(row=>row.id));
+        merged.shopping.recommendations={...merged.shopping.recommendations,
+          [role]:[...items.slice(0,added).filter(row=>!ids.has(row.id)),...picks[role]]};
+      }
+      if(shop.images&&current.images&&!before.shopping?.images)
+        merged.shopping.images={...current.images,...shop.images};
+    }
+    return merged;
+  }
+  function normalizeShopping(data){
+    if(data.shopping){
+      data.shopping.cart??=[];
+      data.shopping.addresses??={};
+      data.shopping.recommendations??={};
+    }
+  }
+  async function load(client,signal){
     const mode={source:'sqlite'};
-    const profiles=await client.profileStore(mode).read();
+    const account=accountPage();
     const chat=client.conversationStore(mode);
     const life=client.characterLifeStore(mode);
     const social=client.socialStore(mode);
     const apps=client.remainingAppsStore(mode);
     const library=client.libraryStore(mode);
-    const socialRows=await social.read();
-    const appRows=await apps.read();
-    const shared=await life.read();
+    // Callers verify the same generation and sequence before and after this snapshot.
+    const [profiles,socialRows,appRows,shared]=await Promise.all([
+      client.profileStore(mode).read(signal),social.read(undefined,signal),apps.read(signal),life.read(undefined,{signal})
+    ]);
     const collections=shared.collections;
     const data={...apps.project(appRows),...social.project(socialRows),user:profiles.user?.profile,
       roles:[],messages:[],callHistory:[],events:life.projectEvents(shared),
       desktopNotes:collections['desktop-note'].map(row=>({...row.payload,id:row.id})),
       date:collections['relationship-date'][0]?.payload.date,desktopNotePlan:collections['desktop-note-plan'][0]?.payload,
       habitCheckins:Object.fromEntries(collections['habit-checkin'].map(row=>[row.id,row.payload])),habitWakeups:{}};
-    if(data.shopping){
-      data.shopping.cart??=[];
-      data.shopping.addresses??={};
-      data.shopping.recommendations??={};
-    }
+    normalizeShopping(data);
     data.settings={...data.settings};
-    if(accountPage()){
+    if(account){
       for(const key of layoutKeys)if(Object.hasOwn(data.settings,key)){
         data[key]=data.settings[key];
         delete data.settings[key];
@@ -88,57 +134,72 @@
     }
     data.settings.dailyGenAttempts={};
     const messages=[],daily=new Map(),historyOnly=new Set(),archivedCounts=new Map();
-    for(const role of profiles.roles){
-      const details=await life.read(role.id);
+    const bulk=account&&chat.bulkMessagePages===true;
+    const first={limit:100,signal},messagePage=bulk?{limit:2000,signal}:first;
+    // Keep cursors sequential within each role. Read independent roles together, then
+    // assemble in profile order regardless of which response arrived first.
+    async function pages(role,group,options){
+      const result=await chat[group](role,options);
+      let next=result.next;
+      while(next){
+        const page=await chat[group](role,{...options,after:next});
+        result.items.push(...page.items);
+        next=page.next;
+      }
+      return result;
+    }
+    const reads=new Array(profiles.roles.length);
+    let index=0;
+    async function readRoles(){
+      while(index<profiles.roles.length){
+        const position=index++,id=profiles.roles[position].id;
+        reads[position]=await Promise.all([
+          life.read(id,{signal}),pages(id,'messages',messagePage),pages(id,'calls',first)
+        ]);
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(bulk?3:1,reads.length)},readRoles));
+    for(const [position,role] of profiles.roles.entries()){
+      const [details,firstMessages,firstCalls]=reads[position];
       daily.set(role.id,details.collections);
       const char=life.projectRole(role.profile,details);
       char.chatDaily.diaries=details.collections.diary.map(row=>({...row.payload,id:row.id}));
       data.roles.push(char);
       for(const row of details.collections['habit-wakeup'])data.habitWakeups[row.id]=row.payload;
       for(const row of details.collections['daily-attempt'])data.settings.dailyGenAttempts[row.id]=row.payload;
-      for(const group of ['messages','calls']){
-        let after;
-        do{
-          const result=await chat[group](role.id,{limit:100,after});
-          // The server selects archive context separately. Imported rows stay outside editable state.
-          if(accountPage()&&group==='messages'&&!after&&Number.isSafeInteger(result.archivedCount)&&result.archivedCount>0)
-            archivedCounts.set(role.id,result.archivedCount);
-          for(const row of result.items){
-            if(accountPage()&&group==='messages'&&row.historyOnly)conflict();
-            const value={...row.profile,id:row.id,role:role.id};
-            if(group==='messages'){
-              if(row.historyOnly)historyOnly.add(JSON.stringify([role.id,row.id]));
-              messages.push(row);
-              data.messages.push(value);
-            }else{
-              if(row.historyOnly)for(const turn of row.turns)historyOnly.add(JSON.stringify([role.id,turn.id]));
-              data.callHistory.push({...value,turns:row.turns.map(turn=>({...turn.profile,id:turn.id}))});
-            }
-          }
-          after=result.next;
-        }while(after);
+      // The server selects archive context separately. Imported rows stay outside editable state.
+      if(account&&Number.isSafeInteger(firstMessages.archivedCount)&&firstMessages.archivedCount>0)
+        archivedCounts.set(role.id,firstMessages.archivedCount);
+      for(const row of firstMessages.items){
+        if(account&&row.historyOnly)conflict();
+        if(row.historyOnly)historyOnly.add(JSON.stringify([role.id,row.id]));
+        messages.push(row);
+        data.messages.push({...row.profile,id:row.id,role:role.id});
+      }
+      for(const row of firstCalls.items){
+        if(row.historyOnly)for(const turn of row.turns)historyOnly.add(JSON.stringify([role.id,turn.id]));
+        data.callHistory.push({...row.profile,id:row.id,role:role.id,turns:row.turns.map(turn=>({...turn.profile,id:turn.id}))});
       }
     }
     return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
   }
-  function plan(view,before,after,delivery){
+  function plan(view,before,after,delivery,toolOperation){
     const changes=[];
     const add=(type,body)=>changes.push({type,body:{...body,operationId:uuid()}});
     const app=command=>add('app',{command});
-    const edit=(kind,id,value,rows,role)=>app({action:'edit',kind,id,role,revision:keyed(rows).get(id)?.revision??0,
+    const edit=(kind,id,value,rows,role)=>app({action:'edit',kind,id,role,revision:rows?.findLast(row=>row.id===id)?.revision??0,
       value:value??{},remove:value===undefined});
-    const life=(domain,role,id,payload,rows)=>add('life',{changes:[{domain,id,role,expectedRevision:keyed(rows).get(id)?.revision??0,
+    const life=(domain,role,id,payload,rows)=>add('life',{changes:[{domain,id,role,expectedRevision:rows?.findLast(row=>row.id===id)?.revision??0,
       action:payload===undefined?'delete':'save',payload}]});
     const {profiles,collections,daily,socialRows,appRows}=view;
     if(!same(before.user,after.user))add('profile',{kind:'user',id:'user',expectedRevision:profiles.user?.revision??0,profile:after.user});
     diff(before.roles,after.roles,(id,value,old)=>{
       if(!value)conflict();
       const {chatDaily,...profile}=value;
-      const previous={...old};
-      delete previous.chatDaily;
-      if(!same(previous,profile))add('profile',{kind:'char',id,expectedRevision:keyed(profiles.roles).get(id)?.revision??0,profile});
-      if(!same(old?.chatDaily?.schedule,chatDaily?.schedule))life('schedule',id,id,chatDaily?.schedule,daily.get(id)?.schedule);
-      diff(old?.chatDaily?.diaries,chatDaily?.diaries,(key,row)=>life('diary',id,key,row,daily.get(id)?.diary));
+      const {chatDaily:priorDaily,...previous}=old||{};
+      if(!same(previous,profile))add('profile',{kind:'char',id,expectedRevision:profiles.roles?.findLast(row=>row.id===id)?.revision??0,profile});
+      if(!same(priorDaily?.schedule,chatDaily?.schedule))life('schedule',id,id,chatDaily?.schedule,daily.get(id)?.schedule);
+      diff(priorDaily?.diaries,chatDaily?.diaries,(key,row)=>life('diary',id,key,row,daily.get(id)?.diary));
     });
     for(const [key,domain] of [['events','calendar'],['desktopNotes','desktop-note']]){
       diff(before[key],after[key],(id,value,old)=>{
@@ -160,9 +221,19 @@
       diff(before[key],after[key],(id,value)=>edit(kind,id,value,appRows[key]));
     }
     const order=rows=>(rows||[]).map(row=>row.id);
-    if(!same(order(before.notes),order(after.notes)))add('note-order',{ids:order(after.notes)});
-    const settings=pageSettings(after);
-    if(settings!==undefined&&!same(pageSettings(before),settings))edit('app','settings',settings,appRows.apps);
+    const ids=order(after.notes);
+    if(!same(order(before.notes),ids))add('note-order',{ids});
+    const previous=pageSettings(before),settings=pageSettings(after);
+    if(settings!==undefined&&!same(previous,settings)){
+      let value=settings;
+      if(toolOperation){
+        // A confirmed theme changes only the background. Display defaults are not saved preferences.
+        const saved=appRows.apps?.findLast(row=>row.id==='settings')?.value;
+        if(!saved||saved.chatWallpaper||!same({...previous,background:undefined},{...settings,background:undefined}))conflict();
+        value={...saved,background:settings.background};
+      }
+      edit('app','settings',value,appRows.apps);
+    }
     for(const key of ['note','inspectedPhones','inspectCards','inspectLikes','inspectSent','deliveryNames','generatedDeliveryShops']){
       if(!same(before[key],after[key])&&after[key]!==undefined)edit('app',key,after[key],appRows.apps);
     }
@@ -171,7 +242,7 @@
       edit('playlist','shared:'+role,row?.value,appRows.playlists,role));
     if(!same(before.forum,after.forum))add('forum',{expectedRevision:socialRows.forum?.revision??0,value:after.forum});
     diff(before.posts,after.posts,(id,value,old)=>{
-      let revision=keyed(socialRows.moments).get(id)?.revision??0;
+      let revision=socialRows.moments?.findLast(row=>row.id===id)?.revision??0;
       const save=command=>add('moment',{...command,id,expectedRevision:revision++});
       if(!value)return save({action:'delete'});
       const {comments,...post}=value;
@@ -185,12 +256,13 @@
     const interaction=(domain,id,role,value,row)=>add('interaction',{domain,id,role,value,remove:value===undefined,expectedRevision:row?.revision??0});
     diff(indexed(before.couples),indexed(after.couples),(role,item,old)=>{
       const {keepsakes,...value}=item?.value||{};
-      interaction('couple',role,role,item?value:undefined,keyed(socialRows.couples).get(role));
+      interaction('couple',role,role,item?value:undefined,socialRows.couples?.findLast(row=>row.id===role));
       diff(indexed(old?.value.keepsakes),indexed(keepsakes),(id,row)=>interaction('keepsake',id,role,row?.value,
         socialRows.keepsakes.find(entry=>entry.role===role&&entry.id===id)||
         socialRows.removedKeepsakes?.find(entry=>entry.role===role&&entry.id===id)));
     });
-    diff(indexed(before.reelSaves),indexed(after.reelSaves),(id,row)=>interaction('reel-save',id,null,row?{saved:row.value}:undefined,keyed(socialRows.reels).get(id)));
+    diff(indexed(before.reelSaves),indexed(after.reelSaves),(id,row)=>
+      interaction('reel-save',id,null,row?{saved:row.value}:undefined,socialRows.reels?.findLast(item=>item.id===id)));
     if(before.togetherRoleId!==after.togetherRoleId||before.coupleDesktopRoleId!==after.coupleDesktopRoleId)
       interaction('social-settings','selection',null,{togetherRoleId:after.togetherRoleId,coupleDesktopRoleId:after.coupleDesktopRoleId},socialRows.settings);
     const prior=keyed(view.messages);
@@ -214,12 +286,12 @@
         const messages=links(row=>row[field]===id);
         if(old){
           const patch=Object.fromEntries(entries(value).filter(([key,item])=>!same(item,old[key])));
-          app({action:'order',id,revision:keyed(appRows.orders).get(id).revision,value:patch,messages});
+          app({action:'order',id,revision:appRows.orders.findLast(row=>row.id===id).revision,value:patch,messages});
         }else{
           const command={action:'checkout',id,role:value.roleId,domain,value,walletRevision,messages};
           if(domain==='shopping'&&value.payment!=='character'){
             checkedOut=true;
-            command.cart={revision:keyed(appRows.apps).get('shopping').revision,ids:value.lines.map(line=>line.id)};
+            command.cart={revision:appRows.apps.findLast(row=>row.id==='shopping').revision,ids:value.lines.map(line=>line.id)};
           }
           if(value.payment!=='character'&&(domain==='shopping'||value.payment==='self'))walletRevision++;
           app(command);
@@ -257,13 +329,14 @@
     }
     for(const [role,targets] of withdrawals)add('messages',{role,command:{action:'withdraw',targets}});
     for(const row of after.messages){
-      if(linked.has(row.id)||row.author!=='char'||!row.turnId||!row.attemptId||prior.get(row.id)?.profile.attemptId===row.attemptId)continue;
+      if(linked.has(row.id)||row.author!=='char'||!row.turnId||!row.attemptId)continue;
+      const original=prior.get(row.id)?.profile;
+      if(original?.attemptId===row.attemptId)continue;
       const matches=item=>item.role===row.role&&item.turnId===row.turnId;
       const source=before.messages.find(item=>matches(item)&&item.author==='user');
       if(!source)continue;
       const group=after.messages.filter(item=>matches(item)&&item.author==='char'&&item.attemptId===row.attemptId);
       const messages=group.map(profile=>({id:profile.id,profile:stored(profile)}));
-      const original=prior.get(row.id)?.profile;
       const old=original?before.messages.filter(item=>item.id===row.id||
         (original.attemptId&&item.role===row.role&&item.attemptId===original.attemptId&&item.author==='char')):[];
       for(const item of [...group,...old])linked.add(item.id);
@@ -278,8 +351,9 @@
       else if(!value)add('messages',{role,command:{action:'delete',target}});
       else{
         const patch=Object.fromEntries(entries(stored(value)).filter(([key,item])=>!same(item,old[key])));
-        if(!Object.keys(patch).length)return;
-        if(old.author==='user'&&!old.turnId&&patch.turnId&&Object.keys(patch).length===1)
+        const fields=Object.keys(patch).length;
+        if(!fields)return;
+        if(old.author==='user'&&!old.turnId&&patch.turnId&&fields===1)
           add('turn',{role,target,turnId:patch.turnId});
         else add('messages',{role,command:{action:'edit',target,patch}});
       }
@@ -299,7 +373,7 @@
     const user=document.querySelector('meta[name="snow-account"]')?.content;
     const name='snow.media.v1.'+(user||'local.'+generation);
     const entries=new Map(),pins=new Map();
-    let bytes=0,closed=false,connection;
+    let bytes=0,closed=false,connection,pruneOnCommit=Boolean(user);
     const marker=value=>typeof value==='string'&&/^(?:snow-phone|nellie)-media:([a-f0-9]{64})$/.exec(value)?.[1];
     const clip=m=>m.recording||m.generatedVoice||m.savedVoice?.audio;
     function discard(id){
@@ -319,13 +393,20 @@
       close();
       try{indexedDB.deleteDatabase(name);}catch{/* No local storage permission. */}
     },{once:true,signal});
-    async function disk(mode,action){
+    async function disk(mode,action,create=false){
       if(closed)return;
       try{
+        // Opening even a readonly transaction creates a database if the name is absent.
+        if(!connection&&!create&&indexedDB.databases){
+          if(!(await indexedDB.databases()).some(db=>db.name===name)||closed)return;
+        }
         connection??=new Promise((resolve,reject)=>{
           const request=indexedDB.open(name,1);
-          request.onupgradeneeded=()=>request.result.createObjectStore('files');
-          request.onerror=()=>reject(request.error);
+          request.onupgradeneeded=()=>{
+            if(create)request.result.createObjectStore('files');
+            else request.transaction.abort();
+          };
+          request.onerror=()=>{connection=undefined;reject(request.error);};
           request.onsuccess=()=>{
             const db=request.result;
             db.onversionchange=()=>{db.close();close();};
@@ -350,19 +431,20 @@
         try{if((await library.reference(pin,signal)).digest!==digest)return;}catch{return;}
       }
       if(!closed&&pins.get(id)===pin)
-        await disk('readwrite',store=>store.put({digest,blob},pin));
+        await disk('readwrite',store=>store.put({digest,blob},pin),true);
     }
-    function sync(data,opening=false){
+    function sync(data,{committed=false,clearRole}={}){
       const previous=new Set(pins.values());
       pins.clear();
-      for(const space of Object.values(data.couples||{})){
+      for(const [role,space] of Object.entries(data.couples||{})){
+        if(role===clearRole)continue;
         for(const saved of Object.values(space?.keepsakes||{})){
           if(!['user','both'].includes(saved?.by))continue;
           for(const id of [marker(saved.photo),marker(saved.audio?.base64)])if(id)pins.set(id,id);
         }
       }
       for(const m of data.messages){
-        if(m.revoked)continue;
+        if(m.revoked||clearRole&&m.role===clearRole)continue;
         const saved=data.couples?.[m.role]?.keepsakes?.[m.id];
         const photo=marker(m.photo),voice=marker(clip(m)?.base64);
         if(voice&&m.savedVoice)pins.set(voice,voice);
@@ -371,18 +453,28 @@
           if(voice&&!m.savedVoice&&marker(saved.audio?.base64))pins.set(voice,marker(saved.audio.base64));
         }
       }
-      for(const pin of pins.values())previous.delete(pin);
-      if(opening&&user){
-        // This snapshot is authoritative after a role was cleared on this or another device.
-        void disk('readwrite',store=>{
+      // Read-only snapshots change which pins are valid, never the stored files.
+      // Only a confirmed pin change can reconcile stale files from another device.
+      const active=new Set(pins.values());
+      const sameSize=previous.size===active.size;
+      for(const pin of active)previous.delete(pin);
+      if(sameSize&&!previous.size)return;
+      if(!committed&&!clearRole){
+        if(previous.size)pruneOnCommit=true;
+        return;
+      }
+      if(committed&&pruneOnCommit){
+        pruneOnCommit=false;
+        return disk('readwrite',store=>{
           const keys=store.getAllKeys();
-          keys.onsuccess=()=>{for(const key of keys.result)if(!pins.has(key))store.delete(key);};
+          keys.onsuccess=()=>{for(const key of keys.result)if(!active.has(key))store.delete(key);};
         });
-      }else if(previous.size)void disk('readwrite',store=>{
+      }
+      if(previous.size)return disk('readwrite',store=>{
         for(const id of previous)store.delete(id);
       });
     }
-    async function read(id,entry,old){
+    async function read(id,old){
       const pin=pins.get(id);
       if(pin||old?.digest){
         const ref=await library.reference(id,signal);
@@ -395,7 +487,6 @@
       }
       const response=await library.media(id,{signal});
       const blob=await response.blob(),digest=response.headers.get('ETag')?.replaceAll('"','');
-      if(digest&&pin&&entries.get(id)===entry)await persist(id,blob,digest);
       return {blob,digest};
     }
     async function get(id){
@@ -408,7 +499,7 @@
       discard(id);
       const entry={version};
       entries.set(id,entry);
-      entry.pending=read(id,entry,old).then(result=>{
+      entry.pending=read(id,old).then(result=>{
         if(closed||entries.get(id)!==entry)throw Error('request_cancelled');
         Object.assign(entry,result);
         bytes+=entry.blob.size;
@@ -463,7 +554,7 @@
     return {sync,pictures,close,remember,discard:value=>discard(marker(value)),blob:async value=>(await get(marker(value))).blob};
   }
 
-  globalThis.openSnowPhonePage=async generation=>{
+  async function readPage(generation){
     const client=globalThis.SnowPhoneModelClient;
     const controller=new AbortController();
     globalThis.addEventListener('pagehide',event=>{
@@ -472,9 +563,23 @@
     const head=()=>client.pageTransaction(undefined,controller.signal);
     await client.startBusinessPage(generation);
     await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
-    let stamp=await head();
+    const stamp=await head();
     if(stamp.generation!==generation)conflict();
-    let view=await load(client);
+    const view=await load(client,controller.signal);
+    return {client,controller,head,stamp,view};
+  }
+
+  // Overlap authenticated reads with module compilation. A legacy tag waits for open.
+  const tagged=globalThis.document?.currentScript?.dataset?.generation;
+  let pending=tagged?readPage(tagged):undefined;
+  pending?.catch(()=>{}); // open awaits the original rejection even if compilation finishes later.
+  globalThis.openSnowPhonePage=async generation=>{
+    if(pending&&generation!==tagged)conflict();
+    const reading=pending??readPage(generation);
+    pending=undefined;
+    const snapshot=await reading;
+    const {client,controller,head}=snapshot;
+    let {stamp,view}=snapshot;
     if(!same(stamp,await head()))conflict();
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
@@ -491,16 +596,63 @@
     };
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
-    media.sync(view.data,true);
+    media.sync(view.data);
+    if(accountPage())client.releaseRoleMedia=role=>media.sync(view.data,{clearRole:role});
     const shelf=new Map();
-    async function refresh(){
+    // Only after a verified page receipt. Refresh actual committed rows, never the draft.
+    async function readChanges(changes){
+      const ids=[],fields=new Set();
+      for(const {type,body} of changes){
+        const {role,command}=body;
+        // Media publication can also update revisions on other owners.
+        if(/data:image\/|"(?:recording|generatedVoice|charMedia|musicArtwork)":/.test(JSON.stringify(command)))return;
+        if(type==='messages'&&(command.action==='append'||command.action==='agent-reply'&&
+          !command.withdraw.length&&!command.replaces&&command.messages.length)){
+          // A legacy source can acquire a turn id as a side effect.
+          if(command.source&&!view.messages.some(m=>m.id===command.source.id&&m.role===role&&m.profile.turnId))return;
+          for(const {id} of command.messages)ids.push({role,id});
+        }else if(type==='note-order'||type==='app'&&command.action==='edit'&&command.kind==='note'){
+          fields.add('notes');
+        }else if(type==='app'&&command.action==='checkout'&&command.value.payment==='character'){
+          fields.add(command.domain==='shopping'?'shopping':'deliveryOrders');
+          ids.push(...command.messages);
+        }else if(type==='app'&&command.action==='edit'&&command.kind==='app'&&
+          ['shopping','generatedDeliveryShops'].includes(command.id)&&!command.remove){
+          fields.add(command.id);
+        }else return;
+      }
+      if(ids.length>4)return;
+      const mode={source:'sqlite'},signal=controller.signal;
+      const chat=client.conversationStore(mode),apps=client.remainingAppsStore(mode);
+      const [rows,appRows]=await Promise.all([
+        Promise.all(ids.map(({role,id})=>chat.message(role,id,signal))),
+        fields.size?apps.read(signal):view.appRows
+      ]);
+      if(rows.some((row,i)=>row.role!==ids[i].role||row.id!==ids[i].id||row.historyOnly||
+        row.revision!==1||row.profile?.id!==row.id||row.profile.role!==row.role))return;
+      const data={...view.data};
+      if(fields.size){
+        const saved=apps.project(appRows);
+        normalizeShopping(saved);
+        for(const key of fields)data[key]=saved[key];
+      }
+      if(rows.length)data.messages=[...data.messages,...rows.map(row=>({...row.profile}))];
+      return {...view,data,appRows,messages:rows.length?[...view.messages,...rows]:view.messages};
+    }
+    async function refresh(changes){
       const next=await head();
       if(next.sequence!==stamp.sequence+1||next.generation!==generation)conflict();
-      const updated=await load(client);
+      if(accountPage()&&changes?.length===1&&changes[0].type==='archive'){
+        // The library receipt advances the sequence without changing any page field.
+        stamp=next;
+        return;
+      }
+      const partial=accountPage()&&changes?await readChanges(changes):undefined;
+      const updated=partial??await load(client,controller.signal);
       if(!same(next,await head()))conflict();
       view=updated;
       stamp=next;
-      media.sync(view.data);
+      void media.sync(view.data,{committed:true});
     }
     async function books(mode,action){
       const signal=controller.signal;
@@ -547,7 +699,9 @@
            saved.result.progress?.anchor!==(position.anchor??row.progress?.anchor)||!same(saved.result.discussion,discussion)))conflict();
         shelf.set(id,saved.result);
       }else if(value.recordType==='model-output'){
-        await client.pageTransaction({generation,sequence:stamp.sequence,changes:[{type:'archive',body:{operationId,value}}]},signal);
+        const changes=[{type:'archive',body:{operationId,value}}];
+        await client.pageTransaction({generation,sequence:stamp.sequence,changes},signal);
+        return refresh(changes);
       }else{
         const {id,text,...book}=value;
         if(shelf.has(id)){
@@ -665,7 +819,7 @@
           next=await head();
           if(next.generation!==generation)conflict();
           if(!same(next,stamp)){
-            updated=await load(client);
+            updated=await load(client,controller.signal);
             data=updated.data;
             if(!same(next,await head()))conflict();
           }
@@ -709,7 +863,7 @@
         const next=await head();
         if(same(next,stamp))return expected;
         if(unconfirmed||next.generation!==generation)conflict();
-        const updated=await load(client);
+        const updated=await load(client,controller.signal);
         if(!same(next,await head())||!canApply())conflict();
         requireVersion(expected);
         // Only adopt authoritative daily fields. Leave unrelated concurrent changes to normal conflict handling.
@@ -750,7 +904,6 @@
         return structuredClone(view.data.couples?.[id]);
       },
       withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
-      removeOldLocationPassword(){},
       async commitMusicShare(message,expected,checkOnly){
         // Isolate the append from any unrelated edits made while its receipt is missing.
         const saved=JSON.parse(current.raw);
@@ -763,29 +916,37 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery}={}){
         requireVersion(expected);
+        if(recovery&&(!accountPage()||unconfirmed))conflict();
+        if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
         if(unconfirmed?.share&&(unconfirmed.share!==share||unconfirmed.raw!==raw))conflict();
         const retry=!!share&&unconfirmed?.share===share;
         if((checkOnly&&!retry)||(share&&unconfirmed&&!retry))conflict();
         const account=accountPage();
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
-        if(account&&!unconfirmed){
+        if(account&&(!unconfirmed||unconfirmed.batch.toolOperation)){
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
-            const updated=await load(client);
+            const updated=await load(client,controller.signal);
             if(!same(next,await head()))conflict();
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }
         }
+        // The local draft can predate an edit, withdrawal or a reply from another tab.
+        // Validate against the very revision used by the atomic page transaction.
+        if(recovery&&!await recovery(view.data))conflict();
+        if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&
           before.user?.identityVersion!==view.data.user?.identityVersion)conflict();
+        if(account&&toolOperation&&before.settings.background!==after.settings.background&&
+          before.settings.background!==view.data.settings.background)conflict();
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
-          plan(view,view.data,mergeEdits(before,after,view.data),delivery):plan(view,before,after,delivery);
+          plan(view,view.data,mergePageEdits(before,after,view.data),delivery,toolOperation):plan(view,before,after,delivery);
         if(changes.length){
-          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes};
+          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation})};
           unconfirmed={raw,changes,batch,share};
           try{await client.pageTransaction(batch,controller.signal,{retry,checkOnly});}
           catch(error){
@@ -797,7 +958,7 @@
           }
           unconfirmed=undefined;
           // A committed operation remains successful if a later writer invalidates our view.
-          try{await refresh();}catch{stale=true;}
+          try{await refresh(changes);}catch{stale=true;}
           if(channel&&!controller.signal.aborted&&(before.user?.identityVersion!==after.user?.identityVersion||
             changes.some(({type,body})=>type==='messages'&&
               (body.command.action==='withdraw'||body.command.withdraw?.length))))channel.postMessage(null);

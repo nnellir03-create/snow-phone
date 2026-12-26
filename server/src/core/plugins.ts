@@ -185,6 +185,8 @@ export class PluginService implements PluginSource{
         return {name,description:pluginPromptsV1.tool,
           metadata:{title:plugin.name+' / '+tool.name,summary:tool.description},
           inputSchema,validateArguments,current,readOnly:origins.length===0,
+          localRead:'plan' in tool&&plugin.kind!=='mcp'&&origins.length===0&&
+            (tool.plan.type==='template'||tool.plan.type==='expression'),
           invoke:async(args:Record<string,unknown>,outer:AbortSignal,active:()=>boolean=()=>true)=>{
             const signal=AbortSignal.any([outer,AbortSignal.timeout(12000)]);
             const live=()=>!signal.aborted&&current()&&active();

@@ -1,4 +1,5 @@
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {createHash,randomUUID} from 'node:crypto';
@@ -16,6 +17,7 @@ export type Bucket={id:string;title:string;content:string;domain:string[];tags:s
   material?:{origin:'written'|'document'|'imported';id:string;version:number;paragraph?:number;start?:number;end?:number;chunkIndex?:number};
   anchor:boolean;pinned:boolean;archived:boolean;created:string;hidden:boolean};
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+export const contentFingerprint=(text:string)=>hash(text.normalize().toLowerCase().replace(/\s+/g,' ').trim());
 const tools=['hold','grow','breath','breath_search','trace','anchor','release','letter_write','letter_read','pulse'];
 function folder(parent:string,name:string){
   const path=join(parent,name);
@@ -59,7 +61,7 @@ export class OBAdapter {
       OMBRE_CONFIG_PATH:path,OMBRE_BUCKETS_DIR:this.vault,OMBRE_TRANSPORT:'stdio',PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1'};
     const lock=join(this.base,'writer.sqlite3');
     if(existsSync(lock)&&(lstatSync(lock).isSymbolicLink()||lstatSync(lock).nlink!==1))throw Error('Invalid lease');
-    this.lease=new DatabaseSync(lock);
+    this.lease=openDatabase('ob-lease',lock);
     try{this.lease.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE')}
     catch{this.lease.close();throw Error('Memory space busy')}
   }
@@ -176,11 +178,9 @@ export class OBAdapter {
   hold(content:string,title:string,domain:string,importance:number,tag:string,beforeDispatch?:()=>void){
     return this.call('hold',{content,title,domain,importance,tags:tag,valence:0.5,arousal:0.3,why_remembered:'Saved from this conversation.'},beforeDispatch);
   }
-  grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
-  breath(query:string){return this.call('breath',{query,max_results:6})}
-  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void,reviewedAccount=false,
+  async search(query:string,mode:'automatic'|'manual'|'owner'='manual',beforeDispatch?:()=>void,reviewedAccount=false,
       inspect?:(rows:Bucket[])=>void){
-    const args={query,mode,with_ids:true,max_results:30};
+    const args={query,mode:mode==='owner'?'manual':mode,with_ids:true,max_results:30};
     let response:string,snapshot:Bucket[]|undefined;
     if(mode==='automatic'&&(reviewedAccount||inspect)){
       // Both operations are read-only. Keep the exclusive role queue until both
@@ -193,10 +193,13 @@ export class OBAdapter {
       snapshot=rows.value;
     }else response=await this.call('breath_search',args,beforeDispatch);
     const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
-    if(!trailer&&!inspect)return [];
+    if(!trailer&&(!inspect||mode==='owner'))return [];
     const ids:string[]=trailer?JSON.parse(trailer[1]).bucket_ids:[];
-    const rows=(snapshot??await this.list(beforeDispatch)).filter(row=>!row.archived&&!row.hidden);
-    inspect?.(rows);
+    if(mode==='owner'&&!ids.length)return [];
+    const all=snapshot??await this.list(beforeDispatch,mode==='owner');
+    const rows=all.filter(row=>!row.archived&&!row.hidden);
+    // Only the owner's catalog matches labels on hidden and archived records.
+    inspect?.(mode==='owner'?all:rows);
     const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
     return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
   }
@@ -238,10 +241,10 @@ export class OBAdapter {
     });
   }
   async get(id:string){return (await this.list()).find(item=>item.id===id)}
-  async list(beforeDispatch?:()=>void):Promise<Bucket[]>{
+  async list(beforeDispatch?:()=>void,fast=false):Promise<Bucket[]>{
     await this.health();
     beforeDispatch?.();
-    return this.readSnapshot(false);
+    return this.readSnapshot(fast);
   }
   private readSnapshot(fast:boolean):Promise<Bucket[]>{
     const script=fileURLToPath(new URL('../../src/memory/list.py',import.meta.url));

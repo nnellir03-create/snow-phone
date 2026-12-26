@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {readFileSync} from 'node:fs';
-import {accountPage,accountScript,accountClient} from '../src/core/account-page.ts';
+import {accountPage,accountScript,accountClient,modelPath} from '../src/core/account-page.ts';
 const core=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
 const phone=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
 const origin='http://127.0.0.1:8765';
@@ -95,6 +95,132 @@ test('cached account page checks the owner before revealing the same document',a
   })]);
   assert.equal(await page.evaluate(()=>globalThis.probe),undefined);
 });
+test('going online after leaving an offline retry screen cannot restart account work',async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Inbox</body>');
+  await page.goto(origin);
+  await page.evaluate(()=>{
+    const w=globalThis;
+    w.probes=0;
+    w.fetch=async()=>{
+      if(++w.probes===1)throw Error('offline');
+      return Response.json({id:'test'});
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  const transition=name=>page.evaluate(name=>globalThis.dispatchEvent(
+    new globalThis.PageTransitionEvent(name,{persisted:true})),name);
+  await transition('pagehide');
+  await transition('pageshow');
+  await page.getByRole('button',{name:'暂时无法恢复，请点此重试'}).waitFor();
+  await transition('pagehide');
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
+  assert.deepEqual(await page.evaluate(()=>[globalThis.probes,globalThis.snowAccount.signal.aborted]),[1,true]);
+  await transition('pageshow');
+  await page.getByText('Inbox').waitFor();
+  assert.deepEqual(await page.evaluate(()=>[globalThis.probes,globalThis.snowAccount.signal.aborted]),[2,false]);
+});
+test('voice configuration and diagnostics stay outside the account model queue',()=>{
+  for(const path of ['voice/settings','voice/catalog','voice/stt/test','probe'])
+    assert.equal(modelPath.test('/api/v1/b2/'+path),false,path);
+});
+test('account model calls survive hiding but stop on page exit until the owner is verified',async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Model</body>');
+  await page.goto(origin);
+  await page.evaluate(()=>{
+    const w=globalThis;
+    w.calls=[];
+    w.fetch=async (url,init)=>{
+      if(url==='/api/accounts/state')return new Promise(resolve=>{
+        w.confirmOwner=()=>resolve(Response.json({id:'test'}));
+      });
+      init.signal?.throwIfAborted();
+      w.calls.push(init.signal);
+      return Response.json({});
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  const before=await page.evaluate(async()=>{
+    const w=globalThis;
+    w.generate=(path='language/character-schedule')=>w.fetch('/api/v1/b2/'+path,{method:'POST',body:'{}',
+      signal:new AbortController().signal}).then(()=>true,()=>false);
+    await w.generate();
+    Object.defineProperty(w.document,'hidden',{value:true,configurable:true});
+    w.document.dispatchEvent(new Event('visibilitychange'));
+    await w.generate();
+    await w.generate('voice/tts');
+    await w.generate('voice/stt');
+    const hidden=w.calls.map(signal=>signal.aborted);
+    w.dispatchEvent(new w.PageTransitionEvent('pagehide',{persisted:true}));
+    const afterExit=w.calls.map(signal=>signal.aborted);
+    w.dispatchEvent(new w.PageTransitionEvent('pageshow',{persisted:true}));
+    return {hidden,afterExit,whileRestoring:await w.generate()};
+  });
+  assert.deepEqual(before,{hidden:[false,false,false,false],afterExit:[true,true,true,true],whileRestoring:false});
+  await page.evaluate(()=>globalThis.confirmOwner());
+  await page.waitForFunction(()=>!globalThis.document.documentElement.hidden);
+  assert.equal(await page.evaluate(()=>globalThis.generate()),true);
+  assert.deepEqual(await page.evaluate(async()=>{
+    globalThis.dispatchEvent(new Event('snow-account-closed'));
+    return [await globalThis.generate(),globalThis.calls.length];
+  }),[false,5]);
+});
+test('account chat keeps streaming across a tab switch while no tool is executing',async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Chat</body>');
+  await page.goto(origin);
+  await page.evaluate(()=>{
+    globalThis.fetch=async (url,{signal})=>{
+      if(url.endsWith('/session'))return Response.json({csrf:'test'});
+      if(url.endsWith('/connections'))return Response.json({connectionId:'test'});
+      if(url.endsWith('/cancel'))return Response.json({});
+      if(!url.endsWith('/private-chat'))throw Error('Unexpected request');
+      Object.defineProperty(globalThis.document,'visibilityState',{value:'hidden'});
+      globalThis.document.dispatchEvent(new Event('visibilitychange'));
+      signal.throwIfAborted();
+      return new Response('event: done\ndata: {"text":"reply"}\n\n');
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  await page.addScriptTag({content:core});
+  const result=await page.evaluate(()=>globalThis.SnowPhoneModelClient.privateChatWithTools(
+    {},{roleRef:'test'},new AbortController().signal,new Map()));
+  assert.deepEqual(result,{text:'reply'});
+});
+for(const leave of [false,true])test('managed tool chat keeps the pending receipt on '+(leave?'in-app departure':'stream completion'),async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Chat</body>');
+  await page.goto(origin);
+  await page.evaluate(leave=>{
+    const w=globalThis;
+    w.snowTaskSupport=true;
+    w.stopChat=new AbortController();
+    w.commands=[];
+    w.fetch=async (url,{body,signal})=>{
+      if(url.endsWith('/session'))return Response.json({csrf:'test'});
+      if(url.endsWith('/connections'))return Response.json({connectionId:'test'});
+      if(url.endsWith('/tasks'))w.commands.push(JSON.parse(body).action);
+      if(url.endsWith('/cancel')&&leave)w.commands.push('bridge-cancel');
+      if(!url.endsWith('/private-chat'))return Response.json({});
+      if(leave){
+        w.stopChat.abort(new DOMException('page_detached','AbortError'));
+        signal.throwIfAborted();
+      }
+      return new Response('event: done\ndata: {"text":"reply"}\n\n');
+    };
+  },leave);
+  await page.addScriptTag({content:accountClient});
+  await page.addScriptTag({content:core});
+  const result=await page.evaluate(async()=>{
+    const w=globalThis,attemptId=crypto.randomUUID();
+    const reply=await w.SnowPhoneModelClient.privateChatWithTools({attemptId},{roleRef:'test'},
+      w.stopChat.signal,new Map()).catch(error=>error.message);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const before=w.commands.slice();
+    w.snowAccount.confirmTurn(attemptId);
+    return {reply,before,after:w.commands};
+  });
+  assert.deepEqual(result,leave?{reply:'page_detached',before:['detach'],after:['detach']}:
+    {reply:{text:'reply'},before:[],after:['ack']});
+});
+
 test('music controls follow the active player and a reload restores only this account and track',async t=>{
   const page=await fixture(t,'<!doctype html><meta name="snow-account" content="a"><body>Music</body>');
   const setup=async owner=>{

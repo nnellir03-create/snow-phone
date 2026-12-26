@@ -119,17 +119,40 @@ function decisions(t){
   models.activate(models.save({base,key:'synthetic-key',label:'Synthetic',model:'fixture',protocol:'openai-compatible',parameters:{}},1),2);
   const sent=[],controller=new AbortController();
   const events=[{id:'event-private',kind:'place',at:Date.now(),reason:'arrival',data:{near:'合成公园'}}];
-  const run=(choice,after=()=>{})=>decideSense('a','UTC',events,f.repo,models,async(url,request)=>{
+  const run=(choice,after=()=>{},single=false)=>decideSense('a','UTC',events,f.repo,models,async(url,request)=>{
     assert.equal(request.beforeSend(),true);
     sent.push(JSON.parse(Buffer.from(request.body)));
     after();
     return Response.json({choices:[{message:{content:JSON.stringify(choice)}}]});
-  },f.service,()=>true,controller.signal);
+  },f.service,()=>true,controller.signal,undefined,undefined,single?{mcp:true}:undefined,undefined,single);
   const add=(role,turn,text='晚安')=>f.repo.transaction(()=>f.db.prepare(
     'INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES(?,?,0,1,?,?,?)')
     .run(randomUUID(),role,'user',turn,JSON.stringify({text,createdAt:Date.now()})));
   return {...f,run,sent,controller,add,events};
 }
+
+for(const single of [false,true])test('only authorized sense decisions describe memory proposals, single='+single,async t=>{
+  const {run,policy,sent,rows}=decisions(t);
+  policy('a',{organize:false});
+  const choice={decision:'skip',memory:{event:1,summary}};
+  await run(choice,undefined,single);
+  assert.equal(rows.a.length,0);
+  policy('a',{organize:true});
+  await run(choice,undefined,single);
+  assert.equal(sent.length,2);
+  assert.equal(rows.a.length,1);
+  const [off,on]=sent.map(packet=>packet.messages[0].content);
+  assert.match(off,/Do not suggest a memory/);
+  assert.doesNotMatch(off,/"memory":|memoryAllowed|summary to 240/);
+  assert.match(on,/memoryAllowed.*"memory":.*240/);
+  assert.ok(Buffer.byteLength(on)-Buffer.byteLength(off)>200);
+  for(const [i,packet] of sent.entries()){
+    const payload=JSON.parse(packet.messages[1].content);
+    assert.equal(payload.memoryAllowed,i===1);
+    assert.equal(payload.observations[0].data.near,'合成公园');
+    assert.match(packet.messages[0].content,/privacy.*Never diagnose/);
+  }
+});
 
 test('Sense can remember in silence with no chat, preserving original data and independent response language',async t=>{
   const {run,rows,sent}=decisions(t);

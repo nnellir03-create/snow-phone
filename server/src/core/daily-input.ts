@@ -4,28 +4,88 @@ import type {Profile,ProfileRow} from '../business/profile-repository.ts';
 import {textInput} from '../contracts.ts';
 
 export type DailyKind='schedule'|'diary';
-export function calendar(zone:string){
+export function localClock(zone:string){
   const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
-    hour:'2-digit',hourCycle:'h23'});
+    hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   return (ms:number)=>{
-    const {year,month,day,hour}=Object.fromEntries(fmt.formatToParts(ms).map(p=>[p.type,p.value]));
-    const today=year+'-'+month+'-'+day;
-    const yesterday=new Date(Date.UTC(+year!,+month!-1,+day!-1)).toISOString().slice(0,10);
-    return {schedule:today,diary:Number(hour)<20?yesterday:today};
+    const {year,month,day,hour,minute}=Object.fromEntries(fmt.formatToParts(ms).map(p=>[p.type,p.value]));
+    const date=year+'-'+month+'-'+day;
+    return {day:date,hour:Number(hour),minute:Number(hour)*60+Number(minute),diary:diaryDay(date,Number(hour))};
   };
 }
+export function calendar(zone:string,account?:AccountLifeClock){
+  const clock=account?(ms:number)=>account.at(zone,ms):localClock(zone);
+  return (ms:number)=>{
+    const {day,diary}=clock(ms);
+    return {schedule:day,diary};
+  };
+}
+const diaryDay=(day:string,hour:number)=>hour<20?new Date(Date.parse(day)-86400000).toISOString().slice(0,10):day;
 const name=(p:Profile)=>p.nickname||p.name||'Char';
 const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(String(row.payload)):{};
 import {languages,roleProfileFields} from './wake-context.ts';
 const scheduleHours=['00','05','08','11','14','17','20','23'];
-export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string){
-  const row=db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
-  const {day,text}=parse(row);
-  if(day!==today||typeof text!=='string'||!validSchedule(text))return;
-  const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+function periodAt(clock:ReturnType<typeof localClock>,now:number){
+  const {day,hour,diary}=clock(now);
   const index=scheduleHours.findLastIndex(h=>Number(h)<=hour);
-  const activity=text.trim().split(/\r?\n/)[index]?.slice(6).trim();
-  return activity&&activity.length<=512?activity:undefined;
+  return {day,index,slot:scheduleHours[index]+':00',diary};
+}
+
+// The eight daily periods are common to all schedules in a zone. Keep only time, never
+// a role, grant, task payload, device session or database, after its host goes idle.
+const quarter=15*60000;
+type ZoneTime={clock:ReturnType<typeof localClock>;period:ReturnType<typeof periodAt>;tick:number};
+export class AccountLifeClock {
+  private zones=new Map<string,ZoneTime>();
+  private timer?:NodeJS.Timeout;
+  watch(zone:unknown){
+    if(typeof zone!=='string'||zone.length>80||!/^[a-z]/i.test(zone))return;
+    const now=Date.now();
+    const key=zone.toLowerCase();
+    let state=this.zones.get(key);
+    if(!state){
+      let clock;
+      try{clock=localClock(zone);}catch{return;}
+      state={clock,period:periodAt(clock,now),tick:Math.floor(now/quarter)};
+      this.zones.set(key,state);
+    }
+    if(!this.timer)this.arm(now);
+    return state;
+  }
+  at(zone:string,now:number){
+    const state=this.zones.get(zone.toLowerCase());
+    // Re-project immediately after sleep or a wall clock change, even before a late timer runs.
+    if(!state||state.tick!==Math.floor(now/quarter))return periodAt(state?.clock??localClock(zone),now);
+    return state.period;
+  }
+  private arm(now:number){
+    // Modern local hours, including half-hour and quarter-hour offsets, start on this grid.
+    this.timer=setTimeout(()=>{
+      this.timer=undefined;
+      const at=Date.now();
+      for(const state of this.zones.values()){
+        state.period=periodAt(state.clock,at);
+        state.tick=Math.floor(at/quarter);
+      }
+      this.arm(at);
+    },quarter-now%quarter).unref();
+  }
+  close(){clearTimeout(this.timer);this.timer=undefined;this.zones.clear();}
+}
+
+export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string,clock?:AccountLifeClock){
+  const row=db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
+  const life=roleLifeAt(parse(row),zone,now,clock);
+  if(life?.day===today)return life.activity;
+}
+
+// Project a saved schedule at one instant. This is safe to run without a page or model.
+export function roleLifeAt(schedule:{day?:unknown;text?:unknown}|undefined,zone:string,now:number,clock?:AccountLifeClock){
+  if(!schedule||typeof schedule.text!=='string'||!validSchedule(schedule.text))return;
+  const {day,index,slot}=clock?.at(zone,now)??periodAt(localClock(zone),now);
+  if(day!==schedule.day)return;
+  const activity=schedule.text.trim().split(/\r?\n/)[index]?.slice(6).trim();
+  if(activity&&activity.length<=512)return {day,slot,activity};
 }
 export function validSchedule(text:string){
   const lines=text.trim().split(/\r?\n/);
@@ -80,23 +140,41 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
 }
 
 
-// Only dates leave this check. The generator still uses the authorized browser
-// transcript. A date without a qualifying, saved turn cannot be offered to MCP.
-export function conversationDays(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string){
-  const local=calendar(zone),days=new Set<string>();
+// Eligibility and source validation use the same account archive boundaries.
+function* dailyMessages(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string,ordered=false){
+  const local=calendar(zone);
   const start=from?Date.parse(from)-14*3600000:-8640000000000000;
   const end=to?Math.min(now,Date.parse(to)+38*3600000):now;
-  const rows=db.prepare(`SELECT payload,0 AS voice FROM messages WHERE role_id=? AND deleted=0
+  const rows=db.prepare(`SELECT payload,0 AS voice,created_at,ordinal,bubble,id,revision FROM messages WHERE role_id=? AND deleted=0
     AND replaced_by_attempt IS NULL AND source_ordinal IS NULL AND created_at BETWEEN ? AND ?
-    UNION ALL SELECT t.payload,1 FROM call_sessions c JOIN call_turns t ON c.id=t.call_id
-    WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.created_at BETWEEN ? AND ?`).iterate(role,start,end,role,start,end);
+    UNION ALL SELECT t.payload,1,t.created_at,c.ordinal,t.ordinal,t.id,c.revision FROM call_sessions c JOIN call_turns t ON c.id=t.call_id
+    WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.created_at BETWEEN ? AND ?
+    ${ordered?'ORDER BY created_at DESC,voice DESC,ordinal DESC,bubble DESC,id DESC':''}`).iterate(role,start,end,role,start,end);
   for(const row of rows){
     const p=parse(row),at=p.createdAt;
     if((p.author!=='user'&&p.author!=='char')||p.revoked||typeof p.text!=='string'||!p.text.trim()||
       p.text.length>16000||p.kind&&p.kind!=='voiceMessage'||typeof at!=='number'||!Number.isSafeInteger(at))continue;
     const day=local(at).schedule;
-    if(from&&day<from||to&&day>to||days.has(day))continue;
+    if(from&&day<from||to&&day>to)continue;
     if(!row.voice&&typeof p.shopOrderId==='string'&&selfOrder(db,p.shopOrderId))continue;
+    yield {day,id:row.id,revision:row.revision,role:p.author==='user'?'user':'assistant',text:p.text};
+  }
+}
+export function dailySource(db:DatabaseSync,role:string,kind:DailyKind,day:string,zone:string,
+  history:readonly {role:string;text:string}[]){
+  const date=kind==='diary'?day:undefined,limit=date?40:12;
+  if(!history.length||history.length>limit)return;
+  const stamps=[];
+  for(const item of dailyMessages(db,role,zone,Date.now(),date,date,true)){
+    const turn=history[history.length-1-stamps.length];
+    if(item.role!==turn.role||item.text!==turn.text)return;
+    stamps.push([item.id,item.revision]);
+    if(stamps.length===history.length)return stamps;
+  }
+}
+export function conversationDays(db:DatabaseSync,role:string,zone:string,now:number,from?:string,to?:string){
+  const days=new Set<string>();
+  for(const {day} of dailyMessages(db,role,zone,now,from,to)){
     days.add(day);
     if(!from||from===to)break;
   }

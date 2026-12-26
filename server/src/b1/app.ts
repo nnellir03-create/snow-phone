@@ -1,10 +1,11 @@
-import {randomUUID,timingSafeEqual} from 'node:crypto';
+import {timingSafeEqual} from 'node:crypto';
+import {observeHttp,requestId} from '../runtime-log.ts';
 import {readFileSync} from 'node:fs';
 import Fastify from 'fastify';
 import {z} from 'zod';
-import {ServiceError} from '../contracts.ts';
+import {runProbe,securityHeaders} from './probe.ts';
 import type {Transport} from '../upstream.ts';
-import {callModel,DirectFailure,displayEndpoint,endpoint,redact} from './client.ts';
+import {callModel,displayEndpoint,endpoint,redact} from './client.ts';
 
 const input = z.strictObject({
   base:z.string().trim().min(1).max(512), model:z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u),
@@ -16,16 +17,12 @@ const equal = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLeng
 const files = [
   ['/','index.html','text/html'], ['/style.css','style.css','text/css'], ['/client.js','client.js','text/javascript']
 ] as const;
-const securityHeaders = {
-  'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
-  'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
-};
-
 export function createB1({port,token,transport,timeout=45000}: {
   port:number; token:string; transport?:Transport; timeout?:number;
 }) {
   const origin = 'http://127.0.0.1:'+port;
-  const app = Fastify({logger:false, bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:()=>randomUUID()});
+  const app = Fastify({logger:false, bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:requestId});
+  observeHttp(app);
   const attempts = new Set<string>();
   let busy = false;
 
@@ -71,48 +68,16 @@ export function createB1({port,token,transport,timeout=45000}: {
     attempts.add(attempt);
     busy=true;
 
-    const controller = new AbortController();
-    const timer = setTimeout(()=>controller.abort(new DirectFailure('upstream_timeout',504)),timeout);
-    const disconnect = ()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('test_cancelled',409));};
-    reply.raw.on('close',disconnect);
-    if(reply.raw.destroyed)disconnect();
-    let upstreamStatus:number|undefined;
-    const emit = (event:string,data:unknown)=>{
-      if(!reply.raw.destroyed)reply.raw.write('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n');
-    };
-    let lastUpdate=0;
-    try {
-      controller.signal.throwIfAborted();
-      const text = await callModel({url,model,key,stream,signal:controller.signal,transport,
-        onHeaders(status) {
-          upstreamStatus=status;
-          if (stream&&status>=200&&status<300) {
-            reply.hijack();
-            reply.raw.writeHead(200,{...securityHeaders,'Content-Type':'text/event-stream; charset=utf-8','X-Request-ID':req.id});
-            emit('start',{...detail,localStatus:200,upstreamStatus});
-          }
-        },
+    return runProbe(req,reply,detail,elapsed,timeout,()=>{busy=false;},async({signal,onHeaders,emit})=>{
+      let lastUpdate=0;
+      const text=await callModel({url,model,key,stream,signal,transport,onHeaders,
         onProgress(){
           const now=performance.now();
           if(now-lastUpdate>=200&&reply.raw.writableLength<8192){lastUpdate=now;emit('progress',{durationMs:elapsed()});}
         }
       });
-      const result={...detail,localStatus:200,upstreamStatus,durationMs:elapsed(),reply:text};
-      if(stream){emit('done',result);reply.raw.end();return;}
-      return result;
-    } catch(error) {
-      const reason=controller.signal.aborted?controller.signal.reason:error;
-      const failure=reason instanceof DirectFailure||reason instanceof ServiceError?reason:new DirectFailure('upstream_connection_failed');
-      const result={...detail,localStatus:reply.raw.headersSent?200:failure.status,
-        upstreamStatus,error:failure.code,durationMs:elapsed(),
-        upstreamMessage:failure instanceof DirectFailure?failure.upstreamMessage:undefined};
-      if(reply.raw.headersSent){emit('error',result);reply.raw.end();return;}
-      return reply.code(failure.status).send(result);
-    } finally {
-      clearTimeout(timer);
-      reply.raw.off('close',disconnect);
-      busy=false;
-    }
+      return {reply:text};
+    });
   });
   return app;
 }

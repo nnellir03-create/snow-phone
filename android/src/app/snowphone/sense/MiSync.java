@@ -24,6 +24,7 @@ final class MiSync {
     private static volatile boolean opening;
     private static List<JSONObject> first=Collections.emptyList();
     private static long fetched;
+    private static volatile String estimate="";
     private static volatile String delivered="";
     private static volatile long lastOpen;
     private final MiHttp http=new MiHttp();
@@ -53,6 +54,8 @@ final class MiSync {
         if(!enabled(c))return banner.isEmpty()?"尚未连接小米账号":banner;
         if(Vault.prefs(c).getBoolean(EXPIRED,false))state="授权已失效，请重新连接";
         if(state.isEmpty())state="已连接，等待同步";
+        if(!estimate.isEmpty()&&(fetched+28800000L)/86400000L==(System.currentTimeMillis()+28800000L)/86400000L)
+            state+="\n"+estimate;
         if(!delivered.isEmpty())state+="\n"+delivered;
         return banner.isEmpty()?state:banner+"\n"+state;
     }
@@ -60,13 +63,19 @@ final class MiSync {
     static void acknowledge(Context context,org.json.JSONArray samples){
         synchronized(LOCK){
             if(!authorized(context)||samples==null)return;
+            boolean xiaomi=false,steps=false,sleep=false;
             for(int i=0;i<samples.length();i++){
                 JSONObject row=samples.optJSONObject(i);
                 if(row!=null&&"xiaomi".equals(row.optString("source"))){
-                    delivered="上次上传至小手机 · "+time(System.currentTimeMillis());
-                    return;
+                    xiaomi=true;
+                    JSONObject data=row.optJSONObject("data");
+                    if(data==null)continue;
+                    steps|=!data.isNull("steps");
+                    sleep|=!data.isNull("sleepMinutes");
                 }
             }
+            if(xiaomi)delivered="上次上传至小手机 · "+time(System.currentTimeMillis())
+                    +"\n该批步数"+(steps?"已包含":"未包含")+" · 主睡眠"+(sleep?"已包含":"未包含");
         }
     }
     static int retrySeconds(){
@@ -164,7 +173,7 @@ final class MiSync {
         }
         String detail=batch.rows.isEmpty()?"近 24 小时暂无记录":
             "读到 "+batch.rows.size()+" 组 · "+String.join(" / ",kinds);
-        return (batch.partial?"部分读取成功":"小米云已连接")+" · "+time(now)+"\n"+detail;
+        return (batch.partial?"部分读取成功":"小米云已连接")+" · "+time(now)+"\n"+detail+"\n"+batch.diagnostics;
     }
     private List<JSONObject> run(Browser browser){
         owner=Thread.currentThread();
@@ -185,7 +194,7 @@ final class MiSync {
                 check();
                 if(login){
                     if(batch.rows.isEmpty()){
-                        notice="未读到近 24 小时的记录，原来源未变。请先在小米运动健康同步";
+                        notice="未读到近 24 小时的记录，原来源未变。请先在小米运动健康同步\n"+batch.diagnostics;
                         return Collections.emptyList();
                     }
                     Vault.save(context,KEY,updated);
@@ -196,6 +205,7 @@ final class MiSync {
                 prefs.edit().putString(INFO,description(batch,now))
                     .putLong(AFTER,now+MIN_DELAY).remove(EXPIRED).apply();
                 notice="";
+                estimate=batch.estimate;
                 fetched=now;
                 first=batch.rows;
                 return batch.rows;
@@ -243,7 +253,7 @@ final class MiSync {
                 if(now>=fetched&&now-fetched<MIN_DELAY)return first;
                 return Collections.emptyList();
             }
-            first=Collections.emptyList();fetched=0;
+            first=Collections.emptyList();fetched=0;estimate="";
             job=new MiSync(context,false);
             job.prefs.edit().putLong(AFTER,now+MIN_DELAY).apply();
             current=job;
@@ -267,7 +277,7 @@ final class MiSync {
     static void forget(Context c){
         synchronized(LOCK){
             cancel();
-            first=Collections.emptyList();fetched=0;notice="";delivered="";
+            first=Collections.emptyList();fetched=0;estimate="";notice="";delivered="";
             Vault.prefs(c).edit().remove(KEY).remove(INFO).remove(AFTER).remove(EXPIRED).remove("queue").apply();
         }
     }

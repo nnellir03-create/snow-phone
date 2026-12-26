@@ -1,4 +1,6 @@
 import type {GenerationRun,Generated} from './app-tool-usage.ts';
+import type {PageChange} from '../business/page-routes.ts';
+import type {RoleToolReceipt} from '../business/role-tool-receipt.ts';
 import {checkCalendarCommit} from './archive-write.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
@@ -11,12 +13,13 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import type {LocalAccess} from '../security.ts';
+import {receiptLimits} from './agent-resources.ts';
 import {estimateText} from '../context.ts';
 import {abortable} from '../upstream.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import {AppToolGuard,type SyntheticToolSecurity} from './app-tool-guard.ts';
 import {auditTrail} from './app-tool-audit.ts';
-import {dailyKind} from './daily-tools.ts';
+import {dailyKind,inlineBaseArguments} from './daily-tools.ts';
 import {classify,consistentResult,forumReadSummary,type ForumRead,type PhonePilot,appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
 
 type Owner = ReturnType<LocalAccess['authorizedSession']>;
@@ -31,15 +34,20 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
+const operationRef=receipt.omit({result:true});
+function receiptSize(value:unknown,singlePass=false){
+  const text=JSON.stringify(value);
+  return singlePass?Buffer.byteLength(text):estimateText(text);
+}
 type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
-type Stamp = {mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {singlePass?:boolean;inlineGeneration?:boolean;mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
+const permit=operationRef.extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
-type Operation = {verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {saved?:RoleToolReceipt;verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
-  id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
+  id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;release?:()=>void;
 };
 const definitions=['test_echo','test_delay','test_failure','test_cancel','test_duplicate'].map(name=>({
   name,description:'Return a synthetic string in a local bridge test.',
@@ -73,17 +81,23 @@ export class BrowserToolBridge {
   }
 
   register(owner:Owner,ref:Reference){
-    if(!this.policy.definitions(owner,ref).length){
+    if(!this.policy.allowedNames(owner,ref).length){
       auditTrail(this.security?.audit)('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
     }
+    const id=randomUUID();
+    const expiresAt=Math.min(owner.expiresAt,Date.now()+60_000);
+    const connection:Connection={id,owner,ref:{...ref},expiresAt,conversationId:randomUUID()};
+    // Reject new work on a departed page before replacing its live connection.
+    connection.release=this.policy.trackBridge(owner,ref,connection);
     for(const [id,existing] of this.connections){
       if(existing.expiresAt<=Date.now()||(existing.owner.id===owner.id&&existing.ref.clientInstanceId===ref.clientInstanceId))this.close(id);
     }
-    if(this.connections.size>=128)return fail(429,'tool_connection_limit');
-    const id=randomUUID();
-    const expiresAt=Math.min(owner.expiresAt,Date.now()+60_000);
-    this.connections.set(id,{id,owner,ref:{...ref},expiresAt,conversationId:randomUUID()});
+    if(this.connections.size>=128){
+      connection.release?.();
+      return fail(429,'tool_connection_limit');
+    }
+    this.connections.set(id,connection);
     return {connectionId:id,expiresAt};
   }
 
@@ -93,16 +107,17 @@ export class BrowserToolBridge {
   }
 
   boundRole(owner:Owner,id:string){return this.lookup(owner,id).ref.roleRef;}
-  allows(owner:Owner,id:string,name:string){
+  allows(owner:Owner,id:string,name:string,mcp=false){
     const connection=this.connections.get(id);
     return Boolean(connection&&connection.owner.id===owner.id&&connection.expiresAt>Date.now()&&
-      this.policy.definitions(owner,connection.ref).some(tool=>tool.name===name));
+      this.policy.allowedNames(owner,connection.ref,mcp).includes(name));
   }
 
   private close(id:string){
     const connection=this.connections.get(id);
     this.connections.delete(id);
     connection?.active?.cancel.abort(new ServiceError(409,'tool_cancelled'));
+    connection?.release?.();
   }
 
   cancel(owner:Owner,id:string){
@@ -164,12 +179,14 @@ export class BrowserToolBridge {
     const notes=stamp.notes?noteScope(stamp.notes,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const reader=stamp.roleRead?roleScope(stamp.roleRead,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const active:Active={reader,notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
+    const selections=new Map<string,{name:string;row:Record<string,unknown>}>();
     // The one-minute handshake must still be valid at begin(). Once claimed,
     // this single-use connection belongs to the live request and its session.
     // The watcher, permission revisions and individual operation deadlines remain active.
     connection.expiresAt=Math.min(connection.owner.expiresAt,owner.expiresAt);
     connection.active=active;
-    const beforeRound=()=>{
+    const effects:(()=>boolean)[]=[];
+    const checkTurn=()=>{
       combined.throwIfAborted();
       this.verifyGrants(active);
       reader?.verify();
@@ -177,14 +194,21 @@ export class BrowserToolBridge {
       calendar?.verify();
       checkInspection(stamp.inspection,connection.ref.roleRef);
       this.lookup(owner,id);
-      const current=this.synthetic?permitted:this.policy.definitions(owner,connection.ref,stamp.mcp)
-        .map(tool=>tool.name).filter(name=>permitted.includes(name));
+      const current=this.synthetic?permitted:this.policy.allowedNames(owner,connection.ref,stamp.mcp)
+        .filter(name=>permitted.includes(name));
       if(!current.length)return fail(403,'app_tool_permission_denied');
-      allowed(used.size?[...used]:[current[0]]);
+      // Reuse only this synchronous grant check. The next poll and dispatch read live grants again.
+      if(this.synthetic)allowed([current[0]]);
+      else for(const name of used)if(!current.includes(name))return fail(403,'app_tool_permission_denied');
+      return current;
+    };
+    const beforeRound=()=>{
+      const current=checkTurn();
+      if(effects.some(verify=>!verify()))return fail(409,'tool_result_invalid');
       return current;
     };
     const recheck=()=>{
-      try{beforeRound();}
+      try{checkTurn();}
       catch(error){active.cancel.abort(error);}
     };
     const unsubscribe=this.guard?this.policy.onChange(recheck):undefined;
@@ -209,11 +233,15 @@ export class BrowserToolBridge {
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
-        if(dailyKind(call.name)&&!daily().some(choice=>choice.name===call.name&&choice.validateArguments(call.arguments)))
+        const base=stamp.inlineGeneration?inlineBaseArguments(call.name,call.arguments):call.arguments;
+        if(!base)return fail(400,'invalid_tool_arguments');
+        if(dailyKind(call.name)&&!daily().some(choice=>choice.name===call.name&&choice.validateArguments(base)))
           return fail(403,'app_tool_permission_denied');
         if(projected&&(!(calendarQuery?readCalendar!:projected).validateArguments(call.arguments)||reader&&!reader.allows(call.arguments)))return fail(403,'app_tool_permission_denied');
         if(this.guard){
-          const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
+          const decision=this.policy.authorize(owner,connection.ref,call.name,base);
+          // Bind the full validated content to the confirmation, dispatch and receipt.
+          if(base!==call.arguments)decision.args={...call.arguments,...decision.args};
           decisions.set(call.callId,decision);
           call.arguments=decision.args;
         }
@@ -303,8 +331,14 @@ export class BrowserToolBridge {
               operation.finish({status:'success',value});
               return;
             }
+            const ref=call.arguments.ref;
+            const selected=typeof ref==='string'?selections.get(ref):undefined;
+            if(selected)selections.delete(String(ref));
+            operation.saved=this.policy.receipt(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected,operationId,stamp.dailyZone);
             operation.sentToPage=true;
             return emit('tool_request',{
+              ...(operation.saved?.stage&&{pageReceipt:true}),
+              ...(stamp.inlineGeneration&&{inlineGeneration:true}),
               ...(local?.generation&&{generation:true}),
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
@@ -314,6 +348,11 @@ export class BrowserToolBridge {
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
           beforeRound();
           if(value.status==='failure')return fail(409,value.code);
+          if(this.policy.privateOwner&&Array.isArray(value.value.rows)){
+            for(const row of value.value.rows)if(typeof row.ref==='string')selections.set(row.ref,{name:call.name,row});
+          }
+          const saved=operation.saved;
+          if(saved&&value.value.status!=='unavailable')effects.push(()=>saved(value.value));
           if(proof)verified=true;
           operation.state='succeeded';
           audit('completed',call);
@@ -331,7 +370,10 @@ export class BrowserToolBridge {
           active.operations.delete(operationId);
         }
       }));
-      if(!this.synthetic&&results.reduce((sum,item)=>sum+estimateText(JSON.stringify(item.value)),0)>2000)return fail(413,'tool_results_too_large');
+      if(!this.synthetic){
+        const size=results.reduce((sum,item)=>sum+receiptSize(item.value,stamp.singlePass),0);
+        if(size>(stamp.singlePass?receiptLimits.totalBytes:2000))return fail(413,'tool_results_too_large');
+      }
       return results;
     };
 
@@ -376,10 +418,15 @@ export class BrowserToolBridge {
     return {active,operation};
   }
 
-  private savedNote?:(id:string,operation:string,role:string,updatedAt:unknown,append?:boolean)=>boolean;
-
-  bindSignedNotes(check:NonNullable<BrowserToolBridge['savedNote']>){
-    this.savedNote=check;
+  stagePage(owner:Owner,id:string,changes:PageChange[]){
+    for(const connection of this.connections.values()){
+      if(connection.owner.id!==owner.id)continue;
+      const pending=connection.active?.operations.get(id);
+      if(!pending?.sentToPage||!pending.saved?.stage)continue;
+      this.socialOperation(owner,connection.id,id,connection.ref,pending.toolName);
+      return pending.saved.stage(changes);
+    }
+    return fail(403,'app_tool_permission_denied');
   }
 
   // Require the actual in-flight dispatch, not merely the role's general permission.
@@ -387,15 +434,13 @@ export class BrowserToolBridge {
     if(!this.policy.privateOwner||typeof note.sourceOperation!=='string')return false;
     for(const [id,connection] of this.connections){
       if(connection.owner.id!==owner.id||!connection.active?.operations.has(note.sourceOperation))continue;
-      if(note.source==='append'){
-        const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,'append_shared_note');
-        return operation.sentToPage===true&&connection.ref.roleRef===note.authorRole&&active.stamp.turnId===turnId&&
-          typeof operation.args.text==='string'&&operation.args.text===note.body;
-      }
-      const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,'create_signed_note');
+      const append=note.source==='append';
+      const {active,operation}=this.socialOperation(owner,id,note.sourceOperation,connection.ref,
+        append?'append_shared_note':'create_signed_note');
       const {title,text}=operation.args;
-      return operation.sentToPage===true&&connection.ref.roleRef===note.authorRole&&active.stamp.turnId===turnId&&
-        typeof title==='string'&&typeof text==='string'&&note.title===title.trim()&&note.body===text.trim()&&
+      if(operation.sentToPage!==true||connection.ref.roleRef!==note.authorRole||active.stamp.turnId!==turnId||typeof text!=='string')return false;
+      if(append)return text===note.body;
+      return typeof title==='string'&&note.title===title.trim()&&note.body===text.trim()&&
         Number.isSafeInteger(note.createdAt)&&note.createdAt===note.updatedAt;
     }
     return false;
@@ -430,7 +475,7 @@ export class BrowserToolBridge {
     catch(error){return rejected(error);}
   }
 
-  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
+  private current(owner:Owner,body:Omit<Receipt,'result'>){
     if(this.calendar||playback(this.localAction))return fail(409,'tool_result_invalid');
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
@@ -443,7 +488,23 @@ export class BrowserToolBridge {
     active.reader?.verify();
     active.notes?.verify();
     checkInspection(active.stamp.inspection,connection.ref.roleRef);
-    if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
+    return {active,connection,operation};
+  }
+
+  // Recheck a buffered browser event without consuming it, granting a write,
+  // extending its lifetime, or disclosing any tool arguments.
+  check(owner:Owner,body:Omit<Receipt,'result'>){
+    const {operation}=this.current(owner,body);
+    if(!operation.sentToPage||operation.permitted||operation.verifying)return fail(409,'tool_result_invalid');
+    operation.verify?.();
+    return {remainingMs:Math.max(0,operation.deadline-Date.now())};
+  }
+
+  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
+    const {active,connection,operation}=this.current(owner,body);
+    if(!this.synthetic&&body.result.status==='success'&&
+       receiptSize(body.result.value,active.stamp.singlePass)>(active.stamp.singlePass?receiptLimits.resultBytes:800))
+      return fail(413,'tool_result_too_large');
     let result=active.stamp.forumRead&&body.result.status==='success'?
       {...body.result,value:forumReadSummary(active.stamp.forumRead,connection.ref.roleRef,operation.args,body.result.value)}:body.result;
     if(active.stamp.inspection&&result.status==='success'&&result.value.status==='ok'){
@@ -453,18 +514,12 @@ export class BrowserToolBridge {
     }
     if(result.status==='success'&&(this.synthetic?!payload.safeParse(result.value).success:
       !(this.guard?consistentResult:validateAppToolResult)(operation.toolName,operation.args,result.value,operation.localDate)))return fail(400,'invalid_tool_result_schema');
+    if(operation.saved&&result.status==='success'&&!operation.saved(result.value))return fail(409,'tool_result_invalid');
     if(dailyKind(operation.toolName)&&result.status==='success'&&result.value.status==='saved'&&
       !this.policy.dailySaved(connection.ref.roleRef,operation.toolName,String(operation.args.day)))
       return fail(409,'tool_result_invalid');
-    if(this.savedNote&&this.privateOwner&&operation.toolName==='append_shared_note'&&result.status==='success'&&
-      (typeof result.value.noteId!=='string'||!this.savedNote(result.value.noteId,body.operationId,connection.ref.roleRef,result.value.updatedAt,true)))
-      return fail(409,'tool_result_invalid');
-    if(this.savedNote&&operation.toolName==='create_signed_note'&&result.status==='success'&&
-      (result.value.noteId!==active.stamp.turnId||!this.savedNote(active.stamp.turnId,body.operationId,connection.ref.roleRef,result.value.updatedAt)))
-      return fail(409,'tool_result_invalid');
-    if(active.reader&&result.status==='success'&&!active.reader.matches(operation.args,result.value))
-      return fail(400,'invalid_tool_result_schema');
-    if(active.notes&&result.status==='success'&&!active.notes.matches(operation.args,result.value))
+    if(result.status==='success'&&(active.reader&&!active.reader.matches(operation.args,result.value)||
+      active.notes&&!active.notes.matches(operation.args,result.value)))
       return fail(400,'invalid_tool_result_schema');
     const query=active.stamp.booking&&operation.toolName==='get_calendar_events';
     if(this.requiresPermit&&!query&&result.status==='success'){
@@ -501,9 +556,11 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
+  app.post(prefix+'/check',{bodyLimit:1024},req=>
+    bridge.check(access.authorizedSession(req),parse(operationRef,req.body)));
   if(bridge.requiresPermit)app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
-  app.post(prefix+'/results',{bodyLimit:4096},async req=>{
+  app.post(prefix+'/results',{bodyLimit:receiptLimits.resultBytes+1024},async req=>{
     await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));
     return {ok:true};
   });

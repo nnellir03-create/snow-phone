@@ -138,7 +138,7 @@ test('Account device forwards only the requested task credential and never attac
     seen.push(encoded?JSON.parse(atob(encoded)).map(r=>r.id):[]);
     return Response.json(path.endsWith('/settings')?list:{});
   }};
-  const values={window,URL,location:{origin,href:origin+'/'},Headers,Response,btoa,atob,setInterval(){},setTimeout(){},
+  const values={window,URL,location:{origin,href:origin+'/'},Headers,Response,AbortController,AbortSignal,btoa,atob,setInterval(){},setTimeout(){},
     localStorage:{getItem:()=>storage,setItem:(_k,v)=>{storage=v}},sessionStorage:{removeItem(){}},
     document:{querySelector:()=>({content:'synthetic'}),addEventListener(){}}};
   vm.runInNewContext(accountClient,values);

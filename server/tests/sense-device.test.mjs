@@ -19,12 +19,12 @@ function fixture(t){
   t.mock.timers.enable({apis:['Date'],now});
   return serve(t,':memory:');
 }
-function serve(t,file){
+function serve(t,file,transport=async()=>assert.fail('Unexpected provider request')){
   const app=Fastify(),mail=new Map();
   t.after(()=>app.close());
   const accounts=registerAccounts(app,{file,origin,
     deliver:async(email,purpose,code)=>{mail.set(purpose+email,code)}});
-  const hub=accounts.registerSense(async()=>assert.fail('Unexpected provider request'));
+  const hub=accounts.registerSense(transport);
   // In the gateway this handler is attached to the authenticated account's application.
   app.post('/test/manage',async(req,reply)=>{
     const owner=accounts.identify(req);
@@ -59,8 +59,76 @@ function serve(t,file){
     assert.match(token,/^[\w-]{43}$/);
     return token;
   };
-  return {hub,account,register,pair,post,manage,companion,close:()=>app.close()};
+  return {app,hub,account,register,pair,post,manage,companion,close:()=>app.close()};
 }
+
+test('a paired companion alone can report a location but cannot start external lookups',async t=>{
+  const calls=[];
+  const {register,pair,companion,manage}=serve(t,':memory:',async url=>{
+    calls.push(url.hostname);
+    return new Response(null,{status:503});
+  });
+  const {cookie}=await register('offlinefix');
+  const token=await pair(cookie);
+  const fix={latitude:1,longitude:2,accuracy:12,at:Date.now(),place:'Synthetic park',moving:false};
+  await companion('sync',{samples:[],fix},token);
+  assert.deepEqual(calls,[]);
+  assert.equal((await manage(cookie,'summary')).records.location[0].data.place,fix.place);
+});
+
+test('only authenticated pages start passive enrichment, and leaving lets the accepted lookup finish', {timeout:10000},async t=>{
+  const calls=[],started=Promise.withResolvers(),finish=Promise.withResolvers();
+  const {app,hub,register,pair,post,companion}=serve(t,':memory:',async(url,{signal})=>{
+    calls.push(signal);
+    started.resolve();
+    return finish.promise;
+  });
+  const {cookie,id}=await register('watchfix');
+  const route='/api/accounts/sense-page',headers={cookie,'x-sp-account':id};
+  assert.equal((await post(route,{},headers)).json().paired,false);
+  const token=await pair(cookie);
+  await post(route,{},{cookie},403);
+  await post(route,{}, {...headers,'x-sp-account':'other'},409);
+  await post(route,{extra:true},headers,403);
+  const address=await app.listen({host:'127.0.0.1',port:0});
+  const device=hub.find(id);
+  const {request}=await import('node:http');
+  async function open(){
+    const ready=Promise.withResolvers(),closed=Promise.withResolvers();
+    const watch=device.watch.bind(device);
+    const spy=t.mock.method(device,'watch',(signal,valid)=>{
+      watch(signal,valid);
+      signal.addEventListener('abort',closed.resolve,{once:true});
+      ready.resolve();
+    });
+    const req=request(address+route,{method:'POST',headers:{...headers,host,origin,'content-type':'application/json'}});
+    req.on('error',ready.reject);
+    req.on('response',res=>ready.reject(Error(String(res.statusCode))));
+    req.end('{}');
+    await ready.promise;
+    spy.mock.restore();
+    return ()=>{req.destroy();return closed.promise};
+  }
+  const a=await open(),b=await open();
+  const sync=companion('sync',{samples:[],fix:{latitude:1,longitude:2,accuracy:10,at:Date.now()}},token);
+  await started.promise;
+  await a();
+  assert.equal(calls[0].aborted,false);
+  await b();
+  assert.equal(calls[0].aborted,false);
+  finish.resolve(new Response(null,{status:503}));
+  await sync;
+  await device.sync({samples:[],fix:{latitude:4,longitude:5,accuracy:10,at:Date.now()}},active);
+  assert.equal(calls.length,1);
+  const c=await open();
+  const inFlight=device.sync({samples:[],fix:{latitude:7,longitude:8,accuracy:10,at:Date.now()}},active);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].aborted,false);
+  device.close();
+  assert.equal(calls[1].aborted,true);
+  await c();
+  await inFlight;
+});
 
 test('sense pairing requires a current account session, an unused five-minute code and a native request',async t=>{
   const {register,manage,companion,post}=fixture(t);
@@ -307,6 +375,29 @@ test('sense sync validates the complete batch, limits retries and filters observ
   assert.deepEqual(journal.read('sleep',24,false),[]);
 });
 
+for(const kind of ['heart','location'])test('last page withdraws a shared live '+kind+' request before the next device poll',async t=>{
+  const journal=new SenseJournal();
+  t.after(()=>journal.close());
+  const device=new AbortController(),a=new AbortController(),b=new AbortController();
+  const online=journal.poll(device.signal);
+  device.abort();
+  await online;
+  const first=journal.refresh(kind,a.signal),second=journal.refresh(kind,b.signal);
+  const pending=journal.request;
+  assert.equal(pending.kind,kind);
+  a.abort();
+  assert.equal(journal.request,pending);
+  b.abort();
+  assert.equal(journal.request,undefined);
+  const next=journal.refresh(kind,new AbortController().signal);
+  const request=await journal.poll(new AbortController().signal);
+  assert.notEqual(request.id,pending.id);
+  journal.complete(pending.id,now-1);
+  assert.equal(journal.request,request);
+  journal.complete(request.id,now);
+  assert.deepEqual(await Promise.all([first,second,next]),[undefined,undefined,now]);
+});
+
 test('sense poll delivers just the pending request, matches the live reply once and cancels on unpair',async t=>{
   const {hub,register,pair,manage,companion}=fixture(t);
   const {id,cookie}=await register('polluser'),token=await pair(cookie);
@@ -344,6 +435,30 @@ test('sense poll delivers just the pending request, matches the live reply once 
   await companion('poll',{},token,401);
 });
 
+test('closing the last live location caller during coordinate conversion prevents a follow-up request',async t=>{
+  const calls=[],converted=Promise.withResolvers();
+  const phone=new SenseDevice('fixture',async(url,{signal})=>{
+    calls.push({path:url.pathname,signal});
+    if(url.pathname.endsWith('/convert'))return converted.promise;
+    return new Response(null,{status:503});
+  },'synthetic');
+  t.after(()=>phone.journal.close());
+  const a=new AbortController(),b=new AbortController();
+  const poll=phone.journal.poll(new AbortController().signal);
+  const first=phone.journal.refresh('location',a.signal),second=phone.journal.refresh('location',b.signal);
+  const {id}=await poll;
+  const fix={latitude:1,longitude:2,accuracy:25,at:Date.now(),moving:false};
+  const result=phone.sync({liveId:id,fix,samples:[]},active);
+  a.abort();
+  assert.equal(calls[0].signal.aborted,false);
+  b.abort();
+  converted.resolve(Response.json({status:'1',locations:'2,1'}));
+  await Promise.all([first,second,result]);
+  assert.deepEqual(calls.map(c=>c.path),['/v3/assistant/coordinate/convert','/v1/forecast']);
+  assert.ok(calls.every(c=>c.signal.aborted));
+  assert.deepEqual(phone.journal.read('location',24,true),[]);
+});
+
 test('sense place and weather use bounded mock provider data and keep exact coordinates out of the journal',async t=>{
   t.mock.timers.enable({apis:['Date'],now});
   const calls=[];
@@ -357,6 +472,7 @@ test('sense place and weather use bounded mock provider data and keep exact coor
       hourly:{time:['2026-01-05T12:00'],temperature_2m:[16],weather_code:[61],precipitation_probability:[75]}});
   };
   const phone=new SenseDevice('fixture',transport,'synthetic');
+  phone.watch(new AbortController().signal,active);
   const fix={latitude:10.123456,longitude:20.654321,accuracy:7.5,moving:false,at:now};
   const response=await phone.sync({fix,samples:[]},active);
   const places=calls.filter(c=>c.url.hostname==='restapi.amap.com');
@@ -386,6 +502,7 @@ test('sense place and weather use bounded mock provider data and keep exact coor
 test('stale locations never refresh weather and unavailable providers leave authorized device labels intact',async()=>{
   const calls=[];
   const phone=new SenseDevice('fixture',async url=>{calls.push(url.hostname);return new Response(null,{status:503})});
+  phone.watch(new AbortController().signal,active);
   const fix={latitude:1,longitude:2,accuracy:10,place:'合成地点',at:Date.now()-day};
   await phone.sync({fix,samples:[]},active);
   assert.deepEqual(phone.journal.read('location',24,false),[]);
@@ -402,6 +519,7 @@ test('stale locations never refresh weather and unavailable providers leave auth
 test('an unpaired device discards the pending provider response',async()=>{
   const waiting=Promise.withResolvers();
   const phone=new SenseDevice('fixture',()=>waiting.promise);
+  phone.watch(new AbortController().signal,active);
   let valid=true;
   const sync=phone.sync({samples:[],fix:{latitude:1,longitude:2,at:Date.now(),accuracy:4,place:'test'}},()=>valid);
   valid=false;
@@ -455,6 +573,9 @@ test('A truncated sense batch handles only selected reasons and their older dupl
   add('weather',{condition:'Rain',temperatureC:14});
   add('location',{place:'Later'});
   add('location',{moving:true});
+  const checked=[];
+  assert.equal(journal.due('a',0,id=>{checked.push(id);return false}),true);
+  assert.equal(checked.length,8);
   const batch=role=>journal.decide(role,async events=>events.map(e=>e.reason));
   const first=['started_moving','place_changed','temperature_dropped','rain_started','workout_recorded',
     'workout_started','nap_recorded','short_sleep_recorded'];
@@ -519,6 +640,7 @@ test('Weather-only updates never request a street address and idle lookups expir
     return Response.json({timezone:'UTC',current:{time:'2026-01-05T12:00',temperature_2m:18,weather_code:0}});
   },'synthetic');
   const fix={latitude:1,longitude:2,accuracy:15,at:now};
+  phone.watch(new AbortController().signal,active);
   await phone.sync({fix:{...fix,resolve:false},samples:[]},active);
   assert.deepEqual(hosts,['api.open-meteo.com']);
   await phone.sync({fix:{...fix,resolve:true},samples:[]},active);

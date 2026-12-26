@@ -4,15 +4,11 @@ import {Readable} from 'node:stream';
 import {z} from 'zod';
 import type {LocalAccess} from '../security.ts';
 import {fail,parse} from '../contracts.ts';
-import {validId} from './conversation-import.ts';
+import {id,revision,payload as value} from './route-fields.ts';
 import {ownerKinds,type LibraryRepository,type OwnerKind} from './library-repository.ts';
 import {bookMime,maxMediaBytes,mediaMime,shaPattern,type MediaObject} from './media-files.ts';
-import type {ProfileService} from './profile-service.ts';
 
-const id=z.string().refine(validId);
 const hash=z.string().regex(shaPattern);
-const revision=z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1);
-const value=z.record(z.string(),z.unknown());
 const operation=z.strictObject({operationId:z.uuid(),id});
 const paging=z.strictObject({after:z.coerce.number().int().min(-1).default(-1),limit:z.coerce.number().int().min(1).max(100).default(30)});
 const upload=z.strictObject({mime:z.string().max(64),kind:z.enum(['book','media']),bytes:z.coerce.number().int().min(1).max(maxMediaBytes),sha256:hash});
@@ -41,13 +37,9 @@ async function sendFile(reply:FastifyReply,repo:LibraryRepository,item:MediaObje
     .header('Content-Length',end-start+1).send(createReadStream(path,{start,end}));
 }
 
-export function registerLibraryRoutes(app:FastifyInstance,access:LocalAccess,profile:ProfileService,repo:LibraryRepository){
+export function registerLibraryRoutes(app:FastifyInstance,access:LocalAccess,repo:LibraryRepository){
   const prefix='/api/v1/business';
   app.addContentTypeParser('application/octet-stream',(_req,payload,done)=>done(null,payload));
-  app.post(prefix+'/library-import',{bodyLimit:64*1024*1024},req=>{
-    access.authorize(req);
-    return profile.import(req.body,()=>access.authorize(req),true,true,true,true);
-  });
   app.get(prefix+'/books',req=>{
     access.authorize(req);
     const {limit,after}=parse(paging,req.query);

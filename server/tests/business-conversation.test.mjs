@@ -47,6 +47,40 @@ const command=(command,operationId=randomUUID(),role=roles[0].id)=>({role,operat
 const history='/messages?role=char-a';
 const text=(text,extra={})=>({text,author:'char',...extra});
 
+test('page readback batches 5,100 short messages without losing order or exposing another role',async t=>{
+  const {request,businessProfiles}=await harness(t);
+  const {db}=businessProfiles;
+  db.exec("INSERT INTO imports(digest,summary,conversation_summary) VALUES('batch','{}','{}')");
+  for(const {id} of roles)businessProfiles.save('char',id,0,{name:id},randomUUID(),randomUUID());
+  const put=db.prepare('INSERT INTO messages(role_id,id,ordinal,author,revision,payload) VALUES(?,?,?,\'char\',1,?)');
+  const expected=Array.from({length:5100},(_,i)=>'line-'+i);
+  businessProfiles.transaction(()=>{
+    expected.forEach((id,i)=>put.run('char-a',id,i,JSON.stringify(text('原文 '+i))));
+    put.run('char-b','hidden',0,JSON.stringify(text('private')));
+  });
+  const read=async after=>{
+    const response=await request('GET',history+'&limit=2000'+(after?'&after='+encodeURIComponent(JSON.stringify(after)):''));
+    assert.equal(response.statusCode,200);
+    return response.json();
+  };
+  assert.equal((await request('GET',history+'&limit=2000',undefined,{cookie:''})).statusCode,401);
+  assert.equal((await request('GET',history+'&limit=2001')).statusCode,400);
+  assert.equal((await request('GET',history)).json().items.length,50);
+  const rows=[];
+  let pages=0,after;
+  do{
+    const {items,next}=await read(after);
+    rows.push(...items.map(row=>row.id));
+    after=next;
+    assert.ok(++pages<=3);
+  }while(after);
+  assert.deepEqual(rows,expected);
+  db.prepare('UPDATE messages SET payload=? WHERE role_id=? AND ordinal<100').run(JSON.stringify(text('雪'.repeat(6000))),'char-a');
+  const heavy=await read();
+  assert.ok(heavy.items.length>0&&heavy.items.length<100);
+  assert.equal((await read(heavy.next)).items[0].id,expected[heavy.items.length]);
+});
+
 test('E2.2 imports exact raw fields, repeated rows, ordered roles, archived turns, and separate call-end messages',async t=>{
   const {request}=await harness(t);
   const duplicate={...first,createdAt:1,text:'',unknown:{preserve:'原文'},photo:'data:image/png;base64,AAAA',

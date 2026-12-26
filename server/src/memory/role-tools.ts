@@ -2,9 +2,10 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail,ServiceError} from '../contracts.ts';
-import {estimateText} from '../context.ts';
-import {privateMemoryV1} from '../prompts.ts';
+import {estimateText,memoryRoom} from '../context.ts';
+import {memoryPromptsV1,privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
+import type {TurnReads} from '../core/workflow-reads.ts';
 import {domains} from './jobs.ts';
 import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
@@ -42,6 +43,45 @@ const define=(name:Name,advanced=false)=>{
 const definitions=names.map(name=>define(name));
 const advancedDefinition=define('recall_character_memory',true);
 const unavailable={status:'unavailable'} as const;
+type Context=Parameters<typeof memoryRoom>[0];
+type Projection={room:number;render:(items:object[])=>string};
+const quotedTopic=(text:string)=>text.match(/[“「『《"‘]([^”」』》"’\r\n]{1,256})[”」』》"’]/u)?.[1]?.trim();
+function documentRequest(text:string){
+  const paragraph=text.match(/第\s*([1-9]\d{0,4})\s*段|\bparagraph\s+([1-9]\d{0,4})\b/iu);
+  const title=paragraph&&quotedTopic(text);
+  if(title&&paragraph)return {title,paragraph:Number(paragraph[1]??paragraph[2])};
+}
+// Narrow the authorized material pool before ranking, including any local
+// vector search. A paragraph can contain several original chunks.
+export function privateDocumentRows(text:string,rows:Bucket[]){
+  const request=documentRequest(text);
+  if(!request)return;
+  if(notePrivacyBoundary(text)||automaticMemoryBoundary(text))return [];
+  const matches=rows.filter(r=>r.material?.origin==='document'&&r.title===request.title);
+  if(new Set(matches.map(r=>r.material!.id)).size!==1)return [];
+  return matches.filter(r=>r.material!.paragraph===request.paragraph);
+}
+
+// Full-message recall already ran. Use only a specific topic supplied by the
+// user for a narrower lookup. Never scan the mailbox on an ordinary turn.
+function extraReads(text:string){
+  const plan:{name:Name;args:Record<string,string>}[]=[];
+  if(notePrivacyBoundary(text)||automaticMemoryBoundary(text))return plan;
+  const topic=quotedTopic(text);
+  const letters=/(?:读|讀|看|查|翻|找|回顾|收到|收件|念).{0,18}(?:明信片|信件|来信|來信|封信|的信(?!息|用|号|心|任)|信箱|信匣)|(?:读|讀|收|念)信(?!息|用|号)|(?:明信片|信件|封信|来信|來信|信箱).{0,12}(?:内容|说了|写了|哪一句|读|看|查|吗|呢)|\b(?:read|find|check|show|search|look up|what|which|see|open)\b.{0,48}\b(?:letters?|postcards?|mailbox|inbox)\b/iu.test(text);
+  if(letters){
+    const recent=/最近|最新|recent|latest/iu.test(text);
+    plan.push({name:'read_character_letters',args:{query:recent?'':topic??''}});
+  }
+  if(documentRequest(text))return plan;
+  if(topic&&/概念网络|记忆网络|关联概念|\b(?:concept|memory) network\b/iu.test(text))
+    plan.push({name:'explore_memory_network',args:{concept:topic}});
+  else if(/记忆呼吸|呼吸检索|\bbreathe\b.{0,20}\bmemor/iu.test(text)&&(topic||text.length<=256))
+    plan.push({name:'breathe_character_memory',args:{query:topic||text}});
+  else if(topic&&/记得|记忆|記憶|回忆|回憶|上次|以前|\b(?:remember|recall|memory|memories)\b/iu.test(text))
+    plan.push({name:'recall_character_memory',args:{query:topic}});
+  return plan;
+}
 
 // Only the authenticated chat route constructs this capability. It is never a browser action.
 export function openMemoryTools(service:MemoryService,owner:string,binding:z.infer<typeof memoryTurn>,turn:string,attempt:string){
@@ -90,27 +130,29 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
 
   // Omit an item rather than clipping source text. The host also charges the full
   // serialized result, including its envelope, against the agent budget.
-  function select<T extends object>(rows:T[]){
+  function select<T extends object>(rows:T[],projection?:Projection){
     const items:T[]=[];
     let cost=0;
     for(const item of rows){
       if(count+items.length>=policy.value.count)break;
-      const size=estimateText(JSON.stringify(item));
-      if(tokens+cost+size>policy.value.budget||Buffer.byteLength(JSON.stringify([...items,item]))>3400)continue;
-      items.push(item);cost+=size;
+      const next=[...items,item];
+      const size=projection?estimateText(projection.render(next)):cost+estimateText(JSON.stringify(item));
+      if(tokens+size>policy.value.budget||projection&&size>projection.room||Buffer.byteLength(JSON.stringify(next))>3400)continue;
+      items.push(item);cost=size;
     }
     count+=items.length;tokens+=cost;
     return {items,cost};
   }
-  function memories(rows:Bucket[]){
+  function memories(rows:Bucket[],projection?:Projection){
     if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
-    if(policy.value.advancedQueries)rows=rows.filter(row=>!delivered.has(row.content));
+    if(policy.value.advancedQueries||projection)rows=rows.filter(row=>!delivered.has(row.content));
+    const editable=canWrite?writer.editableCandidates(role,rows):undefined;
     const candidates=rows.map(row=>({
-      ...(canWrite&&!row.material&&!locked(writer,role,row.id)&&writer.clearance(role,row)==='native'&&{ref:randomUUID()}),
+      ...(editable?.has(row)&&{ref:randomUUID()}),
       ...(row.material&&{source:materialSource(row)}),
       title:row.title,content:row.content,anchored:row.anchor
     }));
-    const {items,cost}=select(candidates);
+    const {items,cost}=select(candidates,projection);
     const used=items.map(item=>{
       const row=rows[candidates.indexOf(item)];
       if(item.ref)references.set(item.ref,row);
@@ -155,16 +197,16 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     service.recordToolRead(role,turn,attempt,used,size);
     return result;
   }
-  async function read(ob:OBAdapter,name:Name,args:Record<string,unknown>,check:()=>void){
+  async function read(ob:OBAdapter,name:Name,args:Record<string,unknown>,check:()=>void,projection?:Projection){
     check();
     if(name==='read_character_letters'){
-      const {items}=select(await readRoleLetters(ob,String(args.query),check));
+      const {items}=select(await readRoleLetters(ob,String(args.query),check),projection);
       return {status:items.length?'found':'unavailable',items};
     }
     if(name==='recall_character_memory'){
       const rows=await ob.search(String(args.query),'manual',check);
       check();
-      return memories(service.modelRows(role,[...rows,...service.library(role,String(args.query))]));
+      return memories(service.modelRows(role,[...rows,...service.library(role,String(args.query))]),projection);
     }
     const rows=service.modelRows(role,await ob.list(check));
     check();
@@ -172,7 +214,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(name==='breathe_character_memory'){
       const scores=await service.breathScores(ob,[...byId.keys()],{query:String(args.query)});
       check();
-      return memories(scores.results.filter(r=>r.passed_threshold).map(r=>byId.get(r.id)!));
+      return memories(scores.results.filter(r=>r.passed_threshold).map(r=>byId.get(r.id)!),projection);
     }
     const graph=await service.conceptNetwork(ob,[...byId.keys()]);
     check();
@@ -186,12 +228,45 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       const shared=neighbor.buckets.filter(id=>focus.buckets.includes(id));
       return shared.length?[{item:{concept:neighbor.label},shared}]:[];
     });
-    const {items}=select(candidates.map(c=>c.item));
+    const {items}=select(candidates.map(c=>c.item),projection);
     // A concept also discloses information from its supporting memories.
     for(const {item,shared} of candidates)if(items.includes(item)){
       for(const id of shared)evidence.set(id,byId.get(id)!);
     }
     return {status:items.length?'found':'unavailable',items};
+  }
+  async function preload(context:Context,signal:AbortSignal,guard:()=>void=()=>{},cache?:TurnReads){
+    const loaded:string[]=[];
+    if(!canRead)return loaded;
+    const check=()=>{signal.throwIfAborted();guard();verify()};
+    for(const {name,args} of extraReads(statement)){
+      if(!reads.has(name)||!has(name)||!tools[name].safeParse(args).success)continue;
+      const render=(items:object[])=>memoryPromptsV1.recall+'\n'+JSON.stringify({tool:name,items});
+      const room=Math.min(memoryRoom(context),policy.value.budget-tokens);
+      check();
+      const request={name,arguments:args};
+      if(cache?.get(request))continue;
+      if(count>=policy.value.count||room<=estimateText(render([]))){
+        cache?.defer(request);
+        continue;
+      }
+      // Optional reads share the same local executor, evidence checks, item
+      // limit and memory budget as the recall already in this request.
+      const result=await writer.manager.run(role,attempt,ob=>read(ob,name,args,check,{room,render}))
+        .catch(error=>{
+          if(error instanceof ServiceError&&error.status===403)throw error;
+          return undefined;
+        });
+      check();
+      if(result)cache?.remember(request,result);
+      if(!result?.items.length)continue;
+      const content=render(result.items);
+      context.messages.splice(-1,0,{role:'user',content});
+      context.tokens.memory+=estimateText(content);
+      context.selection={...context.selection,memory:'included'};
+      loaded.push(name);
+    }
+    return loaded;
   }
   async function changeFlag(ob:OBAdapter,previous:Bucket,anchored:boolean|undefined,check:()=>void){
     const rows=await ob.list(check);
@@ -215,6 +290,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       else await ob.anchor(row.id,anchored,dispatch);
       check();
       const updated=await ob.get(row.id);
+      check();
       if(!updated||updated.archived||writer.clearance(role,updated)!=='native'||
         (anchored===undefined?!updated.hidden:updated.hidden||updated.anchor!==anchored))return unavailable;
       pending=false;
@@ -291,5 +367,5 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     verify();
     if(canSuggest())writer.suggestForReview(role,source,domain,verify);
   };
-  return {definitions:offered,available,has,isWrite,verify,track,use,canCorrect,canSuggest,suggest};
+  return {definitions:offered,available,has,isWrite,verify,track,preload,use,canCorrect,canSuggest,suggest};
 }

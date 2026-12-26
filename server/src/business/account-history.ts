@@ -57,11 +57,17 @@ export function archivedPage(db:DatabaseSync,role:string,limit:number,after?:Mes
   const items=page.map(row=>{
     const data=JSON.parse(String(row.payload));
     const profile=data.revoked?{id:row.id,role,createdAt:data.createdAt,author:data.author,text:'',revoked:true}:data;
-    if(!data.revoked&&data.replyToId){
-      const source=db.prepare('SELECT json_extract(payload,\'$.revoked\') AS revoked FROM account_history_messages WHERE role_id=? AND id=?').get(role,String(data.replyToId));
-      if(!source||source.revoked)delete profile.replyToContent;
-    }
     return {id:row.id,role,profile,historyOnly:true};
   });
+  // Resolve visibility within this page only. A later read must see withdrawals.
+  const quoted=items.filter(({profile})=>profile.replyToId);
+  if(quoted.length){
+    const ids=new Set(quoted.map(({profile})=>String(profile.replyToId)));
+    const sources=db.prepare(`SELECT id,json_extract(payload,'$.revoked') AS revoked
+      FROM account_history_messages WHERE role_id=? AND id IN (SELECT value FROM json_each(?))`)
+      .all(role,JSON.stringify([...ids]));
+    const visible=new Set(sources.filter(row=>!row.revoked).map(row=>row.id));
+    for(const {profile} of quoted)if(!visible.has(String(profile.replyToId)))delete profile.replyToContent;
+  }
   return {items,total,next:rows.length>limit&&first?{ordinal:first.ordinal,bubble:first.bubble,id:first.id}:undefined};
 }

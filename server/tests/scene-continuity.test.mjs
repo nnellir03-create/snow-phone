@@ -1,3 +1,6 @@
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {projectMomentInput} from '../dist/context.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -5,6 +8,27 @@ import Fastify from 'fastify';
 import {memoryFixture} from './memory-15-fixture.mjs';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
+
+test('browser and server independently keep the same public Moments fields',async()=>{
+  let sent;
+  const browser={location:new URL('http://127.0.0.1/'),fetch:async(path,options)=>{
+    if(options.body)sent=JSON.parse(options.body).input;
+    return Response.json({csrf:'synthetic'});
+  }};
+  runInNewContext(readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8'),browser);
+  for(const scene of ['moment-reply','moment-update','moment-update-with-image']){
+    const persona={name:'Char',personality:'gentle',gender:'female'};
+    const app={post:'Post',parentComment:'Comment',location:'Garden',responseLanguage:'English'};
+    const input={current:{text:'Rose'},history:[],persona:{...persona,relation:'private'},
+      app:{...app,other:'private'},userAvatar:'private'};
+    const expected={current:input.current,history:[],persona,
+      app:scene==='moment-reply'?app:{responseLanguage:app.responseLanguage}};
+    await browser.SnowPhoneModelClient.language('/language/'+scene,{input:structuredClone(input)});
+    assert.deepEqual(sent,expected);
+    projectMomentInput(input,scene==='moment-reply');
+    assert.deepEqual(input,expected);
+  }
+});
 
 function fixture(t,contextWindow=16384){
   const f=memoryFixture(t),app=Fastify(),sent=[];

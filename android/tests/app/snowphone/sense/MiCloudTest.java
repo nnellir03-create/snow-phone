@@ -85,6 +85,7 @@ public final class MiCloudTest {
             cookies.put("invalid","invalid;cookie");
             service=new Response(200,"",null,cookies);
         }
+        boolean allowToday;
         MiCloud connect()throws Exception{
             client.connect(owner().toString());
             return client;
@@ -130,9 +131,13 @@ public final class MiCloudTest {
                 JSONObject args=new JSONObject(new String(data,StandardCharsets.UTF_8));
                 String category=args.optString("key","sport");
                 if(category.equals("sleep"))category=args.has("tag")?"sleep_daily":"sleep_raw";
+                if(category.equals("steps")&&!args.has("tag"))category="steps_raw";
                 boolean daily=Arrays.asList("steps","calories","sleep_daily").contains(category);
-                check(args.getLong("end_time")==NOW/1000&&args.getLong("start_time")
-                        ==((daily?MIDNIGHT:NOW)-Rules.DAY)/1000,"Unexpected query window");
+                check(args.getLong("end_time")== ((daily||category.equals("steps_raw"))?(MIDNIGHT+Rules.DAY)/1000-1:NOW/1000),
+                        "Daily reports require the complete Beijing day. Unexpected end for "+category);
+                boolean retry=allowToday&&(category.equals("steps")||category.equals("sleep_daily"))
+                        &&args.getLong("start_time")==MIDNIGHT/1000;
+                check(retry||args.getLong("start_time")==(category.equals("steps_raw")?MIDNIGHT:(daily?MIDNIGHT:NOW)-Rules.DAY)/1000,"Unexpected query window");
                 check(url.endsWith(category.equals("sport")?"/get_sport_records_by_time":
                         daily?"/get_aggregated_fitness_data_by_time":"/get_fitness_data_by_time"),
                         "Wrong category endpoint");
@@ -180,6 +185,7 @@ public final class MiCloudTest {
         };
         MiCloud.Batch batch=peer.client.fetch(NOW);
         check(!batch.partial&&batch.rows.size()==6&&peer.posts==9,"Incomplete health batch");
+        check(batch.diagnostics.equals("今日步数 · 1 条日报 · 已读取\n主睡眠 · 1 条日报 · 已读取"),"Missing daily diagnostics");
         Map<String,JSONObject> expected=new HashMap<>();
         expected.put("body"+t,obj("heartRate",72,"spo2",98,"stress",30));
         expected.put("body"+(t-60000),obj("heartRate",73));
@@ -331,8 +337,73 @@ public final class MiCloudTest {
             throw new IOException();
         };
         MiCloud.Batch batch=partial.connect().fetch(NOW);
+        check(batch.diagnostics.contains("今日步数 · 网络读取失败")&&batch.diagnostics.contains("主睡眠 · 未请求"),"Network diagnosis");
         check(batch.partial&&partial.posts==2&&batch.rows.size()==1
                 &&batch.rows.get(0).getJSONObject("data").getInt("heartRate")==68,"Lost partial result");
+    }
+
+    private static void missingToday()throws Exception{
+        Peer peer=new Peer();
+        peer.allowToday=true;
+        Health empty=peer.health;
+        peer.health=(key,args)->{
+            if(key.equals("steps"))return page(null,sample(MIDNIGHT-Rules.DAY,obj("steps",777)));
+            if(key.equals("steps_raw"))return page(null,sample(NOW-60000,obj("steps",10)),
+                    sample(NOW-60000,obj("steps",12)),sample(NOW,obj("steps",7)),
+                    sample(MIDNIGHT-60000,obj("steps",55)),sample(NOW+60000,obj("steps",33)));
+            return empty.answer(key,args);
+        };
+        MiCloud.Batch b=peer.connect().fetch(NOW);
+        check(b.estimate.contains("估算 19 步"),"Missing local step estimate");
+        check(b.rows.isEmpty(),"An estimate must not replace an official total");
+    }
+
+    private static void staleReports()throws Exception{
+        Peer peer=new Peer();
+        peer.allowToday=true;
+        peer.health=(key,args)->{
+            if(key.equals("sport"))return obj("code",0,"result",obj("sport_records",new JSONArray()));
+            if(!key.equals("steps")&&!key.equals("sleep_daily"))return page(null);
+            long offset=args.getLong("start_time")==MIDNIGHT/1000?0:Rules.DAY;
+            JSONObject segment=obj("bedtime",(NOW-9*HOUR-offset)/1000,"wake_up_time",(NOW-HOUR-offset)/1000,
+                    "duration",420,"is_nap","false");
+            return page(null,sample(MIDNIGHT-offset,key.equals("steps")?obj("steps",offset==0?321:777):
+                    obj("total_duration",420,"segment_details",new JSONArray().put(segment))));
+        };
+        MiCloud.Batch b=peer.connect().fetch(NOW);
+        check(b.rows.size()==2&&peer.posts==10,"Yesterday-only response needs a bounded today-only query");
+        check(b.rows.get(0).getJSONObject("data").getInt("steps")==321,"Stale steps leaked");
+        check(b.rows.get(1).getJSONObject("data").getInt("sleepMinutes")==420,"Missing fresh sleep");
+    }
+
+    private static void dailyDiagnostics()throws Exception{
+        for(int scenario=0;scenario<3;scenario++){
+            final int mode=scenario;
+            Peer peer=new Peer();
+            peer.health=(key,args)->{
+                if(key.equals("sport"))return obj("code",0,"result",obj("sport_records",new JSONArray()));
+                if(key.equals("heart_rate")){
+                    JSONObject[] readings=new JSONObject[75];
+                    for(int i=0;i<75;i++)readings[i]=sample(NOW-i*60000L,obj("bpm",70));
+                    return page(null,readings);
+                }
+                if(mode==0)return page(null);
+                if(key.equals("steps"))return page(null,sample(MIDNIGHT,obj("steps",12345))
+                        .put("update_time",(mode==1?NOW+HOUR:NOW)/1000));
+                if(key.equals("sleep_daily")){
+                    JSONObject segment=obj("bedtime",(NOW-8*HOUR)/1000,"wake_up_time",(NOW-HOUR)/1000,"duration",390);
+                    return page(null,sample(MIDNIGHT,obj("total_duration",mode==1?399:390,
+                            "segment_details",new JSONArray().put(segment))));
+                }
+                return page(null);
+            };
+            MiCloud.Batch b=peer.connect().fetch(NOW);
+            check(b.rows.size()==60&&!b.partial,"Unexpected batch size or request failure");
+            if(mode==0)check(b.diagnostics.equals("今日步数 · 云端未返回日报\n主睡眠 · 云端未返回日报\n睡眠明细 · 0 条 · 无法确认主睡眠"),"Missing reports");
+            if(mode==1)check(b.diagnostics.contains("更新时间在未来")&&b.diagnostics.contains("分段时长异常"),"Invalid reports");
+            if(mode==2)check(b.diagnostics.equals("今日步数 · 1 条日报 · 已读取\n主睡眠 · 1 条日报 · 已读取"),"Daily values lost at cap");
+            if(mode!=2)for(JSONObject row:b.rows)check(row.getString("kind").equals("body"),"Invalid daily data leaked");
+        }
     }
 
     private static void cancellation()throws Exception{
@@ -361,6 +432,16 @@ public final class MiCloudTest {
         regionalLogin();
         boundaries();
         paginationAndFailures();
+        missingToday();
+        check(MiRecords.estimateSteps(new JSONArray(),NOW).contains("云端返回 0 条"),"Empty response");
+        JSONArray rejected=new JSONArray().put(sample(MIDNIGHT-1000,obj("steps",8)))
+            .put(sample(NOW+1000,obj("steps",9))).put(obj("value",obj("steps",10)));
+        String reason=MiRecords.estimateSteps(rejected,NOW);
+        check(reason.contains("早于今天 1")&&reason.contains("未来 1")&&reason.contains("时间无效 1"),"Filter reasons");
+        check(MiRecords.estimateSteps(new JSONArray().put(sample(NOW,obj("steps",0))),NOW)
+                .contains("估算 0 步"),"Zero is a valid observation");
+        staleReports();
+        dailyDiagnostics();
         cancellation();
         System.out.println("MiCloudTest passed (synthetic peer only)");
     }

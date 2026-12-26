@@ -13,7 +13,19 @@ const page=(row:z.ZodType)=>z.strictObject({status:z.literal('ok'),rows:z.array(
 const product={ref,title,cents,category:z.string().max(28),description:z.string().max(85)};
 const order={ref,title,cents,sent:z.boolean(),arrival:z.number().int().optional()};
 const saved=z.strictObject({status:z.literal('ok')});
-const sent=z.strictObject({status:z.literal('ok'),title:z.string().max(80),orderId:z.string().max(150),cents});
+const sent=z.union([z.strictObject({status:z.literal('ok'),delivered:z.literal(true).optional(),title:z.string().max(80),orderId:z.string().max(150),cents}),
+  z.strictObject({status:z.literal('unavailable')})]);
+export const deliverNow=z.boolean().optional().describe('Set true to deliver this simulated gift immediately as part of this order. Respect any request not to expedite.');
+const namedShopping=z.strictObject({
+  deliverNow,
+  ref:ref.optional(),
+  productName:z.string().trim().min(1).max(64).describe('Exact saved product title. Use instead of ref if the user already named the product.').optional()
+}).refine(v=>(v.ref!==undefined)!==(v.productName!==undefined));
+const namedTakeout=z.strictObject({
+  ref:ref.optional(),
+  dishName:z.string().trim().min(1).max(64).describe('Exact menu item title. Use instead of ref if known.').optional(),
+  shopName:z.string().trim().min(1).max(64).describe('Exact restaurant title to disambiguate an item.').optional()
+}).refine(v=>(v.ref!==undefined)!==(v.dishName!==undefined)&&(!v.shopName||!!v.dishName));
 const gift='Send one simulated gift to the user at the quoted price from your character funds. Respect refusals. Do not repeat orders or spend on a read-only request. Wait for a successful receipt.';
 export const shopNoteTools=[
   {name:'browse_takeout',pack:'meals',permission:'takeout.order',risk:2,
@@ -25,7 +37,7 @@ export const shopNoteTools=[
     input:search,output:page(z.strictObject({...order,shop:title,review:z.string().max(96).optional(),
       status:z.enum(['pending','declined','paid','delivering','completed'])}))},
   {name:'send_takeout_gift',pack:'meals',permission:'takeout.order',risk:3,
-    description:'Choose a dish returned by browse_takeout. '+gift,input:selection,output:sent},
+    description:'Choose a uniquely matching exact menu item by name, or use a reference returned by browse_takeout. If the name is missing or ambiguous, no order is placed. '+gift,input:namedTakeout,output:sent},
   {name:'respond_takeout_proxy',pack:'meals',permission:'takeout.order',risk:3,
     description:'Accept or decline a pending simulated payment request the user sent to this character. This updates the order status only.',
     input:selection.extend({decision:z.enum(['accept','decline']).describe('Decide whether to start delivery or decline the request.')}),output:saved},
@@ -36,9 +48,11 @@ export const shopNoteTools=[
     description:'Find gifts sent or received by this character and their delivery status. Arrival times are in Unix milliseconds.',
     input:search,output:page(z.strictObject({...order,status:z.enum(['preparing','shipped','delivered'])}))},
   {name:'send_shopping_gift',pack:'presents',permission:'shopping.order',risk:3,
-    description:'Choose a product returned by browse_shopping. '+gift,input:selection,output:sent},
+    description:'Choose a uniquely matching exact saved product by name, or use a reference returned by browse_shopping. If the name is missing or ambiguous, no order is placed. '+gift,input:namedShopping,output:sent},
   {name:'expedite_shopping_gift',pack:'presents',permission:'shopping.order',risk:3,
-    description:'Deliver an outstanding simulated gift you sent, using a reference from read_shopping_orders.',input:selection,output:saved},
+    description:'Deliver a pending simulated gift you sent. Use onlyPending for the sole outstanding gift, or a verified order reference when there are several.',
+    input:z.strictObject({ref:ref.optional(),onlyPending:z.literal(true).optional()}).refine(v=>!!v.ref!==!!v.onlyPending),
+    output:z.union([saved,z.strictObject({status:z.literal('unavailable')})])},
   {name:'search_signed_notes',pack:'notes',permission:'notes.read',risk:2,
     description:'Search notes signed by this character. The user approves sharing excerpts. Respect privacy and past refusals.',
     input:search,output:page(z.strictObject({ref,title,excerpt:z.string().max(96),editable:z.boolean()}))},

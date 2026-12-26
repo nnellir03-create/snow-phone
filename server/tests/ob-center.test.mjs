@@ -62,6 +62,22 @@ async function fixture(t,extract=()=>{throw Error('Unexpected model call')}){
   return {service,writer,ref,post,vaults,calls};
 }
 
+test('Only the owner view accepts the optional home summary and ordinary views stay complete',async t=>{
+  const {post}=await fixture(t);
+  const full=await post({action:'view'});
+  assert.equal(full.items.length,1);
+  assert.ok(full.logs.length);
+  assert.deepEqual(await post({action:'view',summary:true}),{online:true,summary:{count:1,anchors:0}});
+  assert.deepEqual(await post({action:'view'}),full);
+  const library=await post({action:'view',section:'library'});
+  assert.deepEqual(library.items,full.items);
+  assert.equal('logs' in library,false);
+  await post({action:'view',summary:true,section:'library'},400);
+  await post({action:'view',section:'unknown'},400);
+  await post({action:'view',summary:false},400);
+  await post({action:'run',summary:true},400);
+});
+
 test('A repeated save does not create a visible duplicate of a forgotten record',async t=>{
   const {post,vaults}=await fixture(t);
   vaults.A.rows[0].hidden=true;

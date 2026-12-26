@@ -113,13 +113,16 @@ test('manual memory cannot replace a fitting latest turn at the input boundary',
   const sample=run([small]);
   assert.ok(sample.tokens.memory>0);
   assert.equal(sample.tokens.history,3459);
+  const exact=size(sample);
+  // Reproduce the same one-small-mark boundary independently of prompt length.
+  assert.ok(run([large]).tokens.memory>sample.tokens.memory);
   for(const memories of [[large],[large,small],[history[1],large,small]]){
-    const fitted=run(memories);
+    const fitted=run(memories,exact);
     assert.deepEqual(fitted.messages.slice(-4,-1).map(m=>m.content),history.map(m=>m.text));
     assert.equal(fitted.tokens.memory,memories.includes(small)?sample.tokens.memory:0);
     assert.ok(size(fitted)<=6144);
+    assert.ok(size(fitted)<=exact);
   }
-  const exact=size(sample);
   assert.equal(run([small],exact).tokens.memory,sample.tokens.memory);
   assert.equal(run([small],exact-1).tokens.history,3459);
   assert.equal(run([small],exact-1).tokens.memory,0);
@@ -172,6 +175,54 @@ test('a missed full sentence can still match a distinctive authorized topic',asy
   f.configure({retrieve:true,read:false});
   assert.equal((await f.recall('What about the observatory?')).injected.length,0);
 });
+const locker='蒲公英车站的储物柜编号是 DOVE731，里面放着一把浅橙色的伞。';
+const questions=[
+  '今天路过蒲公英车站，才想起来还有东西没拿。咱们那个储物柜是几号，里面放了啥来着？用中文回我。',
+  '绕了一圈回到蒲公英车站，储物柜编号我又给忘了。还记得吗？',
+  '蒲公英车站的储物柜编号还记得吗？'
+];
+for(const [i,query] of questions.entries())test('Natural recall preserves the original question and exact evidence '+i,async t=>{
+  const f=memoryFixture(t);
+  const id=f.add(locker,{hours:240});
+  f.remember(locker,{sources:[id]});
+  f.remember('蒲公英车站的检票口在北侧。');
+  f.remember('白桦车站的储物柜编号是 BIRCH，里面放着书。');
+  f.remember('蒲公英车站的储物柜编号是 OTHER，里面放着书。',{role:'B'});
+  const result=await f.recall(query);
+  assert.deepEqual(result.injected.map(row=>row.text),[locker]);
+  assert.equal(result.context.messages.at(-1).content,query);
+  result.verify();
+  f.db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(id);
+  assert.throws(result.verify,{code:'memory_stale'});
+  assert.deepEqual((await f.recall(query)).injected,[]);
+});
+
+test('Natural recall also matches an unrelated venue and item',async t=>{
+  const f=memoryFixture(t),fact='月桂剧院的座位编号是紫藤。';
+  f.remember(fact);
+  const result=await f.recall('昨天经过月桂剧院，座位编号我忘了。还记得吗？');
+  assert.deepEqual(result.injected.map(row=>row.text),[fact]);
+});
+
+for(const qualifier of ['小林的','李的','Jo 的','７号','七号','北门的','不是','别提','保密，','另一个'])
+  test('Natural recall keeps qualifiers and refusals: '+qualifier,async t=>{
+    const f=memoryFixture(t);
+    f.remember(locker);
+    const query=questions[1].replace('储物柜',qualifier+'储物柜');
+    assert.deepEqual((await f.recall(query)).injected,[]);
+  });
+
+for(const mode of ['ambiguous','disabled','no retrieval','hidden','archived','private','other role','no lexical'])
+  test('Natural recall declines unavailable or ambiguous evidence: '+mode,async t=>{
+    const f=memoryFixture(t);
+    f.remember((mode==='private'?'这件事请保密，':'')+locker,{hidden:mode==='hidden',archived:mode==='archived',role:mode==='other role'?'B':'A'});
+    if(mode==='ambiguous')f.remember(locker.replace('DOVE731','OTHER'));
+    if(mode==='disabled')f.configure({read:false});
+    if(mode==='no retrieval')f.configure({retrieve:false});
+    if(mode==='no lexical')f.configure({hybrid:{enabled:true,lexical:0,semantic:1,tags:0,links:0}});
+    assert.deepEqual((await f.recall(questions[1])).injected,[]);
+  });
+
 test('no-match, budget, permission and failed search have distinct non-content reasons',async t=>{
   const f=memoryFixture(t);
   const ask=async()=> (await f.recall('observatory')).context.selection?.memory;

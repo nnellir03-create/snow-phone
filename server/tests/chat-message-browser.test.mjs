@@ -67,7 +67,7 @@ for(const action of ['commit','delete','replace']){
   });
 }
 
-test('Private chat quotes persist by sender and attempt and withdrawn messages stay unavailable',async t=>{
+async function openPrivateChat(t){
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:375,height:730}});
@@ -97,6 +97,84 @@ test('Private chat quotes persist by sender and attempt and withdrawn messages s
   await page.locator('#dock [data-go=messages]').click();
   await enter('a');
   const thread=page.locator('#thread'),menu=page.locator('dialog.message-dialog[open]');
+  return {page,thread,menu,key,errors,enter};
+}
+
+test('Typing and entrance motion follow saved replies without blocking the next message',async t=>{
+  const {page,thread,key,errors,enter}=await openPrivateChat(t);
+  await page.evaluate(()=>{
+    const animate=globalThis.Element.prototype.animate;
+    globalThis.arrivals=[];
+    globalThis.Element.prototype.animate=function(...args){
+      if(this.matches('.char-bubble'))globalThis.arrivals.push(this.querySelector('.bubble-text').textContent);
+      return animate.apply(this,args);
+    };
+    globalThis.SnowPhoneModelClient.privateChat=({turnId,attemptId},signal,onEvent)=>new Promise(resolve=>{
+      onEvent('delta',{text:'{"reply":["Unverified stream fragment"]}'});
+      globalThis.finish=bubbles=>resolve({turnId,attemptId,reply:{bubbles}});
+    });
+  });
+  const send=async text=>{
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+    await page.waitForFunction(()=>typeof globalThis.finish==='function');
+  };
+  const finish=bubbles=>page.evaluate(rows=>{globalThis.finish(rows);delete globalThis.finish;},bubbles);
+  const typing=thread.locator('[data-chat-typing]');
+  await send('First question');
+  assert.equal(await typing.count(),1);
+  assert.equal(await typing.getAttribute('role'),'status');
+  assert.match(await typing.getAttribute('aria-label'),/typing/i);
+  assert.doesNotMatch(await thread.innerText(),/Unverified stream fragment/);
+  assert.equal(await typing.locator('i').count(),3);
+  assert.notEqual(await typing.locator('i').first().evaluate(el=>globalThis.getComputedStyle(el).animationName),'none');
+  await finish(['First reply','Second reply','Third reply']);
+  await page.waitForFunction(()=>globalThis.arrivals.length===1);
+  assert.deepEqual(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).messages.slice(-3).map(m=>m.text),key),
+    ['First reply','Second reply','Third reply']);
+  assert.equal(await thread.getByText('Second reply',{exact:true}).count(),0);
+  assert.equal(await typing.count(),1);
+  assert.equal(await page.locator('#chatForm .chat-send[type=submit]').count(),1);
+  await thread.getByText('Second reply',{exact:true}).waitFor();
+  await page.waitForFunction(()=>globalThis.arrivals.length===2);
+  await page.locator('.chat-header .back-key').click();
+  await enter('a');
+  await thread.getByText('Third reply',{exact:true}).waitFor();
+  assert.equal(await typing.count(),0);
+  await send('Next question');
+  await finish(['Solo']);
+  await page.waitForFunction(()=>globalThis.arrivals.includes('Solo'));
+  assert.equal(await typing.count(),0);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await send('Reduced motion');
+  assert.equal(await typing.locator('i').first().evaluate(el=>globalThis.getComputedStyle(el).animationName),'none');
+  await finish(['Still']);
+  await thread.getByText('Still',{exact:true}).waitFor();
+  await page.evaluate(()=>new Promise(resolve=>globalThis.requestAnimationFrame(()=>globalThis.requestAnimationFrame(()=>resolve()))));
+  assert.deepEqual(await page.evaluate(()=>globalThis.arrivals),['First reply','Second reply','Solo']);
+  await send('Another question');
+  await finish(['Just a moment','Another answer']);
+  await thread.getByText('Just a moment',{exact:true}).waitFor();
+  await send('Interrupt playback');
+  await thread.getByText('Another answer',{exact:true}).waitFor();
+  assert.equal(await typing.count(),1);
+  await finish(['Before hiding','After hiding']);
+  await thread.getByText('Before hiding',{exact:true}).waitFor();
+  await page.evaluate(()=>{
+    Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:true});
+    globalThis.document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await thread.getByText('After hiding',{exact:true}).waitFor();
+  await page.evaluate(()=>{
+    delete globalThis.document.hidden;
+    globalThis.document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await typing.count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test('Private chat quotes persist by sender and attempt and withdrawn messages stay unavailable',async t=>{
+  const {page,thread,menu,key,errors,enter}=await openPrivateChat(t);
   const choose=async text=>{
     await thread.getByText(text,{exact:true}).first().click();
     await menu.locator('[data-message=quote]').click();
@@ -205,16 +283,45 @@ test('Ordinary replies appear in order and the whole saved turn survives cancell
   const api=runInNewContext(html.slice(html.indexOf('const chatPresentation='),html.indexOf('async function replyToPrivateMessage('))+
     '\n({showChatSequence,displayChatMessage})',{roleId:'a',view:{querySelector:()=>thread},cachedPictures:s=>s,chatJobStatus:()=>'pending',chatStagedBubbles:()=>'',
     chatTimeline:()=>frames.push(replies.map(api.displayChatMessage).filter(Boolean).map(r=>r.text)),
-    setTimeout:fn=>waits.push(fn),clearTimeout(){}});
+    setTimeout:(fn,delay)=>waits.push({fn,delay}),clearTimeout(){}});
   const job=api.showChatSequence(replies,new Map(),()=>true,signal.signal);
   assert.deepEqual(frames[0],['First']);
   assert.match(thread.innerHTML,/pending/);
-  waits.shift()();
+  const first=waits.shift();
+  assert.ok(first.delay>=1000&&first.delay<=3000);
+  first.fn();
   await Promise.resolve();
   assert.deepEqual(frames[1],['First','Second']);
   signal.abort();
   await job;
   assert.deepEqual(replies.map(api.displayChatMessage),replies);
+});
+
+test('An already generated voice clip waits for its bubble and skips autoplay after hiding',async()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const code=html.slice(html.indexOf('const chatPresentation='),html.indexOf('async function replyToPrivateMessage('))+
+    html.slice(html.indexOf('function playCompletedVoice('),html.indexOf('async function completeCharAvatar('));
+  for(const hide of [false,true]){
+    const clip={text:'Voice',generatedVoice:{base64:'YQ=='}},messages=[{text:'First'},clip];
+    const document=Object.assign(new EventTarget(),{hidden:false,visibilityState:'visible'});
+    const played=[],timers=[],thread={};
+    const api=runInNewContext(code+'\n({presentChatReplies,playCompletedVoice,displayChatMessage})',{
+      roleId:'a',page:'chat',document,AbortController,state:{messages,settings:{interfaceMotion:false,toggle1:true}},
+      view:{querySelector:selector=>selector==='#thread'?thread:api.displayChatMessage(clip)&&{}},
+      cachedPictures:s=>s,chatJobStatus:()=>'',chatStagedBubbles:()=>'',chatTimeline:()=>'',
+      setTimeout:fn=>timers.push(fn),clearTimeout(){},currentSpeech:null,playMessageVoice:(_button,m)=>played.push(m)
+    });
+    api.presentChatReplies({message:{role:'a'},controller:new AbortController()},messages,new Map());
+    api.playCompletedVoice('a',clip);
+    assert.deepEqual(played,[]);
+    if(hide){
+      document.hidden=true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.hidden=false;
+    }else timers.shift()();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(played,hide?[]:[clip]);
+  }
 });
 test('Regeneration omits a fresh Amber invitation but retains an existing event',()=>{
   const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
@@ -248,4 +355,45 @@ test('Private turns refresh the active role binding and propagate a permission d
   await assert.rejects(runInNewContext('(async()=>{'+portion+'})()',{memoryPreview:{live:true,select:api.selectMemoryRole,binding:api.binding},
     roleId:'a',id:'a',message:{id:'m'},valid:()=>true,body:{}}),/memory_forbidden/);
   assert.equal(calls.length,3);
+});
+
+test('a single paid request saves every bubble once while the chat is hidden and warns on a broken stream',async t=>{
+  const {page,thread,key,errors}=await openPrivateChat(t);
+  let sends=0;
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  await page.route('**/api/v1/b2/app-tools/bridge/**',route=>route.fulfill({json:{connectionId:'fixture'}}));
+  await page.route('**/api/v1/b2/private-chat',async route=>{
+    const {turnId,attemptId}=route.request().postDataJSON();
+    const data={turnId,attemptId,requestId:'synthetic',reply:{bubbles:['Background one','Background two']}};
+    const start='event: start\ndata: {"requestId":"synthetic"}\n\n';
+    sends++;
+    if(sends===1){started.resolve();await finish.promise;}
+    return route.fulfill({contentType:'text/event-stream',body:start+(sends===1?'event: done\ndata: '+JSON.stringify(data)+'\n\n':'')});
+  });
+  await page.evaluate(()=>{
+    const client=globalThis.SnowPhoneModelClient;
+    client.privateChat=(body,signal,onEvent)=>client.privateChatWithTools(body,{revision:1,roleRef:'a'},signal,new Map(),onEvent);
+    globalThis.hideChat=value=>{
+      const doc=globalThis.document;
+      Object.defineProperties(doc,{hidden:{configurable:true,value},visibilityState:{configurable:true,value:value?'hidden':'visible'}});
+      doc.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
+  const send=async text=>{
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+  };
+  await send('Please continue');
+  await started.promise;
+  await page.evaluate(()=>globalThis.hideChat(true));
+  finish.resolve();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).messages.at(-1).text==='Background two',key);
+  await page.evaluate(()=>globalThis.hideChat(false));
+  for(const text of ['Background one','Background two'])assert.equal(await thread.getByText(text,{exact:true}).count(),1);
+  assert.equal(await thread.locator('[data-chat-typing]').count(),0);
+  await send('Interrupted');
+  await thread.locator('[data-action=retryChat]').waitFor();
+  assert.match(await thread.innerText(),/charged|charge again/i);
+  assert.equal(sends,2);
+  assert.deepEqual(errors,[]);
 });

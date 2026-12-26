@@ -1,3 +1,4 @@
+import {taskClient} from './task-client.ts';
 export const accountPage=`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Snow Phone · 账号</title>
@@ -96,17 +97,82 @@ form.onsubmit=e=>{
 };
 `;
 
+// The authenticated gateway can finish these requests after the document detaches.
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
+export const diagnosticPath=/^\/api\/v1\/b2\/(?:probe|draft-models|voice\/stt\/test|(?:voice|image)\/catalog)$/;
 export const accountClient=`(()=>{
-  try{sessionStorage.removeItem('${reopenFlag}')}catch{/* Storage may be unavailable. */}
-  const user=document.querySelector('meta[name="snow-account"]').content;
+  const modelPath=${modelPath};
+  const diagnostics=${diagnosticPath};
+  const timedWork='/api/v1/b2/timed-work';
+  const withoutDevice=new Set([timedWork,'/api/v1/b2/settings-session','/api/v1/b2/sense']);
+  let sessionWork=new AbortController();
+  function modelSignal(path,signal){
+    if(path!==timedWork&&!modelPath.test(path)&&!diagnostics.test(path))return;
+    const current=sessionWork.signal;
+    current.throwIfAborted();
+    if(!signal||signal===current)return current;
+    signal.throwIfAborted();
+    return AbortSignal.any([current,signal]);
+  }
+  const account=document.querySelector('meta[name="snow-account"]');
+  const user=account.content;
   const prefix='snow.device.v1.'+user+'.';
-  const load=kind=>JSON.parse(localStorage.getItem(prefix+kind)||'{}');
-  const save=(kind,data)=>localStorage.setItem(prefix+kind,JSON.stringify(data));
+  // Apply the latest server choices in this tab. A settings read never edits device keys.
+  const matches=(item,row)=>!!item&&!!row&&item.id===row.id&&item.base===row.base&&item.protocol===row.protocol;
+  const routes=new Map();
+  window.addEventListener('storage',event=>{
+    if(!event.key)routes.clear();
+    else if(event.key.startsWith(prefix))routes.delete(event.key.slice(prefix.length));
+  });
+  function load(kind){
+    const vault=JSON.parse(localStorage.getItem(prefix+kind)||'{}');
+    const data=routes.get(kind);
+    if(!data)return vault;
+    for(const id of Object.keys(vault)){
+      if(id!=='active'&&id!=='memoryModels'&&!matches(vault[id],data.profiles.get(id)))delete vault[id];
+    }
+    vault.active=data.active;
+    if(kind==='text'){
+      if(data.memoryModels)vault.memoryModels=data.memoryModels;
+      else delete vault.memoryModels;
+    }
+    return vault;
+  }
+  function save(kind,vault){
+    localStorage.setItem(prefix+kind,JSON.stringify(vault));
+    routes.delete(kind);
+  }
   const send=window.fetch.bind(window);
+  function postAccount(action,body={},options={}){
+    return send('/api/accounts/'+action,{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',...options,
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify(body)});
+  }
+  const accountState=()=>postAccount('state',{},{redirect:'error',signal:AbortSignal.timeout(8000)});
+  const continueTask=window.snowTaskSupport&&(${taskClient})(send,user,()=>sessionWork.signal);
+  let watchingSense;
+  async function watchSense(){
+    const {signal}=sessionWork;
+    if(signal.aborted||watchingSense===signal)return;
+    watchingSense=signal;
+    try{
+      while(!signal.aborted){
+        const start=performance.now();
+        const response=await postAccount('sense-page',{},{
+          redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(35000)])
+        });
+        if(!response.ok||!(await response.json()).paired||performance.now()-start<1000)return;
+      }
+    }catch{/* A later authenticated summary can reconnect. */}
+    finally{if(watchingSense===signal)watchingSense=undefined;}
+  }
   const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
-  const matches=(item,row)=>item?.id===row?.id&&item?.base===row?.base&&item?.protocol===row?.protocol;
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
+    openedAt:Number(account.dataset?.openedAt)||undefined,
+    get signal(){return sessionWork.signal;},
+    confirmTurn:continueTask?.confirmTurn,
+    watchSense,
+    modelSignal,
     async transfer(action,role,file){
       const {token}=await window.SnowPhoneModelClient.dataTicket(role?{action,role}:{action});
       const result=await send('/api/accounts/data/transfer',{method:'POST',mode:'same-origin',redirect:'error',
@@ -119,13 +185,12 @@ export const accountClient=`(()=>{
       if(action!=='clear')for(const kind of ['text','voice','image']){
         try{localStorage.removeItem(prefix+kind);}catch{/* A disabled storage area cannot supply device keys. */}
       }
-      if(action!=='clear')window.dispatchEvent(new Event('snow-account-closed'));
+      if(action==='clear')await window.SnowPhoneModelClient.releaseRoleMedia?.(role);
+      else window.dispatchEvent(new Event('snow-account-closed'));
       location.reload();
     },
     async name(){
-      const response=await send('/api/accounts/state',{method:'POST',mode:'same-origin',redirect:'error',
-        referrerPolicy:'same-origin',signal:AbortSignal.timeout(8000),
-        headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+      const response=await accountState();
       if(response.ok){
         const data=await response.json();
         if(data.id===user)return data.username;
@@ -135,7 +200,7 @@ export const accountClient=`(()=>{
     has(kind,row){
       try{
         const item=row?.id&&load(kind)[row.id];
-        return !!item&&matches(item,row)&&validKey(item.key);
+        return matches(item,row)&&validKey(item.key);
       }catch{return false;}
     },
     async update(kind,row,key){
@@ -143,25 +208,32 @@ export const accountClient=`(()=>{
       const path=(kind==='text'?'':'/'+kind)+'/settings';
       const data=await window.SnowPhoneModelClient.modelSettings(path,{signal:AbortSignal.timeout(10000)});
       const current=data.configs.find(r=>matches(r,row));
-      if(!current||current.model!==row.model||current.label!==row.label)throw Error('stale_config');
-      const {id,base,protocol}=current;
+      const valid=current&&current.model===row.model&&current.label===row.label;
       const vault=load(kind);
-      if(key===null)delete vault[id];
-      else vault[id]={id,key,base,protocol};
+      if(valid){
+        const {id,base,protocol}=current;
+        if(key===null)delete vault[id];
+        else vault[id]={id,key,base,protocol};
+      }
+      // An explicit key edit syncs the routes even when its draft is stale.
       save(kind,vault);
-      if((load(kind)[id]?.key??null)!==key)throw Error('key_not_saved');
+      if(!valid)throw Error('stale_config');
+      if((load(kind)[current.id]?.key??null)!==key)throw Error('key_not_saved');
     }
   });
   const memoryIds=(vault,tasks)=>[...new Set(tasks.flatMap(task=>
     Object.hasOwn(vault.memoryModels||{},task)?[vault.memoryModels[task]]:vault.active||[]).filter(Boolean))];
   let organizing=false;
+  const after=Number(account.dataset?.memoryAfter);
   const organize=async()=>{
-    if(document.hidden||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
+    const {openedAt}=window.snowAccount;
+    if(!openedAt||!Number.isSafeInteger(after)||after<0)return;
+    if(sessionWork.signal.aborted||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
     organizing=true;
     try{
       const vault=load('text');
       if(memoryIds(vault,['organize','summary']).some(id=>vault[id]))await window.SnowPhoneModelClient.modelSettings('/account-organize',
-        {method:'POST',body:{},signal:AbortSignal.timeout(60000)});
+        {method:'POST',body:{openedAt,after},signal:AbortSignal.timeout(60000)});
     }catch{/* An offline device can retry while the page is open. */}
     finally{organizing=false;}
   };
@@ -170,17 +242,17 @@ export const accountClient=`(()=>{
   window.snowClaimDaily=async(role,kind,time,options={})=>{
     const vault=load('text');
     if(!options.result&&!vault.active?.some(id=>vault[id]))return options.day?{claimed:false,status:'missing_key'}:false;
-    const response=await send('/api/accounts/claim',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({role,kind,time,...options}),signal:AbortSignal.timeout(10000)});
+    const response=await postAccount('claim',{role,kind,time,...options},{signal:AbortSignal.timeout(10000)});
     const result=response.ok?await response.json():{claimed:false};
     return options.day?result:result.claimed;
   };
-  window.snowDailyRetries=async()=>{
+  window.snowDailyRetries=async openedAt=>{
     const vault=load('text');
     if(!vault.active?.some(id=>vault[id]))return [];
-    const result=await send('/api/accounts/daily-retries',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}',signal:AbortSignal.timeout(10000)});
-    return result.ok?(await result.json()).tasks:[];
+    const result=await postAccount('daily-retries',{openedAt},{signal:AbortSignal.timeout(10000)});
+    if(!result.ok)return [];
+    const data=await result.json();
+    return openedAt===undefined||data.openedAt===openedAt?data.tasks:[];
   };
   window.fetch=async(resource,init={})=>{
     if(typeof resource!=='string')return send(resource,init);
@@ -189,13 +261,21 @@ export const accountClient=`(()=>{
     const headers=new Headers(init.headers);
     headers.set('X-SP-Account',user);
     const path=url.pathname;
+    if(path==='/api/v1/business/page'){
+      const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if(zone)headers.set('X-SP-Time-Zone',zone);
+    }
+    const signal=init.method==='POST'&&modelSignal(path,init.signal);
+    if(signal)init={...init,signal};
     const kind=path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
     const settings=path.match(/^\\/api\\/v1\\/b2\\/(?:voice\\/|image\\/)?settings(?:\\/([a-f0-9-]+))?$/);
     let draft;
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if(path!=='/api/v1/b2/settings-session'&&!path.startsWith('/api/v1/b2/token-bill')&&path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
+    if(init.method&&init.method!=='GET'&&!withoutDevice.has(path)&&
+       !path.startsWith('/api/v1/b2/token-bill')&&!path.startsWith('/api/v1/b2/music/')&&
+       (path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))){
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
       let ids=id?[id]:vault.active||[];
@@ -208,10 +288,16 @@ export const accountClient=`(()=>{
       const keys=ids.map(i=>vault[i]).filter(Boolean);
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
     }
-    const result=await send(resource,{...init,headers,redirect:'error'});
+    const managed=modelPath.test(path)||diagnostics.test(path)||path==='/api/v1/business/memory/transfer';
+    const dispatch=continueTask&&init.method==='POST'&&managed?continueTask:send;
+    const result=await dispatch(resource,{...init,headers,redirect:'error'});
     if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
       const data=await result.clone().json();
       if(Array.isArray(data.configs)){
+        const profiles=new Map(data.configs.map(({id,base,protocol})=>[id,{id,base,protocol}]));
+        const active=data.active?Object.values(data.active).filter(Boolean):[data.activeId].filter(Boolean);
+        routes.set(kind,{profiles,active,memoryModels:data.memoryModels});
+        if(!['POST','PATCH','DELETE'].includes(init.method))return result;
         const vault=load(kind);
         const id=settings?.[1]||data.id;
         if(draft?.key&&id){
@@ -219,14 +305,6 @@ export const accountClient=`(()=>{
           if(row&&new URL(row.base).origin===new URL(draft.base).origin){
             vault[id]={id,key:draft.key,base:row.base,protocol:row.protocol};
           }
-        }
-        for(const k of Object.keys(vault)){
-          if(k!=='active'&&k!=='memoryModels'&&!data.configs.some(r=>r.id===k&&r.base===vault[k].base&&r.protocol===vault[k].protocol))delete vault[k];
-        }
-        vault.active=data.active?Object.values(data.active).filter(Boolean):[data.activeId].filter(Boolean);
-        if(kind==='text'){
-          if(data.memoryModels)vault.memoryModels=data.memoryModels;
-          else delete vault.memoryModels;
         }
         save(kind,vault);
       }
@@ -243,8 +321,7 @@ export const accountClient=`(()=>{
   };
   document.addEventListener('click',async e=>{
     if(!e.target.closest('[data-account-exit]'))return;
-    const r=await send('/api/accounts/logout',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+    const r=await postAccount('logout');
     if(r.ok||r.status===401){
       document.documentElement.hidden=true;
       window.dispatchEvent(new Event('snow-account-closed'));
@@ -254,30 +331,42 @@ export const accountClient=`(()=>{
     else globalThis.SnowPhoneDialogs.alert('退出失败，请刷新后重试');
   });
   // Keep a cached account private until the session and the saved page still match.
-  let restoreId=0,retry;
+  let restoreId=0,retry,away=false;
+  function stopWork(){
+    away=true;
+    restoreId++;
+    sessionWork.abort();
+  }
+  window.addEventListener('snow-account-closed',stopWork);
   window.addEventListener('pagehide',event=>{
-    if(event.persisted){restoreId++;document.documentElement.hidden=true;}
+    stopWork();
+    if(event.persisted)document.documentElement.hidden=true;
   });
-  window.addEventListener('pageshow',event=>{if(event.persisted)void restore();});
+  window.addEventListener('pageshow',event=>{
+    if(!event.persisted)return;
+    away=false;
+    void restore();
+  });
   window.addEventListener('online',()=>{if(retry)void restore();});
   async function restore(){
+    if(away)return;
     const attempt=++restoreId;
     document.documentElement.hidden=true;
     try{
-      const response=await send('/api/accounts/state',{method:'POST',mode:'same-origin',redirect:'error',
-        referrerPolicy:'same-origin',signal:AbortSignal.timeout(8000),
-        headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+      const response=await accountState();
       if(attempt!==restoreId)return;
       if(response.status===401||response.status===409)return location.replace('/');
       if(!response.ok||(await response.json()).id!==user)throw Error('account_unavailable');
       const current=await window.SnowPhoneModelClient?.confirmRestoredPage?.();
       if(attempt!==restoreId)return;
       if(current===false)return location.replace('/');
+      sessionWork=new AbortController();
       if(retry){
         retry.remove();retry=undefined;
         document.body.style.removeProperty('display');
       }
       document.documentElement.hidden=false;
+      window.dispatchEvent(new Event('snow-account-restored'));
     }catch{
       if(attempt!==restoreId)return;
       // Do not reveal an unverified account or navigate repeatedly while offline.
