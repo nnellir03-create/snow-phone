@@ -91,9 +91,11 @@ for(const [title,scene,control,value] of samples)test('PRIVATE leave during '+sc
   const release=Promise.withResolvers();
   let held=false;
   const forum=scene==='forum-generate';
+  const initial=req=>req.url().endsWith('/business/page')&&req.method()==='PUT'&&
+    req.postData().includes('forum-welcome')&&!req.postData().includes('晴天样例');
   if(forum)await page.route('**/business/page',async route=>{
     const req=route.request();
-    if(req.method()==='PUT'&&req.postData().includes('forum-welcome')&&!req.postData().includes('晴天样例')){
+    if(initial(req)){
       held=true;
       await release.promise;
     }
@@ -113,8 +115,11 @@ for(const [title,scene,control,value] of samples)test('PRIVATE leave during '+sc
   }
   const token=title==='查手机'?'"model"':'晴天样例';
   assert.ok(!await page.evaluate(token=>globalThis.readSample().includes(token),token));
+  // The synthetic model can reach its pause before the first write acquires the page lock.
+  const firstWrite=forum&&page.waitForRequest(initial);
   await page.locator(control).first().tap();
   await page.waitForFunction(()=>Boolean(globalThis.releaseSample));
+  if(firstWrite)await firstWrite;
   await page.evaluate(()=>globalThis.navBack());
   assert.equal(await page.locator(control).count(),0);
   if(forum)assert.ok(held,'missing initial forum save');
