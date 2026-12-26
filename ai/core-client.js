@@ -280,6 +280,7 @@
     };
     const saveMessages=(body,signal)=>put('/messages',body,signal);
     return {
+      bulkMessagePages:true,
       importBackup:(backup,signal)=>post('/conversation-import',backup,signal),
       messages:(role,{limit,after,signal}={})=>json(query('/messages',role,{limit,after}),{signal}),
       archivedMessages:(role,{limit,after,signal}={})=>json(query('/archived-messages',role,{limit,after}),{signal}),

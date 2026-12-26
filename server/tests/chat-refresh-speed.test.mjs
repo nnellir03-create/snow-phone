@@ -15,7 +15,7 @@ async function fixture(t,emptyShop=false){
           this.peak=Math.max(this.peak,++this.active);
           await new Promise(done=>setTimeout(done,45));
           this.active--;
-          const c=document.createElement('canvas');c.width=c.height=12;
+          const c=globalThis.document.createElement('canvas');c.width=c.height=12;
           c.getContext('2d').fillRect(1,1,10,10);
           return {image:c.toDataURL()};
         }};
@@ -60,9 +60,9 @@ test('two refreshes survive reopening both shops, with no explanatory banners',a
   assert.deepEqual(notes,Array(8).fill(''));
   const visible=await page.evaluate(()=>{
     fixture.go('购物');
-    const products=document.querySelector('.shop-grid').textContent;
+    const products=globalThis.document.querySelector('.shop-grid').textContent;
     fixture.go('外卖');
-    const stores=document.querySelector('.takeout-list').textContent;
+    const stores=globalThis.document.querySelector('.takeout-list').textContent;
     return [products,stores];
   });
   for(const n of [1,2]){
@@ -114,7 +114,7 @@ test('product image jobs overlap with one revision, one dispatch per item and re
   const page=await fixture(t);
   const result=await page.evaluate(async()=>{
     const f=fixture;
-    const c=document.createElement('canvas');c.width=c.height=8;
+    const c=globalThis.document.createElement('canvas');c.width=c.height=8;
     const png=c.toDataURL('image/webp');
     f.state.shopping.images=Object.fromEntries(Array.from({length:24},(_,i)=>['old-'+i,png]));
     await f.shopRecommend({withImages:true});
@@ -157,14 +157,14 @@ test('chat cards contain just the real item picture and name or a local illustra
   const page=await fixture(t);
   const cards=await page.evaluate(()=>{
     const {state,renderBubble}=fixture;
-    const c=document.createElement('canvas');c.width=c.height=8;
+    const c=globalThis.document.createElement('canvas');c.width=c.height=8;
     const photo=c.toDataURL('image/webp');
     state.shopping.images={p:photo};
     state.shopping.orders=[{id:'gift',recipient:'Example',payment:'character',lines:[{id:'p',title:'杯子',qty:1,cents:800}],arrivesAt:10}];
     state.deliveryOrders={food:{id:'food',payment:'character',shop:'Private',status:'completed',total:12,
       items:[{name:'蒸饺',quantity:1},{name:'豆浆',quantity:1,photo}]}};
     return [{shopOrderId:'gift'},{deliveryOrderId:'food'}].map(ref=>{
-      const el=document.createElement('div');
+      const el=globalThis.document.createElement('div');
       el.innerHTML=renderBubble({...ref,role:'a',author:'char',text:'internal'});
       return [el.textContent,el.querySelectorAll('button,a,small,time').length,el.querySelectorAll('img,svg').length,
         el.querySelector('img')?.getAttribute('src')===photo];
@@ -192,11 +192,11 @@ test('a gift has a lid and bow, a meal stays a plain item card',async t=>{
     f.state.messages.push({author:'char',role:'a',shopOrderId:'box',text:'Gift'},
       {author:'char',role:'a',deliveryOrderId:'lunch',text:'Meal'});
     f.go('chat','a');
-    const card=document.querySelector('#thread .shop-chat-card');
+    const card=globalThis.document.querySelector('#thread .shop-chat-card');
     const lid=card.querySelector('.gift-lid');
     return [card.innerText.trim(),!!lid&&lid.offsetHeight>0,
-      !!lid&&getComputedStyle(lid,'::before').content!=='none',
-      document.querySelectorAll('#thread .gift-lid').length,card.scrollWidth<=card.clientWidth];
+      !!lid&&globalThis.getComputedStyle(lid,'::before').content!=='none',
+      globalThis.document.querySelectorAll('#thread .gift-lid').length,card.scrollWidth<=card.clientWidth];
   });
   assert.deepEqual(result,['轻绒披毯',true,true,1,true]);
 });

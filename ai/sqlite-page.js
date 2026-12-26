@@ -134,7 +134,8 @@
     }
     data.settings.dailyGenAttempts={};
     const messages=[],daily=new Map(),historyOnly=new Set(),archivedCounts=new Map();
-    const first={limit:100,signal},messagePage=account?{limit:2000,signal}:first;
+    const bulk=account&&chat.bulkMessagePages===true;
+    const first={limit:100,signal},messagePage=bulk?{limit:2000,signal}:first;
     // Keep cursors sequential within each role. Read independent roles together, then
     // assemble in profile order regardless of which response arrived first.
     async function pages(role,group,options){
@@ -157,7 +158,7 @@
         ]);
       }
     }
-    await Promise.all(Array.from({length:Math.min(account?3:1,reads.length)},readRoles));
+    await Promise.all(Array.from({length:Math.min(bulk?3:1,reads.length)},readRoles));
     for(const [position,role] of profiles.roles.entries()){
       const [details,firstMessages,firstCalls]=reads[position];
       daily.set(role.id,details.collections);
