@@ -901,3 +901,36 @@ test('a failed linked step import preserves the URL for explicit retry',async t=
   await page.waitForURL(origin+'/');
   assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).habitCheckins['2026-06-06']['habit-steps'],stateKey),2310);
 });
+
+test('symbol-only controls avoid loading a Chinese font until actual Chinese text is visible',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,{systemLanguage:'en'},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(key=>localStorage.setItem(key,JSON.stringify({
+    roles:[{id:'a',name:'Synthetic',permissions:{}}],settings:{systemLanguage:'en'},
+    messages:[{id:'1',role:'a',text:'Original text',author:'user',createdAt:Date.now()}]
+  })),stateKey);
+  const names=[];
+  await page.route(origin+'/fonts/**',route=>{
+    const name=new URL(route.request().url()).pathname.split('/').pop();
+    names.push(name);
+    if(!['xihei.ttf','roboto.ttf'].includes(name))return route.abort();
+    const bytes=readFileSync(path.join(root,'fonts',name+'.br'));
+    return route.fulfill({contentType:'font/ttf',body:require('node:zlib').brotliDecompressSync(bytes)});
+  });
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').click();
+  await page.locator('[data-role=a][data-go=chat]').click();
+  await page.locator('#thread').getByText('Original text').waitFor();
+  await page.evaluate(()=>globalThis.document.fonts.ready);
+  assert.deepEqual(names,['roboto.ttf']);
+  assert.equal(await page.locator('.chat-identity .avatar').innerText(),'✿');
+  assert.equal(await page.locator('[data-menu=chatInsights]').innerText(),'⋯');
+  const input=page.locator('#chatForm textarea[name=message]');
+  await input.fill('保留原文。');
+  await page.evaluate(()=>globalThis.document.fonts.ready);
+  assert.deepEqual(names,['roboto.ttf','xihei.ttf']);
+  assert.equal(await input.inputValue(),'保留原文。');
+});
