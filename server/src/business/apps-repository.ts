@@ -250,16 +250,6 @@ export class AppsRepository {
     this.link(messages,old.role_id??undefined,old.domain==='shopping'?'shopOrderId':'deliveryOrderId',id,old.domain==='takeout');
     return {revision:this.put('order',id,old.role_id,{...previous,...value},old).revision};
   }
-  hasSignedNote(id:string,operation:string,role:string,updatedAt:unknown,append=false){
-    if(append)return typeof updatedAt==='number'&&Boolean(this.db.prepare(
-      "SELECT 1 FROM notes WHERE id=? AND deleted=0 AND json_extract(payload,'$.signedAppends[#-1].sourceOperation')=? "+
-      "AND json_extract(payload,'$.signedAppends[#-1].authorRole')=? AND json_extract(payload,'$.updatedAt')=?"
-    ).get(id,operation,role,updatedAt));
-    return typeof updatedAt==='number'&&Boolean(this.db.prepare(`
-    SELECT 1 FROM notes WHERE id=? AND deleted=0 AND json_extract(payload,'$.source')='chat'
-      AND json_extract(payload,'$.sourceOperation')=? AND json_extract(payload,'$.authorRole')=?
-      AND json_extract(payload,'$.updatedAt')=?`).get(id,operation,role,updatedAt));
-  }
   orderNotes(ids:string[]){
     const rows=this.rows('note');
     const positions=new Map(ids.map((id,index)=>[id,index]));

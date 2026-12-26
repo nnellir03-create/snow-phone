@@ -406,12 +406,6 @@ export class BrowserToolBridge {
     return fail(403,'app_tool_permission_denied');
   }
 
-  private savedNote?:(id:string,operation:string,role:string,updatedAt:unknown,append?:boolean)=>boolean;
-
-  bindSignedNotes(check:NonNullable<BrowserToolBridge['savedNote']>){
-    this.savedNote=check;
-  }
-
   // Require the actual in-flight dispatch, not merely the role's general permission.
   allowSignedNote(owner:Owner,turnId:string,note:Record<string,unknown>){
     if(!this.policy.privateOwner||typeof note.sourceOperation!=='string')return false;
@@ -486,12 +480,6 @@ export class BrowserToolBridge {
     if(operation.saved&&result.status==='success'&&!operation.saved(result.value))return fail(409,'tool_result_invalid');
     if(dailyKind(operation.toolName)&&result.status==='success'&&result.value.status==='saved'&&
       !this.policy.dailySaved(connection.ref.roleRef,operation.toolName,String(operation.args.day)))
-      return fail(409,'tool_result_invalid');
-    if(this.savedNote&&this.privateOwner&&operation.toolName==='append_shared_note'&&result.status==='success'&&
-      (typeof result.value.noteId!=='string'||!this.savedNote(result.value.noteId,body.operationId,connection.ref.roleRef,result.value.updatedAt,true)))
-      return fail(409,'tool_result_invalid');
-    if(this.savedNote&&operation.toolName==='create_signed_note'&&result.status==='success'&&
-      (result.value.noteId!==active.stamp.turnId||!this.savedNote(active.stamp.turnId,body.operationId,connection.ref.roleRef,result.value.updatedAt)))
       return fail(409,'tool_result_invalid');
     if(active.reader&&result.status==='success'&&!active.reader.matches(operation.args,result.value))
       return fail(400,'invalid_tool_result_schema');

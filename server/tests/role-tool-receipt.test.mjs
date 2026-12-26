@@ -293,3 +293,25 @@ for(const mode of ['disconnect','revoked','stale turn','restart'])test('no page 
     assert.equal(denied,true);
   }finally{active.close();}
 });
+
+for(const name of ['create_signed_note','append_shared_note'])for(const mode of ['absent','revoked','modified','saved'])
+  test(name+' current signature · '+mode,async t=>{
+    const {repo,send,bridge,owner,turnId}=fixture(t,['notes.read']);
+    const append=name==='append_shared_note',title='旅行',text='原文🌿',prior='已有',id=append?'shared':turnId;
+    const edit=(revision,value)=>repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id,revision,value},
+      (turn,note)=>bridge.allowSignedNote(owner,turn,note));
+    repo.db.prepare("INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES('src','a',1,1,'user',?,?)")
+      .run(turnId,JSON.stringify({text:'synthetic'}));
+    if(append)edit(0,{id,body:prior,title});
+    const result=send(name,append?{text}:{title,text},{status:'ok',noteId:id,updatedAt:2},({operationId})=>{
+      if(mode==='absent')return;
+      const signature={authorName:'a',authorRole:'a',sourceTurn:turnId,sourceOperation:operationId};
+      const body=append?prior+'\n'+text:text;
+      if(append)edit(1,{body,updatedAt:2,signedAppends:[{...signature,start:prior.length+1,end:body.length}]});
+      else edit(0,{id,title,body,...signature,source:'chat',createdAt:2,updatedAt:2});
+      if(mode==='revoked')repo.db.exec("UPDATE messages SET payload=json_set(payload,'$.revoked',1) WHERE id='src'");
+      if(mode==='modified')repo.db.prepare("UPDATE notes SET payload=json_set(payload,'$.body','different') WHERE id=?").run(id);
+    });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
