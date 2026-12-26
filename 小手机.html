@@ -336,7 +336,15 @@ const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(
 const {sampleLocalTime,clockTime:peekClock,paintClock}=createPhoneClock(localDay);
 const {walletMonth,salaryThrough,walletTab,walletScreen,selectWalletTab,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet,{heading,esc,systemText,uiIcon});
 // Catch up old balances on a wallet transaction. Only a new payday should write from the clock.
-const openingPayday=salaryThrough(new Date());
+const walletOpenedAt=new Date(),openingPayday=salaryThrough(walletOpenedAt);
+if(!state.wallet){
+  // Apps can read the opening balance. Only assigning a wallet includes it in a save.
+  const preview=settleWalletRecord(undefined,walletOpenedAt);
+  Object.defineProperty(state,'wallet',{configurable:true,enumerable:false,
+    get(){return preview;},
+    set(value){Object.defineProperty(this,'wallet',{configurable:true,enumerable:true,writable:true,value});}
+  });
+}
 let walletSalaryPending=false,walletSalaryRetry=0,walletView={category:'expense'};
 function settleWallet(now=new Date()){
   state.wallet=settleWalletRecord(state.wallet,now);

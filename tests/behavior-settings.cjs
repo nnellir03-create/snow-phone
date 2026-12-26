@@ -96,6 +96,32 @@ for (const scenario of ['missing', 'overdue']) test('read-only navigation preser
     ['opening', 'salary:2026-07-05'] : ['opening', 'salary:2026-06-05', 'salary:2026-07-05']);
 });
 
+test('a first-run wallet is visible to app code but an unrelated save omits it', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  await page.route(origin + '/', async route => {
+    const html = readFileSync(path.join(root, '小手机.html'), 'utf8');
+    const hook = 'async function save(avatarUpdate){';
+    await route.fulfill({contentType:'text/html', body:html.replace(hook, 'globalThis.fixture={state,save};' + hook)});
+  });
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    delete state.wallet;
+    state.desktopNotes = [{roleId:'synthetic-char', text:'Today', createdAt:Date.now()}];
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.goto(origin);
+  assert.equal(await page.evaluate(() => globalThis.fixture.state.wallet?.ledger[0].kind), 'opening');
+  assert.equal(await page.evaluate(async key => {
+    const {state,save} = globalThis.fixture;
+    state.settings.systemLanguage = 'en';
+    if (!await save()) throw Error('save failed');
+    return Object.hasOwn(JSON.parse(localStorage.getItem(key)), 'wallet');
+  }, stateKey), false);
+});
+
 test('an unchanged home minute does not redraw the clock or read the whole save for a published note', async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
