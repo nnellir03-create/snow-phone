@@ -4032,6 +4032,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
       const original=guard;
       guard=()=>{original();listening.check('manage');};
       guard.permit=original.permit;
+      guard.pageOperation=original.pageOperation;
     }
     return applySharedMusic(id,args,signal,guard);
   };
@@ -4161,6 +4162,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
       const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
       check(permission,signal);
       const guard=(...target)=>{check(permission,signal);verify?.(...target);};
+      if(event?.pageReceipt)guard.pageOperation=event.operationId;
       if(verify){
         guard.permit=async()=>{
           const {connectionId,operationId,attemptId,toolCallId,permissionRevision,writeDigest:digest}=event;
@@ -12618,7 +12620,7 @@ async function commitAppToolFields(fields,guard){
       guard();
       if(guard.permit){await guard.permit();guard();}
       if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
-      saveVersion=await legacyStore.commitRaw(raw,expected);
+      saveVersion=await legacyStore.commitRaw(raw,expected,{toolOperation:guard.pageOperation});
       if(fields.settings?.background&&legacyStore.confirmedBackground){
         let actual;
         try{actual=legacyStore.confirmedBackground();}catch{throw Error('theme_receipt_missing');}

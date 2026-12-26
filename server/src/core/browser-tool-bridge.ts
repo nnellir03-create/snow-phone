@@ -1,4 +1,6 @@
 import type {GenerationRun,Generated} from './app-tool-usage.ts';
+import type {PageChange} from '../business/page-routes.ts';
+import type {RoleToolReceipt} from '../business/role-tool-receipt.ts';
 import {checkCalendarCommit} from './archive-write.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {sensitive} from './sensitive-write.ts';
@@ -36,7 +38,7 @@ type Stamp = {mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>vo
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
-type Operation = {saved?:(value:Record<string,unknown>)=>boolean;verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
+type Operation = {saved?:RoleToolReceipt;verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
   id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
@@ -170,7 +172,8 @@ export class BrowserToolBridge {
     // The watcher, permission revisions and individual operation deadlines remain active.
     connection.expiresAt=Math.min(connection.owner.expiresAt,owner.expiresAt);
     connection.active=active;
-    const beforeRound=()=>{
+    const effects:(()=>boolean)[]=[];
+    const checkTurn=()=>{
       combined.throwIfAborted();
       this.verifyGrants(active);
       reader?.verify();
@@ -184,8 +187,13 @@ export class BrowserToolBridge {
       allowed(used.size?[...used]:[current[0]]);
       return current;
     };
+    const beforeRound=()=>{
+      const current=checkTurn();
+      if(effects.some(verify=>!verify()))return fail(409,'tool_result_invalid');
+      return current;
+    };
     const recheck=()=>{
-      try{beforeRound();}
+      try{checkTurn();}
       catch(error){active.cancel.abort(error);}
     };
     const unsubscribe=this.guard?this.policy.onChange(recheck):undefined;
@@ -307,9 +315,10 @@ export class BrowserToolBridge {
             const ref=call.arguments.ref;
             const selected=typeof ref==='string'?selections.get(ref):undefined;
             if(selected)selections.delete(String(ref));
-            operation.saved=this.policy.receipt?.(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected);
+            operation.saved=this.policy.receipt?.(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected,operationId);
             operation.sentToPage=true;
             return emit('tool_request',{
+              ...(operation.saved?.stage&&{pageReceipt:true}),
               ...(local?.generation&&{generation:true}),
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
@@ -322,6 +331,8 @@ export class BrowserToolBridge {
           if(this.policy.receipt&&Array.isArray(value.value.rows)){
             for(const row of value.value.rows)if(typeof row.ref==='string')selections.set(row.ref,{name:call.name,row});
           }
+          const saved=operation.saved;
+          if(saved&&value.value.status!=='unavailable')effects.push(()=>saved(value.value));
           if(proof)verified=true;
           operation.state='succeeded';
           audit('completed',call);
@@ -382,6 +393,17 @@ export class BrowserToolBridge {
     operation.verify?.();
     this.verifyGrants(active);
     return {active,operation};
+  }
+
+  stagePage(owner:Owner,id:string,changes:PageChange[]){
+    for(const connection of this.connections.values()){
+      if(connection.owner.id!==owner.id)continue;
+      const pending=connection.active?.operations.get(id);
+      if(!pending?.sentToPage||!pending.saved?.stage)continue;
+      this.socialOperation(owner,connection.id,id,connection.ref,pending.toolName);
+      return pending.saved.stage(changes);
+    }
+    return fail(403,'app_tool_permission_denied');
   }
 
   private savedNote?:(id:string,operation:string,role:string,updatedAt:unknown,append?:boolean)=>boolean;

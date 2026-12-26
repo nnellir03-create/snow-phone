@@ -785,14 +785,15 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation}={}){
         requireVersion(expected);
+        if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
         if(unconfirmed?.share&&(unconfirmed.share!==share||unconfirmed.raw!==raw))conflict();
         const retry=!!share&&unconfirmed?.share===share;
         if((checkOnly&&!retry)||(share&&unconfirmed&&!retry))conflict();
         const account=accountPage();
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
-        if(account&&!unconfirmed){
+        if(account&&(!unconfirmed||unconfirmed.batch.toolOperation)){
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
@@ -807,7 +808,7 @@
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
           plan(view,view.data,mergeEdits(before,after,view.data),delivery):plan(view,before,after,delivery);
         if(changes.length){
-          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes};
+          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation})};
           unconfirmed={raw,changes,batch,share};
           try{await client.pageTransaction(batch,controller.signal,{retry,checkOnly});}
           catch(error){
