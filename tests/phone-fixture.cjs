@@ -24,7 +24,7 @@ const probes = {
   'ledger.js': 'walletSalaryPending',
   'timed-work.js': 'pollAccount',
   'weather.js': 'prepareCharacterWeather!',
-  'garden.js': 'writeGardenText gardenDailyTasks generateGardenEntry',
+  'garden.js': 'writeGardenText gardenDailyTasks growGarden generateGardenEntry',
   'delivery.js': 'refreshDeliveryShops',
   'inspection.js': 'syncPhone phoneContext phoneSnapshot phoneImageKey',
   'shopping.js': 'shopRecommend shopGenerateImage shopRole',
