@@ -16,6 +16,22 @@ const post={name:'Lane',handle:'lane',text:'A bright morning.'};
 const day='2026-06-03';
 const targets={schedule:[day],diary:[day]};
 
+test('Amber confirms each settled reply once and keeps mismatched attempts unacknowledged',async()=>{
+  const confirmed=[],sent=[],card={roleId:'a',turnId:randomUUID(),sessionId:randomUUID(),id:randomUUID(),text:'Hello'};
+  const ctx={state:{roles:[{id:'a'}],settings:{}},barPending:new Set(),uuid:randomUUID,
+    sceneBinding:async()=>({}),chatPersona:()=>({}),chatReplyLanguages:new Map(),recordSceneUsage(){},
+    snowAccount:{confirmTurn:id=>confirmed.push(id)},
+    modelClient:()=>({privateChat:async({turnId,attemptId})=>{
+      sent.push(attemptId);
+      return {turnId,attemptId:sent.length===1?randomUUID():attemptId,reply:{bubbles:['Yes']}};
+    }})};
+  runInNewContext(section('async function replyAtBar(','// Pending text is visible'),ctx);
+  assert.equal(await ctx.replyAtBar(card),false);
+  assert.deepEqual(confirmed,[]);
+  for(let i=0;i<33;i++)assert.equal(await ctx.replyAtBar({...card,turnId:randomUUID(),id:randomUUID()}),true);
+  assert.deepEqual(confirmed,sent.slice(1));
+});
+
 test('A shared playlist and its initial track use one atomic save with no empty list on a stale index',async()=>{
   const tracks=[{title:'First',artist:'Sample',originalId:'10'},{title:'Second',artist:'Sample',originalId:'11'}];
   let writes=0;

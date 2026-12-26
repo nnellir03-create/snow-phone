@@ -717,6 +717,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const current=bound&&roleEvents.eligible(controller.signal,()=>(
       dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&repository.snapshot().revision===snapshot.revision,timed??dailyEvent);
     const verifyTurn=()=>{
+      if(bar&&(!matchingAmberRole()||!bar.current()))return fail(403,'app_tool_permission_denied');
       if(current&&!current()){
         if(timed)return fail(409,'timed_event_changed');
         if(dailyEvent)return fail(409,'daily_task_changed');
@@ -726,7 +727,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(origin&&(!chatEvent!.current()||perception&&perception.role!==origin.role||
           body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
         return fail(403,'app_tool_permission_denied');
-      if(bar&&(!matchingAmberRole()||!bar.current()))return fail(403,'app_tool_permission_denied');
       if(author&&!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
       if(privateOwner&&body.input.app?.phonePreview&&!phoneAllowed())return fail(403,'app_tool_permission_denied');
       if(recall&&reference&&memoryRole){

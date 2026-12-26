@@ -5624,6 +5624,8 @@ async function replyAtBar(card){
     },undefined,undefined,id);
     recordSceneUsage(id,result);
     const received=result.turnId===turnId&&result.attemptId===attemptId&&!!result.reply?.bubbles?.length;
+    // The server settles the bar event before returning the matching reply.
+    if(received)globalThis.snowAccount?.confirmTurn?.(attemptId);
     void modelClient().billResult?.(result.requestId,received?'saved':'invalid');
     return received;
   }catch{return false;}
