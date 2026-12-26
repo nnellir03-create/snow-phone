@@ -312,6 +312,93 @@ async function resolvePrivateTools(calls:readonly ToolCall[],options:{
   return {results,choice:choices[0]};
 }
 
+type PrivateTool=Parameters<typeof runToolTurns>[1][number];
+type Personal=z.infer<typeof personal>;
+type OfferOptions={
+  options?:Personal;last?:string;changedApps?:z.infer<typeof submission>['changedApps'];
+  fixed:boolean;flexible:boolean;library:boolean;game:boolean;listening?:Personal['music'];
+  discovery:boolean;musicAllowed:()=>boolean;musicComment:boolean;social:boolean;
+};
+
+// Only project a granted tool onto this plant's available tasks. Never broaden its validator.
+function gardenOffer(bound:PrivateTool,tasks:readonly string[]):PrivateTool{
+  const inputSchema=structuredClone(bound.inputSchema);
+  const properties=inputSchema.properties as Record<string,unknown>;
+  properties.task={type:'string',enum:tasks,description:'Choose one currently available task for this plant.'};
+  delete properties.generateNote;
+  if(bound.name==='manage_shared_garden'&&!tasks.includes('leave_note'))delete properties.message;
+  return {...bound,inputSchema,validateArguments(value){
+    if(!bound.validateArguments(value))return false;
+    const args=value as Record<string,unknown>;
+    return !Object.hasOwn(args,'generateNote')&&tasks.includes(String(args.task));
+  }};
+}
+
+function catalogPrices(reads:PrivateTool[],catalog:NonNullable<Personal['catalog']>){
+  const spending=reads.filter(t=>spendsFunds(t.name));
+  if(!spending.length)return;
+  const prices:Record<string,number>={};
+  for(const t of spending){
+    if(!catalog.tools.includes(t.name as typeof catalog.tools[number]))continue;
+    const properties=t.inputSchema.properties as Record<string,{enum?:string[]}>;
+    for(const item of properties?.product?.enum??properties?.dish?.enum??[]){
+      if(catalog.prices[item])prices[item]=catalog.prices[item]!;
+    }
+  }
+  return prices;
+}
+
+const allowedMusic=new Map([['listen_invite','invite'],['song_share','share'],['song_like','like'],
+  ['song_comment','comment'],['share_music_comment','manage']] as const);
+
+function privateOffers(granted:PrivateTool[],eligible:PrivateTool[],input:z.infer<typeof textInput>,config:OfferOptions){
+  const {options,last,changedApps,listening,library,discovery}=config;
+  const selection=config.fixed?undefined:selectPrivateTools(granted,input,{
+    last,changedApps,calendar:options?.calendar,listening,discovery,library,savedNotes:options?.savedNotes
+  });
+  let reads=selection?.tools.map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
+    chatProjection(tool,input.current.text,!!input.app?.sharedPlayback))??granted;
+  let prices;
+  if(config.flexible){
+    const invitation=config.game&&granted.find(t=>t.name==='invite_star_trail');
+    if(invitation)reads.push(invitation);
+    for(const name of ['manage_shared_garden','tend_shared_plant']){
+      const bound=granted.find(t=>t.name===name);
+      if(!bound)continue;
+      reads=reads.filter(t=>t.name!==name);
+      const tasks=name==='manage_shared_garden'?options?.garden:options?.care&&[options.care];
+      if(tasks)reads.push(gardenOffer(bound,tasks));
+    }
+    if(options?.catalog){
+      const allowed=options.catalog.tools.filter(name=>name!=='place_takeout_order'||canOfferTakeout(input));
+      reads=privateGiftTools(granted,reads,input.current.text,allowed);
+      prices=catalogPrices(reads,options.catalog);
+    }
+  }
+  if(config.social)reads=privateSocialTools(granted,reads,input,conversationalForum);
+  if(discovery){
+    const noteBlocked=notePrivacyBoundary(input.current.text)||
+      input.history.slice(-4).some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
+    for(const tool of eligible){
+      const item=packageTool(tool.name);
+      if(!item)continue;
+      if(['get_couple_overview','read_garden_journal'].includes(item.name)&&!options?.coupleSpace)continue;
+      if(item.name==='comment_garden_harvest'&&(!options?.harvestComment||noteBlocked))continue;
+      if(item.name==='read_shared_discussion'&&!reads.some(t=>t.name==='read_shared_reading_position'))continue;
+      if(item.name==='couple_question'&&!options?.question||item.name==='keep_message'&&(!options?.keep||noteBlocked))continue;
+      if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked))continue;
+      if(item.name==='send_takeout_gift'&&!canOfferTakeout(input))continue;
+      if(item.pack==='music'){
+        const kind=allowedMusic.get(item.name);
+        if(!kind||!listening?.includes(kind)||!config.musicAllowed())continue;
+        if(item.name==='share_music_comment'&&!config.musicComment)continue;
+      }
+      reads.push(tool);
+    }
+  }
+  return {reads,changes:selection?.changes??[],prices};
+}
+
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
@@ -640,8 +727,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const pilotRole=(syntheticSchedulePilot||syntheticGardenPilot)&&strict&&name==='private-chat'&&musicOwner&&body.toolConnectionId?
       bridge?.boundRole(musicOwner,body.toolConnectionId):undefined;
     const schedulePilot=syntheticSchedulePilot&&pilotRole==='synthetic-f3-schedule';
-    const selectedRead=roleRead?roleRead.name:localAction?writeTool(localAction):notes?.engine==='sdk'?'read_notes':inspection?'inspect_phone_app':forumRead?'use_x_forum':musicListOnly?'manage_shared_music':schedulePilot?'get_character_schedule':
-      pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined;
+    const selectedRead=roleRead?.name||localAction&&writeTool(localAction)||notes?.engine==='sdk'&&'read_notes'||
+      inspection&&'inspect_phone_app'||forumRead&&'use_x_forum'||musicListOnly&&'manage_shared_music'||
+      schedulePilot&&'get_character_schedule'||(pilotRole==='synthetic-f3-garden'?syntheticGardenPilot:undefined);
     // The browser normally also sends this activity inline. Only the authorized receipt may supply it here.
     if(schedulePilot&&body.input.app)delete body.input.app.characterActivity;
 
@@ -909,88 +997,21 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(task)return scope.some(name=>name===tool.name);
           return !selectedRead||tool.name===selectedRead;
         });
-        const fixed=task||selectedRead||pilot;
-        const library=!!bridge?.privateOwner&&!fixed&&!strict&&!recall;
-        const selection=fixed?undefined:selectPrivateTools(scopedReads,body.input,{
-          last:toolTurn?.lastTool,changedApps:strict||draftOnly?undefined:body.changedApps,
-          calendar:options?.calendar,listening,discovery:mcp&&!draftOnly,library,savedNotes:options?.savedNotes
+        if(selectedRead&&!scopedReads.length||task&&scopedReads.length!==scope.length)
+          throw new DirectFailure('tool_not_registered',403);
+        const fixed=!!(task||selectedRead||pilot);
+        const flexible=!fixed&&!strict&&!recall;
+        const library=!!bridge?.privateOwner&&flexible;
+        const discovery=mcp&&!draftOnly;
+        const {reads,changes,prices}=privateOffers(scopedReads,eligible,body.input,{
+          options,last:toolTurn?.lastTool,changedApps:strict||draftOnly?undefined:body.changedApps,
+          fixed,flexible,library,game,listening,discovery,musicAllowed,musicComment:!!(built.musicIncluded&&musicOffer),
+          social:privateOwner&&!fixed&&!recall
         });
-        const changes=selection?.changes??[];
         if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify(changes);
-        const reads=selection?.tools.map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
-          chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback))??scopedReads;
-        if(!task&&!selectedRead&&!pilot&&!strict&&!recall){
-          const invitation=game&&scopedReads.find(t=>t.name==='invite_star_trail');
-          if(invitation)reads.push(invitation);
-          // Current targets narrow a live garden grant. A topic alone cannot enable a write.
-          for(const name of ['manage_shared_garden','tend_shared_plant']){
-            const bound=scopedReads.find(t=>t.name===name);
-            if(!bound)continue;
-            const index=reads.findIndex(t=>t.name===name);
-            if(index>=0)reads.splice(index,1);
-            const tasks:readonly string[]|undefined=name==='manage_shared_garden'?options?.garden:options?.care?[options.care]:undefined;
-            if(!tasks)continue;
-            const entry={...bound};
-            entry.inputSchema=structuredClone(bound.inputSchema);
-            const properties=entry.inputSchema.properties as Record<string,unknown>;
-            properties.task={type:'string',enum:tasks,description:'Choose one currently available task for this plant.'};
-            delete properties.generateNote;
-            if(name==='manage_shared_garden'&&!tasks.includes('leave_note'))delete properties.message;
-            entry.validateArguments=(value:unknown)=>{
-              if(!bound.validateArguments(value))return false;
-              const args=value as Record<string,unknown>;
-              return !Object.hasOwn(args,'generateNote')&&tasks.includes(String(args.task));
-            };
-            reads.push(entry);
-          }
-        }
+        if(system&&prices)system.content+=simulatedFundsV1+JSON.stringify({currentPrices:prices});
         const catalog=options?.catalog;
-        if(catalog&&!task&&!pilot&&!selectedRead&&!strict&&!recall){
-          const allowed=catalog.tools.filter(name=>name!=='place_takeout_order'||canOfferTakeout(body.input));
-          const live=privateGiftTools(scopedReads,reads,body.input.current.text,allowed);
-          reads.splice(0,reads.length,...live);
-          if(system){
-            const prices:Record<string,number>={};
-            for(const t of live){
-              if(!spendsFunds(t.name)||!catalog.tools.includes(t.name as typeof catalog.tools[number]))continue;
-              const properties=t.inputSchema.properties as Record<string,{enum?:string[]}>;
-              for(const item of properties?.product?.enum??properties?.dish?.enum??[]){
-                if(catalog.prices[item])prices[item]=catalog.prices[item]!;
-              }
-            }
-            if(Object.keys(prices).length||live.some(t=>spendsFunds(t.name)))
-              system.content+=simulatedFundsV1+JSON.stringify({currentPrices:prices});
-          }
-        }
-        if(selectedRead&&!reads.length)throw new DirectFailure('tool_not_registered',403);
-        if(task&&reads.length!==scope.length)throw new DirectFailure('tool_not_registered',403);
-        if(privateOwner&&!task&&!selectedRead&&!pilot&&!recall){
-          const allowed=privateSocialTools(scopedReads,reads,body.input,conversationalForum);
-          reads.splice(0,reads.length,...allowed);
-        }
-        if(mcp&&!draftOnly){
-          const noteBlocked=notePrivacyBoundary(body.input.current.text)||
-            body.input.history.slice(-4).some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
-          const allowedMusic=new Map([['listen_invite','invite'],['song_share','share'],['song_like','like'],
-            ['song_comment','comment'],['share_music_comment','manage']] as const);
-          for(const tool of eligible){
-            const item=packageTool(tool.name);
-            if(!item)continue;
-            if(['get_couple_overview','read_garden_journal'].includes(item.name)&&!options?.coupleSpace||item.name==='comment_garden_harvest'&&!options?.harvestComment)continue;
-            if(item.name==='read_shared_discussion'&&!reads.some(t=>t.name==='read_shared_reading_position'))continue;
-            if(item.name==='couple_question'&&!options?.question||item.name==='keep_message'&&(!options?.keep||noteBlocked))continue;
-            if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked))continue;
-            if(item.name==='send_takeout_gift'&&!canOfferTakeout(body.input))continue;
-            if(item.name==='comment_garden_harvest'&&noteBlocked)continue;
-            if(item.pack==='music'){
-              const kind=allowedMusic.get(item.name);
-              if(!kind||!listening?.includes(kind)||!musicAllowed())continue;
-              if(item.name==='share_music_comment'&&(!built.musicIncluded||!musicOffer))continue;
-            }
-            reads.push(tool);
-          }
-        }
-        const formats=(toolTurn||mediaOnlyTurn)&&!task&&!selectedRead&&!pilot&&!recall&&!strict?[
+        const formats=(toolTurn||mediaOnlyTurn)&&flexible?[
           ...(mediaKinds.has('voice')?[voiceSelection]:[]),...(mediaKinds.has('image')?[imageSelection]:[])
         ]:[];
         const final=(mcp||chatActionsEnabled)&&!draftOnly&&!describeCapabilities?replyTool(body.input.app?.reactions,formats,
@@ -1008,10 +1029,18 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(system&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
         if(system&&!definitions.length)system.content+=' '+noToolsV1;
         if(system&&definitions.length&&!describeCapabilities){
-          const guidance=' '+(task?taskPromptsV1[task.workflow!]:localAction?localWriteInstruction+(generation&&localAction!=='care'?' '+forumGenerationInstruction:playback(localAction)?' '+simulatedPlayerInstruction:''):roleRead?roleReadInstruction:notes?noteReadInstruction:inspection?phoneReadInstruction:forumRead?forumReadInstruction:musicListOnly?musicListInstruction:appToolInstruction(definitions.some(t=>t.name==='create_signed_note'),library&&definitions.some(t=>t.name==='leave_reading_bubble'),
-            privateOwner&&definitions.some(t=>t.name==='publish_character_moment'||t.name==='use_x_forum'),!!memoryTools));
+          let guidance;
+          if(task)guidance=taskPromptsV1[task.workflow!];
+          else if(localAction){
+            guidance=localWriteInstruction;
+            if(generation&&localAction!=='care')guidance+=' '+forumGenerationInstruction;
+            else if(playback(localAction))guidance+=' '+simulatedPlayerInstruction;
+          }else guidance=roleRead&&roleReadInstruction||notes&&noteReadInstruction||inspection&&phoneReadInstruction||
+            forumRead&&forumReadInstruction||musicListOnly&&musicListInstruction||
+            appToolInstruction(definitions.some(t=>t.name==='create_signed_note'),library&&definitions.some(t=>t.name==='leave_reading_bubble'),
+              privateOwner&&definitions.some(t=>t.name==='publish_character_moment'||t.name==='use_x_forum'),!!memoryTools);
           const summary=task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
-          system.content+=guidance+summary;
+          system.content+=' '+guidance+summary;
         }
         const chatRole=boundRole()??pluginTurn?.role;
         const packageKey=mcp&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
