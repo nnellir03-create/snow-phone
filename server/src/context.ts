@@ -356,7 +356,7 @@ export class ContextBuilder {
       return true;
     };
 
-    const rules = systemPrompt(name, {actorKind:input.app?.actorKind,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+    const rules = systemPrompt(name, {actorKind:input.app?.actorKind,phoneContext:input.app?.phoneContext,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
       media: Boolean(input.app?.media),habitStatus: Boolean(input.app?.habitStatus),
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
