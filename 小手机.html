@@ -1980,6 +1980,12 @@ const memoryPreview=(()=>{
       }
       if(id!==roleId||sessions.get(id)!==s)return false;
       if(data.state==='done'&&data.job)return true;
+      s.summary=data.summary;
+      if(s.summary){
+        s.online=data.online;
+        s.result='';
+        return true;
+      }
       if(data.items.some(item=>item.sourceIds?.length)){
         const originals=new Map();
         // Duplicate IDs within the visible conversation have no unambiguous source.
@@ -2091,10 +2097,11 @@ const memoryPreview=(()=>{
     return btn('run',s.busy?tr('整理中…','Organizing…'):tr('立即整理','Organize now'),'primary',s.busy||s.effective?.auto===false||!s.pending?'disabled':'');
   }
   function homePage(s){
-    const items=active(s);
+    const items=s.summary?null:active(s);
+    const {count,anchors}=s.summary??{count:items.length,anchors:items.filter(i=>i.anchor).length};
     const stat=(n,text)=>'<div><b>'+n+'</b><small>'+text+'</small></div>';
     return group('<div class="mem-person">'+avatar(role())+'<div><strong data-keep-language>'+esc(name(role()))+'</strong><small>Ombre-Brain · '+connection(s)+'</small></div></div>'+
-      '<div class="mem-stats">'+stat(items.length,tr('长期记忆','Memories'))+stat(items.filter(i=>i.anchor).length,tr('锚点','Anchors'))+
+      '<div class="mem-stats">'+stat(count,tr('长期记忆','Memories'))+stat(anchors,tr('锚点','Anchors'))+
       btn('saved','<b>'+messages(roleId).filter(saved).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
       (sceneDiagnostics.has(roleId)?group('<b>'+tr('各场景最近一次带入','Latest context by scene')+'</b>'+sceneUsage(roleId)):'')+
       '<div class="mem-grid mem-home">'+nav('library','memVault',tr('查看、搜索、编辑','Browse and edit'))+
@@ -3147,11 +3154,11 @@ const memoryPreview=(()=>{
       documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,transfer:transferPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
-    if(!s.ready){
+    if(!s.ready||(s.online&&s.summary&&p.key!=='memory')){
       body=status(tr('加载中…','Loading…'));
       if(!s.loading){
         s.loading=true;
-        if(live)void sync(s);
+        if(live)void sync(s,p.key==='memory'?{action:'view',summary:true}:undefined);
         else setTimeout(()=>{s.ready=true;refresh(s);},300);
       }
     }else if(!preview&&!s.online){

@@ -11,11 +11,14 @@ test('memory search keeps the latest repeated query and shows only unambiguous r
   await page.route(/^https?:/,route=>route.abort());
   await page.route('**/ai/core-client.js',route=>route.fulfill({contentType:'application/javascript',body:`
     globalThis.searches=[];
+    globalThis.views=[];
     globalThis.SnowPhoneModelClient={
       memoryEnabled:true,
       async memoryRequest(path,{operation}){
         if(path==='bind')return {binding:'synthetic'};
         if(operation.action==='search')return new Promise(resolve=>searches.push(resolve));
+        views.push(operation);
+        if(operation.summary)return {online:true,summary:{count:2,anchors:1}};
         return {online:true,logs:[],settings:{retrieve:true},items:[
           {id:'first',title:'Earlier',text:'Old',category:2},
           {id:'second',title:'Later',text:'New',category:2,sourceIds:['duplicate','absent','shared','other']}
@@ -34,8 +37,13 @@ test('memory search keeps the latest repeated query and shows only unambiguous r
   await page.click('[data-role=synthetic-char]');
   await page.click('[data-menu=chatInsights]');
   await page.click('[data-mem=memory]');
+  await page.locator('.mem-stats').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
+  assert.deepEqual((await page.locator('.mem-stats b').allTextContents()).slice(0,2),['2','1']);
   await page.click('[data-mem=library]');
   const search=page.locator('[data-mem-query]');
+  await search.waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true},{action:'view'}]);
   await search.fill('needle');
   await page.waitForFunction(()=>globalThis.searches.length===1);
   await search.fill('different');
