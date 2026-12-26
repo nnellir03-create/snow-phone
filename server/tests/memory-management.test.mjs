@@ -103,6 +103,22 @@ test('Management groups current sources per record without repeating joins for e
 
 const summary={action:'view',summary:true};
 
+test('A home scan batches ownership checks and validates each duplicate against the current digest',async t=>{
+  const {db,records,remember,action,writer}=memoryFixture(t);
+  for(let i=0;i<80;i++)remember('native '+i,{id:'n'+i,anchor:i===0});
+  for(let i=0;i<80;i++)writer.recordDecision('A',remember('legacy '+i),'local');
+  records.A.push({...records.A[0],content:'other version'});
+  const query=t.mock.method(db,'prepare');
+  assert.deepEqual((await action(summary)).summary,{count:160,anchors:1});
+  const calls=query.mock.callCount();
+  query.mock.restore();
+  assert.ok(calls<40,`Expected bounded SQL preparation, saw ${calls}`);
+  db.exec("DELETE FROM memory_write_records WHERE role_id='A' AND bucket='n0'");
+  assert.deepEqual((await action(summary)).summary,{count:159,anchors:0});
+  db.exec("UPDATE memory_runtime_registry SET space='other' WHERE role_id='A'");
+  assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
+});
+
 test('Home counts match the owner list across permissions, inactive sources and local materials',async t=>{
   const {writer,remember,action,add,db,configure}=memoryFixture(t);
   assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});

@@ -190,10 +190,30 @@ export class MemoryWriter{
     return {value,read:value.read&&flags.behavior0===true,auto:value.organize&&flags.behavior1===true};
   }
   // Scope approvals to this database, the current space and the exact reviewed record.
-  digest(role:string,row:Bucket){
+  private activeSpace(role:string){
     const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=? AND archived=0').get(role)?.space;
     if(!space)throw Error('Inactive character');
+    return space;
+  }
+  private rowDigest(space:unknown,role:string,row:Bucket){
     return hash(JSON.stringify([space,role,row.id,row.title,row.content,row.domain,row.tags]));
+  }
+  digest(role:string,row:Bucket){
+    return this.rowDigest(this.activeSpace(role),role,row);
+  }
+  // An owner may inspect a withdrawn record, but never a native OB write without its receipt.
+  ownerDecisions(role:string,rows:Bucket[]){
+    const space=this.activeSpace(role);
+    const records=this.db.prepare(`SELECT c.bucket,c.decision,c.digest FROM memory_clearance c
+      WHERE c.role_id=? AND c.bucket IN (SELECT value FROM json_each(?)) AND
+        (c.decision='local' OR (c.decision='native' AND EXISTS (
+          SELECT 1 FROM memory_write_records r WHERE r.role_id=c.role_id AND r.bucket=c.bucket)))`)
+      .all(role,JSON.stringify(rows.map(r=>r.id)));
+    const byId=new Map(records.map(r=>[r.bucket,r]));
+    return (row:Bucket)=>{
+      const record=byId.get(row.id);
+      if(record&&record.digest===this.rowDigest(space,role,row))return record.decision;
+    };
   }
   importApproval(role:string){
     // The account callback takes precedence even when it returns no approval.

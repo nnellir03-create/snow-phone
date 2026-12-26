@@ -512,8 +512,7 @@ export class MemoryService{
     return result;
   }
   private confirmed(role:string,rows:Bucket[],forModel=false,original=false){
-    // A crash after hold can leave an OB bucket without its SQLite receipt.
-    const receipt=this.writer.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND bucket=?');
+    const decisionFor=forModel?(row:Bucket)=>this.writer.clearance(role,row):this.writer.ownerDecisions(role,rows);
     // A job can produce unrelated memories. Check the evidence for this bucket only.
     // Withdrawal changes the message revision, so match its stable identity across revisions.
     const visible=forModel&&evidenceGuard(this.writer,role);
@@ -525,9 +524,9 @@ export class MemoryService{
       if(row.material)return authorized&&authorized.has(row.id);
       if(row.id.startsWith('material-'))return false;
       if(forModel&&(row.hidden||row.archived))return false;
-      const decision=this.writer.clearance(role,row);
+      const decision=decisionFor(row);
       if(decision==='local')return (!forModel||approval?.allows(row.id))&&row.domain.length===1&&category(alias(row.id,row.domain[0]))>0;
-      return decision==='native'&&(visible?visible(row.id):!!receipt.get(role,row.id));
+      return decision==='native'&&(!visible||visible(row.id));
     }).map(row=>original||row.material?row:{...row,domain:row.domain.map(d=>alias(row.id,d))});
   }
   private logItems(role:string,rows:Bucket[]){
@@ -571,9 +570,11 @@ export class MemoryService{
   private snapshot(role:string,rows:Bucket[],summary=false){
     const w=this.writer;
     w.pruneSense();
-    if(w.permissions(role).read&&w.permissions(role).value.retrieve){
-      const witnessed=new Set(w.db.prepare('SELECT bucket FROM memory_visible_sources WHERE role_id=?').all(role).map(v=>v.bucket));
-      const missing=rows.filter(r=>!r.hidden&&!r.archived&&!witnessed.has(r.id)&&w.clearance(role,r)==='native'&&
+    const {read,auto,value}=w.permissions(role);
+    if(read&&value.retrieve){
+      const unwitnessed=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='native'
+        EXCEPT SELECT bucket FROM memory_visible_sources WHERE role_id=?`).all(role,role).map(v=>v.bucket));
+      const missing=rows.filter(r=>!r.hidden&&!r.archived&&unwitnessed.has(r.id)&&w.clearance(role,r)==='native'&&
         !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
     }
@@ -597,7 +598,6 @@ export class MemoryService{
     const ownerRows=[...rows,...materialRows(all,true,false)];
     const allowed=this.modelRows(role,ownerRows);
     const visible=new Set(allowed.map(r=>r.id));
-    const {read,auto,value}=w.permissions(role);
     const sources=this.itemSources(role,ownerRows);
     const items=this.formatted(role,ownerRows,visible,sources).map(row=>{
       const ids=sources.get(row.id)?.map(s=>s.id)??[];
