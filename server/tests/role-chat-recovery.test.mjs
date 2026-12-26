@@ -233,6 +233,22 @@ test('a lost standalone decision cannot become a different write after restart',
   assert.ok(![...replacement.ledger.sent()].some(id=>id.startsWith('steps:')));
 });
 
+test('a sent inline schedule stays unknown if the page vanishes before its daily claim',async t=>{
+  const state=fixture(t,{logged:true}),first=state.open();
+  const calls=[{name:generate,arguments:{day,text:schedule.text}},{name:create,arguments:event}];
+  const work=page=>workflowProgress(chatTasks(page.repo,'a',state.turnId,'UTC',calls),true);
+  const plan=work(first);
+  plan.beginWrites(calls);
+  assert.equal(plan.available(generate),true);
+  plan.dispatch({toolName:generate,arguments:calls[0].arguments});
+  await first.close();
+  const second=state.open(),resumed=work(second);
+  assert.equal(second.repo.accountDailyState('a','schedule',day),'missing');
+  assert.throws(()=>resumed.dispatch({toolName:generate,arguments:calls[0].arguments}),{code:'tool_state_conflict'});
+  assert.throws(()=>resumed.check(calls[1]),{code:'tool_state_conflict'});
+  assert.equal(chatTasks(second.repo,'a',randomUUID(),'UTC',calls).available(generate),true);
+});
+
 for(const mode of ['resume','lost','regranted'])test('three writes across two real restarts · '+mode,async t=>{
   const state=fixture(t,{logged:true,grant:'theme.change'});
   const calls=[{name:theme,arguments:{theme:'lilac'}},{name:create,arguments:event},{name:generate,arguments:{day}}];

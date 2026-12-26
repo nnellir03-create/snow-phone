@@ -125,8 +125,9 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
     if(!available(toolName)||kind&&state?.daily&&!state.daily[kind].includes(String(args.day))||
       toolName==='tend_shared_plant'&&state?.care&&state.care.task!==args.task)
       return fail(409,'tool_state_conflict');
-    // Reply attachments have no independent effect until the reply is saved.
-    if(kind||toolName==='invite_star_trail'||musicWrite(toolName)&&toolName!=='song_like')return;
+    // A legacy daily request has its own dated claim. Inline text is already
+    // a write when dispatched, even if the page never returns its daily receipt.
+    if(kind&&args.text===undefined||toolName==='invite_star_trail'||musicWrite(toolName)&&toolName!=='song_like')return;
     const {risk,action}=classify(toolName,args);
     if(risk<3)return;
     if(toolName==='change_chat_theme'&&pageReceipt)otherSettings=repo.otherSettingsStamp();
