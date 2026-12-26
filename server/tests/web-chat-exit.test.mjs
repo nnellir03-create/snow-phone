@@ -3,11 +3,15 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {openAccount,origin} from './web-account-fixture.mjs';
 
-async function chatPage(t){
+async function chatPage(t,instrument,managed=false){
   const {page,authority}=await openAccount(t,{
     user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],
     messages:[],settings:{systemLanguage:'en'}
-  });
+  },instrument);
+  if(managed){
+    await page.addInitScript(()=>{globalThis.snowTaskSupport=true;});
+    await page.route('**/api/accounts/tasks',route=>route.fulfill({json:{pending:false}}));
+  }
   await page.goto(origin);
   await page.locator('#dock [data-go=messages]').tap();
   await page.locator('[data-role=a][data-go=chat]').tap();
@@ -53,15 +57,19 @@ test('a chat waiting for capabilities cannot borrow the next account page sessio
   assert.deepEqual(calls,['Fresh request']);
 });
 
-test('a user save queued before page exit commits once without starting a late private turn',async t=>{
-  const {page,authority,send,calls,release,restore}=await chatPage(t);
-  release.resolve();
+async function holdSave(page,authority){
   await page.evaluate(id=>new Promise(held=>{
     void globalThis.navigator.locks.request('snow-phone-page-'+id,()=>new Promise(resolve=>{
       globalThis.releaseSave=resolve;
       held();
     }));
   }),authority.generation);
+}
+
+test('a user save queued before page exit commits once without starting a late private turn',async t=>{
+  const {page,authority,send,calls,release,restore}=await chatPage(t);
+  release.resolve();
+  await holdSave(page,authority);
   await send('Saved once');
   await page.locator('#chatForm[data-saving]').waitFor();
   try{await restore();}finally{await page.evaluate(()=>globalThis.releaseSave());}
@@ -73,4 +81,24 @@ test('a user save queued before page exit commits once without starting a late p
   await page.locator('[data-role=a][data-go=chat]').tap();
   assert.equal(await page.locator('#thread').getByText('Saved once',{exact:true}).count(),1);
   assert.deepEqual(calls,[]);
+});
+
+for(const managed of [false,true])test(managed
+  ?'a managed manual song share finishes its original reply once after restoration'
+  :'a standalone song share keeps its receipt without starting a late private turn',async t=>{
+  const {page,authority,calls,release,restore}=await chatPage(t,html=>html.replace('async function save(avatarUpdate){',
+    'globalThis.share=openMusicShare;async function save(avatarUpdate){'),managed);
+  release.resolve();
+  await holdSave(page,authority);
+  await page.evaluate(()=>globalThis.share({originalId:'31',title:'Original song',artist:'Synthetic'}));
+  const dialog=page.locator('[data-music-share][open]');
+  await dialog.locator('[data-share-recipient=a]').tap();
+  await dialog.locator('[data-share-send]').tap();
+  try{await restore();}finally{await page.evaluate(()=>globalThis.releaseSave());}
+  await dialog.waitFor({state:'detached'});
+  await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  const items=authority.repo.conversations.list('a',10).items;
+  assert.deepEqual(calls,managed?['Shared song: Original song\nArtist: Synthetic']:[]);
+  assert.deepEqual(items.filter(row=>row.profile.musicShare).map(row=>row.profile.musicShare.song.title),['Original song']);
+  assert.deepEqual(items.slice(1).map(row=>row.profile.text),managed?['Synthetic reply']:[]);
 });

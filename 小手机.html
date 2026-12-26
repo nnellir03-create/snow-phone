@@ -248,7 +248,7 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         pendingMusicShare=undefined;
         const later=state.messages.findIndex((m,i)=>i>=intent.position&&m.role===message.role);
         state.messages.splice(later<0?state.messages.length:later,0,message);
-        confirmedShare={message,reply:later<0&&(legacyStore.canReplyToShare?.(message)??true)};
+        confirmedShare={message,session:intent.session,reply:later<0&&(legacyStore.canReplyToShare?.(message)??true)};
         if(musicShare)return;
       }
       if(identityEdit){
@@ -12767,14 +12767,14 @@ function showMusicReceipt(char,parent){
     go('chat',char.id);
   },{once:true});
 }
-function finishMusicShare({message,reply}){
+function finishMusicShare({message,reply,session}){
   const char=state.roles.find(r=>r.id===message.role);
   const dialog=document.querySelector('[data-music-share][open]');
   if(dialog?.dataset.shareId===message.id){
     dialog.close();
     if(char)showMusicReceipt(char,dialog.shareParent);
   }
-  if(char&&reply&&state.messages.findLast(m=>m.role===char.id)===message)void replyToPrivateMessage(message);
+  if(char&&reply&&!session?.aborted&&state.messages.findLast(m=>m.role===char.id)===message)void replyToPrivateMessage(message);
 }
 function openMusicShare(track,comment,parent){
   const original=pendingMusicShare?.message;
@@ -12852,6 +12852,7 @@ function openMusicShare(track,comment,parent){
       message:{id:uuid(),turnId:uuid(),role:char.id,author:'user',createdAt:Date.now(),
         text:musicShareText(share),musicShare:share}};
     if(intent.message.role!==char.id)return;
+    if(!managedTasks)intent.session=globalThis.snowAccount?.signal;
     dialog.dataset.shareId=intent.message.id;
     busy=true;dialog.inert=true;button.disabled=true;
     if(!await saveState({musicShare:intent})){
