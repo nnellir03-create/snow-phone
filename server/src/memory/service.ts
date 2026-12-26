@@ -97,6 +97,23 @@ type TaskBinding={current:(owner:string,ref:Ref)=>string;initialized:()=>void;so
 const taskReference=z.object({ref:reference,operation:z.object({action:z.string(),message:z.unknown().optional()})});
 const cancellableReads=new Set(['view','search','network','breath','inbox','letters']);
 
+// Only trim conversational framing at clause boundaries. Keep every remaining
+// phrase intact, including short names and qualifiers that segmentation can lose.
+function questionPhrases(text:string){
+  if(text.length>256||!/[?？]/u.test(text))return;
+  const phrases=text.normalize('NFKC').split(/[，,。！!？?；;]/u).map(part=>part.trim())
+    .filter(part=>!/^(?:请)?用(?:中文|英文|汉语|英语)(?:回我|回答|回复我?)$/u.test(part))
+    .filter(part=>!/^(?:才|刚|突然)?想起来?还?有(?:东西|事情)没(?:拿|取|办|做)$/u.test(part))
+    .map(part=>part
+      .replace(/^(?:今天|昨天|刚才|绕了一圈)?(?:路过|经过|回到|来到)/u,'')
+      .replace(/^(?:咱们|我们)(?:那个|这个)/u,'')
+      .replace(/(?:我又?给?忘了|还记得吗|是几号|(?:放|装|存)了(?:啥|什么)(?:来着)?)$/u,''))
+    .filter(Boolean);
+  if(new Set(phrases).size<2||!phrases.some(p=>p.length>=3)||
+     phrases.some(p=>!/^\p{Script=Han}{2,}$/u.test(p)||/[不没无别勿非未否]/u.test(p)))return;
+  return phrases;
+}
+
 export class MemoryService{
   private sessions=new Map<string,Session>();
   readonly index:LocalIndex;
@@ -329,6 +346,14 @@ export class MemoryService{
           return patterns.every(p=>typeof p==='string'?value.includes(p):p.test(value));
         });
         if(exact.length<=6)lexical=[...lexical,...exact];
+        if(!exact.length){
+          const phrases=questionPhrases(text);
+          if(phrases){
+            const hits=pool.filter(row=>!row.pinned&&!row.material&&
+              phrases.every(p=>row.content.includes(p)||row.title.includes(p)));
+            if(hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content))lexical=[...lexical,hits[0]];
+          }
+        }
       }
     }
     const result=fuse(tagged(pool,labels),lexical,matches??[],text,effective,linked,full);
