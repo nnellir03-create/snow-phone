@@ -339,8 +339,8 @@ test('Private turns refresh the active role binding and propagate a permission d
   const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
   const calls=[];
   let denied=false;
-  const api=runInNewContext(html.slice(html.indexOf('  const channel=live?crypto.randomUUID()'),html.indexOf('  async function sync(s,operation='))+
-    '\n({selectMemoryRole,binding})',{live:true,preview:false,roleId:'a',crypto:globalThis.crypto,sessions:new Map(),historyStack:[],
+  const createBinding=runInNewContext(readFileSync(new URL('../../frontend/memory-binding.js',import.meta.url),'utf8')+'\ncreateMemoryBinding',{crypto:globalThis.crypto});
+  const api=createBinding({live:true,preview:false,route:{roleId:'a'},reset(){},
     modelClient:()=>({memoryRequest:async(action,body)=>{calls.push(body);if(denied)throw Error('memory_forbidden');return {binding:'ref'+calls.length,channel:body.channel};}})});
   api.selectMemoryRole('a');
   const first=await api.binding('a');

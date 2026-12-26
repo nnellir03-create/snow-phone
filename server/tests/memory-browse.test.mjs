@@ -50,9 +50,9 @@ async function openPhone(t,replies,sections,seed=fixture,exposeMessages=false){
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
   },{seed,replies});
   const url=new URL('../../小手机.html',import.meta.url);
-  if(exposeMessages)await page.route('**/*.html',route=>route.fulfill({
-    contentType:'text/html; charset=utf-8',body:readFileSync(url,'utf8').replace('const memoryPreview=',
-      'globalThis.getSyntheticMessages=()=>state.messages;const memoryPreview=')
+  if(exposeMessages)await page.route('**/frontend/memory-preview.js',route=>route.fulfill({
+    contentType:'application/javascript',body:readFileSync(new URL('../../frontend/memory-preview.js',import.meta.url),'utf8').replace('  const sessions=new Map();',
+      'globalThis.getSyntheticMessages=conversation;const sessions=new Map();')
   }));
   await page.goto(url.href);
   await page.click('#dock [data-go=messages]');
