@@ -86,7 +86,7 @@ test('automatic media and timed writing keep their results until the original ap
   await page.evaluate(()=>{
     globalThis.snowTaskSupport=true;
     globalThis.actions=[];
-    const send=globalThis.fetch.bind(window);
+    const send=globalThis.fetch.bind(globalThis);
     globalThis.fetch=(path,init)=>{
       if(path==='/api/accounts/tasks')globalThis.actions.push(JSON.parse(init.body).action);
       return send(path,init);
@@ -135,6 +135,26 @@ test('in-app navigation detaches a running preview while the explicit stop butto
     }
     return globalThis.actions;
   }),['detach','cancel']);
+});
+
+test('a page lost after the last byte but before save cannot strand the unacknowledged reply',async t=>{
+  const {AccountTasks}=await import('../dist/core/account-tasks.js');
+  t.mock.timers.enable({apis:['Date'],now:1700000000000});
+  const tasks=new AccountTasks(),first=randomUUID(),reader=randomUUID(),id=randomUUID();
+  t.after(()=>tasks.close());
+  const job=tasks.start('owner','session',id,'/api/v1/b2/private-chat',{},first);
+  const take=()=>tasks.control('owner','session',{action:'take',reader});
+  job.finish(200,'application/json',Buffer.from('{"reply":"ready"}'));
+  assert.deepEqual(take(),{pending:true});
+  t.mock.timers.tick(59999);
+  assert.deepEqual(take(),{pending:true});
+  t.mock.timers.tick(1);
+  assert.equal(take().task.id,id);
+  tasks.control('owner','session',{action:'cancel',reader:first,id});
+  t.mock.timers.tick(60000);
+  assert.equal(take().task.id,id);
+  tasks.control('owner','session',{action:'ack',reader,id});
+  assert.deepEqual(take(),{pending:false});
 });
 
 test('pending results have a single reader, are session scoped and honour cancellation',async()=>{

@@ -78,12 +78,14 @@ export class AccountTasks{
             old.context.attemptId!==data.attemptId)old.context.superseded=true;
         }
       }),
-      detach:()=>{job.detached=true;},
+      detach:()=>{if(!job.detached){job.detached=true;job.until=0;}},
       finish:(status:number,type:string,body:Buffer)=>{
         if(job.stop.signal.aborted||job.result)return;
         let bytes=body.length;
         for(const j of this.jobs.values())bytes+=j.result?.body.length??0;
         job.result=bytes>128*1024*1024?{status:413,type:'text/plain',body:Buffer.alloc(0)}:{status,type,body};
+        // A browser can disappear between receiving the final byte and confirming a save.
+        if(!job.detached)job.until=Date.now()+60000;
         job.expires=Date.now()+60*60000;
       }
     };
@@ -94,11 +96,12 @@ export class AccountTasks{
     if(cmd.action==='take'){
       let pending=false;
       for(const job of this.jobs.values()){
-        if(!matches(job)||!job.detached)continue;
+        if(!matches(job))continue;
         if(!job.result||job.until>Date.now()){
           if(job.reader!==cmd.reader||!job.result)pending=true;
           continue;
         }
+        job.detached=true;
         job.reader=cmd.reader;
         job.until=Date.now()+60000;
         const {id,path,context,result:{status,type,body}}=job;
@@ -108,7 +111,7 @@ export class AccountTasks{
     }
     const job=this.jobs.get(cmd.id);
     if(job&&matches(job)&&job.reader===cmd.reader){
-      if(cmd.action==='detach')job.detached=true;
+      if(cmd.action==='detach'&&!job.detached){job.detached=true;job.until=0;}
       if(cmd.action==='release')job.until=0;
       if(cmd.action==='renew')job.until=Date.now()+60000;
       if(cmd.action==='cancel'||cmd.action==='ack'&&job.result)this.drop(job);
