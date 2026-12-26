@@ -167,6 +167,50 @@ test('memory exposes counts only, errors and unknown contracts do not echo serve
   }
 });
 
+test('scene previews show public fields, phone counts and reading replies without acting on the content',async t=>{
+  const {add,show,panel,confirm}=await setup(t);
+  const language=root+'language/';
+  const fenced=value=>'\x60\x60\x60json\n'+JSON.stringify(value)+'\n\x60\x60\x60';
+  const posts=[{name:'林',text:'今天下雪',bio:secret,handle:secret,comments:[secret]}];
+  await add(language+'forum-generate',{text:JSON.stringify(posts)});
+  await add(language+'forum-generate',{text:fenced({posts})});
+  await add(language+'phone-sync',{text:fenced({photos:[{title:secret,prompt:secret}],chats:[{messages:[secret]}],
+    books:[{title:secret},{annotation:secret}],refs:[secret],funds:{cash:secret}})});
+  await add(language+'book-discussion',{text:'关于这一段的讨论'});
+  await add(language+'book-discussion',{text:fenced({answer:'共读回复',excerpt:secret,anchor:secret})});
+  await add(language+'moment-update-with-image',{text:fenced({text:'动态正文',imageDescription:secret})});
+  await add(language+'delivery-shops',{text:JSON.stringify([{name:'小店',category:'早餐',description:secret,
+    menu:[{name:'面包',description:secret,price:9.5}]}])});
+  await add(language+'shopping-recommendation',{text:JSON.stringify([{title:'小灯',description:secret,price:12.45}])});
+  for(const expected of [/林[\s\S]*今天下雪/,/林[\s\S]*今天下雪/,/照片\D+1[\s\S]*书籍\D+2/,
+      /关于这一段的讨论/,/共读回复/,/动态正文/,/小店[\s\S]*面包[\s\S]*9\.50/,/小灯[\s\S]*12\.45/]){
+    await show();
+    assert.match(await panel.innerText(),expected);
+    assert.equal(await panel.locator('img,audio,iframe,object,a').count(),0);
+    await confirm();
+  }
+});
+
+test('hidden instructions, scheduled and superseded results and unknown envelopes stay private',async t=>{
+  const {add,show,panel,confirm}=await setup(t,'en');
+  const rows=[
+    ['unknown',secret],['chat-image-scene',secret],['desktop-note-plan',JSON.stringify({text:secret,publishAt:'23:59'})],
+    ['together-invite-generate',JSON.stringify({answer:secret})],['character-diary',JSON.stringify({answer:secret})],
+    ['character-diary','\x60\x60\x60json\n{"text":"'+secret+'"}\n\x60\x60\x60'],
+    ['moment-update-with-image','\x60\x60\x60json\n{"text":"'+secret+'"}'],
+    ['moment-update-with-image',JSON.stringify({text:JSON.stringify({prompt:secret})})],
+    ['phone-sync',JSON.stringify({text:secret,debug:[secret]})],
+    ['forum-generate',JSON.stringify(Array(21).fill({name:'A',text:secret}))],
+    ['book-discussion',secret,{context:{superseded:true}}]
+  ];
+  for(const [scene,text,overrides] of rows)await add(root+'language/'+scene,{text},overrides);
+  for(let i=0;i<rows.length;i++){
+    await show();
+    assert.match(await panel.innerText(),/original app|newer attempt/i);
+    await confirm();
+  }
+});
+
 test('page departure releases pending views without acknowledgement, restore requires verified account event',async t=>{
   const {page,add,answers,toggle,panel,show}=await setup(t);
   const fire=name=>page.evaluate(type=>globalThis.dispatchEvent(new Event(type)),name);
