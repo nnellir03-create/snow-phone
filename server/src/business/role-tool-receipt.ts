@@ -2,6 +2,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import {decodeRecord} from './library-import.ts';
 import {fail} from '../contracts.ts';
 import type {PageChange} from './page-routes.ts';
+import {calendar} from '../core/daily-input.ts';
+import {careAfterTask} from '../core/garden-write.ts';
 import {isDeepStrictEqual} from 'node:util';
 
 type Fields=Record<string,unknown>;
@@ -9,8 +11,11 @@ type Selection={name:string;row:Fields};
 type Check=(value?:Fields)=>boolean;
 export type RoleToolReceipt=((value:Fields)=>boolean)&{stage?:(changes:PageChange[])=>{verify:Check;commit:()=>void}};
 const excerpt=(text:unknown,max:number)=>String(text??'').trim().slice(0,max).replace(/[\uD800-\uDBFF]$/u,'');
+type CareEntry={who:string;task:string;at:number};
 type Garden={
-  active?:{species:string;slot:number;health:number;care:number;done:string;careSlots?:Record<string,number>;note?:{text?:string}};
+  active?:{species:string;slot:number;health:number;care:number;done:string;careSlots?:Record<string,number>;
+    note?:{text?:string;task?:string;at?:number};careLog?:CareEntry[]};
+  careHistory?:CareEntry[];
   journal?:Record<string,{count:number;harvest?:unknown;charNote?:string}>;lastAgentTurn?:string;agentTurns?:string[];
 };
 
@@ -116,7 +121,7 @@ function giftReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fi
   };
 }
 
-function gardenEffect(before:Garden,after:Garden,turn:string,args:Fields,value:Fields){
+function gardenEffect(before:Garden,after:Garden,turn:string,args:Fields,value:Fields,zone?:string){
   if(before.agentTurns?.includes(turn)||before.lastAgentTurn===turn||after.lastAgentTurn!==turn||
      !after.agentTurns?.includes(turn)||args.task!==value.task)return false;
   if(args.species){
@@ -132,27 +137,66 @@ function gardenEffect(before:Garden,after:Garden,turn:string,args:Fields,value:F
   if(task==='leave_note')return !prior.note?.text&&plant.note?.text===args.message;
   if(prior.careSlots?.[task]===prior.slot||plant.careSlots?.[task]!==plant.slot)return false;
   if(task==='prune')return true;
-  return !prior.done&&plant.done==='char'&&plant.care===prior.care+1&&plant.care===value.care&&
+  let care=prior.care+1;
+  if(zone&&after.careHistory!==undefined){
+    const log=prior.careLog??[],history=before.careHistory??log;
+    if(!Array.isArray(log)||!Array.isArray(history)||!Array.isArray(after.careHistory)||
+       !after.careHistory.every(row=>Number.isSafeInteger(row?.at)&&row.at>=0&&row.at<=8640000000000000))return false;
+    const entry=after.careHistory.at(-1);
+    if(entry?.who!=='char'||entry.task!==task||entry.at!==plant.note?.at||plant.note.task!==task||
+       !isDeepStrictEqual(after.careHistory,[...history,entry])||!isDeepStrictEqual(plant.careLog,[...log,entry]))return false;
+    const local=calendar(zone);
+    care=careAfterTask(prior.care,task,history,entry.at,time=>local(time).schedule);
+  }
+  return !prior.done&&prior.care<8&&plant.done==='char'&&plant.care===care&&plant.care===value.care&&
     plant.health===Math.min(100,prior.health+5)&&plant.health===value.health&&plant.note?.text===args.message;
 }
 
 function forumReceipt(db:DatabaseSync,role:string,turn:string,args:Fields,operation:string){
+  const actor='char:'+role,action=String(args.action);
   const key=turn+'|'+JSON.stringify(Object.fromEntries(Object.entries(args).sort(([a],[b])=>a.localeCompare(b))));
   const saved=()=>{
-    const row=db.prepare("SELECT payload FROM forum_actors WHERE kind='char' AND role_id=? AND id=?").get(role,'char:'+role);
-    return row?JSON.parse(String(row.payload)).operations?.[key]:undefined;
+    const row=db.prepare("SELECT payload FROM forum_actors WHERE kind='char' AND role_id=? AND id=?").get(role,actor);
+    return row?JSON.parse(String(row.payload)):{};
   };
-  const prior=saved();
+  const before=saved(),prior=before.operations?.[key];
+  const previous=action==='refresh'?new Set(db.prepare('SELECT id FROM forum_posts').all().map(row=>row.id)):undefined;
   return (value:Fields)=>{
-    if(value.status==='unavailable')return true;
-    const id=saved();
+    const current=saved(),id=current.operations?.[key];
+    if(value.status==='unavailable')return id===undefined;
     if(typeof id!=='string'||id!==(value.id??''))return false;
     if(value.status==='already_recorded'?id!==prior:prior!==undefined||!db.prepare('SELECT 1 FROM operations WHERE id=?').get(operation))return false;
-    if(args.action==='share')return linkedMessage(db,role,'id',id)?.forumPostId===args.postId;
-    if(args.action==='publish'||args.action==='reply')return !!db.prepare(`SELECT 1 FROM forum_posts
-      WHERE id=? AND actor_id=? AND parent_id IS ? AND json_extract(payload,'$.text')=?`)
-      .get(id,'char:'+role,args.action==='reply'?String(args.postId):null,String(args.text??''));
-    return true;
+    if(action==='share')return linkedMessage(db,role,'id',id)?.forumPostId===args.postId;
+    if(action==='publish'||action==='reply'){
+      const row=db.prepare('SELECT payload FROM forum_posts WHERE id=? AND actor_id=? AND parent_id IS ?')
+        .get(id,actor,action==='reply'?String(args.postId):null);
+      if(!row)return false;
+      const post=JSON.parse(String(row.payload));
+      return post.text===(args.text??'')&&post.location===args.location&&isDeepStrictEqual(post.poll?.options,args.poll);
+    }
+    if(action==='delete_own')return !db.prepare('SELECT 1 FROM forum_posts WHERE id=?').get(String(args.postId));
+    if(action==='profile')return current.profile?.name===args.name&&current.profile.bio===args.bio&&
+      current.profile.handle===(typeof args.handle==='string'?args.handle.toLowerCase():before.profile?.handle);
+    if(action==='configure_feed')return isDeepStrictEqual(current.preferences,{
+      posts:args.posts,comments:args.comments,countries:[...new Set(args.countries as string[])]});
+    if(action==='refresh'){
+      // The deduplication marker contains no post IDs. It cannot prove a refresh on its own.
+      if(!Array.isArray(value.posts)||!value.posts.length||new Set(value.posts.map(p=>p.id)).size!==value.posts.length)return false;
+      const read=db.prepare('SELECT payload FROM forum_posts WHERE id=? AND author_ref=? AND parent_id IS NULL');
+      return value.posts.every(p=>{
+        const row=!previous?.has(p.id)&&read.get(p.id,p.authorId);
+        return !!row&&excerpt(JSON.parse(String(row.payload)).text,55)===p.text;
+      });
+    }
+    const kind=({like:'likes',repost:'reposts',follow:'following',vote:'votes'} as Record<string,string>)[action];
+    if(!kind)return false;
+    const target=String(action==='follow'?args.authorId:args.postId);
+    const edge=db.prepare(`SELECT payload,target_post_id FROM forum_edges
+      WHERE owner_id=? AND kind=? AND target_ref=? AND ambiguous=0`).get(actor,kind,target);
+    if(!edge)return args.enabled===false;
+    const data=JSON.parse(String(edge.payload));
+    if(action==='follow')return args.enabled===true&&data===true;
+    return edge.target_post_id===target&&(action==='vote'?data===args.option:args.enabled===true&&Number.isSafeInteger(data)&&data>=0);
   };
 }
 
@@ -160,13 +204,18 @@ function momentEffect(db:DatabaseSync,role:string,name:string,args:Fields,change
   const last=changes.at(-1);
   if(last?.type!=='moment')return ()=>false;
   const {id,action,commentId,expectedRevision}=last.body;
+  const first=changes[0];
+  // The page adapter may save the unchanged parent before appending a comment.
+  if(changes.length!==1&&(changes.length!==2||first.type!=='moment'||first.body.action!=='save'||
+      first.body.id!==id||first.body.expectedRevision+1!==expectedRevision))return ()=>false;
+  const original=name==='draft_user_reply'?db.prepare('SELECT payload FROM moments WHERE id=? AND deleted=0').get(id):undefined;
   return ()=>{
     const post=db.prepare('SELECT payload,role_id FROM moments WHERE id=? AND revision=? AND deleted=0').get(id,expectedRevision+1);
     if(!post)return false;
-    const {text,visibility,audience}=JSON.parse(String(post.payload));
+    const saved=JSON.parse(String(post.payload)),{text,visibility,audience}=saved;
     if(name!=='draft_user_reply')return changes.length===1&&action==='save'&&expectedRevision===0&&text===args.text&&
       visibility==='public'&&post.role_id===(name==='publish_character_moment'?role:null);
-    if(action!=='comment'||!commentId||!text||post.role_id!==role&&
+    if(!original||!isDeepStrictEqual(saved,JSON.parse(String(original.payload)))||action!=='comment'||!commentId||!text||post.role_id!==role&&
        (visibility==='private'||visibility==='partial'&&!audience?.includes(role)))return false;
     return !!db.prepare(`SELECT 1 FROM moment_comments WHERE moment_id=? AND id=? AND role_id IS NULL
       AND deleted=0 AND json_extract(payload,'$.text')=?`).get(id,commentId,String(args.text));
@@ -189,8 +238,8 @@ function pageEffect(db:DatabaseSync,role:string,name:string,args:Fields,changes:
     const row=read();
     if(!row||row.revision!==revision+1)return false;
     const after=JSON.parse(String(row.payload));
-    if(name==='change_chat_theme')return table==='app_records'&&id==='settings'&&!before.chatWallpaper&&!after.chatWallpaper&&
-      after.background===(args.theme==='lilac'?'浅紫色':'暖杏色');
+    if(name==='change_chat_theme')return table==='app_records'&&id==='settings'&&!before.chatWallpaper&&
+      isDeepStrictEqual(after,{...before,background:args.theme==='lilac'?'浅紫色':'暖杏色'});
     if(name==='manage_shared_music'){
       if(table!=='shared_playlists'||row.role_id!==role||!Array.isArray(after.tracks)||
         value&&(value.count!==after.tracks.length||value.title!==after.title))return false;
@@ -207,9 +256,8 @@ function pageEffect(db:DatabaseSync,role:string,name:string,args:Fields,changes:
       else tracks[index]=before.tracks[index];
       return isDeepStrictEqual(tracks,before.tracks);
     }
-    if(!selectedRow)return false;
     if(table==='notes'){
-      if(selected?.name!=='search_signed_notes'||before.authorRole!==role||!['chat','idle'].includes(before.source)||
+      if(!selectedRow||selected?.name!=='search_signed_notes'||before.authorRole!==role||!['chat','idle'].includes(before.source)||
          selectedRow.title!==excerpt(before.title,50)||selectedRow.excerpt!==excerpt(before.body,90))return false;
       if(name==='set_signed_note_star')return after.starred===args.starred&&after.body===before.body&&after.title===before.title;
       return name==='edit_signed_note'&&selectedRow.editable===true&&!before.signedAppends?.length&&before.updatedAt&&
@@ -219,24 +267,47 @@ function pageEffect(db:DatabaseSync,role:string,name:string,args:Fields,changes:
     if(table!=='orders'||row.role_id!==role)return false;
     const proxy=name==='respond_takeout_proxy';
     const lines=proxy?before.items:before.lines;
-    if(!Array.isArray(lines)||selected?.name!==(proxy?'read_takeout_orders':'read_shopping_orders'))return false;
-    const title=lines.map(item=>proxy?item.name+' × '+item.quantity:item.title+' × '+item.qty).join('、');
-    if(excerpt(title,54)!==selectedRow.title)return false;
-    if(proxy)return before.payment==='proxy'&&before.status==='pending'&&selectedRow.status==='pending'&&
-      selectedRow.cents===Math.round(before.total*100)&&!!linkedMessage(db,role,'deliveryOrderId',id,'user')&&
-      after.status===(args.decision==='accept'?'delivering':'declined');
-    return name==='expedite_shopping_gift'&&before.payment==='character'&&before.recipientId==='user'&&!before.notifiedAt&&
-      selectedRow.sent===true&&selectedRow.arrival===before.arrivesAt&&selectedRow.cents===lines.reduce((sum,item)=>sum+item.cents*item.qty,0)&&
-      !!after.notifiedAt&&after.notifiedAt===after.arrivesAt&&!!linkedMessage(db,role,'shopOrderId',id,'char','shopArrived');
+    if(!Array.isArray(lines))return false;
+    if(args.onlyPending!==true){
+      if(!selectedRow||selected?.name!==(proxy?'read_takeout_orders':'read_shopping_orders'))return false;
+      const title=lines.map(item=>proxy?item.name+' × '+item.quantity:item.title+' × '+item.qty).join('、');
+      if(excerpt(title,54)!==selectedRow.title)return false;
+      if(proxy)return before.payment==='proxy'&&before.status==='pending'&&selectedRow.status==='pending'&&
+        selectedRow.cents===Math.round(before.total*100)&&!!linkedMessage(db,role,'deliveryOrderId',id,'user')&&
+        after.status===(args.decision==='accept'?'delivering':'declined');
+      if(selectedRow.sent!==true||selectedRow.arrival!==before.arrivesAt||
+         selectedRow.cents!==lines.reduce((sum,item)=>sum+item.cents*item.qty,0))return false;
+    }
+    const notice=cmd.action==='order'&&cmd.messages.length===1?cmd.messages[0]:undefined;
+    return name==='expedite_shopping_gift'&&before.payment==='character'&&before.recipientId==='user'&&before.notifiedAt===undefined&&
+      Number.isSafeInteger(after.notifiedAt)&&after.notifiedAt>0&&after.notifiedAt===after.arrivesAt&&
+      after.arrivesAt<before.arrivesAt&&after.arrivesAt<=Date.now()&&!!notice&&
+      linkedMessage(db,role,'id',notice.id,'char','shopArrived')?.shopOrderId===id;
   };
+}
+
+function solePendingGift(db:DatabaseSync,role:string){
+  const rows=db.prepare(`SELECT id,revision FROM orders WHERE domain='shopping' AND role_id=? AND deleted=0
+    AND json_extract(payload,'$.roleId')=? AND coalesce(json_extract(payload,'$.role'),'') IN ('',?)
+    AND json_extract(payload,'$.payment')='character' AND json_extract(payload,'$.recipientId')='user'
+    AND json_type(payload,'$.notifiedAt') IS NULL AND json_type(payload,'$.arrivesAt')='integer'
+    AND json_extract(payload,'$.arrivesAt') BETWEEN ? AND ? LIMIT 2`).all(role,role,role,Date.now()+1,Number.MAX_SAFE_INTEGER);
+  return rows.length===1?rows[0]:undefined;
 }
 
 // Only a committed transaction can arm this check. Re-read it when the receipt arrives.
 function pageReceipt(db:DatabaseSync,role:string,name:string,args:Fields,selected?:Selection):RoleToolReceipt{
   let saved:Check|undefined;
+  const sole=name==='expedite_shopping_gift'&&args.onlyPending===true;
+  const target=sole?solePendingGift(db,role):undefined;
   const receipt:RoleToolReceipt=value=>saved?value.status==='ok'&&saved(value):value.status==='unavailable';
   receipt.stage=changes=>{
     if(saved)return fail(409,'tool_result_invalid');
+    if(sole){
+      const first=changes[0],cmd=first?.type==='app'?first.body.command:undefined;
+      if(!target||cmd?.action!=='order'||cmd.id!==target.id||cmd.revision!==target.revision||
+         !isDeepStrictEqual(target,solePendingGift(db,role)))return fail(409,'tool_result_invalid');
+    }
     const verify=pageEffect(db,role,name,args,changes,selected);
     return {verify,commit:()=>{saved=verify;}};
   };
@@ -244,7 +315,7 @@ function pageReceipt(db:DatabaseSync,role:string,name:string,args:Fields,selecte
 }
 
 // Pin before sending the operation. A pre-existing match cannot prove this turn committed.
-export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn:string,name:string,args:Fields,selected:Selection|undefined,operation:string):RoleToolReceipt|undefined{
+export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn:string,name:string,args:Fields,selected:Selection|undefined,operation:string,zone?:string):RoleToolReceipt|undefined{
   if(name==='create_signed_note'||name==='append_shared_note'){
     const append=name==='append_shared_note';
     const before=userSource(db,role,turn);
@@ -288,6 +359,6 @@ export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn
       return before.data.invitation?.sourceTurn!==turn&&invitation?.sourceTurn===turn&&
         invitation.kind==='answer'&&invitation.question===args.question;
     }
-    return gardenEffect(before.data.garden??{},after.data.garden??{},turn,args,value);
+    return gardenEffect(before.data.garden??{},after.data.garden??{},turn,args,value,zone);
   };
 }

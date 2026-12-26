@@ -26,6 +26,11 @@ function random(key:string){
   for(const letter of key)hash=Math.imul(hash^letter.charCodeAt(0),16777619);
   return hash>>>0;
 }
+export function careAfterTask(care:number,task:string,history:readonly {task:string;at:number}[],at:number,day:(time:number)=>string){
+  const today=day(at);
+  const reward=tasks[random(today)%4]!==task&&history.filter(r=>r.task===task&&day(r.at)===today).length===random(today+task)%2;
+  return Math.min(8,care+(reward?2:1));
+}
 export async function prepareGarden(pilot:LocalWrite,binding:string,turn:string,args:Record<string,unknown>,signal:AbortSignal){
   const deny=()=>fail(403,'app_tool_permission_denied');
   const {language,persona,...pin}=gardenTarget.parse(pilot.garden);
@@ -51,10 +56,9 @@ export async function prepareGarden(pilot:LocalWrite,binding:string,turn:string,
     args.task!==need||before.operations.includes(turn)||before.operations.length>=256||
     before.history.length>=512||before.careLog.length>=512||child&&!pilot.generation)return deny();
   const after=structuredClone(before);
-  const reward=tasks[random(today)%4]!==need&&before.history.filter(r=>r.task===need&&day(r.at)===today).length===random(today+need)%2;
   after.done='char';
   after.health=Math.min(100,before.health+5);
-  after.care=Math.min(8,before.care+(reward?2:1));
+  after.care=careAfterTask(before.care,need,before.history,at,day);
   after.slots[need]=pin.slot;
   after.cared[need]=true;
   const entry={who:'char' as const,task:need,at};

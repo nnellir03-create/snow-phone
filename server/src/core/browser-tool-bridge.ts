@@ -325,7 +325,7 @@ export class BrowserToolBridge {
             const ref=call.arguments.ref;
             const selected=typeof ref==='string'?selections.get(ref):undefined;
             if(selected)selections.delete(String(ref));
-            operation.saved=this.policy.receipt(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected,operationId);
+            operation.saved=this.policy.receipt(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected,operationId,stamp.dailyZone);
             operation.sentToPage=true;
             return emit('tool_request',{
               ...(operation.saved?.stage&&{pageReceipt:true}),
