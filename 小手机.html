@@ -886,7 +886,7 @@ function desktopCards(){
   const roles=new Map(state.roles.map(r=>[r.id,r]));
   let latest;
   for(const message of state.messages){
-    if(!['char','assistant'].includes(message.author)||!roles.has(message.role)||message.revoked||!visibleInChat(message))continue;
+    if((message.author!=='char'&&message.author!=='assistant')||!roles.has(message.role)||message.revoked||!visibleInChat(message))continue;
     if(!(typeof message.text==='string'&&message.text.trim()||message.photo||message.recording||message.generatedVoice))continue;
     if(!latest||(message.createdAt||0)>=(latest.createdAt||0))latest=message;
   }
@@ -938,7 +938,9 @@ function desktopBoard(){
       '<p class="muted">还没有留言。</p>')+'</div>';
 }
 function desktopNotePreview(){
-  const note=(state.desktopNotes||[]).find(entry=>entry.roleId===desktopChar()?.id);
+  const notes=state.desktopNotes||[];
+  const author=notes.length&&desktopChar()?.id;
+  const note=notes.find(entry=>entry.roleId===author);
   return '<div data-desktop-note-preview>'+(note?'<p data-keep-language>'+esc(note.text)+'</p><small class="desktop-note-signature" data-keep-language>— '+esc(note.author)+'</small>':
     '<p>'+gardenText('暂时没有留言','No note yet')+'</p>')+'</div>';
 }

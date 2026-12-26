@@ -1,5 +1,8 @@
 function createPhoneLocalization(systemLocale) {
-  const systemEnglish=new Map(`
+  // Invitations can request English wording even when the interface is Chinese.
+  let dictionary;
+  const systemEnglish={get(key){
+    dictionary??=new Map(`
 小手机|Little Phone
 
 桌面|Home
@@ -673,7 +676,9 @@ AI 配图预览|Preview AI image
 调整桌面卡片|Reorder desktop cards
 打开商品详情|Open product details
 刷新失败|Refresh failed
-  `.trim().split('\n').map(line=>line.split('|')));
+    `.trim().split('\n').map(line=>line.split('|')));
+    return dictionary.get(key);
+  }};
   const uiTranslations=new WeakMap();
   const preserveUiText='.bubble-text,.our-days-person b,.shop-product h3,.shop-product p,.takeout-card strong,.takeout-card p,.takeout-product h3,.takeout-product p,.desktop-board article p,.music-meta h2,.music-meta p,.music-lyric-window,.netease-comment,[data-role-name] b,[data-role-name] small,[data-keep-language]';
   function systemText(source){
@@ -752,22 +757,25 @@ AI 配图预览|Preview AI image
   }
   // New markup is Chinese. Only English needs dynamic translation. On a switch back,
   // restore translated controls that survived the render (for example an open dialog).
-  const observer=new MutationObserver(changes=>{
+  function translateChanges(changes){
     for(const change of changes){
       if(change.type==='characterData')localizeTextNode(change.target);
       else if(change.type==='attributes')localizeAttributes(change.target);
       else change.addedNodes.forEach(localizeUI);
     }
-  });
-  let translating=false;
+  }
+  let observer,translating=false;
   function syncLanguage(){
     const english=systemLocale()==='en';
     if(!english&&!translating)return;
-    observer.disconnect();
+    observer?.disconnect();
     localizeUI(document.body);
     translating=english;
-    if(english)observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
-      attributeFilter:['aria-label','title','placeholder']});
+    if(english){
+      observer??=new MutationObserver(translateChanges);
+      observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
+        attributeFilter:['aria-label','title','placeholder']});
+    }
   }
   return {systemEnglish,systemText,localizeUI,syncLanguage};
 }
