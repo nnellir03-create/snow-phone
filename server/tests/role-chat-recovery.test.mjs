@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import Fastify from 'fastify';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
@@ -20,6 +21,14 @@ const schedule={day,text:hours.map(hour=>hour+':00 原文 '+hour).join('\n')};
 const event={title:'约定',date:'2032-03-29',time:'09:00',utcOffsetMinutes:0};
 const create='create_calendar_event',generate='generate_character_schedule';
 const theme='change_chat_theme',music='manage_shared_music';
+function listening(tracks){
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const appText=html.slice(html.indexOf('function appToolText('),html.indexOf('function appToolLocalDate('));
+  const apply=html.slice(html.indexOf('async function applySharedMusic('),html.indexOf('function attachMusicAudio('));
+  const page={state:{},musicInviteRole:'a',musicTracks:()=>tracks,musicIndex:0,musicAudio:{paused:false},
+    hasForegroundTools:()=>false,performMusicAction:async()=>{page.musicIndex++;}};
+  return runInNewContext(appText+apply+'\napplySharedMusic',page);
+}
 function fixture(t,plan){
   t.mock.timers.enable({apis:['Date'],now:instant});
   const root=mkdtempSync(join(tmpdir(),'role-chat-'));
@@ -48,6 +57,7 @@ function fixture(t,plan){
     const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
     const owner={id:randomUUID(),expiresAt:Date.now()+2*86400000};
     const bridge=new BrowserToolBridge(policy),begin=bridge.begin.bind(bridge);
+    const playback=plan?.pack==='music'?listening(plan.tracks??[{title:'原文'},{title:'下一首'}]):undefined;
     const saveSchedule=()=>repo.life.fromPage(randomUUID(),[
       {domain:'schedule',role:'a',id:'a',expectedRevision:0,action:'save',payload:schedule}]);
     bridge.begin=(session,id,stamp,signal,emit)=>begin(session,id,stamp,signal,async(type,op)=>{
@@ -78,7 +88,9 @@ function fixture(t,plan){
       }else if(op.toolName===music){
         state.actions??=[];
         state.actions.push(op.arguments.action);
-        value=op.arguments.action==='list'?{status:'ok',queue:[{index:0,title:'原文'}],playlist:[]}:{status:'ok',title:'原文',playing:true};
+        value=await playback('a',op.arguments,signal);
+        state.playback??=[];
+        state.playback.push(structuredClone(value));
       }else if(op.toolName===create){
         const eventId=randomUUID();
         if(!state.forged)repo.life.fromPage(randomUUID(),[{domain:'calendar',role:'a',id:eventId,expectedRevision:0,action:'save',
@@ -157,6 +169,21 @@ for(const action of ['list','previous'])test('one listening turn · next then '+
   assert.deepEqual(state.actions,action==='list'?['next','list']:['next'],res.body.slice(-300));
   assert.deepEqual(state.targets,[]);
   assert.match(res.body,action==='list'?/event: done/:/event: error/);
+});
+
+test('one track returns unavailable, and a reopened turn can still list without a second playback action',async t=>{
+  const state=fixture(t,{message:'共听下一首，再看播放列表。',grant:'music.control',pack:'music',tracks:[{title:'原文'}],
+    args:[{action:'next'},{action:'list'},{action:'list'},{action:'previous'}],personal:{music:['manage']}});
+  const first=state.open();
+  assert.match((await first.post(music,music)).body,/event: done/);
+  const list={status:'ok',queue:[{index:0,title:'原文'}],playlist:[]};
+  assert.deepEqual(state.playback,[{status:'unavailable'},list]);
+  await first.close();
+  const second=state.open();
+  assert.match((await second.post(music)).body,/event: done/);
+  assert.deepEqual(state.playback,[{status:'unavailable'},list,list]);
+  assert.match((await second.post(music)).body,/event: error/);
+  assert.deepEqual(state.actions,['next','list','list']);
 });
 
 test('calendar commit can continue to a missing schedule, but reopening the same source never repeats the write',async t=>{
