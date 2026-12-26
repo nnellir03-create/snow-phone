@@ -587,3 +587,16 @@ for(const hidden of [false,true])test('One account pass combines an eligible hab
   assert.deepEqual(saved,{queue:{},messages:[[messageId,'habitCheckin']]});
   assert.deepEqual(errors,[]);
 });
+
+test('reading Sense settings reuses a legacy location identifier without creating another key',async t=>{
+  const {page,errors}=await accountPage(t);
+  const legacy=randomUUID();
+  await page.evaluate(value=>localStorage.setItem('nellie-location-device',value),legacy);
+  await openSense(page);
+  const status=page.waitForResponse(r=>r.url().endsWith('/location/'+legacy)&&r.request().method()==='GET');
+  await page.locator('[data-go=senseSettings]').click();
+  assert.equal((await status).status(),200);
+  assert.deepEqual(await page.evaluate(()=>[localStorage.getItem('nellie-location-device'),
+    localStorage.getItem('snow-phone-location-device')]),[legacy,null]);
+  assert.deepEqual(errors,[]);
+});
