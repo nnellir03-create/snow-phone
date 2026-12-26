@@ -30,7 +30,7 @@ type Observation={source:string;measuredAt:string;data:Measure['data']};
 type Entry=Measure&{id:string;reason?:string};
 export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply'};
 type Request={id:string;kind:'location'|'heart'};
-type Waiter={request:Request;receivedAt?:number;done:()=>void;promise:Promise<void>};
+type Waiter={request:Request;timer:NodeJS.Timeout;listeners:Set<(at?:number)=>void>};
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const wet=(v:unknown)=>/rain|drizzle|shower|thunderstorm/i.test(String(v));
 const shortSleep=(v:unknown)=>typeof v==='number'&&v>0&&v<360;
@@ -223,27 +223,31 @@ export class SenseJournal {
   async refresh(kind:Request['kind'],signal:AbortSignal){
     if(this.onlineUntil<=this.now()||signal.aborted)return;
     if(!this.pending){
-      let resolve!:()=>void;
-      const promise=new Promise<void>(done=>{resolve=done});
-      const timer=setTimeout(()=>this.complete(request.id),18000);
       const request={kind,id:randomUUID()};
-      this.pending={request,promise,done:()=>{clearTimeout(timer);resolve()}};
+      const timer=setTimeout(()=>this.complete(request.id),18000);
+      this.pending={request,timer,listeners:new Set()};
       this.notify?.();
     }
     if(this.pending.request.kind!==kind)return;
     const pending=this.pending;
-    await new Promise<void>(finish=>{
-      const done=()=>{signal.removeEventListener('abort',done);finish()};
-      signal.addEventListener('abort',done,{once:true});
-      void pending.promise.then(done);
+    return new Promise<number|undefined>(finish=>{
+      // Several live pages can share one device request. Withdraw it before another poll sees it.
+      const cancel=()=>{
+        pending.listeners.delete(done);
+        if(!pending.listeners.size)this.complete(pending.request.id);
+        finish(undefined);
+      };
+      const done=(at?:number)=>{signal.removeEventListener('abort',cancel);finish(at);};
+      pending.listeners.add(done);
+      signal.addEventListener('abort',cancel,{once:true});
     });
-    return pending.receivedAt;
   }
   complete(id?:string,measuredAt?:number){
     if(id&&this.pending?.request.id===id){
-      this.pending.receivedAt=measuredAt;
-      this.pending.done();
+      const {timer,listeners}=this.pending;
       this.pending=undefined;
+      clearTimeout(timer);
+      for(const done of listeners)done(measuredAt);
     }
   }
   close(){

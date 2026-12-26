@@ -307,6 +307,29 @@ test('sense sync validates the complete batch, limits retries and filters observ
   assert.deepEqual(journal.read('sleep',24,false),[]);
 });
 
+for(const kind of ['heart','location'])test('last page withdraws a shared live '+kind+' request before the next device poll',async t=>{
+  const journal=new SenseJournal();
+  t.after(()=>journal.close());
+  const device=new AbortController(),a=new AbortController(),b=new AbortController();
+  const online=journal.poll(device.signal);
+  device.abort();
+  await online;
+  const first=journal.refresh(kind,a.signal),second=journal.refresh(kind,b.signal);
+  const pending=journal.request;
+  assert.equal(pending.kind,kind);
+  a.abort();
+  assert.equal(journal.request,pending);
+  b.abort();
+  assert.equal(journal.request,undefined);
+  const next=journal.refresh(kind,new AbortController().signal);
+  const request=await journal.poll(new AbortController().signal);
+  assert.notEqual(request.id,pending.id);
+  journal.complete(pending.id,now-1);
+  assert.equal(journal.request,request);
+  journal.complete(request.id,now);
+  assert.deepEqual(await Promise.all([first,second,next]),[undefined,undefined,now]);
+});
+
 test('sense poll delivers just the pending request, matches the live reply once and cancels on unpair',async t=>{
   const {hub,register,pair,manage,companion}=fixture(t);
   const {id,cookie}=await register('polluser'),token=await pair(cookie);
