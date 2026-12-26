@@ -99,3 +99,12 @@ test('the purchase exception never applies to refusals, ordinary chat, proactive
   assert.throws(()=>turn.verify(),{code:'app_tool_permission_denied'});
   assert.equal(select([query,price]),undefined);
 });
+
+for(const current of ['图书馆周末几点闭馆？','帮忙查阅渡轮班次。','When is the north entrance open?']){
+  test('Offline read-only tools after a narrow payment refusal are independent of the subject · '+current,async t=>{
+    const {service,name}=await fixture(t);
+    const turn=pluginAgent(service,'a',live,false,[current,price]);
+    assert.deepEqual(turn?.definitions.map(t=>t.name),[name]);
+    assert.equal(pluginAgent(service,'a',live,false,[current,price,'不用插件。']),undefined);
+  });
+}

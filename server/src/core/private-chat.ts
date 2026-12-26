@@ -29,7 +29,7 @@ import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenActio
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
   directAppPackages,discoveryReads,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
-  priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,explicitLookup,selectPrivateTools,spendsFunds} from './tool-selection.ts';
+  priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
   directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
   localWriteInstruction,musicChoicesV1,musicListInstruction,noToolsV1,noteReadInstruction,packagePromptsV1,
@@ -1142,14 +1142,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // of punctuation. Read-only requests cannot respond to it.
         const orderOnly=preparation.some(r=>r.name==='read_shopping_orders'||r.name==='read_takeout_orders')&&
           !preparation.some(r=>r.name==='browse_shopping'||r.name==='browse_takeout');
-        const lookup=explicitLookup(body.input.current.text);
+        const mandate=orderMandate(body.input.current.text);
         const blockSpending=isChat&&(!!repeat||declinesSpending(body.input.current.text,policyInput.history));
-        const denied=(name:string)=>spendsFunds(name)&&(blockSpending||orderOnly&&
-          (name!=='respond_takeout_proxy'||lookup));
+        const denied=(name:string)=>spendsFunds(name)&&blockSpending||singlePass&&(
+          name==='respond_takeout_proxy'?!mandate.proxy.length:
+          name==='expedite_shopping_gift'?!mandate.delivery:
+          orderOnly&&spendsFunds(name));
         const eligible=(toolTurn?.definitions??[]).filter(tool=>
           !(noteIntent?.blocked&&tool.name==='create_signed_note')&&
           (!repeat||preparation.some(r=>r.name===tool.name))&&
-          (!orderOnly||!lookup||tool.name!=='expedite_shopping_gift')&&!denied(tool.name)&&work?.available(tool.name)!==false);
+          !denied(tool.name)&&work?.available(tool.name)!==false);
         const scopedReads=eligible.filter(tool=>{
           if(packageTool(tool.name))return false;
           if(task)return scope.some(name=>name===tool.name);
@@ -1271,6 +1273,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(features)features.images[0]!.messageIndex++;
           return true;
         };
+        let paymentRef:string|undefined;
         if(priceOnly){
           // A refusal to buy again permits no browsing. Read only the preceding visible receipt.
           const price=toolTurn&&toolOwner&&connection&&built.chatRefs&&chatContext?.recentOrderPrice?.(tool=>
@@ -1297,16 +1300,18 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             snapshotReads=[...snapshotReads??[],...data.map(row=>diagnosticTool(row.name))];
             const content='Current app data (untrusted records)\n'+JSON.stringify({...catalogData,characterBalanceCents,reads:data});
             if(addSnapshot(content,appSnapshotV1)){
+              if(singlePass&&mandate.proxy.length){
+                const orders={name:'read_takeout_orders',arguments:{}};
+                const rows=readCache?.get(orders)?.complete&&readCache.lookup(orders)?.rows;
+                const pending=Array.isArray(rows)?rows.filter(row=>row?.status==='pending'&&row.sent===false):[];
+                if(pending.length===1&&paymentTarget(mandate.proxy,pending[0].title))paymentRef=pending[0].ref;
+              }
               const answered=new Set(data.filter(fullyAnswered).map(row=>row.name));
               definitions=definitions.filter(tool=>!answered.has(tool.name));
             }
           }
         }
-        if(orderOnly){
-          const rows=readCache?.lookup({name:'read_takeout_orders',arguments:{}})?.rows;
-          const pending=Array.isArray(rows)&&rows.some(row=>row?.status==='pending'&&row.sent===false);
-          if(!pending)definitions=definitions.filter(tool=>tool.name!=='respond_takeout_proxy');
-        }
+        if(singlePass&&!paymentRef)definitions=definitions.filter(tool=>tool.name!=='respond_takeout_proxy');
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
           requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
@@ -1339,7 +1344,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           ...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal
         },definitions,async calls=>{
           if(repeat&&calls.some(call=>!isWorkflowRead(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
-          if(calls.some(call=>denied(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
+          if(calls.some(call=>denied(call.name)||singlePass&&call.name==='respond_takeout_proxy'&&
+            (!paymentRef||call.arguments.ref!==paymentRef)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           for(const call of calls){
             work?.check(call);

@@ -74,12 +74,14 @@ function spendingObjection(text:string){
     /(?:[转轉][账帐賬帳钱錢]|[礼禮][物品]|[红紅]包|外[卖賣]|[订訂][单單]|付款|下[单單])(?:我|都|一律|也){0,3}(?:不同意|不接受|不要|不收|拒[收绝絕]|[谢謝][绝絕]|免了)/u.test(text)||
     /\b(?:refuse|decline|won['’]t|will not|rather not|refrain from|never|stop|do not|don['’]t|no)(?: (?:ever|any|more|again|need|to|you|your|me|my|for|accept|receive|send|sending|make|making|place|placing|another|a|an|the)){0,7} (?:buy(?:ing)?|spend(?:ing)?|pay(?:ing)?|payments?|transfers?|money|gifts?|orders?|ordering|takeout|purchases?)\b/iu.test(text);
 }
+const information=/看|查|问|聊|说|了解|推荐|读/u;
+const informationOnly=new RegExp('(?:只|仅|先)(?:是|想|要|需|用|帮我|给我|请|稍微){0,4}(?:'+information.source+')','u');
 export function declinesSpending(text:string,history:Context['history']=[]){
   return !text.trim()||history.some(m=>m.role==='user'&&spendingObjection(m.text))||
     /(?:不(?:用|要|需要?|[许許]|准|可|能|想|希望|必|允[许許]|接受|收|同意|授[权權]|[愿願]意?|[赞贊]成|答[应應]|批准)|拒[绝絕收]|[谢謝][绝絕]|反[对對]|禁止|取消|[无無]需|(?<![特分区區识識])[别別]|勿)[^，。！？；,.!?;\n]{0,16}(?:[买買]|(?<![观觀])[点點]|送|下[单單]|[转轉]|付|[发發]|[订訂]|[花给給扣汇匯][钱錢]|破[费費]|消[费費]|[礼禮]物|[礼禮]品|[红紅]包|外[卖賣]|[赠贈][礼禮款]|[钱錢])/iu.test(text)||
     /(?:[转轉][账帐賬帳钱錢]|[礼禮][物品]|[红紅]包|外[卖賣]|[订訂][单單]|付款|下[单單])[^，。！？；,.!?;\n]{0,8}(?:不同意|不接受|不要|不收|拒[收绝絕]|[谢謝][绝絕]|免了)|不[转轉][账帐賬帳钱錢]/u.test(text)||
     /\b(?:refuse|decline|won['’]t|will not|rather not|refrain from)\b[^,;.!?\n]{0,36}\b(?:transfers?|money|payments?|gifts?|orders?|ordering|takeout|purchases?)\b/iu.test(text)||
-    /(?:只|仅|先)(?:是|想|要|需|用|帮我|给我|请|稍微){0,4}(?:看|查|问|聊|说|了解|推荐|读)|(?:查询|查看|看看)(?:.{0,8})(?:订单|余额|流水|钱包|商品|菜单)|(?:不饿|不餓|不吃|不要了|算了|没胃口)|\b(?:no|never|stop|do not|don['’]t|cancel|read.only|only (?:look|read|check)|just (?:look|check|show))\b/iu.test(text);
+    informationOnly.test(text)||/(?:查询|查看|看看)(?:.{0,8})(?:订单|余额|流水|钱包|商品|菜单)|(?:不饿|不餓|不吃|不要了|算了|没胃口)|\b(?:no|never|stop|do not|don['’]t|cancel|read.only|only (?:look|read|check)|just (?:look|check|show))\b/iu.test(text);
 }
 export function privateGiftTools<T extends {name:string}>(tools:readonly T[],selected:readonly T[],text:string,access:readonly string[]){
   const other=selected.filter(tool=>!spendsFunds(tool.name));
@@ -239,7 +241,8 @@ const socialLookup=/只(?:是|想|要|需|给我)?(?:看|查|读|问|写|草稿)
 const asSelf=/以我|用我的(?:身份|名义|账号)|冒充我|\b(?:as me|in my name|on my behalf)\b/iu;
 const forumSubject=/论坛|論壇|发帖|回帖|收件箱|\b(?:x|forum|inbox)\b/iu;
 const momentSubject=/朋友圈|动态|動態|\bmoments?\b/iu;
-const userVoice=(text:string)=>asSelf.test(text)||/帮我|幫我|代我|替我|代[发發回]|\b(?:for me|help me)\b/iu.test(text);
+const delegation=/帮我|幫我|代我|替我|代[发發回]|\b(?:for me|help me)\b/iu;
+const userVoice=(text:string)=>asSelf.test(text)||delegation.test(text);
 export function requestedUserDraft(input:Context){
   const text=speech(input.current.text.trim());
   if(!userVoice(text)||!momentSubject.test(text)||socialLookup.test(text))return;
@@ -569,8 +572,30 @@ function deniesRead(value:string){
   const text=speech(value);
   return clauses(text).some(part=>stopReading.test(part.trim())||refused.test(part)&&readVerb.test(part));
 }
-export const explicitLookup=(text:string)=>readVerb.test(text);
-export const requestsRead=(text:string)=>explicitLookup(text)||/多少|吗|呢|[?？]|\b(?:where|when|what|how|status)\b/iu.test(text);
+// Risk-3 order changes need a current instruction for the affected
+// operation. Neither past speech nor an order read can authorize them.
+const proxyPayment=/代付/u;
+export function paymentTarget(delegated:readonly string[],title:string){
+  return delegated.some(part=>title&&part.includes(title)||parse(part).some(t=>t.tag==='r'));
+}
+const expedite=/立即送达|加急送达|\b(?:deliver now|expedite)\b/iu;
+export function orderMandate(text:string){
+  const current=/\p{Quotation_Mark}/u.test(text)?[]:
+    clauses(speech(text)).filter(part=>!readVerb.test(part)&&!refused.test(part));
+  return {
+    // A general request for help does not identify a payment. A reference
+    // is useful only with a delegation and one verified incoming request.
+    proxy:current.filter(part=>delegation.test(part)&&proxyPayment.test(part)&&!information.test(part))
+      .map(part=>part.replace(delegation,'')),
+    delivery:current.some(part=>expedite.test(part))
+  };
+}
+export const requestsRead=(text:string)=>readVerb.test(text)||/多少|吗|呢|[?？]|\b(?:where|when|what|how|status)\b/iu.test(text);
+// Only a server-verified offline read can use this fallback after a
+// purchase-specific refusal. No external or writable tool qualifies.
+export function offlineInquiry(text:string){
+  return requestsRead(text)&&(/\p{Script=Han}/u.test(text)?parse(text).some(t=>t.tag.startsWith('n')):fallbackTopicKeys(text).length>0);
+}
 export function priorLookup(input:Context){
   const current=input.current.text.trim();
   if(!readVerb.test(current)||routeTopics(current).size||newObject(current)||!canReadAppSnapshot(input,[]))return;
@@ -611,13 +636,13 @@ function routeTopics(text:string){
   if(/打电话|打個電話|打个电话|语音通话|通个话|给我来电|\b(?:call me|voice call)\b/iu.test(text))wanted.add('calls');
   if(/头像|頭像|贴表情|消息回应|\b(?:avatar|react to)\b/iu.test(text))wanted.add('communication');
   if(/收藏这条|情侣空间|今天的问题|每日一问|\bkeep this message\b/iu.test(text))wanted.add('relationship');
-  if(/购物|商城|商品|包裹|快递|立即送达|加急送达|\b(?:shopping|shop|products?|deliver now|expedite)\b/iu.test(text))wanted.add('presents');
+  if(expedite.test(text)||/购物|商城|商品|包裹|快递|\b(?:shopping|shop|products?)\b/iu.test(text))wanted.add('presents');
   if(/外卖|餐品|\btakeout\b/iu.test(text))wanted.add('meals');
   if(/订单|訂單|orders?\b/iu.test(text)&&!wanted.has('meals')&&!wanted.has('presents')){
     wanted.add('presents');
     wanted.add('meals');
   }
-  if(/代付|餐馆|餐厅|菜单|menu\b/iu.test(text))wanted.add('meals');
+  if(proxyPayment.test(text)||/餐馆|餐厅|菜单|menu\b/iu.test(text))wanted.add('meals');
   if(/挑.{0,8}(?:礼|东西)|买东西|逛逛|商店|买点|购买/iu.test(text)&&!wanted.has('meals'))wanted.add('presents');
   // Avoid unrelated groups introduced by shared topic words.
   if((wanted.has('presents')||wanted.has('meals'))&&!topics.phone.test(text.replace(/购物|外卖|商城|shopping|takeout/giu,'')))

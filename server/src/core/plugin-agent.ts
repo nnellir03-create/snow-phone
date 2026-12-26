@@ -2,7 +2,7 @@ import {DirectFailure} from '../b1/client.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import {pluginPromptsV1 as prompt} from '../prompts.ts';
-import {notePrivacyBoundary} from './tool-selection.ts';
+import {notePrivacyBoundary,offlineInquiry} from './tool-selection.ts';
 
 type Metadata={title?:string;summary?:string};
 type PluginTool={
@@ -45,10 +45,8 @@ function blocksPlugins(text:string){
 // Only remove a complete historical repeat-purchase clause from refusal matching.
 // The current message comes first in private chat. Proactive histories have no such turn.
 const repeatPurchase=/(^|[，。！？；,.!?;\n])\s*[请請]?(?:[别別]|不要)(?:再[买買]一[次遍]|重[复複][购購]?[买買])(?:了|啦)?\s*(?=$|[，。！？；,.!?;\n])/gu;
-const localRequest=/(?:本地|离线|離線).{0,10}(?:查|看看)|(?:查|看看).{0,10}(?:本地|离线|離線)/u;
-const timetableQuestion=/(?:下一班[车車]|[时時]刻表).{0,30}(?:[几幾][点點]|哪[里裡儿兒]|[几幾][号號]|站台|月台|何[时時])/u;
 function localLookup([text,...history]:readonly string[]){
-  if(!text||!localRequest.test(text)&&!timetableQuestion.test(text))return false;
+  if(!text||!offlineInquiry(text))return false;
   if(/[买買]|付款|下[单單]|[订訂]票|[预預][订訂]|转账|发送|写入|删除|修改/u.test(text))return false;
   const veto=(s:string)=>blocksPlugins(s)||/拒[绝絕]|不[联聯][网網]|不可以|不准|不行|\b(?:no|without|avoid) (?:internet|network)\b/iu.test(s);
   return !veto(text)&&!history.some(prior=>veto(prior.replace(repeatPurchase,'$1')));

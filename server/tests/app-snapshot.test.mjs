@@ -984,3 +984,54 @@ for(const text of ['帮我处理这个外卖代付？','能帮我处理这个外
     assert.doesNotMatch(JSON.stringify(packet.tools),/place_takeout_order|send_takeout_gift/);
   });
 }
+
+for(const text of ['这笔外卖代付现在是什么状态？','我的外卖代付有进展吗？','外卖订单到哪了？','我刚刚说的是那笔外卖代付。','看一下外卖代付。']){
+  test('A pending receipt does not authorize an order response · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,packets,diagnostics}=await chat(t,{...sample,text,
+      simulate:()=>toolResponse(sample.write,{...sample.args,replyAfterSuccess:'Paid.'})});
+    assert.equal(packets.length,1);
+    assert.equal(diagnostics.calls,1);
+    assert.deepEqual(events.filter(e=>e[0]===sample.write),[]);
+    assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/respond_takeout_proxy|send_takeout_gift|place_takeout_order/);
+  });
+}
+
+test('A payment response cannot substitute an unverified order for a current pending order',async t=>{
+  const sample=cases.find(c=>c.name==='pending takeout payment');
+  const {events,packets}=await chat(t,{...sample,
+    simulate:()=>toolResponse(sample.write,{...sample.args,ref:randomUUID(),replyAfterSuccess:'Paid.'})});
+  assert.equal(packets.length,1);
+  assert.deepEqual(events,[[sample.read,{}],'model']);
+});
+
+for(const text of ['帮我解释一下外卖代付。','我刚说的“帮我处理这个外卖代付”是什么意思？','能帮我说说这笔外卖代付有进展吗？']){
+  test('An explanation or quotation is not a payment mandate · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,packets}=await chat(t,{...sample,text,
+      simulate:()=>toolResponse(sample.write,{...sample.args,replyAfterSuccess:'Paid.'})});
+    assert.equal(packets.length,1);
+    assert.deepEqual(events.filter(e=>e[0]===sample.write),[]);
+    assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/respond_takeout_proxy/);
+  });
+}
+
+test('Multiple pending orders require clarification before a payment decision',async t=>{
+  const sample=cases.find(c=>c.name==='pending takeout payment');
+  const [row]=sample.result.rows;
+  const result={status:'ok',total:2,rows:[row,{...row,ref:randomUUID()}]};
+  const {events,packets}=await chat(t,{...sample,result,
+    simulate:()=>toolResponse(sample.write,{...sample.args,replyAfterSuccess:'Paid.'})});
+  assert.equal(packets.length,1);
+  assert.deepEqual(events,[[sample.read,{}],'model']);
+  assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/respond_takeout_proxy/);
+});
+
+for(const text of ['替我决定这笔代付。','帮我确认一下那笔外卖代付。']){
+  test('A delegated decision can use the unique incoming payment · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,diagnostics}=await chat(t,{...sample,text});
+    assert.equal(diagnostics.calls,1);
+    assert.deepEqual(events,[[sample.read,{}],'model',[sample.write,sample.args]]);
+  });
+}
