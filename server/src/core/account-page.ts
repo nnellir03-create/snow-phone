@@ -97,7 +97,7 @@ form.onsubmit=e=>{
 `;
 
 // The gateway queues the same requests that the account page cancels on exit.
-export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/;
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/(?:tts|stt)$|image\/generate)|business\/memory\/action)/;
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
   let sessionWork=new AbortController();

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {readFileSync} from 'node:fs';
-import {accountPage,accountScript,accountClient} from '../src/core/account-page.ts';
+import {accountPage,accountScript,accountClient,modelPath} from '../src/core/account-page.ts';
 const core=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
 const phone=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
 const origin='http://127.0.0.1:8765';
@@ -95,6 +95,10 @@ test('cached account page checks the owner before revealing the same document',a
   })]);
   assert.equal(await page.evaluate(()=>globalThis.probe),undefined);
 });
+test('voice configuration and diagnostics stay outside the account model queue',()=>{
+  for(const path of ['voice/settings','voice/catalog','voice/stt/test','probe'])
+    assert.equal(modelPath.test('/api/v1/b2/'+path),false,path);
+});
 test('account model calls survive hiding but stop on page exit until the owner is verified',async t=>{
   const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Model</body>');
   await page.goto(origin);
@@ -113,26 +117,28 @@ test('account model calls survive hiding but stop on page exit until the owner i
   await page.addScriptTag({content:accountClient});
   const before=await page.evaluate(async()=>{
     const w=globalThis;
-    w.generate=()=>w.fetch('/api/v1/b2/language/character-schedule',{method:'POST',body:'{}',
+    w.generate=(path='language/character-schedule')=>w.fetch('/api/v1/b2/'+path,{method:'POST',body:'{}',
       signal:new AbortController().signal}).then(()=>true,()=>false);
     await w.generate();
     Object.defineProperty(w.document,'hidden',{value:true,configurable:true});
     w.document.dispatchEvent(new Event('visibilitychange'));
     await w.generate();
+    await w.generate('voice/tts');
+    await w.generate('voice/stt');
     const hidden=w.calls.map(signal=>signal.aborted);
     w.dispatchEvent(new w.PageTransitionEvent('pagehide',{persisted:true}));
     const afterExit=w.calls.map(signal=>signal.aborted);
     w.dispatchEvent(new w.PageTransitionEvent('pageshow',{persisted:true}));
     return {hidden,afterExit,whileRestoring:await w.generate()};
   });
-  assert.deepEqual(before,{hidden:[false,false],afterExit:[true,true],whileRestoring:false});
+  assert.deepEqual(before,{hidden:[false,false,false,false],afterExit:[true,true,true,true],whileRestoring:false});
   await page.evaluate(()=>globalThis.confirmOwner());
   await page.waitForFunction(()=>!globalThis.document.documentElement.hidden);
   assert.equal(await page.evaluate(()=>globalThis.generate()),true);
   assert.deepEqual(await page.evaluate(async()=>{
     globalThis.dispatchEvent(new Event('snow-account-closed'));
     return [await globalThis.generate(),globalThis.calls.length];
-  }),[false,3]);
+  }),[false,5]);
 });
 test('account chat keeps streaming across a tab switch while no tool is executing',async t=>{
   const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Chat</body>');
