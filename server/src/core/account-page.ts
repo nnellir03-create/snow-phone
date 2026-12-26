@@ -198,13 +198,16 @@ export const accountClient=`(()=>{
   const memoryIds=(vault,tasks)=>[...new Set(tasks.flatMap(task=>
     Object.hasOwn(vault.memoryModels||{},task)?[vault.memoryModels[task]]:vault.active||[]).filter(Boolean))];
   let organizing=false;
+  const after=Number(account.dataset?.memoryAfter);
   const organize=async()=>{
+    const {openedAt}=window.snowAccount;
+    if(!openedAt||!Number.isSafeInteger(after)||after<0)return;
     if(sessionWork.signal.aborted||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
     organizing=true;
     try{
       const vault=load('text');
       if(memoryIds(vault,['organize','summary']).some(id=>vault[id]))await window.SnowPhoneModelClient.modelSettings('/account-organize',
-        {method:'POST',body:{},signal:AbortSignal.timeout(60000)});
+        {method:'POST',body:{openedAt,after},signal:AbortSignal.timeout(60000)});
     }catch{/* An offline device can retry while the page is open. */}
     finally{organizing=false;}
   };

@@ -186,7 +186,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     const agents=accountId&&authority?accountAgents(authority.repo,limits):new AgentGate(limits);
     const initialize=()=>{
       const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed))):undefined;
+        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed),undefined,!!accountId)):undefined;
       return {memory,
         wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake,agents,memory):undefined,
         dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
@@ -343,7 +343,8 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
         if(accountId){
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
-          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"><script src="/account-client.js"></script>');
+          const cursor=memory?' data-memory-after="'+memory.pageCursor()+'"':'';
+          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"'+cursor+'><script src="/account-client.js"></script>');
         }
         if(authority){
           const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';

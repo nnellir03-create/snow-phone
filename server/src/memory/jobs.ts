@@ -137,25 +137,42 @@ export class MemoryWriter{
     await Promise.allSettled(this.initializing);
     await this.manager.shutdown();
   }
-  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'>>,private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map()){
+  private prepared=false;
+  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'>>,
+    private aliases:ReadonlyMap<string,typeof domains[number]>=config.domainAliases??new Map(),readonly account=false){
     this.db=repo.enableMemory();
     // Reopened stores can verify a prior receipt or resume a job before the
     // scheduler has counted any pending messages on this connection.
     this.installSourceFilter();
     this.db.exec(maintainEvidence);
     this.stages=new Stages(this,extractor.summarize?.bind(extractor));
-    // A restarted server cannot resume a browser's expired permission.
-    repo.transaction(()=>{
-      this.db.exec("UPDATE memory_jobs SET state='cancelled' WHERE mode='manual' AND state='pending'");
-      this.db.exec("UPDATE memory_jobs SET state='failed' WHERE mode='manual' AND state='dispatched'");
-      this.db.exec("UPDATE memory_jobs SET state='cancelled',candidates=NULL WHERE mode='sense' AND state='pending'");
-    });
-    this.pruneSense();
+    if(!account)this.prepareWrite();
     this.manager=new CharacterMemoryManager(config,role=>this.active(role),role=>{
       const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=?').get(role)?.space;
       if(typeof space!=='string'||!space)throw Error('Missing memory space');
       return space;
     });
+  }
+  // Account reads must reflect interrupted work without repairing it on page open.
+  jobState(job:Record<string,unknown>){
+    if(!this.account)return job.state;
+    if(job.mode==='sense'&&job.state!=='done'&&job.candidates!=null&&Number(job.created)<=Date.now()-86400000)return 'cancelled';
+    if(!this.prepared){
+      if(job.state==='pending'&&(job.mode==='manual'||job.mode==='sense'))return 'cancelled';
+      if(job.mode==='manual'&&job.state==='dispatched')return 'failed';
+    }
+    return job.state;
+  }
+  prepareWrite(){
+    if(this.prepared)return;
+    // A restarted server cannot resume a browser's expired permission.
+    this.repo.transaction(()=>{
+      this.db.exec("UPDATE memory_jobs SET state='cancelled' WHERE mode='manual' AND state='pending'");
+      this.db.exec("UPDATE memory_jobs SET state='failed' WHERE mode='manual' AND state='dispatched'");
+      this.db.exec("UPDATE memory_jobs SET state='cancelled',candidates=NULL WHERE mode='sense' AND state='pending'");
+    });
+    this.pruneSense();
+    this.prepared=true;
   }
   mayAutoWrite(role:string){
     return !(this.extractor instanceof MemoryExtractor)||this.extractor.mayAutoWrite(role);
@@ -169,8 +186,13 @@ export class MemoryWriter{
   active(role:string){
     return !!this.db.prepare("SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND archived=0").get(role);
   }
-  initialize(){
-    const rows=this.db.prepare("SELECT id FROM profiles WHERE kind='char' AND id NOT IN (SELECT role_id FROM memory_runtime_registry)").all();
+  unregistered(role:string){
+    return this.account&&!!this.db.prepare(`SELECT 1 FROM profiles WHERE kind='char' AND id=?
+      AND id NOT IN (SELECT role_id FROM memory_runtime_registry)`).get(role);
+  }
+  initialize(selected?:string){
+    const rows=this.db.prepare(`SELECT id FROM profiles WHERE kind='char' AND (? IS NULL OR id=?)
+      AND id NOT IN (SELECT role_id FROM memory_runtime_registry)`).all(selected??null,selected??null);
     for(const row of rows){
       const role=String(row.id);
       this.repo.transaction(()=>{
@@ -182,11 +204,12 @@ export class MemoryWriter{
     this.warm();
   }
   permissions(role:string){
-    if(!this.active(role))throw Error('Inactive character');
-    const row=this.db.prepare('SELECT value FROM memory_settings WHERE role_id=?').get(role);
+    const active=this.active(role);
+    if(!active&&!this.unregistered(role))throw Error('Inactive character');
+    const row=active?this.db.prepare('SELECT value FROM memory_settings WHERE role_id=?').get(role):undefined;
     const global=this.db.prepare("SELECT payload FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0").get();
     const flags=JSON.parse(String(global?.payload??'{}'));
-    const value=settings.parse(JSON.parse(String(row?.value)));
+    const value=settings.parse(active?JSON.parse(String(row?.value)):defaults);
     return {value,read:value.read&&flags.behavior0===true,auto:value.organize&&flags.behavior1===true};
   }
   // Scope approvals to this database, the current space and the exact reviewed record.
@@ -203,6 +226,7 @@ export class MemoryWriter{
   }
   // An owner may inspect a withdrawn record, but never a native OB write without its receipt.
   confirmedDecisions(role:string,rows:Bucket[]){
+    if(!rows.length)return ()=>undefined;
     const space=this.activeSpace(role);
     const records=this.db.prepare(`SELECT c.bucket,c.decision,c.digest FROM memory_clearance c
       WHERE c.role_id=? AND c.bucket IN (SELECT value FROM json_each(?)) AND
@@ -309,7 +333,8 @@ export class MemoryWriter{
       AND coalesce(json_extract(payload,'$.kind'),'') IN ('','voiceMessage')
       AND m.id NOT IN (SELECT message FROM memory_isolated_sources WHERE role_id=? AND revision IS NULL)
       AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
-        WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled')
+        WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled'
+          ${this.prepared?'':"AND NOT (j.mode='manual' AND j.state='pending')"})
       AND NOT ${protectedAutomaticSource}
       ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role,role);
   }
@@ -318,6 +343,7 @@ export class MemoryWriter{
     if(message&&!this.source(role,message))throw Error('Invalid source');
     if(!message&&!auto)throw Error('Automatic writing disabled');
     if(!message&&(!this.mayExtract(role)||!this.modelReady('memory-organize')))return fail(403,'memory_extraction_paused');
+    this.prepareWrite();
     const record=(sources:Source[],state:string)=>{
       const job=randomUUID();
       this.db.prepare('INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES(?,?,?,?,?)')
@@ -404,6 +430,7 @@ export class MemoryWriter{
         const tag=nonce||'n'+hash(randomUUID()).slice(0,16);
         const reserve=()=>{
           guard();
+          this.prepareWrite();
           this.repo.transaction(()=>{
             // Claim the message before OB dispatch so the background extractor cannot
             // pick it up while the write or its receipt is still outstanding.
@@ -501,6 +528,7 @@ export class MemoryWriter{
     if(!eventId.trim()||!Number.isSafeInteger(occurredAt)||!content||content.length>240||
        coordinates.test(normalized)||reading.test(normalized)||
        /[\u0000-\u001f\u007f]/u.test(content)||!valid()||!this.senseAllowed(role,occurredAt))return;
+    this.prepareWrite();
     const source='sense-'+hash(JSON.stringify([role,eventId]));
     const job=randomUUID();
     const item:Candidate={content,title:Array.from(content).slice(0,10).join(''),domain:'event',importance:6,sources:[source]};
@@ -588,15 +616,17 @@ export class MemoryWriter{
   async execute(role:string,job:string,approved=false,authorize?:()=>void,signal?:AbortSignal){
     const checkExtraction=()=>{
       signal?.throwIfAborted();
-      const row=this.db.prepare('SELECT mode,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
+      const row=this.db.prepare('SELECT mode,state,created,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
       if(row?.mode==='auto'&&((!row.candidates&&(!this.mayExtract(role)||!this.modelReady('memory-organize')))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
       if(row?.mode==='history'){
         const p=this.permissions(role);
         if(!authorize||!p.read||!p.value.retrieve||!this.mayExtract(role))fail(403,'memory_extraction_paused');
       }
+      return row;
     };
     // Do not acquire an OB lease or consume an attempt for a paused extraction.
-    checkExtraction();
+    const current=checkExtraction();
+    if(current&&this.jobState(current)!==current.state)return;
     let entered=false;
     return this.manager.run(role,job,async ob=>{
       entered=true;
@@ -815,9 +845,9 @@ export class MemoryWriter{
 export class MemoryScheduler{
   private running=new Set<string>();
   constructor(private writer:MemoryWriter){}
-  tick(allowed?:(role:string)=>boolean,signal?:AbortSignal){
+  tick(allowed?:(role:string)=>boolean,signal?:AbortSignal,page?:{openedAt:number;after:number}){
     const w=this.writer;
-    w.initialize();
+    if(!page)w.initialize();
     for(const row of w.db.prepare('SELECT role_id FROM memory_runtime_registry WHERE archived=0').all()){
       const role=String(row.role_id);
       if(this.running.has(role)||allowed&&!allowed(role))continue;
@@ -828,8 +858,15 @@ export class MemoryScheduler{
       }:undefined;
       const extract=w.mayExtract(role)&&w.modelReady('memory-organize');
       const {auto,value}=w.permissions(role);
-      if(auto&&value.stage?.enabled&&w.mayExtract(role)){
-        const stage=w.stages.generate(role,false,authorize,signal);
+      if(!auto)continue;
+      // Browser timestamps may be ahead of the server. Only a later local insert for
+      // this role, or a deadline crossed on this page, can trigger automatic work.
+      const opened=page?.openedAt??0;
+      const fresh=!page||!!w.db.prepare(`SELECT 1 FROM messages WHERE rowid>? AND role_id=?
+        AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+        AND author IN ('user','char','assistant') AND NOT coalesce(json_extract(payload,'$.revoked'),0) LIMIT 1`).get(page.after,role);
+      if(value.stage?.enabled&&w.mayExtract(role)){
+        const stage=w.stages.generate(role,false,authorize,signal,fresh?0:opened);
         if(stage){
           this.running.add(role);
           const work=stage.catch(()=>{}).finally(()=>this.running.delete(role));
@@ -837,20 +874,23 @@ export class MemoryScheduler{
           continue;
         }
       }
-      const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto' AND ?
+      const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto'
         AND (? OR length(candidates)>0)
         AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?))
-        AND (?=0 OR created>=?) ORDER BY created LIMIT 1`).get(role,+auto,+extract,+value.retry,Date.now(),+!!allowed,Date.now()-86400000);
-      const pending=auto&&extract?w.pending(role):[];
+        AND (?=0 OR created>=?) AND (?=0 OR created>? OR (state='failed' AND retry_at>?))
+        ORDER BY created LIMIT 1`).get(role,+extract,+value.retry,Date.now(),+!!allowed,Date.now()-86400000,opened,opened,opened);
+      const pending=extract?w.pending(role):[];
       const time=(stamp:unknown)=>Number(stamp)||Date.parse(String(stamp))||0;
       const now=Date.now(),idle=value.idle*60000;
       const last=time(pending.at(-1)?.created_at),oldest=time(pending[0]?.created_at);
       // Respect small user thresholds. Let sparse conversations age out of
       // batching at the next idle check, even with only a single message.
-      const due=pending.length>=value.interval||pending.length>0&&now-last>=idle&&
-        (pending.length>=5||now-oldest>=3*idle);
+      const idleAt=Math.max(last+idle,pending.length>=5?0:oldest+3*idle);
+      const due=pending.length>=value.interval?fresh:pending.length>0&&now>=idleAt&&(fresh||idleAt>opened);
       if(allowed&&!previous&&last<Date.now()-86400000)continue;
-      const job=previous?String(previous.id):due?w.enqueue(role):undefined;
+      if(!previous&&!due)continue;
+      w.prepareWrite();
+      const job=previous?String(previous.id):w.enqueue(role);
       if(!job)continue;
       this.running.add(role);
       const work=w.execute(role,job,false,authorize,signal).catch(()=>{}).finally(()=>this.running.delete(role));

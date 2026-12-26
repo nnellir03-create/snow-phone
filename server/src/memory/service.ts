@@ -108,7 +108,7 @@ export class MemoryService{
   }
   async rememberSense(role:string,eventId:string,occurredAt:number,summary:string,valid:()=>boolean){
     try{
-      this.writer.initialize();
+      if(!this.writer.account)this.writer.initialize();
       await this.writer.rememberSense(role,eventId,occurredAt,summary,valid);
     }catch{
       // A rejected or unavailable memory write must not interrupt outreach.
@@ -125,21 +125,22 @@ export class MemoryService{
   }
   bind(owner:string,channel:string,role:string,expires:number,order:number){
     const w=this.writer;
-    w.initialize();
+    if(!w.account)w.initialize();
     for(const [key,value] of this.sessions)if(value.expires<=Date.now())this.sessions.delete(key);
     const key=owner+':'+channel;
     const previous=this.sessions.get(key);
     if(!previous&&this.sessions.size>=2048)return fail(429,'memory_binding_limit');
     if(previous&&previous.order>=order)return fail(409,'memory_stale');
     this.sessions.delete(key);
-    if(!w.active(role))return fail(403,'memory_forbidden');
+    if(!w.active(role)&&!w.unregistered(role))return fail(403,'memory_forbidden');
     const binding=randomUUID();
     this.sessions.set(key,{role,binding,expires,order});
     return {binding,channel};
   }
   current(owner:string,ref:Ref){
     const session=this.sessions.get(owner+':'+ref.channel);
-    if(!session||session.binding!==ref.binding||session.expires<=Date.now()||!this.writer.active(session.role))
+    if(!session||session.binding!==ref.binding||session.expires<=Date.now()||
+      !this.writer.active(session.role)&&!this.writer.unregistered(session.role))
       return fail(403,'memory_forbidden');
     return session.role;
   }
@@ -372,6 +373,8 @@ export class MemoryService{
       w.db.prepare(`SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?
         AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
+    signal.throwIfAborted();
+    if(w.unregistered(role))w.initialize(role);
     // A cold account process can take longer than a search, including after idle
     // retirement. Start it without any user text and bound only the local startup.
     const account=w.importApproval(role)?.account&&w.permissions(role).read;
@@ -574,18 +577,18 @@ export class MemoryService{
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
   }
-  private snapshot(role:string,rows:Bucket[],part?:z.infer<typeof section>|'summary'){
+  private snapshot(role:string,rows:Bucket[],part?:z.infer<typeof section>|'summary',readOnly=false){
     const w=this.writer;
-    w.pruneSense();
+    if(!readOnly)w.pruneSense();
     const {read,auto,value}=w.permissions(role);
-    if(read&&value.retrieve){
+    if(!readOnly&&read&&value.retrieve){
       const unwitnessed=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='native'
         EXCEPT SELECT bucket FROM memory_visible_sources WHERE role_id=?`).all(role,role).map(v=>v.bucket));
       const missing=rows.filter(r=>!r.hidden&&!r.archived&&unwitnessed.has(r.id)&&w.clearance(role,r)==='native'&&
         !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
     }
-    if(part&&part!=='settings')w.stages.view(role,'validate');
+    if(!readOnly&&part&&part!=='settings')w.stages.view(role,'validate');
     if(part==='summary'){
       // Home counts the owner's hidden items too. Only OB records can be anchors.
       const notes=w.db.prepare(`SELECT count(*) AS n FROM memory_materials
@@ -635,9 +638,12 @@ export class MemoryService{
     const jobs=w.db.prepare(`SELECT j.*, (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n
       FROM memory_jobs j WHERE role_id=? AND state!='ready' ORDER BY state='review' DESC,created DESC LIMIT 100`).all(role);
     const last=this.latest.get(role);
-    const logs=[...jobs.map(j=>({job:j.id,time:Number(j.created),count:j.n,...j.mode==='history'?{history:true}:{},type:j.mode==='manual'&&j.state==='done'?'saved':j.state,
-      reason:j.state==='failed'?w.failureReason(role,String(j.id)):undefined,
-      review:j.state==='review'?JSON.parse(String(j.candidates)):undefined})),
+    const logs=[...jobs.map(j=>{
+      const state=w.jobState(j);
+      return {job:j.id,time:Number(j.created),count:j.n,...j.mode==='history'?{history:true}:{},type:j.mode==='manual'&&state==='done'?'saved':state,
+        reason:state==='failed'?w.failureReason(role,String(j.id)):undefined,
+        review:state==='review'?JSON.parse(String(j.candidates)):undefined};
+    }),
       ...recalls.map(r=>({time:Number(r.created),type:'recall',tokens:r.tokens,reason:last&&last.attempt===r.attempt?last.reason:undefined,injected:JSON.parse(String(r.injected))}))].sort((a,b)=>b.time-a.time);
     const pending=Number(w.pending(role,true)[0]?.total);
     if(part==='organizer')return {...common,items,logs,facts,pending};
@@ -661,9 +667,11 @@ export class MemoryService{
       return view;
     }catch{return {job,state:'done'}}
   }
-  async handle(owner:string,ref:Ref,op:z.infer<typeof operation>,signal?:AbortSignal){
+  async handle(owner:string,ref:Ref,request:z.infer<typeof operation>,signal?:AbortSignal){
     const role=this.current(owner,ref);
     const w=this.writer;
+    const op:typeof request=request.action==='settings'&&isDeepStrictEqual(w.permissions(role).value,request.value)
+      ?{action:'view'}:request;
     const readSignal=cancellableReads.has(op.action)?signal:undefined;
     const check=()=>{
       readSignal?.throwIfAborted();
@@ -676,7 +684,24 @@ export class MemoryService{
         AND m.deleted=0 AND m.replaced_by_attempt IS NULL`).get(role,op.message);
       return {recorded:!!log,items:log?JSON.parse(String(log.injected)).slice(0,3):[]};
     }
-    if(op.action==='settings'&&!isDeepStrictEqual(w.permissions(role).value,op.value)){
+    if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
+    if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
+    const empty=w.unregistered(role);
+    if(empty){
+      // Binding a newly imported profile must not create an OB space on a read.
+      check();
+      if('job' in op||op.action==='stageReview')return fail(409,'memory_job_state');
+      if(op.action==='readDocument')return fail(409,'memory_stale');
+      if(op.action==='view')return this.snapshot(role,[],op.summary?'summary':op.section,true);
+      if(op.action==='search')return {items:[]};
+      if(op.action==='inbox')return {letters:[]};
+      if(op.action==='letters')return {letters:''};
+      if(op.action==='network')return {mode:'concept',nodes:[],edges:[],...op.includeItems&&{items:[]}};
+      if(op.action==='breath')return {threshold:null,total_candidates:0,passed_count:0,results:[],...op.includeItems&&{items:[]}};
+      if(op.action!=='rankPreview'&&op.action!=='indexBatch'&&op.action!=='summarize')w.initialize(role);
+    }
+    if(op.action==='settings'){
+      w.prepareWrite();
       w.stages.cancel(role);
       w.repo.transaction(()=>w.db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?').run(JSON.stringify(op.value),role));
       this.invalidate(role);
@@ -689,16 +714,15 @@ export class MemoryService{
     }
     if(op.action==='stageReview')w.stages.decide(role,op.stage,op.approve);
     if(op.action==='run'||op.action==='save'){
-      if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
-      if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
       const job=w.enqueue(role,op.action==='save'?op.message:undefined);
       if(job&&await w.execute(role,job,false,check,signal)==='renewed')this.index.invalidate(role);
       if(job&&op.action==='save')return this.savedResult(role,job,check);
     }
     if(op.action==='approve'||op.action==='retry'){
-      const job=w.db.prepare('SELECT state,mode,candidates IS NULL AS needsModel FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job);
-      if(job?.state!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
-      const extraction=job.mode!=='manual'&&job.needsModel;
+      const job=w.db.prepare('SELECT state,mode,created,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job);
+      if(!job||w.jobState(job)!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
+      w.prepareWrite();
+      const extraction=job.mode!=='manual'&&job.candidates===null;
       if(await w.execute(role,op.job,op.action==='approve',check,extraction?signal:undefined)==='renewed')this.index.invalidate(role);
       if(op.action==='retry'&&job.mode==='manual')return this.savedResult(role,op.job,check);
     }
@@ -723,7 +747,7 @@ export class MemoryService{
       const local=signal?AbortSignal.any([signal,deadline]):deadline;
       if(op.action==='indexBatch'){
         if(!this.index.encoder)return fail(503,'memory_native_unavailable');
-        const rows=await w.manager.run(role,randomUUID(),ob=>ob.list(permitted));
+        const rows=empty?[]:await w.manager.run(role,randomUUID(),ob=>ob.list(permitted));
         const pool=this.modelRows(role,[...rows,...materialRows(materials(w,role))]);
         permitted();
         if(op.restart)this.index.invalidate(role);
@@ -733,7 +757,7 @@ export class MemoryService{
         return this.index.status(role,this.modelRows(role,pool));
       }
       let all:Bucket[]=[];
-      const hits=await w.manager.run(role,randomUUID(),ob=>ob.search(op.query,'automatic',permitted,
+      const hits=empty?[]:await w.manager.run(role,randomUUID(),ob=>ob.search(op.query,'automatic',permitted,
         w.importApproval(role)?.account,rows=>{all=rows}));
       permitted();
       const attachments=topical(op.query)?materialRows(materials(w,role)):[];
@@ -929,7 +953,7 @@ export class MemoryService{
       const rows=await ob.list(op.action==='view'?check:undefined);
       if(op.action==='view'){
         check();
-        return this.snapshot(role,this.confirmed(role,rows),op.summary?'summary':op.section);
+        return this.snapshot(role,this.confirmed(role,rows),op.summary?'summary':op.section,w.account);
       }
       if(op.action==='edit'&&edited){
         const original=edited;
@@ -952,6 +976,9 @@ export class MemoryService{
     if(op.action!=='archiveRole')check();
     return response;
   }
+  pageCursor(){
+    return Number(this.writer.db.prepare('SELECT coalesce(max(rowid),0) n FROM messages').get()!.n);
+  }
   register(app:FastifyInstance,access:LocalAccess,device?:{ready:(req:import('fastify').FastifyRequest)=>boolean;allowed:(role:string)=>boolean}){
     const scheduler=new MemoryScheduler(this.writer);
     app.addHook('onResponse',async(req,reply)=>{
@@ -959,7 +986,7 @@ export class MemoryService{
         try{this.writer.initialize()}catch{app.log.warn('Memory initialization deferred')}
       }
     });
-    const tick=()=>{try{scheduler.tick()}catch{app.log.warn('Memory scheduler unavailable')}};
+    let timer:NodeJS.Timeout|undefined;
     const untilClose=(reply:FastifyReply)=>{
       const stop=new AbortController();
       reply.raw.once('close',()=>stop.abort());
@@ -968,12 +995,17 @@ export class MemoryService{
     if(device){
       app.post('/api/v1/b2/account-organize',async(req,reply)=>{
         access.authorize(req);
+        const page=this.writer.account||req.body!==undefined?
+          parse(z.strictObject({openedAt:z.int().positive(),after:z.int().nonnegative()}),req.body):undefined;
         if(!reply.raw.destroyed&&device.ready(req))
-          await scheduler.tick(role=>device.allowed(role)&&device.ready(req),untilClose(reply));
+          await scheduler.tick(role=>device.allowed(role)&&device.ready(req),untilClose(reply),page);
         return {ok:true};
       });
-    }else tick();
-    const timer=device?undefined:setInterval(tick,15000).unref();
+    }else if(!this.writer.account){
+      const tick=()=>{try{scheduler.tick()}catch{app.log.warn('Memory scheduler unavailable')}};
+      tick();
+      timer=setInterval(tick,15000).unref();
+    }
     app.addHook('onClose',async()=>{clearInterval(timer);await this.writer.shutdown()});
     app.post('/api/v1/business/memory/bind',req=>{
       const session=access.authorizedSession(req);

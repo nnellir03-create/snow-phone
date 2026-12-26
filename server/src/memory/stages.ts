@@ -264,7 +264,7 @@ export class Stages{
     const access=w.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=? AND decision='native'");
     return phase.basis.records.every(r=>allowed(r.id)&&!!access.get(role,r.id,r.digest));
   }
-  private checked(role:string){
+  private checked(role:string,persist=true){
     const state=this.state(role),settings=this.w.permissions(role).value.stage;
     let changed=false;
     for(const key of ['active','pending'] as const){
@@ -285,7 +285,7 @@ export class Stages{
         changed=true;
       }
     }
-    if(changed){delete state.failed;delete state.retryAt;this.save(role,state);}
+    if(changed){delete state.failed;delete state.retryAt;if(persist)this.save(role,state);}
     return state;
   }
   invalidateRecord(role:string,id:string){
@@ -327,17 +327,19 @@ export class Stages{
     }
     return {messages,rows};
   }
-  private due(state:State,rows:Original[]){
+  private due(state:State,rows:Original[],opened:number){
     const users=rows.filter(m=>m.author==='user'),now=Date.now();
     if(!users.length)return false;
     const fresh=users.find(r=>urgent(r.text));
     const stamp=(row:Original)=>row.createdAt>0?Math.min(now,row.createdAt):state.last??now;
-    return !!state.rebuild||!!state.pressure||users.length>=16||
-      !!fresh&&now-stamp(fresh)>=mergeDelay||now-stamp(users[0])>=day;
+    if(state.failed&&opened)return (state.retryAt??0)>opened;
+    if(state.rebuild||state.pressure||users.length>=16)return !opened;
+    const deadline=Math.min(fresh?stamp(fresh)+mergeDelay:Infinity,stamp(users[0])+day);
+    return deadline>opened&&deadline<=now;
   }
   view(role:string,mode:'full'|'validate'='full'){
     const {value,read}=this.w.permissions(role);
-    const state=value.stage?.enabled?this.checked(role):{};
+    const state=value.stage?.enabled?this.checked(role,!this.w.account):{};
     if(mode==='validate')return;
     const show=(phase:Phase)=>{
       const rows=sourceWindow(this.w,role,{ids:phase.basis.messages.map(m=>m.id)});
@@ -357,17 +359,18 @@ export class Stages{
     this.save(role,state);
   }
   // Manual and scheduled triggers share one operation, one review and one cursor.
-  generate(role:string,manual=false,authorize?:()=>unknown,signal?:AbortSignal):Promise<void>|undefined{
+  generate(role:string,manual=false,authorize?:()=>unknown,signal?:AbortSignal,opened=0):Promise<void>|undefined{
     const running=this.running.get(role);
     if(running)return running.done;
     if(!this.available(role)||!this.w.modelReady('memory-summary')){
       if(manual)return fail(403,'memory_extraction_paused');
       return;
     }
-    const w=this.w,policy=w.permissions(role),state=this.checked(role);
+    const w=this.w,policy=w.permissions(role),state=this.checked(role,!opened);
     if(state.pending||!manual&&state.failed&&(!policy.value.retry||state.failed>=3||(state.retryAt??0)>Date.now()))return;
     const {messages,rows}=this.messages(role,state);
-    if(!messages.length||!manual&&!this.due(state,rows))return;
+    if(!messages.length||!manual&&!this.due(state,rows,opened))return;
+    w.prepareWrite();
     const controller=new AbortController();
     const active=signal?AbortSignal.any([controller.signal,signal]):controller.signal;
     const done=this.run(role,manual,state,messages,active,authorize).finally(()=>this.running.delete(role));
