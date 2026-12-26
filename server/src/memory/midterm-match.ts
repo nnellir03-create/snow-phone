@@ -179,16 +179,21 @@ export function rankMidterm(current:string,recent:readonly string[],rows:readonl
   const context=terms(recent.join('\n')).keys.filter(key=>!keys.includes(key));
   const hint=utcOffsetMinutes===undefined?undefined:dayHint(normalize(current));
   const date=(at:number)=>Math.floor((at+(utcOffsetMinutes??0)*60000)/day);
+  const today=date(now);
   const frequency=keys.map(()=>0);
   const matches=rows.flatMap(({text,createdAt},index)=>{
     const value=normalize(text);
     let latin:string|undefined;
     const contains=(key:string)=>han.test(key)?value.includes(key):
       (latin??=' '+value.replace(/[^\p{Script=Latin}\d]+/gu,' ')+' ').includes(' '+key+' ');
-    const hits=keys.flatMap((key,i)=>contains(key)?[i]:[]);
+    const hits:number[]=[];
+    for(const [i,key] of keys.entries()){
+      if(!contains(key))continue;
+      hits.push(i);
+      frequency[i]++;
+    }
     if(!hits.length)return [];
-    for(const i of hits)frequency[i]++;
-    const age=date(now)-date(createdAt);
+    const age=today-date(createdAt);
     const time=hint===-1?age>=2:age===hint;
     const bonus=Number(phrases.some(contains))+0.5*Number(context.some(contains))+Number(time);
     return [{index,hits,bonus,createdAt}];

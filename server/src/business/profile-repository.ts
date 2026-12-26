@@ -2,14 +2,13 @@ import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {roleToolReceipt} from './role-tool-receipt.ts';
 import {RoleChanges,turnDigest} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
-import {appGrantSchema} from './recovery.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
 import {memoryTables,memorySchema,trackReplyEdits} from '../memory/schema.ts';
-import {RecoveryLog} from './recovery.ts';
+import {appGrantSchema,RecoveryLog} from './recovery.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
 import {ConversationRepository} from './conversation-repository.ts';
@@ -67,6 +66,8 @@ import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type 
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
   ...memoryTables,'role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
+const toolSettings=`FROM app_records WHERE domain='remaining-app' AND id='settings'
+  AND deleted=0 AND json_type(payload,'$.behavior4')='true'`;
 const grantKey=(role?:string)=>'role-grants:'+(role?createHash('sha256').update(role).digest('hex'):'all');
 
 function affectsPage({entity,after}:{entity:string;after:string|null}){
@@ -81,6 +82,8 @@ function affectsPage({entity,after}:{entity:string;after:string|null}){
 
 export class ProfileRepository {
   private readonly db:DatabaseSync;
+  private readonly profileById;
+  private readonly toolsEnabled;
   readonly conversations:ConversationRepository;
   readonly life:LifeRepository;
   readonly social:SocialRepository;
@@ -102,6 +105,8 @@ export class ProfileRepository {
       });
     }catch(error){this.db.close();throw error;}
     try{
+      this.profileById=this.db.prepare('SELECT * FROM profiles WHERE kind=? AND id=?');
+      this.toolsEnabled=this.db.prepare(`SELECT 1 ${toolSettings}`);
       if(recovery)this.recovery=new RecoveryLog(this.db,recovery.path,recovery.generation,recovery.initialize);
       else if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovery_head'").get())throw Error('Recovery log required');
     }catch(error){this.db.close();throw error;}
@@ -167,7 +172,7 @@ export class ProfileRepository {
     return this.transaction(()=>{
       if(!this.hasAppGrants||!this.get('char',role)||
         !this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='game.play'").get(role)||
-        !this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get())
+        !this.toolsEnabled.get())
         return fail(403,'app_tool_permission_denied');
       return run(this.db);
     });
@@ -180,7 +185,9 @@ export class ProfileRepository {
     this.recovery?.watch();
     // Only seed defaults when the account store is created. Empty defaults after a revoke are intentional.
     if(initialize)this.transaction(()=>db.exec("INSERT INTO role_app_defaults VALUES ('character.schedule.read'),('garden.read')"));
-    const enabled=()=>!accountTools||!!db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get();
+    const enabled=()=>!accountTools||!!this.toolsEnabled.get();
+    const scopesForRole=db.prepare(`SELECT scope FROM role_app_grants WHERE role=?
+      AND EXISTS(SELECT 1 FROM profiles WHERE kind='char' AND id=?)`);
     return {
       accountTools,
       receipt:roleToolReceipt.bind(null,db,accountTools),
@@ -193,7 +200,7 @@ export class ProfileRepository {
         db.exec('DELETE FROM role_app_defaults');
         for(const scope of new Set(scopes))db.prepare('INSERT INTO role_app_defaults VALUES(?)').run(scope);
       }),
-      read:(role:string)=>!enabled()?[]:db.prepare("SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(SELECT 1 FROM profiles WHERE kind='char' AND id=?)").all(role,role).map(row=>String(row.scope)),
+      read:(role:string)=>!enabled()?[]:scopesForRole.all(role,role).map(row=>String(row.scope)),
       allow:(role:string,scope:string)=>this.transaction(()=>{
         if(!enabled()||!this.get('char',role))return fail(403,'app_tool_permission_denied');
         db.prepare('INSERT OR IGNORE INTO role_app_grants VALUES(?,?)').run(role,scope);
@@ -315,8 +322,8 @@ export class ProfileRepository {
     if(!this.hasAppGrants)return;
     const profile=this.get('char',role);
     if(!profile||!chatScopes&&JSON.parse(profile.payload).permissions?.[0]!==true)return;
-    const settings=this.db.prepare(`SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'
-      AND deleted=0 AND json_type(payload,'$.behavior4')='true' AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes?1:0);
+    const settings=this.db.prepare(`SELECT revision ${toolSettings}
+      AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes?1:0);
     if(!settings)return;
     const grants=new Set(this.db.prepare('SELECT scope FROM role_app_grants WHERE role=?').all(role).map(row=>String(row.scope)));
     if(chatScopes)for(const key of grants)if(!chatScopes.has(key))grants.delete(key);
@@ -416,8 +423,7 @@ export class ProfileRepository {
     const profile=this.get('char',role);
     if(!profile||JSON.parse(profile.payload).permissions?.[kind==='schedule'?11:12]!==true)return false;
     return !mcp||this.hasAppGrants&&!!this.db.prepare(`SELECT 1 FROM role_app_grants
-      WHERE role=? AND scope='character.schedule.read' AND EXISTS(SELECT 1 FROM app_records WHERE domain='remaining-app'
-      AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true')`).get(role);
+      WHERE role=? AND scope='character.schedule.read' AND EXISTS(SELECT 1 ${toolSettings})`).get(role);
   }
   accountDailyState(role:string,kind:DailyKind,day:string,scope?:DailyScope):DailyState{
     if(!this.dailyEnabled(role,kind,!!scope?.mcp))return 'disabled';
@@ -479,8 +485,7 @@ export class ProfileRepository {
   private changes=new RoleChanges();
   roleChanges(role:string,turn:string){
     if(!turn||!this.hasAppGrants||!this.pageHead())return;
-    const rows=this.db.prepare(`SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(
-      SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true')`).all(role);
+    const rows=this.db.prepare(`SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(SELECT 1 ${toolSettings})`).all(role);
     return this.changes.read(role,new Set(rows.map(row=>String(row.scope))),turn);
   }
   pageHead(){
@@ -516,28 +521,29 @@ export class ProfileRepository {
   }
   private all(){return this.db.prepare('SELECT * FROM profiles ORDER BY kind,ordinal,id').all() as ProfileRow[];}
   get(kind:ProfileKind,id:string){
-    return this.db.prepare('SELECT * FROM profiles WHERE kind=? AND id=?').get(kind,id) as ProfileRow|undefined;
+    return this.profileById.get(kind,id) as ProfileRow|undefined;
   }
   import(digest:string,rows:ImportRow[],issues:ImportIssue[],summary:object,conversation?:ConversationImport,life?:LifeImport,social?:SocialPlan,library?:LibraryImport,apps?:AppPlan){
     return this.transaction(()=>{
       const existing=this.db.prepare('SELECT summary FROM imports WHERE digest=?').get(digest);
-      if(existing)return {summary:JSON.parse(String(existing.summary)),replayed:true,
-        ...(conversation&&{conversation:this.conversations.import(digest,conversation)}),
-        ...(life&&{life:this.life.import(digest,life)}),...(social&&{social:this.social.import(digest,social)}),
-        ...(apps&&this.importApps(digest,apps,library)),
-        ...(library&&this.library&&{library:this.library.import(digest,library)})};
-      if(this.source()==='sqlite')return fail(409,'business_source_already_imported');
-      this.db.prepare('INSERT INTO imports(digest,summary) VALUES(?,?)').run(digest,JSON.stringify(summary));
-      const insert=this.db.prepare('INSERT INTO profiles VALUES(?,?,?,?,?)');
-      const map=this.db.prepare('INSERT INTO legacy_map VALUES(?,?,?,?,?)');
-      const issue=this.db.prepare('INSERT INTO import_issues VALUES(?,?,?,?,?)');
-      for(const {row,legacyId} of rows){
-        insert.run(row.kind,row.id,row.ordinal,row.revision,row.payload);
-        map.run(digest,row.kind,row.ordinal,legacyId,row.id);
+      if(!existing){
+        if(this.source()==='sqlite')return fail(409,'business_source_already_imported');
+        this.db.prepare('INSERT INTO imports(digest,summary) VALUES(?,?)').run(digest,JSON.stringify(summary));
+        const insert=this.db.prepare('INSERT INTO profiles VALUES(?,?,?,?,?)');
+        const map=this.db.prepare('INSERT INTO legacy_map VALUES(?,?,?,?,?)');
+        const issue=this.db.prepare('INSERT INTO import_issues VALUES(?,?,?,?,?)');
+        for(const {row,legacyId} of rows){
+          insert.run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+          map.run(digest,row.kind,row.ordinal,legacyId,row.id);
+        }
+        for(const item of issues)issue.run(digest,item.kind,item.ordinal,item.code,JSON.stringify(item.payload));
       }
-      for(const item of issues)issue.run(digest,item.kind,item.ordinal,item.code,JSON.stringify(item.payload));
-      return {summary,replayed:false,...(conversation&&{conversation:this.conversations.import(digest,conversation)}),
-        ...(life&&{life:this.life.import(digest,life)}),...(social&&{social:this.social.import(digest,social)}),
+      return {
+        summary:existing?JSON.parse(String(existing.summary)):summary,
+        replayed:!!existing,
+        ...(conversation&&{conversation:this.conversations.import(digest,conversation)}),
+        ...(life&&{life:this.life.import(digest,life)}),
+        ...(social&&{social:this.social.import(digest,social)}),
         ...(apps&&this.importApps(digest,apps,library)),
         ...(library&&this.library&&{library:this.library.import(digest,library)})};
     });

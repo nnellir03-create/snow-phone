@@ -63,8 +63,13 @@ export class AccountTasks{
   }
   start(owner:string,session:string,id:string,path:string,context:Context,reader?:string){
     this.prune();
-    if(!uuid.safeParse(id).success||!session||this.jobs.has(id)||this.jobs.size>=256||
-      [...this.jobs.values()].filter(j=>j.owner===owner).length>=32)return;
+    if(!uuid.safeParse(id).success||!session||this.jobs.has(id)||this.jobs.size>=256)return;
+    let owned=0;
+    for(const job of this.jobs.values()){
+      if(job.owner!==owner)continue;
+      owned++;
+      if(owned>=32)return;
+    }
     const job:Entry={owner,session,id,path,context,reader,stop:new AbortController(),detached:false,
       until:0,expires:Date.now()+30*60000};
     this.jobs.set(id,job);

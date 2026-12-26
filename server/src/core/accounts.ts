@@ -80,8 +80,9 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
   let deriving=0;
   let sense:SenseHub|undefined;
   const active=(id:string)=>!!db.prepare('SELECT 1 FROM devices WHERE owner=? AND expires>?').get(id,Date.now());
+  const deviceOwner=db.prepare('SELECT owner FROM devices WHERE digest=? AND expires>?');
   function identify(req:FastifyRequest){
-    return db.prepare('SELECT owner FROM devices WHERE digest=? AND expires>?').get(session(req),Date.now())?.owner as string|undefined;
+    return deviceOwner.get(session(req),Date.now())?.owner as string|undefined;
   }
   app.post('/api/accounts/:action',{bodyLimit:4096},async(req,reply)=>{
     reply.header('Cache-Control','no-store');

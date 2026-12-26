@@ -3,6 +3,7 @@
 // --base loads the original client from the local snowphone/00-base Git tag.
 // Append --retained to sample the JS heap after GC, after both timed phases and all checks.
 // The local provider returns synthetic memory data, so these are not OB or device timings.
+import {mobileContext,metrics,work} from './browser-metrics.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
@@ -119,21 +120,6 @@ function navigationStats(){
     transferBytes:resources.reduce((sum,r)=>sum+r.transferSize,0)};
 }
 
-async function metrics(session){
-  const {metrics}=await session.send('Performance.getMetrics');
-  return Object.fromEntries(metrics.map(({name,value})=>[name,value]));
-}
-
-function work(before,after){
-  const result={};
-  for(const name of ['Task','Layout','RecalcStyle','V8Compile','Script']){
-    const key=name+'Duration';
-    result[name+'Ms']=(after[key]-before[key])*1000;
-    assert.ok(result[name+'Ms']>=0,'Missing or reset Chromium metric: '+key);
-  }
-  return result;
-}
-
 async function exerciseChat(page,total){
   return page.evaluate(async size=>{
     const thread=globalThis.document.querySelector('#thread');
@@ -183,8 +169,7 @@ async function memoryTime(page,count){
 }
 
 async function measure(browser,origin,seed,count){
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
-    locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
+  const context=await mobileContext(browser);
   try{
     const errors=[];
     const page=await context.newPage();

@@ -1,6 +1,7 @@
 // From the built repository run node scripts/measure-memory-account.mjs 1 5085 500 [current|1be6822|94c2b42|snowphone/00-base].
 // One synthetic account, real Fastify gateway over a local pipe, fresh Chromium context and mock OB per run.
 // Playwright routing disables the browser HTTP cache. Timings start at the click or input event.
+import {mobileContext} from './browser-metrics.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -105,8 +106,7 @@ async function run(browser,root,accountGateway){
     deliver:async(_,purpose,value)=>{assert.equal(purpose,'register');code=value},
     proxy:{origin,path:socketPath,accept:req=>req.headers.host===host,isHealth:()=>false}});
   await gateway.listen({path:socketPath});
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
-    locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
+  const context=await mobileContext(browser);
   const errors=[];
   const operations=[];
   const release=await routeGateway(context,async route=>{

@@ -1,5 +1,5 @@
 import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './wake-repository.ts';
-import type {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
 import {validSchedule} from '../core/daily-input.ts';
@@ -13,6 +13,12 @@ const tables:Record<LifeDomain,string>={
   'relationship-date':'app_records','habit-checkin':'app_records','habit-wakeup':'app_records',
   'desktop-note-plan':'app_records','daily-attempt':'app_records'
 };
+const viewDomains={
+  all:lifeDomains,
+  calendar:['calendar'],
+  activity:['schedule'],
+  chat:['schedule','habit-checkin']
+} as const;
 const shared=new Set<LifeDomain>(['relationship-date','habit-checkin']);
 type DataRow={id:string;role_id:string|null;ordinal:number;revision:number;deleted:number;payload:string};
 export type LifeChange={domain:LifeDomain|'insights';id:string;role:string|null;expectedRevision:number;
@@ -29,8 +35,17 @@ const publicEntry=(row:DataRow)=>({id:row.id,role:row.role_id,revision:row.revis
 const domainClause=(domain:LifeDomain)=>tables[domain]==='app_records'?{sql:'domain=? AND ',params:[domain]}:{sql:'',params:[]};
 
 export class LifeRepository{
+  private readonly imported;
+  private readonly character;
+
+  // Only table and visibility shape vary. Bind role and domain on every read.
+  private readonly collectionQueries=new Map<string,StatementSync>();
+
   constructor(private readonly db:DatabaseSync,private readonly write:<T>(run:()=>T)=>T,
-    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean){}
+    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean){
+    this.imported=db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL');
+    this.character=db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?");
+  }
 
   import(digest:string,plan:LifeImport){
     const existing=this.db.prepare('SELECT life_summary FROM imports WHERE digest=?').get(digest);
@@ -43,11 +58,11 @@ export class LifeRepository{
   }
 
   private ready(){
-    if(!this.db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL').get())return fail(409,'business_character_life_legacy');
+    if(!this.imported.get())return fail(409,'business_character_life_legacy');
   }
 
   private profile(role:string){
-    const row=this.db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?").get(role);
+    const row=this.character.get(role);
     if(!row)return fail(404,'business_role_missing');
     return {revision:Number(row.revision),payload:JSON.parse(String(row.payload)) as Profile};
   }
@@ -66,22 +81,26 @@ export class LifeRepository{
       hash.update(JSON.stringify(row));
     return hash.digest('hex');
   }
-  read(role?:string,view:'all'|'calendar'|'activity'|'chat'='all'){
+  read(role?:string,view:keyof typeof viewDomains='all'){
     this.db.exec('BEGIN');
     try{
       this.ready();
       const actor=role===undefined?undefined:this.profile(role);
       const profile=view==='all'||view==='chat'?actor:undefined;
-      const domains:readonly LifeDomain[]=view==='calendar'?['calendar']:view==='activity'?['schedule']:
-        view==='chat'?['schedule','habit-checkin']:lifeDomains;
-      const collections=Object.fromEntries(domains.map(domain=>{
+      const roleParams=role===undefined?[]:[role];
+      const collections=Object.fromEntries(viewDomains[view].map(domain=>{
         const filter=domainClause(domain);
-        // The signed-in User may read the all-role calendar and the shared desktop board.
-        const condition=role===undefined
-          ?(['calendar','desktop-note','desktop-note-plan'].includes(domain)?'1=1':'role_id IS NULL')
-          :'(role_id=? OR role_id IS NULL)';
-        const rows=this.db.prepare(`SELECT * FROM ${tables[domain]} WHERE ${filter.sql}deleted=0 AND ${condition}
-          ORDER BY ordinal,id`).all(...filter.params,...(role===undefined?[]:[role])) as DataRow[];
+        const sharedBoard=['calendar','desktop-note','desktop-note-plan'].includes(domain);
+        let condition='(role_id=? OR role_id IS NULL)';
+        if(role===undefined)condition=sharedBoard?'1=1':'role_id IS NULL';
+        const sql=`SELECT * FROM ${tables[domain]} WHERE ${filter.sql}deleted=0 AND ${condition}
+          ORDER BY ordinal,id`;
+        let query=this.collectionQueries.get(sql);
+        if(!query){
+          query=this.db.prepare(sql);
+          this.collectionQueries.set(sql,query);
+        }
+        const rows=query.all(...filter.params,...roleParams) as DataRow[];
         return [domain,rows.map(publicEntry)];
       }));
       return {role:role??null,collections,insights:profile?{revision:profile.revision,
@@ -147,10 +166,9 @@ export class LifeRepository{
 
   private change(change:LifeChange,sources:CheckinSources){
     const {domain,id,role,expectedRevision,action}=change;
-    if(role!==null)this.profile(role);
+    const profile=role===null?undefined:this.profile(role);
     if(domain==='insights'){
-      if(role===null||role!==id||action!=='save'||!change.payload)return fail(400,'business_life_scope_invalid');
-      const profile=this.profile(role);
+      if(!profile||role!==id||action!=='save'||!change.payload)return fail(400,'business_life_scope_invalid');
       if(profile.revision!==expectedRevision)return fail(409,'business_revision_conflict');
       const payload={...record(profile.payload.chatInsights)&&profile.payload.chatInsights,...change.payload};
       this.db.prepare("UPDATE profiles SET payload=?,revision=revision+1 WHERE kind='char' AND id=?")

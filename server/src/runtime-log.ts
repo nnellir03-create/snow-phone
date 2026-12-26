@@ -94,8 +94,9 @@ function begin(raw:IncomingMessage,output:ServerResponse,id?:string){
     if(aborted&&!existing&&requests.get(raw)?.task)trace.detached=true;
     else trace.finished=true;
     const status=output.headersSent||!aborted?output.statusCode:null;
-    const error=aborted?(existing?'task_aborted':'client_disconnected'):
-      trace.error??(status&&status>=400?'http_'+status:undefined);
+    let error=trace.error;
+    if(aborted)error=existing?'task_aborted':'client_disconnected';
+    else if(status!==null&&status>=400)error??='http_'+status;
     write(existing?'task':'http',{requestId:trace.requestId,method:trace.method,route:trace.route,action:trace.action,
       status,error,durationMs:round(performance.now()-trace.start),dbCount:trace.dbCount,
       dbMs:round(trace.dbMs),dbErrors:trace.dbErrors,dbMaxMs:round(trace.dbMaxMs),dbSlowest:trace.dbSlowest});
@@ -131,7 +132,10 @@ export function upstreamTimer(method:'POST'|'GET',signal:AbortSignal,mcp?:boolea
   return (status?:number,failure?:string)=>{
     if(finished)return;
     finished=true;
-    const error=signal.aborted?'aborted':failure?reason(failure):status&&status>=400?'http_'+status:undefined;
+    let error;
+    if(signal.aborted)error='aborted';
+    else if(failure)error=reason(failure);
+    else if(status!==undefined&&status>=400)error='http_'+status;
     write('upstream',{requestId,method,mcp:!!mcp,status:status??null,error,durationMs:round(performance.now()-start)});
   };
 }

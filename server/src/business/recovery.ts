@@ -27,19 +27,35 @@ export const appGrantSchema=`CREATE TABLE IF NOT EXISTS role_app_grants(
     CREATE TABLE IF NOT EXISTS role_game_matches(
       role TEXT PRIMARY KEY, turn_id TEXT NOT NULL, payload TEXT NOT NULL
     ) STRICT;`;
+const recoverySchemas:[string[],string][]=[
+  [['role_app_grants','role_app_defaults','role_game_matches'],appGrantSchema],
+  [pluginTables,pluginSchemaSQL],
+  [amberTables,amberSchema],
+  [managedTables,managedSchema],
+  [wakeTables,wakeSchema],
+  [dailyTables,dailySchema],
+  [['background_jobs'],backgroundSchema],
+  [memoryTables,memorySchema]
+];
+
 function schema(db:DatabaseSync){
   const result=new Map<string,string[]>();
+  const info=db.prepare("SELECT name FROM pragma_table_info(?, 'main') ORDER BY cid");
   for(const row of db.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='recovery_head'").all()){
     const name=String(row.name);
-    const columns=db.prepare('PRAGMA main.table_info('+identifier(name)+')').all().map(field=>String(field.name));
+    identifier(name);
+    const columns=info.all(name).map(field=>String(field.name));
     result.set(name,columns);
   }
   return result;
 }
-function head(db:DatabaseSync,scope:'main'|'history'){
-  const row=db.prepare('SELECT generation,sequence,digest FROM '+scope+'.recovery_head WHERE singleton=1').get();
-  if(!row)throw Error('Recovery watermark missing');
-  return row as Head;
+function headReader(db:DatabaseSync,scope:'main'|'history'){
+  const query=db.prepare('SELECT generation,sequence,digest FROM '+scope+'.recovery_head WHERE singleton=1');
+  return ():Head=>{
+    const row=query.get();
+    if(!row)throw Error('Recovery watermark missing');
+    return row as Head;
+  };
 }
 function equal(actual:Head,expected:Head){
   if(actual.generation!==expected.generation||actual.sequence!==expected.sequence||actual.digest!==expected.digest)
@@ -49,6 +65,10 @@ const headDDL='recovery_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1),ge
 
 // Attached rollback journals commit the main rows, receipts and independent history together.
 export class RecoveryLog{
+  private readonly mainHead;
+  private readonly historyHead;
+  private readonly envelopeStatus;
+
   constructor(private db:DatabaseSync,path:string,generation:string,initialize=false){
     db.prepare('ATTACH DATABASE ? AS history').run(path);
     for(const scope of ['main','history']){
@@ -64,7 +84,10 @@ export class RecoveryLog{
         db.exec('COMMIT');
       }catch(error){db.exec('ROLLBACK');throw error;}
     }
-    if(head(db,'main').generation!==generation)throw Error('Recovery generation mismatch');
+    this.mainHead=headReader(db,'main');
+    this.historyHead=headReader(db,'history');
+    this.envelopeStatus=db.prepare('SELECT count(*) AS n,max(sequence) AS last FROM history.envelopes');
+    if(this.mainHead().generation!==generation)throw Error('Recovery generation mismatch');
     const current=this.check();
     let previous=hash(generation);
     for(const row of db.prepare('SELECT * FROM history.envelopes ORDER BY sequence').iterate()){
@@ -89,9 +112,9 @@ export class RecoveryLog{
     }
   }
   check(){
-    const current=head(this.db,'main');
-    equal(current,head(this.db,'history'));
-    const status=this.db.prepare('SELECT count(*) AS n,max(sequence) AS last FROM history.envelopes').get();
+    const current=this.mainHead();
+    equal(current,this.historyHead());
+    const status=this.envelopeStatus.get();
     if(status?.n!==current.sequence||Number(status.last)!==current.sequence)throw Error('Recovery sequence gap');
     return current;
   }
@@ -150,7 +173,8 @@ export async function replayFrozen(target:string,history:string,media:string,exp
     const source=new MediaFiles(media),destination=new MediaFiles(join(target,'media'));
     const last=archive.prepare('SELECT generation,sequence,digest FROM recovery_head WHERE singleton=1').get() as Head;
     equal(last,expected);
-    let current=head(db,'main');
+    const readHead=headReader(db,'main');
+    let current=readHead();
     if(current.generation!==expected.generation||current.sequence>expected.sequence)throw Error('Recovery generation mismatch');
     const initial=current.sequence;
     let prefix=hash(current.generation);
@@ -174,44 +198,17 @@ export async function replayFrozen(target:string,history:string,media:string,exp
       }
       db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');
       try{
-        equal(head(db,'main'),current);
-        if(changes.some(change=>['role_app_grants','role_app_defaults','role_game_matches'].includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(appGrantSchema);
-          tables=schema(db);
-        }
-        if(changes.some(change=>pluginTables.includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(pluginSchemaSQL);
-          tables=schema(db);
-        }
-        if(changes.some(change=>amberTables.includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(amberSchema);
-          tables=schema(db);
-        }
-        if(changes.some(change=>managedTables.includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(managedSchema);
-          tables=schema(db);
-        }
-        if(changes.some(change=>wakeTables.includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(wakeSchema);
-          tables=schema(db);
-        }
-        if(changes.some(change=>dailyTables.includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(dailySchema);
-          tables=schema(db);
-        }
-        if(!tables.has('background_jobs')&&changes.some(change=>change.entity==='background_jobs')){
-          db.exec(backgroundSchema);
-          tables=schema(db);
-        }
-        if(changes.some(change=>memoryTables.includes(change.entity)&&!tables.has(change.entity))){
-          db.exec(memorySchema);
+        equal(readHead(),current);
+        for(const [names,ddl] of recoverySchemas){
+          if(!changes.some(({entity})=>!tables.has(entity)&&names.includes(entity)))continue;
+          db.exec(ddl);
           tables=schema(db);
         }
         for(const change of changes)replayRow(db,tables,change);
         db.prepare('UPDATE recovery_head SET sequence=?,digest=?').run(sequence,String(row.digest));
         db.exec('COMMIT');
       }catch(error){db.exec('ROLLBACK');throw error;}
-      current=head(db,'main');
+      current=readHead();
     }
     equal(current,expected);
     if(db.prepare('PRAGMA integrity_check').get()?.integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length)

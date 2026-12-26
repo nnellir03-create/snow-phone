@@ -2,6 +2,7 @@
 // The private-origin harness follows archived-chat-browser.test.mjs. The client changes,
 // while the synthetic login, account script and SQLite fixture stay fixed. See WEB_PERFORMANCE.md.
 // Interception disables the HTTP cache, so reload only means the same browser context.
+import {mobileContext,metrics,work} from './browser-metrics.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -52,8 +53,7 @@ function instrument(html,served){
 }
 
 async function measure(browser,{socketPath},client,total){
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
-    locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
+  const context=await mobileContext(browser);
   const {failures,close}=await routeAccount(context,socketPath,client.assets,html=>instrument(client.html,html));
   try{
     const page=await context.newPage(),results=[];
@@ -61,8 +61,6 @@ async function measure(browser,{socketPath},client,total){
     page.on('pageerror',err=>failures.push(err.message));
     const session=await context.newCDPSession(page);
     await session.send('Performance.enable');
-    const metrics=async()=>Object.fromEntries((await session.send('Performance.getMetrics')).metrics
-      .map(({name,value})=>[name,value]));
     await page.addInitScript(()=>{
       globalThis.tasks=[];
       globalThis.addEventListener('click',()=>performance.mark('dock-click'),{capture:true,once:true});
@@ -72,7 +70,7 @@ async function measure(browser,{socketPath},client,total){
       }).observe({type:'longtask'});
     });
     for(const phase of ['first','reload']){
-      const before=await metrics();
+      const before=await metrics(session);
       if(phase==='first')await page.goto(origin);
       else await page.reload();
       await page.locator('#dock [data-go=messages]').click();
@@ -88,12 +86,8 @@ async function measure(browser,{socketPath},client,total){
             ...list.filter(item=>item.name.endsWith('/settings-session')).map(item=>item.startTime)),
           requests:list.length,businessReads:reads.length,decodedBytes:list.reduce((n,item)=>n+item.decodedBodySize,0)};
       });
-      const ready=await metrics();
-      for(const name of ['Task','Layout','RecalcStyle','V8Compile','Script']){
-        const key=name+'Duration';
-        row[name+'Ms']=(ready[key]-before[key])*1000;
-        assert.ok(row[name+'Ms']>=0);
-      }
+      const ready=await metrics(session);
+      Object.assign(row,work(before,ready));
       row.heapMiB=ready.JSHeapUsedSize/1048576;
       const rows=page.locator('#thread [data-archived-id]');
       const mark=archive=>page.evaluate(observe=>globalThis.document.addEventListener('click',()=>{
@@ -130,13 +124,13 @@ async function measure(browser,{socketPath},client,total){
       row.longestTaskMs=await page.evaluate(()=>Math.max(0,...globalThis.tasks));
       if(total>=1000&&process.argv.includes('--scroll')){
         // After the original endpoints, keep all ten pages attached and verify both ends.
-        const start=await metrics();
+        const start=await metrics(session);
         for(let n=300;n<=1000;n+=100){
           await page.locator('#thread [data-older]').click();
           await rows.nth(n-1).waitFor({state:'attached'});
           assert.equal(await rows.count(),n);
         }
-        const loaded=await metrics();
+        const loaded=await metrics(session);
         row.moreLayoutMs=1000*(loaded.LayoutDuration-start.LayoutDuration);
         row.moreTaskMs=1000*(loaded.TaskDuration-start.TaskDuration);
         Object.assign(row,await page.locator('#thread').evaluate(async thread=>{
@@ -151,7 +145,7 @@ async function measure(browser,{socketPath},client,total){
           }
           return {scrollMs:last-start,worstFrameMs};
         }));
-        const end=await metrics();
+        const end=await metrics(session);
         row.scrollTaskMs=1000*(end.TaskDuration-loaded.TaskDuration);
         row.chatHeapMiB=end.JSHeapUsedSize/1048576;
         assert.equal(await rows.first().innerText(),'Synthetic message '+(total-1000));
