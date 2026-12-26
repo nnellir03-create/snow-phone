@@ -128,6 +128,31 @@ test('an unchanged home minute does not redraw the clock or read the whole save 
   assert.equal(await page.locator('#clock').textContent(), '00:03');
 });
 
+test('desktop pagination and wallet filters preserve mounted controls during touch navigation', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'en'});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({width:390, height:844});
+  await page.goto(origin);
+  const messages = await page.locator('#dock [data-go=messages]').elementHandle();
+  await page.locator('[data-desktop-page="1"]').click();
+  await page.locator('[data-desktop-page="0"]').click();
+  assert.equal(await messages.evaluate(el => el.isConnected), true);
+  await messages.click();
+  const start = await page.locator('#dock [data-go=messages]').boundingBox();
+  const end = await page.locator('#dock [data-go=me]').boundingBox();
+  await page.mouse.move(start.x + start.width/2, start.y + start.height/2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width/2, end.y + end.height/2, {steps:5});
+  await page.mouse.up();
+  await page.locator('[data-go="钱包"]').click();
+  const tab = await page.locator('[data-wallet-category=income]').elementHandle();
+  await tab.click();
+  assert.equal(await tab.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'), true);
+  assert.match(await page.locator('.wallet-entry').innerText(), /11,?000\.00/);
+});
+
 test('habit rings paint the saved progress without encoding desktop bitmaps', async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
