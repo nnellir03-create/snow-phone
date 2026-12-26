@@ -62,6 +62,7 @@ export class SenseAccess {
     });
     app.post('/api/v1/b2/sense-contact',async(req,reply)=>{
       access.authorize(req);
+      if(reply.raw.destroyed)return {};
       const {role,zone,habitAt,...options}=parse(decision,req.body);
       const device=this.hub.find(this.owner);
       const reader=device&&this.outreach(req,role);

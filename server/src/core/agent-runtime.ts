@@ -2,6 +2,7 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {AgentGate,type AgentLimits} from './agent-resources.ts';
 import type {DailyProof} from './account-daily.ts';
+import {calendar} from './daily-input.ts';
 
 // One repository per open account generation. All tabs use that host's gate.
 const accounts=new WeakMap<ProfileRepository,AgentGate>();
@@ -17,6 +18,10 @@ export function accountAgents(repo:ProfileRepository,limits?:AgentLimits):AgentG
 // A turn reads the existing repository, never a second copy of the role. Each
 // check reads the current grant and source so another tab can invalidate work.
 export const roleEvents={
+  localDay(zone:string,now:number){
+    const date=calendar(zone),day=date(now).schedule;
+    return ()=>date(Date.now()).schedule===day;
+  },
   daily(repo:ProfileRepository,proof:DailyProof,history:readonly {role:string;text:string}[]){
     if(!repo.dailyDispatch?.(proof,'ready'))return;
     const stamp=repo.dailyStamp(proof,history);

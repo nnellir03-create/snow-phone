@@ -288,8 +288,8 @@ export class ProfileRepository {
   senseCandidate(role:string){
     const entry=this.outreach(role,true);
     if(!entry)return;
-    const {last,revision,context}=entry;
-    return {key:JSON.stringify([revision,last?.id,last?.createdAt,context]),context,timeAware:entry.timeAware};
+    const {last,revision,settingsRevision,context}=entry;
+    return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context]),context,timeAware:entry.timeAware};
   }
   enableWake(){
     this.transaction(()=>this.db.exec(wakeSchema));

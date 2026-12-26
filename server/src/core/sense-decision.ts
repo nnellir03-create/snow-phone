@@ -52,7 +52,8 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   if(!input)return {};
   const {request}=input;
   const snap=models.snapshot(),p=snap.parameters;
-  const current=()=>!signal.aborted&&valid()&&recent()&&models.read().revision===snap.revision&&
+  const sameDay=roleEvents.localDay(zone,now);
+  const current=()=>!signal.aborted&&valid()&&sameDay()&&recent()&&models.read().revision===snap.revision&&
     event.current()&&(!candidate.timeAware||repo.timeAware());
   if(!current())return {};
   const pluginTurn=options?.mcp?pluginAgent(plugins,role,current,true,

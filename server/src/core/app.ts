@@ -286,6 +286,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
+        if(reply.raw.destroyed)return {};
         const stop=new AbortController();
         reply.raw.once('close',()=>stop.abort());
         return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req)&&!stop.signal.aborted,

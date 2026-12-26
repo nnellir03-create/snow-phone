@@ -93,6 +93,7 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   const {key,time,interval,context,timeAware}=event.state;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=scheduledIdle(time,interval,now);
+  const sameDay=roleEvents.localDay(zone,now);
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
   const payload={localTime,trigger:'idle',...context};
@@ -113,7 +114,7 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   const p=snap.parameters;
   const current=()=>{
     const at=Date.now();
-    if(signal.aborted||!valid()||bar&&!bar.current()||!due(scheduled,at,0)||at-now>=86400000||models.read().revision!==snap.revision)return false;
+    if(signal.aborted||!valid()||!sameDay()||bar&&!bar.current()||!due(scheduled,at,0)||at-now>=86400000||models.read().revision!==snap.revision)return false;
     return event.current();
   };
   let dispatched=false,output:string,invited=false,invitedToBar=false;

@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {callModel} from '../b1/client.ts';
+import {abortable} from '../upstream.ts';
 import {ModelTrace} from '../b1/round-trace.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {localTimeToolV1,type timeReader} from './time-tool.ts';
@@ -58,7 +59,8 @@ export async function callOutreach(request:Parameters<typeof callModel>[0],reade
 }
 
 async function runOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
-  if(!reader&&!clock&&!outreach)return callModel(request);
+  request.signal.throwIfAborted();
+  if(!reader&&!clock&&!outreach)return abortable(callModel(request),request.signal);
   const tools=contextTools(reader,clock);
   const apps=outreach?.apps,plugins=outreach?.plugins;
   let voice=outreach?.voice,bar=outreach?.bar;
