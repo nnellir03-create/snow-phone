@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {isDeepStrictEqual} from 'node:util';
+import {phoneReceipts} from './phone-receipts.mjs';
 import test from 'node:test';
 import {createB2} from '../dist/b2/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
@@ -151,12 +151,9 @@ async function chat(t,sample){
   };
   const bootstrap='synthetic-snapshot-fixture-123456789',port=8765;
   const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
-    const saved=new Map();
+    const saved=phoneReceipts(roleRef);
     const grants={accountTools:true,read:role=>role===roleRef?[sample.scope,sample.extra?.scope,sample.additionalGrant].filter(Boolean):[],
-      receipt:(role,turn,name,_args,_selection,operationId)=>value=>{
-        const row=saved.get(operationId);
-        return role===roleRef&&turn===turnId&&row?.toolName===name&&isDeepStrictEqual(row.value,value);
-      }};
+      receipt:saved.receipt};
     if(sample.daily)Object.assign(grants,{dailyEnabled:(_role,kind)=>kind===sample.daily,
       dailyTargets:()=>({schedule:[],diary:[],[sample.daily]:[sample.args.day]}),
       dailySaved:(role,kind,day)=>role==='a'&&kind===sample.daily&&day===sample.args.day});
@@ -173,7 +170,7 @@ async function chat(t,sample){
       await emit(event,data);
       const value=toolName===sample.read?sample.page?.(data.arguments)??sample.result:sample.extra?.read===toolName?sample.extra.result:sample.receipt;
       assert.ok(value,'Unexpected app request: '+toolName);
-      saved.set(operationId,{toolName,value:structuredClone(value)});
+      saved.record(data,value);
       await bridge.accept(owner,{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result:{status:'success',value}});
     });
     sample.memory?.service.register(host,access);

@@ -1541,7 +1541,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
 }
 
 test('late time context keeps priority over optional music in the actual outbound request',async t=>{
-  const {request,json,body,reference,outbound}=await fixture(t,'openai-compatible',{production:true,respond:()=>
+  const {request,json,body,reference,outbound,repository}=await fixture(t,'openai-compatible',{production:true,respond:()=>
     responses('openai-compatible',1,undefined,JSON.stringify({reply:'Synthetic reply',musicShare:{decision:'share',songId:'123',reflection:'Synthetic reaction.'}}))});
   const {challengeId}=await json('/app-tools/permissions/challenges',{reference,permission:'music.control'});
   const grant=await json('/app-tools/permissions',{challengeId},'PUT');
@@ -1567,6 +1567,12 @@ test('late time context keeps priority over optional music in the actual outboun
   assert.equal(done.musicJudgmentCalls,undefined);
   assert.equal(done.reply.musicShare,undefined);
 
+  // 52 turns plus the music exceed the default 24,000-byte input. Use the
+  // explicit long-context setting in this in-memory synthetic profile.
+  const {revision}=repository.snapshot();
+  const long=repository.save({base,label:'Long context',model:'fixture-model',key:'fixture-key',
+    protocol:'openai-compatible',parameters:{contextWindow:24000,tokens:1024}},revision);
+  repository.activate(long,revision+1);
   // A long history alone must not suppress either time or music.
   const renewed=await json(bridge+'/connections',grant.reference);
   const history=Array.from({length:52},(_,i)=>({role:'user',text:'previous-'+i+'x'.repeat(600)}));

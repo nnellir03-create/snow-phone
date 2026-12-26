@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {phoneReceipts} from './phone-receipts.mjs';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {runToolTurns} from '../dist/b1/tool-turns.js';
@@ -138,7 +139,8 @@ for(const sample of [
     };
     const bootstrap='synthetic-shopping-fixture-123456789',port=8765;
     const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
-      const grants={accountTools:true,read:role=>role==='a'?[sample.scope]:[]};
+      const saved=phoneReceipts('a');
+      const grants={accountTools:true,read:role=>role==='a'?[sample.scope]:[],receipt:saved.receipt};
       const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
       const bridge=new BrowserToolBridge(policy,false);
       registerBrowserToolBridge(host,access,bridge);
@@ -148,6 +150,7 @@ for(const sample of [
         assert.equal(event,'tool_request');
         const {operationId,turnId,attemptId,toolCallId,permissionRevision}=data;
         await emit(event,data);
+        saved.record(data,sample.receipt);
         await bridge.accept(owner,{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result:{status:'success',value:sample.receipt}});
       });
       registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,

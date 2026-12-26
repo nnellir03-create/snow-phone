@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {phoneReceipts} from './phone-receipts.mjs';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
@@ -65,7 +66,8 @@ test('Inline schemas require complete content and preserve date and permission p
 test('The bridge binds complete inline content to confirmation while checking the live daily grant',async t=>{
   const owner={id:randomUUID(),expiresAt:Date.now()+60000};
   let enabled=true;
-  const grants={accountTools:true,read:()=>['character.schedule.read','forum.use'],dailyEnabled:()=>true,
+  const saved=phoneReceipts('a');
+  const grants={accountTools:true,receipt:saved.receipt,read:()=>['character.schedule.read','forum.use'],dailyEnabled:()=>true,
     dailyTargets:()=>enabled?targets:{schedule:[],diary:[]},dailySaved:()=>true};
   const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
   const {reference}=policy.resume(owner,randomUUID(),'a');
@@ -79,6 +81,7 @@ test('The bridge binds complete inline content to confirmation while checking th
   const turn=bridge.begin(owner,connectionId,stamp,AbortSignal.timeout(5000),async(_,event)=>{
     events.push(event);
     const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
+    saved.record(event,{status:'saved',day});
     await bridge.accept(owner,{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,
       result:{status:'success',value:{status:'saved',day}}});
   });
