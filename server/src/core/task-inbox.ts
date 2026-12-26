@@ -1,0 +1,221 @@
+// Loaded in the account page head. Keep responses in memory only and create UI on first delivery.
+export const taskInbox=String.raw`
+;(()=>{
+  const pending=new Map();
+  let ui,away=false,closed=false,sequence=0;
+  const tr=(zh,en)=>/^en(?:-|$)/i.test(document.documentElement.lang)?en:zh;
+  const unavailable=()=>tr('无法安全显示这项结果，请在原应用中查看。','This result cannot be displayed safely. Check the original app.');
+  const unknown=()=>tr('结果未确认。请先核对原应用中的记录，避免重复操作。','The outcome is unknown. Check the original app before trying again.');
+  function failure(value){
+    const error=value?.error??value,code=typeof error==='string'?error:error?.code;
+    if(error?.billing==='unknown'||value?.billing==='unknown')
+      return unknown()+' '+tr('费用也待核实。','Billing is also unconfirmed.');
+    if(code==='app_tool_permission_denied'||code==='memory_forbidden'||code==='memory_search_disabled')
+      return tr('权限已变化，无法读取结果。','Access changed. This result is unavailable.');
+    if(code==='tool_state_conflict'||code==='memory_stale')
+      return tr('记录已变化，请返回原应用核对。','The record changed. Check the original app.');
+    if(code==='tool_failed'||code==='tool_cancelled'||code==='tool_timed_out'||code==='memory_change_unconfirmed')
+      return unknown();
+    return tr('任务没有返回可确认的结果。','The task returned no confirmed result.');
+  }
+
+  // Never join deltas or forward tool events. A terminal frame must be complete.
+  function terminal(body){
+    const frames=body.replace(/\r\n?/g,'\n').split('\n\n');
+    frames.pop();
+    for(const frame of frames){
+      const lines=frame.split('\n');
+      const event=lines.find(line=>line.startsWith('event:'))?.slice(6).trim();
+      if(event!=='done'&&event!=='error')continue;
+      const data=JSON.parse(lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5)).join('\n'));
+      return event==='done'?data:{error:data};
+    }
+    return {error:{code:'incomplete'}};
+  }
+  function memory(data){
+    const count=data.summary?.count??data.items?.length;
+    const lines=[];
+    const number=n=>Number.isSafeInteger(n)&&n>=0;
+    if(number(count))lines.push(tr('记忆条数','Memories')+' · '+count);
+    if(number(data.pending))lines.push(tr('待整理','Pending')+' · '+data.pending);
+    if(number(data.summary?.anchors))lines.push(tr('锚点','Anchors')+' · '+data.summary.anchors);
+    if(data.state==='done'&&data.job)lines.push(tr('记忆任务已完成。','Memory task completed.'));
+    if(data.state==='failed'||data.state==='cancelled')lines.push(unknown());
+    return [...lines,tr('请在记忆页核对整理记录。','Review the activity log in Memory.')].join('\n');
+  }
+  function displayText(text){
+    if(typeof text!=='string'||!text.trim())return unavailable();
+    // A structured scene can put a second serialized object inside text.
+    // Do not dump that object, even when its schema is unfamiliar.
+    if(/^\s*[{[]/.test(text)){
+      try{
+        const parsed=JSON.parse(text);
+        const content=parsed?.text??parsed?.answer;
+        return typeof content==='string'&&content.trim()&&!/^\s*[{[]/.test(content)?content:unavailable();
+      }catch{return unavailable()}
+    }
+    return text;
+  }
+  function result({path,type,status,body}){
+    const prefix='/api/v1/b2/';
+    const route=typeof path==='string'&&path.startsWith(prefix)?path.slice(prefix.length):'';
+    const chat=route==='private-chat',speech=route==='voice/tts',image=route==='image/generate';
+    const memories=path==='/api/v1/business/memory/action'||route==='account-organize';
+    const title=chat?tr('私聊回复','Chat reply'):speech?tr('合成语音','Speech'):image?tr('生成图片','Image'):
+      memories?tr('记忆整理','Memory'):route==='voice/stt'?tr('语音转文字','Transcript'):
+      route.startsWith('language/')?tr('生成文本','Generated text'):tr('任务结果','Task result');
+    let data;
+    try{
+      const mime=type?.split(';')[0].trim().toLowerCase();
+      if(typeof body!=='string'||body.length>16*1024*1024)return {title,text:unavailable()};
+      if(mime==='application/json')data=JSON.parse(body);
+      else if(mime==='text/event-stream')data=terminal(body);
+    }catch{return {title,text:unavailable()}}
+    if(!Number.isInteger(status)||status<200||status>=300||data?.error!=null)return {title,text:failure(data)};
+    if(!data||typeof data!=='object')return {title,text:unavailable()};
+    if(memories)return {title,text:memory(data)};
+    if(chat){
+      const {bubbles,chatActions}=data.reply??{};
+      const removed=chatActions===undefined?[]:chatActions?.retract;
+      if(!Array.isArray(bubbles)||!bubbles.every(v=>typeof v==='string')||
+          !Array.isArray(removed)||!removed.every(i=>Number.isInteger(i)&&i>=0&&i<bubbles.length))
+        return {title,text:unavailable()};
+      const retracted=new Set(removed);
+      const visible=bubbles.filter((_,i)=>!retracted.has(i));
+      return {title,text:visible.join('\n\n')||tr('没有可显示的回复。','No visible reply.')};
+    }
+    if(image&&typeof data.image==='string'&&/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(data.image))
+      return {title,image:data.image};
+    if(speech&&data.mime==='audio/mpeg'&&typeof data.audio==='string'&&/^[a-zA-Z0-9+/]+={0,2}$/.test(data.audio))
+      return {title,audio:'data:audio/mpeg;base64,'+data.audio};
+    if(route.startsWith('language/')||route==='voice/stt')return {title,text:displayText(data.text)};
+    if(route==='account-wake'||route==='sense-contact')return {title,text:displayText(data.message?.text)};
+    return {title,text:unavailable()};
+  }
+
+  function element(tag,text){
+    const el=document.createElement(tag);
+    if(text!==undefined)el.textContent=text;
+    return el;
+  }
+  function button(label,action){
+    const el=element('button',label);
+    el.type='button';
+    el.onclick=action;
+    return el;
+  }
+  function mount(){
+    const host=element('div');
+    host.setAttribute('data-keep-language','');
+    const root=host.attachShadow({mode:'open'});
+    root.append(element('style',[
+      ':host{all:initial;--paper:#fff;--ink:#20232a;--muted:#555e69;--line:#dce0e5;--fill:#eff2f5;--accent:#185746;color-scheme:light dark}',
+      '@media(prefers-color-scheme:dark){:host{--paper:#191c20;--ink:#f2f4f5;--muted:#bcc3cd;--line:#394047;--fill:#282e34;--accent:#246453}}',
+      '*{box-sizing:border-box}button,dialog{font:500 15px/1.5 system-ui,sans-serif;color:var(--ink)}',
+      'button{cursor:pointer;background:var(--fill);border:none;border-radius:13px;padding:10px 14px;min-height:44px}',
+      'button:focus-visible{outline:3px solid #649aea;outline-offset:2px}',
+      '[data-inbox-open]{position:fixed;right:max(12px,env(safe-area-inset-right));bottom:calc(92px + env(safe-area-inset-bottom));z-index:10000;box-shadow:0 3px 16px #0003;border-radius:24px}',
+      '[data-inbox-open],[data-inbox-confirm]{background:var(--accent);color:white;font-weight:650}',
+      'dialog{background:var(--paper);border:1px solid var(--line);border-radius:22px;width:min(420px,calc(100vw - 24px));max-height:82dvh;padding:0;box-shadow:0 20px 70px #0004}',
+      'dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#10172266}',
+      'header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px}',
+      'header{border-bottom:1px solid var(--line)}h2{font:650 18px/1.4 system-ui;margin:0}section{padding:16px;overflow:auto;overscroll-behavior:contain}',
+      '[data-inbox-item]{display:flex;justify-content:space-between;width:100%;text-align:left;margin-bottom:8px}',
+      'p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;line-height:1.7}small{display:block;color:var(--muted);margin-top:12px}',
+      'img,audio{display:block;max-width:100%;margin:auto;border-radius:12px}img{max-height:50dvh;object-fit:contain}footer:empty{display:none}'
+    ].join('')));
+    const title=element('h2'),header=element('header'),content=element('section'),footer=element('footer');
+    const dialog=element('dialog');
+    title.id='title';
+    dialog.setAttribute('aria-labelledby','title');
+    const close=button('×',()=>dismiss());
+    header.append(title,close);
+    dialog.append(header,content,footer);
+    const toggle=button('',()=>{list();dialog.showModal()});
+    toggle.dataset.inboxOpen='';
+    root.append(toggle,dialog);
+    document.body.append(host);
+    let selected;
+    function clear(){
+      selected=undefined;
+      const audio=content.querySelector('audio');
+      if(audio){audio.pause();audio.removeAttribute('src');audio.load()}
+      content.replaceChildren();
+      footer.replaceChildren();
+    }
+    function dismiss(){
+      clear();
+      if(dialog.open)dialog.close();
+    }
+    dialog.oncancel=event=>{event.preventDefault();dismiss()};
+    function list(){
+      clear();
+      title.textContent=tr('待查看结果','Task results');
+      close.setAttribute('aria-label',tr('关闭','Close'));
+      for(const [id,row] of pending){
+        const item=button(row.title,()=>detail(id,row));
+        item.dataset.inboxItem='';
+        item.append(element('span','#'+row.number+'  ›'));
+        content.append(item);
+      }
+    }
+    function detail(id,row){
+      clear();
+      selected=id;
+      title.textContent=row.title;
+      if(row.image){
+        const img=element('img');
+        img.alt=row.title;
+        img.src=row.image;
+        content.append(img);
+      }else if(row.audio){
+        const audio=element('audio');
+        audio.controls=true;
+        audio.preload='none';
+        audio.src=row.audio;
+        content.append(audio);
+      }else content.append(element('p',row.text));
+      content.append(element('small',tr('确认仅标记为已查看，不会再次执行任务。','Confirming marks this result as viewed. It will not run the task again.')));
+      const back=button(tr('返回','Back'),()=>{list();content.querySelector('button')?.focus()});
+      const confirm=button(tr('确认已查看','Mark as viewed'),event=>{
+        if(!event.isTrusted||!dialog.open||selected!==id||pending.get(id)!==row)return;
+        pending.delete(id);
+        row.resolve(true);
+        if(!pending.size){dispose();return}
+        clear();
+        update();
+        content.querySelector('button')?.focus();
+      });
+      confirm.dataset.inboxConfirm='';
+      footer.append(back,confirm);
+      content.scrollTop=0;
+      back.focus();
+    }
+    function update(){
+      toggle.textContent=tr('任务结果','Results')+' · '+pending.size;
+      if(dialog.open&&!selected)list();
+    }
+    return {update,remove(){dismiss();host.remove()}};
+  }
+  function dispose(){
+    ui?.remove();
+    ui=undefined;
+    for(const item of pending.values())item.resolve(false);
+    pending.clear();
+  }
+  window.addEventListener('pagehide',()=>{away=true;dispose()});
+  window.addEventListener('snow-account-closed',()=>{closed=true;dispose()});
+  window.addEventListener('snow-account-restored',()=>{away=false});
+  window.snowTaskInbox=async task=>{
+    if(away||closed||!document.body||window.snowAccount?.signal?.aborted||typeof task?.id!=='string'||!task.id)return false;
+    const {id}=task;
+    const existing=pending.get(id);
+    if(existing)return existing.promise;
+    let resolve;
+    const promise=new Promise(done=>{resolve=done});
+    pending.set(id,{...result(task),number:++sequence,promise,resolve});
+    ui??=mount();
+    ui.update();
+    return promise;
+  };
+})();`;
