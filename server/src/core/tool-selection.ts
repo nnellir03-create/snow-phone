@@ -48,7 +48,7 @@ export function groupTools<T extends {name:string}>(tools:readonly T[],route:(na
   }
   return groups;
 }
-export type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
+export type Context={dialogue?:readonly {text:string;role:string}[];current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
 const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money','send_takeout_gift','send_shopping_gift','respond_takeout_proxy'];
 export const spendsFunds=(name:string)=>spending.includes(name);
@@ -539,7 +539,7 @@ export function observationCategories(input:Context){
 export function priorLookup(input:Context){
   const current=input.current.text.trim();
   if(!/^(?:再(?:查|看)(?:查|看|一下|一遍)?(?:呢|吧)?|再来一次|(?:please )?(?:check|look) again)[?？。!！. ]*$/iu.test(current))return;
-  const prior=input.history.slice(-4).findLast(row=>row.role==='user');
+  const prior=(input.dialogue??input.history).slice(-4).findLast(row=>row.role==='user');
   if(!prior||!canReadAppSnapshot(input,[]))return;
   const text=prior.text.trim();
   if(!/查|看|多少|状态|进度|[?？]|\b(?:where|when|what|how|check|read|show|list|status)\b/iu.test(text)||
@@ -560,14 +560,14 @@ export function directAppPackages(input:Context){
   if(catalog)return catalog;
   const wanted=routeTopics(priorLookup(input)??text);
   if(!wanted.size&&/改到|改期|改成.{0,6}点|那天.{0,12}(?:见|几点)|刚才.{0,15}取消|reschedule|move (?:it|our appointment) to|cancel (?:our|the|that) (?:event|appointment|plan)/iu.test(text)){
-    const plan=input.history.slice(-4).findLast(m=>m.role==='user');
+    const plan=(input.dialogue??input.history).slice(-4).findLast(m=>m.role==='user');
     if(plan&&/约|见面|一起|日程|安排|appointment|meet|\bplan\b/iu.test(plan.text)&&
       !privateNote.test(plan.text)&&!stopReading.test(plan.text))wanted.add('calendar');
   }
   if(indirectRefusal.test(text)&&!(wanted.size===1&&wanted.has('calendar')&&canReadAppSnapshot(input,['calendar'])))return [];
   if(!wanted.size&&/(?:那就|刚才|那[个款件份]|之前|刚刚|上次|\b(?:that one|the other|same one)\b)/iu.test(text)&&
     /买|下单|点一份|送达|查一下|到哪|\b(?:buy|check|order|deliver)\b/iu.test(text)){
-    const previous=input.history.slice(-4).findLast(m=>m.role==='user');
+    const previous=(input.dialogue??input.history).slice(-4).findLast(m=>m.role==='user');
     if(previous&&!stopReading.test(previous.text)&&!privateNote.test(previous.text)){
       const recent=routeTopics(previous.text);
       if(recent.has('meals')!==recent.has('presents'))wanted.add(recent.has('meals')?'meals':'presents');

@@ -841,3 +841,57 @@ for(const mode of ['success','invalid second','missing receipt','read only','fol
     assert.deepEqual(reply.bubbles,[failed?plan.replyIfFailed:plan.replyAfterSuccess]);
   });
 }
+
+function accountThread(...lines){
+  return {chatSourceCurrent:()=>true,chatContext(_source,_turn,text){
+    const ref=(id,preview)=>({id,revision:1,author:'user',preview,withdrawable:false});
+    return {history:lines.map((line,i)=>({role:'user',text:line,ref:ref('prev-'+i,line)})),
+      current:ref('msg',text),quotes:[]};
+  }};
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' authorized lookup without a topic hint uses only its local receipt',async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const plan={steps:[{id:'health',name:garden.read,arguments:{}}],replyAfterSuccess:'Fabricated health 42'};
+    const {events,packets,diagnostics,reply}=await chat(t,{...garden,protocol,legacyLoop:true,
+      personal:{mcp:undefined},chat:accountThread('那株绿萝现在归你照料。'),text:'它近况如何呀？',
+      simulate:()=>new Response(mock(protocol,true,true,false,{name:workflowName,id:'lookup',args:plan}),
+        {headers:{'content-type':'text/event-stream'}})});
+    assert.equal(packets.length,1);
+    assert.match(JSON.stringify(packets[0].tools??[]),/get_garden_status/);
+    assert.deepEqual(events,['model',[garden.read,{}]]);
+    assert.equal(diagnostics.calls,1);
+    assert.equal(diagnostics.agentBudget.modelCalls,1);
+    assert.equal(diagnostics.agentBudget.toolCalls,1);
+    assert.match(reply.bubbles.join(' '),/97/);
+    assert.doesNotMatch(reply.bubbles.join(' '),/Fabricated/);
+  });
+
+  test(protocol+' verified lookup history never revives the purchase path',async t=>{
+    const order=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
+    const {events,packet}=await chat(t,{...order,protocol,personal:{catalog},
+      chat:accountThread('查一下我的购物订单到哪了？'),text:'再查一下呢？'});
+    assert.deepEqual(events,[[order.read,{}],'model']);
+    assert.doesNotMatch(JSON.stringify(packet.tools),/place_shopping_order|send_shopping_gift|expedite_shopping_gift/);
+  });
+
+  test(protocol+' saved refusal controls the read directory and prefetch even with an empty submitted history',async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const {events,packet}=await chat(t,{...garden,protocol,chat:accountThread('不要查花园。')});
+    assert.deepEqual(events,['model']);
+    assert.doesNotMatch(JSON.stringify(packet.tools??[]),/get_garden_status|get_garden_tasks/);
+  });
+
+  test(protocol+' pure workflow output cannot predict a record before lookup',async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const plan={steps:[{id:'health',name:garden.read,arguments:{}}],replyAfterSuccess:'Fabricated health 42'};
+    const {events,packets,reply}=await chat(t,{...garden,protocol,legacyLoop:true,text:'Hi!',
+      simulate:()=>new Response(mock(protocol,true,true,false,{name:workflowName,id:'lookup',args:plan}),
+        {headers:{'content-type':'text/event-stream'}})});
+    assert.equal(packets.length,1);
+    assert.deepEqual(events,['model',[garden.read,{}]]);
+    assert.match(reply.bubbles.join(' '),/97/);
+    assert.doesNotMatch(reply.bubbles.join(' '),/Fabricated/);
+  });
+}

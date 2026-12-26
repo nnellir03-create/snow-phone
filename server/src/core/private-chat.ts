@@ -28,8 +28,8 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenAction,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesSpending,
-  directAppPackages,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
-  privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,selectPrivateTools,spendsFunds} from './tool-selection.ts';
+  directAppPackages,discoveryReads,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
+  priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
   directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
   localWriteInstruction,musicChoicesV1,musicListInstruction,noToolsV1,noteReadInstruction,packagePromptsV1,
@@ -683,6 +683,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       return fail(403,'app_tool_permission_denied');
     const chatEvent=origin?roleEvents.chat(chatRepo!,origin,body.turnId,body.input.current.text,body.context.history,inputLimit):undefined;
     const chatContext=chatEvent?.context;
+    // Consult both histories for objections. Only the bound conversation may
+    // supply a prior target when the account page sends an empty or stale history.
+    const dialogue=chatContext?.history.filter(entry=>!entry.withdrawn);
+    const policyInput=dialogue?{...body.input,history:[...body.input.history,...dialogue],dialogue}:body.input;
+    if(privateOwner&&body.input.app){
+      if(phoneRefused(policyInput))delete body.input.app.phonePreview;
+      if(!allowsSharedReading(policyInput))delete body.input.app.readingPosition;
+    }
     const canRecall=!!(recall&&memoryRole&&recall.service.writer.permissions(memoryRole).read);
     // Memory is a server capability bound to the persisted user message. It does
     // not require a browser bridge or a grant for another application.
@@ -821,7 +829,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // A format choice has no browser action and needs no unrelated application grant.
     const mediaOnlyTurn=privateOwner&&body.stream&&!connection&&options?.nativeMedia===true&&mediaKinds.size>0;
     const callAvailable=mcp&&options?.voiceCall&&!declinesCall(body.input.current.text)&&
-      !body.input.history.slice(-4).some(m=>m.role==='user'&&declinesCall(m.text));
+      !policyInput.history.some(m=>m.role==='user'&&declinesCall(m.text));
     let inviteCall=false;
     const chatActionsEnabled=!!chatContext&&!draftOnly&&!selectedRead;
     const compatibleAIS=isChat&&!connection&&!mediaOnlyTurn&&snapshot.protocol==='openai-compatible'&&/^ais-gemini-/i.test(snapshot.model);
@@ -1086,7 +1094,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
         const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,
           controller.signal,memoryTools?.track,midterm);
-        if(workflowEnabled&&memoryTools&&canReadAppSnapshot(body.input,['memory']))
+        if(workflowEnabled&&memoryTools&&canReadAppSnapshot(policyInput,['memory']))
           snapshotReads=(await memoryTools.preload?.(built,controller.signal,validateMemory,readCache))?.map(diagnosticTool);
         // A tool continuation reuses the first request, including any recalled memories.
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
@@ -1118,9 +1126,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const pilot=syntheticCalendarPilot&&isChat&&bridgeRole()==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
-        const blockSpending=isChat&&declinesSpending(body.input.current.text,body.input.history);
+        const repeat=singlePass&&priorLookup(policyInput);
+        const blockSpending=isChat&&(!!repeat||declinesSpending(body.input.current.text,policyInput.history));
         const eligible=(toolTurn?.definitions??[]).filter(tool=>
           !(noteIntent?.blocked&&tool.name==='create_signed_note')&&
+          (!repeat||isWorkflowRead(tool.name))&&
           (!blockSpending||!spendsFunds(tool.name))&&work?.available(tool.name)!==false);
         const scopedReads=eligible.filter(tool=>{
           if(packageTool(tool.name))return false;
@@ -1139,9 +1149,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           ordinary&&byTurns&&options?.appSnapshot&&!generation;
         // Older account pages discover granted packages through the live bridge.
         const directApp=!!(ordinary&&!priceOnly&&(useSnapshot&&(toolTurn||callAvailable||selections.length)||!work&&toolTurn));
-        const routes=!priceOnly&&(directApp||singlePass&&useSnapshot)?directAppPackages(body.input):[];
+        const routes=!priceOnly&&(directApp||singlePass&&useSnapshot)?directAppPackages(policyInput):[];
         const catalogData:Pick<NonNullable<typeof catalog>,'products'|'meals'>&{currentPrices?:Record<string,number>}={};
-        const {reads,changes,prices}=priceOnly?{reads:[],changes:[],prices:undefined}:privateOffers(scopedReads,eligible,body.input,{
+        const {reads,changes,prices}=priceOnly?{reads:[],changes:[],prices:undefined}:privateOffers(scopedReads,eligible,policyInput,{
           options,priceRoutes:useSnapshot&&mcp?routes:undefined,last:toolTurn?.lastTool,
           changedApps:strict||draftOnly?undefined:[...work?.changes??[],...body.changedApps??[]],
           fixed,flexible,library,game,listening,discovery,musicAllowed,musicComment:!!(built.musicIncluded&&musicOffer),
@@ -1161,7 +1171,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         ]:[];
         const final=(mcp||chatActionsEnabled)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
-          !!memoryTools?.canSuggest()&&!body.input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
+          !!memoryTools?.canSuggest()&&!policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
           chatActionsEnabled?built.chatRefs:undefined):undefined;
         // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
         const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
@@ -1172,6 +1182,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(callAvailable)catalogTools.push(voiceInvitation);
           catalogTools.push(...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]);
         }
+        // Older account pages can expose the same granted read signatures.
+        // Keep this independent of snapshot planning and package actions.
+        const lookupTools=singlePass&&privateOwner&&flexible&&!discovery&&!priceOnly&&!draftOnly?
+          discoveryReads(scopedReads,catalogTools,policyInput).filter(t=>isWorkflowRead(t.name)):catalogTools;
         let definitions=catalogTools;
         const actionReplies:string[]=[];
         if(directApp||singlePass)definitions=catalogTools.flatMap(tool=>{
@@ -1250,8 +1264,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             grants.add(()=>{if(!price.verify())throw new DirectFailure('app_tool_permission_denied',403);});
             snapshotReads=[diagnosticTool(price.tool)];
           }
-        }else if(system&&useSnapshot&&budget&&canReadAppSnapshot(body.input,routes)){
-          const planned=appReads({input:body.input,routes,date:timeBlock?body.context.time?.localDate:undefined});
+        }else if(system&&useSnapshot&&budget&&canReadAppSnapshot(policyInput,routes)){
+          const planned=appReads({input:policyInput,routes,date:timeBlock?body.context.time?.localDate:undefined});
           const data=await readAppSnapshot(planned,definitions,toolTurn,contextReads,budget,controller.signal,singlePass,readCache);
           const hasPurchase=definitions.some(tool=>spendsFunds(tool.name)&&routes.includes(packageTool(tool.name)?.pack??domain(tool.name)??''));
           const characterBalanceCents=hasPurchase?catalog?.characterBalanceCents:undefined;
@@ -1272,7 +1286,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
           requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
-          reads:useSnapshot?workflowReadTools(catalogTools,body.input,readCache):[]
+          reads:useSnapshot?workflowReadTools(lookupTools,policyInput,readCache):[]
         }:undefined;
         if(workflowEnabled){
           definitions=definitions.filter(tool=>!isWorkflowRead(tool.name));
