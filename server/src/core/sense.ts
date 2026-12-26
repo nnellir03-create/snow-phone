@@ -11,6 +11,7 @@ import type {SenseHub} from './sense-device.ts';
 import type {PluginSource} from './plugin-agent.ts';
 import {decideSense} from './sense-decision.ts';
 import {duringContact,scheduledIdle,type IdleClaim} from './account-jobs.ts';
+import {roleEvents} from './agent-runtime.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
 const decision=z.strictObject({habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
@@ -25,8 +26,8 @@ export class SenseAccess {
     return this.reader(req,role,()=>this.profiles.senseTurnRole(turn)===role);
   }
   outreach(req:FastifyRequest,role:string){
-    const candidate=this.profiles.senseCandidate(role);
-    if(candidate)return this.reader(req,role,()=>this.profiles.senseCandidate(role)?.key===candidate.key);
+    const event=roleEvents.sense(this.profiles,role);
+    if(event)return this.reader(req,role,event.current);
   }
   private reader(req:FastifyRequest,role:string,granted:()=>boolean){
     const device=this.hub.find(this.owner);
@@ -66,7 +67,7 @@ export class SenseAccess {
       const reader=device&&this.outreach(req,role);
       if(!device||!reader)return {};
       if(device.journal.isDeciding(role))return {handled:true,busy:true};
-      const habit=habitAt===undefined?undefined:this.profiles.habitCandidate(role,habitAt);
+      const habit=habitAt===undefined?undefined:roleEvents.habit(this.profiles,role,habitAt);
       if(habitAt!==undefined&&!habit)return fail(409,'stale_habit_checkin');
       const stop=new AbortController();
       reply.raw.once('close',()=>stop.abort());
@@ -75,16 +76,15 @@ export class SenseAccess {
         const current=()=>this.active(req)&&device===this.hub.find(this.owner)&&!signal.aborted;
         let sent=false;
         const response=await device.journal.decide(role,async(events,valid,attempt)=>{
-          const now=Date.now(),idle=claim&&this.profiles.contactCandidate(role);
-          const reserved=claim&&idle&&idle.time<=now&&claim(idle.key,scheduledIdle(idle.time,idle.interval,now),idle.interval);
-          const eligible=()=>valid()&&current()&&
-            (!reserved||this.profiles.contactCandidate(role)?.fingerprint===idle?.fingerprint)&&
-            (habitAt===undefined||this.profiles.habitCandidate(role,habitAt)?.key===habit?.key);
+          const now=Date.now(),idle=claim&&roleEvents.idle(this.profiles,role);
+          const due=idle?.state;
+          const reserved=claim&&due&&due.time<=now&&claim(due.key,scheduledIdle(due.time,due.interval,now),due.interval);
+          const eligible=()=>valid()&&current()&&(!reserved||idle!.current())&&(!habit||habit.current());
           attempt.failure='unsent';
           try{
             const tools=!habit&&options.mcp?{...options,owner:access.authorizedSession(req).id}:{};
             const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
-              eligible,signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.records},plugins);
+              eligible,signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.state.records},plugins);
             if(!current())return fail(409,'sense_access_revoked');
             // If nothing fit the joint prompt, leave the mandatory check-in to
             // its original path. Never do this for a sent or uncertain request.

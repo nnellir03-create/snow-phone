@@ -12,6 +12,7 @@ import {billRole,billSource,type BillTask} from './token-bill.ts';
 import {playback,writeTool} from './local-write.ts';
 import {AgentTask,recallName,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
+import {roleEvents} from './agent-runtime.ts';
 import {topical} from '../memory/hybrid.ts';
 import {memoryPrivacyBoundary} from './tool-selection.ts';
 import {memoryTurn,sceneReference,type MemoryService} from '../memory/service.ts';
@@ -24,10 +25,9 @@ import {catalogName,chatProjection,gardenAction,gardenTask} from './app-tool-pol
 import {musicChoicesV1} from '../prompts.ts';
 import {starTrailV1} from '../prompts.ts';
 import {declinesTrail,trailInvitation} from './app-tool-policy.ts';
-import {privateMusicTools} from './tool-selection.ts';
 import {coupleActionsV1,toysInvitationV1} from '../prompts.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
-import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
+import {selectPrivateTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,allowsSharedReading} from './tool-selection.ts';
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
@@ -40,7 +40,7 @@ import {packagePromptsV1,privateChatActionsV1} from '../prompts.ts';
 import type {ChatContext,ChatRef} from '../business/chat-context.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {issueChatReceipt} from '../business/chat-actions.ts';
-import {discoveryReads,declinesCall,firstReads} from './tool-selection.ts';
+import {declinesCall,firstReads} from './tool-selection.ts';
 import {conversationalForum} from './app-tool-policy.ts';
 import {privateSocialTools,phoneRefused,requestedUserDraft} from './tool-selection.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
@@ -485,7 +485,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         accountActive&&!accountActive(req)||amberRef&&amberRef.role!==origin.role||
         body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
       return fail(403,'app_tool_permission_denied');
-    const chatContext=origin?chatRepo!.chatContext(origin,body.turnId,body.input.current.text,body.context.history,inputLimit):undefined;
+    const chatEvent=origin?roleEvents.chat(chatRepo!,origin,body.turnId,body.input.current.text,body.context.history,inputLimit):undefined;
+    const chatContext=chatEvent?.context;
     const canRecall=!!(recall&&memoryRole&&recall.service.writer.permissions(memoryRole).read);
     // Memory is a server capability bound to the persisted user message. It does
     // not require a browser bridge or a grant for another application.
@@ -574,8 +575,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           throw new DirectFailure('configuration_changed',409);
         sceneRead.verify();
       }
-      if(origin&&(!chatRepo!.chatSourceCurrent(origin,body.turnId,body.input.current.text)||
-          chatContext?.verify&&!chatContext.verify()||perception&&perception.role!==origin.role||
+      if(origin&&(!chatEvent!.current()||perception&&perception.role!==origin.role||
           body.toolConnectionId&&(!musicOwner||bridge?.boundRole(musicOwner,body.toolConnectionId)!==origin.role)))
         return fail(403,'app_tool_permission_denied');
       if((mcp||accountMemory||origin&&accountActive)&&!accountActive?.(req)||
@@ -891,19 +891,21 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
         const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text,body.input.history);
         const eligible=(toolTurn?.definitions??[]).filter(tool=>!blockSpending||!spendsFunds(tool.name));
-        const authorized=eligible.filter(tool=>!packageTool(tool.name));
-        const scopedReads=task?authorized.filter(tool=>scope.some(name=>name===tool.name)):selectedRead?authorized.filter(tool=>tool.name===selectedRead):authorized;
-        const changes=strict||task||selectedRead||pilot||draftOnly?[]:(body.changedApps??[]).filter(key=>
-          scopedReads.some(t=>t.name===(key==='garden'?'get_garden_status':key==='calendar'?'get_upcoming_events':'leave_reading_bubble'))&&
-          (key!=='reading'||body.input.app?.readingPosition));
+        const scopedReads=eligible.filter(tool=>{
+          if(packageTool(tool.name))return false;
+          if(task)return scope.some(name=>name===tool.name);
+          return !selectedRead||tool.name===selectedRead;
+        });
+        const fixed=task||selectedRead||pilot;
+        const library=!!bridge?.privateOwner&&!fixed&&!strict&&!recall;
+        const selection=fixed?undefined:selectPrivateTools(scopedReads,body.input,{
+          last:toolTurn?.lastTool,changedApps:strict||draftOnly?undefined:body.changedApps,
+          calendar:options?.calendar,listening,discovery:mcp&&!draftOnly,library,savedNotes:options?.savedNotes
+        });
+        const changes=selection?.changes??[];
         if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify([...new Set(changes)]);
-        const chosen=task||selectedRead||pilot?scopedReads:privateHomeTools(scopedReads,privateMusicTools(scopedReads,privateCalendarTools(scopedReads,
-          privateChatTools(scopedReads,body.input,toolTurn?.lastTool,changes),options?.calendar===true),listening),body.input);
-        const discover=mcp&&!draftOnly?discoveryReads(scopedReads,chosen,body.input):chosen;
-        const library=bridge?.privateOwner&&!task&&!selectedRead&&!pilot&&!strict&&!recall;
-        const reads=task||selectedRead||pilot?scopedReads:(library?privateLibraryTools(scopedReads,discover,body.input,options?.savedNotes===true,mcp&&!draftOnly):discover)
-          .map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
-            chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback));
+        const reads=selection?.tools.map(tool=>tool.name==='manage_shared_music'&&listening?.includes('manage')?tool:
+          chatProjection(tool,body.input.current.text,!!body.input.app?.sharedPlayback))??scopedReads;
         if(!task&&!selectedRead&&!pilot&&!strict&&!recall){
           const invitation=game&&scopedReads.find(t=>t.name==='invite_star_trail');
           if(invitation)reads.push(invitation);

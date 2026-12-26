@@ -384,6 +384,24 @@ export function discoveryReads<T extends {name:string}>(tools:readonly T[],selec
   return [...selected,...tools.filter(t=>ordinary.has(t.name)&&!selected.some(s=>s.name===t.name))];
 }
 
+const changedAppTools={calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble'};
+
+// App changes can guide selection only when the corresponding tool is already granted.
+export function selectPrivateTools<T extends {name:string}>(granted:readonly T[],input:Context,options:{
+  last?:string;changedApps?:readonly (keyof typeof changedAppTools)[];
+  calendar?:boolean;listening?:readonly string[];discovery:boolean;library:boolean;savedNotes?:boolean;
+}){
+  const changes=(options.changedApps??[]).filter(key=>
+    (key!=='reading'||input.app?.readingPosition)&&granted.some(tool=>tool.name===changedAppTools[key]));
+  let tools=privateChatTools(granted,input,options.last,changes);
+  tools=privateCalendarTools(granted,tools,options.calendar===true);
+  tools=privateMusicTools(granted,tools,options.listening);
+  tools=privateHomeTools(granted,tools,input);
+  if(options.discovery)tools=discoveryReads(granted,tools,input);
+  if(options.library)tools=privateLibraryTools(granted,tools,input,options.savedNotes===true,options.discovery);
+  return {changes,tools};
+}
+
 // Limit the read-only path to standalone capability questions. Mixed action requests use normal selection.
 export function asksForCapabilities(text:string){
   const question=text.trim().replace(/[？?！!。.]+$/u,'').trim();

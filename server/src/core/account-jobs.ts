@@ -1,5 +1,6 @@
 import {pluginAgent,type PluginSource} from './plugin-agent.ts';
-import {accountAgents} from './agent-runtime.ts';
+import {accountAgents,roleEvents} from './agent-runtime.ts';
+import {outreachContext} from '../context.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
@@ -87,25 +88,20 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   models:ConfigRepository,transport:Transport,claim:IdleClaim,valid:()=>boolean,read:((role:string)=>SenseReader|undefined)|undefined,
   signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
   const now=Date.now();
-  const before=repo.contactCandidate(role);
-  if(!before||signal.aborted||!valid())return {};
-  const {key,time,interval,context,timeAware,fingerprint}=before;
+  const event=roleEvents.idle(repo,role);
+  if(!event||signal.aborted||!valid())return {};
+  const {key,time,interval,context,timeAware}=event.state;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=scheduledIdle(time,interval,now);
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
   const payload={localTime,trigger:'idle',...context};
-  let request=JSON.stringify(payload);
-  // Drop only whole older messages from this request. The eligibility fingerprint
-  // still covers the original history, including any edits on another device.
-  while(Buffer.byteLength(request)>32000&&payload.history?.length>1){
-    payload.history=payload.history.slice(1);
-    request=JSON.stringify(payload);
-  }
-  if(Buffer.byteLength(request)>32000)return {};
+  const input=outreachContext(payload);
+  if(!input)return {};
+  let {request}=input;
   let bar=amber?.snapshot(role,id,'proactive');
   if(bar){
-    const withBar=JSON.stringify({...payload,amber:bar.context});
+    const withBar=JSON.stringify({...input.payload,amber:bar.context});
     if(Buffer.byteLength(withBar)<=32000)request=withBar;
     else bar=undefined;
   }
@@ -118,8 +114,7 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   const current=()=>{
     const at=Date.now();
     if(signal.aborted||!valid()||bar&&!bar.current()||!due(scheduled,at,0)||at-now>=86400000||models.read().revision!==snap.revision)return false;
-    const candidate=repo.contactCandidate(role);
-    return candidate?.key===key&&candidate.fingerprint===fingerprint;
+    return event.current();
   };
   let dispatched=false,output:string,invited=false,invitedToBar=false;
   const voice=mcp&&voiceCall&&!(context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?

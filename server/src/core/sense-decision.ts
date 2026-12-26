@@ -4,6 +4,8 @@ import {z} from 'zod';
 import {fail,ServiceError} from '../contracts.ts';
 import type {SenseAttempt} from './sense-store.ts';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
+import {roleEvents} from './agent-runtime.ts';
+import {outreachContext} from '../context.ts';
 import {outreachTime} from './time-tool.ts';
 import {outreachApps,type Delivery} from './outreach-apps.ts';
 import {declinesCall} from './tool-selection.ts';
@@ -29,8 +31,9 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[]},plugins?:PluginSource):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
-  const candidate=repo.senseCandidate(role);
-  if(!candidate)return {};
+  const event=roleEvents.sense(repo,role);
+  if(!event)return {};
+  const candidate=event.state;
   const recent=()=>{
     const now=Date.now();
     return events.every(event=>Number.isSafeInteger(event.at)&&event.at<=now&&now-event.at<86400000);
@@ -45,15 +48,12 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const memoryAllowed=!options?.habit&&memory?.writer.active(role)===true&&memory.writer.permissions(role).auto;
   const triggers=['sense',...(options?.idle?['idle']:[]),...(options?.habit?['habit']:[])];
   const payload={localTime:localTime?.format(now),triggers,habitCheckins:options?.habit,observations,memoryAllowed,...candidate.context};
-  let request=JSON.stringify(payload);
-  while(Buffer.byteLength(request)>32000&&payload.history?.length>1){
-    payload.history=payload.history.slice(1);
-    request=JSON.stringify(payload);
-  }
-  if(Buffer.byteLength(request)>32000)return {};
+  const input=outreachContext(payload);
+  if(!input)return {};
+  const {request}=input;
   const snap=models.snapshot(),p=snap.parameters;
   const current=()=>!signal.aborted&&valid()&&recent()&&models.read().revision===snap.revision&&
-    repo.senseCandidate(role)?.key===candidate.key&&(!candidate.timeAware||repo.timeAware());
+    event.current()&&(!candidate.timeAware||repo.timeAware());
   if(!current())return {};
   const pluginTurn=options?.mcp?pluginAgent(plugins,role,current,true,
     (candidate.context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;

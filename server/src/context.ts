@@ -6,6 +6,19 @@ import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
 import {isCharacterScene,memoryPromptsV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
+
+// Trim only the request copy. The full history still participates in role revalidation.
+export function outreachContext(input:{history?:readonly unknown[]}){
+  const payload={...input};
+  let request=JSON.stringify(payload);
+  while(Buffer.byteLength(request)>32000&&payload.history&&payload.history.length>1){
+    payload.history=payload.history.slice(1);
+    request=JSON.stringify(payload);
+  }
+  if(Buffer.byteLength(request)>32000)return;
+  return {request,payload};
+}
+
 type BuildOptions = {input:number; memoryReserve?:number; chat?:ChatContext; mcp?:boolean; settings:Pick<ModelParams,'history'|'callHistory'|'maxReplies'>};
 const forumHandleLimit = 30;
 const forumBioLimit = 200;
