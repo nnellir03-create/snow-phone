@@ -187,7 +187,7 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
   }
   function drawMemory(position){
     view.innerHTML=cachedPictures(pageHTML());
-    mountNetwork();
+    mount();
     view.scrollTop=position;
   }
   function refresh(s){
@@ -410,6 +410,18 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
     categories,label,messages,route,visibleInChat,conversation,original,sourceKey,
     organizedByCharacter,title,name,role,connection,session,originName,relationNames,
     organizeButton});
+  function needsView(s){
+    const key=s.screen.key;
+    return !s.ready||s.online&&s.summary&&(s.sections?key==='detail':!['memory','saved','letters','composeLetter','letterDetail'].includes(key));
+  }
+  function mount(){
+    // The graph owns its old frame and listeners, including when leaving memory.
+    mountNetwork();
+    if(route.page!=='memory')return;
+    const s=session();
+    if(s.loading||!needsView(s))return;
+    s.loading=live?sync(s,viewOperation(s,s.screen.key)):setTimeout(()=>{s.ready=true;refresh(s);},300);
+  }
   function pageHTML(){
     const s=session(),p=s.screen;
     let end='';
@@ -428,12 +440,8 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,transfer:transferPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
-    const needsItems=s.online&&s.summary&&(s.sections?p.key==='detail':!['memory','saved','letters','composeLetter','letterDetail'].includes(p.key));
-    if(!s.ready||needsItems){
+    if(needsView(s)){
       body=status(tr('加载中…','Loading…'));
-      if(!s.loading){
-        s.loading=live?sync(s,viewOperation(s,p.key)):setTimeout(()=>{s.ready=true;refresh(s);},300);
-      }
     }else if(!preview&&!s.online){
       end='';
       const notice=live?offline():group(status(unavailable()));
@@ -705,5 +713,5 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
     s.logs.unshift({type:'saved',time:time()});
     statusNode.textContent=tr('已保存为长期记忆（示例）','Saved to sample memories');
   }
-  return {pageHTML,mountNetwork,open,leave,restore,click,fromMessage,select:selectMemoryRole,binding,live,scroll:()=>session().screen.scroll};
+  return {pageHTML,mount,open,leave,restore,click,fromMessage,select:selectMemoryRole,binding,live,scroll:()=>session().screen.scroll};
 }

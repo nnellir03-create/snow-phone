@@ -160,3 +160,55 @@ test('a failed replacement restores original message, reaction and insight refer
   assert.equal(char.chatInsights,insights);
   assert.equal(message.aiReaction,'before');
 });
+
+test('building memory HTML never fetches a view, remounts share one read and leaving cancels the section',async()=>{
+  const calls=[];
+  const route={page:'memory',roleId:'a'};
+  const view=Object.assign(new EventTarget(),{scrollTop:17,querySelector:()=>null});
+  const client={memoryEnabled:true,memoryRequest(method,payload,signal){
+    if(method==='bind')return Promise.resolve({role:payload.role});
+    const read=Promise.withResolvers();
+    calls.push({signal,read,operation:payload.operation});
+    return read.promise;
+  }};
+  const page={crypto,clearTimeout,AbortController,DOMException,SnowPhoneModelClient:client};
+  for(const part of ['binding','network','catalog','letters','settings','preview']){
+    const filename=require.resolve('../frontend/memory-'+part+'.js');
+    runInNewContext(readFileSync(filename,'utf8'),page,{filename});
+  }
+  const memory=page.createMemoryPreview({
+    route,view,memoryHistory:{invalidate(){}},modelClient:()=>client,findRole:id=>({id}),
+    systemLocale:()=>'en',esc:String,headingAction:String,uiIcon:String,openPage(){},go(){},
+    render(){assert.fail('detached view was redrawn');}
+  });
+  memory.select('a');
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  assert.match(memory.pageHTML(),/Loading/);
+  assert.match(memory.pageHTML(),/Loading/);
+  await flush();
+  assert.equal(calls.length,0);
+  memory.mount();
+  memory.mount();
+  await flush();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].operation.summary,true);
+  const previous=memory.leave();
+  route.page='chat';
+  calls[0].read.resolve({online:true,summary:{count:2,anchors:1}});
+  await flush();
+  assert.equal(previous.scroll,17);
+  memory.open('library');
+  route.page='memory';
+  memory.pageHTML();
+  memory.mount();
+  await flush();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].signal.aborted,false);
+  memory.leave();
+  assert.equal(calls[1].signal.aborted,true);
+  route.roleId='b';
+  memory.select('b');
+  calls[1].read.resolve({items:[]});
+  await flush();
+  assert.equal(view.innerHTML,undefined);
+});

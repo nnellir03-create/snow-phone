@@ -213,12 +213,13 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {messageAudio,activeVoice,clearMessageAudio,voiceBlob,stopSpeech,playMessageVoice}=speechPlayer;
   const memoryData=fields('roles messages settings');
   const memoryPreview=createMemoryPreview({
-  memoryHistory,view,phoneDialogs,legacyStore,systemLocale,esc,role,name,cachedPictures,
-    avatar,headingAction,visibleInChat,messages,localDay,showChatSource:(...args)=>showChatSource(...args),messageSavedByUser:(...args)=>messageSavedByUser(...args),
-    modelClient,sceneUsage,downloadBlob,uiIcon,render,go,openPage,navigateBack,
-  route,
-  hasScene:id=>sceneDiagnostics.has(id),conversation:()=>memoryData.messages,findRole:id=>memoryData.roles.find(item=>item.id===id),motionEnabled:()=>memoryData.settings.interfaceMotion
-});
+    route,memoryHistory,view,phoneDialogs,legacyStore,systemLocale,esc,role,name,cachedPictures,
+    avatar,headingAction,visibleInChat,messages,localDay,showChatSource:(...args)=>showChatSource(...args),
+    messageSavedByUser:(...args)=>messageSavedByUser(...args),modelClient,sceneUsage,downloadBlob,uiIcon,
+    render,go,openPage,navigateBack,hasScene:id=>sceneDiagnostics.has(id),
+    conversation:()=>memoryData.messages,findRole:id=>memoryData.roles.find(item=>item.id===id),
+    motionEnabled:()=>memoryData.settings.interfaceMotion
+  });
   const memoryPage={memoryPreview};
   const accountSettingsApi=createAccountSettings({phoneDialogs,state:fields('user roles'),pageWrites,systemLocale,systemFontSize,route,view,
     esc,pic,name,cachedPictures,button,heading,headingAction,accountMode,modelClient,uiIcon,
@@ -665,7 +666,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {tick,queueTimedCheck,startTimers}=timedWorkApi;
   const display=createRender({route,view,stopStalePlayback,memoryStyles,leaveStaleThread,musicApp,detachRecorder,
     readCoupleScroll,readDeliveryScroll,desktopSnapshot,releaseVoicePreview,prepareDevice,
-    cachedPictures,pageHTML,amber,accountMode,mountSense,mountNetwork:memoryPreview.mountNetwork,mountBookReader,
+    cachedPictures,pageHTML,amber,accountMode,mountSense,mountMemory:memoryPreview.mount,mountBookReader,
     updateRangeProgress,mountPagination,mountDelivery,mountCartSelection,rebindMusicCards,
     syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive});
   createClicks({go,closeMenus,clickThread,

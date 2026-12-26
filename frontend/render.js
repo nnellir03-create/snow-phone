@@ -1,6 +1,6 @@
 function createRender({route,view,stopStalePlayback,memoryStyles,leaveStaleThread,musicApp,detachRecorder,
     readCoupleScroll,readDeliveryScroll,desktopSnapshot,releaseVoicePreview,prepareDevice,
-    cachedPictures,pageHTML,amber,accountMode,mountSense,mountNetwork,mountBookReader,
+    cachedPictures,pageHTML,amber,accountMode,mountSense,mountMemory,mountBookReader,
     updateRangeProgress,mountPagination,mountDelivery,mountCartSelection,rebindMusicCards,
     syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive}){
 function render(){
@@ -19,7 +19,7 @@ function render(){
   view.innerHTML=cachedPictures(pageHTML(route.page,desktop));
   if(amber)amber.mount();
   if(accountMode)mountSense();
-  mountNetwork();
+  mountMemory();
   mountBookReader();
   const toysThread=view.querySelector('.toys-thread');
   if(toysThread)toysThread.scrollTop=toysThread.scrollHeight;
