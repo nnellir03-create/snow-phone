@@ -537,7 +537,7 @@ const habitWidgets={
   'habit-steps':{label:'步数',goal:10000,unit:'步',icon:'M31 4c-10 0-15 9-17 19-2 11 0 23 7 29 6 5 15 3 20-4 7-11 6-29 1-38C39 6 35 4 31 4ZM25 61l15-4 4 12c2 7-2 14-8 15-7 2-13-2-14-9ZM69 17c10 0 15 9 17 19 2 11 0 23-7 29-6 5-15 3-20-4-7-11-6-29-1-38 3-4 7-6 11-6ZM75 74l-15-4-4 12c-2 7 2 14 8 15 7 2 13-2 14-9Z'}
 };
 const habitIds=Object.keys(habitWidgets);
-const {desktopRows,desktopPageStart,desktopPageFor,desktopLayout}=createDesktopLayout(desktopApps,habitIds);
+const {desktopRows,desktopPageStart,desktopPageFor,desktopLayout,habitRing}=createDesktopLayout(desktopApps,habitIds);
 let desktopPage=0;
 let desktopSlide='';
 let desktopBoardBusy=false, desktopBoardStatus='';
@@ -622,7 +622,6 @@ function desktopChar(){
   return state.roles.find(char=>char.id===(coupleRoleId||state.coupleDesktopRoleId))||role()||state.roles[0];
 }
 let habitDisplayDay=localDay();
-const habitRingCache=new WeakMap();
 const habitModelFields={'habit-water':'waterCups','habit-meals':'mealsLogged','habit-steps':'steps'};
 let lastHabitActivity=Date.now(),habitWakeJob=false,contactJobRole;
 for(const event of ['pointerdown','keydown']){
@@ -636,35 +635,6 @@ function habitChatContext(values=habitRecord()){
     (!accountMode||key!=='habit-steps')&&Number.isFinite(values[key])).map(([key,label])=>[label,values[key]]);
   return entries.length?JSON.stringify(Object.fromEntries(entries)):undefined;
 }
-function habitRingPng(widget,value){
-  const progress=Math.min(1,value/widget.goal);
-  const cached=habitRingCache.get(widget);
-  if(cached?.progress===progress)return cached.url;
-  const canvas=document.createElement('canvas');
-  canvas.width=canvas.height=768;
-  const ctx=canvas.getContext('2d');
-  ctx.scale(4,4);
-  const start=-Math.PI/2;
-  ctx.lineWidth=10;
-  ctx.lineCap='round';
-  ctx.strokeStyle='#18181b22';
-  ctx.beginPath();
-  ctx.arc(96,96,84,0,Math.PI*2);
-  ctx.stroke();
-  if(progress>0){
-    ctx.strokeStyle='#18181b';
-    ctx.beginPath();
-    ctx.arc(96,96,84,start,start+progress*Math.PI*2);
-    ctx.stroke();
-  }
-  ctx.translate(77,47);
-  ctx.scale(.4,.4);
-  ctx.fillStyle='#18181b';
-  ctx.fill(new Path2D(widget.icon));
-  const url=canvas.toDataURL('image/png');
-  habitRingCache.set(widget,{progress,url});
-  return url;
-}
 function habitButton(id){
   const widget=habitWidgets[id],automatic=accountMode&&id==='habit-steps';
   const value=automatic?senseSteps():habitRecord()[id];
@@ -673,7 +643,7 @@ function habitButton(id){
   const unit=systemLocale()==='en'?{'杯':'cups','餐':'meals','步':'steps'}[widget.unit]:widget.unit;
   return '<button type="button" class="app habit-widget" data-desktop-app="'+id+'" data-habit="'+id+
     '" aria-label="'+esc(title+' · '+(automatic&&value==null?voiceAddressText('等待同步','Waiting for sync'):displayed+' '+unit))+'"><span class="habit-ring">'+
-    '<img alt="" draggable="false" src="'+habitRingPng(widget,value||0)+'"><strong>'+displayed+'</strong></span></button>';
+    habitRing(widget,value||0)+'<strong>'+displayed+'</strong></span></button>';
 }
 let habitUndo;
 function showHabitUndo(target){

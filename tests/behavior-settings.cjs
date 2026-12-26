@@ -96,6 +96,37 @@ for (const scenario of ['missing', 'overdue']) test('read-only navigation preser
     ['opening', 'salary:2026-07-05'] : ['opening', 'salary:2026-06-05', 'salary:2026-07-05']);
 });
 
+test('habit rings paint the saved progress without encoding desktop bitmaps', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-06-06T12:00:00Z'));
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.habitCheckins = {'2026-06-06':{'habit-water':4, 'habit-meals':3, 'habit-steps':0}};
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.addInitScript(() => {
+    globalThis.bitmapEncodes = 0;
+    const canvas = globalThis.HTMLCanvasElement.prototype, encode = canvas.toDataURL;
+    canvas.toDataURL = function(...args) {
+      globalThis.bitmapEncodes++;
+      return encode.apply(this, args);
+    };
+  });
+  await page.goto(origin);
+  const rings = page.locator('.habit-ring');
+  await rings.first().waitFor();
+  assert.equal(await page.evaluate(() => globalThis.bitmapEncodes), 0);
+  assert.deepEqual(await rings.locator('strong').allTextContents(), ['4', '3', '0']);
+  assert.deepEqual(await rings.evaluateAll(items => items.map(item =>
+    item.querySelector('[stroke-dasharray]')?.getAttribute('stroke-dasharray') ?? null)), ['0.5 1', '1 1', null]);
+  await page.locator('[data-habit="habit-water"]').click();
+  assert.equal(await rings.first().locator('strong').textContent(), '5');
+});
+
 test('home skips memory CSS, then navigation retries a failed load in the original cascade position', async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {});

@@ -170,7 +170,7 @@ async function homeReader(){
   const {runInNewContext}=await import('node:vm');
   const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
   const fields=html.match(/const habitModelFields=.*?;/)[0];
-  const context=html.slice(html.indexOf('function habitChatContext('),html.indexOf('function habitRingPng('));
+  const context=html.slice(html.indexOf('function habitChatContext('),html.indexOf('function habitButton('));
   const reads=html.slice(html.indexOf('const privateReads='),html.indexOf('function validAgreementTitle('));
   return (localDay,snapshot,accountMode=false)=>JSON.parse(runInNewContext(fields+context+reads+
     "JSON.stringify(new Map(privateReads).get('read_daily_checkins')[1](snapshot))",{localDay,snapshot,accountMode}));

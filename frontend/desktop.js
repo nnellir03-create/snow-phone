@@ -50,5 +50,20 @@ function createDesktopLayout(desktopApps, habitIds) {
     return {slots, count};
   }
 
-  return {desktopRows, desktopPageStart, desktopPageFor, desktopLayout};
+  const rings = new WeakMap();
+  function habitRing(widget, value) {
+    const progress = Math.min(1, value / widget.goal);
+    const cached = rings.get(widget);
+    if (cached?.progress === progress) return cached.svg;
+    const circle = '<circle cx="96" cy="96" r="84" fill="none" stroke-width="10"';
+    const arc = progress > 0 ? circle + ' stroke="#18181b" stroke-linecap="round" transform="rotate(-90 96 96)"' +
+      ' pathLength="1" stroke-dasharray="' + progress + ' 1"/>' : '';
+    const svg = '<svg viewBox="0 0 192 192" aria-hidden="true">' +
+      circle + ' stroke="#18181b22"/>' + arc +
+      '<path fill="#18181b" transform="translate(77 47) scale(.4)" d="' + widget.icon + '"/></svg>';
+    rings.set(widget, {progress, svg});
+    return svg;
+  }
+
+  return {desktopRows, desktopPageStart, desktopPageFor, desktopLayout, habitRing};
 }
