@@ -183,6 +183,31 @@ test('A home scan batches ownership checks and validates each duplicate against 
   assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
 });
 
+test('Profile checks seek each message directly and keep the whole turn for withdrawal checks',async t=>{
+  const {add,db,remember,action}=memoryFixture(t);
+  for(let i=0;i<50;i++){
+    const source=add('preference '+i,{turn:'turn'+i});
+    remember('memory '+i,{id:'p'+i,sources:[source],domain:'preference'});
+  }
+  add('withdrawn',{turn:'turn5',extra:{revoked:true}});
+  const prepare=db.prepare.bind(db),plan=[];
+  t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('WITH scope AS')){
+      const all=statement.all.bind(statement);
+      statement.all=(...args)=>{
+        plan.push(...prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail));
+        return all(...args);
+      };
+    }
+    return statement;
+  });
+  const {profile}=await action({action:'view',section:'manage'});
+  assert.equal(profile.length,49);
+  assert.ok(profile.every(item=>item.id!=='p5'));
+  assert.equal(plan.filter(step=>step.includes('memory_message_source (role_id=? AND message=?)')).length,2);
+});
+
 test('Library evidence lookups are bounded and never reuse permissions or source versions',async t=>{
   const {remember,action,db,add,configure}=memoryFixture(t);
   for(let i=0;i<100;i++)remember('item '+i,{id:'r'+i,sources:[add('source '+i,{id:'s'+i})]});
@@ -197,6 +222,13 @@ test('Library evidence lookups are bounded and never reuse permissions or source
   const changed=await list();
   assert.equal(changed.factIds.length,98);
   assert.deepEqual(changed.items.filter(i=>!i.readable).map(i=>i.id),['r2','r5']);
+  db.exec('UPDATE messages SET revision=3');
+  const stale=t.mock.method(db,'prepare');
+  const withdrawn=await list();
+  const staleCalls=stale.mock.callCount();
+  stale.mock.restore();
+  assert.ok(withdrawn.items.every(i=>!i.readable&&i.unavailableReason==='evidence'));
+  assert.ok(staleCalls<60,`Prepared ${staleCalls} statements for withdrawn evidence`);
   configure({read:false});
   const disabled=await list();
   assert.deepEqual(disabled.factIds,[]);

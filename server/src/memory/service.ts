@@ -554,6 +554,8 @@ export class MemoryService{
     const w=this.writer,read=w.permissions(role).read,ids=JSON.stringify(rows.map(r=>r.id));
     const local=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='local'
       AND bucket IN (SELECT value FROM json_each(?))`).all(role,ids).map(r=>r.bucket));
+    const unavailable=read?rows.filter(r=>!r.material&&!r.hidden&&!r.archived&&!visible.has(r.id)&&!local.has(r.id)):[];
+    const decision=unavailable.length?w.confirmedDecisions(role,unavailable):undefined;
     // Use the same task time as the activity log, never an inferred or client date.
     const latest=new Map(w.db.prepare(`SELECT r.bucket,MAX(j.created) AS time FROM memory_live_receipts r
       JOIN memory_jobs j ON j.role_id=r.role_id AND j.id=r.job
@@ -567,7 +569,7 @@ export class MemoryService{
       const readable=read&&visible.has(row.id);
       const unavailableReason=readable?undefined:!read?'disabled':row.hidden||row.archived?'hidden':
         row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))?'filtered':
-        !row.material&&origin!=='legacy'&&w.clearance(role,row)==='native'?'evidence':'permission';
+        !row.material&&origin!=='legacy'&&decision?.(row)==='native'?'evidence':'permission';
       return {...format(row),origin,readable,unavailableReason,...(row.material&&{material:row.material}),
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
