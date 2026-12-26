@@ -16,6 +16,9 @@
 | 角色运行与事件 | [事件和状态复核](../server/src/core/agent-runtime.ts) · [并发与预算](../server/src/core/agent-resources.ts) · [主动联系](../server/src/core/account-jobs.ts) · [日程领取](../server/src/core/account-daily.ts) |
 | 账号页面生命周期 | [页面会话](../server/src/core/account-page.ts) · [请求队列](../server/src/core/account-gateway.ts) · [验收记录](AGENT_ACCEPTANCE.md) |
 | 私聊、语言模型请求及上下文 | [private-chat.ts](../server/src/core/private-chat.ts) · [context.ts](../server/src/context.ts) · [prompts.ts](../server/src/prompts.ts) |
+| [私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流) | [单次决策](../server/src/b1/private-decision.ts) · [工作流协议](../server/src/core/workflow-tool.ts) · [执行器](../server/src/core/private-workflow.ts) · [取数与缓存](../server/src/core/workflow-reads.ts) · [结果展示](../server/src/core/app-result-view.ts) |
+| 私聊单次决策、应用预读和回执 | [app-snapshot.ts](../server/src/core/app-snapshot.ts) · [app-replies.ts](../server/src/core/app-replies.ts) · [outreach-plan.ts](../server/src/core/outreach-plan.ts) · [故障复现](../server/tests/app-snapshot.test.mjs) · [记忆测试](../server/tests/memory-preload.test.mjs) · [主动测试](../server/tests/outreach-single.test.mjs) |
+| App 工具首轮路由、单次操作与回执回复 | [tool-selection.ts](../server/src/core/tool-selection.ts) · [tool-turns.ts](../server/src/b1/tool-turns.ts) · [app-mcp.ts](../server/src/core/app-mcp.ts) · [direct-app-turn.test.mjs](../server/tests/direct-app-turn.test.mjs) |
 | 定位、天气查询与缓存 | [location.ts](../server/src/core/location.ts) · [weather.ts](../server/src/core/weather.ts) · [定位测试](../server/tests/location.test.mjs) |
 | SQLite 打开、数据路径与配置 | [repository.ts](../server/src/b2/repository.ts) · [location.ts](../server/src/b2/location.ts) |
 | 浏览器存档与备份 | [storage](../storage/) · [存储方式](../README.md#存储方式) |
