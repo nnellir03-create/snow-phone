@@ -404,7 +404,7 @@ export class ContextBuilder {
     const chat=name==='private-chat'?params.chat:undefined;
     // Keep every visible chat bubble and its reference together in the same budget.
     // Calls and notices retain their position without receiving an action target.
-    const header='Message references in dialogue order [reference, author, withdrawable], ending with the current message. Null marks a line without a reference.\n';
+    const header='Message references in dialogue order, current last. Use IDs before ":". U=user, C=character, W=withdrawable character, null=no reference.\n';
     const refs:ChatRef[]=[],lines:string[]=[];
     const ids=new Map<string,string>();
     const register=(target:ChatRef)=>{
@@ -412,7 +412,9 @@ export class ContextBuilder {
       return ids.get(target.id)!;
     };
     const registerLine=(target?:ChatRef)=>{
-      return JSON.stringify(target?[register(target),target.author==='user'?'user':'character',target.withdrawable]:null);
+      if(!target)return 'null';
+      const tag=target.author==='user'?'U':target.withdrawable?'W':'C';
+      return JSON.stringify(register(target)+':'+tag);
     };
     if(chat){
       lines.push(registerLine(chat.current));

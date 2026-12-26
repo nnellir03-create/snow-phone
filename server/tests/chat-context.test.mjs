@@ -15,6 +15,33 @@ const entry=(text,role='assistant')=>({role,text,ref:ref(text,role==='user'?'use
 const candidate=(history,quotes=[])=>({current:ref('current','user'),history,quotes});
 const wire=result=>JSON.stringify(result.messages.filter(m=>m.role!=='system'));
 
+test('Compact dialogue references keep quoted slots, authors, withdrawal eligibility and null positions',()=>{
+  const archived=entry('归档「原文」');
+  archived.ref={...archived.ref,archived:true,withdrawable:false};
+  const chat=candidate([entry('First','user'),archived,{role:'assistant',text:'Call'},
+    entry('Recent','user'),entry('Answer')],[archived.ref,ref('Outside','user')]);
+  const result=build(chat,2);
+  const index=result.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  const [legend,rows]=index.content.split('\n');
+  assert.match(legend,/U=user.*C=character.*W=withdrawable character.*null/i);
+  assert.deepEqual(JSON.parse(rows),['m6:U','m2:C',null,'m5:U','m4:W','m1:U']);
+  assert.deepEqual([...result.chatRefs.values()].map(r=>r.id),['current',archived.text,'Outside','Answer','Recent','First']);
+  assert.equal(wire(result).split(archived.text).length-1,1);
+  assert.ok(result.messages.some(m=>m.content==='Quoted message (reference only)\n{"ref":"m2"}'));
+});
+
+test('Serialized references shrink without losing complete turns at a fixed budget',()=>{
+  const chat=candidate(Array.from({length:200},(_,i)=>entry('Message '+i,i%2?'assistant':'user')));
+  const full=build(chat,20);
+  const index=full.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  assert.equal(full.chatRefs.size,41);
+  assert.ok(Buffer.byteLength(JSON.stringify(index))<700,'previous 41-reference message was 1270 bytes');
+  const tight=build(chat,100,4000);
+  assert.ok(tight.chatRefs.size>=27);
+  assert.equal((tight.chatRefs.size-1)%2,0);
+  assert.ok(Object.values(tight.tokens).reduce((sum,v)=>sum+v,tight.framingEstimate)<=4000);
+});
+
 test('Private chat selects complete turns across migration, marks withdrawals without counting or quoting them, and indexes only visible bubbles',()=>{
   const chat=candidate([entry('older','user'),entry('newest saved','user'),entry('first'),entry('second'),
     {role:'assistant',text:'',withdrawn:true},entry('live','user'),{role:'assistant',text:'phone call'}]);
