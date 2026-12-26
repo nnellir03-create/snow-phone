@@ -971,6 +971,7 @@ export class MemoryService{
     app.post('/api/v1/business/memory/action',{bodyLimit:128*1024},async(req,reply)=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation}),req.body);
+      if(input.operation.action==='view'&&input.operation.summary)reply.header('X-SP-Memory-Sections','1');
       const model=['rankPreview','indexBatch'].includes(input.operation.action)||
         device&&['run','retry','summarize','startHistory','resumeHistory'].includes(input.operation.action);
       if(model&&reply.raw.destroyed)return;
