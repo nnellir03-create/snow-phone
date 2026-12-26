@@ -41,7 +41,7 @@ flowchart TB
 | --- | --- |
 | ✓ 网页端、Fastify、账号认证 | 合成注册、设置、刷新、设备退出、会话恢复。旧页在账号和存档复核前不可用。只读到期请求不带设备密钥。 |
 | ✓ 手动操作、应用服务、数据持久化 | 两页业务保存、首开和浏览原档、日历、购物、花园、论坛、通话、共读及音乐。保存失败或未确认不展示成功。仅对所测旧档确认站点存储和业务版本未被改写。 |
-| ◐ Android 感知助手 | 感知接收、撤权、迟到与断连使用合成设备。真实锁屏、冻结和强杀未验。 |
+| ✓ Android 感知助手 0.2.7 | [Android 源码](../android/AndroidManifest.xml)与本机 0.2.7 目录一致。Java 生成合成请求，Fastify 和内存 SQLite 核实配对、同步、实时回复、取消、重复补报、限流与解绑。未连接真机。 |
 | ✓ 应用事件、时间与日程、统一事件管理 | 十类已授权变化从事务记录重建。定时列表按服务器开页时间判断七类工作，读取不领取。时钟回拨至 17 时前会取消尚未派发的邀请。 |
 | ✓ Agent 统一调度、状态管理 | 同角色互斥、等待让出名额、私聊抢占。单次决策在请求阶段关页时累计 1 次模型、0 次插件，在插件阶段关页时为 1 次模型、1 次插件。关页后均零新增。只按已存日程和时区推算活动。 |
 | ✓ 上下文、决策、统一模型服务 | 21 私聊三协议、场景语言、原文与引用位置、预算及工具合同。每次尝试至多一次语言调用。媒资、明确重试和独立定时任务分别计数。 |
@@ -59,6 +59,9 @@ Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。沿用�
 | `5eb88c8` | receipt 193/193，含时钟回拨、三协议应用操作与钱包回执。 |
 | `cb18320` | timed-app-events 13/13。移除夹具手动续签，17 小时后真实内部会话自动续签。外层登录由夹具模拟，拒绝续签时无写入、重新进入不补发。 |
 | `82407b4` | session 85/85。明确列出无需设备密钥的读取路径，分开习惯与留言、邀请的请求凭据。 |
+| `45cc94b` | sense 139/139，含过期标签不能覆盖留言与邀请、日程竞争、五分钟钟差、真实点击花园与日历、感知、断连及最后关页。Android JVM 7/7 个测试类，跨端 1/1。 |
+
+Android 从本地 `sense18/v27/android` 同步 10 个差异文件，整个目录比较无差异。只读 aapt 核对现有 APK 为 `app.snowphone.sense` 0.2.7，versionCode 9，最低 29，目标 35。JDK 17.0.21.1、android-json 0.0.20131108.vaadin1，含 38 项请求合同、73 项记录、56 项助手检查和 21 项生命周期。另用本地检查点中的 Java 适配器截取合成请求，提交给 Fastify.inject，外部模型调用为零。未重新打包、安装或访问设备。
 
 <details>
 <summary>01 定向命令</summary>
@@ -77,9 +80,27 @@ node --test --test-concurrency=2 --test-reporter=spec $sessionFiles
 node --test --test-concurrency=1 --test-reporter=spec server/tests/timed-app-events.test.mjs
 # SNOW_PHONE_OB_SERVER 和 SNOW_PHONE_OB_PYTHON 指向独立 OB 测试安装
 node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-live.mjs
+$senseFiles = 'web-habit-work web-manual-save web-timed-conflict web-arrivals account-daily account-idle-window timed-app-events sense-browser sense-chat sense-device sense-memory agent-last-page'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 --test-reporter=spec $senseFiles
+# $jdk 和 $jar 指向本机开发依赖。跨端探针保留在本地代码检查点。
+$out = Join-Path $PWD 'node_modules/.tmp01/android-v27'
+& ./android/test.ps1 -Jdk $jdk -JsonJar $jar -Output $out
+node ../checkpoint-01-0cfd950/android-wire/wire27.mjs $PWD.Path (Resolve-Path ./android).Path $jdk $jar $out
 ```
 
 </details>
+
+### 两组五问
+
+按一个账号、多标签页、不同角色并发及 5,085 条合成消息审查。下表使用 code-simplifier 和 ponytail-review 对照调用者、存储和错误分支。
+
+| 日常审查 | 结论 | 精简审查 | 处理 |
+| --- | --- | --- | --- |
+| 目标达成了吗 | 19 个节点的本地主路径均有运行证据，性能及发布条件另列。 | 能删什么 | 账号页不再重复计算空闲时点。兼容页仍保留本地定时逻辑。 |
+| 是否过度防御 | 只对明确尚未派发的忙碌拒绝延后重试。结果未知保持停止。 | 能合并什么 | 空闲、习惯和感知复用同一时点和领取依据。照料奖励复用同一算法。 |
+| 是否补丁式修复 | 过期页面的冲突在保存前核对，回执在业务事务内核对。权限变化使旧步骤失效。 | 能简化什么 | 定时凭据按场景分支，统一列明无需设备密钥的请求。私聊入口较交接点减少 9 行。 |
+| 是否有无效抽象 | 事件索引从提交记录重建，未增加常驻 Agent 服务或第二份业务存档。 | 必须拆什么 | 只读到期查询、实际派发占位、已保存证明各自承担不同判断。 |
+| 拆分后是否简单 | 定时列表、应用变化和工作流可分别测试。网页入口仍大，生产代码总量有增长。 | 不应动什么 | 原地址、站点存储、用户与角色原文、鉴权、业务回执、调用上限和测试门禁。 |
 
 ## 上一轮验收 · 含 21 私聊重构
 
