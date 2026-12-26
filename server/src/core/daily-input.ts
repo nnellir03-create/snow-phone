@@ -4,14 +4,19 @@ import type {Profile,ProfileRow} from '../business/profile-repository.ts';
 import {textInput} from '../contracts.ts';
 
 export type DailyKind='schedule'|'diary';
-export function calendar(zone:string){
+function localClock(zone:string){
   const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',hourCycle:'h23'});
   return (ms:number)=>{
     const {year,month,day,hour}=Object.fromEntries(fmt.formatToParts(ms).map(p=>[p.type,p.value]));
-    const today=year+'-'+month+'-'+day;
-    const yesterday=new Date(Date.UTC(+year!,+month!-1,+day!-1)).toISOString().slice(0,10);
-    return {schedule:today,diary:Number(hour)<20?yesterday:today};
+    return {day:year+'-'+month+'-'+day,hour:Number(hour)};
+  };
+}
+export function calendar(zone:string){
+  const clock=localClock(zone);
+  return (ms:number)=>{
+    const {day,hour}=clock(ms);
+    return {schedule:day,diary:hour<20?new Date(Date.parse(day)-86400000).toISOString().slice(0,10):day};
   };
 }
 const name=(p:Profile)=>p.nickname||p.name||'Char';
@@ -20,12 +25,18 @@ import {languages,roleProfileFields} from './wake-context.ts';
 const scheduleHours=['00','05','08','11','14','17','20','23'];
 export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string){
   const row=db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
-  const {day,text}=parse(row);
-  if(day!==today||typeof text!=='string'||!validSchedule(text))return;
-  const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}).format(now));
+  const life=roleLifeAt(parse(row),zone,now);
+  if(life?.day===today)return life.activity;
+}
+
+// Project a saved schedule at one instant. This is safe to run without a page or model.
+export function roleLifeAt(schedule:{day?:unknown;text?:unknown}|undefined,zone:string,now:number){
+  if(!schedule||typeof schedule.text!=='string'||!validSchedule(schedule.text))return;
+  const {day,hour}=localClock(zone)(now);
+  if(day!==schedule.day)return;
   const index=scheduleHours.findLastIndex(h=>Number(h)<=hour);
-  const activity=text.trim().split(/\r?\n/)[index]?.slice(6).trim();
-  return activity&&activity.length<=512?activity:undefined;
+  const activity=schedule.text.trim().split(/\r?\n/)[index]?.slice(6).trim();
+  if(activity&&activity.length<=512)return {day,slot:scheduleHours[index]+':00',activity};
 }
 export function validSchedule(text:string){
   const lines=text.trim().split(/\r?\n/);
