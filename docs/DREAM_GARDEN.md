@@ -1,0 +1,64 @@
+# 情侣空间 · 梦境花园
+
+在已建立的情侣空间里选「种花」。中央花盆用来养当下这一株，池岸留下你们已经养成的花。点右上角看图鉴，左下角信封收便签和邀请。
+
+## 养花和移栽
+
+1. 点空花盆选种。初始可选粉玫瑰、铃兰和香豌豆，共 18 种。每移栽一株再解锁一种，直到全部集齐。角色提前发现的种子可以留着等你收下，额外获得的花种不占用养成奖励。
+2. 点花盆叫出浇水、沐月和拂尘，长到幼苗后还可修剪。轻点工具或拖到花盆上松手。水面和水母也能直接触碰。
+3. 按浏览器所在时区的自然日计数。两人中先照料的一方记一天成长，另一方同日补上会留下双色标记。初绽后，花瓣上的纹路反映共同照料的日期数、先后顺序和工具。当天重复操作仍有动画。缺席不会扣血或清零，不要求连签。
+4. 累计七个照料日后，点花名打开生长记录，选「移入花园」。第七天如果是角色先照料，仍可在移栽前补上自己的花纹。只有用户可以选种和移栽。
+5. 花丛依次分布在左右岸，从近处向远处延伸。满 16 株后，若有粉玫瑰、铃兰、香豌豆或白山茶，拱廊旁也会逐渐长出花藤。画面保留 24 个花丛位置，后续移栽会与已有花交错生长，池心保持开阔。
+6. 点花丛查看这个位置最近移入的一株，图鉴保留每次移栽、照料和评语。展开一株即可看见花朵特写、岸别和双色花纹。同品种的不同植株按各自记录重绘，无需把图片写入存档。
+
+旧版还有在养的花时，继续使用原来的时段照料、收获或清理操作。结束旧盆后再进入梦境花园。旧图鉴仍可查看，无需重置存储或转换存档。
+
+## 角色到访
+
+账号版按情侣空间单独开启。可在为桌面角色播种时勾选，也可在「便签与到访」里开启或关闭。启用后从**下次打开或刷新整个小手机网页**生效。请确认以下条件。
+
+- 当前桌面角色有已接受的情侣空间，没有待处理的旧版花盆。
+- 已开启「开启主动唤醒」「允许发起 App 功能」，该角色允许「主动联系 User」，并拥有共同花园授权（`garden.read`）。
+- 已配置可用的全局文字模型。最近明确拒绝、角色忙碌、角色或权限不匹配时跳过。不会改用另一个角色。
+
+一次到访只执行一次 `visit_dream_garden`。代码先从当下可用的照料、轻触水母、留言、发现花种和邀请里不重复抽取 1 至 3 项。照料可选浇水、沐月或拂尘。角色未必每次都照料。随后最多请求一次文字模型，用角色自己的口吻写一条便签或邀请。模型无法选择操作，无后续对话或自动重试。用量记在「花园到访」下。
+
+有邀请时入口亮起水母。进花园点亮着的水母或「一起看水母」，读署名便签后可随时一起看。邀请和赠种每天各至多一次，未处理的邀请和种子不会过期或被替换。已看过的邀请留在「一起看过的水母」里。
+
+### 触发与保存
+
+- [账号页](../server/src/core/account-page.ts)使用当前 HTML 文档的一次性标识请求 [到访接口](API.md)。标识限时五分钟，单账号服务最多保留 128 个。首次打开时若网页隐藏或离线，会等它可见且联网。页面内切换、切回前台、画面重载和再次联网均不会重复唤醒。
+- [服务端](../server/src/core/dream-garden.ts)核验账号、当前桌面选择、授权、存档与当天日期，复用模型配置快照、预算、计量和中止机制。仅发送所需角色设定、已抽动作，以及适用时的花种和天数。最近 12 条角色与用户消息仅供本地拒绝检查，不随请求发送。模型输出仅作文本展示。
+- [客户端](../frontend/dream-garden.js)校验结果后在副本上一次执行全部动作，沿用页面保存通道并核对原状态。响应过期、换角色、跨日、存档冲突或授权变化时放弃过时结果。失败不补发，也不会作为下次打开要恢复的任务。
+- [养成规则](../frontend/dream-plants.js)只在用户操作或已授权到访时写入 `couples[id].garden.dream`。其中 `active` 是盆栽，`beds` 逐株记录移栽，`recent` 与每株的 `notes` 各保留最近 12 条，`watched` 记录已完成邀请。移栽同步更新 `garden.journal` 供已有图鉴工具读取。旧盆仍由[原花园](../frontend/garden.js)管理。
+
+## 画面与资源
+
+[场景](../frontend/dream-scene.js)使用 Canvas 绘制枝叶、水纹、漂浮花瓣、光斑、水母和操作反馈。[界面样式](../frontend/dream.css)与[七张 WebP](../frontend/garden/)只在进入花园时加载。图像由 ImageGen 按确认的月夜拱廊方向生成，转换为本地素材，包含池景、盆、岸边绿植、三张花头图集和一张叶片图集。游戏运行时无需生成图像。
+
+动画上限约 30 帧每秒，页面隐藏时暂停，离开场景时移除监听和动画帧。关闭界面动效或开启系统减少动态效果后仍可照料。若图片加载失败，可在花园里重载画面。
+
+## 定向验收
+
+2026-12-27 在本地 Docker 中，以 `e3d7457` 为基线完成验证。使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2 与对应 Chromium 145.0.7632.6。模型使用本地合成提供方，账号、存档和浏览器上下文均隔离。
+
+- [纯逻辑](../tests/dream-garden.test.cjs)覆盖跨日养成、共同照料、重复移栽、提前获得的种子、私聊工具可用动作和旧记录。
+- [角色到访](../server/tests/dream-garden.test.mjs)覆盖抽选、三种模型协议、一次性页面标识、角色切换、拒绝、权限变化、跨日和过期结果。
+- [账号页面](../server/tests/web-dream-garden.test.mjs)覆盖拖放、不同屏宽、减少动效、刷新、便签、邀请、移栽、花纹重绘、旧盆和插图加载失败。另用离线合成样例检查 1280×900、390×844 和 320×568 三种窗口及所有 18 种花的盛开画面。
+
+两个锁文件安装、浏览器安装、构建、静态检查和下列三组定向用例退出码均为 0。前端 35 项、服务端及账号页 345 项、工具兼容 119 项，合计 499 项通过，无失败、取消或跳过。较早基线 `d2ee1ca` 的旧花园夹具在 `F304F07 openai-compatible plain` 失败，切到已更新该夹具的基线后单独复测及整组复测通过。未改动该夹具或削弱断言。
+
+图鉴特写的回归用例先以缺少移栽花朵画面失败（退出 1），再按实际绘制完成时机检查花纹。修复后单测和最终组均通过（退出 0）。场景截图另以 11 组合成数据检查，退出 0。离线试玩使用加速日期和示例便签，刷新即重置，不连接账号。
+
+```sh
+npm ci --no-fund --no-audit
+npm --prefix server ci --no-fund --no-audit
+./node_modules/.bin/playwright install --with-deps chromium
+npm --prefix server run build
+npm run lint
+node --test --test-concurrency=2 tests/dream-garden.test.cjs tests/desktop-startup.test.cjs tests/frontend-modules.test.cjs tests/persistence.test.cjs tests/music-entry.test.cjs tests/storage-compat.test.cjs tests/account-settings.test.cjs
+node --test --test-concurrency=2 server/tests/dream-garden.test.mjs server/tests/web-dream-garden.test.mjs server/tests/web-manual-save.test.mjs server/tests/account-open-speed.test.mjs server/tests/account-tools.test.mjs server/tests/agent-orchestration.test.mjs server/tests/agent-wake-actions.test.mjs server/tests/app-tool-policy.test.mjs server/tests/business-social.test.mjs server/tests/core-language.test.mjs server/tests/outreach-apps.test.mjs server/tests/outreach-single.test.mjs server/tests/role-tool-receipt.test.mjs server/tests/character-output.test.mjs server/tests/prompt-compact.test.mjs server/tests/account-tool-boundaries.test.mjs server/tests/agent-resources.test.mjs
+node --test --test-concurrency=2 --test-name-pattern='garden|Garden|B1c|manual care and refresh|F304F07|F305B|role controls|shared plant' server/tests/browser-tool-bridge.test.mjs server/tests/scene-continuity.test.mjs server/tests/app-snapshot.test.mjs server/tests/direct-app-turn.test.mjs tests/behavior-settings.cjs
+```
+
+以上只记录本地定向结果。未运行全量本地测试、远程 PR CI、真机或真实模型验收，未部署。合并仍以最新修订的完整 PR CI 为准。

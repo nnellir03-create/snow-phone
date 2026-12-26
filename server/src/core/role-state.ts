@@ -7,6 +7,7 @@ import {fail} from '../contracts.ts';
 import {calendar} from './daily-input.ts';
 import {dailyKind} from './daily-tools.ts';
 import {classify,consistentResult} from './app-tool-policy.ts';
+import {dreamPlant} from './couple-reading-tools.ts';
 import {musicWrite,reservations} from './account-package-tools.ts';
 import {notePrivacyBoundary,spendsFunds} from './tool-selection.ts';
 
@@ -21,6 +22,7 @@ const gardenSchema=z.object({
   active:z.object({species:z.string(),health:z.number(),care:z.number(),careLog:log.optional()}),
   careHistory:log.optional()
 });
+const dreamGarden=z.object({active:z.null().optional(),dream:z.object({active:dreamPlant})});
 
 // Same daily task order and selection as the browser, using only saved care
 // records. Reading a plant never advances growth or schedules a care action.
@@ -32,6 +34,14 @@ function gardenRandom(key:string){
 function savedGarden(repo:ProfileRepository,role:string,local:ReturnType<typeof calendar>,day:string,now:number){
   const space=repo.social.read(role,'garden').couples?.find(row=>row.role===role&&row.id===role);
   if(!space?.payload.acceptedAt)return;
+  const dream=dreamGarden.safeParse(space.payload.garden);
+  if(dream.success){
+    const {species,days}=dream.data.dream.active;
+    const tasks=days.length===7?[]:[{task:'care',goal:1,completed:Number(days.some(row=>row.day===day))}];
+    const status={status:'ok',data:{species,health:100,care:days.length,careGoal:7,source:'saved_state'}};
+    return {revision:space.revision,care:undefined,careUntil:undefined,status,
+      progress:{status:tasks.length?'ok':'empty',data:{tasks}}};
+  }
   const parsed=gardenSchema.safeParse(space.payload.garden);
   if(!parsed.success)return;
   const {active,careHistory}=parsed.data;

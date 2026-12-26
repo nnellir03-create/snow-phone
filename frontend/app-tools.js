@@ -44,7 +44,7 @@ const appToolReads=new Map([
       return {status:'empty',data:{plant:null}};
     }
     return {status:'ok',data:{species:plant.species,health:Math.max(0,Math.min(100,plant.health)),
-      care:Math.max(0,Math.min(gardenGoal,plant.care)),careGoal:gardenGoal,source:'saved_state'}};
+      care:Math.max(0,Math.min(plant.careGoal??gardenGoal,plant.care)),careGoal:plant.careGoal??gardenGoal,source:'saved_state'}};
   }]],
   ['get_garden_tasks',['garden.read',(snapshot,id,_args,now)=>{
     const garden=snapshot.couples?.[id]?.garden;

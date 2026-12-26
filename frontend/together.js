@@ -2,7 +2,7 @@ function createTogether({phoneDialogs,legacyStore,state,systemLocale,systemText,
     speechPlayer,view,esc,pic,name,avatar,heading,headingAction,messages,save,activePartner,
     relationshipDate,saveRelationshipDate,daysTogether,field,messageSavedByUser,voiceBlob,
     stopSpeech,playMessageVoice,uiIcon,voiceAddressText,voiceUpload,gardenText,gardenScreen,
-    gardenAction,togetherInvitationHTML,finishTogetherInvitation,render,uuid,imageDataUrl}){
+    gardenAction,dream,togetherInvitationHTML,finishTogetherInvitation,render,uuid,imageDataUrl}){
 let coupleRoleId=state.coupleDesktopRoleId||'';
 let openCouplePanel='';
 let togetherTab='overview',togetherDrag;
@@ -255,6 +255,7 @@ function coupleScreen(){
     '<div class="together-intro"><button type="button" class="together-start" data-action="startTogether">开启 Now</button></div>';
   coupleRoleId=char.id;
   const space=coupleData();
+  if(togetherTab==='plant'&&!space.garden?.active)return gardenScreen(space,char);
 
   const interaction=messages(coupleRoleId);
   const elapsed=daysTogether();
@@ -283,7 +284,8 @@ function coupleScreen(){
   return headingAction('情侣空间','<button type="button" class="soft icon-key heading-end" data-action="startTogether" aria-label="选择 Char">'+uiIcon('me')+'</button>')+
     (togetherTab==='overview'?'<section class="together-pair"><div class="together-names" data-keep-language><span>'+esc(name(char))+'</span><span>'+esc(user.name||user.nickname||'User')+'</span></div>'+
     '<div class="together-avatars">'+avatar(char)+avatar(user)+'</div></section>':'')+'<div class="together-body">'+content+'</div>'+
-    '<nav class="together-nav" aria-label="情侣空间导航">'+togetherTabs.map(([id,label,icon])=>'<button type="button" data-together-tab="'+id+'"'+(togetherTab===id?' aria-current="page"':'')+'>'+uiIcon(icon)+'<span>'+label+'</span></button>').join('')+'</nav>';
+    '<nav class="together-nav" aria-label="情侣空间导航">'+togetherTabs.map(([id,label,icon])=>'<button type="button" data-together-tab="'+id+'"'+(togetherTab===id?' aria-current="page"':'')+'>'+
+      (id==='plant'&&space.garden?.dream?.invite?dream.inviteIcon():uiIcon(icon))+'<span>'+label+'</span></button>').join('')+'</nav>';
 }
 async function voiceSnapshot(blob){
   const {mime,audio}=await voiceUpload(blob,new AbortController().signal);
@@ -362,6 +364,7 @@ async function toggleCoupleMessage(message){
   return saved;
 }
 function clickTogether(b,action){
+  if(b.dataset.dream){dream.click(b);return;}
   if(action==='startTogether'){openTogetherPicker();return;}
   if(b.dataset.togetherTab&&togetherTabs.some(([key])=>key===b.dataset.togetherTab)){
     togetherTab=b.dataset.togetherTab;render();
@@ -377,7 +380,7 @@ function clickTogether(b,action){
   }
   if(b.dataset.couplePanel){openCouplePanel=b.dataset.couplePanel;showCouplePanel();return;}
   if(action==='closeCouplePanel'){b.closest('dialog').close();return;}
-  if(b.dataset.gardenSeed||b.dataset.gardenAction||b.dataset.gardenGenerate){gardenAction(b);return;}
+  if(b.dataset.gardenAction||b.dataset.gardenGenerate){gardenAction(b);return;}
   if(b.dataset.keepsakeFlip){flipTogetherKeepsake(b);return;}
   return false;
 }

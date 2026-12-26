@@ -1,0 +1,303 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createCore} from '../dist/core/app.js';
+import {mock} from './sdk-provider.mjs';
+import {openAccount,origin} from './web-account-fixture.mjs';
+
+// Stay in one salary month, with both clocks advancing over skipped care days.
+const now=Date.parse('2026-12-08T04:00:00Z');
+const oneDay=86400000;
+const date=n=>new Date(now+n*oneDay).toISOString().slice(0,10);
+const opened=now-40*oneDay;
+const note='A quiet moment for us.';
+const select=async(page,key)=>page.locator(key).tap();
+const openGarden=async (page,art=true)=>{
+  await page.locator('#dock [data-go=messages]').waitFor();
+  const app=page.locator('[data-desktop-app="情侣空间"]');
+  for(let i=1;i<=3&&!await app.count();i++)await select(page,'[data-desktop-page="'+i+'"]');
+  await app.tap();
+  await select(page,'[data-together-tab=plant]');
+  if(art)await page.waitForFunction(()=>globalThis.document.querySelector('.dream-garden canvas')?.width>300);
+};
+async function gardenPage(t,{dream={},legacy,desktop='a',provider=false,permission=true}={}){
+  t.mock.timers.enable({apis:['Date'],now});
+  const packets=[],visits=[],writes=[];
+  const {page,authority}=await openAccount(t,{
+    user:{name:'User'},roles:['a','b'].map(id=>({id,name:'Synthetic '+id,personality:'Voice '+id,permissions:{0:permission}})),
+    settings:{toggle0:true,behavior4:true},messages:[],coupleDesktopRoleId:desktop,togetherRoleId:'a',
+    couples:{a:{acceptedAt:opened,garden:legacy??{dream}},b:{acceptedAt:opened,garden:{dream:{enabled:true}}}}
+  },undefined,options=>{
+    if(provider){
+      const {repository}=options;
+      const base='https://model.example.test/v1/';
+      repository.approve(base,repository.read().revision);
+      const id=repository.save({base,protocol:'openai-compatible',label:'local',model:'synthetic',
+        key:'fixture-phone-key',parameters:{}},repository.read().revision);
+      repository.activate(id,repository.read().revision);
+      options.chat.transport=async(url,input)=>{
+        if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
+        const packet=JSON.parse(input.body.toString());
+        packets.push(packet);
+        return new Response(mock('openai-compatible',false,false,false,{text:note}),{headers:{'content-type':'application/json'}});
+      };
+    }
+    return createCore(options);
+  });
+  const {repo}=authority;
+  const revision=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get()?.revision??0;
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{systemLanguage:'zh-CN',toggle0:true,behavior4:true}});
+  const grants=repo.appGrants(true);
+  for(const role of ['a','b'])grants.allow(role,'garden.read');
+  const saved=(role='a')=>repo.social.read(role,'garden').couples[0].payload.garden;
+  page.on('request',r=>{
+    if(r.url().endsWith('/garden-visit'))visits.push(r.postDataJSON());
+    if(r.method()==='PUT'&&r.url().endsWith('/business/page'))writes.push(r.postDataJSON());
+  });
+  const stable=async()=>page.evaluate(id=>globalThis.navigator.locks.request('snow-phone-page-'+id,()=>{}),authority.generation);
+  const action=async key=>{
+    const committed=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+    await select(page,key);
+    assert.equal((await committed).status(),200);
+    await stable();
+  };
+  await page.clock.setFixedTime(new Date(now));
+  return {page,repo,packets,writes,visits,saved,stable,action,grants};
+}
+
+test('Dream pot and banks grow by local date, never on load, and survive reloading and repeat play',async t=>{
+  const {page,action,saved,writes,visits}=await gardenPage(t);
+  const assets=[];
+  page.on('response',r=>{if(r.url().includes('/frontend/garden/'))assets.push(r.headers()['content-type']);});
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal(assets.length,0);
+  await openGarden(page);
+  assert.ok(assets.length===7&&assets.every(type=>type==='image/webp'));
+  assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
+  assert.equal(await page.locator('[data-dream=plant]').count(),3);
+  assert.equal(writes.length,0);
+  await select(page,'.dg-pot');
+  await action('[data-dream=plant][data-value=pinkrose]');
+  assert.equal(saved().dream.active.days.length,0);
+  for(const n of [0,1,2,3,4,6,12]){
+    t.mock.timers.setTime(now+n*oneDay);
+    await page.clock.setFixedTime(new Date(now+n*oneDay));
+    // A real visit on a later day gets a fresh, time-limited account session.
+    if(n){await page.reload();await openGarden(page);}
+    await select(page,'.dg-pot');
+    await action('[data-dream=care][data-value=water]');
+    assert.equal(saved().dream.active.days.at(-1).day,date(n));
+    await select(page,'.dg-pot');
+    await select(page,'[data-dream=care][data-value=dust]');
+  }
+  assert.equal(writes.length,8);
+  assert.equal(saved().dream.active.days.length,7);
+  await select(page,'.dg-call');
+  await action('[data-dream=archive]');
+  assert.equal(saved().dream.active,undefined);
+  assert.equal(saved().dream.beds[0].species,'pinkrose');
+  assert.equal(saved().journal.pinkrose.count,1);
+  await page.locator('.dream-garden canvas').tap({position:{x:22,y:350}});
+  const first=page.locator('dialog[open] [data-dream-bed="0"][open]');
+  assert.equal(await first.locator('li').count(),7);
+  assert.match(await first.locator('summary').innerText(),/粉玫瑰/);
+  await page.reload();
+  await openGarden(page);
+  assert.equal(await page.locator('[data-dream=plant]').count(),4);
+  await select(page,'[data-couple-panel=dream-journal]');
+  await select(page,'[data-couple-dialog=dream-journal] details summary');
+  const message='一朵花 <b>不改变</b> 🌷';
+  await page.locator('[data-couple-dialog=dream-journal] textarea').fill(message);
+  await action('[data-dream=comment]');
+  assert.equal(saved().dream.beds[0].user,message);
+  assert.equal(writes.length,10);
+  assert.deepEqual(visits,[]);
+});
+
+test('Archived flowers keep their own paired markings across reloads, even for the same species',async t=>{
+  const beds=[-16,-8].map((n,k)=>({
+    species:'pinkrose',started:now+n*oneDay,movedAt:now+(n+7)*oneDay,
+    days:Array.from({length:7},(_,d)=>{
+      const at=now+(n+d)*oneDay;
+      return {day:date(n+d),user:{task:'water',at},...(d<k&&{char:{task:'sun',at:at+500}})};
+    })
+  }));
+  const {page,writes}=await gardenPage(t,{dream:{beds}});
+  const portrait=async index=>{
+    const entry=page.locator('[data-dream-bed="'+index+'"]');
+    await entry.locator('summary').tap();
+    const picture=entry.locator('figure');
+    assert.equal(await picture.count(),1);
+    await picture.locator('canvas').waitFor();
+    assert.match(await picture.innerText(),index?/右岸.*双色花纹/:/左岸/);
+    return picture.locator('canvas').evaluate(canvas=>canvas.toDataURL());
+  };
+  await page.goto(origin);
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-journal]');
+  assert.equal(await page.locator('[data-dream-bed] canvas').count(),0);
+  const paired=await portrait(1);
+  assert.notEqual(paired,await portrait(0));
+  await page.reload();
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-journal]');
+  assert.equal(await portrait(1),paired);
+  assert.equal(writes.length,0);
+});
+
+test('A visit uses one local model request per page only for the opted-in desktop partner',async t=>{
+  const {page,packets,writes,visits,saved,action,grants}=await gardenPage(t,{provider:true});
+  await page.goto(origin,{waitUntil:'networkidle'});
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-notes]');
+  await action('[data-dream=visits]');
+  assert.ok(saved().dream.enabled);
+  assert.equal(visits.length,0);
+  const before=saved('b');
+  for(let n=1;n<=2;n++){
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(visits.length,n);
+    assert.equal(visits.at(-1).role,'a');
+    assert.equal(packets.length,n);
+    assert.equal(packets.at(-1).tools,undefined);
+    const input=JSON.parse(packets.at(-1).messages.at(-1).content);
+    assert.equal(input.character.personality,'Voice a');
+    assert.equal(input.history,undefined);
+    assert.equal(saved().dream.recent.length,n);
+    assert.equal(saved().dream.recent[0].note,note);
+    assert.equal(saved().dream.recent[0].actions.length,input.actions.length);
+    await openGarden(page);
+    await select(page,'.dream-garden [data-together-tab=overview]');
+    await select(page,'[data-together-tab=plant]');
+    await page.evaluate(()=>{
+      globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
+      globalThis.dispatchEvent(new globalThis.Event('online'));
+      globalThis.dispatchEvent(new globalThis.Event('pageshow'));
+    });
+    await page.waitForLoadState('networkidle');
+    assert.equal(visits.length,n);
+  }
+  assert.equal(packets.length,2);
+  assert.notEqual(visits[0].page,visits[1].page);
+  assert.equal(writes.length,3);
+  assert.deepEqual(saved('b'),before);
+  grants.remove('a','garden.read');
+  const state=saved();
+  await page.reload({waitUntil:'networkidle'});
+  assert.equal(packets.length,2);
+  assert.deepEqual(saved(),state);
+});
+
+test('A pending invitation stays on the entrance until both watch, with a signed note, seed and paired mark',async t=>{
+  const at=now-2*oneDay;
+  const {page,saved,action,visits}=await gardenPage(t,{dream:{
+    active:{started:now-4*oneDay,species:'pinkrose',days:[{day:date(0),char:{task:'sun',at:now-10}}]},
+    invite:{at,note},gift:'peony',inviteDay:date(-2)
+  }});
+  await page.goto(origin);
+  await openGarden(page);
+  await select(page,'.dream-garden [data-together-tab=overview]');
+  assert.equal(await page.locator('.dream-invited').count(),1);
+  await select(page,'[data-together-tab=plant]');
+  await select(page,'.dg-jelly.waiting');
+  const signed=await page.locator('[data-couple-dialog=dream-notes] blockquote').first().innerText();
+  assert.match(signed,/Synthetic a/);
+  assert.ok(signed.includes(note));
+  await action('[data-dream=watch]');
+  assert.equal(saved().dream.watched[0].note,note);
+  assert.equal(saved().dream.invite,undefined);
+  await action('.dg-gift');
+  assert.deepEqual(saved().dream.found,['peony']);
+  await select(page,'.dg-pot');
+  await action('[data-dream=care][data-value=sun]');
+  assert.equal(await page.locator('.dg-dots .paired').count(),1);
+  assert.equal(saved().dream.active.days.length,1);
+  await page.reload();
+  await openGarden(page);
+  assert.equal(await page.locator('.dg-invite').count(),0);
+  assert.equal(saved().dream.watched.length,1);
+  assert.equal(visits.length,0);
+});
+
+test('Dragging a tool needs a drop over the pot, repeat gestures stay visual, and reduced motion still allows care',async t=>{
+  const active={species:'pinkrose',started:now-3*oneDay,days:[-3,-2,-1].map(i=>({
+    day:date(i),user:{task:'water',at:now+i*oneDay}
+  }))};
+  const {page,writes,saved,stable}=await gardenPage(t,{dream:{active}});
+  await page.setViewportSize({width:320,height:568});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.goto(origin);
+  await openGarden(page);
+  const pixels=()=>page.locator('.dream-garden canvas').evaluate(c=>c.toDataURL());
+  const before=await pixels();
+  await select(page,'.dg-pot');
+  const drag=async (tool,x,y)=>{
+    const box=await page.locator('[data-dream=care][data-value='+tool+']').boundingBox();
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down();
+    await page.mouse.move(x,y,{steps:5});
+    await page.mouse.up();
+  };
+  await drag('water',16,100);
+  assert.equal(await page.locator('.dg-tools').isVisible(),true);
+  assert.equal(writes.length,0);
+  assert.equal(await pixels(),before);
+  const committed=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+  const device=await page.context().newCDPSession(page);
+  const handle=await page.locator('[data-dream=care][data-value=prune]').boundingBox();
+  const touch=(type,x,y)=>device.send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x,y}]:[]});
+  await touch('touchStart',handle.x+handle.width/2,handle.y+handle.height/2);
+  await touch('touchMove',210,450);
+  await touch('touchMove',155,368);
+  await touch('touchEnd');
+  assert.equal((await committed).status(),200);
+  await stable();
+  assert.equal(saved().dream.active.days[3].user.task,'prune');
+  assert.equal(writes.length,1);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await select(page,'.dg-pot');
+  await drag('water',160,380);
+  const frame=await pixels();
+  await page.waitForFunction(frame=>globalThis.document.querySelector('.dream-garden canvas').toDataURL()!==frame,frame);
+  assert.notEqual(await pixels(),frame);
+  assert.equal(writes.length,1);
+  assert.equal(saved().dream.active.days.length,4);
+});
+
+test('A missing pool image can be retried inside the garden without saving or waking the partner',async t=>{
+  const {page,writes,visits}=await gardenPage(t);
+  await page.route('**/frontend/garden/pool.webp',route=>route.abort(),{times:1});
+  await page.goto(origin);
+  await openGarden(page,false);
+  await page.locator('.dream-garden.art-missing').waitFor();
+  assert.equal(await page.locator('[data-dream=reload-art]').isVisible(),true);
+  await select(page,'[data-dream=reload-art]');
+  await page.waitForFunction(()=>globalThis.document.querySelector('.dream-garden canvas')?.width>300);
+  assert.equal(await page.locator('.art-missing').count(),0);
+  assert.equal(writes.length+visits.length,0);
+});
+
+test('An existing pot stays in its original garden until the user finishes it and the old journal stays readable',async t=>{
+  const legacy={active:{species:'rose',health:12,care:3,slot:0,started:opened,careEpoch:opened,
+    careLog:[{who:'user',task:'water',at:opened}]},journal:{rose:{count:1,user:'旧评语 🌹',charNote:'My first rose.'}}};
+  const {page,writes,saved,action,visits}=await gardenPage(t,{legacy});
+  await page.goto(origin);
+  await openGarden(page,false);
+  assert.equal(await page.locator('[data-garden-health]').innerText(),'12 / 100');
+  assert.deepEqual(saved(),legacy);
+  assert.equal(writes.length,0);
+  await action('[data-garden-action=clear]');
+  await select(page,'[data-couple-panel=dream-journal]');
+  await select(page,'[data-couple-dialog=dream-journal] details:has([data-garden-journal=rose]) summary');
+  await page.locator('[data-garden-output=rose] span').waitFor({state:'visible'});
+  assert.equal(await page.locator('[data-garden-journal=rose] textarea').inputValue(),'旧评语 🌹');
+  assert.ok((await page.locator('[data-garden-output=rose]').innerText()).includes('My first rose.'));
+  assert.equal(await page.locator('[data-old-care] li').count(),1);
+  await select(page,'[data-old-care] summary');
+  await page.locator('[data-old-care] li').waitFor({state:'visible'});
+  assert.match(await page.locator('[data-old-care] li').innerText(),/浇水/);
+  assert.deepEqual(saved().careHistory,legacy.active.careLog);
+  assert.deepEqual(saved().journal,legacy.journal);
+  assert.equal(writes.length,1);
+  assert.equal(visits.length,0);
+});

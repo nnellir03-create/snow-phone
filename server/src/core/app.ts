@@ -7,6 +7,7 @@ import {registerTimedWork} from './timed-work.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
+import {gardenVisits} from './dream-garden.ts';
 import {archiveAction,archiveTargets} from './archive-write.ts';
 import {roleReads,trialRole} from './role-read.ts';
 import {AgentGate} from './agent-resources.ts';
@@ -214,7 +215,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       // Account page reads only. Leave credentials, task streams, media, errors and ranges untouched.
       if(accountId)app.addHook('onSend',async(req,reply,body)=>{
         const route=req.routeOptions.url;
-        if(req.method!=='GET'||!route||!startupReads.has(route)&&!phoneAssets.has(route)&&!phoneScripts.has(route)||
+        if(req.method!=='GET'||!route||route.endsWith('.webp')||!startupReads.has(route)&&!phoneAssets.has(route)&&!phoneScripts.has(route)||
            reply.statusCode!==200||req.headers.range||reply.hasHeader('Content-Encoding')||
            typeof body!=='string'&&!Buffer.isBuffer(body)||Buffer.byteLength(body)<2048)return body;
         reply.header('Cache-Control','private, no-store').header('Vary','Accept-Encoding');
@@ -320,8 +321,16 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
         return typeof label==='string'?label.slice(0,100):undefined;
       }).register(app,access,accountActive);
     }
-    if(accountTools&&accountClaim){
+    const visits=accountTools&&accountClaim?gardenVisits(authority.repo,options.repository,chat.transport):undefined;
+    if(accountTools&&accountClaim&&visits){
       registerTimedWork(app,access,authority.repo,accountActive,sense);
+      app.post('/api/v1/b2/garden-visit',{bodyLimit:1024},async(req,reply)=>{
+        access.authorize(req);
+        if(reply.raw.destroyed)return {};
+        const stop=new AbortController();
+        reply.raw.once('close',()=>stop.abort());
+        return visits.visit(req.body,()=>accountActive(req),stop.signal);
+      });
       sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim,!syntheticLegacyTurns);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
@@ -348,7 +357,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     for(const url of phoneScripts.keys())app.get(url,(_req,reply)=>
       reply.type('text/javascript; charset=utf-8').send(readPhoneScript(url)));
     for(const [url,file] of phoneAssets)app.get(url,(_req,reply)=>
-      reply.type(file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8')
+      reply.type(file.endsWith('.webp')?'image/webp':file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8')
         .send(readFileSync(new URL(file,phoneFile))));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
       .send((proxy?readFileSync(clientFile,'utf8').replace('/*private-origin*/false','location.origin==='+JSON.stringify(proxy.origin)):readFileSync(clientFile,'utf8'))+(syntheticCharacterLife
@@ -384,7 +393,8 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
           const cursor=memory?' data-memory-after="'+memory.pageCursor()+'"':'';
-          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"'+cursor+'><script src="/account-client.js"></script>');
+          const gardenPage=visits&&!proxy?.isHealth(_req.raw)?' data-garden-page="'+visits.issue()+'"':'';
+          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"'+cursor+gardenPage+'><script src="/account-client.js"></script>');
         }
         if(authority){
           const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';

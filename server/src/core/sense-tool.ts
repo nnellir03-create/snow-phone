@@ -56,11 +56,11 @@ export type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;ba
 export function decideOutreach(options:{
   snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
   system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
-  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;
+  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;agentBudget?:AgentBudget;
 },reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const {snap,meter,system,request,signal,current,transport,sent,received}=options;
   const p=snap.parameters;
-  return callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+  return callOutreach({meter,agentBudget:options.agentBudget,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
     messages:[{role:'system',content:system},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},

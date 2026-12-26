@@ -98,7 +98,7 @@ form.onsubmit=e=>{
 `;
 
 // The authenticated gateway can finish these requests after the document detaches.
-export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|garden-visit|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
 export const diagnosticPath=/^\/api\/v1\/b2\/(?:probe|draft-models|voice\/stt\/test|(?:voice|image)\/catalog)$/;
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
@@ -169,6 +169,7 @@ export const accountClient=`(()=>{
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
     openedAt:Number(account.dataset?.openedAt)||undefined,
+    gardenPage:account.dataset?.gardenPage,
     get signal(){return sessionWork.signal;},
     confirmTurn:continueTask?.confirmTurn,
     watchSense,
@@ -289,7 +290,8 @@ export const accountClient=`(()=>{
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
     }
     const managed=modelPath.test(path)||diagnostics.test(path)||path==='/api/v1/business/memory/transfer';
-    const dispatch=continueTask&&init.method==='POST'&&managed?continueTask:send;
+    // A visit belongs to the document that opened it. Never resume it in a later one.
+    const dispatch=continueTask&&init.method==='POST'&&managed&&path!=='/api/v1/b2/garden-visit'?continueTask:send;
     const result=await dispatch(resource,{...init,headers,redirect:'error'});
     if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
       const data=await result.clone().json();

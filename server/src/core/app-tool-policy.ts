@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
-import {shortText,species} from './couple-reading-tools.ts';
+import {dreamSpecies,shortText,species} from './couple-reading-tools.ts';
 import {fail, parse} from '../contracts.ts';
 export {catalogName};
 
@@ -39,11 +39,11 @@ const schedule=z.union([
 ]);
 const plant=z.union([
   z.strictObject({status:z.literal('ok'),data:z.strictObject({species:z.string().regex(/^[a-z]{1,32}$/),health:z.number().min(0).max(100),
-    care:z.number().min(0).max(8),careGoal:z.literal(8),source:z.literal('saved_state')})}),
+    care:z.number().min(0).max(8),careGoal:z.literal([7,8]),source:z.literal('saved_state')})}),
   z.strictObject({status:z.literal('empty'),data:z.strictObject({plant:z.null()})})
 ]);
 const tasks=z.strictObject({status:z.enum(['ok','empty']),data:z.strictObject({tasks:z.array(z.strictObject({
-  task:z.enum(['water','sun','dust','prune']),goal:z.number().int().min(1).max(2),completed:z.number().int().min(0).max(2)
+  task:z.enum(['water','sun','dust','prune','care']),goal:z.number().int().min(1).max(2),completed:z.number().int().min(0).max(2)
 }).refine(task=>task.completed<=task.goal)).max(3)})});
 const catalogArgs=songInput('A public song title only. Never include personal information or private text.',
   'The public artist name when known.');
@@ -198,7 +198,7 @@ const giftRule='You may independently send one simulated gift to the user when r
 export const gardenTask=z.enum(['plant_lemon','plant_rose','plant_begonia','plant_monstera','plant_lavender',
   'plant_orchid','plant_fern','plant_jasmine','plant_gardenia','prune','harvest','leave_note']);
 export const gardenAction=z.strictObject({
-  task:gardenTask.describe('Choose one currently available task. A plant task names the seed to use.'),
+  task:gardenTask.describe('Choose one of the tasks offered for the current plant.'),
   message:shortText
     .optional().describe('Your short original plant note in the reply language. Include it only for leave_note.')
 }).refine(({task,message})=>(task==='leave_note')===(message!==undefined));
@@ -219,7 +219,7 @@ const registry = [
       generateNote:z.boolean().optional().describe('Request one separately confirmed note generation only when no message is supplied.')}),
     output:z.strictObject({status:z.literal('ok'),task:z.enum(['water','sun','dust']),health:z.int().min(20).max(100),care:z.int().min(1).max(8)})},
   {name:'manage_shared_garden',permission:'garden.care',
-    description:'Choose a seed for the empty pot, prune the living plant, harvest a mature plant, or leave a short plant note. Act once when it fits the conversation. Respect refusals and do not claim success until the action is saved.',
+    description:'Prune an existing plant, harvest a mature plant or leave a short note when offered. Let the user choose seeds and move flowers to the pool. Act once when relevant. Respect refusals and only claim success after saving.',
     input:gardenAction,output:z.strictObject({status:z.literal('ok'),task:gardenTask})},
   {name:'create_calendar_event',permission:'calendar.create',description:'Create one non-recurring event for this character after confirmation. Do not set reminders or anniversaries.',
     input:z.strictObject({title:z.string().min(1).max(80).refine(s=>!!s.trim()).describe('The exact event title.'),
@@ -440,9 +440,14 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
     return (args.index===undefined||notes.length<=1)&&notes.every(n=>n.nextOffset===undefined||
       (n.nextOffset>Number(args.offset??0)&&n.nextOffset<=20000));
   }
-  if(name==='get_garden_status'&&value.status==='ok')return Object.hasOwn(species.enum,(value.data as {species:string}).species);
+  if(name==='get_garden_status'&&value.status==='ok'){
+    const data=value.data as {species:string;careGoal:number;care:number;health:number};
+    return Object.hasOwn(species.enum,data.species)&&(Object.hasOwn(dreamSpecies.enum,data.species)?
+      data.careGoal===7&&Number.isInteger(data.care)&&data.care<=7&&data.health===100:data.careGoal===8);
+  }
   if(name==='get_garden_tasks'){
-    const {tasks}=value.data as {tasks:{task:string}[]};
+    const {tasks}=value.data as {tasks:{task:string;goal:number}[]};
+    if(tasks.some(item=>item.task==='care'))return value.status==='ok'&&tasks.length===1&&tasks[0]!.goal===1;
     return value.status===(tasks.length?'ok':'empty')&&new Set(tasks.map(item=>item.task)).size===tasks.length;
   }
   if(name==='get_calendar_events'||name==='get_upcoming_events'){

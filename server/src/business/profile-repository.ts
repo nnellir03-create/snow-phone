@@ -62,7 +62,7 @@ const migrations=[
 ];
 
 import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
-import {wakeContext} from '../core/wake-context.ts';
+import {roleProfileFields,wakeContext} from '../core/wake-context.ts';
 import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
@@ -290,6 +290,24 @@ export class ProfileRepository {
     const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
+  }
+  gardenVisitor(role:string){
+    this.assertActive();
+    const selection=this.db.prepare(`SELECT revision FROM app_records WHERE domain='social-settings'
+      AND id='selection' AND deleted=0 AND json_extract(payload,'$.coupleDesktopRoleId')=?`).get(role);
+    if(!selection)return;
+    const row=this.get('char',role);
+    if(!row)return;
+    const p=JSON.parse(row.payload);
+    const character=roleProfileFields({name:p.name,nickname:p.nickname,gender:p.gender,personality:p.personality,
+      background:p.bs,relation:p.relation,prompt:p.prompt},12000);
+    // Check refusals locally. No message contents, user profile, notes or worldbooks go into this request.
+    const history=this.db.prepare(`SELECT author,payload FROM messages WHERE role_id=? AND deleted=0
+      AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role)
+      .filter(m=>m.author==='user').map(m=>JSON.parse(String(m.payload)))
+      .filter(m=>!m.revoked&&m.kind!=='amber'&&typeof m.text==='string')
+      .map(m=>String(m.text));
+    return {selection:selection.revision,character,history};
   }
   contactCandidate(role:string){
     const entry=this.outreach(role,false);

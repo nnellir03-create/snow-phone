@@ -2,7 +2,7 @@ function createRender({route,view,stopStalePlayback,memoryStyles,leaveStaleThrea
     readCoupleScroll,readDeliveryScroll,desktopSnapshot,releaseVoicePreview,prepareDevice,
     cachedPictures,pageHTML,amber,accountMode,mountSense,mountMemory,mountBookReader,
     updateRangeProgress,mountPagination,mountDelivery,mountCartSelection,rebindMusicCards,
-    syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive}){
+    syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive,dream}){
 function render(){
   stopStalePlayback();
   if(!memoryStyles.href&&['messages','contacts','chat','profile','settings','memory','textModel'].includes(route.page)){
@@ -17,6 +17,7 @@ function render(){
   releaseVoicePreview();
   prepareDevice();
   view.innerHTML=cachedPictures(pageHTML(route.page,desktop));
+  dream.mount();
   if(amber)amber.mount();
   if(accountMode)mountSense();
   mountMemory();

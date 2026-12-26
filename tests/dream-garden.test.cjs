@@ -1,0 +1,128 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+const {runInNewContext}=require('node:vm');
+const plants=runInNewContext(readFileSync(join(__dirname,'../frontend/dream-plants.js'),'utf8')+'\ncreateDreamPlants()');
+const base=Date.parse('2026-12-27T04:00:00Z');
+const day=n=>new Date(base+n*86400000).toISOString().slice(0,10);
+const act=(g,kind,value,n=0)=>plants.act(g,kind,value,day(n),base+n*86400000);
+const visit=(g,n,values={})=>plants.visit(g,{id:'visit-'+n,at:base+n*86400000,
+  started:g.dream.active?.started??null,tool:'visit_dream_garden',day:day(n),actions:['care'],
+  task:'sun',note:'I saved a spot for you.',...values},day(n));
+const grow=(garden,species,first)=>{
+  assert.ok(act(garden,'plant',species,first));
+  for(let n=first;n<first+7;n++)assert.ok(act(garden,'care','water',n));
+  assert.ok(act(garden,'archive','',first+6));
+};
+
+test('Private chat leaves planting and moving dream flowers to the user while old pots can still finish',()=>{
+  const createTools=runInNewContext(readFileSync(join(__dirname,'../frontend/couple-tools.js'),'utf8')+'\ncreateCoupleTools');
+  const {sharedGardenChoices}=createTools({gardenPlants:{lemon:[],...plants.flowers},gardenGoal:8});
+  const options=garden=>[...sharedGardenChoices({acceptedAt:base,garden},'turn')];
+  const g={};
+  assert.deepEqual(options(g),[]);
+  assert.ok(act(g,'plant','pinkrose'));
+  assert.deepEqual(options(g),[]);
+  for(let n=0;n<7;n++)assert.ok(act(g,'care','water',n));
+  assert.deepEqual(options(g),[]);
+  assert.ok(act(g,'archive','',6));
+  assert.deepEqual(options(g),[]);
+  assert.deepEqual(options({active:{species:'lemon',slot:1,care:2,health:100}}),['prune','leave_note']);
+  assert.deepEqual(options({active:{species:'lemon',slot:7,care:8,health:100}}),['harvest']);
+});
+
+test('Either gardener can go first, seven actual care days bloom, and skipping days has no cost',()=>{
+  const g={dream:{enabled:true}};
+  assert.equal(act(g,'plant','camellia'),false);
+  assert.ok(act(g,'plant','pinkrose'));
+  assert.equal(act(g,'plant','lilybell'),false);
+  const p=g.dream.active;
+  assert.ok(visit(g,0));
+  assert.equal(visit(g,0),false);
+  assert.equal(visit(g,0,{id:'a later page'}),false);
+  assert.ok(act(g,'care','water'));
+  assert.equal(act(g,'care','dust'),false);
+  assert.equal(p.days.length,1);
+  assert.equal(plants.paired(p),1);
+  assert.ok(act(g,'care','dust',20));
+  assert.ok(visit(g,20));
+  assert.equal(p.days.length,2);
+  assert.equal(plants.paired(p),2);
+  assert.equal(act(g,'archive','',20),false);
+  for(let n=21;n<=25;n++)assert.ok(act(g,'care','water',n));
+  assert.ok(visit(g,25));
+  assert.equal(act(g,'care','sun',26),false);
+  assert.equal(visit(g,26),false);
+  assert.ok(act(g,'archive','',30));
+  assert.equal(p.days.length,7);
+  assert.equal(plants.paired(g.dream.beds[0]),3);
+  assert.equal(g.dream.beds[0].notes.length,3);
+  assert.equal(g.dream.active,undefined);
+  assert.equal(act(g,'archive','',30),false);
+});
+
+test('The seed collection, repeated plantings and independent legacy journal survive a long garden',()=>{
+  const old={count:2,user:'Unchanged 🌿',charNote:'Saved'};
+  const g={journal:{rose:old},dream:{}};
+  assert.equal(plants.seeds(g.dream).join(','),'pinkrose,lilybell,sweetpea');
+  for(let i=0;i<30;i++){
+    grow(g,plants.ids[i%18],i*8);
+    assert.equal(plants.seeds(g.dream).length,Math.min(18,4+i));
+    if(i===0){
+      g.journal.pinkrose.charNote='First rose';
+      g.dream.beds[0].user='First note';
+    }
+  }
+  assert.equal(g.dream.beds.length,30);
+  assert.equal(g.dream.beds[0].user,'First note');
+  assert.equal(g.dream.beds[0].charNote,'First rose');
+  assert.equal(g.journal.pinkrose.count,2);
+  assert.equal(g.journal.pinkrose.charNote,undefined);
+  assert.equal(g.journal.rose,old);
+  const legacy={active:{species:'lemon',health:81,care:1}};
+  const before=structuredClone(legacy);
+  assert.equal(act(legacy,'plant','pinkrose'),false);
+  assert.equal(act(legacy,'care','water'),false);
+  assert.deepEqual(legacy,before);
+});
+
+test('Char can bring one early seed, leave an open invitation and touch a jellyfish in one visit',()=>{
+  const g={dream:{enabled:true}};
+  assert.ok(visit(g,0,{actions:['invite','touch','seed'],seed:'poppy'}));
+  const d=g.dream;
+  assert.equal(d.gift,'poppy');
+  assert.equal(d.touchedAt,base);
+  assert.equal(visit(g,1,{actions:['invite']}),false);
+  assert.equal(visit(g,1,{actions:['seed'],seed:'camellia'}),false);
+  assert.equal(act(g,'accept','camellia'),false);
+  assert.ok(act(g,'accept','poppy'));
+  assert.equal(visit(g,0,{id:'new page',actions:['seed'],seed:'camellia'}),false);
+  assert.equal(plants.seeds(d).length,4);
+  assert.ok(act(g,'plant','poppy',1));
+  assert.ok(act(g,'watch','',500));
+  assert.equal(d.invite,undefined);
+  assert.equal(d.watched[0].note,'I saved a spot for you.');
+  assert.equal(act(g,'watch','',500),false);
+  for(const values of [{actions:['archive']},{actions:['touch','touch']},{actions:[]},
+    {actions:['note'],started:0},{day:day(3)},{tool:'other'},{note:''}]){
+    assert.equal(visit(g,2,values),false);
+  }
+  assert.ok(act(g,'visits',''));
+  assert.equal(visit(g,2),false);
+});
+
+test('An early seed, accepted or waiting, never consumes the next earned unlock',()=>{
+  for(const accepted of [true,false]){
+    const g={dream:{enabled:true}};
+    assert.ok(visit(g,0,{actions:['seed'],seed:'cosmos'}));
+    if(accepted)assert.ok(act(g,'accept','cosmos'));
+    grow(g,'pinkrose',1);
+    assert.ok(plants.seeds(g.dream).includes('ranunculus'));
+    if(!accepted){
+      assert.equal(g.dream.gift,'cosmos');
+      assert.ok(act(g,'accept','cosmos',9));
+    }
+    assert.equal(plants.seeds(g.dream).length,5);
+  }
+});

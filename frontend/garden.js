@@ -1,15 +1,12 @@
-function createGarden({state,systemLocale,localizeUI,view,esc,pic,name,cachedPictures,save,localDay,openedAt,
+function createGarden({state,plants,dream,systemLocale,localizeUI,view,esc,pic,name,cachedPictures,save,localDay,openedAt,
     requestGlobalText,textResponseLanguage,harvestSharedPlant,characterPersona,
     generateAppImage,couplePanel,render},linked){
-const gardenPlants={
+const legacyPlants={
   lemon:['柠檬树','Lemon tree'],rose:['玫瑰','Rose'],begonia:['秋海棠','Begonia'],
   monstera:['龟背竹','Monstera'],lavender:['薰衣草','Lavender'],orchid:['蝴蝶兰','Moth orchid'],
   fern:['波士顿蕨','Boston fern'],jasmine:['茉莉','Jasmine'],gardenia:['栀子','Gardenia']
 };
-function gardenSeedChoices(garden){
-  const ids=Object.keys(gardenPlants), start=(garden.bagIndex||0)*3%ids.length;
-  return ids.slice(start,start+3);
-}
+const gardenPlants={...legacyPlants,...plants.flowers};
 const gardenJobs=new Set();
 const gardenTasks={
   water:['浇水','Water the plant'],sun:['晒太阳','Give it sunlight'],
@@ -108,6 +105,11 @@ function gardenDailyTasks(at){
 }
 function readGardenTasks(garden,now){
   const today=localDay(new Date(now));
+  if(garden.dream?.active&&!garden.active){
+    const plant=garden.dream.active;
+    if(plant.days.length>=plants.goal)return [];
+    return [{task:'care',goal:1,completed:Number(!!plants.today(plant,today))}];
+  }
   const recent=(garden.careHistory||garden.active?.careLog||[]).filter(entry=>localDay(new Date(entry.at))===today);
   return gardenDailyTasks(now).map(({task,goal})=>({
     task,goal,completed:Math.min(recent.filter(entry=>entry.task===task).length,goal)
@@ -130,7 +132,10 @@ function recordGardenCare(garden,who,task,at){
   history.push(record);
   (plant.careLog??=[]).push(record);
 }
-function gardenPlant(garden){return garden?.active;}
+function gardenPlant(garden){
+  const plant=garden?.dream?.active;
+  return garden?.active||(plant&&{species:plant.species,health:100,care:plant.days.length,careGoal:plants.goal});
+}
 // Project elapsed slots on a copy until the next live change or explicit care.
 const openingGardens=new WeakMap();
 function gardenView(garden){
@@ -142,6 +147,22 @@ function gardenView(garden){
   return openingGardens.get(garden);
 }
 function gardenScreen(space,char,now=Date.now()){
+  if(!space.garden?.active){
+    const oldEntries=Object.entries(space.garden?.journal||{}).filter(([id])=>Object.hasOwn(legacyPlants,id));
+    const old=oldEntries.map(([id,entry])=>'<details><summary>'+gardenText(...legacyPlants[id])+'</summary>'+
+      '<div data-garden-output="'+id+'">'+gardenJournalOutput(id,entry,char)+'</div>'+
+      '<form data-garden-journal="'+id+'"><textarea aria-label="'+gardenText('我的评语','My note')+'" name="comment" maxlength="400" data-keep-language>'+esc(entry.user||'')+'</textarea>'+
+      '<button type="submit" class="soft">'+gardenText('保存评语','Save note')+'</button></form></details>').join('');
+    const history=(space.garden?.careHistory||[]).slice(-12).reverse().map(row=>{
+      const actor=row.who==='char'?esc(name(char)):gardenText('我','Me');
+      const label=Object.hasOwn(gardenTasks,row.task)?gardenText(...gardenTasks[row.task]):gardenText('照料','Care');
+      return '<li><time>'+esc(new Date(row.at).toLocaleDateString(systemLocale()))+'</time><span data-keep-language>'+
+        actor+' · '+label+'</span></li>';
+    });
+    const previous=history.length?'<details data-old-care><summary>'+gardenText('最近的旧花照料记录','Recent care in your earlier garden')+
+      '</summary><ul>'+history.join('')+'</ul></details>':'';
+    return dream.screen(space,char,old+previous);
+  }
   const garden=gardenView(space.garden)||{}, plant=gardenPlant(garden), species=plant?.species;
   const wilted=plant&&plant.health<20, ripe=plant&&plant.care>=gardenGoal;
   const words=pair=>gardenText(...pair);
@@ -155,9 +176,7 @@ function gardenScreen(space,char,now=Date.now()){
   }).join('')+'</div>';
   const action=ripe?'<button type="button" class="primary" data-garden-action="harvest">'+gardenText('收获并解锁图鉴','Harvest and unlock journal entry')+'</button>':
     wilted?'<button type="button" class="soft" data-garden-action="clear">'+gardenText('清理花盆','Clear the pot')+'</button>':'';
-  const bagTools='<div class="garden-bag-tools"><button type="button" class="soft garden-refresh" data-garden-action="refresh-bag" aria-label="'+gardenText('刷新植物','Refresh plants')+'" '+(plant||garden.bagRefreshed?'disabled':'')+'>↻</button></div>';
-  const bag=plant?'<p>'+gardenText('当前植物结束种植后，才能种下新的植物。','Finish growing your current plant before planting another.')+'</p>':
-    '<div class="garden-options">'+gardenSeedChoices(garden).map(id=>'<button type="button" class="soft garden-choice" data-garden-seed="'+id+'">'+gardenArt(id,'ripe')+'<span>'+words(gardenPlants[id])+'</span></button>').join('')+'</div>';
+  const bag='<p>'+gardenText('旧图鉴会保留。下一株花只需照料七天，错过几天也不会枯萎。盛开后可以移到水池两岸。','Your earlier journal will stay available. The next flower blooms after seven care days. Missed days are fine. Move your blooms to the banks of the pool.')+'</p>';
   const entries=Object.entries(garden.journal||{}).filter(([id])=>Object.hasOwn(gardenPlants,id));
   const journal=entries.length?'<div class="saved-carousel" tabindex="0">'+entries.map(([id,entry],index)=>
     '<section class="garden-journal together-block" data-saved-slide '+(index?'hidden':'')+'><h3>'+words(gardenPlants[id])+'</h3>'+
@@ -165,8 +184,9 @@ function gardenScreen(space,char,now=Date.now()){
     '<form data-garden-journal="'+id+'"><label>'+gardenText('我的评语','My note')+'<textarea name="comment" maxlength="400" rows="3" data-keep-language>'+esc(entry.user||'')+'</textarea></label><button class="soft">'+gardenText('保存评语','Save note')+'</button></form></section>').join('')+
     (entries.length>1?'<div class="saved-carousel-nav"><button type="button" class="soft" data-saved-step="-1" aria-label="'+gardenText('上一页','Previous')+'" disabled>‹</button><span data-saved-position>1 / '+entries.length+'</span><button type="button" class="soft" data-saved-step="1" aria-label="'+gardenText('下一页','Next')+'">›</button></div>':'')+'</div>':
     '<p>'+gardenText('收获后会在这里生成你的第一张图鉴。','Harvest a plant to start your journal.')+'</p>';
-  return '<section class="garden" data-garden-screen data-stamp="'+gardenStamp(plant,now)+'"><div class="garden-toolbar"><button type="button" data-couple-panel="garden-bag">'+gardenText('种子袋','Bag')+'</button>'+
+  return '<section class="garden" data-garden-screen data-stamp="'+gardenStamp(plant,now)+'"><div class="garden-toolbar"><button type="button" data-couple-panel="garden-bag">'+gardenText('梦境花园','Dream garden')+'</button>'+
     '<button type="button" data-couple-panel="garden-journal">'+gardenText('种植图鉴','Plant journal')+'</button></div>'+
+    '<small>'+gardenText('这盆花收获或清理后，将开启梦境花园。','The dream garden opens after harvesting or clearing this pot.')+'</small>'+
     '<div class="garden-stage">'+care+'<div class="garden-specimen">'+(plant?'<button type="button" data-garden-action="touch" aria-label="'+gardenText('轻触盆栽','Touch the plant')+'">'+gardenArt(species,wilted?'wilted':ripe?'ripe':'growing')+'</button>':gardenArt('lemon','empty'))+
     '<b>'+ (species?words(gardenPlants[species]):gardenText('空花盆','Empty pot'))+'</b></div>'+
     (plant&&plant.health>=20&&plant.care<gardenGoal&&!plant.done?'<button type="button" class="soft" data-garden-action="char-care">'+gardenText('手动请 Char 照料','Ask Char manually')+'</button>':'')+
@@ -174,11 +194,12 @@ function gardenScreen(space,char,now=Date.now()){
     '<div class="garden-metrics"><div class="garden-metric">'+gardenText('健康值','Health')+'<strong data-garden-health>'+(plant?plant.health+' / 100':'—')+'</strong></div>'+
     '<div class="garden-metric">'+gardenText('成长进度','Growth')+'<strong>'+(plant?plant.care+' / '+gardenGoal:'—')+'</strong></div></div>'+
     action+gardenDaily(garden,now)+'</section><section class="garden-task garden-log"><b>'+gardenText('照顾记录','Care history')+'</b>'+((garden.careHistory||plant?.careLog||[]).length?'<ul>'+ (garden.careHistory||plant.careLog).slice(-12).reverse().map(entry=>'<li><span>'+words(gardenTasks[entry.task]||['照顾植物','Care for the plant'])+'</span><time>'+esc(new Date(entry.at).toLocaleTimeString(systemLocale(),{hour:'2-digit',minute:'2-digit',hour12:false}))+'</time><small class="garden-log-name" data-keep-language>'+(entry.who==='char'?esc(name(char)):gardenText('你','You'))+'</small></li>').join('')+'</ul>':'<small>'+gardenText('暂无照顾记录','No care history yet')+'</small>')+'</section>'+
-    couplePanel('garden-bag',gardenText('种子袋','Bag'),bag,bagTools)+couplePanel('garden-journal',gardenText('种植图鉴','Plant journal'),journal);
+    couplePanel('garden-bag',gardenText('梦境花园','Dream garden'),bag)+couplePanel('garden-journal',gardenText('种植图鉴','Plant journal'),journal);
 }
 function refreshGarden(now){
   const space=state.couples?.[state.togetherRoleId];
   if(!space)return;
+  if(!space.garden?.active){dream.refreshDay(now);return;}
   const garden=gardenView(space.garden);
   if(growGarden(garden,now)){space.garden=garden;save();}
   const char=state.roles.find(role=>role.id===state.togetherRoleId);
@@ -206,17 +227,10 @@ function gardenAction(button){
   if(action==='touch'&&plant){touchGarden(button,plant,now);return;}
   if(button.dataset.gardenGenerate&&char){
     const entry=garden.journal?.[button.dataset.gardenGenerate];
-    if(entry)generateGardenEntry(char,button.dataset.gardenGenerate,entry);
+    if(entry&&Object.hasOwn(legacyPlants,button.dataset.gardenGenerate))generateGardenEntry(char,button.dataset.gardenGenerate,entry);
     return;
   }
-  if(!plant&&action==='refresh-bag'&&!garden.bagRefreshed){
-    garden.bagRefreshed=true;
-    garden.bagIndex=((garden.bagIndex||0)+1)%3;
-    save();render();return;
-  }
-  if(!plant&&gardenSeedChoices(garden).includes(button.dataset.gardenSeed)){
-    garden.active={species:button.dataset.gardenSeed,started:now,careEpoch:now,slot:0,health:100,care:0,done:''};
-  }else if(plant&&action==='char-care'&&char&&plant.health>=20&&plant.care<gardenGoal&&!plant.done){
+  if(plant&&action==='char-care'&&char&&plant.health>=20&&plant.care<gardenGoal&&!plant.done){
     tendGarden(garden,'char',gardenNeed(plant),now);
     save();render();
     const thought=view.querySelector('.garden-thought');if(thought)thought.open=true;
@@ -367,7 +381,7 @@ function submitJournal(e){
   }
 }
 
-  return {gardenPlants,gardenSeedChoices,gardenJobs,gardenTasks,gardenWindow,gardenGoal,gardenNeed,
+  return {gardenPlants,gardenJobs,gardenTasks,gardenWindow,gardenGoal,gardenNeed,
     gardenStart,gardenText,tendGarden,readGardenTasks,recordGardenCare,gardenPlant,
     gardenScreen,refreshGarden,gardenAction,submitJournal};
 }

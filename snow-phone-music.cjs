@@ -52,7 +52,7 @@ const groups = {
   ],
   social: [
     'forum', 'forum-posts', 'forum-tools', 'moments', 'moment-actions', 'together',
-    'invitations', 'relationships', 'garden', 'toys', 'inspection', 'worldbook',
+    'invitations', 'relationships', 'dream-plants', 'dream-scene', 'dream-garden', 'garden', 'toys', 'inspection', 'worldbook',
     'reader', 'notes'
   ],
   media: [
@@ -65,7 +65,8 @@ const phoneScripts = new Map(Object.entries(groups).map(([name, modules]) =>
   ['/frontend/phone-' + name + '.js', modules.map(id => 'frontend/' + id + '.js')]));
 const phoneAssets = new Map([
   'base.css', 'communication.css', 'apps.css', 'layout.css', 'memory.css', 'overrides.css',
-  'dialogs.js', 'start.js', ...Object.values(groups).flat().map(id => id + '.js')
+  'dialogs.js', 'start.js', 'dream.css', ...Object.values(groups).flat().map(id => id + '.js'),
+  ...['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2'].map(id => 'garden/' + id + '.webp')
 ].map(name => ['/frontend/' + name, 'frontend/' + name]));
 
 const scriptTag = file => '<script src="' + file + '"></script>';
@@ -455,7 +456,8 @@ async function handleLegacyRequest(req, res) {
     return;
   }
   if(asset){
-    res.setHeader('Content-Type',asset.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');
+    res.setHeader('Content-Type',asset.endsWith('.webp')?'image/webp':
+      asset.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');
     fs.createReadStream(path.join(__dirname,asset)).on('error',()=>res.end()).pipe(res);
     return;
   }

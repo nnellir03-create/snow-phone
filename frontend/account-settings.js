@@ -262,7 +262,7 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
   }
   const scenes={
     'character-schedule':['日程','Schedule'],'character-diary':['日记','Diary'],
-    'account-wake':['主动消息判断','Proactive decision'],'sense-contact':['感知消息判断','Awareness decision'],
+    'account-wake':['主动消息判断','Proactive decision'],'garden-visit':['花园到访','Garden visit'],'sense-contact':['感知消息判断','Awareness decision'],
     'private-chat':['私聊','Private chat'],'memory-organize':['记忆整理','Memory organization'],
     'memory-summary':['阶段摘要','Stage summary'],
     'voice-tts':['语音合成','Speech synthesis'],'voice-stt':['语音识别','Transcription'],

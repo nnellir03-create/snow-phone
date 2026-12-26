@@ -1,6 +1,6 @@
 function createCoupleTools({legacyStore,state,pageWrites,route,role,messages,localDay,relationshipDate,
     approvePrivateAction,chatJobs,modelClient,privateTurnChoices,voiceAddressText,gardenPlants,
-    gardenSeedChoices,gardenJobs,gardenGoal,recordGardenCare,coupleAwards,togetherHeat,
+    gardenJobs,gardenGoal,recordGardenCare,coupleAwards,togetherHeat,
     invitationsApi,commitAppToolFields,deletingBooks}){
 const declinesGarden=text=>/不要|不用|(?<![特分区區识識])[别別]|禁止|取消|不许|不准|不想|无需|勿|只看|只查|只读|仅查看|不(?:浇|种|收获|剪|留|邀请|收藏)|保密|秘密|祕密|私密|隐私|密码|验证码|do not|don['’]t|never|\bstop\b|read.only|only (?:read|check)|no thanks|private|secret|confidential|off the record|password|passcode|verification code/i.test(text);
 function savedCouple(id){
@@ -14,7 +14,7 @@ function sharedGardenChoices(space,turnId){
   if(!space?.acceptedAt||!turnId)return [];
   const garden=space.garden||{},plant=garden.active;
   if(garden.lastAgentTurn===turnId||garden.agentTurns?.includes(turnId))return [];
-  if(!plant)return gardenSeedChoices(garden).map(seed=>'plant_'+seed);
+  if(!plant)return []; // New seeds and planting are always the user's choice.
   if(!Object.hasOwn(gardenPlants,plant.species))return [];
   if(plant.care>=gardenGoal)return ['harvest'];
   if(plant.health<20||!Number.isInteger(plant.slot))return [];
@@ -55,9 +55,7 @@ async function commitSharedGarden(id,turnId,args,version,guard){
   check.permit=guard.permit;
   check();
   const garden=structuredClone(space.garden||{}),plant=garden.active,now=Date.now();
-  if(task.startsWith('plant_')){
-    garden.active={species:task.slice(6),started:now,careEpoch:now,slot:0,health:100,care:0,done:''};
-  }else if(task==='harvest')harvestSharedPlant(garden);
+  if(task==='harvest')harvestSharedPlant(garden);
   else if(task==='prune'){
     (plant.careSlots??={}).prune=plant.slot;
     recordGardenCare(garden,'char','prune',now);

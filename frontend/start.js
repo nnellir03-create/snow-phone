@@ -2,7 +2,7 @@
   createChatPlayback,createForum,createChatJobs,createMusicLibrary,createPlayer,
   createConversation,createGames,createHome,createModelRequests,createToolBinding,
   createAppReads,createDailyWork,createCharacters,createSpeech,createAccountSettings,
-  createActivity,createRecording,createSchedule,createGarden,createPhoneAccess,createImages,
+  createActivity,createRecording,createSchedule,createGarden,createDreamPlants,createDreamScene,createDreamGarden,createPhoneAccess,createImages,
   createChatHistory,createTogether,createInvitations,createReader,createTrail,createShopping,
   createInspection,createDelivery,createGiftTools,createListening,createAppTools,
   createTurnActions,createMusicShare,createMusicView,createVoiceSettings,createCalendar,
@@ -236,10 +236,16 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {detachRecorder,
     chatRecordingDrafts,sttMicIcon}=recordingApi;
   const {normalizeSchedule,parseCharacterSchedule,readCharacterActivity,currentCharacterSchedule}=createSchedule({localDay,voiceAddressText});
-  const {gardenPlants,gardenSeedChoices,gardenJobs,gardenTasks,gardenWindow,gardenGoal,gardenNeed,
+  const plants=createDreamPlants();
+  const dream=createDreamGarden({plants,scene:createDreamScene(plants),view,esc,name,localDay,systemLocale,
+    state:fields('couples coupleDesktopRoleId togetherRoleId roles settings messages'),accountMode,legacyStore,
+    render,commitAppToolFields,coreModelRequest,modelClient,appToolGranted,toolBindingApi,
+    declinesGarden:text=>declinesGarden(text),couplePanel:(...args)=>couplePanel(...args),
+    closePanel:()=>togetherSpace.closeCouplePanel()});
+  const {gardenPlants,gardenJobs,gardenTasks,gardenWindow,gardenGoal,gardenNeed,
     gardenStart,gardenText,tendGarden,readGardenTasks,recordGardenCare,gardenPlant,
     gardenScreen,refreshGarden,gardenAction,submitJournal}=createGarden({state:fields('couples togetherRoleId roles settings'),systemLocale,localizeUI,view,esc,
-    pic,name,cachedPictures,save,localDay,openedAt,requestGlobalText,textResponseLanguage,
+    plants,dream,pic,name,cachedPictures,save,localDay,openedAt,requestGlobalText,textResponseLanguage,
     harvestSharedPlant:(...args)=>harvestSharedPlant(...args),
     characterPersona:(...args)=>characterPersona(...args),
     generateAppImage:(...args)=>generateAppImage(...args),
@@ -279,7 +285,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     daysTogether:(...args)=>daysTogether(...args),field,
     messageSavedByUser:(...args)=>messageSavedByUser(...args),voiceBlob,stopSpeech,
     playMessageVoice,uiIcon,voiceAddressText,
-    voiceUpload:(...args)=>voiceUpload(...args),gardenText,gardenScreen,gardenAction,
+    voiceUpload:(...args)=>voiceUpload(...args),gardenText,gardenScreen,gardenAction,dream,
     togetherInvitationHTML:(...args)=>togetherInvitationHTML(...args),
     finishTogetherInvitation:(...args)=>finishTogetherInvitation(...args),
     render,uuid,imageDataUrl});
@@ -470,7 +476,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {declinesGarden,savedCouple,sharedGardenVersion,sharedGardenChoices,canAskTogether,
     harvestSharedPlant,commitSharedGarden,registerCoupleReadingTools}=createCoupleTools({legacyStore,state:fields('couples togetherRoleId messages roles'),pageWrites,route,role,
     messages,localDay,relationshipDate,approvePrivateAction,chatJobs,modelClient,
-    privateTurnChoices,voiceAddressText,gardenPlants,gardenSeedChoices,gardenJobs,gardenGoal,
+    privateTurnChoices,voiceAddressText,gardenPlants,gardenJobs,gardenGoal,
     recordGardenCare,coupleAwards,togetherHeat,invitationsApi,commitAppToolFields,
     deletingBooks});
   const {clearWithdrawnMedia,syncChatWithdrawals}=createWithdrawals({legacyStore,state:fields('','user messages'),pageWrites,route,view,chatQuoteDrafts,
@@ -668,7 +674,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     readCoupleScroll,readDeliveryScroll,desktopSnapshot,releaseVoicePreview,prepareDevice,
     cachedPictures,pageHTML,amber,accountMode,mountSense,mountMemory:memoryPreview.mount,mountBookReader,
     updateRangeProgress,mountPagination,mountDelivery,mountCartSelection,rebindMusicCards,
-    syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive});
+    syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive,dream});
   createClicks({go,closeMenus,clickThread,
     clickCard,clickWidget,
     clickAfterDrag,clickForum,clickRole,clickIdentity,
@@ -684,5 +690,6 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   render();
   completeDeliveries();
   startTimers();
+  if(accountMode&&pageWrites.saveVersion)dream.onOpen();
   return go;
 }

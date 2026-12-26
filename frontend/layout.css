@@ -386,6 +386,8 @@ body>.notes-editor,body .saved-collection{
 .together-nav button{display:grid;justify-items:center;align-content:center;gap:3px;min-width:0;min-height:48px;padding:4px 2px;border-radius:14px;background:none;color:#d4d4d8;font-size:.73em;overflow-wrap:anywhere}
 .together-nav button[aria-current=page]{background:#fff;color:#18181b}
 .together-nav .ui-icon{width:18px;height:18px}
+.together-nav .dream-invited{display:flex;color:#ffcee8;filter:drop-shadow(0 0 5px #ff99dbcc)}
+.together-nav .dream-invited svg{width:19px;height:19px}
 .together-invite .row{justify-content:flex-start}
 .together-invite .avatar{width:40px;height:40px}
 .together-invite :is(textarea,input){font-size:16px}
