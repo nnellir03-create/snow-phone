@@ -8,14 +8,30 @@ import {isCharacterScene,memoryPromptsV1,systemPrompt} from './prompts.ts';
 type TextInput = z.infer<typeof textInput>;
 
 // Trim only the request copy. The full history still participates in role revalidation.
-export function outreachContext(input:{history?:readonly unknown[]}){
+export function outreachContext(input:{history?:readonly unknown[];character?:{userPersona?:unknown};
+  insights?:unknown;characterActivity?:unknown;worldbook?:unknown},managed?:'habit'|'event'|'idle'){
+  const limit=managed?16384:32000;
   const payload={...input};
   let request=JSON.stringify(payload);
-  while(Buffer.byteLength(request)>32000&&payload.history&&payload.history.length>1){
+  const tooLarge=()=>Buffer.byteLength(request)>limit;
+  if(managed)for(const field of ['insights','characterActivity','worldbook'] as const){
+    if(!tooLarge())break;
+    delete payload[field];
+    request=JSON.stringify(payload);
+  }
+  while(tooLarge()&&payload.history&&payload.history.length>1){
     payload.history=payload.history.slice(1);
     request=JSON.stringify(payload);
   }
-  if(Buffer.byteLength(request)>32000)return;
+  if(managed&&tooLarge()&&payload.character){
+    payload.character={...payload.character,userPersona:undefined};
+    request=JSON.stringify(payload);
+  }
+  if((managed==='habit'||managed==='event')&&tooLarge()){
+    payload.history=[];
+    request=JSON.stringify(payload);
+  }
+  if(tooLarge()||managed==='idle'&&!payload.history?.length)return;
   return {request,payload};
 }
 

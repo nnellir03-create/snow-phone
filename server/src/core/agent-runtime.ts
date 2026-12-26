@@ -39,7 +39,7 @@ export const roleEvents={
     if(events?.blocked(role)||prior?.event&&!event)return;
     const candidate=habit??event??s.idle;
     if(!candidate||candidate.due>now||now>=candidate.until||candidate.tries>=2||now<candidate.retry)return;
-    return {candidate,habit,event,trigger:habit?'habit':event?'event':'idle'};
+    return {candidate,habit,event,trigger:habit?'habit':event?'event':'idle'} as const;
   },
   localDay(zone:string,now:number){
     const date=calendar(zone),day=date(now).schedule;

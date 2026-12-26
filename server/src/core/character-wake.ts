@@ -1,5 +1,6 @@
 import {notePrivacyBoundary} from './tool-selection.ts';
 import {roleEvents} from './agent-runtime.ts';
+import {outreachContext} from '../context.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {WakeEvents,type EventHost} from '../business/wake-events.ts';
 import {WakeBudget,nativeTotalValid,type Protection} from '../business/wake-budget.ts';
@@ -115,15 +116,9 @@ export class CharacterWake{
     const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
     const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
       trigger,activity:event?.summary,records:habit?.items,history};
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.insights=undefined;
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.characterActivity=undefined;
-    // Optional lore must not displace the last turn or suppress an otherwise valid wake.
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.worldbook=undefined;
-    while(history.length>1&&Buffer.byteLength(JSON.stringify(data))>16384)history.shift();
-    if(Buffer.byteLength(JSON.stringify(data))>16384)data.character.userPersona=undefined;
-    if((habit||event)&&Buffer.byteLength(JSON.stringify(data))>16384)history.length=0;
-    const content=JSON.stringify(data);
-    if(Buffer.byteLength(content)>16384||!habit&&!event&&!history.length)return;
+    const context=outreachContext(data,trigger);
+    if(!context)return;
+    const content=context.request;
     // Notes use the existing idle request only. Never take over a reminder, check-in or event.
     const refused=history.some(m=>m.author==='user'&&(notePrivacyBoundary(m.text)||
       /不要|别(?:写|记|存|留|保存|记录|放|加|把)|不(?:准|许|用|必|想|要|记录)|无需|禁止|保密|只看|只查|仅查看|只读|do not|don['’]t|never|no notes?|off the record|keep (?:this|it) private|read.only/iu.test(m.text)));
@@ -135,7 +130,7 @@ export class CharacterWake{
     const noteGrant=active?this.repo.noteGrant(role):undefined;
     const noteAuthor=noteGrant===undefined?undefined:[p.nickname,p.name].map(plain).find(v=>v?.trim())||'Char';
     const fingerprint=digest([epoch,role,grant,noteGrant,noteAuthor,scheduleGrant,...(scope?[row.revision]:[]),host.zone,prefs.revision,event?.revision,candidate.token,s.idle?.token,s.habit?.token,content]);
-    return {candidate,event,habit,noteAuthor,characterActivity:data.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
+    return {candidate,event,habit,noteAuthor,characterActivity:context.payload.characterActivity,content,fingerprint,s,now,interval:prefs.interval};
   }
 
   private async run(role:string){
