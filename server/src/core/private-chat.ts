@@ -919,12 +919,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let snapshotReads:string[]|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=name==='private-chat'?new ModelTrace():undefined;
-    const diagnostics=(code?:string)=>({...detail,...(name==='private-chat'&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
+    const diagnostics=(code?:string)=>{
+      const estimatedInput=meter?.systemBytes===undefined?built.tokens:{...built.tokens,system:meter.systemBytes};
+      return {...detail,estimatedInput,...(name==='private-chat'&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
         contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
         inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
-      estimatedTokens:Object.fromEntries(Object.entries(built.tokens).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
+      estimatedTokens:Object.fromEntries(Object.entries(estimatedInput).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
       blockedTool,noteTool,...(workflowSummary&&{workflow:workflowSummary}),...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
-      durationMs:Math.round(performance.now()-started),calls});
+      durationMs:Math.round(performance.now()-started),calls};
+    };
     let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
     try{

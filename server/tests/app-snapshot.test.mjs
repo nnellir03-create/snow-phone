@@ -132,6 +132,7 @@ const cases=[
 async function chat(t,sample){
   const roleRef=sample.memory?'A':'a';
   const repository=new ConfigRepository(':memory:');
+  const bill=sample.meter&&repository.enableBill(()=>undefined);
   const base='https://fixture.invalid/v1/',protocol=sample.protocol??'openai-compatible',packets=[],events=[];
   repository.approve(base,0);
   repository.activate(repository.save({base,key:'test-only',label:'Synthetic',model:'fixture',protocol,parameters:{}},1),2);
@@ -219,8 +220,23 @@ async function chat(t,sample){
   const sensitive=sample.sensitive??sample.markers.filter(value=>!/^[0-9]+$/.test(value));
   for(const secret of [sample.reply,sample.text,...sensitive,sample.receipt?.orderId].filter(Boolean))
     assert.ok(!details.includes(secret),'App or conversation data leaked into diagnostics');
-  return {events,packet:packets[0],diagnostics,reply};
+  return {events,packet:packets[0],diagnostics,reply,bill:bill?.list()};
 }
+
+for(const [scene,options] of [
+  ['capability',{scope:'garden.read',text:'你还可以像刚才那样给我留张小纸条吗？',
+    history:[{role:'user',text:'帮我写一张备忘录。'}],personal:{coupleSpace:true,garden:['leave_note']}}],
+  ['shopping',{scope:'shopping.order',text:'我想选一个杯子当礼物。',personal:{catalog},
+    read:'browse_shopping',result:{status:'ok',total:1,rows:[offer]}}]
+])test('Final system estimate includes late '+scene+' instructions once',async t=>{
+  const {packet,bill,diagnostics}=await chat(t,{...options,meter:true,markers:[],reply:'Synthetic response.'});
+  assert.equal(bill.length,1);
+  const bytes=Buffer.byteLength(packet.messages[0].content)+12;
+  assert.equal(bill[0].parts.system,Math.ceil(bytes/3));
+  assert.equal(diagnostics.estimatedInput.system,bytes);
+  assert.equal(diagnostics.estimatedTokens.system,bill[0].parts.system);
+  assert.equal(bill[0].bytes,Buffer.byteLength(JSON.stringify(packet)));
+});
 
 const toolResponse=(name,args)=>new Response(mock('openai-compatible',true,true,false,{id:randomUUID(),name,args}),
   {headers:{'content-type':'text/event-stream'}});

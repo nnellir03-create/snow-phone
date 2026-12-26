@@ -192,15 +192,15 @@ function serializeModel({url,model,stream,parameters,messages,protocol='openai-c
   const actual=nativeFeatures?.tools?.length||nativeFeatures?.history?.length||nativeFeatures?.continuation
     ?toolEndpoint(url,model,protocol):url;
   const responses=actual!==url&&nativeFeatures;
-  const body = Buffer.from(JSON.stringify(responses?responsesBody(model,stream,turns,nativeFeatures,parameters?.max_tokens):protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{
+  const payload=responses?responsesBody(model,stream,turns,nativeFeatures,parameters?.max_tokens):protocol!=='openai-compatible'?nativeBody(protocol,model,turns,{...parameters,...nativeParameters},stream,nativeFeatures):{
     ...generation,
     model, messages:[...openAIMessages,...(nativeFeatures?.history??(nativeFeatures?.continuation?[nativeFeatures.continuation]:[])).flatMap(turn=>[
       ...turn.assistant,...turn.results.map(result=>({role:'tool',tool_call_id:result.id,content:JSON.stringify(result.value)}))
     ])],stream,tool_choice:noTools&&!onToolTurn&&!nativeFeatures?.tools?.length?'none':undefined,
     response_format:noTools&&!onToolTurn&&!nativeFeatures?.tools?.length?{type:'json_object'}:undefined,
     tools:nativeFeatures?.tools?.length?nativeFeatures.tools.map(tool=>({type:'function',function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})):undefined,
-    stream_options:stream&&(meter||nativeFeatures?.tools?.length||nativeFeatures?.includeStreamUsage)?{include_usage:true}:undefined}));
-  return {body,official,responses,actual};
+    stream_options:stream&&(meter||nativeFeatures?.tools?.length||nativeFeatures?.includeStreamUsage)?{include_usage:true}:undefined};
+  return {body:Buffer.from(JSON.stringify(payload)),official,responses,actual,tools:payload.tools};
 }
 
 export async function callModel(options:ModelRequest){
@@ -210,7 +210,7 @@ export async function callModel(options:ModelRequest){
     options={...options,messages,nativeFeatures:{...options.nativeFeatures,tools:undefined},onToolTurn:undefined};
     wire=serializeModel(options);
   }
-  const round=options.meter?.round(options.messages??[{role:'user',content:'Reply with OK.'}],options.nativeFeatures);
+  const round=options.meter?.round(options.messages??[{role:'user',content:'Reply with OK.'}],{...options.nativeFeatures,tools:wire.tools});
   const timing=options.trace?.prepare(options.nativeFeatures?.tools?.length??0);
   try{
     const value=await performModel(options,wire,round,timing);
