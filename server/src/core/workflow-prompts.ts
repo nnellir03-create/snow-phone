@@ -9,7 +9,7 @@ export const workflowPromptsV1={
   unavailable:'Reply if data is missing, ambiguous or fails a check. Do not claim success.',
   failed:'Reply if unconfirmed. Never assume success or repeat a charge.',
   track:'Use search_shared_music with unique, then only listen_invite. Bind selected.title and selected.artist to title and artist. Never search private data.',
-  args:'Use the named schema. Omit bound fields. Use {} for no arguments.',
+  args:'Use the named schema or {}. Omit bound fields and reply text. Use replyAfterSuccess only at the workflow root.',
   fields:{
     browse_shopping:'total, rows with ref/title/category/cents',browse_takeout:'total, rows with ref/title/shop/category/cents',
     read_shopping_orders:'total, rows with ref/title/sent/status/cents',read_takeout_orders:'total, rows with ref/title/sent/status/cents',

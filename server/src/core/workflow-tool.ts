@@ -4,6 +4,7 @@ import {DirectFailure} from '../b1/client.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import {verifiedReply,renderReadResult,receiptReply} from './app-replies.ts';
 import {executeWorkflow,workflowSchema} from './private-workflow.ts';
+import {normalizeListenInvite} from './music-chat-tools.ts';
 import {isWorkflowRead,TurnReads,pagedReads} from './workflow-reads.ts';
 import {workflowPromptsV1 as prompt} from './workflow-prompts.ts';
 
@@ -96,7 +97,7 @@ function validRead(name:string,value:Data){
 
 export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:readonly Tool[],
   available:()=>readonly string[],dispatch:(calls:readonly ToolCall[])=>Promise<Data[]>,signal:AbortSignal,current:string){
-  const plan=schema.parse(args);
+  const plan=normalizeListenInvite(schema.parse(args),tools);
   const {cache,budget}=context;
   const summary:WorkflowSummary={planned:plan.steps.length,cachedReads:0,verified:0,outcome:'interrupted'};
   context.report?.(summary);
