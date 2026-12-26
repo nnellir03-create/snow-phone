@@ -172,11 +172,14 @@ function modelConversation(id){
   return [...messages(id),...(state.callHistory||[]).filter(call=>call.role===id).flatMap(call=>call.turns)].filter(eligibleChatContext)
     .sort((first,second)=>(first.createdAt||0)-(second.createdAt||0));
 }
-async function archiveModelOutput(feature,kind,output,requestId,owner){
+async function archiveModelOutput(feature,kind,output,requestId,owner,attemptId){
   const now=new Date(),day=localDay(now);
   const record={id:'model-output:'+feature+':'+day+':'+uuid(),recordType:'model-output',
     feature,day,createdAt:now.toISOString(),kind,output,...(requestId?{requestId}:{}),...(accountMode&&owner?{roleId:owner}:{})};
-  try{await useBookStore('readwrite',store=>store.put(record));}
+  try{
+    await useBookStore('readwrite',store=>store.put(record));
+    if(attemptId)globalThis.snowAccount?.confirmTurn?.(attemptId);
+  }
   catch(error){reportSaveFailure(error);}
 }
 let rolePermissionCommit;
@@ -1915,7 +1918,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
         history:history.map(item=>({role:item.author==='user'?'user':'assistant',text:item.text})),
         persona:characterPersona(char),
         app:{day,...textResponseLanguage()}
-      },signal,accountMode?result=>{generated={text:result.text,requestId:result.requestId};}:undefined,
+      },signal,accountMode?result=>{generated={text:result.text,requestId:result.requestId,attemptId:result.attemptId};}:undefined,
       {role:char.id,source:manual?'manual':mcp?'mcp':'automatic'},
       accountMode?{role:char.id,kind,day,time:due,zone:options.zone,token:ticket,mcp,manual}:undefined);
     }catch(error){
@@ -1959,7 +1962,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
     if(!await settle('saved'))return result('unconfirmed');
     if(generated){
       void client.billResult?.(generated.requestId,'saved');
-      await archiveModelOutput('character-'+kind,'text',generated.text,generated.requestId,char.id);
+      await archiveModelOutput('character-'+kind,'text',generated.text,generated.requestId,char.id,generated.attemptId);
     }
     return result('saved',true);
   };
@@ -4886,12 +4889,13 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
   if(characterScene){
     input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect?await userAvatarForModel():undefined};
   }
+  const attemptId=bill?.attemptId??uuid();
   const result=await modelClient().language('/language/'+encodeURIComponent(scene),
-    {turnId:uuid(),attemptId:bill?.attemptId??uuid(),input,context,stream:false,sceneRef,timed,...(daily&&{daily})},signal,undefined,autoConnect,
+    {turnId:uuid(),attemptId,input,context,stream:false,sceneRef,timed,...(daily&&{daily})},signal,undefined,autoConnect,
     bill);
   if(contextual)recordSceneUsage(bill?.role,result);
-  if(deferArchive)deferArchive(result);
-  else await archiveModelOutput(scene,'text',result.text,result.requestId,bill?.role);
+  if(deferArchive)deferArchive({...result,attemptId});
+  else await archiveModelOutput(scene,'text',result.text,result.requestId,bill?.role,autoConnect?attemptId:undefined);
   return result.text;
 }
 function textPersona(fields){
@@ -6917,7 +6921,7 @@ async function generateMessageImage(message,signal){
     },signal,value=>{result=value;},{role:message.role});
     check();
     scene=validateMessageScene(raw,selected);
-    await archiveModelOutput('chat-image-scene','text',raw,result.requestId,message.role);
+    await archiveModelOutput('chat-image-scene','text',raw,result.requestId,message.role,result.attemptId);
     check();
     if(language.activeId&&Number.isSafeInteger(language.revision)&&Number.isSafeInteger(image.revision))
       cache.set(message,{fingerprint,client,char,user,permissions:char.permissions,scene});
@@ -6947,7 +6951,7 @@ async function requestAppImage(prompt,signal,feature='image-preview',attemptId=c
   await decoded.decode();
   signal?.throwIfAborted();
   check?.();
-  await archiveModelOutput(feature,'image',image,result.detail?.requestId,role);
+  await archiveModelOutput(feature,'image',image,result.detail?.requestId,role,feature==='private-chat-auto-image'?undefined:attemptId);
   check?.();
   return result;
 }
@@ -9589,7 +9593,7 @@ async function requestVoice({voiceId,voiceBase,billRole,text='你好，很高兴
   const {audio,mime,detail}=await voiceAPI('/tts',{method:'POST',signal,
     bill:{role:billRole,purpose:feature,source:feature==='voice-preview'?'test':'chat'},body:{attemptId,voiceId,voiceBase,text,expectedRevision}});
   signal?.throwIfAborted();
-  await archiveModelOutput(feature,'audio',{mime,base64:audio},detail?.requestId,billRole);
+  await archiveModelOutput(feature,'audio',{mime,base64:audio},detail?.requestId,billRole,feature==='private-chat-auto-voice'?undefined:attemptId);
   return new Blob([Uint8Array.from(atob(audio),char=>char.charCodeAt(0))],{type:mime});
 }
 async function voiceUpload(blob,signal,expectedRevision,language){
@@ -9601,8 +9605,9 @@ async function voiceUpload(blob,signal,expectedRevision,language){
   return {attemptId:crypto.randomUUID(),mime:blob.type.split(';')[0],audio:btoa(binary),expectedRevision,language};
 }
 async function transcribeVoice(blob,signal,expectedRevision,language,role){
-  const result=await voiceAPI('/stt',{method:'POST',signal,bill:{role,source:'chat',purpose:'voice-call-stt'},body:await voiceUpload(blob,signal,expectedRevision,language)});
-  await archiveModelOutput('voice-call-stt','text',result.text,result.detail?.requestId,role);
+  const body=await voiceUpload(blob,signal,expectedRevision,language);
+  const result=await voiceAPI('/stt',{method:'POST',signal,bill:{role,source:'chat',purpose:'voice-call-stt'},body});
+  await archiveModelOutput('voice-call-stt','text',result.text,result.detail?.requestId,role,body.attemptId);
   return result;
 }
 async function showVoiceResult(form,status,sound){

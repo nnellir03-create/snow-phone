@@ -185,6 +185,42 @@ test('account chat keeps streaming across a tab switch while no tool is executin
     {},{roleRef:'test'},new AbortController().signal,new Map()));
   assert.deepEqual(result,{text:'reply'});
 });
+for(const leave of [false,true])test('managed tool chat keeps the pending receipt on '+(leave?'in-app departure':'stream completion'),async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Chat</body>');
+  await page.goto(origin);
+  await page.evaluate(leave=>{
+    const w=globalThis;
+    w.snowTaskSupport=true;
+    w.stopChat=new AbortController();
+    w.commands=[];
+    w.fetch=async (url,{body,signal})=>{
+      if(url.endsWith('/session'))return Response.json({csrf:'test'});
+      if(url.endsWith('/connections'))return Response.json({connectionId:'test'});
+      if(url.endsWith('/tasks'))w.commands.push(JSON.parse(body).action);
+      if(url.endsWith('/cancel')&&leave)w.commands.push('bridge-cancel');
+      if(!url.endsWith('/private-chat'))return Response.json({});
+      if(leave){
+        w.stopChat.abort(new DOMException('page_detached','AbortError'));
+        signal.throwIfAborted();
+      }
+      return new Response('event: done\ndata: {"text":"reply"}\n\n');
+    };
+  },leave);
+  await page.addScriptTag({content:accountClient});
+  await page.addScriptTag({content:core});
+  const result=await page.evaluate(async()=>{
+    const w=globalThis,attemptId=crypto.randomUUID();
+    const reply=await w.SnowPhoneModelClient.privateChatWithTools({attemptId},{roleRef:'test'},
+      w.stopChat.signal,new Map()).catch(error=>error.message);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const before=w.commands.slice();
+    w.snowAccount.confirmTurn(attemptId);
+    return {reply,before,after:w.commands};
+  });
+  assert.deepEqual(result,leave?{reply:'page_detached',before:['detach'],after:['detach']}:
+    {reply:{text:'reply'},before:[],after:['ack']});
+});
+
 test('music controls follow the active player and a reload restores only this account and track',async t=>{
   const page=await fixture(t,'<!doctype html><meta name="snow-account" content="a"><body>Music</body>');
   const setup=async owner=>{

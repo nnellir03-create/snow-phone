@@ -56,11 +56,8 @@ export const taskClient=`(send,user,session)=>{
     owner.throwIfAborted();
     let attempt,finished=false;
     const path=new URL(resource,location.href).pathname;
-    const purpose=init.headers.get('X-SP-Bill-Purpose');
-    if(path==='/api/v1/b2/private-chat'||path==='/api/v1/b2/language/desktop-note-plan'||
-       path==='/api/v1/b2/language/together-invite-generate'||
-       path==='/api/v1/b2/image/generate'&&purpose==='private-chat-auto-image'||
-       path==='/api/v1/b2/voice/tts'&&purpose==='private-chat-auto-voice'){
+    if(path==='/api/v1/b2/private-chat'||path.startsWith('/api/v1/b2/language/')||
+       path==='/api/v1/b2/image/generate'||path.startsWith('/api/v1/b2/voice/')){
       try{attempt=JSON.parse(init.body).attemptId;}catch{}
     }
     init.headers.set('X-SP-Task',id);

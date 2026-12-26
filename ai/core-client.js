@@ -160,7 +160,7 @@
     const bridgePost=(path,body,signal)=>request('/app-tools/bridge'+path,{method:'POST',body,signal,autoConnect:false});
     const operations=new Set(), calls=new Set();
     let connection;
-    let failure;
+    let failure,completed=false;
     const receive=async(event)=>{
       linked.throwIfAborted();
       if(event.connectionId!==connection.connectionId||event.turnId!==body.turnId||event.attemptId!==body.attemptId||
@@ -228,20 +228,24 @@
       visibility();
       while(frozen||!account&&hidden())await waitUntilReady(linked,()=>frozen||!account&&hidden());
       connection=await (await bridgePost('/connections',reference,linked)).json();
-      return await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
+      const result=await stream('/private-chat',{...body,stream:true,toolConnectionId:connection.connectionId},linked,(event,value)=>{
         if(event==='tool_request')void receive(value).catch(error=>{failure=error;stop();});
         else onEvent?.(event,value);
       },false,{role:reference.roleRef});
+      completed=true;
+      return result;
     }catch(error){
       throw failure??error;
     }finally{
-      stop();
+      // A managed stream can finish before the conversation transaction commits.
+      const detached=window.snowTaskSupport&&(account?.aborted||!navigator.onLine||linked.reason?.message==='page_detached');
+      if(!completed||!window.snowTaskSupport)stop();
       window.removeEventListener('pagehide',stop);
       window.removeEventListener('offline',stop);
       document.removeEventListener('visibilitychange',visibility);
       document.removeEventListener('freeze',freeze);
       document.removeEventListener('resume',resume);
-      if(connection&&!(window.snowTaskSupport&&(account?.aborted||!navigator.onLine)))
+      if(connection&&!detached)
         void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
     }
   }

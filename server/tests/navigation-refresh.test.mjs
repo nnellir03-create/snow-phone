@@ -91,9 +91,11 @@ for(const [title,scene,control,value] of samples)test('PRIVATE leave during '+sc
   const release=Promise.withResolvers();
   let held=false;
   const forum=scene==='forum-generate';
+  const initialWrite=req=>req.method()==='PUT'&&req.url().endsWith('/business/page')&&
+    req.postData().includes('forum-welcome')&&!req.postData().includes('晴天样例');
   if(forum)await page.route('**/business/page',async route=>{
     const req=route.request();
-    if(req.method()==='PUT'&&req.postData().includes('forum-welcome')&&!req.postData().includes('晴天样例')){
+    if(initialWrite(req)){
       held=true;
       await release.promise;
     }
@@ -113,7 +115,10 @@ for(const [title,scene,control,value] of samples)test('PRIVATE leave during '+sc
   }
   const token=title==='查手机'?'"model"':'晴天样例';
   assert.ok(!await page.evaluate(token=>globalThis.readSample().includes(token),token));
+  // The generated response and the first save start concurrently. Observe both before navigating.
+  const writing=forum&&page.waitForRequest(initialWrite);
   await page.locator(control).first().tap();
+  if(writing)await writing;
   await page.waitForFunction(()=>Boolean(globalThis.releaseSample));
   await page.evaluate(()=>globalThis.navBack());
   assert.equal(await page.locator(control).count(),0);

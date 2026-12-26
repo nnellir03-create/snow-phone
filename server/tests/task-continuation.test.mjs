@@ -95,6 +95,8 @@ test('automatic media and timed writing keep their results until the original ap
   await page.addScriptTag({content:accountClient});
   const actions=await page.evaluate(async()=>{
     for(const [path,purpose] of [['image/generate','private-chat-auto-image'],['voice/tts','private-chat-auto-voice'],
+      ['language/forum-reply','forum-reply'],['language/book-discussion','book-discussion'],
+      ['image/generate','image-preview'],['voice/tts','voice-preview'],['voice/stt','voice-call-stt'],
       ['language/desktop-note-plan','desktop-note-plan'],['language/together-invite-generate','together-invite-generate']]){
       const attemptId=crypto.randomUUID();
       const response=await fetch('/api/v1/b2/'+path,{method:'POST',headers:{'X-SP-Bill-Purpose':purpose},body:JSON.stringify({attemptId})});
@@ -103,7 +105,7 @@ test('automatic media and timed writing keep their results until the original ap
     window.dispatchEvent(new Event('pagehide'));
     return window.actions;
   });
-  assert.deepEqual(actions,Array(4).fill('detach'));
+  assert.deepEqual(actions,Array(9).fill('detach'));
 });
 
 test('in-app navigation detaches a running preview while the explicit stop button cancels it',async t=>{
