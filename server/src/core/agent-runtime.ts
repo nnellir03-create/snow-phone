@@ -47,6 +47,14 @@ export const roleEvents={
     const date=dated&&calendar(dated.zone),day=dated&&date?.(dated.now).schedule;
     return ()=>!signal.aborted&&(!date||date(Date.now()).schedule===day)&&active()&&(!source||!!source.current());
   },
+  timed(repo:ProfileRepository,scene:'desktop-note-plan'|'together-invite-generate',
+    {role,day,zone}:{role:string;day:string;zone:string},kind?:string){
+    const date=calendar(zone,repo.accountClock),now=Date.now();
+    if(date(now).schedule!==day||scene==='together-invite-generate'&&
+      Number(new Intl.DateTimeFormat('en',{timeZone:zone,hourCycle:'h23',hour:'2-digit'}).format(now))<17)return;
+    const stamp=repo.timedStamp(scene,role,day,kind);
+    if(stamp)return {current:()=>date(Date.now()).schedule===day&&stamp===repo.timedStamp(scene,role,day,kind)};
+  },
   daily(repo:ProfileRepository,proof:DailyProof,history:readonly {role:string;text:string}[]){
     if(!repo.dailyDispatch?.(proof,'ready'))return;
     const stamp=repo.dailyStamp(proof,history);

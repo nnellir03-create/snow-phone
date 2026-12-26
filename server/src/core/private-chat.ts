@@ -105,7 +105,8 @@ const calendarDraft=z.union([eventTarget,
   z.strictObject({action:z.literal('move'),target:eventTarget,...eventSlot}),
   z.strictObject({action:z.literal('cancel'),target:eventTarget})]);
 const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256)});
-const submission=z.strictObject({...identity,daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
+const timedProof=z.strictObject({role:chatSource.shape.role,day:z.iso.date(),zone:personal.shape.dailyZone.unwrap()});
+const submission=z.strictObject({...identity,timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
   time:timePreference.optional()
@@ -523,8 +524,28 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   const pendingBarEvents=new Set<string>();
   let running=0;
   async function generate(req:FastifyRequest,reply:FastifyReply,name:string){
-    const entered=performance.now();
-    const owner=access.authorize(req),body=parse(submission,req.body),now=Date.now();
+    const owner=access.authorize(req),body=parse(submission,req.body);
+    if(accountRepo&&(name==='desktop-note-plan'||name==='together-invite-generate')){
+      const proof=body.timed;
+      if(!proof||!accountActive?.(req)||billRole(req)!==proof.role||body.stream||body.memory||body.personal||
+        body.daily||body.sceneRef||body.chatSource||body.toolConnectionId)return fail(403,'timed_event_invalid');
+      const event=roleEvents.timed(accountRepo,name,proof,body.input.app?.invitationKind);
+      if(!event)return fail(403,'timed_event_invalid');
+      // A page timer yields to a private turn and cannot preempt another contact.
+      let started=false;
+      const result=await agents.duringContact(proof.role,signal=>{
+        started=true;
+        return runScene(req,reply,name,owner,body,{...event,signal});
+      });
+      if(!started)return fail(409,'timed_event_busy');
+      return result;
+    }
+    if(body.timed)return fail(403,'timed_event_invalid');
+    return runScene(req,reply,name,owner,body);
+  }
+  async function runScene(req:FastifyRequest,reply:FastifyReply,name:string,owner:string,body:z.infer<typeof submission>,
+    timed?:{current:()=>boolean;signal:AbortSignal}){
+    const entered=performance.now(),now=Date.now();
     const daily=name==='character-schedule'||name==='character-diary';
     const proof=body.daily;
     if(proof&&(!daily||name!=='character-'+proof.kind||proof.day!==body.input.app?.day||
@@ -699,11 +720,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const accountMemory=Boolean(accountActive&&memory&&reference);
     let work:ReturnType<typeof chatTasks>|undefined;
     const controller=new AbortController();
-    const bound=dailyEvent||sceneRead||mcp||accountMemory||origin||bar||pilotTask;
+    const bound=timed||dailyEvent||sceneRead||mcp||accountMemory||origin||bar||pilotTask;
     const current=bound&&roleEvents.eligible(controller.signal,()=>(
-      dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&repository.snapshot().revision===snapshot.revision,dailyEvent);
+      dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&repository.snapshot().revision===snapshot.revision,timed??dailyEvent);
     const verifyTurn=()=>{
       if(current&&!current()){
+        if(timed)return fail(409,'timed_event_changed');
         if(dailyEvent)return fail(409,'daily_task_changed');
         throw new DirectFailure('configuration_changed',409);
       }
@@ -733,7 +755,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       verifyTurn();
       if(waitForReply)request={...request,waitForReply:true};
       recheckSnapshot?.();
-      const response=await provider(url,dailyEvent||origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck||recheckSnapshot?{...request,beforeSend:()=>{
+      const response=await provider(url,timed||dailyEvent||origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck||recheckSnapshot?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
         try{
           verifyTurn();
@@ -872,6 +894,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       idle=setTimeout(timeout,timeouts.idle);
     };
     const closed=()=>{if(!reply.raw.writableEnded)controller.abort(new DirectFailure('request_cancelled',409));};
+    timed?.signal.addEventListener('abort',closed,{once:true});
     reply.raw.on('close',closed);
     if(reply.raw.destroyed)closed();
     const emit=async(event:string,value:unknown)=>{
@@ -1439,6 +1462,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       budget?.close();
       release?.();
       toolTurn?.close();
+      timed?.signal.removeEventListener('abort',closed);
       clearTimeout(timer);clearTimeout(idle);reply.raw.off('close',closed);if(counted)running--;
     }
   }

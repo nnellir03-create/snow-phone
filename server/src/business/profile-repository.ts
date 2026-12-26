@@ -336,6 +336,26 @@ export class ProfileRepository {
     return this.db;
   }
   dailyAvailable?:DailyAvailability;
+  timedStamp(scene:'desktop-note-plan'|'together-invite-generate',role:string,day:string,kind?:string){
+    this.assertActive();
+    const profile=this.get('char',role);
+    if(!profile)return;
+    const note=scene==='desktop-note-plan';
+    const row=this.db.prepare('SELECT revision,payload FROM app_records WHERE domain=? AND id=? AND role_id=? AND deleted=0')
+      .get(note?'desktop-note-plan':'couple',note?'plan':role,role);
+    if(!row)return;
+    const data=JSON.parse(String(row.payload));
+    if(note){
+      if(data.day!==day||data.roleId!==role||data.text||data.minute!==undefined)return;
+      return [profile.revision,row.revision].join(':');
+    }
+    const invitation=data.invitation;
+    if(!data.acceptedAt||invitation?.day!==day||invitation.kind!==kind||invitation.generationAttempted!==true||
+      invitation.done||invitation.question||invitation.generationError)return;
+    const selection=this.db.prepare(`SELECT revision FROM app_records WHERE domain='social-settings' AND id='selection'
+      AND deleted=0 AND json_extract(payload,'$.togetherRoleId')=?`).get(role);
+    if(selection)return [profile.revision,row.revision,selection.revision].join(':');
+  }
   dailyDispatch?:(proof:DailyProof,phase:'ready'|'send'|'sent')=>boolean;
   dailyStamp(proof:DailyProof,history:readonly {role:string;text:string}[]){
     const {role,kind,day,zone,mcp}=proof;

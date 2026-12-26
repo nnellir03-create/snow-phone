@@ -904,7 +904,7 @@ function desktopNotePreview(){
   return '<div data-desktop-note-preview>'+(note?'<p data-keep-language>'+esc(note.text)+'</p><small class="desktop-note-signature" data-keep-language>— '+esc(note.author)+'</small>':
     '<p>'+gardenText('暂时没有留言','No note yet')+'</p>')+'</div>';
 }
-let desktopPlanBusy=false,desktopPlanRetryAt=0;
+let desktopPlanBusy=false,desktopPlanRetryAt=0,retryPlan;
 async function refreshPlannedDesktopNote(now){
   if(desktopPlanBusy||now<desktopPlanRetryAt)return;
   const when=new Date(now),day=localDay(when),char=desktopChar();
@@ -918,15 +918,23 @@ async function refreshPlannedDesktopNote(now){
     const notes=stored?.desktopNotes??state.desktopNotes??[];
     if(notes.some(published))return;
     let plan=stored?.desktopNotePlan??state.desktopNotePlan;
-    if(plan?.day!==day){
+    const retry=retryPlan&&retryPlan===state.desktopNotePlan&&plan?.day===day&&plan.roleId===char.id&&!plan.text;
+    if(plan?.day!==day||retry){
       const config=await coreModelRequest('/settings');
       if(!config.activeId)throw Error('llm_not_configured');
-      plan={day,roleId:char.id};state.desktopNotePlan=plan;
-      if(!await save()){delete state.desktopNotePlan;throw Error('留言计划未保存。');}
+      if(retry)plan=retryPlan;
+      else{
+        plan={day,roleId:char.id};state.desktopNotePlan=plan;
+        if(!await save()){delete state.desktopNotePlan;throw Error('留言计划未保存。');}
+      }
+      retryPlan=undefined;
       const localTime=[when.getHours(),when.getMinutes()].map(value=>String(value).padStart(2,'0')).join(':');
       const result=await requestGlobalText('desktop-note-plan',{current:{text:'Choose a time and write today’s desktop note.'},
         history:recentCharText(char.id,16),persona:characterPersona(char),
-        app:{localTime,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
+        app:{localTime,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id}).catch(error=>{
+          if(error.message==='timed_event_busy')retryPlan=plan;
+          throw error;
+        });
       const draft=JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
       if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft?.publishAt)||typeof draft.text!=='string'||!draft.text.trim()){
         throw Error('invalid_structured_output');
@@ -4773,6 +4781,8 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
   const context=scene==='voice-call-text'?{callHistory:state.settings.callHistory}:
     contextual?{history:typeof state.settings.history==='number'?state.settings.history:undefined}:{};
   const autoConnect=!['desktop-note-plan','together-invite-generate'].includes(scene);
+  const timed=accountMode&&!autoConnect?{role:bill.role,zone:dailyZone(),day:scene==='desktop-note-plan'?
+    state.desktopNotePlan?.day:state.couples?.[bill.role]?.invitation?.day}:undefined;
   const characterScene=['desktop-note','desktop-note-plan','moment-reply','moment-update-with-image','phone-sync','voice-call-text',
     'book-discussion','toys-chat','together-invite','together-invite-generate','garden-note'].includes(scene)||
     scene==='forum-reply'&&input.app?.actorKind==='character';
@@ -4780,7 +4790,7 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
     input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect?await userAvatarForModel():undefined};
   }
   const result=await modelClient().language('/language/'+encodeURIComponent(scene),
-    {turnId:uuid(),attemptId:uuid(),input,context,stream:false,sceneRef,...(daily&&{daily})},signal,undefined,autoConnect,
+    {turnId:uuid(),attemptId:uuid(),input,context,stream:false,sceneRef,timed,...(daily&&{daily})},signal,undefined,autoConnect,
     bill);
   if(contextual)recordSceneUsage(bill?.role,result);
   if(deferArchive)deferArchive(result);
@@ -9824,27 +9834,31 @@ function togetherInvitation(space,char,day=localDay()){
   const correctIndex=(elapsed+String(char.id).length)%options.length;
   return space.invitation={day,kind,options,correctIndex};
 }
-let dailyInvitationPending=false,dailyInvitationRetryAt=0;
+let dailyInvitationPending=false,dailyInvitationRetryAt=0,retryInvitation;
 async function refreshDailyInvitation(now=Date.now()){
   const when=new Date(now);
   if(when.getHours()<17||dailyInvitationPending||now<dailyInvitationRetryAt)return;
   const char=state.roles.find(item=>item.id===state.togetherRoleId),space=char&&state.couples?.[char.id];
   if(!space?.acceptedAt)return;
   const day=localDay(when),invitation=togetherInvitation(space,char,day);
-  if(invitation.done||invitation.generationAttempted)return;
+  const retry=invitation===retryInvitation;
+  if(invitation.done||invitation.generationAttempted&&!retry)return;
   dailyInvitationPending=true;
   try{
     await coreModelRequest('/session');
     const generate=async()=>{
       const disk=legacyStore.readState()?.couples?.[char.id]?.invitation;
-      if(disk?.day===day&&(disk.generationAttempted||disk.done)){
+      if(disk?.day===day&&(disk.done||disk.question||disk.generationError||disk.generationAttempted&&!retry)){
         if(space.invitation===invitation)space.invitation=disk;
         return;
       }
       const config=await coreModelRequest('/settings');
       if(!config.activeId)throw Error('llm_not_configured');
-      invitation.generationAttempted=true;
-      if(!await save()){delete invitation.generationAttempted;throw Error('邀请状态未保存。');}
+      if(!retry){
+        invitation.generationAttempted=true;
+        if(!await save()){delete invitation.generationAttempted;throw Error('邀请状态未保存。');}
+      }
+      retryInvitation=undefined;
       const choices=invitation.options.map(option=>systemEnglish.get(option)||option);
       const text=await requestGlobalText('together-invite-generate',{current:{text:'Write today’s daily invitation.'},
         history:recentCharText(char.id,24),persona:characterPersona(char),
@@ -9857,7 +9871,8 @@ async function refreshDailyInvitation(now=Date.now()){
     else await generate();
   }catch(error){
     dailyInvitationRetryAt=now+60000;
-    if(invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
+    if(error.message==='timed_event_busy')retryInvitation=invitation;
+    else if(invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
   }finally{
     dailyInvitationPending=false;
     if(page==='app'&&appName==='情侣空间'&&togetherTab==='invites'&&state.togetherRoleId===char.id)render();
