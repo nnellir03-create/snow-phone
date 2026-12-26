@@ -234,3 +234,13 @@ for(const mode of ['during lookup','before send','unchanged'])test('Concept resu
   unlinkSync(filename);
   assert.throws(session.verify,{code:'memory_stale'});
 });
+
+test('Owner readability tracks original reviewed digests even when display categories have aliases',async t=>{
+  const {writer,cfg,space,expected,view,rows}=synthetic(t);
+  cfg.accountRecall=()=>({role,space,digests:expected});
+  writer.recordDecision(role,alias,'local');
+  const current=async()=>(await view()).find(x=>x.id===alias.id);
+  assert.equal((await current()).readable,true);
+  rows.find(row=>row.id===alias.id).content+=' (changed)';
+  assert.notEqual((await current())?.readable,true);
+});

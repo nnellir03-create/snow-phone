@@ -46,3 +46,43 @@ test('Account idle and daily inputs exclude memories available to managed wake',
   assert.equal(db.prepare('SELECT count(*) n FROM memory_write_records').get().n,1);
   assert.equal(db.prepare('SELECT count(*) n FROM memory_recall_logs').get().n,0);
 });
+
+test('A cancelled managed wake cannot reuse a previously authorized recall',async t=>{
+  const {service,configure,remember,add}=memoryFixture(t);
+  configure({organize:true,write:true,review:false});
+  const id=add('Synthetic orchard',{extra:{author:'user'}});
+  remember('Synthetic orchard visit',{pinned:true,sources:[id]});
+  const controller=new AbortController();
+  const recall=await service.wakeRecall('A',id,'test',controller.signal,()=>true);
+  assert.match(JSON.stringify(recall.value),/orchard visit/);
+  assert.equal(recall.valid(),true);
+  controller.abort();
+  assert.equal(recall.valid(),false);
+});
+
+for(const mode of ['abort','revoke','switch'])test('scene context rechecks '+mode+' after recall',async t=>{
+  const {service,ref,configure,remember}=memoryFixture(t);
+  configure({read:true,retrieve:true});
+  remember('Rose gardening in the garden',{pinned:true});
+  const scene=service.bindScene('owner',{...ref,role:'A'},'garden','Rose',{persona:{name:'Char'}});
+  const controller=new AbortController();
+  const context=await scene.readContext(controller.signal,10,900);
+  assert.equal(context.memories,1);
+  context.verify();
+  if(mode==='abort')controller.abort();
+  if(mode==='revoke')configure({read:false});
+  if(mode==='switch')service.bind('owner',ref.channel,'B',Date.now()+300000,2);
+  assert.throws(context.verify);
+});
+
+test('private recall cannot feed a cancelled model continuation',async t=>{
+  const {configure,remember,recall}=memoryFixture(t);
+  configure({read:true,retrieve:true});
+  remember('Synthetic orchard',{pinned:true});
+  const controller=new AbortController();
+  const result=await recall('orchard',{signal:controller.signal});
+  assert.match(result.text,/orchard/);
+  result.verify();
+  controller.abort();
+  assert.throws(result.verify);
+});

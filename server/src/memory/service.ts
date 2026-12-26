@@ -85,7 +85,7 @@ async function native<T>(ob:OBAdapter,input:object,schema:z.ZodType<T>,write=fal
   }
 }
 const category=(domain:string)=>domain==='person'?4:domains.findIndex(d=>d===domain)+1;
-const format=(row:Bucket)=>({id:row.id,title:row.title,text:row.content,category:category(row.domain[0]),
+const format=(row:Bucket,domain:string)=>({id:row.id,title:row.title,text:row.content,category:category(domain),
   date:row.tags.find(tag=>tag.startsWith('date:'))?.slice(5)??row.created.slice(0,10),
   anchor:row.anchor,pin:row.pinned,archived:row.archived,hidden:row.hidden});
 type Ref=z.infer<typeof reference>;
@@ -218,7 +218,11 @@ export class MemoryService{
     const {value,read}=w.permissions(role);
     const budget=read&&value.retrieve?Math.min(value.budget,scope==='moments'?180:900):0;
     const readContext=async(signal:AbortSignal,history:number,room:number)=>{
-      const active=()=>this.current(owner,ref)===role&&w.permissions(role).read&&isDeepStrictEqual(w.permissions(role).value,value);
+      const active=()=>{
+        signal.throwIfAborted();
+        const grant=w.permissions(role);
+        return this.current(owner,ref)===role&&grant.read&&isDeepStrictEqual(grant.value,value);
+      };
       const empty=(reason:string)=>({content:'',reason,recent:0,memories:0,verify});
       if(!budget||!active())return empty('disabled');
       if(!topical(query))return empty('no_match');
@@ -356,7 +360,7 @@ export class MemoryService{
       tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(context)}};
     const {selected}=new ContextBuilder().addCharacterMemories(built,rows,Math.min(512,value.budget),Math.min(2,value.count),memoryPromptsV1.recall);
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
-    const valid=()=>current()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision&&
+    const valid=()=>!signal.aborted&&current()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision&&
       this.confirmed(role,evidence,true).length===selected.length;
     if(!valid())return fail(409,'memory_stale');
     return {valid,value:built.messages.slice(0,-1).map(m=>m.content)};
@@ -368,7 +372,8 @@ export class MemoryService{
     const w=this.writer;
     const role=this.current(owner,ref);
     const source=w.source(role,ref.message);
-    const valid=()=>this.current(owner,ref)===role&&source?.author==='user'&&source.text===text&&
+    signal.throwIfAborted();
+    const valid=()=>!signal.aborted&&this.current(owner,ref)===role&&source?.author==='user'&&source.text===text&&
       w.db.prepare(`SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=? AND deleted=0 AND revision=?
         AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`).get(role,ref.message,turn,source.revision);
     if(!valid())return fail(403,'memory_source_invalid');
@@ -516,15 +521,18 @@ export class MemoryService{
     if(result.results.some(row=>!allowed.has(row.id)))return fail(503,'memory_native_unavailable');
     return result;
   }
-  private confirmed(role:string,rows:Bucket[],forModel=false,original=false){
+  private domain(id:string,domain:string,approval:ReturnType<MemoryWriter['importApproval']>){
+    return domain==='ghost_self'&&approval?.account&&approval.allows(id)?'character_self':this.writer.domainAlias(domain);
+  }
+  // Keep original domains until every digest check has finished.
+  private confirmed(role:string,rows:Bucket[],forModel=false,original=!forModel){
     const decisionFor=this.writer.confirmedDecisions(role,rows);
     // A job can produce unrelated memories. Check the evidence for this bucket only.
     // Withdrawal changes the message revision, so match its stable identity across revisions.
     const visible=forModel&&evidenceGuard(this.writer,role,false,rows);
     const authorized=rows.some(r=>r.material)&&checkMaterials(this.writer,role,rows,!forModel);
     const approval=this.writer.importApproval(role,rows);
-    const alias=(id:string,domain:string)=>domain==='ghost_self'&&approval?.account&&approval.allows(id)
-      ?'character_self':this.writer.domainAlias(domain);
+    const alias=(id:string,domain:string)=>this.domain(id,domain,approval);
     return rows.filter(row=>{
       if(row.material)return authorized&&authorized.has(row.id);
       if(row.id.startsWith('material-'))return false;
@@ -550,7 +558,7 @@ export class MemoryService{
     return groupSources(sources);
   }
   private formatted(role:string,rows:Bucket[],visible=new Set(this.modelRows(role,rows).map(r=>r.id)),
-      sources=this.itemSources(role,rows)){
+      sources=this.itemSources(role,rows),approval=this.writer.importApproval(role,rows)){
     const w=this.writer,read=w.permissions(role).read,ids=JSON.stringify(rows.map(r=>r.id));
     const local=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='local'
       AND bucket IN (SELECT value FROM json_each(?))`).all(role,ids).map(r=>r.bucket));
@@ -570,7 +578,7 @@ export class MemoryService{
       const unavailableReason=readable?undefined:!read?'disabled':row.hidden||row.archived?'hidden':
         row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))?'filtered':
         !row.material&&origin!=='legacy'&&decision?.(row)==='native'?'evidence':'permission';
-      return {...format(row),origin,readable,unavailableReason,...(row.material&&{material:row.material}),
+      return {...format(row,row.material?row.domain[0]:this.domain(row.id,row.domain[0],approval)),origin,readable,unavailableReason,...(row.material&&{material:row.material}),
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
   }
@@ -616,7 +624,7 @@ export class MemoryService{
     const allowed=this.modelRows(role,ownerRows);
     const visible=new Set(allowed.map(r=>r.id));
     const sources=this.itemSources(role,ownerRows);
-    const items=this.formatted(role,ownerRows,visible,sources).map(row=>{
+    const items=this.formatted(role,ownerRows,visible,sources,approval).map(row=>{
       const ids=sources.get(row.id)?.map(s=>s.id)??[];
       return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:row.origin==='legacy'&&!approval?.allows(row.id),
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
