@@ -676,8 +676,7 @@ function recordHabit(id,value){
     queue.updates[day]={...queue.updates[day],[habitModelFields[id]]:value};
     queue.updatedAt=Date.now();
   }
-  save();
-  return true;
+  return save();
 }
 function pendingHabitWakeup(now,since=0){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
@@ -786,12 +785,15 @@ function openHabitSteps(){
     '<div class="row"><button type="button" class="soft" data-steps-cancel>取消</button><button class="primary">保存</button></div></form>';
   const form=dialog.querySelector('form');
   form.querySelector('[data-steps-cancel]').addEventListener('click',()=>dialog.close());
-  form.addEventListener('submit',event=>{
+  form.addEventListener('submit',async event=>{
     event.preventDefault();
     const updated=recordHabit('habit-steps',form.elements.steps.valueAsNumber);
-    if(imported!==undefined&&imported===linkedSteps())history.replaceState(history.state,'',location.pathname+location.search);
     dialog.close();
     if(updated)render();
+    if(imported===undefined)return;
+    // An earlier quota error can leave the same value pending in this tab.
+    const saved=updated?await updated:!pendingStateSave||await save();
+    if(saved&&imported===linkedSteps())history.replaceState(history.state,'',location.pathname+location.search);
   });
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);

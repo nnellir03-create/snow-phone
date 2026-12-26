@@ -825,6 +825,21 @@ test('older IndexedDB browsers can inspect an absent shelf and import immediatel
   assert.deepEqual(results,[[],undefined,0,{id:'first',text:'旧版浏览器。'}]);
 });
 
+async function rejectNextSave(page){
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await page.evaluate(key=>{
+    const proto=globalThis.Storage.prototype,put=proto.setItem;
+    proto.setItem=function(name,value){
+      if(name===key){
+        proto.setItem=put;
+        globalThis.rejected=true;
+        throw new globalThis.DOMException('synthetic quota','QuotaExceededError');
+      }
+      return put.call(this,name,value);
+    };
+  },stateKey);
+}
+
 for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can be retried without duplicate notices',async t=>{
   const origin=await serveStatic(t);
   const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
@@ -855,18 +870,7 @@ for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can b
     return [deliveryOrders,shopping,messages];
   });
   const before=await inspect();
-  await oncePhoneDialog(page,dialog=>dialog.accept());
-  await page.evaluate(key=>{
-    const proto=globalThis.Storage.prototype,put=proto.setItem;
-    proto.setItem=function(name,value){
-      if(name===key){
-        proto.setItem=put;
-        globalThis.rejected=true;
-        throw new globalThis.DOMException('synthetic quota','QuotaExceededError');
-      }
-      return put.call(this,name,value);
-    };
-  },stateKey);
+  await rejectNextSave(page);
   await confirm.click();
   await page.waitForFunction(()=>globalThis.rejected);
   assert.deepEqual(await inspect(),before);
@@ -875,4 +879,25 @@ for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can b
   const saved=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),stateKey);
   assert.equal(saved.messages.filter(m=>m.kind===app+'Arrived').length,1);
   assert.equal(saved.messages.length-before[2].length,app==='delivery'?2:1);
+});
+
+test('a failed linked step import preserves the URL for explicit retry',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-06-06T11:00:00Z'));
+  const link=origin+'/#nellie-steps=2310&date=2026-06-06';
+  await page.goto(link);
+  await rejectNextSave(page);
+  const submit=async()=>{
+    await page.locator('[data-habit="habit-steps"]').click();
+    assert.equal(await page.locator('input[name=steps]').inputValue(),'2310');
+    await page.locator('.habit-steps-sheet button.primary').click();
+  };
+  await submit();
+  await page.waitForFunction(()=>globalThis.rejected);
+  assert.equal(page.url(),link);
+  await submit();
+  await page.waitForURL(origin+'/');
+  assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).habitCheckins['2026-06-06']['habit-steps'],stateKey),2310);
 });
