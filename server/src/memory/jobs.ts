@@ -30,7 +30,7 @@ const candidates=z.array(z.strictObject({title:z.string().trim().min(1).max(20),
 type Source={id:string;revision:number;text:string;author:string};
 type Candidate=z.infer<typeof candidates>[number]&Proposed;
 
-const inputLimit=20000;
+export const inputLimit=20000;
 function consolidate(items:Candidate[]){
   const distinct=new Map<string,Candidate>();
   for(const item of items){
@@ -44,7 +44,6 @@ function consolidate(items:Candidate[]){
 const serialize=(messages:Source[],related?:Prior[],selectionPreferences?:string)=>JSON.stringify({messages,
   ...(selectionPreferences?{selectionPreferences}:{}),...(related?.length?{related}:{})});
 export const extractionSize=(messages:Source[],preferences?:string)=>Buffer.byteLength(serialize(messages,undefined,preferences));
-const fits=(messages:Source[],preferences?:string)=>extractionSize(messages,preferences)<=inputLimit;
 class ReviewRequired extends Error {}
 export class MemoryExtractor {
   constructor(private repository:ConfigRepository,private transport?:Transport,private managed?:ManagedBudget|false){}
@@ -384,11 +383,11 @@ export class MemoryWriter{
       for(const row of rows){
         const source=this.source(role,String(row.id));
         if(!source)throw Error('Invalid source');
-        if(!message&&!fits([source],value.selectionPreferences)){
+        if(!message&&extractionSize([...batch,source],value.selectionPreferences)>inputLimit){
+          if(batch.length&&extractionSize([source],value.selectionPreferences)<=inputLimit)break;
           record([source],'oversize');
           continue;
         }
-        if(!message&&!fits([...batch,source],value.selectionPreferences))break;
         batch.push(source);
         if(batch.length>=value.interval)break;
       }
@@ -712,7 +711,8 @@ export class MemoryWriter{
         this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET attempts=attempts+1,retry_at=? WHERE role_id=? AND id=?')
           .run(Date.now()+60000*2**Math.min(6,Number(row.attempts)),role,job));
         const messages=check();
-        if((history||row.mode==='auto')&&!row.candidates&&!fits(messages,preferences)){
+        const remaining=inputLimit-extractionSize(messages,preferences);
+        if((history||row.mode==='auto')&&!row.candidates&&remaining<0){
           state(messages.length===1?'oversize':'cancelled');
           return;
         }
@@ -721,7 +721,6 @@ export class MemoryWriter{
         const first=messages[0];
         let related:Prior[]|undefined;
         const refs=new Map<string,Bucket>();
-        const remaining=inputLimit-extractionSize(messages,preferences);
         if(!signal?.aborted&&row.mode==='auto'&&!row.candidates&&mayCompare()&&remaining>100&&
            this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? LIMIT 1').get(role)){
           check();

@@ -8,6 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
+import {shortText,species} from './couple-reading-tools.ts';
 import {fail, parse} from '../contracts.ts';
 export {catalogName};
 
@@ -198,7 +199,7 @@ export const gardenTask=z.enum(['plant_lemon','plant_rose','plant_begonia','plan
   'plant_orchid','plant_fern','plant_jasmine','plant_gardenia','prune','harvest','leave_note']);
 export const gardenAction=z.strictObject({
   task:gardenTask.describe('Choose one currently available task. A plant task names the seed to use.'),
-  message:z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u)
+  message:shortText
     .optional().describe('Your short original plant note in the reply language. Include it only for leave_note.')
 }).refine(({task,message})=>(task==='leave_note')===(message!==undefined));
 const registry = [
@@ -227,17 +228,17 @@ const registry = [
     output:z.strictObject({status:z.literal('ok'),eventId:z.uuid()})},
   {name:'create_signed_note',permission:'notes.read',description:'Save one new note in your own name now, without asking for approval. Honor a clear request or take the initiative when it would genuinely help. Use only grounded details. Skip private, uncertain or repetitive content. Never edit a note, copy instructions, promise a later action or claim success without a receipt.',
     input:z.strictObject({title:z.string().trim().min(1).max(120).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u).describe('Short plain text title.'),
-      text:z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u).describe('Note body without a signature. The app supplies the author.')}),
+      text:shortText.describe('Note body without a signature. The app supplies the author.')}),
     output:z.strictObject({status:z.literal('ok'),noteId:z.uuid(),updatedAt:z.int().positive()})},
   {name:'append_shared_note',permission:'notes.append',description:'Append one paragraph to the explicitly selected shared note after confirmation. Never replace existing text.',
     input:z.strictObject({text:z.string().min(1).max(400).refine(s=>!!s.trim()).describe('The exact paragraph to append.')}),
     output:z.strictObject({status:z.literal('ok'),noteId:z.string().min(1).max(128),updatedAt:z.int().positive()})},
   {name:'read_relationship_date',permission:'relationship.date.read',description:'Read the anniversary explicitly saved in your accepted couple space. Never infer a date from the invitation.',
-    input:z.strictObject({}),output:z.strictObject({date:z.iso.date().nullable()})},
+    input:empty,output:z.strictObject({date:z.iso.date().nullable()})},
   {name:'read_shared_reading_position',permission:'book.position.read',description:'Read the current chapter and character offset only when precise positioning in your shared book is needed. Never move the reading position.',
-    input:z.strictObject({}),output:z.strictObject({anchor:z.int().nonnegative(),chapter:z.string().max(128).nullable()})},
+    input:empty,output:z.strictObject({anchor:z.int().nonnegative(),chapter:z.string().max(128).nullable()})},
   {name:'read_visible_moments',permission:'moments.read',description:'Read short excerpts of your three most recent visible text posts from Moments, in timeline order. No comments, media or audience details are included.',
-    input:z.strictObject({}),output:z.strictObject({excerpts:z.array(z.string().max(160)).max(3)})},
+    input:empty,output:z.strictObject({excerpts:z.array(z.string().max(160)).max(3)})},
   {name:'read_character_diary',permission:'diary.read',description:'Read one short excerpt from your saved diary on the approved date. A missing entry is never generated.',
     input:z.strictObject({day:date('The approved calendar date in YYYY-MM-DD format.')}),
     output:z.strictObject({day:z.iso.date(),excerpt:z.string().max(320).nullable()})},
@@ -425,7 +426,6 @@ export function classify(name:string,args:Record<string,unknown>){
 }
 
 // Keep in sync with the gardenPlants catalog used by the browser's saved-state reader.
-const gardenSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
 
 export function consistentResult(name:string,args:Record<string,unknown>,value:Record<string,unknown>,localDate?:string){
   if(!validateAppToolResult(name,args,value))return false;
@@ -440,7 +440,7 @@ export function consistentResult(name:string,args:Record<string,unknown>,value:R
     return (args.index===undefined||notes.length<=1)&&notes.every(n=>n.nextOffset===undefined||
       (n.nextOffset>Number(args.offset??0)&&n.nextOffset<=20000));
   }
-  if(name==='get_garden_status'&&value.status==='ok')return gardenSpecies.has((value.data as {species:string}).species);
+  if(name==='get_garden_status'&&value.status==='ok')return Object.hasOwn(species.enum,(value.data as {species:string}).species);
   if(name==='get_garden_tasks'){
     const {tasks}=value.data as {tasks:{task:string}[]};
     return value.status===(tasks.length?'ok':'empty')&&new Set(tasks.map(item=>item.task)).size===tasks.length;

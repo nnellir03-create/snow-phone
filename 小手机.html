@@ -1008,11 +1008,11 @@ async function refreshPlannedDesktopNote(now){
   }catch(error){desktopPlanRetryAt=now+60000;desktopBoardStatus=textRequestFailure(error);if(page==='desktopBoard')render();}
   finally{desktopPlanBusy=false;}
 }
-async function createDesktopNote(automatic=false){
+async function createDesktopNote(){
   const char=desktopChar();
   if(!char||desktopBoardBusy)return;
   desktopBoardBusy=true;desktopBoardStatus='';
-  if(!automatic)render();
+  render();
   try{
     const history=messages(char.id).filter(eligibleChatContext).filter(entry=>typeof entry.text==='string'&&entry.text.trim()).slice(-8)
       .map(entry=>({role:entry.author==='user'?'user':'assistant',text:entry.text.slice(0,400)}));
@@ -2629,7 +2629,7 @@ const memoryPreview=(()=>{
     const p=s.screen,l=p.letter;
     const d=p.draft??={title:'',writer:'',text:'',lockType:l?.lock_type||'none',unlockDate:localDate(l?.unlock_date)};
     const field=(key,caption,max)=>'<label class="line">'+caption+'<input data-ob="'+key+'" maxlength="'+max+'" value="'+esc(d[key])+'" required></label>';
-    let body='';
+    let body;
     if(l){
       body=group('<div class="mem-card"><small data-keep-language>'+esc(l.writer_name||l.user_name||l.author)+' · '+esc(l.date)+'</small>'+
         (l.locked?status(tr('信件尚未解锁','Letter is still sealed')):'<strong data-keep-language>'+esc(l.title)+'</strong><div class="mem-letter" data-keep-language>'+esc(l.content)+'</div>')+
@@ -5237,8 +5237,7 @@ function privateTurnChoices(char,message,handlers){
   if(char.permissions?.[13]===true&&message.id&&message.author==='user'&&!message.kind&&message.text?.trim()&&!message.revoked&&
     !/不要收藏|别收藏|不要记|别记|do not save|don't save/i.test(message.text)&&!['both','char'].includes(space.keepsakes?.[message.id]?.by))result.keep=true;
   if(handlers?.has('tend_shared_plant')&&!space.garden?.agentTurns?.includes(message.turnId)&&plant&&plant.health>=20&&!plant.done&&plant.care<gardenGoal&&
-      now>=gardenStart(plant)&&now<gardenStart(plant)+gardenWindow&&plant.careSlots?.[gardenNeed(plant)]!==plant.slot&&
-      !declinesGarden(message.text))result.care=gardenNeed(plant);
+      now>=gardenStart(plant)&&now<gardenStart(plant)+gardenWindow&&plant.careSlots?.[gardenNeed(plant)]!==plant.slot)result.care=gardenNeed(plant);
   return result;
 }
 function calendarWriteRequest(text){
@@ -6779,9 +6778,9 @@ function messageMenu(m){
   document.body.append(dialog);
   phoneDialogs.show(dialog);
 }
-function activeVoice(settings,kind){
-  const profile=settings.configs.find(item=>item.id===settings.active[kind]);
-  if(!profile)throw Error(kind==='tts'?'请先激活语音合成配置。':'请先激活语音识别配置。');
+function activeVoice(settings){
+  const profile=settings.configs.find(item=>item.id===settings.active.tts);
+  if(!profile)throw Error('请先激活语音合成配置。');
   return profile;
 }
 function clearMessageAudio(message){
@@ -6815,7 +6814,7 @@ async function voiceBlob(message){
   const settings=await voiceAPI('/settings');
   if(id&&legacyStore.chatWithdrawals)await legacyStore.withSaveLock(()=>syncChatWithdrawals(true));
   verify();
-  const config=activeVoice(settings,'tts');
+  const config=activeVoice(settings);
   const voiceId=character?.voiceId||config.voiceId;
   if(!voiceId)throw Error('请先为角色或语音配置填写 Voice ID。');
   const signature=JSON.stringify([text,voiceId,character?.voiceBase,settings.revision,config.id]);
@@ -9488,7 +9487,7 @@ async function voiceModelAction(button){
     }
     const form=button.form,payload=voiceDraft(form);
     if(action==='sample'){
-      const config=activeVoice(voicePanel.data,'tts');
+      const config=activeVoice(voicePanel.data);
       if(config.id!==voicePanel.editor||config.base!==payload.base||config.model!==form.elements.model.value.trim()||payload.key){
         throw Error('请先保存并激活此 TTS 配置，再试听。');
       }
@@ -9604,7 +9603,7 @@ async function testRoleVoice(){
   test.disabled=true;
   try{
     status.textContent='正在生成试听…';
-    const settings=await voiceAPI('/settings'),profile=activeVoice(settings,'tts');
+    const settings=await voiceAPI('/settings'),profile=activeVoice(settings);
     const sound=await requestVoice({voiceId,billRole,voiceBase:profile.base,expectedRevision:settings.revision});
     await showVoiceResult(form,status,sound);
   }catch(error){status.textContent=textRequestFailure(error);}
@@ -9975,7 +9974,6 @@ async function generateGardenEntry(char,id,entry){
     if(entry.harvest!==harvest&&typeof entry.charNote!=='string'){
       gardenJobs.delete(entry);
       generateGardenEntry(char,id,entry);
-      return;
     }
   }finally{if(entry.harvest===harvest)gardenJobs.delete(entry);}
 }
@@ -10726,8 +10724,8 @@ function deliveryHeader(title,action='back',withSearch=false){
     (delivery.loadingShops?' aria-busy="true" disabled':'')+'>'+uiIcon('refresh')+'</button>':'';
   return storeHeader(title,back,refresh,withSearch?storeSearch('deliverySearch',delivery.query,'搜索外卖','搜店铺、菜品或品类'):'');
 }
-function deliveryArt(shop,icon=shop.icon){
-  return '<span class="takeout-art" style="--food-tint:'+shop.tint+'" aria-hidden="true">'+icon+'</span>';
+function deliveryArt(shop){
+  return '<span class="takeout-art" style="--food-tint:'+shop.tint+'" aria-hidden="true">'+shop.icon+'</span>';
 }
 function deliveryTabs(){
   const current=delivery.view==='result'?'orders':['shop','checkout'].includes(delivery.view)?'list':delivery.view;
@@ -11098,10 +11096,10 @@ function phoneArt(role,snapshot,photo){
   const source=pic(cached)?cached:pic(photo.image)?photo.image:ref?.photo;
   return '<div class="inspect-art">'+(pic(source)?'<img loading="lazy" alt="'+esc(photo.title)+'" src="'+pic(source)+'">':'<span aria-label="照片占位" role="img">'+photo.icon+'</span>')+'</div>';
 }
-function roleAccount(roleId,source=state){
-  const records=[...(source.shopping?.orders||[]),...Object.values(source.deliveryOrders||{}),...(source.wallet?.ledger||[])]
+function roleAccount(roleId){
+  const records=[...(state.shopping?.orders||[]),...Object.values(state.deliveryOrders||{}),...(state.wallet?.ledger||[])]
     .filter(row=>row.roleFunds?.role===roleId).sort((a,b)=>b.createdAt-a.createdAt);
-  const content=source.inspectedPhones?.[roleId]?.content;
+  const content=state.inspectedPhones?.[roleId]?.content;
   const spent=(content?.expenses||[]).reduce((total,row)=>total+Math.round(row.amount*100),0);
   const {bank,savings,cash}=records[0]?.roleFunds||content?.funds||{bank:Math.max(0,540000-spent),savings:620000,cash:18000};
   return {records,opening:{role:roleId,bank,savings,cash},balance:records.reduce((v,r)=>v+r.roleFunds.delta,bank)};
@@ -12950,10 +12948,8 @@ function openMusicPanel(kind){
     }).catch(error=>{if(target.isConnected)target.textContent=error.message||'评论读取失败。';});
   }
 }
-async function desktopControl(action,track,seconds){
-  const params=new URLSearchParams({action});
-  if(track){params.set('id',track.id);params.set('original',track.originalId);}
-  if(seconds!==undefined)params.set('seconds',seconds);
+async function desktopControl(track){
+  const params=new URLSearchParams({action:'play',id:track.id,original:track.originalId});
   if(remoteMusic())return musicAPI('local?'+params,true);
   const response=await fetch('/api/music/local?'+params,{method:'POST',headers:{'X-Snow-Phone-Control':'1'}});
   if(!response.ok)throw Error('本机播放器暂时无法执行。');
@@ -13321,7 +13317,7 @@ async function performMusicAction(action,index,button,signal,guard){
     if(!url&&cloudTrack&&track.id&&track.originalId){
       musicStatus='正在获取网易云授权音源…';updateMusicStatus();
       try{
-        const result=await desktopControl('play',track);
+        const result=await desktopControl(track);
         if(request!==musicRequest)return;
         url=result.url||'';
         if(!url){
@@ -13587,7 +13583,7 @@ function shopScreen(){
       (cartCount?' aria-label="购物车，'+count+' 件商品"':'')+'><span class="shop-tab-icon">'+uiIcon(icon)+
       (cartCount?'<span class="shop-cart-count" aria-hidden="true">'+(count>99?'99+':count)+'</span>':'')+'</span><span>'+label+'</span></button>';
   }).join('')+'</nav>';
-  let content='', footer='';
+  let content,footer='';
   if(shop.screen==='home'){
     const items=shopProducts();
     content=(shop.query?'<div class="shop-tools"><button type="button" data-shop="clear">清除搜索</button></div>':'')+
@@ -14725,7 +14721,7 @@ function forumScreen(){
   const t=forumText, data=forumData(), self=forumPerson('self');
   if(forumView.screen==='compose'&&!forumView.id)return forumComposePage(self);
   const post=data.posts.find(item=>item.id===forumView.id);
-  let title=t('X 论坛','X Forum'),content='';
+  let title=t('X 论坛','X Forum'),content;
   if(forumView.screen==='feed'){
     const following=forumView.tab==='following';
     content=forumTabs('tab',[['recommended',t('为你推荐','For you')],['following',t('正在关注','Following')]],forumView.tab)+
@@ -17476,12 +17472,12 @@ function openVoiceCall(char,eventId){
     lastSpeech=0;
     clearTimeout(silenceTimer);
   }
-  async function releaseMic(keep){
+  async function releaseMic(){
     const capture=micCapture;
     micCapture=undefined;
     if(!capture)return;
     clearInterval(capture.sample);
-    capture.keep=keep;
+    capture.keep=false;
     const stopped=stopRecorder(capture);
     capture.stream.getTracks().forEach(track=>track.stop());
     void capture.context.close().catch(()=>{});
@@ -17585,7 +17581,7 @@ function openVoiceCall(char,eventId){
     if(!live)return;
     const revision=++micRevision;
     muted=!muted;updateMic();
-    if(muted){stopRecognition();micRelease=releaseMic(false).catch(()=>{});return;}
+    if(muted){stopRecognition();micRelease=releaseMic().catch(()=>{});return;}
     await micRelease;
     await voiceReady;
     if(muted||revision!==micRevision||lifetime.signal.aborted)return;
@@ -17606,7 +17602,7 @@ function openVoiceCall(char,eventId){
         if(!event.data.size)return;
         capture.bytes+=event.data.size;
         if(capture.bytes<=maxAudioBytes)capture.chunks.push(event.data);
-        else if(micCapture===capture)void releaseMic(false).catch(()=>{});
+        else if(micCapture===capture)void releaseMic().catch(()=>{});
       };
       recorder.onstop=()=>{
         const blob=new Blob(capture.chunks,{type:recorder.mimeType||capture.chunks[0]?.type});
@@ -17653,7 +17649,7 @@ function openVoiceCall(char,eventId){
     finishRinging();
     if(sheet.contains(floatingSelect?.select))closeFloatingSelect();
     live=false;lifetime.abort();clearTimeout(silenceTimer);clearInterval(callClock);
-    stopRecognition();void releaseMic(false).catch(()=>{});clearAudio();dialog.remove();phone.inert=false;
+    stopRecognition();void releaseMic().catch(()=>{});clearAudio();dialog.remove();phone.inert=false;
     if(callStarted||eventId){
       const now=Date.now(),id=uuid(),durationSeconds=callStarted?Math.max(0,Math.floor((now-callStarted)/1000)):0;
       const text=callStarted?t('语音通话','Voice call'):unanswered==='missed'?t('未接语音通话','Missed voice call'):t('已拒接语音通话','Declined voice call');
@@ -18242,7 +18238,7 @@ view.addEventListener('submit',async e=>{
   try{
     if(f.id==='roleVoiceForm'){
       const char=role(),voiceId=data.get('voiceId').trim();
-      const voiceBase=voiceId?activeVoice(await voiceAPI('/settings'),'tts').base:undefined;
+      const voiceBase=voiceId?activeVoice(await voiceAPI('/settings')).base:undefined;
       char.voiceId=voiceId;char.voiceBase=voiceBase;
       if(roleDraft?.id===char.id){roleDraft.voiceId=voiceId;roleDraft.voiceBase=voiceBase;}
       f.querySelector('#modelStatus').textContent=await save()?'Voice ID 已保存。':'Voice ID 已暂存。';

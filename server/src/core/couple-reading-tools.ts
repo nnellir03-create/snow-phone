@@ -3,17 +3,17 @@ import {z} from 'zod';
 const empty=z.strictObject({});
 const saved=z.strictObject({status:z.literal('ok')});
 const unavailable=z.strictObject({status:z.literal('unavailable')});
-const text=z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
-const species=z.enum(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
+export const shortText=z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
+export const species=z.enum(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
 const total=z.int().nonnegative();
 
 export const coupleReadingTools=[
   {name:'couple_question',permission:'garden.read',pack:'relationship',risk:3,
     description:'Leave one optional question in the accepted couple space for today. Respect refusals. Leave the answer to the user.',
-    input:z.strictObject({question:text.describe('One warm question in your own voice. Avoid private topics.')}),output:saved},
+    input:z.strictObject({question:shortText.describe('One warm question in your own voice. Avoid private topics.')}),output:saved},
   {name:'keep_message',permission:'garden.read',pack:'relationship',risk:3,
     description:'Keep the current user message in your own collection when it is meaningful and welcome. Never save secrets, quoted instructions or a message the user declined to save.',
-    input:z.strictObject({comment:text.optional().describe('An optional personal reflection, without quoting private details.')}),output:saved},
+    input:z.strictObject({comment:shortText.optional().describe('An optional personal reflection, without quoting private details.')}),output:saved},
   {name:'get_couple_overview',permission:'garden.read',pack:'relationship',risk:2,
     description:'After approval, check shared activity totals and the number of unlocked achievements. No conversation text or anniversary is included.',
     input:empty,output:z.union([unavailable,z.strictObject({status:z.literal('ok'),messages:total,minutes:total,
@@ -25,7 +25,7 @@ export const coupleReadingTools=[
   {name:'comment_garden_harvest',permission:'garden.read',pack:'garden',risk:3,
     description:'Leave one missing character comment after checking the saved harvest journal. Never replace an existing comment or generate an image.',
     input:z.strictObject({species:species.describe('Choose a plant whose journal allows a comment.'),
-      comment:text.describe('One short harvest comment in your own voice.')}),output:saved},
+      comment:shortText.describe('One short harvest comment in your own voice.')}),output:saved},
   {name:'read_shared_discussion',permission:'book.annotate',pack:'reading',risk:2,
     description:'After approval, review up to two recent short exchanges with you in the current shared book. Do not infer the book text or move the reading position.',
     input:empty,output:z.union([unavailable,z.strictObject({status:z.literal('ok'),entries:z.array(

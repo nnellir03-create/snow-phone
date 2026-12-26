@@ -168,13 +168,8 @@ function relativeDay(text:string,today:string){
 const completeReads=new Set(['read_daily_checkins','get_character_schedule','read_relationship_date',
   'get_couple_overview','get_garden_status','get_garden_tasks','read_garden_journal',
   'read_visible_moments','read_shared_reading_position','read_shared_discussion']);
-export function fullyAnswered({name,value,complete}:{name:string;value:unknown;complete?:boolean}){
-  if(complete===false)return false;
-  if(completeReads.has(name))return true;
-  if(!pagedReads.has(name)||!value||typeof value!=='object')return false;
-  if(complete)return true;
-  const result=value as {rows?:unknown[];total?:number;nextOffset?:number};
-  return !result.nextOffset&&Array.isArray(result.rows)&&result.rows.length===result.total;
+export function fullyAnswered({name,complete}:ReadResult){
+  return complete&&(completeReads.has(name)||pagedReads.has(name));
 }
 
 type Turn=ReturnType<BrowserToolBridge['begin']>;

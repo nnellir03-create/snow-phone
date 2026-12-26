@@ -143,7 +143,7 @@ export async function runToolTurns(
         if(row)row.rejection={reason,...(tool&&{tool})};
         if(!tool||reason==='unavailable_action'||corrected||!snapshot.messages?.some(m=>m.role==='system'))throw error;
         corrected=true;
-        feedback=[privateCorrectionV1.instruction,tool&&'Rejected tool: '+tool+'.',privateCorrectionV1[reason]].filter(Boolean).join(' ');
+        feedback=privateCorrectionV1.instruction+' Rejected tool: '+tool+'. '+privateCorrectionV1[reason];
         continue;
       }
       // A validated batch that cannot fit must never be partially dispatched or replayed.

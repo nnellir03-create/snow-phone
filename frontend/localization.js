@@ -29,7 +29,6 @@ Char 的评语|Char’s comment
 热度|Heat
 已解锁成就|Achievements unlocked
 成就|Achievements
-种花|Garden
 已解锁|Unlocked
 完成一次语音通话|Complete a practice voice call
 普通|Common
@@ -72,11 +71,9 @@ Char 收到你的回复了。|Char received your reply.
 仅允许 Char 查看一个 App|Allow Char to view one app only
 允许 Char 查看全部手机界面|Allow Char to view the whole phone
 选择允许查看的 App|Choose an app to allow
-预览授权范围|Preview access
 关闭授权|Revoke access
 尚未授权|Access is off
 请先选择一个 App。|Choose an app first.
-暂无可预览的内容。|There is nothing to preview yet.
 购物|Shopping
 备忘录|Notes
 钱包|Wallet
@@ -140,10 +137,8 @@ X 论坛|X Forum
 新增桌面页|Add home screen page
 相伴天数|Days together
 在一起的日期|Together since
-点 Our Days 设置纪念日|Tap Our Days to set your anniversary
 最近消息|Recent messages
 留言板|Message Board
-让 Char 留一句话|Ask Char to leave a note
 请 Char 留一句话|Ask Char to leave a note
 正在写留言…|Writing a note…
 还没有留言。|No notes yet.
@@ -152,7 +147,6 @@ X 论坛|X Forum
 生成超时，请重试。|The request timed out. Try again.
 打开通讯开始聊天|Open Messages to start a chat
 发来一张图片|Sent a photo
-请在通讯录创建一个角色。|Create a character in Contacts first.
 暂无角色|No characters yet
 暂无好友|No contacts yet
 通讯录|Contacts
@@ -168,13 +162,11 @@ X 论坛|X Forum
 发送|Send
 正在回复…|Replying…
 角色动态|Character activity
-角色动态|Character activity
 当前的想法|Current thoughts
 怎么看你|How Char sees you
 心愿|Wishes
 日程|Schedule
 日记|Diary
-角色消息，按回车打开菜单|Character message. Press Enter for actions
 播放语音|Play voice
 消息操作|Message actions
 表情回应|Reaction
@@ -214,7 +206,6 @@ X 论坛|X Forum
 步数|Steps
 感知|Sense
 今日步数|Today's steps
-从手机健康应用复制今日步数，或用快捷指令导入。|Copy today's total from your health app, or import it with a shortcut.
 快捷指令导入格式|Shortcut import format
 用今天的日期和步数替换链接里的示例，再用本浏览器打开。|Replace the example date and count, then open the link in this browser.
 中文字体|Chinese font
@@ -255,7 +246,6 @@ RP 拆气泡|Split RP replies
 唤起回忆|Memory recall
 主动写入回忆|Memory formation
 时间感知|Time awareness
-自动生成角色日程|Generate character schedules
 允许发起 App 功能|Allow proactive app use
 天气功能|Weather
 自主换头像|Change avatar autonomously
@@ -264,18 +254,12 @@ AI 表情回应|AI reactions
 语音与通话|Voice & Calls
 语音自动播放|Play voice automatically
 导入表情包|Import stickers
-选择表情图片（可多选）|Choose sticker images
-密钥配置|Credential profile
 新配置|New profile
-新增密钥|Add API key
 配置名称|Profile name
 API 地址|API URL
-API 密钥|API key
 模型|Model
-选择或输入模型 ID|Select or enter a model ID
 拉取模型|Fetch models
 测试语音|Test voice
-配置保存在本机，API 密钥在刷新前有效。|Profiles stay on this device. API keys are cleared when you reload.
 主题强调色|Theme accent
 当前强调色|Current accent
 自定义颜色|Custom color
@@ -287,7 +271,6 @@ API 密钥|API key
 字号预设|Text size presets
 预设底色|Preset colors
 预设背景|Background presets
-上传自定义背景|Upload background
 移除自定义背景|Remove background
 钴蓝|Cobalt blue
 炭黑|Charcoal
@@ -306,16 +289,9 @@ API 密钥|API key
 性别|Gender
 头像|Avatar
 昵称|Nickname
-头像与昵称（选填）|Avatar and nickname (optional)
 完整人物背景（BS）|Character backstory
 与 User 的关系设定|Relationship with User
 性格介绍|Personality
-外卖口味与点评|Food preferences & reviews
-爱吃（用顿号分隔）|Favorite foods (separated by 、)
-不爱吃（用顿号分隔）|Disliked foods (separated by 、)
-送达点评|Delivery review
-按角色表现|In character
-不点评|No review
 未指定|Unspecified
 女|Female
 男|Male
@@ -323,9 +299,7 @@ API 密钥|API key
 其他|Other
 Char 角色设定|Character settings
 语音配置|Voice settings
-朋友资料|Contact details
 备注|Display note
-保存备注|Save note
 查找聊天内容|Search chat history
 关键词|Keyword
 没有匹配的聊天记录|No matching messages
@@ -374,7 +348,6 @@ AI 配图预览|Preview AI image
 保存日程|Save event
 删除日程|Delete event
 当天暂无安排|No events today
-暂无后续安排|No upcoming events
 上个月|Previous month
 下个月|Next month
 关联 Char|Linked character
@@ -386,13 +359,10 @@ AI 配图预览|Preview AI image
 无|None
 一起使用的 Char|Character for Together
 聊天收藏|Saved messages
-选择聊天记录|Choose a message
 我来收藏|Save as User
-聊起来后就可以收藏。|Start chatting to save messages.
 还没有收藏。|Nothing saved yet.
 请 Char 出题|Ask Char for a quiz
 查看原消息|View original message
-选择要打开的 Char 手机|Choose a character’s phone
 打开手机|Open phone
 手机应用|Phone apps
 返回手机|Back to phone
@@ -409,7 +379,6 @@ AI 配图预览|Preview AI image
 短视频|Videos
 相册|Photos
 书架|Bookshelf
-钱包|Wallet
 暂无短视频|No videos yet
 选视频|Choose video
 批注对象|Annotation target
@@ -424,14 +393,11 @@ AI 配图预览|Preview AI image
 外卖导航|Takeout navigation
 刷新店铺|Refresh shops
 正在生成新店铺…|Generating shops…
-请先在桌面设置中启用文字模型。|Enable a text model in Settings first.
 今天想吃什么？|What are you craving?
 附近商家|Nearby shops
 搜索外卖|Search takeout
 搜店铺、菜品或品类|Search shops, dishes or cuisines
 没有找到匹配的商家|No matching shops
-店铺名称|Shop name
-保存店名|Save shop name
 店铺菜单|Menu
 送给哪位角色？|Who is this for?
 支付方式|Payment method
@@ -489,19 +455,14 @@ AI 配图预览|Preview AI image
 邮寄信息|Shipping information
 寄给|Ship to
 邮寄地址|Shipping address
-填写收件地址|Enter the delivery address
-请填写邮寄地址。|Enter a delivery address.
 订单明细|Order items
 合计|Total
 提交订单|Place order
 消费统计|Spending
 本月消费|This month
-订单|Orders
 查看全部订单|View all orders
 购买偏好|Purchase preferences
-下单后会按购买件数统计商品类别。|Categories are ranked by items purchased.
 浏览历史|Recently viewed
-打开商品详情后会记录在这里。|Products you open appear here.
 还没有订单。|No orders yet.
 购物已送达|Package delivered
 配送进度|Delivery progress
@@ -521,7 +482,6 @@ AI 配图预览|Preview AI image
 播放进度|Playback progress
 播放队列|Queue
 播放队列为空。|The queue is empty.
-搜索与歌单|Music library
 音乐库|Library
 已登录网易云|Signed in to NetEase
 可在音乐库查看创建和收藏的歌单。|Find your playlists and saved collections in Library.
@@ -587,14 +547,9 @@ AI 配图预览|Preview AI image
 已登录网易云。|Signed in to NetEase.
 未登录网易云。|Signed out of NetEase.
 每日推荐|Daily Mix
-我的网易云歌单|My NetEase playlists
 我创建的|Created by me
 我收藏的|Saved playlists
-正在读取网易云歌单…|Loading NetEase playlists…
-正在读取歌曲…|Loading tracks…
 正在检查登录状态…|Checking sign-in status…
-这张歌单暂无歌曲。|This playlist has no tracks.
-重试歌单|Retry playlists
 获取新二维码|Get a new QR code
 开始安全验证|Start security check
 关闭验证|Close security check
@@ -607,7 +562,6 @@ AI 配图预览|Preview AI image
 时间（留空为全天）|Time (leave empty for all day)
 全天|All day
 输入密钥|Enter an API key
-已在当前页面保存|Saved for this page session
 暂时无法读取本地登录状态。|Could not read the local sign-in status.
 暂时连不上网易云二维码接口，请重新获取。|Could not reach the NetEase QR sign-in service. Get a new code.
 正在获取二维码…|Getting a QR code…
@@ -622,17 +576,13 @@ AI 配图预览|Preview AI image
 这首歌没有可播放音源。|This song has no playable audio source.
 音源无法播放。|Could not play this audio.
 浏览器拦截了自动播放，请再点一次播放。|Your browser blocked autoplay. Press Play again.
-请先在设置中配置文字模型 API。|Set up a text model in Settings first.
 这段聊天暂无文字内容可用于推荐。|This chat has no text to use for recommendations.
-文字模型连接失败，请检查 API 配置。|Could not connect to the text model. Check the API settings.
 应用入口已预留，当前为桌面布局演示。|This app is a placeholder.
 暂无|None yet
 参考图|Reference image
-使用桌面设置中当前选中的语音 API 配置。|Uses the voice model selected in Settings.
 朋友圈 ›|Moments ›
 暂无收藏的记忆|No saved memories yet
 勾选通讯录好友|Select contacts
-开关已接入设置保存，行为由后续聊天服务执行。|Preferences are saved for use by the chat service.
 先在通讯录创建一个角色。|Create a character in Contacts first.
 请先到通讯录创建角色。|Create a character in Contacts first.
 保存评价|Save review
@@ -644,8 +594,6 @@ AI 配图预览|Preview AI image
 钱包零钱|Wallet balance
 近期 5 笔消费|Last 5 purchases
 ‹ 歌单|‹ Playlists
-请运行本地服务后打开小手机，使用网易云账号功能。|Start the local server to manage your NetEase account.
-请运行本地服务后打开小手机，使用网易云扫码与搜索。|Start the local server to use NetEase sign-in and search.
 通讯录暂无 Char。|There are no characters in Contacts.
 选择角色|Select character
 的包裹已送达|package was delivered
@@ -665,7 +613,6 @@ AI 配图预览|Preview AI image
 最小化听歌|Minimize music
 恢复听歌|Resume music
 邀请 Char 听歌|Invite Char to listen
-角色动态|Character activity
 模型生成|Model generated
 正在同步手机内容…|Syncing phone content…
 已同步模型内容。|Model content synced.
@@ -673,7 +620,6 @@ AI 配图预览|Preview AI image
 消息记录|Message history
 纪念日记录|Anniversary log
 创建角色|Create character
-调整桌面卡片|Reorder desktop cards
 打开商品详情|Open product details
 刷新失败|Refresh failed
     `.trim().split('\n').map(line=>line.split('|')));

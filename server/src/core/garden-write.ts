@@ -1,13 +1,14 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
+import {species} from './couple-reading-tools.ts';
 import {fail} from '../contracts.ts';
 import type {LocalWrite} from './local-write.ts';
 import type {Generated} from './app-tool-usage.ts';
 
 const stamp=z.int().positive().max(8640000000000000);
 const identity={role:z.literal('synthetic-f3-write'),acceptedAt:stamp,
-  species:z.enum(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']),
+  species,
   started:stamp,careEpoch:stamp,slot:z.int().nonnegative().max(1000000),utcOffsetMinutes:z.int().min(-720).max(840)};
 export const gardenTarget=z.strictObject({...identity,language:z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/),
   persona:z.strictObject({name:z.string().min(1).max(80),personality:z.string().max(1200).optional()})});

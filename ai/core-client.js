@@ -266,7 +266,6 @@
     return browserStore('profile',options)??{
       read:signal=>json('/profiles',{signal}),
       importBackup:backup=>post('/import',backup),
-      saveUser:body=>put('/user',body),
       saveRole:(id,body)=>put('/roles',{...body,id})
     };
   }
@@ -296,8 +295,7 @@
           profile:{author:'char',text,turnId,attemptId,createdAt:createdAt+index}}));
         const command=replaces?{action:'regenerate',source,replaces,messages}:{action:'append',source,messages};
         return saveMessages({role,operationId,command},signal);
-      },
-      saveCall:(body,signal)=>put('/calls',body,signal)
+      }
     };
   }
 
@@ -329,9 +327,6 @@
     return browserStore('social',options)??{
       importBackup:(backup,signal)=>post('/social-import',backup,signal),
       read:(role,signal)=>json('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
-      saveMoment:(body,signal)=>put('/social-moment',body,signal),
-      saveForum:(body,signal)=>put('/social-forum',body,signal),
-      saveInteraction:(body,signal)=>put('/social-interaction',body,signal),
       toolRead:(reference,tool,signal,event)=>post('/social-tool-read',{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal),
       saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
       project:({forum,moments,couples,keepsakes,settings,reels})=>({

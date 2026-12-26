@@ -173,16 +173,6 @@ export class LanguageScenes {
   }
 }
 
-export interface WorldbookSource {
-  resolvedContext(scene: string, input: TextInput): string;
-}
-
-// The legacy client supplies only the result of its existing worldbookContext function.
-export const legacyWorldbookSource: WorldbookSource = {
-  resolvedContext: (scene, input) => scene === 'forum-reply' && input.app?.actorKind !== 'character'
-    ? '' : input.worldbook ?? ''
-};
-
 const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
@@ -311,7 +301,6 @@ export class ContextBuilder {
     context.tokens.memory+=tokens;
     return {selected,tokens};
   }
-  constructor(private readonly worldbooks = legacyWorldbookSource) {}
 
   build(name:string,scene:Scene,input:TextInput,params:BuildOptions){
     const {musicComments,...app}=input.app??{};
@@ -478,7 +467,7 @@ export class ContextBuilder {
     const held=Math.min(params.memoryReserve??0,Math.max(0,free-keepLatest-localReserve));
     remaining-=held;
     if(scene.worldbook){
-      const lore=this.worldbooks.resolvedContext(name,input);
+      const lore=name==='forum-reply'&&input.app?.actorKind!=='character'?'':input.worldbook??'';
       const fitted=lore?fitWorldbook(lore,input.worldbookLayout,free-held-keepLatest-localReserve):'';
       if(fitted)take('worldbook','user','Worldbook entries\n'+fitted);
       if(!lore&&!input.worldbookLimited)selection.worldbook='no_match';

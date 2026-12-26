@@ -57,9 +57,7 @@
 .chat-header .icon-key{grid-column:3}
 
 .chat-screen .chat-thread{
-  border:0;box-shadow:none;
   border-radius:0;padding:2px 4px 6px;
-  background:transparent;
 }
 .chat-screen .thread{gap:12px;padding:9px 6px 12px}
 .chat-screen{
@@ -82,7 +80,6 @@
 }
 .chat-screen .composer,.book-chat .book-chat-form{
   border-radius:28px;
-  padding:8px 8px 8px 10px;
   justify-content:initial;
   background:var(--surface);
   border:1px solid rgba(255,255,255,0.92);
@@ -191,7 +188,6 @@ button.profile-hero strong{min-width:0;overflow-wrap:anywhere;font-size:1.27em;l
 
 /* Overflow Menu & Chat Insights */
 .overflow-menu{display:grid;gap:4px;margin:0;padding:8px}
-.overflow-menu[hidden]{display:none}
 .overflow-menu button{text-align:left;border-radius:14px;background:transparent;padding:10px 12px}
 .overflow-menu button:hover{background:var(--surface-soft)}
 .chat-insights{grid-column:1/-1;padding:14px}

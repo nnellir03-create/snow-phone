@@ -68,10 +68,10 @@ export class LifeRepository{
     return {revision:Number(row.revision),payload:JSON.parse(String(row.payload)) as Profile};
   }
 
-  private insert(entry:LifeEntry,revision=1){
+  private insert(entry:LifeEntry){
     const app=tables[entry.domain]==='app_records';
     this.db.prepare(`INSERT INTO ${tables[entry.domain]}(id,role_id,ordinal,revision,legacy_id,payload${app?',domain':''})
-      VALUES(?,?,?,?,?,?${app?',?':''})`).run(entry.id,entry.role,entry.ordinal,revision,entry.legacyId,
+      VALUES(?,?,?,?,?,?${app?',?':''})`).run(entry.id,entry.role,entry.ordinal,1,entry.legacyId,
       JSON.stringify(entry.payload),...(app?[entry.domain]:[]));
   }
 

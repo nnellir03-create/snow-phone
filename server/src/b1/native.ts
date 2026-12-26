@@ -42,7 +42,7 @@ export type NativeFeatures={
   responseSchema?:JsonObject;
   tools?:{name:string;description:string;inputSchema:JsonObject}[];
   images?:{messageIndex:number;mimeType:'image/png'|'image/jpeg'|'image/webp'|'image/gif';base64:string}[];
-  continuation?:{assistant:JsonObject[];results:{id?:string;name:string;value:JsonObject}[]};
+  continuation?:Continuation;
   thinking?:{geminiLevel?:'minimal'|'low'|'medium'|'high';budget?:number};
 };
 

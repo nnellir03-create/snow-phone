@@ -108,7 +108,7 @@ body[data-snow-phone-motion=off] :is(#view.app-opening,.extras,.overflow-menu){a
 .desktop-view .clock strong{font-size:clamp(64px,12dvh,104px);line-height:1;letter-spacing:-.048em;font-variant-numeric:proportional-nums}
 .desktop-cards{display:grid;gap:9px;flex:none;padding-inline:4px;touch-action:pan-y}
 .desktop-cards .card{
-  position:relative;display:grid;grid-template-rows:auto 1fr;min-height:0;margin:0;padding:5px 11px 9px;border-radius:15px;
+  position:relative;display:grid;grid-template-rows:auto 1fr;min-height:var(--card-height,0px);margin:0;padding:5px 11px 23px;border-radius:15px;
   border:1px solid transparent;
   box-shadow:0 2px 5px -2px rgb(24 24 27 / .09),0 9px 20px -10px rgb(24 24 27 / .14);
   transition:box-shadow .24s ease,background-color .24s ease
@@ -119,7 +119,6 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .desktop-cards .card-heading:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .desktop-card-content{display:grid;align-content:center;min-width:0;text-align:start}
 .desktop-cards .card>.row>.link{min-width:0;color:#000;font-size:15px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
-.desktop-cards .card{min-height:var(--card-height,0px);padding-bottom:23px}
 .card-resize{display:grid;place-items:center;position:absolute;bottom:0;right:0;width:42px;height:29px;background:none;color:var(--ink-secondary);touch-action:none;cursor:ns-resize}
 .garden-care-icons{position:absolute;inset:8px auto 8px 5px;display:grid;align-content:center;gap:4px}
 .garden-care-icons button,.garden-toolbar .garden-refresh{width:44px;height:44px;border-radius:50%;background:#fff;color:#243724}
@@ -227,7 +226,7 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .phone.chat-device .status{padding-bottom:5px}
 .chat-wallpaper .status{color:#fff;text-shadow:0 1px 4px #000,0 0 8px #0009}
 .chat-wallpaper:not(.chat-photo) .status{color:var(--ink);text-shadow:none}
-:is(.phone,.music-library-sheet,.music-comment-sheet) :is(.back-key,button[data-phone=back],button[data-music-back]){
+:is(.phone,.music-comment-sheet) :is(.back-key,button[data-phone=back],button[data-music-back]){
   display:inline-grid;place-items:center;align-self:center;flex:none;
   inline-size:38px;block-size:38px;padding:0!important;
   background:none!important;box-shadow:none!important;border:0!important;backdrop-filter:none!important;
@@ -276,9 +275,9 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .settings-item .settings-item-label{display:flex;align-items:center;gap:var(--icon-gap);flex:1;min-width:0;color:var(--ink);line-height:1.25}
 .settings-item-label>span{min-width:0;overflow-wrap:anywhere}
 .settings-item-label .ui-icon{width:18px;height:18px;color:var(--ink-muted)}
-.settings-list .settings-item{min-height:46px;padding:10px 12px;border-radius:11px;gap:9px;font-weight:500}
+.settings-list .settings-item{padding:10px 12px;border-radius:11px;gap:9px;font-weight:500}
 .settings-list .settings-item+.settings-item{border-top:1px solid #17171710}
-.settings-item .row-badge{max-width:40%;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;font-size:.79em}
+.settings-item .row-badge{max-width:40%;flex:none;overflow:hidden;text-overflow:ellipsis;padding:4px 8px;font-size:.79em}
 .settings-section-title{font-size:1.05em;font-weight:550;letter-spacing:0;color:var(--ink-muted)}
 .phone :is(.shop-tabs,.takeout-tabs,.dock) button:has(.ui-icon){display:grid;align-content:center;justify-items:center;gap:var(--nav-icon-gap);min-width:0;line-height:1.18;text-align:center}
 .phone :is(.shop-tabs,.takeout-tabs,.dock) button>span:last-child{min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -512,7 +511,7 @@ input[type=range]::-moz-range-thumb{width:17px;height:17px;border:0;border-radiu
 .forum-screen .forum-tabs button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:inset 0 -3px var(--accent)}
 .forum-post{--system-font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--font-size:16px;font:16px/1.5 var(--system-font);color:#101923}
 .forum-screen .forum-post{border-radius:0;border-bottom:1px solid #e1eaf0;box-shadow:none;margin-top:0;padding:13px 7px}
-.forum-screen .forum-post-actions button{background:none;padding-inline:6px}
+.forum-screen .forum-post-actions button{background:none}
 .forum-status{margin:4px 8px;font-size:.84em;color:var(--ink-secondary)}.forum-status:empty{display:none}
 .forum-chat-share{padding:9px;border:1px solid currentColor;border-radius:12px;max-width:100%;text-align:start;color:inherit;background:transparent;overflow-wrap:anywhere;white-space:pre-wrap}
 .forum-chat-share strong{display:block;margin-bottom:4px}
@@ -717,7 +716,7 @@ dialog.forum-share-sheet::backdrop{background:#10192366}
 .book-char-button .avatar{width:34px;height:34px}
 .book-menu summary{list-style:none;display:grid;place-items:center;width:44px;height:44px;cursor:pointer;font-size:1.5rem}
 .book-menu summary::-webkit-details-marker{display:none}
-.book-menu-items{position:absolute;right:0;top:100%;display:grid;min-width:170px;padding:4px 10px;background:#fff;color:#18181b;box-shadow:var(--shadow-card);border-radius:12px}
+.book-menu-items{position:absolute;right:0;top:100%;display:grid;min-width:170px;padding:4px 10px}
 .book-menu-items button{background:transparent;color:inherit;box-shadow:none;border:0;border-radius:0;text-align:start;padding:8px 4px;min-height:44px;white-space:nowrap}
 .book-menu-items button[hidden]{display:none}
 .select-float,.screen>.overflow-menu:not(.chat-insights),.book-menu-items{

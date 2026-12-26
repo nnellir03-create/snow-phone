@@ -299,7 +299,7 @@
         ${next ? `<button type="button" data-amber="page" data-page="${next[0]}">${action}</button>` : ''}</header>`;
       const arched = ['bar','menu','roles','guide','recap'].includes(page);
       const needSession = ['bar','menu','detail','close','games','dice','rps','wheel','flight'].includes(page);
-      let content = '';
+      let content;
       if (needSession && !active) content = note('暂时没有进行中的酒局。')+btn('roles','选择角色');
       else if (!vm.data && page !== 'hall' && roles.length) content = note('正在准备吧台…');
       else content = (screens[page] || screens.hall)();

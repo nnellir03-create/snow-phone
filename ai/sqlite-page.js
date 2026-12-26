@@ -141,20 +141,19 @@
     const changes=[];
     const add=(type,body)=>changes.push({type,body:{...body,operationId:uuid()}});
     const app=command=>add('app',{command});
-    const edit=(kind,id,value,rows,role)=>app({action:'edit',kind,id,role,revision:keyed(rows).get(id)?.revision??0,
+    const edit=(kind,id,value,rows,role)=>app({action:'edit',kind,id,role,revision:rows?.findLast(row=>row.id===id)?.revision??0,
       value:value??{},remove:value===undefined});
-    const life=(domain,role,id,payload,rows)=>add('life',{changes:[{domain,id,role,expectedRevision:keyed(rows).get(id)?.revision??0,
+    const life=(domain,role,id,payload,rows)=>add('life',{changes:[{domain,id,role,expectedRevision:rows?.findLast(row=>row.id===id)?.revision??0,
       action:payload===undefined?'delete':'save',payload}]});
     const {profiles,collections,daily,socialRows,appRows}=view;
     if(!same(before.user,after.user))add('profile',{kind:'user',id:'user',expectedRevision:profiles.user?.revision??0,profile:after.user});
     diff(before.roles,after.roles,(id,value,old)=>{
       if(!value)conflict();
       const {chatDaily,...profile}=value;
-      const previous={...old};
-      delete previous.chatDaily;
-      if(!same(previous,profile))add('profile',{kind:'char',id,expectedRevision:keyed(profiles.roles).get(id)?.revision??0,profile});
-      if(!same(old?.chatDaily?.schedule,chatDaily?.schedule))life('schedule',id,id,chatDaily?.schedule,daily.get(id)?.schedule);
-      diff(old?.chatDaily?.diaries,chatDaily?.diaries,(key,row)=>life('diary',id,key,row,daily.get(id)?.diary));
+      const {chatDaily:priorDaily,...previous}=old||{};
+      if(!same(previous,profile))add('profile',{kind:'char',id,expectedRevision:profiles.roles?.findLast(row=>row.id===id)?.revision??0,profile});
+      if(!same(priorDaily?.schedule,chatDaily?.schedule))life('schedule',id,id,chatDaily?.schedule,daily.get(id)?.schedule);
+      diff(priorDaily?.diaries,chatDaily?.diaries,(key,row)=>life('diary',id,key,row,daily.get(id)?.diary));
     });
     for(const [key,domain] of [['events','calendar'],['desktopNotes','desktop-note']]){
       diff(before[key],after[key],(id,value,old)=>{
@@ -176,13 +175,14 @@
       diff(before[key],after[key],(id,value)=>edit(kind,id,value,appRows[key]));
     }
     const order=rows=>(rows||[]).map(row=>row.id);
-    if(!same(order(before.notes),order(after.notes)))add('note-order',{ids:order(after.notes)});
+    const ids=order(after.notes);
+    if(!same(order(before.notes),ids))add('note-order',{ids});
     const previous=pageSettings(before),settings=pageSettings(after);
     if(settings!==undefined&&!same(previous,settings)){
       let value=settings;
       if(toolOperation){
         // A confirmed theme changes only the background. Display defaults are not saved preferences.
-        const saved=keyed(appRows.apps).get('settings')?.value;
+        const saved=appRows.apps?.findLast(row=>row.id==='settings')?.value;
         if(!saved||saved.chatWallpaper||!same({...previous,background:undefined},{...settings,background:undefined}))conflict();
         value={...saved,background:settings.background};
       }
@@ -196,7 +196,7 @@
       edit('playlist','shared:'+role,row?.value,appRows.playlists,role));
     if(!same(before.forum,after.forum))add('forum',{expectedRevision:socialRows.forum?.revision??0,value:after.forum});
     diff(before.posts,after.posts,(id,value,old)=>{
-      let revision=keyed(socialRows.moments).get(id)?.revision??0;
+      let revision=socialRows.moments?.findLast(row=>row.id===id)?.revision??0;
       const save=command=>add('moment',{...command,id,expectedRevision:revision++});
       if(!value)return save({action:'delete'});
       const {comments,...post}=value;
@@ -210,12 +210,13 @@
     const interaction=(domain,id,role,value,row)=>add('interaction',{domain,id,role,value,remove:value===undefined,expectedRevision:row?.revision??0});
     diff(indexed(before.couples),indexed(after.couples),(role,item,old)=>{
       const {keepsakes,...value}=item?.value||{};
-      interaction('couple',role,role,item?value:undefined,keyed(socialRows.couples).get(role));
+      interaction('couple',role,role,item?value:undefined,socialRows.couples?.findLast(row=>row.id===role));
       diff(indexed(old?.value.keepsakes),indexed(keepsakes),(id,row)=>interaction('keepsake',id,role,row?.value,
         socialRows.keepsakes.find(entry=>entry.role===role&&entry.id===id)||
         socialRows.removedKeepsakes?.find(entry=>entry.role===role&&entry.id===id)));
     });
-    diff(indexed(before.reelSaves),indexed(after.reelSaves),(id,row)=>interaction('reel-save',id,null,row?{saved:row.value}:undefined,keyed(socialRows.reels).get(id)));
+    diff(indexed(before.reelSaves),indexed(after.reelSaves),(id,row)=>
+      interaction('reel-save',id,null,row?{saved:row.value}:undefined,socialRows.reels?.findLast(item=>item.id===id)));
     if(before.togetherRoleId!==after.togetherRoleId||before.coupleDesktopRoleId!==after.coupleDesktopRoleId)
       interaction('social-settings','selection',null,{togetherRoleId:after.togetherRoleId,coupleDesktopRoleId:after.coupleDesktopRoleId},socialRows.settings);
     const prior=keyed(view.messages);
@@ -239,12 +240,12 @@
         const messages=links(row=>row[field]===id);
         if(old){
           const patch=Object.fromEntries(entries(value).filter(([key,item])=>!same(item,old[key])));
-          app({action:'order',id,revision:keyed(appRows.orders).get(id).revision,value:patch,messages});
+          app({action:'order',id,revision:appRows.orders.findLast(row=>row.id===id).revision,value:patch,messages});
         }else{
           const command={action:'checkout',id,role:value.roleId,domain,value,walletRevision,messages};
           if(domain==='shopping'&&value.payment!=='character'){
             checkedOut=true;
-            command.cart={revision:keyed(appRows.apps).get('shopping').revision,ids:value.lines.map(line=>line.id)};
+            command.cart={revision:appRows.apps.findLast(row=>row.id==='shopping').revision,ids:value.lines.map(line=>line.id)};
           }
           if(value.payment!=='character'&&(domain==='shopping'||value.payment==='self'))walletRevision++;
           app(command);
@@ -282,13 +283,14 @@
     }
     for(const [role,targets] of withdrawals)add('messages',{role,command:{action:'withdraw',targets}});
     for(const row of after.messages){
-      if(linked.has(row.id)||row.author!=='char'||!row.turnId||!row.attemptId||prior.get(row.id)?.profile.attemptId===row.attemptId)continue;
+      if(linked.has(row.id)||row.author!=='char'||!row.turnId||!row.attemptId)continue;
+      const original=prior.get(row.id)?.profile;
+      if(original?.attemptId===row.attemptId)continue;
       const matches=item=>item.role===row.role&&item.turnId===row.turnId;
       const source=before.messages.find(item=>matches(item)&&item.author==='user');
       if(!source)continue;
       const group=after.messages.filter(item=>matches(item)&&item.author==='char'&&item.attemptId===row.attemptId);
       const messages=group.map(profile=>({id:profile.id,profile:stored(profile)}));
-      const original=prior.get(row.id)?.profile;
       const old=original?before.messages.filter(item=>item.id===row.id||
         (original.attemptId&&item.role===row.role&&item.attemptId===original.attemptId&&item.author==='char')):[];
       for(const item of [...group,...old])linked.add(item.id);
@@ -303,8 +305,9 @@
       else if(!value)add('messages',{role,command:{action:'delete',target}});
       else{
         const patch=Object.fromEntries(entries(stored(value)).filter(([key,item])=>!same(item,old[key])));
-        if(!Object.keys(patch).length)return;
-        if(old.author==='user'&&!old.turnId&&patch.turnId&&Object.keys(patch).length===1)
+        const fields=Object.keys(patch).length;
+        if(!fields)return;
+        if(old.author==='user'&&!old.turnId&&patch.turnId&&fields===1)
           add('turn',{role,target,turnId:patch.turnId});
         else add('messages',{role,command:{action:'edit',target,patch}});
       }

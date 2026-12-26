@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {extractionSize,type MemoryWriter} from './jobs.ts';
+import {extractionSize,inputLimit,type MemoryWriter} from './jobs.ts';
 import {hash,type Bucket} from './ob.ts';
 import {sourceWindow,type Original} from './source-window.ts';
 
@@ -51,9 +51,9 @@ function draft(w:MemoryWriter,role:string,range:Range){
       return [{id:m.id,revision:m.revision,author:m.author,text:m.text}];
     });
     if(!sources.length)continue;
-    if(sources.length>40||extractionSize(sources,preferences)>20000){skip('oversize',sources.length);continue}
+    if(sources.length>40||extractionSize(sources,preferences)>inputLimit){skip('oversize',sources.length);continue}
     const last=messages.at(-1);
-    if(!last||sources.length+last.length>40||extractionSize([...last,...sources],preferences)>20000)messages.push(sources);
+    if(!last||sources.length+last.length>40||extractionSize([...last,...sources],preferences)>inputLimit)messages.push(sources);
     else last.push(...sources);
   }
   const calls=messages.length,eligible=messages.reduce((n,m)=>n+m.length,0);

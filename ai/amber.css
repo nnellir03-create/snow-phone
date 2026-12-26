@@ -3,7 +3,7 @@
   --bar:url("./amber/bar-scene-view.jpg");--wine:#803629;--ink:#4a3020;
   --sans:var(--system-font, "PingFang SC","Microsoft YaHei",sans-serif);
   --serif:"Iowan Old Style","Songti SC",STSong,"Noto Serif CJK SC",SimSun,serif;
-  --glass-opacity:48%;--gleam:82%;--compose-font:12px;
+  --glass-opacity:48%;--gleam:82%;
   display:block;min-width:0;color:#4a3020;font:12px/1.55 var(--sans);overflow-wrap:anywhere;
 }
 #amber-game{margin:0 auto;width:100%;max-width:550px;background:#f6efe3;min-height:100%;color-scheme:light}

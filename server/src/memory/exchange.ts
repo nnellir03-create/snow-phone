@@ -169,16 +169,15 @@ function planImport(w:MemoryWriter,role:string,raw:Bucket[],all:Material[],file:
   }
   const accepted:Entry[]=[],connections:Link[]=[];
   let duplicate=0,conflict=0,missing=0,duplicateLinks=0,linkConflict=0;
-  const seen=new Set<string>();
   const choices=file.memories.map(m=>{
     const id=m.uuid;
     const old=entries.get(id);
     if(conflicted.has(id)||old&&!isDeepStrictEqual(old,m)||!old&&reserved.has(id)){
       permitted.delete(id);conflict++;return 'conflict';
     }
-    if(old||seen.has(id)||content.has(fingerprint(m.content))){duplicate++;return 'duplicate'}
-    seen.add(id);
-    content.add(fingerprint(m.content));
+    const digest=fingerprint(m.content);
+    if(old||content.has(digest)){duplicate++;return 'duplicate'}
+    content.add(digest);
     permitted.add(id);
     accepted.push(m);
     return 'review';
