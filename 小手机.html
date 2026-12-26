@@ -8246,31 +8246,24 @@ function characterWeatherPreference(id){
   return (Object.hasOwn(state.settings.weatherByRole||{},id)?
     state.settings.weatherByRole[id]:state.settings.behavior5)===true;
 }
-function weatherDeviceId(){
+let pendingWeatherDevice;
+function weatherDeviceId(saveId=false){
   const key='snow-phone-location-device';
-  let id=localStorage.getItem(key);
-  if(!id){
-    id=localStorage.getItem('nellie-location-device')||uuid();
-    localStorage.setItem(key,id);
-  }
-  return id;
+  const existing=localStorage.getItem(key)||localStorage.getItem('nellie-location-device');
+  if(existing)return existing;
+  pendingWeatherDevice??=uuid();
+  if(saveId)localStorage.setItem(key,pendingWeatherDevice);
+  return pendingWeatherDevice;
 }
 function locationRequest(suffix='',options){
-  return coreModelRequest('/location/'+weatherDeviceId()+suffix,options);
+  return coreModelRequest('/location/'+weatherDeviceId(options?.method==='PUT')+suffix,options);
 }
 function loadWeatherLocation(){
-  weatherLocationLoad??=(async()=>{
-    const status=await locationRequest();
+  weatherLocationLoad??=locationRequest().then(status=>{
     const city=state.settings.weatherLocation?.city;
-    if(city&&!status.city){
-      weatherLocationState=await locationRequest('',{method:'PUT',body:{source:'city',city}});
-    }else weatherLocationState=status;
-    if(state.settings.weatherLocation){
-      delete state.settings.weatherLocation;
-      await save();
-    }
-    return weatherLocationState;
-  })().finally(()=>{weatherLocationLoad=undefined;});
+    weatherLocationState=city&&!status.city?{...status,city}:status;
+    return status;
+  }).finally(()=>{weatherLocationLoad=undefined;});
   return weatherLocationLoad;
 }
 function locationStatusText(location){
@@ -8317,6 +8310,10 @@ async function prepareCharacterWeather(id,signal){
         }
       }
     }
+    // A legacy city can be used in this authorized request without moving the setting.
+    const city=state.settings.weatherLocation?.city;
+    if(!status.city&&!weatherLocationState?.device?.valid&&characterWeatherPreference(id)&&
+      city&&/^[\p{L}\p{M}\p{N} ,.'’()-]{2,100}$/u.test(city))return {enabled:true,location:{city}};
   }catch{signal.throwIfAborted();}
   if(characterWeatherPreference(id))return {enabled:true,deviceId:weatherDeviceId()};
 }

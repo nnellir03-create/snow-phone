@@ -750,3 +750,39 @@ test('browsing empty apps before a language change leaves the archive without sa
   await page.locator('[data-forum=like]').first().click();
   await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).forum?.likes['forum-welcome'],stateKey);
 });
+
+test('reading legacy city settings keeps the original archive until a manual update',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,
+    {systemLanguage:'zh-CN',behavior5:true,weatherLocation:{city:'Test City'}},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(6000);
+  const actions=[];
+  await page.route(origin+'/',route=>{
+    const html=readFileSync(path.join(root,'小手机.html'),'utf8');
+    const marker='async function prepareCharacterWeather(';
+    return route.fulfill({contentType:'text/html',body:html.replace(marker,'globalThis.prepareCharacterWeather=prepareCharacterWeather;'+marker)});
+  });
+  await page.route(origin+'/api/v1/b2/location/**',route=>{
+    const req=route.request();
+    actions.push(req.method());
+    return route.fulfill({json:req.method()==='PUT'?{city:req.postDataJSON().city}:{}});
+  });
+  await page.goto(origin);
+  const storage=()=>page.evaluate(key=>[JSON.parse(localStorage.getItem(key)).settings.weatherLocation?.city??null,
+    localStorage.getItem('snow-phone-location-device')],stateKey);
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=behavior]').click();
+  const city=page.locator('[data-weather-city]');
+  await page.waitForFunction(()=>globalThis.document.querySelector('[data-weather-city]')?.value==='Test City');
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual([actions,await storage()],[['GET'],['Test City',null]]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.prepareCharacterWeather('synthetic-char',new AbortController().signal)),
+    {enabled:true,location:{city:'Test City'}});
+  await city.fill('New City');
+  await city.press('Tab');
+  await page.waitForFunction(key=>!JSON.parse(localStorage.getItem(key)).settings.weatherLocation,stateKey);
+  assert.deepEqual(actions,['GET','GET','PUT']);
+  assert.ok((await storage())[1]);
+  assert.equal(await city.inputValue(),'New City');
+});
