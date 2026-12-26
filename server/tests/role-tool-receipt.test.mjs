@@ -149,10 +149,12 @@ for(const mode of ['saved','missing','extra','blank title','wrong count','not re
 });
 
 for(const action of ['next','previous'])test('account playback needs a track and its actual playback state · '+action,async t=>{
-  for(const incomplete of [{},{title:'晚风'},{playing:true}]){
+  for(const incomplete of [{},{title:'晚风'},{playing:true},{title:'  ',playing:true}]){
     const {send}=fixture(t,['music.control']);
     await assert.rejects(send('manage_shared_music',{action},{status:'ok',...incomplete}),{code:'tool_result_invalid'});
   }
+  const {send}=fixture(t,['music.control']);
+  await assert.rejects(send('manage_shared_music',{action},{status:'unavailable',title:'晚风',playing:true}),{code:'tool_result_invalid'});
   for(const value of [{status:'unavailable'},{status:'ok',title:'晚风',playing:false}]){
     const {send}=fixture(t,['music.control']);
     assert.deepEqual((await send('manage_shared_music',{action},value))[0].value,value);
@@ -197,6 +199,23 @@ for(const name of ['draft_user_moment','publish_character_moment','draft_user_re
   assert.equal(result[0].value.status,'ok');
 });
 
+for(const mode of ['unchanged','rewritten','made public','unrelated','inserted'])test('reply batch · '+mode,async t=>{
+  const {stage,send,repo}=fixture(t,['moments.user.reply']);
+  const id=randomUUID(),text='回复原文',post={id,text:'existing',visibility:mode==='made public'?'private':'public'};
+  if(mode!=='inserted')repo.social.saveMoment(randomUUID(),{id,action:'save',expectedRevision:0,value:post});
+  const result=send('draft_user_reply',{text},{status:'ok'},operation=>{
+    const other=mode==='unrelated',fresh=mode==='inserted'||other;
+    const save={id:other?randomUUID():id,action:'save',expectedRevision:fresh?0:1,
+      value:{...post,text:mode==='rewritten'?'changed':post.text,visibility:'public'}};
+    const comment={id,action:'comment',commentId:randomUUID(),expectedRevision:fresh?1:2,value:{text}};
+    const proof=stage(operation,[save,comment].map(body=>({type:'moment',body})));
+    for(const body of [save,comment])repo.social.saveMoment(randomUUID(),body);
+    if(proof.verify())proof.commit();
+  });
+  if(mode==='unchanged')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
 test('repeated shares require the exact live message for this turn',async t=>{
   const {send,repo,turnId}=fixture(t,['forum.use']);
   const postId=randomUUID(),id=randomUUID(),args={action:'share',postId};
@@ -218,6 +237,59 @@ for(const mode of ['known','deleted','revised'])test('forum duplicate rechecks t
   if(mode==='revised')repo.db.prepare("UPDATE forum_posts SET payload=json_set(payload,'$.text','已更正') WHERE id=?").run(id);
   const result=send('use_x_forum',args,{status:'already_recorded',id});
   if(mode==='known')assert.equal((await result)[0].value.status,'already_recorded');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const action of ['like','repost','vote','follow','profile','configure_feed','delete_own'])
+  for(const mode of ['saved','changed','duplicate'])test('forum effect · '+action+' · '+mode,async t=>{
+    const {send,turnId,repo}=fixture(t,['forum.use']);
+    const postId=randomUUID(),authorId='person';
+    const args={action,...({
+      profile:{name:'Name',bio:'About',handle:'Alice'},configure_feed:{posts:1,comments:2,countries:['NZ']},
+      follow:{authorId,enabled:true},vote:{postId,option:0},delete_own:{postId}
+    }[action]??{postId,enabled:true})};
+    const actor={profile:{},likes:{},reposts:{},votes:{},following:{},operations:{}};
+    const post={id:postId,author:action==='delete_own'?'char:a':authorId,text:'合成',at:1,poll:{options:['a','b']}};
+    const value={posts:[post],people:{[authorId]:{name:'User'}},following:[],likes:{},reposts:{},charActors:{'char:a':actor}};
+    repo.social.saveForum(randomUUID(),{expectedRevision:0,value});
+    actor.operations[turnId+'|'+JSON.stringify(Object.fromEntries(Object.entries(args).sort(([a],[b])=>a.localeCompare(b))))]='';
+    if(action==='profile')actor.profile={name:'Name',bio:'About',handle:'alice'};
+    else if(action==='configure_feed')actor.preferences={posts:1,comments:2,countries:['NZ']};
+    else if(action==='delete_own')value.posts=[];
+    else if(action==='follow')actor.following[authorId]=true;
+    else actor[action+'s'][postId]=action==='vote'?0:10;
+    const save=id=>repo.social.saveForum(id,{expectedRevision:1,value},{role:'a',turnId,args});
+    const change=()=>{
+      if(action==='profile')actor.profile.bio='Changed';
+      else if(action==='configure_feed')actor.preferences.posts=0;
+      else if(action==='delete_own')value.posts=[post];
+      else if(action==='follow')actor.following={};
+      else if(action==='vote')actor.votes[postId]=1;
+      else actor[action+'s']={};
+      repo.social.saveForum(randomUUID(),{expectedRevision:2,value});
+    };
+    if(mode==='duplicate'){save(randomUUID());change();}
+    const result=send('use_x_forum',args,{status:mode==='duplicate'?'already_recorded':'ok'},
+      mode==='duplicate'?undefined:op=>save(op.operationId),mode==='changed'?change:undefined);
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+
+for(const mode of ['saved','empty','wrong text','deleted','old'])test('forum refresh evidence · '+mode,async t=>{
+  const {send,turnId,repo}=fixture(t,['forum.use']);
+  const args={action:'refresh'},post={id:randomUUID(),author:'reader',text:'草稿',at:1};
+  const operations={},value={posts:[],following:[],likes:{},reposts:{},
+    charActors:{'char:a':{profile:{},likes:{},reposts:{},votes:{},following:{},operations}}};
+  if(mode==='old'){value.people={reader:{name:'A'}};value.posts.push(post);}
+  repo.social.saveForum(randomUUID(),{expectedRevision:0,value});
+  const posts=mode==='empty'?[]:[{id:post.id,authorId:post.author,text:mode==='wrong text'?'other':post.text}];
+  const result=send('use_x_forum',args,{status:'ok',posts},op=>{
+    operations[turnId+'|'+JSON.stringify(args)]='';
+    value.people={reader:{name:'A'}};
+    if(mode!=='old')value.posts.push(post);
+    repo.social.saveForum(op.operationId,{expectedRevision:1,value},{role:'a',turnId,args});
+  },mode==='deleted'?()=>repo.db.prepare('DELETE FROM forum_posts WHERE id=?').run(post.id):undefined);
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
   else await assert.rejects(result,{code:'tool_result_invalid'});
 });
 
@@ -350,11 +422,11 @@ test('withdrawn business evidence cannot be fed into a later round',async t=>{
     {code:'tool_result_invalid'});
 });
 
-for(const mode of ['wrong theme','saved'])test('confirmed theme · '+mode,async t=>{
+for(const mode of ['wrong theme','unrelated change','saved'])test('confirmed theme · '+mode,async t=>{
   const {send,stage,repo}=fixture(t,['theme.change']);
   const result=send('change_chat_theme',{theme:'lilac'},{status:'ok'},operation=>{
     const command={action:'edit',kind:'app',id:'settings',revision:1,
-      value:{behavior4:true,background:mode==='saved'?'浅紫色':'暖杏色'}};
+      value:{behavior4:true,background:mode==='wrong theme'?'暖杏色':'浅紫色',...(mode==='unrelated change'&&{font:14})}};
     const proof=stage(operation,[{type:'app',body:{command}}]);
     repo.apps.apply(randomUUID(),command);
     assert.equal(proof.verify(),mode==='saved');
@@ -404,4 +476,65 @@ for(const name of ['create_signed_note','append_shared_note'])for(const mode of 
     });
     if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
     else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+
+for(const mode of ['sole','other role also pending','zero notice on another order','ambiguous','new candidate','swapped candidate','already due',
+  'missing notice','old notice','future notice','withdrawn'])
+  test('sole pending shopping receipt · '+mode,async t=>{
+    const {repo,send,stage}=fixture(t,['shopping.order']);
+    const now=Date.now(),arrivesAt=now+60000;
+    const gift=(role='a',arrival=arrivesAt)=>{
+      const id=randomUUID();
+      repo.apps.apply(randomUUID(),{action:'checkout',role,domain:'shopping',id,walletRevision:0,
+        value:{id,roleId:role,recipientId:'user',payment:'character',createdAt:now-1000,arrivesAt:arrival,
+          lines:[{id:'mug',title:'杯子',cents:1000,qty:1}]},
+        messages:[{id:randomUUID(),role,value:{author:'char',text:'gift',shopOrderId:id}}]});
+      return id;
+    };
+    let id=gift('a',mode==='already due'?now-1:arrivesAt);
+    if(mode==='other role also pending'){
+      repo.appGrants(true).allow('b','shopping.order');
+      gift('b');
+    }
+    if(mode==='ambiguous')gift();
+    if(mode==='zero notice on another order')
+      repo.db.prepare("UPDATE orders SET payload=json_set(payload,'$.notifiedAt',0) WHERE id=?").run(gift());
+    if(mode==='old notice')repo.conversations.appendLinkedMessage('a',randomUUID(),{author:'char',text:'old',kind:'shopArrived',shopOrderId:id});
+    const notice=randomUUID();
+    const result=send('expedite_shopping_gift',{onlyPending:true},{status:'ok'},operation=>{
+      if(mode==='new candidate')gift();
+      if(mode==='swapped candidate'){
+        repo.db.prepare('UPDATE orders SET deleted=1 WHERE id=?').run(id);
+        id=gift();
+      }
+      const arrival=mode==='future notice'?arrivesAt:now;
+      const command={action:'order',id,revision:1,value:{shippedAt:now,arrivesAt:arrival,notifiedAt:arrival},
+        messages:['missing notice','old notice'].includes(mode)?[]:[{id:notice,role:'a',value:{author:'char',text:'arrived',kind:'shopArrived',shopOrderId:id}}]};
+      const operationId=randomUUID(),proof=stage(operation,[{type:'app',body:{command,operationId}}]);
+      repo.apps.apply(operationId,command);
+      if(proof.verify())proof.commit();
+    },()=>{
+      if(mode==='withdrawn')repo.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(notice);
+    });
+    if(['sole','other role also pending','zero notice on another order'].includes(mode))assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+
+for(const mode of ['first goal','second goal','ordinary','capped','omitted','already rewarded','wrong actor','missing log','wrong day','bad timestamp','malformed log'])
+  test('garden daily reward receipt · '+mode,t=>{
+    const {repo,garden,turnId}=fixture(t);
+    // March 11 in Shanghai has a one-watering goal, March 10 needs two, March 12 omits watering.
+    const at=mode==='bad timestamp'?Number.MAX_SAFE_INTEGER:
+      Date.parse(mode==='omitted'?'2032-03-11T17:00Z':mode==='second goal'||mode==='ordinary'?'2032-03-09T17:00Z':'2032-03-10T17:00Z');
+    const history=['second goal','already rewarded'].includes(mode)?[{who:'user',task:'water',at:at-60000}]:[];
+    const plant={...initial,care:mode==='capped'?7:1,careLog:history};
+    garden({active:plant,careHistory:history},0);
+    const check=repo.appGrants(true).receipt('a',turnId,'tend_shared_plant',{task:'water'},undefined,randomUUID(),
+      mode==='wrong day'?'UTC':'Asia/Shanghai');
+    const entry={who:mode==='wrong actor'?'user':'char',task:'water',at};
+    const log=mode==='missing log'?history:mode==='malformed log'?{}:[...history,entry];
+    const care=mode==='ordinary'?2:mode==='capped'?8:3;
+    garden({agentTurns:[turnId],lastAgentTurn:turnId,careHistory:log,
+      active:{...plant,done:'char',care,health:75,careSlots:{water:1},careLog:log,note:{task:'water',at}}});
+    assert.equal(check({status:'ok',task:'water',health:75,care}),['first goal','second goal','ordinary','capped'].includes(mode));
   });

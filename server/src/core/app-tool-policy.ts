@@ -503,8 +503,8 @@ export class AppToolPolicy {
     if(name==='use_x_forum'&&forumReads.some(action=>action===args.action))return;
     if(this.grants?.accountTools&&name==='manage_shared_music'&&(args.action==='next'||args.action==='previous')){
       // Only the live player can report playback. A stopped player is a valid outcome.
-      return (value:Record<string,unknown>)=>value.status==='unavailable'||
-        typeof value.title==='string'&&typeof value.playing==='boolean';
+      return (value:Record<string,unknown>)=>value.status==='unavailable'?Object.keys(value).length===1:
+        typeof value.title==='string'&&!!value.title.trim()&&typeof value.playing==='boolean';
     }
     return this.grants?.receipt(...params);
   }

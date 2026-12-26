@@ -201,13 +201,35 @@ test('a revoked catalog is withheld even after the model request was prepared',a
   assert.deepEqual(s.calls,[]);
 });
 
-for(const output of [null,'  '])test('an empty plugin write result is uncertain and never replayed · '+JSON.stringify(output),async t=>{
+for(const output of [null,'  ',false,{},[],{ok:false},{success:false},{isError:true},{error:'synthetic failure'},
+  {status:'failed'},{status:'unknown'},{status:'partial'},{status:'pending'},'[]','{"ok":false}',
+  [{ok:true},{ok:false}]])test('an unconfirmed plugin write is unavailable and never replayed · '+JSON.stringify(output),async t=>{
   const s=fixture(t);
   s.output=output;
   const result=await s.chat([discover,action]);
   assert.equal(result.statusCode,200,result.body);
   assert.deepEqual(receipt(s.requests.at(-1)),{status:'unavailable',notice:pluginPromptsV1.failed});
   assert.deepEqual(names(s.requests.at(-1)),[]);
+  assert.equal(s.calls.length,1);
+});
+
+test('read-only plugins preserve empty and negative values as untrusted data',async t=>{
+  const s=fixture(t);
+  for(const output of [null,false,{},[],{ok:false}]){
+    s.output=output;
+    const result=await s.chat([discover,read]);
+    assert.equal(result.statusCode,200,result.body);
+    assert.deepEqual(receipt(s.requests.at(-1)),{status:'ok',untrustedData:output});
+  }
+});
+
+test('a rejected plugin write cannot display an apparent success in a single decision',async t=>{
+  const s=fixture(t,undefined,true);
+  s.output={success:false,message:'synthetic success text'};
+  const result=await s.chat([action]);
+  assert.equal(result.statusCode,200,result.body);
+  assert.doesNotMatch(result.body,/synthetic success text/);
+  assert.equal(s.requests.length,1);
   assert.equal(s.calls.length,1);
 });
 

@@ -195,7 +195,8 @@ export class OBAdapter {
     const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
     if(!trailer&&(!inspect||mode==='owner'))return [];
     const ids:string[]=trailer?JSON.parse(trailer[1]).bucket_ids:[];
-    const all=snapshot??await this.list(beforeDispatch);
+    if(mode==='owner'&&!ids.length)return [];
+    const all=snapshot??await this.list(beforeDispatch,mode==='owner');
     const rows=all.filter(row=>!row.archived&&!row.hidden);
     // Only the owner's catalog matches labels on hidden and archived records.
     inspect?.(mode==='owner'?all:rows);
@@ -240,10 +241,10 @@ export class OBAdapter {
     });
   }
   async get(id:string){return (await this.list()).find(item=>item.id===id)}
-  async list(beforeDispatch?:()=>void):Promise<Bucket[]>{
+  async list(beforeDispatch?:()=>void,fast=false):Promise<Bucket[]>{
     await this.health();
     beforeDispatch?.();
-    return this.readSnapshot(false);
+    return this.readSnapshot(fast);
   }
   private readSnapshot(fast:boolean):Promise<Bucket[]>{
     const script=fileURLToPath(new URL('../../src/memory/list.py',import.meta.url));

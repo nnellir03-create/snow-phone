@@ -42,6 +42,23 @@ function blocksPlugins(text:string){
     /(?:禁用|不可以|不能|拒[绝絕]|不同意|不允[许許]|不授[权權]|[无無]需).{0,10}(?:插件|[联聯][网網]|外部|MCP)|\b(?:no|disable|without|avoid)\s+(?:any\s+)?(?:plugins?|external tools?|MCP)\b/iu.test(text);
 }
 
+// A usable response is still untrusted data. It cannot certify a remote commit.
+const uncertain=/^(?:false|null|error|failed|failure|denied|declined|rejected|cancelled|canceled|pending|partial|unknown|unavailable)$/i;
+function usableWriteResult(data:unknown):boolean{
+  if(typeof data==='string'){
+    const text=data.trim();
+    if(!text||uncertain.test(text))return false;
+    // MCP may carry the same JSON result in a text block.
+    if(text.startsWith('{')||text.startsWith('['))return usableWriteResult(JSON.parse(text));
+    return true;
+  }
+  if(Array.isArray(data))return data.length>0&&data.every(usableWriteResult);
+  if(!data||typeof data!=='object')return Boolean(data);
+  const row=data as Record<string,unknown>;
+  return Object.keys(row).length>0&&row.ok!==false&&row.success!==false&&row.isError!==true&&
+    !row.error&&!(typeof row.status==='string'&&uncertain.test(row.status.trim()));
+}
+
 export function pluginAgent(source:PluginSource|undefined,role:string|undefined,current:()=>boolean,
   proactive:boolean,recent:readonly string[]){
   if(!source||!role||recent.some(blocksPlugins))return;
@@ -76,9 +93,8 @@ export function pluginAgent(source:PluginSource|undefined,role:string|undefined,
         try{
           const data=await tool.invoke(call.arguments,signal,()=>!signal.aborted&&active());
           const result={status:'ok',untrustedData:data};
-          const missingAck=!tool.readOnly&&(data===null||typeof data==='string'&&!data.trim());
-          if(data!==undefined&&!missingAck)value=Buffer.byteLength(JSON.stringify(result))<=3584?result:
-            {status:'unavailable',notice:prompt.large};
+          if(Buffer.byteLength(JSON.stringify(result))>3584)value={status:'unavailable',notice:prompt.large};
+          else if(data!==undefined&&(tool.readOnly||usableWriteResult(data)))value=result;
         }catch{
           // Transport exceptions can contain private configuration or response bodies.
         }

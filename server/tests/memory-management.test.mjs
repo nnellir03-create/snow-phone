@@ -45,11 +45,65 @@ test('Owner search shares one scan with labels and retains hidden and archived l
   assert.deepEqual(scans,['list','list']);
 });
 
+test('Owner lookup uses the fast safe reader once for hits and skips the vault for unrelated labels',async t=>{
+  const {remember,action,ob,scans}=management(t);
+  const row=remember('原文 🌿',{id:'a'});
+  await action({action:'label',ids:['a'],folder:'Garden'});
+  scans.length=0;
+  ob.call=async()=>'No results';
+  assert.deepEqual((await action({action:'search',query:'tea'})).items,[]);
+  ob.call=async()=>'=== ombre:result-ids ===\n```json\n{"bucket_ids":[]}\n```';
+  assert.deepEqual((await action({action:'search',query:'tea'})).items,[]);
+  assert.deepEqual(scans,[]);
+  delete ob.list;
+  ob.health=async()=>{};
+  ob.readSnapshot=async fast=>{scans.push(fast);return [structuredClone(row)]};
+  ob.call=async()=>'=== ombre:result-ids ===\n```json\n{"bucket_ids":["a"]}\n```';
+  assert.deepEqual((await action({action:'search',query:'garden'})).items.map(r=>r.text),['原文 🌿']);
+  ob.call=async()=>'No results';
+  assert.deepEqual((await action({action:'search',query:'garden'})).items.map(r=>r.text),['原文 🌿']);
+  assert.deepEqual(scans,[true,true]);
+});
+
 test('Owner search rechecks retrieval permission after a late OB response',async t=>{
   const {remember,action,ob,configure}=management(t);
   const tea=remember('tea');
   ob.search=async()=>{configure({retrieve:false});return [tea]};
   await assert.rejects(action({action:'search',query:'tea'}),{code:'memory_search_disabled'});
+});
+
+for(const op of [{action:'search',query:'tea'},{action:'network'},{action:'breath',query:'tea'}])
+  test('Owner retrieval rechecks permissions when the role queue releases · '+op.action,async t=>{
+    const {remember,action,ob,configure,writer}=management(t);
+    const tea=remember('tea');
+    ob.search=async()=>[tea];
+    ob.native=async()=>op.action==='network'?{mode:'concept',nodes:[],edges:[]}:
+      {threshold:0,total_candidates:1,passed_count:0,results:[]};
+    const run=writer.manager.run;
+    writer.manager.run=async(...args)=>{
+      const result=await run(...args);
+      configure({retrieve:false});
+      return result;
+    };
+    await assert.rejects(action(op),{code:'memory_search_disabled'});
+  });
+
+test('Owner search verifies only hits and matching labels, including stale evidence',async t=>{
+  const {remember,action,ob,writer}=management(t);
+  for(let i=0;i<100;i++)remember('other',{id:'extra-'+i});
+  remember('first',{id:'a'});
+  remember('second',{id:'b'});
+  const stale=remember('third',{id:'c'});
+  await action({action:'label',ids:['a','b','c'],folder:'Garden'});
+  stale.content='edited outside this request';
+  const checked=new Set(),verify=writer.confirmedDecisions.bind(writer);
+  writer.confirmedDecisions=(role,rows)=>{
+    for(const row of rows)checked.add(row.id);
+    return verify(role,rows);
+  };
+  ob.call=async()=>'=== ombre:result-ids ===\n```json\n{"bucket_ids":["b","c"]}\n```';
+  assert.deepEqual((await action({action:'search',query:'gArDen'})).items.map(row=>row.id),['b','a']);
+  assert.deepEqual([...checked].sort(),['a','b','c']);
 });
 
 test('A reviewed alias is checked against its original record on the graph and simulation paths',async t=>{
