@@ -299,7 +299,7 @@
     const user=document.querySelector('meta[name="snow-account"]')?.content;
     const name='snow.media.v1.'+(user||'local.'+generation);
     const entries=new Map(),pins=new Map();
-    let bytes=0,closed=false,connection;
+    let bytes=0,closed=false,connection,pruneOnCommit=Boolean(user);
     const marker=value=>typeof value==='string'&&/^(?:snow-phone|nellie)-media:([a-f0-9]{64})$/.exec(value)?.[1];
     const clip=m=>m.recording||m.generatedVoice||m.savedVoice?.audio;
     function discard(id){
@@ -319,13 +319,20 @@
       close();
       try{indexedDB.deleteDatabase(name);}catch{/* No local storage permission. */}
     },{once:true,signal});
-    async function disk(mode,action){
+    async function disk(mode,action,create=false){
       if(closed)return;
       try{
+        // Opening even a readonly transaction creates a database if the name is absent.
+        if(!connection&&!create&&indexedDB.databases){
+          if(!(await indexedDB.databases()).some(db=>db.name===name)||closed)return;
+        }
         connection??=new Promise((resolve,reject)=>{
           const request=indexedDB.open(name,1);
-          request.onupgradeneeded=()=>request.result.createObjectStore('files');
-          request.onerror=()=>reject(request.error);
+          request.onupgradeneeded=()=>{
+            if(create)request.result.createObjectStore('files');
+            else request.transaction.abort();
+          };
+          request.onerror=()=>{connection=undefined;reject(request.error);};
           request.onsuccess=()=>{
             const db=request.result;
             db.onversionchange=()=>{db.close();close();};
@@ -350,19 +357,20 @@
         try{if((await library.reference(pin,signal)).digest!==digest)return;}catch{return;}
       }
       if(!closed&&pins.get(id)===pin)
-        await disk('readwrite',store=>store.put({digest,blob},pin));
+        await disk('readwrite',store=>store.put({digest,blob},pin),true);
     }
-    function sync(data,opening=false){
+    function sync(data,{committed=false,clearRole}={}){
       const previous=new Set(pins.values());
       pins.clear();
-      for(const space of Object.values(data.couples||{})){
+      for(const [role,space] of Object.entries(data.couples||{})){
+        if(role===clearRole)continue;
         for(const saved of Object.values(space?.keepsakes||{})){
           if(!['user','both'].includes(saved?.by))continue;
           for(const id of [marker(saved.photo),marker(saved.audio?.base64)])if(id)pins.set(id,id);
         }
       }
       for(const m of data.messages){
-        if(m.revoked)continue;
+        if(m.revoked||clearRole&&m.role===clearRole)continue;
         const saved=data.couples?.[m.role]?.keepsakes?.[m.id];
         const photo=marker(m.photo),voice=marker(clip(m)?.base64);
         if(voice&&m.savedVoice)pins.set(voice,voice);
@@ -371,18 +379,28 @@
           if(voice&&!m.savedVoice&&marker(saved.audio?.base64))pins.set(voice,marker(saved.audio.base64));
         }
       }
-      for(const pin of pins.values())previous.delete(pin);
-      if(opening&&user){
-        // This snapshot is authoritative after a role was cleared on this or another device.
-        void disk('readwrite',store=>{
+      // Read-only snapshots change which pins are valid, never the stored files.
+      // Only a confirmed pin change can reconcile stale files from another device.
+      const active=new Set(pins.values());
+      const sameSize=previous.size===active.size;
+      for(const pin of active)previous.delete(pin);
+      if(sameSize&&!previous.size)return;
+      if(!committed&&!clearRole){
+        if(previous.size)pruneOnCommit=true;
+        return;
+      }
+      if(committed&&pruneOnCommit){
+        pruneOnCommit=false;
+        return disk('readwrite',store=>{
           const keys=store.getAllKeys();
-          keys.onsuccess=()=>{for(const key of keys.result)if(!pins.has(key))store.delete(key);};
+          keys.onsuccess=()=>{for(const key of keys.result)if(!active.has(key))store.delete(key);};
         });
-      }else if(previous.size)void disk('readwrite',store=>{
+      }
+      if(previous.size)return disk('readwrite',store=>{
         for(const id of previous)store.delete(id);
       });
     }
-    async function read(id,entry,old){
+    async function read(id,old){
       const pin=pins.get(id);
       if(pin||old?.digest){
         const ref=await library.reference(id,signal);
@@ -395,7 +413,6 @@
       }
       const response=await library.media(id,{signal});
       const blob=await response.blob(),digest=response.headers.get('ETag')?.replaceAll('"','');
-      if(digest&&pin&&entries.get(id)===entry)await persist(id,blob,digest);
       return {blob,digest};
     }
     async function get(id){
@@ -408,7 +425,7 @@
       discard(id);
       const entry={version};
       entries.set(id,entry);
-      entry.pending=read(id,entry,old).then(result=>{
+      entry.pending=read(id,old).then(result=>{
         if(closed||entries.get(id)!==entry)throw Error('request_cancelled');
         Object.assign(entry,result);
         bytes+=entry.blob.size;
@@ -491,7 +508,8 @@
     };
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
-    media.sync(view.data,true);
+    media.sync(view.data);
+    if(accountPage())client.releaseRoleMedia=role=>media.sync(view.data,{clearRole:role});
     const shelf=new Map();
     async function refresh(){
       const next=await head();
@@ -500,7 +518,7 @@
       if(!same(next,await head()))conflict();
       view=updated;
       stamp=next;
-      media.sync(view.data);
+      void media.sync(view.data,{committed:true});
     }
     async function books(mode,action){
       const signal=controller.signal;
@@ -750,7 +768,6 @@
         return structuredClone(view.data.couples?.[id]);
       },
       withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
-      removeOldLocationPassword(){},
       async commitMusicShare(message,expected,checkOnly){
         // Isolate the append from any unrelated edits made while its receipt is missing.
         const saved=JSON.parse(current.raw);
