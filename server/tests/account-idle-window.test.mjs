@@ -4,6 +4,39 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {scheduledIdle} from '../dist/core/account-jobs.js';
 
+const clock=readFileSync(new URL('../../frontend/clock.js',import.meta.url),'utf8');
+test('coalesced source changes cannot turn into an extra daily timer',async()=>{
+  const ctx={navigator:{onLine:true},AbortSignal,snowAccount:{openedAt:1,signal:new AbortController().signal}};
+  const {accountWork}=vm.runInNewContext(clock+"\ncreatePhoneClock(()=> 'today')",ctx);
+  for(const changes of [[true],[true,true],[false,true],[true,false]]){
+    const seen=[],first=Promise.withResolvers();
+    const result={now:2,day:'today',tasks:[]};
+    const poll=accountWork(()=>seen.length?result:first.promise,(...args)=>seen.push(args.at(-1)));
+    const pending=poll(true);
+    for(const changed of changes)await poll(changed);
+    first.resolve(result);
+    await pending;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(seen,[true,changes.every(Boolean)]);
+  }
+});
+
+test('an old read cannot apply or restart after a different page is restored',async()=>{
+  const controller=new AbortController();
+  const ctx={navigator:{onLine:true},AbortSignal,snowAccount:{openedAt:1,signal:controller.signal}};
+  const {accountWork}=vm.runInNewContext(clock+"\ncreatePhoneClock(()=> 'today')",ctx);
+  const seen=[],first=Promise.withResolvers();
+  const poll=accountWork(({openedAt})=>openedAt===1?first.promise:{now:3,day:'today',tasks:[]},now=>seen.push(now));
+  const pending=poll();
+  await poll(true);
+  controller.abort();
+  ctx.snowAccount={openedAt:2,signal:new AbortController().signal};
+  await poll();
+  first.resolve({now:2,day:'today',tasks:[]});
+  await pending;
+  assert.deepEqual(seen,[3]);
+});
+
 test('an open page skips earlier idle checks but can reach the next live slot',async()=>{
   const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
   const start=html.indexOf('async function checkAccountContact(');

@@ -708,13 +708,17 @@ function recordHabit(id,value){
   if(accountMode)void saved.then(ok=>{if(ok)queueTimedCheck();});
   return saved;
 }
-function pendingHabitWakeup(now,since=0){
+function pendingHabitWakeup(now,since=0,task){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
-  const interval=Math.min(1440,Math.max(1,Number(state.settings.interval)||60))*60000;
-  if(now-lastHabitActivity<interval)return;
   const char=desktopChar(),queue=char&&state.habitWakeups?.[char.id];
-  if(!queue||queue.updatedAt+interval<=since||now-queue.updatedAt<interval)return;
-  if(accountMode&&(!char.permissions?.[0]||now-queue.updatedAt-interval>86400000))return;
+  if(!queue||accountMode&&!char.permissions?.[0])return;
+  if(task){
+    if(task.role!==char.id||task.habitAt!==queue.updatedAt)return;
+  }else{
+    const interval=Math.min(1440,Math.max(1,Number(state.settings.interval)||60))*60000;
+    if(now-lastHabitActivity<interval||queue.updatedAt+interval<=since||now-queue.updatedAt<interval||
+       accountMode&&now-queue.updatedAt-interval>86400000)return;
+  }
   const updates=Object.entries(queue.updates);
   const batch=(accountMode?updates.map(([day,{steps,...details}])=>[day,details])
     .filter(([,details])=>Object.keys(details).length):updates).slice(0,14);
@@ -730,8 +734,8 @@ async function senseContact(body,signal,since){
     if(!since||error.status!==400)throw error;
   }
 }
-async function flushHabitWakeup(now=Date.now(),since){
-  const plan=pendingHabitWakeup(now,since);
+async function flushHabitWakeup(now=Date.now(),since,task){
+  const plan=pendingHabitWakeup(now,since,task);
   if(!plan)return;
   const {char,queue,batch,signature,stamp}=plan;
   const sense=accountMode&&char.permissions?.[14]===true,permissions=char.permissions;
@@ -1786,10 +1790,15 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after,tasks){
     const [id,kind,day]=JSON.parse(manualKey);
     return requestCharacterDaily(state.roles.find(item=>item.id===id),kind,day,'manual',undefined,undefined,true,now);
   }
+  const occupied=id=>tasks&&chatJobs.has(id);
   for(const char of state.roles){
-    if(tasks&&chatJobs.has(char.id))continue;
     const change=dailyChanges.get(char);
     for(const kind of ['schedule','diary']){
+      if(occupied(char.id))break;
+      if(tasks&&dailyPending.size&&dailyPending.has(JSON.stringify([char.id,kind,dates[kind]]))){
+        await requestCharacterDaily(char,kind,dates[kind],'pending',undefined,undefined,false,now);
+        continue;
+      }
       if(tasks?!tasks.some(task=>task.role===char.id&&task.kind===kind&&task.day===dates[kind]):!due(kind)){
         if(!change||dates[kind]!==dates.schedule||hasDailyEntry(char,kind,dates[kind]))continue;
         if(!dailyHistory(char,kind,dates[kind],now).some(item=>change.sources.has(item)||change[kind]?.has(item)))continue;
@@ -1801,12 +1810,13 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after,tasks){
   // Only retry a date the role already selected. Never scan old days to invent a request.
   for(const key of dailyPending.keys()){
     const [id,kind,day]=JSON.parse(key);
-    if(day!==dates[kind])await requestCharacterDaily(state.roles.find(r=>r.id===id),kind,day,'pending');
+    if(day!==dates[kind]&&!occupied(id))await requestCharacterDaily(state.roles.find(r=>r.id===id),kind,day,'pending');
   }
   if(client.accountTools&&state.settings.behavior4===true&&state.roles.some(r=>r.permissions?.[12]||r.permissions?.[11])){
     try{
       const since=after?(window.snowAccount?.openedAt??openedAt):undefined;
       for(const {role,kind,day} of await globalThis.snowDailyRetries(since)){
+        if(occupied(role))continue;
         await requestCharacterDaily(state.roles.find(r=>r.id===role),kind,day,'mcp');
       }
     }catch{/* An unavailable account must not trigger a local retry. */}
@@ -18358,16 +18368,21 @@ function checkTimedWork(){
   if(accountMode)void pollAccount();
   else void refreshCharacterDaily(new Date(),undefined,openingDaily);
 }
-const pollAccount=accountWork((clock,signal)=>coreModelRequest('/timed-work',{method:'POST',signal,
-  body:{...clock,desktopRole:desktopChar()?.id,lastHabitActivity:clock.openedAt+Math.max(0,lastHabitActivity-openedAt)}
-}),(now,day,tasks,since,changed)=>{
+const pollAccount=accountWork(async(clock,signal)=>{
+  const activity=lastHabitActivity;
+  const result=await coreModelRequest('/timed-work',{method:'POST',signal,
+    body:{...clock,desktopRole:desktopChar()?.id,lastHabitActivity:clock.openedAt+Math.max(0,activity-openedAt)}
+  });
+  if(activity!==lastHabitActivity)result.tasks=result.tasks.filter(task=>task.kind!=='habit-wake-up');
+  return result;
+},(now,day,tasks,since,changed)=>{
   if(away)return;
   const plan=state.desktopNotePlan,desktop=desktopChar()?.id;
   const due=(kind,role)=>tasks.find(task=>task.kind===kind&&task.role===role);
   if(due('desktop-note-plan',plan?.day===day?plan.roleId:desktop))void refreshPlannedDesktopNote(now);
   if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now);
   const habit=due('habit-wake-up',desktop);
-  if(habit&&habit.habitAt===state.habitWakeups?.[desktop]?.updatedAt)void flushHabitWakeup(now,since);
+  if(habit)void flushHabitWakeup(now,since,habit);
   // A fresh source can change eligibility, but cannot add a daily call to its own private turn.
   if(!changed||tasks.some(task=>task.kind==='schedule'||task.kind==='diary'))
     void refreshCharacterDaily(new Date(now),undefined,openingDaily,tasks);

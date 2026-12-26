@@ -1,36 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {test} from 'node:test';
-import {chromium} from 'playwright';
-import {account,origin,routeAccount} from './web-account-fixture.mjs';
-
-async function openAccount(t,state){
-  const root=await mkdtemp(join(tmpdir(),'web-arrival-'));
-  let app,browser,close;
-  t.after(async()=>{
-    try{await close?.();}
-    finally{
-      await browser?.close();
-      await app?.close();
-      await rm(root,{recursive:true,force:true,maxRetries:4});
-    }
-  });
-  const target=await account(root,state);
-  app=target.app;
-  const {socketPath,authority}=target;
-  browser=await chromium.launch();
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
-    locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
-  const channel=await routeAccount(context,socketPath);
-  close=channel.close;
-  const {failures}=channel;
-  const page=await context.newPage();
-  page.setDefaultTimeout(6000);
-  page.on('pageerror',e=>failures.push(e.message));
-  return {context,page,authority};
-}
+import {openAccount,origin} from './web-account-fixture.mjs';
 
 test('account opening, reload and reads preserve overdue orders until selected while new arrivals settle once',async t=>{
   const now=Date.parse('2026-06-06T10:00:00Z'),createdAt=now-600000;

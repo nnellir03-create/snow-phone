@@ -107,6 +107,38 @@ test('a timed read cannot start a second decision during the private turn that s
   assert.deepEqual(requests,['character-schedule']);
 });
 
+test('an omitted running task can retry its unsaved entry without generating again',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx,char}=tab(),now=new Date(Date.now()),after=ctx.dailyDates(now);
+  ctx.chatJobs=new Map();
+  let saves=0;
+  ctx.save=async()=>++saves>1;
+  await ctx.refreshCharacterDaily(now,undefined,after,[{kind:'schedule',role:'a',day}]);
+  assert.equal(saves,1);
+  await ctx.refreshCharacterDaily(now,undefined,after,[]);
+  assert.equal(saves,2);
+  assert.equal(char.chatDaily.schedule.text,schedule);
+  assert.deepEqual(requests,['character-schedule']);
+});
+
+test('a private turn started during a retry read blocks the delayed claim',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx}=tab(),now=new Date(Date.now()),after=ctx.dailyDates(now);
+  ctx.chatJobs=new Map();
+  ctx.snowAccount={openedAt:now.getTime(),signal:new AbortController().signal};
+  ctx.state.settings.behavior4=ctx.SnowPhoneModelClient.accountTools=true;
+  const read=Promise.withResolvers();
+  ctx.snowDailyRetries=()=>read.promise;
+  let claims=0;
+  ctx.snowClaimDaily=()=>{claims++;return {claimed:false};};
+  const pending=ctx.refreshCharacterDaily(now,undefined,after,[]);
+  ctx.chatJobs.set('a',{});
+  read.resolve([{role:'a',kind:'schedule',day}]);
+  await pending;
+  assert.equal(claims,0);
+  assert.deepEqual(requests,[]);
+});
+
 test('only a confirmed permission change can activate this page’s same-day schedule',async t=>{
   const {tab,requests}=await fixture(t);
   const {ctx,char,tick,allow}=timedDaily(tab);
