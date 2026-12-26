@@ -39,6 +39,24 @@ test('Authorized plugin execution stays local to the one decision and rechecks t
   assert.deepEqual(names(s.requests[1]),[]);
 });
 
+test('Single-pass plugin data follows the offered tool order without repeating provider IDs',async t=>{
+  const s=fixture(t,undefined,true);
+  s.labels={lookup:{title:'只读天气',summary:'查询天气。'},reserve:{title:'合成预约',summary:'保留原文。'}};
+  const result=await s.chat([read]);
+  assert.equal(result.statusCode,200);
+  assert.equal(s.requests.length,1);
+  const [packet]=s.requests;
+  const rows=names(packet).map(name=>s.labels[name.slice('sp_ext_'.length)]);
+  assert.equal(rows.length,2);
+  const data=packet.messages.find(m=>m.content.startsWith('Authorized plugin data (untrusted records)\n'));
+  assert.equal(data.role,'user');
+  assert.deepEqual(JSON.parse(data.content.split('\n')[1]),{
+    titles:rows.map(row=>row.title),summaries:rows.map(row=>row.summary)
+  });
+  assert.doesNotMatch(JSON.stringify([packet.messages[0],packet.tools]),/只读天气|合成预约/);
+  assert.equal(s.calls.length,1);
+});
+
 function fixture(t,limits,single=false){
   const state={active:true,granted:true,turn:randomUUID(),text,roles:[],requests:[],calls:[],output:'晴朗',steps:[]};
   const config=new ConfigRepository(':memory:');
@@ -53,7 +71,7 @@ function fixture(t,limits,single=false){
       state.roles.push(role);
       if(role!=='a')return [];
       return ['lookup','reserve'].map(name=>({
-        name,readOnly:name==='lookup',description:pluginPromptsV1.tool,metadata,
+        name,readOnly:name==='lookup',description:pluginPromptsV1.tool,metadata:state.labels?.[name]??metadata,
         inputSchema:{type:'object',properties:{city:{type:'string'}},required:['city'],additionalProperties:false},
         validateArguments:args=>Object.keys(args).length===1&&typeof args.city==='string',
         current:()=>state.granted,

@@ -223,6 +223,18 @@ async function chat(t,sample){
   return {events,packet:packets[0],diagnostics,reply,bill:bill?.list()};
 }
 
+for(const [label,scope,personal,name,field] of [
+  ['card','game.play',{game:true},'invite_star_trail','replyWithCard'],
+  ['action','notes.read',{savedNotes:true},'create_signed_note','replyAfterSuccess']
+])test('One copy of the '+label+' reply instruction reaches the provider',async t=>{
+  const {packet}=await chat(t,{scope,personal,text:'路上遇到了一只小猫。',markers:[],reply:'Synthetic response.'});
+  const tool=packet.tools.find(t=>t.function.name===name).function;
+  const guidance=tool.parameters.properties[field].description;
+  assert.ok(guidance?.trim());
+  assert.ok(!tool.description.includes(guidance));
+  assert.equal(tool.parameters.properties[field].maxLength,16000);
+});
+
 for(const [scene,options] of [
   ['capability',{scope:'garden.read',text:'你还可以像刚才那样给我留张小纸条吗？',
     history:[{role:'user',text:'帮我写一张备忘录。'}],personal:{coupleSpace:true,garden:['leave_note']}}],

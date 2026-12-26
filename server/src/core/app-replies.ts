@@ -96,7 +96,7 @@ export function withAppReply(tool:Tool,expanded:boolean,single=false):Tool{
     added=true;
   }
   if(!added)return tool;
-  return {...tool,inputSchema,description:tool.description+' '+description,validateArguments(value:unknown){
+  return {...tool,inputSchema,validateArguments(value:unknown){
     if(!value||typeof value!=='object'||Array.isArray(value))return false;
     const {[field]:reply,...args}=value as Record<string,unknown>;
     if(reply!==undefined&&(typeof reply!=='string'||!reply.trim()||reply.length>16000||

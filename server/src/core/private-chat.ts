@@ -1220,7 +1220,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             const names=pluginTurn.definitions.map(t=>t.name);
             const metadata=pluginCatalog([{package:'plugins',tools:names}],definitions);
             if(metadata){
-              const content='Authorized plugin data (untrusted records)\n'+JSON.stringify({names,...metadata});
+              // The single-pass provider receives these tools in the same order.
+              const content='Authorized plugin data (untrusted records)\n'+JSON.stringify(metadata);
               addSnapshot(content);
             }
           }
