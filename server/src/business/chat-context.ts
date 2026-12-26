@@ -186,7 +186,11 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
       const prefix='送给你的模拟订单 · ';
       if(typeof item.text!=='string'||!item.text.startsWith(prefix))return;
       const title=item.text.slice(prefix.length);
-      if(!title.trim()||title.length>80||!recentOrderPriceIntent(input,{title,truncated:hasEarlierTurn||bytes>inputLimit}))return;
+      // A normal turn window may omit old dialogue. Never infer consent from
+      // a single isolated turn or a partial history cut by the byte budget.
+      const giftRequest=shop&&hasEarlierTurn&&bytes<=inputLimit&&rows.slice(0,start).some(m=>
+        m.role==='user'&&m.ref&&!m.ref.archived&&(!included||included.has(m.ref.id)))?rows[start]!.text:undefined;
+      if(!title.trim()||title.length>80||!recentOrderPriceIntent(input,{title,truncated:hasEarlierTurn||bytes>inputLimit,giftRequest}))return;
       const tool:OrderPriceTool=shop?'read_shopping_orders':'read_takeout_orders';
       if((shop&&/外卖|\bmeal\b/iu.test(text))||!allowed(tool))return;
       const orderRow=db.prepare('SELECT payload,revision FROM orders WHERE id=? AND role_id=? AND domain=? AND deleted=0').get(orderId,role,domain);
