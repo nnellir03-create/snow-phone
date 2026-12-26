@@ -143,9 +143,18 @@ export function evidenceGuard(w:MemoryWriter,role:string,includePast=false,batch
   return (id:string)=>!excluded.has(id)&&!!receipt.get(role,id)&&!stale.get(role,id);
 }
 
-export function factRows(w:MemoryWriter,role:string,rows:Bucket[],includePast=false){
-  const allowed=evidenceGuard(w,role,includePast,rows);
-  const decision=w.confirmedDecisions(role,rows);
+// One synchronous view only. Bind decisions to the original row objects, never just their IDs.
+export function snapshotEvidence(w:MemoryWriter,role:string,rows:Bucket[]){
+  const decide=w.confirmedDecisions(role,rows);
+  const decisions=new Map(rows.map(row=>[row,decide(row)]));
+  const live=evidenceGuard(w,role,true,rows),past=retired(w,role);
+  return {live,past,current:(id:string)=>!past.has(id)&&live(id),decision:(row:Bucket)=>decisions.get(row)};
+}
+export type SnapshotEvidence=ReturnType<typeof snapshotEvidence>;
+
+export function factRows(w:MemoryWriter,role:string,rows:Bucket[],includePast=false,checks?:SnapshotEvidence){
+  const allowed=checks?(includePast?checks.live:checks.current):evidenceGuard(w,role,includePast,rows);
+  const decision=checks?.decision??w.confirmedDecisions(role,rows);
   return rows.filter(row=>!row.hidden&&!row.archived&&decision(row)==='native'&&allowed(row.id)&&
     !row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
 }
@@ -228,10 +237,10 @@ export function groupSources<T extends Record<string,unknown>>(sources:T[]){
   return groups;
 }
 
-export function factView(w:MemoryWriter,role:string,raw:Bucket[]){
+export function factView(w:MemoryWriter,role:string,raw:Bucket[],checks?:SnapshotEvidence){
   const p=w.permissions(role);
   if(!p.read||!p.value.retrieve)return;
-  const rows=factRows(w,role,raw,true),past=retired(w,role),meta=detailsFor(w,role,rows);
+  const rows=factRows(w,role,raw,true,checks),past=checks?.past??retired(w,role),meta=detailsFor(w,role,rows);
   const sources=new Map(w.db.prepare(`SELECT r.bucket,MIN(m.created_at) AS sentAt,
     COUNT(DISTINCT CASE WHEN m.author='user' THEN COALESCE(m.turn_id,m.id) END) AS direct,
     COUNT(DISTINCT m.id) AS n FROM memory_live_receipts r
