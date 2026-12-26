@@ -617,7 +617,7 @@ async function openDesktopApp(page,label){
   await app.click();
 }
 
-for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden', 'forum']) {
+for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden', 'forum', 'unknown note']) {
   test('opening and browsing with pending ' + scenario + ' keeps the original archive', async t => {
     const origin = await serveStatic(t);
     const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
@@ -633,6 +633,7 @@ for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden',
         state.deliveryOrders = {meal:{id:'meal', roleId, payment:'character', status:'delivering', deliverAt:now-1, shop:'tea'}};
         state.shopping = {orders:[{id:'parcel', roleId, recipientId:'char:'+roleId, arrivesAt:now, lines:[{title:'box'}]}]};
       }
+      if (scenario === 'unknown note') state.desktopNotePlan = {day:'2026-06-06', roleId};
       if (scenario === 'due note') state.desktopNotePlan = {day:'2026-06-06', minute:1079, roleId, text:'Existing note'};
       if (scenario === 'garden') {
         state.togetherRoleId = roleId;
@@ -689,6 +690,14 @@ for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden',
       await page.locator('[data-action=desktopNote]').filter({hasText:'18:08'}).waitFor();
       await page.clock.fastForward(240000);
       await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotes?.[0].text==='Planned after confirmation',stateKey);
+    }
+    if(scenario==='unknown note'){
+      await page.locator('[data-card=board] [data-go=desktopBoard]').click();
+      const action=page.locator('[data-action=desktopNote]');
+      assert.equal(await action.innerText(),'留言生成结果未确认');
+      assert.equal(await action.isDisabled(),true);
+      assert.deepEqual(requests,[]);
+      assert.equal(await page.evaluate(()=>globalThis.writeCount),0);
     }
     if(scenario==='due note'){
       await page.locator('[data-card=board] [data-go=desktopBoard]').click();

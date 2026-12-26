@@ -883,9 +883,10 @@ function desktopBoard(){
   const char=desktopChar(), notes=state.desktopNotes||[],plan=state.desktopNotePlan;
   const now=new Date(),day=localDay(now);
   const published=notes.some(note=>localDay(new Date(note.createdAt))===day);
-  const planned=!published&&plan?.day===day&&plan.text;
-  const pending=planned&&plan.minute<=now.getHours()*60+now.getMinutes();
+  const planned=!published&&plan?.day===day;
+  const pending=planned&&plan.text&&plan.minute<=now.getHours()*60+now.getMinutes();
   const label=published?gardenText('今日已留言','Posted today'):pending?gardenText('确认发布','Publish note'):
+    planned&&!plan.text?gardenText('留言生成结果未确认','Note generation unconfirmed'):
     planned?gardenText('计划发布于 ','Scheduled for ')+peekClock(new Date(now.setHours(0,plan.minute))):'请 Char 留一句话';
   return heading('留言板')+'<div class="desktop-board"><section class="glass card"><div class="row hero">'+avatar(char)+
     '<strong>'+esc(char?name(char):'暂无角色')+'</strong></div><button type="button" class="primary" data-action="desktopNote" '+
