@@ -51,7 +51,13 @@ final class MiCloud {
     static final class Batch {
         final List<JSONObject> rows;
         final boolean partial;
-        Batch(List<JSONObject> rows,boolean partial){this.rows=rows;this.partial=partial;}
+        final String diagnostics;
+        String estimate="";
+        Batch(List<JSONObject> rows,boolean partial,String diagnostics){
+            this.rows=rows;
+            this.partial=partial;
+            this.diagnostics=diagnostics;
+        }
     }
 
     private static JSONObject object(String data) throws Exception {
@@ -187,15 +193,25 @@ final class MiCloud {
         }
     }
 
-    private JSONArray pages(String id,long now) throws Exception {
+    private JSONArray pages(String id,long now,boolean todayOnly) throws Exception {
         boolean daily=id.equals("steps")||id.equals("calories")||id.equals("sleep_daily");
         boolean sport=id.equals("sport");
         String path=sport?SPORT:daily?DAILY:RAW;
         long start=(now-Rules.DAY)/1000;
         // Daily reports are indexed by midnight in mainland China.
-        if(daily)start=(start+28800)/86400*86400-28800;
-        JSONObject args=new JSONObject().put("start_time",start).put("end_time",now/1000);
-        if(!sport)args.put("key",id.startsWith("sleep_")?"sleep":id);
+        long end=now/1000;
+        if(daily){
+            start=(start+28800)/86400*86400-28800;
+            // Query both complete calendar days. MiRecords still rejects future observations.
+            end=start+2*86400-1;
+            if(todayOnly)start+=86400;
+        }
+        if(id.equals("steps_raw")){
+            start=(end+28800)/86400*86400-28800;
+            end=start+86400-1;
+        }
+        JSONObject args=new JSONObject().put("start_time",start).put("end_time",end);
+        if(!sport)args.put("key",id.startsWith("sleep_")?"sleep":id.equals("steps_raw")?"steps":id);
         if(sport)args.put("limit",50);
         if(daily)args.put("tag","daily_report").put("limit",100);
         JSONArray items=new JSONArray();
@@ -212,29 +228,76 @@ final class MiCloud {
         }
         throw new Failure(Problem.UNSUPPORTED);
     }
+    private static String diagnostic(String label,String key,String field,Map<String,JSONArray> all,
+                                     Map<String,String> notes,List<JSONObject> rows){
+        if(notes.containsKey(key+".source"))return label+" · "+notes.get(key+".source");
+        JSONArray reports=all.get(key);
+        if(reports==null)return label+" · "+notes.getOrDefault(key,"未请求");
+        if(reports.length()==0)return label+" · 云端未返回日报";
+        boolean found=false;
+        for(JSONObject row:rows)if(row.optJSONObject("data").has(field))found=true;
+        String detail=found?"已读取":notes.getOrDefault(key,"未得到有效值");
+        return label+" · "+reports.length()+" 条日报 · "+detail+notes.getOrDefault(key+".retry","");
+    }
+
     Batch fetch(long now) throws Exception {
         if(cookies==null)throw new Failure(Problem.EXPIRED);
         remaining=24;
         deadline=System.nanoTime()+65_000_000_000L;
         Map<String,JSONArray> all=new LinkedHashMap<>();
         boolean partial=false;
+        Map<String,String> notes=new HashMap<>();
         for(String key:new String[]{"heart_rate","steps","sleep_daily","spo2","stress","calories","sport","sleep_raw"}){
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             try{
-                all.put(key,pages(key,now));
+                JSONArray items=pages(key,now,false);
+                all.put(key,items);
+                if((key.equals("steps")||key.equals("sleep_daily"))&&MiRecords.onlyOlderDays(items,now)){
+                    // Some responses contain yesterday alone. Keep it for valid overnight sleep.
+                    JSONArray today=pages(key,now,true);
+                    for(int i=0;i<today.length();i++){
+                        JSONObject row=today.optJSONObject(i);
+                        if(MiRecords.datedToday(row,now)&&items.length()<12000)items.put(row);
+                    }
+                    if(MiRecords.onlyOlderDays(items,now))notes.put(key+".retry"," · 补查无当日日报");
+                }
             }catch(Failure f){
                 if(f.reason==Problem.EXPIRED||f.reason==Problem.LIMITED)throw f;
+                if(all.containsKey(key))notes.put(key+".retry"," · 补查失败");
                 partial=true;
+                notes.put(key,f.reason==Problem.UNAVAILABLE?"服务不可用":"请求未成功");
                 if(f.reason==Problem.UNAVAILABLE)break;
             }catch(IOException ex){
+                if(all.containsKey(key))notes.put(key+".retry"," · 补查网络失败");
+                notes.put(key,"网络读取失败");
                 if(all.isEmpty())throw ex;
                 partial=true;
                 break;
             }catch(JSONException|IllegalArgumentException malformed){
+                if(all.containsKey(key))notes.put(key+".retry"," · 补查响应异常");
+                notes.put(key,"响应格式异常");
                 partial=true;
             }
         }
         if(all.isEmpty())throw new Failure(Problem.UNSUPPORTED);
-        return new Batch(MiRecords.parse(all,now),partial);
+        List<JSONObject> rows=MiRecords.parse(all,now,notes);
+        String summary=diagnostic("今日步数","steps","steps",all,notes,rows)+"\n"
+                +diagnostic("主睡眠","sleep_daily","sleepMinutes",all,notes,rows);
+        JSONArray raw=all.get("sleep_raw");
+        if(raw!=null&&!rows.stream().anyMatch(row->row.optJSONObject("data").has("sleepMinutes")))
+            summary+="\n睡眠明细 · "+raw.length()+" 条 · "+notes.getOrDefault("raw.reason","无法确认主睡眠");
+        Batch batch=new Batch(rows,partial,summary);
+        JSONArray reports=all.get("steps");
+        if(!partial&&reports!=null&&(reports.length()==0||MiRecords.onlyOlderDays(reports,now))&&remaining>0){
+            try{
+                batch.estimate=MiRecords.estimateSteps(pages("steps_raw",now,false),now);
+            }catch(Failure error){
+                if(error.reason==Problem.EXPIRED||error.reason==Problem.LIMITED)throw error;
+                batch.estimate="分时步数请求失败";
+            }catch(IOException|JSONException|IllegalArgumentException error){
+                batch.estimate="分时步数暂不可用";
+            }
+        }
+        return batch;
     }
 }

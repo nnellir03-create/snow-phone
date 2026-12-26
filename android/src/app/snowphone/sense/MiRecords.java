@@ -17,17 +17,24 @@ final class MiRecords {
     private MiRecords(long now){this.now=now;}
 
     static List<JSONObject> parse(Map<String,JSONArray> records,long now) throws JSONException {
+        return parse(records,now,new HashMap<>());
+    }
+
+    static List<JSONObject> parse(Map<String,JSONArray> records,long now,Map<String,String> notes) throws JSONException {
         if(records==null||records.isEmpty())return Collections.emptyList();
         MiRecords result=new MiRecords(now);
         result.metrics(records.get("heart_rate"),"heartRate",1,300,"bpm");
         result.metrics(records.get("spo2"),"spo2",1,100,"spo2","value");
         result.metrics(records.get("stress"),"stress",0,100,"stress","score","value");
+        result.notes=notes;
         result.activity(records.get("steps"),false);
         result.activity(records.get("calories"),true);
         result.sleep(records.get("sleep_daily"),records.get("sleep_raw"));
         result.sports(records.get("sport"));
         return result.select();
     }
+
+    private Map<String,String> notes;
 
     private boolean recent(long time){return time>0&&time>now-DAY&&time<=now;}
     private static long chinaDay(long ms){return (ms+8L*3_600_000L)/DAY;}
@@ -78,6 +85,43 @@ final class MiRecords {
         return value>=1_000_000_000L&&value<=9_999_999_999L?value*1000L:0;
     }
 
+    static String estimateSteps(JSONArray items,long now){
+        if(items.length()==0)return "分时步数 · 云端返回 0 条";
+        int older=0,future=0,invalid=0;
+        Map<Long,Long> minutes=new HashMap<>();
+        for(int i=0;i<items.length();i++){
+            JSONObject row=items.optJSONObject(i);
+            long at=row==null?0:epoch(row.opt("time"));
+            if(at==0){invalid++;continue;}
+            if(at>now){future++;continue;}
+            if(chinaDay(at)!=chinaDay(now)){older++;continue;}
+            JSONObject data=value(row);
+            if(data==null)return "步数明细格式异常";
+            long count=whole(data.opt("steps"),400);
+            if(count<0)return "步数明细非分钟记录";
+            minutes.merge(at/60000,count,Math::max);
+        }
+        long sum=0;
+        for(long count:minutes.values())sum+=count;
+        if(minutes.isEmpty())return "分时步数 · "+items.length()+" 条 · 早于今天 "+older
+                +" · 未来 "+future+" · 时间无效 "+invalid;
+        if(sum>200000)return "分时步数 · 汇总超出范围";
+        return "仅本机 · 估算 "+sum+" 步 · 等待正式日报";
+    }
+
+    static boolean datedToday(JSONObject row,long now){
+        return row!=null&&chinaDay(epoch(row.opt("time")))==chinaDay(now);
+    }
+    static boolean onlyOlderDays(JSONArray rows,long now){
+        if(rows.length()==0)return false;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            long at=row==null?0:epoch(row.opt("time"));
+            if(at==0||chinaDay(at)>=chinaDay(now))return false;
+        }
+        return true;
+    }
+
     private void add(String kind,long at,JSONObject fields) throws JSONException {
         if(!recent(at)||fields.length()==0)return;
         String key=kind+":"+at;
@@ -125,20 +169,29 @@ final class MiRecords {
         }
     }
     // Use the most recently updated fused report, never sum overlapping sensor records.
-    private Collection<Report> reports(JSONArray items,boolean todayOnly){
+    private Collection<Report> reports(JSONArray items,String key){
+        boolean todayOnly=!"sleep_daily".equals(key);
         Map<Long,Report> byDay=new TreeMap<>();
         if(items==null)return byDay.values();
         for(int i=0;i<items.length();i++){
             JSONObject item=items.optJSONObject(i);
             if(item==null)continue;
             long start=epoch(item.opt("time")),day=chinaDay(start);
-            if(start<=0||start>now||day<chinaDay(now)-(todayOnly?0:1))continue;
+            if(start<=0){notes.put(key,"日报日期无效");continue;}
+            if(start>now){notes.put(key,"日报时间在未来");continue;}
+            if(day<chinaDay(now)-(todayOnly?0:1)){
+                notes.putIfAbsent(key,day==chinaDay(now)-1?"昨日记录":"日期过早");
+                continue;
+            }
             long updated=item.isNull("update_time")?0:epoch(item.opt("update_time"));
-            if(updated>now||updated>0&&updated<start)continue;
-            if(updated==0&&!item.isNull("update_time")&&whole(item.opt("update_time"),0)!=0)continue;
+            if(updated>now){notes.put(key,"更新时间在未来");continue;}
+            if(updated>0&&updated<start){notes.put(key,"更新早于日报日期");continue;}
+            if(updated==0&&!item.isNull("update_time")&&whole(item.opt("update_time"),0)!=0){
+                notes.put(key,"更新时间格式异常");continue;
+            }
             long watermark=whole(item.opt("watermark"),Long.MAX_VALUE);
             JSONObject data=value(item);
-            if(data==null)continue;
+            if(data==null){notes.put(key,"日报内容格式异常");continue;}
             Report old=byDay.get(day);
             if(old==null||updated>old.rank||updated==old.rank&&watermark>old.watermark)
                 byDay.put(day,new Report(updated>0?updated:now,updated,watermark,data));
@@ -148,7 +201,11 @@ final class MiRecords {
         return byDay.values();
     }
     private void activity(JSONArray items,boolean calories) throws JSONException {
-        for(Report report:reports(items,true)){
+        Collection<Report> daily=reports(items,calories?"calories":"steps");
+        if(!calories&&items!=null&&items.length()>0&&daily.isEmpty())
+            notes.putIfAbsent("steps","无有效当日日报");
+        for(Report report:daily){
+            if(!calories)notes.put("steps",report.ambiguous?"同日数据冲突":"步数字段缺失或无效");
             if(report.ambiguous)continue;
             JSONObject data=report.data,fields=new JSONObject();
             if(calories)fields.put("calories",number(data.opt("calories"),0,100000));
@@ -173,7 +230,9 @@ final class MiRecords {
             Number avg=number(data.opt("avg_hrv"),0,2000);
             if(start>0&&avg!=null)hrv.put(start,avg);
         }
-        for(Report report:reports(daily,false)){
+        if(daily!=null&&daily.length()>0)notes.put("sleep_daily","无有效日报");
+        for(Report report:reports(daily,"sleep_daily")){
+            notes.put("sleep_daily",report.ambiguous?"同日数据冲突":"缺少有效分段");
             if(report.ambiguous)continue;
             JSONArray parts=report.data.optJSONArray("segment_details");
             if(parts==null||parts.length()==0||parts.length()>1440)continue;
@@ -185,7 +244,11 @@ final class MiRecords {
                 total+=minutes;
             }
             if(total<0||total>1440||(!report.data.isNull("total_duration")&&
-                total!=whole(report.data.opt("total_duration"),1440)))continue;
+                total!=whole(report.data.opt("total_duration"),1440))){
+                notes.put("sleep_daily","分段时长异常");
+                continue;
+            }
+            notes.put("sleep_daily","分段时间或标记异常");
             List<JSONObject> main=new ArrayList<>();
             boolean valid=true;
             for(int i=0;i<parts.length();i++){
@@ -193,17 +256,80 @@ final class MiRecords {
                 long start=epoch(part.opt("bedtime")),end=epoch(part.opt("wake_up_time"));
                 long minutes=whole(part.opt("duration"),1440);
                 Object flag=part.opt("is_nap");
-                boolean nap=Boolean.TRUE.equals(flag)||whole(flag,1)==1;
+                boolean nap=Boolean.TRUE.equals(flag)||whole(flag,1)==1||"true".equalsIgnoreCase(String.valueOf(flag));
                 if(!recent(end)||start<=0||start>=end||end-start>DAY||minutes==0||
                     minutes*60_000>end-start+60_000){
-                    if(!nap)valid=false;
+                    if(!nap){
+                        valid=false;
+                        notes.put("sleep_daily",end==0?"醒来时间无效":end>now?"醒来时间在未来":
+                                !recent(end)?"醒来已超24小时":start<=0?"入睡时间无效":start>=end?"起止顺序异常":
+                                end-start>DAY?"跨度超过24小时":"实睡时长与分段不符");
+                    }
                     continue;
                 }
                 if(nap)add("sleep",end,new JSONObject().put("napMinutes",minutes));
-                else if(part.isNull("is_nap")||Boolean.FALSE.equals(flag)||whole(flag,1)==0)main.add(part);
-                else valid=false;
+                else if(part.isNull("is_nap")||Boolean.FALSE.equals(flag)||whole(flag,1)==0||
+                        "false".equalsIgnoreCase(String.valueOf(flag)))main.add(part);
+                else {valid=false;notes.put("sleep_daily","小睡标记无法识别");}
             }
+            if(valid&&main.isEmpty())notes.put("sleep_daily","仅有小睡分段");
             if(valid&&!main.isEmpty())mainSleep(main,report.data,hrv,parts.length()==1);
+        }
+        if(raw!=null&&raw.length()>0&&(daily==null||daily.length()==0||onlyOlderDays(daily,now))){
+            for(JSONObject row:samples.values())if(row.getJSONObject("data").has("sleepMinutes"))return;
+            recoverMainSleep(raw);
+        }
+    }
+
+    // Never infer a main session from time in bed or combine records from multiple devices.
+    private void recoverMainSleep(JSONArray raw)throws JSONException{
+        JSONObject candidate=null;
+        long wake=0;
+        for(int i=0;i<raw.length();i++){
+            JSONObject item=raw.optJSONObject(i);
+            JSONObject data=item==null?null:value(item);
+            if(data==null)continue;
+            Object nap=data.opt("is_nap");
+            boolean unknown=data.isNull("is_nap");
+            if(!unknown&&!(Boolean.FALSE.equals(nap)||whole(nap,1)==0||"false".equalsIgnoreCase(String.valueOf(nap)))){
+                notes.put("raw.reason","小睡或标记异常");continue;
+            }
+            long start=epoch(first(data,"bedtime","device_bedtime","bed_timestamp"));
+            long end=epoch(first(data,"wake_up_time","device_wake_up_time","out_bed_timestamp"));
+            if(!recent(end)||chinaDay(end)!=chinaDay(now)||start<=0||start>=end||end-start>DAY){
+                notes.put("raw.reason",end>0&&chinaDay(end)<chinaDay(now)?"非今日醒来":"缺少有效起止时间");continue;
+            }
+            if(candidate!=null){notes.put("raw.reason","多条候选冲突");return;}
+            long deep=whole(data.opt("sleep_deep_duration"),1440);
+            long light=whole(data.opt("sleep_light_duration"),1440);
+            long rem=whole(data.opt("sleep_rem_duration"),1440);
+            long minutes=deep+light+rem;
+            long span=(end-start)/60000;
+            long duration=whole(data.opt("duration"),1440);
+            long awake=whole(first(data,"awake_duration","sleep_awake_duration"),1440);
+            boolean stages=deep>=0&&light>=0&&rem>=0;
+            boolean measured=duration>0&&awake>=0&&awake<duration&&Math.abs(duration-span)<=1;
+            notes.put("raw.reason","时长未通过核对");
+            if(!stages){
+                if(!measured)return;
+                minutes=duration-awake;
+            }else if(!data.isNull("duration")&&duration!=minutes&&(!measured||duration-awake!=minutes))return;
+            if(minutes<=0||minutes>1440||minutes*60000>end-start+60000)return;
+            if(unknown){
+                long midnight=chinaDay(now)*DAY-8*3600000L;
+                if(start>=midnight+4*3600000L||end>midnight+12*3600000L||minutes<180||
+                        (!measured&&!(stages&&awake>=0&&Math.abs(minutes+awake-span)<=1))){
+                    notes.put("raw.reason","缺少主睡眠标记及夜间证据");continue;
+                }
+                notes.put("raw.inferred","按夜间明细推断");
+            }
+            candidate=new JSONObject().put("sleepEnd",end).put("sleepMinutes",minutes);
+            if(recent(start))candidate.put("sleepStart",start);
+            wake=end;
+        }
+        if(candidate!=null){
+            add("sleep",wake,candidate);
+            notes.put("sleep_daily.source",notes.getOrDefault("raw.inferred","已读取睡眠明细"));
         }
     }
     // A single report can split the same night across several segments. Count only actual sleep.
@@ -211,11 +337,11 @@ final class MiRecords {
         main.sort(Comparator.comparingLong(p->epoch(p.opt("bedtime"))));
         long first=epoch(main.get(0).opt("bedtime")),last=0,minutes=0;
         for(JSONObject part:main){
-            if(epoch(part.opt("bedtime"))<last)return; // overlapping segments cannot be added safely
+            if(epoch(part.opt("bedtime"))<last){notes.put("sleep_daily","主睡眠分段重叠");return;} // overlapping segments cannot be added safely
             last=epoch(part.opt("wake_up_time"));
             minutes+=whole(part.opt("duration"),1440);
         }
-        if(last-first>DAY)return;
+        if(last-first>DAY){notes.put("sleep_daily","主睡眠跨度超过24小时");return;}
         JSONObject fields=new JSONObject().put("sleepMinutes",minutes).put("sleepEnd",last);
         if(recent(first))fields.put("sleepStart",first);
         if(scored)fields.put("sleepScore",number(report.opt("sleep_score"),0,100));

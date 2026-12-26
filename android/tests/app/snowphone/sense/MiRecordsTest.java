@@ -202,6 +202,46 @@ public final class MiRecordsTest {
         JSONObject second=at(MiRecords.parse(records,NOW+60000),"activity",NOW+60000);
         check(second.getInt("steps")==180);
     }
+    private static void overnightDetail()throws Exception{
+        Map<String,JSONArray> records=new HashMap<>();
+        long wake=NOW-HOUR;
+        JSONObject raw=obj("is_nap",JSONObject.NULL,"bed_timestamp",(wake-9*HOUR)/1000,
+                "out_bed_timestamp",wake/1000,"duration",540,"awake_duration",35);
+        insert(records,"sleep_raw",item(wake,raw));
+        check(at(parse(records),"sleep",wake).getInt("sleepMinutes")==505);
+        raw.put("is_nap",true);
+        check(parse(records).isEmpty());
+        raw.remove("is_nap");
+        raw.put("awake_duration",541);
+        check(parse(records).isEmpty());
+        raw.put("awake_duration",10).put("duration",45).put("bed_timestamp",(wake-2700000)/1000);
+        check(parse(records).isEmpty());
+    }
+    private static void staleSummary()throws Exception{
+        Map<String,JSONArray> records=new HashMap<>();
+        long end=NOW-HOUR,start=end-8*HOUR;
+        insert(records,"steps",item(MIDNIGHT-DAY,obj("steps",998)));
+        JSONObject old=obj("bedtime",(start-DAY)/1000,"wake_up_time",(end-DAY)/1000,"duration",400);
+        insert(records,"sleep_daily",item(MIDNIGHT-DAY,obj("segment_details",new JSONArray().put(old))));
+        Map<String,String> notes=new HashMap<>();
+        check(MiRecords.parse(records,NOW,notes).isEmpty());
+        check("昨日记录".equals(notes.get("steps"))&&"醒来已超24小时".equals(notes.get("sleep_daily")));
+        JSONObject fresh=obj("device_bedtime",start/1000,"device_wake_up_time",end/1000,
+                "is_nap",false,"sleep_deep_duration",100,"sleep_light_duration",240,"sleep_rem_duration",60);
+        insert(records,"sleep_raw",item(end,fresh));
+        check(at(parse(records),"sleep",end).getInt("sleepMinutes")==400);
+        fresh.put("is_nap",true);
+        check(parse(records).isEmpty());
+        fresh.remove("is_nap");
+        check(parse(records).isEmpty());
+        fresh.put("is_nap",false).put("sleep_light_duration",800);
+        check(parse(records).isEmpty());
+        fresh.put("sleep_light_duration",240).put("device_wake_up_time",(NOW+HOUR)/1000);
+        check(parse(records).isEmpty());
+        fresh.put("device_wake_up_time",end/1000);
+        insert(records,"sleep_raw",item(end,fresh));
+        check(parse(records).isEmpty());
+    }
     private static void splitSleep()throws Exception{
         Map<String,JSONArray> records=new HashMap<>();
         long start=NOW-10*HOUR,end=NOW-HOUR;
@@ -240,7 +280,7 @@ public final class MiRecordsTest {
         check(at(rows,"body",NOW).getInt("heartRate")==72);
     }
     public static void main(String[] args)throws Exception{
-        zeroFallback();cumulativeSnapshots();splitSleep();preserveSessions();
+        overnightDetail();staleSummary();zeroFallback();cumulativeSnapshots();splitSleep();preserveSessions();
         vitals();activity();sleep();workouts();invalid();coverage();
         System.out.println("MiRecordsTest: "+checks+" synthetic checks passed, "+TimeZone.getDefault().getID());
     }

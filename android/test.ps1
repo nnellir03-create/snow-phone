@@ -8,6 +8,11 @@ $classes=Join-Path $Output ("tests-"+[guid]::NewGuid().ToString('N').Substring(0
 [void](New-Item -ItemType Directory -Path $classes -Force)
 $JsonJar=(Resolve-Path -LiteralPath $JsonJar).Path
 $src="$PSScriptRoot/src/app/snowphone/sense"
+# The connected state must offer browser login without first deleting the saved account.
+$activity=Get-Content -LiteralPath "$src/MainActivity.java" -Raw -Encoding UTF8
+if ($activity -notmatch '(?m)^\s*addLoginButton\(fit\);\s*if\s*\(drewCloud\)') {
+    throw 'Browser login must be available for connected and disconnected Xiaomi accounts'
+}
 $tests=Get-ChildItem -LiteralPath "$PSScriptRoot/tests/app/snowphone/sense" -Filter '*Test.java'
 $files=@('Rules','Api','XiaomiSnapshot','MiCloud','MiHttp','MiRecords') | ForEach-Object { "$src/$_.java" }
 & "$Jdk/bin/javac.exe" --release 8 -encoding UTF-8 -cp $JsonJar -d $classes @files @($tests.FullName)
