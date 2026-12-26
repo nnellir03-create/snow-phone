@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
@@ -57,8 +58,8 @@ async function setup(t,payday){
       if(!route.request().isNavigationRequest())return route.continue();
       const response=await route.fetch();
       // Drive the same signed-in gift handler a validated model call uses. No provider requests.
-      const html=(await response.text()).replace('async function save(avatarUpdate){',
-        'globalThis.sendGift=()=>giveSimulatedGift("a","turn-one",{cents:500,note:"小礼物"},new AbortController().signal);async function save(avatarUpdate){');
+      const html=probePhone((await response.text()),
+        'globalThis.sendGift=()=>giveSimulatedGift("a","turn-one",{cents:500,note:"小礼物"},new AbortController().signal);');
       await route.fulfill({response,body:html});
     });
     await page.goto(origin,{waitUntil:'networkidle'});

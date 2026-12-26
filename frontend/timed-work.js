@@ -1,0 +1,125 @@
+function createTimedWork({state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
+    openingDate,syncWalletSalary,accountMode,desktopChar,habitsApi,flushHabitWakeup,
+    desktopNotesApi,refreshPlannedDesktopNote,currentCharacterSchedule,dailyCharacterFailures,
+    dailyDates,refreshCharacterDaily,recoverAccountTask,settingsHub,senseApi,refreshSense,
+    coreModelRequest,refreshGarden,invitationsApi,refreshDailyInvitation,completeDeliveries,
+    inspected,phoneActive,phoneNews,updatePeekVisit,updateShopOrders,render,
+    checkAccountContact}){
+function tick(){
+  const now=new Date();
+  syncWalletSalary(now);
+  if((route.page==='home'||route.page==='sense')&&habitsApi.habitDisplayDay!==localDay(now)){render();return;}
+  updatePeekVisit();
+  if(document.hidden)return;
+  paintClock(view,now,systemLocale());
+  const visibleSchedule=view.querySelector('[data-current-char-schedule]');
+  if(visibleSchedule){
+    const text=currentCharacterSchedule(role(),now);
+    if(visibleSchedule.textContent!==text)visibleSchedule.textContent=text;
+  }
+  updateShopOrders(now.getTime());
+  view.querySelectorAll('[data-delivery-until]').forEach(label=>{
+    const seconds=Math.max(0,Math.ceil((Number(label.dataset.deliveryUntil)-now.getTime())/1000));
+    label.textContent='剩余 '+Math.floor(seconds/60)+' 分 '+String(seconds%60).padStart(2,'0')+' 秒';
+  });
+}
+
+// A timer may settle a deadline crossed by this page. Reading an old record is not a trigger.
+const openingDay=localDay(openingDate),openingMinutes=openingDate.getHours()*60+openingDate.getMinutes();
+const openingDaily=dailyDates(openingDate);
+let away=false,lastPollMinute=Math.floor(openedAt/60000);
+function pageEvents(){
+  if(away||globalThis.snowAccount?.signal.aborted)return;
+  const now=Date.now(),date=new Date(now),today=localDay(date);
+  const later=today>openingDay,plan=state.desktopNotePlan;
+  completeDeliveries(now);
+  refreshGarden(now);
+  if(plan&&plan===desktopNotesApi.retryPlan&&plan.day===today&&plan.roleId===desktopChar()?.id||
+     !accountMode&&(later||plan?.day===today&&plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute))
+    void refreshPlannedDesktopNote(now);
+  if(!accountMode&&(later||openingMinutes<17*60)||invitationsApi.retryInvitation?.day===today&&invitationsApi.retryInvitation===state.couples?.[state.togetherRoleId]?.invitation)
+    void refreshDailyInvitation(now);
+  if(!accountMode)void flushHabitWakeup(now,openedAt);
+  else if(lastPollMinute!==Math.floor(now/60000))checkTimedWork();
+  tick();
+}
+function checkTimedWork(){
+  if(away||globalThis.snowAccount?.signal.aborted)return;
+  lastPollMinute=Math.floor(Date.now()/60000);
+  if(accountMode)void pollAccount();
+  else void refreshCharacterDaily(new Date(),undefined,openingDaily);
+}
+// A server-side change may be visible while the page is still reading back its save.
+function scheduleAccountContact(since,tasks){
+  if(pageWrites.deferContact(globalThis.snowAccount.signal,recheckAccountContact))return;
+  void checkAccountContact({scheduled:true,since,tasks});
+}
+function recheckAccountContact(signal){
+  if(!away&&signal===globalThis.snowAccount?.signal&&navigator.onLine)void pollAccount(true);
+}
+const pollAccount=accountWork(async(clock,signal)=>{
+  const activity=habitsApi.lastHabitActivity;
+  const result=await coreModelRequest('/timed-work',{method:'POST',signal,
+    body:{...clock,desktopRole:desktopChar()?.id,lastHabitActivity:clock.openedAt+Math.max(0,activity-openedAt)}
+  });
+  if(activity!==habitsApi.lastHabitActivity)result.tasks=result.tasks.filter(task=>task.kind!=='habit-wake-up');
+  return result;
+},(now,day,tasks,since,changed)=>{
+  if(away)return;
+  const plan=state.desktopNotePlan,desktop=desktopChar()?.id;
+  const due=(kind,role)=>tasks.find(task=>task.kind===kind&&task.role===role);
+  if(due('desktop-note-plan',plan?.day===day?plan.roleId:desktop))void refreshPlannedDesktopNote(now);
+  if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now);
+  const habit=due('habit-wake-up',desktop);
+  if(habit)void flushHabitWakeup(now,since,habit);
+  // A fresh source can change eligibility, but cannot add a daily call to its own private turn.
+  if(!changed||tasks.some(task=>task.kind==='schedule'||task.kind==='diary'))
+    void refreshCharacterDaily(new Date(now),undefined,openingDaily,tasks);
+  if(tasks.some(task=>task.kind==='sense'||task.kind==='idle'))scheduleAccountContact(since,tasks);
+});
+let timedCheck;
+function queueTimedCheck(){
+  clearTimeout(timedCheck);
+  timedCheck=setTimeout(()=>{if(!away)void pollAccount(true);},250);
+}
+function resumePage(){
+  if(away)return;
+  if(accountMode){
+    if(senseApi.senseData?.paired)void globalThis.snowAccount?.watchSense?.();
+    refreshSense(true);
+  }
+  checkTimedWork();
+  pageEvents();
+}
+let started=false;
+function startTimers(){
+  if(started)return;
+  started=true;
+  if(accountMode){
+    if(pageWrites.saveVersion){
+      window.snowRecoverTask=recoverAccountTask;
+      window.dispatchEvent(new Event('snow-tasks-ready'));
+    }
+    settingsHub.startPushLinks();
+    setInterval(()=>{if(!away)refreshSense();},30000);
+    setTimeout(()=>{
+      if(away||lastPollMinute!==Math.floor(openedAt/60000))return;
+      // A suspended page may deliver both timers together. Let the minute check own that poll.
+      if(lastPollMinute!==Math.floor(Date.now()/60000))checkTimedWork();
+      else void pollAccount(true);
+    },5000);
+    window.addEventListener('snow-account-restored',()=>{away=false;resumePage();});
+  }
+  window.addEventListener('pagehide',()=>{away=true;clearTimeout(timedCheck);});
+  window.addEventListener('pageshow',event=>{if(event.persisted&&!accountMode){away=false;resumePage();}});
+  window.addEventListener('online',()=>{dailyCharacterFailures.clear();resumePage();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumePage();});
+  if(!accountMode)setInterval(checkTimedWork,60000);
+  setInterval(pageEvents,1000);
+  setInterval(()=>{
+    if(!away&&phoneActive()&&inspected.section==='browser')phoneNews();
+  },15000);
+}
+
+  return {tick,queueTimedCheck,startTimers,get away(){return away;}};
+}

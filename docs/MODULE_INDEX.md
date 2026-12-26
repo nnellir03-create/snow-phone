@@ -6,11 +6,17 @@
 
 | 范围 | 入口 |
 | --- | --- |
-| 手机网页、设置、聊天和日程 | [小手机.html](../小手机.html) |
+| 手机网页、装配与状态 | [双入口和各应用生命周期](FRONTEND.md) · [页面](../小手机.html) · [装配](../frontend/start.js) · [保存](../frontend/persistence.js) · [定时检查](../frontend/timed-work.js) |
+| 导航、事件和渲染 | [路由](../frontend/route.js) · [返回与切换](../frontend/navigation.js) · [点击](../frontend/clicks.js) · [输入](../frontend/input-events.js) · [提交](../frontend/forms.js) · [页面选择](../frontend/screens.js) · [渲染](../frontend/render.js) |
+| 角色、私聊与恢复 | [角色](../frontend/characters.js) · [发送](../frontend/chat-submit.js) · [历史](../frontend/chat-history.js) · [回复](../frontend/private-reply.js) · [上下文](../frontend/reply-context.js) · [回复草稿](../frontend/reply-draft.js) · [任务恢复](../frontend/task-recovery.js) |
+| 手机设置 | [偏好](../frontend/preferences.js) · [账号](../frontend/account-settings.js) · [通知](../frontend/account-push.js) · [插件](../frontend/account-plugins.js) · [存档](../frontend/account-data.js) · [模型](../frontend/model-settings.js) |
+| 日程与日历 | [日历](../frontend/calendar.js) · [日程](../frontend/daily-work.js) · [日记](../frontend/diary.js) · [后台联系](../frontend/account-contact.js) |
+| 手机应用 | [音乐](../frontend/player.js) · [购物](../frontend/shopping.js) · [外卖](../frontend/delivery.js) · [论坛](../frontend/forum.js) · [阅读](../frontend/reader.js) · [备忘录](../frontend/notes.js) · [动态](../frontend/moments.js) · [情侣空间](../frontend/together.js) |
+| 记忆页面与来源绑定 | [页面、请求和历史](../frontend/memory-preview.js) · [角色与后台频道](../frontend/memory-binding.js) · [图谱](../frontend/memory-network.js) · [资料与事实](../frontend/memory-catalog.js) · [信件](../frontend/memory-letters.js) · [设置与详情](../frontend/memory-settings.js) |
 | 前端样式与加载顺序 | [入口](../小手机.html) · [基础](../frontend/base.css) · [通讯](../frontend/communication.css) · [应用](../frontend/apps.css) · [布局](../frontend/layout.css) · [记忆图谱](../frontend/memory.css) · [后置样式](../frontend/overrides.css) |
 | 桌面、显示与语言 | [应用目录](../frontend/catalog.js) · [桌面布局与分页](../frontend/desktop.js) · [本地化](../frontend/localization.js) · [字体](../frontend/fonts.js) |
-| 本地时间、钱包 | [时钟](../frontend/clock.js) · [账本计算](../frontend/wallet.js) · 持久化与事件留在入口 |
-| 前端资源访问 | [共享白名单 phoneAssets](../snow-phone-music.cjs) · [Fastify](../server/src/core/app.ts) · [静态资源测试](../tests/music-entry.test.cjs) |
+| 本地时间、钱包 | [时钟](../frontend/clock.js) · [账本计算](../frontend/wallet.js) · [钱包结算](../frontend/ledger.js) · [提交协调](../frontend/persistence.js) |
+| 前端资源访问 | [共享白名单与 HTTP 分组](../snow-phone-music.cjs) · [Fastify](../server/src/core/app.ts) · [静态资源测试](../tests/music-entry.test.cjs) |
 | HTTP 客户端、登录与 CSRF | [core-client.js](../ai/core-client.js) |
 | Fastify 核心、路由与静态入口 | [app.ts](../server/src/core/app.ts) |
 | 角色运行与事件 | [事件和状态复核](../server/src/core/agent-runtime.ts) · [并发与预算](../server/src/core/agent-resources.ts) · [主动联系](../server/src/core/account-jobs.ts) · [日程领取](../server/src/core/account-daily.ts) |

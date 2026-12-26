@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -339,8 +340,8 @@ async function openPage(browser,origin){
     if(url.origin!==origin||url.pathname.startsWith('/api/music'))return route.abort();
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
-    const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.dailyFixture={state,refreshCharacterDaily,refreshPlannedDesktopNote,go,readCharacterActivity};async function save(avatarUpdate){');
+    const html=probePhone((await res.text()),
+      'globalThis.dailyFixture={state,refreshCharacterDaily,refreshPlannedDesktopNote,go,readCharacterActivity};');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);

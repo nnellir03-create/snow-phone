@@ -1,3 +1,4 @@
+const {probePhone}=require('./phone-fixture.cjs');
 const {oncePhoneDialog}=require('./phone-dialogs.cjs');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
@@ -103,8 +104,7 @@ for (const result of ['untouched', 'declined', 'save failure', 'confirmed']) tes
   page.setDefaultTimeout(5000);
   await page.route(origin + '/', async route => {
     const html = readFileSync(path.join(root, '小手机.html'), 'utf8');
-    const hook = 'async function save(avatarUpdate){';
-    await route.fulfill({contentType:'text/html', body:html.replace(hook, 'globalThis.fixture={state,save};' + hook)});
+    await route.fulfill({contentType:'text/html', body:probePhone(html,'globalThis.fixture={state,save};')});
   });
   await page.goto(origin + '/?maintenance=1');
   await page.evaluate(key => {
@@ -781,8 +781,7 @@ test('reading legacy city settings keeps the original archive until a manual upd
   const actions=[];
   await page.route(origin+'/',route=>{
     const html=readFileSync(path.join(root,'小手机.html'),'utf8');
-    const marker='async function prepareCharacterWeather(';
-    return route.fulfill({contentType:'text/html',body:html.replace(marker,'globalThis.prepareCharacterWeather=prepareCharacterWeather;'+marker)});
+    return route.fulfill({contentType:'text/html',body:probePhone(html,'globalThis.prepareCharacterWeather=probe.prepareCharacterWeather;')});
   });
   await page.route(origin+'/api/v1/b2/location/**',route=>{
     const req=route.request();
@@ -925,9 +924,8 @@ for(const action of ['post','create','edit','delete'])test('a rejected manual '+
     localStorage.setItem(key,JSON.stringify(state));
   },stateKey);
   await page.route(origin+'/',route=>{
-    const html=readFileSync(path.join(root,'小手机.html'),'utf8'),marker='async function save(avatarUpdate){';
-    return route.fulfill({contentType:'text/html',body:html.replace(marker,
-      "globalThis.saveUnrelated=()=>{state.settings.systemLanguage='en';return save();};"+marker)});
+    const html=readFileSync(path.join(root,'小手机.html'),'utf8');
+    return route.fulfill({contentType:'text/html',body:probePhone(html,"globalThis.saveUnrelated=()=>{state.settings.systemLanguage='en';return save();};")});
   });
   await page.goto(origin);
   const post=action==='post',remove=action==='delete';
@@ -984,8 +982,7 @@ for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can b
   },stateKey);
   await page.route(origin+'/',route=>{
     const html=readFileSync(path.join(root,'小手机.html'),'utf8');
-    const marker='async function save(avatarUpdate){';
-    return route.fulfill({contentType:'text/html',body:html.replace(marker,'globalThis.inspectOrders=()=>state;'+marker)});
+    return route.fulfill({contentType:'text/html',body:probePhone(html,'globalThis.inspectOrders=()=>state;')});
   });
   await page.goto(origin);
   await openDesktopApp(page,app==='shop'?'购物':'外卖');

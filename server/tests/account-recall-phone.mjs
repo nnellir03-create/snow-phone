@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import {MemoryWriter} from '../dist/memory/jobs.js';
 import {accountRecall,prepareAccountRecall} from '../dist/memory/account-recall.js';
@@ -153,8 +154,8 @@ test('An account phone applies private history windows independently of approved
     if(url.pathname==='/api/v1/business/archived-messages'&&hold)await hold.promise;
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.fixture={state,chat:id=>go("chat",id),ready:()=>!outstandingSaves&&!pendingStateSave};async function save(avatarUpdate){');
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),
+      'globalThis.fixture={state,chat:id=>go("chat",id),ready:()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};');
     await route.fulfill(result);
   });
   const page=await context.newPage();

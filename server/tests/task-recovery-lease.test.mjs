@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {phoneFactory} from './schedule-fixture.mjs';
 import test from 'node:test';
 import {setImmediate as flush} from 'node:timers/promises';
 import {runInNewContext} from 'node:vm';
 import {taskClient} from '../dist/core/task-client.js';
-
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-const recovery=html.slice(html.indexOf('async function saveRecoveredTask('),html.indexOf('async function showChatSequence('));
 
 // Exercise the real receiver and page recovery together. Pause just one reader at
 // a known await so a replacement session can take the same result immediately.
@@ -15,8 +12,9 @@ function fixture(pause){
   const window=new EventTarget(),document=new EventTarget();
   const role='a',turnId=randomUUID(),attemptId=randomUUID(),sourceId=randomUUID();
   const state={roles:[{id:role}],messages:[{id:sourceId,role,turnId,author:'user',text:'原文'}]};
+  const textHash=createHash('sha256').update(state.messages[0].text).digest('hex');
   const task={id:randomUUID(),path:'/api/v1/b2/private-chat',status:200,type:'application/json',
-    context:{role,turnId,attemptId,sourceId,textHash:'matched'},
+    context:{role,turnId,attemptId,sourceId,textHash},
     body:JSON.stringify({turnId,attemptId,reply:{bubbles:['Recovered once']}})};
   let owner=new AbortController(),available=true,renew,blocked=false;
   const gate=Promise.withResolvers(),actions=[],writes=[],results=[];
@@ -25,6 +23,7 @@ function fixture(pause){
   };
   window.snowAccount={get signal(){return owner.signal;}};
   const legacyStore={
+    readVersion:()=>({raw:state,revision:1}),
     requireCurrent:async()=>{},
     withSaveLock:async work=>{await wait('lock');return work();},
     readState:()=>structuredClone(state),
@@ -33,17 +32,21 @@ function fixture(pause){
       await wait('revision');
       if(!await recovery(state))throw Error('conflict');
       writes.push(JSON.parse(raw));
-      return version+1;
+      return {raw,revision:version.revision+1};
     }
   };
   const client={readTaskResult:JSON.parse,billResult:()=>actions.push('bill')};
-  const ctx={window,document,crypto,AbortController,AbortSignal,clearTimeout,
+  const ctx={window,document,TextEncoder,AbortController,AbortSignal,clearTimeout,
+    crypto:{randomUUID,subtle:{async digest(algorithm,data){
+      await wait('hash');
+      return createHash(algorithm).update(data).digest();
+    }}},
     setInterval:fn=>{renew=fn;return fn;},clearInterval:fn=>{if(fn===renew)renew=undefined;},
-    state,legacyStore,modelClient:()=>client,saveVersion:1,pendingStateSave:false,pendingMusicShare:null,
-    pending:new Set(),uuid:randomUUID,page:'home',dailyChange:()=>({sources:new Set()}),
-    chatResult:()=>undefined,showIncomingMessage:()=>actions.push('notify'),
-    taskTextHash:async()=>{await wait('hash');return 'matched';}};
-  const recover=runInNewContext(recovery+'\nrecoverAccountTask',ctx);
+    state,legacyStore,modelClient:()=>client,route:{page:'home'},pending:new Set(),uuid:randomUUID,
+    dailyChange:()=>({sources:new Set()}),chatResult:()=>undefined,showIncomingMessage:()=>actions.push('notify')};
+  const writesApi=phoneFactory('persistence',ctx)({legacyStore,legacy:{parseState:raw=>raw}});
+  const {recoverAccountTask:recover}=phoneFactory('task-recovery',ctx)({...ctx,
+    saveRecoveredTask:writesApi.saveRecoveredTask});
   window.snowRecoverTask=async(...args)=>{
     const saved=await recover(...args);
     results.push(saved);

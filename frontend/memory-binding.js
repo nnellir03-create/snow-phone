@@ -1,0 +1,40 @@
+// A foreground selection and independent per-role channels for background shares.
+function createMemoryBinding({live,preview,route,findRole,modelClient,reset}){
+  const channel=live?crypto.randomUUID():null;
+  let selection,activeRole,order=0;
+  function selectMemoryRole(id,renew=false){
+    if(preview||!renew&&selection&&selection.role===id)return;
+    if(activeRole!==id){
+      reset(activeRole);
+      activeRole=id;
+    }
+    if(!live)return;
+    selection={role:id,order:++order};
+    const current=selection;
+    current.promise=modelClient().memoryRequest('bind',{role:id,channel,order})
+      .catch(error=>{
+        if(selection===current)selection=undefined;
+        current.forbidden=error?.message==='memory_forbidden';
+        return null;
+      });
+  }
+  // A share can target another conversation without changing the current memory screen.
+  const backgroundChannels=new WeakMap();
+  async function binding(id,background=false,scope='share'){
+    if(background){
+      const target=findRole(id);
+      if(!target)throw Error('memory_stale');
+      if(!backgroundChannels.has(target))backgroundChannels.set(target,new Map());
+      const channels=backgroundChannels.get(target);
+      if(!channels.has(scope))channels.set(scope,crypto.randomUUID());
+      return modelClient().memoryRequest('bind',{role:id,channel:channels.get(scope),order:++order});
+    }
+    selectMemoryRole(id);
+    const current=selection;
+    const ref=await current.promise;
+    if(current.forbidden)throw Error('memory_forbidden');
+    if(!ref||selection!==current||id!==route.roleId)throw Error('memory_stale');
+    return ref;
+  }
+  return {selectMemoryRole,binding,invalidate(){selection=undefined;}};
+}

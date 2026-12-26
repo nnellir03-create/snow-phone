@@ -9,17 +9,17 @@ globalThis.sceneFixtures={
   // Drives one failing generation pass for a specific day and clears the in-memory
   // block afterwards, so each call behaves like a fresh page load.
   async dailyFailurePass(day){
-    const original=requestGlobalText;
+    const original=probe.requestGlobalText;
     let calls=0;
-    requestGlobalText=async()=>{calls+=1;throw new Error('synthetic_daily_failure')};
+    probe.requestGlobalText=async()=>{calls+=1;throw new Error('synthetic_daily_failure')};
     try{await refreshCharacterDaily(new Date(day+'T10:00:00'));}
-    finally{requestGlobalText=original;dailyCharacterFailures.clear();}
+    finally{probe.requestGlobalText=original;dailyCharacterFailures.clear();}
     const schedule=state.roles.find(item=>item.id==='alpha')?.chatDaily?.schedule;
     const attempts=state.settings.dailyGenAttempts?.['alpha|schedule|'+day]?.attempts;
     return {calls,attempts:Number(attempts)||0,done:Boolean(schedule&&schedule.day>=day)};
   },
   delayNextChatWeather(enabled){
-    const weather=prepareCharacterWeather;
+    const weather=probe.prepareCharacterWeather;
     const timeEnabled=state.settings.behavior2;
     state.settings.behavior2=enabled;
     let mark,release;
@@ -27,8 +27,8 @@ globalThis.sceneFixtures={
     const waiting=new Promise(resolve=>{release=resolve;});
     globalThis.finishChatWeather=release;
     globalThis.restoreChatTimePreference=()=>{state.settings.behavior2=timeEnabled;};
-    prepareCharacterWeather=async(...args)=>{
-      prepareCharacterWeather=weather;
+    probe.prepareCharacterWeather=async(...args)=>{
+      probe.prepareCharacterWeather=weather;
       mark();
       await waiting;
       return weather(...args);
@@ -46,41 +46,41 @@ globalThis.sceneFixtures={
     return currentCharacterSchedule(role(),new Date(2035,5,4,hour,minute));
   },
   seedDailyInsights(){
-    roleId='alpha';
+    route.roleId='alpha';
     openPage('chat');
-    state.messages.push({role:roleId,author:'user',text:'Synthetic diary reference',createdAt:new Date(2035,5,4,12).getTime()});
+    state.messages.push({role:route.roleId,author:'user',text:'Synthetic diary reference',createdAt:new Date(2035,5,4,12).getTime()});
   },
   async runApps(){
     const char=state.roles.find(role=>role.id==='alpha');
     const note={task:'care',at:Date.now()};
-    await createDesktopNote();
+    await probe.createDesktopNote();
     const plant={species:'lemon',health:80,note};
     (state.couples??={})[char.id]={garden:{active:plant}};
-    await writeGardenText(char,plant,note);
-    await refreshDeliveryShops();
-    await syncPhone(char);
-    await shopRecommend();
-    toys.charId=char.id;
-    toys.chat=true;
+    await probe.writeGardenText(char,plant,note);
+    await probe.refreshDeliveryShops();
+    await probe.syncPhone(char);
+    await probe.shopRecommend();
+    probe.toys.charId=char.id;
+    probe.toys.chat=true;
     await sendToysMessage({elements:{message:{value:'合成玩具对话'}}});
     return [state.desktopNotes[0].text,note.text,state.generatedDeliveryShops.at(-1).name,
       state.inspectedPhones[char.id].content.notes[0].title,shopData().recommendations[char.id][0].title,
-      toys.history.at(-1).content];
+      probe.toys.history.at(-1).content];
   },
   async openBook(){
-    bookShelf??=[];
-    let book=bookShelf.find(entry=>entry.id==='synthetic-book');
+    probe.bookShelf??=[];
+    let book=probe.bookShelf.find(entry=>entry.id==='synthetic-book');
     if(!book){
       book={id:'synthetic-book',charId:'alpha',title:'合成书',text:'合成书摘',discussion:[]};
       await useBookStore('readwrite',store=>store.put(book));
-      bookShelf.push(book);
+      probe.bookShelf.push(book);
     }
     const panel=document.createElement('aside');
     panel.id='bookChat';
     view.append(panel);
-    bookPagination={rememberSelection(){},passage:()=>({anchor:1,start:0,end:20,excerpt:'合成书摘'})};
-    bookCurrent=book;
-    showBookDiscussion(book);
+    probe.bookPagination={rememberSelection(){},passage:()=>({anchor:1,start:0,end:20,excerpt:'合成书摘'})};
+    probe.bookCurrent=book;
+    probe.showBookDiscussion(book);
   },
   async bookSaved(answer){
     const row=await useBookStore('readonly',store=>store.get('progress:synthetic-book'));
@@ -88,8 +88,8 @@ globalThis.sceneFixtures={
   },
   closeBook(){
     document.querySelector('#bookChat').remove();
-    bookPagination=null;
-    bookCurrent=null;
+    probe.bookPagination=null;
+    probe.bookCurrent=null;
   },
   async answerInvitation(){
     const char=state.roles.find(item=>item.id==='alpha');
@@ -133,7 +133,7 @@ globalThis.sceneFixtures={
   openInspectedPhone(){
     inspected.role='alpha';
     inspected.section='home';
-    appName='查手机';
+    route.appName='查手机';
     openPage('app');
   },
   async openCall(){
@@ -176,11 +176,11 @@ globalThis.sceneFixtures={
     const before=state.messages.length;
     state.settings.toggle0=false;
     state.settings.interval=1;
-    lastHabitActivity=Date.now();
-    recordHabit('habit-water',1);
-    recordHabit('habit-water',2);
-    recordHabit('habit-meals',1);
-    recordHabit('habit-steps',4321);
+    probe.lastHabitActivity=Date.now();
+    probe.recordHabit('habit-water',1);
+    probe.recordHabit('habit-water',2);
+    probe.recordHabit('habit-meals',1);
+    probe.recordHabit('habit-steps',4321);
     await flushHabitWakeup(Date.now()+120000);
     const whileOff=state.messages.length-before;
     state.settings.toggle0=true;
@@ -193,9 +193,9 @@ globalThis.sceneFixtures={
   },
   async connectionStatuses(){
     const char=state.roles.find(role=>role.id==='alpha');
-    await refreshDeliveryShops();
-    await shopRecommend();
-    await syncPhone(char);
+    await probe.refreshDeliveryShops();
+    await probe.shopRecommend();
+    await probe.syncPhone(char);
     return [delivery.shopNote,shop.note,inspected.status];
   }
 };

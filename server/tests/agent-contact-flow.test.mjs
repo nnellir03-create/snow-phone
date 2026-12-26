@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import Fastify from 'fastify';
@@ -97,29 +98,25 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
-      globalThis.flow={state,save,dispatches:[],
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
+      globalThis.flow={state,save,dispatches:[],poll:()=>probe.pollAccount(),
         // Avoid scheduling an unrelated model request while the seeded note is being committed.
         saveFixture:async()=>{
-          const previous=desktopPlanBusy;
-          desktopPlanBusy=true;
-          try{return await save()}finally{desktopPlanBusy=previous}
+          const previous=probe.desktopPlanBusy;
+          probe.desktopPlanBusy=true;
+          try{return await save()}finally{probe.desktopPlanBusy=previous}
         },
         chat:()=>go('chat','a'),
-        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};
-      async function save(avatarUpdate){
+        saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};
+`,{
+      'persistence.js':source=>source.replace('async function save(avatarUpdate){',`      async function save(avatarUpdate){
         if(globalThis.interruptCall&&state.messages.some(m=>m.author==='char'&&m.agentActivity))
-          Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});`);
-    if(info.isNavigationRequest())result.body=result.body
-      .replace('await syncChatWithdrawals(false);',`
-        await syncChatWithdrawals(false);
-        if(globalThis.flow.pollDuringSave){
-          globalThis.flow.pollDuringSave=false;
-          await pollAccount();
-        }`)
-      .replace("const result=event?.handled?event:await coreModelRequest('/account-wake'",`
-        if(!event?.handled)globalThis.flow.dispatches.push(outstandingSaves>0);
-        const result=event?.handled?event:await coreModelRequest('/account-wake'`);
+          Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});`)
+        .replace('await syncChatWithdrawals(false);',`$&
+        if(globalThis.flow.pollDuringSave){globalThis.flow.pollDuringSave=false;await globalThis.flow.poll();}`),
+      'account-contact.js':source=>source.replace("const result=event?.handled?event:await coreModelRequest('/account-wake'",
+        "if(!event?.handled)globalThis.flow.dispatches.push(pageWrites.outstandingSaves>0);$&")
+    });
     await route.fulfill(result);
   });
   const page=await context.newPage();

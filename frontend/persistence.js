@@ -1,0 +1,304 @@
+function createPersistence({legacyStore,phoneDialogs,legacy,role,localDay,dailyChange,dailyHistory,withDailyEntry,
+    syncChatWithdrawals,voiceAddressText,finishMusicShare,forumText},linked){
+const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女',bs:'喜欢收集街角小店的明信片。',relation:'彼此分享日常的伴侣',personality:'温和，偶尔俏皮',permissions:{}}],messages:[{role:'demo',text:'今天有想和我分享的小事吗？',author:'char'}],posts:[],cards:['recent','note','calendar','couple'],settings:{},note:'',date:''};
+let state;
+let lastSaveFailure='';
+let pendingStateSave=false, outstandingSaves=0, saveVersion, pendingMusicShare;
+let deferredContact;
+function withStateDefaults(stored){
+  const value=stored||structuredClone(defaults);
+  value.settings??={};
+  value.roles??=[];
+  value.messages??=[];
+  value.posts??=[];
+  value.cards??=[...defaults.cards];
+  return value;
+}
+function reportSaveFailure(error){
+  const local=legacy.failureKind(error);
+  let kind=local;
+  if(legacyStore.readBook&&local==='unavailable'&&error?.name!=='SecurityError'){
+    const code=error?.message;
+    if(/^business_(generation|revision|operation)_conflict$/.test(code))kind='version';
+    else if(['session_required','csrf_invalid','HTTP 401','HTTP 403'].includes(code))kind='session';
+    else if(code==='business_media_type_invalid')kind='media';
+    else if(code==='HTTP 413'||code==='FST_ERR_CTP_BODY_TOO_LARGE')kind='tooLarge';
+    else kind='unconfirmed';
+  }
+  if(lastSaveFailure===kind)return;
+  lastSaveFailure=kind;
+  phoneDialogs.alert({
+    version:'存档版本已变化，本页更改未保存。请先复制刚编辑的内容，再刷新重试。\nThe saved version changed. Copy your edits before reloading.',
+    session:'登录已失效，请先保留改动，重新登录后再保存。\nKeep your edits and sign in again before saving.',
+    media:'有图片或媒体文件格式不受支持，请重新选择。\nAn unsupported media file was selected. Choose another file.',
+    tooLarge:'本次提交内容过大，请减少图片后重试。\nThe upload is too large. Try fewer images.',
+    unconfirmed:'未能确认服务器已保存。请保留当前页面，检查连接后重试。\nSave not confirmed. Keep this page open and retry after checking the connection.',
+    corrupt:'本地存档损坏，原文已保留。更改只在本页有效。请另开同一地址的 ?maintenance=1 下载备份。\nThe original save is unreadable and has been preserved. Changes are in this tab only. Open the same address with ?maintenance=1 to download it.',
+    conflict:'其他标签页已更新或恢复存档。本页更改未保存，请重新加载。\nAnother tab updated or restored the save. Your changes here were not saved. Reload this page.',
+    quota:'浏览器存储配额不足，最新更改未落盘。\nStorage quota exceeded. The latest changes were not saved.',
+    unavailable:'浏览器存储不可用，最新更改未落盘。\nBrowser storage is unavailable. The latest changes were not saved.'
+  }[kind]);
+}
+try {
+  saveVersion=legacyStore.readVersion();
+  state=withStateDefaults(legacy.parseState(saveVersion.raw));
+} catch(error) {
+  state=structuredClone(defaults);
+  reportSaveFailure(error);
+}
+window.addEventListener('beforeunload',event=>{
+  if(!pendingStateSave&&!outstandingSaves&&!pendingMusicShare)return;
+  event.preventDefault();
+  event.returnValue='';
+});
+function canReadSavedState(){
+  return !outstandingSaves&&!pendingStateSave;
+}
+// Keep a single wake-up per session. The scheduler re-reads current grants and tasks.
+function deferContact(signal,notify){
+  if(canReadSavedState())return false;
+  deferredContact={signal,notify};
+  return true;
+}
+function finishPageSave(){
+  outstandingSaves--;
+  if(!deferredContact||!canReadSavedState())return;
+  const {signal,notify}=deferredContact;
+  deferredContact=undefined;
+  if(!signal.aborted)notify(signal);
+}
+function refreshDaily(onChange){
+  if(!canReadSavedState())return;
+  return legacyStore.withSaveLock(async()=>{
+    const prior=saveVersion;
+    saveVersion=await legacyStore.dailyRefresh(prior,state,canReadSavedState);
+    if(prior!==saveVersion)onChange();
+  });
+}
+// Called under the existing save lock, including immediately after commitRaw.
+async function readWithdrawals(checkRemote,onChange){
+  const result=await legacyStore.chatWithdrawals?.(saveVersion,checkRemote,state.user?.identityVersion);
+  if(!result)return;
+  saveVersion=result.version;
+  onChange(result);
+}
+let rolePermissionCommit;
+async function changeRolePermission(input){
+  const char=role(),feature=linked.ui.permissionNames.find(([id])=>id===input.dataset.featureId);
+  if(!feature||String(feature[1])!==input.dataset.permission)return;
+  const key=feature[1],enabled=input.checked;
+  const previous=char.permissions?.[key]===true;
+  input.checked=previous;
+  if(rolePermissionCommit||previous===enabled)return;
+  const controls=[...linked.ui.view.querySelectorAll('[data-permission]')];
+  for(const control of controls)control.disabled=true;
+  outstandingSaves++;
+  try{
+    rolePermissionCommit=legacyStore.withSaveLock(async()=>{
+      legacyStore.prepare?.(state);
+      if(!state.roles.includes(char)||pendingStateSave)throw Error('permission_conflict');
+      const permissions={...char.permissions,[key]:enabled};
+      const roles=state.roles.map(r=>r===char?{...r,permissions}:r);
+      saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,roles}),saveVersion);
+      char.permissions=permissions;
+      if(linked.ui.accountMode&&enabled&&(key===11||key===12)){
+        const kind=key===11?'schedule':'diary',now=new Date();
+        dailyChange(char)[kind]=new WeakSet(dailyHistory(char,kind,localDay(now),now));
+      }
+    });
+    await rolePermissionCommit;
+  }catch{
+    phoneDialogs.alert(enabled?voiceAddressText('未能确认授权，请刷新后核对。','Permission change unconfirmed. Reload to check.'):
+      voiceAddressText('未能确认撤权，原权限可能仍有效。请刷新后核对。','Revocation unconfirmed. The permission may still be active. Reload to check.'));
+  }finally{
+    rolePermissionCommit=undefined;
+    finishPageSave();
+    for(const control of controls)control.disabled=false;
+    if(role()===char){
+      const current=linked.ui.view.querySelector('[data-permission="'+key+'"]');
+      if(current)current.checked=char.permissions?.[key]===true;
+    }
+  }
+}
+async function save(avatarUpdate){
+  return saveState({avatarUpdate});
+}
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,manualEdit,onRejected}){
+  if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
+  outstandingSaves++;
+  let confirmedShare;
+  try {
+    await legacyStore.withSaveLock(async()=>{
+      // Snapshot only after earlier writes have published their confirmed changes.
+      legacyStore.prepare?.(state);
+      if(musicShare||pendingMusicShare){
+        const intent=pendingMusicShare||musicShare;
+        if(musicShare&&intent!==musicShare)throw Error('business_operation_conflict');
+        const {message}=intent;
+        if(state.messages.some(m=>m.id===message.id))return;
+        try{
+          // A normal save can check a receipt, but only a deliberate retry may issue the PUT again.
+          saveVersion=legacyStore.commitMusicShare?
+            await legacyStore.commitMusicShare(message,saveVersion,!musicShare):
+            await legacyStore.commitRaw(JSON.stringify({...state,messages:[...state.messages,message]}),saveVersion);
+        }catch(error){
+          pendingMusicShare=error.unconfirmed?intent:undefined;
+          throw error;
+        }
+        pendingMusicShare=undefined;
+        const later=state.messages.findIndex((m,i)=>i>=intent.position&&m.role===message.role);
+        state.messages.splice(later<0?state.messages.length:later,0,message);
+        confirmedShare={message,session:intent.session,reply:later<0&&(legacyStore.canReplyToShare?.(message)??true)};
+        if(musicShare)return;
+      }
+      if(identityEdit){
+        if(state.user!==identityEdit.before)throw Error('business_revision_conflict');
+        const user=identityEdit.user;
+        saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,user}),saveVersion);
+        state.user=user;
+        linked.modelRequestsApi.avatarModelCache=undefined;
+        return;
+      }
+      if(dailyUpdate){
+        const {char,kind,entry,current}=dailyUpdate;
+        if(!current())throw Error('daily_state_changed');
+        const chatDaily=withDailyEntry(char,kind,entry);
+        const snapshot={...state,roles:state.roles.map(role=>role===char?{...role,chatDaily}:role)};
+        legacyStore.prepare?.(snapshot);
+        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion);
+        char.chatDaily=chatDaily;
+        dailyUpdate.onCommit?.(saveVersion);
+        return;
+      }
+      if(!avatarUpdate){
+        let snapshot=state,current,record;
+        if(roleEdit){
+          const {draft}=roleEdit;
+          current=state.roles.find(r=>r.id===draft.id);
+          if(!current&&roleEdit.editing)throw Error('business_revision_conflict');
+          record={...(current||{permissions:{}}),...draft};
+          const roles=current?state.roles.map(r=>r===current?record:r):[...state.roles,record];
+          snapshot={...state,roles};
+        }
+        // Stage the edit under the save lock. A missing receipt must not leak it into a later save.
+        if(manualEdit)snapshot={...state,...manualEdit()};
+        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion,delivery?{delivery}:undefined);
+        if(manualEdit)Object.assign(state,manualEdit());
+        await syncChatWithdrawals(false);
+        if(roleEdit){
+          if(current)Object.assign(current,roleEdit.draft);
+          else state.roles.push(record);
+          roleEdit.saved=current||record;
+        }
+        return;
+      }
+      const {char,image,guard,verifySession}=avatarUpdate;
+      guard();
+      await verifySession();
+      guard();
+      if(outstandingSaves!==1||pendingStateSave)throw Error('avatar_save_conflict');
+      const roles=state.roles.map(role=>role===char?{...role,avatar:image}:role);
+      saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,roles}),saveVersion);
+      char.avatar=image;
+    });
+    if(!musicShare){
+      lastSaveFailure='';
+      pendingStateSave=false;
+    }
+    return true;
+  }catch(error){
+    if(identityEdit){identityEdit.error=error.message;return false;}
+    if(musicShare||dailyUpdate)return false;
+    if(avatarUpdate)return false;
+    if(roleEdit&&['business_media_type_invalid','HTTP 413','FST_ERR_CTP_BODY_TOO_LARGE'].includes(error.message)){
+      roleEdit.error=error.message==='business_media_type_invalid'?
+        forumText('服务器无法识别本次提交的图片格式。请重新选择头像或参考图，也可以取消选择后保存。','Image format rejected. Reselect or clear the avatar or reference images and retry.'):
+        forumText('本次提交的总大小过大，请减少参考图或更换较小的图片。','The upload is too large. Try fewer or smaller images.');
+      return false;
+    }
+    // A missing server receipt is not a rejection. Keep that operation for reconciliation.
+    if(onRejected&&(!legacyStore.readBook||error.rejected))onRejected();
+    else pendingStateSave=true;
+    reportSaveFailure(error);
+    return false;
+  }finally{
+    finishPageSave();
+    if(confirmedShare)finishMusicShare(confirmedShare);
+  }
+}
+function initWallet(settleWalletRecord,openingDate){
+if(!state.wallet){
+  // Apps can read the opening balance. Only assigning a wallet includes it in a save.
+  const preview=settleWalletRecord(undefined,openingDate);
+  Object.defineProperty(state,'wallet',{configurable:true,enumerable:false,
+    get(){return preview;},
+    set(value){Object.defineProperty(this,'wallet',{configurable:true,enumerable:true,writable:true,value});}
+  });
+}
+}
+function walletRollback(full=false){
+  const snapshot=full?structuredClone(state):state;
+  // Preserve the non-enumerable opening balance as well as existing ledgers.
+  const before=Object.getOwnPropertyDescriptor(state,'wallet');
+  return ()=>{state=snapshot;Object.defineProperty(state,'wallet',before);};
+}
+// Publish only the confirmed change. Never replay the original request or a tool frame.
+async function saveRecoveredTask(signal,check,changes,delivery){
+  if(signal?.aborted)return false;
+  return legacyStore.withSaveLock(async()=>{
+    if(signal?.aborted||pendingStateSave||pendingMusicShare||!await check(state))return false;
+    const saved=legacyStore.readState();
+    if(!await check(saved)||signal?.aborted)return false;
+    const raw=JSON.stringify({...saved,...changes(saved)});
+    saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,
+      recovery:async latest=>!signal?.aborted&&await check(latest)&&await check(state)&&!signal?.aborted});
+    if(await check(state))Object.assign(state,changes(state));
+    return true;
+  });
+}
+async function commitAppToolFields(fields,guard){
+  if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
+  const expected=saveVersion;
+  const before=JSON.stringify(state);
+  legacyStore.prepare?.({...state,...fields});
+  const raw=JSON.stringify({...state,...fields});
+  outstandingSaves++;
+  try{
+    await legacyStore.withSaveLock(async()=>{
+      guard();
+      if(guard.permit){await guard.permit();guard();}
+      if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
+      saveVersion=await legacyStore.commitRaw(raw,expected,{toolOperation:guard.pageOperation});
+      if(fields.settings?.background&&legacyStore.confirmedBackground){
+        let actual;
+        try{actual=legacyStore.confirmedBackground();}catch{throw Error('theme_receipt_missing');}
+        if(actual!==fields.settings.background)throw Error('theme_receipt_missing');
+      }
+      Object.assign(state,fields);
+    });
+  }finally{finishPageSave();}
+}
+
+function removeDesktopPlan(){delete state.desktopNotePlan;}
+// Keep each feature's view live across a wallet rollback. Nested messages,
+// roles and media keep their original identity. Only declared keys can be replaced.
+function fields(read,replace=''){
+  const result={};
+  for(const key of read.split(' ').filter(Boolean)){
+    Object.defineProperty(result,key,{enumerable:true,get:()=>state[key]});
+  }
+  for(const key of replace.split(' ').filter(Boolean)){
+    Object.defineProperty(result,key,{enumerable:true,get:()=>state[key],set:value=>{state[key]=value;}});
+  }
+  return Object.preventExtensions(result);
+}
+
+  return {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,
+    commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,refreshDaily,readWithdrawals,
+    get lastSaveFailure(){return lastSaveFailure;},
+    get pendingStateSave(){return pendingStateSave;},
+    get outstandingSaves(){return outstandingSaves;},
+    get saveVersion(){return saveVersion;},
+    get pendingMusicShare(){return pendingMusicShare;},
+    get rolePermissionCommit(){return rolePermissionCommit;}};
+}

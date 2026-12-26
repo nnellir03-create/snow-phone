@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {registerPhoneAssets} from './phone-assets.mjs';
 import {wakeSeal} from '../dist/business/wake-budget.js';
@@ -37,8 +38,8 @@ async function openPage(browser,origin){
     if(url.origin!==origin||url.pathname.startsWith('/api/music'))return route.abort();
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
-    const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.wakeFixture={state,refreshCharacterDaily,go,readCharacterActivity,offlineNoteSummary};async function save(avatarUpdate){');
+    const html=probePhone((await res.text()),
+      'globalThis.wakeFixture={state,refreshCharacterDaily,go,readCharacterActivity,offlineNoteSummary};');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);
@@ -1008,8 +1009,7 @@ for(const mode of single?['create','move','cancel','follow up','decline','revoke
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-          .replace('async function save(avatarUpdate){','globalThis.chatCalendar={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,events:()=>state.events};async function save(avatarUpdate){'):content);
+         .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.chatCalendar={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,events:()=>state.events};'):content);
      });
    }
  }}});
@@ -1171,8 +1171,7 @@ test('PRIVATE instant signed note SQLite open chat '+mode+(single?' single':' le
       host.get(url,async(_req,reply)=>{
         const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
         return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-          .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-            .replace('async function save(avatarUpdate){','globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.activityView=()=>activitySummary(state.roles,[]);globalThis.chatSaved=()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave;async function save(avatarUpdate){'):content);
+          .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.activityView=()=>activitySummary(state.roles,[]);globalThis.chatSaved=()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave;'):content);
       });
     }
  }}});
@@ -1358,8 +1357,7 @@ test('PRIVATE music '+mode+(single?' single':' legacy'),async t=>{
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.privateMusic=true;SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-          .replace('async function save(avatarUpdate){','globalThis.chatMusic={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,events:()=>state.messages,playlist:()=>state.sharedMusicPlaylists?.a,start:()=>{musicInviteRole="a";neteaseQueue=[{title:"Night Road",artist:"Example",originalId:"42"},{title:"Sun",artist:"Example",originalId:"43"}];musicIndex=0;musicAudio=new Audio();return musicAudio.play()},stale:()=>musicRequest++,song:()=>[musicTracks()[musicIndex]?.originalId,!!musicAudio&&!musicAudio.paused]};async function save(avatarUpdate){'):content);
+         .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.privateMusic=true;SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.chatMusic={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,events:()=>state.messages,playlist:()=>state.sharedMusicPlaylists?.a,start:()=>{probe.musicInviteRole="a";probe.neteaseQueue=[{title:"Night Road",artist:"Example",originalId:"42"},{title:"Sun",artist:"Example",originalId:"43"}];probe.musicIndex=0;probe.musicAudio=new Audio();return probe.musicAudio.play()},stale:()=>probe.musicRequest++,song:()=>[musicTracks()[probe.musicIndex]?.originalId,!!probe.musicAudio&&!probe.musicAudio.paused]};'):content);
      });
    }
  }}});
@@ -1511,8 +1509,7 @@ test('PRIVATE simulated character funds '+mode+(legacy?' legacy continuation':''
       host.get(url,async(_req,reply)=>{
         const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
         return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-          .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-            .replace('async function save(avatarUpdate){','globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.chatSaved=()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave;async function save(avatarUpdate){'):content);
+          .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.chatSaved=()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave;'):content);
       });
     }
  }}});
@@ -1614,8 +1611,7 @@ test('PRIVATE star trail '+mode+(legacy?' legacy continuation':''),async t=>{
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-          .replace('async function save(avatarUpdate){','globalThis.trail={open:()=>go("chat","a"),lobby:()=>go("游戏大厅","a"),ready:()=>!!appToolBinding,saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,server:args=>modelClient().modelSettings("/app-tools/star-trail",{method:"POST",body:{reference:appToolBinding,...args},autoConnect:false})};async function save(avatarUpdate){'):content);
+         .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.trail={open:()=>go("chat","a"),lobby:()=>go("游戏大厅","a"),ready:()=>!!probe.appToolBinding,saved:()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,server:args=>modelClient().modelSettings("/app-tools/star-trail",{method:"POST",body:{reference:probe.appToolBinding,...args},autoConnect:false})};'):content);
      });
    }
  }}});

@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -39,8 +40,8 @@ for(const kind of ['plan','invitation','publication'])test('an older account pag
   const repo=target.authority.repo;
   browser=await chromium.launch();
   const context=await browser.newContext({serviceWorkers:'block',timezoneId:'UTC'});
-  channel=await routeAccount(context,target.socketPath,undefined,html=>html.replace('async function save(avatarUpdate){',
-    'globalThis.accountStore=legacyStore;async function save(avatarUpdate){'));
+  channel=await routeAccount(context,target.socketPath,undefined,html=>probePhone(html,
+    'globalThis.accountStore=legacyStore;'));
   const stale=await context.newPage(),writer=await context.newPage();
   await stale.clock.install({time:new Date('2026-06-07T17:58:58Z')});
   await stale.clock.pauseAt(new Date('2026-06-07T17:59:00Z'));
