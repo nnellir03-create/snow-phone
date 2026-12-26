@@ -93,16 +93,30 @@
       return {generation: expected.generation, raw};
     }
 
-    function openBooks() {
+    async function openBooks(create) {
+      const {indexedDB} = environment;
+      if (!create && !databasePromise && indexedDB.databases &&
+          !(await indexedDB.databases()).some(db => db.name === bookDatabase)) return;
       databasePromise ??= new Promise((resolve, reject) => {
-        const request = environment.indexedDB.open(bookDatabase, 1);
+        const request = indexedDB.open(bookDatabase, 1);
         let blocked = false;
-        request.onupgradeneeded = () => request.result.createObjectStore(bookStore, {keyPath: 'id'});
+        let missing = false;
+        request.onupgradeneeded = () => {
+          if (create) request.result.createObjectStore(bookStore, {keyPath: 'id'});
+          else {
+            missing = true;
+            request.transaction.abort();
+          }
+        };
         request.onblocked = () => {
           blocked = true;
           reject(new Error('Close other Snow Phone tabs'));
         };
-        request.onerror = () => reject(request.error);
+        request.onerror = () => {
+          if (!missing) return reject(request.error);
+          databasePromise = undefined;
+          resolve();
+        };
         request.onsuccess = () => {
           const db = request.result;
           if (blocked) {
@@ -124,7 +138,10 @@
 
     async function books(mode, action) {
       if (mode !== 'readonly') requireWritable();
-      const db = await openBooks();
+      let db = await openBooks(mode !== 'readonly');
+      // A first import can overlap an aborted read on browsers without databases().
+      if (!db && mode !== 'readonly') db = await openBooks(true);
+      if (!db) return action({get: () => ({}), getAll: () => ({result: []})})?.result;
       if (mode !== 'readonly') requireWritable();
       return new Promise((resolve, reject) => {
         const tx = db.transaction(bookStore, mode);

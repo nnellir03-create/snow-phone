@@ -786,3 +786,41 @@ test('reading legacy city settings keeps the original archive until a manual upd
   assert.ok((await storage())[1]);
   assert.equal(await city.inputValue(),'New City');
 });
+
+test('reading an empty legacy shelf leaves IndexedDB absent until the first book import',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(6000);
+  const open=async()=>{
+    await page.goto(origin);
+    const entry=page.locator('[data-desktop-app="阅读"]');
+    for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+    await entry.click();
+  };
+  const databases=()=>page.evaluate(async()=>(await globalThis.indexedDB.databases()).map(db=>db.name));
+  await open();
+  await page.getByText('导入 TXT 或 EPUB 开始阅读。').waitFor();
+  assert.deepEqual(await databases(),[]);
+  await page.locator('[data-book-file]').setInputFiles({name:'Synthetic.txt',mimeType:'text/plain',buffer:Buffer.from('Original text.\n第二行。')});
+  await page.locator('.book-shelf-list').getByText('Synthetic').first().waitFor();
+  assert.deepEqual(await databases(),['snow-phone-books']);
+  await open();
+  await page.locator('.book-shelf-list').getByText('Synthetic').first().waitFor();
+});
+
+test('older IndexedDB browsers can inspect an absent shelf and import immediately afterwards',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{},'UTC')).newPage();
+  await page.goto(origin+'/?maintenance=1');
+  const results=await page.evaluate(async()=>{
+    const api=globalThis.indexedDB;
+    const store=globalThis.SnowPhoneLegacyStore.createStore({indexedDB:{open:api.open.bind(api)},localStorage});
+    const records=await store.books('readonly',s=>s.getAll());
+    const missing=await store.books('readonly',s=>s.get('first'));
+    const count=(await api.databases()).length;
+    await store.books('readwrite',s=>s.put({id:'first',text:'旧版浏览器。'}));
+    return [records,missing,count,await store.books('readonly',s=>s.get('first'))];
+  });
+  assert.deepEqual(results,[[],undefined,0,{id:'first',text:'旧版浏览器。'}]);
+});
