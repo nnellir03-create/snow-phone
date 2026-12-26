@@ -6443,7 +6443,7 @@ function openChatBubble(bubble){
     if(state.messages.includes(message))messageMenu(message);
   };
   dialog.addEventListener('close',()=>{
-    controller.abort();
+    controller.abort(new DOMException('page_detached','AbortError'));
     if(previewUrl)URL.revokeObjectURL(previewUrl);
     dialog.remove();
   },{once:true});
@@ -6636,7 +6636,7 @@ function messageMenu(m){
         }else{
           status.textContent='正在生成图片…';
           const controller=new AbortController();
-          const close=()=>controller.abort();
+          const close=()=>controller.abort(new DOMException('page_detached','AbortError'));
           dialog.addEventListener('close',close,{once:true});
           try{
             const photo=await generateMessageImage(m,controller.signal);
@@ -9389,10 +9389,10 @@ view.addEventListener('keydown',event=>{
 });
 view.addEventListener('keyup',event=>releaseSttRecording(event.target.closest('[data-stt-record]'),event.key));
 view.addEventListener('contextmenu',event=>{if(event.target.closest('[data-stt-record]'))event.preventDefault();});
-function cancelSttRecording(form){
+function cancelSttRecording(form,reason){
   if(!form||sttRecording?.button.form!==form)return;
   const record=sttRecording;
-  record.cancelled=true;record.released=true;record.stop?.();record.controller.abort();
+  record.cancelled=true;record.released=true;record.stop?.();record.controller.abort(reason);
 }
 view.addEventListener('click',event=>{
   const button=event.target.closest('[data-dismiss-dictation]');
@@ -16013,6 +16013,7 @@ function showBookDiscussion(book){
       if(!passage?.excerpt){status.textContent=t('当前没有可讨论的正文。','No passage is available to discuss.');return;}
       const {anchor,excerpt,start,end}=passage;
       const chapter=book.chapters?.findLast(chapter=>chapter.offset<=anchor)?.title;
+      const owner=window.snowAccount?.signal;
       send.disabled=true;
       try{
         const recent=history().filter(item=>item.anchor>=start&&item.anchor<end).slice(-5);
@@ -16032,8 +16033,12 @@ function showBookDiscussion(book){
           const current=bookPagination?.passage();
           return current?.anchor===anchor&&current.excerpt===excerpt;
         };
-        if(!valid())return;
-        const saved=await saveCurrentBook(book,{anchor,charId:char.id,question,answer,authorName:name(char),at:Date.now()},valid);
+        // The original passage can still receive its reply after the reader closes.
+        // Only update the visible form if it still shows that same passage.
+        const current=managedTasks?()=>!owner?.aborted&&state.roles.includes(char)&&book.charId===char.id&&
+          bookShelf?.includes(book)&&!deletingBooks.has(book.id)&&book.text.slice(anchor,anchor+excerpt.length)===excerpt:valid;
+        if(!current())return;
+        const saved=await saveCurrentBook(book,{anchor,charId:char.id,question,answer,authorName:name(char),at:Date.now()},current);
         if(!valid())return;
         if(!saved){
           status.textContent=t('保存未确认，请刷新后查看共读讨论。','Save not confirmed. Reload to check the discussion.');
@@ -16296,7 +16301,7 @@ function render(){
   if(archivedChat&&!archivedChat.current())archivedChat.close();
   if(page!=='chat'||liveChatWindow?.id!==roleId)liveChatWindow=undefined;
   if(view.querySelector('.snow-music'))musicApp.beforeRender();
-  cancelSttRecording(view.querySelector('#chatForm'));
+  if(sttRecording)cancelSttRecording(view.querySelector('#chatForm'),new DOMException('page_detached','AbortError'));
   const coupleScroll=openCouplePanel?(view.querySelector('.couple-modal[open]')?.scrollTop||0):0;
   const previousDelivery=view.querySelector('.takeout-body');
   const deliveryScroll=previousDelivery?.dataset.deliveryPage===delivery.view?previousDelivery.scrollTop:0;
