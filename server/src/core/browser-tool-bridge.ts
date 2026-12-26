@@ -47,7 +47,7 @@ const permit=operationRef.extend({confirmation:z.unknown().optional(),generated:
 type Operation = {saved?:RoleToolReceipt;verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
 type Connection = {
-  id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;
+  id:string;owner:Owner;ref:Reference;expiresAt:number;conversationId:string;active?:Active;release?:()=>void;
 };
 const definitions=['test_echo','test_delay','test_failure','test_cancel','test_duplicate'].map(name=>({
   name,description:'Return a synthetic string in a local bridge test.',
@@ -85,13 +85,19 @@ export class BrowserToolBridge {
       auditTrail(this.security?.audit)('rejected',undefined,'app_tool_permission_denied');
       return fail(403,'app_tool_permission_denied');
     }
+    const id=randomUUID();
+    const expiresAt=Math.min(owner.expiresAt,Date.now()+60_000);
+    const connection:Connection={id,owner,ref:{...ref},expiresAt,conversationId:randomUUID()};
+    // Reject new work on a departed page before replacing its live connection.
+    connection.release=this.policy.trackBridge(owner,ref,connection);
     for(const [id,existing] of this.connections){
       if(existing.expiresAt<=Date.now()||(existing.owner.id===owner.id&&existing.ref.clientInstanceId===ref.clientInstanceId))this.close(id);
     }
-    if(this.connections.size>=128)return fail(429,'tool_connection_limit');
-    const id=randomUUID();
-    const expiresAt=Math.min(owner.expiresAt,Date.now()+60_000);
-    this.connections.set(id,{id,owner,ref:{...ref},expiresAt,conversationId:randomUUID()});
+    if(this.connections.size>=128){
+      connection.release?.();
+      return fail(429,'tool_connection_limit');
+    }
+    this.connections.set(id,connection);
     return {connectionId:id,expiresAt};
   }
 
@@ -111,6 +117,7 @@ export class BrowserToolBridge {
     const connection=this.connections.get(id);
     this.connections.delete(id);
     connection?.active?.cancel.abort(new ServiceError(409,'tool_cancelled'));
+    connection?.release?.();
   }
 
   cancel(owner:Owner,id:string){
