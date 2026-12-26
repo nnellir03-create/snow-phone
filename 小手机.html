@@ -1980,12 +1980,13 @@ const memoryPreview=(()=>{
       }
       if(id!==roleId||sessions.get(id)!==s)return false;
       if(data.state==='done'&&data.job)return true;
-      s.summary=data.summary;
-      if(s.summary){
+      if(operation.summary===true&&Number.isSafeInteger(data.summary?.count)&&Number.isSafeInteger(data.summary?.anchors)){
+        s.summary=data.summary;
         s.online=data.online;
         s.result='';
         return true;
       }
+      if(!Array.isArray(data.items))throw Error('memory_view_invalid');
       if(data.items.some(item=>item.sourceIds?.length)){
         const originals=new Map();
         // Duplicate IDs within the visible conversation have no unambiguous source.
@@ -1995,7 +1996,7 @@ const memoryPreview=(()=>{
       }
       const turn=log=>({reason:log?.reason,tokens:log?.tokens??0,injected:log?.injected||[]});
       const logs=data.logs.map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
-      Object.assign(s,{facts:null},data,{logs,turn:turn(data.logs.find(l=>l.type==='recall')),
+      Object.assign(s,{facts:null},data,{summary:undefined,logs,turn:turn(data.logs.find(l=>l.type==='recall')),
         result:failure,testResult:tr('已连接','Connected')});
       if(failure)return false;
       if(back&&page==='memory'&&s.screen===originalScreen)navigateBack();
@@ -3154,7 +3155,8 @@ const memoryPreview=(()=>{
       documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,transfer:transferPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
-    if(!s.ready||(s.online&&s.summary&&p.key!=='memory')){
+    const needsItems=s.online&&s.summary&&!['memory','saved','letters','composeLetter','letterDetail'].includes(p.key);
+    if(!s.ready||needsItems){
       body=status(tr('加载中…','Loading…'));
       if(!s.loading){
         s.loading=true;

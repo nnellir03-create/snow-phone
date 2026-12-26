@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import fixture from '../../tests/fixtures/legacy-save.json' with {type:'json'};
 
-test('memory search keeps the latest repeated query and shows only unambiguous role sources',async t=>{
+async function openMemory(t,replies=[]){
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
@@ -18,7 +18,10 @@ test('memory search keeps the latest repeated query and shows only unambiguous r
         if(path==='bind')return {binding:'synthetic'};
         if(operation.action==='search')return new Promise(resolve=>searches.push(resolve));
         views.push(operation);
+        if(replies.length)return replies.shift();
         if(operation.summary)return {online:true,summary:{count:2,anchors:1}};
+        if(operation.action==='inbox')return {letters:[{title:'Example',content:'Hello',locked:false,lock_owner:true}]};
+        if(operation.action==='network')return {nodes:[],edges:[]};
         return {online:true,logs:[],settings:{retrieve:true},items:[
           {id:'first',title:'Earlier',text:'Old',category:2},
           {id:'second',title:'Later',text:'New',category:2,sourceIds:['duplicate','absent','shared','other']}
@@ -26,17 +29,64 @@ test('memory search keeps the latest repeated query and shows only unambiguous r
       }
     };
   `}));
-  await page.addInitScript(seed=>{
+  await page.addInitScript(({seed,replies})=>{
+    globalThis.replies=replies;
     const message=(id,text,role='synthetic-char')=>({role,id,text,author:'user'});
     seed.messages=[message('shared','Expected'),message('shared','Different role','another-role'),
       message('duplicate','One'),message('duplicate','Two'),message('other','Unrelated','another-role')];
+    seed.messages[0].remembered=true;
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
-  },fixture);
+  },{seed:fixture,replies});
   await page.goto(new URL('../../小手机.html',import.meta.url).href);
   await page.click('#dock [data-go=messages]');
   await page.click('[data-role=synthetic-char]');
   await page.click('[data-menu=chatInsights]');
   await page.click('[data-mem=memory]');
+  return page;
+}
+
+test('saved messages use the local conversation without loading management data',async t=>{
+  const page=await openMemory(t);
+  await page.click('[data-mem=saved]');
+  assert.equal(await page.locator('[data-mem^="source:"] .mem-summary').textContent(),'Expected');
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
+});
+
+test('mailbox navigation needs only the inbox while the concept map still loads the full view',async t=>{
+  const page=await openMemory(t);
+  const back=()=>page.click('.page-heading [data-action=back]');
+  await page.click('[data-mem=letters]');
+  await page.click('[data-mem="letterDetail:0"]');
+  assert.equal(await page.locator('.mem-letter').textContent(),'Hello');
+  await back();
+  await page.click('[data-mem=composeLetter]');
+  await page.locator('[data-mem=sendLetter]').waitFor();
+  await back();
+  await back();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true},{action:'inbox'}]);
+  await page.click('[data-mem=network]');
+  await page.locator('.mem-map').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.slice(2).map(op=>op.action).sort()),['network','view']);
+});
+
+test('incomplete counts use the existing error screen without requesting a second view',async t=>{
+  const page=await openMemory(t,[{online:true,summary:{count:2}}]);
+  await page.locator('[data-mem=test],.mem-stats').first().waitFor();
+  assert.equal(await page.locator('[data-mem=test]').count(),1);
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
+});
+
+test('an unexpected summary on a full view cannot start a request loop',async t=>{
+  const summary={online:true,summary:{count:2,anchors:1}};
+  const page=await openMemory(t,[summary,summary]);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem=test],[data-mem-query]').first().waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true},{action:'view'}]);
+  assert.equal(await page.locator('[data-mem=test]').count(),1);
+});
+
+test('memory search keeps the latest repeated query and shows only unambiguous role sources',async t=>{
+  const page=await openMemory(t);
   await page.locator('.mem-stats').waitFor();
   assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
   assert.deepEqual((await page.locator('.mem-stats b').allTextContents()).slice(0,2),['2','1']);
