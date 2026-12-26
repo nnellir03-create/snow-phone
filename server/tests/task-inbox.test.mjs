@@ -88,6 +88,50 @@ test('SSE exposes only a complete final reply, never tool events, withdrawn bubb
   }
 });
 
+test('a large memory library and a complete stream fit the gateway byte limit without exposing raw fields',async t=>{
+  const {page,panel,show,confirm}=await setup(t);
+  await page.evaluate(({chat,stream,secret})=>{
+    const limit=32*1024*1024;
+    const add=(id,path,type,body)=>{void globalThis.snowTaskInbox({id,path,type,status:200,body})};
+    const text=secret.padEnd(16000,'x');
+    const items=Array.from({length:1050},(_,id)=>({id,text}));
+    add('library','/api/v1/business/memory/action','application/json',JSON.stringify({items,pending:7}));
+    const done='event: done\ndata: {"reply":{"bubbles":["Final text"]}}\n\n';
+    const prefix='event: tool_request\ndata: {"note":"'+secret;
+    const suffix='"}\n\n'+done;
+    const fits=prefix.padEnd(limit-suffix.length,'x')+suffix;
+    add('stream',chat,stream,fits);
+    add('over',chat,stream,fits.replace(secret,'雪'+secret.slice(1)));
+  },{chat,stream,secret});
+  for(const expected of [/1050[\s\S]*7/,/Final text/,/无法安全显示/]){
+    await show();
+    assert.match(await panel.innerText(),expected);
+    await confirm();
+  }
+});
+
+test('inline media respects the decoded 8 MiB image and 10 MiB speech limits including padding',async t=>{
+  const {page,panel,show,confirm}=await setup(t);
+  for(const [path,tag,limit] of [[image,'img',8],[speech,'audio',10]]){
+    await page.evaluate(({path,tag,limit})=>{
+      for(const extra of [0,1]){
+        const bytes=limit*1024*1024+extra;
+        const padding=(3-bytes%3)%3;
+        const encoded='A'.repeat(Math.ceil(bytes/3)*4-padding)+'='.repeat(padding);
+        const data=tag==='img'?{image:'data:image/png;base64,'+encoded}:{mime:'audio/mpeg',audio:encoded};
+        void globalThis.snowTaskInbox({id:tag+extra,path,type:'application/json',status:200,body:JSON.stringify(data)});
+      }
+    },{path,tag,limit});
+    await show();
+    assert.equal(await panel.locator(tag).count(),1);
+    await confirm();
+    await show();
+    assert.equal(await panel.locator(tag).count(),0);
+    assert.match(await panel.innerText(),/无法安全显示/);
+    await confirm();
+  }
+});
+
 test('only inline raster and audio responses render, media is never autoplayed or fetched externally',async t=>{
   const {add,panel,show,confirm}=await setup(t);
   await add(image,{image:png,detail:secret});

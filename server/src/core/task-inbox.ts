@@ -56,6 +56,12 @@ export const taskInbox=String.raw`
     }
     return text;
   }
+  const responseLimit=32*1024*1024;
+  function mediaFits(encoded,limit){
+    if(typeof encoded!=='string'||!encoded.length||encoded.length%4)return false;
+    const padding=encoded.endsWith('==')?2:encoded.endsWith('=')?1:0;
+    return encoded.length/4*3-padding<=limit&&/^[a-zA-Z0-9+/]+={0,2}$/.test(encoded);
+  }
   function result({path,type,status,body}){
     const prefix='/api/v1/b2/';
     const route=typeof path==='string'&&path.startsWith(prefix)?path.slice(prefix.length):'';
@@ -67,7 +73,9 @@ export const taskInbox=String.raw`
     let data;
     try{
       const mime=type?.split(';')[0].trim().toLowerCase();
-      if(typeof body!=='string'||body.length>16*1024*1024)return {title,text:unavailable()};
+      // The gateway measures UTF-8 bytes. A UTF-16 code unit takes at most three.
+      if(typeof body!=='string'||body.length>responseLimit||
+         body.length>responseLimit/3&&new Blob([body]).size>responseLimit)return {title,text:unavailable()};
       if(mime==='application/json')data=JSON.parse(body);
       else if(mime==='text/event-stream')data=terminal(body);
     }catch{return {title,text:unavailable()}}
@@ -84,9 +92,11 @@ export const taskInbox=String.raw`
       const visible=bubbles.filter((_,i)=>!retracted.has(i));
       return {title,text:visible.join('\n\n')||tr('没有可显示的回复。','No visible reply.')};
     }
-    if(image&&typeof data.image==='string'&&/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(data.image))
-      return {title,image:data.image};
-    if(speech&&data.mime==='audio/mpeg'&&typeof data.audio==='string'&&/^[a-zA-Z0-9+/]+={0,2}$/.test(data.audio))
+    if(image&&typeof data.image==='string'){
+      const prefix=data.image.match(/^data:image\/(?:png|jpeg|webp);base64,/);
+      if(prefix&&mediaFits(data.image.slice(prefix[0].length),8*1024*1024))return {title,image:data.image};
+    }
+    if(speech&&data.mime==='audio/mpeg'&&mediaFits(data.audio,10*1024*1024))
       return {title,audio:'data:audio/mpeg;base64,'+data.audio};
     if(route.startsWith('language/')||route==='voice/stt')return {title,text:displayText(data.text)};
     if(route==='account-wake'||route==='sense-contact')return {title,text:displayText(data.message?.text)};
