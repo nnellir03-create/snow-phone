@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import test from 'node:test';
 import {createB2} from '../dist/b2/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
@@ -150,7 +151,12 @@ async function chat(t,sample){
   };
   const bootstrap='synthetic-snapshot-fixture-123456789',port=8765;
   const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
-    const grants={accountTools:true,read:role=>role===roleRef?[sample.scope,sample.extra?.scope,sample.additionalGrant].filter(Boolean):[]};
+    const saved=new Map();
+    const grants={accountTools:true,read:role=>role===roleRef?[sample.scope,sample.extra?.scope,sample.additionalGrant].filter(Boolean):[],
+      receipt:(role,turn,name,_args,_selection,operationId)=>value=>{
+        const row=saved.get(operationId);
+        return role===roleRef&&turn===turnId&&row?.toolName===name&&isDeepStrictEqual(row.value,value);
+      }};
     if(sample.daily)Object.assign(grants,{dailyEnabled:(_role,kind)=>kind===sample.daily,
       dailyTargets:()=>({schedule:[],diary:[],[sample.daily]:[sample.args.day]}),
       dailySaved:(role,kind,day)=>role==='a'&&kind===sample.daily&&day===sample.args.day});
@@ -167,6 +173,7 @@ async function chat(t,sample){
       await emit(event,data);
       const value=toolName===sample.read?sample.page?.(data.arguments)??sample.result:sample.extra?.read===toolName?sample.extra.result:sample.receipt;
       assert.ok(value,'Unexpected app request: '+toolName);
+      saved.set(operationId,{toolName,value:structuredClone(value)});
       await bridge.accept(owner,{connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision,result:{status:'success',value}});
     });
     sample.memory?.service.register(host,access);
@@ -407,7 +414,7 @@ for(const action of [
   {write:'invite_star_trail',text:'邀请我玩摘星径吧',scope:'game.play',personal:{game:true},args:{strategy:'careful'},
     card:true,receipt:{status:'ready'},reply:'来和我摘星星吗？'},
   {write:'manage_shared_music',text:'共听换下一首歌',scope:'music.control',args:{action:'next'},
-    receipt:{status:'ok',playing:true},reply:'换好啦。'},
+    receipt:{status:'ok',title:'FixtureTrack',playing:true},reply:'换好啦。'},
   {write:'use_x_forum',text:'在论坛发帖分享晚霞',scope:'forum.use',args:{action:'publish',text:'今天的晚霞真美。'},
     receipt:{status:'ok',id:'forum-post-id'},reply:'发好了。'},
   {write:'create_signed_note',text:'帮我新建笔记，明天看晚霞。',scope:'notes.read',args:{title:'晚霞',text:'明天看晚霞。'},
@@ -505,6 +512,26 @@ function giftWorkflow(maxCents){
     replyAfterSuccess:'给你挑了件小惊喜，已经送到了。',replyIfUnavailable:'这次还没有挑到合适的。'
   };
 }
+for(const [mode,title,selected] of [
+  ['quantity',offer.title+' × 1',other],
+  ['multiple lines',parcel.title+' × 2、'+offer.title+' × 1',other],
+  ['all purchased',offer.title+' × 1、'+other.title+' × 1',undefined],
+  ['clipped',('A'.repeat(49)+' × 1、'+offer.title+' × 1').slice(0,54),undefined],
+  ['punctuation in title','陶瓷、'+offer.title+' × 1',offer]
+])test('private workflow skips previous shopping orders · '+mode,async t=>{
+  const shopping=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
+  const goods=cases.find(c=>c.read==='browse_shopping');
+  const plan=giftWorkflow(3500);
+  const {events,packets,diagnostics,reply}=await chat(t,{...shopping,extra:goods,legacyLoop:true,
+    text:'查一下购物订单，再帮我挑一件没送过的商品。',result:{status:'ok',total:1,rows:[{...parcel,title}]},
+    receipt:{...goods.receipt,title:(selected??offer).title,cents:(selected??offer).cents},
+    simulate:()=>toolResponse(workflowName,plan)});
+  assert.deepEqual(events.filter(e=>e[0]===goods.write),selected?[[goods.write,{ref:selected.ref,deliverNow:true}]]:[]);
+  assert.equal(diagnostics.code,undefined);
+  assert.equal(packets.length,1);
+  assert.ok(JSON.stringify(packets[0]).includes(title));
+  assert.deepEqual(reply.bubbles,[selected?plan.replyAfterSuccess:plan.replyIfUnavailable]);
+});
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   for(const mode of ['initiative','cached','decline','duplicate','no budget','partial','bad reference']){
     test(protocol+' private workflow '+mode+' uses one decision and verifies every effect',async t=>{

@@ -73,7 +73,7 @@ function completeRows(page?:Data):Data[]|undefined{
   return page.rows;
 }
 // Only an entire, verified page can support a comparison or an absence claim.
-function choose(selection:z.infer<typeof select>,data:Data,results:Map<string,Data>){
+function choose(selection:z.infer<typeof select>,data:Data,results:Map<string,Data>,shoppingOrders:boolean){
   let rows=completeRows(data);
   if(!rows)return;
   const {where,exclude,order,by}=selection;
@@ -81,6 +81,14 @@ function choose(selection:z.infer<typeof select>,data:Data,results:Map<string,Da
     const prior=completeRows(results.get(exclude.from));
     if(!prior||[...prior,...rows].some(r=>get(r,exclude.field)==null))return;
     const used=new Set(prior.map(r=>get(r,exclude.field)));
+    if(shoppingOrders&&exclude.field==='title'){
+      // Page order summaries join "title × qty" lines with 、. The 54-unit
+      // preview can lose one trailing surrogate. A clipped list cannot prove absence.
+      for(const {title} of prior){
+        if(typeof title!=='string'||!title.trim()||title.length>=53)return;
+        for(const item of title.split(/ × [1-9]\d*(?:、|$)/u))if(item)used.add(item.trim());
+      }
+    }
     rows=rows.filter(r=>!used.has(get(r,exclude.field)));
   }
   if(where)rows=rows.filter(r=>get(r,where.field)===where.value);
@@ -186,7 +194,9 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
         if(!host.verified(call,value))return finish('failed');
       }
       if(node.select){
-        const selected=choose(node.select,value,results);
+        const shoppingOrders=node.name==='browse_shopping'&&steps.some(step=>
+          step.id===node.select?.exclude?.from&&step.name==='read_shopping_orders');
+        const selected=choose(node.select,value,results,shoppingOrders);
         if(!selected)return finish('unavailable');
         results.set(node.id,{...value,selected});
       }else results.set(node.id,value);
