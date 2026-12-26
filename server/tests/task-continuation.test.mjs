@@ -5,6 +5,46 @@ import {chromium} from 'playwright';
 import {accountClient} from '../dist/core/account-page.js';
 import {taskInbox} from '../dist/core/task-inbox.js';
 
+test('a lost take response is recovered after the lease without another page event',async t=>{
+  const {AccountTasks}=await import('../dist/core/account-tasks.js');
+  const tasks=new AccountTasks(),id=randomUUID();
+  t.after(()=>tasks.close());
+  const job=tasks.start('a','s',id,'/api/v1/b2/account-wake',{});
+  job.detach();
+  job.finish(200,'application/json',Buffer.from('{}'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),actions=[];
+  await page.route('**/*',route=>{
+    const req=route.request();
+    if(req.isNavigationRequest())return route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'});
+    const cmd=req.postDataJSON();
+    actions.push(cmd.action);
+    const result=tasks.control('a','s',cmd);
+    if(actions.length===1)return route.abort();
+    return route.fulfill({json:result});
+  });
+  await page.goto('https://phone.example/');
+  await page.clock.install();
+  await page.evaluate(()=>{
+    globalThis.snowTaskSupport=true;
+    globalThis.saved=[];
+    globalThis.snowRecoverTask=async task=>{saved.push(task.id);return true;};
+  });
+  await page.addScriptTag({content:accountClient});
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('snow-tasks-ready')));
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions,['take']);
+  const then=Date.now();
+  t.mock.method(Date,'now',()=>then+65000);
+  await page.clock.fastForward(65000);
+  await page.waitForFunction(()=>globalThis.saved.length===1,null,{timeout:3000});
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(await page.evaluate(()=>globalThis.saved),[id]);
+  assert.equal(actions.filter(action=>action==='ack').length,1);
+  assert.equal(tasks.hasWork('a','s'),false);
+});
+
 test('contact replies wait for save while empty decisions release immediately',async t=>{
   const browser=await chromium.launch();
   t.after(()=>browser.close());

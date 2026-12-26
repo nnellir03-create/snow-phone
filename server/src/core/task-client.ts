@@ -1,7 +1,7 @@
 // Only the account gateway offers continuation. The standalone client keeps its own lifecycle.
 export const taskClient=`(send,user,session)=>{
   const reader=crypto.randomUUID(),turns=new Map(),receiving=new Set();
-  let timer,polling;
+  let timer,polling,retry;
   async function control(action,id){
     const reply=await send('/api/accounts/tasks',{method:'POST',mode:'same-origin',redirect:'error',
       headers:{'Content-Type':'application/json','X-SP-Account':user},keepalive:action!=='take',
@@ -35,7 +35,7 @@ export const taskClient=`(send,user,session)=>{
       if(!owner.aborted&&!claim.signal.aborted)tell(handled?'ack':'release',id);
     }
   }
-  async function recover(){
+  async function recover(allowRetry=true){
     const owner=session();
     if(owner.aborted||polling===owner||!window.snowRecoverTask)return;
     clearTimeout(timer);
@@ -52,7 +52,13 @@ export const taskClient=`(send,user,session)=>{
         seen.add(task.id);
         void receive(task,owner);
       }
-    }catch{/* Retry on the next verified return. */}
+    }catch(error){
+      // A lost take may already hold a 60-second lease. Retry only the read.
+      if(allowRetry&&!owner.aborted&&error?.message!=='task_unavailable'&&retry!==owner){
+        retry=owner;
+        setTimeout(()=>{if(retry===owner)retry=undefined;if(!owner.aborted)void recover(false);},61000);
+      }
+    }
     finally{if(polling===owner)polling=undefined;}
   }
   if(window.snowTaskPending!==false)window.addEventListener('snow-tasks-ready',recover);

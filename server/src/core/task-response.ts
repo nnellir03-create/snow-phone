@@ -79,7 +79,7 @@ export function taskResponse(req:IncomingMessage,client:ServerResponse,signal:Ab
   response.once('finish',()=>{
     try{
       if(!signal.aborted)done(size>limit?413:response.statusCode,String(response.getHeader('content-type')??''),
-        size>limit?Buffer.alloc(0):Buffer.concat(chunks,size));
+        size>limit?Buffer.alloc(0):chunks.length===1?chunks[0]:Buffer.concat(chunks,size));
     }finally{sink.destroy();}
   });
   if(signal.aborted)cancel();
