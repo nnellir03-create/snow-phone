@@ -8721,9 +8721,14 @@ function refreshSense(force=false){
   if(document.hidden||!['home','sense','senseSettings'].includes(page))return;
   if(!force&&(sensePending||Date.now()-senseFetched<30000))return;
   sensePending?.abort();
-  const pending=sensePending=new AbortController();
+  const pending=sensePending=new AbortController(),owner=globalThis.snowAccount?.signal;
   coreModelRequest('/sense',{method:'POST',body:{action:'summary'},signal:AbortSignal.any([pending.signal,AbortSignal.timeout(12000)])})
-    .then(data=>{if(!pending.signal.aborted){senseData=data;senseFailure=false;}})
+    .then(data=>{
+      if(pending.signal.aborted||owner?.aborted)return;
+      senseData=data;
+      senseFailure=false;
+      if(data.paired)void globalThis.snowAccount?.watchSense?.();
+    })
     .catch(()=>{if(!pending.signal.aborted){senseData=undefined;senseFailure=true;}})
     .finally(()=>{
       if(pending.signal.aborted)return;
@@ -18404,7 +18409,10 @@ function queueTimedCheck(){
 }
 function resumePage(){
   if(away)return;
-  if(accountMode)refreshSense(true);
+  if(accountMode){
+    if(senseData?.paired)void globalThis.snowAccount?.watchSense?.();
+    refreshSense(true);
+  }
   checkTimedWork();
   pageEvents();
 }

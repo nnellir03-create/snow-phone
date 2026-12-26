@@ -141,11 +141,28 @@ export const accountClient=`(()=>{
     routes.delete(kind);
   }
   const send=window.fetch.bind(window);
+  let watchingSense;
+  async function watchSense(){
+    const {signal}=sessionWork;
+    if(signal.aborted||watchingSense===signal)return;
+    watchingSense=signal;
+    try{
+      while(!signal.aborted){
+        const start=performance.now();
+        const response=await send('/api/accounts/sense-page',{method:'POST',mode:'same-origin',redirect:'error',
+          referrerPolicy:'same-origin',headers:{'Content-Type':'application/json','X-SP-Account':user},
+          body:'{}',signal:AbortSignal.any([signal,AbortSignal.timeout(35000)])});
+        if(!response.ok||!(await response.json()).paired||performance.now()-start<1000)return;
+      }
+    }catch{/* A later authenticated summary can reconnect. */}
+    finally{if(watchingSense===signal)watchingSense=undefined;}
+  }
   const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
     openedAt:Number(account.dataset?.openedAt)||undefined,
     get signal(){return sessionWork.signal;},
+    watchSense,
     modelSignal,
     async transfer(action,role,file){
       const {token}=await window.SnowPhoneModelClient.dataTicket(role?{action,role}:{action});

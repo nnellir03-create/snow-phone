@@ -57,6 +57,26 @@ class PlaceResolver {
 
 export class SenseDevice {
   readonly journal=new SenseJournal();
+  private pages=new Map<AbortSignal,()=>boolean>();
+  private online?:AbortController;
+  private hasPage(){
+    for(const valid of this.pages.values())if(valid())return true;
+    return false;
+  }
+  watch(signal:AbortSignal,valid:()=>boolean){
+    if(signal.aborted)return;
+    this.pages.set(signal,valid);
+    this.online??=new AbortController();
+    signal.addEventListener('abort',()=>{
+      this.pages.delete(signal);
+      if(!this.hasPage()){this.online?.abort();this.online=undefined;}
+    },{once:true});
+  }
+  close(){
+    this.online?.abort();
+    this.pages.clear();
+    this.journal.close();
+  }
   private readonly weather:WeatherService;
   private readonly places:PlaceResolver;
   syncing=false;
@@ -85,10 +105,16 @@ export class SenseDevice {
     }
     let place:string|undefined,weather;
     if(fix&&fix.at>now-day){
-      const timeout=AbortSignal.timeout(4500);
-      const signal=live?AbortSignal.any([live,timeout]):timeout;
-      const [name,conditions]=await Promise.all([this.places.resolve(fix,signal),
-        now-fix.at<30*60000?this.weather.context({enabled:true,location:{latitude:fix.latitude,longitude:fix.longitude}},signal).catch(()=>undefined):undefined]);
+      // A paired phone may keep uploading after the last browser has left.
+      // Store its own observation locally, without retaining coordinates for replay.
+      const page=live??(this.hasPage()?this.online?.signal:undefined);
+      let name=fix.home||fix.resolve===false?undefined:fix.place;
+      let conditions;
+      if(page&&!page.aborted){
+        const signal=AbortSignal.any([page,AbortSignal.timeout(4500)]);
+        [name,conditions]=await Promise.all([this.places.resolve(fix,signal),
+          now-fix.at<30*60000?this.weather.context({enabled:true,location:{latitude:fix.latitude,longitude:fix.longitude}},signal).catch(()=>undefined):undefined]);
+      }
       if(!active())return fail(401,'device_unpaired');
       if(live?.aborted)return {ok:true};
       // Never forward coordinate-like text or a street number from a free-text device label.
@@ -140,7 +166,7 @@ export class SenseHub {
   find(owner:string){
     const hash=this.token(owner);
     const old=this.devices.get(owner);
-    if(old&&old.binding!==hash){old.journal.close();this.devices.delete(owner)}
+    if(old&&old.binding!==hash){old.close();this.devices.delete(owner)}
     if(!hash)return;
     if(!this.devices.has(owner))this.devices.set(owner,new SenseDevice(hash,this.transport,this.mapKey));
     return this.devices.get(owner)!;
@@ -169,7 +195,7 @@ export class SenseHub {
       for(const [code,p] of this.pending)if(p.until<=Date.now())this.pending.delete(code);
       for(const id of this.devices.keys())this.find(id)?.prune();
     },60000).unref();
-    app.addHook('onClose',async()=>{clearInterval(cleanup);for(const d of this.devices.values())d.journal.close()});
+    app.addHook('onClose',async()=>{clearInterval(cleanup);for(const d of this.devices.values())d.close()});
     app.post('/api/sense/:action',{bodyLimit:32768},async(req,reply)=>{
       const deny=(status:number)=>reply.code(status).send({ok:false});
       if(!deviceRoute.test(req.url)||req.headers.origin!==origin||req.headers.host!==new URL(origin).host||

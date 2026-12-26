@@ -31,6 +31,17 @@ async function tabs(t){
   }));
 }
 
+test('a paired page owns one passive sense connection and releases it on departure',async t=>{
+  const [page]=await tabs(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    const w=globalThis;
+    await Promise.all([w.snowAccount.watchSense(),w.snowAccount.watchSense()]);
+    const before=w.calls.filter(s=>!s.aborted).length;
+    w.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+    return [before,w.calls.filter(s=>!s.aborted).length];
+  }),[1,0]);
+});
+
 test('two pages own separate work across capabilities, including diagnostics outside the chat queue',async t=>{
   const pages=await tabs(t);
   const paths=['private-chat','account-wake','sense-contact','account-organize','language/character-diary',

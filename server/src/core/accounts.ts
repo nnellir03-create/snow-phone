@@ -164,6 +164,18 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     const id=identify(req);
     if(!id)return error(401);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return error(409);
+    if(action==='sense-page'){
+      if(req.headers['x-sp-account']!==id||!z.strictObject({}).safeParse(req.body).success)return error(403);
+      const device=sense?.find(id);
+      if(!device||reply.raw.destroyed)return {paired:false};
+      // Hold no business host or model slot. A disconnected page loses its vote immediately.
+      const stop=new AbortController();
+      reply.raw.once('close',()=>stop.abort());
+      const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(25000)]);
+      device.watch(signal,()=>identify(req)===id);
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+      return {paired:!stop.signal.aborted&&sense?.peek(id)===device&&identify(req)===id};
+    }
     if(action==='daily-retries'){
       const request=z.strictObject({openedAt:z.int().positive().optional()}).safeParse(req.body??{});
       if(!request.success)return error(400);
