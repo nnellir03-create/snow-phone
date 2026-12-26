@@ -488,6 +488,31 @@ test('scheduled account contact can finish while hidden but never starts after p
   assert.deepEqual(errors,[]);
 });
 
+test('overlapping scheduled checks coalesce into one follow-up while hidden',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  let attempts=0;
+  await page.route('**/api/v1/b2/account-wake',async route=>{
+    if(++attempts===1)await page.evaluate(async()=>{
+      const {checkAccountContact}=globalThis.testPage;
+      await checkAccountContact({scheduled:true});
+      await checkAccountContact({scheduled:true});
+    });
+    await route.fulfill({json:{}});
+  });
+  await page.evaluate(async id=>{
+    const {state,save,checkAccountContact}=globalThis.testPage;
+    state.roles.find(r=>r.id===id).permissions={0:true};
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    state.messages.push({id:crypto.randomUUID(),role:id,author:'user',text:'Earlier',createdAt:Date.now()-120000});
+    if(!await save())throw Error('Fixture not saved');
+    Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true});
+    await checkAccountContact({scheduled:true});
+  },roles[0]);
+  await page.waitForFunction(()=>!globalThis.testPage.busy());
+  assert.equal(attempts,2);
+  assert.deepEqual(errors,[]);
+});
+
 test('Visible account checks recent conversations independently after a failed sense decision',async t=>{
   const {page,roles,ready,errors,gateway,origin}=await accountPage(t);
   const attempts=[],idle=[],id=randomUUID();

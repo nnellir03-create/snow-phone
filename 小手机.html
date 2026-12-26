@@ -17914,7 +17914,7 @@ window.addEventListener('hashchange',()=>{if(importHabitSteps())render();});
 render();
 completeDeliveries();
 completeShopDeliveries();
-let checkingContact=false,contactAgain=false;
+let checkingContact=false,contactAgain;
 function accountContactCare(id,care,turn,now){
   const space=state.couples?.[id],garden=space?.garden,plant=garden?.active;
   return space?.acceptedAt&&plant&&Number.isSafeInteger(care.started)&&Number.isSafeInteger(care.slot)&&care.slot>=0&&
@@ -17971,7 +17971,10 @@ async function checkAccountContact({scheduled=false}={}){
   if(!accountMode||!state.settings.toggle0||!navigator.onLine||(!scheduled&&document.hidden))return;
   const session=window.snowAccount.signal;
   if(session.aborted)return;
-  if(checkingContact){contactAgain=true;return;}
+  if(checkingContact){
+    if(scheduled||!contactAgain)contactAgain={scheduled};
+    return;
+  }
   checkingContact=true;
   const network=new AbortController();
   const signal=AbortSignal.any([session,network.signal]);
@@ -18043,7 +18046,11 @@ async function checkAccountContact({scheduled=false}={}){
   }finally{
     window.removeEventListener('offline',stop);
     checkingContact=false;
-    if(contactAgain){contactAgain=false;queueMicrotask(()=>void checkAccountContact());}
+    if(contactAgain){
+      const next=contactAgain;
+      contactAgain=undefined;
+      queueMicrotask(()=>void checkAccountContact(next));
+    }
   }
 }
 if(accountMode){
