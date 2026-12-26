@@ -6,7 +6,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {account,origin,routeAccount} from './web-account-fixture.mjs';
 
-test('account opening, reload and reads preserve overdue orders until selected while new arrivals settle once',async t=>{
+async function openAccount(t,state){
   const root=await mkdtemp(join(tmpdir(),'web-arrival-'));
   let app,browser,close;
   t.after(async()=>{
@@ -17,16 +17,6 @@ test('account opening, reload and reads preserve overdue orders until selected w
       await rm(root,{recursive:true,force:true,maxRetries:4});
     }
   });
-  const now=Date.parse('2026-06-06T10:00:00Z'),createdAt=now-600000;
-  const meal=(id,deliverAt)=>({id,roleId:'a',createdAt,deliverAt,status:'delivering',payment:'character',
-    shop:id,recipient:'Synthetic',total:5,packing:0,fee:0,items:[{name:'Tea',quantity:1,price:5}]});
-  const box=(id,arrivesAt)=>({id,roleId:'a',createdAt,arrivesAt,recipientId:'char:a',recipient:'Synthetic',
-    lines:[{id,title:id,cents:50,qty:1,category:'Books'}]});
-  const state={user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],messages:[],notes:[],
-    settings:{systemLanguage:'zh-CN'},shopping:{cart:[],addresses:{},recommendations:{},orders:[
-      box('old-box',now-1),box('new-box',now+600000)]},
-    deliveryOrders:{old:meal('old',now),fresh:meal('fresh',now+600000)},
-    desktopNotePlan:{day:'2026-06-06',roleId:'a',minute:18*60+10,text:'Due during this session'}};
   const target=await account(root,state);
   app=target.app;
   const {socketPath,authority}=target;
@@ -38,8 +28,23 @@ test('account opening, reload and reads preserve overdue orders until selected w
   const {failures}=channel;
   const page=await context.newPage();
   page.setDefaultTimeout(6000);
-  const requests=[];
   page.on('pageerror',e=>failures.push(e.message));
+  return {context,page,authority};
+}
+
+test('account opening, reload and reads preserve overdue orders until selected while new arrivals settle once',async t=>{
+  const now=Date.parse('2026-06-06T10:00:00Z'),createdAt=now-600000;
+  const meal=(id,deliverAt)=>({id,roleId:'a',createdAt,deliverAt,status:'delivering',payment:'character',
+    shop:id,recipient:'Synthetic',total:5,packing:0,fee:0,items:[{name:'Tea',quantity:1,price:5}]});
+  const box=(id,arrivesAt)=>({id,roleId:'a',createdAt,arrivesAt,recipientId:'char:a',recipient:'Synthetic',
+    lines:[{id,title:id,cents:50,qty:1,category:'Books'}]});
+  const state={user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],messages:[],notes:[],
+    settings:{systemLanguage:'zh-CN'},shopping:{cart:[],addresses:{},recommendations:{},orders:[
+      box('old-box',now-1),box('new-box',now+600000)]},
+    deliveryOrders:{old:meal('old',now),fresh:meal('fresh',now+600000)},
+    desktopNotePlan:{day:'2026-06-06',roleId:'a',minute:18*60+10,text:'Due during this session'}};
+  const {context,page,authority}=await openAccount(t,state);
+  const requests=[];
   page.on('request',r=>{
     if(r.method()==='PUT' || /\/(?:language|settings|sense-contact|account-wake)\b/.test(new URL(r.url()).pathname.replace('settings-session','session')))
       requests.push([r.method(),new URL(r.url()).pathname]);
@@ -105,4 +110,23 @@ test('account opening, reload and reads preserve overdue orders until selected w
   await page.locator('[data-role=a][data-go=chat]').tap();
   await page.locator('#thread').waitFor();
   assert.equal(await page.locator('#thread .takeout-chat-card').count(),4);
+});
+
+test('opening and paging a chat preserves the character name in archived titles',async t=>{
+  const {page,authority}=await openAccount(t,{
+    roles:[{id:'a',name:'设置',permissions:{}}],settings:{systemLanguage:'en'},
+    messages:Array.from({length:101},(_,i)=>({id:'m'+i,role:'a',text:'消息',author:'char',createdAt:1700000000000+i}))
+  });
+  const before=authority.repo.watermark();
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  const rows=page.locator('#thread [data-archived-id]');
+  await rows.nth(99).waitFor({state:'attached'});
+  await page.locator('#thread [data-older]').tap();
+  await rows.nth(100).waitFor({state:'attached'});
+  assert.equal(await page.locator('html').getAttribute('lang'),'en');
+  assert.equal(await rows.count(),101);
+  assert.equal(await rows.evaluateAll(nodes=>nodes.filter(row=>row.title.startsWith('设置 · ')&&row.textContent==='消息').length),101);
+  assert.deepEqual(authority.repo.watermark(),before);
 });
