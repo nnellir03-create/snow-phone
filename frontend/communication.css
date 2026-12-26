@@ -513,4 +513,3 @@ body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .reaction-input input{min-width:0}
 .emoji-preference{margin-top:8px}
 .post-delete{background:#FEE2E2!important;color:#DC2626!important;font-weight:600}
-.thread-dialog-title{display:flex;gap:6px}

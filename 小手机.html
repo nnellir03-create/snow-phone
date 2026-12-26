@@ -135,6 +135,12 @@ const systemLocale=()=>state.settings.systemLanguage==='zh-CN'?'zh-CN':'en';
 const standardFontSize=13;
 const systemFontSize=()=>Math.max(10,Math.min(16,Math.round(Number(state.settings.font)||standardFontSize)));
 const {systemEnglish,systemText,localizeUI,syncLanguage}=createPhoneLocalization(systemLocale);
+function showTemporaryDialog(dialog,translate=false){
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  if(translate)localizeUI(dialog);
+  phoneDialogs.show(dialog);
+}
 let page='home', roleId='demo', back='contacts', appName='', editing=false, dragged=null;
 let pending=new Set();
 const messageAudio=new WeakMap();
@@ -839,10 +845,7 @@ function openHabitSteps(){
     const saved=updated?await updated:!pendingStateSave||await save();
     if(saved&&imported===linkedSteps())history.replaceState(history.state,'',location.pathname+location.search);
   });
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  document.body.append(dialog);
-  localizeUI(dialog);
-  phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog,true);
 }
 function linkedSteps(){
   if(accountMode)return;
@@ -1283,9 +1286,7 @@ function readOnlyQuoteMenu(message,row){
     dialog.close();
     if(e.target.closest('[data-message=quote]'))addChatQuote(message,row);
   };
-  dialog.onclose=()=>dialog.remove();
-  document.body.append(dialog);
-  phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog);
 }
 
 function archivedChatRow(row,char,time){
@@ -1516,9 +1517,7 @@ function extendLiveChat(source){
   }
   if(limit<=liveChatWindow.limit)return;
   liveChatWindow.limit=limit;
-  const gap=thread.scrollHeight-thread.scrollTop;
-  thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
-  thread.scrollTop=thread.scrollHeight-gap;
+  refreshChatThread(thread);
 }
 function locateLiveBubble(source){
   const find=()=>view.querySelector('#thread [data-bubble="'+state.messages.indexOf(source)+'"]');
@@ -1753,11 +1752,10 @@ function refreshDailyPanel(char,diary=false){
   if(diary)document.querySelector('dialog.character-diary[open]')?.dispatchEvent(new Event('diary-saved'));
   if(chatJobs.has(roleId))return;
   const thread=view.querySelector('#thread');
-  if(diary&&thread){
-    const gap=thread.scrollHeight-thread.scrollTop;
-    thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
-    thread.scrollTop=thread.scrollHeight-gap;
-  }
+  if(diary&&thread)refreshChatThread(thread);
+  refreshChatInsights();
+}
+function refreshChatInsights(){
   const panel=view.querySelector('#chatInsights');
   if(panel){
     const hidden=panel.hidden;
@@ -1792,12 +1790,7 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after,tasks){
         saveVersion=await legacyStore.dailyRefresh(prior,state,safe);
         if(prior===saveVersion||page!=='chat'||chatJobs.has(roleId))return;
         if(archivedChat?.current())return refreshDailyPanel(role(),true);
-        const panel=view.querySelector('#chatInsights');
-        if(panel){
-          const hidden=panel.hidden;
-          panel.outerHTML=chatInsights();
-          view.querySelector('#chatInsights').hidden=hidden;
-        }
+        refreshChatInsights();
         const staged=view.querySelector('#thread .chat-staged');
         for(const entry of role()?.chatDaily?.diaries||[]){
           if(/^\d{4}-\d{2}-\d{2}$/.test(entry.day)&&!view.querySelector('[data-open-character-diary="'+entry.day+'"]'))
@@ -5555,9 +5548,7 @@ async function syncChatWithdrawals(checkRemote){
   if(page!=='chat'||!roles.has(roleId))return;
   const thread=view.querySelector('#thread');
   if(!thread)return;
-  const gap=thread.scrollHeight-thread.scrollTop;
-  thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
-  thread.scrollTop=thread.scrollHeight-gap;
+  refreshChatThread(thread);
   updateQuotes(draftQuotes(roleId));
 }
 legacyStore.onWithdrawal?.(()=>{
@@ -5638,6 +5629,14 @@ async function replyAtBar(card){
 // Pending text is visible only in the active chat. The committed message is
 // already a withdrawal notice, so a reload cannot bring the text back.
 const chatPresentation=new WeakMap();
+function chatThreadContent(timeline){
+  return timeline+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+}
+function refreshChatThread(thread){
+  const gap=thread.scrollHeight-thread.scrollTop;
+  thread.innerHTML=chatThreadContent(cachedPictures(chatTimeline(roleId)));
+  thread.scrollTop=thread.scrollHeight-gap;
+}
 function displayChatMessage(m){
   return chatPresentation.has(m)?chatPresentation.get(m):m;
 }
@@ -5674,7 +5673,7 @@ function refreshRecoveredChat(role){
   const thread=view.querySelector('#thread');
   if(!thread)return;
   const bottom=thread.scrollHeight-thread.scrollTop-thread.clientHeight<2;
-  thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+  thread.innerHTML=chatThreadContent(cachedPictures(chatTimeline(roleId)));
   if(bottom)thread.scrollTop=thread.scrollHeight;
 }
 async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},result){
@@ -5780,7 +5779,7 @@ async function showChatSequence(replies,temporary,active,signal){
     if(!active())return;
     const thread=view.querySelector('#thread');
     if(!thread)return;
-    thread.innerHTML=cachedPictures(chatTimeline(roleId))+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div>';
+    thread.innerHTML=chatThreadContent(cachedPictures(chatTimeline(roleId)));
     thread.scrollTop=thread.scrollHeight;
   };
   try{
@@ -6401,9 +6400,7 @@ function stagedMessageMenu(bubble){
       dialog.close();
     }
   };
-  dialog.onclose=()=>dialog.remove();
-  document.body.append(dialog);
-  phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog);
 }
 function openChatBubble(bubble){
   if(bubble.hasAttribute('data-staged'))return stagedMessageMenu(bubble);
@@ -7043,7 +7040,7 @@ function chat(){
     ?'<button type="button" class="primary round-button chat-send" data-action="cancelChat" aria-label="'+(systemLocale()==='en'?'Stop generating':'停止生成')+'"><svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4" width="12" height="12" rx="1.5"/></svg></button>'
     :'<button type="submit" class="primary round-button chat-send" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3m-6 6 6-6 6 6"/></svg></button>';
   return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">'+backIcon+'</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+menuKey('chatInsights','角色动态')+chatInsights()+'</div>'+
-  '<div class="chat-thread"><div class="thread" id="thread">'+chatTimeline(roleId)+chatJobStatus(roleId)+'<div class="chat-staged" aria-live="polite">'+chatStagedBubbles(roleId)+'</div></div></div>'+
+  '<div class="chat-thread"><div class="thread" id="thread">'+chatThreadContent(chatTimeline(roleId))+'</div></div>'+
   chatExtras()+'<section data-quote-drafts aria-live="polite">'+draftQuotesHTML(roleId)+'</section><form id="chatForm" class="row glass composer"><button type="button" class="soft round-button" data-action="extras" translate="no" aria-label="更多聊天功能" aria-controls="extras" aria-expanded="false">'+uiIcon('plus')+'</button>'+
   '<button type="button" class="soft stt-record" data-stt-record aria-label="按住录音" aria-pressed="false">'+sttMicIcon()+'</button>'+
   '<textarea name="message" rows="1" enterkeyhint="enter" aria-label="消息" autocomplete="off" placeholder="输入消息"></textarea>'+sendButton+
@@ -8559,8 +8556,8 @@ function stickerManagement(){
     '<small id="stickerStatus" role="status"></small><div id="stickerPreview">'+stickerPreviewHTML()+'</div></div>';
 }
 function general(){
-  if(!coreModelState&&!coreModelLoading&&!coreModelError)queueMicrotask(loadCoreModels);
-  const active=coreModelState?.configs.find(item=>item.id===coreModelState.activeId);
+  if(!textPanel.data&&!textPanel.loading&&!textPanel.error)queueMicrotask(()=>loadModels(textPanel));
+  const active=textPanel.data?.configs.find(item=>item.id===textPanel.data.activeId);
   const parameterField=([label,key,min,max,initial,step])=>{
     const serverParameter=coreGenerationKeys.includes(key);
     const stored=Number((serverParameter?active?.parameters[key]:state.settings[key])??initial);
@@ -8576,7 +8573,7 @@ function general(){
       '<label class="line">上下文窗口（Token，可选）<input type="number" min="1024" max="100000000" step="1" data-core-window placeholder="未知时留空" value="'+
       (active?.parameters.contextWindow??'')+'" '+(!active?'disabled':'')+'></label>'+
       '<button type="submit" class="soft" '+(!active?'disabled':'')+'>保存生成参数</button><p role="status">'+
-      esc(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):coreModelError||'请先激活文字模型。')+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
+      esc(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):textPanel.error||'请先激活文字模型。')+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
     ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
       (accountMode?'Check for messages and voice invitations from enabled characters while this page is visible and online. Checks resume when you return.':'Let Char reach out while you are away, guided by the wake-up interval.'):
       (accountMode?'网页在前台且联网时，已开启主动联系的角色会按间隔判断是否发消息或来电。回到网页会恢复检查。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))],
@@ -9127,18 +9124,28 @@ function behavior(kind){
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
     explainedToggle(en?'Moments images':'朋友圈配图','momentsImages',en?'Include an image when Char chooses one during a Moments refresh.':'手动刷新朋友圈时，允许 Char 为合适的动态配图。',state.settings.momentsImages!==false)+'</div>';
 }
-let coreModelState,coreModelEditor=null,coreModelError='',coreModelLoading=false;
 const coreGenerationKeys=['temperature','topP','frequency','presence','tokens'];
 const coreModelRequest=(path,options)=>modelClient().modelSettings(path,options);
-async function loadCoreModels(){
-  if(coreModelLoading)return;
-  coreModelLoading=true;
-  try{coreModelState=await coreModelRequest('/settings');coreModelError='';}
-  catch(error){
-    coreModelState=undefined;
-    coreModelError=error.message==='session_required'?'请用配置目录 session-links.txt 的完整链接在此浏览器建立会话。':textRequestFailure(error);
+const voiceAPI=(path,options)=>coreModelRequest('/voice'+path,options);
+const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);
+const textPanel={page:'textModel',title:'文字模型设定',kind:'core',api:coreModelRequest,fields:textModelFields,body:textModelBody,editor:null,error:''};
+const voicePanel={page:'voiceModel',title:'语音模型设定',kind:'voice',api:voiceAPI,fields:voiceModelFields,body:voiceModelBody,editor:null,error:''};
+const imagePanel={page:'imageModel',title:'生图模型设定',kind:'image',api:imageAPI,fields:imageModelFields,body:imageModelBody,editor:null,error:''};
+const modelPanels=[textPanel,voicePanel,imagePanel];
+async function loadModels(panel){
+  if(panel.loading)return;
+  panel.loading=true;
+  try{
+    panel.data=await panel.api('/settings');
+    panel.error='';
+  }catch(error){
+    panel.data=undefined;
+    panel.error=panel===textPanel&&error.message==='session_required'?
+      '请用配置目录 session-links.txt 的完整链接在此浏览器建立会话。':textRequestFailure(error);
+  }finally{
+    panel.loading=false;
+    if(page===panel.page||panel===textPanel&&page==='general')render();
   }
-  finally{coreModelLoading=false;if(['textModel','general'].includes(page))render();}
 }
 function memoryModelChoices(data){
   if(!globalThis.SnowPhoneModelClient?.memoryEnabled||!data.configs.length&&!data.memoryModels)return '';
@@ -9159,35 +9166,50 @@ function memoryModelChoices(data){
     '<p>'+tr('本地向量模型独立运行。托管任务仍须匹配原授权。用量可在账单中按功能查看。','Local embeddings are separate. Managed tasks still require a matching grant. Filter the bill by feature to see usage.')+'</p>'+
     '<button type="button" class="primary" data-core-model="memoryRoutes">'+tr('保存记忆模型','Save memory models')+'</button></section>';
 }
-function coreModelPage(){
-  if(!coreModelState){
-    if(!coreModelError){
-      if(!coreModelLoading)queueMicrotask(loadCoreModels);
-      return heading('文字模型设定')+'<p role="status">正在加载…</p>';
-    }
-    return heading('文字模型设定')+'<p role="status">'+esc(coreModelError||'正在加载…')+'</p>'+
+function modelPage(panel){
+  const {title,kind,data,editor,error}=panel;
+  const action='data-'+kind+'-model';
+  if(!data){
+    if(!panel.loading&&!error)queueMicrotask(()=>loadModels(panel));
+    const message=heading(title)+'<p role="status">'+esc(error||'正在加载…')+'</p>';
+    if(!error)return message;
+    if(panel!==textPanel)return message+'<button type="button" class="soft" '+action+'="reload">重新读取</button>';
+    return message+
       '<form id="coreModelConnect" class="glass" autocomplete="off"><label class="line">启动链接<input name="link" type="password" required autocomplete="off" placeholder="粘贴 session-links.txt 中的完整链接"></label>'+
       '<button class="primary">连接设置</button><p role="status"></p></form><button class="soft" data-core-model="reload">重新读取</button>';
   }
-  const profiles=coreModelState.configs;
-  if(coreModelEditor===null){
-    const cards=profiles.map(item=>'<div class="model-profile-row" data-model-row>'+
-      '<button type="button" class="model-delete" data-model-delete data-core-model="delete" data-id="'+esc(item.id)+'" hidden>'+systemText('删除')+'</button>'+
-      '<div class="glass model-profile-card"><button class="model-profile-edit" data-core-model="edit" data-id="'+esc(item.id)+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+esc(item.model)+'</small></span></button>'+
-      (item.id===coreModelState.activeId?'<span class="model-current">'+voiceAddressText('使用中','Active')+'</span>':
-        '<button class="soft" data-core-model="activate" data-id="'+esc(item.id)+'">'+voiceAddressText('激活','Activate')+'</button>')+'</div></div>').join('');
-    return headingAction('文字模型设定','<button type="button" class="heading-end model-add" data-core-model="new" aria-label="新增模型">＋</button>')+
-      '<section class="model-profiles">'+cards+'</section>'+memoryModelChoices(coreModelState)+'<p data-core-model-status role="status">'+esc(coreModelError)+'</p>';
+  const status=panel===textPanel?' data-core-model-status':' data-'+kind+'-status';
+  if(editor===null){
+    const currentLabel=panel===textPanel?voiceAddressText('使用中','Active'):'使用中';
+    const activateLabel=panel===textPanel?voiceAddressText('激活','Activate'):'激活';
+    const cards=data.configs.map(item=>{
+      const id=esc(item.id);
+      const active=panel===voicePanel?data.active[item.capability]:data.activeId;
+      let prefix='';
+      if(panel===voicePanel)prefix=item.capability==='tts'?'TTS · ':'STT · ';
+      return '<div class="model-profile-row" data-model-row>'+
+        '<button type="button" class="model-delete" data-model-delete '+action+'="delete" data-id="'+id+'" hidden>'+systemText('删除')+'</button>'+
+        '<div class="glass model-profile-card"><button class="model-profile-edit" '+action+'="edit" data-id="'+id+'">'+
+        '<span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+prefix+esc(item.model)+'</small></span></button>'+
+        (item.id===active?'<span class="model-current">'+currentLabel+'</span>':
+          '<button class="soft" '+action+'="activate" data-id="'+id+'">'+activateLabel+'</button>')+'</div></div>';
+    }).join('');
+    return headingAction(title,'<button type="button" class="heading-end model-add" '+action+'="new" aria-label="新增模型">＋</button>')+
+      '<section class="model-profiles">'+cards+'</section>'+(panel===textPanel?memoryModelChoices(data):'')+
+      '<p'+(panel===imagePanel?'':status)+' role="status">'+esc(error)+'</p>';
   }
-  const item=profiles.find(profile=>profile.id===coreModelEditor)||{};
-  return heading(item.id?'编辑模型':'新增模型')+'<form id="coreModelForm" class="glass" autocomplete="off">'+
+  const item=data.configs.find(profile=>profile.id===editor)||{};
+  const prompt=settingsHub.keyPrompt(panel===textPanel?'text':kind,item,panel===voicePanel?'按服务要求填写':'输入密钥');
+  return heading(item.id?'编辑模型':'新增模型')+'<form id="'+kind+'ModelForm" class="glass" autocomplete="off">'+
     field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
-    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+settingsHub.keyPrompt('text',item,'输入密钥')+'"></label>'+
-    '<label class="line">协议<select name="protocol"><option value="openai-compatible" '+(item.protocol==='openai-compatible'?'selected':'')+'>OpenAI Compatible</option><option value="gemini-native" '+(item.protocol==='gemini-native'?'selected':'')+'>Gemini Native</option><option value="anthropic-native" '+(item.protocol==='anthropic-native'?'selected':'')+'>Anthropic Native</option></select></label>'+
+    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+prompt+'"></label>'+
+    panel.fields(item)+'<p'+status+' role="status">'+(panel===textPanel?esc(error):'')+'</p>'+
+    '<div class="model-save"><button type="submit" class="primary">保存</button></div></form>';
+}
+function textModelFields(item){
+  return '<label class="line">协议<select name="protocol"><option value="openai-compatible" '+(item.protocol==='openai-compatible'?'selected':'')+'>OpenAI Compatible</option><option value="gemini-native" '+(item.protocol==='gemini-native'?'selected':'')+'>Gemini Native</option><option value="anthropic-native" '+(item.protocol==='anthropic-native'?'selected':'')+'>Anthropic Native</option></select></label>'+
     '<label class="line">模型 ID<input name="model" value="'+esc(item.model||'')+'" required></label>'+
-    '<button type="button" class="soft" data-core-model="list">拉取模型</button>'+
-    '<p data-core-model-status role="status">'+esc(coreModelError)+'</p><div class="model-save">'+
-    '<button type="submit" class="primary">保存</button></div></form>';
+    '<button type="button" class="soft" data-core-model="list">拉取模型</button>';
 }
 function setCoreModelPicker(form,models){
   const field=form.elements.model;
@@ -9224,10 +9246,10 @@ view.addEventListener('input',event=>{
   }
 });
 async function coreModelAction(button){
-  const action=button.dataset.coreModel,id=button.dataset.id,revision=coreModelState?.revision;
-  if(action==='reload'){await loadCoreModels();return;}
+  const action=button.dataset.coreModel,id=button.dataset.id,revision=textPanel.data?.revision;
+  if(action==='reload'){await loadModels(textPanel);return;}
   if(['new','edit'].includes(action)){
-    coreModelEditor=id??'';coreModelError='';render();return;
+    textPanel.editor=id??'';textPanel.error='';render();return;
   }
   const status=view.querySelector('[data-core-model-status]');
   button.disabled=true;
@@ -9238,22 +9260,22 @@ async function coreModelAction(button){
         if(!input.reportValidity())return;
         body[input.dataset.memoryModel]=input.value==='default'?null:input.value;
       }
-      coreModelState=await coreModelRequest('/settings-memory',{method:'PATCH',body});
-      coreModelError=voiceAddressText('已保存记忆模型设置。','Memory models saved.');
+      textPanel.data=await coreModelRequest('/settings-memory',{method:'PATCH',body});
+      textPanel.error=voiceAddressText('已保存记忆模型设置。','Memory models saved.');
       if(page==='textModel')render();
       return;
     }
     if(action==='activate'||action==='delete'){
       if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此模型配置？','Delete this model configuration?')))return;
-      coreModelState=await coreModelRequest('/settings/'+id+(action==='activate'?'/activate':''),
+      textPanel.data=await coreModelRequest('/settings/'+id+(action==='activate'?'/activate':''),
         {method:action==='activate'?'POST':'DELETE',body:{revision}});
-      coreModelEditor=null;coreModelError='';if(page==='textModel')render();return;
+      textPanel.editor=null;textPanel.error='';if(page==='textModel')render();return;
     }
     if(action==='list'){
       const form=button.form,base=form.elements.base.value.trim(),key=form.elements.key.value.trim();
       const model=form.elements.model.value,protocol=form.elements.protocol.value;
       const result=await coreModelRequest('/draft-models',{method:'POST',signal:AbortSignal.timeout(20000),
-        body:{revision,base,protocol,approveUpstream:true,key:key||undefined,id:coreModelEditor||undefined}});
+        body:{revision,base,protocol,approveUpstream:true,key:key||undefined,id:textPanel.editor||undefined}});
       if(!form.isConnected||form.elements.protocol.value!==protocol||form.elements.base.value.trim()!==base||form.elements.key.value.trim()!==key)return;
       if(form.elements.model.value!==model)return;
       const coreModelChoices=result.models.filter(id=>id.trim());
@@ -9263,20 +9285,29 @@ async function coreModelAction(button){
   }catch(error){status.textContent=textRequestFailure(error);}
   finally{button.disabled=false;}
 }
-async function saveCoreModel(form){
+function textModelBody(form){
+  const fields=new FormData(form);
+  const parameters=textPanel.data.configs.find(item=>item.id===textPanel.editor)?.parameters??{};
+  const body={revision:textPanel.data.revision,approveUpstream:true,label:fields.get('label').trim(),base:fields.get('base').trim(),
+    key:fields.get('key').trim()||undefined,protocol:fields.get('protocol'),model:fields.get('model').trim(),parameters};
+  form.elements.key.value='';
+  return body;
+}
+async function saveModel(panel,form){
   const submit=form.querySelector('[type=submit]');
   if(submit.disabled)return;
   submit.disabled=true;
-  const fields=new FormData(form);
-  const parameters=coreModelState.configs.find(item=>item.id===coreModelEditor)?.parameters??{};
-  const body={revision:coreModelState.revision,approveUpstream:true,label:fields.get('label').trim(),base:fields.get('base').trim(),
-    key:fields.get('key').trim()||undefined,protocol:fields.get('protocol'),model:fields.get('model').trim(),parameters};
-  form.elements.key.value='';
   try{
-    coreModelState=await coreModelRequest('/settings'+(coreModelEditor?'/'+coreModelEditor:''),{method:coreModelEditor?'PATCH':'POST',body});
-    coreModelEditor=null;coreModelError='配置已保存。';if(page==='textModel')render();
-  }catch(error){form.querySelector('[data-core-model-status]').textContent=textRequestFailure(error);}
-  finally{submit.disabled=false;}
+    const body=panel.body(form),id=panel.editor;
+    panel.data=await panel.api('/settings'+(id?'/'+id:''),{method:id?'PATCH':'POST',body});
+    if(panel===voicePanel)form.elements.key.value='';
+    panel.editor=null;
+    panel.error=panel===textPanel?'配置已保存。':'';
+    if(page===panel.page)render();
+  }catch(error){
+    const selector=panel===textPanel?'[data-core-model-status]':'[data-'+panel.kind+'-status]';
+    form.querySelector(selector).textContent=textRequestFailure(error);
+  }finally{submit.disabled=false;}
 }
 async function saveCoreGeneralParameters(form){
   const submit=form.querySelector('button');
@@ -9289,47 +9320,15 @@ async function saveCoreGeneralParameters(form){
   submit.disabled=true;
   const status=form.querySelector('[role=status]');
   try{
-    coreModelState=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision:coreModelState.revision,parameters}});
+    textPanel.data=await coreModelRequest('/active-parameters',{method:'PATCH',body:{revision:textPanel.data.revision,parameters}});
     for(const input of fields)input.defaultValue=String(parameters[input.dataset.coreParameter]);
     context.defaultValue=context.value;
     status.textContent='生成参数已保存。';
   }catch(error){status.textContent=textRequestFailure(error);}
   finally{submit.disabled=false;}
 }
-let voiceModelState,voiceEditor=null,voiceLoading=false,voiceError='';
-const voiceAPI=(path,options)=>coreModelRequest('/voice'+path,options);
-async function loadVoiceModels(){
-  if(voiceLoading)return;
-  voiceLoading=true;
-  try{voiceModelState=await voiceAPI('/settings');voiceError='';}
-  catch(error){voiceModelState=undefined;voiceError=textRequestFailure(error);}
-  finally{voiceLoading=false;if(page==='voiceModel')render();}
-}
-function voiceModelPage(){
-  const title='语音模型设定';
-  if(!voiceModelState){
-    if(!voiceLoading&&!voiceError)queueMicrotask(loadVoiceModels);
-    return heading(title)+'<p role="status">'+esc(voiceError||'正在加载…')+'</p>'+
-      (voiceError?'<button type="button" class="soft" data-voice-model="reload">重新读取</button>':'');
-  }
-  const {configs,active}=voiceModelState;
-  if(voiceEditor===null){
-    return headingAction(title,'<button type="button" class="heading-end model-add" data-voice-model="new" aria-label="新增模型">＋</button>')+
-      '<section class="model-profiles">'+configs.map(item=>{
-        const id=esc(item.id);
-        return '<div class="model-profile-row" data-model-row><button type="button" class="model-delete" data-model-delete data-voice-model="delete" data-id="'+id+'" hidden>'+systemText('删除')+'</button>'+
-          '<div class="glass model-profile-card"><button class="model-profile-edit" data-voice-model="edit" data-id="'+id+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+
-          (item.capability==='tts'?'TTS':'STT')+' · '+esc(item.model)+'</small></span></button>'+
-          (active[item.capability]===item.id?'<span class="model-current">使用中</span>':'<button class="soft" data-voice-model="activate" data-id="'+id+'">激活</button>')+
-          '</div></div>';
-      }).join('')+'</section><p data-voice-status role="status">'+esc(voiceError)+'</p>';
-  }
-  const item=configs.find(row=>row.id===voiceEditor)||{};
-  return heading(item.id?'编辑模型':'新增模型')+'<form id="voiceModelForm" class="glass" autocomplete="off">'+
-    field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
-    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+
-      settingsHub.keyPrompt('voice',item,'按服务要求填写')+'"></label>'+
-    '<label class="line">协议<select name="protocol"><option value="elevenlabs-native">ElevenLabs Native</option><option value="openai-compatible-stt" '+(item.protocol==='openai-compatible-stt'?'selected':'')+'>OpenAI Compatible STT</option></select></label>'+
+function voiceModelFields(item){
+  return '<label class="line">协议<select name="protocol"><option value="elevenlabs-native">ElevenLabs Native</option><option value="openai-compatible-stt" '+(item.protocol==='openai-compatible-stt'?'selected':'')+'>OpenAI Compatible STT</option></select></label>'+
     '<label class="line">能力<select name="capability"><option value="tts">语音合成 · TTS</option><option value="stt" '+(item.capability==='stt'?'selected':'')+'>语音识别 · STT</option></select></label>'+
     '<label class="line">模型 ID<input name="model" list="voiceModels" required value="'+esc(item.model||'')+'"></label>'+
     '<datalist id="voiceModels"></datalist><button type="button" class="soft" data-voice-model="models">拉取模型</button>'+
@@ -9350,8 +9349,7 @@ function voiceModelPage(){
         '<input id="'+id+'" type="range" name="'+key+'" data-parameter-range '+(saved===undefined?'':'data-voice-parameter-set ')+
         'step="0.01" min="0" max="1" value="'+esc(value)+'" aria-label="'+label+'"></label>';
     }).join('')+
-    '</details><div id="audioResult"></div></div>'+
-    '<p data-voice-status role="status"></p><div class="model-save"><button type="submit" class="primary">保存</button></div></form>';
+    '</details><div id="audioResult"></div></div>';
 }
 function voiceAddressText(zh,en){return systemLocale()==='en'?en:zh;}
 function voiceDraft(form){
@@ -9359,7 +9357,7 @@ function voiceDraft(form){
   if(globalThis.SnowPhoneModelClient?.remoteVoiceOnly&&read('protocol')==='openai-compatible-stt'&&
     /^http:\/\//i.test(read('base')))throw Error(voiceAddressText('正式云端无法访问本机服务，请填写公网 HTTPS 识别地址。','This cloud app needs a public HTTPS transcription endpoint.'));
   const paired=globalThis.SnowPhoneModelClient?.qwenLink&&read('protocol')==='openai-compatible-stt'&&/^http:\/\//i.test(read('base'));
-  return {base:read('base'),key:paired?undefined:read('key')||undefined,protocol:read('protocol'),capability:read('capability'),revision:voiceModelState.revision};
+  return {base:read('base'),key:paired?undefined:read('key')||undefined,protocol:read('protocol'),capability:read('capability'),revision:voicePanel.data.revision};
 }
 let sttRecording;
 const chatRecordingDrafts=new WeakMap();
@@ -9379,7 +9377,7 @@ async function startSttRecording(button,source){
   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){status.textContent='此浏览器无法录音。';return;}
   const record={button,source,released:false,cancelled:false,controller:new AbortController()};
   sttRecording=record;
-  const id=voiceEditor||undefined,language=form.elements.sttLanguage?.value||undefined;
+  const id=voicePanel.editor||undefined,language=form.elements.sttLanguage?.value||undefined;
   let stream,timer;
   try{
     status.textContent=chat?'按住麦克风说话，松开识别。':'';
@@ -9477,30 +9475,30 @@ view.addEventListener('click',event=>{
 });
 async function voiceModelAction(button){
   const {voiceModel:action,id}=button.dataset;
-  if(action==='reload'){voiceError='';await loadVoiceModels();return;}
-  if(action==='new'||action==='edit'){voiceEditor=id??'';voiceError='';render();view.scrollTop=0;return;}
+  if(action==='reload'){voicePanel.error='';await loadModels(voicePanel);return;}
+  if(action==='new'||action==='edit'){voicePanel.editor=id??'';voicePanel.error='';render();view.scrollTop=0;return;}
   const status=view.querySelector('[data-voice-status]');
   button.disabled=true;
   try{
     if(action==='delete'||action==='activate'){
       if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此语音配置？','Delete this voice configuration?')))return;
-      voiceModelState=await voiceAPI('/settings/'+id+(action==='activate'?'/activate':''),{
-        method:action==='activate'?'POST':'DELETE',body:{revision:voiceModelState.revision}});
+      voicePanel.data=await voiceAPI('/settings/'+id+(action==='activate'?'/activate':''),{
+        method:action==='activate'?'POST':'DELETE',body:{revision:voicePanel.data.revision}});
       render();return;
     }
     const form=button.form,payload=voiceDraft(form);
     if(action==='sample'){
-      const config=activeVoice(voiceModelState,'tts');
-      if(config.id!==voiceEditor||config.base!==payload.base||config.model!==form.elements.model.value.trim()||payload.key){
+      const config=activeVoice(voicePanel.data,'tts');
+      if(config.id!==voicePanel.editor||config.base!==payload.base||config.model!==form.elements.model.value.trim()||payload.key){
         throw Error('请先保存并激活此 TTS 配置，再试听。');
       }
       const id=form.elements.voiceId.value.trim();
-      const sound=await requestVoice({voiceId:id||undefined,voiceBase:config.base,expectedRevision:voiceModelState.revision});
+      const sound=await requestVoice({voiceId:id||undefined,voiceBase:config.base,expectedRevision:voicePanel.data.revision});
       await showVoiceResult(form,status,sound);
       return;
     }
     const items=(await voiceAPI('/catalog',{method:'POST',signal:AbortSignal.timeout(20000),
-      body:{...payload,id:voiceEditor||undefined,mode:action}})).items;
+      body:{...payload,id:voicePanel.editor||undefined,mode:action}})).items;
     if(!form.isConnected||['base','key','protocol','capability'].some(key=>(voiceDraft(form)[key]??'')!==(payload[key]??'')))return;
     const list=form.querySelector(action==='models'?'#voiceModels':'#voiceChoices');
     list.replaceChildren(...items.map(item=>new Option(item.label,item.id)));
@@ -9511,90 +9509,51 @@ async function voiceModelAction(button){
   }catch(error){if(status)status.textContent=textRequestFailure(error);}
   finally{button.disabled=false;}
 }
-async function saveVoiceModel(form){
-  const submit=form.querySelector('[type=submit]');
-  if(submit.disabled)return;
-  submit.disabled=true;
-  const status=form.querySelector('[data-voice-status]');
-  try{
-    const read=key=>form.elements[key].value.trim();
-    const body={...voiceDraft(form),label:read('label'),model:read('model'),parameters:{}};
-    if(body.capability==='tts'){
-      body.voiceId=read('voiceId')||undefined;
-      body.parameters={...voiceModelState.configs.find(item=>item.id===voiceEditor)?.parameters};
-      for(const slider of form.querySelectorAll('[data-parameter-range]')){
-        if(slider.hasAttribute('data-voice-parameter-set')||slider.value!==slider.defaultValue){
-          body.parameters[slider.name]=slider.valueAsNumber;
-        }
+function voiceModelBody(form){
+  const read=key=>form.elements[key].value.trim();
+  const body={...voiceDraft(form),label:read('label'),model:read('model'),parameters:{}};
+  if(body.capability==='tts'){
+    body.voiceId=read('voiceId')||undefined;
+    body.parameters={...voicePanel.data.configs.find(item=>item.id===voicePanel.editor)?.parameters};
+    for(const slider of form.querySelectorAll('[data-parameter-range]')){
+      if(slider.hasAttribute('data-voice-parameter-set')||slider.value!==slider.defaultValue){
+        body.parameters[slider.name]=slider.valueAsNumber;
       }
     }
-    voiceModelState=await voiceAPI('/settings'+(voiceEditor?'/'+voiceEditor:''),{method:voiceEditor?'PATCH':'POST',body});
-    form.elements.key.value='';voiceEditor=null;voiceError='';
-    if(page==='voiceModel')render();
-  }catch(error){status.textContent=textRequestFailure(error);}
-  finally{submit.disabled=false;}
+  }
+  return body;
 }
 
-let imageModelState,imageEditor=null,imageLoading=false,imageError='',imagePreview;
-const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);
-async function loadImageModels(){
-  if(imageLoading)return;
-  imageLoading=true;
-  try{imageModelState=await imageAPI('/settings');imageError='';}
-  catch(error){imageModelState=undefined;imageError=textRequestFailure(error);}
-  finally{imageLoading=false;if(page==='imageModel')render();}
-}
-function imageModelPage(){
-  const title='生图模型设定';
-  if(!imageModelState){
-    if(!imageLoading&&!imageError)queueMicrotask(loadImageModels);
-    return heading(title)+'<p role="status">'+esc(imageError||'正在加载…')+'</p>'+
-      (imageError?'<button type="button" class="soft" data-image-model="reload">重新读取</button>':'');
-  }
-  if(imageEditor===null){
-    const cards=imageModelState.configs.map(item=>{
-      const id=esc(item.id);
-      return '<div class="model-profile-row" data-model-row><button type="button" class="model-delete" data-model-delete data-image-model="delete" data-id="'+id+'" hidden>'+systemText('删除')+'</button>'+
-        '<div class="glass model-profile-card"><button class="model-profile-edit" data-image-model="edit" data-id="'+id+'"><span data-keep-language><strong>'+esc(item.label)+'</strong><small>'+esc(item.model)+'</small></span></button>'+
-        (item.id===imageModelState.activeId?'<span class="model-current">使用中</span>':'<button class="soft" data-image-model="activate" data-id="'+id+'">激活</button>')+'</div></div>';
-    }).join('');
-    return headingAction(title,'<button type="button" class="heading-end model-add" data-image-model="new" aria-label="新增模型">＋</button>')+
-      '<section class="model-profiles">'+cards+'</section><p role="status">'+esc(imageError)+'</p>';
-  }
-  const item=imageModelState.configs.find(profile=>profile.id===imageEditor)||{};
-  return heading(item.id?'编辑模型':'新增模型')+'<form id="imageModelForm" class="glass" autocomplete="off">'+
-    field('配置名称','label',item.label||'')+field('API 地址','base',item.base||'','url')+
-    '<label class="line">API Key<input type="password" name="key" autocomplete="new-password" placeholder="'+
-    settingsHub.keyPrompt('image',item,'输入密钥')+'"></label>'+
-    '<label class="line">协议<select name="protocol"><option value="openai-compatible">OpenAI Compatible</option></select></label>'+
+let imagePreview;
+function imageModelFields(item){
+  return '<label class="line">协议<select name="protocol"><option value="openai-compatible">OpenAI Compatible</option></select></label>'+
     '<label class="line">模型 ID<input name="model" list="imageModels" value="'+esc(item.model||'')+'" required></label>'+
     '<datalist id="imageModels"></datalist><button type="button" class="soft" data-image-model="list">拉取模型</button>'+
     '<label class="line">图片尺寸<input name="size" placeholder="留空使用供应商默认尺寸" value="'+esc(item.parameters?.size||'')+'" pattern="auto|[1-9][0-9]{1,3}x[1-9][0-9]{1,3}"></label>'+
-    (item.id&&item.id===imageModelState.activeId?'<button type="button" class="soft" data-image-model="preview">测试已保存配置</button> '+
+    (item.id&&item.id===imagePanel.data.activeId?'<button type="button" class="soft" data-image-model="preview">测试已保存配置</button> '+
       '<button type="button" class="soft" data-image-model="cancel" hidden>取消生成</button><div data-image-preview></div>'+
-      '<details data-image-diagnostics hidden><summary>请求详情</summary><pre></pre></details>':'')+
-    '<p data-image-status role="status"></p><div class="model-save"><button type="submit" class="primary">保存</button></div></form>';
+      '<details data-image-diagnostics hidden><summary>请求详情</summary><pre></pre></details>':'');
 }
 function imageDraft(form){
   const read=key=>form.elements[key].value.trim();
-  return {revision:imageModelState.revision,base:read('base'),key:read('key')||undefined};
+  return {revision:imagePanel.data.revision,base:read('base'),key:read('key')||undefined};
 }
 async function imageModelAction(button){
   const {imageModel:action,id}=button.dataset;
   if(action==='cancel'){imagePreview?.abort();return;}
-  if(action==='reload'){await loadImageModels();return;}
-  if(action==='edit'||action==='new'){imageEditor=id||'';imageError='';render();view.scrollTop=0;return;}
+  if(action==='reload'){await loadModels(imagePanel);return;}
+  if(action==='edit'||action==='new'){imagePanel.editor=id||'';imagePanel.error='';render();view.scrollTop=0;return;}
   const form=view.querySelector('#imageModelForm');
   const status=form?.querySelector('[data-image-status]');
   button.disabled=true;
   try{
     if(action==='activate'||action==='delete'){
       if(action==='delete'&&!await phoneDialogs.confirm(voiceAddressText('删除此模型配置？','Delete this model configuration?')))return;
-      imageModelState=await imageAPI('/settings/'+id+(action==='activate'?'/activate':''),{
-        method:action==='activate'?'POST':'DELETE',body:{revision:imageModelState.revision}});
-      imageError='';if(page==='imageModel')render();
+      imagePanel.data=await imageAPI('/settings/'+id+(action==='activate'?'/activate':''),{
+        method:action==='activate'?'POST':'DELETE',body:{revision:imagePanel.data.revision}});
+      imagePanel.error='';if(page==='imageModel')render();
     }else if(action==='list'){
-      const {items}=await imageAPI('/catalog',{method:'POST',body:{...imageDraft(form),id:imageEditor||undefined}});
+      const {items}=await imageAPI('/catalog',{method:'POST',body:{...imageDraft(form),id:imagePanel.editor||undefined}});
       form.querySelector('#imageModels').replaceChildren(...items.map(model=>new Option(model,model)));
       if(!form.elements.model.value&&items.length)form.elements.model.value=items[0];
       status.textContent='已拉取 '+items.length+' 个模型。';
@@ -9628,22 +9587,13 @@ async function imageModelAction(button){
         diagnostics.hidden=false;
       }
     }
-    else{imageError=textRequestFailure(error);if(page==='imageModel')render();}
+    else{imagePanel.error=textRequestFailure(error);if(page==='imageModel')render();}
   }finally{button.disabled=false;}
 }
-async function saveImageModel(form){
-  const submit=form.querySelector('button[type=submit]');
-  if(submit.disabled)return;
-  submit.disabled=true;
-  try{
-    const read=key=>form.elements[key].value.trim();
-    const size=read('size');
-    imageModelState=await imageAPI('/settings'+(imageEditor?'/'+imageEditor:''),{
-      method:imageEditor?'PATCH':'POST',body:{...imageDraft(form),label:read('label'),model:read('model'),
-        protocol:read('protocol'),parameters:size?{size}:{}}});
-    imageEditor=null;imageError='';if(page==='imageModel')render();
-  }catch(error){form.querySelector('[data-image-status]').textContent=textRequestFailure(error);}
-  finally{submit.disabled=false;}
+function imageModelBody(form){
+  const read=key=>form.elements[key].value.trim();
+  const size=read('size');
+  return {...imageDraft(form),label:read('label'),model:read('model'),protocol:read('protocol'),parameters:size?{size}:{}};
 }
 async function testRoleVoice(){
   const billRole=roleId;
@@ -10814,6 +10764,9 @@ function deliveryProfile(){
   return deliveryHeader('我的','back')+'<div class="takeout-stats">'+metrics.map(([label,value])=>'<div><small>'+label+'</small><strong>'+esc(value)+'</strong></div>').join('')+'</div>'+
     '<div class="takeout-panel"><h2>投喂记录</h2>'+(ranking.map(([id,entry])=>'<div class="takeout-item"><span>'+esc(name(state.roles.find(char=>char.id===id)||entry))+'</span><b>'+entry.count+' 单</b></div>').join('')||'<p class="muted">订单送达后会计入投喂记录。</p>')+'</div>';
 }
+function deliveryItem(item){
+  return '<div class="takeout-item"><span>'+esc(item.name)+' × '+item.quantity+'</span><b>'+deliveryMoney(item.price*item.quantity)+'</b></div>';
+}
 function deliveryScreen(){
   const shop=deliveryStore(delivery.shop);
   const shopName=deliveryName(delivery.shop);
@@ -10835,7 +10788,7 @@ function deliveryScreen(){
     content=deliveryHeader(shopName,'list')+'<div class="takeout-hero takeout-shop-hero"><h2>'+esc(shop.category)+'</h2><p>'+esc(shop.description)+'</p><small>'+shop.distance+' km · '+shop.minutes+' 分钟 · 配送 '+deliveryMoney(shop.fee)+' · 打包 '+deliveryMoney(cart.packing)+'</small></div><h2>店铺菜单</h2><div class="takeout-list">'+menu+'</div>'+cartBar(cart.subtotal,'去结算','checkout',!cart.count,cart.count?'已选 '+cart.count+' 件 · 另计配送及打包费':'购物车为空');
   }else if(delivery.view==='checkout'){
     const choices=state.roles.map((char,index)=>'<label class="takeout-choice"><input type="radio" name="deliveryRecipient" value="'+index+'" '+(delivery.recipient===char.id?'checked':'')+'>'+avatar(char)+'<span>'+esc(name(char))+'</span></label>').join('');
-    const rows=cart.items.map(item=>'<div class="takeout-item"><span>'+esc(item.name)+' × '+item.quantity+'</span><b>'+deliveryMoney(item.price*item.quantity)+'</b></div>').join('');
+    const rows=cart.items.map(deliveryItem).join('');
     content=deliveryHeader('确认订单','shop')+
       '<div class="takeout-panel"><fieldset><legend>送给哪位角色？</legend>'+(choices||'<p class="muted">请先到通讯录创建角色。</p>')+'</fieldset></div>'+
       '<div class="takeout-panel"><fieldset><legend>支付方式</legend><label class="takeout-choice"><input type="radio" name="deliveryPayment" value="self" '+(delivery.payment==='self'?'checked':'')+'>钱包支付</label><label class="takeout-choice"><input type="radio" name="deliveryPayment" value="proxy" '+(delivery.payment==='proxy'?'checked':'')+'>请角色代付</label></fieldset>'+walletPaymentInfo()+'</div>'+
@@ -10847,7 +10800,7 @@ function deliveryScreen(){
     content=deliveryProfile();
   }else{
     const order=deliveryOrder(delivery.orderId);
-    const rows=order.items.map(item=>'<div class="takeout-item"><span>'+esc(item.name)+' × '+item.quantity+'</span><b>'+deliveryMoney(item.price*item.quantity)+'</b></div>').join('');
+    const rows=order.items.map(deliveryItem).join('');
     content=deliveryHeader('订单详情','orders')+'<div class="takeout-hero takeout-order-hero"><h2>'+deliveryStatuses[pastMeal(order)?'completed':order.status]+'</h2><p>'+esc(order.shop)+' · 送给 '+esc(order.recipient)+'</p>'+deliveryCountdown(order)+'</div><div class="takeout-panel">'+rows+'<div class="takeout-item"><span>打包费</span><b>'+deliveryMoney(order.packing)+'</b></div><div class="takeout-item"><span>配送费</span><b>'+deliveryMoney(order.fee)+'</b></div><div class="takeout-item"><span>支付方式</span><b>'+(order.payment==='character'?'角色赠送（模拟）':order.payment==='proxy'?'角色代付':'自己支付')+'</b></div><div class="takeout-item"><span>订单合计</span><b>'+deliveryMoney(order.total)+'</b></div>'+deliveryReview(order)+'</div>';
   }
   return '<section class="delivery"><div class="takeout-body" data-delivery-page="'+delivery.view+'">'+content+'</div>'+deliveryTabs()+'</section>';
@@ -12281,8 +12234,7 @@ const musicApp=(()=>{
       [['next','qnext','下一首播放'],['end','qadd','加入播放队列'],['now','play','立即插播']].map(([id,k,label])=>
         button('data-music-put="'+id+'"',musicIcon(k)+label,'music-option')).join('')+
       button('data-share-song',musicIcon('send')+voiceAddressText('分享歌曲','Share song'),'music-option')+'</div>';
-    sheet.addEventListener('close',()=>sheet.remove());
-    document.body.append(sheet);localizeUI(sheet);phoneDialogs.show(sheet);
+    showTemporaryDialog(sheet,true);
     const close=bindSheet(sheet);
     sheet.addEventListener('click',e=>{
       if(e.target.closest('[data-share-song]')){
@@ -12839,6 +12791,12 @@ function finishMusicShare({message,reply,session}){
   }
   if(char&&reply&&!session?.aborted&&state.messages.findLast(m=>m.role===char.id)===message)void replyToPrivateMessage(message);
 }
+function shareContacts(){
+  const latest=new Map();
+  for(const message of state.messages)latest.set(message.role,Math.max(latest.get(message.role)||0,message.createdAt||1));
+  const roles=[...state.roles].sort((a,b)=>(latest.get(b.id)||0)-(latest.get(a.id)||0));
+  return {roles,latest};
+}
 function openMusicShare(track,comment,parent){
   const original=pendingMusicShare?.message;
   const song=original?original.musicShare.song:musicCardSong(track);
@@ -12871,9 +12829,7 @@ function openMusicShare(track,comment,parent){
         '<div role="status"></div><button type="button" data-share-send>'+musicIcon('send')+t('发送','Send')+'</button>';
       body.querySelector('textarea').value=note;
     }else{
-      const latest=new Map();
-      for(const m of state.messages)latest.set(m.role,Math.max(latest.get(m.role)||0,m.createdAt||1));
-      const roles=[...state.roles].sort((a,b)=>(latest.get(b.id)||0)-(latest.get(a.id)||0));
+      const {roles}=shareContacts();
       body.innerHTML='<div role="status"></div>'+(roles.map(r=>person(r)).join('')||'<p>'+t('还没有可用角色','No contacts available')+'</p>');
     }
     body.querySelector('[role=status]').textContent=error;
@@ -12890,8 +12846,7 @@ function openMusicShare(track,comment,parent){
   }
   draw();
   if(original&&contact(recipient))showUnconfirmed();
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  document.body.append(dialog);phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog);
   musicApp.bindSheet(dialog);
   dialog.addEventListener('input',e=>{if(e.target.matches('textarea'))note=e.target.value;});
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();},true);
@@ -13557,6 +13512,9 @@ function shopProfile(){
       '<small>暂无浏览记录。</small>')+'</section></div>';
 }
 const needsArrival=order=>order.roleId&&!isSelfShopOrder(order)&&!order.notifiedAt;
+function shopLine(row){
+  return '<div class="shop-line"><span>'+esc(row.title)+' × '+row.qty+'</span><span>'+shopMoney(row.cents*row.qty)+'</span></div>';
+}
 function shopOrderHTML(order){
   const stage=shopDeliveryStage(order);
   return '<article class="shop-card" data-shop-order="'+esc(order.id)+'"><div class="shop-line"><h2>'+esc(order.lines[0]?.title||'订单')+'</h2>'+
@@ -13565,7 +13523,7 @@ function shopOrderHTML(order){
     '<small data-shop-delivery-time>'+esc(shopOrderDeliveryTime(order,stage))+'</small>'+
     '<div>收件人：'+esc(order.recipient)+'</div>'+
     '<details><summary>商品明细 · '+order.lines.reduce((sum,row)=>sum+row.qty,0)+' 件</summary>'+
-    order.lines.map(row=>'<div class="shop-line"><span>'+esc(row.title)+' × '+row.qty+'</span><span>'+shopMoney(row.cents*row.qty)+'</span></div>').join('')+'</details>'+
+    order.lines.map(shopLine).join('')+'</details>'+
     '<div class="shop-line"><b class="shop-price">'+shopMoney(shopTotal(order.lines))+'</b>'+
     (stage<shopDeliveredStage?'<button type="button" class="black-pill-action" data-shop="expedite">'+
       (systemLocale()==='en'?'Deliver now':'加急送达')+'</button>':needsArrival(order)&&requiresArrivalConfirmation(order,order.arrivesAt)?arrivalButton('shop',order):'')+'</div></article>';
@@ -13652,7 +13610,7 @@ function shopScreen(){
     content='<form class="shop-checkout" id="shopCheckout"><div class="shop-card"><label>寄给<select name="recipient">'+
       people.map(([id,label])=>'<option value="'+esc(id)+'"'+(id===shop.draft.recipient?' selected':'')+'>'+esc(label)+'</option>').join('')+
       '</select></label></div>'+
-      '<div class="shop-card"><h2>订单明细</h2>'+selected.map(row=>'<div class="shop-line"><span>'+esc(row.title)+' × '+row.qty+'</span><span>'+shopMoney(row.cents*row.qty)+'</span></div>').join('')+
+      '<div class="shop-card"><h2>订单明细</h2>'+selected.map(shopLine).join('')+
       '<div class="shop-line"><b>合计</b><b class="shop-price">'+shopMoney(shopTotal(selected))+'</b></div>'+walletPaymentInfo()+
       '<small class="muted">'+(systemLocale()==='en'?'Delivery in 2 hours':'预计 2 小时送达')+'</small>'+
       '<button class="shop-primary" '+(selected.length?'':'disabled')+'>提交订单</button></div></form>';
@@ -14861,9 +14819,7 @@ function showForumShare(id){
   const t=forumText,person=forumPerson(post.author),dialog=document.createElement('dialog');
   dialog.className='message-dialog forum-share-sheet';
   dialog.setAttribute('aria-label',t('发送到私聊','Send to chat'));
-  const latest=new Map();
-  for(const message of state.messages)latest.set(message.role,Math.max(latest.get(message.role)||0,message.createdAt||1));
-  const chars=[...state.roles].sort((a,b)=>(latest.get(b.id)||0)-(latest.get(a.id)||0));
+  const {roles:chars,latest}=shareContacts();
   dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="row"><div><h2>'+t('发送到私聊','Send to chat')+'</h2><small>'+t('选择一位联系人','Choose a contact')+'</small></div>'+
     '<form method="dialog"><button type="submit" class="soft" aria-label="'+t('关闭','Close')+'">×</button></form></div>'+
     '<div class="forum-share-info">'+forumAvatar(person)+'<div data-keep-language><strong>'+esc(person.name)+'</strong> <small>@'+esc(person.handle)+'</small><p>'+esc((post.demo?t(...post.demo):post.text).slice(0,120))+'</p></div>'+
@@ -14872,15 +14828,13 @@ function showForumShare(id){
       '<div><strong data-keep-language>'+esc(name(char))+'</strong><br><small>'+(latest.has(char.id)?t('最近聊过','Recent chat'):t('通讯录联系人','Contact'))+'</small></div>'+
       forumButton('send',t('发送给 ','Send to ')+name(char),char.id,'soft',uiIcon('searchSubmit'))+'</div>').join('')||
       '<p>'+t('还没有可用角色','No characters available')+'</p>')+'</div>';
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   dialog.addEventListener('click',event=>{
     const button=event.target.closest('[data-forum="send"]');
     if(!button)return;
     dialog.close();
     forumAction({dataset:{forum:'send',forumId:button.dataset.forumId,forumPost:id}});
   });
-  document.body.append(dialog);
-  phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog);
 }
 function deleteForumPost(data,id){
   if(!data.posts.some(post=>post.id===id))return new Set();
@@ -15442,9 +15396,7 @@ function worldbookDialog(title,body,onSubmit,submitLabel=worldbookText('保存',
     try{if(onSubmit(new FormData(form),form)!==false)dialog.close();}
     catch(error){form.querySelector('[role=status]').textContent=error.message;}
   });
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  document.body.append(dialog);
-  phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog);
 }
 function editWorldbook(book){
   const t=worldbookText,b=book||{name:'',description:'',enabled:false,depth:10,budget:1500,scenes:['chat'],roles:[],position:'before',entries:[]};
@@ -15942,8 +15894,7 @@ function bookDialog(title,markup,submit){
   if(submit)dialog.querySelector('[data-book-form]').addEventListener('submit',event=>{
     event.preventDefault();submit(event.currentTarget,dialog);
   });
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  document.body.append(dialog);phoneDialogs.show(dialog);
+  showTemporaryDialog(dialog);
   return dialog;
 }
 async function bookAction(button){
@@ -16423,7 +16374,7 @@ function render(){
     ...(accountMode?{sense:senseDashboard,senseSettings:senseSetting,data:settingsHub.data,plugins:settingsHub.plugins,notifications:settingsHub.notifications,keys:settingsHub.keys,tokenBill:settingsHub.bill}:{}),
     ...(globalThis.SnowPhoneModelClient?.accountTools?{starTrail:trailScreen}:{}),
     home:()=>home(desktop), messages:()=>heading('消息')+roleList('chat'), stickerManagement,
-    chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:coreModelPage, voiceModel:voiceModelPage, imageModel:imageModelPage, ownerBudget:ownerBudgetPage,
+    chatBackground:()=>personalPreference('background'),language:()=>personalPreference('language'),accent:()=>appearance('accent'), font:()=>appearance('font'), fontFamily:fontFamilySettings, general, replies:()=>behavior('replies'), behavior:()=>behavior('behavior'), textModel:()=>modelPage(textPanel), voiceModel:()=>modelPage(voicePanel), imageModel:()=>modelPage(imagePanel), ownerBudget:ownerBudgetPage,
     contacts:()=>headingAction('通讯录','<button class="soft icon-key heading-end" data-menu="contactMenu" aria-label="添加角色" aria-controls="contactMenu" aria-expanded="false">＋</button>')+
       '<div id="contactMenu" class="glass overflow-menu" hidden>'+button('创建自定义角色','newRole')+'<button class="soft" data-action="importRole">导入角色</button><input type="file" id="import" accept=".json,application/json" hidden></div>'+roleList('profile'),
     memory:memoryPreview.pageHTML, form:characterForm, profile, roleVoice, chat, desktopBoard, calendarEvent:eventScreen, feed, charFeed:feed, composeMoment, me:userProfile, identityCards, settings, app:appScreen
@@ -16552,14 +16503,32 @@ function go(target,id,source){
     view.classList.add('app-opening');
   }
 }
-function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)leaveAppToolRole();leaveImagePreview();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
+function openPage(target){
+  if(accountMode)settingsHub.enter(target);
+  if(target==='ownerBudget')void budgetRequest();
+  if(role())memoryPreview.select(roleId);
+  if(appToolBinding&&appToolBinding.roleRef!==roleId)leaveAppToolRole();
+  leaveImagePreview();
+  if(target==='imageModel'||target==='voiceModel'||target==='textModel'){
+    const panel=modelPanels.find(item=>item.page===target);
+    panel.editor=null;panel.error='';void loadModels(panel);
+  }
+  if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});
+  if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}
+  if(musicAudio){
+    if(!(target==='app'&&appName==='听歌'))musicMinimized=true;
+  }else if(!musicMinimized)stopMusic();
+  openCouplePanel='';stopSpeech();page=target;render();
+  if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);
+  view.scrollTop=0;
+}
 function leaveImagePreview(){imagePreview?.abort(new DOMException('page_detached','AbortError'));}
 async function navigateBack(){
   if(amber&&amber.back())return;
-  if(page==='imageModel'&&imageEditor!==null){leaveImagePreview();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
-  if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
-  if(page==='textModel'&&coreModelEditor!==null){
-    coreModelEditor=null;coreModelError='';render();view.scrollTop=0;return;
+  const panel=modelPanels.find(item=>item.page===page);
+  if(panel&&panel.editor!==null){
+    if(panel===imagePanel)leaveImagePreview();
+    panel.editor=null;panel.error='';render();view.scrollTop=0;return;
   }
   if(forumActive()&&forumBack())return;
   if(activeWorldbook()&&worldbookId){worldbookId='';render();return;}
@@ -17255,8 +17224,8 @@ document.addEventListener('click',async e=>{
       dialog.insertAdjacentHTML('beforeend',historyDiagnostic(detail?.selection));
       output.textContent=JSON.stringify(detail,null,2);
       const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>dialog.close();
-      dialog.append(output,close);dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-      document.body.append(dialog);phoneDialogs.show(dialog);
+      dialog.append(output,close);
+      showTemporaryDialog(dialog);
     }catch(error){phoneDialogs.alert(error.message);}
     })();
     return;
@@ -18182,15 +18151,14 @@ view.addEventListener('submit',async e=>{
       if(link.origin!==location.origin||link.pathname!=='/model-settings/'||!/^#[A-Za-z0-9_-]{32,128}$/.test(link.hash)){
         throw Error('请粘贴本次启动的完整模型设置链接。');
       }
-      await modelClient().connectCore(link.hash.slice(1));await loadCoreModels();
+      await modelClient().connectCore(link.hash.slice(1));await loadModels(textPanel);
     }catch(error){form.querySelector('[role=status]').textContent=error.message;}
     finally{button.disabled=false;}
     return;
   }
   if(e.target.id==='ownerBudgetForm'){e.preventDefault();if(e.isTrusted)submitBudget(e.target);return;}
-  if(e.target.id==='voiceModelForm'){e.preventDefault();void saveVoiceModel(e.target);return;}
-  if(e.target.id==='imageModelForm'){e.preventDefault();void saveImageModel(e.target);return;}
-  if(e.target.id==='coreModelForm'){e.preventDefault();void saveCoreModel(e.target);return;}
+  const modelPanel=modelPanels.find(panel=>e.target.id===panel.kind+'ModelForm');
+  if(modelPanel){e.preventDefault();void saveModel(modelPanel,e.target);return;}
   if(['forumCompose','forumProfile'].includes(e.target.id)){e.preventDefault();submitForum(e.target);return;}
   if(e.target.id==='toysChat'){e.preventDefault();sendToysMessage(e.target);return;}
   if(e.target.id==='shopSearch'){

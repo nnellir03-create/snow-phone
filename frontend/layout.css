@@ -84,8 +84,6 @@ body>.desktop-icon-editor{
 .chat-virtual-location .primary{width:100%;border-radius:13px}
 .chat-virtual-location .primary:disabled{opacity:.45}
 .chat-screen .bubble.mine.virtual-location-card{background:var(--neutral-bubble);color:var(--ink);overflow-wrap:anywhere}
-.chat-location-manual form{display:grid;gap:8px;margin-top:8px}
-.chat-location-manual [role=status]:empty{display:none}
 .chat-screen .composer .chat-send{
   width:36px;height:36px;background:var(--action-fill)!important;color:var(--accent-contrast,#fff);
   box-shadow:none;align-self:center;
@@ -254,9 +252,8 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .model-profile-card span:first-child{display:grid;min-width:0;overflow-wrap:anywhere}
 .model-profile-card small{color:var(--ink-secondary)}
 .model-profile-card .model-current{color:var(--ink);font-size:.8em;flex:none}
-.model-fetch{justify-self:start;margin-bottom:8px}
 .model-save{display:flex;justify-content:center;margin-top:14px}
-.model-save button,.model-fetch,.model-add{min-height:44px}
+.model-save button,.model-add{min-height:44px}
 #modelChoices{width:100%;min-width:0;font-size:16px;border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);color:var(--ink)}
 #modelChoices:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @supports (appearance:base-select){
@@ -274,7 +271,7 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .model-profile-edit{flex:1;min-width:0;text-align:start;background:transparent;padding:0;color:var(--ink)}
 .model-delete{position:absolute;inset:0 0 0 auto;width:62px;border-radius:14px;background:#a42630;color:white}
 @media(prefers-reduced-motion:reduce){.model-profile-row .model-profile-card{transition:none}}
-.model-profile-status:empty,#modelStatus:empty{display:none}
+#modelStatus:empty{display:none}
 .phone .ui-icon{flex:none}
 .settings-item .settings-item-label{display:flex;align-items:center;gap:var(--icon-gap);flex:1;min-width:0;color:var(--ink);line-height:1.25}
 .settings-item-label>span{min-width:0;overflow-wrap:anywhere}
@@ -378,7 +375,6 @@ body>.notes-editor,body .saved-collection{
 .garden-choice{display:grid;grid-template-columns:52px 1fr;align-items:center;gap:10px;text-align:left}
 .garden-journal form{display:grid;gap:8px}
 .garden-journal textarea{width:100%;font-size:16px}
-.garden-caption{display:block;font-size:.8em}
 .together-stats,.together-section{display:grid;gap:10px}
 .together-stat,.together-block{padding:14px 16px;border-radius:23px;border:1px solid #e8e8ea;background:#fff;min-width:0}
 .together-stat[data-together-stat="heat"]{background:#18181b;color:#fff;border-color:#18181b}
@@ -517,7 +513,6 @@ input[type=range]::-moz-range-thumb{width:17px;height:17px;border:0;border-radiu
 .forum-post{--system-font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--font-size:16px;font:16px/1.5 var(--system-font);color:#101923}
 .forum-screen .forum-post{border-radius:0;border-bottom:1px solid #e1eaf0;box-shadow:none;margin-top:0;padding:13px 7px}
 .forum-screen .forum-post-actions button{background:none;padding-inline:6px}
-.forum-head-actions{display:flex;gap:4px}.forum-head-actions button{min-width:44px;min-height:44px}
 .forum-status{margin:4px 8px;font-size:.84em;color:var(--ink-secondary)}.forum-status:empty{display:none}
 .forum-chat-share{padding:9px;border:1px solid currentColor;border-radius:12px;max-width:100%;text-align:start;color:inherit;background:transparent;overflow-wrap:anywhere;white-space:pre-wrap}
 .forum-chat-share strong{display:block;margin-bottom:4px}

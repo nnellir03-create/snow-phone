@@ -260,11 +260,12 @@
   const businessRequest=(path,options)=>request(path,{...options,base:'/api/v1/business'});
   const json=async(path,options)=>(await businessRequest(path,options)).json();
   const put=(path,body,signal)=>json(path,{method:'PUT',body,signal});
+  const post=(path,body,signal)=>json(path,{method:'POST',body,signal});
 
   function profileStore(options={}){
     return browserStore('profile',options)??{
       read:signal=>json('/profiles',{signal}),
-      importBackup:backup=>json('/import',{method:'POST',body:backup}),
+      importBackup:backup=>post('/import',backup),
       saveUser:body=>put('/user',body),
       saveRole:(id,body)=>put('/roles',{...body,id})
     };
@@ -280,7 +281,7 @@
     };
     const saveMessages=(body,signal)=>put('/messages',body,signal);
     return {
-      importBackup:(backup,signal)=>json('/conversation-import',{method:'POST',body:backup,signal}),
+      importBackup:(backup,signal)=>post('/conversation-import',backup,signal),
       messages:(role,{limit,after,signal}={})=>json(query('/messages',role,{limit,after}),{signal}),
       archivedMessages:(role,{limit,after,signal}={})=>json(query('/archived-messages',role,{limit,after}),{signal}),
       message:(role,id,signal)=>json(query('/message',role,{id}),{signal}),
@@ -302,7 +303,7 @@
 
   function characterLifeStore(options={}){
     return browserStore('character_life',options)??{
-      importBackup:(backup,signal)=>json('/character-life-import',{method:'POST',body:backup,signal}),
+      importBackup:(backup,signal)=>post('/character-life-import',backup,signal),
       read:(role,{view='all',signal}={})=>{
         const params=new URLSearchParams({view});
         if(role!==undefined)params.set('role',role);
@@ -326,12 +327,12 @@
 
   function socialStore(options={}){
     return browserStore('social',options)??{
-      importBackup:(backup,signal)=>json('/social-import',{method:'POST',body:backup,signal}),
+      importBackup:(backup,signal)=>post('/social-import',backup,signal),
       read:(role,signal)=>json('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
       saveMoment:(body,signal)=>put('/social-moment',body,signal),
       saveForum:(body,signal)=>put('/social-forum',body,signal),
       saveInteraction:(body,signal)=>put('/social-interaction',body,signal),
-      toolRead:(reference,tool,signal,event)=>json('/social-tool-read',{method:'POST',body:{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal}),
+      toolRead:(reference,tool,signal,event)=>post('/social-tool-read',{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal),
       saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
       project:({forum,moments,couples,keepsakes,settings,reels})=>({
         posts:(moments??[]).map(row=>row.payload),forum:forum?.value,
@@ -355,7 +356,7 @@
         {method:'PUT',body:bytes,binary:true,signal});
     };
     return {
-      importBackup:(body,signal)=>json('/library-import',{method:'POST',body,signal}),
+      importBackup:(body,signal)=>post('/library-import',body,signal),
       shelf:(after=-1,limit=30,signal)=>json(query('/books',{after,limit}),{signal}),
       book:(id,signal)=>json(query('/book',{id}),{signal}),
       async body(id,version,signal){
@@ -389,7 +390,7 @@
 
   function remainingAppsStore(options={}){
     return browserStore('remaining_apps',options)??{
-      importBackup:(body,signal)=>json('/apps-import',{method:'POST',body,signal}),
+      importBackup:(body,signal)=>post('/apps-import',body,signal),
       read:signal=>json('/remaining-apps',{signal}),
       save:(body,signal)=>put('/remaining-apps',body,signal),
       project:({apps,notes,worldbooks,playlists,orders,wallet})=>{
@@ -492,17 +493,13 @@
       return request('/music/'+route,{method:post?'POST':'GET',body});
     },
     reconcile,clearConfirmedReceipts,
-    async refreshDaily(zone,signal){
-      return (await request('/character-daily',{method:'POST',body:{zone},signal,base:'/api/v1/business'})).json();
-    },
+    refreshDaily:(zone,signal)=>post('/character-daily',{zone},signal),
     async memoryRequest(path,body,signal){
-      const response=await request('/memory/'+path,{method:'POST',base:'/api/v1/business',body,signal});
+      const response=await businessRequest('/memory/'+path,{method:'POST',body,signal});
       if(body.operation?.summary)this.memorySections=response.headers.get('X-SP-Memory-Sections')==='1';
       return response.json();
     },
-    async amber(body,signal){
-      return (await request('/amber',{method:'POST',base:'/api/v1/business',body,signal})).json();
-    },
+    amber:(body,signal)=>post('/amber',body,signal),
     async startBusinessPage(generation){
       if(businessGeneration&&businessGeneration!==generation)throw Error('business_generation_conflict');
       businessGeneration=generation;
@@ -568,15 +565,9 @@
     async resumeBusinessSession(){
       await openSession(Error('session_required'));
     },
-    async notifications(body){
-      return (await request('/notifications',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(20000)})).json();
-    },
-    async plugins(body){
-      return (await request('/plugins',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(30000)})).json();
-    },
-    async dataTicket(body){
-      return (await request('/data-ticket',{base:'/api/v1/business',method:'POST',body,signal:AbortSignal.timeout(15000)})).json();
-    },
+    notifications:body=>post('/notifications',body,AbortSignal.timeout(20000)),
+    plugins:body=>post('/plugins',body,AbortSignal.timeout(30000)),
+    dataTicket:body=>post('/data-ticket',body,AbortSignal.timeout(15000)),
     async modelSettings(path,options){
       return (await request(path,options)).json();
     },

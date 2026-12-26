@@ -13,10 +13,10 @@
 :is(#amber-game,.amber-message) button{text-decoration:none;min-height:0;text-transform:none;box-shadow:none;letter-spacing:normal}
 #amber-game *{box-sizing:border-box}
 #amber-game [hidden]{display:none!important}
-#amber-game header{position:relative;display:flex;align-items:center;justify-content:center;background:light-dark(#fff,#313030);min-height:44px;font-size:15px;font-weight:600}
+#amber-game header{display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:600}
 #amber-game button{border:0;color:inherit;padding:0;font:inherit;background:none;cursor:pointer}
 #amber-game button:focus-visible{outline:2px solid light-dark(#89362b,#facd93);outline-offset:2px}
-:is(#amber-game,.amber-message) .ticket{width:min(252px,93%);position:relative;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;height:146px;overflow:hidden;background:linear-gradient(to bottom,rgba(34,12,5,.34),rgba(34,12,5,0) 31%,rgba(24,8,2,.24) 48%,rgba(30,12,5,.9) 81%,#281208),var(--bar) center 47%/cover,#522411;color:#fff6df;border-radius:15px;box-shadow:0 3px 9px #401a101e;text-align:left;text-shadow:0 1px 4px #281004a1;padding:12px 16px 11px}
+:is(#amber-game,.amber-message) .ticket{position:relative;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;height:146px;overflow:hidden;background:linear-gradient(to bottom,rgba(34,12,5,.34),rgba(34,12,5,0) 31%,rgba(24,8,2,.24) 48%,rgba(30,12,5,.9) 81%,#281208),var(--bar) center 47%/cover,#522411;color:#fff6df;border-radius:15px;box-shadow:0 3px 9px #401a101e;text-align:left;text-shadow:0 1px 4px #281004a1;padding:12px 16px 11px}
 :is(#amber-game,.amber-message) .ticket:before{content:"";position:absolute;inset:5px;border:1px solid #f1cf929e;border-radius:11px;pointer-events:none}
 :is(#amber-game,.amber-message) .mast{display:flex;justify-content:center;align-items:center;gap:5px;font:italic 600 12px Georgia,serif;letter-spacing:1.9px}
 :is(#amber-game,.amber-message) .mast em{font:normal 9px Georgia;letter-spacing:1.5px}
@@ -28,14 +28,14 @@
 :is(#amber-game,.amber-message) .go{font-size:11px;margin-left:auto;white-space:nowrap;align-self:end;line-height:17px}
 :is(#amber-game,.amber-message) .cup{width:36px;height:45px;border-radius:50% 50% 46% 46%;border:1px solid #efc583;background:#f9eddd;flex:none}
 :is(#amber-game,.amber-message) .dice{display:flex;align-items:center;width:38px;font:23px/1 Georgia,"Segoe UI Symbol",serif;color:#ffe4b1}
-#amber-game .flow{display:grid;gap:10px;text-align:left;font-size:13px;line-height:1.55}
-#amber-game .event{display:flex;align-items:center;gap:10px;border-block:1px solid #d9bb91;background:#f8efdf;padding:6px 10px}
-:is(#amber-game,.amber-message) .event .cup{width:30px;height:38px;border:none}
+#amber-game .flow{display:grid;text-align:left;font-size:13px;line-height:1.55}
+#amber-game .event{display:flex;align-items:center;border-block:1px solid #d9bb91;background:#f8efdf}
+:is(#amber-game,.amber-message) .event .cup{border:none}
 #amber-game .event small{color:#865131;display:block;font-size:11px;margin-bottom:1px}
 #amber-game .flow .talk,#amber-game .event,#amber-game form:before{position:relative;isolation:isolate;border:1px solid #be93586b;border-top-color:#f9f1df;background:linear-gradient(155deg,#fffefa6b,transparent 48%,#ffe3b845),color-mix(in srgb,#fffbf1 var(--glass-opacity),transparent);box-shadow:inset 0 1px 1px #ffffffa8,inset 0 -1px 0 #fffbecab,0 2px 8px #7d4c2410;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);padding:7px 12px;border-radius:11px}
 #amber-game .flow .talk:before,#amber-game .event:before{content:"";pointer-events:none;position:absolute;inset:-1px 9px auto;height:2px;border-radius:80%;background:linear-gradient(90deg,transparent,#fff 25%,#fff9e143 67%,transparent);opacity:var(--gleam)}
 #amber-game .event{border-radius:8px;padding:6px 10px}
-#amber-game .flow .talk{display:grid;gap:4px;color:#492d1e;overflow-wrap:anywhere;justify-self:start;max-width:92%;min-width:58%;border-top-left-radius:4px}
+#amber-game .flow .talk{display:grid;gap:4px;color:#492d1e;overflow-wrap:anywhere;justify-self:start;max-width:92%;border-top-left-radius:4px}
 #amber-game .talk small{display:flex;align-items:center;gap:6px;font:600 12px/1.4 "Songti SC",SimSun,serif;color:#843f2e;letter-spacing:1px}
 #amber-game .talk small:after{content:"";height:1px;flex:1;background:linear-gradient(90deg,#cf9f6299,transparent)}
 #amber-game .talk small:before{content:"✧";color:#a57439}
@@ -45,76 +45,75 @@
 #amber-game .talk.player small:after{transform:rotate(180deg)}
 #amber-game .talk span{white-space:pre-wrap}
 #amber-game form{display:flex;position:relative;isolation:isolate;margin:5px 0 -5px;align-items:center;gap:1px}
-#amber-game form:before{content:"";position:absolute;inset:4px 0;z-index:-1;border-radius:18px}
-#amber-game form input{width:0;min-width:0;flex:1;border:0;color:#472d1c;background:transparent;min-height:44px;padding:0 0 0 14px;font:var(--compose-font)/1.4 "Songti SC",SimSun,serif}
+#amber-game form:before{content:"";position:absolute;z-index:-1;border-radius:18px}
+#amber-game form input{width:0;min-width:0;flex:1;border:0;color:#472d1c;background:transparent;min-height:44px;padding:0 0 0 14px}
 #amber-game form input:focus-visible{outline-offset:-5px;outline:1px solid #aa6b39;border-radius:20px}
 #amber-game form input::placeholder{color:#826047}
-#amber-game form button{min-height:44px;min-width:58px;padding:0 5px 0 0;position:relative;isolation:isolate;color:#fff7de;font:12px/1.4 "Songti SC",SimSun,serif;letter-spacing:1px}
-#amber-game form button:before{position:absolute;content:"";inset:8px 5px 8px 0;background:linear-gradient(#a8543e,#803428);box-shadow:inset 0 1px 1px #eaa485;z-index:-1;border-radius:15px}
+#amber-game form button{min-height:44px;padding:0 5px 0 0;position:relative;isolation:isolate;color:#fff7de;letter-spacing:1px}
+#amber-game form button:before{position:absolute;content:"";background:linear-gradient(#a8543e,#803428);box-shadow:inset 0 1px 1px #eaa485;z-index:-1;border-radius:15px}
 #amber-game form button:focus-visible{outline-offset:-5px;border-radius:22px}
 :is(#amber-game,.amber-message) .invitation{width:min(252px,100%);background:#f8efdf;color:#783927;border-radius:15px;border:1px solid #cfb085;overflow:hidden}
 :is(#amber-game,.amber-message) .invitation .ticket{width:100%;border-radius:0;height:155px;justify-content:space-between}
 :is(#amber-game,.amber-message) .invitation .ticket:before{border-radius:9px}
 :is(#amber-game,.amber-message) .responses{display:flex;justify-content:center;align-items:center;text-align:center;font:14px "Songti SC",SimSun,serif}
 :is(#amber-game,.amber-message) .responses button{flex:1;min-height:46px}
-:is(#amber-game,.amber-message) .responses button+button{background:#803b31;color:#fff6e0}
 :is(#amber-game,.amber-message) .responses button:focus-visible{outline-offset:-5px;outline:2px solid #bd955b}
 :is(#amber-game,.amber-message) .responses span{padding:14px}
-#amber-game header{background:#f6efe3;color:#512d20;border-bottom:1px solid #b98c4f33;font:600 15px "Songti SC",SimSun,serif;letter-spacing:1px;padding:0 66px;min-height:46px}
-#amber-game header button{position:absolute;min-height:44px;min-width:44px;font:13px "Microsoft YaHei",sans-serif;color:#773b28}
+#amber-game header{background:#f6efe3;color:#512d20;border-bottom:1px solid #b98c4f33;padding:0 66px}
+#amber-game header button{position:absolute;min-height:44px;min-width:44px;color:#773b28}
 #amber-game header button:first-child{left:8px}
 #amber-game header button:last-child{right:8px}
-#amber-game .a-frame{position:relative;background:radial-gradient(ellipse at 78% 70%,#f4d4a55e,transparent 67%),linear-gradient(168deg,#f6f0e4,#f2e8db 65%,#fcf6ea);padding:14px;color:var(--ink);font:14px/1.5 "Songti SC","Noto Serif CJK SC","Times New Roman",SimSun,serif}
-#amber-game .a-screen{border:3px double #d2b27f;padding:13px 12px 11px;border-radius:8px;background:linear-gradient(146deg,#ffffff26,transparent);min-width:0}
-#amber-game .a-screen.arched{border-radius:96px 96px 6px 6px;padding-top:6px}
+#amber-game .a-frame{position:relative;background:radial-gradient(ellipse at 78% 70%,#f4d4a55e,transparent 67%),linear-gradient(168deg,#f6f0e4,#f2e8db 65%,#fcf6ea);color:var(--ink)}
+#amber-game .a-screen{background:linear-gradient(146deg,#ffffff26,transparent);min-width:0}
+#amber-game .a-screen.arched{padding-top:6px}
 #amber-game .a-screen h1,#amber-game .a-screen h2,#amber-game .a-screen h3,#amber-game .a-screen p{margin:0}
-#amber-game .a-title{font:600 21px/1.4 "Songti SC",SimSun,serif;letter-spacing:2px;color:#773123;text-align:center;margin:4px 0}
+#amber-game .a-title{color:#773123;text-align:center}
 #amber-game .a-sub{text-align:center;color:#875c38;font:italic 14px/1.5 Georgia,serif;letter-spacing:.6px}
 #amber-game .a-row{display:flex;align-items:center;justify-content:center;gap:8px}
 #amber-game .a-btn{min-height:44px;padding:7px 14px;color:#fff8e4;background:linear-gradient(180deg,#a34b37,#84352b);border:1px solid #8b3d30;border-radius:7px;font:14px/1.3 "Songti SC",SimSun,serif;box-shadow:inset 0 1px #edb48c73,0 2px 5px #582a1217;letter-spacing:1px}
 #amber-game .a-btn.alt{background:#fffaf087;color:#75382a;border-color:#c8a776;box-shadow:none}
 #amber-game button:active{filter:brightness(.94)}
 :is(#amber-game,.amber-message) button:disabled{opacity:.48;cursor:default}
-#amber-game .a-paper{border:1px solid #d6b884;padding:12px;border-radius:8px;background:#fffbf488;box-shadow:inset 0 1px 1px #fff,0 2px 8px #793a1008}
+#amber-game .a-paper{border:1px solid #d6b884;border-radius:8px;background:#fffbf488}
 :is(#amber-game,.amber-message) .a-drink{display:block;height:100%;width:100%;object-fit:contain;mix-blend-mode:multiply;filter:brightness(1.14) contrast(1.08);mask-image:radial-gradient(ellipse closest-side,#000 90%,#000b 100%,transparent 122%);pointer-events:none}
 #amber-game .a-brand{text-align:center;display:grid;justify-items:center;line-height:1.1;margin-bottom:8px;overflow-wrap:anywhere}
-#amber-game .a-brand svg{width:32px;height:32px;fill:none;stroke:#ab7b42;stroke-width:1;margin:-1px 0 2px}
+#amber-game .a-brand svg{fill:none;stroke:#ab7b42;stroke-width:1}
 #amber-game .a-brand b{display:block;max-width:240px;font:italic bold 24px/1.22 Georgia,"Songti SC",serif;letter-spacing:2.5px;color:#82372d}
 #amber-game .a-brand small{font:11px/1.5 Georgia,serif;letter-spacing:4px;padding-left:4px;color:#5f5241;max-width:240px}
-#amber-game .a-line{display:flex;text-align:center;align-items:center;gap:10px;margin:12px auto 8px;font-size:14px;letter-spacing:2px;color:#8a4132}
+#amber-game .a-line{display:flex;text-align:center;align-items:center;gap:10px;font-size:14px;color:#8a4132}
 #amber-game .a-line:before,#amber-game .a-line:after{content:"";flex:1;height:1px;background:linear-gradient(90deg,transparent,#c49254)}
 #amber-game .a-line:after{transform:rotate(180deg)}
-#amber-game .a-end{font:italic 12px Georgia;color:#946d43;letter-spacing:1.8px;text-align:center;padding:11px 0 0}
-#amber-game .a-room{background:var(--bar) center 42%/cover;aspect-ratio:1.77;position:relative;clip-path:polygon(5% 0,95% 0,100% 7%,100% 93%,95% 100%,5% 100%,0 93%,0 7%)}
+#amber-game .a-end{font:italic 12px Georgia;color:#946d43;letter-spacing:1.8px;text-align:center}
+#amber-game .a-room{background:var(--bar) center 42%/cover;position:relative;clip-path:polygon(5% 0,95% 0,100% 7%,100% 93%,95% 100%,5% 100%,0 93%,0 7%)}
 #amber-game .a-muted{font-size:12px;color:#775a3c;line-height:1.6}
 #amber-game .a-full{width:100%;margin-top:12px}
 #amber-game .a-flex>*{flex:1;min-width:0}
-#amber-game .a-links{display:flex;justify-content:space-around;gap:2px;margin:5px 0 -5px}
-#amber-game .a-links button{min-height:44px;flex:1;color:#803629;font-size:13px;text-decoration:underline;text-underline-offset:4px;text-decoration-color:#d0ae7c}
-#amber-game .a-hall{padding:20px 16px 16px;background:light-dark(#f4f4f6,#232323);font:14px/1.5 "PingFang SC","Microsoft YaHei",sans-serif;color:light-dark(#271d18,#fff9ef)}
+#amber-game .a-links{display:flex;justify-content:space-around;gap:2px}
+#amber-game .a-links button{min-height:44px;flex:1;color:#803629;text-decoration:underline;text-underline-offset:4px;text-decoration-color:#d0ae7c}
+#amber-game .a-hall{font:14px/1.5 "PingFang SC","Microsoft YaHei",sans-serif;color:light-dark(#271d18,#fff9ef)}
 #amber-game .a-banner{display:flex;justify-content:space-between;align-items:center;text-align:left;gap:10px;padding:0 6px}
 #amber-game .a-banner strong{font:600 19px/1.4 "Songti SC",SimSun,serif;letter-spacing:1px}
 #amber-game .a-banner i{font:25px Georgia;border:1px solid #fff8;width:36px;height:36px;display:grid;place-items:center;border-radius:50%;flex:none}
-#amber-game .a-avatar{width:40px;height:40px;display:grid;place-items:center;border-radius:50%;font:18px Georgia,"Songti SC",serif;background:linear-gradient(150deg,#fce6c6,#d9af7f);color:#623721;border:2px solid #fff9;box-shadow:0 1px 5px #94440524;flex:none}
-#amber-game .a-candidate{display:flex;align-items:center;text-align:left;gap:11px;margin:10px auto}
+#amber-game .a-avatar{display:grid;place-items:center;border-radius:50%;font:18px Georgia,"Songti SC",serif;background:linear-gradient(150deg,#fce6c6,#d9af7f);color:#623721;border:2px solid #fff9;box-shadow:0 1px 5px #94440524;flex:none}
+#amber-game .a-candidate{display:flex;align-items:center;text-align:left}
 #amber-game .a-candidate div{flex:1}
-#amber-game .a-candidate .a-btn{font-size:13px;padding:7px 11px}
-#amber-game .a-status{display:flex;justify-content:space-between;align-items:center;gap:5px;padding:6px 10px;margin:9px auto;background:linear-gradient(110deg,#f3e2c4,#f7eadc,#efc18c);border-block:1px solid #cca9768c;font-size:12px;color:#713c29}
+#amber-game .a-candidate .a-btn{padding:7px 11px}
+#amber-game .a-status{display:flex;justify-content:space-between;align-items:center;gap:5px;background:linear-gradient(110deg,#f3e2c4,#f7eadc,#efc18c);border-block:1px solid #cca9768c;font-size:12px;color:#713c29}
 #amber-game .a-status button{display:block;min-height:44px;margin:-8px 0;font-size:12px}
-#amber-game .a-tile{display:flex;gap:8px;align-items:center;justify-content:space-between;border-block:1px solid #cea76799;text-align:left;margin:8px 0 2px;min-height:53px}
-#amber-game .a-tile button{flex:1;min-height:46px;color:#793625;font-size:14px;text-align:center}
+#amber-game .a-tile{display:flex;gap:8px;align-items:center;justify-content:space-between;border-block:1px solid #cea76799;text-align:left}
+#amber-game .a-tile button{flex:1;color:#793625;font-size:14px;text-align:center}
 #amber-game .a-tile button+button{border-left:1px solid #cea76799}
-#amber-game .a-menu{display:grid;grid-template-columns:1fr 1fr;gap:10px 0}
-#amber-game .a-menu button{display:flex;align-items:center;min-width:0;text-align:left;gap:4px;padding:4px 2px;min-height:70px;color:var(--wine)}
+#amber-game .a-menu{display:grid;grid-template-columns:1fr 1fr}
+#amber-game .a-menu button{display:flex;align-items:center;min-width:0;text-align:left;gap:4px;padding:4px 2px;color:var(--wine)}
 #amber-game .a-menu button:nth-child(even){border-left:1px solid #c49f65a1;padding-left:6px}
-#amber-game .a-thumb{width:36%;max-width:58px;aspect-ratio:178/220;flex:none;display:grid;align-items:center}
+#amber-game .a-thumb{width:36%;aspect-ratio:178/220;flex:none;display:grid;align-items:center}
 #amber-game .a-caption{display:grid;text-align:left;align-content:center;line-height:1.35;overflow-wrap:anywhere;min-width:0;gap:1px}
 #amber-game .a-caption b{font-size:15px;font-weight:600}
 #amber-game .a-caption em{font:italic 12px/1.2 Georgia;color:#726354}
 #amber-game .a-caption small{font:12px/1.6 Georgia;color:#865522}
-#amber-game .a-hero-drink{margin:8px auto 10px;width:135px;max-width:60%;aspect-ratio:178/220;border-radius:50% 50% 8px 8px;box-shadow:0 0 0 1px #cca47588,0 0 0 5px #f6ebd899,0 0 0 6px #c9a4714d;background:radial-gradient(ellipse,#fff8e8,#f2e2c8);padding:9px}
+#amber-game .a-hero-drink{margin:8px auto 10px;max-width:60%;aspect-ratio:178/220;border-radius:50% 50% 8px 8px;box-shadow:0 0 0 1px #cca47588,0 0 0 5px #f6ebd899,0 0 0 6px #c9a4714d;background:radial-gradient(ellipse,#fff8e8,#f2e2c8);padding:9px}
 #amber-game .a-note{font:13px/1.7 "Songti SC",SimSun,serif;text-align:center;margin:12px auto}
-#amber-game .a-hero-caption{padding:12px 10px;text-align:center;overflow-wrap:anywhere}
+#amber-game .a-hero-caption{text-align:center;overflow-wrap:anywhere}
 #amber-game .a-hero-caption p{margin:9px 0 2px;font-size:14px;line-height:1.7}
 #amber-game .a-hero-caption strong{display:block;color:var(--wine);margin:9px 0}
 #amber-game .a-journal{margin:12px auto;padding-left:14px;border-left:1px solid #cba574}
@@ -126,33 +125,28 @@
 #amber-game .a-screen .flow{margin-bottom:5px}
 :is(#amber-game,.amber-message) .a-screen .event .cup{background:none}
 #amber-game .a-screen .event span:last-child{flex:1;min-width:0;overflow-wrap:anywhere}
-#amber-game .a-screen .flow .talk{min-width:52%}
 #amber-game .a-screen .flow .talk.player{margin-left:auto}
 #amber-game .a-screen .flow .talk:not(.player){margin-right:auto}
 #amber-game .a-screen .flow button.a-muted{width:100%;min-height:44px;color:#81402b}
-#amber-game .a-frame form{margin:8px 0 0}
 #amber-game .a-break{overflow-wrap:anywhere;min-width:0}
 #amber-game .a-screen .a-links button{font-size:13px}
 #amber-game .a-caption b,#amber-game .a-page-name{overflow-wrap:anywhere}
 #amber-game .a-frame button{touch-action:manipulation}
-#amber-game .a-credit{text-align:center;max-width:398px;margin:9px auto 0;color:light-dark(#746250,#c9b6a4);font:11px/1.55 "PingFang SC","Microsoft YaHei",sans-serif}
-#amber-game .a-credit a{color:inherit}
 #amber-game .a-frame input,#amber-game .a-frame select,#amber-game .a-frame textarea{min-width:0;max-width:100%}
-#amber-game .a-switch{display:flex;border-bottom:1px solid #d9c1a3;justify-content:center;gap:4px;margin:2px 0 7px}
-#amber-game .a-switch button{min-height:44px;flex:1;color:#714c37;font-size:14px}
-#amber-game .a-switch button[aria-pressed=true]{color:#85362a;box-shadow:inset 0 -2px #9f4835;font-weight:600}
+#amber-game .a-switch{display:flex;border-bottom:1px solid #d9c1a3;justify-content:center;gap:4px}
+#amber-game .a-switch button{min-height:44px;color:#714c37;font-size:14px}
+#amber-game .a-switch button[aria-pressed=true]{color:#85362a}
 #amber-game .a-subhead{padding:4px 0 9px;font:italic 14px Georgia;text-align:center;color:#875c38}
 #amber-game .a-ask{font-size:13px;line-height:1.6;padding:8px;background:#fff6e390;border:1px solid #e9c499;color:#6d3524;text-align:center}
-#amber-game .a-history{width:100%;display:block;min-height:100px;text-align:left;margin:10px 0;color:var(--ink);line-height:1.6}
+#amber-game .a-history{width:100%;display:block;text-align:left;color:var(--ink);line-height:1.6}
 #amber-game .a-guide{padding-left:20px;margin:6px 0 0}
 #amber-game .a-guide li{margin-bottom:10px}
 #amber-game .a-guide b{color:#883d2e}
 #amber-game .a-brand,#amber-game .a-note,#amber-game .a-history,#amber-game .a-guide li,#amber-game .a-status{overflow-wrap:anywhere}
-:is(#amber-game,.amber-message) .a-chat-event .go{letter-spacing:0}
 :is(#amber-game,.amber-message) .ticket .mast{line-height:1.3;max-height:34px;overflow:hidden;overflow-wrap:anywhere}
 #amber-game .a-frame .a-status button{color:#6b2d20}
 /* Game table */
-#amber-game .gm-room{color:#542e26;text-align:center;overflow-wrap:anywhere;font:14px/1.55 "Songti SC","Noto Serif CJK SC",SimSun,serif;display:grid;gap:13px;min-width:0}
+#amber-game .gm-room{color:#542e26;text-align:center;overflow-wrap:anywhere;display:grid;min-width:0}
 #amber-game .gm-room *{min-width:0;box-sizing:border-box}
 #amber-game .gm-room button{font-family:inherit}
 #amber-game .gm-room button:focus-visible{outline:2px solid #713027;outline-offset:2px}
@@ -161,28 +155,24 @@
 #amber-game .gm-rule:before,#amber-game .gm-rule:after{content:"";height:1px;flex:1;background:linear-gradient(90deg,transparent,#bd9153)}
 #amber-game .gm-rule:after{transform:rotate(180deg)}
 #amber-game .gm-small{display:block;color:#785444;font-size:12px;letter-spacing:.5px}
-#amber-game .gm-gold{color:#986538}
 #amber-game .gm-room .gm-action{display:flex;align-items:stretch;gap:8px}
 #amber-game .gm-room .gm-action>*{flex:1}
 #amber-game .gm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 #amber-game .gm-room .gm-entry,#amber-game .gm-room .gm-pick,#amber-game .gm-room .gm-cup{position:relative;background:linear-gradient(128deg,#fffcf287,#fff2db50),#f7eeda;border:1px solid #c0985e91;color:#753327;display:grid;align-content:center;justify-items:center;text-align:center;gap:3px;min-height:44px;border-radius:8px;padding:6px;box-shadow:inset 0 1px #fffcf1,0 3px 6px #90431d0c}
-#amber-game .gm-room .gm-entry{padding:11px 5px;min-height:137px;background:radial-gradient(ellipse at 50% 36%,#ecd7aaab,transparent 53%),linear-gradient(150deg,#fffbf3,#f6e7cf);border-radius:40px 40px 7px 7px;font-weight:600;font-size:16px;letter-spacing:2px}
+#amber-game .gm-room .gm-entry{background:radial-gradient(ellipse at 50% 36%,#ecd7aaab,transparent 53%),linear-gradient(150deg,#fffbf3,#f6e7cf);font-weight:600;font-size:16px}
 #amber-game .gm-room .gm-entry:after{content:"";position:absolute;inset:4px;pointer-events:none;border-radius:inherit;border:1px solid #c2995a61}
 #amber-game .gm-room .gm-entry small{font:italic 12px Georgia,serif;letter-spacing:.35px;color:#875743}
-#amber-game .gm-room .gm-entry svg{height:69px;width:82px;margin-bottom:2px}
 #amber-game .gm-room .gm-pick[aria-pressed=true],#amber-game .gm-room .gm-cup[aria-pressed=true]{background:linear-gradient(145deg,#984731,#752a22);color:#fff9e9;border-color:#95482f;box-shadow:inset 0 0 0 3px #803824,inset 0 0 0 4px #e6c381}
 #amber-game .gm-room .gm-pick[aria-pressed=true]:before{content:"✦";position:absolute;left:9px;font-size:10px;top:50%;transform:translateY(-50%);color:#f4ce88}
 #amber-game .gm-room .gm-entry:hover,#amber-game .gm-room .gm-cup:hover,#amber-game .gm-room .gm-pick:hover{border-color:#95452d;box-shadow:0 2px 6px #93461c25}
 #amber-game .gm-room .gm-pick[disabled][aria-pressed=false],#amber-game .gm-room .gm-cup[disabled]{background:#dfd0b445;color:#8a6652;box-shadow:none;border-color:#c4aa8480}
 #amber-game .gm-grid.gm-three{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
-#amber-game .gm-room .gm-three svg{width:62px;height:62px}
-#amber-game .gm-room .gm-stage{padding:13px 10px;background:radial-gradient(ellipse at center,#fffcf4,#f5e5c85c);border:1px solid #c7a37182;border-radius:9px;box-shadow:inset 0 0 0 3px #fff9eb7d;display:grid;gap:8px}
-#amber-game .gm-big{color:#7d2e24;font-size:18px;line-height:1.4;font-weight:600;letter-spacing:1px}
-#amber-game .gm-room .gm-field{display:block;width:100%;min-height:46px;color:#5f2e1f;background:#fffaf2;border:1px solid #bb945a;border-radius:6px;padding:6px 11px;font:16px "Songti SC",SimSun,serif}
+#amber-game .gm-room .gm-stage{background:radial-gradient(ellipse at center,#fffcf4,#f5e5c85c);border:1px solid #c7a37182;border-radius:9px;box-shadow:inset 0 0 0 3px #fff9eb7d;display:grid}
+#amber-game .gm-room .gm-field{display:block;width:100%;min-height:46px;color:#5f2e1f;background:#fffaf2;border:1px solid #bb945a;border-radius:6px;padding:6px 11px}
 #amber-game .gm-room .gm-wheel{margin:0 auto;width:min(100%,272px);position:relative}
-#amber-game .gm-room .gm-wheel svg{width:100%;height:auto;filter:drop-shadow(0 5px 5px #66302030)}
+#amber-game .gm-room .gm-wheel svg{width:100%;filter:drop-shadow(0 5px 5px #66302030)}
 #amber-game .gm-room .gm-wheel:after{content:"";position:absolute;top:-3px;left:calc(50% - 10px);width:20px;height:31px;clip-path:polygon(50% 0,100% 27%,50% 100%,0 27%);background:linear-gradient(90deg,#8d5024,#ffdf85 50%,#b87536)}
-#amber-game .gm-room .gm-cup{font-size:13px;gap:0;padding:7px 1px;min-height:95px}
+#amber-game .gm-room .gm-cup{gap:0;padding:7px 1px}
 #amber-game .gm-room .gm-cup small{font:11px Georgia,serif;letter-spacing:1px}
 #amber-game .gm-room .gm-result{display:grid;gap:6px;justify-items:center;align-content:center;min-height:65px;line-height:1.55}
 #amber-game .gm-room .gm-result b{color:#803528}
@@ -191,7 +181,7 @@
  @keyframes sp-amber-reel{from{transform:rotate(-675deg)}to{transform:rotate(0)}}
 }
 /* Menu and role-specific settings */
-#amber-game .ed-board{font:14px/1.45 "Songti SC","Noto Serif CJK SC",SimSun,serif;color:#4b3126;text-align:left;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;color-scheme:light}
+#amber-game .ed-board{color:#4b3126;text-align:left;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;color-scheme:light}
 #amber-game .ed-board :is(button,label,input,select,textarea){font-family:inherit}
 #amber-game .ed-scope,#amber-game .ed-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
 #amber-game .ed-scope{background:#e7d6ba70;border:1px solid #b1875166;border-radius:26px;padding:2px}
@@ -200,14 +190,14 @@
 #amber-game .ed-tabs{grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid #c6a16f8a;margin-top:-7px}
 #amber-game .ed-tabs button{font-size:14px;letter-spacing:.12em;padding-left:.12em;min-height:44px}
 #amber-game .ed-tabs button[aria-pressed=true]{color:#89382c;font-weight:600;box-shadow:inset 0 -2px #89382c}
-#amber-game .ed-fields{display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
+#amber-game .ed-fields{display:grid;grid-template-columns:minmax(0,1fr)}
 #amber-game .ed-sign{text-align:center;position:relative;isolation:isolate;margin:4px auto;width:94%;color:#81362c;min-height:76px;padding:18px 4px 9px;display:grid;align-content:center}
 #amber-game .ed-sign:before{content:"";position:absolute;inset:4px 4% 0;border:3px double #bb8b536e;border-bottom:0;border-radius:52% 52% 0 0 / 85% 85% 0 0;z-index:-1;mask-image:linear-gradient(#000,#0009 72%,transparent)}
 #amber-game .ed-sign i{position:absolute;inset:-8px auto auto 50%;transform:translateX(-50%);font:24px/1 Georgia,serif;color:#a87432;text-shadow:0 0 3px #fcf1d9,0 0 4px #fff4dc}
 #amber-game .ed-sign b,#amber-game .ed-sign em{overflow-wrap:anywhere;white-space:normal;display:block;font:italic 600 23px/1.3 Georgia,"Songti SC",serif;letter-spacing:.11em}
 #amber-game .ed-sign em{color:#765745;font:11px/1.4 Georgia,"Songti SC",serif;letter-spacing:.29em;margin-top:2px}
 #amber-game .ed-label{color:#7b362e;display:grid;gap:4px;font-size:13px;min-width:0;letter-spacing:.04em}
-#amber-game .ed-board :is(input:not([type=checkbox]),select,textarea){font-size:14px;letter-spacing:normal;display:block;width:100%;min-width:0;color:#483123;background:linear-gradient(160deg,#fffdf7cc,#fff3df88);border:1px solid #ba884c77;border-radius:7px;min-height:38px;line-height:1.5;padding:7px 9px;box-shadow:inset 0 1px 1px #fffffff0}
+#amber-game .ed-board :is(input:not([type=checkbox]),select,textarea){font-size:14px;letter-spacing:normal;display:block;width:100%;min-width:0;color:#483123;background:linear-gradient(160deg,#fffdf7cc,#fff3df88);border:1px solid #ba884c77;border-radius:7px;line-height:1.5;box-shadow:inset 0 1px 1px #fffffff0}
 #amber-game .ed-board textarea{resize:vertical;white-space:pre-wrap}
 #amber-game .ed-board :is(input,select,textarea):focus-visible{outline:2px solid #a36b3c;outline-offset:1px}
 #amber-game .ed-board select{padding-right:5px}
@@ -295,7 +285,6 @@
 #amber-game .gm-room .gm-entry small{font-size:11px}
 #amber-game .gm-room .gm-stage{padding:10px 8px;gap:6px}
 #amber-game .gm-room .gm-stage svg{max-height:111px}
-#amber-game .gm-room .gm-big{font-size:15px;letter-spacing:.4px}
 #amber-game .gm-room .gm-three svg{width:46px;height:46px}
 #amber-game .gm-room .gm-cup{font-size:12px;min-height:80px}
 #amber-game .gm-room .gm-small{font:11.5px/1.55 var(--sans);letter-spacing:.15px}
@@ -311,12 +300,12 @@
 #amber-game .ed-board input[type=checkbox]{width:17px;min-height:0;height:17px}
 #amber-game .ed-board .ed-scope button{min-height:36px}
 #amber-game .ed-board .ed-info{font-size:11px}
-#amber-game .a-hall{padding:8px 13px 15px;background:light-dark(#f8f8f8,#232324)}
+#amber-game .a-hall{padding:8px 13px 15px}
 #amber-game:has(.a-hall) header{background:light-dark(#f8f8f8,#232324);color:light-dark(#211f20,#f5f4ef);font-weight:600;letter-spacing:1.2px}
 #amber-game:has(.a-hall) header button{display:grid;place-items:center;color:inherit;background:none;padding:0}
 #amber-game .lib{display:grid;gap:10px}
-#amber-game .lib .game-banner{position:relative;isolation:isolate;border-radius:12px;overflow:hidden;width:100%;display:block;aspect-ratio:2.6;background:#674135;color:#fffbf1;text-align:left}
-#amber-game .lib .game-banner:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#140f1ba6,transparent 62%);z-index:-1}
+#amber-game .lib .game-banner{position:relative;isolation:isolate;border-radius:12px;overflow:hidden;width:100%;display:block;background:#674135;color:#fffbf1;text-align:left}
+#amber-game .lib .game-banner:before{content:"";position:absolute;inset:0;z-index:-1}
 #amber-game .lib .game-banner.amber{background:linear-gradient(0deg,#200d067a,transparent 74%),var(--bar) center 49%/cover;border-radius:12px}
 #amber-game .lib .game-banner.amber:after{content:"";position:absolute;inset:5px;border:1px solid #f1ce8a9c;border-radius:9px;pointer-events:none}
 :is(#amber-game,.amber-message) .lib .game-banner .mast{position:absolute;top:11px;width:100%;font-size:13px;text-shadow:0 1px 4px #231304}
@@ -355,12 +344,9 @@
 #amber-game .a-frame .a-screen .a-links button{font-size:11.5px}
 #amber-game .a-history span{color:#773022;margin-block:3px}
 #amber-game .a-entry b,#amber-game .flow .event span,#amber-game .a-note,#amber-game .gm-result{white-space:pre-wrap}
-#amber-game .a-roleline{display:flex;gap:8px;align-items:center;margin:0 0 10px}
-#amber-game .a-roleline select{flex:1;min-width:0;padding:7px;background:#fff8ec;border:1px solid #dbbc87;border-radius:6px}
 #amber-game .ed-board .ed-upload{display:grid;gap:5px}
 #amber-game .ed-board input[type=file]{font-size:11px;width:100%;padding:4px}
 #amber-game .gm-room .gm-wheel svg{height:auto;max-height:none}
-#amber-game .gm-room .gm-wheel .gm-pointer{fill:#ad5b27}
 #amber-game .gm-room .gm-pick[aria-pressed=true]{color:#fff8df;opacity:1}
 #amber-game .gm-room .gm-result .gm-small{font-size:11px}
 #amber-game .gm-room .gm-stage .gm-history{text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -380,7 +366,6 @@
 :is(#amber-game,.amber-message) .invitation .words{flex:0 1 auto}
 :is(#amber-game,.amber-message) .responses button{background:transparent;color:#783927;box-shadow:none;border-radius:0}
 :is(#amber-game,.amber-message) .responses button+button{background:#803b31;color:#fff6e0}
-#amber-game .a-note.a-error{color:#8c3627}
 @media(max-width:365px){
  #amber-game .a-frame{padding-inline:5px}
  #amber-game .a-screen.arched,#amber-game .a-screen{padding-inline:8px}
