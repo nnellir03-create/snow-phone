@@ -1364,12 +1364,16 @@ function inlineHistory(history,rows,from,until,liveIndices){
   function through(time){
     while(index<events.length&&events[index].time<=time)html+=events[index++].html;
   }
+  // Bound grid layout to one page. Older insertions leave existing page heights intact.
+  let count=0;
   for(const row of rows){
+    if(count%100===0)html+='<div class="archive-block">';
     const m=row.profile;
     through(m.createdAt);
     const {label,separator}=stamp(m.createdAt);
     if(separator)html+='<time class="archive-time">'+esc(label)+'</time>';
     html+=archivedChatRow(row,char,label);
+    if(++count%100===0||count===rows.length)html+='</div>';
   }
   for(const position of liveIndices){
     through(state.messages[position].createdAt);

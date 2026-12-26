@@ -744,7 +744,7 @@ AI 配图预览|Preview AI image
   function localizeUI(root){
     if(root.nodeType===Node.TEXT_NODE){localizeTextNode(root);return;}
     // Archive rows already render their own labels. The sender and quoted text stay verbatim.
-    if(root.nodeType!==Node.ELEMENT_NODE||root.hasAttribute('data-archived-id'))return;
+    if(root.nodeType!==Node.ELEMENT_NODE||root.matches('[data-archived-id],.archive-block'))return;
     if(root.matches('[aria-label],[title],[placeholder]'))localizeAttributes(root);
     root.querySelectorAll('[aria-label],[title],[placeholder]').forEach(localizeAttributes);
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
