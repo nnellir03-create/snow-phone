@@ -4830,9 +4830,13 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
   const context=scene==='voice-call-text'?{callHistory:state.settings.callHistory}:
     contextual?{history:typeof state.settings.history==='number'?state.settings.history:undefined}:{};
   const autoConnect=!['desktop-note-plan','together-invite-generate'].includes(scene);
-  const timed=accountMode&&scene==='habit-wake-up'?{role:bill.role,day:input.app.today,zone:dailyZone(),
-    habitAt:bill.habitAt,openedAt:window.snowAccount.openedAt}:accountMode&&!autoConnect?{role:bill.role,zone:dailyZone(),day:scene==='desktop-note-plan'?
-    state.desktopNotePlan?.day:state.couples?.[bill.role]?.invitation?.day}:undefined;
+  let timed;
+  if(accountMode&&scene==='habit-wake-up'){
+    timed={role:bill.role,day:input.app.today,zone:dailyZone(),habitAt:bill.habitAt,openedAt:window.snowAccount.openedAt};
+  }else if(accountMode&&!autoConnect){
+    const day=scene==='desktop-note-plan'?state.desktopNotePlan?.day:state.couples?.[bill.role]?.invitation?.day;
+    timed={role:bill.role,zone:dailyZone(),day};
+  }
   const characterScene=['desktop-note','desktop-note-plan','moment-reply','moment-update-with-image','phone-sync','voice-call-text',
     'book-discussion','toys-chat','together-invite','together-invite-generate','garden-note'].includes(scene)||
     scene==='forum-reply'&&input.app?.actorKind==='character';
