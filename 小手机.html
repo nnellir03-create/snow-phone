@@ -787,17 +787,15 @@ async function flushHabitWakeup(now=Date.now()){
   const {char,queue,batch,signature,stamp}=plan;
   const sense=accountMode&&char.permissions?.[14]===true,permissions=char.permissions;
   const active=new AbortController();
-  const stop=()=>{if(document.hidden||!navigator.onLine)active.abort();};
+  const stop=()=>active.abort();
+  const signal=accountMode?AbortSignal.any([window.snowAccount.signal,active.signal]):active.signal;
   const stillAllowed=()=>state.settings.toggle0&&state.roles.includes(char)&&state.habitWakeups?.[char.id]===queue&&
-    (!accountMode||!document.hidden&&navigator.onLine&&!active.signal.aborted&&contactJobRole!==char.id&&
+    (!accountMode||navigator.onLine&&!signal.aborted&&contactJobRole!==char.id&&
       !barPending.has(char.id)&&!chatJobs.has(char.id)&&desktopChar()===char&&char.permissions===permissions&&
       char.permissions?.[0]===true&&(!sense||char.permissions?.[14]===true)&&queue.updatedAt===stamp&&batch.every(([day,data])=>
       Object.entries(data).every(([key,value])=>queue.updates[day]?.[key]===value)));
   if(!stillAllowed())return;
-  if(accountMode){
-    document.addEventListener('visibilitychange',stop);
-    window.addEventListener('offline',stop);
-  }
+  if(accountMode)window.addEventListener('offline',stop);
   habitWakeJob=char.id;
   let combinedId,saved=false;
   const previousAttempt=queue.attempted;
@@ -813,7 +811,7 @@ async function flushHabitWakeup(now=Date.now()){
     // falls through to the ordinary check-in without a second model call.
     const event=sense?await coreModelRequest('/sense-contact',{method:'POST',
       body:{role:char.id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,habitAt:stamp},
-      signal:AbortSignal.any([active.signal,AbortSignal.timeout(45000)])}):undefined;
+      signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])}):undefined;
     if(!stillAllowed())return;
     if(event?.busy){
       if(queue.attempted===signature){queue.attempted=previousAttempt;await save();}
@@ -830,7 +828,7 @@ async function flushHabitWakeup(now=Date.now()){
       current:{text:'Send one check-in message about the queued habit records.'},
       history:recentCharText(char.id,8),persona:chatPersona(char),
       app:{today:localDay(new Date(now)),habitCheckins:JSON.stringify(batch.map(([date,details])=>({date,...details}))),...textResponseLanguage()}
-    },AbortSignal.any([active.signal,AbortSignal.timeout(35000)]),undefined,{role:char.id})).trim();
+    },AbortSignal.any([signal,AbortSignal.timeout(35000)]),undefined,{role:char.id})).trim();
     if(!text||!stillAllowed())return;
     const reply={id:combinedId||uuid(),role:char.id,author:'char',kind:'habitCheckin',text,createdAt:combinedId?message.createdAt:Date.now()};
     const remaining={...queue.updates};
@@ -853,7 +851,6 @@ async function flushHabitWakeup(now=Date.now()){
   }catch{}finally{
     habitWakeJob=false;
     if(accountMode){
-      document.removeEventListener('visibilitychange',stop);
       window.removeEventListener('offline',stop);
       if(combinedId)void modelClient().billResult?.(combinedId,saved?'saved':'save_failed');
     }
@@ -17958,17 +17955,20 @@ async function commitAccountContact(id,{message,note,care,daily},current,canAct)
   }
   await commitAppToolFields(fields,guard);
 }
-async function checkAccountContact(){
-  if(!accountMode||!state.settings.toggle0||!navigator.onLine||document.hidden)return;
+async function checkAccountContact({scheduled=false}={}){
+  // Activation checks need a visible page. Scheduled activity survives a tab switch.
+  if(!accountMode||!state.settings.toggle0||!navigator.onLine||(!scheduled&&document.hidden))return;
+  const session=window.snowAccount.signal;
+  if(session.aborted)return;
   if(checkingContact){contactAgain=true;return;}
   checkingContact=true;
-  const visible=new AbortController();
-  const stop=()=>{if(document.hidden||!navigator.onLine)visible.abort();};
-  document.addEventListener('visibilitychange',stop);
+  const network=new AbortController();
+  const signal=AbortSignal.any([session,network.signal]);
+  const stop=()=>network.abort();
   window.addEventListener('offline',stop);
   try{
     for(const char of state.roles){
-      if(visible.signal.aborted||document.hidden||!state.settings.toggle0)break;
+      if(signal.aborted||!state.settings.toggle0)break;
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
       if(habitWakeJob===char.id)continue;
       const now=Date.now();
@@ -17980,7 +17980,7 @@ async function checkAccountContact(){
         !m.revoked&&typeof m.text==='string'&&m.text&&Number.isSafeInteger(m.createdAt));
       const last=latestTimedText();
       const hadSense=char.permissions?.[14]===true,hadTime=state.settings.behavior2===true;
-      const allowed=()=>!visible.signal.aborted&&!document.hidden&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&state.settings.toggle0&&char.permissions?.[0]===true&&
+      const allowed=()=>!signal.aborted&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&state.settings.toggle0&&char.permissions?.[0]===true&&
         (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&latestTimedText()===last;
       const id=char.id,permissions=char.permissions,version=saveVersion;
@@ -17998,7 +17998,7 @@ async function checkAccountContact(){
       const current=()=>allowed()&&navigator.onLine&&char.id===id&&char.permissions===permissions&&contactState()===before;
       const request=path=>coreModelRequest(path,{method:'POST',body:{role:id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(mcp&&{mcp:true,...(proactiveActions&&{proactiveActions:true}),...(mayOfferAgentCall(id)&&{voiceCall:true})})},
-        signal:AbortSignal.any([visible.signal,AbortSignal.timeout(45000)])});
+        signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
       try{
         contactJobRole=id;
         const event=hadSense?await request('/sense-contact'):undefined;
@@ -18015,22 +18015,21 @@ async function checkAccountContact(){
         showIncomingMessage(result.message);
         if(result.daily){
           const check=()=>{
-            if(visible.signal.aborted||document.hidden||!state.settings.toggle0||char.permissions?.[0]!==true||
+            if(signal.aborted||!state.settings.toggle0||char.permissions?.[0]!==true||
                !state.messages.includes(result.message)||result.message.revoked||hadSense&&char.permissions?.[14]!==true||
                (appToolBinding?.roleRef===id&&!(appToolGranted.get('character.schedule.read')>Date.now())))
               throw Error('tool_permission_denied');
           };
-          void requestCharacterDaily(char,result.daily.kind,result.daily.day,'mcp',check,visible.signal);
+          void requestCharacterDaily(char,result.daily.kind,result.daily.day,'mcp',check,signal);
         }
         if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
-        if(result.voiceCall===true&&!visible.signal.aborted&&!document.hidden&&mayOfferAgentCall(id)&&
+        if(result.voiceCall===true&&!signal.aborted&&!document.hidden&&mayOfferAgentCall(id)&&
            state.settings.toggle0&&char.permissions?.[0]===true&&state.roles.includes(char)&&state.messages.includes(result.message))
           showAgentVoiceCall(id,result.message.id);
       }catch{/* Another role can still have a valid pending trigger. */}
       finally{contactJobRole=undefined;}
     }
   }finally{
-    document.removeEventListener('visibilitychange',stop);
     window.removeEventListener('offline',stop);
     checkingContact=false;
     if(contactAgain){contactAgain=false;queueMicrotask(()=>void checkAccountContact());}
@@ -18039,12 +18038,13 @@ async function checkAccountContact(){
 if(accountMode){
   settingsHub.startPushLinks();
   window.addEventListener('online',()=>void checkAccountContact());
-  window.addEventListener('pageshow',event=>{if(event.persisted)void checkAccountContact();});
+  window.addEventListener('snow-account-restored',()=>void checkAccountContact());
   setInterval(()=>refreshSense(),30000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshSense(true);});
   window.addEventListener('online',()=>refreshSense(true));
-  setTimeout(()=>void checkAccountContact(),5000);
-  setInterval(()=>void checkAccountContact(),60000);
+  const scheduledContact=()=>void checkAccountContact({scheduled:true});
+  setTimeout(scheduledContact,5000);
+  setInterval(scheduledContact,60000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkAccountContact()});
 }
 setInterval(()=>void refreshCharacterDaily(),60000);

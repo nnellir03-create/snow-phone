@@ -95,6 +95,66 @@ test('cached account page checks the owner before revealing the same document',a
   })]);
   assert.equal(await page.evaluate(()=>globalThis.probe),undefined);
 });
+test('account model calls survive hiding but stop on page exit until the owner is verified',async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Model</body>');
+  await page.goto(origin);
+  await page.evaluate(()=>{
+    const w=globalThis;
+    w.calls=[];
+    w.fetch=async (url,init)=>{
+      if(url==='/api/accounts/state')return new Promise(resolve=>{
+        w.confirmOwner=()=>resolve(Response.json({id:'test'}));
+      });
+      init.signal?.throwIfAborted();
+      w.calls.push(init.signal);
+      return Response.json({});
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  const before=await page.evaluate(async()=>{
+    const w=globalThis;
+    w.generate=()=>w.fetch('/api/v1/b2/language/character-schedule',{method:'POST',body:'{}',
+      signal:new AbortController().signal}).then(()=>true,()=>false);
+    await w.generate();
+    Object.defineProperty(w.document,'hidden',{value:true,configurable:true});
+    w.document.dispatchEvent(new Event('visibilitychange'));
+    await w.generate();
+    const hidden=w.calls.map(signal=>signal.aborted);
+    w.dispatchEvent(new w.PageTransitionEvent('pagehide',{persisted:true}));
+    const afterExit=w.calls.map(signal=>signal.aborted);
+    w.dispatchEvent(new w.PageTransitionEvent('pageshow',{persisted:true}));
+    return {hidden,afterExit,whileRestoring:await w.generate()};
+  });
+  assert.deepEqual(before,{hidden:[false,false],afterExit:[true,true],whileRestoring:false});
+  await page.evaluate(()=>globalThis.confirmOwner());
+  await page.waitForFunction(()=>!globalThis.document.documentElement.hidden);
+  assert.equal(await page.evaluate(()=>globalThis.generate()),true);
+  assert.deepEqual(await page.evaluate(async()=>{
+    globalThis.dispatchEvent(new Event('snow-account-closed'));
+    return [await globalThis.generate(),globalThis.calls.length];
+  }),[false,3]);
+});
+test('account chat keeps streaming across a tab switch while no tool is executing',async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Chat</body>');
+  await page.goto(origin);
+  await page.evaluate(()=>{
+    globalThis.fetch=async (url,{signal})=>{
+      if(url.endsWith('/session'))return Response.json({csrf:'test'});
+      if(url.endsWith('/connections'))return Response.json({connectionId:'test'});
+      if(url.endsWith('/cancel'))return Response.json({});
+      if(!url.endsWith('/private-chat'))throw Error('Unexpected request');
+      Object.defineProperty(globalThis.document,'visibilityState',{value:'hidden'});
+      globalThis.document.dispatchEvent(new Event('visibilitychange'));
+      signal.throwIfAborted();
+      return new Response('event: done\ndata: {"text":"reply"}\n\n');
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  await page.addScriptTag({content:core});
+  const result=await page.evaluate(()=>globalThis.SnowPhoneModelClient.privateChatWithTools(
+    {},{roleRef:'test'},new AbortController().signal,new Map()));
+  assert.deepEqual(result,{text:'reply'});
+});
 test('music controls follow the active player and a reload restores only this account and track',async t=>{
   const page=await fixture(t,'<!doctype html><meta name="snow-account" content="a"><body>Music</body>');
   const setup=async owner=>{

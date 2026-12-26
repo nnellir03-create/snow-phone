@@ -459,6 +459,35 @@ test('Account idle replies recheck local edits, grants and interval without canc
   assert.deepEqual(errors,[]);
 });
 
+test('scheduled account contact can finish while hidden but never starts after page exit',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  const attempts=[];
+  await page.route('**/api/v1/b2/account-wake',route=>{
+    const {role}=route.request().postDataJSON();
+    attempts.push(role);
+    return route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'Background reply',createdAt:Date.now()}}});
+  });
+  const saved=await page.evaluate(async id=>{
+    const {state,save,checkAccountContact}=globalThis.testPage;
+    state.roles.find(r=>r.id===id).permissions={0:true};
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Earlier message',createdAt:Date.now()-120000});
+    if(!await save())throw Error('Fixture not saved');
+    Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true});
+    Object.defineProperty(globalThis.document,'visibilityState',{value:'hidden',configurable:true});
+    globalThis.document.dispatchEvent(new Event('visibilitychange'));
+    await checkAccountContact({scheduled:true});
+    const reply=state.messages.find(m=>m.text==='Background reply');
+    globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pagehide'));
+    if(reply)reply.createdAt-=120000;
+    await checkAccountContact({scheduled:true});
+    return reply?.role;
+  },roles[0]);
+  assert.equal(saved,roles[0]);
+  assert.deepEqual(attempts,[roles[0]]);
+  assert.deepEqual(errors,[]);
+});
+
 test('Visible account checks recent conversations independently after a failed sense decision',async t=>{
   const {page,roles,ready,errors,gateway,origin}=await accountPage(t);
   const attempts=[],idle=[],id=randomUUID();
@@ -497,7 +526,7 @@ test('Visible account checks recent conversations independently after a failed s
   assert.deepEqual(errors,[]);
 });
 
-test('One account pass combines an eligible habit with a concurrent sense and idle check, saving one report',async t=>{
+for(const hidden of [false,true])test('One account pass combines an eligible habit with a concurrent sense and idle check, saving one report, hidden='+hidden,async t=>{
   const {page,roles,ready,errors}=await accountPage(t),id=roles[0],messageId=randomUUID(),requests=[];
   await page.route('**/api/v1/b2/sense-contact',async route=>{
     const body=route.request().postDataJSON();
@@ -508,7 +537,7 @@ test('One account pass combines an eligible habit with a concurrent sense and id
     requests.push([path]);
     await route.fulfill({json:{text:'Second call',requestId:randomUUID()}});
   });
-  await page.evaluate(async id=>{
+  await page.evaluate(async ({id,hidden})=>{
     const {state,save,flushHabitWakeup,checkAccountContact,go}=globalThis.testPage;
     Object.assign(state.settings,{toggle0:true,interval:1});
     for(const char of state.roles)char.permissions={0:char.id===id,14:true};
@@ -519,9 +548,10 @@ test('One account pass combines an eligible habit with a concurrent sense and id
     (state.habitCheckins??={})[day]={'habit-water':2};
     (state.habitWakeups??={})[id]={updatedAt:Date.now()-120000,updates:{[day]:{waterCups:2}}};
     if(!await save())throw Error('No synthetic fixture');
-    await Promise.all([flushHabitWakeup(Date.now()+120000),checkAccountContact()]);
+    if(hidden)Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true});
+    await Promise.all([flushHabitWakeup(Date.now()+120000),checkAccountContact({scheduled:hidden})]);
     state.settings.toggle0=false;
-  },id);
+  },{id,hidden});
   assert.equal(requests.length,1);
   assert.equal(requests[0][0],'sense');
   assert.ok(Number.isSafeInteger(requests[0][1].habitAt));

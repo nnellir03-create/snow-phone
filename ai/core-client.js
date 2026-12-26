@@ -106,9 +106,12 @@
 
   async function privateChatWithTools(body,reference,signal,handlers,onEvent){
     const controller=new AbortController();
-    const linked=AbortSignal.any([signal,controller.signal]);
+    const account=window.snowAccount?.signal;
+    const linked=AbortSignal.any(account?[signal,controller.signal,account]:[signal,controller.signal]);
     const stop=()=>controller.abort(new Error('tool_cancelled'));
-    const visibility=()=>{if(document.visibilityState==='hidden')stop();};
+    // A background account may finish a reply. Browser tools still need a visible page.
+    let pending=0;
+    const visibility=()=>{if((!account||pending)&&document.visibilityState==='hidden')stop();};
     const bridgePost=(path,body,signal)=>request('/app-tools/bridge'+path,{method:'POST',body,signal,autoConnect:false});
     const operations=new Set(), calls=new Set();
     let connection;
@@ -129,11 +132,16 @@
       const deadline=AbortSignal.timeout(remainingMs);
       const operationSignal=AbortSignal.any([linked,deadline]);
       let result;
+      pending++;
       try{
+        visibility();
+        operationSignal.throwIfAborted();
         result={status:'success',value:await handler(event.arguments,operationSignal,event)};
       }catch{
         operationSignal.throwIfAborted();
         result={status:'failure',code:'tool_failed'};
+      }finally{
+        pending--;
       }
       operationSignal.throwIfAborted();
       if(performance.now()>=localDeadline)throw new Error('tool_timed_out');

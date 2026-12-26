@@ -96,7 +96,11 @@ form.onsubmit=e=>{
 };
 `;
 
+// The gateway queues the same requests that the account page cancels on exit.
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/;
 export const accountClient=`(()=>{
+  const modelPath=${modelPath};
+  let sessionWork=new AbortController();
   try{sessionStorage.removeItem('${reopenFlag}')}catch{/* Storage may be unavailable. */}
   const user=document.querySelector('meta[name="snow-account"]').content;
   const prefix='snow.device.v1.'+user+'.';
@@ -107,6 +111,7 @@ export const accountClient=`(()=>{
   const matches=(item,row)=>item?.id===row?.id&&item?.base===row?.base&&item?.protocol===row?.protocol;
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
+    get signal(){return sessionWork.signal;},
     async transfer(action,role,file){
       const {token}=await window.SnowPhoneModelClient.dataTicket(role?{action,role}:{action});
       const result=await send('/api/accounts/data/transfer',{method:'POST',mode:'same-origin',redirect:'error',
@@ -156,7 +161,7 @@ export const accountClient=`(()=>{
     Object.hasOwn(vault.memoryModels||{},task)?[vault.memoryModels[task]]:vault.active||[]).filter(Boolean))];
   let organizing=false;
   const organize=async()=>{
-    if(document.hidden||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
+    if(sessionWork.signal.aborted||organizing||!navigator.onLine||!window.SnowPhoneModelClient?.memoryEnabled)return;
     organizing=true;
     try{
       const vault=load('text');
@@ -189,6 +194,11 @@ export const accountClient=`(()=>{
     const headers=new Headers(init.headers);
     headers.set('X-SP-Account',user);
     const path=url.pathname;
+    if(init.method==='POST'&&modelPath.test(path)){
+      const signal=sessionWork.signal;
+      signal.throwIfAborted();
+      init={...init,signal:init.signal?AbortSignal.any([init.signal,signal]):signal};
+    }
     const kind=path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
     const settings=path.match(/^\\/api\\/v1\\/b2\\/(?:voice\\/|image\\/)?settings(?:\\/([a-f0-9-]+))?$/);
     let draft;
@@ -255,8 +265,14 @@ export const accountClient=`(()=>{
   });
   // Keep a cached account private until the session and the saved page still match.
   let restoreId=0,retry;
+  function stopWork(){
+    restoreId++;
+    sessionWork.abort();
+  }
+  window.addEventListener('snow-account-closed',stopWork);
   window.addEventListener('pagehide',event=>{
-    if(event.persisted){restoreId++;document.documentElement.hidden=true;}
+    stopWork();
+    if(event.persisted)document.documentElement.hidden=true;
   });
   window.addEventListener('pageshow',event=>{if(event.persisted)void restore();});
   window.addEventListener('online',()=>{if(retry)void restore();});
@@ -273,11 +289,13 @@ export const accountClient=`(()=>{
       const current=await window.SnowPhoneModelClient?.confirmRestoredPage?.();
       if(attempt!==restoreId)return;
       if(current===false)return location.replace('/');
+      sessionWork=new AbortController();
       if(retry){
         retry.remove();retry=undefined;
         document.body.style.removeProperty('display');
       }
       document.documentElement.hidden=false;
+      window.dispatchEvent(new Event('snow-account-restored'));
     }catch{
       if(attempt!==restoreId)return;
       // Do not reveal an unverified account or navigate repeatedly while offline.

@@ -13,7 +13,7 @@ import {ConfigRepository} from '../b2/repository.ts';
 import {createCore} from './app.ts';
 import {deviceRoute} from './sense-device.ts';
 import {registerAccounts} from './accounts.ts';
-import {accountPage,accountScript,accountClient} from './account-page.ts';
+import {accountPage,accountScript,accountClient,modelPath} from './account-page.ts';
 import {foreground} from './foreground.ts';
 import type {privateProxy} from './private-proxy.ts';
 import type {RuntimeConfig} from '../memory/ob.ts';
@@ -156,7 +156,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     await hosts.use(id,async host=>{
       if(stop.signal.aborted||reply.raw.destroyed)return;
       if(accounts.identify(req)!==id)return reply.code(401).send();
-      const model=req.method==='POST'&&/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/generate|image\/generate)|business\/memory\/action)/.test(path);
+      const model=req.method==='POST'&&modelPath.test(path);
       const chat=path.endsWith('/private-chat');
       const release=model?await queue.acquire(chat,stop.signal,chat?req.raw:undefined):undefined;
       try{
