@@ -177,7 +177,7 @@ for(const mode of ['absent','old turn','changed','saved']){
   });
 }
 
-for(const mode of ['absent','old turn','revoked','changed','saved'])test('keepsake · '+mode,async t=>{
+for(const mode of ['absent','old turn','revoked','revised','changed','saved'])test('keepsake · '+mode,async t=>{
   const {send,garden,turnId,repo}=fixture(t);
   garden({},0);
   const id=randomUUID(),text='原话 🌿',comment='纪念';
@@ -186,13 +186,14 @@ for(const mode of ['absent','old turn','revoked','changed','saved'])test('keepsa
   const result=send('keep_message',{comment},{status:'ok'},()=>{
     if(mode!=='absent')repo.social.saveRecord(randomUUID(),{domain:'keepsake',role:'a',id,expectedRevision:0,
       value:{id,text:mode==='changed'?'other':text,by:'char',charNote:comment}});
+    if(mode==='revised')repo.db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(id);
     if(mode==='revoked')repo.db.prepare("UPDATE messages SET payload='{\"revoked\":true}' WHERE id=?").run(id);
   });
   if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
   else await assert.rejects(result,{code:'tool_result_invalid'});
 });
 
-for(const mode of ['absent','old turn','other role','anchor','saved','already_recorded'])test('reading bubble · '+mode,async t=>{
+for(const mode of ['absent','old turn','other role','anchor','duplicate','saved','already_recorded'])test('reading bubble · '+mode,async t=>{
   const {send,turnId,repo:{db}}=fixture(t,['book.annotate']);
   const text='一条气泡',title='书名';
   db.prepare("INSERT INTO books(id,revision,ordinal,payload) VALUES('b',1,1,?)").run(encodeRecord({title}));
@@ -205,6 +206,7 @@ for(const mode of ['absent','old turn','other role','anchor','saved','already_re
   const status=mode==='already_recorded'?mode:'ok';
   const result=send('leave_reading_bubble',{text},{status,title},()=>{
     if(mode!=='absent'&&status==='ok')save();
+    if(mode==='duplicate')db.exec("INSERT INTO reading_discussions SELECT book_id,2,payload FROM reading_discussions WHERE book_id='b'");
   });
   if(mode==='saved'||mode==='already_recorded')assert.equal((await result)[0].value.status,status);
   else await assert.rejects(result,{code:'tool_result_invalid'});
