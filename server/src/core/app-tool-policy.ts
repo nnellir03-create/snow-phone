@@ -486,6 +486,8 @@ type Challenge = {reference:Reference; permission:Permission; expiresAt:number};
 type Session = {enabled:boolean;expiresAt:number;pages:Map<string,Binding>;challenges:Map<string,Challenge>};
 
 export class AppToolPolicy {
+  private readonly departed=new WeakSet<Binding>();
+  private readonly bridges=new WeakMap<Binding,Set<{expiresAt:number}>>();
   private readonly recent=new WeakMap<Binding,{revision:number;name:string;until:number}>();
   recentTool(owner:Owner,ref:Reference,name?:string){
     const binding=this.binding(owner,ref);
@@ -564,10 +566,53 @@ export class AppToolPolicy {
     if(!enabled){session.pages.clear();session.challenges.clear();this.changed();}
   }
 
+  // Only a managed document can retire its exact binding. Existing bridges
+  // keep checking the same grants, including any later revocation.
+  private reclaim(session:Session,binding:Binding){
+    if(!this.departed.has(binding)||session.pages.get(binding.clientInstanceId)!==binding)return false;
+    const now=this.clock();
+    for(const bridge of this.bridges.get(binding)??[])if(bridge.expiresAt>now)return false;
+    return session.pages.delete(binding.clientInstanceId);
+  }
+
+  trackBridge(owner:Owner,ref:Reference,bridge:{expiresAt:number}){
+    if(!this.grants?.accountTools)return;
+    const binding=this.binding(owner,ref);
+    if(!binding||this.departed.has(binding))return fail(403,'app_tool_binding_invalid');
+    const session=this.session(owner)!;
+    const links=this.bridges.get(binding)??new Set<{expiresAt:number}>();
+    this.bridges.set(binding,links);
+    links.add(bridge);
+    return ()=>{
+      links.delete(bridge);
+      this.reclaim(session,binding);
+    };
+  }
+
+  private clearChallenges(session:Session,ref:Reference){
+    for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
+  }
+
+  depart(owner:Owner,ref:Reference){
+    if(!this.grants?.accountTools)return;
+    const binding=this.binding(owner,ref);
+    if(!binding)return;
+    const session=this.session(owner)!;
+    this.departed.add(binding);
+    this.clearChallenges(session,ref);
+    this.reclaim(session,binding);
+  }
+
   bind(owner:Owner,clientInstanceId:string,roleRef:string):Reference {
     const session=this.session(owner);
     if(!session?.enabled)return fail(403,'app_tools_disabled');
-    for(const [id,page] of session.pages)if(page.suspended&&[...page.permissions.values()].every(expiry=>expiry<=this.clock()))session.pages.delete(id);
+    for(const [id,page] of session.pages){
+      if(page.suspended&&[...page.permissions.values()].every(expiry=>expiry<=this.clock()))session.pages.delete(id);
+      // Unclaimed handshakes expire without a close event. Reap lazily, with no per-page timer.
+      else if(session.pages.size>=32||id===clientInstanceId)this.reclaim(session,page);
+    }
+    const previous=session.pages.get(clientInstanceId);
+    if(previous&&this.departed.has(previous))return fail(403,'app_tool_binding_invalid');
     if(!session.pages.has(clientInstanceId)&&session.pages.size>=32)return fail(429,'app_tool_binding_limit');
     for(const [id,challenge] of session.challenges)if(challenge.reference.clientInstanceId===clientInstanceId)session.challenges.delete(id);
     const ref={bindingId:randomUUID(),clientInstanceId,roleRef,revision:0};
@@ -582,7 +627,7 @@ export class AppToolPolicy {
     if(!session?.enabled||binding?.bindingId!==ref.bindingId||binding.roleRef!==ref.roleRef||binding.suspended)return;
     binding.suspended=true;
     this.changed();
-    for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
+    this.clearChallenges(session,ref);
   }
 
   resume(owner:Owner,clientInstanceId:string,roleRef:string){
@@ -591,7 +636,7 @@ export class AppToolPolicy {
       const previous=session?.pages.get(clientInstanceId);
       const scopes=this.grants.read(roleRef).filter((key):key is Permission=>durableScopes.has(key as Permission));
       if(!scopes.length)return {reference:null,permissions:{}};
-      if(previous?.roleRef===roleRef&&!previous.suspended&&previous.permissions.size===scopes.length&&scopes.every(key=>previous.permissions.has(key))){
+      if(previous?.roleRef===roleRef&&!previous.suspended&&!this.departed.has(previous)&&previous.permissions.size===scopes.length&&scopes.every(key=>previous.permissions.has(key))){
         const {permissions,suspended,...reference}=previous;
         return {reference,permissions:Object.fromEntries(permissions)};
       }
@@ -614,7 +659,8 @@ export class AppToolPolicy {
   private binding(owner:Owner,ref:Reference){
     const session=this.session(owner);
     const binding=session?.pages.get(ref.clientInstanceId);
-    if(session?.enabled&&!binding?.suspended&&binding?.bindingId===ref.bindingId&&binding.roleRef===ref.roleRef&&binding.revision===ref.revision)return binding;
+    if(session?.enabled&&!binding?.suspended&&binding?.bindingId===ref.bindingId&&binding.roleRef===ref.roleRef&&
+      binding.revision===ref.revision&&!this.reclaim(session,binding))return binding;
   }
 
   challenge(owner:Owner,ref:Reference,scope:Permission){
@@ -625,7 +671,7 @@ export class AppToolPolicy {
       registry.find(tool=>tool.permission===scope)?.name!==this.reader.name))return fail(403,'app_tool_permission_denied');
     const binding=this.binding(owner,ref);
     const session=this.session(owner);
-    if(!binding||!session)return fail(403,'app_tool_binding_invalid');
+    if(!binding||!session||this.departed.has(binding))return fail(403,'app_tool_binding_invalid');
     const now=this.clock();
     for(const [id,value] of session.challenges)if(value.expiresAt<=now)session.challenges.delete(id);
     if(session.challenges.size>=64)return fail(429,'app_tool_challenge_limit');
@@ -660,7 +706,7 @@ export class AppToolPolicy {
     if(!session||current?.bindingId!==ref.bindingId||current.roleRef!==ref.roleRef)return;
     session.pages.delete(ref.clientInstanceId);
     this.changed();
-    for(const [id,challenge] of session.challenges)if(challenge.reference.bindingId===ref.bindingId)session.challenges.delete(id);
+    this.clearChallenges(session,ref);
   }
 
   revoke(owner:Owner,ref:Reference,scope?:Permission){
@@ -755,6 +801,10 @@ export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,str
   });
   app.post(prefix+'/bindings/suspend',req=>{
     policy.suspend(access.authorizedSession(req),parse(appToolReference,req.body));
+    return {ok:true};
+  });
+  if(grants?.accountTools)app.post(prefix+'/bindings/depart',req=>{
+    policy.depart(access.authorizedSession(req),parse(appToolReference,req.body));
     return {ok:true};
   });
   if(grants)app.put(prefix+'/permissions/defaults',req=>{
