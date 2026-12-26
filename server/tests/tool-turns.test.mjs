@@ -354,3 +354,69 @@ test('Low token headroom sends a single text-only request without charging for a
     assert.equal(budget.diagnostics().usedTokens,10);
   }finally{budget.close();}
 });
+
+for(const protocol of protocols)test('Private chat closes business rounds with one bounded text correction '+protocol,async()=>{
+  const h=harness(protocol,false,n=>n<=3?toolResponse(protocol,false,{prefix:'round'+n}):finalResponse(protocol,false,true),
+    {resolve:calls=>{
+      budget.batch(calls);
+      return calls.map(c=>({callId:c.callId,value:{status:'confirmed'}}));
+    }});
+  const budget=new AgentBudget({...new AgentGate().limits,modelCalls:5},h.controller,true,0,true);
+  Object.assign(h.request,{agentBudget:budget,replyBudget:budget,messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Check.'}]});
+  try{
+    assert.equal(await h.run(),'完成');
+    assert.equal(h.resolutions,2);
+    assert.equal(h.requests.length,4);
+    for(const {body} of h.requests.slice(2)){
+      assert.equal(body.tools,undefined);
+      assert.match(JSON.stringify(body),/No further tools/);
+      assert.match(JSON.stringify(body),/confirmed/);
+      assert.doesNotMatch(JSON.stringify(body),/round3-/);
+    }
+    assert.match(JSON.stringify(h.requests[3].body),/was not executed/);
+    assert.equal(budget.diagnostics().toolCalls,4);
+    assert.equal(budget.diagnostics().finalReason,'tool_round_limit');
+  }finally{budget.close();}
+});
+test('A second forbidden tool request after business rounds is never executed or retried',async()=>{
+  const h=harness('openai-compatible',false,n=>toolResponse('openai-compatible',false,{prefix:'round'+n}));
+  const budget=new AgentBudget({...new AgentGate().limits,modelCalls:5},h.controller,true,0,true);
+  Object.assign(h.request,{agentBudget:budget,replyBudget:budget,messages:[{role:'system',content:'Reply in JSON.'}]});
+  try{
+    await assert.rejects(h.run(),{code:'tool_round_limit',status:429});
+    assert.equal(h.resolutions,2);
+    assert.equal(h.requests.length,4);
+  }finally{budget.close();}
+});
+
+test('Account shopping discovery and two read batches close on call five without executing an unoffered order',async()=>{
+  const controller=new AbortController();
+  const budget=new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true,0,true);
+  const definitions=['read_shopping_orders','browse_shopping','place_shopping_order'].map(name=>({
+    name,description:name,inputSchema:{type:'object',properties:{}},validateArguments:()=>true
+  }));
+  const packets=[],executed=[];
+  const script=[['use_package'],['read_shopping_orders','browse_shopping'],['browse_shopping','browse_shopping'],['place_shopping_order']];
+  const transport=async(_,req)=>{
+    const step=script[packets.length];
+    packets.push(JSON.parse(req.body));
+    const message=step?{role:'assistant',tool_calls:step.map((name,i)=>({id:'c'+packets.length+'_'+i,type:'function',
+      function:{name,arguments:JSON.stringify(name==='use_package'?{packages:['presents']}:{})}}))}:{role:'assistant',content:'{"reply":"Checked."}'};
+    return Response.json({choices:[{message,finish_reason:step?'tool_calls':'stop'}]});
+  };
+  try{
+    const reply=await runToolTurns({url:new URL('https://fixture.invalid/v1'),model:'fixture',key:'synthetic',stream:false,
+      messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Check.'}],agentBudget:budget,replyBudget:budget,
+      signal:controller.signal,transport},definitions,async calls=>{
+        budget.batch(calls);
+        return calls.map(c=>{executed.push(c.name);return {callId:c.callId,value:{status:'found'}};});
+      },()=>{},{},()=>definitions.map(t=>t.name),new Set(),calls=>budget.batch(calls));
+    assert.equal(JSON.parse(reply).reply,'Checked.');
+    assert.deepEqual(executed,script[1].concat(script[2]));
+    assert.equal(packets.length,5);
+    assert.equal(budget.diagnostics().toolCalls,5);
+    assert.equal(packets[3].tools,undefined);
+    assert.equal(packets[4].tool_choice,'none');
+    assert.equal(packets[4].messages.filter(m=>m.role==='tool').length,5);
+  }finally{budget.close();}
+});

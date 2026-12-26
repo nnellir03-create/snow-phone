@@ -1,4 +1,5 @@
 import {writeRole,writeTool,type LocalAction} from './local-write.ts';
+import {deliverNow} from './shop-note-tools.ts';
 import {noteRole} from './note-scope.ts';
 import {dailyKind,dailyDefinitions} from './daily-tools.ts';
 import {accountPackageTools,packageTool} from './account-package-tools.ts';
@@ -189,7 +190,7 @@ const forumResult=z.strictObject({status:z.enum(['ok','unavailable','already_rec
 const draft=z.strictObject({text:z.string().trim().min(1).max(500).describe('The exact draft to show for approval. Never claim it was published without a successful receipt.')});
 const receipt=z.strictObject({status:z.literal('ok')});
 const catalogReceipt=z.union([z.strictObject({status:z.literal('unavailable')}),
-  z.strictObject({status:z.literal('ok'),orderId:z.string().max(100),title:z.string().max(100),cents:z.number().int().positive()})]);
+  z.strictObject({status:z.literal('ok'),delivered:z.literal(true).optional(),orderId:z.string().max(100),title:z.string().max(100),cents:z.number().int().positive()})]);
 const checkinTotal=z.number().int().min(0).max(999999).optional();
 const giftRule='You may independently send one simulated gift to the user when relevant. Never spend real money, act against their wishes, repeat an order, or order on a read-only request. Only claim success with an ok receipt.';
 export const gardenTask=z.enum(['plant_lemon','plant_rose','plant_begonia','plant_monstera','plant_lavender',
@@ -201,7 +202,7 @@ export const gardenAction=z.strictObject({
 }).refine(({task,message})=>(task==='leave_note')===(message!==undefined));
 const registry = [
   {name:'place_shopping_order',permission:'shopping.order',description:'Choose one catalog product. '+giftRule,
-    input:z.strictObject({product:z.enum(['reading-light','tea-set','notebook','mug','blanket','cards','bag','plant'])}),output:catalogReceipt},
+    input:z.strictObject({deliverNow,product:z.enum(['reading-light','tea-set','notebook','mug','blanket','cards','bag','plant'])}),output:catalogReceipt},
   {name:'place_takeout_order',permission:'takeout.order',description:'Choose one meal or drink. '+giftRule,
     input:z.strictObject({dish:z.enum(['beef-noodles','scallion-noodles','pork-dumplings','vegetable-buns','soy-milk','chicken-rice','tomato-beef-rice','grape-tea','bubble-milk'])}),output:catalogReceipt},
   {name:'read_daily_checkins',permission:'habits.read',description:'When useful, check today’s meals, cups of water and steps logged by the user. Missing totals are unknown. Never infer a missed meal or health status. Respect refusals. If an authorized simulated meal would help, consider the recorded totals and the user’s preferences before choosing one. A check-in alone is no reason to order.',input:empty,

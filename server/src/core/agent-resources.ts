@@ -100,7 +100,7 @@ export class AgentBudget {
     throw limit(code);
   }
   diagnostics(code?:string){
-    const blockedBy=code&&/^(agent_((model|tool|token|nested|step|result)_limit|step_timeout|summary_budget|queue_(full|expired))|tool_results?_too_large)$/.test(code)?code:this.blockedBy;
+    const blockedBy=code&&/^(agent_((model|tool|token|nested|step|result)_limit|step_timeout|summary_budget|queue_(full|expired))|tool_results?_too_large|tool_round_limit)$/.test(code)?code:this.blockedBy;
     return {limitTokens:this.limits.tokens,usedTokens:this.tokens,reportedTokens:this.reported,
       estimatedTokens:this.tokens-this.reported,remainingTokens:Math.max(0,this.limits.tokens-this.tokens),
       modelCalls:this.models,modelLimit:this.limits.modelCalls,toolCalls:this.tools,toolLimit:this.limits.toolCalls,
@@ -116,6 +116,15 @@ export class AgentBudget {
     else if(this.tokens+2*reserve+estimate(this.limits.totalBytes-this.bytes)>this.limits.tokens)
       this.finalReason='agent_token_limit';
     return !!this.finalReason;
+  }
+  closeToolRounds(){
+    this.finalReason='tool_round_limit';
+  }
+  canCorrectClosingReply(){
+    return this.models<this.limits.modelCalls&&this.steps<(this.complex?5:3)&&this.tokens+this.reserved<this.limits.tokens;
+  }
+  canReadAhead(){
+    return this.tools+1<this.limits.toolCalls&&this.bytes+this.limits.resultBytes+512<=this.limits.totalBytes;
   }
   fitsBatch(count:number){
     if(this.tools+count<=this.limits.toolCalls)return true;

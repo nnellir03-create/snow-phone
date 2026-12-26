@@ -395,6 +395,55 @@ export function declinesCall(text:string){
   return /(?:不要|不用|不想|别|禁止|不接|请勿|不许|拒接|勿扰|不方便|拒绝).{0,12}(?:电话|打来|打给|通话|来电|语音|打扰)|^(?:勿扰|别打了|别打来|不要打|不方便)|\b(?:no|never|stop|do not|don['\u2019]t)\s+(?:voice |phone )?(?:call|ring|disturb)/iu.test(text);
 }
 
+export function canReadAppSnapshot(input:Context,routes:readonly string[]){
+  const text=speech(input.current.text.trim());
+  if(!text||stopReading.test(text)||refused.test(text)||privateNote.test(text)||
+    indirectRefusal.test(text)||restrictDisclosure.test(text))return false;
+  // A past refusal must not become an automatic disclosure on a short follow-up.
+  return !input.history.some(message=>{
+    if(message.role!=='user'||!stopReading.test(message.text))return false;
+    const excluded=routeTopics(message.text);
+    return !excluded.size||[...excluded].some(key=>routes.includes(key));
+  });
+}
+
+// Route relevant packages from this turn's words without using a model call
+// to discover them. The MCP directory still intersects the current live grant.
+export function directAppPackages(input:Context){
+  const text=input.current.text.trim();
+  if(!text||privateNote.test(text)||indirectRefusal.test(text)||stopReading.test(text))return [];
+  const wanted=routeTopics(text);
+  if(!wanted.size&&/(?:那就|刚才|那[个款件份]|之前|刚刚|上次|\b(?:that one|the other|same one)\b)/iu.test(text)&&
+    /买|下单|点一份|送达|查一下|到哪|\b(?:buy|check|order|deliver)\b/iu.test(text)){
+    const previous=input.history.slice(-4).findLast(m=>m.role==='user');
+    if(previous&&!stopReading.test(previous.text)&&!privateNote.test(previous.text)){
+      const recent=routeTopics(previous.text);
+      if(recent.has('meals')!==recent.has('presents'))wanted.add(recent.has('meals')?'meals':'presents');
+    }
+  }
+  return [...wanted];
+}
+
+function routeTopics(text:string){
+  const wanted=new Set<string>(matches(text));
+  if(/酒局|酒吧|琥珀|星轨|星軌|\bamber\b/iu.test(text))wanted.add('game');
+  if(/打电话|打個電話|打个电话|语音通话|通个话|给我来电|\b(?:call me|voice call)\b/iu.test(text))wanted.add('calls');
+  if(/头像|頭像|贴表情|消息回应|\b(?:avatar|react to)\b/iu.test(text))wanted.add('communication');
+  if(/收藏这条|情侣空间|今天的问题|每日一问|\bkeep this message\b/iu.test(text))wanted.add('relationship');
+  if(/购物|商城|商品|包裹|快递|立即送达|加急送达|\b(?:shopping|shop|products?|deliver now|expedite)\b/iu.test(text))wanted.add('presents');
+  if(/外卖|餐品|\btakeout\b/iu.test(text))wanted.add('meals');
+  if(/订单|訂單|orders?\b/iu.test(text)&&!wanted.has('meals')&&!wanted.has('presents')){
+    wanted.add('presents');
+    wanted.add('meals');
+  }
+  if(/代付|餐馆|餐厅|菜单|menu\b/iu.test(text))wanted.add('meals');
+  if(/挑.{0,8}(?:礼|东西)|买东西|逛逛|商店|买点|购买/iu.test(text)&&!wanted.has('meals'))wanted.add('presents');
+  // Avoid unrelated groups introduced by shared topic words.
+  if(wanted.has('presents')||wanted.has('meals'))wanted.delete('phone');
+  if(wanted.has('presents')&&!/钱包|转账|红包|money|wallet|transfer/iu.test(text))wanted.delete('wallet');
+  return wanted;
+}
+
 // This list only shortens discovery. The live definition, schema, permission,
 // confirmation and execution policy still belong to the regular tool path.
 const quickReads=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule',

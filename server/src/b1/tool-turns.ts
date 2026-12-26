@@ -1,8 +1,9 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {AgentBudget} from '../core/agent-resources.ts';
-import {privateCorrectionV1,privateBudgetReplyV1} from '../prompts.ts';
+import {privateCorrectionV1,privateBudgetReplyV1,privateClosingCorrectionV1} from '../prompts.ts';
 import {diagnosticTool,type Rejection} from './round-trace.ts';
 import {z} from 'zod';
+import {replyField} from '../core/app-replies.ts';
 import {openPackages} from '../core/app-mcp.ts';
 import {abortable} from '../upstream.ts';
 import type {Usage} from '../contracts.ts';
@@ -18,7 +19,7 @@ const callShape = z.object({
 export type ToolCall = z.infer<typeof callShape> & {callId: string};
 type ToolResult = {callId: string; value: z.infer<typeof object>};
 type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
-type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {replyBudget?:AgentBudget;correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];describeCapabilities?:(names:string[])=>string};
+type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {replyBudget?:AgentBudget;correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];initialPackages?:readonly string[];actionReplies?:readonly string[];describeCapabilities?:(names:string[])=>string};
 
 // Projected tools use action as a permission boundary. Never coach a model
 // past an unavailable operation, even when it fails as a schema mismatch.
@@ -117,16 +118,20 @@ export async function runToolTurns(
   const tools=new Map(definitions.map(tool=>[tool.name,tool]));
   const wireTools=definitions.map(({name,description,inputSchema})=>({name,description,inputSchema:structuredClone(inputSchema)}));
   if (tools.size!==definitions.length) throw new DirectFailure('duplicate_tool_definition');
-  const packages=activePackages&&openPackages(definitions,activePackages,resolveResults,request.firstReads,request.memoryReference);
+  const packages=activePackages&&openPackages(definitions,activePackages,resolveResults,request.firstReads,request.memoryReference,request.initialPackages);
   const history: Continuation[]=[];
   const ids=new Set<string>();
   const rounds: RequestMetrics[]=[];
   const started=performance.now();
   try {
-    let limit=2,corrected=false;
+    // The account private-chat path already has a real per-request AgentBudget.
+    // Do not impose a second, unrelated business-round ceiling on it.
+    const managed=!!packages&&request.initialPackages!==undefined&&!!request.replyBudget&&request.agentBudget===request.replyBudget;
+    let limit=managed?request.replyBudget!.diagnostics().modelLimit:2,corrected=false;
     let feedback:string|undefined;
     const completed=new Set<string>();
     let forceReply=false;
+    let closingRetry=false;
     for(let round=0;round<=limit;){
       signal.throwIfAborted();
       const available=beforeRound?.();
@@ -151,23 +156,31 @@ export async function runToolTurns(
       let budgetReply=false;
       const correcting=feedback!==undefined;
       const messages=feedback?snapshot.messages?.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+feedback}:m):snapshot.messages;
+      const closing=round===limit&&!!request.replyBudget;
       feedback=undefined;
       try{
-        reply=await abortable(callModel({...snapshot,messages,onHeaders:value=>{status=value;},onProgress:()=>{},
+        reply=await abortable(callModel({...snapshot,messages,noTools:closingRetry||snapshot.noTools,onHeaders:value=>{status=value;},onProgress:()=>{},
           nativeFeatures:{...featureSnapshot,history,tools:sentTools.length?sentTools:undefined},
-          textOnly:!correcting&&sentTools.length&&messages&&request.replyBudget?(bytes,output)=>{
-            if(!forceReply&&!request.replyBudget!.finishOnly(bytes,output))return;
+          textOnly:!correcting&&(closing||sentTools.length)&&messages&&request.replyBudget?(bytes,output)=>{
+            if(closing)request.replyBudget!.closeToolRounds();
+            else if(!forceReply&&!request.replyBudget!.finishOnly(bytes,output))return;
             budgetReply=true;
             sentTools=[];
-            return messages.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+privateBudgetReplyV1}:m);
+            const instruction=closingRetry?privateBudgetReplyV1+' '+privateClosingCorrectionV1:privateBudgetReplyV1;
+            return messages.map(m=>m.role==='system'?{...m,content:m.content+'\n\n'+instruction}:m);
           }:undefined,
           onDispatch:()=>{dispatched=true;},onUsage:value=>{usage={...usage,...value};},
           onToolTurn:describe?undefined:parts=>{assistant=parts;}
         }),signal);
       }catch(error){
         // A tool request after budget closure is a resource denial. Never dispatch it.
-        if(budgetReply&&error instanceof DirectFailure&&error.code==='unexpected_tool_call')
-          throw new DirectFailure(error.code,429);
+        if(budgetReply&&error instanceof DirectFailure&&error.code==='unexpected_tool_call'){
+          if(closing&&!closingRetry&&request.replyBudget?.canCorrectClosingReply()){
+            closingRetry=true;
+            continue;
+          }
+          throw new DirectFailure(closing?'tool_round_limit':error.code,429);
+        }
         throw error;
       }finally{
         if(dispatched)rounds.push({tools:sentTools.map(t=>t.name),status,durationMs:Math.round(performance.now()-sentAt),usage});
@@ -177,11 +190,12 @@ export async function runToolTurns(
       if(!assistant&&correcting)throw new DirectFailure('invalid_tool_arguments');
       if(!assistant)return reply;
       if(round===limit)throw new DirectFailure('tool_round_limit');
+      if(managed&&!sentTools.length)throw new DirectFailure('unexpected_tool_call',429);
       // Reject the entire batch before dispatch. Only accepted IDs enter continuation history.
       const offeredTools=live?new Map(live.map(t=>[t.name,t])):
         request.correctArguments?new Map(sentTools.map(t=>[t.name,tools.get(t.name)!])):tools;
       const batchIds=new Set(ids);
-      let calls:ToolCall[],final:boolean;
+      let calls:ToolCall[],final:boolean,conditionalReply:string|undefined;
       try{
         // Some OpenAI-compatible gateways encode a no-argument selection as null,
         // an empty list, or a JSON string. Canonicalize only this offered invitation.
@@ -197,6 +211,16 @@ export async function runToolTurns(
         final=request.replyTool!==undefined&&calls.some(c=>c.name===request.replyTool);
         if(packages&&!packages.validBatch(calls))throw new ArgumentFailure('package_batch','use_package');
         if(final&&calls.length!==1)throw new ArgumentFailure('mixed_final',request.replyTool);
+        const conditional=calls.filter(c=>request.actionReplies?.includes(c.name)&&Object.hasOwn(c.arguments,replyField(c.name)));
+        if(conditional.length){
+          if(conditional.length!==1||calls.length!==1||final)throw new ArgumentFailure('mixed_final',conditional[0].name);
+          const field=replyField(conditional[0].name);
+          const value=conditional[0].arguments[field];
+          if(typeof value!=='string'||!value.trim()||value.length>16000)throw new ArgumentFailure('schema',conditional[0].name);
+          conditionalReply=value;
+          // The response belongs to this turn, never to the app executor.
+          delete conditional[0].arguments[field];
+        }
         if(corrected)for(const [i,call] of calls.entries()){
           if(calls.slice(0,i).some(c=>c.name===call.name&&isDeepStrictEqual(c.arguments,call.arguments)))
             throw new ArgumentFailure('duplicate',call.name);
@@ -219,8 +243,8 @@ export async function runToolTurns(
         continue;
       }
       for(const call of calls)if(call.id)ids.add(call.id);
-      // Two business rounds plus at most two package discovery rounds.
-      if(packages&&calls.every(call=>call.name==='use_package')&&limit<4)limit++;
+      // Legacy callers retain their bounded discovery allowance. Managed private turns use AgentBudget.
+      if(!managed&&packages&&calls.every(call=>call.name==='use_package')&&limit<4)limit++;
       const expected=structuredClone(calls);
       signal.throwIfAborted();
       const finish=request.trace?.select(expected);
@@ -242,6 +266,19 @@ export async function runToolTurns(
         // Only a registered, validated and accepted terminal operation can
         // end the loop here. The regular reply parser still checks its output.
         if(final)return JSON.stringify(expected[0].arguments,(_k,v)=>typeof v==='string'?redact(v,request.key):v);
+        if(conditionalReply!==undefined){
+          const receipt=byId.get(expected[0].callId);
+          // Never display a proposed success reply if the executor did not
+          // return a verified success. No extra model call just to report that.
+          const daily=['generate_character_diary','generate_character_schedule'].includes(expected[0].name);
+          const card=replyField(expected[0].name)==='replyWithCard';
+          const confirmed=card?receipt?.status===(expected[0].name==='invite_star_trail'?'ready':'pending_delivery'):
+            daily?receipt?.status==='saved'&&receipt.day===expected[0].arguments.day:
+            receipt?.status==='ok'&&(expected[0].arguments.deliverNow!==true||receipt.delivered===true);
+          if(confirmed)return JSON.stringify({reply:redact(conditionalReply,request.key)});
+          const missing=/[\u3400-\u9fff]/u.test(conditionalReply)?'这次操作没能确认成功。':'I could not confirm that the action succeeded. Please check the app.';
+          return JSON.stringify({reply:missing});
+        }
       }finally{finish?.(receipts);}
     }
     throw new DirectFailure('tool_round_limit');

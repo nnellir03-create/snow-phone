@@ -14,6 +14,8 @@
 | HTTP 客户端、登录与 CSRF | [core-client.js](../ai/core-client.js) |
 | Fastify 核心、路由与静态入口 | [app.ts](../server/src/core/app.ts) |
 | 私聊、语言模型请求及上下文 | [private-chat.ts](../server/src/core/private-chat.ts) · [context.ts](../server/src/context.ts) · [prompts.ts](../server/src/prompts.ts) |
+| 私聊按授权提前读取应用数据、随动作返回回复 | [app-snapshot.ts](../server/src/core/app-snapshot.ts) · [app-replies.ts](../server/src/core/app-replies.ts) · [app-snapshot.test.mjs](../server/tests/app-snapshot.test.mjs) |
+| App 工具首轮路由、单次操作与回执回复 | [tool-selection.ts](../server/src/core/tool-selection.ts) · [tool-turns.ts](../server/src/b1/tool-turns.ts) · [app-mcp.ts](../server/src/core/app-mcp.ts) · [direct-app-turn.test.mjs](../server/tests/direct-app-turn.test.mjs) |
 | 定位、天气查询与缓存 | [location.ts](../server/src/core/location.ts) · [weather.ts](../server/src/core/weather.ts) · [定位测试](../server/tests/location.test.mjs) |
 | SQLite 打开、数据路径与配置 | [repository.ts](../server/src/b2/repository.ts) · [location.ts](../server/src/b2/location.ts) |
 | 浏览器存档与备份 | [storage](../storage/) · [存储方式](../README.md#存储方式) |
