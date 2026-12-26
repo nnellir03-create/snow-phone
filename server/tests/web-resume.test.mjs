@@ -95,6 +95,30 @@ test('cached account page checks the owner before revealing the same document',a
   })]);
   assert.equal(await page.evaluate(()=>globalThis.probe),undefined);
 });
+test('going online after leaving an offline retry screen cannot restart account work',async t=>{
+  const page=await fixture(t,'<!doctype html><meta name="snow-account" content="test"><body>Inbox</body>');
+  await page.goto(origin);
+  await page.evaluate(()=>{
+    const w=globalThis;
+    w.probes=0;
+    w.fetch=async()=>{
+      if(++w.probes===1)throw Error('offline');
+      return Response.json({id:'test'});
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  const transition=name=>page.evaluate(name=>globalThis.dispatchEvent(
+    new globalThis.PageTransitionEvent(name,{persisted:true})),name);
+  await transition('pagehide');
+  await transition('pageshow');
+  await page.getByRole('button',{name:'暂时无法恢复，请点此重试'}).waitFor();
+  await transition('pagehide');
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
+  assert.deepEqual(await page.evaluate(()=>[globalThis.probes,globalThis.snowAccount.signal.aborted]),[1,true]);
+  await transition('pageshow');
+  await page.getByText('Inbox').waitFor();
+  assert.deepEqual(await page.evaluate(()=>[globalThis.probes,globalThis.snowAccount.signal.aborted]),[2,false]);
+});
 test('voice configuration and diagnostics stay outside the account model queue',()=>{
   for(const path of ['voice/settings','voice/catalog','voice/stt/test','probe'])
     assert.equal(modelPath.test('/api/v1/b2/'+path),false,path);

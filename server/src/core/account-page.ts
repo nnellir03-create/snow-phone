@@ -304,8 +304,9 @@ export const accountClient=`(()=>{
     else globalThis.SnowPhoneDialogs.alert('退出失败，请刷新后重试');
   });
   // Keep a cached account private until the session and the saved page still match.
-  let restoreId=0,retry;
+  let restoreId=0,retry,away=false;
   function stopWork(){
+    away=true;
     restoreId++;
     sessionWork.abort();
   }
@@ -314,9 +315,14 @@ export const accountClient=`(()=>{
     stopWork();
     if(event.persisted)document.documentElement.hidden=true;
   });
-  window.addEventListener('pageshow',event=>{if(event.persisted)void restore();});
+  window.addEventListener('pageshow',event=>{
+    if(!event.persisted)return;
+    away=false;
+    void restore();
+  });
   window.addEventListener('online',()=>{if(retry)void restore();});
   async function restore(){
+    if(away)return;
     const attempt=++restoreId;
     document.documentElement.hidden=true;
     try{
