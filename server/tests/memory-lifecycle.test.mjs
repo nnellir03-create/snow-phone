@@ -5,6 +5,76 @@ import {test} from 'node:test';
 import {standardWeights} from '../dist/memory/hybrid.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 
+test('Native recall after restart keeps cold OB startup outside the search deadline',async t=>{
+  const f=memoryFixture(t);
+  const source=f.add('Cedar locker AQUA731');
+  f.remember('Cedar locker AQUA731',{sources:[source]});
+  const manager=f.writer.manager,run=manager.run;
+  const calls=[];
+  let ready;
+  const start=()=>ready??=new Promise(resolve=>setTimeout(resolve,2000));
+  manager.startup=role=>{assert.equal(role,'A');return start()};
+  manager.run=(role,job,work)=>run(role,job,ob=>work({...ob,async search(...args){
+    await start();
+    args[2]?.();
+    calls.push(args[0]);
+    return ob.search(...args);
+  }}));
+  for(const phase of ['cold','warm']){
+    const result=await f.recall('Cedar');
+    assert.match(result.text,/AQUA731/,phase);
+    result.verify();
+  }
+  assert.deepEqual(calls,['Cedar','Cedar']);
+});
+
+test('Native recall still times out a slow search after startup',async t=>{
+  const f=memoryFixture(t);
+  f.remember('Cedar locker AQUA731');
+  let searches=0;
+  f.writer.manager.startup=async()=>{};
+  f.writer.manager.run=async(role,job,work)=>work({async search(){
+    searches++;
+    await new Promise(resolve=>setTimeout(resolve,2000));
+    return f.records.A;
+  }});
+  const result=await f.recall('Cedar');
+  assert.equal(result.context.selection.memory,'timeout');
+  assert.deepEqual(result.injected,[]);
+  assert.equal(searches,1);
+});
+
+test('Native recall adds no startup wait without a live receipt or read access',async t=>{
+  const f=memoryFixture(t),starts=[];
+  f.writer.manager.startup=async role=>{starts.push(role)};
+  f.remember('Cedar locker',{role:'B'});
+  await f.recall('Cedar');
+  f.remember('Cedar locker');
+  f.configure({read:false});
+  assert.equal((await f.recall('Cedar')).text,'');
+  assert.deepEqual(starts,[]);
+});
+
+for(const change of ['revoked','edited','aborted','failed']){
+  test('Native recall sends no query when cold startup is '+change,async t=>{
+    const f=memoryFixture(t),controller=new AbortController(),gate=Promise.withResolvers();
+    const message=f.add('Cedar'),queries=[];
+    f.remember('Cedar locker');
+    f.writer.manager.startup=()=>gate.promise;
+    f.writer.manager.run=async(role,job,work)=>work({search:async query=>{queries.push(query);return []}});
+    const pending=f.recall('Cedar',{current:message,signal:controller.signal});
+    if(change==='revoked')f.configure({read:false});
+    if(change==='edited')f.db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(message);
+    if(change==='aborted')controller.abort();
+    if(change==='failed')gate.reject(Error('OB failed to start'));
+    else gate.resolve();
+    if(change==='edited')await assert.rejects(pending,{code:'memory_stale'});
+    else if(change==='aborted')await assert.rejects(pending,{name:'AbortError'});
+    else assert.equal((await pending).text,'');
+    assert.deepEqual(queries,[]);
+  });
+}
+
 function routes(f,device){
   const handlers=new Map();
   f.service.register({addHook(){},post(path,...args){handlers.set(path,args.at(-1))}},{authorize:()=>'owner'},device);

@@ -389,13 +389,15 @@ export class MemoryService{
     if(!valid())return fail(403,'memory_source_invalid');
     signal.throwIfAborted();
     if(w.unregistered(role))w.initialize(role);
-    // A cold account process can take longer than a search, including after idle
-    // retirement. Start it without any user text and bound only the local startup.
-    const account=w.importApproval(role)?.account&&w.permissions(role).read;
+    // Join this role's startup without sending chat text or spending the search budget.
+    const readable=w.permissions(role).read;
+    const account=readable&&w.importApproval(role)?.account;
+    const native=readable&&w.db.prepare('SELECT 1 FROM memory_live_receipts WHERE role_id=? LIMIT 1').get(role);
     let available=true;
-    if(account){
+    if(native||account){
       const ready=AbortSignal.any([signal,AbortSignal.timeout(10000)]);
-      try{await abortable(w.warmAccountRecall(role),ready)}catch{signal.throwIfAborted();available=false}
+      try{await abortable(native?w.manager.startup(role):w.warmAccountRecall(role),ready)}
+      catch{signal.throwIfAborted();available=false}
       if(!valid())return fail(409,'memory_stale');
     }
     const initial=w.permissions(role),weights=initial.value.hybrid??standardWeights;
