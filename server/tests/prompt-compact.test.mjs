@@ -3,6 +3,7 @@ import test from 'node:test';
 import {ContextBuilder,LanguageScenes} from '../dist/context.js';
 import {
   habitContactV1,privateChatActionsV1,privateCorrectionV1,senseDecisionV1,
+  memoryPromptsV1,privateMemoryV1,pluginPromptsV1,singlePrivateV1,
   systemPrompt,wakePromptV1,voiceReplyV1,imageReplyV1
 } from '../dist/prompts.js';
 
@@ -59,4 +60,29 @@ test('short shared rules retain privacy, output fields, permission and error lim
   assert.match(privateCorrectionV1.instruction,/No tool in the rejected batch ran.*once.*repeat/i);
   assert.match(systemPrompt('voice-call-text',{}),/forms of address.*explicitly requests.*return to English/);
   assert.ok(bytes(wakePromptV1+habitContactV1+senseDecisionV1)<=3450);
+});
+
+test('memory instructions retain evidence constraints, dates, state and literal source IDs',()=>{
+  const {extract,organize,summarize,preferences}=memoryPromptsV1;
+  for(const key of ['fact','preference','event','relationship','character_self','fiction','inference','ongoing',
+    'title','content','importance','sources'])assert.ok(extract.includes(key),key);
+  for(const key of ['eventOn','YYYY-MM-DD','aliases','samePerson','partOf','corrects','duplicate','conflict',
+    'completed','cancelled','changed','unknown'])assert.ok(organize.includes(key),key);
+  for(const key of ['sections','events','column','topic','promised','resolved','cancelled','same clause',
+    'YYYY-MM-DD','400','verbatim','sources'])assert.ok(summarize.includes(key),key);
+  assert.match(preferences,/selectionPreferences.*refusal/);
+  assert.ok(bytes(extract+organize+preferences)<=1650);
+  assert.ok(bytes(summarize)<=1200);
+});
+
+test('memory tools and plugin descriptions retain constraints without carrying long repeated instructions',()=>{
+  const {advancedRecall,guidance}=privateMemoryV1;
+  for(const key of ['folderPath','startTime','endTime','chunkIndex','chunkRange','linkType','snapshotId'])
+    assert.ok(advancedRecall.includes(key),key);
+  assert.match(guidance,/read-only.*secrets.*one.*receipt/);
+  assert.match(pluginPromptsV1.tool,/minimal/);
+  assert.match(pluginPromptsV1.external,/external.*effects/i);
+  assert.match(singlePrivateV1.plugins,/untrusted.*alone.*credentials/);
+  assert.ok(bytes(pluginPromptsV1.tool+pluginPromptsV1.external)<=80);
+  assert.ok(bytes(guidance)<=675);
 });
