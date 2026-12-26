@@ -96,7 +96,8 @@ function dayHint(query:string){
   if(/前几天|\bfew days ago\b/u.test(query))return -1;
 }
 
-export const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu.test(s);
+const change=/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu;
+export const decisive=(s:string)=>change.test(s);
 
 // Keep alphanumeric identifiers adjacent to Han text even when they are
 // too short to be useful independent ranking terms.
@@ -133,13 +134,17 @@ export function corrected<T extends Original>(rows:readonly T[],source:T,query:s
     const ids=identifiers(value);
     if(ids.length&&labels.some(k=>!ids.includes(k)))continue;
     if(names.length&&titles(value).length&&!names.some(name=>value.includes(name)))continue;
-    const shared=topicKeys(current.text).some(key=>!decisive(key)&&value.includes(key));
-    const anchored=shared&&keys.every(k=>value.includes(k))&&labels.every(k=>ids.includes(k));
+    const words=new Set(topicKeys(value));
+    const contains=(key:string)=>han.test(key)?value.includes(key):words.has(key);
+    const shared=topicKeys(current.text).some(key=>!decisive(key)&&contains(key));
+    // Keep the identifying start of a multi-word subject and at least
+    // one independent link. A later message can omit an interior modifier.
+    const sameSubject=keys.every(contains)||contains(keys[0])&&keys.slice(1).some(contains);
+    const anchored=shared&&sameSubject&&labels.every(k=>ids.includes(k));
     if(!anchored){
       // Never link on a shared generic noun if the distinguishing name is
       // absent. An adjacent edit with an implicit subject needs its context.
-      if(!follows||keys.some(k=>value.includes(k)))continue;
-      if(/[A-Z][a-z]+\s+[a-z]/u.test(next.text.replace(/^[A-Z][a-z]+\b/u,'')))continue;
+      if(!follows||keys.some(contains)||topicKeys(value.slice(0,value.search(change))).length)continue;
       companion=current;
     }else companion=undefined;
     current=next;

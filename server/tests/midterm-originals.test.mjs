@@ -237,3 +237,18 @@ test('A different title corrects its own statement, never a neighboring quoted w
   assert.ok(hit.text.includes(row));
   assert.doesNotMatch(hit.text,/紫藤|槐树/);
 });
+
+for(const count of [1,5])for(const [query,source,update,linked] of [
+  ['When is the Aurora meeting?','The Aurora meeting is on Tuesday.','My dentist appointment moved to Friday.',false],
+  ['When is the Aurora project meeting?','I rescheduled the Aurora project meeting to Friday.','I moved the Aurora meeting to Saturday instead.',true],
+  ['When is the Aurora project meeting?','I rescheduled the Aurora project meeting to Friday.','I moved the Borealis meeting to Saturday instead.',false]
+])test('Scoped updates respect the original subject and slot count '+count+' · '+update,async t=>{
+  const f=setup(t);
+  f.configure({count});
+  f.add(source,{hours:3});
+  f.add(update,{hours:2});
+  const hit=await f.recall(query);
+  assert.ok(hit.text.includes(linked?update:source));
+  assert.ok(!hit.text.includes(linked?source:update));
+  hit.verify();
+});
