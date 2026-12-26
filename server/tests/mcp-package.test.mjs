@@ -225,3 +225,20 @@ test('An idle skip discards a proposed signed note before issuing a delivery rec
   assert.match(JSON.stringify(sent[2]),/pending_delivery/);
   assert.deepEqual(result,{});
 });
+
+for(const mode of ['incomplete','cancelled','grant removed','duplicate id'])test('MCP rejects '+mode+' execution results',async()=>{
+  const {openPackages}=await import('../dist/core/app-mcp.js');
+  const controller=new AbortController();
+  let invoked=false;
+  const pkg=openPackages(defs,new Set(['reading','notes']),async calls=>{
+    invoked=true;
+    if(mode==='cancelled')controller.abort();
+    if(mode==='grant removed')pkg.offer([]);
+    if(mode==='incomplete')return [];
+    return calls.map(({callId})=>({callId,value:{status:'ok'}}));
+  });
+  pkg.offer();
+  const jobs=defs.slice(0,2).map(({name},index)=>({name,callId:mode==='duplicate id'?'a':String(index),arguments:{}}));
+  await assert.rejects(pkg.run(jobs,controller.signal));
+  assert.equal(invoked,mode!=='duplicate id');
+});

@@ -32,7 +32,8 @@ const changes=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('note-order'),body:z.strictObject({operationId:z.uuid(),ids:z.array(z.string())})}),
   z.strictObject({type:z.literal('app'),body:z.strictObject({operationId:z.uuid(),command})})
 ]);
-const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),
+export type PageChange=z.infer<typeof changes>;
+const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),toolOperation:z.uuid().optional(),
   changes:z.array(changes).min(1).max(500)});
 
 // Idle notes are created only alongside one new proactive message. Ordinary edits to
@@ -110,6 +111,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       if(!head||head.generation!==batch.generation||head.sequence!==batch.sequence)
         return fail(409,'business_generation_conflict');
       if(contact)consume=checkContactNote(repo,access.authorizedSession(req).id,contact.value);
+      const tool=batch.toolOperation?bridge.stagePage(access.authorizedSession(req),batch.toolOperation,batch.changes):undefined;
       const sources:CheckinSources=new Map();
       for(const item of batch.changes){
         const id=item.body.operationId;
@@ -153,6 +155,10 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       access.authorize(req);
       if(req.raw.aborted||reply.raw.destroyed)return fail(409,'business_page_cancelled');
       library.attachPageMedia(staged);
+      if(tool){
+        if(!tool.verify())return fail(409,'tool_result_invalid');
+        chatCommits.push(tool.commit);
+      }
       repo.recordPage(key,digest,head.sequence+1);
       return {sequence:head.sequence+1,digest};
     });

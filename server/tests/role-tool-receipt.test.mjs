@@ -4,31 +4,89 @@ import test from 'node:test';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
+import {encodeRecord} from '../dist/business/library-import.js';
 
 const event={date:'2032-03-29',time:'09:00',title:'约定 · 原文',repeat:'never',note:''};
 const initial={species:'lemon',health:70,care:1,slot:1,done:''};
-function fixture(t){
+
+for(const [name,permission,args,value={status:'ok'}] of [
+  ['change_chat_theme','theme.change',{theme:'lilac'}],
+  ['publish_character_moment','moments.publish',{text:'原文🌿'}],
+  ['draft_user_moment','moments.user.publish',{text:'原文🌿'}],
+  ['draft_user_reply','moments.user.reply',{text:'原文🌿'}],
+  ['manage_shared_music','music.control',{action:'create',title:'晚风'},{status:'ok',title:'晚风',count:0}],
+  ['manage_shared_music','music.control',{action:'add'},{status:'ok',title:'晚风',count:2}],
+  ['manage_shared_music','music.control',{action:'replace',playlistIndex:0},{status:'ok',title:'晚风',count:2}],
+  ['respond_takeout_proxy','takeout.order',{ref:randomUUID(),decision:'accept'}],
+  ['expedite_shopping_gift','shopping.order',{ref:randomUUID()}],
+  ['edit_signed_note','notes.read',{ref:randomUUID(),text:'原文🌿'}],
+  ['set_signed_note_star','notes.read',{ref:randomUUID(),starred:true}],
+  ['use_x_forum','forum.use',{action:'publish',text:'原文🌿'},{status:'ok',id:'post'}]
+])test('a success without a matching commit is rejected · '+name+' '+(args.action||''),async t=>{
+  const {send}=fixture(t,[permission]);
+  await assert.rejects(send(name,args,value),{code:'tool_result_invalid'});
+});
+
+for(const mode of ['absent','wrong amount','old','withdrawn','already_recorded','saved'])test('wallet gift · '+mode,async t=>{
+  const {send,turnId,repo}=fixture(t,['wallet.gift']);
+  const id='char-gift:a:'+turnId,note='甜点',cents=350,message=randomUUID();
+  function save(){
+    repo.apps.apply(randomUUID(),{action:'ledger',revision:0,value:{id:'transfer:'+id,kind:'transfer',cents,createdAt:1},
+      messages:[{role:'a',id:message,value:{author:'char',kind:'transfer',text:'礼物',transferNote:note,transferId:id,transferCents:cents}}]});
+  }
+  const status=mode==='already_recorded'?mode:'ok';
+  if(mode==='old'||mode==='already_recorded')save();
+  const result=send('give_user_simulated_money',{cents,note},{status,cents:mode==='wrong amount'?1:cents},()=>{
+    if(mode!=='old'&&mode!=='already_recorded'&&mode!=='absent')save();
+    if(mode==='withdrawn')repo.db.prepare("UPDATE messages SET deleted=1 WHERE id=?").run(message);
+  });
+  if(mode==='saved'||mode==='already_recorded')assert.equal((await result)[0].value.status,status);
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const domain of ['shopping','takeout'])for(const mode of ['absent','old','wrong amount','wrong title','withdrawn','saved'])
+  test(domain+' gift · '+mode,async t=>{
+    const {send,turnId,repo}=fixture(t,[domain+'.order']);
+    const shop=domain==='shopping',id='gift-'+turnId,message=randomUUID(),title=shop?'杯子':'无糖豆浆',cents=1000;
+    const save=()=>repo.apps.apply(randomUUID(),{action:'checkout',role:'a',domain,id,walletRevision:0,
+      value:{id,roleId:'a',recipientId:'user',payment:'character',createdAt:10,...(shop?
+        {lines:[{id:'mug',title,cents,qty:1}],arrivesAt:20}:{total:10,status:'delivering',deliverAt:20,items:[{name:title,quantity:1,price:5}]})},
+      messages:[{id:message,role:'a',value:{author:'char',text:'gift',[shop?'shopOrderId':'deliveryOrderId']:id}}]});
+    if(mode==='old')save();
+    const result=send('place_'+domain+'_order',shop?{product:'mug'}:{dish:'soy-milk'},
+      {status:'ok',orderId:id,title:mode==='wrong title'?'other':title,cents:mode==='wrong amount'?1:cents},()=>{
+        if(mode!=='old'&&mode!=='absent')save();
+        if(mode==='withdrawn')repo.db.prepare("UPDATE messages SET payload=json_set(payload,'$.revoked',1) WHERE id=?").run(message);
+      });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+function fixture(t,permissions=[]){
   const repo=new ProfileRepository(':memory:');
   t.after(()=>repo.close());
   const grants=repo.appGrants(true);
-  repo.db.prepare("INSERT INTO imports(digest,summary,apps_summary,life_summary,social_summary) VALUES('mock','{}','{}','{}','{}')").run();
+  repo.db.prepare("INSERT INTO imports(digest,summary,apps_summary,life_summary,social_summary,conversation_summary) VALUES('mock','{}','{}','{}','{}','{}')").run();
   repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true}});
   for(const role of ['a','b'])repo.save('char',role,0,{name:role},randomUUID(),randomUUID());
-  for(const permission of ['calendar.read','garden.read'])grants.allow('a',permission);
+  for(const permission of ['calendar.read','garden.read',...permissions])grants.allow('a',permission);
   const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
   const owner={id:'test',expiresAt:Date.now()+60000};
   const {reference}=policy.resume(owner,randomUUID(),'a');
   const bridge=new BrowserToolBridge(policy);
   const {connectionId}=bridge.register(owner,reference);
   const turnId=randomUUID(),attemptId=randomUUID();
-  const send=async(name,args,value,commit)=>{
-    const active=bridge.begin(owner,connectionId,{turnId,attemptId},new AbortController().signal,async(type,operation)=>{
+  const send=async(name,args,value,commit,after)=>{
+    const active=bridge.begin(owner,connectionId,{turnId,attemptId,mcp:true},new AbortController().signal,async(type,operation)=>{
       assert.equal(type,'tool_request');
-      commit?.();
+      commit?.(operation);
       await bridge.accept(owner,{...operation,result:{status:'success',value}});
       assert.throws(()=>bridge.accept(owner,{...operation,result:{status:'success',value}}),{code:'tool_result_invalid'});
     });
-    try{return await active.resolve([{name,arguments:args,callId:'test'}]);}
+    try{
+      const result=await active.resolve([{name,arguments:args,callId:'test'}]);
+      if(after){after();active.beforeRound();}
+      return result;
+    }
     finally{active.close();}
   };
   const eventId=randomUUID();
@@ -38,8 +96,119 @@ function fixture(t){
     {status:'ok',eventId},commit);
   const garden=(garden,expectedRevision=1)=>repo.social.saveRecord(randomUUID(),{
     domain:'couple',role:'a',id:'a',expectedRevision,value:{acceptedAt:1,garden}});
-  return {saveEvent,calendar,send,garden,turnId};
+  const stage=(operation,changes)=>bridge.stagePage(owner,operation.operationId,changes);
+  return {saveEvent,calendar,send,garden,turnId,repo,stage,bridge,owner,connectionId,reference,policy};
 }
+
+for(const mode of ['wrong operation','no commit','other role','late edit','saved'])test('playlist transaction · '+mode,async t=>{
+  const {repo,stage,send}=fixture(t,['music.control']);
+  const title='歌单 · 原文';
+  const result=send('manage_shared_music',{action:'create',title},{status:'ok',title,count:0},operation=>{
+    const role=mode==='other role'?'b':'a';
+    const command={action:'edit',kind:'playlist',id:'shared:'+role,role,revision:0,value:{title,tracks:[]}};
+    const changes=[{type:'app',body:{command,operationId:randomUUID()}}];
+    assert.equal(operation.pageReceipt,true);
+    if(mode==='wrong operation'){
+      assert.throws(()=>stage({operationId:randomUUID()},changes),{code:'app_tool_permission_denied'});
+      return;
+    }
+    const proof=stage(operation,changes);
+    repo.apps.apply(changes[0].body.operationId,command);
+    assert.equal(proof.verify(),mode!=='other role');
+    if(mode!=='no commit'&&mode!=='other role')proof.commit();
+    if(mode==='late edit')repo.apps.apply(randomUUID(),{...command,revision:1,value:{title:'changed',tracks:[]}});
+  });
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const name of ['draft_user_moment','publish_character_moment','draft_user_reply'])test(name+' · transaction',async t=>{
+  const {stage,send,repo}=fixture(t,['moments.publish','moments.user.publish','moments.user.reply']);
+  const id=randomUUID(),text='晚安 🍋',reply=name==='draft_user_reply';
+  const post={id,expectedRevision:0,action:'save',value:{id,text:reply?'post':text,visibility:'public',
+    ...(name==='publish_character_moment'&&{author:'a'})}};
+  if(reply)repo.social.saveMoment(randomUUID(),post);
+  const result=await send(name,{text},{status:'ok'},operation=>{
+    const body=reply?{id,action:'comment',expectedRevision:1,commentId:randomUUID(),value:{text}}:post;
+    const proof=stage(operation,[{type:'moment',body}]);
+    repo.social.saveMoment(randomUUID(),body);
+    assert.ok(proof.verify());
+    proof.commit();
+  });
+  assert.equal(result[0].value.status,'ok');
+});
+
+for(const mode of ['wrong operation','old','saved'])test('forum publish · '+mode,async t=>{
+  const {send,repo,turnId}=fixture(t,['forum.use']);
+  const id=randomUUID(),args={action:'publish',text:'合成帖子'};
+  const value={posts:[{id,author:'char:a',text:args.text,at:1}],following:[],likes:{},reposts:{},
+    charActors:{'char:a':{profile:{},likes:{},reposts:{},votes:{},following:{},operations:{[turnId+'|'+JSON.stringify(args)]:id}}}};
+  const save=key=>repo.social.saveForum(key,{expectedRevision:0,value},{role:'a',turnId,args});
+  if(mode==='old')save(randomUUID());
+  const result=send('use_x_forum',args,{status:'ok',id},operation=>{
+    if(mode!=='old')save(mode==='saved'?operation.operationId:randomUUID());
+  });
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const mode of ['absent','old turn','changed','saved']){
+  test('couple question · '+mode,async t=>{
+    const {send,garden,turnId,repo}=fixture(t);
+    garden({},0);
+    const question='下雨了吗？';
+    const result=send('couple_question',{question},{status:'ok'},()=>{
+      if(mode!=='absent')repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:1,
+        value:{invitation:{kind:'answer',sourceTurn:mode==='old turn'?randomUUID():turnId,question:mode==='changed'?'other':question}}});
+    });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+  test('harvest comment · '+mode,async t=>{
+    const {send,garden,turnId}=fixture(t);
+    const lemon={count:2,harvest:1},comment='新鲜 🍋';
+    garden({journal:{lemon}},0);
+    const turn=mode==='old turn'?randomUUID():turnId;
+    const result=send('comment_garden_harvest',{species:'lemon',comment},{status:'ok'},()=>{
+      if(mode!=='absent')garden({journal:{lemon:{...lemon,charNote:mode==='changed'?'other':comment}},agentTurns:[turn],lastAgentTurn:turn});
+    });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+}
+
+for(const mode of ['absent','old turn','revoked','changed','saved'])test('keepsake · '+mode,async t=>{
+  const {send,garden,turnId,repo}=fixture(t);
+  garden({},0);
+  const id=randomUUID(),text='原话 🌿',comment='纪念';
+  repo.db.prepare("INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES(?,'a',1,1,'user',?,?)")
+    .run(id,mode==='old turn'?randomUUID():turnId,JSON.stringify({text}));
+  const result=send('keep_message',{comment},{status:'ok'},()=>{
+    if(mode!=='absent')repo.social.saveRecord(randomUUID(),{domain:'keepsake',role:'a',id,expectedRevision:0,
+      value:{id,text:mode==='changed'?'other':text,by:'char',charNote:comment}});
+    if(mode==='revoked')repo.db.prepare("UPDATE messages SET payload='{\"revoked\":true}' WHERE id=?").run(id);
+  });
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const mode of ['absent','old turn','other role','anchor','saved','already_recorded'])test('reading bubble · '+mode,async t=>{
+  const {send,turnId,repo:{db}}=fixture(t,['book.annotate']);
+  const text='一条气泡',title='书名';
+  db.prepare("INSERT INTO books(id,revision,ordinal,payload) VALUES('b',1,1,?)").run(encodeRecord({title}));
+  db.exec("INSERT INTO media_objects VALUES('m',printf('%064d',1),'text/plain',42); INSERT INTO book_versions VALUES('b','v','m',21)");
+  db.prepare("INSERT INTO reading_states(book_id,version_id,char_id,payload) VALUES('b','v','a',?)").run(encodeRecord({anchor:7}));
+  const save=()=>db.prepare("INSERT INTO reading_discussions VALUES('b',1,?)").run(encodeRecord({
+    operation:'char-bubble:'+(mode==='old turn'?randomUUID():turnId),answer:text,question:'',
+    charId:mode==='other role'?'b':'a',anchor:mode==='anchor'?8:7}));
+  if(mode==='already_recorded')save();
+  const status=mode==='already_recorded'?mode:'ok';
+  const result=send('leave_reading_bubble',{text},{status,title},()=>{
+    if(mode!=='absent'&&status==='ok')save();
+  });
+  if(mode==='saved'||mode==='already_recorded')assert.equal((await result)[0].value.status,status);
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
 
 for(const [task,before,after] of [
   ['plant_lemon',{}, {active:{...initial,care:0}}],
@@ -80,3 +249,47 @@ for(const task of ['water','leave_note'])for(const mode of ['absent','different 
     if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
     else await assert.rejects(result,{code:'tool_result_invalid'});
   });
+
+test('withdrawn business evidence cannot be fed into a later round',async t=>{
+  const {send,repo}=fixture(t);
+  const eventId=randomUUID();
+  const create=()=>repo.life.fromPage(randomUUID(),[
+    {domain:'calendar',action:'save',role:'a',id:eventId,expectedRevision:0,payload:event}]);
+  await assert.rejects(send('create_calendar_event',{title:event.title,date:event.date,time:event.time,utcOffsetMinutes:0},
+    {status:'ok',eventId},create,()=>repo.db.prepare('UPDATE calendar_events SET deleted=1 WHERE id=?').run(eventId)),
+    {code:'tool_result_invalid'});
+});
+
+for(const mode of ['wrong theme','saved'])test('confirmed theme · '+mode,async t=>{
+  const {send,stage,repo}=fixture(t,['theme.change']);
+  const result=send('change_chat_theme',{theme:'lilac'},{status:'ok'},operation=>{
+    const command={action:'edit',kind:'app',id:'settings',revision:1,
+      value:{behavior4:true,background:mode==='saved'?'浅紫色':'暖杏色'}};
+    const proof=stage(operation,[{type:'app',body:{command}}]);
+    repo.apps.apply(randomUUID(),command);
+    assert.equal(proof.verify(),mode==='saved');
+    if(mode==='saved')proof.commit();
+  });
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const mode of ['disconnect','revoked','stale turn','restart'])test('no page commit after '+mode,async t=>{
+  const {bridge,owner,connectionId,policy,reference,stage}=fixture(t,['theme.change']);
+  const source=new AbortController();
+  let current=true,denied=false;
+  const active=bridge.begin(owner,connectionId,{turnId:randomUUID(),attemptId:randomUUID(),
+    verifyTurn(){if(!current)throw Error('stale');}},source.signal,async(_,operation)=>{
+    if(mode==='disconnect')source.abort();
+    if(mode==='revoked')policy.unbind(owner,reference);
+    if(mode==='stale turn')current=false;
+    if(mode==='restart')assert.throws(()=>new BrowserToolBridge(policy).stagePage(owner,operation.operationId,[]));
+    else assert.throws(()=>stage(operation,[]));
+    denied=true;
+    throw Error('cancelled');
+  });
+  try{
+    await assert.rejects(active.resolve([{name:'change_chat_theme',callId:'edit',arguments:{theme:'lilac'}}]));
+    assert.equal(denied,true);
+  }finally{active.close();}
+});
