@@ -1,4 +1,4 @@
-// node scripts/measure-account-page.mjs [rounds] [client-commit] [extra-baseline] [--compare-serving] [same-server-control]. Build server first.
+// node scripts/measure-account-page.mjs [rounds] [client-commit] [extra-baseline] [--compare-serving] [same-server-control] [--scroll] [--archive-phases]. Build server first.
 // The private-origin harness follows archived-chat-browser.test.mjs. The client changes,
 // while the synthetic login, account script and SQLite fixture stay fixed. See WEB_PERFORMANCE.md.
 // Interception disables the HTTP cache, so reload only means the same browser context.
@@ -14,10 +14,12 @@ import {chromium} from 'playwright';
 import {accountClient} from '../server/dist/core/account-page.js';
 
 import {account,origin,routeAccount} from '../server/tests/web-account-fixture.mjs';
+import {traceArchive,archivePhases} from './archive-phases.mjs';
 
 const rounds=Number(process.argv[2]??1);
 assert.ok(Number.isSafeInteger(rounds)&&rounds>0);
-const [candidate='working',extra,mode,control]=process.argv.slice(3);
+const trace=process.argv.includes('--archive-phases');
+const [candidate='working',extra,mode,control]=process.argv.slice(3).filter(arg=>!['--scroll','--archive-phases'].includes(arg));
 const clients=['snowphone/00-base','94c2b42',extra,control,candidate].filter(Boolean).map(version=>{
   const read=name=>version==='working'?readFileSync(new URL('../'+name,import.meta.url),'utf8'):
     execFileSync('git',['show',version+':'+name],{encoding:'utf8',maxBuffer:4*1024*1024});
@@ -26,7 +28,7 @@ const clients=['snowphone/00-base','94c2b42',extra,control,candidate].filter(Boo
   for(const [,name] of html.matchAll(/(?:src|href)="((?:frontend|storage|ai)\/[a-z0-9-]+\.(?:css|js))"/g)){
     assets.set('/'+name,read(name).replace('/*private-origin*/false','location.origin==='+JSON.stringify(origin)));
   }
-  return {version,html,assets};
+  return {version,html:trace?traceArchive(html):html,assets};
 });
 
 function scenario(total){
@@ -126,6 +128,37 @@ async function measure(browser,{socketPath},client,total){
         assert.equal(await rows.count(),200);
       }
       row.longestTaskMs=await page.evaluate(()=>Math.max(0,...globalThis.tasks));
+      if(total>=1000&&process.argv.includes('--scroll')){
+        // After the original endpoints, keep all ten pages attached and verify both ends.
+        const start=await metrics();
+        for(let n=300;n<=1000;n+=100){
+          await page.locator('#thread [data-older]').click();
+          await rows.nth(n-1).waitFor({state:'attached'});
+          assert.equal(await rows.count(),n);
+        }
+        const loaded=await metrics();
+        row.moreLayoutMs=1000*(loaded.LayoutDuration-start.LayoutDuration);
+        row.moreTaskMs=1000*(loaded.TaskDuration-start.TaskDuration);
+        Object.assign(row,await page.locator('#thread').evaluate(async thread=>{
+          const start=performance.now();
+          let last=start,worstFrameMs=0;
+          for(const fraction of [.75,.5,.25,0,.25,.5,.75,1]){
+            thread.scrollTop=fraction*(thread.scrollHeight-thread.clientHeight);
+            await new Promise(resolve=>globalThis.requestAnimationFrame(resolve));
+            const now=performance.now();
+            worstFrameMs=Math.max(worstFrameMs,now-last);
+            last=now;
+          }
+          return {scrollMs:last-start,worstFrameMs};
+        }));
+        const end=await metrics();
+        row.scrollTaskMs=1000*(end.TaskDuration-loaded.TaskDuration);
+        row.chatHeapMiB=end.JSHeapUsedSize/1048576;
+        assert.equal(await rows.first().innerText(),'Synthetic message '+(total-1000));
+        assert.equal(await rows.last().innerText(),'Synthetic message '+(total-1));
+        assert.ok(await page.locator('#thread').evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+      }
+      if(trace)Object.assign(row,await archivePhases(page,row,total));
       results.push({phase,...row});
     }
     return results;
