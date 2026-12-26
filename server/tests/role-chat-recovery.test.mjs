@@ -13,6 +13,7 @@ import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 import {chatTasks} from '../dist/core/role-state.js';
 import {workflowProgress} from '../dist/core/private-workflow.js';
+import {changedAppsV1} from '../dist/prompts.js';
 import {mock} from './sdk-provider.mjs';
 
 const day='2032-03-28',instant=Date.parse(day+'T13:59:59Z');
@@ -53,9 +54,18 @@ function fixture(t,plan){
       repo.db.exec("INSERT INTO imports(digest,summary,conversation_summary,apps_summary,life_summary) VALUES('mock','{}','{}','{}','{}')");
       repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true,toggle0:false}});
       repo.save('char','a',0,{name:'a',permissions:{11:true}},randomUUID(),randomUUID());
+      grants.allow('a','calendar.read');
+      if(plan?.hints){
+        const initial=randomUUID();
+        repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:initial,
+          profile:{role:'a',author:'user',turnId:initial,text:'开始'}}]});
+        repo.conversations.saveMessages('a',randomUUID(),{action:'append',source:{id:initial,revision:1},
+          messages:[{id:randomUUID(),profile:{role:'a',author:'char',turnId:initial,attemptId:randomUUID(),text:'早上好'}}]});
+        repo.life.fromPage(randomUUID(),[{domain:'calendar',role:'a',id:randomUUID(),expectedRevision:0,action:'save',
+          payload:{title:'私密日历',date:day,time:'09:00'}}]);
+      }
       repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:source.id,
         profile:{role:'a',turnId,text:message,author:'user',createdAt:instant-1000}}]});
-      grants.allow('a','calendar.read');
       if(plan?.grant)grants.allow('a',plan.grant);
     }
     const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
@@ -154,10 +164,30 @@ function fixture(t,plan){
     };
     const close=async()=>{await app.close();repo.close();hosts.delete(close);};
     hosts.add(close);
-    return {repo,post,plain,close,grants,saveSchedule};
+    return {repo,post,plain,close,grants,saveSchedule,source};
   };
   return state;
 }
+
+for(const allowed of [true,false])test('only a saved private reply can consume the model’s selected hints · '+allowed,async t=>{
+  const state=fixture(t,{single:true,logged:true,hints:true,message:allowed?'午休结束啦':'不要查看任何应用'});
+  const page=state.open(),res=await page.post();
+  assert.match(res.body,/event: done/);
+  const {attemptId}=JSON.parse(res.body.split('event: done\ndata: ')[1]);
+  assert.equal(state.packets.length,1);
+  const system=state.packets[0].messages.find(m=>m.role==='system').content;
+  assert.equal(system.includes(changedAppsV1+' ["calendar"]'),allowed);
+  assert.ok(!system.includes('私密日历'));
+  assert.deepEqual(page.repo.roleChanges('a',state.turnId),['calendar']);
+  await page.close();
+  const {repo,source}=state.open();
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',source:{id:source.id,revision:1},
+    messages:[{id:randomUUID(),profile:{role:'a',author:'char',turnId:state.turnId,attemptId,text:'收到'}}]});
+  const next=randomUUID();
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:next,
+    profile:{role:'a',author:'user',turnId:next,text:'下一轮'}}]});
+  assert.deepEqual(repo.roleChanges('a',next),allowed?[]:['calendar']);
+});
 
 for(const phase of ['before send','after send'])test('an unbound account reply checks the session '+phase,async t=>{
   const state=fixture(t,{single:true}),page=state.open();
