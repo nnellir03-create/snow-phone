@@ -1,3 +1,4 @@
+import {taskClient} from './task-client.ts';
 export const accountPage=`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Snow Phone · 账号</title>
@@ -96,8 +97,8 @@ form.onsubmit=e=>{
 };
 `;
 
-// The gateway queues the same requests that the account page cancels on exit.
-export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/(?:tts|stt)$|image\/generate)|business\/memory\/action)/;
+// The authenticated gateway can finish these requests after the document detaches.
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
   const diagnostics=/^\\/api\\/v1\\/b2\\/(?:probe|draft-models|voice\\/stt\\/test|(?:voice|image)\\/catalog)$/;
@@ -141,6 +142,7 @@ export const accountClient=`(()=>{
     routes.delete(kind);
   }
   const send=window.fetch.bind(window);
+  const continueTask=window.snowTaskSupport&&(${taskClient})(send,user,()=>sessionWork.signal);
   let watchingSense;
   async function watchSense(){
     const {signal}=sessionWork;
@@ -283,7 +285,8 @@ export const accountClient=`(()=>{
       const keys=ids.map(i=>vault[i]).filter(Boolean);
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
     }
-    const result=await send(resource,{...init,headers,redirect:'error'});
+    const dispatch=continueTask&&init.method==='POST'&&(modelPath.test(path)||path==='/api/v1/business/memory/transfer')?continueTask:send;
+    const result=await dispatch(resource,{...init,headers,redirect:'error'});
     if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
       const data=await result.clone().json();
       if(Array.isArray(data.configs)){

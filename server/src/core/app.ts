@@ -1,3 +1,4 @@
+import {captureTaskContext} from './account-tasks.ts';
 import {PluginService} from './plugins.ts';
 import {brotliDecompress} from 'node:zlib';
 import {promisify} from 'node:util';
@@ -202,6 +203,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       ?authority.repo.transaction(initialize):initialize();
     if(authority){
       if(businessProfiles!==authority.repo)throw Error('Inconsistent business generation');
+      if(accountId)app.addHook('preHandler',async req=>{await captureTaskContext(req.raw,req.body)});
       app.addHook('onRequest',async req=>{
         authority.guard();
         if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/')&&req.headers['x-snow-phone-generation']!==authority.generation)

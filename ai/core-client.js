@@ -81,6 +81,24 @@
       return send(path,options);
     }
   }
+  function decodeEvent(frame){
+    const lines=frame.split('\n');
+    const event=lines.find(line=>line.startsWith('event: '))?.slice(7);
+    const value=JSON.parse(lines.find(line=>line.startsWith('data: ')).slice(6));
+    if(event==='error')throw requestError(value,'provider_failed');
+    return {event,value};
+  }
+  function readTaskResult(body,type){
+    if(/^application\/json\b/i.test(type))return JSON.parse(body);
+    if(/^text\/event-stream\b/i.test(type)){
+      for(const frame of body.split('\n\n').slice(0,-1)){
+        if(!frame.trim())continue;
+        const {event,value}=decodeEvent(frame);
+        if(event==='done')return value;
+      }
+    }
+    throw new Error('provider_stream_incomplete');
+  }
   async function stream(path, body, signal, onEvent,autoConnect,bill) {
     const response = await request(path,{method:'POST',body,signal,autoConnect,bill});
     const reader = response.body.pipeThrough(new TextDecoderStream('utf-8',{fatal:true})).getReader();
@@ -93,11 +111,8 @@
         if (buffer.length > 1024*1024) throw new Error('provider_output_too_large');
         let end;
         while ((end = buffer.indexOf('\n\n')) !== -1) {
-          const lines = buffer.slice(0,end).split('\n');
+          const {event,value}=decodeEvent(buffer.slice(0,end));
           buffer = buffer.slice(end+2);
-          const event = lines.find(line=>line.startsWith('event: '))?.slice(7);
-          const value = JSON.parse(lines.find(line=>line.startsWith('data: ')).slice(6));
-          if (event === 'error') throw requestError(value, 'provider_failed');
           if (event === 'done') return value;
           onEvent?.(event,value);
         }
@@ -226,7 +241,8 @@
       document.removeEventListener('visibilitychange',visibility);
       document.removeEventListener('freeze',freeze);
       document.removeEventListener('resume',resume);
-      if(connection)void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
+      if(connection&&!(window.snowTaskSupport&&account?.aborted))
+        void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
     }
   }
 
@@ -432,6 +448,7 @@
   }
 
   globalThis.SnowPhoneModelClient = {
+    readTaskResult,
     watchPage(id){
       let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       const send=type=>request('/page-activity',{method:'POST',keepalive:true,signal:AbortSignal.timeout(8000),

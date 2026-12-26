@@ -1,3 +1,4 @@
+import {taskCommand,type AccountTasks} from './account-tasks.ts';
 import {NotificationHub} from './notifications.ts';
 import type {createPushSender} from './notification-push.ts';
 import {SenseHub} from './sense-device.ts';
@@ -11,6 +12,7 @@ import {z} from 'zod';
 
 type Purpose='register'|'reset';
 type Options={
+  tasks?:AccountTasks;
   pushSender?:Awaited<ReturnType<typeof createPushSender>>;
   dailyState?:(owner:string,role:string,kind:'schedule'|'diary',day:string,scope:DailyScope)=>Promise<DailyState>;
   file:string;origin:string;deliver:(email:string,purpose:Purpose,code:string)=>Promise<void>};
@@ -38,7 +40,7 @@ function session(req:FastifyRequest){
   return matches?.length===1?hash(matches[0].slice(cookie.length+1)):'';
 }
 
-export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender}:Options){
+export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender,tasks}:Options){
   if(new URL(origin).origin!==origin||!origin.startsWith('https://'))throw Error('Invalid account origin');
   const db=new DatabaseSync(file);
   db.exec(`PRAGMA foreign_keys=ON;
@@ -164,6 +166,12 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     const id=identify(req);
     if(!id)return error(401);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return error(409);
+    if(action==='tasks'&&tasks){
+      if(req.headers['x-sp-account']!==id)return error(403);
+      const command=taskCommand.safeParse(req.body);
+      if(!command.success)return error(400);
+      return tasks.control(id,session(req),command.data);
+    }
     if(action==='sense-page'){
       if(req.headers['x-sp-account']!==id||!z.strictObject({}).safeParse(req.body).success)return error(403);
       const device=sense?.find(id);
@@ -200,6 +208,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
       return daily.take(id,{...task.data,day},actual,Date.now());
     }
     if(action==='logout'){
+      tasks?.clear(id,session(req));
       db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
       reply.header('Set-Cookie',cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');
       return {ok:true};
@@ -269,8 +278,9 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
       }
       db.prepare('INSERT OR REPLACE INTO account_replacements VALUES(?,?)').run(owner,stamp);
       db.exec('COMMIT');
+      tasks?.clear(owner);
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
   const replaced=(owner:string)=>db.prepare('SELECT stamp FROM account_replacements WHERE owner=?').get(owner)?.stamp as string|undefined;
-  return {notifications,active,identify,claim,idleAvailable,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
+  return {notifications,active,identify,session,claim,idleAvailable,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
 }

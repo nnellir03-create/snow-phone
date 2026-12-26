@@ -1,3 +1,5 @@
+import {AccountTasks} from './account-tasks.ts';
+import {taskResponse} from './task-response.ts';
 import {accountRecall} from '../memory/account-recall.ts';
 import {accountArchives} from './account-archives.ts';
 import {ModelQueue} from './account-jobs.ts';
@@ -98,6 +100,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
   root=await realpath(root);
   const app=Fastify({logger:false,requestIdHeader:false});
   const queue=new ModelQueue();
+  const tasks=new AccountTasks();
   const clock=new AccountLifeClock();
   app.setErrorHandler((_,req,reply)=>{if(!reply.sent)reply.code(500).send({ok:false})});
   const allowed=new WeakSet<import('node:http').IncomingMessage>();
@@ -129,7 +132,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }catch(e){repository?.close();authority.repo.close();throw e}
   }
   const hosts=new AccountHosts(open);
-  app.addHook('onClose',async()=>{clock.close();await hosts.close();});
+  app.addHook('onClose',async()=>{tasks.close();clock.close();await hosts.close();});
   app.addHook('onRequest',async(req,reply)=>{
     if(!proxy.accept(req.raw))return reply.code(403).send();
     reply.header('Cache-Control','private, no-store');
@@ -146,7 +149,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }
     if(path==='/snow-phone-push.js'&&req.method==='GET')return reply.header('Service-Worker-Allowed','/').header('X-Content-Type-Options','nosniff')
       .type('application/javascript; charset=utf-8').send(notificationWorker);
-    if(path==='/account-client.js')return reply.type('application/javascript').send(accountClient);
+    if(path==='/account-client.js')return reply.type('application/javascript').send('window.snowTaskSupport=true;'+accountClient);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return reply.code(409).send();
     const encoded=req.headers['x-sp-device'];
     let keys:unknown=[];
@@ -156,30 +159,54 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       delete req.raw.headers['x-sp-device'];
       for(let i=0;i<req.raw.rawHeaders.length;i+=2)if(req.raw.rawHeaders[i].toLowerCase()==='x-sp-device')req.raw.rawHeaders[i+1]='';
     }
-    const stop=new AbortController();
-    reply.raw.once('close',()=>stop.abort());
+    const model=req.method==='POST'&&modelPath.test(path);
+    const key=req.headers['x-sp-task'],reader=req.headers['x-sp-reader'];
+    const transfer=req.method==='POST'&&path==='/api/v1/business/memory/transfer';
+    if(key!==undefined&&(!(model||transfer)||typeof key!=='string'||typeof reader!=='string'||!/^[a-f0-9-]{36}$/.test(reader)||
+      req.headers.origin!==origin||req.headers['x-sp-account']!==id))return reply.code(400).send();
+    const job=typeof key==='string'?tasks.start(id,accounts.session(req),key,path,{},String(reader)):undefined;
+    if(key!==undefined&&!job)return reply.code(409).send({ok:false});
+    const stop=new AbortController(),signal=job?.signal??stop.signal;
+    reply.raw.once('close',()=>{
+      if(!job)stop.abort();
+      else if(!reply.raw.writableFinished)job.detach();
+    });
+    const gone=()=>signal.aborted||(!job&&reply.raw.destroyed);
     await hosts.use(id,async host=>{
-      if(stop.signal.aborted||reply.raw.destroyed)return;
+      if(gone())return;
       if(accounts.identify(req)!==id)return reply.code(401).send();
-      const model=req.method==='POST'&&modelPath.test(path);
       const chat=path.endsWith('/private-chat');
-      const release=model?await queue.acquire(chat,stop.signal,chat?req.raw:undefined):undefined;
+      let release:(()=>void)|undefined;
+      const admit=async()=>{
+        if(model)release=await queue.acquire(chat,signal,chat?req.raw:undefined);
+        if(signal.aborted){release?.();signal.throwIfAborted();}
+      };
+      if(!job)await admit();
       try{
-        if(stop.signal.aborted||reply.raw.destroyed)return;
+        if(gone())return;
         if(accounts.identify(req)!==id)return reply.code(401).send();
         if(path==='/api/v1/business/page'&&req.headers['x-sp-account']===id)clock.watch(req.headers['x-sp-time-zone']);
         await host.device.run(keys,()=>new Promise<void>((resolve,reject)=>{
           reply.hijack();
-          reply.raw.once('close',resolve);
-          reply.raw.once('finish',resolve);
+          // The core consumes and bounds the request body before waiting for a model slot.
+          job?.bind(req.raw,admit);
+          if(job)Object.defineProperty(req.raw,Symbol.for('snow-phone.acceptedTask'),{
+            value:()=>!signal.aborted&&accounts.identify(req)===id
+          });
+          const output=job?taskResponse(req.raw,reply.raw,signal,job.finish):reply.raw;
+          if(job)output.once('close',()=>{
+            if(!output.writableFinished)job.finish(502,'application/json',Buffer.from('{"error":"task_incomplete"}'));
+          });
+          output.once('close',resolve);
+          output.once('finish',resolve);
           allowed.add(req.raw);
-          try{host.core.server.emit('request',req.raw,reply.raw)}catch(e){reject(e)}
+          try{host.core.server.emit('request',req.raw,output)}catch(e){output.destroy();reject(e)}
         }));
       }finally{release?.()}
     });
   });
   const pushSender=await createPushSender(root,origin,pushTransport?{transport:pushTransport,approveAddress:async()=>{}}:undefined);
-  const accounts=registerAccounts(app,{pushSender,file:join(root,'identity.sqlite3'),origin,deliver,
+  const accounts=registerAccounts(app,{tasks,pushSender,file:join(root,'identity.sqlite3'),origin,deliver,
     dailyState:(owner,role,kind,day,scope)=>hosts.use(owner,({repo})=>repo.accountDailyState(role,kind,day,scope))
   });
   const archives=accountArchives(root,origin,app,accounts,(id,work)=>hosts.exclusive(id,work));

@@ -136,8 +136,61 @@ async function gatewayFixture(t){
     const g=r.data.match(/openSnowPhonePage\("([a-f0-9-]+)"\)/)?.[1];
     assert.ok(g);return g;
   }
-  return {root,login,generation,send,restart:async()=>{await server.close();server=await open()}};
+  return {root,login,generation,send,socketPath,restart:async()=>{await server.close();server=await open()}};
 }
+
+for(const authenticated of [false,true])test('accepted work outlives its socket with inner session '+authenticated,{timeout:15000},async t=>{
+  const {login,send,socketPath}=await gatewayFixture(t);
+  const cookie=await login('continuation');
+  const {id}=JSON.parse((await send('/api/accounts/state',{},cookie)).data);
+  const headers={'x-sp-account':id};
+  const control=async body=>JSON.parse((await send('/api/accounts/tasks',body,cookie,headers)).data);
+  const key=randomUUID(),reader=randomUUID(),next=randomUUID();
+  const path=authenticated?'/api/v1/b2/account-wake':'/api/v1/b2/private-chat';
+  let cookies=cookie;
+  if(authenticated){
+    const session=await send('/api/v1/b2/settings-session',{},cookie,{
+      'sec-fetch-mode':'same-origin','sec-fetch-site':'same-origin','sec-fetch-dest':'empty','x-snow-phone-settings':'1'
+    });
+    assert.equal(session.status,200);
+    headers['x-snow-csrf']=JSON.parse(session.data).csrf;
+    cookies+='; '+session.cookie;
+  }
+  const {ModelQueue}=await import('../dist/core/account-jobs.js');
+  const acquire=ModelQueue.prototype.acquire,started=Promise.withResolvers(),resume=Promise.withResolvers();
+  t.mock.method(ModelQueue.prototype,'acquire',async function(...args){
+    const release=await acquire.apply(this,args);
+    started.resolve(args[1]);
+    await resume.promise;
+    return release;
+  });
+  const client=request({socketPath,path,method:'POST',headers:{...headers,origin:'https://phone.example',
+    host:'phone.example',cookie:cookies,'content-type':'application/json','x-sp-task':key,'x-sp-reader':reader}});
+  client.on('error',()=>{});
+  client.end(authenticated?JSON.stringify({role:'absent',zone:'UTC'}):'{}');
+  const signal=await started.promise;
+  client.destroy();
+  await control({action:'detach',id:key,reader});
+  resume.resolve();
+  assert.equal(signal.aborted,false);
+  const take={action:'take',reader:next};
+  let result;
+  for(let i=0;i<30&&!result;i++){
+    result=(await control(take)).task;
+    if(!result)await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert.equal(result?.id,key);
+  if(authenticated){
+    assert.equal(result.status,200);
+    assert.deepEqual(JSON.parse(result.body),{});
+    assert.equal(result.context.role,'absent');
+  }else assert.equal(result.status,401,'the original core still requires a valid inner session');
+  assert.equal(ModelQueue.prototype.acquire.mock.callCount(),1);
+  assert.equal((await send('/api/accounts/tasks',take,cookie)).status,403);
+  assert.equal((await send('/api/accounts/tasks',take,cookie,{'x-sp-account':randomUUID()})).status,409);
+  await control({action:'ack',id:key,reader:next});
+  assert.equal((await control(take)).task,undefined);
+});
 
 test('account request history stays isolated across browser sessions, logout and cold restart',async t=>{
   const {root,login,generation,send,restart}=await gatewayFixture(t);
