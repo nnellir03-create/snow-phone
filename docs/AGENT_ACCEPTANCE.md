@@ -1,5 +1,34 @@
 # 角色架构验收与代码审查
 
+## 本地通路与用户操作轮查（从 `d995b42` 开始）
+
+本轮只合入本地 `feature/architecture-01`。使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6 r1208。三个新树分别按双锁离线 `npm ci`。01 复用原整合树，核对原交接文件与独立恢复副本一致。所有账号、模型配置、存档和浏览器上下文均为合成测试专用。未访问本人站点或真实上游。
+
+| 范围 | 失败原因及修复 | 本地证据 |
+| --- | --- | --- |
+| 01 任务领取 | 网关已给出 60 秒租期，但领取响应在途中丢失，原页没有下一次事件。网络读取失败后，同一有效会话在 61 秒后补查一次。不会重发模型、工具或保存请求。单块响应直接保留已复制的缓冲区。 | `335d0de`，丢响应 0/1 → 1/1，任务组 42/42 |
+| 01 运行期限 | 30 分钟期限到达后、清理器执行前，迟到结果原可变成新的 1 小时结果。现在完成时也查到期时间。 | `33c67af`，边界 0/1 → 1/1，提前 1 毫秒仍成功，结果保留期不变 |
+| 02 角色调度 | 无偏移和显式偏移 0 重复读取同一页。按现有单轮缓存键去重，不同页仍允许并行。 | `3448478` → `fb89d9f`，0/1 → 1/1，调度 194/194、运行 76/76、语言原文和工具合同 658/658 |
+| 03 记忆与工具 | 图谱和评分在队列释放时可能失去原消息依据。返回前复核来源，有无标题均拒绝失效结果。 | `785522e` → `d5a3035`，0/4 → 4/4，记忆 145/145、授权和回执 235/235、桥接 13/13、插件与页面 54/54、独立 OB 3.6.14 共 30/30 |
+| 04 网页 | 纯文字历史消息直接使用原气泡元素，保留换行、可选文字、完整分页和锚点。 | `6ae6bb5` → `64ffaa2`，七组应用 37/37 和 8/8。[网页实测](WEB_PERFORMANCE.md) |
+
+定向命令先运行 `npm --prefix server run build`，再用 `node --test --test-concurrency=2` 加下列文件，文件名省略 `server/tests/` 和 `.test.mjs`。在 `64ffaa2` 通过 172/172，退出 0，零跳过。各组重叠，不相加。
+
+```text
+account-browser task-gateway-chat task-continuation private-workflow workflow-reads
+memory-management web-arrivals web-recover-chat web-recover-media web-recover-timed
+web-recover-binding web-recover-navigation web-recover-reading web-resume agent-last-page
+managed-tool-departure web-tool-receipts memory-task-continuity
+```
+
+01 任务组使用并发 1，文件为 task-continuation、task-response、task-response-access、task-gateway-chat、account-task-sessions、task-inbox。两条新增用例通过 `node --test --test-name-pattern="lost take|late finish" server/tests/task-continuation.test.mjs` 验证。修前断言退出 1，修后退出 0。浏览器变量未显式写出 globalThis 导致 ESLint 首轮退出 1，`10a5d25` 修正后两例 2/2、四个改动的测试文件及网页 ESLint 退出 0。现有 ESLint 配置不覆盖 TypeScript，服务端另用 tsc 构建。首次沙箱临时目录重复拼接导致 ENOENT，02 的 82 项和 03 的 18 项属于环境失败。另有沙箱构建挂起后中止。切换隔离临时目录后构建和上述各组均退出 0，零跳过。
+
+### 同一账号连续操作
+
+本机专用 `../snow-lab.ps1` 与 `../isolated-01.mjs` 留在仓库外。测试代理使用临时回环 HTTPS 和独立命名管道，浏览器仅信任本次测试证书，保留账号网关的来源、会话和 CSRF 检查。只在准备合成角色及核对 OB 时使用页面测试钩子，后续重载原页面。模型按固定情景返回，不能据此判断真实模型的语言质量。未登录的账号状态请求预期为 401，单独断言。登录后核对页面异常、失败请求、保存确认、实际工具结果和重复生成。
+
+模拟服务首次循环导入、测试代理缓冲整段 SSE、HTTP 入口不符合推送模块的 HTTPS 要求均已定位。改为独立模拟模块及本地 HTTPS 流式转发。合成账号未开启工具时没有花园权限，按正常设置开启后，核对花园返回柠檬树、健康值 80、照料次数 2。持续连接下使用保存确认作为完成依据。登录、私聊、OB 保存和读回、全关重开、花园工具、生成中关闭最后一页、重新领取、日历填写和刷新、生成中退回列表、主动停止均已在同一合成账号执行。每次私聊尝试一次模型调用。浏览器强杀、实际手机锁屏、外部模型、Linux 专项、全量回归与最新 PR CI 均未验证。未部署。
+
 ## 账号任务离页续办
 
 **当前验收规则**　切换应用、返回、锁屏、刷新或关闭最后一页，已经交给账号服务的任务继续。全关后不开新的定时生成。旧版的断连取消测试仍覆盖未托管连接。以下各轮结果均限隔离合成环境，不能代替真机或发布验收。
