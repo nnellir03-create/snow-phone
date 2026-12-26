@@ -360,6 +360,7 @@ button.profile-hero strong{min-width:0;overflow-wrap:anywhere;font-size:1.27em;l
 /* Voice Strip & Reactions */
 .bubble{position:relative;min-width:0}
 .bubble-text{white-space:pre-wrap;user-select:text}
+.chat-history-block{display:grid;min-width:0;gap:inherit;content-visibility:auto;contain-intrinsic-block-size:auto 3400px;overflow-clip-margin:24px}
 .chat-staged{display:contents}
 .chat-status-item{justify-self:end;min-width:0;width:fit-content;max-width:min(82%,34rem)}
 .chat-screen .thread .chat-status-item .bubble{max-width:100%}

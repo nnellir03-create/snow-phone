@@ -155,8 +155,7 @@
       readState: () => parseState(readRaw()),
       replaceRaw,
       writeState,
-      books,
-      removeOldLocationPassword: () => environment.localStorage.removeItem('snow-phone-owntracks-password')
+      books
     };
   }
 

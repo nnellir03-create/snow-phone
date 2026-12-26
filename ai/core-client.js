@@ -187,7 +187,7 @@
 
   function profileStore(options={}){
     return browserStore('profile',options)??{
-      read:()=>json('/profiles'),
+      read:signal=>json('/profiles',{signal}),
       importBackup:backup=>json('/import',{method:'POST',body:backup}),
       saveUser:body=>put('/user',body),
       saveRole:(id,body)=>put('/roles',{...body,id})
@@ -338,7 +338,19 @@
     if(receipt&&(receipt.digest!==expected.digest||receipt.sequence!==expected.sequence))throw Error('business_operation_conflict');
     return receipt;
   }
+  // Verification is read-only. Retire matching markers only after a business action succeeds.
+  let confirmedReceipts=new Map();
+  function clearConfirmedReceipts(){
+    try{
+      for(const [key,raw] of confirmedReceipts){
+        if(localStorage.getItem(key)===raw)localStorage.removeItem(key);
+        confirmedReceipts.delete(key);
+      }
+    }catch{/* A storage error must not turn a verified commit into a failed one. */}
+  }
   async function reconcile(generation,signal){
+    const confirmed=new Map();
+    let sequence=0;
     const prefixes=[ackPrefix(generation),'nellie-page-ack:'+generation+':'];
     for(const key of Object.keys(localStorage)){
       const prefix=prefixes.find(value=>key.startsWith(value));
@@ -352,11 +364,15 @@
       // Reload authoritative state, never recreate the business action from a marker.
       const receipt=await lookupReceipt(id,expected,signal);
       if(receipt){
-        const head=await globalThis.SnowPhoneModelClient.pageTransaction(undefined,signal);
-        if(head.generation!==generation||head.sequence<receipt.sequence)throw Error('business_generation_conflict');
+        confirmed.set(key,raw);
+        sequence=Math.max(sequence,receipt.sequence);
       }
-      if(localStorage.getItem(key)===raw)localStorage.removeItem(key);
     }
+    if(confirmed.size){
+      const head=await globalThis.SnowPhoneModelClient.pageTransaction(undefined,signal);
+      if(head.generation!==generation||head.sequence<sequence)throw Error('business_generation_conflict');
+    }
+    confirmedReceipts=confirmed;
   }
 
   globalThis.SnowPhoneModelClient = {
@@ -398,7 +414,7 @@
       if(!this.privateMusic||!/^([a-z-]+\/)?[a-z-]+(\?.*)?$/.test(route))throw Error('music_route_invalid');
       return request('/music/'+route,{method:post?'POST':'GET',body});
     },
-    reconcile,
+    reconcile,clearConfirmedReceipts,
     async refreshDaily(zone,signal){
       return (await request('/character-daily',{method:'POST',body:{zone},signal,base:'/api/v1/business'})).json();
     },
@@ -461,8 +477,8 @@
       }
       if(result?.digest!==digest||result.sequence!==expected.sequence)
         throw Object.assign(Error('business_operation_conflict'),{unconfirmed:true});
-      // A verified receipt still confirms the save if marker cleanup must wait until reload.
-      try{if(localStorage.getItem(key)===marker)localStorage.removeItem(key);}catch{}
+      confirmedReceipts.set(key,marker);
+      clearConfirmedReceipts();
       return result;
     },
     remainingAppsStore,

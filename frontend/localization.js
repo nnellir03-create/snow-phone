@@ -748,5 +748,24 @@ AI 配图预览|Preview AI image
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
     while(walker.nextNode())localizeTextNode(walker.currentNode);
   }
-  return {systemEnglish,systemText,localizeUI,localizeTextNode,localizeAttributes};
+  // New markup is Chinese. Only English needs dynamic translation. On a switch back,
+  // restore translated controls that survived the render (for example an open dialog).
+  const observer=new MutationObserver(changes=>{
+    for(const change of changes){
+      if(change.type==='characterData')localizeTextNode(change.target);
+      else if(change.type==='attributes')localizeAttributes(change.target);
+      else change.addedNodes.forEach(localizeUI);
+    }
+  });
+  let translating=false;
+  function syncLanguage(){
+    const english=systemLocale()==='en';
+    if(!english&&!translating)return;
+    observer.disconnect();
+    localizeUI(document.body);
+    translating=english;
+    if(english)observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
+      attributeFilter:['aria-label','title','placeholder']});
+  }
+  return {systemEnglish,systemText,localizeUI,syncLanguage};
 }

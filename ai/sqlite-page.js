@@ -50,17 +50,18 @@
     }
     return after;
   }
-  async function load(client){
+  async function load(client,signal){
     const mode={source:'sqlite'};
-    const profiles=await client.profileStore(mode).read();
+    const account=accountPage();
     const chat=client.conversationStore(mode);
     const life=client.characterLifeStore(mode);
     const social=client.socialStore(mode);
     const apps=client.remainingAppsStore(mode);
     const library=client.libraryStore(mode);
-    const socialRows=await social.read();
-    const appRows=await apps.read();
-    const shared=await life.read();
+    // Callers verify the same generation and sequence before and after this snapshot.
+    const [profiles,socialRows,appRows,shared]=await Promise.all([
+      client.profileStore(mode).read(signal),social.read(undefined,signal),apps.read(signal),life.read(undefined,{signal})
+    ]);
     const collections=shared.collections;
     const data={...apps.project(appRows),...social.project(socialRows),user:profiles.user?.profile,
       roles:[],messages:[],callHistory:[],events:life.projectEvents(shared),
@@ -73,7 +74,7 @@
       data.shopping.recommendations??={};
     }
     data.settings={...data.settings};
-    if(accountPage()){
+    if(account){
       for(const key of layoutKeys)if(Object.hasOwn(data.settings,key)){
         data[key]=data.settings[key];
         delete data.settings[key];
@@ -89,22 +90,25 @@
     data.settings.dailyGenAttempts={};
     const messages=[],daily=new Map(),historyOnly=new Set(),archivedCounts=new Map();
     for(const role of profiles.roles){
-      const details=await life.read(role.id);
+      // Only the first pages are independent. Bound concurrency to one role at a time.
+      const first={limit:100,signal};
+      const [details,firstMessages,firstCalls]=await Promise.all([
+        life.read(role.id,{signal}),chat.messages(role.id,first),chat.calls(role.id,first)
+      ]);
       daily.set(role.id,details.collections);
       const char=life.projectRole(role.profile,details);
       char.chatDaily.diaries=details.collections.diary.map(row=>({...row.payload,id:row.id}));
       data.roles.push(char);
       for(const row of details.collections['habit-wakeup'])data.habitWakeups[row.id]=row.payload;
       for(const row of details.collections['daily-attempt'])data.settings.dailyGenAttempts[row.id]=row.payload;
-      for(const group of ['messages','calls']){
-        let after;
-        do{
-          const result=await chat[group](role.id,{limit:100,after});
-          // The server selects archive context separately. Imported rows stay outside editable state.
-          if(accountPage()&&group==='messages'&&!after&&Number.isSafeInteger(result.archivedCount)&&result.archivedCount>0)
-            archivedCounts.set(role.id,result.archivedCount);
+      // The server selects archive context separately. Imported rows stay outside editable state.
+      if(account&&Number.isSafeInteger(firstMessages.archivedCount)&&firstMessages.archivedCount>0)
+        archivedCounts.set(role.id,firstMessages.archivedCount);
+      for(const [group,page] of [['messages',firstMessages],['calls',firstCalls]]){
+        let result=page;
+        for(;;){
           for(const row of result.items){
-            if(accountPage()&&group==='messages'&&row.historyOnly)conflict();
+            if(account&&group==='messages'&&row.historyOnly)conflict();
             const value={...row.profile,id:row.id,role:role.id};
             if(group==='messages'){
               if(row.historyOnly)historyOnly.add(JSON.stringify([role.id,row.id]));
@@ -115,8 +119,9 @@
               data.callHistory.push({...value,turns:row.turns.map(turn=>({...turn.profile,id:turn.id}))});
             }
           }
-          after=result.next;
-        }while(after);
+          if(!result.next)break;
+          result=await chat[group](role.id,{...first,after:result.next});
+        }
       }
     }
     return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
@@ -299,7 +304,7 @@
     const user=document.querySelector('meta[name="snow-account"]')?.content;
     const name='snow.media.v1.'+(user||'local.'+generation);
     const entries=new Map(),pins=new Map();
-    let bytes=0,closed=false,connection;
+    let bytes=0,closed=false,connection,pruneOnCommit=Boolean(user);
     const marker=value=>typeof value==='string'&&/^(?:snow-phone|nellie)-media:([a-f0-9]{64})$/.exec(value)?.[1];
     const clip=m=>m.recording||m.generatedVoice||m.savedVoice?.audio;
     function discard(id){
@@ -319,13 +324,20 @@
       close();
       try{indexedDB.deleteDatabase(name);}catch{/* No local storage permission. */}
     },{once:true,signal});
-    async function disk(mode,action){
+    async function disk(mode,action,create=false){
       if(closed)return;
       try{
+        // Opening even a readonly transaction creates a database if the name is absent.
+        if(!connection&&!create&&indexedDB.databases){
+          if(!(await indexedDB.databases()).some(db=>db.name===name)||closed)return;
+        }
         connection??=new Promise((resolve,reject)=>{
           const request=indexedDB.open(name,1);
-          request.onupgradeneeded=()=>request.result.createObjectStore('files');
-          request.onerror=()=>reject(request.error);
+          request.onupgradeneeded=()=>{
+            if(create)request.result.createObjectStore('files');
+            else request.transaction.abort();
+          };
+          request.onerror=()=>{connection=undefined;reject(request.error);};
           request.onsuccess=()=>{
             const db=request.result;
             db.onversionchange=()=>{db.close();close();};
@@ -350,19 +362,20 @@
         try{if((await library.reference(pin,signal)).digest!==digest)return;}catch{return;}
       }
       if(!closed&&pins.get(id)===pin)
-        await disk('readwrite',store=>store.put({digest,blob},pin));
+        await disk('readwrite',store=>store.put({digest,blob},pin),true);
     }
-    function sync(data,opening=false){
+    function sync(data,{committed=false,clearRole}={}){
       const previous=new Set(pins.values());
       pins.clear();
-      for(const space of Object.values(data.couples||{})){
+      for(const [role,space] of Object.entries(data.couples||{})){
+        if(role===clearRole)continue;
         for(const saved of Object.values(space?.keepsakes||{})){
           if(!['user','both'].includes(saved?.by))continue;
           for(const id of [marker(saved.photo),marker(saved.audio?.base64)])if(id)pins.set(id,id);
         }
       }
       for(const m of data.messages){
-        if(m.revoked)continue;
+        if(m.revoked||clearRole&&m.role===clearRole)continue;
         const saved=data.couples?.[m.role]?.keepsakes?.[m.id];
         const photo=marker(m.photo),voice=marker(clip(m)?.base64);
         if(voice&&m.savedVoice)pins.set(voice,voice);
@@ -371,18 +384,28 @@
           if(voice&&!m.savedVoice&&marker(saved.audio?.base64))pins.set(voice,marker(saved.audio.base64));
         }
       }
-      for(const pin of pins.values())previous.delete(pin);
-      if(opening&&user){
-        // This snapshot is authoritative after a role was cleared on this or another device.
-        void disk('readwrite',store=>{
+      // Read-only snapshots change which pins are valid, never the stored files.
+      // Only a confirmed pin change can reconcile stale files from another device.
+      const active=new Set(pins.values());
+      const sameSize=previous.size===active.size;
+      for(const pin of active)previous.delete(pin);
+      if(sameSize&&!previous.size)return;
+      if(!committed&&!clearRole){
+        if(previous.size)pruneOnCommit=true;
+        return;
+      }
+      if(committed&&pruneOnCommit){
+        pruneOnCommit=false;
+        return disk('readwrite',store=>{
           const keys=store.getAllKeys();
-          keys.onsuccess=()=>{for(const key of keys.result)if(!pins.has(key))store.delete(key);};
+          keys.onsuccess=()=>{for(const key of keys.result)if(!active.has(key))store.delete(key);};
         });
-      }else if(previous.size)void disk('readwrite',store=>{
+      }
+      if(previous.size)return disk('readwrite',store=>{
         for(const id of previous)store.delete(id);
       });
     }
-    async function read(id,entry,old){
+    async function read(id,old){
       const pin=pins.get(id);
       if(pin||old?.digest){
         const ref=await library.reference(id,signal);
@@ -395,7 +418,6 @@
       }
       const response=await library.media(id,{signal});
       const blob=await response.blob(),digest=response.headers.get('ETag')?.replaceAll('"','');
-      if(digest&&pin&&entries.get(id)===entry)await persist(id,blob,digest);
       return {blob,digest};
     }
     async function get(id){
@@ -408,7 +430,7 @@
       discard(id);
       const entry={version};
       entries.set(id,entry);
-      entry.pending=read(id,entry,old).then(result=>{
+      entry.pending=read(id,old).then(result=>{
         if(closed||entries.get(id)!==entry)throw Error('request_cancelled');
         Object.assign(entry,result);
         bytes+=entry.blob.size;
@@ -474,7 +496,7 @@
     await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
     let stamp=await head();
     if(stamp.generation!==generation)conflict();
-    let view=await load(client);
+    let view=await load(client,controller.signal);
     if(!same(stamp,await head()))conflict();
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
@@ -491,16 +513,17 @@
     };
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
-    media.sync(view.data,true);
+    media.sync(view.data);
+    if(accountPage())client.releaseRoleMedia=role=>media.sync(view.data,{clearRole:role});
     const shelf=new Map();
     async function refresh(){
       const next=await head();
       if(next.sequence!==stamp.sequence+1||next.generation!==generation)conflict();
-      const updated=await load(client);
+      const updated=await load(client,controller.signal);
       if(!same(next,await head()))conflict();
       view=updated;
       stamp=next;
-      media.sync(view.data);
+      void media.sync(view.data,{committed:true});
     }
     async function books(mode,action){
       const signal=controller.signal;
@@ -665,7 +688,7 @@
           next=await head();
           if(next.generation!==generation)conflict();
           if(!same(next,stamp)){
-            updated=await load(client);
+            updated=await load(client,controller.signal);
             data=updated.data;
             if(!same(next,await head()))conflict();
           }
@@ -709,7 +732,7 @@
         const next=await head();
         if(same(next,stamp))return expected;
         if(unconfirmed||next.generation!==generation)conflict();
-        const updated=await load(client);
+        const updated=await load(client,controller.signal);
         if(!same(next,await head())||!canApply())conflict();
         requireVersion(expected);
         // Only adopt authoritative daily fields. Leave unrelated concurrent changes to normal conflict handling.
@@ -750,7 +773,6 @@
         return structuredClone(view.data.couples?.[id]);
       },
       withSaveLock:action=>navigator.locks.request('snow-phone-page-'+generation,action),
-      removeOldLocationPassword(){},
       async commitMusicShare(message,expected,checkOnly){
         // Isolate the append from any unrelated edits made while its receipt is missing.
         const saved=JSON.parse(current.raw);
@@ -774,7 +796,7 @@
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
-            const updated=await load(client);
+            const updated=await load(client,controller.signal);
             if(!same(next,await head()))conflict();
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }

@@ -112,6 +112,7 @@ test('local character lines use English even with Chinese interface labels and p
     deliveryCart:()=>({count:1,total:10,items:[{name:'蛋糕'}]})};
   runInNewContext(section('function startDelivery(','function completeDeliveries(')+
     section('function deliveryReply(','function deliveryCart(')+
+    section('function walletRollback(','function settleWallet(')+
     section('async function placeWalletDelivery(','function filterDelivery(')+
     section('function updatePeekVisit(','function openPeekPicker('),context);
   context.decideDeliveryOrder('1','paid');

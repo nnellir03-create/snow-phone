@@ -52,7 +52,7 @@ export default [
     rules: noUndefined,
   },
   { files: ['小手机.html/*.js'], languageOptions: { globals: {
-    createPhoneCatalog: 'readonly', createDesktopLayout: 'readonly', createPhoneLocalization: 'readonly', createPhoneClock: 'readonly',
+    createPhoneCatalog: 'readonly', createDesktopLayout: 'readonly', createPhoneDock: 'readonly', createPhoneLocalization: 'readonly', createPhoneClock: 'readonly',
     createWalletHelpers: 'readonly', createPhoneFonts: 'readonly',
   } } },
   { files: ['storage/*.js'], languageOptions: { globals: globals.commonjs } },

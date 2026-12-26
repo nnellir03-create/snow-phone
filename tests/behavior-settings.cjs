@@ -60,6 +60,188 @@ async function launch(t) {
   return browser;
 }
 
+for (const scenario of ['missing', 'overdue']) test('read-only navigation preserves old keys and a ' + scenario + ' wallet', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-06-06T12:00:00Z'));
+  await page.goto(origin + '/?maintenance=1');
+  const raw = await page.evaluate(({key, scenario}) => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.desktopNotes = [{roleId:'synthetic-char', text:'Today', createdAt:Date.now()}];
+    if (scenario === 'missing') delete state.wallet;
+    else state.wallet = {nextSalaryMonth:2026 * 12 + 5, ledger:[{id:'opening', kind:'opening', cents:2000}]};
+    localStorage.setItem('snow-phone-owntracks-password', 'synthetic-sentinel');
+    localStorage.setItem(key, JSON.stringify(state));
+    return localStorage.getItem(key);
+  }, {key:stateKey, scenario});
+  await page.goto(origin);
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass) await page.reload();
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('#dock [data-go=me]').click();
+    await page.locator('[data-go="钱包"]').click();
+    const amount = await page.locator('.wallet-balance').innerText();
+    assert.match(amount, scenario === 'missing' ? /11,?000\.00/ : /6,?020\.00/);
+    assert.equal(await page.evaluate(({key, raw}) => localStorage.getItem(key) === raw, {key:stateKey, raw}), true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('snow-phone-owntracks-password')), 'synthetic-sentinel');
+  }
+  // An actual payday while this page is running remains a once-only business event.
+  await page.clock.setFixedTime(new Date('2026-07-05T00:01:00Z'));
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).wallet?.ledger
+    .some(row => row.id === 'salary:2026-07-05'), stateKey);
+  const ledger = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).wallet.ledger, stateKey);
+  assert.deepEqual(ledger.map(row => row.id), scenario === 'missing' ?
+    ['opening', 'salary:2026-07-05'] : ['opening', 'salary:2026-06-05', 'salary:2026-07-05']);
+});
+
+for (const result of ['untouched', 'declined', 'save failure', 'confirmed']) test('first-run wallet after transfer ' + result, async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.route(origin + '/', async route => {
+    const html = readFileSync(path.join(root, '小手机.html'), 'utf8');
+    const hook = 'async function save(avatarUpdate){';
+    await route.fulfill({contentType:'text/html', body:html.replace(hook, 'globalThis.fixture={state,save};' + hook)});
+  });
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    delete state.wallet;
+    state.desktopNotes = [{roleId:'synthetic-char', text:'Today', createdAt:Date.now()}];
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.goto(origin);
+  assert.equal(await page.evaluate(() => globalThis.fixture.state.wallet?.ledger[0].kind), 'opening');
+  if (result !== 'untouched') {
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('[data-role=synthetic-char]').click();
+    await page.locator('[data-action=extras]').click();
+    await page.locator('[data-extra="转账"]').click();
+    await page.locator('#chatTransferAmount').fill(result === 'declined' ? '999999' : '3.25');
+    if (result === 'save failure') {
+      await oncePhoneDialog(page, dialog => dialog.accept());
+      await page.evaluate(key => {
+        const write = globalThis.Storage.prototype.setItem;
+        globalThis.Storage.prototype.setItem = function(name, value) {
+          if (name === key) {
+            globalThis.Storage.prototype.setItem = write;
+            throw new globalThis.DOMException('simulation', 'QuotaExceededError');
+          }
+          return write.call(this, name, value);
+        };
+      }, stateKey);
+    }
+    await page.locator('#chatTransfer button[type=submit]').click();
+    if (result === 'confirmed') {
+      await page.locator('.mine.chat-transfer-message').waitFor();
+      const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), stateKey);
+      assert.equal(saved.wallet.ledger.at(-1).cents, -325);
+      assert.equal(saved.messages.filter(row => row.transferCents === 325).length, 1);
+      return;
+    }
+    await page.locator('#chatTransfer [role=status]').filter({hasText:result === 'declined' ? /不足/ : /未保存/}).waitFor();
+  }
+  assert.equal(await page.evaluate(async key => {
+    const {state,save} = globalThis.fixture;
+    state.settings.systemLanguage = 'en';
+    if (!await save()) throw Error('save failed');
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (saved.settings.systemLanguage !== 'en' || saved.messages.some(row => row.transferCents === 325)) throw Error('unexpected save');
+    return Object.hasOwn(JSON.parse(localStorage.getItem(key)), 'wallet');
+  }, stateKey), false);
+});
+
+test('an unchanged home minute does not redraw the clock or read the whole save for a published note', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.install({time:new Date('2026-06-06T00:01:00Z')});
+  await page.clock.pauseAt(new Date('2026-06-06T00:02:00Z'));
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.desktopNotes = [{roleId:'synthetic-char', text:'Today', createdAt:Date.now()}];
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.goto(origin);
+  assert.equal(await page.locator('#clock').textContent(), '00:02');
+  assert.equal(await page.locator('#today').textContent(), '6月6日星期六');
+  await page.evaluate(key => {
+    globalThis.clockWrites = globalThis.archiveReads = 0;
+    const observer = new globalThis.MutationObserver(records => { globalThis.clockWrites += records.length; });
+    for (const el of globalThis.document.querySelectorAll('#clock,#today')) observer.observe(el, {childList:true});
+    const read = globalThis.Storage.prototype.getItem;
+    globalThis.Storage.prototype.getItem = function(name) {
+      if (name === key) globalThis.archiveReads++;
+      return read.call(this, name);
+    };
+  }, stateKey);
+  await page.clock.runFor(2100);
+  assert.deepEqual(await page.evaluate(() => [globalThis.clockWrites, globalThis.archiveReads]), [0, 0]);
+  await page.clock.fastForward(60000);
+  assert.equal(await page.locator('#clock').textContent(), '00:03');
+});
+
+test('desktop pagination and wallet filters preserve mounted controls during touch navigation', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'en'});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({width:390, height:844});
+  await page.goto(origin);
+  const messages = await page.locator('#dock [data-go=messages]').elementHandle();
+  await page.locator('[data-desktop-page="1"]').click();
+  await page.locator('[data-desktop-page="0"]').click();
+  assert.equal(await messages.evaluate(el => el.isConnected), true);
+  await messages.click();
+  const start = await page.locator('#dock [data-go=messages]').boundingBox();
+  const end = await page.locator('#dock [data-go=me]').boundingBox();
+  await page.mouse.move(start.x + start.width/2, start.y + start.height/2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width/2, end.y + end.height/2, {steps:5});
+  await page.mouse.up();
+  await page.locator('[data-go="钱包"]').click();
+  const tab = await page.locator('[data-wallet-category=income]').elementHandle();
+  await tab.click();
+  assert.equal(await tab.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'), true);
+  assert.match(await page.locator('.wallet-entry').innerText(), /11,?000\.00/);
+});
+
+test('habit rings paint the saved progress without encoding desktop bitmaps', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-06-06T12:00:00Z'));
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.habitCheckins = {'2026-06-06':{'habit-water':4, 'habit-meals':3, 'habit-steps':0}};
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.addInitScript(() => {
+    globalThis.bitmapEncodes = 0;
+    const canvas = globalThis.HTMLCanvasElement.prototype, encode = canvas.toDataURL;
+    canvas.toDataURL = function(...args) {
+      globalThis.bitmapEncodes++;
+      return encode.apply(this, args);
+    };
+  });
+  await page.goto(origin);
+  const rings = page.locator('.habit-ring');
+  await rings.first().waitFor();
+  assert.equal(await page.evaluate(() => globalThis.bitmapEncodes), 0);
+  assert.deepEqual(await rings.locator('strong').allTextContents(), ['4', '3', '0']);
+  assert.deepEqual(await rings.evaluateAll(items => items.map(item =>
+    item.querySelector('[stroke-dasharray]')?.getAttribute('stroke-dasharray') ?? null)), ['0.5 1', '1 1', null]);
+  await page.locator('[data-habit="habit-water"]').click();
+  assert.equal(await rings.first().locator('strong').textContent(), '5');
+});
+
 test('home skips memory CSS, then navigation retries a failed load in the original cascade position', async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {});
@@ -321,6 +503,14 @@ test('staging more lines keeps previous bubbles and the focused composer in a mi
   const rows = page.locator('#thread [data-bubble]');
   assert.deepEqual(await rows.evaluateAll(items => items.map(item => Number(item.dataset.bubble))),
     Array.from({length:151}, (_, i) => 2 * i + 1));
+  for (const index of [150, 0, 51, 149, 150]) {
+    const row = rows.nth(index);
+    await row.scrollIntoViewIfNeeded();
+    assert.equal(await row.evaluate(el => {
+      const box = el.getBoundingClientRect(), clip = el.closest('#thread').getBoundingClientRect();
+      return box.top >= clip.top - 1 && box.bottom <= clip.bottom + 1;
+    }), true);
+  }
   const input = page.locator('#chatForm textarea[name=message]');
   await input.fill('First');
   await input.press('Enter');
