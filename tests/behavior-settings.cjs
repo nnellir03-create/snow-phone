@@ -300,6 +300,41 @@ test('reaction switch controls Char only and both sides use bare overlapping cor
   }
 });
 
+test('staging more lines keeps previous bubbles and the focused composer in a mixed chat', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({width:390, height:844});
+  await page.goto(origin + '/?maintenance=1');
+  await page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.roles.push({id:'other', name:'Other'});
+    state.messages = Array.from({length:302}, (_, i) => ({
+      role:i % 2 ? 'synthetic-char' : 'other', author:'user', id:'duplicate', text:'Line ' + i
+    }));
+    localStorage.setItem(key, JSON.stringify(state));
+  }, stateKey);
+  await page.goto(origin);
+  await page.locator('#dock [data-go="messages"]').click();
+  await page.locator('[data-go="chat"][data-role="synthetic-char"]').click();
+  const rows = page.locator('#thread [data-bubble]');
+  assert.deepEqual(await rows.evaluateAll(items => items.map(item => Number(item.dataset.bubble))),
+    Array.from({length:151}, (_, i) => 2 * i + 1));
+  const input = page.locator('#chatForm textarea[name=message]');
+  await input.fill('First');
+  await input.press('Enter');
+  const staged = page.locator('.chat-staged .bubble-text');
+  const first = await staged.first().elementHandle();
+  await page.setViewportSize({width:390, height:480});
+  await input.fill('<second>');
+  await input.press('Enter');
+  assert.deepEqual(await staged.allTextContents(), ['First', '<second>']);
+  assert.equal(await input.evaluate(el => el === el.ownerDocument.activeElement), true);
+  assert.equal(await first.evaluate(el => el.isConnected), true);
+  assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).messages.length, stateKey), 302);
+});
+
 test('chat photos have their own bubble with no empty caption or extra recording controls',async t=>{
   const origin=await serveStatic(t);
   const browser=await launch(t);

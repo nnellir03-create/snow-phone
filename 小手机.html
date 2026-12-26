@@ -878,8 +878,7 @@ function daysTogether(){
   const date=relationshipDate(state,activePartner()?.id);
   return date?Math.max(0,Math.round((Date.parse(localDay())-Date.parse(date))/86400000)):0;
 }
-function home({slots,count}){
-  habitDisplayDay=localDay();
+function desktopCards(){
   const roles=new Map(state.roles.map(r=>[r.id,r]));
   let latest;
   for(const message of state.messages){
@@ -897,13 +896,17 @@ function home({slots,count}){
     recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?'<span class="recent-name" data-keep-language>'+esc(recent.name||'Char')+'</span>'+voiceAddressText('：',': '):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
     board:['留言板',null,desktopNotePreview()]
   };
+  return '<div class="desktop-cards">'+desktopCardOrder().map(id=>{
+    const [title,target,content,r]=cards[id];
+    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+(target?button(title,target,'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"'):'<span class="card-title">'+title+'</span>')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>';
+  }).join('')+'</div>';
+}
+function home({slots,count}){
+  habitDisplayDay=localDay();
   desktopPage=Math.min(desktopPage,count-1);
   const pageStart=desktopPageStart(desktopPage);
   const visible=slots.slice(pageStart,desktopPageStart(desktopPage+1));
-  const widgets=desktopPage===0?'<div class="desktop-cards">'+desktopCardOrder().map(id=>{
-    const [title,target,content,r]=cards[id];
-    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+(target?button(title,target,'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"'):'<span class="card-title">'+title+'</span>')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>';
-  }).join('')+'</div>':'';
+  const widgets=desktopPage===0?desktopCards():'';
   const clock=desktopPage===0?'<div class="clock"><strong id="clock"></strong><span id="today" class="pill"></span></div>':'';
   return clock+widgets+'<section class="desktop-application-space" style="--desktop-rows:'+desktopRows+'" tabindex="0" aria-label="滑动切换桌面页"><div class="apps" aria-label="桌面应用">'+visible.map((label,index)=>{
     if(habitIds.includes(label))return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+habitButton(label)+'</div>';
@@ -1308,7 +1311,19 @@ function signedNoteNotice(id){
   return '<button type="button" class="chat-diary-notice" data-open-signed-note="'+esc(id)+'">'+
     voiceAddressText('对方新建了备忘录','They created a note')+'</button>';
 }
-function inlineHistory(history,rows,from,until,live){
+// Bubble actions address the original array, including when legacy message IDs collide.
+function chatIndices(id){
+  const indices=[];
+  state.messages.forEach((message,index)=>{
+    if(message.role===id&&visibleInChat(message))indices.push(index);
+  });
+  return indices;
+}
+function timelineBubble(index){
+  const message=state.messages[index];
+  return renderBubble(message,index)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
+}
+function inlineHistory(history,rows,from,until,liveIndices){
   const {char,id}=history;
   const clock=new Intl.DateTimeFormat(systemLocale()==='en'?'en':'zh-CN',{dateStyle:'medium',timeStyle:'short'});
   const events=[];
@@ -1335,9 +1350,9 @@ function inlineHistory(history,rows,from,until,live){
     html+=archivedChatRow(row,char,clock);
     previous=m.createdAt;
   }
-  for(const message of live){
-    through(message.createdAt);
-    html+=renderBubble(message)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
+  for(const position of liveIndices){
+    through(state.messages[position].createdAt);
+    html+=timelineBubble(position);
   }
   through(Infinity);
   return html;
@@ -1353,7 +1368,7 @@ function historyThread(id,total){
     queueMicrotask(()=>loadEarlierChat(history));
   }
   const h=archivedChat;
-  return archiveControls(h)+inlineHistory(h,h.rows,h.start,Infinity,messages(id))+
+  return archiveControls(h)+inlineHistory(h,h.rows,h.start,Infinity,chatIndices(id))+
     '<span hidden data-archive-end></span>';
 }
 function loadEarlierChat(h){
@@ -1374,7 +1389,7 @@ async function fetchEarlierChat(h){
     const thread=view.querySelector('#thread'),control=thread?.querySelector('.archive-paging');
     if(!control)return;
     const first=!h.rows.length,start=next?items[0].profile.createdAt:-Infinity;
-    const html=inlineHistory(h,items,start,h.start,first?messages(h.id):[]);
+    const html=inlineHistory(h,items,start,h.start,first?chatIndices(h.id):[]);
     const anchor=control.nextElementSibling,top=anchor?.getBoundingClientRect().top;
     const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
     if(first){
@@ -1456,7 +1471,11 @@ let liveChatWindow;
 function extendLiveChat(source){
   const thread=view.querySelector('#thread');
   if(!thread||page!=='chat'||liveChatWindow?.id!==roleId)return;
-  const chat=messages(roleId),limit=source?chat.length-chat.indexOf(source):liveChatWindow.limit+100;
+  let limit=liveChatWindow.limit+100;
+  if(source){
+    const chat=messages(roleId);
+    limit=chat.length-chat.indexOf(source);
+  }
   if(limit<=liveChatWindow.limit)return;
   liveChatWindow.limit=limit;
   const gap=thread.scrollHeight-thread.scrollTop;
@@ -1472,12 +1491,12 @@ function chatTimeline(id){
   const total=accountMode&&legacyStore.archiveCount?.(id);
   if(total)return historyThread(id,total);
   const entries=orderedDiaries(role());
-  const chat=messages(id);
-  if(accountMode&&(chat.length>100||entries.some(entry=>entry.legacyEntries?.length))){
+  const indices=chatIndices(id);
+  if(accountMode&&(indices.length>100||entries.some(entry=>entry.legacyEntries?.length))){
     if(liveChatWindow?.id!==id)liveChatWindow={id,limit:100};
-    const rows=chat.slice(-liveChatWindow.limit);
-    const from=rows.length===chat.length?-Infinity:rows[0].createdAt;
-    return archiveControls({rows,total:chat.length})+inlineHistory({id,char:role()},[],from,Infinity,rows);
+    const rows=indices.slice(-liveChatWindow.limit);
+    const from=rows.length===indices.length?-Infinity:state.messages[rows[0]].createdAt;
+    return archiveControls({rows,total:indices.length})+inlineHistory({id,char:role()},[],from,Infinity,rows);
   }
   const signed=chatSignedNotes(id);
   let next=0;
@@ -1489,16 +1508,17 @@ function chatTimeline(id){
     return html;
   }
   let index=0,earlier='';
-  while(index<entries.length&&diaryTime(entries[index])<chat[0]?.createdAt)index++;
+  while(index<entries.length&&diaryTime(entries[index])<state.messages[indices[0]]?.createdAt)index++;
   if(index>1){
     const label=systemLocale()==='en'?'Earlier diaries':'更早的日记';
     earlier='<details style="align-self:center;text-align:center"><summary class="chat-diary-notice">'+label+' ('+index+')</summary>'+
       entries.slice(0,index).map(entry=>'<div><button type="button" class="chat-diary-notice" data-open-character-diary="'+esc(entry.day)+'">'+esc(entry.day)+'</button></div>').join('')+'</details>';
   }else index=0;
-  return earlier+chat.map(message=>{
+  return earlier+indices.map(position=>{
+    const message=state.messages[position];
     let before='';
     while(entries[index]&&diaryTime(entries[index])<=message.createdAt)before+=diaryNotice(entries[index++]);
-    return before+signedThrough(message.createdAt)+renderBubble(message)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
+    return before+signedThrough(message.createdAt)+timelineBubble(position);
   }).join('')+entries.slice(index).map(diaryNotice).join('')+signedThrough(Infinity);
 }
 function dailyFeedback(status){
@@ -4447,8 +4467,7 @@ function chatMusicCard(m,index){
   }
   return '';
 }
-function renderBubble(m){
-  const index=state.messages.indexOf(m);
+function renderBubble(m,index=state.messages.indexOf(m)){
   if(typeof displayChatMessage==='function')m=displayChatMessage(m);
   if(!m)return '';
   if(m.revoked)return '<div class="archived-notice" data-keep-language>'+esc(withdrawnLabel(m))+'</div>';
@@ -4550,20 +4569,24 @@ function chatDeliveryStatus(read){
   const labels=read?['已读','Read']:['已发送','Sent'];
   return '<small class="chat-delivery-status">'+labels[systemLocale()==='en'?1:0]+'</small>';
 }
-function chatStagedBubbles(id){
-  return (chatStaged.get(id)||[]).map(({text,drafts})=>'<div class="chat-status-item"><div class="bubble mine">'+
+function stagedBubble(id,{text,drafts}){
+  return '<div class="chat-status-item"><div class="bubble mine">'+
     messageQuotes({role:id,quotes:drafts.map(d=>d.ref),quotePreviews:drafts.map(d=>d.preview)})+
     '<span class="bubble-text" data-keep-language>'+esc(text)+
-    '</span></div>'+chatDeliveryStatus(false)+'</div>').join('');
+    '</span></div>'+chatDeliveryStatus(false)+'</div>';
+}
+function chatStagedBubbles(id){
+  return (chatStaged.get(id)||[]).map(item=>stagedBubble(id,item)).join('');
 }
 function stageChatText(input){
   const text=input.value.trim();
   if(!text)return;
   const drafts=draftQuotes(roleId);
-  chatStaged.set(roleId,[...(chatStaged.get(roleId)||[]),{text,drafts}]);
+  const item={text,drafts};
+  chatStaged.set(roleId,[...(chatStaged.get(roleId)||[]),item]);
   if(drafts.length)updateQuotes([]);
   input.value='';
-  view.querySelector('.chat-staged').innerHTML=chatStagedBubbles(roleId);
+  view.querySelector('.chat-staged').insertAdjacentHTML('beforeend',stagedBubble(roleId,item));
   const thread=view.querySelector('#thread');
   thread.scrollTop=thread.scrollHeight;
 }
