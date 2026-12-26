@@ -683,3 +683,33 @@ for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden',
     }
   });
 }
+
+test('one deadline saves meal and shopping arrivals together, once, in timeline order',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
+  const page=await context.newPage(),now=Date.parse('2026-06-06T18:00:00Z');
+  await page.clock.install({time:new Date(now-1000)});
+  await page.clock.pauseAt(new Date(now));
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(({key,now})=>{
+    const state=JSON.parse(localStorage.getItem(key)),roleId='synthetic-char';
+    state.desktopNotes=[{roleId,text:'Today',createdAt:now}];
+    state.deliveryOrders={meal:{id:'meal',roleId,payment:'character',status:'delivering',deliverAt:now+70000,shop:'tea'}};
+    state.shopping={orders:[{id:'parcel',roleId,recipientId:'char:'+roleId,arrivesAt:now+60000,lines:[{title:'box'}]}]};
+    localStorage.setItem(key,JSON.stringify(state));
+  },{key:stateKey,now});
+  await page.addInitScript(key=>{
+    globalThis.commits=[];
+    const put=globalThis.Storage.prototype.setItem;
+    globalThis.Storage.prototype.setItem=function(name,value){
+      if(name===key)globalThis.commits.push(JSON.parse(value).messages.filter(m=>m.shopOrderId||m.deliveryOrderId).map(m=>m.kind));
+      return put.call(this,name,value);
+    };
+  },stateKey);
+  await page.goto(origin);
+  await page.clock.fastForward(80000);
+  await page.waitForFunction(()=>globalThis.commits.length>0);
+  await page.clock.fastForward(60000);
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(await page.evaluate(()=>globalThis.commits),[['shopArrived','deliveryArrived']]);
+});

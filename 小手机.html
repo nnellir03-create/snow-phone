@@ -677,12 +677,12 @@ function recordHabit(id,value){
   save();
   return true;
 }
-function pendingHabitWakeup(now){
+function pendingHabitWakeup(now,since=0){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
   const interval=Math.min(1440,Math.max(1,Number(state.settings.interval)||60))*60000;
   if(now-lastHabitActivity<interval)return;
   const char=desktopChar(),queue=char&&state.habitWakeups?.[char.id];
-  if(!queue||queue.updatedAt+interval<=openedAt||now-queue.updatedAt<interval)return;
+  if(!queue||queue.updatedAt+interval<=since||now-queue.updatedAt<interval)return;
   if(accountMode&&(!char.permissions?.[0]||now-queue.updatedAt-interval>86400000))return;
   const updates=Object.entries(queue.updates);
   const batch=(accountMode?updates.map(([day,{steps,...details}])=>[day,details])
@@ -700,7 +700,7 @@ async function senseContact(body,signal,since){
   }
 }
 async function flushHabitWakeup(now=Date.now(),since){
-  const plan=pendingHabitWakeup(now);
+  const plan=pendingHabitWakeup(now,since);
   if(!plan)return;
   const {char,queue,batch,signature,stamp}=plan;
   const sense=accountMode&&char.permissions?.[14]===true,permissions=char.permissions;
@@ -10198,31 +10198,52 @@ function makeDeliveryReview(order,char){
   return review===previous?options[(seed+1)%options.length]:review;
 }
 function completeDeliveries(now=Date.now(),selectedOrder){
-  const due=(selectedOrder?[selectedOrder]:deliveryOrders()).filter(order=>order.status==='delivering'&&order.deliverAt<=now&&(selectedOrder||order.deliverAt>openedAt)).sort((a,b)=>a.deliverAt-b.deliverAt);
-  if(!due.length)return;
-  const thread=page==='chat'?view.querySelector('#thread'):null;
-  const followThread=thread&&thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
-  for(const order of due){
-    order.status='completed';
-    if(order.payment!=='character')order.review=makeDeliveryReview(order,state.roles.find(char=>char.id===order.roleId));
-    const notice={role:order.roleId,deliveryOrderId:order.id,kind:'deliveryArrived',
-      text:'外卖已送达 · '+order.shop,author:order.payment==='character'?'char':'user',createdAt:order.deliverAt};
-    state.messages.push(notice);
-    const reply=order.review?deliveryReply(order,order.review,order.deliverAt):null;
-    if(thread&&order.roleId===roleId){
-      const card=thread.querySelector('[data-delivery-card="'+CSS.escape(order.id)+'"]');
-      if(card){
-        card.querySelector('.takeout-status').textContent=deliveryStatuses[pastMeal(order)?'completed':order.status];
-        card.querySelector('[data-delivery-until]')?.remove();
-      }
-      appendChatNotice(thread,notice);
-      if(reply)appendChatNotice(thread,reply);
-    }
+  const due=[];
+  const ready=(order,at)=>at<=now&&(selectedOrder?selectedOrder===order:at>openedAt);
+  for(const order of deliveryOrders()){
+    if(order.status==='delivering'&&ready(order,order.deliverAt))due.push({order,at:order.deliverAt,meal:true});
   }
-  if(followThread)thread.scrollTop=thread.scrollHeight;
-  save();
-  const deliveryPage=page==='app'&&appName==='外卖'&&['orders','result','mine'].includes(delivery.view);
-  if(deliveryPage||['home','messages'].includes(page)||selectedOrder&&page==='chat')render();
+  for(const order of state.shopping?.orders||[]){
+    if(needsArrival(order)&&ready(order,order.arrivesAt))due.push({order,at:order.arrivesAt,meal:false});
+  }
+  // Expediting a self-addressed parcel still persists its new delivery time.
+  if(!due.length)return selectedOrder?save():undefined;
+  const thread=page==='chat'?view.querySelector('#thread'):null;
+  const start=state.messages.length;
+  for(const {order,at,meal} of due.sort((a,b)=>a.at-b.at)){
+    if(meal){
+      order.status='completed';
+      if(order.payment!=='character')order.review=makeDeliveryReview(order,state.roles.find(char=>char.id===order.roleId));
+    }else{
+      order.notifiedAt=now;
+      if(!state.roles.some(char=>char.id===order.roleId))continue;
+    }
+    const notice=meal?{deliveryOrderId:order.id,kind:'deliveryArrived',text:'外卖已送达 · '+order.shop}:
+      {shopOrderId:order.id,kind:'shopArrived',text:'购物已送达 · '+order.lines.map(row=>row.title).join('、')};
+    state.messages.push({...notice,role:order.roleId,author:order.payment==='character'?'char':'user',createdAt:at});
+    if(meal&&order.review)deliveryReply(order,order.review,at);
+  }
+  const notices=thread&&state.messages.slice(start).filter(message=>message.role===roleId);
+  return save().then(saved=>{
+    if(!saved)return false;
+    if(thread?.isConnected){
+      const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
+      for(const message of notices){
+        if(message.deliveryOrderId){
+          const card=thread.querySelector('[data-delivery-card="'+CSS.escape(message.deliveryOrderId)+'"]');
+          if(card){
+            card.querySelector('.takeout-status').textContent=deliveryStatuses.completed;
+            card.querySelector('[data-delivery-until], [data-delivery=confirm-arrival]')?.remove();
+          }
+        }
+        appendChatNotice(thread,message);
+      }
+      if(follow)thread.scrollTop=thread.scrollHeight;
+    }
+    const deliveryPage=page==='app'&&appName==='外卖'&&['orders','result','mine'].includes(delivery.view);
+    if(['home','messages'].includes(page)||deliveryPage&&due.some(item=>item.meal))render();
+    return true;
+  });
 }
 function appendChatNotice(thread,message){
   const pendingLabel=thread.querySelector('[data-chat-pending]');
@@ -13074,29 +13095,6 @@ function shopChatCard(order){
     '</strong> · '+esc(shopDate(order.arrivesAt))+'</p><div class="takeout-chat-actions">'+
     '<button type="button" data-shop-open-order="'+esc(order.id)+'">查看订单</button></div></article>';
 }
-async function completeShopDeliveries(now=Date.now(),selectedOrder){
-  const due=(selectedOrder?[selectedOrder]:state.shopping?.orders||[]).filter(order=>needsArrival(order)&&order.arrivesAt<=now&&(selectedOrder||order.arrivesAt>openedAt))
-    .sort((a,b)=>a.arrivesAt-b.arrivesAt);
-  if(!due.length)return selectedOrder?save():undefined;
-  const thread=page==='chat'?view.querySelector('#thread'):null;
-  const follow=thread&&thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
-  const notices=[];
-  for(const order of due){
-    order.notifiedAt=now;
-    if(!state.roles.some(char=>char.id===order.roleId))continue;
-    const notice={role:order.roleId,shopOrderId:order.id,kind:'shopArrived',
-      text:'购物已送达 · '+order.lines.map(row=>row.title).join('、'),author:order.payment==='character'?'char':'user',createdAt:order.arrivesAt};
-    state.messages.push(notice);
-    if(thread&&roleId===order.roleId)notices.push(notice);
-  }
-  const persisted=await save();
-  if(persisted||!selectedOrder){
-    for(const notice of notices)appendChatNotice(thread,notice);
-    if(follow)thread.scrollTop=thread.scrollHeight;
-  }
-  if(['home','messages'].includes(page))render();
-  return persisted;
-}
 function updateShopOrders(now){
   if(!shopActive()||shop.screen!=='orders')return;
   for(const card of view.querySelectorAll('[data-shop-order]')){
@@ -13120,7 +13118,7 @@ function expediteShopOrder(orderId){
     const messageCount=state.messages.length;
     order.shippedAt=Math.min(order.shippedAt||now,now);
     order.arrivesAt=now;
-    if(!await completeShopDeliveries(now,order)){
+    if(!await completeDeliveries(now,order)){
       delete order.notifiedAt;
       Object.assign(order,previous);
       state.messages.length=messageCount;
@@ -13238,7 +13236,7 @@ function shopAction(button){
   const action=button.dataset.shop;
   if(action==='confirm-arrival'){
     const order=shopData().orders.find(item=>item.id===button.dataset.orderId);
-    if(order&&needsArrival(order)&&order.arrivesAt<=openedAt)void completeShopDeliveries(Date.now(),order).then(saved=>{if(saved&&shopActive())shopRefresh();});
+    if(order&&needsArrival(order)&&order.arrivesAt<=openedAt)void completeDeliveries(Date.now(),order).then(saved=>{if(saved&&shopActive())shopRefresh();});
     return;
   }
   if(action==='expedite'){
@@ -17959,7 +17957,6 @@ view.addEventListener('keydown',e=>{
 window.addEventListener('hashchange',()=>{if(linkedSteps()!==undefined)openHabitSteps();});
 render();
 completeDeliveries();
-completeShopDeliveries();
 let checkingContact=false,contactAgain;
 function accountContactCare(id,care,turn,now){
   const space=state.couples?.[id],garden=space?.garden,plant=garden?.active;
@@ -18032,7 +18029,7 @@ async function checkAccountContact({scheduled=false,since=0}={}){
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
       if(habitWakeJob===char.id)continue;
       const now=Date.now();
-      if(pendingHabitWakeup(now)?.char===char){
+      if(pendingHabitWakeup(now,since)?.char===char){
         void flushHabitWakeup(now,since);
         continue;
       }
@@ -18111,7 +18108,6 @@ function pageEvents(){
   const now=Date.now(),date=new Date(now),today=localDay(date);
   const later=today>openingDay,plan=state.desktopNotePlan;
   completeDeliveries(now);
-  completeShopDeliveries(now);
   refreshGarden(now);
   if(later||plan?.day===today&&plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute)
     void refreshPlannedDesktopNote(now);

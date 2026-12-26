@@ -4,26 +4,17 @@
 // Interception disables the HTTP cache, so reload only means the same browser context.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {mkdtemp,rm} from 'node:fs/promises';
-import {Agent,request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {routeGateway} from '../server/tests/gateway-route.mjs';
-import snapshot from '../storage/snapshot.js';
-import {ConfigRepository} from '../server/dist/b2/repository.js';
-import {ProfileRepository} from '../server/dist/business/profile-repository.js';
-import {importCandidate,auditCandidate} from '../server/dist/business/migration-audit.js';
-import {openAuthority,publishCandidate} from '../server/dist/business/authority.js';
-import {backupLibrary} from '../server/dist/business/library-backup.js';
-import {createCore} from '../server/dist/core/app.js';
 import {accountClient} from '../server/dist/core/account-page.js';
+
+import {account,origin,routeAccount} from '../server/tests/web-account-fixture.mjs';
 
 const rounds=Number(process.argv[2]??1);
 assert.ok(Number.isSafeInteger(rounds)&&rounds>0);
-const origin='https://phone.example';
 const clients=['snowphone/00-base','94c2b42',process.argv[3]??'working'].map(version=>{
   const read=name=>version==='working'?readFileSync(new URL('../'+name,import.meta.url),'utf8'):
     execFileSync('git',['show',version+':'+name],{encoding:'utf8',maxBuffer:4*1024*1024});
@@ -35,32 +26,12 @@ const clients=['snowphone/00-base','94c2b42',process.argv[3]??'working'].map(ver
   return {version,html,assets};
 });
 
-async function account(root,total){
-  const repo=new ProfileRepository(join(root,'source.sqlite3'),join(root,'media'));
-  const base=join(root,'base'),target=join(root,'staged'),live=join(root,'business');
-  try{
-    const state={roles:[{id:'a',name:'Synthetic',permissions:{}}],settings:{systemLanguage:'zh-CN'},
+function scenario(total){
+  return {roles:[{id:'a',name:'Synthetic',permissions:{}}],settings:{systemLanguage:'zh-CN'},
       wallet:{nextSalaryMonth:25000,ledger:[{id:'opening',cents:1000}]},
       desktopNotes:[{roleId:'a',author:'a',text:'Today',createdAt:Date.now()}],
       messages:Array.from({length:total},(_,i)=>({id:'m'+i,role:'a',author:i%2?'char':'user',
         text:'Synthetic message '+i,createdAt:1700000000000+i}))};
-    const input=await snapshot.capture({readRaw:()=>JSON.stringify(state),books:async()=>[]},'synthetic');
-    await importCandidate(repo,input,()=>{});
-    await backupLibrary(repo,base);
-    const audit=await auditCandidate(base,input,root);
-    assert.deepEqual(audit.blockers,[]);
-    assert.equal(repo.conversations.stageAccountHistory(audit.sourceDigest),total);
-    const staged=await backupLibrary(repo,target);
-    await publishCandidate(live,target,{...audit,...staged});
-  }finally{repo.close();}
-  const authority=await openAuthority(live);
-  const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'account.sock');
-  const app=createCore({port:8765,bootstrap:randomUUID(),repository:new ConfigRepository(':memory:'),
-    authority,accountId:randomUUID(),accountActive:()=>true,accountClaim:()=>true,
-    chat:{transport:async()=>assert.fail('Unexpected model request'),approveAddress:async()=>{}},
-    proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host==='phone.example'}});
-  await app.listen({path:socketPath});
-  return {app,socketPath,authority};
 }
 
 // Reuse the server's real account and generation injection on each version of the page.
@@ -78,34 +49,7 @@ function instrument(html,served){
 async function measure(browser,{socketPath},client,total){
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
     locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
-  const agent=new Agent({keepAlive:true,maxSockets:3});
-  const failures=[];
-  const dispose=await routeGateway(context,async route=>{
-    const info=route.request(),url=new URL(info.url());
-    if(url.origin!==origin)return route.abort();
-    const body=client.assets.get(url.pathname);
-    if(body)return route.fulfill({body,contentType:url.pathname.endsWith('.css')?'text/css':'text/javascript'});
-    if(url.pathname==='/api/v1/b2/sense')return route.fulfill({json:{paired:false}});
-    const headers=await info.allHeaders();
-    if(url.pathname.endsWith('/settings-session')&&headers.origin===origin&&info.resourceType()==='fetch'){
-      Object.assign(headers,{'sec-fetch-mode':'same-origin','sec-fetch-site':'same-origin','sec-fetch-dest':'empty'});
-    }
-    delete headers['accept-encoding'];
-    const result=await new Promise((resolve,reject)=>{
-      const req=request({socketPath,agent,path:url.pathname+url.search,method:info.method(),headers:{...headers,host:url.host}},res=>{
-        const parts=[];
-        res.on('data',part=>parts.push(part));
-        res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(parts)}));
-      });
-      req.on('error',reject);
-      req.end(info.postDataBuffer());
-    });
-    for(const key of ['connection','transfer-encoding','content-length'])delete result.headers[key];
-    if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=instrument(client.html,result.body.toString());
-    if(result.status>=400)failures.push([url.pathname,result.status]);
-    await route.fulfill(result);
-  });
+  const {failures,close}=await routeAccount(context,socketPath,client.assets,html=>instrument(client.html,html));
   try{
     const page=await context.newPage(),results=[];
     page.setDefaultTimeout(10000);
@@ -162,10 +106,7 @@ async function measure(browser,{socketPath},client,total){
     }
     return results;
   }finally{
-    await dispose();
-    await context.close();
-    agent.destroy();
-    assert.deepEqual(failures,[]);
+    await close();
   }
 }
 
@@ -187,7 +128,7 @@ try{
       const root=await mkdtemp(join(tmpdir(),'sp-measure-account-'));
       let target;
       try{
-        target=await account(root,messages);
+        target=await account(root,scenario(messages));
         const before=target.authority.repo.watermark();
         for(let run=offset+1;run<=Math.min(offset+10,rounds);run++){
           for(let i=0;i<clients.length;i++){
