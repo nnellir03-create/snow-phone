@@ -14,11 +14,11 @@ const imageLimit=8*1024*1024;
 const revision=imageConfig.shape.revision;
 const idSchema=z.uuid();
 const draft=z.strictObject({revision,base:imageConfig.shape.base,key:imageConfig.shape.key,id:idSchema.optional()});
-const generation=z.strictObject({prompt:z.string().min(1).max(18000).refine(value=>Boolean(value.trim())),attemptId:z.uuid(),expectedRevision:revision.optional()});
+const generation=z.strictObject({reference:z.string().max(900000).regex(/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/).optional(),prompt:z.string().min(1).max(18000).refine(value=>Boolean(value.trim())),attemptId:z.uuid(),expectedRevision:revision.optional()});
 const policy=new EndpointPolicy();
 function canonical(base:string){
   const url=policy.base(base);
-  url.pathname=url.pathname.replace(/\/(?:images\/generations|models)\/$/,'/');
+  url.pathname=url.pathname.replace(/\/(?:images\/(?:generations|edits)|models)\/$/,'/');
   return url;
 }
 
@@ -104,7 +104,7 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
   });
 
   async function execute(req:FastifyRequest,reply:FastifyReply,options:{
-    url:URL;key:string;model?:string;label?:string;rev:number;prompt?:string;size?:string;attempt?:string
+    url:URL;key:string;model?:string;label?:string;rev:number;prompt?:string;size?:string;attempt?:string;reference?:Blob
   }){
     if(inFlight>=3)return fail(429,'image_busy');
     const {url,key,model,rev,prompt,size,attempt}=options, now=Date.now();
@@ -128,9 +128,23 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
     try{
       signal.throwIfAborted();
       calls++;
-      const response=await abortable((round?.wrap(transport)??transport)(url,{method,signal,
-        headers:{Authorization:'Bearer '+key,...(prompt===undefined?{}:{'Content-Type':'application/json'})},
-        body:prompt===undefined?undefined:Buffer.from(JSON.stringify({prompt,model,n:1,size}))}),signal);
+      const headers:Record<string,string>={Authorization:'Bearer '+key};
+      let body:Uint8Array|undefined;
+      if(options.reference&&prompt&&model){
+        const form=new FormData();
+        form.set('model',model);
+        form.set('prompt',prompt);
+        form.set('n','1');
+        if(size)form.set('size',size);
+        form.set('image',options.reference,'reference.'+options.reference.type.slice(6));
+        const payload=new Response(form);
+        headers['Content-Type']=payload.headers.get('content-type')!;
+        body=new Uint8Array(await payload.arrayBuffer());
+      }else if(prompt!==undefined){
+        headers['Content-Type']='application/json';
+        body=Buffer.from(JSON.stringify({prompt,model,n:1,size}));
+      }
+      const response=await abortable((round?.wrap(transport)??transport)(url,{method,signal,headers,body}),signal);
       upstreamStatus=response.status;
       if(!response.ok){
         let code:string|undefined,param:string|undefined;
@@ -197,10 +211,17 @@ export function registerImage(app:FastifyInstance,access:LocalAccess,repository:
     if(repository.read().revision!==form.revision)return fail(409,'image_config_changed');
     return execute(req,reply,{url:new URL('models',base),key:repository.draftKey(base.href,form.key,form.id),rev:form.revision});
   });
-  app.post(prefix+'/generate',{bodyLimit:96000},async(req,reply)=>{
+  app.post(prefix+'/generate',{bodyLimit:1000000},async(req,reply)=>{
     const owner=access.authorize(req),body=parse(generation,req.body),cfg=repository.snapshot();
     if(body.expectedRevision!==undefined&&body.expectedRevision!==cfg.revision)return fail(409,'image_config_changed');
-    return execute(req,reply,{url:new URL('images/generations',cfg.base),key:cfg.key,model:cfg.model,rev:cfg.revision,
+    let reference:Blob|undefined;
+    if(body.reference){
+      const bytes=Buffer.from(body.reference.split(',')[1],'base64');
+      const type=imageMime(bytes);
+      if(body.reference!=='data:'+type+';base64,'+bytes.toString('base64'))return fail(415,'image_invalid_format');
+      reference=new Blob([bytes],{type});
+    }
+    return execute(req,reply,{url:new URL(reference?'images/edits':'images/generations',canonical(cfg.base)),reference,key:cfg.key,model:cfg.model,rev:cfg.revision,
       label:cfg.label,prompt:body.prompt,size:cfg.parameters.size,attempt:owner+':'+body.attemptId});
   });
 }

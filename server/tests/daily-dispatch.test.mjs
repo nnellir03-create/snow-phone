@@ -115,3 +115,16 @@ test('a schedule loses eligibility at midnight even inside its lease',async t=>{
   assert.equal((await f.post(proof,'schedule',day)).statusCode,403);
   assert.equal(f.packets.length,0);
 });
+
+test('manual schedule rejects stale dialogue before the provider and dispatches once with the right source',async t=>{
+  const f=fixture(t),day='2026-06-02';
+  const proof=f.issue({...task,manual:true,mcp:false,kind:'schedule',day,time:Date.parse(day)});
+  const rejected=await f.post(proof,'schedule',day,'outdated text');
+  assert.equal(rejected.statusCode,403);
+  assert.equal(rejected.json().code,'daily_task_invalid');
+  assert.equal(f.packets.length,0);
+  const sent=await f.post(proof,'schedule',day);
+  assert.equal(sent.statusCode,200,sent.body);
+  assert.equal(f.packets.length,1);
+  assert.ok(!f.packets[0].includes(proof.token));
+});

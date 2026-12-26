@@ -1,5 +1,9 @@
 # Agent、角色工具与主动联系
 
+私聊历史包含转账方向、金额、原卡片文字与备注，备注只附一次，不附账本编号。主动转账使用 `give_user_simulated_money`，需要角色的 `wallet.gift` 授权并通过余额及同轮去重检查。收到转账卡不会授予转账权限。
+
+私聊生图、消息配图和重新生成使用当前角色的首张参考图，最长边 768 像素。向已配置的图像提供者提交 `images/edits`，以图片为造型依据，角色描述为辅助。无图时沿用 `images/generations`。填写以 `images/edits` 或 `images/generations` 结尾的地址时只追加一次对应路径。接口不兼容时不自动再次付费。读取配置或缩图期间角色、首图或描述变更会取消请求。商品图不携带角色参考图。
+
 账号版入口见[权限策略](../server/src/core/app-tool-policy.ts)、[浏览器桥接](../server/src/core/browser-tool-bridge.ts)与[主动任务](../server/src/core/account-jobs.ts)。工具按角色授权。日程和日记生成条件见[日历](CALENDAR.md)，模型请求与账单见 [API](API.md)。
 
 ## 询问当前能力

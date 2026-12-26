@@ -602,8 +602,14 @@
     // Only after a verified page receipt. Refresh actual committed rows, never the draft.
     async function readChanges(changes){
       const ids=[],fields=new Set();
+      let socialChanged=false;
       for(const {type,body} of changes){
         const {role,command}=body;
+        if(type==='interaction'&&['couple','keepsake'].includes(body.domain)&&
+          !/data:image\/|"(?:photo|audio)":/.test(JSON.stringify(body.value))){
+          socialChanged=true;
+          continue;
+        }
         // Media publication can also update revisions on other owners.
         if(/data:image\/|"(?:recording|generatedVoice|charMedia|musicArtwork)":/.test(JSON.stringify(command)))return;
         if(type==='messages'&&(command.action==='append'||command.action==='agent-reply'&&
@@ -624,20 +630,23 @@
       if(ids.length>4)return;
       const mode={source:'sqlite'},signal=controller.signal;
       const chat=client.conversationStore(mode),apps=client.remainingAppsStore(mode);
-      const [rows,appRows]=await Promise.all([
+      const social=client.socialStore(mode);
+      const [rows,appRows,socialRows]=await Promise.all([
         Promise.all(ids.map(({role,id})=>chat.message(role,id,signal))),
-        fields.size?apps.read(signal):view.appRows
+        fields.size?apps.read(signal):view.appRows,
+        socialChanged?social.read(undefined,signal):view.socialRows
       ]);
       if(rows.some((row,i)=>row.role!==ids[i].role||row.id!==ids[i].id||row.historyOnly||
         row.revision!==1||row.profile?.id!==row.id||row.profile.role!==row.role))return;
       const data={...view.data};
+      if(socialChanged)data.couples=social.project(socialRows).couples;
       if(fields.size){
         const saved=apps.project(appRows);
         normalizeShopping(saved);
         for(const key of fields)data[key]=saved[key];
       }
       if(rows.length)data.messages=[...data.messages,...rows.map(row=>({...row.profile}))];
-      return {...view,data,appRows,messages:rows.length?[...view.messages,...rows]:view.messages};
+      return {...view,data,appRows,socialRows,messages:rows.length?[...view.messages,...rows]:view.messages};
     }
     async function refresh(changes){
       const next=await head();

@@ -57,7 +57,7 @@ function fixture(t){
     assert.equal(ctx.tokens.memory,added.reduce((n,m)=>n+estimateText(m.content),0));
     return {text:added.map(m=>m.content).join('\n'),verify:session?.verify??validate,session,log};
   }
-  return {db,writer,add,policy,longTerm,recall,ask};
+  return {db,writer,add,policy,longTerm,recall,ask,service,ref};
 }
 
 test('private recall keeps both speakers, original wording, order and a separate read-only scope',async t=>{
@@ -263,4 +263,46 @@ for(const tools of [true,false])test('recheck selected versions and settings bef
   policy({});
   db.exec("UPDATE app_records SET payload='{}' WHERE id='settings'");
   assert.equal((await recall()).text,'');
+});
+
+test('turn inspection shows recalled dialogue without copying it into logs or exposing later edits',async t=>{
+  const {db,add,recall,service,ref}=fixture(t);
+  add('early','周五要去医院复查',144);
+  const {text,log}=await recall();
+  assert.match(text,/周五要去医院复查/);
+  assert.equal(log,'[]');
+  add('reply','Okay',0,'char','current');
+  db.exec("UPDATE messages SET attempt_id=(SELECT attempt FROM memory_recall_logs) WHERE id='reply'");
+  const read=()=>service.handle('owner',ref,{action:'turn',message:'reply'});
+  assert.equal((await read()).items[0]?.text,'周五要去医院复查');
+  db.exec("UPDATE messages SET revision=revision+1 WHERE id='early'");
+  assert.equal((await read()).items.length,0);
+});
+
+test('turn inspection rechecks the parent even when only its answer fit the recall budget',async t=>{
+  const {db,add,policy,recall,service,ref}=fixture(t);
+  policy({count:1});
+  add('parent','周五安排',60);
+  add('child','周五要去医院复查',59,'char','parent');
+  const {text}=await recall();
+  assert.match(text,/周五要去医院复查/);
+  add('reply','Okay',0,'char','current');
+  db.exec("UPDATE messages SET attempt_id=(SELECT attempt FROM memory_recall_logs) WHERE id='reply'");
+  const read=()=>service.handle('owner',ref,{action:'turn',message:'reply'});
+  assert.equal((await read()).items[0]?.text,'周五要去医院复查');
+  db.exec("UPDATE messages SET deleted=1 WHERE id='parent'");
+  assert.deepEqual((await read()).items,[]);
+});
+
+test('inspection expires the recalled message at the seven-day boundary',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {db,add,recall,service,ref}=fixture(t);
+  add('early','周五要去医院复查',168-1/3600);
+  await recall();
+  add('reply','Okay',0,'char','current');
+  db.exec("UPDATE messages SET attempt_id=(SELECT attempt FROM memory_recall_logs) WHERE id='reply'");
+  const read=()=>service.handle('owner',ref,{action:'turn',message:'reply'});
+  assert.equal((await read()).items[0]?.text,'周五要去医院复查');
+  t.mock.timers.tick(1001);
+  assert.deepEqual((await read()).items,[]);
 });

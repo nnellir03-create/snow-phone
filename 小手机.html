@@ -1049,7 +1049,7 @@ function roleList(target){
     const last=latest.get(id);
     return last?musicChatPreview(last)||quoteText(last):systemText('开始聊天');
   };
-  const rows=roles.map(r=>'<button class="grouped-row" data-role="'+r.id+'" data-go="'+target+'" data-role-name="'+esc(name(r).toLowerCase())+'">'+avatar(r)+'<span style="flex:1;min-width:0"><b>'+esc(name(r))+'</b><br><small>'+esc(target==='chat'?lastChatPreview(r.id):r.relation)+'</small></span><span class="row-chevron" aria-hidden="true">›</span></button>').join('');
+  const rows=roles.map(r=>'<button class="grouped-row" data-role="'+r.id+'" data-go="'+target+'" data-role-name="'+esc(name(r).toLowerCase())+'">'+avatar(r)+'<span style="flex:1;min-width:0"><b>'+esc(name(r))+'</b>'+(target==='chat'?'<br><small>'+esc(lastChatPreview(r.id))+'</small>':'')+'</span><span class="row-chevron" aria-hidden="true">›</span></button>').join('');
   return '<div class="search-capsule">'+uiIcon('search')+'<input type="search" data-role-filter aria-label="'+placeholder+'" placeholder="'+placeholder+'"></div>'+
     (rows?'<div class="grouped-card">'+rows+'</div>':'<p class="muted" style="text-align:center;padding:24px 0">暂无角色</p>');
 }
@@ -1155,6 +1155,10 @@ function roleVoice(){
     '<p id="modelStatus" role="status"></p><div id="audioResult"></div></form>';
 }
 const characterScheduleHours=[0,5,8,11,14,17,20,23];
+function normalizeSchedule(text){
+  const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean).join('\n');
+  return parseCharacterSchedule(lines)?lines:null;
+}
 function parseCharacterSchedule(text){
   const lines=text.trim().split(/\r?\n/);
   if(lines.length!==characterScheduleHours.length)return;
@@ -1572,6 +1576,7 @@ function dailyFeedback(status){
   const labels={
     offline:['请联网后重试。','Reconnect to try again.'],
     disabled:['当前角色没有生成权限。','Generation is disabled for this character.'],
+    invalid_schedule:['日程格式不完整，未保存。','The schedule was incomplete and was not saved.'],
     no_history:['没有可用的对话。','No eligible conversation.'],
     missing_key:['请先在本设备配置文字模型。','Set up a text model on this device first.'],
     too_long:['对话超过模型可用的上下文长度，已停止生成。','No complete conversation turn fits in the available context. Generation stopped.'],
@@ -1933,6 +1938,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
       await settle(unknown?'unknown':'failed');
       throw error;
     }
+    if(kind==='schedule'&&typeof text==='string')text=normalizeSchedule(text)??'';
     const entry=pending?.entry??{day,text:typeof text==='string'?text.trim().slice(0,1800):'',createdAt:Date.now()};
     if(!entry.text||(kind==='schedule'&&!parseCharacterSchedule(entry.text))){
       void client.billResult?.(generated?.requestId,'invalid');
@@ -1979,6 +1985,8 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
       await recordDailyFailure(attemptKey,error);
     }
     if(error?.message==='context_budget_exceeded')return result('too_long');
+    if(['daily_task_invalid','daily_task_changed'].includes(error?.message))return result('changed');
+    if(kind==='schedule'&&error?.message==='invalid_provider_output')return result('invalid_schedule');
     return result(dailyUnknown.has(key)?'unknown':'failed');
   }finally{
     dailyCharacterRuns.delete(key);
@@ -6707,7 +6715,7 @@ function messageMenu(m){
         const ref=await memoryPreview.binding(m.role);
         const data=await modelClient().memoryRequest('action',{ref,operation:{action:'turn',message:m.id}});
         if(!dialog.open||roleId!==m.role)return;
-        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):(en?'No memories used.':'本轮未注入长期记忆。');
+        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):(en?'No recalled items are available to show.':'本轮暂无可查看的召回内容。');
         for(const item of data.items){
           const block=document.createElement('article');
           block.dataset.turnMemory='';
@@ -6721,7 +6729,11 @@ function messageMenu(m){
     }
     if(action==='longTerm'){memoryPreview.fromMessage(m,status);return;}
     if(action==='couple'){
-      const saved=await toggleCoupleMessage(m);
+      if(target.disabled)return;
+      target.disabled=true;
+      status.textContent=voiceAddressText('正在保存…','Saving…');
+      const saved=await toggleCoupleMessage(m).catch(()=>undefined);
+      target.disabled=false;
       if(saved===undefined){status.textContent='收藏变更未保存。';return;}
       const bubble=view.querySelector('[data-bubble="'+state.messages.indexOf(m)+'"]');
       bubble?.querySelector('.message-saved-heart')?.remove();
@@ -7066,11 +7078,31 @@ async function generateAppImage(prompt,signal,feature,attemptId,options){
   return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
 }
 async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision,maxEdge}={}){
+  const chatImage=feature==='private-chat-image'||feature==='private-chat-auto-image';
+  const char=chatImage&&role?state.roles.find(item=>item.id===role):undefined;
+  if(chatImage&&!char)throw Error('request_cancelled');
+  const picture=char?.references?.[0],description=char?.prompt;
   if(expectedRevision===undefined)expectedRevision=(await imageAPI('/settings',{signal,autoConnect})).revision;
   signal?.throwIfAborted();
   check?.();
+  let reference;
+  if(char){
+    const current=()=>char.id===role&&state.roles.includes(char)&&char.references?.[0]===picture&&char.prompt===description;
+    if(!current())throw Error('request_cancelled');
+    if(picture){
+      if(!pic(picture))throw Error('image_invalid_format');
+      const data=picture.startsWith('data:')?picture:await imageDataUrl(await legacyStore.media.blob(picture));
+      reference=await compactAppImage(data,768);
+      if(reference.length>900000)throw Error('image_too_large');
+      prompt='Use the reference image as the primary guide to the character’s identity, appearance and overall styling. Apply the requested scene changes. '+prompt;
+    }
+    if(description)prompt+='\nSupplementary character description:\n'+description;
+    signal?.throwIfAborted();
+    check?.();
+    if(!current())throw Error('request_cancelled');
+  }
   const result=await imageAPI('/generate',{
-    method:'POST',signal,autoConnect,body:{prompt,attemptId,expectedRevision},
+    method:'POST',signal,autoConnect,body:{prompt,attemptId,expectedRevision,...(reference&&{reference})},
     bill:{role,purpose:feature,source:source??(feature==='image-preview'?'test':feature.startsWith('private-chat-')?'chat':'app')}
   });
   const {image}=result;

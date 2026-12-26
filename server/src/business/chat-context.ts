@@ -91,13 +91,21 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
       rows.push({role:author,text:'',withdrawn:true});
       bytes+=12;
     }else{
-      if(item.kind&&!['text','voiceMessage','proactive'].includes(item.kind)||typeof item.text!=='string'||!item.text)continue;
+      const transfer=!isCall&&item.kind==='transfer'&&Number.isSafeInteger(item.transferCents)&&item.transferCents>0;
+      if(!transfer&&item.kind&&!['text','voiceMessage','proactive'].includes(item.kind)||typeof item.text!=='string'||!item.text)continue;
+      let content=item.text;
+      if(transfer){
+        const note=item.transferNote;
+        if(typeof note==='string'&&note.trim()&&!content.endsWith('\n'+note))content+='\n'+note;
+        content=(author==='user'?'User sent the character':'Character sent the user')+
+          ' an in-app transfer ('+item.transferCents+' cents). Card text:\n'+content;
+      }
       // Notices next to the first included message do not consume an extra turn.
       if(!needed){hasEarlierTurn=true;break;}
       openReply=author==='assistant';
-      rows.push({role:author,text:item.text,...(!isCall&&{ref:reference(row,item,old)})});
+      rows.push({role:author,text:content,...(!isCall&&{ref:reference(row,item,old)})});
       if(author==='user')needed--;
-      bytes+=Buffer.byteLength(item.text)+12;
+      bytes+=Buffer.byteLength(content)+12;
     }
     // The browser's per-item transport limit does not determine turn boundaries.
     // A backwards scan can hit the byte ceiling mid-reply. Discard that whole
