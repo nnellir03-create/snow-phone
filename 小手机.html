@@ -1977,9 +1977,10 @@ const memoryPreview=(()=>{
         if(!byId.has(item.id))byId.set(item.id,item);
         for(const key of item.sourceIds??[])sources.set(key,undefined);
       }
-      if(sources.size)for(const m of state.messages){
+      if(sources.size)for(let index=0;index<state.messages.length;index++){
+        const m=state.messages[index];
         if(m.role!==id||!sources.has(m.id)||!visibleInChat(m))continue;
-        sources.set(m.id,sources.get(m.id)===undefined&&!m.revoked?{message:m,text:m.text}:null);
+        sources.set(m.id,sources.get(m.id)===undefined&&!m.revoked?{index,message:m,text:m.text}:null);
       }
       const turn=log=>({reason:log?.reason,tokens:log?.tokens??0,injected:log?.injected||[]});
       const logs=(data.logs??[]).map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
@@ -2066,9 +2067,10 @@ const memoryPreview=(()=>{
     const fresh=['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents','transfer'].includes(key);
     if(live&&(page!=='memory'||fresh||s.sections&&(key==='preferences'||(['timeline','facts'].includes(key)&&!s.facts))))s.ready=false;
     s.screen=screen(key,extra);
-    if(page==='memory')openPage('memory');
-    else go('memory');
-    if(key==='network'||key==='letters')void loadNative(s,s.screen,{action:key==='network'?'network':'inbox'});
+    if(key==='network'||key==='letters')void loadNative(s,s.screen,{action:key==='network'?'network':'inbox'},true);
+    if(page!=='memory')go('memory');
+    else if(live&&s.online&&s.ready&&key==='detail'&&s.byId?.has(extra.id))drawMemory(0);
+    else openPage('memory');
   }
   function leave(){
     if(page==='memory'){
@@ -2088,9 +2090,15 @@ const memoryPreview=(()=>{
     if(p.query&&['library','history'].includes(p.key))searchLongTerm(s,p);
     if(p.data&&['network','breath'].includes(p.key))void loadNative(s,p,{action:p.key,...p.draft});
   }
+  function drawMemory(position){
+    view.innerHTML=cachedPictures(pageHTML());
+    mountNetwork();
+    view.scrollTop=position;
+  }
   function refresh(s){
     if(page!=='memory'||sessions.get(roleId)!==s)return;
     const position=view.scrollTop;
+    if(live&&s.ready&&s.online&&['memory','library','network'].includes(s.screen.key))return drawMemory(position);
     render();
     view.scrollTop=position;
   }
@@ -2135,7 +2143,7 @@ const memoryPreview=(()=>{
         link('library',tr('从记忆库选择要遗忘的记忆','Choose a memory to forget'))):'');
   }
   // Keep private results on their originating screen. Never render a late response for another role.
-  async function loadNative(s,p,operation){
+  async function loadNative(s,p,operation,opening=false){
     if(p.loading)return;
     const id=roleId;
     const current=()=>!read?.signal.aborted&&id===roleId&&sessions.get(id)===s&&page==='memory'&&p===s.screen;
@@ -2143,7 +2151,7 @@ const memoryPreview=(()=>{
     const read=write?null:(p.read=new AbortController());
     if(s.sections&&['network','breath'].includes(operation.action))operation={...operation,includeItems:true};
     p.loading=true;p.failure='';p.data=null;
-    refresh(s);
+    if(!opening)refresh(s);
     try{
       if(!live){p.failure=tr('示例未连接 OB，无法使用此功能。','This preview is not connected to OB.');return;}
       const ref=await binding(id);
@@ -2214,15 +2222,17 @@ const memoryPreview=(()=>{
       const dx=(b.x-a.x)*force,dy=(b.y-a.y)*force;
       a.dx+=dx;a.dy+=dy;b.dx-=dx;b.dy-=dy;
     }
+    for(const edge of links)edge.force=.06*Math.min(2,Math.sqrt(edge.weight));
     for(let step=0;step<110;step++){
       for(const a of points){a.dx=-a.x*.075;a.dy=-a.y*.075;}
-      for(const [i,a] of points.entries()){
+      for(let i=0;i<points.length;i++){
+        const a=points[i];
         for(let j=0;j<i;j++){
           const b=points[j],distance=(a.x-b.x)**2+(a.y-b.y)**2;
           pull(a,b,-.26/(points.length*(distance+.001)));
         }
       }
-      for(const {a,b,weight} of links)pull(a,b,.06*Math.min(2,Math.sqrt(weight)));
+      for(const {a,b,force} of links)pull(a,b,force);
       for(const a of points){
         const scale=Math.min(1,(.12-step*.001)/(Math.hypot(a.dx,a.dy)||1));
         a.x+=a.dx*scale;a.y+=a.dy*scale;
@@ -3118,13 +3128,12 @@ const memoryPreview=(()=>{
     const message=item.source&&messages(roleId).includes(item.source)?item.source:null;
     let source='';
     if(live&&item.sourceIds?.length){
-      const selected=new Set(item.sourceIds),valid=new Set();
-      for(const m of state.messages){
-        if(m.role!==roleId||!selected.has(m.id)||m.revoked||!visibleInChat(m))continue;
-        const prior=s.sources.get(m.id);
-        if(prior?.message===m&&prior.text===m.text)valid.add(m);
-      }
-      const originals=item.sourceIds.map(id=>s.sources.get(id)?.message).filter(m=>valid.has(m));
+      let shifted;
+      const originals=item.sourceIds.map(id=>{
+        const prior=s.sources.get(id),m=prior?.message;
+        if(!m||m.id!==id||m.role!==roleId||m.revoked||m.text!==prior.text||!visibleInChat(m))return;
+        if(state.messages[prior.index]===m||(shifted??=new Set(state.messages)).has(m))return m;
+      }).filter(Boolean);
       if(originals.length)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+originals.map(original).join(''));
     }else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
@@ -3208,7 +3217,10 @@ const memoryPreview=(()=>{
     if(p.key==='library')end='<div class="heading-end mem-library-tools">'+
       btn('network',uiIcon('memNetwork')+tr('记忆网络','Map'),'model-add','aria-label="'+title('network')+'"')+
       btn('filters',uiIcon('tune'),'model-add','aria-label="'+tr('筛选','Filter')+'" aria-expanded="'+Boolean(p.filters||p.mode)+'"')+'</div>';
-    if(p.key==='detail'&&s.online&&!s.items.find(i=>i.id===p.id&&(i.localOnly||i.material)))end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
+    if(p.key==='detail'&&s.online){
+      const item=s.byId?.get(p.id);
+      if(!item?.localOnly&&!item?.material)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
+    }
     const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
       timeline:factPage,facts:factPage,edgeEditor:factPage,phase:phasePage,
@@ -3295,7 +3307,7 @@ const memoryPreview=(()=>{
   }
   async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
-    const s=session(),p=s.screen,item=s.items.find(i=>i.id===p.id);
+    const s=session(),p=s.screen,item=live?s.byId?.get(p.id):s.items.find(i=>i.id===p.id);
     if(live&&action.startsWith('cat')&&action!=='catalog')return catalogAction(s,action,value);
     if(live&&action.startsWith('file'))return transferAction(s,action,value);
     if(live&&p.key==='phase'&&['phaseSave','phaseRun','phaseYes','phaseNo','phaseRefresh'].includes(action))

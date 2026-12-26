@@ -1,4 +1,4 @@
-// From the built repository run node scripts/measure-memory-account.mjs 1 5085 500 [current|94c2b42|snowphone/00-base].
+// From the built repository run node scripts/measure-memory-account.mjs 1 5085 500 [current|1be6822|94c2b42|snowphone/00-base].
 // One synthetic account, real Fastify gateway over a local pipe, fresh Chromium context and mock OB per run.
 // Playwright routing disables the browser HTTP cache. Timings start at the click or input event.
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ import {routeGateway} from '../server/tests/gateway-route.mjs';
 // Use one revision per process, before loading server code. No checkout or temporary source tree.
 export async function loadRevision(ref){
   if(ref==='current')return;
-  assert.ok(['snowphone/00-base','94c2b42'].includes(ref));
+  assert.ok(['snowphone/00-base','94c2b42','1be6822'].includes(ref));
   const git=(...args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:8*1024*1024});
   const files=git('diff','--diff-filter=MD','--name-only','-z',ref,'--','server/src','小手机.html','ai','frontend','snow-phone-music.cjs');
   const ts=createRequire(new URL('../server/package.json',import.meta.url))('typescript');
