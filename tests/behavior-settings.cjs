@@ -357,6 +357,14 @@ test('staging more lines keeps previous bubbles and the focused composer in a mi
   const rows = page.locator('#thread [data-bubble]');
   assert.deepEqual(await rows.evaluateAll(items => items.map(item => Number(item.dataset.bubble))),
     Array.from({length:151}, (_, i) => 2 * i + 1));
+  for (const index of [150, 0, 51, 149, 150]) {
+    const row = rows.nth(index);
+    await row.scrollIntoViewIfNeeded();
+    assert.equal(await row.evaluate(el => {
+      const box = el.getBoundingClientRect(), clip = el.closest('#thread').getBoundingClientRect();
+      return box.top >= clip.top - 1 && box.bottom <= clip.bottom + 1;
+    }), true);
+  }
   const input = page.locator('#chatForm textarea[name=message]');
   await input.fill('First');
   await input.press('Enter');
