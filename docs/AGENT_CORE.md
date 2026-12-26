@@ -1,5 +1,69 @@
 # 02 角色运行与服务端交接
 
+## 第二轮 · 账号事件与 21 私聊
+
+本地分支 `feature/round2-02` 从 `0cfd950` 开始。代码依次为 `8d8a495`、`ce9ab22`、`018a407`。请和 04 的定时页面、03 的工具桥和回执一同整合。以下为隔离合成验证，无真实账号、真实模型、外部插件、部署或迁移。
+
+### 04 调用合同
+
+账号页面用同源会话和 CSRF 调用 [POST /api/v1/b2/timed-work](../server/src/core/timed-work.ts)。请求字段为 `openedAt`（本次页面的服务器开页毫秒）、`zone`（命名时区）、可选 `desktopRole` 和 `lastHabitActivity`（按同一时钟换算）。页面可在分钟变化、恢复及新业务确认后合并查询。该请求只读，不领取任务、不取模型密钥、不返回正文，也不启动工作器。
+
+返回 `{now,day,minute,tasks}`。每项含 `role`、`day`、`kind`，习惯项另含 `habitAt`。同一角色有多个候选时，依原顺序合并习惯、感知和空闲。页面保留当前页面信号、未持久化编辑和对象一致性检查。实际领取、派发、回执分别复查。
+
+| kind | 执行条件与恢复 |
+| --- | --- |
+| desktop-note-plan | 跨日才能生成新计划。已有正文跨过发布分钟后可展示。已占位而无正文不自动重放。 |
+| together-invite-generate | 核对已选情侣、已接受状态、当日邀请和 17:00 边界。时钟回拨或跨日时放弃过期请求。两种定时场景保留原 `timed:{role,day,zone}`。仅同页明确收到派发前 `timed_event_busy` 可延后再试。 |
+| habit-wake-up | 检查空闲间隔、已保存队列、真实打卡和已尝试的批次签名。独立请求携带 `timed:{role,day,zone,habitAt,openedAt}`，无需额外感知授权。合并感知时复核感知权限，并在同一事务领取习惯和观察事件。 |
+| sense、idle | 感知只检查本页开启后收到且未处理的观察，重报按原始设备时间和事件摘要防重。空闲只看最新时点，列表、独立联系与合并感知共用 `idleSlot`。账号领取记录过滤占用、未知结果和跳过冷却。 |
+| schedule、diary | 跨本地日期和 20:00 时检查历史、开关、已有内容和领取资格。同页确认的新消息、通话和新授权仍由网页提供来源，服务端按原日程凭据和真实历史复核。明确失败按原规则冷却，未知结果不自动重发。 |
+
+### 逐项复核
+
+| 范围 | 已验证的行为和限制 |
+| --- | --- |
+| 应用事件 | [变化索引](../server/src/business/role-changes.ts)按提交序号识别日历、花园、阅读、日程、日记、动态、购物、外卖、署名便签和共听。只传已授权名称，不增加唤醒。导入不触发，回复保存才消费，进行中的新变化保留。[变化测试](../server/tests/role-app-changes.test.mjs)涵盖角色隔离、重启及撤权。无恢复日志的兼容库沿用网页提示。 |
+| 时间与日程 | [只读时钟](../server/src/core/daily-input.ts)在关页后仅保留时区时段。读取时映射已有日程，缺失、过期或无效时不补造活动。[生活时段](../server/tests/role-life.test.mjs)和[到期列表](../server/tests/account-timed-work.test.mjs)检查夏令时、跨日、旧值、冷却及零业务写入。 |
+| 事件管理 | [来源复核](../server/src/core/agent-runtime.ts)绑定账号仓库、角色、时区和已保存来源，派发占位与提交证明分离。[定时场景](../server/tests/timed-app-events.test.mjs)核对跨页丢响应、权限和时钟变化。 |
+| 运行 | [账号名额](../server/src/core/account-jobs.ts)保留同角色互斥、聊天抢占和等待时让出模型名额。[两页生命周期](../server/tests/agent-page-lifetime.test.mjs)与[真实浏览器断连](../server/tests/agent-last-page.test.mjs)中，隐藏仍可执行。单次路径在决策中关页时累计 1 次模型、0 次插件，插件中关页时累计 1 次模型、1 次插件。检测到最后关页、释放迟到响应、重开后均无新增。已有上游请求仍可能执行或计费。 |
+| 状态 | [角色状态](../server/src/core/role-state.ts)按已存活动、照料、目标、日历和可领取日期重建，未来照料记录不计入进度。普通无日期工具聊天可跨日。撤权版本优先复用恢复日志，兼容库只在实际撤权成功的同一事务更新一条摘要。失败、重复撤权和读取不写入，见[恢复测试](../server/tests/role-state-recovery.test.mjs)。 |
+| 上下文 | 已授权应用变化仅辅助选择，保留拒绝、原文、工具授权和预算。见[语言](../server/tests/core-language.test.mjs)、[预算](../server/tests/role-context-budget.test.mjs)及[授权预读](../server/tests/app-snapshot.test.mjs)。 |
+| 决策 | [21 私聊](../server/src/core/private-chat.ts)合并菜单和商品筛选、待交付动作与重复导入。普通私聊、空闲和感知按每次尝试至多一次语言请求复核。三种协议的部分失败、拒绝、预算用尽不追加决策。旧协议对照、用户新尝试、独立日程、语音和生图另计。 |
+| 调度 | [工作流](../server/src/core/private-workflow.ts)记录有序写入组、参数摘要和经核验的前序状态。[工具报告](../server/src/core/workflow-tool.ts)在后一步抛错时保留已核实数量和 `interrupted`。撤权、取消和超时仍向上传递。[私聊重启](../server/tests/role-chat-recovery.test.mjs)及[延迟日程](../server/tests/role-delay.test.mjs)检查跨页抢占、条件失效与丢响应。恢复需要新授权请求选中原步骤且事实匹配，不会自行补发。临时播放队列、未送达卡片和未知外部结果不能作为跨重启成功证明。 |
+
+### 命令和结果
+
+Node `24.13.0`、npm `11.20.0`、Playwright `1.58.2`、Chromium `1208`（`145.0.7632.6`）。下列命令在新工作树执行，临时目录指向树内隔离目录，浏览器每例使用新上下文。测试组有重叠，不能相加。
+
+```powershell
+npm ci --offline --no-audit --no-fund
+npm --prefix server ci --offline --no-audit --no-fund
+npm --prefix server run build
+$all02 = 'account-timed-work timed-app-events role-event-continuity role-life account-idle-window account-jobs role-delay daily-dispatch account-daily agent-runtime agent-slot agent-last-page agent-page-lifetime timed-page-retry web-resume agent-contact-flow role-chat-recovery role-effect-replay private-workflow role-state-recovery role-app-changes agent-orchestration agent-resources role-context-budget tool-turns sense-chat sense-device sense-memory outreach-single outreach-workflow core-language native-protocol app-tool-policy app-tool-audit app-snapshot workflow-reads business-recovery background time-awareness-tool agent-call private-action-map round-trace direct-app-turn account-package-policy'.Split(' ')
+$clock02 = 'agent-last-page account-timed-work agent-page-lifetime timed-app-events role-life role-event-continuity'.Split(' ')
+$joint02 = 'timed-app-events account-idle-window timed-page-retry web-arrivals agent-last-page role-chat-recovery role-tool-receipt plugin-agent account-timed-work agent-page-lifetime'.Split(' ')
+function Invoke-SnowRoleChecks($files) {
+  $paths = $files | ForEach-Object { "server/tests/$_.test.mjs" }
+  node --test --test-reporter=spec --test-concurrency=2 $paths
+}
+Invoke-SnowRoleChecks $all02
+Invoke-SnowRoleChecks $clock02
+$changed = git diff 0cfd950 --name-only -- server/tests
+node node_modules/eslint/bin/eslint.js $changed
+git diff --check 0cfd950
+```
+
+- 红测退出 1。原留言和邀请在丢响应后各派发两次，独立习惯无凭据返回 200，空闲请求不接受开页时间。另复现已领取任务仍在列表、旧权限字符串引发 500、时间回拨仍允许邀请、撤权重授重启后续步、前步未知仍能发出日历写入和中断计数丢失。对应复测均通过。
+- 两份离线安装、构建、已改测试文件 ESLint 和差异检查退出 0。首次沙箱缓存缺包、嵌套临时目录错误、构建包装进程挂起中断和 Chromium 管道错误均单独处理。初次时钟组 69/71，两个浏览器未能启动。使用本机缓存和独立临时目录后 96/96。并行接线时 TypeScript 曾因缺少变化字段退出 2，接线后重建通过。
+- `8d8a495` 的 44 文件定向组 549/549。旧值与单次关页修复 `ce9ab22` 的时钟组 34/34。邀请边界修复 `018a407` 的时钟组 35/35。均退出 0，零跳过、零取消。
+- 在 02 树内独立副本，叠加 03 `e4432cc` 的服务端与回执测试、04 的页面及定时测试，另行构建后运行 `Invoke-SnowRoleChecks $joint02`。首次 278/280 退出 1，跨 17 小时的邀请在页面保存完成前超时。换入 04 等待真实保存完成的版本，283/283 退出 0。该次副本的 02 代码为 `ce9ab22`，04 页面含 `352e4e3` 的定时逻辑和当时未提交的历史翻页改动，HTML 文件 SHA-256 为 `2cf741ac89687fddae21fcadfe0a229e8612fb0f2c6329a0b89d3affa8d3a390`。另用同一副本运行下列跨页任务，16/16，退出 0。均为合成联验，最终整合提交仍需独立验收。
+
+```powershell
+node --test --test-concurrency=2 --test-reporter=spec --test-name-pattern='same-day|same day|across tabs|newly|opening|fresh|midnight|20:00|scheduled account|overlapping scheduled|One account pass|automatic Sense polls|Visible account checks|Account idle replies|ignores pending replies|Unpaired sense' server/tests/account-daily.test.mjs server/tests/sense-browser.test.mjs
+```
+
+相对 `0cfd950`，20 个生产文件增加 498 行、删除 139 行，私聊入口净减 9 行，生产合计净增 359 行。仍未验证真机冻结、强杀、独立 OB、真实服务及最新 PR 完整 CI。未执行全量、推送、合 main 或发布。
+
 ## 1be6822 整合后的角色核心
 
 本轮在 `feature/agent-core-02` 本地快进到 `1be6822`，私聊编排冻结在 `8e7cf6e`。`b1aaabe` 只增加共听回归。01 接入无页面时的本地生活推进并整合 21 的私聊单次语言决策，03 负责工具效果证明和记忆，04 负责页面定时任务。以下结果限本分支和列明的合成联验。

@@ -119,6 +119,18 @@ test('an invitation rechecks the selected couple just before dispatch',async t=>
   assert.equal(state.calls,0);
 });
 
+test('an invitation rechecks its time window after a wall clock correction',async t=>{
+  const {send,state}=fixture(t);
+  state.before=()=>t.mock.timers.setTime(Date.parse(day+'T16:59:59Z'));
+  const result=await send(invite);
+  assert.equal(state.calls,0);
+  assert.ok(result.statusCode>=400);
+  state.before=undefined;
+  t.mock.timers.setTime(now);
+  assert.equal((await send(invite)).statusCode,200);
+  assert.equal(state.calls,1);
+});
+
 test('private chat cancels a running desktop plan and waits for cleanup',async t=>{
   const {send,state,gate}=fixture(t);
   let chat;

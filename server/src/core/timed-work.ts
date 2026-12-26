@@ -5,7 +5,7 @@ import type {LocalAccess} from '../security.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {SenseAccess} from './sense.ts';
 import {idleSlot} from './account-jobs.ts';
-import {timedEffect} from './agent-runtime.ts';
+import {invitationMinute,timedEffect} from './agent-runtime.ts';
 import {localClock,type DailyKind} from './daily-input.ts';
 
 const at=z.int().positive().max(8640000000000000);
@@ -39,7 +39,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
           tasks.push({role:String(plan.role),kind,day});
       }else if(later&&unsent(desktopRole,kind,day))tasks.push({role:desktopRole,kind,day});
     }
-    if(couple&&crossed(17*60)){
+    if(couple&&crossed(invitationMinute)){
       const {invitation,role}=couple,kind='together-invite-generate';
       if((invitation?.day!==day||!invitation.done&&!invitation.question&&!invitation.generationAttempted&&!invitation.generationError)
          &&unsent(role,kind,day))tasks.push({role,kind,day});
