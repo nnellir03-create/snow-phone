@@ -1,11 +1,13 @@
-// node scripts/measure-account-page.mjs [rounds] [client-commit]. Build server first.
+// node scripts/measure-account-page.mjs [rounds] [client-commit] [extra-baseline] [--compare-serving] [same-server-control]. Build server first.
 // The private-origin harness follows archived-chat-browser.test.mjs. The client changes,
-// while the synthetic login, Fastify build, account script and SQLite snapshot stay fixed.
+// while the synthetic login, account script and SQLite fixture stay fixed. See WEB_PERFORMANCE.md.
 // Interception disables the HTTP cache, so reload only means the same browser context.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile,unlink} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
@@ -15,7 +17,8 @@ import {account,origin,routeAccount} from '../server/tests/web-account-fixture.m
 
 const rounds=Number(process.argv[2]??1);
 assert.ok(Number.isSafeInteger(rounds)&&rounds>0);
-const clients=['snowphone/00-base','94c2b42',process.argv[3]??'working'].map(version=>{
+const [candidate='working',extra,mode,control]=process.argv.slice(3);
+const clients=['snowphone/00-base','94c2b42',extra,control,candidate].filter(Boolean).map(version=>{
   const read=name=>version==='working'?readFileSync(new URL('../'+name,import.meta.url),'utf8'):
     execFileSync('git',['show',version+':'+name],{encoding:'utf8',maxBuffer:4*1024*1024});
   const html=read('小手机.html');
@@ -37,7 +40,7 @@ function scenario(total){
 // Reuse the server's real account and generation injection on each version of the page.
 function instrument(html,served){
   const title=served.match(/<title>Snow Phone<\/title>.*<\/script>/)[0];
-  const module=served.match(/<script src="\/ai\/sqlite-page.js"><\/script><script type="module">.*/)[0];
+  const module=served.match(/<script src="\/ai\/sqlite-page.js"[^>]*><\/script><script type="module">.*/)[0];
   const storage=served.match(/const legacyStore=await globalThis\.openSnowPhonePage\("[^"]+"\);/)[0];
   const start=html.lastIndexOf('<script>',html.indexOf('const legacyStore='));
   assert.ok(start>0);
@@ -60,6 +63,8 @@ async function measure(browser,{socketPath},client,total){
       .map(({name,value})=>[name,value]));
     await page.addInitScript(()=>{
       globalThis.tasks=[];
+      globalThis.addEventListener('click',()=>performance.mark('dock-click'),{capture:true,once:true});
+      globalThis.addEventListener('click',()=>performance.mark('dock-rendered'),{once:true});
       new globalThis.PerformanceObserver(list=>{
         for(const entry of list.getEntries())globalThis.tasks.push(entry.duration);
       }).observe({type:'longtask'});
@@ -74,7 +79,11 @@ async function measure(browser,{socketPath},client,total){
       const row=await page.evaluate(()=>{
         const list=[...performance.getEntriesByType('navigation'),...performance.getEntriesByType('resource')];
         const reads=list.filter(item=>item.name.includes('/api/v1/business/'));
-        return {startupMs:performance.now(),readMs:performance.measure('read','read-start','read-end').duration,
+        const startupMs=performance.now(),rendered=performance.getEntriesByName('dock-rendered')[0].startTime;
+        return {startupMs,dockClickMs:performance.getEntriesByName('dock-click')[0].startTime,renderedMs:rendered,
+          afterRenderMs:startupMs-rendered,readMs:performance.getEntriesByName('read-end')[0].startTime-
+          Math.min(performance.getEntriesByName('read-start')[0].startTime,
+            ...list.filter(item=>item.name.endsWith('/settings-session')).map(item=>item.startTime)),
           requests:list.length,businessReads:reads.length,decodedBytes:list.reduce((n,item)=>n+item.decodedBodySize,0)};
       });
       const ready=await metrics();
@@ -118,22 +127,40 @@ function summarize(rows){
   }));
 }
 
+// In this optional experiment only, route the earlier clients through the
+// 1be6822 HTTP entry compiled alongside the same repository and account services.
+async function previousEntry(){
+  const ts=createRequire(new URL('../server/package.json',import.meta.url))('typescript');
+  const source=execFileSync('git',['show','1be6822:server/src/core/app.ts'],{encoding:'utf8'});
+  const {outputText}=ts.transpileModule(source,{compilerOptions:{
+    target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.ESNext,rewriteRelativeImportExtensions:true
+  }});
+  const entry=new URL('../server/dist/core/measure-'+randomUUID()+'.js',import.meta.url);
+  await writeFile(entry,outputText,{flag:'wx'});
+  try{return (await import(entry.href)).createCore;}
+  finally{await unlink(entry);}
+}
+const previous=mode==='--compare-serving'?await previousEntry():undefined;
 const browser=await chromium.launch();
 try{
   for(const messages of [20,5085]){
     const groups=new Map();
     // A Fastify instance admits 32 sessions. Use a fresh synthetic account and
-    // database every ten rounds (30 isolated contexts), keeping the limit intact.
-    for(let offset=0;offset<rounds;offset+=10){
+    // database before that limit, even with additional controls.
+    const batch=Math.floor(32/clients.length);
+    for(let offset=0;offset<rounds;offset+=batch){
       const root=await mkdtemp(join(tmpdir(),'sp-measure-account-'));
-      let target;
+      let target,baseline;
       try{
-        target=await account(root,scenario(messages));
-        const before=target.authority.repo.watermark();
-        for(let run=offset+1;run<=Math.min(offset+10,rounds);run++){
+        const seed=scenario(messages);
+        target=await account(root,seed);
+        if(previous)baseline=await account(await mkdtemp(join(root,'baseline-')),seed,previous);
+        const before=target.authority.repo.watermark(),old=baseline?.authority.repo.watermark();
+        for(let run=offset+1;run<=Math.min(offset+batch,rounds);run++){
           for(let i=0;i<clients.length;i++){
             const client=clients[(run-1+i)%clients.length];
-            const results=await measure(browser,target,client,messages);
+            const server=baseline&&client.version!==candidate&&client.version!==control?baseline:target;
+            const results=await measure(browser,server,client,messages);
             console.log(JSON.stringify({version:client.version,run,messages,chromium:browser.version(),results}));
             for(const row of results){
               const group=client.version+' '+row.phase;
@@ -143,7 +170,9 @@ try{
           }
         }
         assert.deepEqual(target.authority.repo.watermark(),before);
+        if(baseline)assert.deepEqual(baseline.authority.repo.watermark(),old);
       }finally{
+        await baseline?.app.close();
         await target?.app.close();
         await rm(root,{recursive:true,force:true,maxRetries:4});
       }

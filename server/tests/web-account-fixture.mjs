@@ -14,7 +14,7 @@ import {createCore} from '../dist/core/app.js';
 
 export const origin='https://phone.example';
 
-export async function account(root,state){
+export async function account(root,state,core=createCore){
   const repo=new ProfileRepository(join(root,'source.sqlite3'),join(root,'media'));
   const base=join(root,'base'),target=join(root,'staged'),live=join(root,'business');
   try{
@@ -29,7 +29,7 @@ export async function account(root,state){
   }finally{repo.close();}
   const authority=await openAuthority(live);
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'account.sock');
-  const app=createCore({port:8765,bootstrap:randomUUID(),repository:new ConfigRepository(':memory:'),
+  const app=core({port:8765,bootstrap:randomUUID(),repository:new ConfigRepository(':memory:'),
     authority,accountId:randomUUID(),accountActive:()=>true,accountClaim:()=>true,
     chat:{transport:async()=>assert.fail('Unexpected model request'),approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host==='phone.example'}});
