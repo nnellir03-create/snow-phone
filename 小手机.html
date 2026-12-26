@@ -3657,6 +3657,7 @@ const appToolPermissions=[
 let appToolBinding, appToolClientId, appToolRestore, appToolPending=false, appToolEpoch=0;
 // A second bridge registration for the same client closes its previous turn.
 const managedTasks=accountMode&&window.snowTaskSupport===true;
+let departedEpoch=-1;
 const appToolPageKey='snow-phone-app-tool-page-v1';
 if(!managedTasks)try{appToolClientId=sessionStorage.getItem(appToolPageKey)||sessionStorage.getItem('nellie-app-tool-page-v1')||undefined;}catch{}
 function ensureAppToolClientId(){
@@ -3698,6 +3699,12 @@ async function readAppFeatureCapabilities(interactive=false){
 function appToolRequest(path,method,body){
   return modelClient().modelSettings('/app-tools'+path,{method,body});
 }
+function closeAppToolBinding(reference,epoch){
+  if(epoch<=departedEpoch)return modelClient().modelSettings('/app-tools/bindings/depart',{
+    method:'POST',body:reference,autoConnect:false,keepalive:true
+  }).catch(()=>{});
+  return appToolRequest('/bindings/release','POST',reference).catch(()=>{});
+}
 function restoreAppToolBinding(id,refresh=false){
   const recheck=refresh&&hasForegroundTools()&&!appToolPending;
   if(!id||state.settings.behavior4!==true||(!recheck&&appToolBinding?.roleRef===id))return;
@@ -3716,8 +3723,7 @@ function restoreAppToolBinding(id,refresh=false){
       return;
     }
     if(epoch!==appToolEpoch||roleId!==id||state.settings.behavior4!==true){
-      if(managedTasks&&epoch!==appToolEpoch)return;
-      void appToolRequest('/bindings/release','POST',reference).catch(()=>{});
+      void closeAppToolBinding(reference,epoch);
       return;
     }
     if(reference.bindingId!==appToolBinding?.bindingId||reference.revision!==appToolBinding?.revision)appToolBinding=reference;
@@ -3749,7 +3755,13 @@ function invalidateAppToolBinding(suspend=false){
   appToolBinding=undefined;
   appToolGranted.clear();
   if(suspend)for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
-  if(suspend&&managedTasks){appToolClientId=undefined;return;}
+  if(suspend&&managedTasks){
+    departedEpoch=appToolEpoch-1;
+    appToolClientId=undefined;
+    if(previous)void closeAppToolBinding(previous,departedEpoch);
+    for(const job of chatJobs.values())if(job.detachedBinding)void closeAppToolBinding(job.detachedBinding,departedEpoch);
+    return;
+  }
   if(previous&&suspend)void modelClient().modelSettings('/app-tools/bindings/suspend',{
     method:'POST',body:previous,autoConnect:false,keepalive:true
   }).catch(()=>{});
@@ -4388,7 +4400,7 @@ async function changeAppToolPermission(input){
       if(!stillCurrent())return;
       const binding=await appToolRequest('/bindings','POST',{clientInstanceId:ensureAppToolClientId(),roleRef:selectedRole});
       if(!stillCurrent()){
-        await appToolRequest('/bindings/release','POST',binding).catch(()=>{});
+        await closeAppToolBinding(binding,epoch);
         return;
       }
       appToolBinding=binding;
@@ -4399,7 +4411,7 @@ async function changeAppToolPermission(input){
       if(!stillCurrent())return;
       const grant=await appToolRequest('/permissions','PUT',{challengeId});
       if(!stillCurrent()){
-        await appToolRequest('/bindings/release','POST',grant.reference).catch(()=>{});
+        await closeAppToolBinding(grant.reference,epoch);
         return;
       }
       appToolBinding=grant.reference;
@@ -4408,7 +4420,10 @@ async function changeAppToolPermission(input){
       appToolGranted.delete(scope);
       input.checked=false;
       const next=await appToolRequest('/permissions/revoke','POST',{reference:appToolBinding,permission:scope});
-      if(!stillCurrent())return;
+      if(!stillCurrent()){
+        if(epoch<=departedEpoch&&next)await closeAppToolBinding(next,epoch);
+        return;
+      }
       appToolBinding=next;
     }
     input.checked=appToolGranted.get(scope)>Date.now();

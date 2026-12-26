@@ -7,11 +7,19 @@ import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 
 const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+const clientSource=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
 const start=html.indexOf('let appToolBinding,');
 const end=html.indexOf('function appToolPermissionRows(',start);
-const hide=html.indexOf("window.addEventListener('pagehide'",end);
+const change=html.indexOf('async function changeAppToolPermission(',end);
+const hide=html.indexOf("window.addEventListener('pagehide'",change);
 const storage=html.indexOf("window.addEventListener('storage'",hide);
-assert.ok(start>0&&end>start&&hide>end&&storage>hide);
+const open=html.indexOf('function openPage(target){');
+const back=html.indexOf('async function navigateBack(',open);
+assert.ok(start>0&&end>start&&change>end&&hide>change&&storage>hide&&open>0&&back>open);
+
+function departure(reference){
+  return {path:'/app-tools/bindings/depart',method:'POST',body:reference,keepalive:true,autoConnect:false};
+}
 
 function activeTurn(t){
   const owner={id:randomUUID(),expiresAt:Date.now()+60000};
@@ -37,8 +45,8 @@ for(const [label,accountMode,support,managed] of [
     const {owner,policy,binding,turn}=activeTurn(t);
     const window=new EventTarget(),calls=[],control={checked:true};
     window.snowTaskSupport=support;
-    const modelSettings=async(path,{body,keepalive})=>{
-      calls.push({path,keepalive});
+    const modelSettings=async(path,{method,body,keepalive,autoConnect})=>{
+      calls.push({path,method,body,keepalive,autoConnect});
       if(path==='/app-tools/bindings/suspend')policy.suspend(owner,body);
       if(path==='/app-tools/bindings/release')policy.unbind(owner,body);
     };
@@ -47,15 +55,110 @@ for(const [label,accountMode,support,managed] of [
       appToolGranted.set('calendar.read',binding.permissions['calendar.read']);
       ()=>!appToolBinding&&!appToolGranted.size
     `,{window,snowTaskSupport:support,accountMode,binding,modelClient:()=>({modelSettings}),
-      view:{querySelectorAll:()=>[control]},sessionStorage:{getItem:()=>null}});
+      chatJobs:new Map(),view:{querySelectorAll:()=>[control]},sessionStorage:{getItem:()=>null}});
     window.dispatchEvent(new Event('pagehide'));
     assert.equal(inspect(),true);
     assert.equal(control.checked,false);
-    assert.deepEqual(calls,managed?[]:[{path:'/app-tools/bindings/suspend',keepalive:true}]);
+    assert.deepEqual(calls,[managed?departure(binding.reference):{
+      path:'/app-tools/bindings/suspend',method:'POST',body:binding.reference,keepalive:true,autoConnect:false
+    }]);
     if(managed)assert.ok(turn.beforeRound().includes('get_calendar_events'));
     else assert.throws(turn.beforeRound,{code:'app_tool_permission_denied'});
   });
 }
+
+function managedPage(modelSettings){
+  const window=new EventTarget(),document=new EventTarget();
+  window.snowTaskSupport=true;
+  const control={checked:false,dataset:{appPermission:'calendar.read'}};
+  const api=vm.runInNewContext(html.slice(start,end)+html.slice(change,storage)+html.slice(open,back)+`
+    ({restore:()=>restoreAppToolBinding(roleId,true),binding:()=>appToolBinding,
+      grant:()=>changeAppToolPermission(control),openPage})
+  `,{window,document,control,accountMode:true,uuid:randomUUID,AbortSignal,roleId:'a',page:'chat',
+    state:{settings:{behavior4:true}},role:()=>({id:'a'}),roleAppScopes:()=>[['calendar.read']],
+    hasForegroundTools:()=>true,modelClient:()=>({modelSettings}),chatJobs:new Map(),
+    view:{querySelectorAll:()=>[control],querySelector:()=>null},settingsHub:{enter(){}},memoryPreview:{select(){}},
+    imagePreview:null,forumView:{},peekSession:null,musicAudio:null,musicMinimized:true,stopSpeech(){},render(){}});
+  return {window,document,control,...api};
+}
+
+test('managed pagehide posts the complete reference through the account client only on departure',async t=>{
+  const {binding,turn}=activeTurn(t);
+  const requests=[];
+  const client=vm.runInNewContext(clientSource+'\nSnowPhoneModelClient',{
+    location:{protocol:'http:',hostname:'127.0.0.1'},
+    fetch:async(path,{method,body,keepalive})=>{
+      if(path==='/api/v1/b2/session')return Response.json({csrf:'synthetic'});
+      requests.push({path,method,body:JSON.parse(body),keepalive});
+      return Response.json({});
+    },Response
+  });
+  const page=managedPage(async(path,options)=>path==='/app-tools/bindings/resume'?binding:client.modelSettings(path,options));
+  await page.restore();
+  assert.equal(page.binding(),binding.reference);
+  page.document.hidden=true;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.document.dispatchEvent(new Event('freeze'));
+  page.openPage('home');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[]);
+  assert.equal(page.binding(),binding.reference);
+  page.window.dispatchEvent(new Event('pagehide'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[{path:'/api/v1/b2/app-tools/bindings/depart',method:'POST',body:binding.reference,keepalive:true}]);
+  assert.equal(turn.signal.aborted,false);
+});
+
+test('a late managed resume departs its original reference without clearing the restored page',async t=>{
+  const {owner,policy}=activeTurn(t);
+  const pending=Promise.withResolvers(),calls=[],resumes=[];
+  const page=managedPage(async(path,{method,body,keepalive,autoConnect})=>{
+    if(path==='/app-tools/bindings/resume'){
+      resumes.push(policy.resume(owner,body.clientInstanceId,body.roleRef));
+      return resumes.length===1?pending.promise:resumes.at(-1);
+    }
+    calls.push({path,method,body,keepalive,autoConnect});
+  });
+  const old=page.restore();
+  page.window.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual(calls,[]);
+  page.window.dispatchEvent(Object.assign(new Event('pageshow'),{persisted:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(resumes.length,2);
+  assert.notEqual(resumes[0].reference.clientInstanceId,resumes[1].reference.clientInstanceId);
+  assert.equal(page.binding(),resumes[1].reference);
+  pending.resolve(resumes[0]);
+  await old;
+  assert.deepEqual(calls,[departure(resumes[0].reference)]);
+  assert.equal(page.binding(),resumes[1].reference);
+  assert.equal(page.control.checked,true);
+});
+
+test('a managed binding created after pagehide departs instead of releasing the bridge',async t=>{
+  const {owner,policy}=activeTurn(t);
+  const pending=Promise.withResolvers(),calls=[];
+  let reference;
+  const page=managedPage(async(path,{method,body,keepalive,autoConnect})=>{
+    if(path==='/app-tools/bindings/resume')return {};
+    if(path==='/app-tools/enabled')return {};
+    if(path==='/app-tools/bindings'){
+      reference=policy.bind(owner,body.clientInstanceId,body.roleRef);
+      return pending.promise;
+    }
+    calls.push({path,method,body,keepalive,autoConnect});
+  });
+  page.control.checked=true;
+  const changing=page.grant();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(reference);
+  page.window.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual(calls,[]);
+  pending.resolve(reference);
+  await changing;
+  assert.deepEqual(calls,[departure(reference)]);
+  assert.equal(page.binding(),undefined);
+  assert.equal(page.control.checked,false);
+});
 
 function pageClient(sessionStorage,accountMode,snowTaskSupport){
   return vm.runInNewContext(html.slice(start,end)+'\nensureAppToolClientId',
