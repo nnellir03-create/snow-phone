@@ -34,7 +34,7 @@ import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedApps
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind} from './daily-tools.ts';
-import {chatTasks,turnLocks,type PageAction} from './role-state.ts';
+import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {packageTool} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
@@ -1181,7 +1181,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
           if(pluginTurn?.done())return [];
-          const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&!turnLocks(name).some(lock=>reserved.has(lock));
+          const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&canOffer(name,reserved);
           return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...(final&&!chosenMedia&&!reserved.size?[final.name]:[]),...memoryTools?.available()??[],...contextReads.names,...pluginTurn?.definitions.map(t=>t.name)??[],
             ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
         },activePackages,(calls,results)=>{

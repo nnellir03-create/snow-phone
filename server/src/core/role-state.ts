@@ -77,6 +77,10 @@ export function roleState(repo:ProfileRepository,role:string,zone:string,now:num
     if(current&&changed==='calendar')current.calendar=access.calendar;
     if(current&&changed==='garden')current.gardenRevision=access.gardenRevision;
     if(current&&changed==='schedule')current.activity=access.activity;
+    if(changed==='theme'){
+      if(!current||current.settingsRevision!==access.settingsRevision+1)return fail(409,'tool_result_invalid');
+      current.settingsRevision=access.settingsRevision;
+    }
     if(at<now||local(at).schedule!==day||care&&garden?.careUntil&&at>=garden.careUntil||
        JSON.stringify(current)!==stamp)fail(403,'app_tool_permission_denied');
   }
@@ -84,7 +88,10 @@ export function roleState(repo:ProfileRepository,role:string,zone:string,now:num
 }
 
 export const turnLocks=(name:string,action?:unknown)=>spendsFunds(name)?['gift']:reservations(name,action);
-export type PageAction={toolName:string;arguments:Record<string,unknown>};
+// Discovery must keep the list action visible after a music write. Execution
+// checks the actual action against the same locks.
+export const canOffer=(name:string,held:ReadonlySet<string>)=>!turnLocks(name,'list').some(lock=>held.has(lock));
+export type PageAction={toolName:string;arguments:Record<string,unknown>;pageReceipt?:boolean};
 
 // A private chat can only narrow the tools already bound to this role and page.
 // Daily tasks keep their own dated claim and retry protocol.
@@ -98,15 +105,16 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
   const sent=ledger.sent();
   const read=()=>zone&&scopes.size?roleState(repo,role,zone,Date.now(),undefined,scopes):undefined;
   let state=read();
+  let otherSettings:string|undefined;
   const verify=()=>state?.verify(Date.now());
   function available(name:string){
-    if(sent.has(name)||sent.size&&turnLocks(name,'list').some(key=>sent.has(key)))return false;
+    if(sent.has(name)||sent.size&&!canOffer(name,sent))return false;
     const kind=dailyKind(name);
     if(kind&&state?.daily)return state.daily[kind].length>0;
     if(name==='tend_shared_plant'&&state?.access.garden)return !!state.care;
     return true;
   }
-  function dispatch({toolName,arguments:args}:PageAction){
+  function dispatch({toolName,arguments:args,pageReceipt}:PageAction){
     verify();
     const kind=dailyKind(toolName);
     if(!available(toolName)||kind&&state?.daily&&!state.daily[kind].includes(String(args.day))||
@@ -116,6 +124,7 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
     if(kind||toolName==='invite_star_trail'||musicWrite(toolName)&&toolName!=='song_like')return;
     const {risk,action}=classify(toolName,args);
     if(risk<3)return;
+    if(toolName==='change_chat_theme'&&pageReceipt)otherSettings=repo.otherSettingsStamp();
     if(toolName==='use_x_forum'){
       if(!ledger.claim('forum:'+action,args.postId??args.authorId))return fail(409,'tool_write_limit');
       return;
@@ -129,7 +138,13 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
     if(value.status!==(kind?'saved':'ok'))return;
     let changed:string|undefined=kind;
     if(name==='create_calendar_event')changed='calendar';
-    if(name==='couple_question'||name==='keep_message'||turnLocks(name).includes('garden'))changed='garden';
+    if(name==='change_chat_theme'&&state){
+      // Only the bridge can arm a page receipt. Its committed result must
+      // still refer to one revision and leave every other setting unchanged.
+      if(!otherSettings||repo.otherSettingsStamp()!==otherSettings)return fail(409,'tool_result_invalid');
+      changed='theme';
+    }
+    if(name==='couple_question'||turnLocks(name).includes('garden'))changed='garden';
     if(!changed)return;
     state?.verify(Date.now(),changed);
     const next=read();

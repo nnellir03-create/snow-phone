@@ -19,13 +19,15 @@ const hours=['00','05','08','11','14','17','20','23'];
 const schedule={day,text:hours.map(hour=>hour+':00 原文 '+hour).join('\n')};
 const event={title:'约定',date:'2032-03-29',time:'09:00',utcOffsetMinutes:0};
 const create='create_calendar_event',generate='generate_character_schedule';
-function fixture(t){
+const theme='change_chat_theme',music='manage_shared_music';
+function fixture(t,plan){
   t.mock.timers.enable({apis:['Date'],now:instant});
   const root=mkdtempSync(join(tmpdir(),'role-chat-'));
   const models=new ConfigRepository(':memory:'),base='https://model.example/v1/';
   models.approve(base,0);
   models.activate(models.save({base,key:'mock',model:'fixture',label:'test',protocol:'openai-compatible',parameters:{}},1),2);
   const turnId=randomUUID(),source={role:'a',id:randomUUID()},hosts=new Set();
+  const message=plan?.message??text;
   const state={writes:[],packets:[],targets:[],turnId};
   t.after(async()=>{
     for(const close of hosts)await close();
@@ -39,8 +41,9 @@ function fixture(t){
       repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true,toggle0:false}});
       repo.save('char','a',0,{name:'a',permissions:{11:true}},randomUUID(),randomUUID());
       repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:source.id,
-        profile:{role:'a',turnId,text,author:'user',createdAt:instant-1000}}]});
+        profile:{role:'a',turnId,text:message,author:'user',createdAt:instant-1000}}]});
       grants.allow('a','calendar.read');
+      if(plan?.grant)grants.allow('a',plan.grant);
     }
     const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
     const owner={id:randomUUID(),expiresAt:Date.now()+2*86400000};
@@ -48,12 +51,35 @@ function fixture(t){
     const saveSchedule=()=>repo.life.fromPage(randomUUID(),[
       {domain:'schedule',role:'a',id:'a',expectedRevision:0,action:'save',payload:schedule}]);
     bridge.begin=(session,id,stamp,signal,emit)=>begin(session,id,stamp,signal,async(type,op)=>{
+      // Older bridges have no staged receipt hook. Emulate the verified bridge
+      // contract only for the synthetic transaction below.
+      if(op.toolName===theme&&!bridge.stagePage&&plan.mode!=='unverified')op.pageReceipt=true;
       await emit(type,op);
       if(type!=='tool_request')return;
       state.writes.push(op.toolName);
       if(state.lost)throw Error('lost receipt');
       let value;
-      if(op.toolName===create){
+      if(op.toolName===theme){
+        const command={action:'edit',kind:'app',id:'settings',revision:1,value:{
+          behavior4:plan.mode!=='disabled',toggle0:false,background:'浅紫色',...(plan.mode==='mixed'&&{font:14})}};
+        const proof=bridge.stagePage?.(session,op.operationId,[{type:'app',body:{command}}]);
+        if(plan.mode!=='missing'){
+          repo.apps.apply(randomUUID(),command);
+          assert.equal(repo.db.prepare("SELECT revision FROM app_records WHERE id='settings'").get().revision,2);
+          if(proof&&plan.mode!=='unverified'){
+            assert.ok(proof.verify());
+            proof.commit();
+          }
+        }
+        if(plan.mode==='revoked'||plan.mode==='regranted')grants.remove('a','calendar.read');
+        if(plan.mode==='regranted')grants.allow('a','calendar.read');
+        if(plan.mode==='external')repo.apps.apply(randomUUID(),{...command,revision:2,value:{...command.value,font:14}});
+        value={status:'ok'};
+      }else if(op.toolName===music){
+        state.actions??=[];
+        state.actions.push(op.arguments.action);
+        value=op.arguments.action==='list'?{status:'ok',queue:[{index:0,title:'原文'}],playlist:[]}:{status:'ok',title:'原文',playing:true};
+      }else if(op.toolName===create){
         const eventId=randomUUID();
         if(!state.forged)repo.life.fromPage(randomUUID(),[{domain:'calendar',role:'a',id:eventId,expectedRevision:0,action:'save',
           payload:{title:event.title,date:event.date,time:event.time,repeat:'never',note:''}}]);
@@ -73,10 +99,10 @@ function fixture(t){
       let step;
       if(name&&names.includes(name)){
         state.targets.shift();
-        step={name,args:name===create?event:{day}};
+        step={name,args:plan?.args.shift()??(name===create?event:{day})};
       }else if(name&&names.includes('use_package')&&!state.requested){
         state.requested=true;
-        step={name:'use_package',args:{packages:['calendar','activity']}};
+        step={name:'use_package',args:{packages:plan?[plan.pack]:['calendar','activity']}};
       }
       state.during?.(step?.name);
       return new Response(mock('openai-compatible',body.stream,!!step,false,
@@ -90,8 +116,8 @@ function fixture(t){
       const {reference}=policy.resume(owner,randomUUID(),'a');
       const {connectionId}=bridge.register(owner,reference);
       return app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{turnId,attemptId:randomUUID(),stream:true,
-        personal:{mcp:true,dailyZone:'UTC',calendar:true},toolConnectionId:connectionId,chatSource:source,context:{},
-        input:{history:[],current:{id:turnId,text}}}});
+        personal:{mcp:true,dailyZone:'UTC',calendar:true,...plan?.personal},toolConnectionId:connectionId,chatSource:source,context:{},
+        input:{history:[],current:{id:turnId,text:message}}}});
     };
     const close=async()=>{await app.close();repo.close();hosts.delete(close);};
     hosts.add(close);
@@ -99,6 +125,39 @@ function fixture(t){
   };
   return state;
 }
+
+for(const mode of ['saved','revoked','regranted','disabled','unverified','missing','external','mixed'])test('theme with calendar access · '+mode,async t=>{
+  const state=fixture(t,{message:'请把聊天背景改为浅紫色',grant:'theme.change',pack:'theme',args:[{theme:'lilac'}],mode});
+  const page=state.open(),res=await page.post(theme);
+  assert.deepEqual(state.writes,[theme],res.body.slice(-300));
+  assert.match(res.body,mode==='saved'?/event: done/:/event: error/);
+  assert.equal(state.packets.length,mode==='saved'?3:2);
+});
+
+for(const name of ['couple_question','keep_message'])test('a couple revision belongs to the question, never a separate keepsake · '+name,async t=>{
+  const state=fixture(t),{repo}=state.open();
+  repo.db.exec("UPDATE imports SET social_summary='{}'");
+  const save=(expectedRevision,value)=>repo.social.saveRecord(randomUUID(),{
+    domain:'couple',id:'a',role:'a',expectedRevision,value:{acceptedAt:1,...value}});
+  save(0,{});
+  const work=chatTasks(repo,'a',state.turnId,'UTC',[{name:'get_garden_status'},{name}]);
+  work.dispatch({toolName:name,arguments:{}});
+  save(1,{invitation:{sourceTurn:state.turnId,kind:'answer',question:'原文'}});
+  const settle=()=>work.receipt(name,{status:'ok'});
+  if(name==='couple_question'){
+    settle();
+    work.verify();
+  }else assert.throws(()=>{settle();work.verify();},{code:'app_tool_permission_denied'});
+});
+
+for(const action of ['list','previous'])test('one listening turn · next then '+action,async t=>{
+  const state=fixture(t,{message:'一起听，切到下一首歌，再看看播放列表。',grant:'music.control',pack:'music',
+    args:[{action:'next'},{action}],personal:{music:['manage']}});
+  const page=state.open(),res=await page.post(music,music);
+  assert.deepEqual(state.actions,action==='list'?['next','list']:['next'],res.body.slice(-300));
+  assert.deepEqual(state.targets,[]);
+  assert.match(res.body,action==='list'?/event: done/:/event: error/);
+});
 
 test('calendar commit can continue to a missing schedule, but reopening the same source never repeats the write',async t=>{
   const state=fixture(t),page=state.open();

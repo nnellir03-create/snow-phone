@@ -246,6 +246,13 @@ export class ProfileRepository {
     const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context])).digest('hex');
     return {key,time,interval,context,timeAware,fingerprint};
   }
+  // Only the background field belongs to a staged theme change.
+  otherSettingsStamp(){
+    this.assertActive();
+    const row=this.db.prepare(`SELECT json_remove(payload,'$.background') AS rest FROM app_records
+      WHERE domain='remaining-app' AND id='settings' AND deleted=0`).get();
+    if(row)return createHash('sha256').update(String(row.rest)).digest('hex');
+  }
   // A background read must not initialize account defaults or restore a revoked grant.
   outreachAccess(role:string,zone:string,now:number,day:string,chatScopes?:ReadonlySet<string>){
     this.assertActive();
@@ -261,7 +268,8 @@ export class ProfileRepository {
     const events=life&&grants.has('calendar.read')&&this.db.prepare(
       "SELECT 1 FROM calendar_events WHERE role_id=? AND deleted=0 AND id<>'anniversary'").get(role);
     return {
-      revision:[profile.revision,settings.revision,this.outreachEpoch,this.outreachRevocations.get(role)??0],
+      revision:[profile.revision,this.outreachEpoch,this.outreachRevocations.get(role)??0],
+      settingsRevision:Number(settings.revision),
       notes:grants.has('notes.read'),
       calendar:events?this.life.calendarStamp(role):undefined,
       activity:life&&grants.has('character.schedule.read')?activeSchedule(this.db,role,zone,now,day):undefined,
