@@ -23,7 +23,7 @@ function fixture(pause){
   };
   window.snowAccount={get signal(){return owner.signal;}};
   const legacyStore={
-    readVersion:()=>({raw:state}),
+    readVersion:()=>({raw:state,revision:1}),
     requireCurrent:async()=>{},
     withSaveLock:async work=>{await wait('lock');return work();},
     readState:()=>structuredClone(state),
@@ -32,7 +32,7 @@ function fixture(pause){
       await wait('revision');
       if(!await recovery(state))throw Error('conflict');
       writes.push(JSON.parse(raw));
-      return version+1;
+      return {raw,revision:version.revision+1};
     }
   };
   const client={readTaskResult:JSON.parse,billResult:()=>actions.push('bill')};
@@ -45,7 +45,6 @@ function fixture(pause){
     state,legacyStore,modelClient:()=>client,route:{page:'home'},pending:new Set(),uuid:randomUUID,
     dailyChange:()=>({sources:new Set()}),chatResult:()=>undefined,showIncomingMessage:()=>actions.push('notify')};
   const writesApi=phoneFactory('persistence',ctx)({legacyStore,legacy:{parseState:raw=>raw}});
-  writesApi.saveVersion=1;
   const {recoverAccountTask:recover}=phoneFactory('task-recovery',ctx)({...ctx,
     saveRecoveredTask:writesApi.saveRecoveredTask});
   window.snowRecoverTask=async(...args)=>{

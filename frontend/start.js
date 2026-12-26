@@ -25,7 +25,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     syncChatWithdrawals:(...args)=>syncChatWithdrawals(...args),
     voiceAddressText:(...args)=>voiceAddressText(...args),
     finishMusicShare:(...args)=>finishMusicShare(...args),
-    forumText:(...args)=>forumText(...args),finishPageSave:(...args)=>finishPageSave(...args)},{
+    forumText:(...args)=>forumText(...args)},{
     get ui(){return ui},get modelRequestsApi(){return modelRequestsApi}});
   const {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,
     commitAppToolFields,initWallet,fields,removeDesktopPlan}=pageWrites;
@@ -658,7 +658,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     recoverAccountTask,settingsHub,senseApi,refreshSense,coreModelRequest,refreshGarden,
     invitationsApi,refreshDailyInvitation,completeDeliveries,inspected,phoneActive,phoneNews,
     updatePeekVisit,updateShopOrders,render,checkAccountContact});
-  const {tick,finishPageSave,queueTimedCheck,startTimers}=timedWorkApi;
+  const {tick,queueTimedCheck,startTimers}=timedWorkApi;
   render();
   completeDeliveries();
   startTimers();

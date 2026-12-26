@@ -1,10 +1,10 @@
 function createPersistence({legacyStore,phoneDialogs,legacy,role,localDay,dailyChange,dailyHistory,withDailyEntry,
-    syncChatWithdrawals,voiceAddressText,finishMusicShare,forumText,finishPageSave},linked){
+    syncChatWithdrawals,voiceAddressText,finishMusicShare,forumText},linked){
 const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女',bs:'喜欢收集街角小店的明信片。',relation:'彼此分享日常的伴侣',personality:'温和，偶尔俏皮',permissions:{}}],messages:[{role:'demo',text:'今天有想和我分享的小事吗？',author:'char'}],posts:[],cards:['recent','note','calendar','couple'],settings:{},note:'',date:''};
 let state;
 let lastSaveFailure='';
 let pendingStateSave=false, outstandingSaves=0, saveVersion, pendingMusicShare;
-let deferredContactSignal;
+let deferredContact;
 function withStateDefaults(stored){
   const value=stored||structuredClone(defaults);
   value.settings??={};
@@ -51,6 +51,37 @@ window.addEventListener('beforeunload',event=>{
   event.preventDefault();
   event.returnValue='';
 });
+function canReadSavedState(){
+  return !outstandingSaves&&!pendingStateSave;
+}
+// Keep a single wake-up per session. The scheduler re-reads current grants and tasks.
+function deferContact(signal,notify){
+  if(canReadSavedState())return false;
+  deferredContact={signal,notify};
+  return true;
+}
+function finishPageSave(){
+  outstandingSaves--;
+  if(!deferredContact||!canReadSavedState())return;
+  const {signal,notify}=deferredContact;
+  deferredContact=undefined;
+  if(!signal.aborted)notify(signal);
+}
+function refreshDaily(onChange){
+  if(!canReadSavedState())return;
+  return legacyStore.withSaveLock(async()=>{
+    const prior=saveVersion;
+    saveVersion=await legacyStore.dailyRefresh(prior,state,canReadSavedState);
+    if(prior!==saveVersion)onChange();
+  });
+}
+// Called under the existing save lock, including immediately after commitRaw.
+async function readWithdrawals(checkRemote,onChange){
+  const result=await legacyStore.chatWithdrawals?.(saveVersion,checkRemote,state.user?.identityVersion);
+  if(!result)return;
+  saveVersion=result.version;
+  onChange(result);
+}
 let rolePermissionCommit;
 async function changeRolePermission(input){
   const char=role(),feature=linked.ui.permissionNames.find(([id])=>id===input.dataset.featureId);
@@ -263,14 +294,11 @@ function fields(read,replace=''){
 }
 
   return {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,
-    commitAppToolFields,initWallet,fields,removeDesktopPlan,
+    commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,refreshDaily,readWithdrawals,
     get lastSaveFailure(){return lastSaveFailure;},
     get pendingStateSave(){return pendingStateSave;},
     get outstandingSaves(){return outstandingSaves;},
-    set outstandingSaves(value){outstandingSaves=value;},
-    get saveVersion(){return saveVersion;},set saveVersion(value){saveVersion=value;},
+    get saveVersion(){return saveVersion;},
     get pendingMusicShare(){return pendingMusicShare;},
-    get deferredContactSignal(){return deferredContactSignal;},
-    set deferredContactSignal(value){deferredContactSignal=value;},
     get rolePermissionCommit(){return rolePermissionCommit;}};
 }

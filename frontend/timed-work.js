@@ -49,21 +49,13 @@ function checkTimedWork(){
   if(accountMode)void pollAccount();
   else void refreshCharacterDaily(new Date(),undefined,openingDaily);
 }
-// The server may already see a saved source while this page is still reading it back.
-// Remember only the session, never an old grant, task list or model request.
+// A server-side change may be visible while the page is still reading back its save.
 function scheduleAccountContact(since,tasks){
-  if(pageWrites.outstandingSaves||pageWrites.pendingStateSave){
-    pageWrites.deferredContactSignal=globalThis.snowAccount.signal;
-    return;
-  }
+  if(pageWrites.deferContact(globalThis.snowAccount.signal,recheckAccountContact))return;
   void checkAccountContact({scheduled:true,since,tasks});
 }
-function finishPageSave(){
-  pageWrites.outstandingSaves--;
-  if(!pageWrites.deferredContactSignal||pageWrites.outstandingSaves||pageWrites.pendingStateSave)return;
-  const signal=pageWrites.deferredContactSignal;
-  pageWrites.deferredContactSignal=undefined;
-  if(!away&&!signal.aborted&&signal===globalThis.snowAccount?.signal&&navigator.onLine)void pollAccount(true);
+function recheckAccountContact(signal){
+  if(!away&&signal===globalThis.snowAccount?.signal&&navigator.onLine)void pollAccount(true);
 }
 const pollAccount=accountWork(async(clock,signal)=>{
   const activity=habitsApi.lastHabitActivity;
@@ -126,5 +118,5 @@ setInterval(()=>{
 },15000);
 }
 
-  return {tick,finishPageSave,queueTimedCheck,startTimers,get away(){return away;}};
+  return {tick,queueTimedCheck,startTimers,get away(){return away;}};
 }

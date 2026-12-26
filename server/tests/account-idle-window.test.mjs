@@ -88,9 +88,8 @@ test('A delayed contact checks the current session and fresh grants after the la
   assert.ok(start>0&&end>start);
   for(const change of ['none','revoke','failed','offline','away','switch','logout']){
     const session=new AbortController(),reads=[],contacts=[];
-    const ctx={navigator:{onLine:true},AbortSignal,snowAccount:{openedAt:1,signal:session.signal},
+    const ctx={navigator:{onLine:true},AbortSignal,Event,snowAccount:{openedAt:1,signal:session.signal},
       openedAt:1,state:{},desktopChar:()=>undefined,
-      outstandingSaves:2,pendingStateSave:false,deferredContactSignal:undefined,
       coreModelRequest(path){
         reads.push(path);
         const tasks=change==='revoke'?[]:[{kind:'sense',role:'b',day:'today'}];
@@ -98,17 +97,34 @@ test('A delayed contact checks the current session and fresh grants after the la
       },
       checkAccountContact:({tasks})=>contacts.push(tasks[0].kind)};
     const {accountWork}=vm.runInNewContext(clock+"\ncreatePhoneClock(()=> 'today')",ctx);
-    const {scheduleAccountContact,finishPageSave,pollAccount,window}=pageTimers(ctx,{
-      ...ctx,accountMode:true,accountWork,pageWrites:ctx,habitsApi:{lastHabitActivity:1}});
+    const first=Promise.withResolvers(),second=Promise.withResolvers(),commits=[first,second];
+    let tail=Promise.resolve();
+    const pageWrites=phoneFactory('persistence',{window:new EventTarget()})({
+      legacyStore:{
+        readVersion:()=>({raw:ctx.state}),
+        withSaveLock(work){return tail=tail.catch(()=>{}).then(work);},
+        commitRaw:raw=>commits.shift()?.promise??{raw}
+      },
+      legacy:{parseState:raw=>raw,failureKind:()=> 'conflict'},phoneDialogs:{alert(){}},syncChatWithdrawals(){}
+    });
+    const {scheduleAccountContact,pollAccount,window}=pageTimers(ctx,{
+      ...ctx,accountMode:true,accountWork,pageWrites,habitsApi:{lastHabitActivity:1}});
+    const a=pageWrites.save(),b=pageWrites.save();
+    assert.equal(pageWrites.outstandingSaves,2);
     for(let i=0;i<2;i++)scheduleAccountContact(1,[{kind:'idle',role:'a'}]);
-    finishPageSave();
+    first.resolve({raw:'{}'});
+    assert.equal(await a,true);
+    assert.equal(pageWrites.outstandingSaves,1);
     assert.deepEqual(reads,[]);
-    if(change==='failed')ctx.pendingStateSave=true;
     if(change==='offline')ctx.navigator.onLine=false;
     if(change==='away')window.dispatchEvent(new Event('pagehide'));
     if(change==='switch')ctx.snowAccount={openedAt:2,signal:new AbortController().signal};
     if(change==='logout')session.abort();
-    finishPageSave();
+    if(change==='failed')second.reject(Error('unconfirmed'));
+    else second.resolve({raw:'{}'});
+    assert.equal(await b,change!=='failed');
+    assert.equal(pageWrites.outstandingSaves,0);
+    assert.equal(pageWrites.pendingStateSave,change==='failed');
     await new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(reads,['none','revoke'].includes(change)?['/timed-work']:[],change);
     assert.deepEqual(contacts,change==='none'?['sense']:[],change);
@@ -118,9 +134,7 @@ test('A delayed contact checks the current session and fresh grants after the la
       assert.deepEqual(contacts,['sense']);
     }
     if(change==='failed'){
-      ctx.outstandingSaves=1;
-      ctx.pendingStateSave=false;
-      finishPageSave();
+      assert.equal(await pageWrites.save(),true);
       await new Promise(resolve=>setImmediate(resolve));
       assert.deepEqual(contacts,['sense']);
     }

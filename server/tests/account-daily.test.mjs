@@ -68,10 +68,7 @@ function timedDaily(tab){
   ctx.legacyStore.readVersion=()=>({raw:ctx.state});
   ctx.legacyStore.withSaveLock=work=>work();
   ctx.legacyStore.commitRaw=async()=>({});
-  const pageWrites=phoneFactory('persistence',ctx)({...ctx,legacy:{parseState:raw=>raw},
-    finishPageSave:()=>timers.finishPageSave()},{ui:ctx});
-  const timers=phoneFactory('timed-work',ctx)({...ctx,pageWrites,accountWork:()=>()=>{},
-    openingDate:new Date(Date.now()),openedAt:Date.now()});
+  const pageWrites=phoneFactory('persistence',ctx)({...ctx,legacy:{parseState:raw=>raw}},{ui:ctx});
   const {submitChat}=phoneFactory('chat-submit',ctx)({...ctx,save:()=>ctx.save()});
   return {ctx,char,
     tick:()=>ctx.refreshCharacterDaily(new Date(Date.now()),undefined,after),

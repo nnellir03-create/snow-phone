@@ -74,11 +74,8 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after,tasks){
   if(managed.some(due)){
     try{
       await client.refreshDaily(client.ownerBudget?'Asia/Hong_Kong':Intl.DateTimeFormat().resolvedOptions().timeZone||'',AbortSignal.timeout(75000));
-      const safe=()=>!pageWrites.pendingStateSave&&!pageWrites.outstandingSaves;
-      if(safe())await legacyStore.withSaveLock(async()=>{
-        const prior=pageWrites.saveVersion;
-        pageWrites.saveVersion=await legacyStore.dailyRefresh(prior,state,safe);
-        if(prior===pageWrites.saveVersion||route.page!=='chat'||chatJobs.has(route.roleId))return;
+      await pageWrites.refreshDaily(()=>{
+        if(route.page!=='chat'||chatJobs.has(route.roleId))return;
         if(linked.chatHistoryApi.archivedChat?.current())return refreshDailyPanel(role(),true);
         refreshChatInsights();
         const staged=view.querySelector('#thread .chat-staged');

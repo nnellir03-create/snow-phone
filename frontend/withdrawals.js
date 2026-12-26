@@ -13,10 +13,10 @@ function clearWithdrawnMedia(message){
   sceneRowIds.delete(message);
   clearMessageAudio(message);
 }
-async function syncChatWithdrawals(checkRemote){
-  const result=await legacyStore.chatWithdrawals?.(pageWrites.saveVersion,checkRemote,state.user?.identityVersion);
-  if(!result)return;
-  pageWrites.saveVersion=result.version;
+function syncChatWithdrawals(checkRemote){
+  return pageWrites.readWithdrawals(checkRemote,applyWithdrawals);
+}
+function applyWithdrawals(result){
   if(result.identity){
     state.user=result.identity;
     modelRequestsApi.avatarModelCache=undefined;
