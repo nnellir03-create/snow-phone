@@ -216,7 +216,7 @@ async function changeRolePermission(input){
 async function save(avatarUpdate){
   return saveState({avatarUpdate});
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit}){
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,onRejected}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -305,7 +305,9 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         forumText('本次提交的总大小过大，请减少参考图或更换较小的图片。','The upload is too large. Try fewer or smaller images.');
       return false;
     }
-    pendingStateSave=true;
+    // A missing server receipt is not a rejection. Keep that operation for reconciliation.
+    if(onRejected&&(!legacyStore.readBook||error.rejected))onRejected();
+    else pendingStateSave=true;
     reportSaveFailure(error);
     return false;
   }finally{
@@ -10119,7 +10121,9 @@ const deliveryMoney=amount=>'¥'+amount.toFixed(2);
 const deliveryStore=index=>deliveryShops[index]||(state.generatedDeliveryShops||[])[index-deliveryShops.length];
 const deliveryName=index=>state.deliveryNames?.[index]||deliveryStore(index)?.name||'外卖';
 const deliveryItems=items=>items.map(item=>item.name+' × '+item.quantity).join('、');
-const pastMeal=order=>order.status==='delivering'&&order.deliverAt<=openedAt;
+const failedArrivals=new WeakSet();
+const requiresArrivalConfirmation=(order,at)=>at<=openedAt||failedArrivals.has(order);
+const pastMeal=order=>order.status==='delivering'&&requiresArrivalConfirmation(order,order.deliverAt);
 const arrivalButton=(app,order)=>'<button type="button" class="soft" data-'+app+'="confirm-arrival" data-order-id="'+esc(order.id)+'">'+
   (systemLocale()==='en'?'Confirm delivery':'确认送达')+'</button>';
 const deliveryCountdown=order=>order.status!=='delivering'?'':pastMeal(order)?arrivalButton('delivery',order):
@@ -10192,9 +10196,9 @@ function makeDeliveryReview(order,char){
   const review=options[seed%options.length];
   return review===previous?options[(seed+1)%options.length]:review;
 }
-function completeDeliveries(now=Date.now(),selectedOrder){
+function completeDeliveries(now=Date.now(),selectedOrder,undoExpedite){
   const due=[];
-  const ready=(order,at)=>at<=now&&(selectedOrder?selectedOrder===order:at>openedAt);
+  const ready=(order,at)=>at<=now&&(selectedOrder?selectedOrder===order:!requiresArrivalConfirmation(order,at));
   for(const order of deliveryOrders()){
     if(order.status==='delivering'&&ready(order,order.deliverAt))due.push({order,at:order.deliverAt,meal:true});
   }
@@ -10202,10 +10206,12 @@ function completeDeliveries(now=Date.now(),selectedOrder){
     if(needsArrival(order)&&ready(order,order.arrivesAt))due.push({order,at:order.arrivesAt,meal:false});
   }
   // Expediting a self-addressed parcel still persists its new delivery time.
-  if(!due.length)return selectedOrder?save():undefined;
+  if(!due.length)return undoExpedite?saveState({onRejected:undoExpedite}):undefined;
   const thread=page==='chat'?view.querySelector('#thread'):null;
   const start=state.messages.length;
-  for(const {order,at,meal} of due.sort((a,b)=>a.at-b.at)){
+  for(const entry of due.sort((a,b)=>a.at-b.at)){
+    const {order,at,meal}=entry;
+    entry.before={...order};
     if(meal){
       order.status='completed';
       if(order.payment!=='character')order.review=makeDeliveryReview(order,state.roles.find(char=>char.id===order.roleId));
@@ -10218,12 +10224,25 @@ function completeDeliveries(now=Date.now(),selectedOrder){
     state.messages.push({...notice,role:order.roleId,author:order.payment==='character'?'char':'user',createdAt:at});
     if(meal&&order.review)deliveryReply(order,order.review,at);
   }
-  const notices=thread&&state.messages.slice(start).filter(message=>message.role===roleId);
-  return save().then(saved=>{
+  const notices=state.messages.slice(start);
+  function onRejected(){
+    for(const {order,before} of due){
+      delete order.review;
+      delete order.notifiedAt;
+      Object.assign(order,before);
+      if(!undoExpedite)failedArrivals.add(order);
+    }
+    undoExpedite?.();
+    const added=new Set(notices);
+    state.messages=state.messages.filter(message=>!added.has(message));
+    if(!selectedOrder&&(page==='chat'||shopActive()||appName==='外卖'))render();
+  }
+  return saveState({onRejected}).then(saved=>{
     if(!saved)return false;
     if(thread?.isConnected){
       const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
       for(const message of notices){
+        if(message.role!==roleId)continue;
         if(message.deliveryOrderId){
           const card=thread.querySelector('[data-delivery-card="'+CSS.escape(message.deliveryOrderId)+'"]');
           if(card){
@@ -13076,7 +13095,7 @@ function shopOrderHTML(order){
     order.lines.map(row=>'<div class="shop-line"><span>'+esc(row.title)+' × '+row.qty+'</span><span>'+shopMoney(row.cents*row.qty)+'</span></div>').join('')+'</details>'+
     '<div class="shop-line"><b class="shop-price">'+shopMoney(shopTotal(order.lines))+'</b>'+
     (stage<shopDeliveredStage?'<button type="button" class="black-pill-action" data-shop="expedite">'+
-      (systemLocale()==='en'?'Deliver now':'加急送达')+'</button>':needsArrival(order)&&order.arrivesAt<=openedAt?arrivalButton('shop',order):'')+'</div></article>';
+      (systemLocale()==='en'?'Deliver now':'加急送达')+'</button>':needsArrival(order)&&requiresArrivalConfirmation(order,order.arrivesAt)?arrivalButton('shop',order):'')+'</div></article>';
 }
 function shopOrderDeliveryTime(order,stage){
   const zh=systemLocale()!=='en';
@@ -13111,16 +13130,10 @@ function expediteShopOrder(orderId){
     const now=Date.now();
     if(!order||shopDeliveryStage(order,now)===shopDeliveredStage)return;
     const previous={...order};
-    const messageCount=state.messages.length;
     order.shippedAt=Math.min(order.shippedAt||now,now);
     order.arrivesAt=now;
-    if(!await completeDeliveries(now,order)){
-      delete order.notifiedAt;
-      Object.assign(order,previous);
-      state.messages.length=messageCount;
-      return;
-    }
-    shopRefresh();
+    const rollback=()=>{delete order.shippedAt;Object.assign(order,previous);};
+    if(await completeDeliveries(now,order,rollback))shopRefresh();
   });
 }
 function shopScreen(){
@@ -13232,7 +13245,7 @@ function shopAction(button){
   const action=button.dataset.shop;
   if(action==='confirm-arrival'){
     const order=shopData().orders.find(item=>item.id===button.dataset.orderId);
-    if(order&&needsArrival(order)&&order.arrivesAt<=openedAt)void completeDeliveries(Date.now(),order).then(saved=>{if(saved&&shopActive())shopRefresh();});
+    if(order&&needsArrival(order)&&requiresArrivalConfirmation(order,order.arrivesAt))void completeDeliveries(Date.now(),order)?.then(saved=>{if(saved&&shopActive())shopRefresh();});
     return;
   }
   if(action==='expedite'){

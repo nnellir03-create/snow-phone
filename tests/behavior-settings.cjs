@@ -824,3 +824,55 @@ test('older IndexedDB browsers can inspect an absent shelf and import immediatel
   });
   assert.deepEqual(results,[[],undefined,0,{id:'first',text:'旧版浏览器。'}]);
 });
+
+for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can be retried without duplicate notices',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(key=>{
+    const state=JSON.parse(localStorage.getItem(key)),roleId='synthetic-char',at=Date.now()-60000;
+    state.deliveryOrders={meal:{id:'meal',roleId,payment:'self',status:'delivering',deliverAt:at,
+      shop:'tea',recipient:'Character',items:[{name:'Tea',quantity:1,price:5}],packing:0,fee:0,total:5}};
+    state.shopping={cart:[],addresses:{},recommendations:{},orders:[{id:'parcel',roleId,recipientId:'char:'+roleId,arrivesAt:at,createdAt:at-120000,
+      recipient:'Character',lines:[{id:'p',title:'box',qty:1,cents:10}]}]};
+    localStorage.setItem(key,JSON.stringify(state));
+  },stateKey);
+  await page.route(origin+'/',route=>{
+    const html=readFileSync(path.join(root,'小手机.html'),'utf8');
+    const marker='async function save(avatarUpdate){';
+    return route.fulfill({contentType:'text/html',body:html.replace(marker,'globalThis.inspectOrders=()=>state;'+marker)});
+  });
+  await page.goto(origin);
+  const entry=page.locator('[data-desktop-app="'+(app==='shop'?'购物':'外卖')+'"]');
+  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+  await entry.click();
+  await page.locator('[data-'+app+'=orders]').first().click();
+  const confirm=page.locator('[data-'+app+'=confirm-arrival]');
+  const inspect=()=>page.evaluate(()=>{
+    const {deliveryOrders,shopping,messages}=globalThis.inspectOrders();
+    return [deliveryOrders,shopping,messages];
+  });
+  const before=await inspect();
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await page.evaluate(key=>{
+    const proto=globalThis.Storage.prototype,put=proto.setItem;
+    proto.setItem=function(name,value){
+      if(name===key){
+        proto.setItem=put;
+        globalThis.rejected=true;
+        throw new globalThis.DOMException('synthetic quota','QuotaExceededError');
+      }
+      return put.call(this,name,value);
+    };
+  },stateKey);
+  await confirm.click();
+  await page.waitForFunction(()=>globalThis.rejected);
+  assert.deepEqual(await inspect(),before);
+  await confirm.click();
+  await confirm.waitFor({state:'detached'});
+  const saved=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),stateKey);
+  assert.equal(saved.messages.filter(m=>m.kind===app+'Arrived').length,1);
+  assert.equal(saved.messages.length-before[2].length,app==='delivery'?2:1);
+});
