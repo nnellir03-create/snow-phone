@@ -158,10 +158,15 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   });
 }
 
-function homeGrants(t){
-  const repo=new ProfileRepository(':memory:');
-  t.after(()=>repo.close());
+function enableNoteStorage(repo){
   repo.import('a'.repeat(64),[],[],{});
+  repo.db.exec("UPDATE imports SET conversation_summary='{}',apps_summary='{}'");
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true}});
+}
+
+function homeGrants(t,repo=new ProfileRepository(':memory:')){
+  t.after(()=>repo.close());
+  enableNoteStorage(repo);
   for(const role of ['a','b'])repo.save('char',role,0,{name:'Synthetic '+role},randomUUID(),randomUUID());
   return repo.appGrants();
 }
@@ -297,16 +302,22 @@ test('PRIVATE home rejects a late check-in after revocation',async t=>{
 });
 
 async function socialTurn(t,protocol,permissions,respond){
-  const setup=await fixture(t,protocol,{grants:homeGrants(t),permission:permissions[0],extraPermission:permissions[1],respond});
+  const repo=new ProfileRepository(':memory:');
+  const setup=await fixture(t,protocol,{grants:homeGrants(t,repo),permission:permissions[0],extraPermission:permissions[1],respond});
   let {reference}=setup;
   for(const permission of permissions.slice(2)){
     const {challengeId}=await setup.json('/app-tools/permissions/challenges',{reference,permission});
     reference=(await setup.json('/app-tools/permissions',{challengeId},'PUT')).reference;
   }
-  return {...setup,async start(text,history=[],app,personal){
+  return {...setup,repo,async start(text,history=[],app,personal){
     const {connectionId}=await setup.json(bridge+'/connections',reference);
     const body={...setup.body,personal,toolConnectionId:connectionId,turnId:randomUUID(),attemptId:randomUUID(),
       input:{current:{text},history:history.map(text=>({role:'user',text})),app}};
+    if(permissions.includes('notes.read')){
+      const id=randomUUID();
+      repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id,
+        profile:{id,role:'a',author:'user',text,turnId:body.turnId,createdAt:Date.now()}}]});
+    }
     const flow=events(await setup.request('/private-chat',body));
     assert.equal((await flow.next()).value.event,'start');
     return flow;
@@ -4811,7 +4822,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
   const {registerPrivateChat}=await import('../dist/core/private-chat.js');
   const {readFileSync}=await import('node:fs');
   const repo=new ProfileRepository(':memory:');
-  repo.import('a'.repeat(64),[],[],{});
+  enableNoteStorage(repo);
   repo.save('char','a',0,{name:'Synthetic A'},randomUUID(),randomUUID());
   const grants=repo.appGrants();
   grants.allow('a','notes.read');
@@ -4825,6 +4836,9 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
   await new Promise(resolve=>socket.close(resolve));
   const outbound=[];
   const call={name:'create_signed_note',args:{title:'Library',text:'Pack the blue library pass.'}};
+  // This fixture serves a compatibility page with a separate owner repository.
+  // Mirror only records that the page really saved before the matching request.
+  const stored=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
   const transport=async(_url,request)=>{
     const packet=JSON.parse(request.body);
     outbound.push(packet);
@@ -4834,6 +4848,20 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
   const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
     const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
     const bridge=new BrowserToolBridge(policy,false,55000);
+    host.addHook('preHandler',async req=>{
+      if(req.url===root+'/private-chat'){
+        const message=(await stored()).messages.find(m=>m.turnId===req.body.turnId&&m.author==='user');
+        assert.ok(message);
+        repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:message.id??randomUUID(),profile:message}]});
+      }
+      if(req.url===root+'/app-tools/bridge/results'&&req.body.result?.status==='success'){
+        const note=(await stored()).notes.find(n=>n.sourceOperation===req.body.operationId);
+        assert.ok(note);
+        const owner=access.authorizedSession(req);
+        repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id:note.id,revision:0,value:note},
+          (turn,item)=>bridge.allowSignedNote(owner,turn,item));
+      }
+    });
     registerBrowserToolBridge(host,access,bridge);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,false);
     registerPhoneAssets(host);
@@ -4869,8 +4897,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
   assert.ok(JSON.stringify(outbound[0]).includes(request));
   assert.doesNotMatch(JSON.stringify(outbound[0].tools),/append_shared_note/);
   assert.equal(outbound.length,2);
-  const saved=()=>page.evaluate(()=>JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')));
-  const {notes}=await saved();
+  const {notes}=await stored();
   assert.equal(notes.length,1);
   assert.equal(notes[0].authorRole,'a');
   assert.equal(notes[0].authorName,'Synthetic A');
@@ -4881,7 +4908,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
   await open();
   await notice.click();
   assert.equal(await page.locator('.notes-editor textarea').inputValue(),call.args.text);
-  assert.equal((await saved()).notes.length,1);
+  assert.equal((await stored()).notes.length,1);
   await page.locator('.notes-editor [data-note-cancel]').click();
   await page.evaluate(()=>globalThis.go('备忘录'));
   await page.locator('[data-note-open]').first().click();
@@ -5192,7 +5219,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
    'forum.use','shopping.order','takeout.order','theme.change','moments.publish','moments.user.publish','moments.user.reply','game.play'];
  const read={name:'read_daily_checkins',args:{}};
  const note={name:'create_signed_note',args:{title:'Synthetic list',text:'Bring the notebook.'}};
- const {start,request,outbound}=await socialTurn(t,protocol,scopes,packet=>
+ const {start,request,outbound,repo}=await socialTurn(t,protocol,scopes,packet=>
    responses(protocol,providerResults(protocol,packet).length,[[read],[note]],JSON.stringify({reply:'Good night',media:{kind:'voice',bubbleIndex:0}})));
  const app={media:'voice,image',readingPosition:'{"title":"A synthetic story"}'};
  const personal={calendar:true,game:true,question:true,keep:true,care:'water',music:['search','invite'],savedNotes:true,
@@ -5203,6 +5230,14 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
    assert.equal(event.event,'tool_request');
    assert.equal(event.data.toolName,call.name);
    const result=receipt(event);
+   if(call===note){
+     const {turnId,operationId}=event.data;
+     value.noteId=turnId;
+     repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id:turnId,revision:0,value:{
+       id:turnId,sourceTurn:turnId,sourceOperation:operationId,source:'chat',authorRole:'a',authorName:'Synthetic a',
+       title:note.args.title,body:note.args.text,createdAt:value.updatedAt,updatedAt:value.updatedAt
+     }},(turn,row)=>turn===turnId&&row.sourceOperation===operationId);
+   }
    result.result.value=value;
    assert.equal((await request(bridge+'/results',result)).status,200);
  }
