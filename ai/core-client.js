@@ -159,7 +159,7 @@
       let operationSignal=AbortSignal.any([linked,deadline]);
       const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
       const stamp={connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision};
-      const interactive=!passiveReads.has(event.toolName);
+      const interactive=!passiveReads.has(event.toolName)&&!(globalThis.SnowPhoneModelClient?.accountTools&&handler.backgroundAppTool===true);
       const blocked=()=>frozen||interactive&&hidden();
       if(suspensions||hidden()){
         // A suspended tab can receive a buffered, already expired event.

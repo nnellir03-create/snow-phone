@@ -79,7 +79,7 @@ function server(definitions:Definitions){
   };
 }
 
-export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute,firstReads:readonly string[]=[],memoryReference=false){
+export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute,firstReads:readonly string[]=[],memoryReference=false,initialPackages:readonly string[]=[]){
   const early=new Set(firstReads.filter(quickRead));
   // The host observed a current, writable reference in this turn's context.
   // Only a correction may skip discovery. The write still needs a receipt.
@@ -127,7 +127,7 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
       const available:string[]=[];
       for(const [key,bundle] of groups){
         if(!bundle.some(t=>live(t.name)))continue;
-        const open=key==='builtin'||active.has(key);
+        const open=key==='builtin'||active.has(key)||initialPackages.includes(key);
         if(!open){
           available.push(key);
           if(!bundle.some(t=>early.has(t.name)&&live(t.name)))continue;
