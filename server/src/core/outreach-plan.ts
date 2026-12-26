@@ -81,11 +81,11 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
       ...plugins?.definitions??[],...(voice?[voiceInvitation]:[]),...(bar?[amberInvitation]:[])];
     const actions=offered.map(({name,description,inputSchema})=>({name,description,inputSchema,conditionFields:fields.get(name)}));
     const untrustedPluginData=plugins&&pluginCatalog([{package:'plugins',tools:plugins.definitions.map(t=>t.name)}],plugins.definitions);
-    const guidance=outreachPromptsV2.data+(actions.length?prompt.action:'')+
+    const records=reads.rows();
+    const guidance=(records.length||actions.length||untrustedPluginData?outreachPromptsV2.data:'')+(actions.length?prompt.action:'')+
       (actions.some(t=>fields.has(t.name))?prompt.steps:'')+
       (actions.some(t=>save(t.name))&&actions.some(t=>invitationTool(t.name))?prompt.invitation:'');
     const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
-    const records=reads.rows();
     if(time||records.length||actions.length)messages?.push({role:'user',
       content:JSON.stringify({time,records,actions,remainingSteps:budget.remainingTools(),untrustedPluginData})});
     verify();
