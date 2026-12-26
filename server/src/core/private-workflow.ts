@@ -4,7 +4,8 @@ import {createHash} from 'node:crypto';
 import {DirectFailure} from '../b1/client.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import {turnLocks,type chatTasks,type PageAction} from './role-state.ts';
-import {readKey} from './workflow-reads.ts';
+import {canPrepare,readKey} from './workflow-reads.ts';
+import {forumReads} from './app-tool-policy.ts';
 import {verifiedReply} from './app-replies.ts';
 
 type Data=Record<string,unknown>;
@@ -13,31 +14,39 @@ type Action=Pick<ToolCall,'name'|'arguments'>;
 // A restart must not turn a dependent write into an independent one. Keep
 // only the ordered locks and argument digests, never tool input or user text.
 // A later authorized decision must still select the exact remaining action.
-export function workflowProgress(work:ReturnType<typeof chatTasks>){
+export function workflowProgress(work:ReturnType<typeof chatTasks>,singlePass=false){
   const {ledger,sent,stamp}=work;
   const markers=[...sent];
   const saved=markers.find(id=>id.startsWith('steps:'));
-  let order=saved?.slice(6).split(',');
+  // A standalone decision has no next write. Its dispatch may have succeeded
+  // even when the page disappeared before returning a receipt.
+  const standalone=!saved&&singlePass&&markers.some(id=>!id.includes(':')||id.startsWith('forum:'));
+  const [plan,initial]=saved?.slice(6).split(':')??[];
+  let order=plan?.split(',');
   let verified=0;
-  while(order&&verified<order.length&&markers.some(id=>id.startsWith('step:'+(verified+1)+':')))verified++;
+  while(order&&verified<order.length&&!order[verified].startsWith('music/')&&
+    markers.some(id=>id.startsWith('step:'+(verified+1)+':')))verified++;
   const lock=({name,arguments:args}:Action)=>turnLocks(name,args.action)[0];
   const key=(call:Action)=>lock(call)+'/'+createHash('sha256').update(readKey(call)).digest('hex');
   const conflict=():never=>{throw new DirectFailure('tool_state_conflict',409);};
   function check(call:Action){
-    if(!saved||!order)return;
-    const prefix=lock(call)+'/';
-    const i=order.findIndex(step=>step.startsWith(prefix));
-    if(i>=0&&(i!==verified||order[i]!==key(call)||i>0&&!sent.has('step:'+i+':'+stamp())))conflict();
+    if(!saved&&!standalone||canPrepare(call)||call.name==='finish_private_reply'||call.name==='search_shared_music'||
+      standalone&&sent.has('external')&&call.name.startsWith('sp_ext_')||
+      call.name==='use_x_forum'&&forumReads.some(action=>action===call.arguments.action))return;
+    if(!saved)conflict();
+    const proof=stamp();
+    if(!proof||order?.[verified]!==key(call)||sent.has(lock(call))||
+      !(verified?sent.has('step:'+verified+':'+proof):initial===proof))conflict();
   }
   return {
     ...work,check,
     beginWrites(calls:readonly Action[]){
+      if(standalone)conflict();
       const steps=calls.map(key);
       if(order){
-        const start=order.indexOf(steps[0]);
-        if(start<0||steps.some((step,i)=>order![start+i]!==step))conflict();
+        if(steps.some((step,i)=>order![verified+i]!==step))conflict();
       }else{
-        if(!ledger.claim('steps:'+steps.join(',')))conflict();
+        if(!ledger.claim('steps:'+steps.join(',')+':'+(stamp()??'')))conflict();
         order=steps;
       }
     },
@@ -49,7 +58,7 @@ export function workflowProgress(work:ReturnType<typeof chatTasks>){
       work.receipt(call.name,value);
       // A pending attachment or temporary player state is not a durable receipt.
       if(!order||verified>=order.length-1||order[verified]!==key(call)||
-         call.name==='manage_shared_music'||value.status!=='ok'&&value.status!=='saved'||
+         lock(call)==='music'||value.status!=='ok'&&value.status!=='saved'||
          !verifiedReply(call.name,call.arguments,value))return;
       const proof=stamp();
       if(!proof)return;
