@@ -109,6 +109,12 @@ test('opening and paging a chat preserves the character name in archived titles'
   await rows.nth(100).waitFor({state:'attached'});
   assert.equal(await page.locator('html').getAttribute('lang'),'en');
   assert.equal(await rows.count(),101);
+  assert.ok(await rows.evaluateAll(nodes=>nodes.every(row=>!row.childElementCount)),
+    'plain archived messages need no nested layout element');
+  assert.deepEqual(await rows.first().evaluate(row=>{
+    const style=globalThis.getComputedStyle(row);
+    return [style.whiteSpace,style.userSelect];
+  }),['pre-wrap','text']);
   assert.equal(await rows.evaluateAll(nodes=>nodes.filter(row=>row.title.startsWith('设置 · ')&&row.textContent==='消息').length),101);
   assert.deepEqual(authority.repo.watermark(),before);
 });

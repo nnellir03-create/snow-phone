@@ -474,7 +474,7 @@ body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .archive-time{margin:6px 0 0;font-variant-numeric:tabular-nums}
 .archive-block{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:inherit;contain:layout style}
 .thread [data-archived-id]{display:grid;min-width:0;gap:5px}
-.thread [data-archived-id]:has(>div.bubble-text:only-child){display:block}
+.thread [data-archived-id].bubble-text{display:block}
 .chat-screen .chat-quote{margin:2px 0;border-inline-start:2px solid;padding-inline-start:8px;font-size:13px;opacity:.85;overflow-wrap:anywhere}
 .chat-screen :is([data-quote-id],[data-archived-id][tabindex]){cursor:pointer}
 .chat-screen .recorded-voice .chat-quote{margin:10px 14px 0}

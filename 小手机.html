@@ -1307,9 +1307,10 @@ function archivedChatRow(row,char,time){
     '<strong>'+t('转账','Transfer')+' · '+esc(walletMoney(m.transferCents))+'</strong>'+
       (m.transferNote?'<div class="bubble-text">'+esc(m.transferNote)+'</div>':''):'';
   const quote=m.replyToId?quoteBlock({id:m.replyToId,archived:true},m.replyToContent):'';
-  const text=m.text?'<div class="bubble-text">'+esc(m.text)+'</div>':'';
+  const plain=m.text&&!quote&&!transfer&&!media&&!voice;
+  const text=!m.text?'':plain?esc(m.text):'<div class="bubble-text">'+esc(m.text)+'</div>';
   return article+(quoteText(m)?' tabindex="0" aria-haspopup="dialog"':'')+
-    ' class="'+(system?'archived-notice':mine?'bubble mine':'bubble char-bubble')+'">'+
+    ' class="'+(system?'archived-notice':mine?'bubble mine':'bubble char-bubble')+(plain?' bubble-text':'')+'">'+
     quote+transfer+media+voice+text+'</article>';
 }
 // Keep the paged archive read-only. The server independently selects history for each request.
