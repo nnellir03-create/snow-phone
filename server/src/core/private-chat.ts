@@ -399,6 +399,74 @@ function privateOffers(granted:PrivateTool[],eligible:PrivateTool[],input:z.infe
   return {reads,changes:selection?.changes??[],prices};
 }
 
+type ChatInput=z.infer<typeof textInput>;
+const readingSummary=z.strictObject({title:z.string().min(1).max(60),chapter:z.string().max(40).optional()});
+function restrictReading(app:NonNullable<ChatInput['app']>,allowed:boolean){
+  // Only the title and chapter can be disclosed, never a raw excerpt or exact offset.
+  if(allowed&&app.readingPosition){
+    try{
+      app.readingPosition=JSON.stringify(readingSummary.parse(JSON.parse(app.readingPosition)));
+      return;
+    }catch{/* Untrusted preview. */}
+  }
+  delete app.readingPosition;
+}
+
+function restrictPhone(name:string,app:NonNullable<ChatInput['app']>){
+  const {phonePreview:preview,phoneContext}=app;
+  if(preview?.trimStart().startsWith('{')){
+    try{
+      const data=JSON.parse(preview);
+      if('notes' in (data.data??{})||data.availableApps?.includes('备忘录'))delete app.phonePreview;
+      else if(Array.isArray(data.data?.calendar)){
+        // Old clients flatten generated anniversaries into ordinary all-day entries.
+        // Never forward that ambiguous shape to a model, even after an earlier grant.
+        const rows=data.data.calendar;
+        data.data.calendar=rows.filter((row:unknown)=>!legacyAnniversary(row,'title'));
+        if(rows.length!==data.data.calendar.length)app.phonePreview=JSON.stringify(data);
+      }
+    }catch{delete app.phonePreview;}
+  }
+  if(name==='phone-sync'&&phoneContext?.trimStart().startsWith('{')){
+    try{
+      const context=JSON.parse(phoneContext);
+      if(Array.isArray(context.refs)){
+        const refs=context.refs.filter((ref:{kind?:string})=>
+          !(['Calendar entry','日程'].includes(ref?.kind??'')&&legacyAnniversary(ref,'text')));
+        if(refs.length!==context.refs.length)app.phoneContext=JSON.stringify({...context,refs});
+      }
+    }catch{return fail(400,'invalid_phone_context');}
+  }
+}
+
+function restrictScene(input:ChatInput,name:string,scope:string){
+  if(scope!=='game')input.history=[];
+  delete input.memories;
+  delete input.worldbook;
+  delete input.worldbookLayout;
+  delete input.worldbookLimited;
+  if(scope!=='moments')return;
+  delete input.userAvatar;
+  input.persona=Object.fromEntries(Object.entries(input.persona??{}).filter(([k])=>['name','personality','gender'].includes(k)));
+  const fields=name==='moment-reply'?['post','location','parentComment','responseLanguage']:['responseLanguage'];
+  input.app=Object.fromEntries(Object.entries(input.app??{}).filter(([k])=>fields.includes(k)));
+}
+
+function sceneQuery(input:ChatInput,name:string,scope:string){
+  if(scope==='garden'){
+    try{
+      const record=JSON.parse(input.app?.gardenRecord??'{}');
+      return typeof record.species==='string'?record.species.trim().slice(0,120):'';
+    }catch{return ''}
+  }
+  const text=input.current.text;
+  // Automatic publication has no public topic. Never search with its generation instruction.
+  if(scope==='moments'&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
+  if(name==='moment-reply'&&!topical(text)&&!memoryPrivacyBoundary(text))
+    return (input.app?.post||text).slice(0,500);
+  return text.slice(0,500);
+}
+
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
   transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
@@ -515,42 +583,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const phoneAllowed=()=>Boolean(musicOwner&&body.toolConnectionId&&bridge?.allows(musicOwner,body.toolConnectionId,'inspect_phone_app'));
     if(privateOwner&&body.input.app?.phonePreview&&(!phoneAllowed()||phoneRefused(body.input)))delete body.input.app.phonePreview;
-    // Discard stale or truncated structured previews from older pages that may contain notes.
-    const preview=body.input.app?.phonePreview;
     if(bridge?.privateOwner&&body.input.app?.readingPosition!==undefined){
-      const app=body.input.app;
-      // A title and chapter are hints, not permission to disclose an excerpt or exact offset.
-      const visible=musicOwner&&body.toolConnectionId&&bridge.allows(musicOwner,body.toolConnectionId,'leave_reading_bubble')&&allowsSharedReading(body.input);
-      const summary=z.strictObject({title:z.string().min(1).max(60),chapter:z.string().max(40).optional()});
-      let target;
-      try{target=visible&&summary.safeParse(JSON.parse(app.readingPosition!));}catch{}
-      if(!target||!target.success)delete app.readingPosition;
-      else app.readingPosition=JSON.stringify(target.data);
+      const allowed=musicOwner&&body.toolConnectionId&&bridge.allows(musicOwner,body.toolConnectionId,'leave_reading_bubble');
+      restrictReading(body.input.app,!!allowed&&allowsSharedReading(body.input));
     }
-    if(preview?.trimStart().startsWith('{')){
-      try{
-        const data=JSON.parse(preview);
-        if('notes' in (data.data??{})||data.availableApps?.includes('备忘录'))delete body.input.app!.phonePreview;
-        else if(Array.isArray(data.data?.calendar)){
-          // Old clients flatten generated anniversaries into ordinary all-day entries.
-          // Never forward that ambiguous shape to a model, even after an earlier grant.
-          const rows=data.data.calendar;
-          data.data.calendar=rows.filter((row:unknown)=>!legacyAnniversary(row,'title'));
-          if(rows.length!==data.data.calendar.length)body.input.app!.phonePreview=JSON.stringify(data);
-        }
-      }catch{delete body.input.app!.phonePreview;}
-    }
-    const phoneContext=body.input.app?.phoneContext;
-    if(name==='phone-sync'&&phoneContext?.trimStart().startsWith('{')){
-      try{
-        const context=JSON.parse(phoneContext);
-        if(Array.isArray(context.refs)){
-          const refs=context.refs.filter((ref:{kind?:string})=>
-            !(['Calendar entry','日程'].includes(ref?.kind??'')&&legacyAnniversary(ref,'text')));
-          if(refs.length!==context.refs.length)body.input.app!.phoneContext=JSON.stringify({...context,refs});
-        }
-      }catch{return fail(400,'invalid_phone_context');}
-    }
+    if(body.input.app)restrictPhone(name,body.input.app);
     const inspection=phonePilot&&body.toolConnectionId?phonePilot:undefined;
     if((pilotTask||reader||musicListOnly||forumRead||phonePilot||notePilot||serverCalendar||localAction)&&body.input.app){
       if(pilotTask||reader||forumRead||phonePilot||notePilot||serverCalendar||localAction)delete body.input.app.memeSearch;
@@ -603,36 +640,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       accountActive&&!accountActive(req)||sceneScope==='game'&&body.sceneRef.role!==amberRef?.role||
       billRole(req)&&billRole(req)!==body.sceneRef.role))
       return fail(403,'memory_forbidden');
-    if(sceneScope){
-      // Only a verified game transcript can survive the scene boundary.
-      if(!barSession)body.input.history=[];
-      delete body.input.memories;
-      delete body.input.worldbook;
-      delete body.input.worldbookLayout;
-      delete body.input.worldbookLimited;
-    }
-    if(moments){
-      delete body.input.userAvatar;
-      body.input.persona=Object.fromEntries(Object.entries(body.input.persona??{}).filter(([k])=>
-        ['name','personality','gender'].includes(k)));
-      body.input.app=Object.fromEntries(Object.entries(body.input.app??{}).filter(([k])=>
-        (name==='moment-reply'?['post','location','parentComment','responseLanguage']:['responseLanguage']).includes(k)));
-    }
-    const sceneQuery=()=>{
-      if(gardenNote){
-        try{
-          const record=JSON.parse(body.input.app?.gardenRecord??'{}');
-          return typeof record.species==='string'?record.species.trim().slice(0,120):'';
-        }catch{return ''}
-      }
-      const text=body.input.current.text;
-      // Automatic publication has no public topic. Never search with its generation instruction.
-      if(moments&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
-      if(name==='moment-reply'&&!topical(text)&&!memoryPrivacyBoundary(text))
-        return (body.input.app?.post||text).slice(0,500);
-      return text.slice(0,500);
-    };
-    const sceneRead=body.sceneRef&&sceneScope?memory!.bindScene!(owner,body.sceneRef,sceneScope,sceneQuery(),body.input):undefined;
+    if(sceneScope)restrictScene(body.input,name,sceneScope);
+    const sceneRead=body.sceneRef&&sceneScope?memory!.bindScene!(owner,body.sceneRef,sceneScope,sceneQuery(body.input,name,sceneScope),body.input):undefined;
     if(sceneRead)Object.assign(body.input,sceneRead.books);
     if(barSession)body.context.history=Math.min(6,body.context.history??6);
     let sceneContext:object|undefined=sceneScope?{scope:sceneScope,reason:'unbound',recent:0,memories:0}:undefined;
@@ -785,10 +794,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         value.messages.splice(-1,0,{role:'user',content:amberData});
         value.tokens.app+=barCost;
       }
-      const instruction=value.messages.find(m=>m.role==='system');
-      if(instruction&&extraRules){instruction.content+=extraRules;value.tokens.system+=estimateText(extraRules);}
+      const system=value.messages.find(m=>m.role==='system');
+      if(system&&extraRules){system.content+=extraRules;value.tokens.system+=estimateText(extraRules);}
       if(plainAIS){
-        const system=value.messages.find(m=>m.role==='system');
         if(!system)return fail(500,'missing_system_prompt');
         system.content+=plainChatInstructionV1;
         value.tokens.system+=extra;
