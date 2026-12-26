@@ -2,7 +2,7 @@
 
 手动日程忽略空行及行首尾空白，保留八个时间点、顺序及非空活动检查。网页分别提示格式不完整和任务依据变化。服务摘要保留 `daily_task_invalid` 错误码，表示领取凭据或来源校验未通过。原有 `service_error` 汇总无法追溯到单个场景。用合成账号模拟手动日程时，过期对话依据在上游调用前返回 403，改为真实匹配的合成对话后调用一次。旧日志不足以确认手机当时失败的原因。不会自动重发未知结果。
 
-[网页](../小手机.html) 按需定位 calendarScreen、requestCharacterDaily 和 refreshCharacterDaily。[账号领取](../server/src/core/account-daily.ts)与[工具定义](../server/src/core/daily-tools.ts)分开维护。涉及授权时查 [Agent](ACCOUNT_AGENT_TOOLS.md)。
+[日历页面与编辑](../frontend/calendar.js) 包含 calendarScreen、clickCalendar 和 submitEvent。角色日程的 requestCharacterDaily 和 refreshCharacterDaily 在[日程模块](../frontend/daily-work.js)。[账号领取](../server/src/core/account-daily.ts)与[工具定义](../server/src/core/daily-tools.ts)分开维护。涉及授权时查 [Agent](ACCOUNT_AGENT_TOOLS.md)。
 
 桌面留言、日程、日历和日记生成前，按当前角色读取性格、背景、关系、补充设定和偏好。超出请求预算的长字段仅在本次上下文中使用标明位置的首尾摘录，保留原文。角色原创内容按[模型规则](MODEL_RULES.md)使用英语。涉及用户日历的写入仍须遵守原有授权和确认流程。
 
