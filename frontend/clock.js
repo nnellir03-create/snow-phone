@@ -46,13 +46,14 @@ function createPhoneClock(localDay) {
   // The service owns deadlines. Merge simultaneous resume and timer reads, but
   // never deliver a response to a restored page or a different time zone.
   function accountWork(read,apply){
-    let pending,again=false;
+    let pending,again;
     return async function poll(changed=false){
       const {signal,openedAt}=globalThis.snowAccount;
       if(!openedAt||signal.aborted||!navigator.onLine)return;
-      if(pending===signal){again=true;return;}
+      // A regular timer takes precedence over a source-only follow-up.
+      if(pending===signal){again=(again??true)&&changed;return;}
       pending=signal;
-      again=false;
+      again=undefined;
       const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
       try{
         const {now,day,tasks}=await read({zone,openedAt},AbortSignal.any([signal,AbortSignal.timeout(10000)]));
@@ -64,7 +65,7 @@ function createPhoneClock(localDay) {
       finally{
         if(pending===signal){
           pending=undefined;
-          if(again&&!signal.aborted)void poll();
+          if(again!==undefined&&!signal.aborted)void poll(again);
         }
       }
     };

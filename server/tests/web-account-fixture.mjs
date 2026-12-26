@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
 import {Agent,request} from 'node:http';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {chromium} from 'playwright';
 import {routeGateway} from './gateway-route.mjs';
 import snapshot from '../../storage/snapshot.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
@@ -13,6 +16,32 @@ import {accountClient} from '../dist/core/account-page.js';
 import {createCore} from '../dist/core/app.js';
 
 export const origin='https://phone.example';
+
+export async function openAccount(t,state){
+  const root=await mkdtemp(join(tmpdir(),'web-arrival-'));
+  let app,browser,close;
+  t.after(async()=>{
+    try{await close?.();}
+    finally{
+      await browser?.close();
+      await app?.close();
+      await rm(root,{recursive:true,force:true,maxRetries:4});
+    }
+  });
+  const target=await account(root,state);
+  app=target.app;
+  const {socketPath,authority}=target;
+  browser=await chromium.launch();
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+    locale:'zh-CN',timezoneId:'Asia/Hong_Kong',serviceWorkers:'block'});
+  const channel=await routeAccount(context,socketPath);
+  close=channel.close;
+  const {failures}=channel;
+  const page=await context.newPage();
+  page.setDefaultTimeout(6000);
+  page.on('pageerror',e=>failures.push(e.message));
+  return {context,page,authority};
+}
 
 export async function account(root,state,core=createCore){
   const repo=new ProfileRepository(join(root,'source.sqlite3'),join(root,'media'));
