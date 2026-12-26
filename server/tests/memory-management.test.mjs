@@ -397,3 +397,26 @@ test('A role switch during the home scan rejects the old response before registe
   await assert.rejects(action(summary),{code:'memory_forbidden'});
   assert.equal(db.prepare("SELECT count(*) n FROM memory_visible_sources WHERE role_id='A'").get().n,0);
 });
+for(const op of [{action:'network'},{action:'breath',query:'tea'}]){
+  for(const includeItems of [false,true]){
+    test('Late source changes invalidate '+op.action+' before release, titles='+includeItems,async t=>{
+      const {ob,remember,action,db,add,writer,scans}=management(t);
+      const id=add('source');
+      remember('private body',{id:'a',sources:[id]});
+      ob.native=async({ids})=>{
+        assert.deepEqual(ids,['a']);
+        return op.action==='network'?
+          {mode:'concept',nodes:[{id:'node',kind:'tag',label:'topic',freq:1,buckets:ids,anchor:false}],edges:[]}:
+          {threshold:0,total_candidates:1,passed_count:0,results:[]};
+      };
+      const run=writer.manager.run;
+      writer.manager.run=async(...args)=>{
+        const result=await run(...args);
+        db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(id);
+        return result;
+      };
+      await assert.rejects(action({...op,...includeItems&&{includeItems}}),{code:'memory_stale'});
+      assert.deepEqual(scans,['list']);
+    });
+  }
+}

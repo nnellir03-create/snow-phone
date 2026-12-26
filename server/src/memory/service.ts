@@ -849,6 +849,7 @@ export class MemoryService{
       });
       return {unavailable,index:this.index.status(role,pool),channels,hits:ranked};
     }
+    let scoredRows:Bucket[]|undefined;
     const response=await w.manager.run(role,randomUUID(),async ob=>{
       check();
       if(op.action==='previewImport'||op.action==='importMemories'||op.action==='exportMemories'||
@@ -934,12 +935,8 @@ export class MemoryService{
         const ids=rows.map(row=>row.id);
         check();
         const result=op.action==='network'?await this.conceptNetwork(ob,ids):await this.breathScores(ob,ids,op);
-        check();
-        if(op.includeItems){
-          if(this.confirmed(role,rows,true).length!==rows.length)return fail(409,'memory_stale');
-          return {...result,items:rows.map(({id,title})=>({id,title}))};
-        }
-        return result;
+        scoredRows=rows;
+        return op.includeItems?{...result,items:rows.map(({id,title})=>({id,title}))}:result;
       }
       // Legacy browser requests also act as the human, never as the MCP reader.
       if(op.action==='inbox'||op.action==='letters'){
@@ -1025,6 +1022,8 @@ export class MemoryService{
       return this.snapshot(role,this.confirmed(role,rows));
     });
     if(op.action!=='archiveRole')check();
+    // Even without titles, graph labels and scores depend on the original sources.
+    if(scoredRows&&this.confirmed(role,scoredRows,true,true).length!==scoredRows.length)return fail(409,'memory_stale');
     return response;
   }
   pageCursor(){
