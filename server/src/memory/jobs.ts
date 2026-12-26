@@ -215,11 +215,11 @@ export class MemoryWriter{
       if(record&&record.digest===this.rowDigest(space,role,row))return record.decision;
     };
   }
-  importApproval(role:string){
+  importApproval(role:string,batch?:Bucket[]){
     // The account callback takes precedence even when it returns no approval.
     if(this.config.accountRecall){
       const approval=this.config.accountRecall();
-      if(approval?.role===role)return this.accountApproval(approval);
+      if(approval?.role===role)return this.accountApproval(approval,batch);
       return;
     }
     const approval=this.config.approvedImport;
@@ -227,8 +227,15 @@ export class MemoryWriter{
       'SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,approval.space))return;
     return {account:false,allows:(id:string)=>approval.ids.has(id)};
   }
-  private accountApproval({role,space,digests}:AccountReview){
+  private accountApproval({role,space,digests}:AccountReview,batch?:Bucket[]){
     if(!this.db.prepare('SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,space))return;
+    // Only synchronous list operations supply a batch. Re-read consent for the next operation.
+    if(batch&&batch.length>1){
+      const rows=this.db.prepare(`SELECT bucket,digest FROM memory_clearance WHERE role_id=? AND decision='local'
+        AND bucket IN (SELECT value FROM json_each(?))`).all(role,JSON.stringify(batch.map(r=>r.id)));
+      const approved=new Set(rows.filter(r=>digests.get(String(r.bucket))===r.digest).map(r=>r.bucket));
+      return {account:true,allows:(id:string)=>approved.has(id)};
+    }
     const match=this.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND decision='local' AND digest=?");
     return {account:true,allows:(id:string)=>{
       const digest=digests.get(id);

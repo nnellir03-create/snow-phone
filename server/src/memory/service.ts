@@ -522,7 +522,7 @@ export class MemoryService{
     // Withdrawal changes the message revision, so match its stable identity across revisions.
     const visible=forModel&&evidenceGuard(this.writer,role,false,rows);
     const authorized=rows.some(r=>r.material)&&checkMaterials(this.writer,role,rows,!forModel);
-    const approval=this.writer.importApproval(role);
+    const approval=this.writer.importApproval(role,rows);
     const alias=(id:string,domain:string)=>domain==='ghost_self'&&approval?.account&&approval.allows(id)
       ?'character_self':this.writer.domainAlias(domain);
     return rows.filter(row=>{
@@ -610,7 +610,7 @@ export class MemoryService{
       const indexed=read&&this.index.encoder?this.modelRows(role,[...rows,...materialRows(all,true,false)]):[];
       return {...common,...indexInfo(indexed)};
     }
-    const approval=w.importApproval(role),meta=catalog(w,role);
+    const approval=w.importApproval(role,rows),meta=catalog(w,role);
     const pendingImports=new Set(all.filter(m=>m.kind==='imported'&&!m.authorized).map(m=>m.id));
     const ownerRows=[...rows,...materialRows(all,true,false)];
     const allowed=this.modelRows(role,ownerRows);
@@ -618,7 +618,7 @@ export class MemoryService{
     const sources=this.itemSources(role,ownerRows);
     const items=this.formatted(role,ownerRows,visible,sources).map(row=>{
       const ids=sources.get(row.id)?.map(s=>s.id)??[];
-      return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:!approval?.allows(row.id)&&row.origin==='legacy',
+      return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:row.origin==='legacy'&&!approval?.allows(row.id),
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
     const documents=all.filter(m=>m.kind==='document').map(m=>part&&part!=='manage'?

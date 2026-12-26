@@ -183,6 +183,34 @@ test('A home scan batches ownership checks and validates each duplicate against 
   assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
 });
 
+test('Home batches reviewed account aliases and rechecks replacement grants and digests',async t=>{
+  const {db,writer,action,remember}=memoryFixture(t);
+  const {space}=db.prepare("SELECT space FROM memory_runtime_registry WHERE role_id='A'").get();
+  const digests=new Map();
+  for(let i=0;i<100;i++){
+    const row=remember('item '+i,{id:'alias'+i,domain:'ghost_self',anchor:i===1});
+    writer.recordDecision('A',row,'local');
+    digests.set(row.id,writer.digest('A',row));
+  }
+  writer.config.accountRecall=()=>({role:'A',space,digests});
+  const prepare=db.prepare.bind(db);
+  let calls=0;
+  t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('memory_clearance'))for(const method of ['get','all']){
+      const run=statement[method].bind(statement);
+      statement[method]=(...args)=>{calls++;return run(...args)};
+    }
+    return statement;
+  });
+  assert.deepEqual((await action(summary)).summary,{count:100,anchors:1});
+  assert.ok(calls<8,`Queried clearance ${calls} times for one account scan`);
+  digests.set('alias1',digests.get('alias2'));
+  assert.deepEqual((await action(summary)).summary,{count:99,anchors:0});
+  writer.config.accountRecall=()=>undefined;
+  assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
+});
+
 test('Profile checks seek each message directly and keep the whole turn for withdrawal checks',async t=>{
   const {add,db,remember,action}=memoryFixture(t);
   for(let i=0;i<50;i++){
