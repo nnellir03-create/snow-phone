@@ -148,6 +148,17 @@ for(const mode of ['saved','missing','extra','blank title','wrong count','not re
   else await assert.rejects(result,{code:'tool_result_invalid'});
 });
 
+for(const action of ['next','previous'])test('account playback needs a track and its actual playback state · '+action,async t=>{
+  for(const incomplete of [{},{title:'晚风'},{playing:true}]){
+    const {send}=fixture(t,['music.control']);
+    await assert.rejects(send('manage_shared_music',{action},{status:'ok',...incomplete}),{code:'tool_result_invalid'});
+  }
+  for(const value of [{status:'unavailable'},{status:'ok',title:'晚风',playing:false}]){
+    const {send}=fixture(t,['music.control']);
+    assert.deepEqual((await send('manage_shared_music',{action},value))[0].value,value);
+  }
+});
+
 for(const mode of ['wrong operation','no commit','other role','late edit','saved'])test('playlist transaction · '+mode,async t=>{
   const {repo,stage,send}=fixture(t,['music.control']);
   const title='歌单 · 原文';
@@ -186,12 +197,41 @@ for(const name of ['draft_user_moment','publish_character_moment','draft_user_re
   assert.equal(result[0].value.status,'ok');
 });
 
-for(const mode of ['wrong operation','old','saved'])test('forum publish · '+mode,async t=>{
+test('repeated shares require the exact live message for this turn',async t=>{
+  const {send,repo,turnId}=fixture(t,['forum.use']);
+  const postId=randomUUID(),id=randomUUID(),args={action:'share',postId};
+  const operations={},value={posts:[{id:postId,author:'char:a',text:'旧帖原文',at:1}],following:[],likes:{},reposts:{},
+    charActors:{'char:a':{profile:{},likes:{},reposts:{},votes:{},following:{},operations}}};
+  const share=id=>({role:'a',id,message:{id,role:'a',author:'char',forumPostId:postId,text:'旧帖原文',createdAt:1}});
+  repo.social.saveForum(randomUUID(),{expectedRevision:0,value,share:share(randomUUID())});
+  const result=await send('use_x_forum',args,{status:'ok',id},operation=>{
+    operations[turnId+'|'+JSON.stringify(args)]=id;
+    repo.social.saveForum(operation.operationId,{expectedRevision:1,value,share:share(id)},{role:'a',turnId,args});
+  });
+  assert.equal(result[0].value.id,id);
+});
+
+for(const mode of ['known','deleted','revised'])test('forum duplicate rechecks the current post · '+mode,async t=>{
+  const {send,repo,id,args,save}=forumPublish(t);
+  save(randomUUID());
+  if(mode==='deleted')repo.db.prepare('DELETE FROM forum_posts WHERE id=?').run(id);
+  if(mode==='revised')repo.db.prepare("UPDATE forum_posts SET payload=json_set(payload,'$.text','已更正') WHERE id=?").run(id);
+  const result=send('use_x_forum',args,{status:'already_recorded',id});
+  if(mode==='known')assert.equal((await result)[0].value.status,'already_recorded');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+function forumPublish(t){
   const {send,repo,turnId}=fixture(t,['forum.use']);
   const id=randomUUID(),args={action:'publish',text:'合成帖子'};
   const value={posts:[{id,author:'char:a',text:args.text,at:1}],following:[],likes:{},reposts:{},
     charActors:{'char:a':{profile:{},likes:{},reposts:{},votes:{},following:{},operations:{[turnId+'|'+JSON.stringify(args)]:id}}}};
   const save=key=>repo.social.saveForum(key,{expectedRevision:0,value},{role:'a',turnId,args});
+  return {send,repo,id,args,save};
+}
+
+for(const mode of ['wrong operation','old','saved'])test('forum publish · '+mode,async t=>{
+  const {send,id,args,save}=forumPublish(t);
   if(mode==='old')save(randomUUID());
   const result=send('use_x_forum',args,{status:'ok',id},operation=>{
     if(mode!=='old')save(mode==='saved'?operation.operationId:randomUUID());

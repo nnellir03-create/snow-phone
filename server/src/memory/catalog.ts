@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
-import {factRows,groupSources} from './facts.ts';
+import {factRows,groupSources,type SnapshotEvidence} from './facts.ts';
 import type {MemoryWriter} from './jobs.ts';
 import type {Bucket} from './ob.ts';
 import {sourceWindow,validOriginals} from './source-window.ts';
@@ -53,10 +53,10 @@ export function tagged(pool:Bucket[],meta:Catalog){
     return label?{...row,tags:[...row.tags,...label.tags,...label.folder.split('/').filter(Boolean)]}:row;
   });
 }
-export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,role)){
+export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,role),checks?:SnapshotEvidence){
   const {read,value}=w.permissions(role);
   if(!read||!value.retrieve)return [];
-  const candidates=factRows(w,role,rows).filter(row=>['preference','fact'].includes(w.domainAlias(row.domain[0])));
+  const candidates=factRows(w,role,rows,false,checks).filter(row=>['preference','fact'].includes(w.domainAlias(row.domain[0])));
   if(!candidates.length)return [];
   const original=w.db.prepare(`SELECT DISTINCT r.bucket,m.id,m.author,s.revision FROM memory_live_receipts r
     CROSS JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job

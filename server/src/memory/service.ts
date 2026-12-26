@@ -20,7 +20,8 @@ import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
 import {configuredEncoder,type Encoder} from './encoder.ts';
 import {fuse,LocalIndex,standardWeights,topical,weightsSchema} from './hybrid.ts';
-import {editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion} from './facts.ts';
+import {editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion,
+  snapshotEvidence,type SnapshotEvidence} from './facts.ts';
 import {applyCatalog,catalog,catalogActions,checkMaterials,documentInfo,locked,materialMatches,materialRows,
   materials,materialSource,profile,saveMaterial,tagged} from './catalog.ts';
 
@@ -499,8 +500,8 @@ export class MemoryService{
       midterm?.verify();
     };
   }
-  modelRows(role:string,originals:Bucket[]){
-    return this.confirmed(role,originals,true,true)
+  modelRows(role:string,originals:Bucket[],checks?:SnapshotEvidence){
+    return this.confirmed(role,originals,true,true,checks)
       .filter(row=>!row.domain.some(d=>['fiction','inference'].includes(this.writer.domainAlias(d))));
   }
   recordToolRead(role:string,turn:string,attempt:string,rows:Bucket[],tokens:number){
@@ -530,11 +531,11 @@ export class MemoryService{
     return domain==='ghost_self'&&approval?.account&&approval.allows(id)?'character_self':this.writer.domainAlias(domain);
   }
   // Keep original domains until every digest check has finished.
-  private confirmed(role:string,rows:Bucket[],forModel=false,original=!forModel){
-    const decisionFor=this.writer.confirmedDecisions(role,rows);
+  private confirmed(role:string,rows:Bucket[],forModel=false,original=!forModel,checks?:SnapshotEvidence){
+    const decisionFor=checks?.decision??this.writer.confirmedDecisions(role,rows);
     // A job can produce unrelated memories. Check the evidence for this bucket only.
     // Withdrawal changes the message revision, so match its stable identity across revisions.
-    const visible=forModel&&evidenceGuard(this.writer,role,false,rows);
+    const visible=forModel&&(checks?.current??evidenceGuard(this.writer,role,false,rows));
     const authorized=rows.some(r=>r.material)&&checkMaterials(this.writer,role,rows,!forModel);
     const approval=this.writer.importApproval(role,rows);
     const alias=(id:string,domain:string)=>this.domain(id,domain,approval);
@@ -563,12 +564,12 @@ export class MemoryService{
     return groupSources(sources);
   }
   private formatted(role:string,rows:Bucket[],visible=new Set(this.modelRows(role,rows).map(r=>r.id)),
-      sources=this.itemSources(role,rows),approval=this.writer.importApproval(role,rows)){
+      sources=this.itemSources(role,rows),approval=this.writer.importApproval(role,rows),checks?:SnapshotEvidence){
     const w=this.writer,read=w.permissions(role).read,ids=JSON.stringify(rows.map(r=>r.id));
     const local=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='local'
       AND bucket IN (SELECT value FROM json_each(?))`).all(role,ids).map(r=>r.bucket));
     const unavailable=read?rows.filter(r=>!r.material&&!r.hidden&&!r.archived&&!visible.has(r.id)&&!local.has(r.id)):[];
-    const decision=unavailable.length?w.confirmedDecisions(role,unavailable):undefined;
+    const decision=checks?.decision??(unavailable.length?w.confirmedDecisions(role,unavailable):undefined);
     // Use the same task time as the activity log, never an inferred or client date.
     const latest=new Map(w.db.prepare(`SELECT r.bucket,MAX(j.created) AS time FROM memory_live_receipts r
       JOIN memory_jobs j ON j.role_id=r.role_id AND j.id=r.job
@@ -626,10 +627,11 @@ export class MemoryService{
     const approval=w.importApproval(role,rows),meta=catalog(w,role);
     const pendingImports=new Set(all.filter(m=>m.kind==='imported'&&!m.authorized).map(m=>m.id));
     const ownerRows=[...rows,...materialRows(all,true,false)];
-    const allowed=this.modelRows(role,ownerRows);
+    const checks=snapshotEvidence(w,role,ownerRows);
+    const allowed=this.modelRows(role,ownerRows,checks);
     const visible=new Set(allowed.map(r=>r.id));
     const sources=this.itemSources(role,ownerRows);
-    const items=this.formatted(role,ownerRows,visible,sources,approval).map(row=>{
+    const items=this.formatted(role,ownerRows,visible,sources,approval,checks).map(row=>{
       const ids=sources.get(row.id)?.map(s=>s.id)??[];
       return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:row.origin==='legacy'&&!approval?.allows(row.id),
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
@@ -637,12 +639,12 @@ export class MemoryService{
     const documents=all.filter(m=>m.kind==='document').map(m=>part&&part!=='manage'?
       {id:m.id,version:m.version,authorized:m.authorized}:documentInfo(m,meta));
     const library={...common,items,documents};
-    const management=()=>({profile:profile(w,role,rows,meta),rebuilds:rebuildView(w,role),transfers:transfers(w,role,all)});
+    const management=()=>({profile:profile(w,role,rows,meta,checks),rebuilds:rebuildView(w,role),transfers:transfers(w,role,all)});
     if(part==='library'||part==='manage'){
-      const factIds=read&&value.retrieve?factRows(w,role,rows,true).map(r=>r.id):[];
+      const factIds=read&&value.retrieve?factRows(w,role,rows,true,checks).map(r=>r.id):[];
       return {...library,factIds,...(part==='manage'&&management())};
     }
-    const facts=factView(w,role,rows);
+    const facts=factView(w,role,rows,checks);
     if(part==='timeline')return {...library,facts};
     const recalls=w.db.prepare('SELECT * FROM memory_recall_logs WHERE role_id=? ORDER BY created DESC LIMIT 100').all(role);
     const jobs=w.db.prepare(`SELECT j.*, (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n

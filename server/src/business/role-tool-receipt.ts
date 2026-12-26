@@ -2,7 +2,6 @@ import type {DatabaseSync} from 'node:sqlite';
 import {decodeRecord} from './library-import.ts';
 import {fail} from '../contracts.ts';
 import type {PageChange} from './page-routes.ts';
-import {forumReads} from '../core/app-tool-policy.ts';
 import {isDeepStrictEqual} from 'node:util';
 
 type Fields=Record<string,unknown>;
@@ -148,10 +147,11 @@ function forumReceipt(db:DatabaseSync,role:string,turn:string,args:Fields,operat
     if(value.status==='unavailable')return true;
     const id=saved();
     if(typeof id!=='string'||id!==(value.id??''))return false;
-    if(value.status==='already_recorded')return id===prior;
-    if(prior!==undefined||!db.prepare('SELECT 1 FROM operations WHERE id=?').get(operation))return false;
-    if(args.action==='share')return linkedMessage(db,role,'forumPostId',String(args.postId))?.id===id;
-    if(['publish','reply'].includes(String(args.action)))return !!db.prepare('SELECT 1 FROM forum_posts WHERE id=? AND actor_id=?').get(id,'char:'+role);
+    if(value.status==='already_recorded'?id!==prior:prior!==undefined||!db.prepare('SELECT 1 FROM operations WHERE id=?').get(operation))return false;
+    if(args.action==='share')return linkedMessage(db,role,'id',id)?.forumPostId===args.postId;
+    if(args.action==='publish'||args.action==='reply')return !!db.prepare(`SELECT 1 FROM forum_posts
+      WHERE id=? AND actor_id=? AND parent_id IS ? AND json_extract(payload,'$.text')=?`)
+      .get(id,'char:'+role,args.action==='reply'?String(args.postId):null,String(args.text??''));
     return true;
   };
 }
@@ -259,7 +259,7 @@ export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn
     };
   }
   if(!account)return;
-  if(name==='use_x_forum'&&!forumReads.some(action=>action===args.action))return forumReceipt(db,role,turn,args,operation);
+  if(name==='use_x_forum')return forumReceipt(db,role,turn,args,operation);
   if(['edit_signed_note','set_signed_note_star','respond_takeout_proxy','expedite_shopping_gift',
       'publish_character_moment','draft_user_moment','draft_user_reply','change_chat_theme'].includes(name)||
       name==='manage_shared_music'&&['create','add','replace'].includes(String(args.action)))return pageReceipt(db,role,name,args,selected);

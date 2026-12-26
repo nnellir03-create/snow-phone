@@ -325,7 +325,7 @@ export class BrowserToolBridge {
             const ref=call.arguments.ref;
             const selected=typeof ref==='string'?selections.get(ref):undefined;
             if(selected)selections.delete(String(ref));
-            operation.saved=this.policy.receipt?.(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected,operationId);
+            operation.saved=this.policy.receipt(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected,operationId);
             operation.sentToPage=true;
             return emit('tool_request',{
               ...(operation.saved?.stage&&{pageReceipt:true}),
@@ -339,7 +339,7 @@ export class BrowserToolBridge {
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
           beforeRound();
           if(value.status==='failure')return fail(409,value.code);
-          if(this.policy.receipt&&Array.isArray(value.value.rows)){
+          if(this.policy.privateOwner&&Array.isArray(value.value.rows)){
             for(const row of value.value.rows)if(typeof row.ref==='string')selections.set(row.ref,{name:call.name,row});
           }
           const saved=operation.saved;

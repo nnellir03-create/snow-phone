@@ -236,6 +236,26 @@ test('Profile checks seek each message directly and keep the whole turn for with
   assert.equal(plan.filter(step=>step.includes('memory_message_source (role_id=? AND message=?)')).length,2);
 });
 
+for(const section of ['library','manage',undefined])test('one evidence scan per snapshot · '+(section??'full'),async t=>{
+  const {remember,action,db,add}=memoryFixture(t);
+  for(const id of ['a','b','c'])remember(id,{id,domain:'fact',sources:[add('source '+id,{id})]});
+  const view=async()=>{
+    const prepares=t.mock.method(db,'prepare');
+    const result=await action({action:'view',section});
+    const scans=prepares.mock.calls.filter(call=>call.arguments[0].includes('JOIN json_each(r.sources) origin'));
+    prepares.mock.restore();
+    assert.equal(scans.length,1);
+    return result;
+  };
+  const first=await view();
+  assert.deepEqual(first.items.map(i=>i.readable),[true,true,true]);
+  db.exec("UPDATE messages SET revision=2 WHERE id='b'");
+  const next=await view();
+  assert.deepEqual(next.items.map(i=>i.readable),[true,false,true]);
+  assert.deepEqual(next.factIds??next.facts.records.map(r=>r.bucket),['a','c']);
+  if(section!=='library')assert.deepEqual(next.profile.map(r=>r.id),['a','c']);
+});
+
 test('Library evidence lookups are bounded and never reuse permissions or source versions',async t=>{
   const {remember,action,db,add,configure}=memoryFixture(t);
   for(let i=0;i<100;i++)remember('item '+i,{id:'r'+i,sources:[add('source '+i,{id:'s'+i})]});
