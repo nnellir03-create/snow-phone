@@ -227,6 +227,12 @@ async function toysAction(action){
   toysRedraw();
 }
 
-  return {toysText,canOfferToys,attachToysInvitation,toysInviteCard,answerToysInvitation,toysActive,
+async function backToys(){
+  if(toys.chat&&!await phoneDialogs.confirm(toysText('结束本次聊天并断开设备？','End this chat and disconnect the device?')))return false;
+  closeToys();
+  return true;
+}
+
+  return {backToys,toysText,canOfferToys,attachToysInvitation,toysInviteCard,answerToysInvitation,toysActive,
     closeToys,toysScreen,sendToysMessage,toysAction,get toys(){return toys;}};
 }

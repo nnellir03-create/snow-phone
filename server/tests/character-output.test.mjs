@@ -105,11 +105,20 @@ test('local character lines use English even with Chinese interface labels and p
     ...context,walletRollback:privateFunction('persistence','walletRollback',{state,structuredClone}),
     walletDebit:()=>true,runWalletTask:action=>{pending=action();}
   });
-  const phone=appFactory('inspection',{document:new EventTarget()})(context);
-  phone.peekSession={role:'r',since:0,elapsed:5*60*1000};
+  const dialog=Object.assign(new EventTarget(),{
+    setAttribute(){},close(){},closest:()=>({dataset:{peekRole:'r'}})
+  });
+  const document=Object.assign(new EventTarget(),{body:{append(){}},createElement:()=>dialog});
+  const phone=appFactory('inspection',{document,performance:{now:()=>0}})({
+    ...context,route:{page:'app',appName:'查手机'},systemText:String,esc:String,avatar:()=>'',
+    localizeUI(){},phoneDialogs:{show(){dialog.dispatchEvent(new Event('click'));}}
+  });
+  phone.openPeekPicker();
+  phone.updatePeekVisit(5*60*1000,true);
+  assert.equal(status.textContent,undefined);
   decideDeliveryOrder('1','paid');
   decideDeliveryOrder('2','declined');
-  phone.updatePeekVisit(500,true);
+  phone.updatePeekVisit(5*60*1000+500,true);
   assert.match(status.textContent,/发现你了/);
   route.page='app';
   Object.assign(delivery,{view:'checkout',recipient:'r',payment:'self',shop:deliveryShops.length});

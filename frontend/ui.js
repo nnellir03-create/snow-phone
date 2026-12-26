@@ -131,7 +131,9 @@ function uiIcon(key){
 }
 const uuid=()=>globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+Math.random().toString(36).slice(2);
 
-  return {apps,extras,colors,optionGroups,permissionNames,systemLanguages,systemLocale,
+function voiceAddressText(zh,en){return systemLocale()==='en'?en:zh;}
+
+  return {voiceAddressText,apps,extras,colors,optionGroups,permissionNames,systemLanguages,systemLocale,
     standardFontSize,systemFontSize,systemEnglish,systemText,localizeUI,syncLanguage,
     showTemporaryDialog,view,dock,esc,pic,name,cachedPictures,avatar,button,backIcon,heading,
     headingAction,infoBubble,menuKey,roleMenu,localDay,sampleLocalTime,peekClock,paintClock,

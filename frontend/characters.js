@@ -226,8 +226,11 @@ async function importCharacter(t){
   }
 }
 
-  return {roleList,profileImagePicker,characterForm,roleVoice,profile,clickRole,clickCharacter,
-    submitRole,importCharacter,get roleDraft(){return roleDraft;},
-    set roleDraft(value){roleDraft=value;},get roleStep(){return roleStep;},
-    set roleStep(value){roleStep=value;}};
+function beginRole(editing){
+  roleStep=0;
+  roleDraft=editing?{...role()}:{id:uuid(),permissions:{}};
+}
+
+  return {beginRole,roleList,profileImagePicker,characterForm,roleVoice,profile,clickRole,clickCharacter,
+    submitRole,importCharacter};
 }

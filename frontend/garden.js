@@ -238,7 +238,7 @@ function gardenAction(button){
     delete garden.active;
     garden.bagRefreshed=false;
   }else return;
-  linked.togetherSpace.openCouplePanel='';
+  linked.togetherSpace.closeCouplePanel();
   save();render();
 }
 function gardenNoteOutput(note){

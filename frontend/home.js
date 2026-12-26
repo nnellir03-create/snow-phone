@@ -171,7 +171,20 @@ function clickHome(b,action){
   return false;
 }
 
-  return {habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,
+function desktopSnapshot(){return desktopLayout(state);}
+function mountPagination(desktop){
+  view.classList.toggle('desktop-app-page',Boolean(desktop)&&desktopPage>0);
+  if(desktop&&desktopSlide)view.classList.add('desktop-slide-'+desktopSlide);
+  const pagination=document.querySelector('#desktopPagination');
+  pagination.hidden=!desktop;
+  pagination.innerHTML=desktop?Array.from({length:desktop.count},(_,index)=>{
+    const label=systemLocale()==='en'?'Page '+(index+1):'第 '+(index+1)+' 页';
+    return '<button type="button" data-desktop-page="'+index+'" aria-label="'+label+'"'+(index===desktopPage?' aria-current="page"':'')+'></button>';
+  }).join(''):'';
+  if(desktop)desktopSlide='';
+}
+
+  return {desktopSnapshot,mountPagination,habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,
     changeDesktopPage,saveDesktopOrder,editDesktopIcon,desktopCardOrder,desktopChar,home,
     desktopBoard,clickHome,get desktopPage(){return desktopPage;},
     set desktopPage(value){desktopPage=value;},get desktopSlide(){return desktopSlide;},

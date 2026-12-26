@@ -1,4 +1,4 @@
-function createVoiceSettings({phoneDialogs,systemLocale,route,view,esc,archiveModelOutput,textRequestFailure,
+function createVoiceSettings({phoneDialogs,voiceAddressText,route,view,esc,archiveModelOutput,textRequestFailure,
     activeVoice,voiceAPI,voicePanel,loadModels,sttMicIcon,render}){
 let audioUrl='';
 function voiceModelFields(item){
@@ -25,7 +25,6 @@ function voiceModelFields(item){
     }).join('')+
     '</details><div id="audioResult"></div></div>';
 }
-function voiceAddressText(zh,en){return systemLocale()==='en'?en:zh;}
 function voiceDraft(form){
   const read=key=>form.elements[key].value.trim();
   if(globalThis.SnowPhoneModelClient?.remoteVoiceOnly&&read('protocol')==='openai-compatible-stt'&&
@@ -140,7 +139,10 @@ function changeProtocol(e){
   }
 }
 
-  return {voiceModelFields,voiceAddressText,voiceDraft,voiceModelAction,voiceModelBody,
-    testRoleVoice,requestVoice,voiceUpload,transcribeVoice,changeProtocol,
-    get audioUrl(){return audioUrl;},set audioUrl(value){audioUrl=value;}};
+function releaseVoicePreview(){
+  if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl='';}
+}
+
+  return {releaseVoicePreview,voiceModelFields,voiceDraft,voiceModelAction,voiceModelBody,
+    testRoleVoice,requestVoice,voiceUpload,transcribeVoice,changeProtocol};
 }

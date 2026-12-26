@@ -33,5 +33,6 @@ export function pageTimers(ctx,options){
     dailyDates(){},settingsHub:{startPushLinks(){}},...options
   });
   api.startTimers();
+  api.startTimers(); // Re-entering the same page cannot arm a second set of intervals.
   return {...api,opening,pageEvents:intervals.get(1000),window};
 }

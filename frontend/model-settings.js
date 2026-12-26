@@ -291,10 +291,35 @@ view.addEventListener('click',event=>{
   }
 },true);
 
-  return {coreGenerationKeys,coreModelRequest,voiceAPI,imageAPI,textPanel,voicePanel,imagePanel,
+function enterModelPage(target){
+  if(target==='imageModel'||target==='voiceModel'||target==='textModel'){
+    const panel=modelPanels.find(item=>item.page===target);
+    panel.editor=null;panel.error='';void loadModels(panel);
+  }
+}
+function hasParameterDraft(){return route.page==='general'&&Boolean(parameterDraft);}
+async function leaveParameters(){
+  if(parameterLeaving)return false;
+  parameterLeaving=true;
+  try{
+    if(!await flushCoreParameters()){
+      if(!await phoneDialogs.confirm(voiceAddressText('模型参数未保存。放弃本次修改并返回？','Changes were not saved. Discard them and go back?')))return false;
+      parameterDraft=null;
+      textPanel.data=undefined;
+    }
+    return route.page==='general';
+  }finally{parameterLeaving=false;}
+}
+function backModelPanel(leaveImagePreview){
+  const panel=modelPanels.find(item=>item.page===route.page);
+  if(panel&&panel.editor!==null){
+    if(panel===imagePanel)leaveImagePreview();
+    panel.editor=null;panel.error='';render();view.scrollTop=0;return true;
+  }
+  return false;
+}
+
+  return {enterModelPage,hasParameterDraft,leaveParameters,backModelPanel,coreGenerationKeys,coreModelRequest,voiceAPI,imageAPI,textPanel,voicePanel,imagePanel,
     modelPanels,loadModels,modelPage,coreModelAction,editCoreParameter,flushCoreParameters,
-    submitConfiguration,get parameterDraft(){return parameterDraft;},
-    set parameterDraft(value){parameterDraft=value;},
-    get parameterLeaving(){return parameterLeaving;},
-    set parameterLeaving(value){parameterLeaving=value;}};
+    submitConfiguration,get parameterDraft(){return parameterDraft;}};
 }

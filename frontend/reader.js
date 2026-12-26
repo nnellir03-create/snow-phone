@@ -631,8 +631,12 @@ view.addEventListener('change',async event=>{
   finally{ebook?.destroy?.();input.value='';input.disabled=false;}
 });
 
-  return {bookActive,deletingBooks,useBookStore,imageSignature,bookScreen,renderBookView,
+function backBook(){
+  if(!bookActive()||!bookCurrent)return false;
+  bookCurrent=null;renderBookView();return true;
+}
+
+  return {backBook,bookActive,deletingBooks,useBookStore,imageSignature,bookScreen,renderBookView,
     bookProgressKey,sharedBookForRole,sharedReadingContext,leaveReadingBubble,mountBookReader,
-    bookAction,get bookCurrent(){return bookCurrent;},
-    set bookCurrent(value){bookCurrent=value;}};
+    bookAction,get bookCurrent(){return bookCurrent;}};
 }

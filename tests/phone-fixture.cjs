@@ -19,7 +19,7 @@ const probes = {
   'inspection.js': 'syncPhone phoneContext phoneSnapshot phoneImageKey',
   'shopping.js': 'shopRecommend shopGenerateImage shopRole',
   'toys.js': 'toys',
-  'reader.js': 'bookShelf! bookPagination! bookCurrent! showBookDiscussion loadBookShelf saveCurrentBook closeBookDiscussion',
+  'reader.js': 'bookShelf! bookPagination! bookCurrent! renderBookView showBookDiscussion loadBookShelf saveCurrentBook closeBookDiscussion',
   'habits.js': 'lastHabitActivity! recordHabit',
   'player.js': 'musicInviteRole! neteaseQueue! sharedMusicQueue! musicIndex! musicAudio! musicRequest! attachMusicAudio',
   'app-tools.js': 'appToolReads localWriteSnapshot',

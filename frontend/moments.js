@@ -1,4 +1,4 @@
-function createMoments({state,systemLocale,route,historyStack,view,esc,pic,role,name,avatar,backIcon,messages,
+function createMoments({state,systemLocale,route,discardParent,view,esc,pic,role,name,avatar,backIcon,messages,
     eligibleChatContext,save,saveManualEntry,desktopChar,field,requestGlobalText,textPersona,
     textResponseLanguage,textRequestFailure,characterPersona,generateAppImage,uiIcon,render,
     openPage,uuid,readImage,showMomentPhoto}){
@@ -171,7 +171,7 @@ async function submitMoment(f,data){
         const post={id:uuid(),text:message,photo,visibility,audience,location,comments:[],createdAt:Date.now()};
         post.mentions=data.getAll('mention').filter(id=>allowed.has(id)&&canViewMoment(post,id));
         if(!await saveManualEntry(f,()=>({posts:[...state.posts,post]})))return;
-        if(historyStack.at(-1)?.page==='feed')historyStack.pop();
+        discardParent('feed');
         openPage('feed');return;
       }finally{delete f.dataset.busy;}
     }

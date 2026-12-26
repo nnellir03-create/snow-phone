@@ -1,4 +1,18 @@
 function createAppearance({route,view}){
+function previewAppearance(target){
+  if(target.name==='interfaceColor'){applyAccent(target.value);return;}
+  if(target.name==='transparency'){
+    applyTransparency(Number(target.value));
+    document.querySelector('#transparencyValue').textContent=target.value+'%';
+    return;
+  }
+  if(target.name==='fontSize'){
+    document.querySelector('.phone').style.setProperty('--font-size',target.value+'px');
+    document.querySelector('#fontValue').textContent=target.value+' px';
+    for(const btn of view.querySelectorAll('[data-font-preset]'))btn.setAttribute('aria-pressed',String(btn.dataset.fontPreset===target.value));
+    return;
+  }
+}
 function applyAccent(color){
   if(!/^#[0-9a-f]{6}$/i.test(color))return;
   const channels=color.slice(1).match(/../g).map(hex=>parseInt(hex,16)/255)
@@ -36,5 +50,50 @@ window.visualViewport?.addEventListener('resize',fitChatViewport);
 const memoryStyles=document.getElementById('memoryStyles');
 memoryStyles.onerror=()=>memoryStyles.removeAttribute('href');
 
-  return {applyAccent,applyTransparency,updateRangeProgress,fitChatViewport,memoryStyles};
+  return {previewAppearance,applyAccent,applyTransparency,updateRangeProgress,fitChatViewport,memoryStyles};
+}
+
+function createDeviceStyle({state,colors,systemLocale,systemFontSize,route,view,accountMode,amber,
+    applySystemFont,applyTheme,applyAccent,applyTransparency,fitChatViewport,chatBackdrop,
+    communication,shopActive,phoneActive,inspected,toysActive,toysApi,forumActive,bookActive,bookReader}){
+  return function prepareDevice(){
+    const phone=document.querySelector('.phone');
+    document.documentElement.lang=systemLocale();
+    applySystemFont();
+    applyTheme();
+    document.title='Snow Phone';
+    document.body.dataset.snowPhoneMotion=state.settings.interfaceMotion===false?'off':'on';
+    applyAccent(state.settings.accent||colors[0][1]);
+    phone.style.setProperty('--font-size',systemFontSize()+'px');
+    applyTransparency(state.settings.transparency??28);
+    fitChatViewport();
+    phone.classList.toggle('sp-detail',accountMode&&['data','plugins','keys','notifications','tokenBill'].includes(route.page));
+    phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','stickerManagement','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget'].includes(route.page));
+    phone.classList.toggle('home-device',route.page==='home');
+    phone.classList.toggle('sense-device',route.page==='sense'||route.page==='senseSettings');
+    phone.classList.toggle('chat-device',route.page==='chat');
+    const {picture,background}=route.page==='chat'?chatBackdrop():{};
+    phone.classList.toggle('chat-wallpaper',Boolean(background));
+    phone.classList.toggle('chat-photo',Boolean(picture));
+    if(background)phone.style.setProperty('--chat-wallpaper',background);
+    else phone.style.removeProperty('--chat-wallpaper');
+    const currentCall=document.querySelector('.voice-call');
+    if(currentCall)currentCall.style.background=chatBackdrop().background;
+    phone.classList.toggle('comm-phone',[...communication,'chat','profile','charFeed','form','roleVoice','composeMoment','identityCards'].includes(route.page));
+    phone.classList.toggle('moments-device',route.page==='feed'||route.page==='charFeed');
+    phone.classList.toggle('delivery-phone',route.page==='app'&&route.appName==='外卖');
+    phone.classList.toggle('shop-device',shopActive());
+    phone.classList.toggle('inspect-phone',phoneActive());
+    phone.classList.toggle('music-device',route.page==='app'&&route.appName==='听歌');
+    phone.classList.toggle('inspect-chat-device',phoneActive()&&inspected.section==='chat'&&inspected.thread!=null);
+    view.className=route.page==='home'?'desktop-view':route.page==='chat'?'screen chat-screen':'screen';
+    if(phoneActive()&&inspected.section==='pick')view.classList.add('peek-launch-screen');
+    if(route.page==='app'&&route.appName==='备忘录')view.classList.add('notes-screen');
+    if(route.page==='app'&&route.appName==='情侣空间')view.classList.add('together-screen');
+
+    view.classList.toggle('toys-chat-screen',toysActive()&&toysApi.toys.chat);
+    view.classList.toggle('forum-screen',forumActive());
+    view.classList.toggle('book-reading',bookActive()&&Boolean(bookReader.bookCurrent));
+    if(amber&&route.page==='app'&&route.appName==='游戏大厅')view.classList.add('amber-screen');
+  };
 }

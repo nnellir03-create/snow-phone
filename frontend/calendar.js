@@ -1,4 +1,4 @@
-function createCalendar({phoneDialogs,state,systemLocale,systemText,route,historyStack,esc,name,avatar,heading,
+function createCalendar({phoneDialogs,state,systemLocale,systemText,route,discardParent,esc,name,avatar,heading,
     headingAction,saveState,localDay,relationshipDate,field,readCharacterActivity,
     showChatSource,voiceAddressText,render,go,openPage,uuid}){
 let selectedDay=localDay(), visibleMonth=selectedDay.slice(0,7), eventDraft={};
@@ -112,7 +112,7 @@ function clickCalendar(e,b,action){
   if(action==='deleteEvent')return (async()=>{
     if(!b.form.dataset.saving&&await phoneDialogs.confirm(voiceAddressText('删除这条日程？','Delete this event?'))&&
        b.isConnected&&await saveCalendarChange(b.form)){
-      historyStack.pop();openPage('app');
+      discardParent();openPage('app');
     }
   })();
   if(action==='calendarSource'){
@@ -132,7 +132,7 @@ async function submitEvent(f,data){
         role:data.get('role'),repeat:calendarRepeat(data.get('repeat'))};
       if(!await saveCalendarChange(f,event))return;
       selectedDay=date;visibleMonth=date.slice(0,7);
-      if(historyStack.at(-1)?.appName==='日历'&&historyStack.at(-1)?.page==='app')historyStack.pop();
+      discardParent('app','日历');
       route.appName='日历';openPage('app');return;
     }
 }

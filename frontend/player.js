@@ -490,7 +490,30 @@ function clickPlayer(b,action){
   return false;
 }
 
-  return {musicModes,musicCover,musicFiles,musicTracks,musicCommentReads,getNeteaseSong,
+function minimizeMusic(){musicMinimized=true;}
+function switchMusicPage(open){
+  if(musicAudio){
+    if(!open)musicMinimized=true;
+  }else if(!musicMinimized)stopMusic();
+}
+function isMusicPartner(id){return musicInviteRole===id;}
+
+function rebindMusicCards(){
+  // Replies rebuild the chat DOM. Follow the original message, never a stale array index.
+  if(pendingMusicCard){
+    const request=pendingMusicCard;
+    const next=request.valid()&&view.querySelector('[data-music-card-play="'+state.messages.indexOf(request.row)+'"]');
+    if(!next)cancelMusicCard();
+    else{
+      request.button=next;
+      next.disabled=true;
+      request.message(voiceAddressText('正在加载…','Loading…'));
+    }
+  }
+  if(route.page==='chat')syncMusicCards(true);
+}
+
+  return {minimizeMusic,rebindMusicCards,switchMusicPage,isMusicPartner,musicModes,musicCover,musicFiles,musicTracks,musicCommentReads,getNeteaseSong,
     applyNeteaseLyrics,musicIcon,musicPlayer,syncMusicCards,cancelMusicCard,playMusicCard,
     stopMusic,updateMusic,musicAction,performMusicAction,updateMusicStatus,importMusic,
     clickPlayer,get musicIndex(){return musicIndex;},set musicIndex(value){musicIndex=value;},

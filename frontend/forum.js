@@ -584,7 +584,16 @@ function clickForum(b){
   return false;
 }
 
-  return {forumText,forumActive,forumView,forumPeople,createForumData,forumData,saveForum,
+function inputForum(target){
+  if(target.form?.id==='forumCompose'&&target.name==='text')forumView.draft=target.value;
+  if(target.form?.classList.contains('forum-new-post')&&target.dataset.pollIndex!=null)
+    forumView.compose.poll[Number(target.dataset.pollIndex)]=target.value;
+}
+function resetForum(){
+  Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});
+}
+
+  return {inputForum,resetForum,forumText,forumActive,forumView,forumPeople,createForumData,forumData,saveForum,
     forumPerson,forumEngagement,forumRanges,forumCountries,forumPreferences,forumScreen,
     redrawForum,forumBack,deleteForumPost,showForumDelete,submitForum,clickForum,
     get forumGenerating(){return forumGenerating;},

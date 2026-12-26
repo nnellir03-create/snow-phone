@@ -431,7 +431,12 @@ function submitShop(e){
   }
 }
 
-  return {shopCatalog,shop,shopActive,shopData,shopTotal,shopDate,shopDeliveryMs,shopDeliveredStage,
+function mountCartSelection(){
+  const selectAll=view.querySelector('[data-shop-select-all]');
+  if(selectAll)selectAll.indeterminate=!selectAll.checked&&shopData().cart.some(item=>item.selected);
+}
+
+  return {mountCartSelection,shopCatalog,shop,shopActive,shopData,shopTotal,shopDate,shopDeliveryMs,shopDeliveredStage,
     shopDeliveryStage,isSelfShopOrder,needsArrival,shopChatCard,updateShopOrders,shopScreen,
     shopAction,submitShop};
 }

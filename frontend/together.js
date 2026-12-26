@@ -393,9 +393,18 @@ async function submitKeepsake(f,data){
     }
 }
 
-  return {coupleAwards,couplePanel,showCouplePanel,togetherHeat,coupleScreen,saveMessageVoice,
+function closeCouplePanel(){openCouplePanel='';}
+
+function readCoupleScroll(){
+  return openCouplePanel?(view.querySelector('.couple-modal[open]')?.scrollTop||0):0;
+}
+function restoreCouplePanel(coupleScroll){
+  if(route.page==='app'&&route.appName==='情侣空间'&&openCouplePanel)showCouplePanel(coupleScroll);
+}
+
+  return {readCoupleScroll,restoreCouplePanel,closeCouplePanel,coupleAwards,couplePanel,showCouplePanel,togetherHeat,coupleScreen,saveMessageVoice,
     toggleCoupleMessage,clickTogether,submitKeepsake,get coupleRoleId(){return coupleRoleId;},
     set coupleRoleId(value){coupleRoleId=value;},
     get openCouplePanel(){return openCouplePanel;},
-    set openCouplePanel(value){openCouplePanel=value;},get togetherTab(){return togetherTab;}};
+    get togetherTab(){return togetherTab;}};
 }

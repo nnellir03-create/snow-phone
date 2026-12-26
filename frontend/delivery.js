@@ -463,7 +463,20 @@ function changePayment(e){
   if(e.target.name==='deliveryPayment'){delivery.payment=e.target.value;return;}
 }
 
-  return {deliveryShops,delivery,deliveryStatuses,deliveryOrder,deliveryOrders,deliveryMoney,
+function openDelivery(){delivery.view='list';}
+
+function readDeliveryScroll(){
+  const previousDelivery=view.querySelector('.takeout-body');
+  return previousDelivery?.dataset.deliveryPage===delivery.view?previousDelivery.scrollTop:0;
+}
+function mountDelivery(deliveryScroll){
+  if(route.page==='app'&&route.appName==='外卖'){
+    if(delivery.view==='list')filterDelivery(delivery.query);
+    view.querySelector('.takeout-body').scrollTop=deliveryScroll;
+  }
+}
+
+  return {readDeliveryScroll,mountDelivery,openDelivery,deliveryShops,delivery,deliveryStatuses,deliveryOrder,deliveryOrders,deliveryMoney,
     deliveryStore,deliveryName,deliveryItems,requiresArrivalConfirmation,arrivalButton,
     startDelivery,completeDeliveries,giftLid,itemArt,itemChatCard,deliveryChatCard,
     decideDeliveryOrder,deliveryCart,storeSearch,storeHeader,deliveryScreen,deliveryAction,

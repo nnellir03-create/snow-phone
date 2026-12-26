@@ -397,10 +397,14 @@ function chatTimeline(id){
   return html+entries.slice(index).map(diaryNotice).join('')+signedThrough(Infinity);
 }
 
-  return {chatQuoteDrafts,quoteUnavailable,withdrawnLabel,quoteText,liveQuoteSource,messageQuotes,
+function leaveStaleThread(){
+  if(archivedChat&&!archivedChat.current())archivedChat.close();
+  if(route.page!=='chat'||liveChatWindow?.id!==route.roleId)liveChatWindow=undefined;
+}
+
+  return {leaveStaleThread,chatQuoteDrafts,quoteUnavailable,withdrawnLabel,quoteText,liveQuoteSource,messageQuotes,
     draftQuotes,draftQuotesHTML,updateQuotes,addChatQuote,locateChatQuote,archivedQuoteMenu,
     readOnlyQuoteMenu,loadEarlierChat,emptyArchive,historyDiagnostic,chatInsights,
     showChatSource,orderedDiaries,extendLiveChat,chatTimeline,
-    get archivedChat(){return archivedChat;},get liveChatWindow(){return liveChatWindow;},
-    set liveChatWindow(value){liveChatWindow=value;}};
+    get archivedChat(){return archivedChat;}};
 }

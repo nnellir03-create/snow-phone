@@ -8,7 +8,11 @@ const memoryHistory={
   invalidate(){for(const entry of historyStack)delete entry.memoryScreen;}
 };
 
-  return {historyStack,role,memoryHistory,get page(){return page;},set page(value){page=value;},
+function discardParent(expected,app){
+  const parent=historyStack.at(-1);
+  if(!expected||parent?.page===expected&&(!app||parent.appName===app))historyStack.pop();
+}
+  return {historyStack,role,memoryHistory,discardParent,get page(){return page;},set page(value){page=value;},
     get roleId(){return roleId;},set roleId(value){roleId=value;},get back(){return back;},
     set back(value){back=value;},get appName(){return appName;},
     set appName(value){appName=value;},get editing(){return editing;},

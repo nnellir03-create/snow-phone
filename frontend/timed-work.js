@@ -91,31 +91,34 @@ function resumePage(){
   checkTimedWork();
   pageEvents();
 }
+let started=false;
 function startTimers(){
-if(accountMode){
-  if(pageWrites.saveVersion){
-    window.snowRecoverTask=recoverAccountTask;
-    window.dispatchEvent(new Event('snow-tasks-ready'));
+  if(started)return;
+  started=true;
+  if(accountMode){
+    if(pageWrites.saveVersion){
+      window.snowRecoverTask=recoverAccountTask;
+      window.dispatchEvent(new Event('snow-tasks-ready'));
+    }
+    settingsHub.startPushLinks();
+    setInterval(()=>{if(!away)refreshSense();},30000);
+    setTimeout(()=>{
+      if(away||lastPollMinute!==Math.floor(openedAt/60000))return;
+      // A suspended page may deliver both timers together. Let the minute check own that poll.
+      if(lastPollMinute!==Math.floor(Date.now()/60000))checkTimedWork();
+      else void pollAccount(true);
+    },5000);
+    window.addEventListener('snow-account-restored',()=>{away=false;resumePage();});
   }
-  settingsHub.startPushLinks();
-  setInterval(()=>{if(!away)refreshSense();},30000);
-  setTimeout(()=>{
-    if(away||lastPollMinute!==Math.floor(openedAt/60000))return;
-    // A suspended page may deliver both timers together. Let the minute check own that poll.
-    if(lastPollMinute!==Math.floor(Date.now()/60000))checkTimedWork();
-    else void pollAccount(true);
-  },5000);
-  window.addEventListener('snow-account-restored',()=>{away=false;resumePage();});
-}
-window.addEventListener('pagehide',()=>{away=true;clearTimeout(timedCheck);});
-window.addEventListener('pageshow',event=>{if(event.persisted&&!accountMode){away=false;resumePage();}});
-window.addEventListener('online',()=>{dailyCharacterFailures.clear();resumePage();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumePage();});
-if(!accountMode)setInterval(checkTimedWork,60000);
-setInterval(pageEvents,1000);
-setInterval(()=>{
-  if(!away&&phoneActive()&&inspected.section==='browser')phoneNews();
-},15000);
+  window.addEventListener('pagehide',()=>{away=true;clearTimeout(timedCheck);});
+  window.addEventListener('pageshow',event=>{if(event.persisted&&!accountMode){away=false;resumePage();}});
+  window.addEventListener('online',()=>{dailyCharacterFailures.clear();resumePage();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumePage();});
+  if(!accountMode)setInterval(checkTimedWork,60000);
+  setInterval(pageEvents,1000);
+  setInterval(()=>{
+    if(!away&&phoneActive()&&inspected.section==='browser')phoneNews();
+  },15000);
 }
 
   return {tick,queueTimedCheck,startTimers,get away(){return away;}};

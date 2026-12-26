@@ -315,6 +315,10 @@ function worldbookAction(button){
   }
 }
 
-  return {activeWorldbook,worldbookContext,worldbookScreen,worldbookAction,
-    get worldbookId(){return worldbookId;},set worldbookId(value){worldbookId=value;}};
+function backWorldbook(){
+  if(!activeWorldbook()||!worldbookId)return false;
+  worldbookId='';render();return true;
+}
+
+  return {backWorldbook,activeWorldbook,worldbookContext,worldbookScreen,worldbookAction};
 }

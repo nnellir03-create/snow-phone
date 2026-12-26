@@ -6,7 +6,7 @@ import {openAccount,origin} from './web-account-fixture.mjs';
 async function fixture(t,emptyShop=false){
   const {page}=await openAccount(t,{roles:[{id:'a',name:'Test',permissions:{}}],user:{name:'User'},
     messages:[],settings:{systemLanguage:'zh-CN'},...(!emptyShop&&{shopping:{recommendations:{},cart:[],orders:[],addresses:{}}})},html=>probePhone(html,String.raw`
-      globalThis.fixture={state,save,go,roleList,messageMenu,requestAppImage,dailyFeedback,normalizeSchedule,get shop(){return shop},get delivery(){return delivery},get products(){return shopCatalog},itemArt,shopRecommend:probe.shopRecommend,refreshDeliveryShops:probe.refreshDeliveryShops,renderBubble,archiveModelOutput,textRequestFailure,
+      globalThis.fixture={state,save,go,roleList,messageMenu,requestAppImage,dailyFeedback,normalizeSchedule,get shop(){return shop},get delivery(){return orders.delivery},get products(){return shopCatalog},itemArt,shopRecommend:probe.shopRecommend,refreshDeliveryShops:probe.refreshDeliveryShops,renderBubble,archiveModelOutput,textRequestFailure,
         requests:[],active:0,peak:0,settings:0,notes:[],generation:0,
         async image(path,options){
           if(path==='/settings'){this.settings++;return {activeId:'fixture',revision:7};}

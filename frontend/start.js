@@ -15,15 +15,23 @@
   createMomentActions,createPressEvents,createClicks,createChatGifts,createCalls,
   createChatExtras,createInputEvents,createForms,createDesktopGestures,createHistory,
   createAccountContact,createChatClicks,createHomeActions,createInstall,createChatSubmit,
+  createPhoneDock,createDeviceStyle,createSettingsPages,createPageHTML,createAppScreen,
   createRender,createNavigation,createTimedWork,createMemoryPreview,SnowPhoneLegacyStore */
 // Compose one page after storage is ready. Forward callbacks break cycles without loading a second instance.
 function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
+  // The first render and navigation occur only after all features have been composed.
+  function render(){return display.render();}
+  function go(target,id,source){return navigation.go(target,id,source);}
+  function openPage(target){return navigation.openPage(target);}
+  function navigateBack(){return navigation.navigateBack();}
+  function returnToMusicChat(){return navigation.returnToMusicChat();}
+
   const pageWrites=createPersistence({legacyStore,phoneDialogs,legacy:SnowPhoneLegacyStore,role:(...args)=>role(...args),
     localDay:(...args)=>localDay(...args),dailyChange:(...args)=>dailyChange(...args),
     dailyHistory:(...args)=>dailyHistory(...args),
     withDailyEntry:(...args)=>withDailyEntry(...args),
     syncChatWithdrawals:(...args)=>syncChatWithdrawals(...args),
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText:(zh,en)=>voiceAddressText(zh,en),
     finishMusicShare:(...args)=>finishMusicShare(...args),
     forumText:(...args)=>forumText(...args)},{
     get ui(){return ui},get modelRequestsApi(){return modelRequestsApi}});
@@ -31,17 +39,17 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     commitAppToolFields,initWallet,fields,removeDesktopPlan}=pageWrites;
   const ui=createUi({phoneDialogs,legacyStore,state:fields('settings'),
     modelClient:(...args)=>modelClient(...args)});
-  const {apps,extras,colors,optionGroups,permissionNames,systemLanguages,systemLocale,
+  const {voiceAddressText,apps,extras,colors,optionGroups,permissionNames,systemLanguages,systemLocale,
     standardFontSize,systemFontSize,systemEnglish,systemText,localizeUI,syncLanguage,
     showTemporaryDialog,view,dock,esc,pic,name,cachedPictures,avatar,button,backIcon,heading,
     headingAction,infoBubble,menuKey,roleMenu,localDay,sampleLocalTime,peekClock,paintClock,
     archiveClock,accountWork,accountMode,field,downloadBlob,uiIcon,uuid}=ui;
   const route=createRoute({state:fields('roles')});
-  const {historyStack,role,memoryHistory}=route;
+  const {historyStack,role,memoryHistory,discardParent}=route;
   const accountLedger=createLedger({phoneDialogs,legacyStore,initWallet,state:fields('','wallet'),pageWrites,
     reportSaveFailure,systemLocale,systemText,route,view,esc,heading,save,localDay,
-    walletRollback,uiIcon,voiceAddressText:(...args)=>voiceAddressText(...args),
-    render:(...args)=>render(...args)});
+    walletRollback,uiIcon,voiceAddressText,
+    render});
   const {walletMonth,walletScreen,selectWalletTab,settleWalletRecord,walletBalance,walletMoney,
     openedAt,openingDate,runWalletTask,syncWalletSalary,walletDebit,walletPaymentInfo,
     walletPaymentError,openWallet}=accountLedger;
@@ -50,21 +58,23 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     textRequestFailure:(...args)=>textRequestFailure(...args),
     submitBudget:(...args)=>submitBudget(...args),
     voiceModelFields:(...args)=>voiceModelFields(...args),
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText,
     voiceModelBody:(...args)=>voiceModelBody(...args),
     imageModelFields:(...args)=>imageModelFields(...args),
-    imageModelBody:(...args)=>imageModelBody(...args),render:(...args)=>render(...args)},{
+    imageModelBody:(...args)=>imageModelBody(...args),render},{
     get accountSettingsApi(){return accountSettingsApi}});
-  const {coreGenerationKeys,coreModelRequest,voiceAPI,imageAPI,textPanel,voicePanel,imagePanel,
-    modelPanels,loadModels,modelPage,coreModelAction,editCoreParameter,flushCoreParameters,
+  const {enterModelPage,hasParameterDraft,leaveParameters,backModelPanel,
+    coreGenerationKeys,coreModelRequest,voiceAPI,imageAPI,textPanel,voicePanel,imagePanel,
+    modelPanels,loadModels,modelPage,coreModelAction,editCoreParameter,
     submitConfiguration}=modelSettingsApi;
   const chatPlaybackApi=createChatPlayback({state:fields('settings messages'),route,view,cachedPictures,
     chatTimeline:(...args)=>chatTimeline(...args),
     chatStagedBubbles:(...args)=>chatStagedBubbles(...args),
     chatJobStatus:(...args)=>chatJobStatus(...args),
-    playMessageVoice:(...args)=>playMessageVoice(...args),render:(...args)=>render(...args)},{
-    get speechPlayer(){return speechPlayer}});
-  const {chatPresentation,chatThreadContent,refreshChatThread,displayChatMessage,withdrawalNotice,
+    playMessageVoice:(...args)=>playMessageVoice(...args),render},{
+    get speechPlayer(){return speechPlayer},get chatJobs(){return chatJobs}});
+  const {stopStalePlayback,
+    chatPresentation,chatThreadContent,refreshChatThread,displayChatMessage,withdrawalNotice,
     presentChatReplies,renderChatReply,playCompletedVoice}=chatPlaybackApi;
   const forum=createForum({phoneDialogs,state:fields('user roles settings messages','forum'),systemLocale,
     showTemporaryDialog,route,view,esc,pic,name,cachedPictures,avatar,headingAction,save,
@@ -77,10 +87,11 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     reportForumRequestFailure:(...args)=>reportForumRequestFailure(...args),
     forumWorldbookMessages:(...args)=>forumWorldbookMessages(...args),
     generateForumPosts:(...args)=>generateForumPosts(...args),
-    worldbookContext:(...args)=>worldbookContext(...args),render:(...args)=>render(...args),
-    go:(...args)=>go(...args),uuid,readImage:(...args)=>readImage(...args)},{
+    worldbookContext:(...args)=>worldbookContext(...args),render,
+    go,uuid,readImage:(...args)=>readImage(...args)},{
     get chatJobsApi(){return chatJobsApi}});
-  const {forumText,forumActive,forumView,forumPeople,createForumData,forumData,saveForum,
+  const {inputForum,resetForum,
+    forumText,forumActive,forumView,forumPeople,createForumData,forumData,saveForum,
     forumPerson,forumEngagement,forumRanges,forumCountries,forumPreferences,forumScreen,
     redrawForum,forumBack,deleteForumPost,showForumDelete,submitForum,clickForum}=forum;
   const chatJobsApi=createChatJobs({state:fields('settings messages'),systemLocale,systemText,route,view,esc,
@@ -90,7 +101,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     draftQuotes:(...args)=>draftQuotes(...args),updateQuotes:(...args)=>updateQuotes(...args),
     chatPresentation,chatPlaybackApi,
     replyToPrivateMessage:(...args)=>replyToPrivateMessage(...args),uiIcon,
-    voiceAddressText:(...args)=>voiceAddressText(...args),uuid});
+    voiceAddressText,uuid});
   const {pending,chatJobs,chatResults,avatarAttempts,avatarChangeEnabled,cancelAvatarChanges,
     chatStaged,chatDeliveryStatus,chatStagedBubbles,stageChatText,chatReplyLanguages,
     changedChatApps,stopChatJob,rememberChatFailure,chatResult,retryChat,chatJobStatus}=chatJobsApi;
@@ -101,16 +112,17 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     toggleMusicLike}=musicLibraryApi;
   const player=createPlayer({state:fields('roles user messages','musicImport'),apps,systemText,route,view,esc,name,
     avatar,backIcon,save,musicInvitePresentation:(...args)=>musicInvitePresentation(...args),
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText,
     renderMusicFloat:(...args)=>renderMusicFloat(...args),remoteMusic,musicOnline,musicAPI,
     toggleMusicLike,musicCardTrack:(...args)=>musicCardTrack(...args),
     openMusicPanel:(...args)=>openMusicPanel(...args),
     updateRangeProgress:(...args)=>updateRangeProgress(...args),
-    render:(...args)=>render(...args),go:(...args)=>go(...args),
-    returnToMusicChat:(...args)=>returnToMusicChat(...args)},{
+    render,go,
+    returnToMusicChat},{
     get musicViewApi(){return musicViewApi},get musicShareApi(){return musicShareApi}});
-  const {musicModes,musicCover,musicFiles,musicTracks,musicCommentReads,getNeteaseSong,
-    applyNeteaseLyrics,musicIcon,musicPlayer,syncMusicCards,cancelMusicCard,playMusicCard,
+  const {switchMusicPage,minimizeMusic,isMusicPartner,rebindMusicCards,
+    musicModes,musicCover,musicFiles,musicTracks,musicCommentReads,getNeteaseSong,
+    applyNeteaseLyrics,musicIcon,musicPlayer,playMusicCard,
     stopMusic,updateMusic,musicAction,performMusicAction,updateMusicStatus,importMusic,
     clickPlayer}=player;
   const {visibleInChat,messages,eligibleChatContext,modelConversation,chat}=createConversation({legacyStore,state:fields('shopping messages callHistory'),extras,systemLocale,systemText,
@@ -124,8 +136,8 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     sampleLocalTime,accountMode,modelClient:(...args)=>modelClient(...args),
     sceneBinding:(...args)=>sceneBinding(...args),
     recordSceneUsage:(...args)=>recordSceneUsage(...args),chatReplyLanguages,
-    chatPersona:(...args)=>chatPersona(...args),render:(...args)=>render(...args),
-    go:(...args)=>go(...args),navigateBack:(...args)=>navigateBack(...args),uuid});
+    chatPersona:(...args)=>chatPersona(...args),render,
+    go,navigateBack,uuid});
   const desktopUi=createHome({phoneDialogs,
     state:fields('cards roles coupleDesktopRoleId messages user desktopNotes desktopNotePlan','desktopPageCount appOrder desktopLayoutVersion appIconStyles'),
     apps,systemLocale,systemText,view,esc,role,name,avatar,button,heading,visibleInChat,save,
@@ -135,19 +147,20 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     desktopNotePreview:(...args)=>desktopNotePreview(...args),
     refreshPlannedDesktopNote:(...args)=>refreshPlannedDesktopNote(...args),
     quoteText:(...args)=>quoteText(...args),uiIcon,
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText,
     gardenText:(...args)=>gardenText(...args),
     refreshDailyInvitation:(...args)=>refreshDailyInvitation(...args),
     hideDesktopIconEdit:(...args)=>hideDesktopIconEdit(...args),
-    shopDate:(...args)=>shopDate(...args),render:(...args)=>render(...args),
+    shopDate:(...args)=>shopDate(...args),render,
     desktopCardHeight:(...args)=>desktopCardHeight(...args)},{
     get habitsApi(){return habitsApi},get togetherSpace(){return togetherSpace}});
-  const {habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,
+  const {desktopSnapshot,mountPagination,
+    habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,
     changeDesktopPage,saveDesktopOrder,editDesktopIcon,desktopCardOrder,desktopChar,home,
     desktopBoard,clickHome}=desktopUi;
   const modelRequestsApi=createModelRequests({state:fields('settings desktopNotePlan couples user'),reportSaveFailure,systemLocale,esc,
     pic,localDay,accountMode,dailyZone:(...args)=>dailyZone(...args),chatReplyLanguages,
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText,
     useBookStore:(...args)=>useBookStore(...args),uuid},{
     get memoryPage(){return memoryPage}});
   const {archiveModelOutput,modelClient,sceneDiagnostics,sceneBinding,recordSceneUsage,sceneUsage,
@@ -155,7 +168,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     textRequestFailure}=modelRequestsApi;
   const toolBindingApi=createToolBinding({phoneDialogs,state:fields('settings'),permissionNames,systemLocale,route,view,esc,role,
     button,accountMode,chatJobs,modelClient,settingToggle:(...args)=>settingToggle(...args),
-    voiceAddressText:(...args)=>voiceAddressText(...args),uuid},{
+    voiceAddressText,uuid},{
     get appToolsApi(){return appToolsApi},get phoneAccessApi(){return phoneAccessApi}});
   const {ownerRoleTools,hasForegroundTools,managedTasks,appToolGranted,readAppFeatureCapabilities,
     appToolRequest,restoreAppToolBinding,leaveAppToolRole,invalidateAppToolBinding,
@@ -167,7 +180,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     habitChatContext:(...args)=>habitChatContext(...args),
     relationshipDate:(...args)=>relationshipDate(...args),hasForegroundTools,modelClient,
     canViewMoment:(...args)=>canViewMoment(...args),
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText,
     notesEntries:(...args)=>notesEntries(...args),
     sharedBookForRole:(...args)=>sharedBookForRole(...args)},{
     get bookReader(){return bookReader}});
@@ -179,7 +192,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     parseCharacterSchedule:(...args)=>parseCharacterSchedule(...args),
     chatInsights:(...args)=>chatInsights(...args),chatJobs,requestGlobalText,
     textResponseLanguage,characterPersona:(...args)=>characterPersona(...args),
-    refreshChatThread,voiceAddressText:(...args)=>voiceAddressText(...args),
+    refreshChatThread,voiceAddressText,
     queueTimedCheck:(...args)=>queueTimedCheck(...args)},{
     get chatHistoryApi(){return chatHistoryApi}});
   const roleEditor=createCharacters({phoneDialogs,state:fields('roles messages posts'),permissionNames,systemText,route,view,
@@ -187,13 +200,14 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     saveState,field,quoteText:(...args)=>quoteText(...args),ownerRoleTools,hasForegroundTools,
     appToolPermissionRows,activeVoice:(...args)=>activeVoice(...args),uiIcon,voiceAPI,
     testRoleVoice:(...args)=>testRoleVoice(...args),
-    musicChatPreview:(...args)=>musicChatPreview(...args),forumText,go:(...args)=>go(...args),
+    musicChatPreview:(...args)=>musicChatPreview(...args),forumText,go,
     uuid,readImage:(...args)=>readImage(...args),closeMenus:(...args)=>closeMenus(...args)});
-  const {roleList,profileImagePicker,characterForm,roleVoice,profile,clickRole,clickCharacter,
+  const {beginRole,
+    roleList,profileImagePicker,characterForm,roleVoice,profile,clickRole,clickCharacter,
     submitRole,importCharacter}=roleEditor;
   const speechPlayer=createSpeech({legacyStore,phoneDialogs,state:fields('messages couples roles settings'),
     syncChatWithdrawals:(...args)=>syncChatWithdrawals(...args),downloadBlob,voiceAPI,
-    voiceAddressText:(...args)=>voiceAddressText(...args),
+    voiceAddressText,
     requestVoice:(...args)=>requestVoice(...args),
     saveMessageVoice:(...args)=>saveMessageVoice(...args)});
   const {messageAudio,activeVoice,clearMessageAudio,voiceBlob,stopSpeech,playMessageVoice}=speechPlayer;
@@ -201,7 +215,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const memoryPreview=createMemoryPreview({
   memoryHistory,view,phoneDialogs,legacyStore,systemLocale,esc,role,name,cachedPictures,
     avatar,headingAction,visibleInChat,messages,localDay,showChatSource:(...args)=>showChatSource(...args),messageSavedByUser:(...args)=>messageSavedByUser(...args),
-    modelClient,sceneUsage,downloadBlob,uiIcon,render:(...args)=>render(...args),go:(...args)=>go(...args),openPage:(...args)=>openPage(...args),navigateBack:(...args)=>navigateBack(...args),
+    modelClient,sceneUsage,downloadBlob,uiIcon,render,go,openPage,navigateBack,
   route,
   hasScene:id=>sceneDiagnostics.has(id),conversation:()=>memoryData.messages,findRole:id=>memoryData.roles.find(item=>item.id===id),motionEnabled:()=>memoryData.settings.interfaceMotion
 });
@@ -209,8 +223,8 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const accountSettingsApi=createAccountSettings({phoneDialogs,state:fields('user roles'),pageWrites,systemLocale,systemFontSize,route,view,
     esc,pic,name,cachedPictures,button,heading,headingAction,accountMode,modelClient,uiIcon,
     chatComposerBusy:(...args)=>chatComposerBusy(...args),
-    showMessageCard:(...args)=>showMessageCard(...args),render:(...args)=>render(...args),
-    go:(...args)=>go(...args),openPage:(...args)=>openPage(...args),
+    showMessageCard:(...args)=>showMessageCard(...args),render,
+    go,openPage,
     imageDataUrl:(...args)=>imageDataUrl(...args)});
   const {settingsHub}=accountSettingsApi;
   const {logAction,declinesSpending,removeDeclinedSpending,watchActions,activityReceipt,
@@ -218,8 +232,9 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     budgetText:(...args)=>budgetText(...args)});
   const recordingApi=createRecording({route,view,textRequestFailure,voiceAPI,voicePanel,
     voiceDraft:(...args)=>voiceDraft(...args),voiceUpload:(...args)=>voiceUpload(...args)});
-  const {chatRecordingDrafts,sttMicIcon,cancelSttRecording}=recordingApi;
-  const {normalizeSchedule,parseCharacterSchedule,readCharacterActivity,currentCharacterSchedule}=createSchedule({localDay,voiceAddressText:(...args)=>voiceAddressText(...args)});
+  const {detachRecorder,
+    chatRecordingDrafts,sttMicIcon}=recordingApi;
+  const {normalizeSchedule,parseCharacterSchedule,readCharacterActivity,currentCharacterSchedule}=createSchedule({localDay,voiceAddressText});
   const {gardenPlants,gardenSeedChoices,gardenJobs,gardenTasks,gardenWindow,gardenGoal,gardenNeed,
     gardenStart,gardenText,tendGarden,readGardenTasks,recordGardenCare,gardenPlant,
     gardenScreen,refreshGarden,gardenAction,submitJournal}=createGarden({state:fields('couples togetherRoleId roles settings'),systemLocale,localizeUI,view,esc,
@@ -227,7 +242,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     harvestSharedPlant:(...args)=>harvestSharedPlant(...args),
     characterPersona:(...args)=>characterPersona(...args),
     generateAppImage:(...args)=>generateAppImage(...args),
-    couplePanel:(...args)=>couplePanel(...args),render:(...args)=>render(...args)},{
+    couplePanel:(...args)=>couplePanel(...args),render},{
     get togetherSpace(){return togetherSpace}});
   const phoneAccessApi=createPhoneAccess({state:fields('settings posts forum'),apps,systemText,view,esc,save,walletBalance,
     upcomingCalendar:(...args)=>upcomingCalendar(...args),hasForegroundTools,toolBindingApi,
@@ -247,9 +262,10 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     showTemporaryDialog,route,view,esc,pic,role,name,cachedPictures,visibleInChat,messages,
     localDay,archiveClock,walletMoney,accountMode,currentCharacterSchedule,hasDailyEntry,
     dailyRetryButtons,renderBubble:(...args)=>renderBubble(...args),chatResults,modelClient,
-    refreshChatThread,uiIcon,voiceAddressText:(...args)=>voiceAddressText(...args),
-    notesEntries:(...args)=>notesEntries(...args),go:(...args)=>go(...args),uuid});
-  const {chatQuoteDrafts,quoteUnavailable,withdrawnLabel,quoteText,liveQuoteSource,messageQuotes,
+    refreshChatThread,uiIcon,voiceAddressText,
+    notesEntries:(...args)=>notesEntries(...args),go,uuid});
+  const {leaveStaleThread,
+    chatQuoteDrafts,quoteUnavailable,withdrawnLabel,quoteText,liveQuoteSource,messageQuotes,
     draftQuotes,draftQuotesHTML,updateQuotes,addChatQuote,locateChatQuote,archivedQuoteMenu,
     readOnlyQuoteMenu,loadEarlierChat,emptyArchive,historyDiagnostic,chatInsights,
     showChatSource,orderedDiaries,extendLiveChat,chatTimeline}=chatHistoryApi;
@@ -261,19 +277,20 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     saveRelationshipDate:(...args)=>saveRelationshipDate(...args),
     daysTogether:(...args)=>daysTogether(...args),field,
     messageSavedByUser:(...args)=>messageSavedByUser(...args),voiceBlob,stopSpeech,
-    playMessageVoice,uiIcon,voiceAddressText:(...args)=>voiceAddressText(...args),
+    playMessageVoice,uiIcon,voiceAddressText,
     voiceUpload:(...args)=>voiceUpload(...args),gardenText,gardenScreen,gardenAction,
     togetherInvitationHTML:(...args)=>togetherInvitationHTML(...args),
     finishTogetherInvitation:(...args)=>finishTogetherInvitation(...args),
-    render:(...args)=>render(...args),uuid,imageDataUrl});
-  const {coupleAwards,couplePanel,showCouplePanel,togetherHeat,coupleScreen,saveMessageVoice,
+    render,uuid,imageDataUrl});
+  const {readCoupleScroll,restoreCouplePanel,closeCouplePanel,
+    coupleAwards,couplePanel,togetherHeat,coupleScreen,saveMessageVoice,
     toggleCoupleMessage,clickTogether,submitKeepsake}=togetherSpace;
   const invitationsApi=createInvitations({legacyStore,state:fields('roles togetherRoleId couples messages'),systemLocale,
     systemEnglish,systemText,route,view,esc,pic,name,avatar,save,localDay,accountMode,
     managedTasks,requestGlobalText,textPersona,textResponseLanguage,textRequestFailure,
     characterPersona:(...args)=>characterPersona(...args),
     recentCharText:(...args)=>recentCharText(...args),coreModelRequest,togetherSpace,
-    gardenText,render:(...args)=>render(...args),uuid,readImage});
+    gardenText,render,uuid,readImage});
   const {refreshDailyInvitation,togetherInvitationHTML,finishTogetherInvitation,sendTogetherReply,
     changeInvitationPhoto}=invitationsApi;
   const bookReader=createReader({legacyStore,state:fields('settings roles'),pageWrites,reportSaveFailure,systemLocale,
@@ -282,43 +299,47 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     textRequestFailure,characterPersona:(...args)=>characterPersona(...args),
     worldbookContext:(...args)=>worldbookContext(...args),
     updateRangeProgress:(...args)=>updateRangeProgress(...args),
-    render:(...args)=>render(...args),uuid});
-  const {bookActive,deletingBooks,useBookStore,imageSignature,bookScreen,renderBookView,
+    render,uuid});
+  const {backBook,
+    bookActive,deletingBooks,useBookStore,imageSignature,bookScreen,
     bookProgressKey,sharedBookForRole,sharedReadingContext,leaveReadingBubble,mountBookReader,
     bookAction}=bookReader;
   const {trailGames,canInviteTrail,trailRequest,trailCard,trailScreen,syncTrail,trailClick}=createTrail({state:fields('settings roles messages'),systemLocale,route,view,esc,role,name,heading,
     hasForegroundTools,toolBindingApi,appToolGranted,restoreAppToolBinding,modelClient,
-    voiceAddressText:(...args)=>voiceAddressText(...args),render:(...args)=>render(...args),
-    go:(...args)=>go(...args)});
-  const {shopCatalog,shop,shopActive,shopData,shopTotal,shopDate,shopDeliveryMs,shopDeliveredStage,
+    voiceAddressText,render,
+    go});
+  const {mountCartSelection,
+    shopCatalog,shop,shopActive,shopData,shopTotal,shopDate,shopDeliveryMs,shopDeliveredStage,
     shopDeliveryStage,isSelfShopOrder,needsArrival,shopChatCard,updateShopOrders,shopScreen,
     shopAction,submitShop}=createShopping({state:fields('roles user','shopping'),systemLocale,systemText,route,view,esc,pic,role,
     name,messages,eligibleChatContext,save,saveState,walletRollback,runWalletTask,walletDebit,
     walletPaymentInfo,walletPaymentError,requestGlobalText,textRequestFailure,generateAppImage,
-    uiIcon,imageAPI,voiceAddressText:(...args)=>voiceAddressText(...args),
+    uiIcon,imageAPI,voiceAddressText,
     requiresArrivalConfirmation:(...args)=>requiresArrivalConfirmation(...args),
     arrivalButton:(...args)=>arrivalButton(...args),
     completeDeliveries:(...args)=>completeDeliveries(...args),
     itemArt:(...args)=>itemArt(...args),itemChatCard:(...args)=>itemChatCard(...args),
     storeSearch:(...args)=>storeSearch(...args),storeHeader:(...args)=>storeHeader(...args),
-    render:(...args)=>render(...args),uuid});
+    render,uuid});
   const inspector=createInspection({phoneDialogs,
     state:fields('shopping deliveryOrders wallet roles messages','inspectedPhones reelSaves inspectCards inspectLikes inspectSent bookNotes'),
     systemLocale,systemText,localizeUI,route,view,esc,pic,name,avatar,backIcon,heading,
     messages,eligibleChatContext,save,localDay,peekClock,
     calendarEntries:(...args)=>calendarEntries(...args),requestGlobalText,textResponseLanguage,
     textRequestFailure,characterPersona:(...args)=>characterPersona(...args),generateAppImage,
-    uiIcon,imageAPI,voiceAddressText:(...args)=>voiceAddressText(...args),
-    deliveryMoney:(...args)=>deliveryMoney(...args),render:(...args)=>render(...args),uuid});
-  const {inspected,phoneText,phoneList,phoneActive,phoneNews,roleAccount,rolePosting,
+    uiIcon,imageAPI,voiceAddressText,
+    deliveryMoney:(...args)=>deliveryMoney(...args),render,uuid});
+  const {leaveInspection,
+    inspected,phoneText,phoneList,phoneActive,phoneNews,roleAccount,rolePosting,
     inspectPhoneScreen,updatePeekVisit,openPeekPicker,inspectPhoneAction,submitPhoneSearch,
     submitInspected}=inspector;
   const orders=createDelivery({state:fields('generatedDeliveryShops deliveryNames roles shopping','messages deliveryOrders'),
     systemLocale,route,view,esc,pic,name,cachedPictures,avatar,backIcon,save,saveState,
     openedAt,walletRollback,runWalletTask,walletDebit,walletPaymentInfo,walletPaymentError,
     renderBubble:(...args)=>renderBubble(...args),requestGlobalText,textRequestFailure,uiIcon,
-    phoneText,phoneList,shopActive,needsArrival,render:(...args)=>render(...args),uuid});
-  const {deliveryShops,delivery,deliveryStatuses,deliveryOrder,deliveryOrders,deliveryMoney,
+    phoneText,phoneList,shopActive,needsArrival,render,uuid});
+  const {openDelivery,readDeliveryScroll,mountDelivery,
+    deliveryShops,deliveryStatuses,deliveryOrder,deliveryOrders,deliveryMoney,
     deliveryStore,deliveryName,deliveryItems,requiresArrivalConfirmation,arrivalButton,
     startDelivery,completeDeliveries,giftLid,itemArt,itemChatCard,deliveryChatCard,
     decideDeliveryOrder,deliveryCart,storeSearch,storeHeader,deliveryScreen,deliveryAction,
@@ -326,7 +347,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {giftMenu,backgroundAppTools,registerShopNoteTools,sendCatalogGift}=createGiftTools({legacyStore,
     state:fields('notes note messages generatedDeliveryShops shopping wallet deliveryOrders user'),
     pageWrites,route,appToolText,approvePrivateAction,privateNotes,declinesSpending,
-    voiceAddressText:(...args)=>voiceAddressText(...args),deliveryShops,deliveryOrder,
+    voiceAddressText,deliveryShops,deliveryOrder,
     deliveryOrders,deliveryStore,deliveryName,deliveryItems,startDelivery,deliveryCart,
     rolePosting,commitAppToolFields,shopCatalog,shopTotal,shopDeliveryMs,shopDeliveryStage,
     notesEntries:(...args)=>notesEntries(...args),uuid});
@@ -334,7 +355,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     acceptListeningCard,applySharedMusic}=createListening({phoneDialogs,legacyStore,state:fields('settings messages sharedMusicPlaylists'),
     pageWrites,route,role,name,hasForegroundTools,toolBindingApi,appToolGranted,
     restoreAppToolBinding,appToolText,chatJobs,modelClient,
-    voiceAddressText:(...args)=>voiceAddressText(...args),player,likeUpdates,musicLibraryApi,
+    voiceAddressText,player,likeUpdates,musicLibraryApi,
     remoteMusic,musicAPI,musicTracks,hasMusicJudgment:(...args)=>hasMusicJudgment(...args),
     sharedPlaybackContext:(...args)=>sharedPlaybackContext(...args),
     musicCardCover:(...args)=>musicCardCover(...args),
@@ -366,7 +387,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     savedCouple:(...args)=>savedCouple(...args),
     sharedGardenChoices:(...args)=>sharedGardenChoices(...args),
     canAskTogether:(...args)=>canAskTogether(...args),logAction,watchActions,
-    voiceAddressText:(...args)=>voiceAddressText(...args),gardenTasks,gardenWindow,gardenGoal,
+    voiceAddressText,gardenTasks,gardenWindow,gardenGoal,
     gardenNeed,gardenStart,gardenText,deliveryOrder,deliveryCart,roleAccount,
     commitAppToolFields,shopCatalog,giftMenu,backgroundAppTools,
     notesEntries:(...args)=>notesEntries(...args)});
@@ -376,33 +397,34 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     privateRoleFlag,musicQuoteHTML:(...args)=>musicQuoteHTML(...args),
     musicShareCardHTML:(...args)=>musicShareCardHTML(...args),
     replyToPrivateMessage:(...args)=>replyToPrivateMessage(...args),
-    voiceAddressText:(...args)=>voiceAddressText(...args),musicModes,player,musicAPI,
+    voiceAddressText,musicModes,player,musicAPI,
     musicCover,musicTracks,musicCommentReads,getNeteaseSong,musicIcon,musicAction,
-    commitAppToolFields,applySharedMusic,performMusicAction,go:(...args)=>go(...args),uuid},{
+    commitAppToolFields,applySharedMusic,performMusicAction,go,uuid},{
     get musicViewApi(){return musicViewApi}});
   const {hasMusicJudgment,rememberMusicJudgment,sharedPlaybackContext,prepareMusicShare,
     saveMusicShare,musicCardCover,musicCardSong,musicCardTrack,musicChatPreview,musicShareText,
     finishMusicShare,shareContacts,openMusicShare,openMusicPanel}=musicShareApi;
   const musicViewApi=createMusicView({state:fields('settings musicImport roles'),systemLocale,systemText,localizeUI,
     showTemporaryDialog,route,view,esc,name,localDay,
-    voiceAddressText:(...args)=>voiceAddressText(...args),player,musicLibraryApi,musicOnline,
+    voiceAddressText,player,musicLibraryApi,musicOnline,
     musicAPI,loadLikedSongs,updateMusicLike,
     setupNeteaseAccount:(...args)=>setupNeteaseAccount(...args),musicFiles,musicTracks,
     musicShareApi,applyNeteaseLyrics,musicIcon,musicPlayer,openMusicShare,stopMusic,
-    updateMusic,performMusicAction,go:(...args)=>go(...args),
-    navigateBack:(...args)=>navigateBack(...args),
-    returnToMusicChat:(...args)=>returnToMusicChat(...args)});
+    updateMusic,performMusicAction,go,
+    navigateBack,
+    returnToMusicChat});
   const {musicApp}=musicViewApi;
-  const voiceSettingsApi=createVoiceSettings({phoneDialogs,systemLocale,route,view,esc,archiveModelOutput,textRequestFailure,
-    activeVoice,voiceAPI,voicePanel,loadModels,sttMicIcon,render:(...args)=>render(...args)});
-  const {voiceModelFields,voiceAddressText,voiceDraft,voiceModelAction,voiceModelBody,
+  const voiceSettingsApi=createVoiceSettings({phoneDialogs,voiceAddressText,route,view,esc,archiveModelOutput,textRequestFailure,
+    activeVoice,voiceAPI,voicePanel,loadModels,sttMicIcon,render});
+  const {releaseVoicePreview,
+    voiceModelFields,voiceDraft,voiceModelAction,voiceModelBody,
     testRoleVoice,requestVoice,voiceUpload,transcribeVoice,changeProtocol}=voiceSettingsApi;
   const {calendarMonthEvents,calendarEntries,upcomingCalendar,calendarScreen,eventScreen,
     newCalendarEvent,saveManualEntry,clickCalendar,submitEvent,changePicker}=createCalendar({phoneDialogs,state:fields('roles events couples messages'),systemLocale,systemText,route,
-    historyStack,esc,name,avatar,heading,headingAction,saveState,localDay,
+    discardParent,esc,name,avatar,heading,headingAction,saveState,localDay,
     relationshipDate:(...args)=>relationshipDate(...args),field,readCharacterActivity,
-    showChatSource,voiceAddressText,render:(...args)=>render(...args),
-    go:(...args)=>go(...args),openPage:(...args)=>openPage(...args),uuid});
+    showChatSource,voiceAddressText,render,
+    go,openPage,uuid});
   const habitsApi=createHabits({state:fields('settings roles','habitCheckins habitWakeups messages'),pageWrites,
     systemLocale,systemText,showTemporaryDialog,route,view,esc,save,localDay,accountMode,
     barPending,habitWidgets,habitIds,habitRing,desktopChar,chatJobs,modelClient,
@@ -410,18 +432,18 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     recentCharText:(...args)=>recentCharText(...args),
     showIncomingMessage:(...args)=>showIncomingMessage(...args),
     senseSteps:(...args)=>senseSteps(...args),coreModelRequest,voiceAddressText,
-    render:(...args)=>render(...args),go:(...args)=>go(...args),uuid,
+    render,go,uuid,
     queueTimedCheck:(...args)=>queueTimedCheck(...args)});
   const {habitRecord,habitChatContext,habitButton,showHabitUndo,undoHabit,pendingHabitWakeup,
     senseContact,flushHabitWakeup,openHabitSteps,linkedSteps,clickHabit}=habitsApi;
   const {activePartner,relationshipDate,saveRelationshipDate,daysTogether,clickAnniversary}=createRelationships({state:fields('couples roles','togetherRoleId'),save,localDay,appToolLocalDate,
-    togetherSpace,go:(...args)=>go(...args)});
+    togetherSpace,go});
   const desktopNotesApi=createDesktopNotes({legacyStore,removeDesktopPlan,state:fields('roles','desktopNotePlan desktopNotes'),route,
     view,esc,name,messages,eligibleChatContext,save,localDay,accountMode,desktopUi,desktopChar,
     managedTasks,requestGlobalText,textResponseLanguage,textRequestFailure,
     characterPersona:(...args)=>characterPersona(...args),
     recentCharText:(...args)=>recentCharText(...args),coreModelRequest,gardenText,
-    render:(...args)=>render(...args),uuid});
+    render,uuid});
   const {desktopNotePreview,parsePlannedNote,refreshPlannedDesktopNote}=desktopNotesApi;
   const {dailyFeedback,writeDailyManually,openCharacterDiary}=createDiary({phoneDialogs,systemText,esc,role,name,modelConversation,localDay,accountMode,
     orderedDiaries,dailyUnknown,dailyPending,dailyDates,dailyMaterial,dailyHistory,
@@ -434,7 +456,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     gardenNeed,gardenStart,tendGarden,commitAppToolFields,
     notesEntries:(...args)=>notesEntries(...args),uuid});
   const {userProfile,identityCards,clickIdentity}=createIdentity({legacyStore,phoneDialogs,state:fields('user'),route,view,esc,avatar,heading,saveState,
-    field,profileImagePicker,uiIcon,forumText,render:(...args)=>render(...args),uuid,
+    field,profileImagePicker,uiIcon,forumText,render,uuid,
     imageDataUrl,readImage});
   const {messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
     renderBubble,defaultReactions,savedReactions,reactionButtons}=createBubbles({state:fields('couples messages settings roles'),systemLocale,systemText,esc,pic,name,
@@ -453,7 +475,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {clearWithdrawnMedia,syncChatWithdrawals}=createWithdrawals({legacyStore,state:fields('','user messages'),pageWrites,route,view,chatQuoteDrafts,
     draftQuotes,updateQuotes,chatJobs,chatResults,modelRequestsApi,stopChatJob,
     rememberChatFailure,refreshChatThread,clearMessageAudio,imagesApi,sceneRowIds,
-    render:(...args)=>render(...args)});
+    render});
   const {chatPersona,characterPersona}=createPersona({name,userPersona});
   const {taskTextHash,applyChatQuotes,refreshRecoveredChat,recoverAccountTask}=createTaskRecovery({legacyStore,
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
@@ -462,7 +484,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     chatThreadContent,withdrawalNotice,saveRecoveredTask,
     recoverCharMedia:(...args)=>recoverCharMedia(...args),
     showIncomingMessage:(...args)=>showIncomingMessage(...args),togetherSpace,
-    render:(...args)=>render(...args),uuid},{
+    render,uuid},{
     get timedWorkApi(){return timedWorkApi}});
   const {replyToPrivateMessage}=createPrivateReply({legacyStore,state:fields('roles callHistory settings','messages'),route,pending,view,
     messages,eligibleChatContext,archiveModelOutput,save,saveState,localDay,sampleLocalTime,
@@ -488,7 +510,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     attachToysInvitation:(...args)=>attachToysInvitation(...args),
     worldbookContext:(...args)=>worldbookContext(...args),sharedBookForRole,
     sharedReadingContext,trailGames,canInviteTrail,trailRequest,
-    render:(...args)=>render(...args),uuid,
+    render,uuid,
     mayOfferAgentCall:(...args)=>mayOfferAgentCall(...args),
     showAgentVoiceCall:(...args)=>showAgentVoiceCall(...args)});
   const {completeCharAvatar,charMediaEnabled,saveChatPhoto,recoverCharMedia,completeCharMedia}=createReplyMedia({legacyStore,state:fields('roles settings','messages'),pageWrites,route,pic,save,
@@ -503,13 +525,13 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     clearWithdrawnMedia,withdrawalNotice,replyToPrivateMessage,saveChatPhoto,clearMessageAudio,
     voiceBlob,downloadBlob,imagesApi,sceneRowIds,generateMessageImage,generateChatScene,
     generateAppImage,uiIcon,voiceAddressText,saveMessageVoice,toggleCoupleMessage,
-    musicShareText,render:(...args)=>render(...args),uuid});
+    musicShareText,render,uuid});
   const {canViewMoment,composeMoment,momentAuthor,normalizedComment,momentComments,recentCharText,
-    refreshMoments,feed,clickLike,submitMoment,changeMoment}=createMoments({state:fields('roles user settings','posts'),systemLocale,route,historyStack,view,esc,pic,
+    refreshMoments,feed,clickLike,submitMoment,changeMoment}=createMoments({state:fields('roles user settings','posts'),systemLocale,route,discardParent,view,esc,pic,
     role,name,avatar,backIcon,messages,eligibleChatContext,save,saveManualEntry,desktopChar,
     field,requestGlobalText,textPersona,textResponseLanguage,textRequestFailure,
-    characterPersona,generateAppImage,uiIcon,render:(...args)=>render(...args),
-    openPage:(...args)=>openPage(...args),uuid,readImage,
+    characterPersona,generateAppImage,uiIcon,render,
+    openPage,uuid,readImage,
     showMomentPhoto:(...args)=>showMomentPhoto(...args)});
   const senseApi=createSense({phoneDialogs,state:fields('settings'),systemLocale,systemText,route,view,esc,backIcon,
     save,localDay,habitWidgets,habitIds,habitsApi,habitRecord,habitButton,
@@ -524,32 +546,34 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     budgetText:(...args)=>budgetText(...args),settingsHub,reversePeekSettings,
     weatherSetting:(...args)=>weatherSetting(...args),coreGenerationKeys,textPanel,loadModels,
     modelSettingsApi,voiceAddressText,musicShareApi,
-    applyAccent:(...args)=>applyAccent(...args),render:(...args)=>render(...args),readImage});
+    applyAccent:(...args)=>applyAccent(...args),render,readImage});
   const {budgetText,budgetRequest,ownerBudgetPage,submitBudget}=createBilling({phoneDialogs,state:fields('roles'),pageWrites,systemLocale,route,esc,name,heading,
     settingToggle,activitySummary,autoMediaSummary,offlineNoteSummary,coreModelRequest,
-    render:(...args)=>render(...args)});
+    render});
   const {dismissIncoming,chatComposerBusy,showIncomingMessage,showMessageCard}=createNotifications({state:fields('roles'),systemLocale,route,pending,view,quoteText,draftQuotes,chatStaged,
     settingsHub,voiceAddressText,recordingApi,chatRecordingDrafts});
   const {locationRequest,prepareCharacterWeather,weatherSetting,saveWeatherLocation,
     locateForWeather,updateWeather}=createWeather({state:fields('settings roles'),systemLocale,route,view,esc,role,name,infoBubble,save,
-    accountMode,textRequestFailure,coreModelRequest,render:(...args)=>render(...args),uuid});
+    accountMode,textRequestFailure,coreModelRequest,render,uuid});
   const imageSettingsApi=createImageSettings({phoneDialogs,route,view,esc,textRequestFailure,requestAppImage,imageAPI,imagePanel,
-    loadModels,voiceAddressText,render:(...args)=>render(...args)});
-  const {imageModelFields,imageModelAction,imageModelBody}=imageSettingsApi;
+    loadModels,voiceAddressText,render});
+  const {leaveImagePreview,
+    imageModelFields,imageModelAction,imageModelBody}=imageSettingsApi;
   const {renderMusicFloat,hideDesktopIconEdit,clickAfterDrag}=createLayoutGestures({state:fields('appOrder desktopLayoutVersion desktopPageCount','musicFloatPosition'),route,
     view,save,desktopPageStart,desktopPageFor,desktopLayout,desktopUi,changeDesktopPage,
     saveDesktopOrder,editDesktopIcon,showHabitUndo,player,musicIcon,
-    render:(...args)=>render(...args)});
+    render});
   const {setupNeteaseAccount}=createMusicAccount({systemLocale,systemText,musicLibraryApi,remoteMusic,musicAPI,musicApp});
   const {notesEntries,notesScreen,openNoteEditor,filterNotes,clickNote}=createNotes({phoneDialogs,state:fields('note','notes'),systemLocale,localizeUI,view,esc,headingAction,
-    save,localDay,uiIcon,voiceAddressText,render:(...args)=>render(...args),uuid});
+    save,localDay,uiIcon,voiceAddressText,render,uuid});
   const toysApi=createToys({legacyStore,phoneDialogs,state:fields('settings messages roles'),systemLocale,route,
     pending,view,esc,role,name,avatar,heading,headingAction,pageWrites,save,privateRoleFlag,
     requestGlobalText,textRequestFailure,characterPersona,commitAppToolFields,
-    worldbookContext:(...args)=>worldbookContext(...args),render:(...args)=>render(...args),
-    go:(...args)=>go(...args),navigateBack:(...args)=>navigateBack(...args),uuid});
-  const {toysText,canOfferToys,attachToysInvitation,toysInviteCard,answerToysInvitation,toysActive,
-    closeToys,toysScreen,sendToysMessage,toysAction}=toysApi;
+    worldbookContext:(...args)=>worldbookContext(...args),render,
+    go,navigateBack,uuid});
+  const {backToys,
+    canOfferToys,attachToysInvitation,toysInviteCard,answerToysInvitation,toysActive,
+    toysScreen,sendToysMessage,toysAction}=toysApi;
   const {applyForumTool}=createForumTools({state:fields('roles forum messages settings'),pic,appToolText,generateAppImage,
     commitAppToolFields,forumText,forumPeople,createForumData,forumPerson,forumCountries,
     deleteForumPost,requestForumRecords:(...args)=>requestForumRecords(...args),
@@ -563,54 +587,43 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const worldbookApi=createWorldbook({state:fields('roles','worldbooks'),systemLocale,showTemporaryDialog,route,view,esc,name,
     avatar,heading,headingAction,save,field,
     updateRangeProgress:(...args)=>updateRangeProgress(...args),
-    render:(...args)=>render(...args),uuid});
-  const {activeWorldbook,worldbookContext,worldbookScreen,worldbookAction}=worldbookApi;
-  const {applyAccent,applyTransparency,updateRangeProgress,fitChatViewport,memoryStyles}=createAppearance({route,view});
+    render,uuid});
+  const {backWorldbook,
+    activeWorldbook,worldbookContext,worldbookScreen,worldbookAction}=worldbookApi;
+  const {previewAppearance,applyAccent,applyTransparency,updateRangeProgress,fitChatViewport,memoryStyles}=createAppearance({route,view});
   const controlsApi=createControls({systemText,view,changeAppBatch,uiIcon});
   const {setChatExtras,closeFloatingSelect,closeMenus}=controlsApi;
   const momentActionsApi=createMomentActions({phoneDialogs,state:fields('posts'),route,view,pic,name,cachedPictures,save,momentAuthor,
-    normalizedComment,momentComments,refreshMoments,render:(...args)=>render(...args)});
+    normalizedComment,momentComments,refreshMoments,render});
   const {momentDeleteDialog,showMomentCommentActions,showMomentPhoto,clickMoment}=momentActionsApi;
   const {heldVoiceButtons}=createPressEvents({state:fields('messages'),speechPlayer,view,stageChatText,openChatBubble,messageMenu,
     showForumDelete,momentDeleteDialog,momentActionsApi,showMomentCommentActions});
-  createClicks({go:(...args)=>go(...args),closeMenus,clickThread:(...args)=>clickThread(...args),
-    clickCard:(...args)=>clickCard(...args),clickWidget:(...args)=>clickWidget(...args),
-    clickAfterDrag,clickForum,clickRole,clickIdentity,
-    clickShortcut:(...args)=>clickShortcut(...args),clickNote,clickHabit,clickHome,clickPlayer,
-    clickApp:(...args)=>clickApp(...args),clickTogether,clickCalendar,clickWallpaper,
-    clickMoment,clickCharacter,clickBackOrOpen:(...args)=>clickBackOrOpen(...args),
-    clickExtra:(...args)=>clickExtra(...args),clickInstall:(...args)=>clickInstall(...args),
-    clickJob:(...args)=>clickJob(...args),clickAppearance,clickAnniversary,clickLike});
   const {chatGiftMedia,showChatGifts}=createChatGifts({state:fields('shopping messages'),systemLocale,systemText,route,esc,pic,cachedPictures,
-    save,itemArt,shopDeliveredStage,shopDeliveryStage,render:(...args)=>render(...args)});
+    save,itemArt,shopDeliveredStage,shopDeliveryStage,render});
   const {chatBackdrop,formatCallDuration,mayOfferAgentCall,showAgentVoiceCall,openVoiceCall}=createCalls({state:fields('settings roles messages','callHistory'),systemLocale,route,view,esc,pic,
     name,avatar,modelConversation,save,accountMode,dailyChange,requestGlobalText,
     textRequestFailure,characterPersona,stopSpeech,uiIcon,voiceAPI,recordingApi,requestVoice,
-    transcribeVoice,render:(...args)=>render(...args),uuid,controlsApi,closeFloatingSelect});
+    transcribeVoice,render,uuid,controlsApi,closeFloatingSelect});
   const {openChatExtra,giveSimulatedGift}=createChatExtras({legacyStore,state:fields('messages settings roles wallet'),pageWrites,systemLocale,
     systemText,route,view,pic,role,name,cachedPictures,infoBubble,save,settleWalletRecord,
     walletMoney,walletRollback,runWalletTask,walletDebit,amber,uiIcon,stickerImportHint,
     rolePosting,player,musicApp,commitAppToolFields,shop,toysApi,
-    render:(...args)=>render(...args),go:(...args)=>go(...args),uuid,readImage,setChatExtras,
+    render,go,uuid,readImage,setChatExtras,
     showChatGifts,openVoiceCall});
   createInputEvents({route,view,esc,messages,changeRolePermission,changeAppBatch,changeAppToolPermission,
-    editCoreParameter,filterDelivery,importMusic,forumView,applyAccent,applyTransparency,
+    editCoreParameter,filterDelivery,importMusic,inputForum,previewAppearance,
     updateRangeProgress,filterNotes,updateWeather,changeProtocol,changePayment,
     changeInvitationPhoto,changePicker,changeWallpaper,changeMoment,changePeek,
     changePreference,importCharacter});
-  createForms({phoneDialogs,view,save,modelPanels,sendTogetherReply,sendToysMessage,submitForum,
-    render:(...args)=>render(...args),submitConfiguration,submitShop,submitJournal,
-    submitPhoneSearch,submitDelivery,submitInspected,submitRole,
-    submitChat:(...args)=>submitChat(...args),submitMoment,submitKeepsake,submitEvent});
   const {desktopCardHeight}=createDesktopGestures({state:fields('settings','cards'),route,view,save,changeDesktopPage,desktopCardOrder,
-    openHabitSteps,linkedSteps,render:(...args)=>render(...args)});
-  createHistory({phoneDialogs,route,view,navigateBack:(...args)=>navigateBack(...args),controlsApi,
+    openHabitSteps,linkedSteps,render});
+  createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
     closeFloatingSelect,closeMenus});
   const {checkAccountContact}=createAccountContact({state:fields('couples messages roles settings'),pageWrites,accountMode,barPending,
     habitsApi,pendingHabitWakeup,senseContact,flushHabitWakeup,parseCharacterSchedule,
     requestCharacterDaily,toolBindingApi,appToolGranted,chatJobs,modelClient,declinesGarden,
     showIncomingMessage,coreModelRequest,gardenWindow,gardenGoal,gardenNeed,gardenStart,
-    tendGarden,commitAppToolFields,notesEntries,render:(...args)=>render(...args),
+    tendGarden,commitAppToolFields,notesEntries,render,
     mayOfferAgentCall,showAgentVoiceCall});
   const {clickThread,clickCard,clickExtra,clickJob}=createChatClicks({phoneDialogs,state:fields('messages'),showTemporaryDialog,route,speechPlayer,view,role,
     localDay,chatHistoryApi,draftQuotes,updateQuotes,locateChatQuote,archivedQuoteMenu,
@@ -623,34 +636,31 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {clickWidget,clickShortcut,clickApp,clickBackOrOpen}=createHomeActions({reportSaveFailure,view,selectWalletTab,accountLedger,undoHabit,updateReversePeek,
     saveWeatherLocation,locateForWeather,refreshSense,manageSense,decideDeliveryOrder,
     deliveryAction,openPeekPicker,inspectPhoneAction,shopAction,toysAction,activeWorldbook,
-    worldbookAction,bookActive,bookAction,render:(...args)=>render(...args),
-    navigateBack:(...args)=>navigateBack(...args)});
+    worldbookAction,bookActive,bookAction,render,
+    navigateBack});
   const {clickInstall}=createInstall({takeInstallPrompt,systemLocale,view});
   const {submitChat}=createChatSubmit({state:fields('roles','messages'),route,pending,save,accountMode,chatQuoteDrafts,
     liveQuoteSource,draftQuotes,dailyChange,chatStaged,retryChat,chatPlaybackApi,
-    replyToPrivateMessage,chatRecordingDrafts,render:(...args)=>render(...args),uuid});
-  const {render}=createRender({state:fields('appOrder desktopLayoutVersion desktopPageCount settings messages'),colors,
-    systemLocale,systemFontSize,syncLanguage,route,voiceSettingsApi,view,dock,esc,
-    cachedPictures,button,heading,headingAction,tick:(...args)=>tick(...args),walletScreen,
-    accountLedger,calendarScreen,eventScreen,accountMode,amber,desktopLayout,desktopUi,home,
-    desktopBoard,roleList,characterForm,roleVoice,chatHistoryApi,emptyArchive,memoryPreview,
-    profile,userProfile,identityCards,chatJobs,chatPlaybackApi,chat,uiIcon,composeMoment,feed,
-    applySystemFont,fontFamilySettings,ownerBudgetPage,settingsHub,settings,applyTheme,
-    appearance,personalPreference,stickerManagement,general,senseDashboard,senseSetting,
-    mountSense,behavior,textPanel,voicePanel,imagePanel,modelPage,voiceAddressText,
-    recordingApi,cancelSttRecording,togetherSpace,showCouplePanel,coupleScreen,delivery,
-    deliveryScreen,filterDelivery,inspected,phoneActive,inspectPhoneScreen,renderMusicFloat,
-    musicApp,player,syncMusicCards,cancelMusicCard,shopActive,shopData,shopScreen,notesScreen,
-    toysApi,toysActive,toysScreen,forumActive,forumScreen,worldbookScreen,bookActive,
-    bookReader,bookScreen,mountBookReader,trailScreen,syncTrail,applyAccent,applyTransparency,
-    updateRangeProgress,fitChatViewport,memoryStyles,go:(...args)=>go(...args),chatBackdrop});
-  const {go,openPage,navigateBack,returnToMusicChat}=createNavigation({phoneDialogs,apps,route,historyStack,roleEditor,view,role,openWallet,accountMode,amber,
+    replyToPrivateMessage,chatRecordingDrafts,render,uuid});
+  const {communication,renderDock}=createPhoneDock(dock,go,button,uiIcon);
+  const appScreen=createAppScreen({route,forumActive,forumScreen,toysScreen,worldbookScreen,bookScreen,musicApp,
+    amber,trailScreen,deliveryScreen,shopScreen,walletScreen,accountLedger,notesScreen,
+    calendarScreen,coupleScreen,inspectPhoneScreen,heading,esc});
+  const settingsPages=createSettingsPages({accountMode,senseDashboard,senseSetting,settingsHub,stickerManagement,
+    personalPreference,appearance,fontFamilySettings,general,behavior,modelPage,textPanel,
+    voicePanel,imagePanel,ownerBudgetPage});
+  const pageHTML=createPageHTML({settingsPages,trailScreen,home,heading,roleList,headingAction,button,memoryPageHTML:memoryPreview.pageHTML,
+    characterForm,profile,roleVoice,chat,desktopBoard,eventScreen,feed,composeMoment,userProfile,
+    identityCards,settings,appScreen});
+  const prepareDevice=createDeviceStyle({state:fields('settings'),colors,systemLocale,systemFontSize,route,view,accountMode,amber,
+    applySystemFont,applyTheme,applyAccent,applyTransparency,fitChatViewport,chatBackdrop,
+    communication,shopActive,phoneActive,inspected,toysActive,toysApi,forumActive,bookActive,bookReader});
+  const navigation=createNavigation({apps,route,historyStack,beginRole,view,role,openWallet,accountMode,amber,
     memoryPreview,toolBindingApi,restoreAppToolBinding,leaveAppToolRole,stopSpeech,
-    budgetRequest,dismissIncoming,settingsHub,textPanel,imagePanel,modelPanels,loadModels,
-    modelSettingsApi,flushCoreParameters,voiceAddressText,imageSettingsApi,togetherSpace,
-    delivery,inspected,inspector,updatePeekVisit,player,musicApp,stopMusic,toysText,toysApi,
-    toysActive,closeToys,forumActive,forumView,forumBack,worldbookApi,activeWorldbook,
-    bookActive,bookReader,renderBookView,render,uuid});
+    budgetRequest,dismissIncoming,settingsHub,enterModelPage,leaveImagePreview,hasParameterDraft,
+    leaveParameters,backModelPanel,closeCouplePanel,openDelivery,leaveInspection,switchMusicPage,
+    musicApp,minimizeMusic,isMusicPartner,backToys,toysActive,resetForum,forumActive,forumBack,backWorldbook,
+    backBook,render});
   const timedWorkApi=createTimedWork({state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
     role,localDay,paintClock,accountWork,openedAt,openingDate,syncWalletSalary,accountMode,
     desktopChar,habitsApi,flushHabitWakeup,desktopNotesApi,refreshPlannedDesktopNote,
@@ -659,6 +669,23 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     invitationsApi,refreshDailyInvitation,completeDeliveries,inspected,phoneActive,phoneNews,
     updatePeekVisit,updateShopOrders,render,checkAccountContact});
   const {tick,queueTimedCheck,startTimers}=timedWorkApi;
+  const display=createRender({route,view,stopStalePlayback,memoryStyles,leaveStaleThread,musicApp,detachRecorder,
+    readCoupleScroll,readDeliveryScroll,desktopSnapshot,releaseVoicePreview,prepareDevice,
+    cachedPictures,pageHTML,amber,accountMode,mountSense,mountNetwork:memoryPreview.mountNetwork,mountBookReader,
+    updateRangeProgress,mountPagination,mountDelivery,mountCartSelection,rebindMusicCards,
+    syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive});
+  createClicks({go,closeMenus,clickThread,
+    clickCard,clickWidget,
+    clickAfterDrag,clickForum,clickRole,clickIdentity,
+    clickShortcut,clickNote,clickHabit,clickHome,clickPlayer,
+    clickApp,clickTogether,clickCalendar,clickWallpaper,
+    clickMoment,clickCharacter,clickBackOrOpen,
+    clickExtra,clickInstall,
+    clickJob,clickAppearance,clickAnniversary,clickLike});
+  createForms({phoneDialogs,view,save,modelPanels,sendTogetherReply,sendToysMessage,submitForum,
+    render,submitConfiguration,submitShop,submitJournal,
+    submitPhoneSearch,submitDelivery,submitInspected,submitRole,
+    submitChat,submitMoment,submitKeepsake,submitEvent});
   render();
   completeDeliveries();
   startTimers();

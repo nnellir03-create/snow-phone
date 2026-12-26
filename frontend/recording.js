@@ -114,6 +114,10 @@ view.addEventListener('click',event=>{
   form.querySelector('.chat-dictation').hidden=true;
 });
 
-  return {chatRecordingDrafts,sttMicIcon,cancelSttRecording,
+function detachRecorder(){
+  if(sttRecording)cancelSttRecording(view.querySelector('#chatForm'),new DOMException('page_detached','AbortError'));
+}
+
+  return {detachRecorder,chatRecordingDrafts,sttMicIcon,cancelSttRecording,
     get sttRecording(){return sttRecording;}};
 }

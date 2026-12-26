@@ -479,8 +479,14 @@ async function submitInspected(f,data){
   }
 }
 
-  return {inspected,phoneText,phoneList,phoneActive,phoneNews,roleAccount,rolePosting,
+function leaveInspection(){
+  if(!peekSession)return;
+  updatePeekVisit();
+  peekSession=null;
+  inspected.section='pick';
+}
+
+  return {leaveInspection,inspected,phoneText,phoneList,phoneActive,phoneNews,roleAccount,rolePosting,
     inspectPhoneScreen,updatePeekVisit,openPeekPicker,inspectPhoneAction,submitPhoneSearch,
-    submitInspected,get peekSession(){return peekSession;},
-    set peekSession(value){peekSession=value;}};
+    submitInspected};
 }

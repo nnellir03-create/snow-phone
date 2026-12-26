@@ -84,8 +84,8 @@ function managedPage(modelSettings){
     state:{settings:{behavior4:true}},role:()=>({id:'a'}),permissionNames:[],SnowPhoneModelClient:{accountTools:true},
     modelClient:()=>({modelSettings}),chatJobs:new Map(),
     view:{querySelectorAll:()=>[control],querySelector:()=>null},settingsHub:{enter(){}},memoryPreview:{select(){}},
-    imageSettingsApi:{imagePreview:null},forumView:{},inspector:{peekSession:null},togetherSpace:{},
-    player:{musicAudio:null,musicMinimized:true},stopSpeech(){},render(){}};
+    leaveImagePreview(){},enterModelPage(){},resetForum(){},leaveInspection(){},
+    switchMusicPage(){},closeCouplePanel(){},stopSpeech(){},render(){}};
   const tools=bindings(ctx);
   const {openPage}=phoneFactory('navigation',ctx)({...ctx,toolBindingApi:tools,
     restoreAppToolBinding:tools.restoreAppToolBinding,leaveAppToolRole:tools.leaveAppToolRole});

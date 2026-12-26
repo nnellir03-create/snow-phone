@@ -72,5 +72,7 @@ function imageModelBody(form){
   return {...imageDraft(form),label:read('label'),model:read('model'),protocol:read('protocol'),parameters:size?{size}:{}};
 }
 
-  return {imageModelFields,imageModelAction,imageModelBody,get imagePreview(){return imagePreview;}};
+function leaveImagePreview(){imagePreview?.abort(new DOMException('page_detached','AbortError'));}
+
+  return {leaveImagePreview,imageModelFields,imageModelAction,imageModelBody};
 }

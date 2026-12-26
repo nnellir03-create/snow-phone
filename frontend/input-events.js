@@ -1,5 +1,5 @@
 function createInputEvents({route,view,esc,messages,changeRolePermission,changeAppBatch,changeAppToolPermission,
-    editCoreParameter,filterDelivery,importMusic,forumView,applyAccent,applyTransparency,
+    editCoreParameter,filterDelivery,importMusic,inputForum,previewAppearance,
     updateRangeProgress,filterNotes,updateWeather,changeProtocol,changePayment,
     changeInvitationPhoto,changePicker,changeWallpaper,changeMoment,changePeek,
     changePreference,importCharacter}){
@@ -23,9 +23,7 @@ view.addEventListener('change',async e=>{
   if(t.id==='import')return importCharacter(t);
 });
 view.addEventListener('input',e=>{
-  if(e.target.form?.id==='forumCompose'&&e.target.name==='text')forumView.draft=e.target.value;
-  if(e.target.form?.classList.contains('forum-new-post')&&e.target.dataset.pollIndex!=null)
-    forumView.compose.poll[Number(e.target.dataset.pollIndex)]=e.target.value;
+  inputForum(e.target);
   if(e.target.name==='model'&&e.target.form?.id==='modelForm'){
     const choices=e.target.form.querySelector('#modelChoices');
     const model=e.target.value.trim();
@@ -44,18 +42,7 @@ view.addEventListener('input',e=>{
     return;
   }
   if(e.target.form?.id==='deliverySearch'){filterDelivery(e.target.value);return;}
-  if(e.target.name==='interfaceColor'){applyAccent(e.target.value);return;}
-  if(e.target.name==='transparency'){
-    applyTransparency(Number(e.target.value));
-    document.querySelector('#transparencyValue').textContent=e.target.value+'%';
-    return;
-  }
-  if(e.target.name==='fontSize'){
-    document.querySelector('.phone').style.setProperty('--font-size',e.target.value+'px');
-    document.querySelector('#fontValue').textContent=e.target.value+' px';
-    for(const btn of view.querySelectorAll('[data-font-preset]'))btn.setAttribute('aria-pressed',String(btn.dataset.fontPreset===e.target.value));
-    return;
-  }
+  previewAppearance(e.target);
   if(e.target.name!=='search')return;
   const q=e.target.value.trim().toLowerCase();
   document.querySelector('#results').innerHTML=q?(messages(route.roleId).filter(m=>m.text.toLowerCase().includes(q)).map(m=>'<p>'+esc(m.text)+'</p>').join('')||'<small>没有匹配的聊天记录</small>'):'';

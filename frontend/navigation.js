@@ -1,10 +1,9 @@
-function createNavigation({phoneDialogs,apps,route,historyStack,roleEditor,view,role,openWallet,accountMode,amber,
+function createNavigation({apps,route,historyStack,beginRole,view,role,openWallet,accountMode,amber,
     memoryPreview,toolBindingApi,restoreAppToolBinding,leaveAppToolRole,stopSpeech,
-    budgetRequest,dismissIncoming,settingsHub,textPanel,imagePanel,modelPanels,loadModels,
-    modelSettingsApi,flushCoreParameters,voiceAddressText,imageSettingsApi,togetherSpace,
-    delivery,inspected,inspector,updatePeekVisit,player,musicApp,stopMusic,toysText,toysApi,
-    toysActive,closeToys,forumActive,forumView,forumBack,worldbookApi,activeWorldbook,
-    bookActive,bookReader,renderBookView,render,uuid}){
+    budgetRequest,dismissIncoming,settingsHub,enterModelPage,leaveImagePreview,hasParameterDraft,
+    leaveParameters,backModelPanel,closeCouplePanel,openDelivery,leaveInspection,switchMusicPage,
+    musicApp,minimizeMusic,isMusicPartner,backToys,toysActive,resetForum,forumActive,forumBack,backWorldbook,
+    backBook,render}){
 function go(target,id,source){
   if(target==='chat')dismissIncoming();
   const launching=apps.some(([label])=>label===target);
@@ -18,15 +17,14 @@ function go(target,id,source){
   if(target==='newRole'||target==='editRole'){
     if(route.page==='form'&&target==='editRole')return;
     route.editing=target==='editRole';
-    roleEditor.roleStep=0;
-    roleEditor.roleDraft=route.editing?{...role()}:{id:uuid(),permissions:{}};
+    beginRole(route.editing);
     target='form';
   }
   if(target==='通讯') target='messages';
   if(apps.some(([label])=>label===target)){
     route.appName=target;
     if(amber&&target==='游戏大厅'&&route.page==='home')amber.reset();
-    if(target==='外卖')delivery.view='list';
+    if(target==='外卖')openDelivery();
     if(target==='钱包')void openWallet();
     target='app';
   }
@@ -49,46 +47,22 @@ function openPage(target){
   if(role())memoryPreview.select(route.roleId);
   if(toolBindingApi.appToolBinding&&toolBindingApi.appToolBinding.roleRef!==route.roleId)leaveAppToolRole();
   leaveImagePreview();
-  if(target==='imageModel'||target==='voiceModel'||target==='textModel'){
-    const panel=modelPanels.find(item=>item.page===target);
-    panel.editor=null;panel.error='';void loadModels(panel);
-  }
-  if(target!=='app'||route.appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});
-  if(inspector.peekSession){updatePeekVisit();inspector.peekSession=null;inspected.section='pick';}
-  if(player.musicAudio){
-    if(!(target==='app'&&route.appName==='听歌'))player.musicMinimized=true;
-  }else if(!player.musicMinimized)stopMusic();
-  togetherSpace.openCouplePanel='';stopSpeech();route.page=target;render();
+  enterModelPage(target);
+  if(target!=='app'||route.appName!=='X 论坛')resetForum();
+  leaveInspection();
+  switchMusicPage(target==='app'&&route.appName==='听歌');
+  closeCouplePanel();
+  stopSpeech();route.page=target;render();
   if(target==='chat'||target==='profile')void restoreAppToolBinding(route.roleId,true);
   view.scrollTop=0;
 }
-function leaveImagePreview(){imageSettingsApi.imagePreview?.abort(new DOMException('page_detached','AbortError'));}
 async function navigateBack(){
-  if(route.page==='general'&&modelSettingsApi.parameterDraft){
-    if(modelSettingsApi.parameterLeaving)return;
-    modelSettingsApi.parameterLeaving=true;
-    try{
-      if(!await flushCoreParameters()){
-        if(!await phoneDialogs.confirm(voiceAddressText('模型参数未保存。放弃本次修改并返回？','Changes were not saved. Discard them and go back?')))return;
-        modelSettingsApi.parameterDraft=null;
-        textPanel.data=undefined;
-      }
-      if(route.page!=='general')return;
-    }finally{modelSettingsApi.parameterLeaving=false;}
-  }
+  if(hasParameterDraft()&&!await leaveParameters())return;
   if(amber&&amber.back())return;
-  const panel=modelPanels.find(item=>item.page===route.page);
-  if(panel&&panel.editor!==null){
-    if(panel===imagePanel)leaveImagePreview();
-    panel.editor=null;panel.error='';render();view.scrollTop=0;return;
-  }
+  if(backModelPanel(leaveImagePreview))return;
   if(forumActive()&&forumBack())return;
-  if(activeWorldbook()&&worldbookApi.worldbookId){worldbookApi.worldbookId='';render();return;}
-  if(bookActive()&&bookReader.bookCurrent){bookReader.bookCurrent=null;renderBookView();return;}
-  if(toysActive()){
-    if(toysApi.toys.chat&&!await phoneDialogs.confirm(toysText('结束本次聊天并断开设备？','End this chat and disconnect the device?')))return;
-    closeToys();
-  }
+  if(backWorldbook()||backBook())return;
+  if(toysActive()&&!await backToys())return;
   if(route.page==='app'&&route.appName==='听歌'&&musicApp.back())return;
   if(['contacts','settings'].includes(route.page)){historyStack.length=0;openPage('home');return;}
   const last=historyStack.pop();
@@ -105,9 +79,9 @@ async function navigateBack(){
 }
 function returnToMusicChat(){
   const last=historyStack.at(-1);
-  if(last?.page!=='chat'||last.roleId!==player.musicInviteRole)return false;
+  if(last?.page!=='chat'||!isMusicPartner(last.roleId))return false;
   historyStack.pop();
-  player.musicMinimized=true;
+  minimizeMusic();
   ({page:route.page,roleId:route.roleId,back:route.back,appName:route.appName,editing:route.editing}=last);
   openPage(route.page);
   return true;

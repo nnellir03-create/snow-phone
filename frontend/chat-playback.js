@@ -112,7 +112,14 @@ function playCompletedVoice(id,message){
   if(button)void playMessageVoice(button,message,true);
 }
 
-  return {chatPresentation,chatThreadContent,refreshChatThread,displayChatMessage,withdrawalNotice,
+function stopStalePlayback(){
+  if(!chatPlayback)return;
+  const {id,job,controller}=chatPlayback;
+  if(route.page!=='chat'||route.roleId!==id||linked.chatJobs.has(id)&&linked.chatJobs.get(id)!==job)
+    controller.abort();
+}
+
+  return {stopStalePlayback,chatPresentation,chatThreadContent,refreshChatThread,displayChatMessage,withdrawalNotice,
     presentChatReplies,renderChatReply,playCompletedVoice,
     get chatPlayback(){return chatPlayback;}};
 }

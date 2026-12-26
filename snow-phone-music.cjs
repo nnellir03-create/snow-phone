@@ -56,7 +56,7 @@ const groups = {
   ],
   media: [
     'player', 'music-account', 'music-library', 'listening', 'music-share', 'music-view',
-    'delivery', 'shopping', 'press-events', 'clicks', 'input-events', 'forms', 'render',
+    'delivery', 'shopping', 'press-events', 'clicks', 'input-events', 'forms', 'screens', 'render',
     'navigation'
   ]
 };
