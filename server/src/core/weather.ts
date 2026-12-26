@@ -38,7 +38,7 @@ const staleLimit=6*60*60_000;
 
 export class WeatherService {
   private readonly cache=new Map<string,{data?:WeatherData;retryAt:number}>();
-  private readonly running=new Map<string,Promise<WeatherData|undefined>>();
+  private readonly running=new Map<string,{work:Promise<void>;stop:AbortController;readers:number}>();
 
   constructor(private readonly send:Transport=httpsTransport(new EndpointPolicy()),private readonly now=Date.now){}
 
@@ -51,6 +51,7 @@ export class WeatherService {
 
   async context(preference:Preference|undefined,signal:AbortSignal){
     if(!preference?.enabled||!preference.location)return;
+    signal.throwIfAborted();
     const input=preference.location;
     const location='city' in input?input:{
       latitude:Number(input.latitude.toFixed(2)),longitude:Number(input.longitude.toFixed(2))
@@ -61,14 +62,26 @@ export class WeatherService {
       let request=this.running.get(key);
       if(!request){
         if(this.running.size>=32)return;
-        request=this.load(location).catch(()=>undefined).then(data=>{
+        const stop=new AbortController();
+        const work=this.load(location,AbortSignal.any([stop.signal,AbortSignal.timeout(3200)])).catch(()=>undefined).then(data=>{
+          if(stop.signal.aborted)return;
           if(this.cache.size>=128)this.cache.delete(this.cache.keys().next().value!);
           this.cache.set(key,{data:data??entry?.data,retryAt:this.now()+(data?freshness:60_000)});
-          return data;
-        }).finally(()=>this.running.delete(key));
+        }).finally(()=>{if(!stop.signal.aborted)this.running.delete(key)});
+        request={work,stop,readers:0};
         this.running.set(key,request);
       }
-      await abortable(request,signal);
+      const shared=request;
+      shared.readers++;
+      const cancel=()=>{
+        if(--shared.readers===0&&this.running.get(key)===shared){
+          this.running.delete(key);
+          shared.stop.abort();
+        }
+      };
+      signal.addEventListener('abort',cancel,{once:true});
+      try{await abortable(shared.work,signal);}
+      finally{signal.removeEventListener('abort',cancel);}
       entry=this.cache.get(key);
     }
     if(!entry?.data)return;
@@ -79,6 +92,7 @@ export class WeatherService {
   }
 
   private async json(url:URL,signal:AbortSignal){
+    signal.throwIfAborted();
     const response=await abortable(this.send(url,{method:'GET',headers:{Accept:'application/json'},signal}),signal);
     if(!response.ok){
       void response.body?.cancel().catch(()=>{});
@@ -87,8 +101,7 @@ export class WeatherService {
     return JSON.parse((await readBody(response,64*1024,signal)).toString());
   }
 
-  private async load(location:z.infer<typeof locationSchema>){
-    const signal=AbortSignal.timeout(3200);
+  private async load(location:z.infer<typeof locationSchema>,signal:AbortSignal){
     let coordinates:{latitude:number;longitude:number};
     let label='User’s authorized device location';
     if('city' in location){

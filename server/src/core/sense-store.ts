@@ -30,7 +30,7 @@ type Observation={source:string;measuredAt:string;data:Measure['data']};
 type Entry=Measure&{id:string;reason?:string};
 export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply'};
 type Request={id:string;kind:'location'|'heart'};
-type Waiter={request:Request;timer:NodeJS.Timeout;listeners:Set<(at?:number)=>void>};
+type Waiter={request:Request;timer:NodeJS.Timeout;listeners:Set<(at?:number)=>void>;work:AbortController};
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const wet=(v:unknown)=>/rain|drizzle|shower|thunderstorm/i.test(String(v));
 const shortSleep=(v:unknown)=>typeof v==='number'&&v>0&&v<360;
@@ -220,12 +220,13 @@ export class SenseJournal {
     return this.pending?.request;
   }
   get request(){return this.pending?.request}
+  liveSignal(id:string){return this.pending?.request.id===id?this.pending.work.signal:undefined}
   async refresh(kind:Request['kind'],signal:AbortSignal){
     if(this.onlineUntil<=this.now()||signal.aborted)return;
     if(!this.pending){
       const request={kind,id:randomUUID()};
       const timer=setTimeout(()=>this.complete(request.id),18000);
-      this.pending={request,timer,listeners:new Set()};
+      this.pending={request,timer,listeners:new Set(),work:new AbortController()};
       this.notify?.();
     }
     if(this.pending.request.kind!==kind)return;
@@ -244,9 +245,10 @@ export class SenseJournal {
   }
   complete(id?:string,measuredAt?:number){
     if(id&&this.pending?.request.id===id){
-      const {timer,listeners}=this.pending;
+      const {timer,listeners,work}=this.pending;
       this.pending=undefined;
       clearTimeout(timer);
+      work.abort();
       for(const done of listeners)done(measuredAt);
     }
   }

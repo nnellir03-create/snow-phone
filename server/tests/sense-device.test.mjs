@@ -367,6 +367,30 @@ test('sense poll delivers just the pending request, matches the live reply once 
   await companion('poll',{},token,401);
 });
 
+test('closing the last live location caller during coordinate conversion prevents a follow-up request',async t=>{
+  const calls=[],converted=Promise.withResolvers();
+  const phone=new SenseDevice('fixture',async(url,{signal})=>{
+    calls.push({path:url.pathname,signal});
+    if(url.pathname.endsWith('/convert'))return converted.promise;
+    return new Response(null,{status:503});
+  },'synthetic');
+  t.after(()=>phone.journal.close());
+  const a=new AbortController(),b=new AbortController();
+  const poll=phone.journal.poll(new AbortController().signal);
+  const first=phone.journal.refresh('location',a.signal),second=phone.journal.refresh('location',b.signal);
+  const {id}=await poll;
+  const fix={latitude:1,longitude:2,accuracy:25,at:Date.now(),moving:false};
+  const result=phone.sync({liveId:id,fix,samples:[]},active);
+  a.abort();
+  assert.equal(calls[0].signal.aborted,false);
+  b.abort();
+  converted.resolve(Response.json({status:'1',locations:'2,1'}));
+  await Promise.all([first,second,result]);
+  assert.deepEqual(calls.map(c=>c.path),['/v3/assistant/coordinate/convert','/v1/forecast']);
+  assert.ok(calls.every(c=>c.signal.aborted));
+  assert.deepEqual(phone.journal.read('location',24,true),[]);
+});
+
 test('sense place and weather use bounded mock provider data and keep exact coordinates out of the journal',async t=>{
   t.mock.timers.enable({apis:['Date'],now});
   const calls=[];

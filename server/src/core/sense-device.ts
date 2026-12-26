@@ -22,6 +22,7 @@ class PlaceResolver {
   private next=0;
   constructor(private send:Transport,private key:string|undefined){}
   private async api(path:string,params:Record<string,string>,signal:AbortSignal){
+    signal.throwIfAborted();
     const url=new URL('https://restapi.amap.com/v3/'+path);
     url.search=new URLSearchParams({...params,key:this.key!}).toString();
     const res=await this.send(url,{method:'GET',headers:{Accept:'application/json'},signal});
@@ -31,19 +32,19 @@ class PlaceResolver {
   prune(){
     if(this.previous&&Date.now()-this.previous.at>=900000)this.previous=undefined;
   }
-  async resolve(fix:Fix){
+  async resolve(fix:Fix,signal:AbortSignal){
     if(fix.resolve===false||fix.home===true)return;
     this.prune();
     const now=Date.now(),cell=fix.latitude.toFixed(3)+','+fix.longitude.toFixed(3);
     if(this.previous?.cell===cell&&now-this.previous.at<900000)return this.previous.place;
     if(!this.key||now<this.next||fix.accuracy>250||now-fix.at>=30*60000)return fix.place;
     this.next=now+30000;
-    const signal=AbortSignal.timeout(4500);
     try{
       const point=fix.longitude.toFixed(6)+','+fix.latitude.toFixed(6);
       const {locations}=z.object({status:z.literal('1'),locations:z.string().regex(/^-?[\d.]+,-?[\d.]+$/)}).parse(
         await this.api('assistant/coordinate/convert',{locations:point,coordsys:'gps'},signal));
       const {regeocode:geo}=mapReply.parse(await this.api('geocode/regeo',{location:locations,radius:'150',extensions:'all'},signal));
+      signal.throwIfAborted();
       const {province,city,district,streetNumber}=geo.addressComponent;
       const area=[city||province,district,streetNumber?.street].filter(Boolean).join(' ');
       const names=geo.pois?.map(p=>p.name).filter(Boolean).slice(0,3).join(', ');
@@ -71,28 +72,32 @@ export class SenseDevice {
   }
   async sync(input:z.infer<typeof syncInput>,active:()=>boolean){
     const {fix,liveId}=input;
-    const isLive=!!liveId&&this.journal.request?.id===liveId;
+    const live=liveId?this.journal.liveSignal(liveId):undefined;
+    if(liveId&&!live)return fail(409,'sense_request_expired');
     const now=Date.now();
     if(input.samples.some(x=>x.at>now+60000)||fix&&fix.at>now+60000)return fail(400,'future_reading');
     let reading:number|undefined;
     for(const sample of [...input.samples].sort((a,b)=>a.at-b.at)){
-      const heart=isLive&&this.journal.request?.kind==='heart'&&sample.source==='ble'&&
+      const heart=!!live&&this.journal.request?.kind==='heart'&&sample.source==='ble'&&
         sample.kind==='body'&&sample.data.heartRate!==undefined;
       const at=this.journal.add(sample,heart);
       if(heart&&at!==undefined)reading=at;
     }
     let place:string|undefined,weather;
     if(fix&&fix.at>now-day){
-      const [name,conditions]=await Promise.all([this.places.resolve(fix),
-        now-fix.at<30*60000?this.weather.context({enabled:true,location:{latitude:fix.latitude,longitude:fix.longitude}},AbortSignal.timeout(4500)).catch(()=>undefined):undefined]);
+      const timeout=AbortSignal.timeout(4500);
+      const signal=live?AbortSignal.any([live,timeout]):timeout;
+      const [name,conditions]=await Promise.all([this.places.resolve(fix,signal),
+        now-fix.at<30*60000?this.weather.context({enabled:true,location:{latitude:fix.latitude,longitude:fix.longitude}},signal).catch(()=>undefined):undefined]);
       if(!active())return fail(401,'device_unpaired');
+      if(live?.aborted)return {ok:true};
       // Never forward coordinate-like text or a street number from a free-text device label.
       place=name&&!/(?:[-+]?\d{1,3}\.\d+\s*[,， ]\s*[-+]?\d{1,3}\.\d+|\d+\s*(?:号|室|栋|单元)|^\d+\s+\p{L})/u.test(name)?name:undefined;
       if(place||fix.moving!==undefined||fix.home!==undefined){
         const at=this.journal.add({kind:'location',at:fix.at,source:'phone',data:{
           ...(place?{place}:{}),...(fix.home===undefined?{}:{home:fix.home}),
           ...(fix.moving===undefined?{}:{moving:fix.moving}),accuracyMeters:Math.round(fix.accuracy)}});
-        if((place||fix.home!==undefined)&&isLive&&this.journal.request?.kind==='location')reading=at;
+        if((place||fix.home!==undefined)&&live&&this.journal.request?.kind==='location')reading=at;
       }
       if(conditions){
         const {temperatureC,condition,precipitationProbabilityPercent,retrievedAt}=conditions;
@@ -100,7 +105,7 @@ export class SenseDevice {
         this.journal.add({kind:'weather',source:'open-meteo',at:Date.parse(retrievedAt),data:weather});
       }
     }
-    if(isLive)this.journal.complete(liveId,reading);
+    if(live)this.journal.complete(liveId,reading);
     return {ok:true,place,weather,request:this.journal.request};
   }
 }

@@ -216,6 +216,27 @@ test('weather preference gates actual outbound context and preserves ordinary ch
   for(const index of [2,3,5])assert.doesNotMatch(JSON.stringify(outbound[index]),/User weather context\\n/);
 });
 
+test('shared city lookup stops before forecast when the last page closes, without poisoning a retry',async()=>{
+  const calls=[],found=Promise.withResolvers();
+  const service=new WeatherService(async(url,{signal})=>{
+    calls.push({path:url.pathname,signal});
+    return url.pathname.endsWith('/search')?found.promise:Response.json(weatherSample);
+  });
+  const preference={enabled:true,location:{city:'Synthetic'}};
+  const a=new AbortController(),b=new AbortController();
+  const first=service.context(preference,a.signal),second=service.context(preference,b.signal);
+  a.abort();
+  assert.equal(calls[0].signal.aborted,false);
+  b.abort();
+  found.resolve(Response.json({results:[{name:'Synthetic',latitude:1,longitude:2}]}));
+  await Promise.all([first,second].map(p=>assert.rejects(p,{name:'AbortError'})));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls.map(x=>x.path),['/v1/search']);
+  assert.equal(calls[0].signal.aborted,true);
+  assert.equal((await service.context(preference,new AbortController().signal)).status,'fresh');
+  assert.deepEqual(calls.map(x=>x.path),['/v1/search','/v1/search','/v1/forecast']);
+});
+
 test('weather merges parallel lookups and marks stale data after upstream failure',async()=>{
   let time=Date.UTC(2035,4,4),calls=0;
   const service=new WeatherService(async()=>{
