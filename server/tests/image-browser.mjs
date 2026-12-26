@@ -116,7 +116,8 @@ globalThis.imageFixtures={
     const photo=phoneSnapshot(char).content.photos[0];
     await inspectPhoneAction({dataset:{phone:'image',index:'0'}});
     await shopGenerateImage({id:'fixture-product',title:'合成商品',description:'保留商品资料'});
-    forumPreferences().images=true;
+    editForumPreferences().images=true;
+    if(!forumPreferences().images)throw Error('Fixture did not enable forum images');
     const random=Math.random;
     Math.random=()=>0;
     try{await generateForumPosts();}finally{Math.random=random;}
