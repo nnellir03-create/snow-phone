@@ -41,13 +41,22 @@ function fixture(t){
   };
   registerPrivateChat(app,{authorize:()=> 'synthetic'},config,transport,{},...Array(14).fill(undefined),
     gate,...Array(5).fill(undefined),()=>state.active,undefined,repo.conversations,repo);
-  const send=(scene,timed={role:'a',day,zone:'UTC'},role='a')=>app.inject({method:'POST',url:'/api/v1/b2/language/'+scene,
+  const send=(scene,timed={role:'a',day,zone:'UTC'},role='a',appData)=>app.inject({method:'POST',url:'/api/v1/b2/language/'+scene,
     headers:{'x-sp-bill-role':role},payload:{turnId:randomUUID(),attemptId:randomUUID(),stream:false,context:{},
-      ...(timed&&{timed}),input:{current:{text:'Write a note.'},history:[],app:scene===note?{localTime:'17:02'}:{invitationKind:'guess'}}}});
+      ...(timed&&{timed}),input:{current:{text:'Write a note.'},history:[],app:appData??(scene===note?{localTime:'17:02'}:{invitationKind:'guess'})}}});
   return {state,gate,send,select,repo};
 }
 
 for(const scene of [note,invite]){
+  test(scene+' cannot be sent again by another page after losing a response',async t=>{
+    const {send,state}=fixture(t);
+    state.sent=()=>{throw Error('lost after dispatch');};
+    assert.ok((await send(scene)).statusCode>=400);
+    state.sent=undefined;
+    const retry=await send(scene);
+    assert.equal(state.calls,1);
+    assert.equal(retry.statusCode,403);
+  });
   test(scene+' cannot call the model during a private turn or use an unbound role',async t=>{
     const {send,state,gate}=fixture(t);
     const release=await gate.acquire('a',new AbortController().signal);
@@ -77,6 +86,29 @@ for(const scene of [note,invite]){
     assert.equal(state.calls,1);
   });
 }
+
+test('a standalone habit check-in needs an eligible persisted batch even without sense access',async t=>{
+  const {send,state,repo}=fixture(t);
+  const scene='habit-wake-up',habitAt=now-80000;
+  const proof={role:'a',day,zone:'UTC',habitAt,openedAt:now-90000};
+  const input={today:day,habitCheckins:JSON.stringify([{date:day,waterCups:2}])};
+  const run=(timed=proof,data=input)=>send(scene,timed,'a',data);
+  assert.equal((await run(null)).statusCode,403);
+  assert.equal((await run()).statusCode,403);
+  repo.save('char','a',1,{name:'a',permissions:{0:true}},randomUUID(),randomUUID());
+  const put=repo.db.prepare('INSERT INTO app_records(id,role_id,ordinal,revision,payload,domain) VALUES(?,?,1,1,?,?)');
+  put.run('settings',null,JSON.stringify({toggle0:true,interval:1}),'remaining-app');
+  put.run(day,null,JSON.stringify({'habit-water':2}),'habit-checkin');
+  const records={waterCups:2};
+  put.run('a','a',JSON.stringify({updatedAt:habitAt,updates:{[day]:records},attempted:JSON.stringify([habitAt,[[day,records]]])}),'habit-wakeup');
+  assert.equal((await run({...proof,openedAt:now-20000})).statusCode,403);
+  assert.equal((await run(proof,{...input,habitCheckins:'[]'})).statusCode,403);
+  assert.equal(state.calls,0);
+  const accepted=await run();
+  assert.equal(accepted.statusCode,200,accepted.body);
+  assert.equal((await run()).statusCode,403);
+  assert.equal(state.calls,1);
+});
 
 test('an invitation rechecks the selected couple just before dispatch',async t=>{
   const {send,state,select}=fixture(t);

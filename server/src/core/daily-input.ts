@@ -4,13 +4,13 @@ import type {Profile,ProfileRow} from '../business/profile-repository.ts';
 import {textInput} from '../contracts.ts';
 
 export type DailyKind='schedule'|'diary';
-function localClock(zone:string){
+export function localClock(zone:string){
   const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
-    hour:'2-digit',hourCycle:'h23'});
+    hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   return (ms:number)=>{
-    const {year,month,day,hour}=Object.fromEntries(fmt.formatToParts(ms).map(p=>[p.type,p.value]));
+    const {year,month,day,hour,minute}=Object.fromEntries(fmt.formatToParts(ms).map(p=>[p.type,p.value]));
     const date=year+'-'+month+'-'+day;
-    return {day:date,hour:Number(hour),diary:diaryDay(date,Number(hour))};
+    return {day:date,hour:Number(hour),minute:Number(hour)*60+Number(minute),diary:diaryDay(date,Number(hour))};
   };
 }
 export function calendar(zone:string,account?:AccountLifeClock){

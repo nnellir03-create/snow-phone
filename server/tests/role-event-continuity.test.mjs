@@ -27,6 +27,22 @@ function setup(t){
   return {repo,models,toggle};
 }
 const reply=()=>Response.json({choices:[{finish_reason:'stop',message:{content:'{"decision":"send","text":"Late"}'}}]});
+test('the server excludes expired or future idle slots before taking any claim',async t=>{
+  const {repo,models}=setup(t),openedAt=Date.now(),claims=[];
+  const wake=()=>contact({role:'a',zone:'UTC',openedAt},repo,models,()=>assert.fail('unexpected dispatch'),
+    (_,time)=>{claims.push(time);return false;},()=>true);
+  await wake();
+  t.mock.timers.tick(59999);
+  await wake();
+  assert.deepEqual(claims,[]);
+  t.mock.timers.tick(1);
+  await wake();
+  assert.deepEqual(claims,[openedAt+60000]);
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:'fresh',
+    profile:{role:'a',author:'user',text:'fixture',createdAt:Date.now()}}]});
+  await wake();
+  assert.deepEqual(claims,[openedAt+60000]);
+});
 test('revoking then restoring global wake never revives an old sense decision',t=>{
   const {repo,toggle}=setup(t),event=roleEvents.sense(repo,'a');
   assert.ok(event.current());

@@ -28,7 +28,7 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{inlineGeneration?:true;mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[]},plugins?:PluginSource,singleDecision=false):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{inlineGeneration?:true;mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[];dispatch?:()=>boolean},plugins?:PluginSource,singleDecision=false):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const event=roleEvents.sense(repo,role);
@@ -67,7 +67,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const id=randomUUID();
   const meter=models.bill?.task('sense-contact',snap,{id,role,source:'sense'});
   const system=options?.habit?habitContactV1:singleDecision&&options?.mcp?outreachPromptsV2.sense:senseDecisionV1;
-  const output=await decideOutreach({snap,meter,signal,current,transport,request,system,
+  const output=await decideOutreach({snap,meter,signal,current,transport,request,system,dispatch:options?.dispatch,
     sent(){attempt.failure='unknown';},received(ok){received=ok;}},
     reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined,singleDecision?history:undefined).catch(error=>{
       if(signal.aborted)return;

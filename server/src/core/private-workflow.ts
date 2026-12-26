@@ -1,9 +1,66 @@
 import {z} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
+import {createHash} from 'node:crypto';
 import {DirectFailure} from '../b1/client.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
+import {turnLocks,type chatTasks,type PageAction} from './role-state.ts';
+import {readKey} from './workflow-reads.ts';
+import {verifiedReply} from './app-replies.ts';
 
 type Data=Record<string,unknown>;
+type Action=Pick<ToolCall,'name'|'arguments'>;
+
+// A restart must not turn a dependent write into an independent one. Keep
+// only the ordered locks and argument digests, never tool input or user text.
+// A later authorized decision must still select the exact remaining action.
+export function workflowProgress(work:ReturnType<typeof chatTasks>){
+  const {ledger,sent,stamp}=work;
+  const markers=[...sent];
+  const saved=markers.find(id=>id.startsWith('steps:'));
+  let order=saved?.slice(6).split(',');
+  let verified=0;
+  while(order&&verified<order.length&&markers.some(id=>id.startsWith('step:'+(verified+1)+':')))verified++;
+  const lock=({name,arguments:args}:Action)=>turnLocks(name,args.action)[0];
+  const key=(call:Action)=>lock(call)+'/'+createHash('sha256').update(readKey(call)).digest('hex');
+  const conflict=():never=>{throw new DirectFailure('tool_state_conflict',409);};
+  function check(call:Action){
+    if(!saved||!order)return;
+    const prefix=lock(call)+'/';
+    const i=order.findIndex(step=>step.startsWith(prefix));
+    if(i>=0&&(i!==verified||order[i]!==key(call)||i>0&&!sent.has('step:'+i+':'+stamp())))conflict();
+  }
+  return {
+    ...work,check,
+    beginWrites(calls:readonly Action[]){
+      const steps=calls.map(key);
+      if(order){
+        const start=order.indexOf(steps[0]);
+        if(start<0||steps.some((step,i)=>order![start+i]!==step))conflict();
+      }else{
+        if(!ledger.claim('steps:'+steps.join(',')))conflict();
+        order=steps;
+      }
+    },
+    dispatch(action:PageAction){
+      check({name:action.toolName,arguments:action.arguments});
+      work.dispatch(action);
+    },
+    receipt(call:Action,value:Data){
+      work.receipt(call.name,value);
+      // A pending attachment or temporary player state is not a durable receipt.
+      if(!order||verified>=order.length-1||order[verified]!==key(call)||
+         call.name==='manage_shared_music'||value.status!=='ok'&&value.status!=='saved'||
+         !verifiedReply(call.name,call.arguments,value))return;
+      const proof=stamp();
+      if(!proof)return;
+      const marker='step:'+(verified+1)+':'+proof;
+      if(ledger.claim(marker)){
+        sent.add(marker);
+        verified++;
+      }
+    }
+  };
+}
 type Tool={name:string; validateArguments:(args:unknown)=>boolean};
 export type WorkflowHost={
   signal:AbortSignal;
@@ -19,6 +76,8 @@ export type WorkflowHost={
   complete?:(call:ToolCall,value:Data,reserve:number)=>Promise<Data>;
   parallel?:(call:ToolCall)=>boolean;
   runBatch?:(calls:readonly ToolCall[])=>Promise<Data[]>;
+  beginWrites?:(calls:readonly ToolCall[])=>void;
+  progress?:(verified:number)=>void;
 };
 export type WorkflowResult={
   outcome:'success'|'unavailable'|'failed';
@@ -150,6 +209,10 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
   host.signal.throwIfAborted();
   const {steps,offered,readCount}=prepare(raw,host);
   const calls:ToolCall[]=[],results=new Map<string,Data>();
+  const accept=(id:string,value:Data)=>{
+    results.set(id,value);
+    host.progress?.(results.size);
+  };
   const finish=(outcome:WorkflowResult['outcome'])=>({outcome,calls,results});
   const check=(call:ToolCall)=>{
     host.signal.throwIfAborted();
@@ -198,8 +261,8 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
           step.id===node.select?.exclude?.from&&step.name==='read_shopping_orders');
         const selected=choose(node.select,value,results,shoppingOrders);
         if(!selected)return finish('unavailable');
-        results.set(node.id,{...value,selected});
-      }else results.set(node.id,value);
+        accept(node.id,{...value,selected});
+      }else accept(node.id,value);
     }
   }
   const changes:ToolCall[]=[];
@@ -216,13 +279,14 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
     changes.push(call);
   }
   reserve(changes.length);
+  if(changes.length>1)host.beginWrites?.(changes);
   for(const [i,call] of changes.entries()){
     check(call);
     calls.push(call);
     const value=await host.run(call);
     host.signal.throwIfAborted();
     if(!host.verified(call,value))return finish('failed');
-    results.set(steps[readCount+i].id,value);
+    accept(steps[readCount+i].id,value);
   }
   return finish('success');
 }

@@ -133,6 +133,10 @@ export class SenseHub {
   private token(owner:string){
     return this.db.prepare('SELECT token FROM sense_devices b JOIN devices d ON d.digest=b.session AND d.owner=b.owner WHERE b.owner=? AND d.expires>?').get(owner,Date.now())?.token as string|undefined;
   }
+  peek(owner:string){
+    const current=this.devices.get(owner);
+    if(current&&current.binding===this.token(owner))return current;
+  }
   find(owner:string){
     const hash=this.token(owner);
     const old=this.devices.get(owner);

@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fastify from 'fastify';
 import {randomUUID} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {senseToolV1} from '../dist/core/sense-tool.js';
 import {decideSense} from '../dist/core/sense-decision.js';
 import {contact} from '../dist/core/account-jobs.js';
+import {roleEvents} from '../dist/core/agent-runtime.js';
 import {SenseAccess} from '../dist/core/sense.js';
 import {SenseDevice} from '../dist/core/sense-device.js';
 
@@ -127,22 +132,124 @@ test('Latest mode retains only the newest value of each metric and expires indiv
 function senseChecks(t,transport,options={}){
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const {phone}=fixture(t);
-  const repo={senseCandidate:role=>({key:role,context:{}}),...options.repo};
-  const sense=new SenseAccess({find:()=>phone},'owner',repo,()=>true);
+  let archive=new ProfileRepository(options.file??':memory:');
+  const repo={senseCandidate:role=>({key:role,context:{}}),transaction:run=>archive.transaction(run),
+    turnEffects:(...args)=>archive.turnEffects(...args),...options.repo};
+  const sense=new SenseAccess({find:()=>phone,peek:()=>phone},'owner',repo,()=>true);
   const models=new ConfigRepository(':memory:'),base='https://synthetic.example/v1/';
   const app=Fastify();
-  t.after(async()=>{await app.close();models.close();});
+  t.after(async()=>{await app.close();models.close();archive.close();});
   models.approve(base,0);
   models.activate(models.save({base,key:'mock-key',label:'Test',model:'fixture',protocol:'openai-compatible',parameters:{}},1),2);
   const calls=[];
   sense.register(app,{authorize(){}},models,async(_,req)=>{
     calls.push(JSON.parse(JSON.parse(Buffer.from(req.body)).messages[1].content).observations.map(e=>e.reason));
     return transport(req,calls.length);
-  },undefined,undefined,options.claim);
+  },undefined,undefined,options.claim,options.single);
   const check=(role='role',extra={})=>app.inject({method:'POST',url:'/api/v1/b2/sense-contact',payload:{role,zone:'UTC',...extra}});
   phone.journal.add({kind:'location',at:Date.now(),source:'phone',data:{place:'Synthetic park'}});
-  return {check,calls,phone,repo,models};
+  return {check,calls,phone,repo,models,sense,
+    operations:()=>archive.db.prepare('SELECT * FROM operations').all(),
+    reopen(){archive.close();archive=new ProfileRepository(options.file);phone.journal.close();}};
 }
+
+test('sense due is read-only and follows the same page, permission, expiry and backoff rules as dispatch',async t=>{
+  const f=senseChecks(t,()=>{throw Error('Connection failed before dispatch')},{single:true});
+  const now=Date.now(),due=()=>f.sense.due('role',now-1);
+  assert.equal(f.sense.due('role',now),false);
+  assert.equal(due(),true);
+  assert.equal(due(),true);
+  const granted=f.repo.senseCandidate;
+  f.repo.senseCandidate=()=>undefined;
+  assert.equal(due(),false);
+  f.repo.senseCandidate=granted;
+  assert.deepEqual(f.operations(),[]);
+  assert.deepEqual(f.calls,[]);
+  await f.check();
+  t.mock.timers.tick(59999);
+  assert.equal(due(),false);
+  t.mock.timers.tick(1);
+  assert.equal(due(),true);
+  t.mock.timers.tick(86400000-60000);
+  assert.equal(due(),false);
+  assert.equal(f.phone.journal.rows.length,1,'a read must not prune the journal');
+  assert.deepEqual(f.operations(),[]);
+});
+
+test('sense dispatch survives restart and filters only the replayed observation from a new batch',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'synthetic-sense-'));
+  const f=senseChecks(t,(req,n)=>{
+    assert.equal(req.beforeSend(),true);
+    if(n===1)throw Error('Unknown after dispatch');
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"decision":"skip"}'}}]});
+  },{file:join(root,'account.db'),single:true});
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const at=Date.now(),replay={kind:'location',at,source:'phone',data:{place:'Synthetic park'}};
+  assert.notEqual((await f.check()).statusCode,200);
+  f.reopen();
+  t.mock.timers.tick(60000);
+  f.phone.journal.add(replay);
+  assert.deepEqual((await f.check()).json(),{});
+  assert.deepEqual(f.calls,[['place_changed']]);
+  assert.equal(f.sense.due('role',at),false);
+  assert.equal(f.sense.due('other',at),true);
+  f.phone.journal.add({kind:'sleep',at:Date.now(),source:'phone',data:{napMinutes:15}});
+  assert.equal(f.sense.due('role',at),true);
+  assert.deepEqual((await f.check()).json(),{handled:true});
+  assert.deepEqual(f.calls,[['place_changed'],['nap_recorded']]);
+  assert.equal(f.operations().length,2);
+  assert.doesNotMatch(JSON.stringify(f.operations()),/Synthetic park|napMinutes|place_changed|phone/);
+});
+
+test('sense and habit reserve the same dispatched check-in and leave a later observation available',async t=>{
+  const f=senseChecks(t,req=>{
+    if(!req.beforeSend())throw Error('Dispatch denied');
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"decision":"send","text":"Take a break."}'}}]});
+  },{single:true,repo:{habitCandidate:()=>({key:'habit',records:[{date:'2030-03-01',waterCups:2}]})}});
+  const habitAt=Date.now()-120000;
+  assert.equal((await f.check('role',{habitAt})).json().message?.text,'Take a break.');
+  t.mock.timers.tick(1000);
+  f.phone.journal.add({kind:'sleep',at:Date.now(),source:'phone',data:{napMinutes:15}});
+  assert.notEqual((await f.check('role',{habitAt})).statusCode,200);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.sense.due('role',0),true);
+  assert.equal((await f.check()).json().message?.text,'Take a break.');
+  assert.equal(f.calls.length,2);
+});
+
+test('sense replays use the original device timestamp even when its clock was slightly ahead',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'synthetic-drift-'));
+  const f=senseChecks(t,req=>{
+    assert.equal(req.beforeSend(),true);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"decision":"skip"}'}}]});
+  },{file:join(root,'account.db'),single:true});
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const reading={kind:'sleep',at:Date.now()+30000,source:'phone',data:{napMinutes:20}};
+  f.phone.journal.add(reading);
+  assert.deepEqual((await f.check()).json(),{handled:true});
+  f.reopen();
+  t.mock.timers.tick(30000);
+  f.phone.journal.add(reading);
+  assert.deepEqual((await f.check()).json(),{});
+  assert.equal(f.calls.length,1);
+});
+
+test('a competing habit claim cannot partially reserve a batch of unsent observations',async t=>{
+  let checkin,allowed;
+  const f=senseChecks(t,req=>{
+    assert.ok(checkin.dispatch());
+    allowed=req.beforeSend();
+    throw Error('Cancelled before dispatch');
+  },{single:true,repo:{habitCandidate:()=>({key:'habit',records:[{date:'2030-01-01',waterCups:2}]})}});
+  const habitAt=Date.now()-120000;
+  checkin=roleEvents.habit(f.repo,'role',habitAt);
+  f.phone.journal.add({kind:'sleep',at:Date.now(),source:'phone',data:{napMinutes:20}});
+  assert.notEqual((await f.check('role',{habitAt})).statusCode,200);
+  assert.equal(allowed,false);
+  assert.equal(f.operations().length,1,'only the separate habit request was sent');
+  t.mock.timers.tick(60000);
+  assert.equal(f.sense.due('role',0),true);
+});
 
 test('a new page only combines sense events received and idle slots due after opening',async t=>{
   const slots=[];

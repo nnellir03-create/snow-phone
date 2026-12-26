@@ -81,7 +81,7 @@ export class ModelQueue {
   }
 }
 export const due=(time:number,now:number,since:number)=>Number.isSafeInteger(time)&&time>=since&&time<=now&&now-time<=86400000;
-const ask=z.strictObject({inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
+const ask=z.strictObject({openedAt:z.int().positive().optional(),inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
 const decision=z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
   .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))});
 const invitation=decision.extend({amberAction:z.literal('invite').optional()});
@@ -93,21 +93,26 @@ export function duringContact<T>(repo:ProfileRepository,role:string,run:(signal:
 export function scheduledIdle(time:number,interval:number,now:number){
   return interval&&time<=now?now-(now-time)%interval:time;
 }
+export function idleSlot({time,interval}:{time:number;interval:number},now:number,openedAt=0){
+  const slot=scheduledIdle(time,interval,now);
+  if(slot>openedAt&&slot<=now)return slot;
+}
 export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
   claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false){
   const task=ask.parse(input);
   return await duringContact(repo,task.role,stop=>idleContact(task,repo,models,transport,claim,valid,read,
     signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision))??{};
 }
-async function idleContact({role,zone,mcp,voiceCall,proactiveActions,inlineGeneration}:z.infer<typeof ask>,repo:ProfileRepository,
+async function idleContact({role,zone,mcp,voiceCall,proactiveActions,inlineGeneration,openedAt}:z.infer<typeof ask>,repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,claim:IdleClaim,valid:()=>boolean,read:((role:string)=>SenseReader|undefined)|undefined,
   signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false){
   const now=Date.now();
   const event=roleEvents.idle(repo,role);
   if(!event||signal.aborted||!valid())return {};
-  const {key,time,interval,context,timeAware}=event.state;
+  const {key,interval,context,timeAware}=event.state;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
-  const scheduled=scheduledIdle(time,interval,now);
+  const scheduled=idleSlot(event.state,now,openedAt);
+  if(scheduled===undefined)return {};
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
   const payload={localTime,trigger:'idle',...context};

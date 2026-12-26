@@ -56,7 +56,7 @@ export type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;ba
 export function decideOutreach(options:{
   snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
   system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
-  sent:()=>void;received?:(ok:boolean)=>void;
+  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;
 },reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const {snap,meter,system,request,signal,current,transport,sent,received}=options;
   const p=snap.parameters;
@@ -72,6 +72,7 @@ export function decideOutreach(options:{
           outreach?.apps?.verify(Date.now());
           outreach?.plugins?.verify();
           if(req.signal.aborted||!current()||req.beforeSend&&!req.beforeSend())return false;
+          if(options.dispatch&&!options.dispatch())return false;
         }catch{return false;}
         sent();
         return true;

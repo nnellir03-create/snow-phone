@@ -388,10 +388,16 @@ export function discoveryReads<T extends {name:string}>(tools:readonly T[],selec
 
 // App changes can guide selection only when the corresponding tool is already granted.
 export function selectPrivateTools<T extends {name:string}>(granted:readonly T[],input:Context,options:{
-  last?:string;changedApps?:readonly AppChange[];
+  last?:string;changedApps?:readonly AppChange[];changeGrants?:readonly T[];
   calendar?:boolean;listening?:readonly string[];discovery:boolean;library:boolean;savedNotes?:boolean;
 }){
-  const changes=roleEvents.apps(granted,options.changedApps,!!input.app?.readingPosition);
+  const changes=roleEvents.apps(options.changeGrants??granted,options.changedApps,!!input.app?.readingPosition)
+    .filter(key=>{
+      if(key==='notes'&&(!options.savedNotes||input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text))))return false;
+      if(key==='music'&&!options.listening?.includes('manage'))return false;
+      if(key==='reading'&&!allowsSharedReading(input))return false;
+      return canReadAppSnapshot(input,[key==='shopping'?'presents':key==='takeout'?'meals':key]);
+    });
   let tools=privateChatTools(granted,input,options.last,changes);
   tools=privateCalendarTools(granted,tools,options.calendar===true);
   tools=privateMusicTools(granted,tools,options.listening);
