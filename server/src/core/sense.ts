@@ -70,8 +70,9 @@ export class SenseAccess {
       if(habitAt!==undefined&&!habit)return fail(409,'stale_habit_checkin');
       const stop=new AbortController();
       reply.raw.once('close',()=>stop.abort());
-      const current=()=>this.active(req)&&device===this.hub.find(this.owner)&&!stop.signal.aborted;
-      return await duringContact(this.profiles,role,async()=>{
+      return await duringContact(this.profiles,role,async superseded=>{
+        const signal=AbortSignal.any([stop.signal,superseded]);
+        const current=()=>this.active(req)&&device===this.hub.find(this.owner)&&!signal.aborted;
         let sent=false;
         const response=await device.journal.decide(role,async(events,valid,attempt)=>{
           const now=Date.now(),idle=claim&&this.profiles.contactCandidate(role);
@@ -83,7 +84,7 @@ export class SenseAccess {
           try{
             const tools=!habit&&options.mcp?{...options,owner:access.authorizedSession(req).id}:{};
             const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
-              eligible,stop.signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.records},plugins);
+              eligible,signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.records},plugins);
             if(!current())return fail(409,'sense_access_revoked');
             // If nothing fit the joint prompt, leave the mandatory check-in to
             // its original path. Never do this for a sent or uncertain request.

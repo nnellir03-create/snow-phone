@@ -14,7 +14,7 @@ const limit=(code:string)=>new DirectFailure(code,429);
 // One instance per Fastify host. No pages or model arguments can change these limits.
 export class AgentGate {
   private readonly roles=new Set<string>();
-  private readonly contacts=new Set<string>();
+  private readonly contacts=new Map<string,AbortController>();
   private readonly waiting:Pending[]=[];
   readonly limits:Readonly<Required<AgentLimits>>;
   constructor(config:AgentLimits={}){
@@ -30,11 +30,15 @@ export class AgentGate {
   private busy(role:string){return this.roles.has(role)||this.contacts.has(role);}
   // Idle and sense checks skip busy roles before taking a claim. They already
   // hold a gateway slot and must not block a different role's chat tools.
-  async duringContact<T>(role:string,run:()=>Promise<T>):Promise<T|undefined>{
+  async duringContact<T>(role:string,run:(signal:AbortSignal)=>Promise<T>):Promise<T|undefined>{
     if(this.busy(role)||this.waiting.some(item=>item.role===role))return;
-    this.contacts.add(role);
-    try{return await run();}
-    finally{
+    const contact=new AbortController();
+    this.contacts.set(role,contact);
+    try{return await run(contact.signal);}
+    catch(error){
+      if(contact.signal.aborted&&error===contact.signal.reason)return;
+      throw error;
+    }finally{
       this.contacts.delete(role);
       this.drain();
     }
@@ -74,6 +78,8 @@ export class AgentGate {
       signal.addEventListener('abort',abort,{once:true});
       const index=foreground?this.waiting.findIndex(item=>!item.foreground):-1;
       this.waiting.splice(index<0?this.waiting.length:index,0,entry);
+      // An accepted chat supersedes idle work. Cleanup still owns the role until it finishes.
+      if(foreground)this.contacts.get(role)?.abort();
       this.drain();
     });
   }

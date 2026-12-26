@@ -71,22 +71,24 @@ const decision=z.strictObject({decision:z.literal('send'),text:z.string().trim()
 const invitation=decision.extend({amberAction:z.literal('invite').optional()});
 const skipped=z.strictObject({decision:z.literal('skip')});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
-export function duringContact<T>(repo:ProfileRepository,role:string,run:()=>Promise<T>){
+export function duringContact<T>(repo:ProfileRepository,role:string,run:(signal:AbortSignal)=>Promise<T>){
   return accountAgents(repo).duringContact(role,run);
 }
 export function scheduledIdle(time:number,interval:number,now:number){
   return interval&&time<=now?now-(now-time)%interval:time;
 }
-export async function contact(...args:Parameters<typeof idleContact>){
-  const {role}=ask.parse(args[0]);
-  return await duringContact(args[1],role,()=>idleContact(...args))??{};
-}
-async function idleContact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
+export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
   claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
-  const {role,zone,mcp,voiceCall,proactiveActions}=ask.parse(input);
+  const task=ask.parse(input);
+  return await duringContact(repo,task.role,stop=>idleContact(task,repo,models,transport,claim,valid,read,
+    signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins))??{};
+}
+async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<typeof ask>,repo:ProfileRepository,
+  models:ConfigRepository,transport:Transport,claim:IdleClaim,valid:()=>boolean,read:((role:string)=>SenseReader|undefined)|undefined,
+  signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
   const now=Date.now();
   const before=repo.contactCandidate(role);
-  if(!before||signal?.aborted||!valid())return {};
+  if(!before||signal.aborted||!valid())return {};
   const {key,time,interval,context,timeAware,fingerprint}=before;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=scheduledIdle(time,interval,now);
@@ -115,7 +117,7 @@ async function idleContact(input:unknown,repo:ProfileRepository,models:ConfigRep
   const p=snap.parameters;
   const current=()=>{
     const at=Date.now();
-    if(signal?.aborted||!valid()||bar&&!bar.current()||!due(scheduled,at,0)||at-now>=86400000||models.read().revision!==snap.revision)return false;
+    if(signal.aborted||!valid()||bar&&!bar.current()||!due(scheduled,at,0)||at-now>=86400000||models.read().revision!==snap.revision)return false;
     const candidate=repo.contactCandidate(role);
     return candidate?.key===key&&candidate.fingerprint===fingerprint;
   };
@@ -130,7 +132,7 @@ async function idleContact(input:unknown,repo:ProfileRepository,models:ConfigRep
       (context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
     const clock=timeAware?outreachTime(now,zone,current):undefined;
     output=await callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
-      protocol:snap.protocol,stream:false,signal:AbortSignal.any([AbortSignal.timeout(35000),...(signal?[signal]:[])]),strictSingle:true,
+      protocol:snap.protocol,stream:false,signal:AbortSignal.any([AbortSignal.timeout(35000),signal]),strictSingle:true,
       messages:[{role:'system',content:offerBar&&!mcp?amberWakeV1:bar?wakePromptV1+amberPrivateV1.shared:wakePromptV1},{role:'user',content:request}],
       nativeParameters:{top_k:p.topK,stop:p.stop},
       parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},

@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ModelQueue,contact,due,waitForDaily} from '../dist/core/account-jobs.js';
+import {accountAgents} from '../dist/core/agent-runtime.js';
 
 test('chat gets the next available slot; cancelled work is removed',async()=>{
   const q=new ModelQueue(1),signal=new AbortController().signal;
@@ -89,6 +90,34 @@ for(const [change,mutate,unchanged=false] of [
   assert.deepEqual([...claimed],[before.key]);
   assert.deepEqual(await run(),{});
   assert.equal(calls,1);
+});
+
+test('a queued private chat cancels only its own idle request and keeps a sent claim',async t=>{
+  const {repo,models}=await idleFixture(t);
+  const gate=accountAgents(repo),signal=new AbortController().signal;
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  let released=false;
+  const transport=async(_,req)=>{
+    assert.equal(req.beforeSend(),true);
+    started.resolve(req.signal);
+    await finish.promise;
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"decision":"send","text":"Late"}'}}]});
+  };
+  const running=contact({role:'a',zone:'UTC'},repo,models,transport,
+    ()=>({release(){released=true;},skip(){}}),()=>true);
+  const idle=await started.promise;
+  const other=await gate.acquire('b',signal);
+  assert.equal(idle.aborted,false);
+  other();
+  const chat=gate.acquire('a',signal);
+  const cancelled=idle.aborted;
+  finish.resolve();
+  const result=await running;
+  const end=await chat;
+  end();
+  assert.equal(cancelled,true);
+  assert.deepEqual(result,{});
+  assert.equal(released,false);
 });
 
 test('Account idle contact rechecks eligibility before dispatch and rejects an expired reply',async t=>{
