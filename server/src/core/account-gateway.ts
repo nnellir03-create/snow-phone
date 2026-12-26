@@ -1,3 +1,4 @@
+import {taskInbox} from './task-inbox.ts';
 import {AccountTasks} from './account-tasks.ts';
 import {taskResponse} from './task-response.ts';
 import {accountRecall} from '../memory/account-recall.ts';
@@ -149,7 +150,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }
     if(path==='/snow-phone-push.js'&&req.method==='GET')return reply.header('Service-Worker-Allowed','/').header('X-Content-Type-Options','nosniff')
       .type('application/javascript; charset=utf-8').send(notificationWorker);
-    if(path==='/account-client.js')return reply.type('application/javascript').send('window.snowTaskSupport=true;'+accountClient);
+    if(path==='/account-client.js')return reply.type('application/javascript').send('window.snowTaskSupport=true;'+accountClient+taskInbox);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return reply.code(409).send();
     const encoded=req.headers['x-sp-device'];
     let keys:unknown=[];
