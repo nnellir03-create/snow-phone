@@ -729,6 +729,7 @@ AI 配图预览|Preview AI image
     node.nodeValue=rendered;
   }
   function localizeAttributes(node){
+    if(node.hasAttribute('data-archived-id'))return;
     const attrs=uiTranslations.get(node)||{};
     for(const key of ['aria-label','title','placeholder']){
       const value=node.getAttribute(key);
@@ -742,7 +743,8 @@ AI 配图预览|Preview AI image
   }
   function localizeUI(root){
     if(root.nodeType===Node.TEXT_NODE){localizeTextNode(root);return;}
-    if(root.nodeType!==Node.ELEMENT_NODE)return;
+    // Archive rows already render their own labels. The sender and quoted text stay verbatim.
+    if(root.nodeType!==Node.ELEMENT_NODE||root.hasAttribute('data-archived-id'))return;
     if(root.matches('[aria-label],[title],[placeholder]'))localizeAttributes(root);
     root.querySelectorAll('[aria-label],[title],[placeholder]').forEach(localizeAttributes);
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
