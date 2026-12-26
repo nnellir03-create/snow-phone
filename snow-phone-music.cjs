@@ -16,7 +16,9 @@ const address = host + ':' + port;
 const localOrigin = 'http://' + address;
 const tailnetOrigin = (process.env.SNOW_PHONE_MUSIC_TAILNET_ORIGIN??process.env.NELLIE_MUSIC_TAILNET_ORIGIN) ? new URL((process.env.SNOW_PHONE_MUSIC_TAILNET_ORIGIN??process.env.NELLIE_MUSIC_TAILNET_ORIGIN)) : null;
 const tailnetLogin = (process.env.SNOW_PHONE_MUSIC_TAILNET_LOGIN??process.env.NELLIE_MUSIC_TAILNET_LOGIN);
-const cli = path.join(__dirname, 'node_modules/@music163/ncm-cli/dist/index.js');
+const cliEntry = 'node_modules/@music163/ncm-cli/dist/index.js';
+const dedicated = path.join(__dirname, 'music-runtime', cliEntry);
+const cli = fs.existsSync(dedicated) ? dedicated : path.join(__dirname, cliEntry);
 
 const html = path.join(__dirname, '小手机.html');
 // Shared exact allowlist for the legacy entry and Fastify.

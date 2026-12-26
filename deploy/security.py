@@ -30,10 +30,12 @@ assert not list(Path('/state').iterdir())
 for name in ('/ob/LICENSE','/ob/NOTICE.md','/app/LICENSE','/app/小手机.html','/app/server/src/memory/list.py'):
     assert Path(name).is_file(),name
 cli=Path('/app/node_modules/@music163/ncm-cli/dist/index.js')
+dedicated=Path('/app/music-runtime/node_modules/@music163/ncm-cli/dist/index.js')
 if PRIVATE_BUILD:
     assert not cli.exists(),'Optional CLI must not be in private builds'
+    assert not dedicated.exists(),'Dedicated CLI must not be in private builds'
 else:
-    assert cli.is_file(),cli
+    assert dedicated.is_file(),dedicated
 print('runtime PASS')
 """.replace("PRIVATE_BUILD",str(sys.argv[2:]==["--private"]))))
 

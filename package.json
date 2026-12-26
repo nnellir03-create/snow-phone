@@ -6,6 +6,7 @@
   "author": "Nellie",
   "scripts": {
     "start": "npm --prefix server run core",
+    "music:install": "npm --prefix music-runtime ci --ignore-scripts --no-audit --no-fund",
     "test": "node --test tests/*.test.cjs",
     "test:browser": "node --test tests/storage-browser.cjs tests/behavior-settings.cjs",
     "lint": "eslint . 小手机.html netease-challenge.html",
@@ -20,9 +21,6 @@
   },
   "dependencies": {
     "qrcode-generator": "1.4.4"
-  },
-  "optionalDependencies": {
-    "@music163/ncm-cli": "0.1.7"
   },
   "packageManager": "npm@11.20.0",
   "devDependencies": {

@@ -31,7 +31,7 @@ with tarfile.open(f) as t:
     text=t.extractfile('Dockerfile').read().decode()
 for old,new in [('ce2aa65d8dc9e8e0cdab0b4ee7b36d2426706be7',rev),
                 ('07d00c04640eb508442f98915d23063793545393b7c2f88ee95beaa933fa83d8',digest(f)),
-                ('npm ci --omit=dev --no-audit','npm ci --omit=dev --omit=optional --no-audit')]:
+                ('npm ci --omit=dev --no-audit && npm run music:install','npm ci --omit=dev --omit=optional --no-audit')]:
     if text.count(old)!=1:raise SystemExit('Review changed Dockerfile')
     text=text.replace(old,new)
 (d/'Dockerfile').write_text(text,newline='\n')

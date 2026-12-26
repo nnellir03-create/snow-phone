@@ -11,7 +11,7 @@ RUN echo '9c58d4022b8dc5bc38b54ff093430dbb0250076e785544d62e1e7516a30afba2  /tmp
 FROM node AS sp
 WORKDIR /app
 COPY sp.tar /tmp/
-RUN echo '07d00c04640eb508442f98915d23063793545393b7c2f88ee95beaa933fa83d8  /tmp/sp.tar' | sha256sum -c - && tar xf /tmp/sp.tar && npm install -g npm@11.20.0 && npm ci --omit=dev --no-audit && npm --prefix server ci --no-audit && npm --prefix server run build && npm --prefix server prune --omit=dev --no-audit && echo SP_PEAK=$(cat /sys/fs/cgroup/memory.peak)
+RUN echo '07d00c04640eb508442f98915d23063793545393b7c2f88ee95beaa933fa83d8  /tmp/sp.tar' | sha256sum -c - && tar xf /tmp/sp.tar && npm install -g npm@11.20.0 && npm ci --omit=dev --no-audit && npm run music:install && npm --prefix server ci --no-audit && npm --prefix server run build && npm --prefix server prune --omit=dev --no-audit && echo SP_PEAK=$(cat /sys/fs/cgroup/memory.peak)
 
 FROM base
 LABEL org.opencontainers.image.revision="ce2aa65d8dc9e8e0cdab0b4ee7b36d2426706be7" app.ob.revision="115d831d979bf67efc7150f976e2cb34c333c935"

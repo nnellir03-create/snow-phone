@@ -1,0 +1,11 @@
+{
+  "name": "snow-phone-legacy-music",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "engines": { "node": "24.13.0", "npm": "11.20.0" },
+  "packageManager": "npm@11.20.0",
+  "dependencies": {
+    "@music163/ncm-cli": "0.1.7"
+  }
+}
