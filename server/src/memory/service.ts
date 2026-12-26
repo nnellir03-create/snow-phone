@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import type {FastifyInstance,FastifyReply} from 'fastify';
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {fail,parse,type textInput} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
@@ -91,6 +91,8 @@ const format=(row:Bucket,domain:string)=>({id:row.id,title:row.title,text:row.co
   anchor:row.anchor,pin:row.pinned,archived:row.archived,hidden:row.hidden});
 type Ref=z.infer<typeof reference>;
 type Session={role:string;binding:string;expires:number;order:number};
+const acceptedTask=Symbol.for('snow-phone.acceptedTask');
+type TaskRequest=FastifyRequest['raw']&{[acceptedTask]?:()=>boolean};
 const cancellableReads=new Set(['view','search','network','breath','inbox','letters']);
 
 export class MemoryService{
@@ -138,12 +140,15 @@ export class MemoryService{
     this.sessions.set(key,{role,binding,expires,order});
     return {binding,channel};
   }
-  current(owner:string,ref:Ref){
+  private session(owner:string,ref:Ref){
     const session=this.sessions.get(owner+':'+ref.channel);
     if(!session||session.binding!==ref.binding||session.expires<=Date.now()||
       !this.writer.active(session.role)&&!this.writer.unregistered(session.role))
       return fail(403,'memory_forbidden');
-    return session.role;
+    return session;
+  }
+  current(owner:string,ref:Ref){
+    return this.session(owner,ref).role;
   }
   prepare(owner:string,ref:z.infer<typeof memoryTurn>,turn:string,input:z.infer<typeof textInput>){
     const role=this.current(owner,ref);
@@ -679,18 +684,25 @@ export class MemoryService{
       return view;
     }catch{return {job,state:'done'}}
   }
-  async handle(owner:string,ref:Ref,request:z.infer<typeof operation>,signal?:AbortSignal){
-    const role=this.current(owner,ref);
+  async handle(owner:string,ref:Ref,request:z.infer<typeof operation>,signal?:AbortSignal,task?:()=>boolean){
+    const {role,expires}=this.session(owner,ref);
+    if(task&&!task())return fail(403,'memory_forbidden');
     const w=this.writer;
+    // A new selection replaces the page channel. Only work already accepted by
+    // the gateway keeps its original role, space and session expiration.
+    const registry=task&&w.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=? AND archived=0');
+    let space=registry?.get(role)?.space;
     const op:typeof request=request.action==='settings'&&isDeepStrictEqual(w.permissions(role).value,request.value)
       ?{action:'view'}:request;
     const readSignal=cancellableReads.has(op.action)?signal:undefined;
     const retrieval=op.action==='search'||op.action==='network'||op.action==='breath';
     const check=()=>{
       readSignal?.throwIfAborted();
-      const current=this.current(owner,ref);
+      if(!task)this.current(owner,ref);
+      else if(!task()||expires<=Date.now()||registry?.get(role)?.space!==space||
+        space===undefined&&!w.unregistered(role))return fail(403,'memory_forbidden');
       if(retrieval&&!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
-      return current;
+      return role;
     };
     if(op.action==='turn'){
       const log=w.db.prepare(`SELECT l.injected FROM messages m JOIN memory_recall_logs l
@@ -713,7 +725,10 @@ export class MemoryService{
       if(op.action==='letters')return {letters:''};
       if(op.action==='network')return {mode:'concept',nodes:[],edges:[],...op.includeItems&&{items:[]}};
       if(op.action==='breath')return {threshold:null,total_candidates:0,passed_count:0,results:[],...op.includeItems&&{items:[]}};
-      if(op.action!=='rankPreview'&&op.action!=='indexBatch'&&op.action!=='summarize')w.initialize(role);
+      if(op.action!=='rankPreview'&&op.action!=='indexBatch'&&op.action!=='summarize'){
+        w.initialize(role);
+        space=registry?.get(role)?.space;
+      }
     }
     if(op.action==='settings'){
       w.prepareWrite();
@@ -728,10 +743,17 @@ export class MemoryService{
       if(result)return result;
     }
     if(op.action==='stageReview')w.stages.decide(role,op.stage,op.approve);
+    const saved=async(job:string)=>{
+      const result=await this.savedResult(role,job,check);
+      // A manual write can settle after the account closes. Keep its durable
+      // receipt, but do not release even the job identifier to a revoked task.
+      if(task)check();
+      return result;
+    };
     if(op.action==='run'||op.action==='save'){
       const job=w.enqueue(role,op.action==='save'?op.message:undefined);
       if(job&&await w.execute(role,job,false,check,signal)==='renewed')this.index.invalidate(role);
-      if(job&&op.action==='save')return this.savedResult(role,job,check);
+      if(job&&op.action==='save')return saved(job);
     }
     if(op.action==='approve'||op.action==='retry'){
       const job=w.db.prepare('SELECT state,mode,created,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job);
@@ -739,7 +761,7 @@ export class MemoryService{
       w.prepareWrite();
       const extraction=job.mode!=='manual'&&job.candidates===null;
       if(await w.execute(role,op.job,op.action==='approve',check,extraction?signal:undefined)==='renewed')this.index.invalidate(role);
-      if(op.action==='retry'&&job.mode==='manual')return this.savedResult(role,op.job,check);
+      if(op.action==='retry'&&job.mode==='manual')return saved(op.job);
     }
     if(op.action==='reject')await w.manager.run(role,op.job,async()=>{
       check();
@@ -989,8 +1011,9 @@ export class MemoryService{
   pageCursor(){
     return Number(this.writer.db.prepare('SELECT coalesce(max(rowid),0) n FROM messages').get()!.n);
   }
-  register(app:FastifyInstance,access:LocalAccess,device?:{ready:(req:import('fastify').FastifyRequest)=>boolean;allowed:(role:string)=>boolean}){
+  register(app:FastifyInstance,access:LocalAccess,device?:{ready:(req:FastifyRequest)=>boolean;allowed:(role:string)=>boolean}){
     const scheduler=new MemoryScheduler(this.writer);
+    const taskFor=(req:FastifyRequest)=>device&&this.writer.account?(req.raw as TaskRequest)?.[acceptedTask]:undefined;
     app.addHook('onResponse',async(req,reply)=>{
       if(reply.statusCode<300&&req.method==='PUT'&&['/api/v1/business/page','/api/v1/business/roles'].includes(req.routeOptions.url??'')){
         try{this.writer.initialize()}catch{app.log.warn('Memory initialization deferred')}
@@ -1007,8 +1030,9 @@ export class MemoryService{
         access.authorize(req);
         const page=this.writer.account||req.body!==undefined?
           parse(z.strictObject({openedAt:z.int().positive(),after:z.int().nonnegative()}),req.body):undefined;
-        if(!reply.raw.destroyed&&device.ready(req))
-          await scheduler.tick(role=>device.allowed(role)&&device.ready(req),untilClose(reply),page);
+        const task=taskFor(req);
+        const ready=()=>!reply.raw.destroyed&&(!task||task())&&device.ready(req);
+        if(ready())await scheduler.tick(role=>device.allowed(role)&&ready(),untilClose(reply),page);
         return {ok:true};
       });
     }else if(!this.writer.account){
@@ -1029,12 +1053,12 @@ export class MemoryService{
       const {action}=input.operation;
       const cancel=cancellableReads.has(action)||['rankPreview','indexBatch','run','retry','summarize','startHistory','resumeHistory'].includes(action);
       if(cancel&&reply.raw.destroyed)return;
-      return this.handle(owner,input.ref,input.operation,cancel?untilClose(reply):undefined);
+      return this.handle(owner,input.ref,input.operation,cancel?untilClose(reply):undefined,taskFor(req));
     });
     app.post('/api/v1/business/memory/transfer',{bodyLimit:4*1024*1024+4096},async req=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation:transferRequest}),req.body);
-      return this.handle(owner,input.ref,input.operation);
+      return this.handle(owner,input.ref,input.operation,undefined,taskFor(req));
     });
   }
 }
