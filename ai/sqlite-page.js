@@ -485,7 +485,7 @@
     return {sync,pictures,close,remember,discard:value=>discard(marker(value)),blob:async value=>(await get(marker(value))).blob};
   }
 
-  globalThis.openSnowPhonePage=async generation=>{
+  async function readPage(generation){
     const client=globalThis.SnowPhoneModelClient;
     const controller=new AbortController();
     globalThis.addEventListener('pagehide',event=>{
@@ -494,9 +494,23 @@
     const head=()=>client.pageTransaction(undefined,controller.signal);
     await client.startBusinessPage(generation);
     await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
-    let stamp=await head();
+    const stamp=await head();
     if(stamp.generation!==generation)conflict();
-    let view=await load(client,controller.signal);
+    const view=await load(client,controller.signal);
+    return {client,controller,head,stamp,view};
+  }
+
+  // Overlap authenticated reads with module compilation. A legacy tag waits for open.
+  const tagged=globalThis.document?.currentScript?.dataset?.generation;
+  let pending=tagged?readPage(tagged):undefined;
+  pending?.catch(()=>{}); // open awaits the original rejection even if compilation finishes later.
+  globalThis.openSnowPhonePage=async generation=>{
+    if(pending&&generation!==tagged)conflict();
+    const reading=pending??readPage(generation);
+    pending=undefined;
+    const snapshot=await reading;
+    const {client,controller,head}=snapshot;
+    let {stamp,view}=snapshot;
     if(!same(stamp,await head()))conflict();
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;

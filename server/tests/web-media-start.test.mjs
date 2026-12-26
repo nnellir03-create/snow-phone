@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -182,4 +183,25 @@ test('snapshot reads overlap independent domains, preserve cursor and role order
       ids:messages.map(m=>m.id),error};
   });
   assert.deepEqual(result,{width:4,grouped:true,roleWidth:3,ids:['alpha1','alpha2','beta1','beta2'],error:'business_revision_conflict'});
+});
+
+test('a tagged page starts once, reads only and rechecks the snapshot before use',async t=>{
+  const {page,boot}=await fixture(t);
+  await boot();
+  await page.evaluate(()=>{
+    const client=globalThis.SnowPhoneModelClient;
+    globalThis.counts={sessions:0,heads:0,reads:0,writes:0};
+    client.startBusinessPage=async()=>{globalThis.counts.sessions++;};
+    client.pageTransaction=async batch=>{
+      if(batch)globalThis.counts.writes++;
+      return {generation:'fixture',sequence:globalThis.counts.heads++};
+    };
+    const profiles=client.profileStore();
+    client.profileStore=()=>({read:async()=>{globalThis.counts.reads++;return profiles.read();}});
+  });
+  const script=await readFile(new URL('../../ai/sqlite-page.js',import.meta.url),'utf8');
+  await page.addScriptTag({content:'document.currentScript.dataset.generation="fixture";'+script});
+  assert.equal(await page.evaluate(()=>globalThis.counts.sessions),1);
+  await assert.rejects(page.evaluate(()=>globalThis.openSnowPhonePage('fixture')),/business_revision_conflict/);
+  assert.deepEqual(await page.evaluate(()=>globalThis.counts),{sessions:1,heads:2,reads:1,writes:0});
 });

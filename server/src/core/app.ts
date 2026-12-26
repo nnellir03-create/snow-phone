@@ -356,7 +356,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
           if(!html.includes(marker))throw Error('Storage entry missing');
           const start=html.lastIndexOf('<script>',html.indexOf(marker));
           if(start<0)throw Error('Storage script missing');
-          html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"></script><script type="module">'+
+          html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"'+(accountId?' data-generation="'+authority.generation+'"':'')+'></script><script type="module">'+
             (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
               (qwen?'SnowPhoneModelClient.qwenLink=true;':chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+

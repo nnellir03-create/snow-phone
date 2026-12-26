@@ -677,8 +677,7 @@ function recordHabit(id,value){
     queue.updates[day]={...queue.updates[day],[habitModelFields[id]]:value};
     queue.updatedAt=Date.now();
   }
-  save();
-  return true;
+  return save();
 }
 function pendingHabitWakeup(now,since=0){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
@@ -787,12 +786,15 @@ function openHabitSteps(){
     '<div class="row"><button type="button" class="soft" data-steps-cancel>取消</button><button class="primary">保存</button></div></form>';
   const form=dialog.querySelector('form');
   form.querySelector('[data-steps-cancel]').addEventListener('click',()=>dialog.close());
-  form.addEventListener('submit',event=>{
+  form.addEventListener('submit',async event=>{
     event.preventDefault();
     const updated=recordHabit('habit-steps',form.elements.steps.valueAsNumber);
-    if(imported!==undefined&&imported===linkedSteps())history.replaceState(history.state,'',location.pathname+location.search);
     dialog.close();
     if(updated)render();
+    if(imported===undefined)return;
+    // An earlier quota error can leave the same value pending in this tab.
+    const saved=updated?await updated:!pendingStateSave||await save();
+    if(saved&&imported===linkedSteps())history.replaceState(history.state,'',location.pathname+location.search);
   });
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);
@@ -14903,22 +14905,14 @@ const interactionBoundariesWorldbook={
   ].join('\n\n')}]
 };
 function worldbooks(){
+  const saved=state.worldbooks||[];
+  const presets=[interactionBoundariesWorldbook,littleCloserWorldbook].filter(preset=>!saved.some(book=>book.id===preset.id));
+  return saved.concat(structuredClone(presets));
+}
+function saveWorldbook(book){
   const books=state.worldbooks??=[];
-  const existing=books.find(book=>book.id===interactionBoundariesWorldbook.id);
-  if(existing){
-    const index=existing.entries.findIndex(entry=>entry.id==='bookshop');
-    if(index>=0){
-      const entry=structuredClone(interactionBoundariesWorldbook.entries[0]);
-      entry.enabled=existing.entries[index].enabled;
-      existing.entries[index]=entry;
-      existing.name=interactionBoundariesWorldbook.name;
-      if(existing.description==='关键词触发示例')existing.description='';
-    }
-  }
-  for(const preset of [interactionBoundariesWorldbook,littleCloserWorldbook]){
-    if(!books.some(book=>book.id===preset.id))books.push(structuredClone(preset));
-  }
-  return books;
+  if(!books.some(saved=>saved.id===book.id))books.push(book);
+  return save();
 }
 function worldbookTokens(value){
   // Same UTF-8 estimate as the server bill, including supplementary characters.
@@ -15050,8 +15044,8 @@ function editWorldbook(book){
       const title=data.get('name').trim();
       if(!title)throw Error(t('请填书名。','Enter a title.'));
       Object.assign(b,{name:title,depth:Number(data.get('depth')),budget:Number(data.get('budget')),scenes:data.getAll('scene'),roles:data.getAll('role')});
-      if(!book){b.id=uuid();worldbooks().push(b);}
-      worldbookId=b.id;save();render();
+      if(!book)b.id=uuid();
+      worldbookId=b.id;saveWorldbook(b);render();
     });
 }
 function worldbookKeywords(value){
@@ -15070,7 +15064,7 @@ function editWorldbookEntry(book,entry){
       if(!title||!content||(mode==='keyword'&&!keywords.length))throw Error(t('请填写条目名、内容及触发所需的关键词。','Enter a title, content, and any required keywords.'));
       Object.assign(e,{name:title,content,mode,keywords});
       if(!entry){e.id=uuid();book.entries.push(e);}
-      save();render();
+      saveWorldbook(book);render();
     });
 }
 function importWorldbook(value,fallback){
@@ -15098,7 +15092,7 @@ view.addEventListener('change',async event=>{
     try{
       if(file.size>16*1024*1024)throw Error(worldbookText('文件过大，上限为 16 MB。','The file exceeds 16 MB.'));
       const book=importWorldbook(JSON.parse((await file.text()).replace(/^\uFEFF/,'')),file.name.replace(/\.json$/i,''));
-      worldbooks().push(book);save();
+      saveWorldbook(book);
       if(activeWorldbook()){worldbookId=book.id;render();}
     }catch(error){
       const status=view.querySelector('[data-world-status]');
@@ -15109,7 +15103,7 @@ view.addEventListener('change',async event=>{
     const book=worldbooks().find(item=>item.id===input.dataset.worldToggle);
     const item=input.dataset.worldEntry?book?.entries.find(entry=>entry.id===input.dataset.worldEntry):book;
     if(item){
-      item.enabled=input.checked;save();
+      item.enabled=input.checked;saveWorldbook(book);
       const count=view.querySelector('[data-world-enabled]');
       if(count)count.textContent=worldbooks().filter(book=>book.enabled).length+' '+worldbookText('本启用中','enabled');
     }

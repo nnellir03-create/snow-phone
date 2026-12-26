@@ -825,6 +825,21 @@ test('older IndexedDB browsers can inspect an absent shelf and import immediatel
   assert.deepEqual(results,[[],undefined,0,{id:'first',text:'旧版浏览器。'}]);
 });
 
+async function rejectNextSave(page){
+  await oncePhoneDialog(page,dialog=>dialog.accept());
+  await page.evaluate(key=>{
+    const proto=globalThis.Storage.prototype,put=proto.setItem;
+    proto.setItem=function(name,value){
+      if(name===key){
+        proto.setItem=put;
+        globalThis.rejected=true;
+        throw new globalThis.DOMException('synthetic quota','QuotaExceededError');
+      }
+      return put.call(this,name,value);
+    };
+  },stateKey);
+}
+
 for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can be retried without duplicate notices',async t=>{
   const origin=await serveStatic(t);
   const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
@@ -855,18 +870,7 @@ for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can b
     return [deliveryOrders,shopping,messages];
   });
   const before=await inspect();
-  await oncePhoneDialog(page,dialog=>dialog.accept());
-  await page.evaluate(key=>{
-    const proto=globalThis.Storage.prototype,put=proto.setItem;
-    proto.setItem=function(name,value){
-      if(name===key){
-        proto.setItem=put;
-        globalThis.rejected=true;
-        throw new globalThis.DOMException('synthetic quota','QuotaExceededError');
-      }
-      return put.call(this,name,value);
-    };
-  },stateKey);
+  await rejectNextSave(page);
   await confirm.click();
   await page.waitForFunction(()=>globalThis.rejected);
   assert.deepEqual(await inspect(),before);
@@ -875,4 +879,93 @@ for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can b
   const saved=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),stateKey);
   assert.equal(saved.messages.filter(m=>m.kind===app+'Arrived').length,1);
   assert.equal(saved.messages.length-before[2].length,app==='delivery'?2:1);
+});
+
+test('a failed linked step import preserves the URL for explicit retry',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-06-06T11:00:00Z'));
+  const link=origin+'/#nellie-steps=2310&date=2026-06-06';
+  await page.goto(link);
+  await rejectNextSave(page);
+  const submit=async()=>{
+    await page.locator('[data-habit="habit-steps"]').click();
+    assert.equal(await page.locator('input[name=steps]').inputValue(),'2310');
+    await page.locator('.habit-steps-sheet button.primary').click();
+  };
+  await submit();
+  await page.waitForFunction(()=>globalThis.rejected);
+  assert.equal(page.url(),link);
+  await submit();
+  await page.waitForURL(origin+'/');
+  assert.equal(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).habitCheckins['2026-06-06']['habit-steps'],stateKey),2310);
+});
+
+test('symbol-only controls avoid loading a Chinese font until actual Chinese text is visible',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,{systemLanguage:'en'},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(key=>localStorage.setItem(key,JSON.stringify({
+    roles:[{id:'a',name:'Synthetic',permissions:{}}],settings:{systemLanguage:'en'},
+    messages:[{id:'1',role:'a',text:'Original text',author:'user',createdAt:Date.now()}]
+  })),stateKey);
+  const names=[];
+  await page.route(origin+'/fonts/**',route=>{
+    const name=new URL(route.request().url()).pathname.split('/').pop();
+    names.push(name);
+    if(!['xihei.ttf','roboto.ttf'].includes(name))return route.abort();
+    const bytes=readFileSync(path.join(root,'fonts',name+'.br'));
+    return route.fulfill({contentType:'font/ttf',body:require('node:zlib').brotliDecompressSync(bytes)});
+  });
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').click();
+  await page.locator('[data-role=a][data-go=chat]').click();
+  await page.locator('#thread').getByText('Original text').waitFor();
+  await page.evaluate(()=>globalThis.document.fonts.ready);
+  assert.deepEqual(names,['roboto.ttf']);
+  assert.equal(await page.locator('.chat-identity .avatar').innerText(),'✿');
+  assert.equal(await page.locator('[data-menu=chatInsights]').innerText(),'⋯');
+  const input=page.locator('#chatForm textarea[name=message]');
+  await input.fill('保留原文。');
+  await page.evaluate(()=>globalThis.document.fonts.ready);
+  assert.deepEqual(names,['roboto.ttf','xihei.ttf']);
+  assert.equal(await input.inputValue(),'保留原文。');
+});
+
+test('reading an old worldbook never replaces an original entry or adds preset books to an unrelated save',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(6000);
+  const original={id:'worldbook-example',name:'原书',enabled:true,depth:5,budget:1000,
+    scenes:['chat'],roles:[],position:'before',entries:[{id:'bookshop',enabled:true,mode:'always',
+      keywords:[],name:'个人条目',content:'原文保留。A quiet bookshop.'}]};
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(({key,original})=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    state.worldbooks=[original];
+    localStorage.setItem(key,JSON.stringify(state));
+  },{key:stateKey,original});
+  await page.goto(origin);
+  const entry=page.locator('[data-desktop-app="世界书"]');
+  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+  await entry.click();
+  await page.locator('[data-world-toggle="worldbook-little-closer"]').waitFor();
+  await page.locator('#view [data-action=back]').first().click();
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=language]').click();
+  await page.locator('[data-setting=systemLanguage]').selectOption('en');
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).settings.systemLanguage==='en',stateKey);
+  const books=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)).worldbooks,stateKey);
+  assert.deepEqual(await books(),[original]);
+  await page.reload();
+  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+  await entry.click();
+  await page.locator('[data-world-toggle="worldbook-little-closer"]').check();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).worldbooks.length===2,stateKey);
+  const saved=await books();
+  assert.equal(saved[1].enabled,true);
+  assert.deepEqual(saved[0],original);
 });
