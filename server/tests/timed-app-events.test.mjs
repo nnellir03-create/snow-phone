@@ -139,7 +139,7 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
     try{await channel?.close();}
     finally{await browser?.close();await app?.close();await rm(root,{recursive:true,force:true,maxRetries:4});}
   });
-  t.mock.timers.enable({apis:['Date'],now});
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(day)-2000});
   const calls=[];
   const transport=async(_,request)=>{
     if(request.beforeSend?.()===false)throw Error('cancelled');
@@ -158,30 +158,40 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
   const repo=target.authority.repo;
   browser=await chromium.launch();
   const context=await browser.newContext({timezoneId:'UTC',serviceWorkers:'block'});
-  channel=await routeAccount(context,target.socketPath);
+  channel=await routeAccount(context,target.socketPath,undefined,html=>html.replace('async function save(avatarUpdate){',
+    'globalThis.settled=()=>!outstandingSaves&&!desktopPlanBusy&&!dailyInvitationPending;async function save(avatarUpdate){'));
   const page=await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror',error=>channel.failures.push(error.message));
-  const requests=[];
+  const requests=[],polls=[];
   page.on('request',request=>{
     const path=new URL(request.url()).pathname;
+    if(path==='/api/v1/b2/timed-work')polls.push(request.postDataJSON());
     if(path.startsWith('/api/v1/b2/language/'))requests.push(path.split('/').at(-1));
   });
   await page.clock.install({time:new Date(Date.parse(day)-4000)});
   await page.clock.pauseAt(new Date(Date.parse(day)-2000));
   await page.goto(origin,{waitUntil:'networkidle'});
   await page.locator('#dock [data-go=messages]').waitFor();
+  const advance=async ms=>{
+    t.mock.timers.tick(ms);
+    // This jump skips seventeen hours of normal account activity. Renew through
+    // the real authenticated route before the page resumes its one-hour session.
+    if(ms>=3600000)await page.evaluate(()=>globalThis.SnowPhoneModelClient.resumeBusinessSession());
+    await page.clock.fastForward(ms);
+  };
   const tick=async(ms,scene,status)=>{
     const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/b2/language/'+scene);
     const saved=status===200&&page.waitForResponse(r=>r.request().method()==='PUT'&&
       new URL(r.url()).pathname==='/api/v1/business/page'&&r.request().postData().includes(
         scene===note?'"text":"Synthetic note."':'"question":"Which one?"'));
-    await page.clock.fastForward(ms);
+    await advance(ms);
     const result=await response;
     assert.equal(result.status(),status,await result.text());
     assert.equal(await result.request().headerValue('x-sp-bill-role'),'a');
     assert.deepEqual(result.request().postDataJSON().timed,{role:'a',day,zone:'UTC'});
     if(saved)assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>globalThis.settled());
     return result;
   };
   const plan=()=>repo.life.read().collections[note][0].payload;
@@ -193,7 +203,7 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
       const result=await tick(ms,scene,409);
       assert.match(await result.text(),/timed_event_busy/);
       assert.deepEqual(channel.failures.shift(),['/api/v1/b2/language/'+scene,409]);
-      await page.clock.fastForward(1000);
+      await advance(1000);
       if(scene===note)assert.deepEqual(plan(),{day,roleId:'a'});
       else{
         assert.equal(invitation().generationAttempted,true);
@@ -208,9 +218,11 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
   assert.equal(saved.text,'Synthetic note.');
   await deliver(17*3600000,invite);
   assert.equal(invitation().question,'Which one?');
-  await page.clock.fastForward(125000);
+  await advance(125000);
   await page.waitForLoadState('networkidle');
   assert.deepEqual(requests,busy===note?[note,note,invite]:[note,invite,invite]);
+  assert.ok(polls.length>=3&&polls.length<=6,'one read per observed minute, including skipped periods');
+  assert.ok(polls.every(item=>item.openedAt===Date.parse(day)-2000&&item.zone==='UTC'&&item.desktopRole==='a'));
   assert.equal(calls.length,2);
   assert.deepEqual(plan(),saved);
 });

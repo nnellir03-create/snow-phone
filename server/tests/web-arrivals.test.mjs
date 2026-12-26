@@ -34,6 +34,7 @@ async function openAccount(t,state){
 
 test('account opening, reload and reads preserve overdue orders until selected while new arrivals settle once',async t=>{
   const now=Date.parse('2026-06-06T10:00:00Z'),createdAt=now-600000;
+  t.mock.timers.enable({apis:['Date'],now});
   const meal=(id,deliverAt)=>({id,roleId:'a',createdAt,deliverAt,status:'delivering',payment:'character',
     shop:id,recipient:'Synthetic',total:5,packing:0,fee:0,items:[{name:'Tea',quantity:1,price:5}]});
   const box=(id,arrivesAt)=>({id,roleId:'a',createdAt,arrivesAt,recipientId:'char:a',recipient:'Synthetic',
@@ -51,6 +52,7 @@ test('account opening, reload and reads preserve overdue orders until selected w
   });
   await page.clock.install({time:new Date(now-1000)});
   await page.clock.pauseAt(new Date(now));
+  const advance=ms=>{t.mock.timers.tick(ms);return page.clock.fastForward(ms);};
   const initial=authority.repo.watermark();
   const openApp=async label=>{
     const entry=page.locator('[data-desktop-app="'+label+'"]');
@@ -67,7 +69,7 @@ test('account opening, reload and reads preserve overdue orders until selected w
     if(pass)await page.reload({waitUntil:'networkidle'});
     await openApp(pass?'购物':'外卖');
     await page.locator(pass?'[data-shop=orders]':'[data-delivery=orders]').first().tap();
-    await page.clock.fastForward(125000);
+    await advance(125000);
     await page.waitForLoadState('networkidle');
     assert.deepEqual(requests,[]);
     assert.deepEqual(await context.storageState({indexedDB:true}),before);
@@ -94,7 +96,7 @@ test('account opening, reload and reads preserve overdue orders until selected w
   await page.evaluate(()=>Object.defineProperty(globalThis.document,'hidden',{value:true,configurable:true}));
   const published=page.waitForResponse(r=>r.request().method()==='PUT'&&r.request().postData().includes('Due during this session'));
   const due=page.waitForResponse(r=>r.request().method()==='PUT'&&r.request().postData().includes('new-box'));
-  await page.clock.fastForward(400000);
+  await advance(400000);
   assert.equal((await due).status(),200);
   assert.equal((await published).status(),200);
   assert.deepEqual(authority.repo.life.read().collections['desktop-note'].map(n=>n.payload.text),['Due during this session']);
@@ -103,7 +105,7 @@ test('account opening, reload and reads preserve overdue orders until selected w
   assert.equal(orders().fresh.status,'completed');
   const final=authority.repo.watermark();
   await go();
-  await page.clock.fastForward(61000);
+  await advance(61000);
   await page.waitForLoadState('networkidle');
   assert.deepEqual(authority.repo.watermark(),final);
   await page.locator('#dock [data-go=messages]').tap();

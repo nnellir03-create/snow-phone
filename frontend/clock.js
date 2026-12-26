@@ -43,5 +43,31 @@ function createPhoneClock(localDay) {
       return {label,separator};
     };
   }
-  return {sampleLocalTime,clockTime,paintClock,archiveClock};
+  // The service owns deadlines. Merge simultaneous resume and timer reads, but
+  // never deliver a response to a restored page or a different time zone.
+  function accountWork(read,apply){
+    let pending,again=false;
+    return async function poll(changed=false){
+      const {signal,openedAt}=globalThis.snowAccount;
+      if(!openedAt||signal.aborted||!navigator.onLine)return;
+      if(pending===signal){again=true;return;}
+      pending=signal;
+      again=false;
+      const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+      try{
+        const {now,day,tasks}=await read({zone,openedAt},AbortSignal.any([signal,AbortSignal.timeout(10000)]));
+        if(signal.aborted||!navigator.onLine||!Number.isSafeInteger(now)||now<openedAt||
+          localDay(new Date(now))!==day||!Array.isArray(tasks)||zone!==(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'))return;
+        apply(now,day,tasks.filter(task=>task&&typeof task.role==='string'&&
+          (task.day===day||task.kind==='diary')),openedAt,changed);
+      }catch{/* A failed read cannot authorize local guesses about account work. */}
+      finally{
+        if(pending===signal){
+          pending=undefined;
+          if(again&&!signal.aborted)void poll();
+        }
+      }
+    };
+  }
+  return {sampleLocalTime,clockTime,paintClock,archiveClock,accountWork};
 }

@@ -343,7 +343,7 @@ function tick(){
 }
 
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-const {sampleLocalTime,clockTime:peekClock,paintClock,archiveClock}=createPhoneClock(localDay);
+const {sampleLocalTime,clockTime:peekClock,paintClock,archiveClock,accountWork}=createPhoneClock(localDay);
 const {walletMonth,salaryThrough,walletTab,walletScreen,selectWalletTab,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet,{heading,esc,systemText,uiIcon});
 // Catch up old balances on a wallet transaction. Only a new payday should write from the clock.
 const openedAt=Date.now(),openingDate=new Date(openedAt),openingPayday=salaryThrough(openingDate);
@@ -704,7 +704,9 @@ function recordHabit(id,value){
     queue.updates[day]={...queue.updates[day],[habitModelFields[id]]:value};
     queue.updatedAt=Date.now();
   }
-  return save();
+  const saved=save();
+  if(accountMode)void saved.then(ok=>{if(ok)queueTimedCheck();});
+  return saved;
 }
 function pendingHabitWakeup(now,since=0){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
@@ -774,7 +776,7 @@ async function flushHabitWakeup(now=Date.now(),since){
       current:{text:'Send one check-in message about the queued habit records.'},
       history:recentCharText(char.id,8),persona:chatPersona(char),
       app:{today:localDay(new Date(now)),habitCheckins:JSON.stringify(batch.map(([date,details])=>({date,...details}))),...textResponseLanguage()}
-    },AbortSignal.any([signal,AbortSignal.timeout(35000)]),undefined,{role:char.id})).trim();
+    },AbortSignal.any([signal,AbortSignal.timeout(35000)]),undefined,{role:char.id,habitAt:stamp})).trim();
     if(!text||!stillAllowed())return;
     const reply={id:combinedId||uuid(),role:char.id,author:'char',kind:'habitCheckin',text,createdAt:combinedId?message.createdAt:Date.now()};
     const remaining={...queue.updates};
@@ -794,7 +796,12 @@ async function flushHabitWakeup(now=Date.now(),since){
     lastHabitActivity=Date.now();
     showIncomingMessage(reply);
     if(page==='messages'||page==='chat'&&roleId===char.id)render();
-  }catch{}finally{
+  }catch(error){
+    if(error.message==='timed_event_busy'&&queue.attempted===signature&&stillAllowed()){
+      queue.attempted=previousAttempt;
+      await save();
+    }
+  }finally{
     habitWakeJob=false;
     if(accountMode){
       window.removeEventListener('offline',stop);
@@ -1687,6 +1694,7 @@ const dailyUnknown=new Set(),dailyPending=new Map();
 // Only local commits count. Loading older history or crossing an old message's timestamp is not a new event.
 const dailyChanges=new WeakMap();
 function dailyChange(char){
+  if(globalThis.snowAccount?.openedAt)queueTimedCheck();
   if(!dailyChanges.has(char))dailyChanges.set(char,{sources:new WeakSet()});
   return dailyChanges.get(char);
 }
@@ -1745,7 +1753,7 @@ function dailyRetryButtons(char){
       voiceAddressText(' · 结果未知，可能已消耗额度。手动重试',' · Result unknown. Usage may apply. Retry manually')+'</button>';
   }).join('');
 }
-async function refreshCharacterDaily(now=new Date(),manualKey,after){
+async function refreshCharacterDaily(now=new Date(),manualKey,after,tasks){
   if(globalThis.snowAccount?.signal.aborted||!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.SnowPhoneModelClient)return;
   const client=globalThis.SnowPhoneModelClient;
   const managed=client.dailyManaged||[];
@@ -1779,9 +1787,10 @@ async function refreshCharacterDaily(now=new Date(),manualKey,after){
     return requestCharacterDaily(state.roles.find(item=>item.id===id),kind,day,'manual',undefined,undefined,true,now);
   }
   for(const char of state.roles){
+    if(tasks&&chatJobs.has(char.id))continue;
     const change=dailyChanges.get(char);
     for(const kind of ['schedule','diary']){
-      if(!due(kind)){
+      if(tasks?!tasks.some(task=>task.role===char.id&&task.kind===kind&&task.day===dates[kind]):!due(kind)){
         if(!change||dates[kind]!==dates.schedule||hasDailyEntry(char,kind,dates[kind]))continue;
         if(!dailyHistory(char,kind,dates[kind],now).some(item=>change.sources.has(item)||change[kind]?.has(item)))continue;
       }
@@ -4821,7 +4830,8 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
   const context=scene==='voice-call-text'?{callHistory:state.settings.callHistory}:
     contextual?{history:typeof state.settings.history==='number'?state.settings.history:undefined}:{};
   const autoConnect=!['desktop-note-plan','together-invite-generate'].includes(scene);
-  const timed=accountMode&&!autoConnect?{role:bill.role,zone:dailyZone(),day:scene==='desktop-note-plan'?
+  const timed=accountMode&&scene==='habit-wake-up'?{role:bill.role,day:input.app.today,zone:dailyZone(),
+    habitAt:bill.habitAt,openedAt:window.snowAccount.openedAt}:accountMode&&!autoConnect?{role:bill.role,zone:dailyZone(),day:scene==='desktop-note-plan'?
     state.desktopNotePlan?.day:state.couples?.[bill.role]?.invitation?.day}:undefined;
   const characterScene=['desktop-note','desktop-note-plan','moment-reply','moment-update-with-image','phone-sync','voice-call-text',
     'book-discussion','toys-chat','together-invite','together-invite-generate','garden-note'].includes(scene)||
@@ -18227,13 +18237,13 @@ async function commitAccountContact(char,{message,note,care,daily},current,canAc
   }
   await commitAppToolFields(fields,guard);
 }
-async function checkAccountContact({scheduled=false,since=0}={}){
+async function checkAccountContact({scheduled=false,since=0,tasks}={}){
   // Activation checks need a visible page. Scheduled activity survives a tab switch.
   if(!accountMode||!state.settings.toggle0||!navigator.onLine||(!scheduled&&document.hidden))return;
   const session=window.snowAccount.signal;
   if(session.aborted)return;
   if(checkingContact){
-    if(scheduled||!contactAgain)contactAgain={scheduled,since};
+    if(scheduled||!contactAgain)contactAgain={scheduled,since,tasks};
     return;
   }
   checkingContact=true;
@@ -18247,14 +18257,16 @@ async function checkAccountContact({scheduled=false,since=0}={}){
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
       if(habitWakeJob===char.id)continue;
       const now=Date.now();
-      if(pendingHabitWakeup(now,since)?.char===char){
+      const due=kind=>tasks?.some(task=>task.role===char.id&&task.kind===kind);
+      if(tasks&&!due('sense')&&!due('idle'))continue;
+      if(!tasks&&pendingHabitWakeup(now,since)?.char===char){
         void flushHabitWakeup(now,since);
         continue;
       }
       const latestTimedText=()=>state.messages.findLast(m=>m.role===char.id&&(m.author==='user'||m.author==='char')&&
         !m.revoked&&typeof m.text==='string'&&m.text&&Number.isSafeInteger(m.createdAt));
       const last=latestTimedText();
-      const hadSense=char.permissions?.[14]===true,hadTime=state.settings.behavior2===true;
+      const hadSense=char.permissions?.[14]===true&&(!tasks||due('sense')),hadTime=state.settings.behavior2===true;
       const allowed=()=>!signal.aborted&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&state.settings.toggle0&&char.permissions?.[0]===true&&
         (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&latestTimedText()===last;
@@ -18281,14 +18293,9 @@ async function checkAccountContact({scheduled=false,since=0}={}){
         if(!current())continue;
         if(event?.handled){
           if(!event.message||char.permissions?.[14]!==true)continue;
-        }else{
-          const interval=Math.max(1,Number(state.settings.interval)||60)*60000;
-          const due=last&&last.createdAt+interval;
-          // Match scheduledIdle on the server. Only the latest interval can trigger a check.
-          const at=Date.now();
-          if(!due||at<due||at-(at-due)%interval<=since)continue;
-        }
-        const result=event?.handled?event:await coreModelRequest('/account-wake',{method:'POST',body,signal:requestSignal()});
+        }else if(tasks?!due('idle'):!last||now-last.createdAt<Math.max(1,Number(state.settings.interval)||60)*60000)continue;
+        const result=event?.handled?event:await coreModelRequest('/account-wake',{method:'POST',
+          body:since?{...body,openedAt:window.snowAccount.openedAt??since}:body,signal:requestSignal()});
         if(!result.message)continue;
         if(result.voiceCall===true)result.message.voiceCall=true;
         // Only the confirmed daily write may advance the expected revision.
@@ -18325,43 +18332,65 @@ async function checkAccountContact({scheduled=false,since=0}={}){
 // A timer may settle a deadline crossed by this page. Reading an old record is not a trigger.
 const openingDay=localDay(openingDate),openingMinutes=openingDate.getHours()*60+openingDate.getMinutes();
 const openingDaily=dailyDates(openingDate);
-let away=false;
+let away=false,lastPollMinute=Math.floor(openedAt/60000);
 function pageEvents(){
   if(away||globalThis.snowAccount?.signal.aborted)return;
   const now=Date.now(),date=new Date(now),today=localDay(date);
   const later=today>openingDay,plan=state.desktopNotePlan;
   completeDeliveries(now);
   refreshGarden(now);
-  if(later||plan?.day===today&&(plan===retryPlan&&plan.roleId===desktopChar()?.id||
-    plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute))
+  if(plan&&plan===retryPlan&&plan.day===today&&plan.roleId===desktopChar()?.id||
+     !accountMode&&(later||plan?.day===today&&plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute))
     void refreshPlannedDesktopNote(now);
-  if(later||openingMinutes<17*60||retryInvitation?.day===today&&retryInvitation===state.couples?.[state.togetherRoleId]?.invitation)
+  if(!accountMode&&(later||openingMinutes<17*60)||retryInvitation?.day===today&&retryInvitation===state.couples?.[state.togetherRoleId]?.invitation)
     void refreshDailyInvitation(now);
-  void flushHabitWakeup(now,openedAt);
+  if(!accountMode)void flushHabitWakeup(now,openedAt);
+  else if(lastPollMinute!==Math.floor(now/60000))checkTimedWork();
   tick();
 }
-function checkTimedWork(scheduled=false){
+function checkTimedWork(){
   if(away||globalThis.snowAccount?.signal.aborted)return;
-  void refreshCharacterDaily(new Date(),undefined,openingDaily);
-  if(accountMode)void checkAccountContact({scheduled,since:openedAt});
+  lastPollMinute=Math.floor(Date.now()/60000);
+  if(accountMode)void pollAccount();
+  else void refreshCharacterDaily(new Date(),undefined,openingDaily);
+}
+const pollAccount=accountWork((clock,signal)=>coreModelRequest('/timed-work',{method:'POST',signal,
+  body:{...clock,desktopRole:desktopChar()?.id,lastHabitActivity:clock.openedAt+Math.max(0,lastHabitActivity-openedAt)}
+}),(now,day,tasks,since,changed)=>{
+  if(away)return;
+  const plan=state.desktopNotePlan,desktop=desktopChar()?.id;
+  const due=(kind,role)=>tasks.find(task=>task.kind===kind&&task.role===role);
+  if(due('desktop-note-plan',plan?.day===day?plan.roleId:desktop))void refreshPlannedDesktopNote(now);
+  if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now);
+  const habit=due('habit-wake-up',desktop);
+  if(habit&&habit.habitAt===state.habitWakeups?.[desktop]?.updatedAt)void flushHabitWakeup(now,since);
+  // A fresh source can change eligibility, but cannot add a daily call to its own private turn.
+  if(!changed||tasks.some(task=>task.kind==='schedule'||task.kind==='diary'))
+    void refreshCharacterDaily(new Date(now),undefined,openingDaily,tasks);
+  if(tasks.some(task=>task.kind==='sense'||task.kind==='idle'))void checkAccountContact({scheduled:true,since,tasks});
+});
+let timedCheck;
+function queueTimedCheck(){
+  clearTimeout(timedCheck);
+  timedCheck=setTimeout(()=>{if(!away)void pollAccount(true);},250);
 }
 function resumePage(){
   if(away)return;
   if(accountMode)refreshSense(true);
-  pageEvents();
   checkTimedWork();
+  pageEvents();
 }
 if(accountMode){
   settingsHub.startPushLinks();
   setInterval(()=>{if(!away)refreshSense();},30000);
-  setTimeout(()=>{if(!away)void checkAccountContact({scheduled:true,since:openedAt});},5000);
+  setTimeout(()=>{if(!away&&lastPollMinute===Math.floor(openedAt/60000))void pollAccount(true);},5000);
   window.addEventListener('snow-account-restored',()=>{away=false;resumePage();});
 }
-window.addEventListener('pagehide',()=>{away=true;});
+window.addEventListener('pagehide',()=>{away=true;clearTimeout(timedCheck);});
 window.addEventListener('pageshow',event=>{if(event.persisted&&!accountMode){away=false;resumePage();}});
 window.addEventListener('online',()=>{dailyCharacterFailures.clear();resumePage();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumePage();});
-setInterval(()=>checkTimedWork(true),60000);
+if(!accountMode)setInterval(checkTimedWork,60000);
 setInterval(pageEvents,1000);
 setInterval(()=>{
   if(!away&&phoneActive()&&inspected.section==='browser')phoneNews();

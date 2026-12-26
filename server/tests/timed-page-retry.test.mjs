@@ -17,7 +17,7 @@ function openEveningPage(){
     constructor(...args){super(...(args.length?args:[now]));}
     static now(){return now;}
   }
-  const ctx={state,openedAt,openingDate:new Date(openedAt),Date:PageDate,
+  const ctx={state,accountMode:false,openedAt,openingDate:new Date(openedAt),Date:PageDate,
     AbortSignal,navigator:{},systemEnglish:new Map(),name:()=>char.id,localDay:()=>'2026-06-01',
     page:'home',view:{querySelector:()=>null},desktopChar:()=>char,gardenText:text=>text,
     recentCharText:()=>[],characterPersona:()=>({}),textResponseLanguage:()=>({}),
