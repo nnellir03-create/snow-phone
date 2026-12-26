@@ -36,7 +36,7 @@ if(/^https?:$/.test(location.protocol)){
 <link rel="stylesheet" href="frontend/communication.css">
 <link rel="stylesheet" href="frontend/apps.css">
 <link rel="stylesheet" href="frontend/layout.css">
-<link rel="stylesheet" href="frontend/memory.css">
+<link rel="stylesheet" id="memoryStyles" data-href="frontend/memory.css">
 <link rel="stylesheet" href="frontend/overrides.css">
 <main class="phone">
 <div id="view"></div>
@@ -15714,7 +15714,13 @@ function fitChatViewport(){
   else style.removeProperty('--chat-viewport');
 }
 window.visualViewport?.addEventListener('resize',fitChatViewport);
+// Start the stylesheet on the way to memory or model settings. Keep its cascade position.
+const memoryStyles=document.getElementById('memoryStyles');
+memoryStyles.onerror=()=>memoryStyles.removeAttribute('href');
 function render(){
+  if(!memoryStyles.href&&['messages','contacts','chat','profile','settings','memory','textModel'].includes(page)){
+    memoryStyles.href=memoryStyles.dataset.href;
+  }
   if(archivedChat&&!archivedChat.current())archivedChat.close();
   if(page!=='chat'||liveChatWindow?.id!==roleId)liveChatWindow=undefined;
   if(view.querySelector('.snow-music'))musicApp.beforeRender();

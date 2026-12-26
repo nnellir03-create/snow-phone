@@ -60,6 +60,35 @@ async function launch(t) {
   return browser;
 }
 
+test('home skips memory CSS, then navigation retries a failed load in the original cascade position', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  let requests = 0;
+  await page.route(origin + '/frontend/memory.css', route => {
+    requests++;
+    return requests === 1 ? route.abort() : route.continue();
+  });
+  await page.goto(origin);
+  await page.locator('[data-card="recent"]').waitFor();
+  assert.equal(requests, 0);
+
+  const failed = page.waitForEvent('requestfailed', req => req.url().endsWith('/frontend/memory.css'));
+  await page.locator('#dock [data-go="messages"]').click();
+  await failed;
+  await page.locator('link[data-href="frontend/memory.css"]:not([href])').waitFor({state:'attached'});
+  await page.locator('[data-go="chat"][data-role="synthetic-char"]').click();
+  await page.waitForFunction(() => globalThis.document.querySelector('link[href="frontend/memory.css"]')?.sheet);
+  const order = await page.evaluate(() => Array.from(globalThis.document.styleSheets)
+    .filter(sheet => sheet.href?.includes('/frontend/')).map(sheet => new URL(sheet.href).pathname.split('/').pop()));
+  assert.deepEqual(order, ['base.css', 'communication.css', 'apps.css', 'layout.css', 'memory.css', 'overrides.css']);
+  await page.locator('[data-go="profileFromChat"]').click();
+  await page.locator('[data-mem="memory"]').first().click();
+  await page.locator('.memory-ui').waitFor();
+  assert.equal(requests, 2);
+});
+
 // The retired schedule switch must not shift the stored values of the switches that
 // remain, and toggling a switch must only write its own key.
 test('retired schedule switch is gone and the remaining behavior keys keep their values', async t => {
