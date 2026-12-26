@@ -333,7 +333,7 @@ function tick(){
 }
 
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-const {sampleLocalTime,clockTime:peekClock,paintClock}=createPhoneClock(localDay);
+const {sampleLocalTime,clockTime:peekClock,paintClock,archiveClock}=createPhoneClock(localDay);
 const {walletMonth,salaryThrough,walletTab,walletScreen,selectWalletTab,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet,{heading,esc,systemText,uiIcon});
 // Catch up old balances on a wallet transaction. Only a new payday should write from the clock.
 const walletOpenedAt=new Date(),openingPayday=salaryThrough(walletOpenedAt);
@@ -1213,11 +1213,10 @@ function readOnlyQuoteMenu(message,row){
   phoneDialogs.show(dialog);
 }
 
-function archivedChatRow(row,char,clock){
+function archivedChatRow(row,char,time){
   const m=row.profile;
   const t=voiceAddressText,mine=m.author==='user',system=m.author==='system';
   const sender=system?t('系统','System'):mine?t('我','Me'):name(char);
-  const time=Number.isFinite(m.createdAt)&&Number.isFinite(new Date(m.createdAt).getTime())?clock.format(m.createdAt):'';
   const article='<article data-keep-language data-archived-id="'+esc(row.id)+'" title="'+esc(sender+(time?' · '+time:''))+'"';
   if(m.revoked)return article+' class="archived-notice">'+esc(withdrawnLabel({...m,role:char.id}))+'</article>';
   // Historical attachments use only the authenticated library, never an imported URL or a live message action.
@@ -1279,7 +1278,8 @@ function timelineBubble(index){
 }
 function inlineHistory(history,rows,from,until,liveIndices){
   const {char,id}=history;
-  const clock=new Intl.DateTimeFormat(systemLocale()==='en'?'en':'zh-CN',{dateStyle:'medium',timeStyle:'short'});
+  if(from===Infinity)return liveIndices.map(timelineBubble).join('');
+  const stamp=rows.length&&archiveClock(systemLocale());
   const events=[];
   function add(time,html){
     if(time>=from&&time<until)events.push({time,html});
@@ -1292,17 +1292,16 @@ function inlineHistory(history,rows,from,until,liveIndices){
   }
   for(const note of chatSignedNotes(id))add(note.time,signedNoteNotice(note.id));
   events.sort((a,b)=>a.time-b.time);
-  let index=0,html='',previous;
+  let index=0,html='';
   function through(time){
     while(index<events.length&&events[index].time<=time)html+=events[index++].html;
   }
   for(const row of rows){
     const m=row.profile;
     through(m.createdAt);
-    if(Number.isFinite(m.createdAt)&&(!previous||m.createdAt-previous>=900000||localDay(new Date(previous))!==localDay(new Date(m.createdAt))))
-      html+='<time class="archive-time">'+esc(clock.format(m.createdAt))+'</time>';
-    html+=archivedChatRow(row,char,clock);
-    previous=m.createdAt;
+    const {label,separator}=stamp(m.createdAt);
+    if(separator)html+='<time class="archive-time">'+esc(label)+'</time>';
+    html+=archivedChatRow(row,char,label);
   }
   for(const position of liveIndices){
     through(state.messages[position].createdAt);
@@ -1319,7 +1318,7 @@ function historyThread(id,total){
       close(){controller.abort();if(archivedChat===history)archivedChat=undefined;}
     };
     archivedChat=history;
-    queueMicrotask(()=>loadEarlierChat(history));
+    void loadEarlierChat(history);
   }
   const h=archivedChat;
   return archiveControls(h)+inlineHistory(h,h.rows,h.start,Infinity,chatIndices(id))+

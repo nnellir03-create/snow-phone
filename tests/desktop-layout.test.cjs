@@ -36,3 +36,34 @@ test('v5 keeps empty pages, removes duplicates and fills a missing account short
   assert.equal(state.appOrder[1], 'chat');
   assert.equal(desktopLayout({...state, appOrder:slots}).slots.includes('感知'), false);
 });
+
+test('archive labels reuse a minute and keep local day and quarter-hour separators', () => {
+  const code = readFileSync(require.resolve('../frontend/clock.js'), 'utf8');
+  let formats = 0;
+  class CountingFormat extends Intl.DateTimeFormat {
+    get format() {
+      const format = super.format;
+      return date => { formats++; return format(date); };
+    }
+  }
+  const createClock = runInNewContext(code + '\ncreatePhoneClock', {Intl:{DateTimeFormat:CountingFormat}});
+  const {archiveClock} = createClock(date => date.toDateString());
+  for (const locale of ['zh-CN', 'en']) {
+    const stamp = archiveClock(locale);
+    const midnight = new Date(2026, 6, 1).getTime();
+    const previous = stamp(midnight - 5000);
+    assert.equal(previous.separator, true);
+    const before = formats;
+    const same = stamp(midnight - 3000);
+    assert.equal(same.label, previous.label);
+    assert.equal(same.separator, false);
+    assert.equal(formats, before);
+    const next = stamp(midnight);
+    assert.equal(next.separator, true);
+    assert.equal(next.label, new Intl.DateTimeFormat(locale, {dateStyle:'medium',timeStyle:'short'}).format(midnight));
+    assert.equal(stamp(midnight + 899999).separator, false);
+    assert.equal(stamp(midnight + 1799999).separator, true);
+    assert.equal(stamp(undefined).label, '');
+    assert.equal(stamp(midnight + 1800000).separator, true);
+  }
+});

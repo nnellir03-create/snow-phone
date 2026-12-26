@@ -21,5 +21,27 @@ function createPhoneClock(localDay) {
       weekday:localWeekdays[now.getDay()],timeZone:typeof zone==='string'&&zone?zone:undefined,
       utcOffsetMinutes:-now.getTimezoneOffset(),capturedAt:now.toISOString()};
   }
-  return {sampleLocalTime,clockTime,paintClock};
+  // Each history page has its own separator and locale. Adjacent messages often share a minute.
+  function archiveClock(locale){
+    const clock=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'});
+    let previous,minute,day,label;
+    return time=>{
+      if(!Number.isFinite(time)||Math.abs(time)>8640000000000000){
+        previous=undefined;
+        return {label:'',separator:false};
+      }
+      const current=Math.floor(time/60000);
+      let separator=!previous||time-previous>=900000;
+      if(current!==minute){
+        const date=new Date(time),nextDay=localDay(date);
+        separator||=day!==nextDay;
+        day=nextDay;
+        minute=current;
+        label=clock.format(date);
+      }
+      previous=time;
+      return {label,separator};
+    };
+  }
+  return {sampleLocalTime,clockTime,paintClock,archiveClock};
 }
