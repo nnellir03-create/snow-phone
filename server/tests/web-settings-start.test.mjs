@@ -112,4 +112,16 @@ test('reading model routes uses the latest matching device profiles without rewr
   assert.equal(saved.memoryModels,undefined);
   assert.equal(saved[a],undefined);
   assert.equal(saved[b].key,'synthetic-replacement');
+  // A refreshed route and an explicit device edit must not outlive the page.
+  const edited=await read();
+  const stopped=await page.evaluate(async()=>{
+    globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pagehide',{persisted:true}));
+    try{
+      await globalThis.SnowPhoneModelClient.modelSettings('/private-chat',{method:'POST',body:{}});
+      return false;
+    }catch(error){return error.name==='AbortError';}
+  });
+  assert.equal(stopped,true);
+  assert.deepEqual(sent,[[b],[b]]);
+  assert.deepEqual(await read(),edited);
 });

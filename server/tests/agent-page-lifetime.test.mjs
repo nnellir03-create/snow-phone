@@ -36,11 +36,12 @@ test('two pages own separate work across capabilities, including diagnostics out
   const paths=['private-chat','account-wake','sense-contact','account-organize','language/character-diary',
     'voice/tts','voice/stt','image/generate','voice/stt/test','probe','draft-models','voice/catalog','image/catalog'];
   for(const p of pages)await p.evaluate(async paths=>{
+    const {document}=globalThis;
     Object.defineProperty(document,'hidden',{value:true});
     document.dispatchEvent(new Event('visibilitychange'));
     for(const path of paths)await globalThis.run(path);
   },paths);
-  const close=p=>p.evaluate(()=>dispatchEvent(new Event('pagehide')));
+  const close=p=>p.evaluate(()=>globalThis.dispatchEvent(new Event('pagehide')));
   const count=p=>p.evaluate(()=>globalThis.calls.filter(signal=>!signal?.aborted).length);
   await close(pages[0]);
   assert.equal(await count(pages[0]),0);
@@ -60,8 +61,8 @@ test('a model request waiting for its session cannot resume as new work after pa
     const w=globalThis;
     w.SnowPhoneModelClient.confirmRestoredPage=async()=>true;
     w.late=w.SnowPhoneModelClient.modelSettings('/image/generate',{method:'POST',body:{}}).then(()=>true,()=>false);
-    dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
-    dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    w.dispatchEvent(new w.PageTransitionEvent('pagehide',{persisted:true}));
+    w.dispatchEvent(new w.PageTransitionEvent('pageshow',{persisted:true}));
   });
   await page.waitForFunction(()=>!globalThis.snowAccount.signal.aborted);
   assert.equal(await page.evaluate(()=>{globalThis.open();return globalThis.late;}),false);
