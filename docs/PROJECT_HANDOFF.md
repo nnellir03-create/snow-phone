@@ -2,6 +2,12 @@
 
 按任务查[模块索引](MODULE_INDEX.md)。安装与启动见[从源码启动](#从源码启动)，数据操作先看 [README 存储说明](../README.md#存储方式)。部署证据见 [G2 索引](G2_INDEX.md)。追溯 F3 批次看[历史目录](archive/f3/README.md)。
 
+## 角色架构与性能候选版
+
+先读[八项架构验收与代码审查](AGENT_ACCEPTANCE.md)。本地候选版仍需完成架构和数据保护验收。禁止用本人账号、原有站点数据或真实模型验证。原版首开也可能清理媒体缓存、核销回执并更新设备配置，发布前须解决该行为与数据保留要求的冲突。
+
+网页入口、`frontend/desktop.js`、`phoneAssets` 和 Fastify 服务必须来自同一版本。记忆首页使用带 `summary: true` 的 `view`，浏览器和服务端一起回退。回退只切换隔离环境中的代码，保留访问地址、缓存配置和业务数据。
+
 ## 2A 前端拆分
 
 [PR #26](https://github.com/nnellir03-create/snow-phone/pull/26) 已合入 main（[7a00b8c](https://github.com/nnellir03-create/snow-phone/commit/7a00b8c6ad5e9b80db2a0a79387bf31fb2c1a7a8)）。本次记录源码合并与测试结果，线上部署版本仍需单独核对。
