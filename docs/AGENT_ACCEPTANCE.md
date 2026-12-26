@@ -1,5 +1,59 @@
 # 角色架构验收与代码审查
 
+## 账号任务离页续办
+
+**当前验收规则**　切换应用、返回、锁屏、刷新或关闭最后一页，已经交给账号服务的任务继续。全关后不开新的定时生成。旧版的断连取消测试仍覆盖未托管连接。以下各轮结果均限隔离合成环境，不能代替真机或发布验收。
+
+| 图中位置 | 行为和证据 |
+| --- | --- |
+| ✓ Agent 统一调度 → 任务调度 | [网关断连](../server/tests/task-gateway-chat.test.mjs)在私聊开始且模拟上游收到请求后销毁最后一条连接。服务端完成原响应，时钟跨过 65 秒，任务、模型名额和模型请求各一次。两页只允许一页领取，另一设备看不到。主动取消、注销、撤权分别验证。 |
+| ✓ 网页 → 私聊 → 业务存储 | [私聊归位](../server/tests/web-recover-chat.test.mjs)仅解析完整终态，核对角色、来源、原文摘要、轮次及尝试。双页不重复落库。编辑、撤回、删除和已有新回复时不覆盖。正常私聊在保存成功后确认。 |
+| ✓ 网页 → 媒体和定时结果 | [图片与语音](../server/tests/web-recover-media.test.mjs)匹配待接收的消息、角色和音色。[桌面留言与邀请](../server/tests/web-recover-timed.test.mjs)核对日期、角色和已存尝试，不覆盖新计划。手动图片、听写和共读区分离页与取消。 |
+| ✓ 工具管理 → 连接回收 | [离页通知](../server/tests/managed-tool-departure.test.mjs)只处理匹配的绑定。握手和已开始的调用可继续，最后桥接关闭后释放绑定，保留 32 页上限。前台操作、撤权与未知回执仍需复核。 |
+| ✓ 记忆管理 → 独立 OB | [已受理记忆操作](../server/tests/memory-task-continuity.test.mjs)切换角色仍按原空间处理，重查期限、权限和来源。写入回执未知先核实，不自动重写。独立 OB 的 30 个用例单独执行。 |
+| ✓ 应用事件 → 工作流 | 只消费实际进过上下文且与已保存回复匹配的变化。连续两次重开 SQLite 核验三步流程，不可改挂其他写入。内联日程已交给页面但回执未知时同轮不再派发。 |
+| ✓ Android 0.2.7 → 感知 | 最后一页离开时，已开始的天气查询可完成。新上报仍可保存设备观测，不会新发天气或地名请求。解绑仍能停止在途查询。 |
+
+### 结果有效范围
+
+复用现有 Fastify 和账号级模型队列。[独立响应](../server/src/core/task-response.ts)保留原流式转发，直到执行结束才归还名额和设备上下文。[领取记录](../server/src/core/account-tasks.ts)按原账号和设备会话隔离，同一结果一次只租给一个页面，租期 60 秒，页面查看时每 20 秒续期。恢复只读取已有结果，不执行流中的工具指令。无法验证归属时交给[任务结果查看器](../server/src/core/task-inbox.ts)明确确认。
+
+本轮选择进程内临时保存，以避免新增存档和密钥持久化。运行上限 30 分钟，原请求较短的超时仍有效。结果保留 1 小时，单项最多 32 MiB，全局结果缓存 128 MiB，每账号最多 32 项，全局最多 256 项。超限、进程重启或原设备会话失效时不能保证取回。离页前尚未交给服务的输入、需前台同意的工具、已发但结果未知的写入不能自动代办。页面脱离通知丢失可能延迟回收。真机冻结和强杀、真实上游、远端插件效果、Linux 专项和本次 PR CI 未验证。
+
+### 本轮定向记录
+
+版本同下方 01 本地记录。测试文件名省略 `server/tests/` 和 `.test.mjs`，每组通过命令为 `node --test --test-concurrency=2 --test-reporter=spec` 后接各文件。服务端更改先运行 `npm --prefix server run build`。通过组均退出 0，组间有重叠，不相加。
+
+- `fdfbf68` 共读和聊天组原有 36/37，单跑复现。合成页面在第二条回复重绘前注入共读按钮。等待原会话呈现完整后再操作，保持原超时，串行复测 37/37。文件为 archived-chat-browser timed-page-retry timed-app-events web-arrivals web-timed-conflict web-manual-save 和 `core-browser.mjs`。
+- `8c5bd08` 浏览器原来没有任务编号，红测 0/1。网关首轮 41/42，排队时失去尚未读取的请求体。将托管排队移至核心解析后，内层会话缺失仍返回 401，有效会话完成 200。复验 70/70，覆盖 accounts task-continuation task-response task-response-access agent-page-lifetime web-chat-exit web-chat-media-exit account-memory-opening agent-last-page account-browser account-tools agent-call web-resume。
+- `47114cb` 角色、语言、原文、协议及工具合同 694/694，覆盖 role-app-changes role-event-continuity role-state-recovery role-effect-replay role-chat-recovery private-workflow role-context-budget role-tool-receipt core-language native-protocol sdk-app-contract app-tool-audit account-timed-work agent-slot sense-chat。
+- `5970a3c` 私聊终态曾在保存之前提前确认。修复后测试还需等待真实退订回执，109/110 后复测 110/110，覆盖 task-continuation task-response task-response-access role-chat-recovery daily-tools daily-dispatch account-daily web-resume。
+- `b331ec1` 加查看器入口，90/90，覆盖 task-inbox task-continuation task-response task-response-access web-recover-chat web-recover-binding web-chat-exit web-chat-media-exit web-resume account-browser accounts account-tools timed-app-events agent-last-page agent-page-lifetime。
+- `7a56dd5` 记忆及交互 86/86，覆盖 memory-task-continuity account-memory-opening account-memory-read memory-management memory-organize-disconnect memory-browse task-continuation。独立进程 `node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-live.mjs` 30/30。
+- 跨线检查先后出现 59/60、95/96 和 178/179。分别补齐浏览器夹具的注入入口、在第二次真实在途查询上验证解绑、将预览离页逻辑放回导航模块。保留业务断言，失败组均退出 1。
+- `eb036ac` 复测 179/179，Android 0.2.7 跨端 1/1。覆盖 task-gateway-chat task-continuation task-inbox web-recover-chat web-recover-media web-recover-binding web-chat-media-exit memory-task-continuity account-tools web-settings-start web-recover-timed managed-tool-departure app-tool-policy app-tool-guard account-package-policy timed-app-events timed-page-retry sense-device。
+- `ea6a03a` 带工具私聊曾在终态后误发取消，站内返回曾多发桥接取消。红测 0/2，修正后 58/58。另复现五类生成请求早于归档确认。论坛夹具先于首个 PUT 返回，原组 111/112，等待真实请求后 112/112。
+- `360e853` 站内切换、返回、关页恢复和手动取消 141/141，覆盖 task-continuation task-gateway-chat web-recover-binding web-recover-media web-recover-chat web-recover-timed web-resume private-background web-media-start navigation-refresh timed-app-events account-daily web-manual-save web-recover-navigation web-recover-reading accounts agent-page-lifetime account-browser。两次 lint 退出 1，均为测试脚本直接引用浏览器全局变量，改为由 `globalThis` 访问。
+
+- `b39a5eb` 领取超时和断开兜底 48/48，覆盖 task-inbox task-continuation task-gateway-chat task-response task-response-access accounts web-resume。`c964cd3` 桌面、导航及定时 70/70，覆盖 desktop-appearance desktop-entry web-recover-timed web-recover-navigation 以及 tests/desktop-startup.test.cjs、tests/desktop-layout.test.cjs、tests/behavior-settings.cjs。
+- `df58c79` 真实账号网页读回断开后完成的私聊，确认并刷新不会重复展示，模拟模型仅调用一次。task-inbox task-gateway-chat task-continuation web-recover-reading web-recover-navigation 共 28/28。
+- `903f0f6` 酒吧已结算的回复没有确认，红测 0/1。补确认后 59/60，注销误报配置变化 409。恢复原授权错误 403，排队期间换角、换库和编辑消息也纳入联验，216/216，覆盖 inline-app-generation amber-model amber-service amber-browser archived-chat-browser web-recover-chat task-continuation memory-task-continuity memory-organize-disconnect account-memory-opening memory-management memory-exchange role-chat-recovery task-gateway-chat。
+- `c65bc23` 连接测试、模型列表、语音和图片目录及听写测试最初两项均失败，接入后 60/60。仅预览成功状态、条目数或听写文本，不回填设置。登录替换只释放原会话，重置密码释放原账号的全部会话，数据库事务失败不取消任务。合并复验 130/130，覆盖 accounts account-task-sessions task-gateway-chat task-continuation task-inbox web-resume web-chat-exit memory-task-continuity managed-tool-departure web-recover-binding web-recover-chat web-recover-media web-recover-timed account-timed-work agent-slot。构建及 `npm run lint` 退出 0。进度图在 320、736、1024 像素宽度逐项展开，19 项均可读。
+
+### 性能复核
+
+02 在 `5a5b140` 隔离副本执行 `node scripts/measure-account-page.mjs 7 working 1be6822 --compare-serving 0cfd950`，退出 0。5,085 条合成消息，从 `1be6822` 到整合版的 P50 毫秒，首开 371.2 → 245.0，刷新 286.9 → 159.9，首聊 26.7 → 25.0，刷新后首聊 25.6 → 38.5。该脚本给各版使用同一客户端，没有加载网关专用结果查看器。
+
+相同数据经本地账号网关复测七轮，`0cfd950` 前端 → `5a5b140` 的首开 P50 为 248.0 → 243.0 毫秒，刷新 156.7 → 159.6，首次聊天 28.4 → 25.1，刷新后首聊 45.2 → 41.5，首次分页 24.1 → 39.9，八帧滚动 118.6 → 118.8。单独关闭任务恢复时首次分页仍需 40.1 毫秒。原始数据和复测脚本保存在本地 `.snow-phone/r3-02-perf-results-5a5b140`。在该版本之后，网关已可通知新页跳过空队列首次查询。
+
+03 对 5,085 条消息和 500 条记忆进行三批各五轮交替测量，模拟 OB 的首开 P50 为 37.1 → 35.9 毫秒，图谱 P95 为 68.5 → 76.2，分类筛选 P95 为 9.5 → 12.8。图谱保留授权复核，分类筛选没有网络请求。搜索已有改善，网页提速 20% 仍未全面通过。
+
+03 使用 `node scripts/measure-page.mjs 7 --compare` 对照原基线和 `5306291`，退出 0。兼容版大档冷启动 P50/P95 从 171/198 到 158/218 毫秒，主线程 137.75/159.30 到 119.87/166.65。七轮 P95 为最慢一次。另做 15 轮交替对照，`6225bed` 到候选版为 161/187 到 160/180 毫秒。
+
+04 用本地账号网关、5,085 条合成消息和空任务队列复测 20 轮，退出 0。依次为 `0cfd950`、`4e12114` 和后者加 `1a85c0e` 的分块布局。刷新后首聊 P50 为 41.50 → 43.55 → 40.05 毫秒，首次翻页 34.20 → 40.45 → 38.45，刷新后翻页 40.70 → 38.80 → 35.35。首次翻页的锚点定位 8.0 → 2.6 → 2.2，但请求返回及后续绘制仍耗时。早期七轮中曾有一帧 117.3 毫秒，复测 20 轮最慢 18.5 毫秒。未缩小显示范围。各次测量使用的版本不同，不能当作最终整合版的统一提速比例。
+
+截至 `c65bc23`，按下方同一生产范围与 `1407aed` 对照，增 7,712 行、删 2,146 行，净增 5,566 行。另计 android/src 净增 200 行。页面和账号队列复用现有入口，新增离页续办、结果校验及回收逻辑。总量精简和网页普遍提速 20% 两项未通过。
+
 ## 01 第二轮联验
 
 账号版沿用原 Fastify、SQLite 和应用服务。图中的 Agent 统一调度由账号级并发队列、同角色互斥、事件核验和任务执行器共同承担。页面提供有效会话、时区和交互，服务端读取已保存的事实，决定哪些角色任务可以派发。用户手动操作另走鉴权后的应用入口。

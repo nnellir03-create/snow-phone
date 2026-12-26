@@ -6,7 +6,7 @@
 
 ## 最新进度
 
-- 01 在本地 `feature/architecture-01` 整合 02 角色、03 记忆、04 网页及 21 私聊，代码与测试标记为 `snowphone/01-integrated-21`（`9c3cd0a`）。授权、单次决策、跨应用回执、最后关页与旧档只读已做隔离联验。生产代码总量增加，部分交互回退，真机和完整 PR CI 未验。未发布。见[逐项验收](docs/AGENT_ACCEPTANCE.md)。
+- 01 在本地 `feature/architecture-01` 整合 02 角色、03 记忆、04 网页和 Android 0.2.7。账号网关接手已经受理的任务，最后一页关闭后不另开定时任务。重开后由原设备会话领取结果，无法安全归位的结果交给用户查看。网页提速 20% 尚未全面达标。未发布，真机与最新 PR CI 未验。见[逐项验收](docs/AGENT_ACCEPTANCE.md)。
 
 - 记忆升级 15A 至 15E 依次通过本地验收。33 项功能的修正版 `5e53756` 已在 [#38](https://github.com/nnellir03-create/snow-phone/pull/38) 合并后的 `59eaadd` 主线上完成[本地集成验证](docs/archive/2026-12/MEMORY-15.md#与私聊工具纠错集成)，定向测试 90 项通过。08 已对 15R6 的[两项隐私阻塞](docs/archive/2026-12/MEMORY-15.md#第四轮隐私阻塞定向复核)完成一次独立定向复核，两项通过。未发布。已接入[本地语义与混合检索](docs/MEMORY.md#本地语义和混合检索)、[人物、事件和更正](docs/MEMORY.md#人物事件和更正)、[阶段摘要与关心](docs/MEMORY.md#阶段摘要与自然关心)、[管理与历史重整](docs/MEMORY.md#记忆管理与历史重整)、[单角色迁移及查询](docs/MEMORY.md#单角色迁移与高级查询)和[按任务选择文字模型](docs/MEMORY.md#按任务选择文字模型)。见[验证记录](docs/archive/2026-12/MEMORY-15.md)。
 - 首次打开论坛并快速生成时，先等待默认帖保存，再读取最新状态并写入新帖。音乐分享重试测试显式等待页面初始化。见[浏览器回归](server/README.md#浏览器回归)。
