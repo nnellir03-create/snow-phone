@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import type {FastifyInstance} from 'fastify';
+import type {FastifyInstance,FastifyReply} from 'fastify';
 import {z} from 'zod';
 import {fail,parse,type textInput} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
@@ -634,7 +634,7 @@ export class MemoryService{
       return view;
     }catch{return {job,state:'done'}}
   }
-  async handle(owner:string,ref:Ref,op:z.infer<typeof operation>){
+  async handle(owner:string,ref:Ref,op:z.infer<typeof operation>,signal?:AbortSignal){
     const role=this.current(owner,ref);
     const w=this.writer;
     const check=()=>this.current(owner,ref);
@@ -650,9 +650,9 @@ export class MemoryService{
       w.repo.transaction(()=>w.db.prepare('UPDATE memory_settings SET value=? WHERE role_id=?').run(JSON.stringify(op.value),role));
       this.invalidate(role);
     }
-    if(op.action==='summarize')await w.stages.generate(role,true,check);
+    if(op.action==='summarize')await w.stages.generate(role,true,check,signal);
     if(op.action==='previewHistory'||op.action==='startHistory'||op.action==='resumeHistory'){
-      const result=await rebuild(w,role,op,check);
+      const result=await rebuild(w,role,op,check,signal);
       check();
       if(result)return result;
     }
@@ -661,20 +661,21 @@ export class MemoryService{
       if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
       if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
       const job=w.enqueue(role,op.action==='save'?op.message:undefined);
-      if(job&&await w.execute(role,job,false,check)==='renewed')this.index.invalidate(role);
+      if(job&&await w.execute(role,job,false,check,signal)==='renewed')this.index.invalidate(role);
       if(job&&op.action==='save')return this.savedResult(role,job,check);
     }
     if(op.action==='approve'||op.action==='retry'){
-      const status=w.db.prepare('SELECT state FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job)?.state;
-      if(status!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
-      if(await w.execute(role,op.job,op.action==='approve',check)==='renewed')this.index.invalidate(role);
-      if(op.action==='retry'&&w.db.prepare("SELECT 1 FROM memory_jobs WHERE role_id=? AND id=? AND mode='manual'").get(role,op.job))
-        return this.savedResult(role,op.job,check);
+      const job=w.db.prepare('SELECT state,mode,candidates IS NULL AS needsModel FROM memory_jobs WHERE role_id=? AND id=?').get(role,op.job);
+      if(job?.state!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
+      const extraction=job.mode!=='manual'&&job.needsModel;
+      if(await w.execute(role,op.job,op.action==='approve',check,extraction?signal:undefined)==='renewed')this.index.invalidate(role);
+      if(op.action==='retry'&&job.mode==='manual')return this.savedResult(role,op.job,check);
     }
     if(op.action==='reject')await w.manager.run(role,op.job,async()=>{
       check();
       w.repo.transaction(()=>w.db.prepare("UPDATE memory_jobs SET state='rejected',candidates=CASE WHEN mode='sense' THEN NULL ELSE candidates END WHERE role_id=? AND id=? AND state='review'").run(role,op.job));
     });
+    signal?.throwIfAborted();
     check();
     // Read the snapshot under the OB lease, then release it before CPU work.
     if(op.action==='rankPreview'||op.action==='indexBatch'){
@@ -914,14 +915,15 @@ export class MemoryService{
       }
     });
     const tick=()=>{try{scheduler.tick()}catch{app.log.warn('Memory scheduler unavailable')}};
+    const untilClose=(reply:FastifyReply)=>{
+      const stop=new AbortController();
+      reply.raw.once('close',()=>stop.abort());
+      return stop.signal;
+    };
     if(device){
       app.post('/api/v1/b2/account-organize',async(req,reply)=>{
         access.authorize(req);
-        if(!reply.raw.destroyed&&device.ready(req)){
-          const stop=new AbortController();
-          reply.raw.once('close',()=>stop.abort());
-          await scheduler.tick(device.allowed,stop.signal);
-        }
+        if(!reply.raw.destroyed&&device.ready(req))await scheduler.tick(device.allowed,untilClose(reply));
         return {ok:true};
       });
     }else tick();
@@ -932,10 +934,12 @@ export class MemoryService{
       const input=parse(z.strictObject({role:key,channel:z.uuid(),order:z.int().positive()}),req.body);
       return this.bind(session.id,input.channel,input.role,session.expiresAt,input.order);
     });
-    app.post('/api/v1/business/memory/action',{bodyLimit:128*1024},async req=>{
+    app.post('/api/v1/business/memory/action',{bodyLimit:128*1024},async(req,reply)=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation}),req.body);
-      return this.handle(owner,input.ref,input.operation);
+      const model=device&&['run','retry','summarize','startHistory','resumeHistory'].includes(input.operation.action);
+      if(model&&reply.raw.destroyed)return;
+      return this.handle(owner,input.ref,input.operation,model?untilClose(reply):undefined);
     });
     app.post('/api/v1/business/memory/transfer',{bodyLimit:4*1024*1024+4096},async req=>{
       const owner=access.authorize(req);

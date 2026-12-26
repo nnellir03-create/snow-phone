@@ -642,13 +642,13 @@ export class MemoryWriter{
         }
         phase='storage';
         await ob.health();
-        check();
         const first=messages[0];
         let related:Prior[]|undefined;
         const refs=new Map<string,Bucket>();
         const remaining=inputLimit-extractionSize(messages,preferences);
-        if(row.mode==='auto'&&!row.candidates&&mayCompare()&&remaining>100&&
+        if(!signal?.aborted&&row.mode==='auto'&&!row.candidates&&mayCompare()&&remaining>100&&
            this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? LIMIT 1').get(role)){
+          check();
           const snapshot=await ob.list();
           check();
           if(mayCompare()){
@@ -657,17 +657,18 @@ export class MemoryWriter{
             for(const [ref,target] of match.targets){refs.set(ref,target);priorRows.set(target.id,target);}
           }
         }
-        check();
         if(signal?.aborted){
           // A disconnect during lookup did not spend a model attempt.
           this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET attempts=?,retry_at=? WHERE role_id=? AND id=?')
             .run(row.attempts,row.retry_at,role,job));
           return;
         }
+        check();
         phase='extraction';
         const proposed:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
           candidates.parse(await this.extractor.extract(messages,{role,job,check,related,preferences,signal}));
+        signal?.throwIfAborted();
         phase='source';
         check();
         if(row.mode==='sense'){

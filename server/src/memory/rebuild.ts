@@ -78,7 +78,7 @@ export function rebuildView(w:MemoryWriter,role:string){
     return {id,created,range:plan.range,undone:!!plan.undone,next,steps};
   });
 }
-export async function rebuild(w:MemoryWriter,role:string,op:Preview|Start|Resume,check:()=>void){
+export async function rebuild(w:MemoryWriter,role:string,op:Preview|Start|Resume,check:()=>void,signal?:AbortSignal){
   check();
   if(op.action==='previewHistory')return draft(w,role,op.range).summary;
   if(!w.modelReady('memory-organize'))return fail(403,'memory_extraction_paused');
@@ -96,13 +96,13 @@ export async function rebuild(w:MemoryWriter,role:string,op:Preview|Start|Resume
         for(const ref of step.refs)w.db.prepare('INSERT INTO memory_source_map VALUES(?,?,?,?)').run(role,step.job,ref.id,ref.revision);
       }
     });
-    await w.execute(role,plan.steps[0].job,false,check);
+    await w.execute(role,plan.steps[0].job,false,check,signal);
     return;
   }
   const plan=plans(w,role).find(b=>b.id===op.batch)?.plan;
   if(!plan||plan.undone||plan.preferences!==hash(allowed(w,role))||
     rebuildView(w,role).find(b=>b.id===op.batch)?.next!==op.step)return fail(409,'memory_stale');
-  await w.execute(role,op.step,false,check);
+  await w.execute(role,op.step,false,check,signal);
 }
 export function undoRebuild(w:MemoryWriter,role:string,batch:string,rows:Bucket[]){
   const plan=plans(w,role).find(b=>b.id===batch)?.plan;
