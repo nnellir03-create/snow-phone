@@ -7,13 +7,14 @@ import test from 'node:test';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {createCore} from '../dist/core/app.js';
+import {ContextBuilder,LanguageScenes} from '../dist/context.js';
 
-async function fixture(t,contextWindow,agentLimits,truncated=false){
+async function fixture(t,contextWindow,agentLimits,truncated=false,rows,tokens=1024){
   const repo=new ProfileRepository(':memory:'),repository=new ConfigRepository(':memory:');
   const base='https://provider.example/v1/',generation=randomUUID(),bootstrap=randomUUID();
   repository.approve(base,0);
   repository.activate(repository.save({base,key:'mock-only',label:'Synthetic',model:'fixture',
-    protocol:'openai-compatible',parameters:{contextWindow,tokens:1024}},1),2);
+    protocol:'openai-compatible',parameters:{contextWindow,tokens}},1),2);
   repo.db.exec("INSERT INTO imports(digest,summary,conversation_summary,apps_summary) VALUES('fixture','{}','{}','{}')");
   repo.save('char','role',0,{name:'Synthetic'},randomUUID(),randomUUID());
   const turnId=randomUUID(),text='Now',history=[];
@@ -23,10 +24,11 @@ async function fixture(t,contextWindow,agentLimits,truncated=false){
     insert.run(id,ordinal,author,turn,JSON.stringify({id,role:'role',author,text,turnId:turn,createdAt:ordinal+1}));
     if(id!=='now')history.push(text);
   }
-  for(let i=0;i<53;i++){
+  for(let i=0;i<(rows?.length??53);i++){
     const turn=randomUUID();
-    save('q'+i,'user','Q'+i,turn);
-    save('a'+i,'char','A'+i+'雪'.repeat(340),turn);
+    const [question,answer]=rows?.[i]??['Q'+i,'A'+i+'雪'.repeat(340)];
+    save('q'+i,'user',question,turn);
+    if(answer)save('a'+i,'char',answer,turn);
   }
   save('now','user',text,turnId);
   const packets=[];
@@ -64,6 +66,51 @@ async function fixture(t,contextWindow,agentLimits,truncated=false){
   },status)).data;
   return {chat,packets,history};
 }
+
+test('private history follows turns beyond 8000 tokens, including with a retired window',async t=>{
+  const rows=Array.from({length:53},(_,i)=>['Q'+i+' '+'雪'.repeat(300)]);
+  for(const contextWindow of [undefined,null,4096]){
+    const {chat,packets}=await fixture(t,contextWindow,undefined,false,rows);
+    const result=await chat(52);
+    const [sent]=packets;
+    assert.equal(result.selection.includedTurns,52);
+    assert.equal(result.selection.historyReason,'turn_limit');
+    assert.ok(result.estimatedInput.history>24000);
+    assert.deepEqual(sent.messages.filter(m=>m.content.startsWith('Q')).map(m=>m.content),rows.slice(1).flat());
+    assert.equal(sent.max_tokens,1024);
+    assert.equal(sent.contextWindow,undefined);
+    assert.equal(result.selection.inputBudgetTokens,null);
+    assert.equal(result.selection.inputBudgetBytes,null);
+  }
+});
+
+test('private chat ignores retired windows, preserves output settings and still supports bounded assembly',async t=>{
+  const rows=Array.from({length:50},(_,i)=>['Q'+i,'A'+i+'x'.repeat(650)]);
+  const history=rows.flatMap(([q,a])=>[{role:'user',text:q},{role:'assistant',text:a}]);
+  for(const [contextWindow,tokens,limit] of [[20000,2000,54000],[6000,2000,12000],[null,2000,24000]]){
+    const {chat,packets}=await fixture(t,contextWindow,undefined,false,rows,tokens);
+    const result=await chat(50);
+    const [sent]=packets;
+    const n=sent.messages.filter(m=>m.role==='assistant').length;
+    assert.equal(n,50);
+    const bounded=new ContextBuilder().build('private-chat',new LanguageScenes().get('private-chat','text'),
+      {current:{text:'Next'},history},{input:limit,settings:{history:50}});
+    const kept=bounded.messages.filter(m=>m.role==='assistant').length;
+    assert.equal(kept===50,contextWindow===20000);
+    assert.ok(kept>0);
+    assert.equal(bounded.selection.includedTurns,kept);
+    assert.equal(bounded.selection.historyReason,kept===50?'none':'budget');
+    assert.ok(Object.values(bounded.tokens).reduce((a,b)=>a+b,4)<=limit);
+    assert.ok(n>0);
+    assert.equal(result.selection.requestedTurns,50);
+    assert.equal(result.selection.includedTurns,n);
+    assert.equal(result.selection.historyReason,n===50?'none':'budget');
+    assert.equal(result.selection.inputBudgetBytes,null);
+    assert.ok(result.estimatedInput.history>32500);
+    assert.equal(sent.max_tokens,tokens);
+    assert.equal(sent.contextWindow,undefined);
+  }
+});
 
 for(const window of [null,4096])test('account private chat selects saved rounds with model window '+window,async t=>{
   const {chat,packets,history}=await fixture(t,window);
