@@ -114,6 +114,13 @@ export class ProfileRepository {
     if(!this.db.isTransaction)throw Error('Page transaction required');
     this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run('page:'+id,digest,JSON.stringify({sequence}));
   }
+  // An external dispatch may outlive the connection. Store only the request identity,
+  // never arguments, credentials or a claim that the remote operation succeeded.
+  claimExternalTurn(role:string,turn:string){
+    const digest=createHash('sha256').update(JSON.stringify([role,turn])).digest('hex');
+    return this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
+      .run('external:'+digest,digest).changes===1);
+  }
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
   }

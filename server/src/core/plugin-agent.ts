@@ -60,7 +60,7 @@ export function pluginAgent(source:PluginSource|undefined,role:string|undefined,
   let used=false;
   return {
     role,definitions,verify,done:()=>used,has:(name:string)=>registry.has(name),
-    async run(calls:readonly ToolCall[],signal:AbortSignal,budget:AgentBudget){
+    async run(calls:readonly ToolCall[],signal:AbortSignal,budget:AgentBudget,claimExternal?:()=>boolean){
       const [call]=calls;
       const tool=registry.get(call.name);
       if(used||calls.length!==1||!tool||!tool.validateArguments(call.arguments))
@@ -72,13 +72,15 @@ export function pluginAgent(source:PluginSource|undefined,role:string|undefined,
       const failed={status:'unavailable',notice:prompt.failed};
       budget.requireSummary(failed);
       let value:Record<string,unknown>=failed;
-      try{
-        const data=await tool.invoke(call.arguments,signal,()=>!signal.aborted&&active());
-        const result={status:'ok',untrustedData:data};
-        if(data!==undefined)value=Buffer.byteLength(JSON.stringify(result))<=3584?result:
-          {status:'unavailable',notice:prompt.large};
-      }catch{
-        // Transport exceptions can contain private configuration or response bodies.
+      if(tool.readOnly||!claimExternal||claimExternal()){
+        try{
+          const data=await tool.invoke(call.arguments,signal,()=>!signal.aborted&&active());
+          const result={status:'ok',untrustedData:data};
+          if(data!==undefined)value=Buffer.byteLength(JSON.stringify(result))<=3584?result:
+            {status:'unavailable',notice:prompt.large};
+        }catch{
+          // Transport exceptions can contain private configuration or response bodies.
+        }
       }
       signal.throwIfAborted();
       verify();

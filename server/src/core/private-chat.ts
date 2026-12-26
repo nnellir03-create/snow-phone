@@ -1093,7 +1093,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(pluginTurn&&calls.some(c=>pluginTurn.has(c.name))){
             validateMemory();
             toolTurn?.beforeRound();
-            return pluginTurn.run(calls,toolTurn?.signal??controller.signal,budget!);
+            return pluginTurn.run(calls,toolTurn?.signal??controller.signal,budget!,
+              accountRepo&&(()=>accountRepo.claimExternalTurn(pluginTurn.role,body.turnId)));
           }
           if(recall&&reference){
             const [call]=calls;
