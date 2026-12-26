@@ -122,6 +122,7 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
             !db.prepare('SELECT 1 FROM accounts WHERE id=? AND salt=?').get(row.id,row.salt))return error(401);
           const token=randomBytes(32).toString('base64url');
           const prior=session(req),next=hash(token),now=Date.now();
+          let replacedDevice;
           db.exec('BEGIN IMMEDIATE');
           try{
             if(!active(String(row.id)))db.prepare('INSERT OR REPLACE INTO resumes VALUES(?,?)').run(row.id,now);
@@ -129,10 +130,12 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
             if(prior){
               notifications?.renew(String(row.id),prior,next,now);
               sense?.renewSession(String(row.id),prior,next,now);
-              db.prepare('DELETE FROM devices WHERE digest=?').run(prior);
+              replacedDevice=db.prepare('DELETE FROM devices WHERE digest=? RETURNING owner').get(prior);
             }
             db.exec('COMMIT');
           }catch(e){db.exec('ROLLBACK');throw e}
+          // The previous device may belong to another account. An abort cannot be rolled back.
+          if(replacedDevice)tasks?.clear(String(replacedDevice.owner),prior);
           reply.header('Set-Cookie',cookie+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+duration);
           return {ok:true};
         }finally{deriving--}
@@ -153,12 +156,14 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
             .run(randomUUID(),input.data.username as string,email,salt,verifier);
           if(!result.changes)return error(409);
         }else{
+          let changed;
           db.exec('BEGIN IMMEDIATE');
           try{
-            db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE email=?').run(salt,verifier,email);
-            db.prepare('DELETE FROM devices WHERE owner=(SELECT id FROM accounts WHERE email=?)').run(email);
+            changed=db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE email=? RETURNING id').get(salt,verifier,email);
+            if(changed)db.prepare('DELETE FROM devices WHERE owner=?').run(changed.id);
             db.exec('COMMIT');
           }catch(e){db.exec('ROLLBACK');throw e}
+          if(changed)tasks?.clear(String(changed.id));
         }
         return {ok:true};
       }finally{deriving--}
@@ -208,8 +213,8 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
       return daily.take(id,{...task.data,day},actual,Date.now());
     }
     if(action==='logout'){
-      tasks?.clear(id,session(req));
       db.prepare('DELETE FROM devices WHERE digest=?').run(session(req));
+      tasks?.clear(id,session(req));
       reply.header('Set-Cookie',cookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');
       return {ok:true};
     }
