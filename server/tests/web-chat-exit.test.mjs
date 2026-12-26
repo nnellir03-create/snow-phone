@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import test from 'node:test';
+import {openAccount,origin} from './web-account-fixture.mjs';
+
+async function chatPage(t){
+  const {page,authority}=await openAccount(t,{
+    user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],
+    messages:[],settings:{systemLanguage:'en'}
+  });
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  const account=await page.locator('meta[name=snow-account]').getAttribute('content');
+  await page.route('**/api/accounts/state',route=>route.fulfill({json:{id:account}}));
+  const release=Promise.withResolvers(),calls=[];
+  await page.route('**/api/v1/b2/app-tools/capabilities',async route=>{
+    await release.promise;
+    await route.fulfill({json:{localActions:true,chatContext:true,readingForum:true}});
+  });
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    const {turnId,attemptId,input}=route.request().postDataJSON();
+    calls.push(input.current.text);
+    const data={turnId,attemptId,requestId:randomUUID(),reply:{bubbles:['Synthetic reply']}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  const send=async text=>{
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').tap();
+  };
+  const restore=async()=>assert.equal(await page.evaluate(async()=>{
+    const previous=globalThis.snowAccount.signal;
+    const restored=new Promise(resolve=>globalThis.addEventListener('snow-account-restored',resolve,{once:true}));
+    for(const name of ['pagehide','pageshow'])globalThis.dispatchEvent(new globalThis.PageTransitionEvent(name,{persisted:true}));
+    await restored;
+    return previous.aborted&&previous!==globalThis.snowAccount.signal&&!globalThis.snowAccount.signal.aborted;
+  }),true);
+  return {page,authority,send,calls,release,restore};
+}
+
+test('a chat waiting for capabilities cannot borrow the next account page session',async t=>{
+  const {page,authority,send,calls,release,restore}=await chatPage(t);
+  const waiting=page.waitForRequest(r=>r.url().endsWith('/app-tools/capabilities'));
+  await send('Previous page');
+  await waiting;
+  const before=authority.repo.watermark();
+  try{await restore();}finally{release.resolve();}
+  await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(authority.repo.watermark(),before);
+  await send('Fresh request');
+  await page.locator('#thread').getByText('Synthetic reply',{exact:true}).waitFor();
+  assert.deepEqual(calls,['Fresh request']);
+});
+
+test('a user save queued before page exit commits once without starting a late private turn',async t=>{
+  const {page,authority,send,calls,release,restore}=await chatPage(t);
+  release.resolve();
+  await page.evaluate(id=>new Promise(held=>{
+    void globalThis.navigator.locks.request('snow-phone-page-'+id,()=>new Promise(resolve=>{
+      globalThis.releaseSave=resolve;
+      held();
+    }));
+  }),authority.generation);
+  await send('Saved once');
+  await page.locator('#chatForm[data-saving]').waitFor();
+  try{await restore();}finally{await page.evaluate(()=>globalThis.releaseSave());}
+  await page.locator('#chatForm[data-saving]').waitFor({state:'detached'});
+  await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  assert.deepEqual(calls,[]);
+  await page.reload();
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  assert.equal(await page.locator('#thread').getByText('Saved once',{exact:true}).count(),1);
+  assert.deepEqual(calls,[]);
+});

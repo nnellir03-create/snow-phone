@@ -5630,7 +5630,8 @@ async function showChatSequence(replies,temporary,active,signal){
 }
 async function replyToPrivateMessage(message, replaced, retry=false){
   const {role:id,text}=message;
-  if(pending.has(id))return;
+  const session=globalThis.snowAccount?.signal;
+  if(pending.has(id)||session?.aborted)return;
   const controller=new AbortController();
   const siblings=replaced?.attemptId?state.messages.filter(item=>item.role===id&&item.attemptId===replaced.attemptId):
     replaced?[replaced]:[];
@@ -5645,6 +5646,10 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     state.roles.some(role=>role.id===id)&&chatJobs.get(id)===job&&!message.revoked;
   // Saving a reply belongs to the original message. Interactive tools still require the active conversation.
   const foreground=()=>valid()&&page==='chat'&&roleId===id;
+  // A restored document receives a new session. Keep every phase of this turn
+  // bound to the one that accepted it, including preparation and presentation.
+  const stop=()=>controller.abort();
+  session?.addEventListener('abort',stop,{once:true});
   try{
     if(retry||replaced){
       await legacyStore.withSaveLock(()=>syncChatWithdrawals(true));
@@ -5969,6 +5974,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     for(const target of targets)clearMessageAudio(target);
     for(const target of withdrawing)clearWithdrawnMedia(target);
     await showChatSequence(replies,temporary,()=>page==='chat'&&roleId===id&&chatJobs.get(id)===job,controller.signal);
+    if(session?.aborted)return;
     if(body.personal?.voiceCall&&result.reply.voiceCall===true&&mayOfferAgentCall(id)&&page==='chat'&&roleId===id&&!controller.signal.aborted)
       showAgentVoiceCall(id,attemptId);
     const {reply:completedReply,avatarSession,...detail}=result;
@@ -5984,6 +5990,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       render();
     }
     const mediaError=mediaMessage?.charMedia?await completeCharMedia(mediaMessage,char,controller.signal):undefined;
+    if(session?.aborted)return;
     if(result.reply.avatarAction&&job.avatarController&&avatarSession)await completeCharAvatar(result.reply.avatarAction,char,job,avatarSession);
     const quoteChoice=job.musicClaimed?job.musicQuoteChoice:!result.reply.musicAction&&result.reply.musicShare;
     const musicSaved=music&&quoteChoice&&lastVisible?await saveMusicShare(music,quoteChoice,job.musicQuoteChoice&&replies[0]):false;
@@ -6007,8 +6014,9 @@ async function replyToPrivateMessage(message, replaced, retry=false){
         voiceAddressText('回复失败 · ','Reply failed · ')+textRequestFailure(error)+warning});
     rememberChatFailure(id,chatResults.get(id));
   }finally{
+    session?.removeEventListener('abort',stop);
     chatJobs.delete(id);pending.delete(id);
-    if(amber)void amber.completed(message);
+    if(amber&&!session?.aborted)void amber.completed(message);
     if(page==='chat'&&id===roleId){render();playCompletedVoice(id,job.autoplay);}
     else if(page==='messages')render();
   }
@@ -17959,7 +17967,7 @@ view.addEventListener('submit',async e=>{
       return;
     }
     if(f.id==='chatForm'){
-      const id=roleId;
+      const id=roleId,session=globalThis.snowAccount?.signal;
       const staged=chatStaged.get(id)||[];
       const parts=[...staged.map(item=>item.text),data.get('message').trim()].filter(Boolean);
       const caption=parts.join('\n');
@@ -17989,11 +17997,14 @@ view.addEventListener('submit',async e=>{
           return;
         }
         const char=state.roles.find(r=>r.id===id);
-        if(accountMode&&char)dailyChange(char).sources.add(message);
+        if(accountMode&&char&&!session?.aborted)dailyChange(char).sources.add(message);
         chatStaged.delete(id);
         chatQuoteDrafts.delete(id);
         chatRecordingDrafts.delete(f);
-        if(page==='chat'&&roleId===id)await replyToPrivateMessage(message);
+        if(page==='chat'&&roleId===id){
+          if(session?.aborted)render();
+          else await replyToPrivateMessage(message);
+        }
       }finally{delete f.dataset.saving;}
       return;
     }
