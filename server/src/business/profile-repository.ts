@@ -117,11 +117,15 @@ export class ProfileRepository {
   // One dispatch per turn and effect. A marker never asserts that the operation succeeded.
   turnEffects(role:string,turn:string){
     const digest=createHash('sha256').update(JSON.stringify([role,turn])).digest('hex');
-    const id=(effect:string)=>effect+':'+digest;
+    const prefix='role:'+digest+':';
     return {
-      sent:(effect:string)=>!!this.db.prepare('SELECT 1 FROM operations WHERE id=?').get(id(effect)),
-      claim:(effect:string)=>this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
-        .run(id(effect),digest).changes===1)
+      sent:()=>new Set(this.db.prepare('SELECT id FROM operations WHERE id GLOB ?').all(prefix+'*')
+        .map(row=>String(row.id).slice(prefix.length))),
+      claim:(effect:string,target?:unknown)=>{
+        const key=target===undefined?effect:effect+':'+createHash('sha256').update(String(target)).digest('hex');
+        return this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
+          .run(prefix+key,digest).changes===1);
+      }
     };
   }
   wakeManaged(){

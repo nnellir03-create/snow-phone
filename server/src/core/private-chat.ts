@@ -34,9 +34,9 @@ import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedApps
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind} from './daily-tools.ts';
-import {chatTasks} from './role-state.ts';
+import {chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
-import {packageTool,reservations} from './account-package-tools.ts';
+import {packageTool} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
 import {packagePromptsV1,privateChatActionsV1} from '../prompts.ts';
@@ -763,7 +763,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const serverTools=mediaOnlyTurn||!!(chatActionsEnabled||pluginTurn||memoryTools||contextReads.names.length||callAvailable||selections.length)&&!body.toolConnectionId;
     const reserved=new Set<string>();
     let invitedAmber=false,chosenReaction:string|undefined,chosenAvatar:string|undefined;
-    const locks=(tool:string,action?:unknown)=>[...reservations(tool,action),...(spendsFunds(tool)?['gift']:[])];
     const amberData=bar?'Amber context\n'+JSON.stringify(bar.context):'';
     const eventLabel=amberEvent&&!barText?'Amber event record\n':'';
     const plainAIS=compatibleAIS&&!chatActionsEnabled&&(!bar||barText)&&!pluginTurn&&!memoryTools&&!contextReads.names.length;
@@ -851,7 +850,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       verifyTurn();
       controller.signal.throwIfAborted();
       if(reply.raw.destroyed)throw new DirectFailure('request_cancelled',409);
-      if(event==='tool_request')work?.dispatch(value as Parameters<NonNullable<typeof work>['dispatch']>[0]);
+      if(event==='tool_request')work?.dispatch(value as PageAction);
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
     };
     let toolTurn:ReturnType<BrowserToolBridge['begin']>|undefined;
@@ -1065,7 +1064,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           if(mcp){
             for(const call of calls){
-              for(const lock of locks(call.name,call.arguments.action)){
+              for(const lock of turnLocks(call.name,call.arguments.action)){
                 if(reserved.has(lock))throw new DirectFailure('tool_write_limit',409);
                 reserved.add(lock);
               }
@@ -1163,7 +1162,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
           if(pluginTurn?.done())return [];
-          const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&!locks(name).some(lock=>reserved.has(lock));
+          const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&!turnLocks(name).some(lock=>reserved.has(lock));
           return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...(final&&!chosenMedia&&!reserved.size?[final.name]:[]),...memoryTools?.available()??[],...contextReads.names,...pluginTurn?.definitions.map(t=>t.name)??[],
             ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
         },activePackages,(calls,results)=>{

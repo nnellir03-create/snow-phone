@@ -10,6 +10,7 @@ import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
+import {chatTasks} from '../dist/core/role-state.js';
 import {mock} from './sdk-provider.mjs';
 
 const day='2032-03-28',instant=Date.parse(day+'T13:59:59Z');
@@ -158,4 +159,31 @@ for(const mode of ['new activity','new date','revoked'])test('chat drops a pendi
   assert.equal(state.targets.length,0);
   assert.deepEqual(state.writes,[]);
   assert.match(result.body,/event: error/);
+});
+
+test('a restarted chat keeps gift, note and music reservations without blocking reads, other roles or other turns',async t=>{
+  const state=fixture(t),first=state.open();
+  const names=['give_user_simulated_money','place_shopping_order','edit_signed_note','append_shared_note',
+    'manage_shared_music','use_x_forum'].map(name=>({name}));
+  const work=(page,role='a',turn=state.turnId)=>chatTasks(page.repo,role,turn,'UTC',names);
+  const one=work(first),two=work(first);
+  const send=(turn,toolName,args={})=>turn.dispatch({toolName,arguments:args});
+  send(one,'give_user_simulated_money',{cents:200});
+  assert.throws(()=>send(two,'place_shopping_order'),{code:'tool_write_limit'});
+  send(one,'edit_signed_note',{text:'Private synthetic note'});
+  send(one,'manage_shared_music',{action:'next'});
+  send(one,'use_x_forum',{action:'like',postId:'synthetic-target',enabled:true});
+  await first.close();
+  const next=state.open(),after=work(next);
+  assert.equal(after.available('give_user_simulated_money'),false);
+  assert.equal(after.available('append_shared_note'),false);
+  assert.equal(after.available('manage_shared_music'),true);
+  send(after,'manage_shared_music',{action:'list'});
+  assert.throws(()=>send(after,'manage_shared_music',{action:'previous'}));
+  send(after,'use_x_forum',{action:'thread',postId:'synthetic-target'});
+  send(after,'use_x_forum',{action:'like',postId:'second-target',enabled:true});
+  assert.throws(()=>send(after,'use_x_forum',{action:'like',postId:'synthetic-target',enabled:true}));
+  assert.ok(work(next,'b').available('give_user_simulated_money'));
+  assert.ok(work(next,'a',randomUUID()).available('give_user_simulated_money'));
+  assert.doesNotMatch(JSON.stringify(next.repo.db.prepare('SELECT * FROM operations').all()),/Private synthetic note|synthetic-target/);
 });
