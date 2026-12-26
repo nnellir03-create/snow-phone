@@ -465,3 +465,24 @@ for(const [label,author,letter,fits] of [
     assert.doesNotMatch(wire(later),/Earlier question|Earlier answer|Final bubble|Question before oversized answer/);
   });
 }
+
+test('transfer cards reach the dialogue with direction and original text, no ledger identifiers',t=>{
+  const {put,repo}=fixture(t);
+  put('card',5,'user','转账 · ¥1.00\n留着',{kind:'transfer',transferCents:100,transferId:'hidden-key'});
+  put('return',6,'char','Transfer · ¥2.00',{kind:'transfer',transferCents:200});
+  put('now',7,'user','Now',{turnId:'turn'});
+  const result=wire(build(repo.conversations.chatContext(source,'turn','Now',1),1));
+  assert.match(result,/User sent.*转账 · ¥1.00.*留着/);
+  assert.match(result,/Character sent.*Transfer · ¥2.00/);
+  assert.doesNotMatch(result,/hidden-key/);
+});
+
+test('an outgoing transfer note stored separately stays visible exactly once',t=>{
+  const {put,repo}=fixture(t);
+  put('card',5,'user','Transfer · ¥1.00\nFor lunch',{kind:'transfer',transferCents:100,transferNote:'For lunch'});
+  put('return',6,'char','Transfer · ¥2.00',{kind:'transfer',transferCents:200,transferNote:'Take care'});
+  put('now',7,'user','Now',{turnId:'turn'});
+  const result=wire(build(repo.conversations.chatContext(source,'turn','Now',1),1));
+  assert.equal(result.split('For lunch').length,2);
+  assert.equal(result.split('Take care').length,2);
+});

@@ -766,3 +766,54 @@ test('A marked reply only reserves its net cost when the entire original turn fi
   assert.deepEqual(build(memories,24000,2),build([],24000,2));
   assert.deepEqual({current,history,memories},before);
 });
+
+test('image captions split like text while voice transcripts stay together',async t=>{
+  let kind='image';
+  const invoke=await harness(t,async()=>json(JSON.stringify({reply:'First.\n\nSecond.\nThird.',media:{kind,bubbleIndex:0,...(kind==='image'&&{description:'A garden in spring.'})}})));
+  const send=async()=>{
+    const body=input('Please send a '+kind);
+    body.input.app={splitBubbles:'enabled',media:kind};
+    return (await invoke(body)).json().reply;
+  };
+  const reply=await send();
+  assert.deepEqual(reply.bubbles,['First.','Second.','Third.']);
+  assert.equal(reply.media.kind,'image');
+  kind='voice';
+  assert.equal((await send()).bubbles.length,1);
+});
+
+test('a single image caption array splits paragraphs without discarding text at the bubble limit',async t=>{
+  const invoke=await harness(t,async()=>json(JSON.stringify({
+    reply:['One.\n\nTwo.\n\nThree.'],media:{kind:'image',bubbleIndex:0,description:'A garden.'}
+  })));
+  const body=input('Send a photo');
+  body.context.maxReplies=2;
+  body.input.app={splitBubbles:'enabled',media:'image'};
+  const reply=(await invoke(body)).json().reply;
+  assert.deepEqual(reply.bubbles,['One.','Two.\n\nThree.']);
+  assert.equal(reply.media.bubbleIndex,0);
+});
+
+test('splitting a single caption cannot make an out-of-range media action valid',async t=>{
+  const invoke=await harness(t,async()=>json(JSON.stringify({
+    reply:['One.\nTwo.'],media:{kind:'image',bubbleIndex:1,description:'A garden.'}
+  })));
+  const body=input('Send a photo');
+  body.input.app={splitBubbles:'enabled',media:'image'};
+  const reply=(await invoke(body)).json().reply;
+  assert.equal(reply.media,undefined);
+});
+
+test('a long image caption still fits the message limit after line splitting',async t=>{
+  const caption=('Word\n').repeat(3100).trim();
+  const invoke=await harness(t,async()=>json(JSON.stringify({
+    reply:caption,media:{kind:'image',bubbleIndex:0,description:'A garden.'}
+  })));
+  const body=input('Send a photo');
+  body.context.maxReplies=2;
+  body.input.app={splitBubbles:'enabled',media:'image'};
+  const reply=(await invoke(body)).json().reply;
+  assert.equal(reply.bubbles.length,2);
+  assert.ok(reply.bubbles.every(b=>b.length<=16000));
+  assert.equal(reply.bubbles.join('\n').replace(/\n+/g,'\n'),caption);
+});

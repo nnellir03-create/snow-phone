@@ -162,3 +162,12 @@ test('late background work does not inherit a completed request ID',async t=>{
   assert.deepEqual(lines.map(r=>r.event),['http','sqlite']);
   assert.equal(lines[1].requestId,undefined);
 });
+
+test('daily proof refusal is distinguishable without recording input',async t=>{
+  const {app,lines}=fixture(t);
+  app.get('/daily/:id',async()=>{throw Object.assign(new ServiceError(403,'daily_task_invalid'),{statusCode:403})});
+  await app.inject({url:'/daily/'+secret,headers});
+  await tick();
+  assert.equal(lines[0].error,'daily_task_invalid');
+  assert.doesNotMatch(JSON.stringify(lines),/synthetic-leak/);
+});

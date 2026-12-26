@@ -631,6 +631,13 @@ test('Role images accept 3 MiB each, reject a byte over and reopen avatar and re
   await refs.setInputFiles([file('too-large.png',roleImageLimit+1)]);
   assert.match(await save(),/3 (?:Mi?B|M)/);
   await reloadReady(page);
+  // Keep the original requests in flight until the reference panel is open.
+  const media=Promise.withResolvers();
+  t.after(()=>media.resolve());
+  await page.route('**/api/v1/business/media?*',async route=>{
+    await media.promise;
+    return route.fallback();
+  });
   await page.evaluate(()=>globalThis.testPage.go('editRole','a'));
   assert.deepEqual(await page.evaluate(()=>{
     const r=globalThis.testPage.state.roles[0];
@@ -638,6 +645,12 @@ test('Role images accept 3 MiB each, reject a byte over and reopen avatar and re
   }),[true,2]);
   await page.locator('#roleForm .profile-avatar-picker summary').click();
   await page.click('[data-role-step="2"]');
+  media.resolve();
+  // decode() also succeeds for the temporary 1px GIF. Wait for the actual media.
+  await page.waitForFunction(()=>{
+    const imgs=globalThis.document.querySelectorAll('#roleForm img');
+    return imgs.length===3&&[...imgs].every(img=>img.complete&&img.currentSrc.startsWith('blob:'));
+  });
   assert.deepEqual(await page.locator('#roleForm img').evaluateAll(async imgs=>Promise.all(imgs.map(async img=>{
     await img.decode();
     return img.naturalWidth;

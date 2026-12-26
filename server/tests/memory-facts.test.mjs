@@ -712,3 +712,34 @@ for(const method of ['edit','corrects'])for(const [old,query] of [
   if(earlier.includes('checkup'))assert.match(result.text,/OakRoad/);
   result.verify();
 });
+
+test('turn inspection follows the recorded correction and stops at revoked permissions or evidence',async t=>{
+  const f=memoryFixture(t);
+  const old=f.remember('面试原定周六',{sources:[f.add('面试原定周六')]});
+  const source=f.add('面试改到周日');
+  const next=f.remember('面试改到周日',{sources:[source]});
+  await f.action(link(next.id,old.id));
+  const history=await f.recall('面试原来定在什么时候');
+  assert.match(history.text,/周六/);
+  const reply=f.add('Okay',{author:'char',turn:history.message,hours:0});
+  f.db.prepare('UPDATE messages SET attempt_id=? WHERE id=?').run(history.attempt,reply);
+  const inspect=async()=> (await f.action({action:'turn',message:reply})).items.map(item=>item.text);
+  assert.deepEqual(await inspect(),['面试改到周日','面试原定周六']);
+  f.configure({read:false});
+  assert.deepEqual(await inspect(),[]);
+  f.configure({read:true});
+  drop(f,source);
+  assert.deepEqual(await inspect(),[]);
+});
+
+test('turn inspection hides saved long-term text after read access is disabled',async t=>{
+  const f=memoryFixture(t);
+  f.remember('Cedar clinic on Friday');
+  const turn=await f.recall('Cedar clinic');
+  const reply=f.add('Okay',{author:'char',turn:turn.message,hours:0});
+  f.db.prepare('UPDATE messages SET attempt_id=? WHERE id=?').run(turn.attempt,reply);
+  const inspect=async()=> (await f.action({action:'turn',message:reply})).items;
+  assert.equal((await inspect())[0]?.text,'Cedar clinic on Friday');
+  f.configure({read:false});
+  assert.deepEqual(await inspect(),[]);
+});

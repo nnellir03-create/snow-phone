@@ -25,6 +25,38 @@
 
 页面隐藏、返回、刷新或关闭最后一页时，账号网关已经受理的任务继续运行。页面连接可以断开，需用户确认的步骤仍等待本人操作。最后一页关闭后不再发起新定时生成。从浏览器往返缓存恢复时，先核实账号和存档版本，再允许模型调用。未交给网关的请求仍取决于原连接。逐项实现范围及未验证边界见[架构验收记录](AGENT_ACCEPTANCE.md)。
 
+## 私聊与日程本地复验
+
+2026-12-27，基线 `0602bca`。账号入口、任务队列、授权、SQLite 配置快照及页面事务保持原有边界。改动见[角色工具](ACCOUNT_AGENT_TOOLS.md)、[网页](WEB_PERFORMANCE.md)、[记忆](MEMORY.md)和[日程](CALENDAR.md)。
+
+Docker 29.9.2 内使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium r1208。合成账号、模拟模型和新浏览器上下文。首次回归 162 项中 149 通过，12 项日程流程因浏览器离线失败，另 1 项中期记忆未显示。原版也复现离线失败。改用无外网的内部网络并修复记忆查看后，以下各命令退出 0。主组 172 项，配图 6 项，最后补测的参考图重开与跨角色隔离 1 项。未运行全量回归、远端 CI 或真实上游。
+
+```sh
+npm ci --no-audit
+npm --prefix server ci --no-audit
+npm --prefix server run build
+node --test --test-concurrency=2 server/tests/chat-refresh-speed.test.mjs server/tests/core-language.test.mjs server/tests/chat-context.test.mjs server/tests/image.test.mjs server/tests/midterm-memory.test.mjs server/tests/account-tools.test.mjs server/tests/account-daily.test.mjs server/tests/daily-dispatch.test.mjs server/tests/daily-flow.test.mjs server/tests/image-choice.test.mjs server/tests/account-history-rounds.test.mjs server/tests/runtime-log.test.mjs
+node --test --test-name-pattern='PRIVATE choose an image reply' server/tests/browser-tool-bridge.test.mjs
+node --test --test-name-pattern='reopened profile' server/tests/chat-refresh-speed.test.mjs
+node_modules/.bin/eslint 小手机.html ai/sqlite-page.js server/tests/chat-refresh-speed.test.mjs server/tests/core-language.test.mjs server/tests/chat-context.test.mjs server/tests/image.test.mjs server/tests/midterm-memory.test.mjs server/tests/runtime-log.test.mjs
+```
+
+独立复审沿用上述版本，在专用 Docker 容器安装双锁依赖与 Chromium 后切换到无外网的内部网络。第一组复现 6 项中 5 项失败，补测后 8 项中 7 项失败，均退出 1。修复重复的编辑接口路径、拆泡后越界索引和过长末泡、撤权后显示、漏显更正和阶段内容、同轮撤回后仍显示回答。重建并复跑 8/8。主组 671/671，工具 8/8。随后补测的独立转账备注和读取设置时替换角色均按预期失败，退出 1。修复后重建，相关组 68/68，定向 ESLint 通过。成功命令均退出 0，无跳过，各组有重叠。未调用真实模型。
+
+```sh
+npm install -g npm@11.20.0 --no-audit --no-fund
+npm ci --no-audit --no-fund
+npm --prefix server ci --no-audit --no-fund
+node_modules/.bin/playwright install chromium --with-deps --only-shell
+npm --prefix server run build
+node --test --test-concurrency=2 --test-name-pattern="turn inspection|configured edits URL|out-of-range media|long image caption" server/tests/memory-facts.test.mjs server/tests/memory-stages.test.mjs server/tests/image.test.mjs server/tests/core-language.test.mjs server/tests/midterm-memory.test.mjs
+node --test --test-concurrency=2 server/tests/chat-refresh-speed.test.mjs server/tests/core-language.test.mjs server/tests/chat-context.test.mjs server/tests/image.test.mjs server/tests/midterm-memory.test.mjs server/tests/memory-facts.test.mjs server/tests/memory-stages.test.mjs server/tests/account-tools.test.mjs server/tests/account-daily.test.mjs server/tests/daily-dispatch.test.mjs server/tests/daily-flow.test.mjs server/tests/image-choice.test.mjs server/tests/account-history-rounds.test.mjs server/tests/runtime-log.test.mjs server/tests/private-wallet-transfer.test.mjs server/tests/app-tool-guard.test.mjs
+node --test --test-name-pattern="PRIVATE choose an image reply|authorized local wallet gifts|F303 strict host denies an unconfirmed gift" server/tests/browser-tool-bridge.test.mjs
+node --test --test-name-pattern="outgoing transfer note|role replacement during" server/tests/chat-context.test.mjs server/tests/chat-refresh-speed.test.mjs
+node --test --test-concurrency=2 server/tests/chat-context.test.mjs server/tests/chat-refresh-speed.test.mjs server/tests/private-wallet-transfer.test.mjs server/tests/account-history-rounds.test.mjs
+node_modules/.bin/eslint 小手机.html ai/sqlite-page.js server/tests/memory-facts.test.mjs server/tests/memory-stages.test.mjs server/tests/image.test.mjs server/tests/core-language.test.mjs server/tests/midterm-memory.test.mjs server/tests/daily-dispatch.test.mjs server/tests/chat-refresh-speed.test.mjs server/tests/chat-context.test.mjs server/tests/runtime-log.test.mjs
+```
+
 ## 历史方案
 
 以下内容记录模块化单体决策前的阶段构想，保留供查阅。

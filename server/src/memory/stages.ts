@@ -470,8 +470,21 @@ export class Stages{
       .run(Date.now(),role,topic));
     return true;
   }
+  inspect(role:string,turn:string,refs:{id:string;digests:string[]}){
+    const {read,value}=this.w.permissions(role);
+    if(!read||!value.retrieve||!value.stage?.enabled)return [];
+    const phase=this.checked(role,false).active;
+    if(!phase||phase.id!==refs.id)return [];
+    const stale=staleTopics(this.w,role,phase,turn);
+    const rows=[...phase.result.events.filter(e=>!stale.has(normalized(e.topic))),
+      ...phase.result.sections.filter(s=>![...stale].some(topic=>normalized(s.text).includes(topic)))];
+    return refs.digests.flatMap(digest=>{
+      const row=rows.find(r=>hash(r.text)===digest);
+      return row?[{title:'Stage summary',text:row.text}]:[];
+    });
+  }
   recall(role:string,query:string,attempt:string,turn:string,input:MidtermInput,
-    context:Parameters<ContextBuilder['addCharacterMemories']>[0],budget:number,count:number):MidtermRead|undefined{
+    context:Parameters<ContextBuilder['addCharacterMemories']>[0],budget:number,count:number):(MidtermRead&{phaseId:string})|undefined{
     const policy=this.w.permissions(role),settings=policy.value.stage;
     if(!settings?.enabled||!policy.read||!policy.value.retrieve||budget<=0||count<=0||memoryPrivacyBoundary(query))return;
     const phase=this.checked(role).active;
@@ -516,6 +529,6 @@ export class Stages{
          !this.valid(role,phase)||!isDeepStrictEqual(policy,this.w.permissions(role))||
          care&&input.timeAllowed?.()===false||!isDeepStrictEqual(stale,staleTopics(this.w,role,phase,turn)))return fail(409,'memory_stale');
     };
-    return {texts:selected.map(r=>r.content),tokens,verify};
+    return {phaseId:phase.id,texts:selected.map(r=>r.content),tokens,verify};
   }
 }

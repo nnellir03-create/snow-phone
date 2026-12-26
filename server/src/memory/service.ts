@@ -16,8 +16,8 @@ import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
 import {rebuild,rebuildActions,rebuildView,undoRebuild} from './rebuild.ts';
 import {invalidateReviews,transfer,transferActions,transferRequest,transfers} from './exchange.ts';
 import {openMemoryTools,privateDocumentRows} from './role-tools.ts';
-import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
-import type {Bucket,OBAdapter} from './ob.ts';
+import {inspectDialogue,readMidterm,type DialogueRef,type MidtermInput,type MidtermRead} from './midterm.ts';
+import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {configuredEncoder,type Encoder} from './encoder.ts';
 import {fuse,LocalIndex,standardWeights,topical,weightsSchema} from './hybrid.ts';
 import {editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion,
@@ -113,10 +113,13 @@ function uniqueAnswer(pool:Bucket[],question:(value:string)=>boolean,barMatch?:R
   return hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content)?hits[0]:undefined;
 }
 
+type RecallRefs={dialogue?:DialogueRef[];history?:{id:string;digest:string}[];phase?:{id:string;digests:string[]}};
 export class MemoryService{
   private sessions=new Map<string,Session>();
   readonly index:LocalIndex;
   // Ephemeral like the request trace. Never persist queries or provider errors.
+  // Keep source versions only. Never duplicate dialogue in durable recall logs.
+  private recallRefs=new Map<string,RecallRefs>();
   private latest=new Map<string,{attempt:string;reason:string}>();
   recallBudget(role:string){
     const {read,value}=this.writer.permissions(role);
@@ -504,6 +507,7 @@ export class MemoryService{
     const {selected,tokens}=new ContextBuilder().addCharacterMemories(context,read?candidates:[],
       value.budget-(midterm?.tokens??0),value.count-(midterm?.texts.length??0),
       memoryPromptsV1.recall+(rows.some(r=>r.material)?memoryPromptsV1.materials:''),omitted);
+    const refs:RecallRefs={dialogue:midterm?.sources};
     let historyCost=0;
     if(facts&&selected.length){
       const prior=midterm;
@@ -511,6 +515,7 @@ export class MemoryService{
       const history=new ContextBuilder().addCharacterMemories(context,earlier,value.budget-tokens-(prior?.tokens??0),
         value.count-selected.length-(prior?.texts.length??0),memoryPromptsV1.history);
       historyCost=history.tokens;
+      refs.history=history.selected.map(row=>({id:row.id,digest:hash(row.content)}));
       midterm={texts:[...prior?.texts??[],...history.selected.map(r=>r.content)],tokens:(prior?.tokens??0)+history.tokens,
         verify:()=>{prior?.verify();facts.verify()}};
       midterm.verify();
@@ -521,6 +526,7 @@ export class MemoryService{
         value.count-selected.length-(prior?.texts.length??0));
       if(phase){
         historyCost+=phase.tokens;
+        refs.phase={id:phase.phaseId,digests:phase.texts.map(text=>hash(text))};
         midterm={texts:[...prior?.texts??[],...phase.texts],tokens:(prior?.tokens??0)+phase.tokens,
           verify:()=>{prior?.verify();phase.verify()}};
       }
@@ -535,6 +541,10 @@ export class MemoryService{
     const injected=this.logItems(role,selected.map(row=>rows.find(r=>r.id===row.id)!));
     w.repo.transaction(()=>w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
       .run(role,attempt,turn,ref.message,Date.now(),JSON.stringify(injected),tokens+historyCost));
+    if(refs.dialogue?.length||refs.history?.length||refs.phase){
+      this.recallRefs.set(JSON.stringify([role,turn,attempt]),refs);
+      if(this.recallRefs.size>512)this.recallRefs.delete(this.recallRefs.keys().next().value!);
+    }
     const evidence=originals.filter(row=>selected.some(item=>item.id===row.id));
     // A turn with native tools tracks both automatic and explicit reads. Its own
     // verified update can retire an old version without clearing unrelated checks.
@@ -754,11 +764,35 @@ export class MemoryService{
       return role;
     };
     if(op.action==='turn'){
-      const log=w.db.prepare(`SELECT l.injected FROM messages m JOIN memory_recall_logs l
+      const lookup=w.db.prepare(`SELECT l.injected,l.turn,l.attempt,l.message FROM messages m JOIN memory_recall_logs l
         ON l.role_id=m.role_id AND l.attempt=m.attempt_id AND l.turn=m.turn_id
         WHERE m.role_id=? AND m.id=? AND m.author='char' AND m.source_ordinal IS NULL
-        AND m.deleted=0 AND m.replaced_by_attempt IS NULL`).get(role,op.message);
-      return {recorded:!!log,items:log?JSON.parse(String(log.injected)).slice(0,3):[]};
+        AND m.deleted=0 AND m.replaced_by_attempt IS NULL AND NOT COALESCE(json_extract(m.payload,'$.revoked'),0)`);
+      const log=lookup.get(role,op.message);
+      if(!log)return {recorded:false,items:[]};
+      const unavailable={recorded:true,items:[]};
+      if(!w.permissions(role).read)return unavailable;
+      const refs=this.recallRefs.get(JSON.stringify([role,log.turn,log.attempt]));
+      const saved=JSON.parse(String(log.injected)) as {id:string;title:string;text:string;material?:unknown}[];
+      // A historical receipt identifies a selection, not today's read permission.
+      const wanted=saved.filter(item=>!item.material&&item.text);
+      const rows=wanted.length?await w.manager.run(role,randomUUID(),ob=>ob.list(check)):[] as Bucket[];
+      check();
+      const {read,value}=w.permissions(role),source=w.source(role,String(log.message));
+      if(!read||!source||!isDeepStrictEqual(log,lookup.get(role,op.message)))return unavailable;
+      const visible=this.modelRows(role,rows.filter(row=>wanted.some(item=>item.id===row.id)));
+      const items=wanted.filter(item=>visible.some(row=>row.id===item.id&&row.title===item.title&&row.content===item.text))
+        .map(({title,text})=>({title,text}));
+      if(refs?.history?.length&&value.retrieve&&value.structure!==false){
+        const history=rankFacts(w,role,rows,source.text).history;
+        for(const {id,digest} of refs.history){
+          const row=visible.map(r=>history.get(r.id)).find(r=>r?.id===id&&hash(r.content)===digest);
+          if(row)items.push({title:'Previous version',text:row.content});
+        }
+      }
+      if(refs?.dialogue)items.push(...inspectDialogue(w,role,String(log.message),refs.dialogue));
+      if(refs?.phase)items.push(...w.stages.inspect(role,String(log.turn),refs.phase));
+      return {recorded:true,items};
     }
     if(op.action==='save'){
       const source=w.source(role,op.message);

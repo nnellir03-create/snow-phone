@@ -6,7 +6,7 @@ async function fixture(t,emptyShop=false){
   const {page}=await openAccount(t,{roles:[{id:'a',name:'Test',permissions:{}}],user:{name:'User'},
     messages:[],settings:{systemLanguage:'zh-CN'},...(!emptyShop&&{shopping:{recommendations:{},cart:[],orders:[],addresses:{}}})},html=>html
     .replace('async function save(avatarUpdate){',String.raw`
-      globalThis.fixture={state,save,go,get shop(){return shop},get delivery(){return delivery},get products(){return shopCatalog},itemArt,shopRecommend,refreshDeliveryShops,renderBubble,archiveModelOutput,textRequestFailure,
+      globalThis.fixture={state,save,go,roleList,messageMenu,requestAppImage,dailyFeedback,normalizeSchedule,get shop(){return shop},get delivery(){return delivery},get products(){return shopCatalog},itemArt,shopRecommend,refreshDeliveryShops,renderBubble,archiveModelOutput,textRequestFailure,
         requests:[],active:0,peak:0,settings:0,notes:[],generation:0,
         async image(path,options){
           if(path==='/settings'){this.settings++;return {activeId:'fixture',revision:7};}
@@ -228,4 +228,129 @@ test('a confirmed message and model archive do not re-download all conversation 
   assert.ok(requests.some(p=>p.endsWith('/message')));
   await page.reload({waitUntil:'networkidle'});
   assert.equal(await page.evaluate(()=>fixture.state.messages.filter(m=>m.text==='收到').length),1);
+});
+
+test('contact rows omit private profile prose and chat rows retain previews',async t=>{
+  const page=await fixture(t);
+  const [contacts,chat]=await page.evaluate(()=>{
+    fixture.state.roles[0].relation='Long biography';
+    return [fixture.roleList('role'),fixture.roleList('chat')];
+  });
+  assert.match(contacts,/Test/);
+  assert.doesNotMatch(contacts,/Long biography/);
+  assert.match(chat,/想画画/);
+});
+
+test('favorite gives immediate feedback and reads back social data without the full chat',async t=>{
+  const page=await fixture(t),paths=[];
+  page.on('request',r=>{if(r.method()==='GET')paths.push(new URL(r.url()).pathname)});
+  const busy=await page.evaluate(()=>{
+    const f=fixture;
+    f.go('chat','a');
+    f.messageMenu(f.state.messages[0]);
+    const button=globalThis.document.querySelector('[data-message=couple]');
+    button.click();
+    return button.disabled;
+  });
+  await page.locator('.message-dialog').waitFor({state:'detached'});
+  assert.deepEqual([busy,paths.some(p=>p.endsWith('/social')),paths.some(p=>p.endsWith('/messages'))],[true,true,false]);
+  await page.reload({waitUntil:'networkidle'});
+  assert.equal(await page.evaluate(()=>Object.keys(fixture.state.couples.a.keepsakes).length),1);
+});
+
+test('chat image takes the current role reference and leaves product requests alone',async t=>{
+  const page=await fixture(t);
+  const [chat,product]=await page.evaluate(async()=>{
+    const f=fixture,c=globalThis.document.createElement('canvas');
+    const char=f.state.roles[0];
+    char.prompt='Blue scarf';
+    char.references=[c.toDataURL()];
+    for(const feature of ['private-chat-auto-image','shopping-image'])
+      await f.requestAppImage('Garden',undefined,feature,undefined,{role:char.id});
+    return f.requests;
+  });
+  assert.match(chat.reference??'',/^data:image\//);
+  assert.match(chat.prompt,/Blue scarf/);
+  assert.equal(product.reference,undefined);
+  assert.equal(product.prompt,'Garden');
+});
+
+test('daily failures distinguish rejected proof and invalid schedule format',async t=>{
+  const page=await fixture(t);
+  const labels=await page.evaluate(()=>['changed','invalid_schedule','failed'].map(fixture.dailyFeedback));
+  assert.equal(new Set(labels).size,3);
+});
+
+test('manual schedule accepts blank lines and indentation but requires all eight times',async t=>{
+  const page=await fixture(t);
+  const lines=['00','05','08','11','14','17','20','23'].map(hour=>hour+':00 Walk');
+  const result=await page.evaluate(lines=>[fixture.normalizeSchedule(lines.join('\n\n  ')),
+    fixture.normalizeSchedule(lines.slice(1).join('\n'))],lines);
+  assert.deepEqual(result,[lines.join('\n'),null]);
+});
+
+test('reopened profile sends its stored picture only to the corresponding chat',async t=>{
+  const page=await fixture(t);
+  assert.equal(await page.evaluate(()=>{
+    const char=fixture.state.roles[0],canvas=globalThis.document.createElement('canvas');
+    canvas.width=canvas.height=32;
+    canvas.getContext('2d').fillRect(0,0,30,30);
+    char.references=[canvas.toDataURL()];
+    fixture.state.roles.push({id:'b',name:'Other',permissions:{}});
+    return fixture.save();
+  }),true);
+  await page.reload({waitUntil:'networkidle'});
+  const result=await page.evaluate(async()=>{
+    for(const role of ['a','b'])await fixture.requestAppImage('A garden',undefined,'private-chat-image',undefined,{role});
+    return fixture.requests.map(r=>!!r.reference);
+  });
+  assert.deepEqual(result,[true,false]);
+});
+
+test('only the first reference is scaled, and a changed role cancels the image before dispatch',async t=>{
+  const page=await fixture(t);
+  const result=await page.evaluate(async()=>{
+    const f=fixture,char=f.state.roles[0],c=globalThis.document.createElement('canvas');
+    c.width=1536;c.height=512;
+    c.getContext('2d').fillRect(0,0,1536,512);
+    const first=c.toDataURL();
+    c.width=64;c.height=64;
+    char.references=[first,c.toDataURL()];
+    const send=check=>f.requestAppImage('Garden',undefined,'private-chat-auto-image',undefined,{role:'a',check});
+    await send();
+    const image=new globalThis.Image();
+    image.src=f.requests[0].reference;
+    await image.decode();
+    let checks=0;
+    const error=await send(()=>{if(++checks===2)char.references.reverse()}).catch(e=>e.message);
+    return [image.naturalWidth,image.naturalHeight,error,f.requests.length];
+  });
+  assert.deepEqual(result,[768,256,'request_cancelled',1]);
+});
+
+test('unfavoriting after reload reads the removed keepsake revision back for a later save',async t=>{
+  const page=await fixture(t);
+  for(const expected of [1,0,1]){
+    await page.evaluate(()=>{
+      const f=fixture;
+      f.go('chat','a');
+      f.messageMenu(f.state.messages[0]);
+      globalThis.document.querySelector('[data-message=couple]').click();
+    });
+    await page.locator('.message-dialog').waitFor({state:'detached',timeout:5000});
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await page.evaluate(()=>Object.keys(fixture.state.couples.a.keepsakes).length),expected);
+  }
+});
+
+test('a role replacement during image settings lookup cannot substitute another reference',async t=>{
+  const page=await fixture(t);
+  const result=await page.evaluate(async()=>{
+    const f=fixture;
+    const req=f.requestAppImage('Garden',undefined,'private-chat-image',undefined,{role:'a'});
+    f.state.roles[0]={...f.state.roles[0],references:[globalThis.document.createElement('canvas').toDataURL()]};
+    const error=await req.catch(e=>e.message);
+    return [typeof error==='string'?error:'sent',f.requests.length];
+  });
+  assert.deepEqual(result,['request_cancelled',0]);
 });

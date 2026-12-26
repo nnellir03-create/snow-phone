@@ -5,12 +5,13 @@ import {fail,type Message} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
 import {drinkEvidence,rankMidterm} from './midterm-match.ts';
-import {detachedReply} from './source-window.ts';
+import {detachedReply,validOriginals} from './source-window.ts';
 
 const week=168*3600000;
 type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number;shopOrderId:string|null};
 export type MidtermInput={recent:readonly string[];utcOffsetMinutes?:number;timeAllowed?:()=>boolean};
-export type MidtermRead={texts:readonly string[];tokens:number;verify:()=>void};
+export type DialogueRef=Pick<Row,'id'|'revision'>;
+export type MidtermRead={sources?:DialogueRef[];texts:readonly string[];tokens:number;verify:()=>void};
 
 // Match a topic only in the dialogue already selected for this request.
 // A simulated order label corroborates the subject of a gift request, never
@@ -54,19 +55,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   // Retain excluded turn IDs without their text. A same-turn paraphrase cannot
   // turn an archived or promoted message into a native midterm memory.
   const promoted=writer.promotedSourceSql();
-  const sql=`SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
-    CASE WHEN author IN ('char','assistant') AND source_ordinal IS NULL AND turn_id IS NULL
-      AND json_extract(payload,'$.deliveryOrderId') IS NULL THEN json_extract(payload,'$.shopOrderId') END AS shopOrderId,
-    CASE WHEN source_ordinal IS NULL AND NOT ${promoted} AND NOT ${detachedReply('messages')}
-      AND deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
-      AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
-      AND COALESCE(json_extract(payload,'$.kind'),'') IN ('','text','voiceMessage')
-      AND json_type(payload,'$.text')='text' THEN json_extract(payload,'$.text') ELSE '' END AS text,
-    id IN (SELECT origin.value FROM memory_write_records r JOIN json_each(r.sources) origin WHERE r.role_id=?)
-      OR EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
-        WHERE s.role_id=messages.role_id AND s.message=messages.id AND j.state IN ('review','rejected','failed','dispatched')) AS blocked
-    FROM messages WHERE role_id=? AND ordinal<?
-      AND author IN ('user','assistant','char')`;
+  const sql=dialogueSql(writer,promoted);
   const params=[role,role,source.ordinal];
   // Eligibility uses the full source turn. Only the excerpt has a seven-day cutoff.
   const windowRows=db.prepare(sql+` AND (created_at BETWEEN ? AND ? OR turn_id IN (
@@ -161,5 +150,35 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     checkedMinute=minute;
     seen=next;
   };
-  return {texts:result.selected.map(row=>row.text),tokens:result.tokens,verify};
+  const ordered=[...result.selected].sort((a,b)=>a.createdAt-b.createdAt||Number(b.author==='user')-Number(a.author==='user'));
+  return {sources:ordered.map(({id,revision})=>({id,revision})),texts:result.selected.map(row=>row.text),tokens:result.tokens,verify};
+}
+
+function dialogueSql(writer:MemoryWriter,promoted:string){
+  return `SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
+    CASE WHEN author IN ('char','assistant') AND source_ordinal IS NULL AND turn_id IS NULL
+      AND json_extract(payload,'$.deliveryOrderId') IS NULL THEN json_extract(payload,'$.shopOrderId') END AS shopOrderId,
+    CASE WHEN source_ordinal IS NULL AND NOT ${promoted} AND NOT ${detachedReply('messages')}
+      AND deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
+      AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
+      AND COALESCE(json_extract(payload,'$.kind'),'') IN ('','text','voiceMessage')
+      AND json_type(payload,'$.text')='text' THEN json_extract(payload,'$.text') ELSE '' END AS text,
+    id IN (SELECT origin.value FROM memory_write_records r JOIN json_each(r.sources) origin WHERE r.role_id=?)
+      OR EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
+        WHERE s.role_id=messages.role_id AND s.message=messages.id AND j.state IN ('review','rejected','failed','dispatched')) AS blocked
+    FROM messages WHERE role_id=? AND ordinal<?
+      AND author IN ('user','assistant','char')`;
+}
+
+export function inspectDialogue(writer:MemoryWriter,role:string,message:string,sources:DialogueRef[]){
+  const source=writer.db.prepare('SELECT ordinal FROM messages WHERE role_id=? AND id=? AND deleted=0 AND replaced_by_attempt IS NULL').get(role,message);
+  if(!source||!writer.permissions(role).read||!validOriginals(writer,role,sources,{}))return [];
+  const read=writer.db.prepare(dialogueSql(writer,writer.promotedSourceSql())+' AND id=?');
+  const items=[];
+  for(const {id,revision} of sources){
+    const row=read.get(role,role,source.ordinal,id) as Row|undefined;
+    if(!row||row.revision!==revision||row.blocked||!row.text||row.createdAt<Date.now()-week||memoryPrivacyBoundary(row.text))return [];
+    items.push({title:row.author==='user'?'User':'Character',text:row.text});
+  }
+  return items;
 }

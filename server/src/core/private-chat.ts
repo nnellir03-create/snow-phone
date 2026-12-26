@@ -182,15 +182,23 @@ type ChatSelection={quotes?:{index:number;refs:string[]}[];withdraw?:string[];re
 // Apply the same visibility and media limits to tool replies and ordinary replies.
 function visibleReply(parsed:z.infer<typeof replySchema>,body:z.infer<typeof submission>,retracted:readonly number[]=[]){
   const app=body.input.app;
-  const raw=Array.isArray(parsed.reply)?parsed.reply:app?.splitBubbles==='enabled'&&!parsed.media?
-    parsed.reply.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean):[parsed.reply];
-  const single=app?.singleBubble==='enabled';
-  const bubbles=single&&raw.length?[raw.join('\n\n')]:raw.slice(0,body.context.maxReplies??3);
+  const media=mediaAction.safeParse(parsed.media).data;
+  const single=app?.singleBubble==='enabled',limit=body.context.maxReplies??3;
+  let raw=Array.isArray(parsed.reply)?parsed.reply:[parsed.reply];
+  const originalCount=raw.length;
+  if(!single&&app?.splitBubbles==='enabled'&&raw.length===1&&!retracted.length&&
+     (media?.kind==='image'||!parsed.media&&!Array.isArray(parsed.reply))){
+    raw=raw[0]!.split(/\r?\n+/).map(line=>line.trim()).filter(Boolean);
+    if(media&&raw.length>limit){
+      const tail=raw.slice(limit-1),paragraphs=tail.join('\n\n');
+      raw=[...raw.slice(0,limit-1),paragraphs.length<=16000?paragraphs:tail.join('\n')];
+    }
+  }
+  const bubbles=single&&raw.length?[raw.join('\n\n')]:raw.slice(0,limit);
   const reaction=parsed.reaction.trim().replaceAll('\uFE0F','');
   const approvedReaction=app?.reactions?.split(/\s+/).find(emoji=>emoji.replaceAll('\uFE0F','')===reaction)??'';
   const approvedAvatar=app?.avatarChange==='enabled'?avatarAction.safeParse(parsed.avatarAction).data:undefined;
-  const media=mediaAction.safeParse(parsed.media).data;
-  const approvedMedia=media&&!retracted.includes(media.bubbleIndex)&&media.bubbleIndex<(single?raw.length:bubbles.length)&&
+  const approvedMedia=media&&!retracted.includes(media.bubbleIndex)&&media.bubbleIndex<originalCount&&(single||media.bubbleIndex<bubbles.length)&&
     app?.media?.split(',').includes(media.kind)&&(media.kind!=='image'||safeSceneDescription(media.description))?
     {...media,bubbleIndex:single?0:media.bubbleIndex}:undefined;
   return {bubbles,approvedReaction,approvedAvatar,approvedMedia,

@@ -113,3 +113,44 @@ test('image timeout stops one in-flight request without retries',async t=>{
   assert.equal(requests,1);
   assert.equal(aborted,true);
 });
+
+test('reference image uses one multipart edit and never falls back to text generation',async t=>{
+  const repository=new ConfigRepository(':memory:'),calls=[];
+  const app=createCore({port:8765,bootstrap,repository,approveAddress:async()=>{},transport:async(url,request)=>{
+    calls.push({url,request});
+    return Response.json({data:[{b64_json:png}]});
+  }});
+  t.after(()=>app.close());
+  const headers=await session(app);
+  const post=(path,payload)=>app.inject({method:'POST',url:prefix+path,headers,payload});
+  const first=await post('/settings',{revision:0,label:'Test',key:'synthetic-image-key',base:'https://fixture.test/v1/',model:'image',parameters:{},protocol:'openai-compatible'});
+  await post('/settings/'+first.json().configs[0].id+'/activate',{revision:1});
+  const send=reference=>post('/generate',{prompt:'In a garden',attemptId:randomUUID(),reference});
+  assert.notEqual((await send('https://fixture.test/ref')).statusCode,200);
+  const response=await send('data:image/png;base64,'+png);
+  assert.equal(response.statusCode,200,response.body);
+  assert.equal(calls.length,1);
+  const [{url,request}]=calls;
+  assert.equal(url.pathname,'/v1/images/edits');
+  const form=await new Response(request.body,{headers:request.headers}).formData();
+  assert.equal(form.get('prompt'),'In a garden');
+  assert.equal(form.get('model'),'image');
+  assert.deepEqual(Buffer.from(await form.get('image').arrayBuffer()),Buffer.from(png,'base64'));
+});
+
+test('a configured edits URL resolves once and an unsupported edit never sends a second request',async t=>{
+  const repository=new ConfigRepository(':memory:'),calls=[];
+  const app=createCore({port:8765,bootstrap,repository,approveAddress:async()=>{},transport:async url=>{
+    calls.push(url.pathname);
+    return Response.json({error:{message:'fixture private rejection'}},{status:404});
+  }});
+  t.after(()=>app.close());
+  const headers=await session(app);
+  const post=(path,payload)=>app.inject({method:'POST',url:prefix+path,headers,payload});
+  const saved=await post('/settings',{revision:0,label:'Test',key:'synthetic-image-key',base:'https://fixture.test/custom/v1/images/edits',model:'image',parameters:{},protocol:'openai-compatible'});
+  await post('/settings/'+saved.json().configs[0].id+'/activate',{revision:1});
+  const response=await post('/generate',{prompt:'Private scene',attemptId:randomUUID(),reference:'data:image/png;base64,'+png});
+  assert.equal(response.statusCode,502);
+  assert.deepEqual(calls,['/custom/v1/images/edits']);
+  assert.doesNotMatch(response.body,/Private scene|private rejection|base64/);
+});

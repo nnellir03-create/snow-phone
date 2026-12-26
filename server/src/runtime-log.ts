@@ -56,7 +56,7 @@ const known=new Set([
   'request_cancelled','app_tool_permission_denied','tool_result_invalid','tool_not_registered',
   'agent_queue_full','agent_queue_expired','agent_model_limit','agent_tool_limit','agent_result_limit',
   'agent_nested_limit','agent_step_limit','tool_write_limit','too_many_requests','memory_forbidden',
-  'sense_access_revoked','timed_event_changed','daily_task_changed','invalid_structured_output',
+  'sense_access_revoked','timed_event_changed','daily_task_changed','daily_task_invalid','invalid_structured_output',
   'origin_forbidden','local_access_required','invalid_request','configuration_busy','new_key_required',
   'invalid_tool_arguments','invalid_tool_results','gift_reply_missing','invalid_upstream_reply','empty_upstream_reply',
   'upstream_stream_incomplete','provider_stream_incomplete','upstream_expected_sse','upstream_output_truncated','provider_output_truncated','upstream_failed',

@@ -750,12 +750,12 @@ body>dialog:is(.sp-dialog,.sp-drawer) :where(*) {
   font:inherit;background:var(--surface-glass-strong);color:var(--ink);border-radius:20px;
   box-shadow:0 8px 30px #0002;backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);
 }
-.phone:has(.music-share-receipt) .incoming-card{top:calc(max(14px,env(safe-area-inset-top)) + 64px)}
+.phone:has(.music-share-receipt) .incoming-card{top:calc(max(14px,env(safe-area-inset-top)) + 64px);--incoming-start:-8px}
 [data-appearance=dark] .incoming-card{background:#27272bef;color:#fafafa}
 .incoming-card b{font-size:1.05em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:start}
 .incoming-card time{font-size:.88em;opacity:.72;font-variant-numeric:tabular-nums}
 .incoming-card span{grid-column:1/-1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:pre-line;line-height:1.5}
 @media(prefers-reduced-motion:no-preference){
   body:not([data-snow-phone-motion=off]) .incoming-card{animation:incoming-drop .22s ease-out}
-  @keyframes incoming-drop{from{opacity:0;transform:translateY(-35%)}}
+  @keyframes incoming-drop{from{opacity:0;transform:translateY(var(--incoming-start,-35%))}}
 }

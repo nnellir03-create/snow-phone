@@ -825,3 +825,17 @@ test('A rejected or unseen event draft is never used as the waiting state after 
   assert.doesNotMatch(JSON.stringify(active),/Unseen replacement/);
   assert.match(JSON.stringify(active),/等待面试结果/);
 });
+
+test('turn inspection shows the selected phase event only while it is still readable',async t=>{
+  const f=record(t,async p=>interview(p));
+  f.add(eventText);
+  await f.action({action:'summarize'});
+  const turn=await f.recall('面试的事还记得吗',{offset:480});
+  assert.match(turn.text,/等待面试结果/);
+  const reply=f.add('Okay',{author:'char',turn:turn.message,hours:0});
+  f.db.prepare('UPDATE messages SET attempt_id=? WHERE id=?').run(turn.attempt,reply);
+  const inspect=async()=> (await f.action({action:'turn',message:reply})).items;
+  assert.ok((await inspect()).some(item=>item.text==='等待面试结果，不能猜测是否通过。'));
+  f.configure({retrieve:false});
+  assert.ok(!(await inspect()).some(item=>item.text==='等待面试结果，不能猜测是否通过。'));
+});

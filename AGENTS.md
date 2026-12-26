@@ -22,6 +22,8 @@
 
 ## Engineering quality
 
+- 本项目后续开发和测试均在 Docker 中进行。每次开发、测试结束后，及时清理本次产生的开发测试缓存和废弃构建。保留开发环境、项目架构、核心项目开发资料和 Git 仓库。清理前核实资源归属，只处理本项目可重建的临时产物，保留在用镜像、持久卷、账号数据、配置、密钥和恢复资料，禁止全局清理。
+
 - Work within the approved batch. Preserve the index, unstaged edits and untracked files before editing a dirty worktree. Store checkpoints locally, exclude credential files and user exports, and validate recovery in an independent directory. Do not reset, clean, overwrite, or publish existing work to create a checkpoint.
 - Use the exact Node version in `.nvmrc` and npm version declared in `package.json`. Install from both lockfiles with `npm ci` and use the Chromium build selected by the locked Playwright package.
 - For a bug fix, first capture the reproduction and add a focused automated test that fails for the expected reason. If an automated reproduction is technically unavailable, record the reason and reproducible manual steps. Separate environment failures from assertion failures.
