@@ -43,18 +43,60 @@ export const taskInbox=String.raw`
     if(data.state==='failed'||data.state==='cancelled')lines.push(unknown());
     return [...lines,tr('请在记忆页核对整理记录。','Review the activity log in Memory.')].join('\n');
   }
-  function displayText(text){
-    if(typeof text!=='string'||!text.trim())return unavailable();
-    // A structured scene can put a second serialized object inside text.
-    // Do not dump that object, even when its schema is unfamiliar.
-    if(/^\s*[{[]/.test(text)){
-      try{
-        const parsed=JSON.parse(text);
-        const content=parsed?.text??parsed?.answer;
-        return typeof content==='string'&&content.trim()&&!/^\s*[{[]/.test(content)?content:unavailable();
-      }catch{return unavailable()}
-    }
+  function plain(text,max=responseLimit){
+    if(typeof text!=='string'||!text.trim()||text.length>max||/^\s*[\[{]|\x60{3}/.test(text))return '';
     return text;
+  }
+  const textScenes=new Set(['character-diary','character-schedule','desktop-note','garden-note','moment-reply',
+    'moment-update','habit-wake-up','together-invite','voice-call-text','toys-chat','forum-character-post','forum-reply']);
+  const previews=new Map([
+    ['forum-generate',['论坛帖子','Forum posts']],['phone-sync',['查手机','Phone preview']],
+    ['book-discussion',['共读讨论','Book discussion']],['moment-update-with-image',['动态','Moment']],
+    ['delivery-shops',['外卖店铺','Delivery shops']],['shopping-recommendation',['购物推荐','Shopping suggestions']]
+  ]);
+  function price(value,max){
+    const cents=typeof value==='number'?Math.round(value*100):0;
+    return Number.isSafeInteger(cents)&&cents>0&&cents<=max?'¥'+(cents/100).toFixed(2):'';
+  }
+  function lines(rows,max,format){
+    if(!Array.isArray(rows)||rows.length>max)return '';
+    return rows.map(format).filter(Boolean).join('\n\n');
+  }
+  // Only named scenes may unpack a second layer. Never use the raw JSON as a fallback.
+  function language(scene,raw){
+    if(textScenes.has(scene))return plain(raw);
+    if(!previews.has(scene)||typeof raw!=='string')return '';
+    if((scene==='book-discussion'||scene==='moment-update-with-image')&&plain(raw))return raw;
+    const text=raw.trim();
+    const fence='\x60\x60\x60';
+    const fenced=text.startsWith(fence)&&text.endsWith(fence);
+    let data;
+    try{data=JSON.parse(fenced?text.slice(3,-3).replace(/^json\s*/i,''):text)}catch{return ''}
+    if(scene==='book-discussion')return plain(data?.answer??data?.text);
+    if(scene==='moment-update-with-image')return plain(data?.text,1000);
+    if(scene==='forum-generate')return lines(data?.posts??data,20,row=>{
+      const name=plain(row?.name,100),post=plain(row?.text,1000);
+      return name&&post&&name+'\n'+post;
+    });
+    if(scene==='phone-sync'){
+      const sections=[['photos','照片','Photos'],['posts','动态','Posts'],['books','书籍','Books'],
+        ['history','浏览记录','History'],['chats','会话','Chats'],['notes','备忘录','Notes'],['expenses','支出记录','Expenses']];
+      return sections.filter(([key])=>Array.isArray(data?.[key]))
+        .map(([key,zh,en])=>tr(zh,en)+' · '+data[key].length).join('\n');
+    }
+    if(scene==='shopping-recommendation')return lines(data,6,row=>{
+      const name=plain(row?.title,50),cost=price(row?.price,10000000);
+      return name&&cost&&name+' · '+cost;
+    });
+    if(scene==='delivery-shops')return lines(data,4,row=>{
+      const name=plain(row?.name,24);
+      const menu=lines(row?.menu,5,item=>{
+        const label=plain(item?.name,24),cost=price(item?.price,50000);
+        return label&&cost&&label+' · '+cost;
+      });
+      return name&&menu&&name+'\n'+menu;
+    });
+    return '';
   }
   const responseLimit=32*1024*1024;
   function mediaFits(encoded,limit){
@@ -62,14 +104,16 @@ export const taskInbox=String.raw`
     const padding=encoded.endsWith('==')?2:encoded.endsWith('=')?1:0;
     return encoded.length/4*3-padding<=limit&&/^[a-zA-Z0-9+/]+={0,2}$/.test(encoded);
   }
-  function result({path,type,status,body}){
+  function result({path,type,status,body,context}){
     const prefix='/api/v1/b2/';
     const route=typeof path==='string'&&path.startsWith(prefix)?path.slice(prefix.length):'';
     const chat=route==='private-chat',speech=route==='voice/tts',image=route==='image/generate';
     const memories=path==='/api/v1/business/memory/action'||route==='account-organize';
+    const scene=route.startsWith('language/')?route.slice(9):'';
     const title=chat?tr('私聊回复','Chat reply'):speech?tr('合成语音','Speech'):image?tr('生成图片','Image'):
       memories?tr('记忆整理','Memory'):route==='voice/stt'?tr('语音转文字','Transcript'):
-      route.startsWith('language/')?tr('生成文本','Generated text'):tr('任务结果','Task result');
+      previews.has(scene)?tr(...previews.get(scene)):scene?tr('生成文本','Generated text'):tr('任务结果','Task result');
+    if(context?.superseded)return {title,text:tr('已有更新的尝试，请在原应用中核对。','A newer attempt exists. Check the original app.')};
     let data;
     try{
       const mime=type?.split(';')[0].trim().toLowerCase();
@@ -98,8 +142,9 @@ export const taskInbox=String.raw`
     }
     if(speech&&data.mime==='audio/mpeg'&&mediaFits(data.audio,10*1024*1024))
       return {title,audio:'data:audio/mpeg;base64,'+data.audio};
-    if(route.startsWith('language/')||route==='voice/stt')return {title,text:displayText(data.text)};
-    if(route==='account-wake'||route==='sense-contact')return {title,text:displayText(data.message?.text)};
+    if(scene)return {title,text:language(scene,data.text)||unavailable()};
+    if(route==='voice/stt')return {title,text:plain(data.text)||unavailable()};
+    if(route==='account-wake'||route==='sense-contact')return {title,text:plain(data.message?.text)||unavailable()};
     return {title,text:unavailable()};
   }
 
