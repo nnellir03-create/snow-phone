@@ -146,10 +146,10 @@ for(const [protocol,mode] of [
     if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
       globalThis.flow={state,contact:checkAccountContact,daily:requestCharacterDaily,plan:refreshPlannedDesktopNote,
         failDiarySave:()=>{
-          const original=saveState;
-          saveState=async options=>{
+          const original=probe.saveState;
+          probe.saveState=async options=>{
             if(!options?.dailyUpdate)return original(options);
-            saveState=original;
+            probe.saveState=original;
             return false;
           };
         },saveFixture:async()=>{

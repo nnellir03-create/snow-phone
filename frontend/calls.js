@@ -241,7 +241,7 @@ function openVoiceCall(char,eventId){
     const model=voiceSettings?.configs.find(item=>item.id===voiceSettings.active.tts);
     const compatible=char.voiceId&&(char.voiceBase??'https://api.elevenlabs.io/v1/')===model?.base;
     if(!model||!compatible&&!model.voiceId)return;
-    const {splitSpeech}=await import('./voice-runtime/speech-segmenter.mjs');
+    const {splitSpeech}=await import(new URL('voice-runtime/speech-segmenter.mjs',location.href).href);
     const {segments}=splitSpeech(textReply,true,{profile:'intimate'}), parts=[];
     for(const segment of segments){
       signal.throwIfAborted();

@@ -6,7 +6,7 @@ const path = require('node:path');
 // including storage, keep their actual URLs, order and independent scopes.
 // '!' marks a test that replaces a value, e.g. the synthetic text provider.
 const probes = {
-  'persistence.js': 'state saveVersion! commitAppToolFields!',
+  'persistence.js': 'state saveState! saveVersion! commitAppToolFields!',
   'model-requests.js': 'requestGlobalText!',
   'tool-binding.js': 'roleAppScopes appToolRequest! ensureAppToolClientId appToolBinding!',
   'desktop-notes.js': 'desktopPlanBusy! createDesktopNote',
@@ -53,11 +53,11 @@ function probePhone(html, setup, transforms = {}) {
     }
   }
   assert.deepEqual([...needed], [], 'Unknown fixture field');
-  for (const file of files) {
+  const {phoneScripts}=require('../snow-phone-music.cjs');
+  const read=file=>readFileSync(path.join(__dirname,'..',file),'utf8');
+  function instrument(file) {
     assert.match(file, /^[a-z-]+\.js$/);
-    const tag = '<script src="frontend/' + file + '"></script>';
-    assert.ok(html.includes(tag), file);
-    let src = readFileSync(path.join(__dirname, '..', 'frontend', file), 'utf8').replaceAll('\r\n','\n');
+    let src=read('frontend/'+file).replaceAll('\r\n','\n');
     if (transforms[file]) src = transforms[file](src);
     if (file === 'start.js') {
       const marker = '  render();\n  completeDeliveries();';
@@ -78,7 +78,20 @@ function probePhone(html, setup, transforms = {}) {
       assert.ok(body > 0, file);
       src = src.slice(0,body+2) + '\nObject.defineProperties(probe,{' + access.join(',') + '});' + src.slice(body+2);
     }
-    html = html.replace(tag, () => '<script>' + src + '</script>');
+    return src;
+  }
+  // The HTTP host coalesces the very same files. Keep each original group
+  // intact, substituting just the explicitly probed source at its position.
+  for (const [url, sources] of phoneScripts) {
+    const tag='<script src="'+url.slice(1)+'"></script>';
+    if (!html.includes(tag)||!sources.some(source=>files.has(path.basename(source)))) continue;
+    const body=sources.map(source=>files.delete(path.basename(source))?instrument(path.basename(source)):read(source));
+    html=html.replace(tag,()=>'<script>'+body.join('\n;\n')+'</script>');
+  }
+  for (const file of files) {
+    const tag='<script src="frontend/'+file+'"></script>';
+    assert.ok(html.includes(tag),file);
+    html=html.replace(tag,()=>'<script>'+instrument(file)+'</script>');
   }
   return html.replace('<main class="phone">','<script>const probe={};</script><main class="phone">');
 }

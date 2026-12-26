@@ -1,8 +1,7 @@
+/* global createAccountPlugins, createAccountPush, createAccountData */
 function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,systemFontSize,route,view,esc,pic,name,
     cachedPictures,button,heading,headingAction,accountMode,modelClient,uiIcon,
     chatComposerBusy,showMessageCard,render,go,openPage,imageDataUrl}){
-// Account settings share the existing editors, session and navigation stack.
-const settingsHub=(()=>{
   const tr=(zh,en)=>systemLocale()==='en'?en:zh;
   const paths={
     menu:'M3.5 5.5h17m-17 6.5h17m-17 6.5h12',
@@ -105,14 +104,8 @@ const settingsHub=(()=>{
     },{passive:true});
   }
   function help(){
-    if(route.page==='notifications')return sheet(tr('关于通知','About notifications'),'<p>'+
-      tr('仅为当前账号在本机浏览器开启。你可以先选择通知类型，开启后修改会自动保存。','Enable push for this account and browser only. Choose categories before enabling. Changes save automatically once enabled.')+
-      '</p><p>'+tr('关闭页面后，系统推送服务仍可转发已有动态。开启通知不会在后台调用模型。','Your device can receive updates even with the page closed. Enabling notifications does not run the model in the background.')+
-      '</p><p>'+tr('私聊包含角色主动消息。声音和振动取决于系统与勿扰设置。若收不到通知，请检查系统权限并发送测试通知。','Private chat includes proactive messages. Sound and vibration depend on system and Focus settings. Check permissions and send a test if alerts do not arrive.')+'</p>');
-    if(route.page==='plugins')return sheet(tr('关于插件','About plugins'),'<p>'+
-      tr('在线接入支持公开的 HTTPS MCP 地址、插件包和清单。导入 ZIP 或 Operit .toolpkg 时，仅使用兼容的工具。','Connect to a public HTTPS MCP server, package or manifest. ZIP and Operit .toolpkg files can provide compatible tools.')+
-      '</p><p>'+tr('安装后请逐个授权角色。角色可自行选择何时调用。停用或卸载将撤销所有角色对此插件的授权。','Grant access individually after installation. Characters can choose when to call a tool. Disabling or uninstalling revokes access for all characters.')+
-      '</p><p>'+pluginWarning()+'</p>');
+    if(route.page==='notifications')return push.help();
+    if(route.page==='plugins')return pluginPage.help();
     const notes=route.page==='keys'?[
       tr('账号保存模型配置和启用状态。Key 只保存在当前浏览器中，换设备后需重新填写。','Your account stores model settings and selections. Keys stay in this browser and must be added again on another device.'),
       tr('「本机已配置」表示本机有匹配当前地址和协议的 Key。此页面不会调用模型验证它。','“On device” means a key matches this address and protocol. This page makes no model calls to test it.'),
@@ -137,27 +130,47 @@ const settingsHub=(()=>{
   const errorLine=()=>'<div class="sp-load" role="status">'+tr('暂时无法读取','Could not load')+
     '<button type="button" data-hub-reload>'+icon('reload')+tr('重新读取','Try again')+'</button></div>';
   const loading=()=>'<div class="sp-load" role="status">'+tr('正在读取…','Loading…')+'</div>';
-  let pushState,pluginState,groups,requests,loadFailed=false,revision=0,feature='',model='';
+  let groups,requests,loadFailed=false,revision=0,feature='',model='';
+  const placeholder=()=>loadFailed?errorLine():loading();
+  // Both lists distinguish characters with identical labels by the same position.
+  function roleOptions(){
+    const roles=state.roles,counts=new Map();
+    for(const r of roles)counts.set(name(r),(counts.get(name(r))||0)+1);
+    return roles.map((r,i)=>({id:r.id,label:name(r)+(counts.get(name(r))>1?' · '+(i+1):'')}));
+  }
+  const hasRole=id=>state.roles.some(item=>item.id===id);
+  const hasPendingSave=()=>pageWrites.outstandingSaves||pageWrites.pendingStateSave;
+  const push=createAccountPush({tr,icon,header,sheet,placeholder,view,systemLocale,
+    request:body=>modelClient().notifications(body),isActive:()=>route.page==='notifications',
+    hasRole,hasPendingSave,chatComposerBusy,showMessageCard,go});
+  const pluginPage=createAccountPlugins({tr,esc,icon,ctrl,header,sheet,placeholder,view,roleOptions,
+    request:body=>modelClient().plugins(body),imageDataUrl,render});
+  const archive=createAccountData({tr,esc,icon,heading,title:()=>labels().data,sheet,view,roleOptions,
+    isActive:()=>route.page==='data',hasRole,hasRoles:()=>state.roles.length>0,
+    hasPendingWrites:()=>hasPendingSave()||pageWrites.pendingMusicShare||pageWrites.rolePermissionCommit,
+    accountName:()=>window.snowAccount.name(),
+    transferArchive:(action,id,file)=>window.snowAccount.transfer(action,id,file)});
   const expanded=new Set();
   const readSettings=endpoint=>modelClient().modelSettings(endpoint,{signal:AbortSignal.timeout(12000)});
   function enter(target){
     const ticket=++revision;
     popup?.close();
     expanded.clear();
-    pushState=pluginState=requests=groups=undefined;
+    push.leave();
+    pluginPage.leave();
+    requests=groups=undefined;
     if(!['keys','tokenBill','plugins','notifications'].includes(target))return;
     loadFailed=false;
     feature=model='';
-    const action=target==='notifications'?loadPush():target==='plugins'?modelClient().plugins({action:'list'}):
+    const isCurrent=()=>revision===ticket&&route.page===target;
+    const action=target==='notifications'?push.load(isCurrent):target==='plugins'?pluginPage.load(isCurrent):
       target==='keys'?Promise.allSettled(kinds.map(kind=>readSettings(path(kind)))):readSettings('/token-bill');
     action.then(data=>{
       if(revision!==ticket)return;
-      if(target==='notifications')pushState=data;
-      else if(target==='plugins')pluginState=data;
-      else if(target==='keys')groups=data.map(result=>result.value);
-      else requests=data.rows.slice(0,30);
+      if(target==='keys')groups=data.map(result=>result.value);
+      else if(target==='tokenBill')requests=data.rows.slice(0,30);
     }).catch(()=>{if(revision===ticket)loadFailed=true;}).finally(()=>{
-      if(revision===ticket&&route.page===target)render();
+      if(isCurrent())render();
     });
   }
   async function refreshBill(button){
@@ -373,475 +386,14 @@ const settingsHub=(()=>{
       select('model',tr('模型','Model'),tr('全部模型','All models'),model,Array.from(models,id=>[id,id]))+
       '</div><section class="sp-list" data-keep-language>'+list()+'</section>';
   }
-  const pushTypes={chat:['私聊','Private chat'],call:['语音来电','Voice calls']};
-  function selectedPushTypes(types){
-    return [...(types.includes('chat')||types.includes('proactive')?['chat','proactive']:[]),...(types.includes('call')?['call']:[])];
-  }
-  const pushDevice=()=>({language:systemLocale(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'});
-  function pushBlock(){
-    const ios=/iP(ad|hone|od)/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1;
-    if(ios&&!navigator.standalone&&!matchMedia('(display-mode: standalone)').matches)
-      return tr('请在 Safari 中点「分享」→「添加到主屏幕」，再从主屏幕打开 Snow Phone 开启通知。','In Safari, tap Share → Add to Home Screen. Open Snow Phone from the Home Screen to enable notifications.');
-    if(!window.isSecureContext||!navigator.serviceWorker||!window.PushManager||!window.Notification?.requestPermission||!crypto.subtle)
-      return tr('当前环境不支持后台推送，请用支持通知的浏览器通过 HTTPS 打开。','Push is unavailable here. Open this site over HTTPS in a browser that supports notifications.');
-    if(Notification.permission==='denied')
-      return tr('通知权限已被拒绝。请在系统或浏览器的站点设置中允许通知，再重新检查。','Permission denied. Allow notifications in your browser or system settings, then check again.');
-    return '';
-  }
-  function pushError(error){
-    return ({
-      push_invalid:tr('订阅或设置无效，请重新检查。','Invalid subscription or settings. Check again.'),
-      push_missing:tr('没有找到此设备的订阅，请重新开启。','No subscription found. Enable notifications again.'),
-      push_expired:tr('订阅已失效，请重新连接。','Subscription expired. Reconnect this device.'),
-      push_unavailable:tr('推送服务暂不可用，请稍后重试。','The push service is unavailable. Try again later.'),
-      push_rate_limit:tr('操作过于频繁，请稍后重试。','Too many requests. Please try again later.'),
-      push_permission:tr('未获得通知权限，可再次开启。','Permission was not granted. Try enabling notifications again.')
-    })[error.message]||tr('操作未确认，请检查网络后重试。','Could not confirm this change. Check your connection and try again.');
-  }
-  const vapidKey=value=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-  async function matchingPush(subscription,id){
-    if(!subscription||!id)return false;
-    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(subscription.endpoint));
-    return btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')===id;
-  }
-  async function localPush(){
-    const registration=await navigator.serviceWorker?.getRegistration('/');
-    return registration?.pushManager?.getSubscription();
-  }
-  async function loadPush(){
-    const data=await modelClient().notifications({action:'state'});
-    const state={...data,blocked:pushBlock(),connected:false,busy:false};
-    if(data.enabled&&!state.blocked&&Notification.permission==='granted'){
-      try{
-        const sub=await localPush();
-        state.connected=await matchingPush(sub,data.subscriptionId)&&(!sub.expirationTime||sub.expirationTime>Date.now());
-      }catch{/* A missing local subscription can be reconnected explicitly. */}
-    }
-    state.preferences={...data.preferences,...pushDevice(),types:selectedPushTypes(data.preferences.types)};
-    if(state.connected&&(data.preferences.types.join()!==state.preferences.types.join()||data.preferences.zone!==state.preferences.zone||data.preferences.language!==state.preferences.language)){
-      try{await modelClient().notifications({action:'save',preferences:state.preferences});}
-      catch(error){state.error=pushError(error);state.retry='save';}
-    }
-    return state;
-  }
-  async function subscribePush(state){
-    // Permission must be requested directly from the user's enable gesture.
-    if(Notification.permission!=='granted'&&await Notification.requestPermission()!=='granted')throw Error('push_permission');
-    if(state!==pushState)return;
-    const worker=navigator.serviceWorker;
-    const registration=await worker.register('/snow-phone-push.js',{scope:'/'});
-    if(!registration.active){
-      let timer;
-      try{
-        await Promise.race([worker.ready,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('push_unavailable')),15000);})]);
-      }finally{clearTimeout(timer);}
-    }
-    if(state!==pushState)return;
-    const manager=registration.pushManager,key=vapidKey(state.publicKey);
-    let sub=await manager.getSubscription();
-    const previous=sub?.options?.applicationServerKey;
-    if(sub&&(!state.enabled||sub.expirationTime&&sub.expirationTime<=Date.now()||
-        previous&&(previous.byteLength!==key.length||new Uint8Array(previous).some((v,i)=>key[i]!==v)))){
-      await sub.unsubscribe();
-      sub=null;
-    }
-    if(state!==pushState)return;
-    sub??=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-    return sub.toJSON();
-  }
-  async function pushAction(action,preferences){
-    const state=pushState;
-    if(!state||state.busy)return;
-    const desired={...(preferences||state.preferences),...pushDevice()};
-    state.busy=true;
-    state.error=state.status=state.retry='';
-    const body={action};
-    if(action==='enable'||action==='save')body.preferences=desired;
-    try{
-      const subscription=action==='enable'?subscribePush(state):undefined;
-      updatePushView();
-      if(subscription){
-        body.subscription=await subscription;
-        if(!body.subscription||state!==pushState)return;
-      }
-      const result=await modelClient().notifications(body);
-      if(action==='disable'){
-        await window.snowDismissNotifications?.();
-        try{
-          const sub=await localPush();
-          if(await matchingPush(sub,state.subscriptionId))await sub.unsubscribe();
-        }catch{/* Server delivery is already disabled. */}
-      }
-      if(state!==pushState)return;
-      Object.assign(state,result,{connected:result.enabled,preferences:{...result.preferences,...pushDevice()}});
-      if(action==='test'&&result.test==='accepted')
-        state.status=tr('推送服务已接受测试请求，请查看系统通知。','The push service accepted the test. Check your system notifications.');
-    }catch(error){
-      if(state!==pushState)return;
-      state.blocked=pushBlock();
-      state.error=pushError(error);
-      state.retry=action;
-      state.retryPreferences=desired;
-      if(['push_missing','push_expired'].includes(error.message)){
-        state.enabled=false;
-        state.connected=false;
-        state.retry='';
-      }
-    }finally{
-      state.busy=false;
-      if(state===pushState)updatePushView();
-    }
-  }
-  function changePushPreference(key){
-    if(!pushState||pushState.busy)return;
-    const next={...pushState.preferences};
-    if(Object.hasOwn(pushTypes,key)){
-      const group=key==='chat'?['chat','proactive']:[key];
-      next.types=selectedPushTypes(next.types.includes(key)?next.types.filter(type=>!group.includes(type)):[...next.types,...group]);
-    }else next[key]=!next[key];
-    if(pushState.connected)void pushAction('save',next);
-    else{
-      pushState.preferences=next;
-      pushState.error=pushState.retry='';
-      updatePushView();
-    }
-  }
-  function notifications(){
-    const top=header('notifications');
-    if(!pushState)return top+(loadFailed?errorLine():loading());
-    const {enabled,connected,blocked,preferences:p,busy,status,error,retry}=pushState;
-    const disabled=condition=>busy||condition?' disabled':'';
-    const row=(key,label,on,lock=false)=>'<button type="button" role="switch" aria-checked="'+on+'" data-push-pref="'+key+'"'+
-      disabled(lock||blocked)+'><span>'+label+'</span><i aria-hidden="true"></i></button>';
-    const action=(key,label)=>'<button type="button" data-push-action="'+key+'"'+disabled()+'>'+label+'</button>';
-    const prompt=blocked||(enabled&&!connected?tr('本机订阅已断开，请重新连接。','This subscription is disconnected. Reconnect to receive notifications.'):
-      connected?tr('关闭页面后也可接收通知。','Notifications can arrive even when the page is closed.'):
-        tr('选好通知类型后开启。系统会请求通知权限，关闭页面后也可接收。','Choose what to receive before enabling. Allow notifications to receive them even when the page is closed.'));
-    return top+'<div class="sp-push" data-keep-language aria-busy="'+busy+'">'+
-      '<section><div class="sp-push-list"><button type="button" role="switch" aria-checked="'+enabled+'" data-push-action="'+(enabled?'disable':'enable')+'"'+
-      disabled(!enabled&&blocked)+'><strong>'+tr('本机通知','Notifications on this device')+'</strong><i aria-hidden="true"></i></button>'+
-      '<button type="button" data-card-preview>'+tr('预览消息卡片','Preview message card')+'</button>'+
-      (connected?action('test',tr('发送测试通知','Send a test notification')):enabled&&!blocked?action('enable',tr('重新连接','Reconnect')):'')+
-      '</div><p'+(blocked||enabled&&!connected?' class="sp-push-warn"':'')+'>'+prompt+'</p>'+
-      (blocked?'<button type="button" data-hub-reload>'+icon('reload')+tr('重新检查','Check again')+'</button>':'')+'</section>'+
-      '<section><h2>'+tr('通知类型','Notification types')+'</h2><div class="sp-push-list">'+
-      Object.entries(pushTypes).map(([key,label])=>row(key,tr(...label),p.types.includes(key))).join('')+'</div>'+
-      (!p.types.length?'<p>'+tr('尚未选择通知类型，当前仅可发送测试通知。','No notification types selected. Only tests will arrive.')+'</p>':'')+
-      '</section><section><h2>'+tr('提醒方式','Alert options')+'</h2><div class="sp-push-list">'+
-      row('sound',tr('声音','Sound'),p.sound)+row('vibrate',tr('振动','Vibration'),p.sound&&p.vibrate,!p.sound)+
-      row('preview',tr('内容预览','Show previews'),p.preview)+'</div><p>'+
-      (p.sound?tr('声音和振动以系统设置为准。','Sound and vibration depend on system settings.'):
-        tr('关闭声音时，振动也会暂停。','Turning off sound also pauses vibration.'))+' '+
-      tr('开启预览后，锁屏上可能显示消息内容。','Previews may show message content on your lock screen.')+'</p>'+
-      '</section>'+
-      '<div role="status" aria-live="polite">'+(busy?tr('正在处理…','Working…'):error&&!blocked?
-        '<span>'+error+'</span>'+(retry?action('retry',tr('重试','Retry')):''):status||'')+'</div></div>';
-  }
-  function updatePushView(){
-    if(route.page!=='notifications')return;
-    const target=document.activeElement?.closest('.sp-push button');
-    const key=target?.dataset.pushPref,action=target?.dataset.pushAction;
-    const top=view.scrollTop;
-    view.innerHTML=notifications();
-    view.scrollTop=top;
-    if(key||action)view.querySelector(key?'[data-push-pref="'+key+'"]':'[data-push-action="'+action+'"]')?.focus({preventScroll:true});
-  }
-  function openPushTarget(data){
-    const account=document.querySelector('meta[name=snow-account]')?.content;
-    if(!account||data?.type!=='snow-push-open'||data.account!==account||
-        typeof data.category!=='string'||!(['test','proactive','calendar','moments','diary','plugin'].includes(data.category)||Object.hasOwn(pushTypes,data.category)))return;
-    openAlert(data.category,data.role);
-  }
-  function openAlert(category,role){
-    if(chatComposerBusy()||document.querySelector('dialog[open],.voice-call')||pageWrites.outstandingSaves||pageWrites.pendingStateSave||pushState?.busy||
-        [...view.querySelectorAll('textarea,input:not([type=hidden])')].some(el=>el.value!==el.defaultValue))return;
-    if(['chat','proactive','call','diary'].includes(category)){
-      if(typeof role==='string'&&state.roles.some(item=>item.id===role))go('chat',role);
-      else go('messages');
-    }else go(({calendar:'日历',moments:'feed',plugin:'plugins',test:'notifications'})[category]);
-    return true;
-  }
-  function startPushLinks(){
-    const readHash=()=>{
-      if(!location.hash.startsWith('#snow-push='))return;
-      const value=location.hash.slice('#snow-push='.length);
-      history.replaceState(history.state,'',location.pathname+location.search);
-      if(value.length>4096)return;
-      let data;
-      try{data=JSON.parse(decodeURIComponent(value));}catch{return;}
-      openPushTarget(data);
-    };
-    navigator.serviceWorker?.addEventListener('message',event=>{
-      if(event.origin===location.origin)openPushTarget(event.data);
-    });
-    window.addEventListener('hashchange',readHash);
-    readHash();
-  }
-  function pluginError(error){
-    return ({
-      plugin_invalid:tr('请检查插件地址或文件格式。','Check the plugin address or file format.'),
-      plugin_unsupported:tr('这个插件没有可用的兼容工具。','This plugin has no supported tools.'),
-      plugin_network:tr('连接失败，请检查公开地址和网络。','Could not connect. Check the public URL and your network.'),
-      plugin_limit:tr('插件数量、文件大小或工具数量超出限制。','Plugin count, package size or tool count exceeds the limit.'),
-      plugin_duplicate:tr('插件已安装，请在列表中管理。','Already installed. Manage it from the list.'),
-      plugin_expired:tr('预览已过期，请重新添加。','Preview expired. Add the plugin again.'),
-      plugin_missing:tr('插件已变更，请刷新列表。','The plugin changed. Refresh the list.'),
-      plugin_global_disabled:tr('请先在「角色行为」开启「允许发起 App 功能（全局）」。','Turn on “Allow app tools globally” under Character behavior first.')
-    })[error.message]||tr('操作未确认，请刷新列表后重试。','Could not confirm the change. Refresh the list and try again.');
-  }
-  function pluginFormat(item){
-    return ({zip:'ZIP',toolpkg:'Operit .toolpkg',mcp:'MCP',online:tr('在线','Online')})[item.kind]||'';
-  }
-  const toolCount=n=>tr(n+' 个工具',n+' tool'+(n===1?'':'s'));
-  function plugins(){
-    const top=header('plugins');
-    if(!pluginState)return top+(loadFailed?errorLine():loading());
-    const {plugins:items,globalEnabled}=pluginState;
-    const entry=(action,symbol,title,subtitle)=>'<button type="button" '+action+'>'+icon(symbol)+
-      '<span>'+title+'<small>'+subtitle+'</small></span>'+icon('next')+'</button>';
-    return top+'<div class="sp-plugins" data-keep-language>'+
-      '<section><h2>'+tr('添加插件','Add a plugin')+'</h2><div class="sp-plugin-list">'+
-      entry('data-plugin-online aria-haspopup="dialog"','link',tr('在线接入','Connect online'),tr('公开 HTTPS 服务或插件地址','Public HTTPS service or plugin URL'))+
-      entry('data-plugin-upload','file',tr('从文件导入','Import a file'),'ZIP · Operit .toolpkg · '+tr('最大 8 MB','Up to 8 MB'))+
-      '</div><input hidden type="file" data-plugin-file accept=".zip,.toolpkg"></section>'+
-      (!globalEnabled?'<button type="button" data-go="behavior" class="sp-plugin-hint">'+
-        tr('授权前，请在「角色行为」开启「允许发起 App 功能（全局）」。','To grant access, turn on “Allow app tools globally” under Character behavior.')+icon('next')+'</button>':'')+
-      '<section><h2>'+tr('已安装','Installed')+' · '+items.length+
-        ctrl('data-hub-reload',tr('刷新列表','Refresh list'),'reload')+'</h2>'+
-      (items.length?'<div class="sp-plugin-list">'+items.map((item,i)=>
-        entry('data-plugin-manage="'+i+'" aria-haspopup="dialog"','plugins','<bdi>'+esc(item.name)+'</bdi>',
-          pluginFormat(item)+' · '+toolCount(item.tools.length)+' · '+(!item.enabled?tr('已停用','Disabled'):
-          item.roles.length?tr(item.roles.length+' 个角色已授权',item.roles.length+' authorized'):tr('未授权','No access')))).join('')+'</div>':
-        '<div class="sp-plugin-empty">'+icon('plugins')+'<strong>'+tr('尚未安装插件','No plugins installed')+'</strong>'+
-        tr('添加后，选择可自主调用工具的角色。','Once installed, choose which characters may use the tools on their own.')+'</div>')+
-      '</section></div>';
-  }
-  function pluginInfo(item,preview){
-    const text=value=>'<bdi>'+esc(value)+'</bdi>';
-    return '<div class="sp-plugin-info"><strong>'+text(item.name)+'</strong>'+
-      '<small>'+pluginFormat(item)+(item.version?' · '+text(item.version):'')+'</small>'+
-      (item.description?'<p>'+text(item.description)+'</p>':'')+
-      '<p>'+tr('来源','Source')+' · '+text(item.source)+'</p>'+
-      (item.origins.length?'<p>'+tr('外部连接','External connections')+'<br>'+item.origins.map(text).join('<br>')+'</p>':'')+
-      '<details'+(preview?' open':'')+'><summary>'+toolCount(item.tools.length)+'</summary>'+
-      item.tools.map(tool=>'<p><strong>'+text(tool.name)+'</strong><br>'+text(tool.description)+'</p>').join('')+'</details>'+
-      item.warnings.map(w=>'<p class="sp-plugin-warning">'+text(w)+'</p>').join('')+'</div>';
-  }
-  const pluginWarning=()=>tr('调用时，工具参数可能包含对话中的信息，并发送至外部服务。请只授权可信插件。','Tool arguments may include information from conversations and be sent to external services. Only grant access to plugins you trust.');
-  const pluginAlert='<div role="alert"></div>';
-  async function pluginRequest(dialog,body){
-    if(dialog.hasAttribute('aria-busy'))return;
-    const ticket=revision,alert=dialog.querySelector('[role=alert]');
-    const buttons=dialog.querySelectorAll('button:enabled:not([data-hub-close])');
-    dialog.setAttribute('aria-busy','true');
-    buttons.forEach(b=>b.disabled=true);
-    alert.textContent='';
-    try{
-      const result=await modelClient().plugins(body);
-      if(ticket!==revision||route.page!=='plugins')return;
-      if(body.action!=='preview'){
-        pluginState=result;
-        render();
-      }
-      if(dialog.open)return result;
-    }catch(error){
-      if(dialog.open)alert.textContent=pluginError(error);
-    }finally{
-      dialog.removeAttribute('aria-busy');
-      buttons.forEach(b=>b.disabled=false);
-    }
-  }
-  async function previewPlugin(dialog,body){
-    const response=await pluginRequest(dialog,{action:'preview',...body});
-    if(!response)return;
-    const {plugin:item,ticket}=response;
-    const preview=sheet(tr('安装预览','Review plugin'),pluginInfo(item,true)+
-      '<p>'+tr('安装后默认启用，所有角色均未授权。','The plugin will be enabled. No character will have access yet.')+
-      (item.origins.length?' '+pluginWarning():'')+'</p><form><button type="submit" data-plugin-install>'+
-      tr('确认安装','Install plugin')+'</button></form>'+pluginAlert);
-    preview.querySelector('form').onsubmit=async event=>{
-      event.preventDefault();
-      const result=await pluginRequest(preview,{action:'install',ticket});
-      if(!result)return;
-      const saved=result.plugins.find(p=>p.id===item.id);
-      if(saved)managePlugin(saved);else preview.close();
-    };
-  }
-  function connectPlugin(){
-    const dialog=sheet(tr('在线接入','Connect online'),'<form><label>'+tr('HTTPS 地址','HTTPS URL')+
-      '<input type="url" id="sp-plugin-url" maxlength="2048" required placeholder="https://example.org/mcp" autocomplete="off" spellcheck="false" autocapitalize="none"></label>'+
-      '<p>'+tr('支持公开的 Streamable HTTP MCP 服务以及 .json、.zip、.toolpkg 链接。预览会连接该地址，请勿在地址中填写密码或 Key。','Use a public Streamable HTTP MCP server or a .json, .zip or .toolpkg link. Preview connects to this address. Keep passwords and keys out of the URL.')+
-      '</p><button type="submit">'+tr('预览插件','Preview plugin')+'</button></form>'+pluginAlert);
-    const input=dialog.querySelector('input');
-    dialog.querySelector('form').onsubmit=event=>{
-      event.preventDefault();
-      try{
-        const url=new URL(input.value);
-        if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.port||/[\u0000-\u0020\\]/.test(input.value.trim()))throw Error();
-      }catch{
-        dialog.querySelector('[role=alert]').textContent=tr('请填写公开的 HTTPS 地址，移除账号、密码、非默认端口、查询参数和片段。','Use a public HTTPS URL without credentials, custom ports, query parameters or fragments.');
-        return;
-      }
-      void previewPlugin(dialog,{url:input.value.trim()});
-    };
-  }
-  async function importPlugin(file){
-    const dialog=sheet(tr('从文件导入','Import a file'),'<p dir="auto">'+esc(file.name)+'</p><p role="status">'+
-      tr('正在读取插件…','Reading plugin…')+'</p>'+pluginAlert);
-    try{
-      if(!/\.(zip|toolpkg)$/i.test(file.name)||!file.size||file.size>8*1024*1024)throw Error();
-      const raw=await imageDataUrl(file);
-      if(dialog.open)await previewPlugin(dialog,{filename:file.name,base64:raw.slice(raw.indexOf(',')+1)});
-    }catch{
-      dialog.querySelector('[role=alert]').textContent=tr('请选择不超过 8 MB 的 ZIP 或 .toolpkg 文件。','Choose a ZIP or .toolpkg file up to 8 MB.');
-    }finally{dialog.querySelector('[role=status]').remove();}
-  }
-  function managePlugin(item){
-    const {globalEnabled}=pluginState;
-    const roles=state.roles.map((r,i)=>({id:r.id,label:name(r)+(state.roles.some(other=>other!==r&&name(other)===name(r))?' · '+(i+1):'')}));
-    const change=async(dialog,body)=>{
-      const result=await pluginRequest(dialog,{...body,id:item.id});
-      if(!result)return;
-      const saved=result.plugins.find(p=>p.id===item.id);
-      if(saved)managePlugin(saved);else dialog.close();
-    };
-    const confirm=(title,description,body)=>{
-      const dialog=sheet(title,'<p><strong dir="auto">'+esc(item.name)+'</strong></p>'+description+
-        '<form><button type="button" data-plugin-cancel autofocus>'+tr('取消','Cancel')+'</button>'+
-        '<button type="submit" data-plugin-confirm>'+title+'</button></form>'+pluginAlert);
-      dialog.querySelector('[data-plugin-cancel]').onclick=()=>managePlugin(item);
-      dialog.querySelector('form').onsubmit=e=>{e.preventDefault();void change(dialog,body);};
-    };
-    const dialog=sheet(tr('管理插件','Manage plugin'),pluginInfo(item,false)+
-      '<div class="sp-plugin-roles"><strong>'+tr('角色授权','Character access')+'</strong>'+
-      (!item.enabled?'<p>'+tr('启用后才能授权。','Enable the plugin to grant access.')+'</p>':
-        !globalEnabled?'<p>'+pluginError(Error('plugin_global_disabled'))+'</p>':
-        !roles.length?'<p>'+tr('请先在通讯录创建角色。','Create a character in Contacts first.')+'</p>':'')+
-      roles.map((r,i)=>{
-        const allowed=item.roles.includes(r.id);
-        return '<div><bdi>'+esc(r.label)+'</bdi><button type="button" data-plugin-role="'+i+'" aria-pressed="'+allowed+'"'+
-          (!allowed&&(!item.enabled||!globalEnabled)?' disabled':'')+'>'+ (allowed?tr('撤销授权','Revoke'):tr('授权','Allow'))+'</button></div>';
-      }).join('')+'</div><form><button type="button" data-plugin-enable>'+
-      (item.enabled?tr('停用插件','Disable plugin'):tr('启用插件','Enable plugin'))+'</button>'+
-      '<button type="button" data-plugin-remove>'+tr('卸载插件','Uninstall plugin')+'</button></form>'+pluginAlert);
-    dialog.querySelector('[data-plugin-enable]').onclick=()=>{
-      const body={action:'enable',enabled:!item.enabled};
-      if(item.enabled)confirm(tr('确认停用','Disable plugin'),'<p>'+tr('停用会撤销所有角色对此插件的授权。','Disabling revokes access for every character.')+'</p>',body);
-      else void change(dialog,body);
-    };
-    dialog.querySelector('[data-plugin-remove]').onclick=()=>confirm(tr('确认卸载','Uninstall plugin'),'<p>'+
-      tr('插件和所有角色对此插件的授权将从当前账号移除。','This removes the plugin and all access grants from this account.')+'</p>',{action:'remove'});
-    dialog.querySelectorAll('[data-plugin-role]').forEach(b=>b.onclick=()=>{
-      const role=roles[+b.dataset.pluginRole];
-      const body={action:'grant',role:role.id,allowed:!item.roles.includes(role.id)};
-      if(!body.allowed)return void change(dialog,body);
-      confirm(tr('允许自主调用','Allow autonomous use'),'<p>'+tr('授权角色','Character')+' · <strong><bdi>'+esc(role.label)+'</bdi></strong></p>'+
-        '<p>'+tr('该角色将能自主调用此插件的全部工具，无需逐次确认。','This character may use all tools in this plugin without asking each time.')+'</p>'+
-        (item.origins.length?'<p>'+item.origins.map(o=>'<bdi>'+esc(o)+'</bdi>').join('<br>')+'</p><p>'+pluginWarning()+'</p>':''),body);
-    });
-  }
-  const dataLabels=()=>({
-    export:tr('导出完整存档','Export full archive'),import:tr('导入完整存档','Import full archive'),
-    clear:tr('清空角色交互历史','Clear character history'),reset:tr('重置账号数据','Reset account data')
-  });
-  let transferring=false;
-  function data(){
-    const actions=dataLabels();
-    const button=(key,iconId)=>'<button type="button" data-transfer="'+key+'"'+
-      (transferring||key==='clear'&&!state.roles.length?' disabled':'')+'>'+icon(iconId)+
-      '<span>'+actions[key]+'</span>'+icon('next')+'</button>';
-    return heading(labels().data).replace('row page-heading','row page-heading sp-top')+
-      '<div class="sp-data" data-keep-language>'+
-      '<section><h2>'+tr('完整存档','Full archive')+'</h2><div>'+button('export','memVault')+button('import','reload')+
-      '</div><p>'+tr('包含角色、对话、记忆、媒体和应用设置。可在同一服务的其他账号导入。存档不包含登录凭据、本机 Key 和工具授权，请妥善保管。','Includes characters, conversations, memories, media and app settings. You can restore it to another account on this service. Keep it private. Login credentials, device keys and tool grants are excluded.')+
-      '</p><input hidden type="file" accept=".snow" data-archive-file></section>'+
-      '<section><h2>'+tr('角色历史','Character history')+'</h2><div>'+
-      (state.roles.length?'<select aria-label="'+tr('选择角色','Choose a character')+'" data-clear-role><option value="">'+
-        tr('选择角色','Choose a character')+'</option>'+state.roles.map((r,index)=>'<option value="'+esc(r.id)+'">'+esc(name(r))+
-        (state.roles.some(other=>other!==r&&name(other)===name(r))?' · '+(index+1):'')+'</option>').join('')+'</select>':'')+
-      button('clear','person')+'</div><p>'+(state.roles.length?tr('保留角色资料和授权。共享内容只移除该角色留下的记录。','Keeps the profile and permissions. Only this character’s contributions are removed from shared content.'):tr('暂无角色。','No characters yet.'))+
-      '</p></section><section><h2>'+tr('恢复初始状态','Start over')+'</h2><div>'+button('reset','reload')+
-      '</div><p>'+tr('清除整个账号的业务数据和本机 Key，保留账号、邮箱和密码。','Deletes all account data and keys on this device. Your login, email and password stay the same.')+
-      '</p></section><output role="status" data-transfer-status></output></div>';
-  }
-  function status(text){
-    const node=view.querySelector('[data-transfer-status]');
-    if(node){node.textContent=text;node.scrollIntoView({block:'nearest'});}
-  }
-  async function transfer(action,file){
-    if(transferring||route.page!=='data')return;
-    const role=action==='clear'?state.roles.find(r=>r.id===view.querySelector('[data-clear-role]')?.value):undefined;
-    if(action==='clear'&&!role){view.querySelector('[data-clear-role]')?.focus();return status(tr('请先选择角色。','Choose a character first.'));}
-    if(action==='import'&&(!file?.size||file.size>2147483648))return status(tr('请选择有效的完整存档，最大 2 GB。','Choose a full archive up to 2 GB.'));
-    const execute=async dialog=>{
-      if(transferring||route.page!=='data')return;
-      transferring=true;
-      const progress=tr('正在处理，请保持页面打开…','Working… Keep this page open.');
-      view.querySelectorAll('[data-transfer]').forEach(b=>b.disabled=true);
-      if(dialog)dialog.close();
-      status(progress);
-      try{
-        if(pageWrites.pendingStateSave||pageWrites.outstandingSaves||pageWrites.pendingMusicShare||pageWrites.rolePermissionCommit)throw Error('busy');
-        const blob=await window.snowAccount.transfer(action,role?.id,file);
-        if(action==='export'){
-          const link=document.createElement('a');
-          link.href=URL.createObjectURL(blob);
-          link.download='Snow-Phone-'+new Date().toISOString().replace(/[:.]/g,'-')+'.snow';
-          link.click();
-          setTimeout(()=>URL.revokeObjectURL(link.href),60000);
-          status(tr('已生成存档，请在下载列表中确认保存成功。','Archive created. Check your downloads to confirm it was saved.'));
-        }
-      }catch(error){
-        status(error.message==='busy'?tr('还有操作未完成，请稍后再试。','Wait for pending changes to finish and try again.'):
-          tr('操作未完成。请刷新确认账号数据，并检查存档是否完整且来自同一服务。','Could not complete the operation. Refresh to check your data and verify that the archive came from this service.'));
-      }finally{
-        transferring=false;
-        view.querySelectorAll('[data-transfer]').forEach(b=>b.disabled=b.dataset.transfer==='clear'&&!state.roles.length);
-      }
-    };
-    if(action==='export')return execute();
-    const selected=role&&view.querySelector('[data-clear-role]').selectedOptions[0].textContent;
-    const username=await window.snowAccount.name().catch(()=>'');
-    if(!username||route.page!=='data')return status(tr('无法确认当前账号，请刷新。','Refresh to verify your account.'));
-    const label=dataLabels()[action];
-    const warning=action==='clear'?tr('将清除该角色的聊天、通话、记忆、日记、日程及其他交互历史。保留角色资料和其他人的内容。','Deletes this character’s chats, calls, memories, diaries, schedules and other interactions. Keeps the profile and other people’s content.'):
-      action==='import'?tr('存档会覆盖此账号现有的全部业务数据。账号身份不变，需重新配置本机 Key 和工具授权。','This archive replaces all current data in this account. Login stays the same. Reconfigure device keys and tool grants afterward.'):
-      tr('所有角色、聊天、记忆和应用数据将被清空，恢复新账号初始状态。保留登录身份。','Deletes all characters, chats, memories and app data. Only your account identity remains.');
-    const dialog=sheet(label,'<p>'+tr('当前账号','Account')+' · <strong dir="auto">'+esc(username)+'</strong></p>'+
-      (role?'<p>'+tr('选中角色','Character')+' · <strong dir="auto">'+esc(selected)+'</strong></p>':'')+
-      (file?'<p dir="auto">'+esc(file.name)+'</p>':'')+'<p>'+warning+'</p><p>'+tr('此操作无法撤销，建议先导出存档。','This cannot be undone. Export an archive first.')+
-      '</p><form><button type="button" data-hub-close autofocus>'+tr('取消','Cancel')+'</button>'+
-      '<button type="submit" data-confirm-transfer>'+tr('确认','Confirm · ')+label+'</button></form>');
-    dialog.querySelector('form').addEventListener('submit',event=>{event.preventDefault();void execute(dialog);},{once:true});
-  }
   if(accountMode){
-    view.addEventListener('change',event=>{
-      if(event.target.matches('[data-plugin-file]')){
-        const file=event.target.files[0];
-        event.target.value='';
-        if(file)void importPlugin(file);
-        return;
-      }
-      if(!event.target.matches('[data-archive-file]'))return;
-      const file=event.target.files[0];
-      event.target.value='';
-      if(file)void transfer('import',file);
-    });
     view.addEventListener('click',event=>{
       const b=event.target.closest('button');
       if(!b)return;
       if(b.matches('[data-settings-menu]'))drawer(b);
-      if(b.matches('[data-card-preview]'))showMessageCard();
-      if(b.dataset.pushPref)changePushPreference(b.dataset.pushPref);
-      if(b.dataset.pushAction&&pushState){
-        if(b.dataset.pushAction==='retry')void pushAction(pushState.retry,pushState.retryPreferences);
-        else void pushAction(b.dataset.pushAction);
-      }
-      if(b.matches('[data-plugin-online]'))connectPlugin();
-      if(b.matches('[data-plugin-upload]'))view.querySelector('[data-plugin-file]').click();
-      if(b.matches('[data-plugin-manage]'))managePlugin(pluginState.plugins[+b.dataset.pluginManage]);
-      if(b.dataset.transfer==='import')view.querySelector('[data-archive-file]').click();
-      else if(b.dataset.transfer)void transfer(b.dataset.transfer);
+      if(route.page==='notifications')push.click(b);
+      if(route.page==='plugins')pluginPage.click(b);
+      if(route.page==='data')archive.click(b);
       if(b.matches('[data-bill-help]'))help();
       if(b.matches('[data-hub-reload]'))openPage(route.page);
       if(b.matches('[data-bill-refresh]'))void refreshBill(b);
@@ -854,14 +406,14 @@ const settingsHub=(()=>{
       else expanded.delete(id);
     },true);
     view.addEventListener('change',event=>{
+      if(route.page==='plugins')return pluginPage.change(event.target);
+      if(route.page==='data')return archive.change(event.target);
       if(!event.target.matches('[data-bill-function],[data-bill-model]'))return;
       feature=view.querySelector('[data-bill-function]').value;
       model=view.querySelector('[data-bill-model]').value;
       view.querySelector('.sp-list').innerHTML=list();
     });
   }
-  return {menuButton,enter,bill,keys,keyPrompt,data,plugins,notifications,startPushLinks,openAlert};
-})();
-
-  return {settingsHub};
+  return {settingsHub:{menuButton,enter,bill,keys,keyPrompt,data:archive.data,plugins:pluginPage.plugins,
+    notifications:push.notifications,startPushLinks:push.startPushLinks,openAlert:push.openAlert}};
 }

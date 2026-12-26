@@ -21,119 +21,75 @@ const dedicated = path.join(__dirname, 'music-runtime', cliEntry);
 const cli = fs.existsSync(dedicated) ? dedicated : path.join(__dirname, cliEntry);
 
 const html = path.join(__dirname, '小手机.html');
-// Shared exact allowlist for the legacy entry and Fastify.
+// These groups contain only classic factory declarations. Pack bytes in the same
+// order as file: but keep dialogs, storage, the model bridge and startup separate.
+const groups = {
+  shell: [
+    'catalog', 'desktop', 'localization', 'clock', 'wallet', 'fonts', 'ui', 'route',
+    'appearance', 'controls', 'home', 'home-actions', 'desktop-notes', 'desktop-gestures',
+    'layout-gestures', 'habits', 'calendar', 'ledger', 'history', 'install'
+  ],
+  memory: [
+    'memory-binding', 'memory-network', 'memory-catalog', 'memory-letters', 'memory-settings',
+    'memory-preview', 'daily-work', 'diary', 'schedule', 'account-contact', 'timed-work'
+  ],
+  chat: [
+    'conversation', 'chat-history', 'chat-playback', 'chat-jobs', 'chat-clicks',
+    'chat-extras', 'chat-gifts', 'chat-submit', 'bubbles', 'private-reply', 'task-recovery',
+    'message-actions', 'withdrawals', 'reply-media', 'calls', 'speech', 'recording',
+    'images'
+  ],
+  tools: [
+    'persistence', 'model-requests', 'tool-binding', 'app-reads', 'private-actions',
+    'app-tools', 'turn-actions', 'gift-tools', 'couple-tools', 'persona', 'activity',
+    'notifications', 'games', 'trail'
+  ],
+  settings: [
+    'model-settings', 'voice-settings', 'image-settings', 'account-plugins', 'account-push',
+    'account-data', 'account-settings', 'preferences', 'weather', 'sense', 'billing',
+    'characters', 'identity', 'phone-access'
+  ],
+  social: [
+    'forum', 'forum-posts', 'forum-tools', 'moments', 'moment-actions', 'together',
+    'invitations', 'relationships', 'garden', 'toys', 'inspection', 'worldbook',
+    'reader', 'notes'
+  ],
+  media: [
+    'player', 'music-account', 'music-library', 'listening', 'music-share', 'music-view',
+    'delivery', 'shopping', 'press-events', 'clicks', 'input-events', 'forms', 'render',
+    'navigation'
+  ]
+};
+const phoneScripts = new Map(Object.entries(groups).map(([name, modules]) =>
+  ['/frontend/phone-' + name + '.js', modules.map(id => 'frontend/' + id + '.js')]));
 const phoneAssets = new Map([
-  'base.css',
-  'communication.css',
-  'apps.css',
-  'layout.css',
-  'memory.css',
-  'overrides.css',
-  'catalog.js',
-  'desktop.js',
-  'localization.js',
-  'clock.js',
-  'wallet.js',
-  'dialogs.js',
-  'fonts.js',
-  'memory-binding.js',
-  'memory-network.js',
-  'memory-catalog.js',
-  'memory-letters.js',
-  'memory-settings.js',
-  'memory-preview.js',
-  'persistence.js',
-  'ui.js',
-  'route.js',
-  'ledger.js',
-  'model-settings.js',
-  'chat-playback.js',
-  'forum.js',
-  'chat-jobs.js',
-  'music-library.js',
-  'player.js',
-  'conversation.js',
-  'games.js',
-  'home.js',
-  'model-requests.js',
-  'tool-binding.js',
-  'app-reads.js',
-  'daily-work.js',
-  'characters.js',
-  'speech.js',
-  'account-settings.js',
-  'activity.js',
-  'recording.js',
-  'schedule.js',
-  'garden.js',
-  'phone-access.js',
-  'images.js',
-  'chat-history.js',
-  'together.js',
-  'invitations.js',
-  'reader.js',
-  'trail.js',
-  'shopping.js',
-  'inspection.js',
-  'delivery.js',
-  'gift-tools.js',
-  'listening.js',
-  'app-tools.js',
-  'turn-actions.js',
-  'music-share.js',
-  'music-view.js',
-  'voice-settings.js',
-  'calendar.js',
-  'habits.js',
-  'relationships.js',
-  'desktop-notes.js',
-  'diary.js',
-  'private-actions.js',
-  'identity.js',
-  'bubbles.js',
-  'couple-tools.js',
-  'withdrawals.js',
-  'persona.js',
-  'task-recovery.js',
-  'private-reply.js',
-  'reply-media.js',
-  'message-actions.js',
-  'moments.js',
-  'sense.js',
-  'preferences.js',
-  'billing.js',
-  'notifications.js',
-  'weather.js',
-  'image-settings.js',
-  'layout-gestures.js',
-  'music-account.js',
-  'notes.js',
-  'toys.js',
-  'forum-tools.js',
-  'forum-posts.js',
-  'worldbook.js',
-  'appearance.js',
-  'controls.js',
-  'moment-actions.js',
-  'press-events.js',
-  'clicks.js',
-  'chat-gifts.js',
-  'calls.js',
-  'chat-extras.js',
-  'input-events.js',
-  'forms.js',
-  'desktop-gestures.js',
-  'history.js',
-  'account-contact.js',
-  'chat-clicks.js',
-  'home-actions.js',
-  'install.js',
-  'chat-submit.js',
-  'render.js',
-  'navigation.js',
-  'timed-work.js',
-  'start.js'
+  'base.css', 'communication.css', 'apps.css', 'layout.css', 'memory.css', 'overrides.css',
+  'dialogs.js', 'start.js', ...Object.values(groups).flat().map(id => id + '.js')
 ].map(name => ['/frontend/' + name, 'frontend/' + name]));
+
+const scriptTag = file => '<script src="' + file + '"></script>';
+function httpPhonePage(source) {
+  for (const [url, files] of phoneScripts) {
+    const tags = files.map(scriptTag).join('\n');
+    if (!source.includes(tags)) throw Error('Incomplete page script group ' + url);
+    source = source.replace(tags, scriptTag(url.slice(1)));
+  }
+  return source;
+}
+
+// Only fixed allowlisted files enter these process-local buffers. No account,
+// storage, runtime options or request data enters the shared source bytes.
+const scriptBytes = new Map();
+function readPhoneScript(url) {
+  if (!scriptBytes.has(url)) {
+    const files = phoneScripts.get(url);
+    if (!files) throw Error('Unknown phone script');
+    const bytes = files.map(file => fs.readFileSync(path.join(__dirname, file), 'utf8'));
+    scriptBytes.set(url, Buffer.from(bytes.join('\n;\n')));
+  }
+  return scriptBytes.get(url);
+}
+
 const staticAssets = new Map([
   ...phoneAssets,
   ['/ai/core-client.js', 'ai/core-client.js'],
@@ -472,7 +428,7 @@ async function handleLegacyRequest(req, res) {
     ? req.method==='POST'&&(fromMusicSocket||(req.headers.origin===expectedOrigin&&req.headers['x-snow-phone-control']==='1'))
     : req.method==='GET';
   const asset=staticAssets.get(route);
-  const webAsset=route==='/'||Boolean(asset);
+  const webAsset=route==='/'||Boolean(asset)||phoneScripts.has(route);
   // A link in another site can open the app, but it cannot request music APIs.
   const openingHome=route==='/'&&req.method==='GET'&&
     req.headers['sec-fetch-mode']==='navigate'&&req.headers['sec-fetch-dest']==='document';
@@ -491,6 +447,12 @@ async function handleLegacyRequest(req, res) {
   }
   const media=req.url?.match(/^\/api\/music\/media\/([a-f0-9-]+)$/);
   if(media){await serveMedia(req,res,media[1]);return;}
+  if(phoneScripts.has(route)){
+    res.setHeader('Content-Type','text/javascript; charset=utf-8');
+    res.setHeader('Cache-Control','private, no-store');
+    res.end(readPhoneScript(route));
+    return;
+  }
   if(asset){
     res.setHeader('Content-Type',asset.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');
     fs.createReadStream(path.join(__dirname,asset)).on('error',()=>res.end()).pipe(res);
@@ -498,7 +460,7 @@ async function handleLegacyRequest(req, res) {
   }
   if (route === '/') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    fs.createReadStream(html).on('error', () => res.end()).pipe(res);
+    res.end(httpPhonePage(fs.readFileSync(html,'utf8').replaceAll('\r\n','\n')));
     return;
   }
   const id=target.searchParams.get('id')||'';
@@ -634,7 +596,7 @@ function accountMusic(root){
   };
 }
 const handleLegacyRequest=createHandler(provider);
-module.exports = {handleLegacyRequest,accountMusic,phoneAssets};
+module.exports = {handleLegacyRequest,accountMusic,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage};
 if (require.main === module) {
 const server = http.createServer(handleLegacyRequest);
 server.on('error', error => {

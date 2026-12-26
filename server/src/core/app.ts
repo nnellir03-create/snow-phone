@@ -186,8 +186,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
   const qwen=process.env.SP_QWEN_LINK;
   if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');
-  const {handleLegacyRequest,phoneAssets}=require(fileURLToPath(legacyFile)) as {
+  const {handleLegacyRequest,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage}=require(fileURLToPath(legacyFile)) as {
       phoneAssets:ReadonlyMap<string,string>;
+      phoneScripts:ReadonlyMap<string,readonly string[]>;
+      readPhoneScript(url:string):Buffer;
+      httpPhonePage(source:string):string;
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
   return createB2({...options,...chat,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
@@ -211,7 +214,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       // Account page reads only. Leave credentials, task streams, media, errors and ranges untouched.
       if(accountId)app.addHook('onSend',async(req,reply,body)=>{
         const route=req.routeOptions.url;
-        if(req.method!=='GET'||!route||!startupReads.has(route)&&!phoneAssets.has(route)||
+        if(req.method!=='GET'||!route||!startupReads.has(route)&&!phoneAssets.has(route)&&!phoneScripts.has(route)||
            reply.statusCode!==200||req.headers.range||reply.hasHeader('Content-Encoding')||
            typeof body!=='string'&&!Buffer.isBuffer(body)||Buffer.byteLength(body)<2048)return body;
         reply.header('Cache-Control','private, no-store').header('Vary','Accept-Encoding');
@@ -254,6 +257,8 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       // The private entry never falls through to the legacy static server.
       app.get('/book-engine/foliate.mjs',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../book-engine/foliate.mjs',import.meta.url))));
+      app.get('/voice-runtime/speech-segmenter.mjs',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
+        .send(readFileSync(new URL('../../../voice-runtime/speech-segmenter.mjs',import.meta.url))));
       app.get('/ai/sqlite-page.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
         .send(readFileSync(new URL('../../../ai/sqlite-page.js',import.meta.url))));
     }
@@ -340,6 +345,8 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       allowed:role=>JSON.parse(authority.repo.get('char',role)?.payload??'{}').permissions?.[13]===true
     }:undefined);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
+    for(const url of phoneScripts.keys())app.get(url,(_req,reply)=>
+      reply.type('text/javascript; charset=utf-8').send(readPhoneScript(url)));
     for(const [url,file] of phoneAssets)app.get(url,(_req,reply)=>
       reply.type(file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8')
         .send(readFileSync(new URL(file,phoneFile))));
@@ -372,7 +379,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       app.get(path,async(_req,reply)=>{
         const page=admit&&!proxy?.isHealth(_req.raw)?await admit():undefined;
         if(page)reply.header('Cache-Control','private, no-store');
-        let html=readFileSync(phoneFile,'utf8');
+        let html=httpPhonePage(readFileSync(phoneFile,'utf8').replaceAll('\r\n','\n'));
         if(accountId){
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
@@ -412,7 +419,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}
       const route=req.url?.split('?')[0];
-      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||(accountId&&route?.startsWith('/ai/amber'))||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'||route==='/book-engine/foliate.mjs'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'||route==='/snow-phone.webmanifest'||phoneAssets.has(route??'')||fontAssets.has(route??'')||phoneIcons.has(route??'')){
+      if((authority&&(route==='/'||route==='/ai/sqlite-page.js'||(accountId&&route?.startsWith('/ai/amber'))||route==='/storage/legacy-store.js'||route==='/storage/snapshot.js'||route==='/book-engine/foliate.mjs'||route==='/voice-runtime/speech-segmenter.mjs'))||(businessProfiles&&route?.startsWith('/api/v1/business/'))||route?.startsWith('/api/v1/b2/')||route?.startsWith('/model-settings/')||route==='/snow-phone'||route==='/nellie'||route==='/ai/core-client.js'||route==='/snow-phone.webmanifest'||phoneAssets.has(route??'')||phoneScripts.has(route??'')||fontAssets.has(route??'')||phoneIcons.has(route??'')){
         handler(req,res);return;
       }
       if(proxy){res.writeHead(404).end();return;}
