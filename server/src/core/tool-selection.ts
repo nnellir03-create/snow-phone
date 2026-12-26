@@ -54,9 +54,9 @@ type History=readonly {text:string;role:string;withdrawn?:boolean}[];
 export type Context={dialogue?:History;current:{text:string};history:History;app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
 const wordSegments=new Intl.Segmenter('zh',{granularity:'word'});
-function newObject(text:string){
+function newObject(text:string,includeTime=true){
   if(!/\p{Script=Han}/u.test(text))return false;
-  return parse(text).some(t=>t.tag.startsWith('n')||t.tag==='eng'||t.tag==='t');
+  return parse(text).some(t=>t.tag.startsWith('n')||t.tag==='eng'||includeTime&&t.tag==='t');
 }
 function priorUser(input:Context){
   const rows=(input.dialogue??input.history).slice(-4);
@@ -315,7 +315,14 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   // Compatibility hints for older callers only. A clause without an app
   // or a new object can inherit a unique subject, never a permission.
   const clauses=text.split(/[,，。;；!?！？]|\band\b/i).filter(part=>part.trim());
-  const linked=inheritTopic&&clauses.some(part=>!matches(part).length&&!newObject(part));
+  const linked=inheritTopic&&clauses.some(part=>{
+    if(matches(part).length)return false;
+    // A time qualifier on a read does not supply a different subject.
+    // Leave the stricter, independent prefetch checks in priorLookup intact.
+    if(/\p{Script=Han}/u.test(part))return !newObject(part,!readVerb.test(part));
+    if(!readVerb.test(part)&&(wanted.size||!input.history.length&&last))return true;
+    return !fallbackTopicKeys(part.replace(readVerb,' ')).length;
+  });
   let ambiguous=false;
   if(linked){
     // Never fall back to an older grant when the latest subject is unavailable.
