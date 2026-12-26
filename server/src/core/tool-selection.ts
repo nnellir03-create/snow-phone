@@ -451,6 +451,21 @@ export function catalogOnly(text:string){
   if(routes.length&&routes.every(route=>route==='meals'||route==='presents'))return routes;
 }
 
+// A price follow-up is not general consent to browse orders or the catalog.
+// Strip only standalone no-purchase clauses, never a refusal to read or disclose.
+export function recentOrderPriceIntent(input:Context,title?:string){
+  const text=input.current.text.trim();
+  if(!text||text.length>160||stopReading.test(text)||privateNote.test(text)||restrictDisclosure.test(text))return false;
+  const clauses=text.split(/[，,。！？!?；;.\n]/u).map(s=>s.trim()).filter(Boolean);
+  const request=clauses.filter(s=>!/^(?:只?告诉我(?:就好|就行|即可)?|(?:请)?(?:不要|别|不用|勿)(?:再|重复)?(?:买|下单|购买|催单|加急)(?:一次|一遍|了)?|just tell me|(?:please )?(?:do not|don['’]t) (?:buy it|order it|buy|order)(?: again)?)$/iu.test(s));
+  if(request.length!==1||refused.test(request[0]!)||indirectRefusal.test(request[0]!))return false;
+  const question=request[0]!;
+  const match=/^(?:请问)?(?:刚才|刚刚|刚才你送的|刚刚你买的)(?:的)?(?:这|那)?(?:一)?(?:单|笔订单|个订单|份外卖|件礼物|(?:盏|把|杯|份|件|个|本|条|盒|支|台|双|款|包|只|束|块)([\p{L}\d]{1,24}))(?:(?:的)?(?:成交价|价格|实付金额)是?多少|(?:花了|付了|是|要)?多少钱)(?:呢|啊|呀|来着)?$/u.exec(question);
+  if(!match&&!/^how much (?:did (?:that|the) (?:last )?(?:order|gift|meal) cost|was (?:that|the) last (?:order|gift|meal)|did you (?:pay|spend) (?:for|on) (?:that|the last) (?:order|gift|meal))$/iu.test(question))return false;
+  if(match?.[1]&&title!==undefined&&!title.includes(match[1]))return false;
+  return !input.history.some(m=>m.role==='user'&&(stopReading.test(m.text)||restrictDisclosure.test(m.text)||privateNote.test(m.text)));
+}
+
 export function canReadAppSnapshot(input:Context,routes:readonly string[]){
   const text=speech(input.current.text.trim());
   const cancelPlan=routes.length===1&&routes[0]==='calendar'&&/取消(?:了|约定|日程|预约)|\bcancel (?:our|the|that) (?:event|appointment|plan)\b/iu.test(text);
