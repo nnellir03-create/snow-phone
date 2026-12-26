@@ -356,7 +356,7 @@ export class Stages{
     this.save(role,state);
   }
   // Manual and scheduled triggers share one operation, one review and one cursor.
-  generate(role:string,manual=false,authorize?:()=>unknown):Promise<void>|undefined{
+  generate(role:string,manual=false,authorize?:()=>unknown,signal?:AbortSignal):Promise<void>|undefined{
     const running=this.running.get(role);
     if(running)return running.done;
     if(!this.available(role)||!this.w.modelReady('memory-summary')){
@@ -368,7 +368,8 @@ export class Stages{
     const {messages,rows}=this.messages(role,state);
     if(!messages.length||!manual&&!this.due(state,rows))return;
     const controller=new AbortController();
-    const done=this.run(role,manual,state,messages,controller.signal,authorize).finally(()=>this.running.delete(role));
+    const active=signal?AbortSignal.any([controller.signal,signal]):controller.signal;
+    const done=this.run(role,manual,state,messages,active,authorize).finally(()=>this.running.delete(role));
     this.running.set(role,{controller,done});
     return done;
   }

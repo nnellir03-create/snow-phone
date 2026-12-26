@@ -59,7 +59,7 @@ export class MemoryExtractor {
       return !this.managed||snapshot.id===this.repository.snapshot(snapshot.revision).id;
     }catch{return false}
   }
-  async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[];preferences?:string}){
+  async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[];preferences?:string;signal?:AbortSignal}){
     return this.generate('memory-organize',serialize(messages,scope?.related,scope?.preferences),
       memoryPromptsV1.extract+memoryPromptsV1.organize+(scope?.preferences?memoryPromptsV1.preferences:''),candidates,scope);
   }
@@ -558,8 +558,9 @@ export class MemoryWriter{
     if(renewed)this.advanceRevision(role);
     return renewed;
   }
-  async execute(role:string,job:string,approved=false,authorize?:()=>void){
+  async execute(role:string,job:string,approved=false,authorize?:()=>void,signal?:AbortSignal){
     const checkExtraction=()=>{
+      signal?.throwIfAborted();
       const row=this.db.prepare('SELECT mode,candidates FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
       if(row?.mode==='auto'&&((!row.candidates&&(!this.mayExtract(role)||!this.modelReady('memory-organize')))||(!authorize&&!this.mayAutoWrite(role))))fail(403,'memory_extraction_paused');
       if(row?.mode==='history'){
@@ -657,10 +658,16 @@ export class MemoryWriter{
           }
         }
         check();
+        if(signal?.aborted){
+          // A disconnect during lookup did not spend a model attempt.
+          this.repo.transaction(()=>this.db.prepare('UPDATE memory_jobs SET attempts=?,retry_at=? WHERE role_id=? AND id=?')
+            .run(row.attempts,row.retry_at,role,job));
+          return;
+        }
         phase='extraction';
         const proposed:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
-          candidates.parse(await this.extractor.extract(messages,{role,job,check,related,preferences}));
+          candidates.parse(await this.extractor.extract(messages,{role,job,check,related,preferences,signal}));
         phase='source';
         check();
         if(row.mode==='sense'){
@@ -780,7 +787,7 @@ export class MemoryWriter{
 export class MemoryScheduler{
   private running=new Set<string>();
   constructor(private writer:MemoryWriter){}
-  tick(allowed?:(role:string)=>boolean){
+  tick(allowed?:(role:string)=>boolean,signal?:AbortSignal){
     const w=this.writer;
     w.initialize();
     for(const row of w.db.prepare('SELECT role_id FROM memory_runtime_registry WHERE archived=0').all()){
@@ -790,7 +797,7 @@ export class MemoryScheduler{
       const extract=w.mayExtract(role)&&w.modelReady('memory-organize');
       const {auto,value}=w.permissions(role);
       if(auto&&value.stage?.enabled&&w.mayExtract(role)){
-        const stage=w.stages.generate(role,false,allowed?()=>{if(!allowed(role))throw Error('Summary paused')}:undefined);
+        const stage=w.stages.generate(role,false,allowed?()=>{if(!allowed(role))throw Error('Summary paused')}:undefined,signal);
         if(stage){
           this.running.add(role);
           const work=stage.catch(()=>{}).finally(()=>this.running.delete(role));
@@ -814,7 +821,7 @@ export class MemoryScheduler{
       const job=previous?String(previous.id):due?w.enqueue(role):undefined;
       if(!job)continue;
       this.running.add(role);
-      const work=w.execute(role,job).catch(()=>{}).finally(()=>this.running.delete(role));
+      const work=w.execute(role,job,false,undefined,signal).catch(()=>{}).finally(()=>this.running.delete(role));
       if(allowed)return work;
     }
   }

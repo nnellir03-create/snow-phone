@@ -889,9 +889,13 @@ export class MemoryService{
     });
     const tick=()=>{try{scheduler.tick()}catch{app.log.warn('Memory scheduler unavailable')}};
     if(device){
-      app.post('/api/v1/b2/account-organize',async req=>{
+      app.post('/api/v1/b2/account-organize',async(req,reply)=>{
         access.authorize(req);
-        if(device.ready(req))await scheduler.tick(device.allowed);
+        if(!reply.raw.destroyed&&device.ready(req)){
+          const stop=new AbortController();
+          reply.raw.once('close',()=>stop.abort());
+          await scheduler.tick(device.allowed,stop.signal);
+        }
         return {ok:true};
       });
     }else tick();
