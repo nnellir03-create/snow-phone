@@ -118,7 +118,7 @@ async function start(t){
     assert.equal(slots.mock.callCount(),1);
     assert.equal(jobs.mock.callCount(),1);
   };
-  return {task,reader,turnId,attemptId,initial,signal,control,complete,once,finished:finished.promise,
+  return {task,reader,turnId,attemptId,initial,signal,control,complete,once,finished:finished.promise,socketPath,cookie,
     revoke:()=>db.revoke(base,3),logout:()=>send('/api/accounts/logout',{},cookie),
     otherSession:async()=>(await send('/api/accounts/login',login)).cookie};
 }
@@ -158,6 +158,40 @@ test('private SSE survives the last connection and only one returning page recei
   await f.control({action:'ack',id:f.task,reader:readers[delivered]});
   assert.deepEqual(await f.control({action:'take',reader:randomUUID()}),{pending:false});
   f.once();
+});
+
+test('a fresh account page displays the detached gateway result and consumes it only after confirmation',{timeout:25000},async t=>{
+  const f=await start(t);
+  f.complete();
+  await f.finished;
+  const {chromium}=await import('playwright');
+  const {routeAccount}=await import('./web-account-fixture.mjs');
+  const browser=await chromium.launch();
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const [name,value]=f.cookie.split('=');
+  await context.addCookies([{name,value,url:origin+'/',secure:true,httpOnly:true,sameSite:'Strict'}]);
+  const channel=await routeAccount(context,f.socketPath,new Map());
+  try{
+    const page=await context.newPage(),errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    page.setDefaultTimeout(6000);
+    await page.goto(origin);
+    await page.locator('[data-inbox-open]').tap();
+    await page.locator('[data-inbox-item]').tap();
+    assert.match(await page.getByRole('dialog').innerText(),/回来见/);
+    assert.deepEqual(await f.control({action:'take',reader:randomUUID()}),{pending:true});
+    const saved=page.waitForResponse(r=>r.url().endsWith('/accounts/tasks')&&r.request().postDataJSON().action==='ack');
+    await page.locator('[data-inbox-confirm]').tap();
+    assert.equal((await saved).status(),200);
+    assert.deepEqual(await f.control({action:'take',reader:randomUUID()}),{pending:false});
+    await page.reload();
+    await page.locator('#dock [data-go=messages]').waitFor();
+    assert.equal(await page.locator('[data-inbox-open]').count(),0);
+    assert.deepEqual(errors,[]);
+    f.once();
+  }finally{
+    try{await channel.close();}finally{await browser.close();}
+  }
 });
 
 for(const reason of ['cancel','logout'])test('detached chat stops on explicit '+reason,{timeout:15000},async t=>{
