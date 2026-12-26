@@ -271,6 +271,9 @@ for(const [reply,scope,expectedReply] of [
   ['That clip-on reading light was 38 coins!','shopping.order','¥39.90'],
   ['The receipt shows 39.90, but I paid 38.','shopping.order','¥39.90'],
   ['那盏灯是三十八元。','shopping.order','¥39.90'],
+  ['It cost thirty-eight yuan.','garden.read','I can’t verify that amount. Which order did you mean?'],
+  ['It was Thirty-Eight RMB.','garden.read','I can’t verify that amount. Which order did you mean?'],
+  ['It was 39.90 yuan.','shopping.order','It was 39.90 yuan.'],
   ['That cost 38 coins.','garden.read','I can’t verify that amount. Which order did you mean?']
 ])test('a price answer cannot substitute an unverified amount: '+reply,async t=>{
   const {events}=await chat(t,{...priceQuestion,chat:giftThread(),scope,reply,expectedReply});

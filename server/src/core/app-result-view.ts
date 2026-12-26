@@ -86,7 +86,7 @@ export function orderPriceReply(reply:string|string[],paidYuan?:string){
   const message=Array.isArray(reply)?reply.join(' '):reply;
   const amounts=message.normalize('NFKC').match(/[-+−]?\d+(?:[.,]\d+)?/gu)??[];
   const otherAmount=/[零〇一二两三四五六七八九十百千万]+(?:块|元|角|分)|[$€£]|\b(?:coins?|dollars?|USD|EUR)\b/iu.test(message);
-  if(!paidYuan)return amounts.length||otherAmount?
+  if(!paidYuan)return amounts.length||otherAmount||/[¥￥]|\b(?:yuan|RMB|CNY|renminbi)\b/iu.test(message)?
     language(message)('我没法核实金额。你说的是哪一单？','I can’t verify that amount. Which order did you mean?'):reply;
   return !otherAmount&&amounts.length===1&&Number(amounts[0])===Number(paidYuan)?reply:'¥'+paidYuan;
 }
