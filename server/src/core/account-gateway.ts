@@ -1,6 +1,7 @@
 import {accountRecall} from '../memory/account-recall.ts';
 import {accountArchives} from './account-archives.ts';
-import {ModelQueue,contact} from './account-jobs.ts';
+import {ModelQueue} from './account-jobs.ts';
+import {AccountLifeClock} from './daily-input.ts';
 import Fastify from 'fastify';
 import {randomBytes} from 'node:crypto';
 import {mkdir,realpath} from 'node:fs/promises';
@@ -97,6 +98,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
   root=await realpath(root);
   const app=Fastify({logger:false,requestIdHeader:false});
   const queue=new ModelQueue();
+  const clock=new AccountLifeClock();
   app.setErrorHandler((_,req,reply)=>{if(!reply.sent)reply.code(500).send({ok:false})});
   const allowed=new WeakSet<import('node:http').IncomingMessage>();
   async function open(id:string){
@@ -115,6 +117,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       const ob=join(folder,'memory');
       if(memory)await mkdir(ob,{recursive:true,mode:0o700});
       authority.repo.dailyAvailable=(...args)=>accounts.dailyAvailable(id,...args);
+      authority.repo.accountClock=clock;
       authority.repo.dailyDispatch=(proof,phase)=>accounts.dailyDispatch(id,proof,phase);
       const chat=foreground();
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
@@ -125,7 +128,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }catch(e){repository?.close();authority.repo.close();throw e}
   }
   const hosts=new AccountHosts(open);
-  app.addHook('onClose',async()=>hosts.close());
+  app.addHook('onClose',async()=>{clock.close();await hosts.close();});
   app.addHook('onRequest',async(req,reply)=>{
     if(!proxy.accept(req.raw))return reply.code(403).send();
     reply.header('Cache-Control','private, no-store');
@@ -163,6 +166,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       try{
         if(stop.signal.aborted||reply.raw.destroyed)return;
         if(accounts.identify(req)!==id)return reply.code(401).send();
+        if(path==='/api/v1/business/page'&&req.headers['x-sp-account']===id)clock.watch(req.headers['x-sp-time-zone']);
         await host.device.run(keys,()=>new Promise<void>((resolve,reject)=>{
           reply.hijack();
           reply.raw.once('close',resolve);

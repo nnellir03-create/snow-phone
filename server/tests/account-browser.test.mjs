@@ -9,6 +9,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {accountGateway} from '../dist/core/account-gateway.js';
+import {AccountLifeClock} from '../dist/core/daily-input.js';
 import {randomUUID} from 'node:crypto';
 import {request,Agent} from 'node:http';
 
@@ -87,6 +88,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     });
     const snapshot=async()=>(await context.storageState({indexedDB:true})).origins;
     const initial=await snapshot();
+    const watch=t.mock.method(AccountLifeClock.prototype,'watch');
     const writes=[];
     const track=req=>{
       if(req.method()==='PUT'&&new URL(req.url()).pathname==='/api/v1/business/page')writes.push('page');
@@ -113,6 +115,8 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
         if(pass)await page.reload();
         await page.waitForFunction(()=>!!globalThis.testPage);
         assert.ok(await page.evaluate(()=>Number.isSafeInteger(globalThis.snowAccount.openedAt)));
+        const zone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);
+        assert.ok(watch.mock.calls.some(call=>call.arguments[0]===zone&&call.result?.period.slot));
         await page.locator('#dock [data-go=messages]').tap();
         await page.locator('#dock [data-go=me]').tap();
         await page.locator('[data-go="钱包"]').tap();

@@ -12,31 +12,83 @@ function localClock(zone:string){
     return {day:year+'-'+month+'-'+day,hour:Number(hour)};
   };
 }
-export function calendar(zone:string){
+export function calendar(zone:string,account?:AccountLifeClock){
+  if(account)return (ms:number)=>{
+    const {day,diary}=account.at(zone,ms);
+    return {schedule:day,diary};
+  };
   const clock=localClock(zone);
   return (ms:number)=>{
     const {day,hour}=clock(ms);
-    return {schedule:day,diary:hour<20?new Date(Date.parse(day)-86400000).toISOString().slice(0,10):day};
+    return {schedule:day,diary:diaryDay(day,hour)};
   };
 }
+const diaryDay=(day:string,hour:number)=>hour<20?new Date(Date.parse(day)-86400000).toISOString().slice(0,10):day;
 const name=(p:Profile)=>p.nickname||p.name||'Char';
 const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(String(row.payload)):{};
 import {languages,roleProfileFields} from './wake-context.ts';
 const scheduleHours=['00','05','08','11','14','17','20','23'];
-export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string){
+function periodAt(clock:ReturnType<typeof localClock>,now:number){
+  const {day,hour}=clock(now);
+  const index=scheduleHours.findLastIndex(h=>Number(h)<=hour);
+  return {day,index,slot:scheduleHours[index]+':00',diary:diaryDay(day,hour)};
+}
+
+// The eight daily periods are common to all schedules in a zone. Keep only time, never
+// a role, grant, task payload, device session or database, after its host goes idle.
+const quarter=15*60000;
+type ZoneTime={clock:ReturnType<typeof localClock>;period:ReturnType<typeof periodAt>;tick:number};
+export class AccountLifeClock {
+  private zones=new Map<string,ZoneTime>();
+  private timer?:NodeJS.Timeout;
+  watch(zone:unknown){
+    if(typeof zone!=='string'||zone.length>80||!/^[a-z]/i.test(zone))return;
+    const now=Date.now();
+    const key=zone.toLowerCase();
+    let state=this.zones.get(key);
+    if(!state){
+      let clock;
+      try{clock=localClock(zone);}catch{return;}
+      state={clock,period:periodAt(clock,now),tick:Math.floor(now/quarter)};
+      this.zones.set(key,state);
+    }
+    if(!this.timer)this.arm(now);
+    return state;
+  }
+  at(zone:string,now:number){
+    const state=this.zones.get(zone.toLowerCase());
+    // Re-project immediately after sleep or a wall clock change, even before a late timer runs.
+    if(!state||state.tick!==Math.floor(now/quarter))return periodAt(state?.clock??localClock(zone),now);
+    return state.period;
+  }
+  private arm(now:number){
+    // Modern local hours, including half-hour and quarter-hour offsets, start on this grid.
+    this.timer=setTimeout(()=>{
+      this.timer=undefined;
+      const at=Date.now();
+      for(const state of this.zones.values()){
+        state.period=periodAt(state.clock,at);
+        state.tick=Math.floor(at/quarter);
+      }
+      this.arm(at);
+    },quarter-now%quarter).unref();
+  }
+  close(){clearTimeout(this.timer);this.timer=undefined;this.zones.clear();}
+}
+
+export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:number,today:string,clock?:AccountLifeClock){
   const row=db.prepare('SELECT payload FROM role_schedules WHERE role_id=? AND deleted=0').get(role);
-  const life=roleLifeAt(parse(row),zone,now);
+  const life=roleLifeAt(parse(row),zone,now,clock);
   if(life?.day===today)return life.activity;
 }
 
 // Project a saved schedule at one instant. This is safe to run without a page or model.
-export function roleLifeAt(schedule:{day?:unknown;text?:unknown}|undefined,zone:string,now:number){
+export function roleLifeAt(schedule:{day?:unknown;text?:unknown}|undefined,zone:string,now:number,clock?:AccountLifeClock){
   if(!schedule||typeof schedule.text!=='string'||!validSchedule(schedule.text))return;
-  const {day,hour}=localClock(zone)(now);
+  const {day,index,slot}=clock?.at(zone,now)??periodAt(localClock(zone),now);
   if(day!==schedule.day)return;
-  const index=scheduleHours.findLastIndex(h=>Number(h)<=hour);
   const activity=schedule.text.trim().split(/\r?\n/)[index]?.slice(6).trim();
-  if(activity&&activity.length<=512)return {day,slot:scheduleHours[index]+':00',activity};
+  if(activity&&activity.length<=512)return {day,slot,activity};
 }
 export function validSchedule(text:string){
   const lines=text.trim().split(/\r?\n/);

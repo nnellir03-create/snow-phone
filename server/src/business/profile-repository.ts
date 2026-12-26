@@ -61,7 +61,7 @@ const migrations=[
 
 import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
 import {wakeContext} from '../core/wake-context.ts';
-import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type DailyKind} from '../core/daily-input.ts';
+import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 export class ProfileRepository {
   private readonly db:DatabaseSync;
@@ -232,6 +232,7 @@ export class ProfileRepository {
     const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context])).digest('hex');
     return {key,time,interval,context,timeAware,fingerprint};
   }
+  accountClock?:AccountLifeClock;
   // A background read must not initialize account defaults or restore a revoked grant.
   outreachAccess(role:string,zone:string,now:number,day:string){
     this.assertActive();
@@ -249,7 +250,7 @@ export class ProfileRepository {
       revision:[profile.revision,settings.revision,this.outreachEpoch,this.outreachRevocations.get(role)??0],
       notes:grants.has('notes.read'),
       calendar:events?this.life.calendarStamp(role):undefined,
-      activity:life&&grants.has('character.schedule.read')?activeSchedule(this.db,role,zone,now,day):undefined,
+      activity:life&&grants.has('character.schedule.read')?activeSchedule(this.db,role,zone,now,day,this.accountClock):undefined,
       garden:grants.has('garden.read')&&!!this.db.prepare('SELECT 1 FROM imports WHERE social_summary IS NOT NULL').get(),
       gardenRevision:grants.has('garden.read')?this.db.prepare(
         "SELECT revision FROM app_records WHERE domain='couple' AND id=? AND role_id=? AND deleted=0").get(role,role)?.revision:undefined
@@ -332,7 +333,7 @@ export class ProfileRepository {
     return 'missing';
   }
   accountDailyTargets(role:string,zone:string,now:number){
-    const {schedule:today,diary:regular}=calendar(zone)(now);
+    const {schedule:today,diary:regular}=calendar(zone,this.accountClock)(now);
     const first=new Date(Date.parse(today)-7*86400000).toISOString().slice(0,10);
     const available=(kind:DailyKind,day:string)=>this.dailyAvailable?.(role,kind,day,today,kind==='diary'?regular:today)!==false;
     const schedule=available('schedule',today)&&this.accountDailyState(role,'schedule',today,{zone,now,mcp:true})==='missing'?[today]:[];

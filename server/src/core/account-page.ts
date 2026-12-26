@@ -234,6 +234,10 @@ export const accountClient=`(()=>{
     const headers=new Headers(init.headers);
     headers.set('X-SP-Account',user);
     const path=url.pathname;
+    if(path==='/api/v1/business/page'){
+      const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if(zone)headers.set('X-SP-Time-Zone',zone);
+    }
     const signal=init.method==='POST'&&modelSignal(path,init.signal);
     if(signal)init={...init,signal};
     const kind=path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
