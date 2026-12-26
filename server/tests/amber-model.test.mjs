@@ -139,6 +139,17 @@ function accountFixture(t){
   const read=()=>service.execute({role:'a',action:{type:'read'}});
   return {repo,service,act,read};
 }
+test('a live private invitation check does not reload a full character profile on each poll',t=>{
+  const {repo,service}=accountFixture(t);
+  const user={id:randomUUID(),author:'user',turnId:randomUUID(),text:'今晚一起聊天吧'};
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:user.id,profile:user}]});
+  const view=service.snapshot('a',user.turnId,'private',undefined,user.id,user.text);
+  const full=t.mock.method(repo,'get');
+  assert.equal(view.current(),true);
+  assert.equal(full.mock.callCount(),0);
+  repo.save('char','a',1,{name:'changed'},randomUUID(),randomUUID());
+  assert.equal(view.current(),false);
+});
 test('Account invitation is usable only after the matching private reply is saved',async t=>{
   const {repo,service,act,read}=accountFixture(t);
   const f=fixture(t,undefined,service);

@@ -47,6 +47,7 @@ async function replay(t,{user=topic,reply=card,at=9,link='same',extra={},role='A
 
 for(const [name,options] of [
   ['bound card',{}],['unbound adjacent card',{link:'unbound'}],
+  ['current gift card label',{reply:'送给你的礼物 · 便携夹式阅读灯',link:'unbound'}],
   ['visible user statement',{user:'后来我选了便携夹式阅读灯当小礼物。',reply:'好呀。'}],
   ['different item',{user:'我喜欢那条月光石手链，能把它当小礼物送我吗？',reply:'送给你的模拟订单 · 月光石手链'}]
 ])test('Turn nine grounds a recap beyond three recent turns · '+name,async t=>{

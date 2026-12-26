@@ -392,7 +392,7 @@ AI 配图预览|Preview AI image
 订单详情|Order details
 外卖导航|Takeout navigation
 刷新店铺|Refresh shops
-正在生成新店铺…|Generating shops…
+店铺未保存，请重试。|Shops could not be saved. Please retry.
 今天想吃什么？|What are you craving?
 附近商家|Nearby shops
 搜索外卖|Search takeout
@@ -434,17 +434,14 @@ AI 配图预览|Preview AI image
 购物导航|Shopping navigation
 搜索商品|Search products
 搜索|Search
-根据聊天刷新推荐|Refresh recommendations from chat
-正在根据最近聊天推荐商品…|Finding products based on your recent chat…
+刷新商品|Refresh products
 清除搜索|Clear search
 没有找到商品。|No products found.
 商品详情|Product details
-暂无配图|No image yet
 生成配图|Generate image
 重新生成配图|Regenerate image
 生成中…|Generating…
-正在生成商品配图…|Generating product image…
-配图已更新。|Image updated.
+配图未保存。|Image could not be saved.
 加入购物车|Add to cart
 购物车还没有商品。|Your cart is empty.
 减少数量|Decrease quantity
@@ -614,7 +611,6 @@ AI 配图预览|Preview AI image
 恢复听歌|Resume music
 邀请 Char 听歌|Invite Char to listen
 模型生成|Model generated
-正在同步手机内容…|Syncing phone content…
 已同步模型内容。|Model content synced.
 暂无安排|No events
 消息记录|Message history

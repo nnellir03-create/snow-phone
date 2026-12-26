@@ -104,15 +104,27 @@ export class ConversationRepository{
 
   list(role:string,limit:number,after?:MessageCursor){
     this.ready(role);
-    const rows=(after
+    const rows=after
       ?this.db.prepare(`SELECT * FROM messages WHERE role_id=? AND deleted=0 AND (ordinal,bubble,id)>(?,?,?)
-          ORDER BY ordinal,bubble,id LIMIT ?`).all(role,after.ordinal,after.bubble,after.id,limit+1)
+          ORDER BY ordinal,bubble,id LIMIT ?`).iterate(role,after.ordinal,after.bubble,after.id,limit+1)
       :this.db.prepare('SELECT * FROM messages WHERE role_id=? AND deleted=0 ORDER BY ordinal,bubble,id LIMIT ?')
-        .all(role,limit+1)) as MessageRow[];
-    const items=rows.slice(0,limit);
-    const last=items.at(-1);
+        .iterate(role,limit+1);
+    // Bulk page refreshes can span thousands of short messages. Stop before large
+    // payloads accumulate, always advancing by at least one row.
+    const items=[];
+    let bytes=0,more=false,last:MessageRow|undefined;
+    for(const entry of rows){
+      if(items.length===limit){more=true;break;}
+      const row=entry as MessageRow;
+      const item=row.source_ordinal==null?this.readable(row):{...message(row),historyOnly:true};
+      if(limit>100)bytes+=Buffer.byteLength(JSON.stringify(item));
+      if(items.length&&bytes>1024*1024){more=true;break;}
+      items.push(item);
+      last=row;
+    }
+    const next=more&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null;
     const count=after?0:archivedCount(this.db,role);
-    return {...(count?{archivedCount:count}:{}),items:items.map(row=>row.source_ordinal==null?this.readable(row):{...message(row),historyOnly:true}),next:rows.length>limit&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null};
+    return {...(count?{archivedCount:count}:{}),items,next};
   }
 
   private call(row:CallRow){

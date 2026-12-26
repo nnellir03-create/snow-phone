@@ -436,6 +436,21 @@ for(const mode of ['wrong theme','unrelated change','saved'])test('confirmed the
   else await assert.rejects(result,{code:'tool_result_invalid'});
 });
 
+test('each bridge poll checks durable grants once and still detects another device removing access',t=>{
+  const {bridge,owner,connectionId,policy,repo}=fixture(t,['shopping.order']);
+  const active=bridge.begin(owner,connectionId,{turnId:randomUUID(),attemptId:randomUUID(),mcp:true},
+    new AbortController().signal,()=>assert.fail('no tool should run'));
+  try{
+    const read=t.mock.method(policy.grants,'read');
+    assert.ok(active.beforeRound().includes('send_shopping_gift'));
+    assert.equal(read.mock.callCount(),1);
+    repo.db.exec("DELETE FROM role_app_grants WHERE role='a' AND scope='shopping.order'");
+    assert.ok(!active.beforeRound().includes('send_shopping_gift'));
+    repo.db.exec("DELETE FROM role_app_grants WHERE role='a'");
+    assert.throws(()=>active.beforeRound(),{code:'app_tool_permission_denied'});
+  }finally{active.close();}
+});
+
 for(const mode of ['disconnect','revoked','stale turn','restart'])test('no page commit after '+mode,async t=>{
   const {bridge,owner,connectionId,policy,reference,stage}=fixture(t,['theme.change']);
   const source=new AbortController();

@@ -1,6 +1,6 @@
 import {abortable} from '../upstream.ts';
 import {openPackages} from '../core/app-mcp.ts';
-import {receiptReply} from '../core/app-replies.ts';
+import {giftActions,receiptReply} from '../core/app-replies.ts';
 import {runWorkflowTool,workflowName,workflowTool} from '../core/workflow-tool.ts';
 import type {Usage} from '../contracts.ts';
 import {diagnosticTool} from './round-trace.ts';
@@ -18,6 +18,17 @@ export function privateDecision(request:Parameters<typeof callModel>[0]){
 }
 
 type Data=Record<string,unknown>;
+// Some providers return the normal reply envelope alongside a tool call.
+// Only an explicit reply may accompany a gift. Never promote a preamble or reasoning.
+function giftSpeech(raw:string){
+  let envelope;
+  try{envelope=JSON.parse(raw);}catch{return;}
+  if(!envelope||Object.keys(envelope).length!==1)return;
+  const lines=Array.isArray(envelope.reply)?envelope.reply:[envelope.reply];
+  if(!lines.length||lines.length>100||lines.some((s:unknown)=>typeof s!=='string'||!s.trim()))return;
+  const speech=lines.join('\n\n');
+  if(speech.length<=16000)return speech;
+}
 type Params=Parameters<typeof runToolTurns>;
 export async function runPrivateDecision(request:Params[0],definitions:Params[1],resolve:Params[2],
   metrics:Params[3],features:Params[4]={},before?:Params[5],active?:Params[6]){
@@ -81,6 +92,17 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       return values;
     };
     const first=calls[0];
+    if(workflow){
+      const gift=calls.some(c=>giftActions.has(c.name)||c.name===workflowName&&Array.isArray(c.arguments.steps)&&
+        c.arguments.steps.some(step=>giftActions.has(step.name)));
+      if(gift){
+        if(calls.length!==1)throw new ArgumentFailure('mixed_final',first.name);
+        const speech=first.arguments.replyAfterSuccess??giftSpeech(reply);
+        // Unbound legacy integrations can still request a local receipt without speech.
+        if(!speech&&workflow.requireGiftReply)throw new DirectFailure('gift_reply_missing');
+        if(speech)first.arguments.replyAfterSuccess=speech;
+      }
+    }
     if(calls.some(call=>call.name===workflowName)){
       if(!workflow||!plan||calls.length!==1)throw new ArgumentFailure('mixed_final',workflowName);
       return send(await runWorkflowTool(first.arguments,workflow,[...reads,...actions],available,dispatch,signal,current));

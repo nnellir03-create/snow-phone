@@ -140,6 +140,11 @@ function parsePrivateReply(raw:string,compatible:boolean){
 const avatarAction=z.strictObject({type:z.literal('change_avatar'),
   imagePrompt:z.string().trim().min(1).max(1000).regex(/^[ -~]+$/).regex(/[A-Za-z]/)});
 const insightText=z.string().trim().min(1).max(240);
+const limitedInsight=insightText.nullable().optional();
+const limitedDialogue=replySchema.pick({reply:true,reaction:true}).extend({
+  insights:z.strictObject({thought:limitedInsight,perspective:limitedInsight,wish:limitedInsight}).optional()
+});
+const limitUsage=z.object({completion_tokens_details:z.object({reasoning_tokens:z.int().nonnegative()})});
 const insightField=insightText.optional().catch(undefined);
 const insightPatch=z.object({thought:insightField,perspective:insightField,wish:insightField})
   .transform(fields=>Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)));
@@ -934,14 +939,33 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let paidYuan:string|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=isChat?new ModelTrace():undefined;
+    let outputLimit:{contentChars:number;toolFragments:boolean;reasoningTokens?:number;completeText:boolean}|undefined;
+    // Only an already closed dialogue object can survive a provider length stop.
+    // Never repair JSON, infer a tool, or reissue a paid request.
+    const onTextLimit=(text:string,tools:boolean,usage:unknown)=>{
+      const details=limitUsage.safeParse(usage);
+      let completeText=false;
+      if(!tools){
+        try{completeText=limitedDialogue.safeParse(JSON.parse(text)).success;}
+        catch{/* Incomplete text must not be presented as a finished reply. */}
+      }
+      outputLimit={contentChars:text.length,toolFragments:tools,completeText,
+        ...(details.success&&{reasoningTokens:details.data.completion_tokens_details.reasoning_tokens})};
+      return completeText;
+    };
+    // Cumulative milestones share the durationMs clock. Never include a prompt or a role id.
+    const preparationMs:{role?:number;context?:number;memory?:number}={};
+    const elapsed=()=>Math.round(performance.now()-started);
     const diagnostics=(code?:string)=>{
       const estimatedInput=meter?.systemBytes===undefined?built.tokens:{...built.tokens,system:meter.systemBytes};
       return {...detail,estimatedInput,...(isChat&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:isChat||sceneScope?{...built.selection,sceneContext,
         contextWindow:accountTurns?null:contextWindow??null,outputReserveTokens:outputBudget,
+        ...(isChat&&{outputLimitSource:tokens==null?'default':'configured'}),
         inputBudgetBytes:accountTurns?null:inputLimit,inputBudgetTokens:accountTurns?null:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(estimatedInput).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
       blockedTool,noteTool,...(workflowSummary&&{workflow:workflowSummary}),...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
-      durationMs:Math.round(performance.now()-started),calls};
+      ...(trace&&{preparationMs:{...preparationMs,...(trace.firstDispatchAt!==undefined&&{dispatch:Math.round(trace.firstDispatchAt-started)})}}),
+      ...(outputLimit&&{outputLimit}),durationMs:elapsed(),calls};
     };
     let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
@@ -972,6 +996,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(boundTools||tasks.sent.size)work=workflowProgress(tasks,singlePass);
         }
       }
+      if(trace)preparationMs.role=elapsed();
       if(running>=4)throw new DirectFailure('too_many_requests',429);
       running++;
       counted=true;
@@ -1046,6 +1071,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         built.messages.splice(built.messages.length-1,0,{role:'user',content:sceneContent});
         built.tokens.memory+=estimateText(sceneContent);
       }
+      if(trace)preparationMs.context=elapsed();
       if(!amberEvent&&!recall&&memory&&isChat&&body.memory){
         const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
           utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,
@@ -1058,6 +1084,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
       }
       validateMemory();
+      if(trace)preparationMs.memory=elapsed();
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
         const bound=bridgeRole();
@@ -1065,7 +1092,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         meter=repository.bill.task(name,snapshot,{id:req.id,source,sections:built.tokens,
           role:proof?.role??bound??memoryRole??perception?.role??author??billRole(req)});
       }
-      const request={meter,trace,url,onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
+      const request={meter,trace,url,...(isChat&&singlePass&&!task&&!amberEvent&&!draftOnly&&!priceOnly&&{onTextLimit}),
+        onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
         model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
       const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
@@ -1234,6 +1262,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
+          requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
           reads:useSnapshot?workflowReadTools(catalogTools,body.input,readCache):[]
         }:undefined;

@@ -153,6 +153,7 @@ async function readResponses(response:Response,signal:AbortSignal,stream:boolean
 }
 
 type ModelRequest={
+  onTextLimit?:(text:string,tools:boolean,usage:unknown)=>boolean;
   onTarget?:(url:URL)=>void;
   textOnly?:(bytes:number,output:number)=>Message[]|undefined;
   meter?:BillTask;
@@ -220,7 +221,7 @@ export async function callModel(options:ModelRequest){
   }finally{timing?.finish();}
 }
 
-async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlockedTool,key,stream,signal,transport,onHeaders,onProgress,
+async function performModel({onTarget,onTextLimit,agentBudget,strictSingle,noTools,onBlockedTool,key,stream,signal,transport,onHeaders,onProgress,
   parameters,onUsage,protocol='openai-compatible',nativeFeatures,onToolTurn,onDispatch}:ModelRequest,wire:ReturnType<typeof serializeModel>,round?:BillRound,timing?:ReturnType<ModelTrace['prepare']>){
   // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
   const upstream=transport??httpsTransport(new EndpointPolicy());
@@ -339,7 +340,8 @@ async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlocked
   let finish:string|null|undefined;
   if (stream) {
     let done = false;
-    for await (const event of parseOpenAIStream(response,signal,round?value=>round.observe(value):undefined)) {
+    for await (const event of parseOpenAIStream(response,signal,round?value=>round.observe(value):undefined,
+      (tail,tools,usage)=>onTextLimit?.(reply+tail,tools,usage)===true)) {
       if ('done' in event) done = true;
       if ('finish' in event) finish=event.finish;
       if ('toolFragments' in event) {
@@ -381,13 +383,17 @@ async function performModel({onTarget,agentBudget,strictSingle,noTools,onBlocked
     // Tool envelopes have their own validation below. Keep the original strict contract for final replies.
     if(strictSingle&&!(onToolTurn&&result.data.choices.length===1&&result.data.choices[0].finish_reason==='tool_calls'))
       strictResponse(protocol,data);
-    if (result.data.choices[0].finish_reason === 'length') throw new DirectFailure('upstream_output_truncated');
     const totals=usage(result.data.usage);
     if(totals)onUsage?.(totals);
     const choice=result.data.choices[0];
     reply=choice.message.content??'';
     wireCalls=choice.message.tool_calls??[];
     finish=choice.finish_reason;
+    if(finish==='length'){
+      const raw=data as {choices:{message:{function_call?:unknown}}[];usage?:unknown};
+      const tools=raw.choices.length!==1||wireCalls.length>0||raw.choices[0].message.function_call!=null;
+      if(!onTextLimit?.(reply,tools,raw.usage))throw new DirectFailure('upstream_output_truncated');
+    }
   }
   if(wireCalls.length||finish==='tool_calls'){
     if(finish!=='tool_calls'||!z.array(openAIWireCall).min(1).safeParse(Array.from(wireCalls)).success)throw new DirectFailure('invalid_upstream_reply');

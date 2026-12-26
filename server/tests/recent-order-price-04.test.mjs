@@ -29,6 +29,14 @@ function fixture(t,question=ask,food=false,product='折叠雨伞'){
   return {db,chat,put,title,tool:'read_'+domain+'_orders'};
 }
 
+test('a gift card with the current chat label still resolves its verified price',t=>{
+  const {db,chat,title,tool}=fixture(t);
+  db.prepare("UPDATE messages SET payload=json_set(payload,'$.text',?),revision=revision+1 WHERE id='card'").run('送给你的礼物 · '+title);
+  const price=chat().recentOrderPrice(name=>name===tool);
+  assert.equal(price?.cents,3990);
+  assert.equal(price.verify(),true);
+});
+
 for(const food of [false,true])test('a verified '+(food?'meal':'gift')+' projects only the paid price and rechecks access',t=>{
   const {db,chat,title,tool}=fixture(t,food?'刚才那杯茶多少钱？':ask,food);
   const context=chat();

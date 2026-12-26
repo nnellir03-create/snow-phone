@@ -139,6 +139,7 @@ async function fixture(t,mode){
   const [result]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/language/forum-generate')),tap('[data-forum=refresh]')]);
   assert.equal(result.status(),200,(await result.json()).error?.code);
   await page.getByText(visitors[0].text,{exact:true}).waitFor();
+  await page.locator('[data-forum=refresh]:enabled:not([aria-busy=true])').waitFor();
   await page.waitForFunction(()=>!/(正在|Generating)/.test(globalThis.document.querySelector('.forum-status')?.textContent||''));
   assert.deepEqual(read().posts.find(p=>p.id==='older'),old);
   assert.equal(guest.length,1);
@@ -255,6 +256,7 @@ test('PRIVATE X each refresh rotates eligible authors without mixing their perso
   const before=first.engagement;
   const [result]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/language/forum-character-post')),page.locator('[data-forum=refresh]').tap()]);
   assert.equal(result.status(),200);
+  await page.locator('[data-forum=refresh]:enabled:not([aria-busy=true])').waitFor();
   await page.waitForFunction(()=>!/(正在|Generating)/.test(globalThis.document.querySelector('.forum-status')?.textContent||''));
   const posts=read().posts.filter(p=>p.author.startsWith('char:'));
   assert.equal(posts.length,2);

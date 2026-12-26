@@ -197,7 +197,9 @@ export class BrowserToolBridge {
       const current=this.synthetic?permitted:this.policy.allowedNames(owner,connection.ref,stamp.mcp)
         .filter(name=>permitted.includes(name));
       if(!current.length)return fail(403,'app_tool_permission_denied');
-      allowed(used.size?[...used]:[current[0]]);
+      // Reuse only this synchronous grant check. The next poll and dispatch read live grants again.
+      if(this.synthetic)allowed([current[0]]);
+      else for(const name of used)if(!current.includes(name))return fail(403,'app_tool_permission_denied');
       return current;
     };
     const beforeRound=()=>{

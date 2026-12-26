@@ -23,7 +23,7 @@ function visibleTopic(dialogue:readonly Message[],items:Row[],window:Row[],index
   if(!/(?:愿意|能|可以|请).{0,32}送(?:给)?我/u.test(user.text))return;
   for(let j=at+1;dialogue[j]?.role==='assistant';j++){
     const content=dialogue[j].content;
-    const title=content.match(/^送给你的模拟订单 · (.{2,})$/u)?.[1];
+    const title=content.match(/^送给你的(?:礼物|模拟订单) · (.{2,})$/u)?.[1];
     if(!title||!user.text.includes(title))continue;
     for(let k=index-1;k>=0&&items[k].author!=='user';k--){
       const card=items[k];

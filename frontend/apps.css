@@ -99,9 +99,19 @@
 .takeout-choice .avatar{width:36px;height:36px;flex:0 0 36px}
 .takeout-choice span:last-child{overflow-wrap:anywhere}
 .takeout-empty{padding:20px 12px;text-align:center}
-.takeout-chat-card{align-self:flex-end;max-width:min(95%,310px);width:100%;border:0;border-radius:22px;background:var(--neutral-bubble);color:var(--ink);padding:14px;box-shadow:var(--shadow-card)}
-.takeout-chat-card p{margin:4px 0;overflow-wrap:anywhere}
-.takeout-chat-card small{color:var(--ink-muted)}
+.takeout-chat-card{align-self:flex-start;display:grid;gap:8px;max-width:min(88%,310px);width:fit-content;border-radius:20px;background:var(--surface);color:var(--ink);padding:8px 17px 8px 8px;box-shadow:var(--shadow-card)}
+.chat-item{display:flex;gap:12px;align-items:center;min-width:0}
+.chat-item strong{font-size:15px;font-weight:550;line-height:1.45;overflow-wrap:anywhere}
+.chat-item .chat-gift-media{width:64px;height:64px;flex:none;border-radius:14px}
+.gift-box{position:relative;isolation:isolate;display:grid;gap:9px;width:fit-content;min-width:min(195px,88%);max-width:min(88%,310px);margin:26px 5px 0;padding:31px 16px 15px;border-radius:7px 7px 16px 16px;background:linear-gradient(95deg,#f9dace,#ffede1 50%,#f6cfc4);box-shadow:inset 0 -2px 2px #a3483414,0 6px 14px #6a292015;color:#533430}
+.gift-box .chat-item{border-radius:13px;background:#fffaf3;padding:5px 12px 5px 5px;gap:10px;box-shadow:0 1px 3px #a35b381c}
+.gift-box .chat-gift-media{border-radius:9px}
+.gift-lid{position:absolute;inset:0 0 auto;height:19px;border-radius:7px 7px 5px 5px;background:linear-gradient(90deg,#f5b6a9,#ffd6c3 43%,#bc4146 43%,#d85c5a 57%,#ffd6c3 57%,#f4b4a7);box-shadow:inset 0 1px 1px #fff8,0 3px 4px #9f47362e}
+.gift-lid::before,.gift-lid::after{content:"";position:absolute;bottom:15px;width:35px;height:21px;box-sizing:border-box;border:6px solid #ce4f50;background:linear-gradient(145deg,#982e3d,#ef8880);box-shadow:inset 0 2px 3px #8a2c3780}
+.gift-lid::before{right:49%;border-radius:13px 19px 3px 16px;transform:rotate(17deg)}
+.gift-lid::after{left:49%;border-radius:19px 13px 16px 3px;transform:rotate(-17deg)}
+.gift-lid i{position:absolute;z-index:1;top:-8px;left:50%;width:16px;height:14px;transform:translateX(-50%);border-radius:5px;background:linear-gradient(100deg,#bb3842,#ed7871 55%,#b3323e);box-shadow:0 2px 3px #87283140}
+.item-art{display:block;width:100%;height:100%;object-fit:contain}
 .takeout-chat-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .takeout-chat-actions button{background:var(--neutral-bubble);color:var(--ink);border:0;border-radius:var(--radius-pill);padding:6px 12px;font-size:12.5px;font-weight:550}
 .takeout-chat-actions button[data-delivery-decision="paid"]{background:var(--action-fill);color:#fff}
@@ -120,8 +130,7 @@
 .takeout-refresh[aria-busy=true] .ui-icon{animation:music-spin 1.1s linear infinite}
 .delivery .takeout-feed-status{margin:0 0 8px;color:var(--ink);font-size:13px}
 .takeout-feed-status:empty{display:none}
-.takeout-chat-card.mine{justify-self:end}
-.shop-chat-card{background:var(--surface)}
+.takeout-chat-card.mine{align-self:flex-end;justify-self:end}
 .takeout-history{display:grid;gap:10px}
 .takeout-history .takeout-panel{margin:0}
 .takeout-history .takeout-total{align-items:flex-start}

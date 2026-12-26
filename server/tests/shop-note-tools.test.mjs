@@ -184,15 +184,30 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
     assert.equal((await run('send_shopping_gift',{ref:picks.rows[0].ref})).status,'ok');
     turn.close();
     const showCards=async()=>page.evaluate(()=>globalThis.testPage.go('chat','actor-a'));
+    const showOrders=async()=>{
+      await page.evaluate(()=>globalThis.testPage.go('购物'));
+      await page.locator('.shop-tabs [data-shop="orders"]').click();
+    };
+    const checkGiftCard=async card=>{
+      assert.equal(await card.innerText(),'Travel pen');
+      assert.equal(await card.locator('img,svg').count(),1);
+      assert.equal(await card.locator('small,button,a,time').count(),0);
+      assert.doesNotMatch(await card.innerText(),/模拟|simulated|配送中|已送达|5\.00/i);
+    };
     await showCards();
     const card=page.locator('.shop-chat-card').filter({hasText:'Travel pen'});
     await card.first().waitFor();
     assert.equal(await card.count(),1);
-    assert.match(await card.innerText(),/配送中/);
-    assert.match(await card.innerText(),/5\.00/);
-    await card.locator('[data-shop-open-order]').click();
+    await checkGiftCard(card);
+    await showOrders();
     const detail=page.locator('[data-shop-order]').filter({hasText:'Travel pen'});
     await detail.waitFor();
+    assert.equal(await detail.locator('[data-shop-stage]').count(),1);
+    assert.equal(await detail.locator('[data-shop-stage]').innerText(),'Preparing items');
+    assert.match(await detail.locator('[data-shop-delivery-time]').innerText(),/Expected /);
+    assert.match(await detail.innerText(),/5\.00/);
+    assert.match(await detail.innerText(),/In-app gift\. No real payment or shipment\./);
+    await detail.locator('summary').click();
     assert.equal(await detail.locator('details').evaluate(d=>d.open),true);
     assert.equal(await detail.locator('[data-shop="expedite"]').count(),1);
     await begin();
@@ -201,13 +216,16 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
     assert.equal((await run('expedite_shopping_gift',{ref:gift.ref})).status,'ok');
     turn.close();
     await showCards();
-    assert.match(await card.last().innerText(),/已送达/);
+    await checkGiftCard(card.last());
+    await showOrders();
+    assert.equal(await detail.locator('[data-shop-stage]').innerText(),'Delivered');
     await begin();
     const mug=await run('place_shopping_order',{product:'mug'});
     assert.equal(mug.status,'ok');
     turn.close();
     await showCards();
-    await page.locator('[data-shop-open-order="'+mug.orderId+'"]').click();
+    assert.equal(await page.locator('[data-item-card="'+mug.orderId+'"]').count(),1);
+    await showOrders();
     const mugDetail=page.locator('[data-shop-order="'+mug.orderId+'"]');
     await mugDetail.locator('[data-shop="expedite"]').click();
     await mugDetail.locator('[data-shop="expedite"]').waitFor({state:'detached'});
@@ -270,13 +288,23 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
     turn.close();
     await page.evaluate(()=>{delete globalThis.document.hidden;});
     await showCards();
-    const instantCard=page.locator('.shop-chat-card').filter({has:page.locator('[data-shop-open-order="'+instant.orderId+'"]')});
+    const instantCard=page.locator('.shop-chat-card[data-item-card="'+instant.orderId+'"]');
     assert.equal(await instantCard.count(),1);
-    assert.match(await instantCard.innerText(),/已送达/);
+    await checkGiftCard(instantCard);
+    await showOrders();
+    const delivered=page.locator('[data-shop-order="'+instant.orderId+'"] [data-shop-stage]');
+    assert.equal(await delivered.count(),1);
+    assert.equal(await delivered.innerText(),'Delivered');
     await page.reload();
     await page.waitForFunction(()=>!!globalThis.testPage);
     await showCards();
     await instantCard.waitFor();
+    await checkGiftCard(instantCard);
+    await showOrders();
+    assert.equal(await delivered.innerText(),'Delivered');
+    await showCards();
+    assert.equal(await page.evaluate(id=>globalThis.testPage.state.messages.find(m=>m.shopOrderId===id).text,instant.orderId),
+      '送给你的礼物 · Travel pen');
     assert.equal(await instantCard.count(),1);
     assert.deepEqual(await page.evaluate(id=>{
       const {shopping,messages,wallet}=globalThis.testPage.state;

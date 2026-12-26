@@ -355,6 +355,54 @@ for(const workflow of [false,true])test('Private note destination · reject an u
   assert.ok(diagnostics.code);
 });
 
+for(const [label,content,complete] of [
+  ['closed dialogue','{"reply":["听到了。","我在。"],"reaction":""}',true],
+  ['open dialogue','{"reply":"听到了。',false],
+  ['action','{"reply":"听到了。","media":{"kind":"voice","bubbleIndex":0}}',false],
+  ['bare text','听到了。',false]
+])test('A length stop keeps only a complete dialogue envelope · '+label,async t=>{
+  const data=[
+    {choices:[{delta:{content:content.slice(0,-1)}}]},
+    {choices:[{delta:{content:content.slice(-1)},finish_reason:'length'}],
+      usage:{prompt_tokens:200,completion_tokens:4096,total_tokens:4296,completion_tokens_details:{reasoning_tokens:4030}}}
+  ];
+  const {events,packets,diagnostics,reply}=await chat(t,{scope:'shopping.order',text:'你好',personal:{catalog},
+    simulate:()=>new Response(data.map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}})});
+  assert.deepEqual(events,['model']);
+  assert.equal(packets.length,1);
+  assert.equal(diagnostics.agentBudget.toolCalls,0);
+  assert.equal(diagnostics.code,complete?undefined:'provider_output_truncated');
+  assert.deepEqual(reply?.bubbles,complete?['听到了。','我在。']:undefined);
+  assert.deepEqual(diagnostics.outputLimit,{contentChars:content.length,toolFragments:false,reasoningTokens:4030,completeText:complete});
+  assert.doesNotMatch(JSON.stringify(diagnostics),/听到了/);
+});
+
+test('A streamed output limit accounts for the call without dispatching a partial gift',async t=>{
+  const partial={index:0,id:'fixture',type:'function',function:{name:'send_shopping_gift',arguments:'{"productName":"Cup"'}};
+  const data=[
+    {choices:[{delta:{tool_calls:[partial]}}]},
+    {choices:[{delta:{},finish_reason:'length'}],usage:{prompt_tokens:200,completion_tokens:4096,total_tokens:4296}}
+  ];
+  const {events,packets,diagnostics,reply}=await chat(t,{scope:'shopping.order',text:'你好',personal:{catalog},
+    simulate:()=>new Response(data.map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}})});
+  assert.deepEqual(events,['model']);
+  assert.equal(packets.length,1);
+  assert.equal(packets[0].max_tokens,4096);
+  assert.equal(diagnostics.code,'provider_output_truncated');
+  assert.equal(diagnostics.actualUsage.output,4096);
+  assert.equal(diagnostics.agentBudget.toolCalls,0);
+  assert.equal(diagnostics.agentBudget.modelCalls,1);
+  assert.equal(reply,undefined);
+  assert.equal(diagnostics.selection.outputLimitSource,'default');
+  assert.deepEqual(diagnostics.outputLimit,{contentChars:0,toolFragments:true,completeText:false});
+  const times=diagnostics.preparationMs;
+  for(const stage of ['role','context','memory','dispatch'])assert.ok(Number.isSafeInteger(times[stage])&&times[stage]>=0);
+  assert.ok(times.role<=times.context&&times.context<=times.memory&&times.memory<=times.dispatch);
+  assert.ok(times.dispatch+diagnostics.modelRounds[0].modelMs<=diagnostics.durationMs+1);
+});
+
 test('Private chat prepares orders and goods before a single decision, even on an older phone',async t=>{
   const shopping=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
   const goods=cases.find(c=>c.read==='browse_shopping');
@@ -625,6 +673,38 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
 }
 
 const workflowName='run_private_workflow';
+for(const workflow of [false,true])for(const mode of ['separate reply','missing','unverified','internal text']){
+  test('a gift needs real character speech · '+(workflow?'workflow':'direct')+' · '+mode,async t=>{
+    const goods=cases.find(c=>c.read==='browse_shopping');
+    const speech='把这只杯子留给你，明早一起喝茶。';
+    const plan=giftWorkflow(3500);
+    plan.steps.shift();
+    delete plan.steps[0].select.exclude;
+    delete plan.replyAfterSuccess;
+    const name=workflow?workflowName:goods.write;
+    const content=mode==='internal text'?'<think>private notes</think>':mode==='missing'?'':JSON.stringify({reply:speech});
+    const {reply,events,diagnostics,packets}=await chat(t,{...goods,legacyLoop:true,chat:giftThread(),
+      text:workflow?'选个小礼物。':goods.text,receipt:mode==='unverified'?{status:'unavailable'}:goods.receipt,
+      simulate:()=>{
+        const wire=mock('openai-compatible',true,true,false,{name,id:'gift',args:workflow?plan:goods.args});
+        return new Response(wire.replace('"delta":{','"delta":{"content":'+JSON.stringify(content)+','),
+          {headers:{'content-type':'text/event-stream'}});
+      }});
+    assert.equal(packets.length,1);
+    if(mode==='missing'||mode==='internal text'){
+      assert.equal(diagnostics.code,'gift_reply_missing');
+      assert.equal(reply,undefined);
+      assert.equal(events.filter(e=>e[0]===goods.write).length,0);
+    }else{
+      assert.equal(diagnostics.code,undefined);
+      assert.equal(events.filter(e=>e[0]===goods.write).length,1);
+      if(mode==='unverified')assert.ok(!JSON.stringify(reply).includes(speech));
+      else assert.deepEqual(reply.bubbles,[speech]);
+    }
+    if(!workflow)assert.ok(packets[0].tools.find(t=>t.function.name===name).function.parameters.required.includes('replyAfterSuccess'));
+  });
+}
+
 function giftWorkflow(maxCents){
   return {
     steps:[

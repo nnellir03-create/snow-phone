@@ -279,13 +279,21 @@ export class AmberService implements AmberModel {
   }
 
   snapshot(role:string,turnId:string,source:'private'|'proactive',eventId?:string,turnSource?:string,text?:string):AmberSnapshot|undefined{
-    const profile=this.repo.get('char',role);
-    if(!profile||eventId)return;
+    if(eventId)return;
+    // A running chat polls this proof. Read live revisions without materializing
+    // the character, both settings payloads and a second copy of game state.
+    const proof=this.db.prepare(`SELECT p.revision,
+      coalesce((SELECT version FROM amber_settings WHERE role=''),0) AS shared,
+      coalesce((SELECT version FROM amber_settings WHERE role=p.id),0) AS local,
+      coalesce((SELECT version FROM amber_state WHERE role=p.id),0) AS game
+      FROM profiles p WHERE p.kind='char' AND p.id=?`);
+    const initial=proof.get(role);
+    if(!initial)return;
+    const latest=this.db.prepare(`SELECT id,turn_id,payload,source_ordinal FROM messages WHERE role_id=? AND author='user'
+      AND deleted=0 ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`);
     const validSource=()=>{
-      if(this.repo.get('char',role)?.revision!==profile.revision)return false;
       if(source==='proactive')return true;
-      const row=this.db.prepare(`SELECT id,turn_id,payload,source_ordinal FROM messages WHERE role_id=? AND author='user'
-        AND deleted=0 ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role);
+      const row=latest.get(role);
       if(!row||row.id!==turnSource||row.turn_id!==turnId||row.source_ordinal!==null)return false;
       const message=JSON.parse(String(row.payload));
       return !message.revoked&&message.text===text&&message.kind!=='amber';
@@ -296,9 +304,10 @@ export class AmberService implements AmberModel {
     // A private reply cannot invite during an open session. Its authority does not depend
     // on each independent game turn, but the same session and settings must still be in force.
     const trackGame=source!=='private'||!active||!!offer;
-    const version=this.version(role,trackGame);
     const current=()=>{
-      if(!validSource()||this.version(role,trackGame)!==version)return false;
+      const now=proof.get(role);
+      if(!now||now.revision!==initial.revision||now.shared!==initial.shared||now.local!==initial.local||
+          trackGame&&now.game!==initial.game||!validSource())return false;
       const changed=this.state(role).state;
       return changed.active===active&&this.invitation(role,changed)?.id===offer?.id;
     };

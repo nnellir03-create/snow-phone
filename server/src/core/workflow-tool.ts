@@ -11,6 +11,7 @@ import {workflowPromptsV1 as prompt} from './workflow-prompts.ts';
 type Data=Record<string,unknown>;
 export type WorkflowSummary={planned:number;cachedReads:number;verified?:number;outcome:'success'|'failed'|'unavailable'|'interrupted'};
 export type WorkflowContext={
+  requireGiftReply?:boolean;
   report?:(summary:WorkflowSummary)=>void;
   beginWrites?:(calls:readonly ToolCall[])=>void;
   reads:readonly Tool[];cache:TurnReads;budget:AgentBudget;locks:(name:string,action?:unknown)=>string[];

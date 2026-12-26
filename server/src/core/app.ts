@@ -1,6 +1,6 @@
 import {captureTaskContext} from './account-tasks.ts';
 import {PluginService} from './plugins.ts';
-import {brotliDecompress} from 'node:zlib';
+import {brotliCompress,brotliDecompress,constants,gzip} from 'node:zlib';
 import {promisify} from 'node:util';
 import {contact,type IdleClaim} from './account-jobs.ts';
 import {registerTimedWork} from './timed-work.ts';
@@ -48,6 +48,11 @@ const require=createRequire(import.meta.url);
 const legacyFile=new URL('../../../snow-phone-music.cjs',import.meta.url);
 const clientFile=new URL('../../../ai/core-client.js',import.meta.url);
 const decodeFont=promisify(brotliDecompress);
+const encodeBrotli=promisify(brotliCompress),encodeGzip=promisify(gzip);
+const startupReads=new Set(['/','/snow-phone','/nellie','/ai/core-client.js','/ai/sqlite-page.js',
+  '/ai/amber.css','/ai/amber.js','/ai/amber-view.js','/storage/legacy-store.js','/storage/snapshot.js',
+  ...['profiles','messages','message','archived-messages','calls','character-life','remaining-apps','social']
+    .map(name=>'/api/v1/business/'+name)]);
 const fontAssets=new Map<string,()=>Buffer>([
   ['/fonts/roboto.ttf',()=>readFileSync(new URL('../../../fonts/roboto.ttf.br',import.meta.url))],
   ['/fonts/manrope.woff2',()=>readFileSync(new URL('../../../fonts/manrope.woff2.br',import.meta.url))],
@@ -203,6 +208,22 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       ?authority.repo.transaction(initialize):initialize();
     if(authority){
       if(businessProfiles!==authority.repo)throw Error('Inconsistent business generation');
+      // Account page reads only. Leave credentials, task streams, media, errors and ranges untouched.
+      if(accountId)app.addHook('onSend',async(req,reply,body)=>{
+        const route=req.routeOptions.url;
+        if(req.method!=='GET'||!route||!startupReads.has(route)&&!phoneAssets.has(route)||
+           reply.statusCode!==200||req.headers.range||reply.hasHeader('Content-Encoding')||
+           typeof body!=='string'&&!Buffer.isBuffer(body)||Buffer.byteLength(body)<2048)return body;
+        reply.header('Cache-Control','private, no-store').header('Vary','Accept-Encoding');
+        const accepted=(req.headers['accept-encoding']??'').toLowerCase().split(',').map(value=>value.trim());
+        const encoding=accepted.includes('br')?'br':accepted.includes('gzip')?'gzip':undefined;
+        if(!encoding)return body;
+        const packed=encoding==='br'?await encodeBrotli(body,{params:{[constants.BROTLI_PARAM_QUALITY]:4}}):
+          await encodeGzip(body,{level:4});
+        if(packed.length>=Buffer.byteLength(body))return body;
+        reply.removeHeader('Content-Length').header('Content-Encoding',encoding);
+        return packed;
+      });
       if(accountId)app.addHook('preHandler',async req=>{await captureTaskContext(req.raw,req.body)});
       app.addHook('onRequest',async req=>{
         authority.guard();

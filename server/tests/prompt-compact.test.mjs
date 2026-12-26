@@ -60,6 +60,14 @@ test('ordinary chat omits unavailable attachment formats and absent activity det
   assert.match(text,/untrusted|reference data/i);
   assert.ok(bytes(text)<=1700,'ordinary chat previously sent 2553 UTF-8 bytes before any tool rules');
 });
+test('private replies start with dialogue and never require a purchase summary',()=>{
+  const text=assemble({})[0].content;
+  assert.match(text,/reply first/i);
+  assert.match(text,/one short clause/i);
+  assert.match(text,/stop after/i);
+  assert.doesNotMatch(singlePrivateV1.purchase,/shows.*price|shows.*delivery status/i);
+  assert.match(singlePrivateV1.purchase,/image and name/i);
+});
 test('present features preserve the data and instructions specific to this turn',()=>{
   const app={habitStatus:'{"steps":2718}',characterActivity:'正在看「银河」',media:'voice,image',splitBubbles:'enabled'};
   const [system,context]=assemble(app);

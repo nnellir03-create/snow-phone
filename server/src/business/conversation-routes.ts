@@ -10,6 +10,7 @@ const ref=z.strictObject({id,revision:number.min(1)});
 const row=z.strictObject({id,profile});
 const messages=z.array(row).min(1).max(100);
 const page=z.strictObject({role:id,limit:z.coerce.number().int().min(1).max(100).default(50),after:z.string().max(4096).optional()});
+const messagePage=page.extend({limit:z.coerce.number().int().min(1).max(2000).default(50)});
 const callCursor=z.strictObject({ordinal:number,id});
 const messageCursor=callCursor.extend({bubble:number});
 const messageCommands=z.discriminatedUnion('action',[
@@ -47,7 +48,7 @@ export function registerConversationRoutes(app:FastifyInstance,access:LocalAcces
   const prefix='/api/v1/business';
   app.get(prefix+'/messages',req=>{
     access.authorize(req);
-    const {role,limit,after}=parse(page,req.query);
+    const {role,limit,after}=parse(messagePage,req.query);
     return repo.list(role,limit,cursor(messageCursor,after));
   });
   app.get(prefix+'/message',req=>{

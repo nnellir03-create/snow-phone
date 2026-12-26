@@ -4746,9 +4746,8 @@ function renderBubble(m,index=state.messages.indexOf(m)){
     return caption+'<div class="chat-status-item">'+clip+chatDeliveryStatus(true)+'</div>';
   }
   if(m.kind==='shopGift'&&m.gift?.title){
-    return '<div class="bubble mine chat-gift-card"'+controls+'>'+chatGiftMedia(m.gift,m.photo)+
-      '<div><strong data-keep-language>'+esc(m.gift.title)+'</strong><small>'+
-      (systemLocale()==='en'?'Gift':'礼物')+'</small></div>'+badges+'</div>';
+    return '<div class="mine gift-box"'+controls+'>'+giftLid+'<div class="chat-item">'+chatGiftMedia(m.gift,m.photo)+
+      '<strong data-keep-language>'+esc(m.gift.title)+'</strong></div>'+badges+'</div>';
   }
   if(m.kind==='virtualLocation'&&typeof m.locationName==='string'){
     return '<div class="bubble mine virtual-location-card"'+controls+'><span class="virtual-location-icon">'+uiIcon('extraPin')+
@@ -4763,7 +4762,7 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   if(m.forumPostId)return '<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+controls+'><button type="button" class="forum-chat-share" data-forum-shared="'+esc(m.forumPostId)+'"><strong>X Forum</strong><span data-keep-language>'+esc(m.text)+'</span></button>'+
     photo+badges+'</div>';
 
-  if(m.deliveryOrderId&&deliveryOrder(m.deliveryOrderId))return deliveryChatCard(deliveryOrder(m.deliveryOrderId),m.kind==='deliveryArrived');
+  if(m.deliveryOrderId&&deliveryOrder(m.deliveryOrderId))return deliveryChatCard(deliveryOrder(m.deliveryOrderId));
   if(m.shopOrderId){
     const order=shopData().orders.find(entry=>entry.id===m.shopOrderId);
     if(order)return shopChatCard(order);
@@ -4937,7 +4936,10 @@ function textResponseLanguage(){
 }
 function textRequestFailure(error){
   const upstream=error.upstream;
+  const truncated=['回复达到输出上限，未自动重试。','Reply reached the output limit. No automatic retry.'];
   const help={
+    provider_output_truncated:truncated,
+    upstream_output_truncated:truncated,
     provider_stream_incomplete:['没有收到完整回复。','The reply stream ended early.'],
     tool_cancelled:['工具操作已中止，请先核对操作结果。','The tool stopped. Check the outcome before trying again.'],
     tool_timed_out:['工具等待超时，请先核对操作结果。','The tool timed out. Check the outcome before trying again.'],
@@ -4950,6 +4952,7 @@ function textRequestFailure(error){
     invalid_provider_stream:['模型回复传输中断或格式异常。请先查看操作结果，再决定是否重试。','The reply stream failed. Check saved actions before retrying.'],
     upstream_connection_failed:['暂时无法连接模型服务，请稍后重试。','Could not connect to the model service. Try again later.'],
     invalid_structured_output:['模型返回的内容格式不完整或无法识别，未自动重试。','The model response was incomplete or unrecognized. No automatic retry was made.'],
+    gift_reply_missing:['没有收到角色的回复，这次没有执行送礼操作。','No character reply was received. The gift action did not run.'],
     unexpected_tool_call:['模型在未提供工具时请求了工具，未执行。请检查角色授权或切换文字模型。','The model requested an unavailable tool. Nothing ran. Check character access or switch text models.'],
     image_not_configured:['请先激活生图模型。','Activate an image model first.'],
     image_authentication_failed:['生图供应商认证失败，请检查 API Key。','Image provider authentication failed. Check the API key.'],
@@ -6294,9 +6297,8 @@ async function completeCharAvatar(action,char,job,avatarSession){
     avatarAttempts.add(job.message);
     await verifySession();
     guard();
-    const source=await generateAppImage(action.imagePrompt,signal,'character-avatar',uuid(),{autoConnect:false,role:char.id,source:'mcp'});
+    const image=await generateAppImage(action.imagePrompt,signal,'character-avatar',uuid(),{autoConnect:false,role:char.id,source:'mcp',maxEdge:512});
     guard();
-    const image=await compactAppImage(source,512);
     if(!pic(image))return;
     await verifySession();
     guard();
@@ -7063,8 +7065,8 @@ function generateChatScene(description,signal,id,role){
 async function generateAppImage(prompt,signal,feature,attemptId,options){
   return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
 }
-async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision}={}){
-  if(expectedRevision===undefined)await imageAPI('/settings',{signal,autoConnect});
+async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision,maxEdge}={}){
+  if(expectedRevision===undefined)expectedRevision=(await imageAPI('/settings',{signal,autoConnect})).revision;
   signal?.throwIfAborted();
   check?.();
   const result=await imageAPI('/generate',{
@@ -7080,12 +7082,12 @@ async function requestAppImage(prompt,signal,feature='image-preview',attemptId=c
   check?.();
   await archiveModelOutput(feature,'image',image,result.detail?.requestId,role,feature==='private-chat-auto-image'?undefined:attemptId);
   check?.();
+  if(maxEdge)return {...result,image:await compactAppImage(decoded,maxEdge)};
   return result;
 }
 async function compactAppImage(source,maxEdge){
-  const image=new Image();
-  image.src=source;
-  await image.decode();
+  const image=typeof source==='string'?new Image():source;
+  if(image!==source){image.src=source;await image.decode();}
   const canvas=document.createElement('canvas');
   const scale=Math.min(1,maxEdge/Math.max(image.naturalWidth,image.naturalHeight));
   canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
@@ -7243,8 +7245,7 @@ async function addMomentImage(post,description=post.text){
   if(!description||post.photo||momentImageJobs.has(post.id))return;
   momentImageJobs.add(post.id);
   try{
-    const image=await generateAppImage('Create a picture for this fictional social post. Do not add captions or watermarks. Visual description: '+description,AbortSignal.timeout(90000),'moments-image',undefined,{role:post.author});
-    const photo=await compactAppImage(image,720);
+    const photo=await generateAppImage('Create a picture for this fictional social post. Do not add captions or watermarks. Visual description: '+description,AbortSignal.timeout(90000),'moments-image',undefined,{role:post.author,maxEdge:720});
     if(!state.posts.includes(post)||post.photo)return;
     post.photo=photo;
     if(!await save()){
@@ -7281,7 +7282,7 @@ async function refreshMoments(button){
   if(!char){status.textContent='请先添加角色。';return;}
   if(button.disabled||momentRefreshJobs.has(char.id))return;
   momentRefreshJobs.add(char.id);
-  button.disabled=true;status.textContent='正在刷新朋友圈…';
+  button.disabled=true;button.setAttribute('aria-busy','true');status.textContent='';
   try{
     const raw=await requestGlobalText('moment-update-with-image',{current:{text:'Write a new post for Moments.'},history:[],
       persona:characterPersona(char),
@@ -7309,7 +7310,7 @@ async function refreshMoments(button){
       }
     }
   }catch(error){status.textContent=textRequestFailure(error);}
-  finally{momentRefreshJobs.delete(char.id);button.disabled=false;}
+  finally{momentRefreshJobs.delete(char.id);button.disabled=false;button.removeAttribute('aria-busy');}
 }
 function feed(){
   const personal=page==='charFeed', owner=personal?role():momentAuthor();
@@ -10060,8 +10061,7 @@ async function generateGardenEntry(char,id,entry){
       (async()=>{
         if(entry.image)return;
         try{
-          const source=await generateAppImage('Square botanical journal photograph of one mature potted '+gardenPlants[id][1]+'. Entire stem, foliage and pot visible. Centered, natural soft light, light sage studio backdrop, no labels, no text.',AbortSignal.timeout(60000),'garden-image');
-          entry.image=await compactAppImage(source,600);
+          entry.image=await generateAppImage('Square botanical journal photograph of one mature potted '+gardenPlants[id][1]+'. Entire stem, foliage and pot visible. Centered, natural soft light, light sage studio backdrop, no labels, no text.',AbortSignal.timeout(60000),'garden-image',undefined,{maxEdge:600});
         }catch{errors.push(gardenText('图片生成失败，请检查设置中的生图模型。','Image generation failed. Check the image model in Settings.'));}
       })()
     ]);
@@ -10759,13 +10759,6 @@ function completeDeliveries(now=Date.now(),selectedOrder,undoExpedite){
       const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
       for(const message of notices){
         if(message.role!==roleId)continue;
-        if(message.deliveryOrderId){
-          const card=thread.querySelector('[data-delivery-card="'+CSS.escape(message.deliveryOrderId)+'"]');
-          if(card){
-            card.querySelector('.takeout-status').textContent=deliveryStatuses.completed;
-            card.querySelector('[data-delivery-until], [data-delivery=confirm-arrival]')?.remove();
-          }
-        }
         appendChatNotice(thread,message);
       }
       if(follow)thread.scrollTop=thread.scrollHeight;
@@ -10779,14 +10772,50 @@ function appendChatNotice(thread,message){
   const pendingLabel=thread.querySelector('[data-chat-pending]');
   (pendingLabel||thread).insertAdjacentHTML(pendingLabel?'beforebegin':'beforeend',cachedPictures(renderBubble(message)));
 }
-function deliveryChatCard(order,arrived=false){
+const giftLid='<span class="gift-lid" aria-hidden="true"><i></i></span>';
+function itemArt(item,meal){
+  const label=String(item.title||item.name||'');
+  const art=meal?
+    (/饺|笼包|菜包|包子|dumpling|bun\b/i.test(label)?
+      '<ellipse cx="36" cy="43" rx="29" ry="16" fill="#bd8755"/><ellipse cx="36" cy="38" rx="29" ry="16" fill="#e4b77e"/><ellipse cx="36" cy="38" rx="24" ry="12" fill="#976543"/><g fill="#fffaf1" stroke="#eacda9" stroke-width="2"><path d="M23 33q10-28 25 0-12 7-25 0Z"/><path d="M12 41q10-23 23 1-12 8-23-1Z"/><path d="M33 44q13-34 27-6-8 9-27 6Z"/></g><path d="m19 31 3 4m2-5 2 4m16-2 2 4m2-5 2 4" stroke="#d5ae83" stroke-width="2"/>':
+      /茶|奶|汁|咖啡|豆浆|乌龙|茉莉|拿铁|美式|coffee|tea|juice/i.test(label)?
+      '<path stroke="#90745e" stroke-width="5" d="m37 30 7-20"/><path fill="#d99e68" d="M17 24h38l-5 36H22z"/><rect fill="#fffcf2" x="14" y="19" width="44" height="8" rx="4"/><path stroke="#774932" stroke-width="6" stroke-dasharray="1 7" stroke-linecap="round" d="M27 53h18"/>':
+      /糕|蛋挞|蛋糕|cake|scone/i.test(label)?
+      '<path fill="#edac6b" d="M12 33 47 15l13 18v20H12z"/><path fill="#fffdf8" d="m12 33 35-18 13 18v4H12zm0 9h48v5H12z"/><circle fill="#d86050" cx="41" cy="22" r="7"/>':
+      '<ellipse fill="#fffdf1" cx="36" cy="33" rx="24" ry="14"/><path fill="#75a371" d="M13 35q9-30 25 0t19-11v14z"/><circle fill="#efac52" cx="34" cy="28" r="8"/><path fill="#ca6044" d="M9 33h54Q57 59 36 59T9 33"/><path stroke="#f6b99c" stroke-width="3" d="M12 40h48"/>'):
+    /毯|围巾|blanket/i.test(label)?
+      '<rect fill="#bf927e" x="11" y="34" width="50" height="22" rx="8"/><rect fill="#edcab6" x="11" y="17" width="50" height="23" rx="8"/><path fill="none" stroke="#fff5e8" stroke-width="4" d="M55 27H23q-5 0-5 5t5 5h29M27 18v13m8-13v13M19 49h36"/>':
+    /茶具|茶壶|teapot/i.test(label)?
+      '<path fill="none" stroke="#819a8e" stroke-width="5" d="M49 28q21-2 6 16l-12 4M16 41 8 26l-5-2"/><path fill="#a5bfb3" d="M21 24h26Q69 54 37 56H27Q2 50 21 24Z"/><rect x="18" y="20" width="32" height="5" rx="2" fill="#789688"/><circle cx="34" cy="17" r="4" fill="#789688"/><path fill="#fff" d="M40 45h25q-1 15-12 15T40 45"/><ellipse cx="52" cy="45" rx="12" ry="3" fill="#c4995c"/>':
+    /杯|mug|cup/i.test(label)?
+      '<path fill="none" stroke="#b28964" stroke-width="6" d="M44 26h8a10 10 0 0 1 0 20H42"/><path fill="#e4bd90" d="M13 20h37v24q0 12-12 12H25q-12 0-12-12z"/><ellipse fill="#956348" stroke="#fff9ef" stroke-width="3" cx="31.5" cy="20" rx="18"/>':
+    /灯|lamp/i.test(label)?
+      '<path d="M36 57 22 34l20-14" stroke="#486463" stroke-width="5" fill="none"/><path d="M35 22q13-20 21 0l5 15-29-7Z" fill="#789d91"/><circle cx="45" cy="36" r="6" fill="#f6c65e"/><rect x="20" y="54" width="33" height="6" rx="3" fill="#51736c"/>':
+    /包|袋|bag/i.test(label)?
+      '<path d="M25 30V20a11 11 0 0 1 22 0v10" stroke="#aa7852" stroke-width="4" fill="none"/><path fill="#e7c18e" d="M17 24h38l5 35H12Z"/><path d="M25 24v32m22-32v32" stroke="#bc8657" stroke-width="4"/><path fill="#fff0d1" d="M30 36h12v11H30z"/>':
+    /花瓶|vase/i.test(label)?
+      '<path stroke="#648064" fill="none" stroke-width="2" d="M38 49 30 19m7 17 11-17"/><path fill="#739477" d="M35 37Q19 36 19 24q11 1 16 13m2-5q13-9 19-5-6 10-19 5"/><circle cx="28" cy="17" r="8" fill="#d98f76"/><circle cx="48" cy="16" r="6" fill="#efbd66"/><path fill="#8eb6b5" d="M29 34h14v7Q62 57 40 61h-8Q12 58 29 41Z"/>':
+    /明信片|postcard/i.test(label)?
+      '<g transform="rotate(-10 36 36)"><rect x="9" y="18" width="54" height="39" rx="3" fill="#fff"/><path fill="#95c4cc" d="M13 22h46v30H13z"/><circle cx="46" cy="30" r="6" fill="#ffcf86"/><path fill="#6d9385" d="m13 47 16-13 14 10 8-6 8 7v7H13z"/></g>':
+    /笔|本|书|卡片|pen|book/i.test(label)?
+      '<rect fill="#77918b" x="14" y="12" width="37" height="48" rx="5"/><path fill="#fff9ea" d="M20 52h31v5H20zm3-31h20v10H23z"/><path stroke="#d69848" stroke-width="6" d="m59 17-8 31"/><path fill="#815735" d="m48 47 6 2-5 6z"/>':
+      '<path fill="none" stroke="#b75c4c" stroke-width="4" d="M36 26C6 18 30-3 36 26c6-29 30-8 0 0Z"/><rect fill="#e1a878" x="14" y="29" width="44" height="30" rx="4"/><rect fill="#edbe95" x="10" y="24" width="52" height="11" rx="3"/><path fill="#b75c4c" d="M32 24h8v35h-8z"/>';
+  return '<svg class="item-art" aria-hidden="true" viewBox="0 0 72 72"><rect width="72" height="72" fill="#f7efe4"/><ellipse cx="36" cy="59" rx="25" ry="4" fill="#ebdac8"/>'+art+'</svg>';
+}
+function itemChatCard(order,meal){
+  const rows=meal?order.items:order.lines;
+  return '<article class="takeout-chat-card'+(meal?'':' shop-chat-card gift-box')+(order.payment==='character'?'':' mine')+'" data-item-card="'+esc(order.id)+'">'+(meal?'':giftLid)+
+    rows.map(item=>{
+      const src=pic(item.photo)||pic(item.image)||(!meal&&pic(state.shopping?.images?.[item.id]));
+      return '<div class="chat-item"><span class="chat-gift-media">'+(src?'<img src="'+src+'" loading="lazy" alt="">':itemArt(item,meal))+
+        '</span><strong data-keep-language>'+esc(meal?item.name:item.title)+'</strong></div>';
+    }).join('')+'</article>';
+}
+function deliveryChatCard(order){
   const id=esc(order.id);
   const actions=order.status==='pending'
     ? '<div class="takeout-chat-actions"><button type="button" data-delivery-decision="paid" data-order-id="'+id+'">同意代付</button><button type="button" data-delivery-decision="declined" data-order-id="'+id+'">拒绝代付</button></div>' : '';
-  return '<article class="takeout-chat-card '+(order.payment==='character'?'':'mine')+'" '+(arrived?'':'data-delivery-card="'+id+'"')+' aria-label="'+(arrived?'外卖送达卡片':'外卖订单卡片')+'"><small>'+
-    (arrived?'外卖已送达':order.payment==='character'?'模拟赠餐':'外卖订单')+'</small><p><b>'+esc(order.shop)+'</b></p><p>'+esc(deliveryItems(order.items))+'</p><p><strong>'+
-    deliveryMoney(order.total)+'</strong> · <span class="takeout-status">'+deliveryStatuses[pastMeal(order)?'completed':order.status]+'</span></p>'+deliveryCountdown(order)+actions+
-    '<div class="takeout-chat-actions"><button type="button" data-delivery-open-order="'+id+'">查看订单</button></div></article>';
+  return itemChatCard(order,true)+actions;
 }
 function deliveryReply(order,text,createdAt=Date.now()){
   const reply={role:order.roleId,text,author:'char',createdAt};
@@ -10820,7 +10849,7 @@ function storeHeader(title,back,refresh='',search=''){
 }
 function deliveryHeader(title,action='back',withSearch=false){
   const back=action==='back'?'data-action="back"':'data-delivery="'+action+'"';
-  const refresh=withSearch?'<button type="button" class="takeout-refresh" data-delivery="refresh" aria-label="刷新店铺" title="刷新店铺"'+
+  const refresh=withSearch?'<button type="button" class="takeout-refresh" data-delivery="refresh" aria-label="刷新店铺"'+
     (delivery.loadingShops?' aria-busy="true" disabled':'')+'>'+uiIcon('refresh')+'</button>':'';
   return storeHeader(title,back,refresh,withSearch?storeSearch('deliverySearch',delivery.query,'搜索外卖','搜店铺、菜品或品类'):'');
 }
@@ -10906,11 +10935,11 @@ function deliveryScreen(){
 async function refreshDeliveryShops(){
   if(delivery.loadingShops)return;
   delivery.loadingShops=true;
-  delivery.shopNote='正在生成新店铺…';render();
+  delivery.shopNote='';render();
   try{
     const themes=['Home-style meals and stir-fries','Street food','Breakfast and pastries','Noodles','Drinks and desserts','Late-night food and barbecue'];
     const theme=themes[Math.floor(Math.random()*themes.length)];
-    const generated=state.generatedDeliveryShops??=[];
+    const generated=state.generatedDeliveryShops||[];
     const existing=new Set([...deliveryShops,...generated].map(shop=>shop.name));
     const answer=await requestGlobalText('delivery-shops',{
       current:{text:'Generate fictional delivery shops.'},history:[],
@@ -10932,10 +10961,9 @@ async function refreshDeliveryShops(){
         tint:'#fff0b7',fee:distance<1?0:distance<2?1:2,minutes:distance<1?3:distance<2?4:5};
     });
     if(!shops.length)throw Error('文字模型没有返回可用的新店铺。');
-    generated.push(...shops);
+    if(!await saveState({manualEdit:()=>({generatedDeliveryShops:[...(state.generatedDeliveryShops||[]),...shops]})}))
+      throw Error('店铺未保存，请重试。');
     delivery.query='';
-    delivery.shopNote='新增 '+shops.length+' 家店铺。';
-    save();
   }catch(error){delivery.shopNote=textRequestFailure(error);}
   finally{
     delivery.loadingShops=false;
@@ -11093,7 +11121,7 @@ async function syncPhone(role,scope='home',withMedia=false){
   const fingerprint=phoneFingerprint(context);
   const kindNames={'日程':'Calendar entry','自己的消息':'Character message','与 User 的聊天':'Conversation with user'};
   const modelContext={...context,refreshScope:scope,refs:context.refs.map(({id,kind,text,time,modelText})=>({id,kind:kindNames[kind],text:modelText??text,time}))};
-  inspected.status='正在同步手机内容…';
+  inspected.status='';
   const redraw=()=>{if(phoneActive()&&inspected.role===role.id)render();};
   redraw();
   try{
@@ -11120,7 +11148,6 @@ async function syncPhone(role,scope='home',withMedia=false){
     const snapshot={context:savedContext,content,mode:'model',fingerprint,updated:Date.now()};
     (state.inspectedPhones??={})[role.id]=snapshot;
     if(!await save()){inspected.status='已同步，当前仅保留在此页面。';return;}
-    inspected.status='已同步模型内容。';
     if(withMedia&&scope!=='books'){
       const photos=(!key||key==='photos'?generated.photos:[]).filter(photo=>photo.caption!==undefined);
       const posts=(!key||key==='posts'?generated.posts.slice(0,3):[]).filter(post=>post.imagePrompt);
@@ -11128,14 +11155,14 @@ async function syncPhone(role,scope='home',withMedia=false){
         ...posts.map(row=>({row,field:'poster',prompt:'Create a portrait-oriented cover still for a fictional short video. Do not add text. Visual description: '+row.imagePrompt}))];
       if(jobs.length){
         const settings=await imageAPI('/settings');
-        if(!settings.activeId){inspected.status='文案已更新。请激活生图模型后刷新配图。';return;}
-        inspected.status='文案已更新，正在生成配图…';redraw();
+        if(!settings.activeId)return;
+        redraw();
         let completed=0;
         for(let offset=0;offset<jobs.length;offset+=2){
           await Promise.all(jobs.slice(offset,offset+2).map(async({row,field,prompt})=>{
             try{
-              row[field]=await compactAppImage(await generateAppImage(prompt,AbortSignal.timeout(90000),
-                field==='poster'?'peek-video-cover':'peek-photo',undefined,{role:role.id}),720);
+              row[field]=await generateAppImage(prompt,AbortSignal.timeout(90000),
+                field==='poster'?'peek-video-cover':'peek-photo',undefined,{role:role.id,expectedRevision:settings.revision,maxEdge:720});
               completed++;
             }catch{}
           }));
@@ -11143,7 +11170,7 @@ async function syncPhone(role,scope='home',withMedia=false){
           redraw();
         }
         const saved=await save();
-        inspected.status=saved?(completed===jobs.length?'文案与配图已更新。':'文案已更新，部分配图未生成。'):'文案已保存，新配图未落盘。';
+        inspected.status=saved?(completed===jobs.length?'':'部分配图未生成。'):'配图未保存。';
       }
     }
   }catch(error){
@@ -11180,7 +11207,7 @@ function phoneButton(label,action,index='',style=''){
 function phoneSyncButton(role){
   const syncing=inspected.running.has(role.id);
   return '<button type="button" class="inspect-sync" data-phone="sync" aria-label="'+
-    esc(systemText(syncing?'同步中…':'同步手机内容'))+'" '+(syncing?'disabled':'')+'>'+uiIcon('refresh')+'</button>';
+    esc(systemText('同步手机内容'))+'" '+(syncing?'aria-busy="true" disabled':'')+'>'+uiIcon('refresh')+'</button>';
 }
 const phoneSearch=query=>'https://www.google.com/search?q='+encodeURIComponent(query);
 const phoneSource=(snapshot,id)=>snapshot.context.refs.find(ref=>ref.id===id);
@@ -13530,10 +13557,9 @@ function shopProductCard(item){
     '<div class="shop-product-foot"><span class="shop-price">'+shopMoney(item.cents)+'</span>'+
     '<button type="button" class="shop-plus" data-shop="add" data-product="'+esc(item.id)+'" aria-label="加购 '+esc(item.title)+'">＋</button></div></article>';
 }
-function shopPicture(item){
-  const image=shopData().images?.[item.id];
-  const valid=typeof image==='string'&&/^data:image\/webp;base64,[a-z0-9+/=]+$/i.test(image);
-  return valid?'<img src="'+image+'" alt="'+esc(item.title)+'" loading="lazy">':'<span>暂无配图</span>';
+function shopPicture(item,image=shopData().images?.[item.id]){
+  const source=pic(image);
+  return source?'<img src="'+source+'" alt="'+esc(item.title)+'" loading="lazy">':itemArt(item,false);
 }
 function shopOpenProduct(item){
   const data=editShop();
@@ -13546,22 +13572,24 @@ function shopOpenProduct(item){
   save();
   shopRefresh();
 }
-async function shopGenerateImage(item,{batch=false}={}){
+function saveShopImages(images){
+  return saveState({manualEdit:()=>{
+    const data=shopData();
+    return {shopping:{...data,images:{...data.images,...images}}};
+  }});
+}
+async function shopGenerateImage(item,{batch=false,expectedRevision}={}){
   if(!item||shopImageJobs.has(item.id))return;
   shopImageJobs.add(item.id);
-  if(!batch){shop.imageNote='正在生成商品配图…';shopRefresh();}
+  if(!batch){shop.imageNote='';shopRefresh();}
   try{
-    const source=await generateAppImage(
+    const thumbnail=await generateAppImage(
       'Create a centered e-commerce photograph of one item on a warm white background in soft natural light. Do not add text, logos, or watermarks. Product: '+item.title+'\nAppearance: '+item.description,
-      AbortSignal.timeout(90000),'shopping-image'
+      AbortSignal.timeout(90000),'shopping-image',undefined,{expectedRevision,maxEdge:360}
     );
-    const thumbnail=await compactAppImage(source,360);
-    const images=editShop().images??={};
-    delete images[item.id];
-    images[item.id]=thumbnail;
-    for(const expired of Object.keys(images).slice(0,-24))delete images[expired];
-    const persisted=await save();
-    if(!batch&&shop.detail?.id===item.id)shop.imageNote=persisted?'配图已更新。':'配图已生成，暂时只能在当前页面使用。';
+    if(batch)return thumbnail;
+    const persisted=await saveShopImages({[item.id]:thumbnail});
+    if(!persisted&&shop.detail?.id===item.id)shop.imageNote='配图未保存。';
     return persisted;
   }catch(error){
     if(!batch&&shop.detail?.id===item.id)shop.imageNote=error.name==='TimeoutError'?'生成配图超时，请重试。':textRequestFailure(error);
@@ -13618,6 +13646,7 @@ function shopOrderHTML(order){
     '<progress class="shop-order-progress" aria-label="配送进度" value="'+stage+'" max="'+shopDeliveredStage+'"></progress>'+
     '<small data-shop-delivery-time>'+esc(shopOrderDeliveryTime(order,stage))+'</small>'+
     '<div>收件人：'+esc(order.recipient)+'</div>'+
+    (order.payment==='character'?'<small>'+voiceAddressText('应用内礼物，不涉及真实扣款或配送。','In-app gift. No real payment or shipment.')+'</small>':'')+
     '<details><summary>商品明细 · '+order.lines.reduce((sum,row)=>sum+row.qty,0)+' 件</summary>'+
     order.lines.map(shopLine).join('')+'</details>'+
     '<div class="shop-line"><b class="shop-price">'+shopMoney(shopTotal(order.lines))+'</b>'+
@@ -13630,12 +13659,7 @@ function shopOrderDeliveryTime(order,stage){
     (stage===shopDeliveredStage?(zh?'送达 ':'Delivered '):(zh?'预计送达 ':'Expected '))+shopDate(order.arrivesAt);
 }
 function shopChatCard(order){
-  const items=order.lines.map(row=>row.title+' × '+row.qty).join('、');
-  const gift=order.payment==='character',status=gift&&order.arrivesAt>Date.now()?'配送中':'已送达';
-  return '<article class="takeout-chat-card shop-chat-card '+(gift?'':'mine')+'" aria-label="购物送达卡片"><small>'+(gift?'模拟礼物':'购物')+status+'</small>'+
-    '<p><b>'+esc(order.recipient)+'</b> 的包裹'+status+'</p><p>'+esc(items)+'</p><p><strong>'+shopMoney(shopTotal(order.lines))+
-    '</strong> · '+esc(shopDate(order.arrivesAt))+'</p><div class="takeout-chat-actions">'+
-    '<button type="button" data-shop-open-order="'+esc(order.id)+'">查看订单</button></div></article>';
+  return itemChatCard(order,false);
 }
 function updateShopOrders(now){
   if(!shopActive()||shop.screen!=='orders')return;
@@ -13669,7 +13693,7 @@ function shopScreen(){
   const backAction=shop.screen==='detail'?'detailBack':shop.screen==='checkout'?'cart':shop.screen==='orders'&&shop.orderBack?'profile':'home';
   const atHome=shop.screen==='home';
   const title={home:'购物',cart:'购物车',checkout:'确认订单',orders:'我的订单',profile:'我的',detail:'商品详情'}[shop.screen];
-  const refresh=atHome?'<button type="button" class="shop-refresh" data-shop="recommend" aria-label="根据聊天刷新推荐" title="根据聊天刷新推荐"'+
+  const refresh=atHome?'<button type="button" class="shop-refresh" data-shop="recommend" aria-label="刷新商品"'+
     (shop.busy?' aria-busy="true" disabled':'')+'>'+uiIcon('refresh')+'</button>':'';
   const header=storeHeader(title,atHome?'data-action="back"':'data-shop="'+backAction+'"',refresh,
     atHome?storeSearch('shopSearch',shop.query,'搜索商品'):'');
@@ -13716,7 +13740,7 @@ function shopScreen(){
     const item=shop.detail, generating=shopImageJobs.has(item.id);
     content='<article class="shop-card"><div class="shop-detail-image">'+shopPicture(item)+'</div>'+
       '<h2>'+esc(item.title)+'</h2><p>'+esc(item.description)+'</p><span class="shop-price">'+shopMoney(item.cents)+'</span>'+
-      '<div class="shop-tools"><button type="button" data-shop="generateImage" '+(generating?'disabled':'')+'>'+
+      '<div class="shop-tools"><button type="button" data-shop="generateImage" '+(generating||shop.busy?'disabled':'')+'>'+
       (generating?'生成中…':shopData().images?.[item.id]?'重新生成配图':'生成配图')+'</button>'+
       '<button type="button" data-shop="add" data-product="'+esc(item.id)+'">加入购物车</button></div>'+
       '<p class="shop-note" role="status">'+esc(shop.imageNote||'')+'</p></article>';
@@ -13734,7 +13758,7 @@ async function shopRecommend({withImages=false}={}){
     shop.note='这段聊天暂无文字内容可用于推荐。';
     shopRefresh();return;
   }
-  shop.busy=true;shop.note='正在根据最近聊天推荐商品…';shopRefresh();
+  shop.busy=true;shop.note='';shopRefresh();
   try{
     const answer=await requestGlobalText('shopping-recommendation',{
       current:{text:'Recommend fictional shopping items.'},history:[],
@@ -13750,20 +13774,42 @@ async function shopRecommend({withImages=false}={}){
         [{id:uuid(),title,description,cents,category}]:[];
     }):[];
     if(!products.length)throw Error('文字模型没有返回可用的商品。');
-    editShop().recommendations[char.id]=products;
+    const key=item=>JSON.stringify([item.title,item.description,item.cents,item.category]);
+    const seen=new Set((shopData().recommendations[char.id]||[]).map(key));
+    const fresh=products.filter(item=>{
+      const signature=key(item);
+      if(seen.has(signature))return false;
+      seen.add(signature);
+      return true;
+    });
     shop.query='';
-    shop.note='';
-    if(!await save())throw Error('商品未保存，请重试。');
+    if(!fresh.length)return;
+    if(!await saveState({manualEdit:()=>{
+      const data=shopData(),picks=data.recommendations||{};
+      return {shopping:{...data,recommendations:{...picks,[char.id]:[...fresh,...(picks[char.id]||[])]}}};
+    }}))throw Error('商品未保存，请重试。');
+    shopRefresh();
     if(withImages){
       const settings=await imageAPI('/settings');
-      if(!settings.activeId){shop.note='商品已更新。激活生图模型后可在下次刷新时生成配图。';return;}
-      shop.note='商品已更新，正在生成配图…';
-      shopRefresh();
-      let success=0;
-      for(const product of products){
-        if(await shopGenerateImage(product,{batch:true}))success++;
+      if(!settings.activeId)return;
+      const pending=fresh.slice(),images={};
+      async function generateNext(){
+        while(pending.length&&!globalThis.snowAccount?.signal.aborted){
+          const item=pending.shift();
+          const thumbnail=await shopGenerateImage(item,{batch:true,expectedRevision:settings.revision});
+          if(thumbnail){
+            images[item.id]=thumbnail;
+            if(shopActive()&&shop.screen==='home'){
+              const target=view.querySelector('.shop-product-media[data-product="'+CSS.escape(item.id)+'"]');
+              if(target)target.innerHTML=shopPicture(item,thumbnail);
+            }
+          }
+        }
       }
-      shop.note=success===products.length?'':'商品已更新，'+(products.length-success)+' 张配图未完成。';
+      await Promise.all([generateNext(),generateNext()]);
+      const count=Object.keys(images).length;
+      if(count&&!await saveShopImages(images))throw Error('配图未保存。');
+      if(count<fresh.length)shop.note=(fresh.length-count)+' 张配图未生成。';
     }
   }catch(error){shop.note=textRequestFailure(error);}
   finally{shop.busy=false;shopRefresh();}
@@ -14053,7 +14099,7 @@ async function sendCatalogGift(roleId,turnId,domain,args,guard,chosen){
     message.shopOrderId=id;
   }
   order.roleFunds=rolePosting(roleId,-cents);
-  message.text='送给你的模拟订单 · '+title;
+  message.text='送给你的礼物 · '+title;
   await commitAppToolFields(fields,guard);
   return {status:'ok',orderId:id,title,cents,...(domain==='shopping'&&order.notifiedAt&&{delivered:true})};
 }
@@ -14438,7 +14484,8 @@ function forumAvatar(person){
   return person.avatar?avatar(person):'<span class="forum-avatar" aria-hidden="true">'+esc(Array.from(person.name)[0]||'?')+'</span>';
 }
 function forumButton(action,label,id='',className='',body=''){
-  return '<button type="button" data-forum="'+action+'" data-forum-id="'+esc(id)+'" class="'+className+'" aria-label="'+esc(label)+'">'+(body||esc(label))+'</button>';
+  const busy=action==='refresh'&&forumGenerating?' aria-busy="true" disabled':'';
+  return '<button type="button" data-forum="'+action+'" data-forum-id="'+esc(id)+'" class="'+className+'" aria-label="'+esc(label)+'"'+busy+'>'+(body||esc(label))+'</button>';
 }
 function forumDate(at){
   return new Date(at).toLocaleDateString(systemLocale(),{month:'short',day:'numeric'});
@@ -14556,9 +14603,9 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event,forumR
       }else if(!image&&args.imageDescription){
         if(state.settings.charAutoImage!==true)return {status:'unavailable'};
         try{
-          image=await compactAppImage(await generateAppImage(
+          image=await generateAppImage(
             'Create an original fictional forum illustration. Do not add text. Visual description: '+args.imageDescription,
-            signal,'forum-image',undefined,{role:id,source:'mcp'}),720);
+            signal,'forum-image',undefined,{role:id,source:'mcp',maxEdge:720});
         }catch{signal.throwIfAborted();}
         guard();
         if(!social&&(state.forum!==current||JSON.stringify(state.forum)!==currentVersion))throw Error('tool_state_conflict');
@@ -15245,7 +15292,7 @@ async function generateForumPosts(){
   if(forumGenerating)return;
   const prefs=forumPreferences();
   forumGenerating=true;
-  forumGenerationStatus=forumText('正在刷新帖子…','Generating new posts…');
+  forumGenerationStatus='';
   if(forumActive())redrawForum(true);
   try{
     const forumInitialSave=state.forum?undefined:saveForum();
@@ -15259,17 +15306,15 @@ async function generateForumPosts(){
     let notice='';
     if(hasForegroundTools()&&state.settings.behavior4===true){
       try{
-        const posted=await postFromForumCharacter();
-        if(!posted)notice=forumText('已刷新。要看到角色发帖，请在角色权限中允许使用 X 论坛。','Feed updated. Allow a character to use X Forum to see their posts.');
+        await postFromForumCharacter();
       }catch{
-        notice=forumText('已更新路人动态。本次没有新增角色帖子。','The feed was updated without a new character post.');
+        notice=forumText('角色发帖失败。','Character post failed.');
       }
     }
     if(prefs.images&&Math.random()<.4){
       try{
         const post=newPosts[0].post;
-        const image=await generateAppImage('Create a realistic casual photo appropriate for this fictional social post. No text: '+post.text,AbortSignal.timeout(45000),'forum-image');
-        const attachment=await compactAppImage(image,720);
+        const attachment=await generateAppImage('Create a realistic casual photo appropriate for this fictional social post. No text: '+post.text,AbortSignal.timeout(45000),'forum-image',undefined,{maxEdge:720});
         if(state.forum.posts.some(item=>item.id===post.id)){
           const posts=state.forum.posts.map(item=>item.id===post.id?{...item,image:attachment}:item);
           await commitAppToolFields({forum:{...state.forum,posts}},()=>{});
@@ -17163,24 +17208,6 @@ document.addEventListener('click',async e=>{
   if(b.closest('.snow-music')&&!action){musicApp.action(b);return;}
   if(b.dataset.phone){inspectPhoneAction(b);return;}
   if(b.dataset.deliveryDecision){decideDeliveryOrder(b.dataset.orderId,b.dataset.deliveryDecision);return;}
-  if(b.dataset.deliveryOpenOrder){
-    if(!deliveryOrder(b.dataset.deliveryOpenOrder))return;
-    go('外卖');
-    delivery.orderId=b.dataset.deliveryOpenOrder;
-    delivery.view='result';
-    render();
-    return;
-  }
-  if(b.dataset.shopOpenOrder){
-    const order=shopData().orders.find(entry=>entry.id===b.dataset.shopOpenOrder);
-    if(!order)return;
-    shop.screen='orders';
-    shop.orderBack=false;
-    go('购物');
-    const card=view.querySelector('[data-shop-order="'+CSS.escape(order.id)+'"]');
-    if(card){card.querySelector('details').open=true;card.scrollIntoView({block:'nearest'});}
-    return;
-  }
   if(b.dataset.delivery){deliveryAction(b);return;}
   if(b.dataset.shop){shopAction(b);return;}
 
@@ -17378,7 +17405,7 @@ document.addEventListener('click',async e=>{
 });
 function chatGiftMedia(item,photo){
   const source=pic(photo||state.shopping?.images?.[item.id]);
-  return '<span class="chat-gift-media">'+(source?'<img src="'+source+'" alt="" loading="lazy">':uiIcon('extraGift'))+'</span>';
+  return '<span class="chat-gift-media">'+(source?'<img src="'+source+'" alt="" loading="lazy">':itemArt(item,false))+'</span>';
 }
 function deliveredChatGifts(orders,now=Date.now()){
   const items=new Map();

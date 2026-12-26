@@ -183,9 +183,8 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
       const item=JSON.parse(String(row.payload)),shop=!!item.shopOrderId;
       const orderId='gift-'+row.turn_id,domain=shop?'shopping':'takeout';
       if(shop===!!item.deliveryOrderId||(shop?item.shopOrderId:item.deliveryOrderId)!==orderId)return;
-      const prefix='送给你的模拟订单 · ';
-      if(typeof item.text!=='string'||!item.text.startsWith(prefix))return;
-      const title=item.text.slice(prefix.length);
+      const title=typeof item.text==='string'&&item.text.match(/^送给你的(?:礼物|模拟订单) · (.+)$/u)?.[1];
+      if(!title)return;
       // A normal turn window may omit old dialogue. Never infer consent from
       // a single isolated turn or a partial history cut by the byte budget.
       const giftRequest=shop&&hasEarlierTurn&&bytes<=inputLimit&&rows.slice(0,start).some(m=>

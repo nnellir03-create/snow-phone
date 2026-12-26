@@ -51,8 +51,7 @@ body>.desktop-icon-editor{
 .chat-gifts button{display:grid;justify-items:center;gap:5px;padding:6px;background:var(--surface);color:var(--ink);border-radius:14px;overflow-wrap:anywhere}
 .chat-gift-media{display:grid;place-items:center;width:54px;height:54px;background:var(--surface-soft);border-radius:10px;overflow:hidden}
 .chat-gift-media img{width:100%;height:100%;object-fit:cover}
-.chat-screen .bubble.mine.chat-gift-card{display:flex;align-items:center;gap:10px;background:var(--neutral-bubble);color:var(--ink)}
-.chat-gift-card small{display:block;color:var(--ink-secondary)}
+.chat-screen .gift-box.mine{align-self:flex-end;justify-self:end}
 .chat-screen .thread .bubble{max-width:min(82%,34rem)}
 .chat-screen .extra-status:not(:empty){max-height:30dvh;overflow:auto}
 .chat-screen .extra-status:has(.chat-transfer){max-height:45dvh}
@@ -522,6 +521,9 @@ input[type=range]::-moz-range-thumb{width:17px;height:17px;border:0;border-radiu
 .forum-screen .page-heading .heading-end{grid-column:3;justify-self:end}
 .forum-screen .page-heading .forum-refresh{display:grid;place-items:center;min-width:44px;min-height:44px;padding:0;background:transparent;box-shadow:none;color:var(--ink)}
 .forum-refresh .ui-icon{width:21px;height:21px}
+@media(prefers-reduced-motion:no-preference){
+  :is(.forum-refresh,.inspect-sync,[data-action=refreshMoments])[aria-busy=true] .ui-icon{animation:music-spin 1.1s linear infinite}
+}
 .forum-screen .forum-tabs{position:sticky;top:0;z-index:1}
 .forum-screen .forum-nav{position:relative}
 .forum-screen .forum-nav button{display:grid;place-items:center;min-height:52px}
