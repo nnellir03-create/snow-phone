@@ -1254,7 +1254,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           budget!.result(value);
           return {callId:call.callId,value};
         };
-        output=await run({...request,singlePass,workflow,replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,correctArguments:isChat,replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        output=await run({
+          ...request,singlePass,workflow,
+          replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,
+          correctArguments:isChat,replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),
+          firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,
+          ...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal
+        },definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           for(const call of calls){
