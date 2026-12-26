@@ -179,7 +179,9 @@ function blocksNewNote(text:string,history:Context['history']){
         m.role==='assistant'?m.text.replace(emptyRead,'$1$2'):m.text));
   });
 }
-const appendRequest=/追加|续写|接着写|原有|原来那|已有|append|existing note/i;
+const appendRequest=/追加|续写|接着写|append|existing note/iu;
+const replaceNote=/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i;
+export const libraryReadOnly=(text:string)=>informationOnly.test(text)||/只讀|read.only/iu.test(text);
 const readRequest=/只看|只查|仅查看|只读|查看|查找|翻看|打开|删除|修改|编辑|看看|读一下|念一下|看一下|看下|读一读|有没有|写了什么|写过什么|有哪些|read.only|\b(?:read|check|delete|edit|show|find|open)\b/i;
 
 // The note tool comes from the live grant, independently of topic hints.
@@ -191,11 +193,16 @@ export function privateChatTools<T extends {name:string}>(tools:readonly T[],inp
   const otherApps=tools.filter(t=>domain(t.name)!=='notes');
   return [note,...chooseTools(otherApps,input,last,changes)];
 }
+// A question alone cannot authorize prefetch. An unrelated clause may
+// contain the text of the proposed note.
+export const noteLookup=(text:string)=>clauses(text).some(part=>topics.notes.test(part)&&readVerb.test(part));
 function canSignNote(input:Context){
   const text=input.current.text.trim();
-  const readOnly=/只看|只查|仅查看|只读|read.only/iu.test(text)||topics.notes.test(text)&&readRequest.test(text);
-  const append=/追加|续写|接着写|append|existing note/iu.test(text)||topics.notes.test(text)&&appendRequest.test(text);
-  return !!text&&!readOnly&&!append&&!blocksNewNote(text,input.history);
+  // Signing creates a separate record immediately. It cannot stand in for
+  // access to a particular existing note or a confirmed append.
+  return !!text&&!libraryReadOnly(text)&&!appendRequest.test(text)&&
+    !noteLookup(text)&&!(topics.notes.test(text)&&replaceNote.test(text))&&
+    !blocksNewNote(text,input.history);
 }
 
 // A private role can propose calendar changes only through the live, confirmed
@@ -295,7 +302,7 @@ export function privateSocialTools<T extends {name:string}>(tools:readonly T[],s
 }
 
 // Local relevance hints for apps which still use topic routing.
-export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Context,last?:string,changes:readonly string[]=[]){
+export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Context,last?:string,changes:readonly string[]=[],inheritTopic=true){
   const text=input.current.text.trim();
   if(tools.every(t=>t.name.startsWith('test_')))return tools;
   const listening=input.app?.sharedPlayback&&JSON.parse(input.app.sharedPlayback).canSwitch===true;
@@ -303,7 +310,7 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   // Compatibility hints for older callers only. A clause without an app
   // or a new object can inherit a unique subject, never a permission.
   const clauses=text.split(/[,，。;；!?！？]|\band\b/i).filter(part=>part.trim());
-  const linked=clauses.some(part=>!matches(part).length&&!newObject(part));
+  const linked=inheritTopic&&clauses.some(part=>!matches(part).length&&!newObject(part));
   let ambiguous=false;
   if(linked){
     // Never fall back to an older grant when the latest subject is unavailable.
@@ -334,24 +341,19 @@ export function chooseTools<T extends {name:string}>(tools:readonly T[],input:Co
   const asUser=/帮我|替我|代我|以我|用我的|代发|代回|as me|on my behalf|for me/i.test(text);
   const reply=/评论|回复|留言|reply|comment/i.test(text);
   const publish=/发|发布|post|publish/i.test(text);
-  const append=appendRequest.test(text);
   const hasNoteTool=tools.some(t=>t.name==='create_signed_note');
-  const noNote=!hasNoteTool||readRequest.test(text)||(append?
-    notePrivacyBoundary(text)||input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)):
-    blocksNewNote(text,input.history));
-  const explicit=topics.notes.test(text)&&
-    /写[到上进入下个一张]|寫[到上進入下個一張]|记[到上下进入]|記[到上下進入]|新建|创建|新增|加[到入上]|留[个一]|存[进入下到]|(?:^|please |you )(?:record|write|make|create|save|jot|leave|add|take a note)\b/i.test(text)&&
-    !/写了|写过|写的|寫了|写完|记过|已经|wrote|already/i.test(text);
+  const append=hasNoteTool&&appendRequest.test(text)&&!libraryReadOnly(text)&&!readRequest.test(text)&&
+    !notePrivacyBoundary(text)&&!input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
   // Passive app changes may suggest reads, but do not change the user's subject.
-  const conversation=!listening&&!ambiguous&&[...wanted].every(t=>t==='memory'||t==='notes')&&
+  const conversation=hasNoteTool&&!listening&&!ambiguous&&[...wanted].every(t=>t==='memory'||t==='notes')&&
     (newObject(text)||!last&&fallbackTopicKeys(text).length>0)&&
     Array.from(wordSegments.segment(text)).filter(t=>t.isWordLike).length>1;
-  const create=!append&&!noNote&&(explicit||conversation);
+  const create=conversation&&!readRequest.test(text)&&canSignNote(input);
   return selected.filter(({name})=>{
     if(name==='invite_star_trail')return false;
     if(name==='search_shared_music')return false;
     if(name==='create_signed_note')return create;
-    if(name==='append_shared_note'&&hasNoteTool)return append&&!noNote;
+    if(name==='append_shared_note'&&hasNoteTool)return append;
     if(name==='read_notes'&&create)return false;
     if(name==='manage_shared_garden')return false; // Requires a live target from the couple space.
     if(name==='tend_shared_plant'&&/不要|不用|别|禁止|取消|不许|无需|do not|don't|never|stop/i.test(text))return false;
@@ -371,34 +373,25 @@ export function allowsSharedReading(input:Context){
     !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&
       /共读|共讀|阅读|閱讀|书[里中签]|氣泡|气泡|批注|段落|book|chapter|reading|annotat/i.test(m.text));
 }
-export function privateLibraryTools<T extends {name:string}>(available:readonly T[],selected:readonly T[],input:Context,hasNotes:boolean,discovery=false){
+const outsideLibrary=({name}:{name:string})=>domain(name)!=='notes'&&domain(name)!=='reading';
+export function privateLibraryTools<T extends {name:string}>(available:readonly T[],selected:readonly T[],input:Context,hasNotes:boolean){
   const text=input.current.text.trim();
-  const result=selected.filter(t=>domain(t.name)!=='reading'&&!['read_notes','append_shared_note'].includes(t.name));
-  // Carrying a physical notebook is not a request to open the Notes app.
-  // Use the original message for all privacy and refusal checks.
-  const statesNote=topics.notes.test(text.replace(/(?:忘(?:了|記|记)?|[带帶拿])[带帶拿]?(?:我的|那[台本])?[笔筆][记記]本(?:[电電][脑腦])?/gu,' '));
-  const priorNote=priorUser(input);
-  const followsNote=!!priorNote&&topics.notes.test(priorNote.text)&&!matches(text).length&&!newObject(text);
-  const noteContext=statesNote||followsNote;
-  const readOnly=/只看|只查|仅查看|仅看|只读|只讀|read.only/iu.test(text);
-  const append=noteContext&&/追加|续写|續寫|接着写|补充|加一行|添一行|append|add to/i.test(text)&&!readOnly;
-  const read=noteContext&&!append&&(readRequest.test(text)||/里写了什么|写了啥|有记过|是什么内容|是哪一条|找一下|what.*(?:say|writ)/i.test(text));
-  const add=(name:string)=>{const tool=available.find(t=>t.name===name);if(tool)result.push(tool);};
-  if(read||append){
-    const create=result.findIndex(t=>t.name==='create_signed_note');
-    if(create>=0)result.splice(create,1);
-  }
-  // Discovery makes the action visible. The browser still asks the user
-  // to select and confirm a note before any disclosure or append.
-  if((read||append||discovery&&text)&&hasNotes&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
-    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&(append||topics.notes.test(m.text)))&&
-    !/修改|编辑|删除|覆盖|replace|overwrite|delete|edit/i.test(text)){
-    add(append?'append_shared_note':'read_notes');
-    if(!read&&!append&&!readOnly&&!input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)))add('append_shared_note');
-  }
-  if(input.app?.readingPosition&&allowsSharedReading(input)&&(discovery||!noteContext||/共读|阅读|书签|book|chapter/i.test(text))){
-    add('read_shared_reading_position');
-    if(!readOnly&&!/查[询看]|读到哪|读到第|哪一章|进度|which chapter|what page|reading position/iu.test(text))add('leave_reading_bubble');
+  const result=selected.filter(outsideLibrary);
+  if(!text)return result;
+  const readOnly=libraryReadOnly(text);
+  const reading=!!input.app?.readingPosition&&allowsSharedReading(input);
+  // Visibility does not disclose content. The owner selects the note and
+  // confirms each read or append. Never offer replacement through append.
+  const saved=hasNotes&&!notePrivacyBoundary(text)&&!blocksNewNote(text,input.history)&&
+    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)&&topics.notes.test(m.text));
+  const append=saved&&!readOnly&&!replaceNote.test(text)&&
+    !input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
+  for(const tool of available){
+    if(tool.name==='create_signed_note'&&canSignNote(input)||
+       tool.name==='read_notes'&&saved||
+       tool.name==='append_shared_note'&&append||
+       tool.name==='read_shared_reading_position'&&reading||
+       tool.name==='leave_reading_bubble'&&reading&&!readOnly)result.push(tool);
   }
   return result;
 }
@@ -430,16 +423,17 @@ export function selectPrivateTools<T extends {name:string}>(granted:readonly T[]
   // In ordinary account chat queries come from the live directory. Start
   // only with individually scoped actions. A topic never selects an entire
   // app's writes. Older multi-round callers retain their compatibility hints.
-  let tools:readonly T[]=options.directory?granted.filter(t=>
+  const other=options.library?granted.filter(outsideLibrary):granted;
+  let tools:readonly T[]=options.directory?other.filter(t=>
     t.name==='create_signed_note'&&canSignNote(input)||
     t.name==='manage_shared_music'&&(input.app?.sharedPlayback||options.directory!.includes('music'))||
     t.name==='use_x_forum'&&options.directory!.includes('forum')):
-    privateChatTools(granted,input,options.last,changes);
+    privateChatTools(other,input,options.last,changes);
   tools=privateCalendarTools(granted,tools,options.calendar===true);
   tools=privateMusicTools(granted,tools,options.listening);
   tools=privateHomeTools(granted,tools,input);
   if(options.discovery)tools=discoveryReads(granted,tools,input);
-  if(options.library)tools=privateLibraryTools(granted,tools,input,options.savedNotes===true,options.discovery);
+  if(options.library)tools=privateLibraryTools(granted,tools,input,options.savedNotes===true);
   return {changes,tools};
 }
 
@@ -662,7 +656,8 @@ export function firstReads(tools:readonly {name:string}[],input:Context,last?:st
   const text=speech(input.current.text.trim());
   if(!text||stopReading.test(text)||refused.test(text)||privateNote.test(text)||indirectRefusal.test(text))return [];
   const granted=tools.filter(t=>quickRead(t.name));
-  const relevant=[...chooseTools(granted,{...input,current:{text}},last,changes)];
+  // Early disclosure needs its own cue before using a previous target.
+  const relevant=[...chooseTools(granted,{...input,current:{text}},last,changes,readVerb.test(text))];
   if(topics.music.test(text))relevant.push(...granted.filter(t=>t.name==='search_shared_music'));
   if(changes.includes('reading'))relevant.push(...granted.filter(t=>t.name==='read_shared_reading_position'));
   return [...new Set(relevant.map(t=>t.name))].slice(0,6);

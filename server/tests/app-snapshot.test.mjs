@@ -1035,3 +1035,41 @@ for(const text of ['替我决定这笔代付。','帮我确认一下那笔外卖
     assert.deepEqual(events,[[sample.read,{}],'model',[sample.write,sample.args]]);
   });
 }
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const readOnly of [false,true])test(protocol+' library discovery without prefetch, read-only='+readOnly,async t=>{
+    const {packet,events}=await chat(t,{
+      scope:'notes.read',additionalGrant:'book.annotate',protocol,personal:{savedNotes:true},
+      app:{readingPosition:JSON.stringify({title:'Synthetic shelf'})},markers:[],
+      text:readOnly?'Read-only, please.':'笔记末尾补充一行。',reply:'Which passage did you mean?'
+    });
+    assert.deepEqual(events,['model']);
+    const tools=JSON.stringify(packet.tools);
+    for(const name of ['read_notes','read_shared_reading_position','search_signed_notes'])assert.ok(tools.includes(name),name);
+    for(const name of ['leave_reading_bubble','append_shared_note','edit_signed_note','set_signed_note_star']){
+      assert.equal(tools.includes(name),!readOnly,name);
+    }
+    if(readOnly)assert.ok(!tools.includes('create_signed_note'));
+  });
+}
+
+for(const mcp of [true,undefined])test('A question alone cannot prefetch a shared note, mcp='+!!mcp,async t=>{
+  const {packet,events}=await chat(t,{...cases.find(sample=>sample.read==='read_notes'),
+    personal:{savedNotes:true,mcp},text:'我的笔记本电脑呢？',reply:'When did you last see it?'});
+  assert.deepEqual(events,['model']);
+  assert.ok(!JSON.stringify(packet).includes('FixtureNoteText'));
+});
+
+for(const workflow of [false,true])test('Read-only library rejects a proposed write, workflow='+workflow,async t=>{
+  const name='leave_reading_bubble',args={text:'Synthetic annotation'};
+  const {packets,events,diagnostics}=await chat(t,{
+    scope:'notes.read',additionalGrant:'book.annotate',personal:{savedNotes:true},
+    app:{readingPosition:JSON.stringify({title:'Synthetic shelf'})},
+    text:'只想看看。',receipt:{status:'ok',title:'Synthetic shelf'},
+    simulate:()=>workflow?toolResponse('run_private_workflow',{steps:[{id:'bubble',name,arguments:args}]}):
+      toolResponse(name,{...args,replyAfterSuccess:'Done.'})
+  });
+  assert.equal(packets.length,1);
+  assert.deepEqual(events,['model']);
+  assert.ok(diagnostics.code);
+});

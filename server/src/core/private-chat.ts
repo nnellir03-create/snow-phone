@@ -28,7 +28,7 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenAction,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
-  directAppPackages,discoveryReads,domain,firstReads,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
+  directAppPackages,discoveryReads,domain,firstReads,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
   directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
@@ -430,7 +430,8 @@ function privateOffers(granted:PrivateTool[],eligible:PrivateTool[],input:z.infe
       if(item.name==='comment_garden_harvest'&&(!options?.harvestComment||noteBlocked))continue;
       if(item.name==='read_shared_discussion'&&!reads.some(t=>t.name==='read_shared_reading_position'))continue;
       if(item.name==='couple_question'&&!options?.question||item.name==='keep_message'&&(!options?.keep||noteBlocked))continue;
-      if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked))continue;
+      if(item.pack==='notes'&&(!options?.savedNotes||noteBlocked||
+        item.risk>2&&libraryReadOnly(input.current.text)))continue;
       if(item.name==='send_takeout_gift'&&!canOfferTakeout(input))continue;
       if(item.pack==='music'){
         const kind=allowedMusic.get(item.name);

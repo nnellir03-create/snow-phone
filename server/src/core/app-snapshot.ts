@@ -3,7 +3,7 @@ import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import type {contextTools} from './sense-tool.ts';
 import {classify} from './app-tool-policy.ts';
-import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,groupTools,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
+import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,groupTools,noteLookup,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 import {canPrepare,isWorkflowRead,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
 export {TurnReads,isWorkflowRead};
@@ -122,7 +122,7 @@ export function appReads({input,routes,date}:Options):Read[]{
   if(!prior&&wants('notes')&&!/新建|写下|记下|添加|追加|续写|create|write|append/iu.test(text)){
     const edit=/收藏|星标|编辑|修改|改成|改为|\b(?:star|edit|revise)\b/iu.test(text);
     if(edit||inquiry&&/署名|signed|starred/iu.test(text))add('search_signed_notes');
-    else if(inquiry)add('read_notes');
+    else if(noteLookup(text))add('read_notes');
   }
   if(inquiry){
     if(wants('moments')&&/朋友圈|moments/iu.test(text))add('read_visible_moments');
