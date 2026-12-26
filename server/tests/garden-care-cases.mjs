@@ -70,7 +70,7 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
         if(url.pathname==='/snow-phone'){
           const response=await route.fetch();
           return route.fulfill({response,body:probePhone(await response.text(),
-            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks:probe.gardenDailyTasks,tendGarden});')});
+            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks:probe.gardenDailyTasks,growGarden:probe.growGarden,tendGarden});')});
         }
         return route.continue();
       });
@@ -109,6 +109,8 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
       if(mode==='bonus')assert.equal(initial.bonus,true);
       args.task=mode==='wrong'?(initial.need==='sun'?'water':'sun'):initial.need;
       const before=await stored();
+      // Exercise the real reader before the bridge turns page exceptions into a generic transport error.
+      if(mode==='plain')assert.equal((await page.evaluate(gardenAccess,{role,turn:body.turnId})).started,pin.started);
       const response=await request('/private-chat',body);
       if(mode==='grant'){assert.equal(response.status,403);assert.equal(http.length,0);return;}
       const flow=events(response);
