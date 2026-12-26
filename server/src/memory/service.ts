@@ -685,9 +685,12 @@ export class MemoryService{
     const op:typeof request=request.action==='settings'&&isDeepStrictEqual(w.permissions(role).value,request.value)
       ?{action:'view'}:request;
     const readSignal=cancellableReads.has(op.action)?signal:undefined;
+    const retrieval=op.action==='search'||op.action==='network'||op.action==='breath';
     const check=()=>{
       readSignal?.throwIfAborted();
-      return this.current(owner,ref);
+      const current=this.current(owner,ref);
+      if(retrieval&&!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
+      return current;
     };
     if(op.action==='turn'){
       const log=w.db.prepare(`SELECT l.injected FROM messages m JOIN memory_recall_logs l
@@ -864,38 +867,33 @@ export class MemoryService{
         return this.snapshot(role,this.confirmed(role,rows));
       }
       if(op.action==='backup'||op.action==='archiveRole')await ob.backup();
-      const permitted=()=>{
-        check();
-        if(!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
-      };
       if(op.action==='search'){
-        permitted();
         let snapshot:Bucket[]|undefined;
-        const found=await ob.search(op.query,'owner',permitted,false,rows=>{snapshot=rows});
-        permitted();
+        const found=await ob.search(op.query,'owner',check,false,rows=>{snapshot=rows});
+        check();
         const meta=catalog(w,role);
-        if(meta.size&&!snapshot){
-          snapshot=await ob.list(permitted);
-          permitted();
+        const query=op.query.toLowerCase();
+        const labelledIds=new Set<string>();
+        for(const [id,{folder,tags}] of meta){
+          if([folder,...tags].some(s=>s.toLowerCase().includes(query)))labelledIds.add(id);
         }
-        const hits=this.confirmed(role,found);
-        const rows=meta.size?this.confirmed(role,snapshot!):[];
-        const matches=rows.filter(r=>{
-          const labels=meta.get(r.id);
-          return labels&&[labels.folder,...labels.tags].some(s=>s.toLowerCase().includes(op.query.toLowerCase()));
-        });
+        if(labelledIds.size&&!snapshot){
+          snapshot=await ob.list(check,true);
+          check();
+        }
+        const matches=labelledIds.size?snapshot!.filter(row=>labelledIds.has(row.id)):[];
+        const hits=this.confirmed(role,[...new Map([...found,...matches].map(row=>[row.id,row])).values()]);
         const docs=materialRows(materials(w,role));
         const more=materialMatches(docs,op.query);
-        const labelled=tagged(docs,meta).filter(r=>r.tags.some(t=>t.toLowerCase().includes(op.query.toLowerCase())));
-        return {items:this.formatted(role,[...new Map([...hits,...matches,...more,...labelled].map(row=>[row.id,row])).values()])};
+        const labelled=tagged(docs,meta).filter(r=>r.tags.some(t=>t.toLowerCase().includes(query)));
+        return {items:this.formatted(role,[...new Map([...hits,...more,...labelled].map(row=>[row.id,row])).values()])};
       }
       if(op.action==='network'||op.action==='breath'){
-        permitted();
-        const rows=this.confirmed(role,await ob.list(permitted),true,true);
+        const rows=this.confirmed(role,await ob.list(check),true,true);
         const ids=rows.map(row=>row.id);
-        permitted();
+        check();
         const result=op.action==='network'?await this.conceptNetwork(ob,ids):await this.breathScores(ob,ids,op);
-        permitted();
+        check();
         if(op.includeItems){
           if(this.confirmed(role,rows,true).length!==rows.length)return fail(409,'memory_stale');
           return {...result,items:rows.map(({id,title})=>({id,title}))};

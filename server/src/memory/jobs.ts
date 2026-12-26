@@ -322,11 +322,11 @@ export class MemoryWriter{
       Number(typeof text==='string'&&automaticMemoryBoundary(text)));
     filteredConnections.add(this.db);
   }
-  pending(role:string,countOnly=false){
+  private pendingFilter(){
     this.installSourceFilter();
     // A promoted account message may be saved explicitly. Its original reply must
     // never queue a bulk backfill. A newly generated replacement has a new attempt.
-    return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+    return `m.role_id=? AND NOT ${this.eventSourceSql().replaceAll('messages.', 'm.')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
       AND NOT ${this.promotedSourceSql('m')}
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
@@ -335,7 +335,15 @@ export class MemoryWriter{
       AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
         WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled'
           ${this.prepared?'':"AND NOT (j.mode='manual' AND j.state='pending')"})
-      AND NOT ${protectedAutomaticSource}
+      AND NOT ${protectedAutomaticSource}`;
+  }
+  hasPendingAfter(role:string,after:number){
+    // Seek past the page cursor instead of walking this role's entire history on each poll.
+    return !!this.db.prepare(`SELECT 1 FROM messages m NOT INDEXED WHERE m.rowid>? AND ${this.pendingFilter()} LIMIT 1`)
+      .get(after,role,role);
+  }
+  pending(role:string,countOnly=false){
+    return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE ${this.pendingFilter()}
       ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role,role);
   }
   enqueue(role:string,message?:string){
@@ -859,12 +867,10 @@ export class MemoryScheduler{
       const extract=w.mayExtract(role)&&w.modelReady('memory-organize');
       const {auto,value}=w.permissions(role);
       if(!auto)continue;
-      // Browser timestamps may be ahead of the server. Only a later local insert for
-      // this role, or a deadline crossed on this page, can trigger automatic work.
+      // Only an eligible insert or a deadline crossed on this page can resume work.
+      // The insert may be beyond the first batch. Browser timestamps can be ahead.
       const opened=page?.openedAt??0;
-      const fresh=!page||!!w.db.prepare(`SELECT 1 FROM messages WHERE rowid>? AND role_id=?
-        AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
-        AND author IN ('user','char','assistant') AND NOT coalesce(json_extract(payload,'$.revoked'),0) LIMIT 1`).get(page.after,role);
+      const fresh=!page||w.hasPendingAfter(role,page.after);
       if(value.stage?.enabled&&w.mayExtract(role)){
         const stage=w.stages.generate(role,false,authorize,signal,fresh?0:opened);
         if(stage){

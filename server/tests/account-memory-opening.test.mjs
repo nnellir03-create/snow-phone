@@ -81,6 +81,38 @@ for(const kind of ['pending','overdue','retry','future','stage']){
   });
 }
 
+for(const kind of ['blank','media','private','promoted','processed','stage']){
+  test('an ineligible new message cannot release prior memory work: '+kind,async t=>{
+    const f=setup(t);
+    if(kind==='stage')f.configure({stage:{enabled:true,columns:['Plans'],care:true}});
+    const old=f.add('I have a trip next week.',{hours:kind==='stage'?26:1});
+    const page=f.open();
+    const fresh=f.add(kind==='blank'?'   ':kind==='private'?'Keep this private. I am changing jobs.':'Photograph',{
+      hours:0,extra:kind==='media'||kind==='stage'?{kind:'image'}:{}
+    });
+    if(kind==='promoted'){
+      f.db.exec('CREATE TABLE account_message_origins(role_id TEXT,message_id TEXT,attempt_id TEXT)');
+      f.db.prepare("INSERT INTO account_message_origins VALUES('A',?,NULL)").run(fresh);
+    }
+    if(kind==='processed')f.remember('A photograph',{sources:[fresh]});
+    assert.deepEqual(f.writer.pending('A').map(row=>row.id),[old]);
+    const before=f.changes();
+    await f.tick(page);
+    await f.tick(page);
+    assert.deepEqual(f.calls,[]);
+    assert.equal(f.changes(),before);
+  });
+}
+
+test('an eligible new message can trigger organization beyond the first pending batch',async t=>{
+  const f=setup(t);
+  for(let i=0;i<41;i++)f.add('Old trip '+i,{hours:1});
+  const page=f.open();
+  f.add('We will go by train.',{hours:0,extra:{kind:'voiceMessage'}});
+  await f.tick(page);
+  assert.deepEqual(f.calls,['extract']);
+});
+
 test('idle and retry deadlines crossed while a page is open still run once',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=setup(t);
