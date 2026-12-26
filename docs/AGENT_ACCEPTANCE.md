@@ -1,5 +1,77 @@
 # 角色架构验收与代码审查
 
+## 第四轮本地优化与五问复审
+
+01 在 `feature/architecture-01` 从 `5162c17` 整合到 `6521f8c`。本页下方有[数据库计数和跨点复现](#连接内语句复用与跨整点来电)。本轮只改本地功能分支。合成服务和无头浏览器覆盖了实际产品入口，未使用真实模型或本人站点。
+
+### 先优化后复审
+
+- 01 的 `6bd3cf3` 复用 SQLite 语句，合并可选表恢复和导入分支，共用浏览器指标采集。设备会话、角色授权和恢复水位仍逐次查询。账号任务容量检查不再生成两份临时数组。记忆匹配保留排序、原文和召回窗口。
+- 02 的 `6859e3d` 在本地为 `da80ec3`，引入真实登记和领取后跨点组曾过 37/37。另一轮 33/34 暴露了独立故障。服务端已提交来源，页面尚在读回，定时任务提前派发，结果在 commitAppToolFields 遇到 tool_state_conflict，已领取的来电无法重发。确定性交错测试 0/1 退出 1，实测保存期间派发 1 次，预期 0 次。修复 `167479f` 在本地为 `4a12ac3`。[页面](../小手机.html)的三个保存出口统一调用 finishPageSave。等待期间只保留会话信号，保存结束后由在线有效页重新查询，不复用旧任务、授权或结果。原冲突保护仍生效。分线原例 1/1、定向 46/46 退出 0。
+- 02 的 `34cce58` 在本地为 `6e19085`。[工作流](../server/src/core/workflow-tool.ts)只共用静态结构，逐轮复制后填入授权。分页读取由 [TurnReads](../server/src/core/workflow-reads.ts) 统一核对连续性、状态和总数。原始回执仍带游标，外部工具和写操作不预执行。
+- 03 的 `5db7248` 在本地为 `6521f8c`。[记忆候选](../server/src/memory/jobs.ts)按角色批查，八条候选的锁查询由八次降至一次。原文摘要、当前空间和权限在发放引用时核对，[写入](../server/src/memory/role-tools.ts)前仍检查当前记录、来源、锁和授权。感知记录按时间倒序读取，同一原因先取最新事件再检查冷却，保留八项上限。新增复现两项预期失败，修后 3/3。分线定向 1,108/1,108、工具桥 1,455/1,455，本地 OB 9 通过、2 项 Linux 专属跳过。
+- 04 的 `40821fb` 与 `a6e7cf5` 合成 `710e381`。[归档](../server/src/business/account-history.ts)每页按角色批量查引用。100 条带引用记录的读取由 103 次降至 4 次，撤回后重读仍会隐藏。通知只渲染当前时间段，样例由八次降到三次。新增复现 0/2，修后 2/2。分线定向 128/128、82/82、4/4。分线曾因沙箱临时路径异常中断，04 原组合中 643 项环境失败没有整组重跑。保留原测试断言，分线覆盖有重叠，不能累计。
+
+**性能边界**　04 对 5,085 条合成消息使用 `node node_modules/round04.mjs 7 --scroll --archive-phases` 每版七轮交替，原终点保留至 1,000 条。撤回了收益不稳定的数组前插。独立树最终刷新首翻中位数 41.9 → 36.0 ms，P95 44.4 → 46.3 ms，首开列表中位数 250.4 → 257.7 ms，刷新后聊天堆 5.78 → 5.78 MiB。P95 是七轮中的最慢样本。不能认定整合版网页普遍提速 20%。
+
+### 整合版定向复验
+
+`6e19085` 的归档、历史、网页到达、工作流、语言和接口交叉组 571/571。最终 `6521f8c` 使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6 r1208，运行 `npm --prefix server run build`、`npm run lint`、`git diff --check 5162c17 HEAD` 均退出 0。TypeScript 由 tsc 检查。最终定向组 989/989，退出 0，无跳过。两组覆盖重叠。仓库根目录在 PowerShell 执行以下命令，使用独立临时目录。
+
+```powershell
+$cases = @(
+  'agent-contact-flow','account-idle-window','account-timed-work','account-jobs','wake-reliability',
+  'agent-page-lifetime','agent-last-page','task-gateway-chat','account-task-sessions','account-runtime-log',
+  'runtime-log','business-life','business-recovery','role-app-changes','archive-reads-04',
+  'archived-chat-browser','web-arrivals','workflow-reads','app-snapshot','private-workflow',
+  'outreach-workflow','sdk-app-contract','core-language','tool-turns','prompt-compact',
+  'round-trace','recall-batch-03','memory-account-recall','memory-catalog','memory-privacy',
+  'memory-management','midterm-match','midterm-private-chat','midterm-drink-evidence','sense-device',
+  'sense-memory','sense-browser','sense-chat'
+)
+$files = $cases | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 $files
+```
+
+### 工程五问
+
+**本轮本地改动 8.8/10，通过本地代码复审。** 从 `1407aed` 到 `6521f8c` 的 251 个差异文件做范围扫描，另扫描其中 222 个 JS、CJS、MJS、TS 文件的重复函数体。仅对本次 `5162c17` 到 `6521f8c` 的 27 个代码、测试和测量文件及相关调用链评分。根目录没有 docs/PRODUCT_PREMISE.md，需求按用户说明、项目移交和既有产品入口核对。未给整仓、Android 或线上性能打分。
+
+| 问题 | 得分 | 证据与扣分 |
+| --- | ---: | --- |
+| 目标 | 1.7 | 注册登录、跨点保存、响铃、拒接、重开和撤权均经过本地入口。真实锁屏及端到端提速缺少证据。 |
+| 重复与边界 | 1.9 | 恢复表顺序、导入分区和分页判定已集中。保留活跃授权检查。其他业务仓库仍独立表达工具总开关条件。 |
+| 可读性 | 1.7 | 日志错误优先级和保存后续办状态显式可查。部分浏览器测试仍依赖 HTML 函数片段定位。 |
+| 职责 | 1.6 | 归档、记忆和分页分别在原模块处理。保存与调度仍跨网页入口内多个位置，新增保存出口要同步遵循 finishPageSave。 |
+| 依赖与解耦 | 1.9 | 无新增依赖。模拟来电复用真实领取，写入前复核。生活分区查询与存储表布局仍耦合。 |
+
+同口径生产代码 17 文件 +267/−163，净增 104 行。测试 6 文件 +253/−12，净增 241 行。测量脚本 4 文件 +33/−33。第三方和 Android 无变化。生产差异中最长删除行 206 字符，最长新增行 135 字符。预编译语句和会话延后处理增加了代码，本轮未实现总量缩减。
+
+**交付边界**　先行检查发现的跨点故障已用强制交错回归核对。若保存发生在请求已派发之后，仍拒绝冲突并禁止自动重放。未跑本地全量，未修改 CI 工作流，最新 PR CI、Linux 专项、真实模型、真机退出与 Lan 实际体验未验证。未合并 main、未推送或部署。
+
+## 连接内语句复用与跨整点来电
+
+2026-12-26，01 的本地基线为 `5162c17`，服务改动 `6bd3cf3`，跨整点用例 `da80ec3`。使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、无头 Chromium 145.0.7632.6 r1208。仅用全新合成账号、临时库和模拟上游，未部署。
+
+**对照**　[会话](../server/src/core/accounts.ts)、[角色授权](../server/src/business/profile-repository.ts)、[生活分区](../server/src/business/life-repository.ts)及[恢复水位](../server/src/business/recovery.ts)复用连接内的预编译语句。每次重新绑定条件、执行查询。未存储查询结果，未删除撤权、设备、来源或回执检查。恢复的八组可选表按原顺序处理。首次导入与重试共用后续分区导入逻辑。
+
+| 合成场景 | 准备次数，前 → 后 | 其他 SQLite 操作，前 → 后 |
+| --- | ---: | ---: |
+| 预热后轮流读两个角色和共享视图 500 次 | 5,334 → 0 | SELECT 5,334 → 5,334 |
+| 普通单次决策私聊 | 112 → 98 | 121 → 121 |
+| 同一用例的主动来电 | 64 → 53 | 64 → 64 |
+
+第一行使用内存库、空生活分区和两个角色。后两行用同一版 [agent-contact-flow](../server/tests/agent-contact-flow.test.mjs) 的 normal 单次决策场景，分别加载基线和候选的服务代码，按请求编号汇总 `SP_PERF_LOG=detail`，各 1/1 退出 0。两条路由均返回 200，数据库错误为 0，核对来电、拒接、保存和重开。只对照操作次数，不能外推整页或真实模型提速。
+
+**跨点复现**　准备次数探针在账号浏览、工具和来电组先通过 18/18，中途一次 17/18 退出 1。单跑 6/6 和原组 18/18 未再次触发。02 固定 19:59:59 至 20:00:01 复现 0/1。计时与联网检查都触发了主动来电，测试服务原来无条件允许领取。改接实际账号注册、登录、可用性查询和 SQLite 领取，分别在过点前后保存来源。保留 9 秒超时、包数和重开后的内容检查，另查同键不可再次领取。该修正只改测试，未证明线上曾发生重复派发。
+
+**回归**　下列组覆盖重叠，正常结束均退出 0，无跳过。沙箱最初出现临时目录 ENOENT 和构建挂起，挂起命令中断退出 1。改用隔离临时目录独立复验。一次本地计数脚本给 legacy_id 传入非 JSON，合成库拒绝插入，修正夹具后才采集对照。
+
+- `npm --prefix server run build`、`npm run lint`、`git diff --check` 通过。三个浏览器脚本共用 [设备与指标逻辑](../scripts/browser-metrics.mjs)。`node scripts/measure-page.mjs 1`、`node scripts/measure-memory-account.mjs 1 5085 500`、`node scripts/measure-account-page.mjs 1 --scroll` 各退出 0。单轮只验测量入口。
+- `node --test --test-concurrency=2` 加下列 server/tests 下的 .test.mjs 文件。中间阶段 119/119、385/385。扩展授权及恢复读取后 550/550，文件为 accounts、account-runtime-log、runtime-log、account-task-sessions、business-life、business-recovery、managed-recovery、memory-recovery、role-state-recovery、role-chat-recovery、account-legacy-history、business-profiles、business-apps、business-library、business-migration、business-social、task-continuation、task-gateway-chat、midterm-*、core-language、role-app-changes、daily-dispatch、role-tool-receipt、outreach-apps、account-tools。
+- 生活视图最终调整后同命令 44/44，文件为 business-life、role-life、business-recovery、account-task-sessions、role-app-changes、daily-dispatch、runtime-log、account-runtime-log。账号浏览探针使用并行度 1，文件为 account-browser、account-tools、agent-contact-flow。
+- `da80ec3` 上 `node --test --test-concurrency=1` 加 agent-contact-flow、account-timed-work、account-jobs、wake-reliability、account-idle-window 共 37/37。
+
 ## 运行日志复验
 
 2026-12-26，`feature/architecture-01` 从 `ebf7465` 到 `a90a299`。见[日志开关和字段](../server/README.md#http-与-sqlite-运行日志)。Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6 r1208。使用临时合成账号、SQLite、独立 OB 和本地模拟服务。未读取本人站点，未使用 11lab，未发布。
