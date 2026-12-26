@@ -940,6 +940,13 @@ function desktopNotePreview(){
     '<p>'+gardenText('暂时没有留言','No note yet')+'</p>')+'</div>';
 }
 let desktopPlanBusy=false,desktopPlanRetryAt=0,retryPlan;
+function parsePlannedNote(result,minutes){
+  const draft=JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
+  if(typeof draft?.publishAt!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.publishAt)||
+    typeof draft.text!=='string'||!draft.text.trim())throw Error('invalid_structured_output');
+  const [hours,mins]=draft.publishAt.split(':').map(Number);
+  return {minute:Math.max(minutes,hours*60+mins),text:draft.text.trim().slice(0,120)};
+}
 async function refreshPlannedDesktopNote(now){
   if(desktopPlanBusy||now<desktopPlanRetryAt)return;
   const when=new Date(now),day=localDay(when),char=desktopChar();
@@ -959,24 +966,20 @@ async function refreshPlannedDesktopNote(now){
       if(!config.activeId)throw Error('llm_not_configured');
       if(retry)plan=retryPlan;
       else{
-        plan={day,roleId:char.id};state.desktopNotePlan=plan;
+        plan={day,roleId:char.id,...(accountMode&&managedTasks&&{generationAttemptId:uuid()})};state.desktopNotePlan=plan;
         if(!await save()){delete state.desktopNotePlan;throw Error('留言计划未保存。');}
       }
       retryPlan=undefined;
       const localTime=[when.getHours(),when.getMinutes()].map(value=>String(value).padStart(2,'0')).join(':');
       const result=await requestGlobalText('desktop-note-plan',{current:{text:'Choose a time and write today’s desktop note.'},
         history:recentCharText(char.id,16),persona:characterPersona(char),
-        app:{localTime,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id}).catch(error=>{
+        app:{localTime,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id,attemptId:plan.generationAttemptId}).catch(error=>{
           if(error.message==='timed_event_busy')retryPlan=plan;
           throw error;
         });
-      const draft=JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
-      if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft?.publishAt)||typeof draft.text!=='string'||!draft.text.trim()){
-        throw Error('invalid_structured_output');
-      }
-      const [hours,mins]=draft.publishAt.split(':').map(Number);
-      plan.minute=Math.max(minutes,hours*60+mins);plan.text=draft.text.trim().slice(0,120);
+      Object.assign(plan,parsePlannedNote(result,minutes));
       if(!await save())throw Error('留言计划未保存。');
+      if(plan.generationAttemptId)window.snowAccount?.confirmTurn?.(plan.generationAttemptId);
       if(page==='desktopBoard'&&minutes<plan.minute)render();
     }
     if(!plan.text||minutes<plan.minute)return;
@@ -4880,7 +4883,7 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
     input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect?await userAvatarForModel():undefined};
   }
   const result=await modelClient().language('/language/'+encodeURIComponent(scene),
-    {turnId:uuid(),attemptId:uuid(),input,context,stream:false,sceneRef,timed,...(daily&&{daily})},signal,undefined,autoConnect,
+    {turnId:uuid(),attemptId:bill?.attemptId??uuid(),input,context,stream:false,sceneRef,timed,...(daily&&{daily})},signal,undefined,autoConnect,
     bill);
   if(contextual)recordSceneUsage(bill?.role,result);
   if(deferArchive)deferArchive(result);
@@ -5692,6 +5695,53 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   refreshRecoveredChat(role);
   return true;
 }
+async function recoverTimedReply(scene,{role,day,zone,turnId,attemptId},result){
+  if(!turnId||turnId!==result.turnId||attemptId!==result.attemptId||
+    (result.scene!==undefined&&result.scene!==scene)||typeof result.text!=='string'||!result.text.trim())return false;
+  const active=data=>!away&&!window.snowAccount.signal.aborted&&day===localDay()&&zone===dailyZone()&&
+    data.roles.some(r=>r.id===role);
+  if(scene==='desktop-note-plan'){
+    const when=new Date(),minutes=when.getHours()*60+when.getMinutes();
+    const draft=parsePlannedNote(result.text,0);
+    const matches=data=>active(data)&&data.desktopNotePlan?.day===day&&data.desktopNotePlan.roleId===role&&
+      data.desktopNotePlan.generationAttemptId===attemptId;
+    if(!matches(state))return false;
+    const current=state.desktopNotePlan;
+    if(current.text===draft.text&&Number.isInteger(current.minute)&&
+      (current.minute===draft.minute||current.minute>draft.minute&&current.minute<=minutes)){
+      await legacyStore.requireCurrent();
+      return true;
+    }
+    const pending=data=>matches(data)&&!data.desktopNotePlan.text&&data.desktopNotePlan.minute===undefined&&
+      !data.desktopNotes?.some(note=>localDay(new Date(note.createdAt))===day);
+    const minute=Math.max(minutes,draft.minute);
+    const published=minutes>=draft.minute&&{id:uuid(),roleId:role,author:name(state.roles.find(r=>r.id===role)),
+      text:draft.text,createdAt:when.getTime()};
+    const saved=await saveRecoveredTask(pending,data=>({desktopNotePlan:{...data.desktopNotePlan,minute,text:draft.text},
+      ...(published&&{desktopNotes:[published,...(data.desktopNotes||[])].slice(0,30)})}));
+    if(saved){
+      if(page==='desktopBoard')render();
+      const preview=view.querySelector('[data-desktop-note-preview]');
+      if(published&&preview)preview.outerHTML=desktopNotePreview();
+    }
+    return saved;
+  }
+  if(scene!=='together-invite-generate')return false;
+  const invitation=data=>data.couples?.[role]?.invitation;
+  const matches=data=>active(data)&&new Date().getHours()>=17&&data.togetherRoleId===role&&
+    data.couples?.[role]?.acceptedAt&&invitation(data)?.day===day&&invitation(data).generationAttempted===true&&
+    invitation(data).generationAttemptId===attemptId&&!invitation(data).generationError;
+  if(!matches(state))return false;
+  const question=result.text.trim().slice(0,500);
+  if(invitation(state).question===question){
+    await legacyStore.requireCurrent();
+    return true;
+  }
+  const saved=await saveRecoveredTask(data=>matches(data)&&!invitation(data).done&&!invitation(data).question,
+    data=>({couples:{...data.couples,[role]:{...data.couples[role],invitation:{...invitation(data),question}}}}));
+  if(saved&&page==='app'&&appName==='情侣空间'&&togetherTab==='invites'&&state.togetherRoleId===role)render();
+  return saved;
+}
 async function recoverAccountTask(task){
   try{
     const {path,status,context,type,body}=task;
@@ -5700,6 +5750,8 @@ async function recoverAccountTask(task){
     if(path==='/api/v1/b2/private-chat')return await recoverPrivateReply(context,result);
     if(path==='/api/v1/b2/image/generate')return await recoverCharMedia('image',context,result,body);
     if(path==='/api/v1/b2/voice/tts')return await recoverCharMedia('voice',context,result,body);
+    if(path==='/api/v1/b2/language/desktop-note-plan'||path==='/api/v1/b2/language/together-invite-generate')
+      return await recoverTimedReply(path.split('/').at(-1),context,result);
   }catch{/* Unconfirmed or stale output remains available in the task viewer. */}
   return false;
 }
@@ -10076,6 +10128,7 @@ async function refreshDailyInvitation(now=Date.now()){
   const invitation=togetherInvitation(space,char,day);
   const retry=invitation===retryInvitation;
   if(invitation.done||invitation.generationAttempted&&!retry)return;
+  const owner=accountMode&&globalThis.snowAccount?.signal;
   dailyInvitationPending=true;
   try{
     await coreModelRequest('/session');
@@ -10089,10 +10142,13 @@ async function refreshDailyInvitation(now=Date.now()){
       if(!config.activeId)throw Error('llm_not_configured');
       if(space.invitation!==previous||state.togetherRoleId!==char.id||state.couples?.[char.id]!==space)return;
       if(!retry){
-        const attempted=invitation.generationAttempted;
+        const attempted=invitation.generationAttempted,priorId=invitation.generationAttemptId;
         space.invitation=invitation;
         invitation.generationAttempted=true;
+        if(accountMode&&managedTasks)invitation.generationAttemptId=uuid();
         if(!await save()){
+          if(priorId===undefined)delete invitation.generationAttemptId;
+          else invitation.generationAttemptId=priorId;
           if(attempted===undefined)delete invitation.generationAttempted;
           else invitation.generationAttempted=attempted;
           if(space.invitation===invitation){
@@ -10107,13 +10163,15 @@ async function refreshDailyInvitation(now=Date.now()){
       const text=await requestGlobalText('together-invite-generate',{current:{text:'Write today’s daily invitation.'},
         history:recentCharText(char.id,24),persona:characterPersona(char),
         app:{invitationKind:invitation.kind,choices:JSON.stringify(choices),correctChoice:choices[invitation.correctIndex],
-          ...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
+          ...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id,attemptId:invitation.generationAttemptId});
       if(space.invitation!==invitation)return;
-      invitation.question=text.trim().slice(0,500);save();
+      invitation.question=text.trim().slice(0,500);
+      if(await save()&&invitation.generationAttemptId)window.snowAccount?.confirmTurn?.(invitation.generationAttemptId);
     };
     if(navigator.locks)await navigator.locks.request('snow-phone-invite:'+char.id+':'+day,generate);
     else await generate();
   }catch(error){
+    if(owner?.aborted&&managedTasks)return;
     dailyInvitationRetryAt=now+60000;
     if(error.message==='timed_event_busy')retryInvitation=invitation;
     else if(space.invitation===invitation&&invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
