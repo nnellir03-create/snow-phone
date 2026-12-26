@@ -215,6 +215,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       else await ob.anchor(row.id,anchored,dispatch);
       check();
       const updated=await ob.get(row.id);
+      check();
       if(!updated||updated.archived||writer.clearance(role,updated)!=='native'||
         (anchored===undefined?!updated.hidden:updated.hidden||updated.anchor!==anchored))return unavailable;
       pending=false;

@@ -815,10 +815,14 @@ export class MemoryScheduler{
       const role=String(row.role_id);
       if(this.running.has(role)||allowed&&!allowed(role))continue;
       if(!w.mayAutoWrite(role))continue;
+      // The account or role grant can expire while queued, in OB or at the provider.
+      const authorize=allowed?()=>{
+        if(!allowed(role)||!w.mayAutoWrite(role))fail(403,'memory_extraction_paused');
+      }:undefined;
       const extract=w.mayExtract(role)&&w.modelReady('memory-organize');
       const {auto,value}=w.permissions(role);
       if(auto&&value.stage?.enabled&&w.mayExtract(role)){
-        const stage=w.stages.generate(role,false,allowed?()=>{if(!allowed(role))throw Error('Summary paused')}:undefined,signal);
+        const stage=w.stages.generate(role,false,authorize,signal);
         if(stage){
           this.running.add(role);
           const work=stage.catch(()=>{}).finally(()=>this.running.delete(role));
@@ -842,7 +846,7 @@ export class MemoryScheduler{
       const job=previous?String(previous.id):due?w.enqueue(role):undefined;
       if(!job)continue;
       this.running.add(role);
-      const work=w.execute(role,job,false,undefined,signal).catch(()=>{}).finally(()=>this.running.delete(role));
+      const work=w.execute(role,job,false,authorize,signal).catch(()=>{}).finally(()=>this.running.delete(role));
       if(allowed)return work;
     }
   }

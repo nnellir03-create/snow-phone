@@ -249,33 +249,35 @@ export class MemoryService{
     };
     return {books,verify,budget,readContext};
   }
-  private async lookup(role:string,attempt:string,text:string,signal:AbortSignal,allowed?:()=>boolean,inspect=false){
+  private async lookup(role:string,attempt:string,text:string,signal:AbortSignal,allowed:()=>boolean,inspect=false){
     const w=this.writer;
     const permission=w.permissions(role);
     let failure:string|undefined;
     let pool:Bucket[]=[],observed:Bucket[]=[];
     let rows:Bucket[]=[],originals:Bucket[]=[],version=this.revision(role);
     if(permission.read){
-      let timer:NodeJS.Timeout|undefined,expired=false;
+      const deadline=AbortSignal.timeout(1800);
+      const active=AbortSignal.any([signal,deadline]);
       try{
-        rows=await Promise.race([w.manager.run(role,attempt,async ob=>{
+        rows=await abortable(w.manager.run(role,attempt,async ob=>{
           const check=()=>{
-            if(allowed&&(expired||signal.aborted||!allowed()))throw Error('Inactive wake');
+            active.throwIfAborted();
+            if(!allowed())throw Error('Inactive memory request');
           };
           check();
           version=this.revision(role);
           let snapshot:Bucket[]=[];
-          const results=await ob.search(text.slice(0,2000),'automatic',allowed?check:undefined,w.importApproval(role)?.account,
+          const results=await ob.search(text.slice(0,2000),'automatic',check,w.importApproval(role)?.account,
             inspect?rows=>{snapshot=rows}:undefined);
           check();
-          if(inspect&&!expired){
+          if(inspect){
             pool=this.modelRows(role,snapshot);
             observed=snapshot;
           }
           originals=results;
           return this.confirmed(role,results,true).filter(row=>!row.domain.some(d=>d==='fiction'||d==='inference'));
-        }),new Promise<Bucket[]>(resolve=>{timer=setTimeout(()=>{expired=true;failure='timeout';resolve([]);},1800)})]);
-      }catch{failure='unavailable';rows=[]}finally{clearTimeout(timer)}
+        }),active);
+      }catch{failure=deadline.aborted?'timeout':'unavailable'}
     }
     signal.throwIfAborted();
     return {rows,originals,pool,observed,failure,current:()=>version===this.revision(role)};
@@ -382,12 +384,12 @@ export class MemoryService{
     const extra=!!(input&&initial.read&&initial.value.retrieve&&topical(text)&&
       w.db.prepare('SELECT 1 FROM memory_catalog WHERE role_id=? UNION ALL SELECT 1 FROM memory_materials WHERE role_id=? LIMIT 1').get(role,role));
     const fallback=!!(input&&initial.read&&initial.value.retrieve&&weights.enabled&&weights.lexical&&topical(text));
-    const allowed=account||hybrid||organized||extra||fallback?()=>Boolean(valid()&&w.permissions(role).read&&(!account||w.importApproval(role)?.account)):undefined;
+    const allowed=()=>Boolean(valid()&&w.permissions(role).read&&(!account||w.importApproval(role)?.account));
     const deadline=Date.now()+1800;
     const local=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
     // Start the authorized local query alongside the OB lookup. Keep their
     // deadlines shared even when the worker has to load its weights.
-    const encoding=hybrid&&weights.semantic&&available&&allowed?.()?
+    const encoding=hybrid&&weights.semantic&&available&&allowed()?
       this.index.query(text,local).catch(()=>undefined):undefined;
     let {rows,originals,pool,observed,current,failure}=available
       ?await this.lookup(role,attempt,text,signal,allowed,hybrid||organized||extra||fallback)
@@ -681,20 +683,23 @@ export class MemoryService{
     if(op.action==='rankPreview'||op.action==='indexBatch'){
       const revision=this.revision(role);
       const permitted=(batch?:Bucket[])=>{
+        signal?.throwIfAborted();
         check();
         const policy=w.permissions(role);
         if(revision!==this.revision(role)||!policy.read||!policy.value.retrieve)fail(403,'memory_search_disabled');
         if(batch&&this.modelRows(role,batch).length!==batch.length)fail(403,'memory_stale');
       };
       permitted();
-      const signal=AbortSignal.timeout(20000);
+      const deadline=AbortSignal.timeout(20000);
+      const local=signal?AbortSignal.any([signal,deadline]):deadline;
       if(op.action==='indexBatch'){
         if(!this.index.encoder)return fail(503,'memory_native_unavailable');
         const rows=await w.manager.run(role,randomUUID(),ob=>ob.list(permitted));
         const pool=this.modelRows(role,[...rows,...materialRows(materials(w,role))]);
         permitted();
         if(op.restart)this.index.invalidate(role);
-        try{await this.index.update(role,pool,signal,permitted,64)}catch{return fail(503,'memory_native_unavailable')}
+        try{await this.index.update(role,pool,local,permitted,64)}
+        catch{signal?.throwIfAborted();return fail(503,'memory_native_unavailable')}
         permitted();
         return this.index.status(role,this.modelRows(role,pool));
       }
@@ -709,8 +714,8 @@ export class MemoryService{
       const hybrid=op.weights.enabled&&this.index.encoder&&topical(op.query);
       let unavailable=false,semantic:{id:string;score:number}[]=[];
       if(hybrid&&op.weights.semantic)try{
-        const query=await this.index.query(op.query,signal);
-        if(query)semantic=await this.index.search(role,pool,query,signal,permitted);
+        const query=await this.index.query(op.query,local);
+        if(query)semantic=await this.index.search(role,pool,query,local,permitted);
       }catch{unavailable=true}
       permitted();
       const current=this.modelRows(role,pool);
@@ -923,7 +928,8 @@ export class MemoryService{
     if(device){
       app.post('/api/v1/b2/account-organize',async(req,reply)=>{
         access.authorize(req);
-        if(!reply.raw.destroyed&&device.ready(req))await scheduler.tick(device.allowed,untilClose(reply));
+        if(!reply.raw.destroyed&&device.ready(req))
+          await scheduler.tick(role=>device.allowed(role)&&device.ready(req),untilClose(reply));
         return {ok:true};
       });
     }else tick();
@@ -937,7 +943,8 @@ export class MemoryService{
     app.post('/api/v1/business/memory/action',{bodyLimit:128*1024},async(req,reply)=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation}),req.body);
-      const model=device&&['run','retry','summarize','startHistory','resumeHistory'].includes(input.operation.action);
+      const model=['rankPreview','indexBatch'].includes(input.operation.action)||
+        device&&['run','retry','summarize','startHistory','resumeHistory'].includes(input.operation.action);
       if(model&&reply.raw.destroyed)return;
       return this.handle(owner,input.ref,input.operation,model?untilClose(reply):undefined);
     });
