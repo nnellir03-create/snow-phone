@@ -64,7 +64,8 @@ async function fixture(t,protocol='openai-compatible',options={}){
   }
   const outbound=[];
   const construct=options.memory||options.grants?memoryBridge:createCore;
-  const app=await construct({port,bootstrap,repository,syntheticTask:options.task,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticRoleRead:options.reader,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
+  // These staged responses exercise the original continuation protocol and its limits.
+  const app=await construct({syntheticLegacyTurns:true,port,bootstrap,repository,syntheticTask:options.task,syntheticLocalWrite:options.localWrite,syntheticServerCalendar:options.serverCalendar,syntheticRoleRead:options.reader,syntheticNoteRead:options.notePilot,syntheticPhoneRead:options.phone,syntheticForumRead:options.forumRead,syntheticMusicListPilot:options.musicList,syntheticGardenPilot:options.garden,syntheticSchedulePilot:options.schedule,agentLimits:options.limits,syntheticCalendarPilot:options.pilot,syntheticToolSecurity:options.strict,
     ...((options.characterLife||options.social)&&{businessProfiles:options.calendarRepo??new ProfileRepository(':memory:'),
       syntheticCharacterLife:options.characterLife,syntheticSocial:options.social}),
     transport:async(_url,request)=>{
@@ -122,7 +123,7 @@ async function memoryBridge({port,bootstrap,repository,transport,timeouts},memor
     const policy=grants?registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants):registerAppToolPolicy(host,access);
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
-    registerPrivateChat(host,access,repository,transport,headers,timeouts,bridge,memory);
+    registerPrivateChat(host,access,repository,transport,headers,timeouts,bridge,memory,...Array(20).fill(undefined),undefined,false);
   }}});
 }
 
@@ -1565,6 +1566,20 @@ test('late time context keeps priority over optional music in the actual outboun
   assert.doesNotMatch(JSON.stringify(outbound[0]),/musicComments/);
   assert.equal(done.musicJudgmentCalls,undefined);
   assert.equal(done.reply.musicShare,undefined);
+
+  // A long history alone must not suppress either time or music.
+  const renewed=await json(bridge+'/connections',grant.reference);
+  const history=Array.from({length:52},(_,i)=>({role:'user',text:'previous-'+i+'x'.repeat(600)}));
+  const full=await request('/private-chat',{...body,turnId:randomUUID(),attemptId:randomUUID(),
+    toolConnectionId:renewed.connectionId,input:{current:{text:'Next'},history,app:{musicComments}},context:{time,history:52}});
+  const more=[];
+  for await(const event of events(full))more.push(event);
+  const final=more.find(item=>item.event==='done').data;
+  assert.equal(final.selection.includedTurns,52);
+  assert.equal(final.musicJudgmentCalls,1);
+  assert.equal(outbound.length,2);
+  assert.match(JSON.stringify(outbound[1]),/Local time context|Time context|Current local time|capturedAt/);
+  assert.match(JSON.stringify(outbound[1]),/musicComments/);
 });
 
 for(const mode of ['switch','revoke','cancel','failure','wrong-id','denied','cut','invalid','plain','rollback']){
@@ -2528,6 +2543,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         });
         const seed=structuredClone(fixtureSeed);
         seed.roles[0].id=forumRole;
+        if(label==='caps-failure')seed.settings.systemLanguage='zh-CN';
         seed.settings.reversePeek={mode:'all'};
         if(label!=='built-in')seed.forum={
           posts:[
@@ -3022,7 +3038,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       const start=performance.now();
       await page.locator('#chatForm button[type=submit]').click();
       await page.waitForFunction(label=>globalThis.document.querySelector('#thread')?.innerText.includes(label),
-        invalid?'回复失败':reply,{timeout:8500});
+        invalid?(seed.settings.systemLanguage==='zh-CN'?'回复失败':'Reply failed'):reply,{timeout:8500});
       t.diagnostic('visible ms '+Math.round(performance.now()-start));
       assert.deepEqual(extra,[]);
       assert.equal(submissions.length,1);
@@ -4813,7 +4829,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
     const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
-    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,false);
     registerPhoneAssets(host);
     for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
       host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
@@ -5002,7 +5018,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
     const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
-    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,false);
     registerPhoneAssets(host);
     for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
       host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
@@ -5099,7 +5115,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])t
     const policy=registerAppToolPolicy(host,access,false,undefined,undefined,undefined,false,false,undefined,false,undefined,grants);
     const bridge=new BrowserToolBridge(policy,false,55000);
     registerBrowserToolBridge(host,access,bridge);
-    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge);
+    registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,...Array(21).fill(undefined),undefined,false);
     registerPhoneAssets(host);
     for(const [path,file] of [['/snow-phone','小手机.html'],['/ai/core-client.js','ai/core-client.js'],['/storage/legacy-store.js','storage/legacy-store.js'],['/storage/snapshot.js','storage/snapshot.js']]){
       host.get(path,(_req,reply)=>reply.removeHeader('Content-Security-Policy')
@@ -5274,4 +5290,78 @@ test('private model disconnect aborts the upstream before headers and never repl
   controller.abort();
   await Promise.all([chatClosed,ended.promise]);
   assert.equal(outbound.length,1);
+});
+
+test('foreground recovery checks only the still-authorized in-flight operation without replay',async t=>{
+  const {request,body,outbound,reference}=await fixture(t,'openai-compatible',{timeout:5000});
+  const flow=events(await request('/private-chat',body));
+  await flow.next();
+  const first=receipt((await flow.next()).value),second=receipt((await flow.next()).value);
+  const identity=({...item})=>{delete item.result;return item;};
+  const op=identity(first);
+  const status=await request(bridge+'/check',op);
+  assert.equal(status.status,200);
+  const checked=await status.json();
+  assert.deepEqual(Object.keys(checked),['remainingMs']);
+  assert.ok(checked.remainingMs>0&&checked.remainingMs<=5000);
+  for(const credentials of [{'x-snow-csrf':'wrong'},{origin:'https://wrong.example'},{cookie:''}]){
+    assert.ok([401,403].includes((await request(bridge+'/check',op,'POST',credentials)).status));
+  }
+  for(const field of ['attemptId','turnId','operationId','connectionId','toolCallId','permissionRevision']){
+    assert.ok([409,410].includes((await request(bridge+'/check',{...op,[field]:field==='permissionRevision'?999:randomUUID()})).status));
+  }
+  assert.equal((await request(bridge+'/results',first)).status,200);
+  assert.equal((await request(bridge+'/check',op)).status,409);
+  await request('/app-tools/permissions/revoke',{reference,permission:'calendar.read'});
+  assert.ok([403,409,410].includes((await request(bridge+'/check',identity(second))).status));
+  assert.equal((await flow.next()).value.event,'error');
+  await flow.return();
+  assert.equal(outbound.length,1);
+});
+
+test('real tool stream resumes from a hidden tab and saves a single continuation without replay', {timeout:15000},async t=>{
+  const gates=[Promise.withResolvers(),Promise.withResolvers()];
+  const arrived=[Promise.withResolvers(),Promise.withResolvers()];
+  let round=0;
+  const {address,outbound}=await fixture(t,'openai-compatible',{defaultTiming:true,timeout:8000,async respond(){
+    const n=round++;
+    arrived[n].resolve();
+    await gates[n].promise;
+    return responses('openai-compatible',n);
+  }});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route(address+'/bridge-fixture',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Bridge fixture</title>'}));
+  await page.goto(address+'/bridge-fixture');
+  await page.addScriptTag({url:address+'/ai/core-client.js'});
+  await page.evaluate(async bootstrap=>{
+    const client=globalThis.SnowPhoneModelClient;
+    await client.connectCore(bootstrap);
+    const post=(path,body,method='POST')=>client.modelSettings('/app-tools'+path,{method,body});
+    await post('/enabled',{enabled:true},'PUT');
+    const binding=await post('/bindings',{clientInstanceId:crypto.randomUUID(),roleRef:'fixture'});
+    const {challengeId}=await post('/permissions/challenges',{reference:binding,permission:'calendar.read'});
+    const {reference}=await post('/permissions',{challengeId},'PUT');
+    globalThis.toggle=hidden=>{
+      Object.defineProperties(globalThis.document,{hidden:{configurable:true,value:hidden},visibilityState:{configurable:true,value:hidden?'hidden':'visible'}});
+      globalThis.document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const seen=globalThis.seen=[];
+    const handler=args=>{seen.push([globalThis.document.hidden,args.text]);return args;};
+    globalThis.job=client.privateChatWithTools({turnId:crypto.randomUUID(),attemptId:crypto.randomUUID(),
+      input:{current:{text:'Synthetic'},history:[]},context:{}},reference,new AbortController().signal,
+      new Map([['test_echo',handler],['test_delay',handler]])).catch(e=>({error:e.message}));
+  },bootstrap);
+  await arrived[0].promise;
+  await page.evaluate(()=>globalThis.toggle(true));
+  gates[0].resolve();
+  await page.evaluate(()=>globalThis.toggle(false));
+  await Promise.race([arrived[1].promise,page.evaluate(()=>globalThis.job).then(e=>assert.fail(JSON.stringify(e)))]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.seen),[[false,'0'],[false,'1']]);
+  await page.evaluate(()=>globalThis.toggle(true));
+  gates[1].resolve();
+  const result=await page.evaluate(()=>globalThis.job);
+  assert.deepEqual(result.reply?.bubbles,['完成']);
+  assert.equal(outbound.length,2);
 });

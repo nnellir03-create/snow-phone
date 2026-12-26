@@ -79,7 +79,7 @@ function server(definitions:Definitions){
   };
 }
 
-export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute,firstReads:readonly string[]=[],memoryReference=false){
+export function openPackages(definitions:Definitions,active:Set<string>,execute:Execute,firstReads:readonly string[]=[],memoryReference=false,initialPackages:readonly string[]=[],direct=false){
   const early=new Set(firstReads.filter(quickRead));
   // The host observed a current, writable reference in this turn's context.
   // Only a correction may skip discovery. The write still needs a receipt.
@@ -127,7 +127,13 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
       const available:string[]=[];
       for(const [key,bundle] of groups){
         if(!bundle.some(t=>live(t.name)))continue;
-        const open=key==='builtin'||active.has(key);
+        if(direct){
+          // Private decisions never need a model turn to open a package. Resolve
+          // a local session lazily, only for a currently allowed, selected tool.
+          for(const t of bundle)if(live(t.name)){offered.add(t.name);visible.push(t);}
+          continue;
+        }
+        const open=key==='builtin'||active.has(key)||initialPackages.includes(key);
         if(!open){
           available.push(key);
           if(!bundle.some(t=>early.has(t.name)&&live(t.name)))continue;
@@ -170,9 +176,11 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
       type Prepared=ReturnType<ReturnType<typeof server>['prepare']>;
       const pending=new Map<string,Prepared&{id:number}>();
       const prepared=calls.map(call=>{
-        const session=sessions.get(group(call.name)??'builtin');
-        if(!session||!offered.has(call.name)||!live(call.name))throw denied();
+        if(!offered.has(call.name)||!live(call.name))throw denied();
         if(pending.has(call.callId))throw new DirectFailure('invalid_tool_arguments',400);
+        const key=group(call.name)??'builtin';
+        const session=direct?connect(key):sessions.get(key);
+        if(!session)throw denied();
         const entry=request('tools/call',{name:call.name,arguments:call.arguments});
         const job=session.prepare(entry);
         pending.set(call.callId,{id:entry.id,...job});

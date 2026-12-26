@@ -14,7 +14,7 @@ import {duringContact,scheduledIdle,type IdleClaim} from './account-jobs.ts';
 import {roleEvents} from './agent-runtime.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
-const decision=z.strictObject({openedAt:z.int().positive().optional(),habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
+const decision=z.strictObject({inlineGeneration:z.literal(true).optional(),openedAt:z.int().positive().optional(),habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true}catch{return false}
 })});
 export class SenseAccess {
@@ -55,7 +55,7 @@ export class SenseAccess {
       return {category,status:!records.length?'unavailable':fresh?'live':'recorded',records};
     }};
   }
-  register(app:FastifyInstance,access:LocalAccess,repo:ConfigRepository,transport:Transport,memory?:MemoryService,plugins?:PluginSource,claim?:IdleClaim){
+  register(app:FastifyInstance,access:LocalAccess,repo:ConfigRepository,transport:Transport,memory?:MemoryService,plugins?:PluginSource,claim?:IdleClaim,singleDecision=false){
     app.post('/api/v1/b2/sense',async req=>{
       access.authorize(req);
       return this.hub.manage(this.owner,parse(manage,req.body).action,req);
@@ -86,7 +86,7 @@ export class SenseAccess {
           try{
             const tools=!habit&&options.mcp?{...options,owner:access.authorizedSession(req).id}:{};
             const result=await decideSense(role,zone,events,this.profiles,repo,transport,memory,
-              eligible,signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.state.records},plugins);
+              eligible,signal,habit?undefined:reader,attempt,{...tools,idle:!!reserved,habit:habit?.state.records},plugins,singleDecision);
             if(!current())return fail(409,'sense_access_revoked');
             // If nothing fit the joint prompt, leave the mandatory check-in to
             // its original path. Never do this for a sent or uncertain request.

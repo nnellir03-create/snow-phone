@@ -58,7 +58,9 @@ const fontAssets=new Map<string,()=>Buffer>([
 ]);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticLegacyTurns,senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+  /** Historical protocol fixtures only. Never read from requests or persisted settings. */
+  syntheticLegacyTurns?:true;
   senseHub?:SenseHub;
   notifications?:import('./notifications.ts').NotificationHub;
   accountId?:string;
@@ -93,6 +95,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
   syntheticCalendarPilot?:boolean|'get_upcoming_events';tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
   if(accountId&&(managed||wake||daily||backgroundDispatch))throw Error('Account work requires a live page');
+  if(syntheticLegacyTurns&&!options.transport&&!chat?.transport)throw Error('Legacy turn fixtures require an isolated transport');
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
   if(wake&&(!authority||!options.transport))throw Error('Wake requires isolated authority and transport');
@@ -286,14 +289,14 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
       }).register(app,access,accountActive);
     }
     if(accountId&&authority&&accountClaim&&accountActive&&chat){
-      sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim);
+      sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim,!syntheticLegacyTurns);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
         if(reply.raw.destroyed)return {};
         const stop=new AbortController();
         reply.raw.once('close',()=>stop.abort());
         return contact(req.body,authority.repo,options.repository,chat.transport,accountClaim,()=>accountActive(req)&&!stop.signal.aborted,
-          role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins);
+          role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins,!syntheticLegacyTurns);
       });
     }
     if(accountId&&authority&&accountActive&&chat)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
@@ -373,7 +376,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     registerBrowserToolBridge(app,access,bridge);
     registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
       accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,
-      authority?.repo.conversations,accountId?authority?.repo:undefined);
+      authority?.repo.conversations,accountId?authority?.repo:undefined,!syntheticLegacyTurns);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

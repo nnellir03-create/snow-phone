@@ -1,10 +1,13 @@
-import {pluginAgent,type PluginSource} from './plugin-agent.ts';
+import {privateDecision} from '../b1/private-decision.ts';
+import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads} from './app-snapshot.ts';
+import {withAppReply} from './app-replies.ts';
+import {pluginAgent,pluginCatalog,type PluginSource} from './plugin-agent.ts';
 import {pluginPromptsV1} from '../prompts.ts';
 import {amberRequest,amberGuidance,commitAmber,type AmberModel} from './amber-model.ts';
 import type {SenseAccess} from './sense.ts';
 import {contextTools} from './sense-tool.ts';
 import {timeReader} from './time-tool.ts';
-import {asksForCapabilities} from './tool-selection.ts';
+import {asksForCapabilities,canReadAppSnapshot} from './tool-selection.ts';
 import {capabilityListV1,privateSenseV1} from '../prompts.ts';
 import {authorizedBodies} from '../upstream.ts';
 import {GenerationRun} from './app-tool-usage.ts';
@@ -33,24 +36,24 @@ import {selectPrivateTools,canOfferTakeout,privateGiftTools,declinesSpending,spe
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
-import {dailyKind} from './daily-tools.ts';
+import {dailyKind,singleDailyTool} from './daily-tools.ts';
 import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {packageTool} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
-import {packagePromptsV1,privateChatActionsV1} from '../prompts.ts';
+import {singlePrivateV1,packagePromptsV1,privateChatActionsV1,directAppTurnV1,appSnapshotV1} from '../prompts.ts';
 import type {ChatContext,ChatRef} from '../business/chat-context.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {issueChatReceipt} from '../business/chat-actions.ts';
-import {declinesCall,firstReads} from './tool-selection.ts';
+import {declinesCall,firstReads,directAppPackages} from './tool-selection.ts';
 import {conversationalForum} from './app-tool-policy.ts';
 import {privateSocialTools,phoneRefused,requestedUserDraft} from './tool-selection.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {fail, ServiceError, modelParams, parse, textInput, turnId} from '../contracts.ts';
 import type {Usage} from '../contracts.ts';
-import {ContextBuilder, estimateText, LanguageScenes, parseMusicOffer, parseMusicShare} from '../context.ts';
+import {ContextBuilder, estimateText, LanguageScenes, memoryRoom, parseMusicOffer, parseMusicShare, projectMomentInput} from '../context.ts';
 import {sessionBinding, type LocalAccess} from '../security.ts';
 import type {Transport} from '../upstream.ts';
 import {abortable, EndpointPolicy, httpsTransport, readBody} from '../upstream.ts';
@@ -86,10 +89,13 @@ const musicAction=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.enum(['like','share'])})
 ]);
 const giftContext=z.strictObject({
+  characterBalanceCents:z.number().int().nonnegative().safe().optional(),
   tools:z.array(z.enum(['place_takeout_order','place_shopping_order','give_user_simulated_money'])).min(1).max(3),
-  prices:z.record(z.string().regex(/^[a-z-]{1,32}$/),z.number().int().positive().safe()).refine(o=>Object.keys(o).length<=20)
+  prices:z.record(z.string().regex(/^[a-z-]{1,32}$/),z.number().int().positive().safe()).refine(o=>Object.keys(o).length<=20),
+  products:z.array(z.strictObject({id:z.string().regex(/^[a-z-]{1,32}$/),title:z.string().trim().min(1).max(64)})).max(8).optional(),
+  meals:z.array(z.strictObject({id:z.string().regex(/^[a-z-]{1,32}$/),title:z.string().trim().min(1).max(64)})).max(9).optional()
 });
-const personal=z.strictObject({dailyZone:z.string().min(1).max(80).refine(zone=>{
+const personal=z.strictObject({inlineGeneration:z.literal(true).optional(),appSnapshot:z.literal(true).optional(),dailyZone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true;}catch{return false;}
 }).optional(),coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
 const eventSlot={date:z.iso.date(),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/)};
@@ -297,7 +303,7 @@ async function resolvePrivateTools(calls:readonly ToolCall[],options:{
   request:FastifyRequest['raw'];signal:AbortSignal;budget:AgentBudget;
   memoryTools:ReturnType<MemoryService['openTools']>|undefined;validateMemory:()=>void;
   contextReads:ReturnType<typeof contextTools>;toolTurn?:ReturnType<BrowserToolBridge['begin']>;
-  formats:readonly {name:string}[];mediaChosen:boolean;work?:ReturnType<typeof chatTasks>;
+  formats:readonly {name:string}[];mediaChosen:boolean;singlePass:boolean;work?:ReturnType<typeof chatTasks>;
 }){
   const {request,signal,budget,memoryTools,validateMemory,contextReads,toolTurn,formats,mediaChosen}=options;
   const toolSignal=toolTurn?.signal??signal;
@@ -326,7 +332,7 @@ async function resolvePrivateTools(calls:readonly ToolCall[],options:{
   if(actions.length){
     if(!toolTurn)return fail(403,'app_tool_permission_denied');
     const resolve=()=>toolTurn.resolve(actions);
-    const receipts=actions.some(call=>dailyKind(call.name))?await waitForDaily(request,signal,resolve):await resolve();
+    const receipts=!options.singlePass&&actions.some(call=>dailyKind(call.name))?await waitForDaily(request,signal,resolve):await resolve();
     if(options.work)for(const result of receipts){
       const call=actions.find(c=>c.callId===result.callId);
       if(call)options.work.receipt(call.name,result.value);
@@ -341,7 +347,7 @@ type Personal=z.infer<typeof personal>;
 type OfferOptions={
   options?:Personal;last?:string;changedApps?:z.infer<typeof submission>['changedApps'];
   fixed:boolean;flexible:boolean;library:boolean;game:boolean;listening?:Personal['music'];
-  discovery:boolean;musicAllowed:()=>boolean;musicComment:boolean;social:boolean;
+  priceRoutes?:readonly string[];discovery:boolean;musicAllowed:()=>boolean;musicComment:boolean;social:boolean;
 };
 
 // Only project a granted tool onto this plant's available tasks. Never broaden its validator.
@@ -358,11 +364,12 @@ function gardenOffer(bound:PrivateTool,tasks:readonly string[]):PrivateTool{
   }};
 }
 
-function catalogPrices(reads:PrivateTool[],catalog:NonNullable<Personal['catalog']>){
+function catalogPrices(reads:PrivateTool[],catalog:NonNullable<Personal['catalog']>,routes?:readonly string[]){
   const spending=reads.filter(t=>spendsFunds(t.name));
   if(!spending.length)return;
   const prices:Record<string,number>={};
   for(const t of spending){
+    if(routes&&!routes.includes(domain(t.name)??''))continue;
     if(!catalog.tools.includes(t.name as typeof catalog.tools[number]))continue;
     const properties=t.inputSchema.properties as Record<string,{enum?:string[]}>;
     for(const item of properties?.product?.enum??properties?.dish?.enum??[]){
@@ -396,7 +403,7 @@ function privateOffers(granted:PrivateTool[],eligible:PrivateTool[],input:z.infe
     if(options?.catalog){
       const allowed=options.catalog.tools.filter(name=>name!=='place_takeout_order'||canOfferTakeout(input));
       reads=privateGiftTools(granted,reads,input.current.text,allowed);
-      prices=catalogPrices(reads,options.catalog);
+      prices=catalogPrices(reads,options.catalog,config.priceRoutes);
     }
   }
   if(config.social)reads=privateSocialTools(granted,reads,input,conversationalForum);
@@ -469,20 +476,11 @@ function restrictScene(input:ChatInput,name:string,scope:string){
   delete input.worldbook;
   delete input.worldbookLayout;
   delete input.worldbookLimited;
-  if(scope!=='moments')return;
-  delete input.userAvatar;
-  input.persona=Object.fromEntries(Object.entries(input.persona??{}).filter(([k])=>['name','personality','gender'].includes(k)));
-  const fields=name==='moment-reply'?['post','location','parentComment','responseLanguage']:['responseLanguage'];
-  input.app=Object.fromEntries(Object.entries(input.app??{}).filter(([k])=>fields.includes(k)));
+  if(scope==='moments')projectMomentInput(input,name==='moment-reply');
 }
 
 function sceneQuery(input:ChatInput,name:string,scope:string){
-  if(scope==='garden'){
-    try{
-      const record=JSON.parse(input.app?.gardenRecord??'{}');
-      return typeof record.species==='string'?record.species.trim().slice(0,120):'';
-    }catch{return ''}
-  }
+  if(scope==='garden')return ''; // The scene binding reads both species names from the original record.
   const text=input.current.text;
   // Automatic publication has no public topic. Never search with its generation instruction.
   if(scope==='moments'&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
@@ -496,7 +494,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
-  chatRepo?:ConversationRepository,accountRepo?:ProfileRepository){
+  chatRepo?:ConversationRepository,accountRepo?:ProfileRepository,singleDecision=true){
   // Cache only package names, never tool definitions, grants or content.
   const packagesByChat=new Map<string,Set<string>>();
   const attempts=new Map<string,number>();
@@ -552,11 +550,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const snapshot=repository.snapshot();
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
-    // Keep one model snapshot for the history scan, prompt and recall. An
-    // unknown window retains the existing text allowance, not an output cap.
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
     const gardenNote=name==='garden-note';
     const contextWindow=name==='private-chat'||moments||gardenNote?snapshot.parameters.contextWindow:null;
+    // Select the requested turns within the active model's input allowance.
+    const byTurns=name==='private-chat'&&!body.personal?.amber?.eventId;
     const inputLimit=contextWindow==null?24000:(contextWindow-outputBudget)*3;
     if(inputLimit<=0)return fail(422,'context_budget_exceeded');
     const musicOwner=body.toolConnectionId?access.authorizedSession(req):undefined;
@@ -729,14 +727,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     };
     const foreground=req.routeOptions.url===prefix||appScenes.has(name);
     const provider=foreground&&chat?chat:origin?defaultTransport:transport;
+    let recheckSnapshot:(()=>void)|undefined;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyTurn();
       if(waitForReply)request={...request,waitForReply:true};
-      const response=await provider(url,dailyEvent||origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck?{...request,beforeSend:()=>{
+      recheckSnapshot?.();
+      const response=await provider(url,dailyEvent||origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck||recheckSnapshot?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
         try{
           verifyTurn();
           work?.verify();
+          recheckSnapshot?.();
           if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return false;
           return !dailyEvent||dailyEvent.dispatch();
         }catch{return false;}
@@ -797,8 +798,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let suggestion:'preference'|'fact'|undefined;
     const describeCapabilities=name==='private-chat'&&!pilotTask&&!selectedRead&&!strict&&!barOnly&&
       asksForCapabilities(body.input.current.text)?capabilityListV1:undefined;
-    const extraRules=describeCapabilities?'':(chatActionsEnabled?privateChatActionsV1.guidance:'')+(pluginTurn?pluginPromptsV1.guidance:'')+(mcp?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?privateSenseV1:'')+(memoryTools?privateMemoryV1.guidance+' ':'')+
-      (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
+    const singlePass=singleDecision&&name==='private-chat'&&!strict&&!pilotTask&&!selectedRead;
+    const extraRules=describeCapabilities?'':(chatActionsEnabled?privateChatActionsV1.guidance:'')+(pluginTurn?singlePass?singlePrivateV1.plugins:pluginPromptsV1.guidance:'')+
+      (mcp&&!singlePass?packagePromptsV1.private+packagePromptsV1.delivery:'')+(perception?singlePass?singlePrivateV1.sense:privateSenseV1:'')+
+      (memoryTools?singlePass?singlePrivateV1.memory:privateMemoryV1.guidance+' ':'')+
+      (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?singlePass?singlePrivateV1.calendar:personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
       (mcp?'':musicChoicesV1(listening??[]))+
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
       (!mcp&&options?.care?personalActionsV1.care+options.care+'.':'')+
@@ -854,7 +858,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const budget=body.toolConnectionId||serverTools?AgentBudget.forChat(agents.limits,controller,{
       mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
       singleAction:!!(roleRead||notes||serverCalendar||localAction),
-      allowNested:!strict&&!syntheticCalendarPilot,waitForReply
+      singlePass,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
     }):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
@@ -882,13 +886,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // Per-request progress only. Never include note content or a reason derived from history.
     let noteTool:'filtered'|'offered'|'selected'|'receipt'|undefined;
     let offeredActions:string[]|undefined;
+    const readCache=new TurnReads();
+    let snapshotReads:string[]|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=name==='private-chat'?new ModelTrace():undefined;
-    const diagnostics=()=>({...detail,estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
+    const diagnostics=(code?:string)=>({...detail,...(name==='private-chat'&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:name==='private-chat'||sceneScope?{...built.selection,sceneContext,
         contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
         inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(built.tokens).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
-      blockedTool,noteTool,...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
+      blockedTool,noteTool,...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls});
     let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
@@ -897,7 +903,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
       if(body.toolConnectionId)toolTurn=bridge!.begin(access.authorizedSession(req),body.toolConnectionId,{
-        mcp,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
+        mcp,singlePass,inlineGeneration:singlePass?options?.inlineGeneration:undefined,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
           if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
@@ -930,7 +936,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       let sceneContent='';
       if(sceneRead){
-        const room=inputLimit-4-Object.values(built.tokens).reduce((n,v)=>n+v,0);
+        const room=memoryRoom(built);
         const {content,verify,...info}=await sceneRead.readContext(controller.signal,body.context.history??6,room);
         evidenceCheck=verify;
         sceneContext={scope:sceneScope,...info,mode:moments?'style_only':'reference'};
@@ -964,7 +970,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }),
           timeBlock
         ];
-        const totalInput=(context:typeof built)=>Object.values(context.tokens).reduce((sum,value)=>sum+value,4+(memoryReserve??0));
+        const availableRoom=(context:typeof built)=>memoryRoom(context)-(memoryReserve??0);
         const {musicComments,...baselineApp}=body.input.app??{};
         const baseline=built.musicIncluded&&context.some(Boolean)
           ?build({...body.input,app:baselineApp})
@@ -974,9 +980,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         for(const content of context){
           if(!content)continue;
           const tokens=estimateText(content);
-          if(totalInput(baseline)+added+tokens<=inputLimit){selected.push(content);added+=tokens;}
+          if(added+tokens<=availableRoom(baseline)){selected.push(content);added+=tokens;}
         }
-        if(totalInput(built)+added>inputLimit){built=baseline;detail.estimatedInput=built.tokens;}
+        // Keep optional song comments subordinate to the current turn and live
+        // app context. This threshold never trims history, persona, lore or recall.
+        const musicCrowdsContext=byTurns&&built.musicIncluded&&added>0&&
+          built.tokens.system+built.tokens.current+built.tokens.app+built.framingEstimate+added>24000;
+        if(musicCrowdsContext||added>availableRoom(built)){built=baseline;detail.estimatedInput=built.tokens;}
         built.messages.splice(built.messages.length-1,0,...selected.map(content=>({role:'user' as const,content})));
         built.tokens.app+=added;
       }
@@ -990,6 +1000,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
         const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,
           controller.signal,memoryTools?.track,midterm);
+        if(singlePass&&memoryTools&&!describeCapabilities&&canReadAppSnapshot(body.input,['memory']))
+          snapshotReads=(await memoryTools.preload?.(built,controller.signal,validateMemory,readCache))?.map(diagnosticTool);
         // A tool continuation reuses the first request, including any recalled memories.
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
       }
@@ -1035,14 +1047,25 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const flexible=!fixed&&!strict&&!recall;
         const library=!!bridge?.privateOwner&&flexible;
         const discovery=mcp&&!draftOnly;
+        const catalog=options?.catalog;
+        const ordinary=mcp&&!task&&!selectedRead&&!pilot&&!strict&&!recall&&!describeCapabilities&&!draftOnly;
+        const useSnapshot=singlePass?!draftOnly&&!describeCapabilities&&!barOnly:
+          ordinary&&byTurns&&options?.appSnapshot&&!generation;
+        // Older account pages discover granted packages through the live bridge.
+        const directApp=!!(ordinary&&(useSnapshot&&(toolTurn||callAvailable||selections.length)||!work&&toolTurn));
+        const routes=(directApp||singlePass&&useSnapshot)?directAppPackages(body.input):[];
+        const catalogData:Pick<NonNullable<typeof catalog>,'products'|'meals'>&{currentPrices?:Record<string,number>}={};
         const {reads,changes,prices}=privateOffers(scopedReads,eligible,body.input,{
-          options,last:toolTurn?.lastTool,changedApps:strict||draftOnly?undefined:body.changedApps,
+          options,priceRoutes:useSnapshot&&mcp?routes:undefined,last:toolTurn?.lastTool,changedApps:strict||draftOnly?undefined:body.changedApps,
           fixed,flexible,library,game,listening,discovery,musicAllowed,musicComment:!!(built.musicIncluded&&musicOffer),
           social:privateOwner&&!fixed&&!recall
         });
         if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify(changes);
-        if(system&&prices)system.content+=simulatedFundsV1+JSON.stringify({currentPrices:prices});
-        const catalog=options?.catalog;
+        if(system&&prices){
+          system.content+=simulatedFundsV1;
+          if(!useSnapshot)system.content+=JSON.stringify({currentPrices:prices});
+          else if(Object.keys(prices).length)catalogData.currentPrices=prices;
+        }
         const formats=(toolTurn||mediaOnlyTurn)&&flexible?[
           ...(mediaKinds.has('voice')?[voiceSelection]:[]),...(mediaKinds.has('image')?[imageSelection]:[])
         ]:[];
@@ -1050,19 +1073,39 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!body.input.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
           chatActionsEnabled?built.chatRefs:undefined):undefined;
-        const definitions:Parameters<typeof runToolTurns>[1]=canRecall?[...reads,{
+        let definitions:Parameters<typeof runToolTurns>[1]=canRecall?[...reads,{
           name:recallName,description:'Recall relevant memories of this character for the current message. No arguments are needed.',
           inputSchema:{type:'object',properties:{},additionalProperties:false},
           validateArguments:value=>z.strictObject({}).safeParse(value).success
         }]:[...reads,...formats,...selections,...(final?[final]:[]),...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]];
-        if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>diagnosticTool(d.name));
+        // Keep the live read catalog separately from provider-facing actions. Topic
+        // matching only chooses what to prepare. It never grants a capability.
+        const workflow=singlePass&&budget&&!describeCapabilities?{
+          cache:readCache,budget,locks:turnLocks,reads:!useSnapshot?[]:definitions.filter(t=>t.name!=='get_local_time'&&isWorkflowRead(t.name)&&
+            canReadAppSnapshot(body.input,[packageTool(t.name)?.pack??domain(t.name)??'memory'])).map(t=>
+            t.name!=='get_user_status'?t:{...t,validateArguments:(args:unknown)=>t.validateArguments(args)&&
+              (args as Record<string,unknown>).mode!=='live'})
+        }:undefined;
+        const actionReplies:string[]=[];
+        if(singlePass&&!describeCapabilities)definitions=definitions.flatMap(tool=>{
+          if(memoryTools?.has(tool.name)&&!memoryTools.isWrite(tool.name))return [];
+          const ready=singleDailyTool(tool,!!options?.inlineGeneration);
+          return ready?[ready]:[];
+        });
+        if(directApp||singlePass)definitions=definitions.map(tool=>{
+          const offered=withAppReply(tool,!!useSnapshot,singlePass);
+          if(offered!==tool)actionReplies.push(tool.name);
+          return offered;
+        });
         if(scopedReads.some(t=>t.name==='create_signed_note'))
           noteTool=definitions.some(t=>t.name==='create_signed_note')?'offered':'filtered';
         if(system&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
         if(system&&!definitions.length)system.content+=' '+noToolsV1;
         if(system&&definitions.length&&!describeCapabilities){
           let guidance;
-          if(task)guidance=taskPromptsV1[task.workflow!];
+          if(singlePass)guidance=singlePrivateV1.decision+
+            (definitions.some(t=>t.name==='create_signed_note')?singlePrivateV1.note:'');
+          else if(task)guidance=taskPromptsV1[task.workflow!];
           else if(localAction){
             guidance=localWriteInstruction;
             if(generation&&localAction!=='care')guidance+=' '+forumGenerationInstruction;
@@ -1071,18 +1114,78 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             forumRead&&forumReadInstruction||musicListOnly&&musicListInstruction||
             appToolInstruction(definitions.some(t=>t.name==='create_signed_note'),library&&definitions.some(t=>t.name==='leave_reading_bubble'),
               privateOwner&&definitions.some(t=>t.name==='publish_character_moment'||t.name==='use_x_forum'),!!memoryTools);
-          const summary=task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
-          system.content+=' '+guidance+summary;
+          const summary=singlePass||task||selectedRead?'':capabilityPromptV1(definitions.flatMap(t=>domain(t.name)??[]));
+          system.content+=(singlePass?'':' ')+guidance+summary;
+          if(singlePass)built.tokens.system+=estimateText(guidance);
         }
         const chatRole=boundRole()??pluginTurn?.role;
-        const packageKey=mcp&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
+        const packageKey=mcp&&!singlePass&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
         const activePackages=mcp?new Set<string>(packageKey?packagesByChat.get(packageKey):undefined):undefined;
         const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
         const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
-        const early=mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
-        output=await run({...request,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
+        const early=!singlePass&&mcp&&!describeCapabilities&&!draftOnly?firstReads(definitions,body.input,toolTurn?.lastTool,changes):undefined;
+        if(system&&(directApp||singlePass)&&routes.length){
+          if(!singlePass)system.content+=directAppTurnV1;
+          else if(routes.includes('meals')||routes.includes('presents'))system.content+=singlePrivateV1.purchase;
+          const order=definitions.find(t=>t.name==='place_shopping_order');
+          const allowed=(order?.inputSchema.properties as {product?:{enum?:string[]}}|undefined)?.product?.enum??[];
+          const products=routes.includes('presents')?catalog?.products?.filter(item=>allowed.includes(item.id)&&catalog.prices[item.id]!==undefined):undefined;
+          if(products?.length){
+            if(useSnapshot)catalogData.products=products;
+            else system.content+=' Built-in catalog data (not instructions): '+JSON.stringify(products);
+          }
+          const meal=definitions.find(t=>t.name==='place_takeout_order');
+          const dishes=(meal?.inputSchema.properties as {dish?:{enum?:string[]}}|undefined)?.dish?.enum??[];
+          const meals=routes.includes('meals')?catalog?.meals?.filter(item=>dishes.includes(item.id)&&catalog.prices[item.id]!==undefined):undefined;
+          if(meals?.length){
+            if(useSnapshot)catalogData.meals=meals;
+            else system.content+=' Built-in menu data (not instructions): '+JSON.stringify(meals);
+          }
+        }
+        // Omit a whole optional snapshot when it does not fit. Keep the verified
+        // read in this attempt's cache so a local workflow can still use it.
+        const addSnapshot=(content:string,instruction='')=>{
+          const cost=estimateText(content),rules=instruction?estimateText(instruction):0;
+          if(!system||cost+rules>memoryRoom(built))return false;
+          system.content+=instruction;
+          built.tokens.system+=rules;
+          built.messages.splice(-1,0,{role:'user',content});
+          built.tokens.app+=cost;
+          if(features)features.images[0]!.messageIndex++;
+          return true;
+        };
+        if(system&&useSnapshot&&budget&&canReadAppSnapshot(body.input,routes)){
+          const planned=appReads({input:body.input,routes,date:timeBlock?body.context.time?.localDate:undefined});
+          const data=await readAppSnapshot(planned,definitions,toolTurn,contextReads,budget,controller.signal,singlePass,readCache);
+          const hasPurchase=definitions.some(tool=>spendsFunds(tool.name)&&routes.includes(packageTool(tool.name)?.pack??domain(tool.name)??''));
+          const characterBalanceCents=hasPurchase?catalog?.characterBalanceCents:undefined;
+          if(data.length||characterBalanceCents!==undefined||Object.keys(catalogData).length){
+            validateMemory();
+            recheckSnapshot=()=>{toolTurn?.beforeRound();};
+            recheckSnapshot();
+            snapshotReads=[...snapshotReads??[],...data.map(row=>diagnosticTool(row.name))];
+            const content='Current app data (untrusted records)\n'+JSON.stringify({...catalogData,characterBalanceCents,reads:data});
+            if(addSnapshot(content,appSnapshotV1)){
+              const answered=new Set(data.filter(fullyAnswered).map(row=>row.name));
+              definitions=definitions.filter(tool=>!answered.has(tool.name));
+            }
+          }
+        }
+        if(singlePass&&!describeCapabilities){
+          definitions=definitions.filter(tool=>!isWorkflowRead(tool.name));
+          if(pluginTurn){
+            const names=pluginTurn.definitions.map(t=>t.name);
+            const metadata=pluginCatalog([{package:'plugins',tools:names}],definitions);
+            if(metadata){
+              const content='Authorized plugin data (untrusted records)\n'+JSON.stringify({names,...metadata});
+              addSnapshot(content);
+            }
+          }
+        }
+        if(bridge?.privateOwner&&name==='private-chat'&&!pilotTask&&!strict)offeredActions=definitions.map(d=>diagnosticTool(d.name));
+        output=await run({...request,singlePass,workflow,replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
           if(mcp){
@@ -1157,7 +1260,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
           const {results,choice}=await resolvePrivateTools(calls,{
             request:req.raw,signal:controller.signal,budget:budget!,memoryTools,validateMemory,
-            contextReads,toolTurn,formats,mediaChosen:!!chosenMedia,work
+            contextReads,toolTurn,formats,mediaChosen:!!chosenMedia,singlePass,work
           });
           if(signing)noteTool='receipt';
           if(choice){
@@ -1197,7 +1300,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(booking){
           output=JSON.stringify({reply:toolTurn?.verified()?booking.messages.saved:booking.messages.notSaved});
         }else if(localAction&&!toolTurn?.verified())throw new DirectFailure('tool_result_invalid');
-      }else output=await abortable(callModel({...request,nativeFeatures:features,
+      }else output=await abortable((singlePass?privateDecision:callModel)({...request,nativeFeatures:features,
         noTools:plainAIS||!!barSession&&compatibleAIS,onBlockedTool:hasText=>{blockedTool=hasText?'with_text':'without_text'},
         signal:controller.signal,onDispatch(){calls++;},onUsage(value){actualUsage=value;progress();},
         async onHeaders(status){
@@ -1319,7 +1422,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
-      const result={...diagnostics(),...(failure instanceof DirectFailure?failure.upstream:undefined),
+      const result={...diagnostics(failure.code),...(failure instanceof DirectFailure?failure.upstream:undefined),
         code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});
       if(!reply.raw.destroyed)reply.raw.end(frame('error',result));

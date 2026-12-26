@@ -13,7 +13,7 @@ import {DirectFailure} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {MemoryService} from '../memory/service.ts';
-import {habitContactV1,senseDecisionV1} from '../prompts.ts';
+import {habitContactV1,senseDecisionV1,outreachPromptsV2} from '../prompts.ts';
 import type {Transport} from '../upstream.ts';
 
 type Observation={id:string;kind:string;at:number;reason:string;data:unknown};
@@ -28,7 +28,7 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[]},plugins?:PluginSource):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{inlineGeneration?:true;mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[]},plugins?:PluginSource,singleDecision=false):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const event=roleEvents.sense(repo,role);
@@ -44,7 +44,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const observations=events.map(({kind,at,reason,data},index)=>({
     event:index+1,kind,observedAt:localTime?.format(at)??new Date(at).toISOString(),reason,data
   }));
-  memory?.writer.initialize();
+  if(memory&&!memory.writer.account)memory.writer.initialize();
   const memoryAllowed=!options?.habit&&memory?.writer.active(role)===true&&memory.writer.permissions(role).auto;
   const triggers=['sense',...(options?.idle?['idle']:[]),...(options?.habit?['habit']:[])];
   const payload={localTime:localTime?.format(now),triggers,habitCheckins:options?.habit,observations,memoryAllowed,...candidate.context};
@@ -55,26 +55,28 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const current=roleEvents.eligible(signal,()=>valid()&&recent()&&models.read().revision===snap.revision&&
     (!candidate.timeAware||repo.timeAware()),event,{zone,now});
   if(!current())return {};
+  const history=candidate.context.history??[];
   const pluginTurn=options?.mcp?pluginAgent(plugins,role,current,true,
-    (candidate.context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
+    history.slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
   const clock=!options?.habit&&candidate.timeAware?outreachTime(now,zone,current):undefined;
   const apps=options?.mcp?outreachApps(repo,role,zone,now,options.proactiveActions&&options.owner?
-    {owner:options.owner,history:candidate.context.history??[]}:undefined,options.owner):undefined;
+    {owner:options.owner,history,...singleDecision&&{inlineGeneration:!!options.inlineGeneration}}:undefined,options.owner):undefined;
   let received=false,invited=false;
-  const voice=options?.mcp&&options.voiceCall&&!(candidate.context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
+  const voice=options?.mcp&&options.voiceCall&&!history.slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
     ()=>{invited=true;}:undefined;
   const id=randomUUID();
   const meter=models.bill?.task('sense-contact',snap,{id,role,source:'sense'});
-  const output=await decideOutreach({snap,meter,signal,current,transport,request,system:options?.habit?habitContactV1:senseDecisionV1,
+  const system=options?.habit?habitContactV1:singleDecision&&options?.mcp?outreachPromptsV2.sense:senseDecisionV1;
+  const output=await decideOutreach({snap,meter,signal,current,transport,request,system,
     sent(){attempt.failure='unknown';},received(ok){received=ok;}},
-    reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined).catch(error=>{
+    reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined,singleDecision?history:undefined).catch(error=>{
       if(signal.aborted)return;
-      if(received&&(error instanceof DirectFailure||error instanceof ServiceError)&&
+      if(!singleDecision&&received&&(error instanceof DirectFailure||error instanceof ServiceError)&&
         ['invalid_upstream_json','invalid_upstream_reply','empty_upstream_reply'].includes(error.code))attempt.failure='invalid_reply';
       throw error;
     });
   if(output===undefined||!current()){meter?.result('discarded');return {};}
-  const invalid=()=>{meter?.result('invalid');attempt.failure='invalid_reply';return fail(502,'invalid_upstream_reply')};
+  const invalid=()=>{meter?.result('invalid');if(!singleDecision)attempt.failure='invalid_reply';return fail(502,'invalid_upstream_reply')};
   let parsed:unknown;
   try{parsed=JSON.parse(output)}catch{return invalid()}
   const result=decision.safeParse(parsed);
@@ -89,6 +91,8 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     meter?.result(choice.decision==='skip'?'skipped':'discarded');
     return {};
   }
+  const delivery=apps?.delivery?.(id,Date.now());
+  if(apps?.delivery&&!delivery){meter?.result('skipped');return {}}
   meter?.result('pending');
-  return {...apps?.delivery?.(id,Date.now()),...(invited?{voiceCall:true as const}:{}),message:{id,role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
+  return {...delivery,...(invited?{voiceCall:true as const}:{}),message:{id,role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
 }

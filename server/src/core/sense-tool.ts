@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {singleOutreach,type OutreachHistory} from './outreach-plan.ts';
 import {callModel,target} from '../b1/client.ts';
 import {abortable,type Transport} from '../upstream.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -48,16 +49,15 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
   };
 }
 
-// Reuse the same bounded tool loop on a visible, authorized proactive turn.
-// No scheduled sensor job starts a model call.
-type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
+// Only a live and authorized proactive turn may request a decision.
+export type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
   firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:(at?:number)=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
 export function decideOutreach(options:{
   snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
   system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
   sent:()=>void;received?:(ok:boolean)=>void;
-},reader?:SenseReader,clock?:Clock,outreach?:Outreach){
+},reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const {snap,meter,system,request,signal,current,transport,sent,received}=options;
   const p=snap.parameters;
   return callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
@@ -80,12 +80,14 @@ export function decideOutreach(options:{
       sent();
       received?.(response.ok);
       return response;
-    }},reader,clock,outreach);
+    }},reader,clock,outreach,history);
 }
-export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
+export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const trace=new ModelTrace();
-  try{return await runOutreach({...request,trace},reader,clock,outreach);}
-  finally{request.meter?.trace(trace.rounds);}
+  try{
+    if(history)return await singleOutreach({...request,trace},reader,clock,outreach,history);
+    return await runOutreach({...request,trace},reader,clock,outreach);
+  }finally{request.meter?.trace(trace.rounds);}
 }
 
 async function runOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){

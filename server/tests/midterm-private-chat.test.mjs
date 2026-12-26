@@ -51,7 +51,7 @@ async function fixture(t,protocol,{tool=false,revoke=false,serverHistory=false}=
   const app=createB2({port,bootstrap,repository,transport,core:{register(host,access,headers){
     memory.register(host,access);
     registerPrivateChat(host,access,repository,transport,headers,undefined,undefined,memory,
-      ...Array(19).fill(undefined),repo.conversations);
+      ...Array(19).fill(undefined),repo.conversations,undefined,tool?false:undefined);
   }}});
   t.after(async()=>{await app.close();repo.close()});
   const host='127.0.0.1:'+port,origin='http://'+host;

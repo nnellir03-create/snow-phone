@@ -14,7 +14,9 @@ import {openAuthority} from '../dist/business/authority.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {mock} from './sdk-provider.mjs';
 
-for(const scenario of ['normal','refused','interrupted'])test('account chat and idle contact both discover the calls package and ring after saving a reply - '+scenario,async t=>{
+for(const single of [false,true])for(const scenario of ['normal','refused','interrupted'])test(
+  (single?'one request for each chat and idle invitation':'account chat and idle contact both discover the calls package')+
+  ' and ring after saving a reply - '+scenario,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'sp-flow-'))),business=join(root,'business');
   mkdirSync(business);
   await initialize(business);
@@ -31,15 +33,16 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
     if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
     const body=JSON.parse(input.body.toString()),index=packets.length;
     packets.push(body);
-    const step=scenario==='refused'?undefined:plan[index];
-    const text=JSON.stringify(idle?{decision:'send',text:'合成主动来电'}:{reply:'合成私聊来电',reaction:'👍'});
+    const step=scenario==='refused'?undefined:single?
+      !idle&&index===0?{name:'start_voice_call',args:{replyWithCard:'合成私聊来电'}}:undefined:plan[index];
+    const text=JSON.stringify(idle?{decision:'send',text:'合成主动来电',...single&&{action:{name:'start_voice_call',arguments:{}}}}:{reply:'合成私聊来电',reaction:'👍'});
     const response=mock(protocol,body.stream,Boolean(step),false,{...step,id:'c'+index,text});
     return new Response(response,{headers:{'content-type':body.stream?'text/event-stream':'application/json'}});
   };
   const origin='https://phone.example',host='phone.example',pool=new Agent({keepAlive:true,maxSockets:3});
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');
   // Use an isolated account-mode core with its normal model transport injection point.
-  const app=createCore({port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
+  const app=createCore({...(!single&&{syntheticLegacyTurns:true}),port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
   let browser,context;
@@ -104,12 +107,19 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
     assert.equal(await page.evaluate(([role,text])=>globalThis.flow.saved()&&globalThis.flow.state.messages.some(m=>
       m.role===role&&m.author==='char'&&m.text===text),[role,text]),true);
     const names=packets.map(p=>(p.tools??[]).map(tool=>tool.function.name));
-    assert.equal(names.length,3);
-    assert.ok(names[0].includes('use_package')&&!names[0].includes('start_voice_call'));
-    const opener=packets[0].tools.find(tool=>tool.function.name==='use_package').function;
-    assert.ok(opener.parameters.properties.packages.items.enum.includes('calls'));
-    assert.ok(names[1].includes('start_voice_call'));
-    assert.ok(packets[2].messages.some(m=>m.role==='tool'&&m.content.includes('pending_delivery')));
+    if(single){
+      assert.equal(names.length,1);
+      assert.ok(!names[0].includes('use_package'));
+      if(idle)assert.match(JSON.stringify(packets[0].messages),/start_voice_call/);
+      else assert.ok(names[0].includes('start_voice_call'));
+    }else{
+      assert.equal(names.length,3);
+      assert.ok(names[0].includes('use_package')&&!names[0].includes('start_voice_call'));
+      const opener=packets[0].tools.find(tool=>tool.function.name==='use_package').function;
+      assert.ok(opener.parameters.properties.packages.items.enum.includes('calls'));
+      assert.ok(names[1].includes('start_voice_call'));
+      assert.ok(packets[2].messages.some(m=>m.role==='tool'&&m.content.includes('pending_delivery')));
+    }
     await panel.locator('[data-call-decline]').click();
     await page.waitForFunction(()=>globalThis.flow.saved());
   };
@@ -131,6 +141,7 @@ for(const scenario of ['normal','refused','interrupted'])test('account chat and 
       assert.equal(packets.length,1);
       assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/"calls"|start_voice_call/);
     }else{
+      if(single)assert.equal(packets.length,1);
       assert.equal(await page.evaluate(()=>globalThis.document.visibilityState),'hidden');
       await load();
       const actions=await page.evaluate(()=>globalThis.flow.state.messages.find(m=>m.text==='合成私聊来电').agentActivity.actions);

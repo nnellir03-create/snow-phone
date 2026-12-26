@@ -15,7 +15,7 @@ import {roleProfileFields} from '../core/wake-context.ts';
 import {MemoryWriter,MemoryScheduler,settings,domains} from './jobs.ts';
 import {rebuild,rebuildActions,rebuildView,undoRebuild} from './rebuild.ts';
 import {invalidateReviews,transfer,transferActions,transferRequest,transfers} from './exchange.ts';
-import {openMemoryTools} from './role-tools.ts';
+import {openMemoryTools,privateDocumentRows} from './role-tools.ts';
 import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
 import {configuredEncoder,type Encoder} from './encoder.ts';
@@ -200,8 +200,9 @@ export class MemoryService{
     if(scope==='garden'){
       try{
         const record=JSON.parse(input.app?.gardenRecord??'{}');
+        if(typeof record.species==='string')query=record.species.trim().slice(0,120);
         if(typeof record.localSpecies==='string')alias=record.localSpecies.trim().slice(0,60);
-      }catch{/* An unstructured record has no localized species. */}
+      }catch{/* An unstructured record has no species names. */}
     }
     if(scope==='game')query=barText(query);
     const bookQuery=[query,alias,scope==='moments'?input.app?.post:''].filter(Boolean).join(' ');
@@ -416,8 +417,9 @@ export class MemoryService{
     if(hybrid||organized||extra||fallback)check();
     if(extra){
       const documents=materialRows(materials(w,role));
-      const lexical=materialMatches(documents,text);
-      pool.push(...documents);
+      const selected=track&&initial.value.advancedQueries?privateDocumentRows(text,documents):undefined;
+      const lexical=selected??materialMatches(documents,text);
+      pool.push(...selected??documents);
       originals.push(...lexical);
       rows.push(...lexical);
     }

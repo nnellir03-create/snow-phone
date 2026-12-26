@@ -11,7 +11,7 @@ import {declinesCall} from './tool-selection.ts';
 import type {Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
-import {wakePromptV1,amberWakeV1,amberPrivateV1} from '../prompts.ts';
+import {wakePromptV1,amberWakeV1,amberPrivateV1,outreachPromptsV2} from '../prompts.ts';
 import type {AmberModel} from './amber-model.ts';
 
 type ChatSlot={release:()=>void;resume:(signal:AbortSignal)=>Promise<()=>void>};
@@ -81,7 +81,7 @@ export class ModelQueue {
   }
 }
 export const due=(time:number,now:number,since:number)=>Number.isSafeInteger(time)&&time>=since&&time<=now&&now-time<=86400000;
-const ask=z.strictObject({proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
+const ask=z.strictObject({inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
 const decision=z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
   .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))});
 const invitation=decision.extend({amberAction:z.literal('invite').optional()});
@@ -94,14 +94,14 @@ export function scheduledIdle(time:number,interval:number,now:number){
   return interval&&time<=now?now-(now-time)%interval:time;
 }
 export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
-  claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
+  claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false){
   const task=ask.parse(input);
   return await duringContact(repo,task.role,stop=>idleContact(task,repo,models,transport,claim,valid,read,
-    signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins))??{};
+    signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision))??{};
 }
-async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<typeof ask>,repo:ProfileRepository,
+async function idleContact({role,zone,mcp,voiceCall,proactiveActions,inlineGeneration}:z.infer<typeof ask>,repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,claim:IdleClaim,valid:()=>boolean,read:((role:string)=>SenseReader|undefined)|undefined,
-  signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource){
+  signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false){
   const now=Date.now();
   const event=roleEvents.idle(repo,role);
   if(!event||signal.aborted||!valid())return {};
@@ -135,13 +135,17 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   let apps:ReturnType<typeof outreachApps>|undefined;
   try{
     if(!current())return {};
-    apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?{owner,history:context.history??[]}:undefined,owner):undefined;
+    const history=context.history??[];
+    apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?
+      {owner,history,...singleDecision&&{inlineGeneration:!!inlineGeneration}}:undefined,owner):undefined;
     const pluginTurn=mcp?pluginAgent(plugins,role,current,true,
-      (context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
+      history.slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
     const clock=timeAware?outreachTime(now,zone,current):undefined;
-    const system=offerBar&&!mcp?amberWakeV1:bar?wakePromptV1+amberPrivateV1.shared:wakePromptV1;
+    const prompt=singleDecision&&mcp?outreachPromptsV2.idle:wakePromptV1;
+    const system=offerBar&&!mcp?amberWakeV1:bar?prompt+amberPrivateV1.shared:prompt;
     output=await decideOutreach({snap,meter,signal,current,transport,request,system,sent(){dispatched=true;}},
-      read?.(role),clock,mcp?{voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined);
+      read?.(role),clock,mcp?{voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined,
+      singleDecision?history:undefined);
     dispatched=true;
   }finally{
     if(!dispatched&&typeof reserved!=='boolean')reserved.release();
@@ -156,8 +160,15 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   }
   const result=(offerBar&&!mcp?invitation:decision).safeParse(parsed);
   if(!result.success){meter?.result('invalid');return {};}
+  // Revalidate the pending action before an invitation acquires any state.
+  const delivery=apps?.delivery?.(id,Date.now());
+  if(apps?.delivery&&!delivery){
+    meter?.result('skipped');
+    if(typeof reserved!=='boolean')reserved.skip();
+    return {};
+  }
   const amberCard=bar&&offerBar&&!invited&&(invitedToBar||!mcp&&'amberAction' in result.data&&result.data.amberAction==='invite')?bar.invite():undefined;
   const message={id,role,author:'char',kind:'proactive',text:result.data.text,createdAt:Date.now(),...(amberCard?{amberCard}:{})};
   meter?.result('pending');
-  return {message,...apps?.delivery?.(id,Date.now()),...(invited&&!amberCard?{voiceCall:true}:{})};
+  return {message,...delivery,...(invited&&!amberCard?{voiceCall:true}:{})};
 }

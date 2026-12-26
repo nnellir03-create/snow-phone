@@ -121,7 +121,7 @@ function fixture(t,plan){
         {...step,id:randomUUID(),text:'{"reply":"收到"}'}),{headers:{'content-type':body.stream?'text/event-stream':'application/json'}});
     };
     registerPrivateChat(app,{authorize:()=>owner.id,authorizedSession:()=>owner},models,transport,{},undefined,bridge,
-      ...Array(18).fill(undefined),()=>true,undefined,repo.conversations,repo);
+      ...Array(18).fill(undefined),()=>true,undefined,repo.conversations,repo,plan?.single===true);
     const post=async(...targets)=>{
       state.targets=targets;
       state.requested=false;
@@ -138,12 +138,31 @@ function fixture(t,plan){
   return state;
 }
 
-for(const mode of ['saved','revoked','regranted','disabled','unverified','missing','external','mixed'])test('theme with calendar access · '+mode,async t=>{
-  const state=fixture(t,{message:'请把聊天背景改为浅紫色',grant:'theme.change',pack:'theme',args:[{theme:'lilac'}],mode});
+for(const single of [true,false])
+for(const mode of ['saved','revoked','regranted','disabled','unverified','missing','external','mixed'])test((single?'single':'legacy')+' theme with calendar access · '+mode,async t=>{
+  const state=fixture(t,{message:'请把聊天背景改为浅紫色',grant:'theme.change',pack:'theme',args:[{theme:'lilac',...single&&{replyAfterSuccess:'已换好浅紫色背景。'}}],mode,single});
   const page=state.open(),res=await page.post(theme);
   assert.deepEqual(state.writes,[theme],res.body.slice(-300));
   assert.match(res.body,mode==='saved'?/event: done/:/event: error/);
-  assert.equal(state.packets.length,mode==='saved'?3:2);
+  assert.equal(state.packets.length,single?1:mode==='saved'?3:2);
+});
+
+for(const mode of ['saved','revoked','unverified','lost'])test('one decision rechecks a committed theme before adding a calendar event · '+mode,async t=>{
+  const steps=[{id:'background',name:theme,arguments:{theme:'lilac'}},{id:'meeting',name:create,arguments:event}];
+  const decision={steps,replyAfterSuccess:'换好了背景，明早九点的约定也记下了。'};
+  const state=fixture(t,{message:'换个浅紫色聊天背景，然后添加明早九点的日历约定。',
+    grant:'theme.change',pack:'theme',args:[decision,decision],mode,single:true});
+  const page=state.open();
+  state.lost=mode==='lost';
+  const result=await page.post('run_private_workflow');
+  assert.equal(state.packets.length,1);
+  assert.deepEqual(state.writes,mode==='saved'?[theme,create]:[theme],result.body.slice(-450));
+  assert.equal(result.body.includes(decision.replyAfterSuccess),mode==='saved');
+  await page.close();
+  state.lost=false;
+  await state.open().post('run_private_workflow');
+  assert.equal(state.packets.length,2);
+  assert.deepEqual(state.writes,mode==='saved'?[theme,create]:[theme]);
 });
 
 for(const name of ['couple_question','keep_message'])test('a couple revision belongs to the question, never a separate keepsake · '+name,async t=>{

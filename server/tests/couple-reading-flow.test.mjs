@@ -15,11 +15,11 @@ import {openAuthority} from '../dist/business/authority.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {mock} from './sdk-provider.mjs';
 
-for(const [protocol,packages,read,write,args] of [
+for(const single of [false,true])for(const [protocol,packages,read,write,args] of [
   ['openai-compatible',['relationship','reading'],'read_shared_discussion','couple_question',{question:'今天最开心的是什么？'}],
   ['anthropic-native',['relationship'],'get_couple_overview','keep_message',{comment:'我也记下这朵花。'}],
   ['gemini-native',['garden'],'read_garden_journal','comment_garden_harvest',{species:'lemon',comment:'这次的果实很清香。'}]
-])test(protocol+' account opens '+packages.join('+')+', reads '+read+' and persists '+write,async t=>{
+])test(protocol+(single?' account uses one request for '+packages.join('+'):' account opens '+packages.join('+'))+', reads '+read+' and persists '+write,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'cr-'))),business=join(root,'b');
   mkdirSync(business);
   await initialize(business);
@@ -30,7 +30,7 @@ for(const [protocol,packages,read,write,args] of [
   const id=repository.save({base,protocol,label:'synthetic',model:'synthetic',key:'fixture-phone-key',parameters:{}},repository.read().revision);
   repository.activate(id,repository.read().revision);
   const packets=[],errors=[],paths=[];
-  const plan=[{name:'use_package',args:{packages}},{name:read,args:{}},{name:write,args}];
+  const plan=single?[{name:write,args:{...args,replyAfterSuccess:'我看见了。'}}]:[{name:'use_package',args:{packages}},{name:read,args:{}},{name:write,args}];
   const transport=async(url,input)=>{
     if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
     const body=JSON.parse(input.body.toString()),index=packets.length;
@@ -43,7 +43,7 @@ for(const [protocol,packages,read,write,args] of [
   const origin='https://phone.example',host='phone.example',pool=new Agent({keepAlive:true,maxSockets:3});
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');
   // Use an isolated account-mode core with its normal model transport injection point.
-  const app=createCore({port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
+  const app=createCore({...(!single&&{syntheticLegacyTurns:true}),port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
   let browser,context;
@@ -160,15 +160,28 @@ for(const [protocol,packages,read,write,args] of [
   }
   await page.evaluate(()=>globalThis.flow.chat());
   prompts.length=0;
-  await page.locator('#chatForm textarea[name=message]').fill('窗外的向日葵开了。');
+  const message=single?{
+    read_shared_discussion:'共读讨论里说了什么？请再提一个问题。',
+    get_couple_overview:'请看看情侣空间概览，并收藏这条消息。',
+    read_garden_journal:'花园日志里有什么？请给收获留言。'
+  }[read]:'窗外的向日葵开了。';
+  await page.locator('#chatForm textarea[name=message]').fill(message);
   await page.locator('#chatForm .chat-send[type=submit]').click();
   await page.waitForFunction(()=>globalThis.flow.saved()&&globalThis.flow.state.messages.some(m=>m.author==='char')).catch(error=>{
     throw Error(JSON.stringify({offers:packets.map(p=>p.tools?.map(t=>t.function?.name||t.name||t.functionDeclarations?.map(d=>d.name))),errors}),{cause:error});
   });
-  assert.equal(packets.length,4);
-  assert.match(JSON.stringify(packets[1]),new RegExp(read));
-  assert.match(JSON.stringify(packets[1]),new RegExp(write));
-  const exchange=JSON.stringify(packets[2]);
+  if(single){
+    assert.equal(packets.length,1);
+    assert.doesNotMatch(JSON.stringify(packets[0].tools),/use_package/);
+    assert.match(JSON.stringify(packets[0]),new RegExp(read));
+    assert.match(JSON.stringify(packets[0].tools),new RegExp(write));
+    assert.equal(await page.evaluate(()=>globalThis.flow.state.messages.findLast(m=>m.author==='char').text),'我看见了。');
+  }else{
+    assert.equal(packets.length,4);
+    assert.match(JSON.stringify(packets[1]),new RegExp(read));
+    assert.match(JSON.stringify(packets[1]),new RegExp(write));
+  }
+  const exchange=JSON.stringify(packets[single?0:2]);
   assert.match(exchange,read==='read_shared_discussion'?/一朵向日葵/:read==='get_couple_overview'?/unlocked/:/canComment/);
   if(read==='read_shared_discussion'){
     assert.match(exchange,/薄暮/);
@@ -187,7 +200,7 @@ for(const [protocol,packages,read,write,args] of [
     const saved=Object.values(space.keepsakes);
     assert.equal(saved.length,1);
     assert.equal(saved[0].by,'char');
-    assert.equal(saved[0].text,'窗外的向日葵开了。');
+    assert.equal(saved[0].text,message);
     assert.equal(saved[0].charNote,args.comment);
   }
   if(write==='comment_garden_harvest'){

@@ -13,7 +13,7 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {importCandidate} from '../dist/business/migration-audit.js';
 
-async function setup(t,state,{imported=[],offline=false,unconfigured=false,extract=()=>'Beta event',chat,model='fixture'}={}){
+async function setup(t,state,{imported=[],offline=false,unconfigured=false,extract=()=>'Beta event',chat,model='fixture',syntheticLegacyTurns}={}){
   const root=await mkdtemp(join(tmpdir(),'snow-phone-ui-'));
   const generation=randomUUID();
   const repo=new ProfileRepository(join(root,'db.sqlite3'),join(root,'media'),{generation,path:join(root,'history.sqlite3'),initialize:true});
@@ -31,7 +31,7 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
   const id=repository.save({base,key:'synthetic-test-key',label:'Example',model,protocol:'openai-compatible',parameters:{temperature:0,topP:0}},1);
   repository.activate(id,2);
   const requests=[];
-  const app=createCore({port,authority:{repo,generation,guard(){}},bootstrap:randomUUID(),repository,
+  const app=createCore({port,authority:{repo,generation,guard(){}},bootstrap:randomUUID(),repository,syntheticLegacyTurns,
     memoryConfig:unconfigured?undefined:{root:join(root,'memory'),python:process.env.SNOW_PHONE_OB_PYTHON,server:offline?join(root,"missing.py"):process.env.SNOW_PHONE_OB_SERVER},
     transport:async(_url,request)=>{
       const body=JSON.parse(request.body);
@@ -424,7 +424,7 @@ test('message menu, persisted edits and flags, stale response and failure retry'
 });
 
 const offers=(body,name)=>body?.tools?.some(tool=>tool.type==='function'&&tool.function.name===name);
-async function obChat(t,state,decide,model){
+async function obChat(t,state,decide,model,syntheticLegacyTurns){
   const rounds=[];
   const response=(delta,reason)=>new Response(
     'data: '+JSON.stringify({choices:[{index:0,delta}]})+'\n\ndata: '+
@@ -437,7 +437,7 @@ async function obChat(t,state,decide,model){
       function:{name,arguments:JSON.stringify(args)}}]},'tool_calls');
     return decide(body,last,tool,reply=>response({content:JSON.stringify({reply})},'stop'),rounds.length);
   }
-  const {page,invoke,errors}=await setup(t,state,{chat,model});
+  const {page,invoke,errors}=await setup(t,state,{chat,model,syntheticLegacyTurns});
   const {settings}=await invoke('Alpha',{action:'view'});
   const enable=()=>invoke('Alpha',{action:'settings',value:{...settings,read:true,retrieve:true,organize:true,write:true,review:false}});
   const select=role=>page.evaluate(role=>globalThis.fixture.go('chat',role),role);
@@ -465,9 +465,36 @@ async function obChat(t,state,decide,model){
   return {page,invoke,errors,rounds,send,result,enable,select};
 }
 
+// The original provider fixtures inspect the read tool or its continuation
+// history. Keep those wire-level checks alongside the production path below.
+const legacyObChat=(t,state,decide,model)=>obChat(t,state,decide,model,true);
+test('Private chat reads an unlocked postcard before a single streamed request and verifies a return letter',async t=>{
+  const state=sample();
+  state.messages=[];
+  const outgoing={title:'给春天的你',content:'等樱花开了，我们一起去走走。'};
+  const reply='春天一起去吧。';
+  const {page,invoke,errors,rounds,send,enable}=await obChat(t,state,(_body,_last,tool)=>
+    tool('write_character_letter',{...outgoing,replyAfterSuccess:reply}));
+  await enable();
+  const post={action:'sendLetter',writer:'小雪'};
+  await invoke('Alpha',{...post,title:'春天的明信片',text:'樱花树下见。',lockType:'none'});
+  await invoke('Alpha',{...post,title:'未来的暗号',text:'hidden-aurora',lockType:'timed',unlockDate:'2099-01-01T01:00:00Z'});
+  await send('读一下上次寄的明信片，给我写封回信。');
+  assert.equal(rounds.length,1);
+  assert.equal(rounds[0].stream,true);
+  assert.ok(offers(rounds[0],'write_character_letter'));
+  assert.ok(!offers(rounds[0],'read_character_letters'));
+  assert.match(JSON.stringify(rounds),/樱花树下见/);
+  assert.doesNotMatch(JSON.stringify(rounds),/未来的暗号|hidden-aurora/);
+  assert.ok(await page.locator('#thread [data-bubble]').filter({hasText:reply}).isVisible());
+  const {letters}=await invoke('Alpha',{action:'inbox'});
+  assert.equal(letters.length,3);
+  assert.equal(letters.find(item=>item.title===outgoing.title)?.content,outgoing.content);
+  assert.deepEqual(errors,[]);
+});
 test('autonomous OB keeps AIS conversational replies when the character chooses no tool',async t=>{
   const reply='早上好，今天起得好早。';
-  const {page,rounds,send,errors}=await obChat(t,sample(),()=>{
+  const {page,rounds,send,errors}=await legacyObChat(t,sample(),()=>{
     const frame={choices:[{delta:{content:reply},finish_reason:'stop'}]};
     return new Response('data: '+JSON.stringify(frame)+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
   },'ais-gemini-fixture');
@@ -487,7 +514,7 @@ test('autonomous OB tools save, recall and update a preference in ordinary strea
   const second='最近牛奶喝完胃不舒服，那杯热拿铁我现在都改成燕麦奶了。';
   const replies=['今天这杯也很香吧。','那就换成燕麦奶，喝着舒服更重要。'];
   const remember='remember_character_memory',recall='recall_character_memory',update='update_character_memory';
-  const {page,invoke,errors,rounds,send,result,enable,select}=await obChat(t,state,(body,last,tool,reply,round)=>{
+  const {page,invoke,errors,rounds,send,result,enable,select}=await legacyObChat(t,state,(body,last,tool,reply,round)=>{
     if(last.role==='user'){
       if(round===1&&offers(body,remember))return tool(remember,original);
       if(round===3&&offers(body,recall))return tool(recall,{query:'auroracafe'});
@@ -535,7 +562,7 @@ test('autonomous OB letters respect the time lock and show the character signatu
   state.messages=[];
   const read='read_character_letters',write='write_character_letter';
   const outgoing={title:'给春天的你',content:'等樱花开了，我们一起去走走。'};
-  const {page,invoke,errors,rounds,send,result,enable}=await obChat(t,state,(body,last,tool,reply,round)=>{
+  const {page,invoke,errors,rounds,send,result,enable}=await legacyObChat(t,state,(body,last,tool,reply,round)=>{
     if(last.role==='user'&&round===1&&offers(body,read))return tool(read,{query:''});
     if(last.role==='user'&&round===3&&offers(body,write))return tool(write,outgoing);
     return reply(round<=2?'那张春天的明信片。':'春天一起去吧。');
@@ -572,7 +599,7 @@ test('autonomous OB uses fresh recall references to anchor, release and reversib
   const state=sample();
   const recall='recall_character_memory',anchor='anchor_character_memory',forget='forget_character_memory';
   let change,fields;
-  const {page,invoke,errors,rounds,send,result,enable}=await obChat(t,state,(body,last,tool,reply)=>{
+  const {page,invoke,errors,rounds,send,result,enable}=await legacyObChat(t,state,(body,last,tool,reply)=>{
     if(last.role==='user'&&offers(body,recall))return tool(recall,{query:words.Alpha});
     if(last.tool_call_id==='call_'+recall&&offers(body,change)){
       const ref=JSON.parse(last.content).items[0]?.ref;
@@ -785,7 +812,7 @@ test('Operit file preview, human review, browser download and undo stay on one c
 });
 test('Advanced document tool runs over the actual streaming bridge and does not grant a write handle',async t=>{
   const name='recall_character_memory';
-  const {page,invoke,enable,send,rounds,result,errors}=await obChat(t,sample(),(body,last,tool,reply,n)=>{
+  const {page,invoke,enable,send,rounds,result,errors}=await legacyObChat(t,sample(),(body,last,tool,reply,n)=>{
     if(n===1&&offers(body,name))return tool(name,{title:'Cedar',chunkRange:'1-1'});
     return reply('Thanks');
   });

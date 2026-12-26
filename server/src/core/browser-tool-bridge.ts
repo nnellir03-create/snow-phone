@@ -13,12 +13,13 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import type {LocalAccess} from '../security.ts';
+import {receiptLimits} from './agent-resources.ts';
 import {estimateText} from '../context.ts';
 import {abortable} from '../upstream.ts';
 import {fail,parse,ServiceError} from '../contracts.ts';
 import {AppToolGuard,type SyntheticToolSecurity} from './app-tool-guard.ts';
 import {auditTrail} from './app-tool-audit.ts';
-import {dailyKind} from './daily-tools.ts';
+import {dailyKind,inlineBaseArguments} from './daily-tools.ts';
 import {classify,consistentResult,forumReadSummary,type ForumRead,type PhonePilot,appToolReference,AppToolPolicy,validateAppToolResult} from './app-tool-policy.ts';
 
 type Owner = ReturnType<LocalAccess['authorizedSession']>;
@@ -33,10 +34,15 @@ const receipt=z.strictObject({
   toolCallId:z.string().max(64),permissionRevision:z.number().int().nonnegative(),result
 });
 type Receipt = z.infer<typeof receipt>;
+const operationRef=receipt.omit({result:true});
+function receiptSize(value:unknown,singlePass=false){
+  const text=JSON.stringify(value);
+  return singlePass?Buffer.byteLength(text):estimateText(text);
+}
 type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
-type Stamp = {mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {singlePass?:boolean;inlineGeneration?:boolean;mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
-const permit=receipt.omit({result:true}).extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
+const permit=operationRef.extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
 type Operation = {saved?:RoleToolReceipt;verifyCalendar?:()=>void;confirmation?:object;sentToPage?:boolean;generated?:Generated;permitted?:boolean;digest?:string;verifying?:boolean;verifyEffect?:(result:unknown)=>Promise<void>;localDate?:string;verify?:()=>void;toolName:string;args:Record<string,unknown>;toolCallId:string;deadline:number;state:OperationState;finish:(result:Receipt['result'])=>void};
 type Active = {reader?:ReturnType<typeof roleScope>;notes?:ReturnType<typeof noteScope>;audit:ReturnType<typeof auditTrail>;signal:AbortSignal;stamp:Stamp;cancel:AbortController;operations:Map<string,Operation>;seen:Set<string>};
@@ -218,11 +224,15 @@ export class BrowserToolBridge {
         if(!enabledDefinitions.some(tool=>tool.name===call.name)||active.seen.has(call.callId)||batch.has(call.callId)){
           return fail(409,'duplicate_or_unknown_tool_call');
         }
-        if(dailyKind(call.name)&&!daily().some(choice=>choice.name===call.name&&choice.validateArguments(call.arguments)))
+        const base=stamp.inlineGeneration?inlineBaseArguments(call.name,call.arguments):call.arguments;
+        if(!base)return fail(400,'invalid_tool_arguments');
+        if(dailyKind(call.name)&&!daily().some(choice=>choice.name===call.name&&choice.validateArguments(base)))
           return fail(403,'app_tool_permission_denied');
         if(projected&&(!(calendarQuery?readCalendar!:projected).validateArguments(call.arguments)||reader&&!reader.allows(call.arguments)))return fail(403,'app_tool_permission_denied');
         if(this.guard){
-          const decision=this.policy.authorize(owner,connection.ref,call.name,call.arguments);
+          const decision=this.policy.authorize(owner,connection.ref,call.name,base);
+          // Bind the full validated content to the confirmation, dispatch and receipt.
+          if(base!==call.arguments)decision.args={...call.arguments,...decision.args};
           decisions.set(call.callId,decision);
           call.arguments=decision.args;
         }
@@ -319,6 +329,7 @@ export class BrowserToolBridge {
             operation.sentToPage=true;
             return emit('tool_request',{
               ...(operation.saved?.stage&&{pageReceipt:true}),
+              ...(stamp.inlineGeneration&&{inlineGeneration:true}),
               ...(local?.generation&&{generation:true}),
               connectionId:id,conversationId:connection.conversationId,turnId:stamp.turnId,attemptId:stamp.attemptId,
               toolCallId:call.callId,operationId,permissionRevision:connection.ref.revision,toolName:call.name,
@@ -350,7 +361,10 @@ export class BrowserToolBridge {
           active.operations.delete(operationId);
         }
       }));
-      if(!this.synthetic&&results.reduce((sum,item)=>sum+estimateText(JSON.stringify(item.value)),0)>2000)return fail(413,'tool_results_too_large');
+      if(!this.synthetic){
+        const size=results.reduce((sum,item)=>sum+receiptSize(item.value,stamp.singlePass),0);
+        if(size>(stamp.singlePass?receiptLimits.totalBytes:2000))return fail(413,'tool_results_too_large');
+      }
       return results;
     };
 
@@ -454,7 +468,7 @@ export class BrowserToolBridge {
     catch(error){return rejected(error);}
   }
 
-  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
+  private current(owner:Owner,body:Omit<Receipt,'result'>){
     if(this.calendar||playback(this.localAction))return fail(409,'tool_result_invalid');
     const connection=this.lookup(owner,body.connectionId);
     const active=connection.active;
@@ -467,7 +481,23 @@ export class BrowserToolBridge {
     active.reader?.verify();
     active.notes?.verify();
     checkInspection(active.stamp.inspection,connection.ref.roleRef);
-    if(!this.synthetic&&body.result.status==='success'&&estimateText(JSON.stringify(body.result.value))>800)return fail(413,'tool_result_too_large');
+    return {active,connection,operation};
+  }
+
+  // Recheck a buffered browser event without consuming it, granting a write,
+  // extending its lifetime, or disclosing any tool arguments.
+  check(owner:Owner,body:Omit<Receipt,'result'>){
+    const {operation}=this.current(owner,body);
+    if(!operation.sentToPage||operation.permitted||operation.verifying)return fail(409,'tool_result_invalid');
+    operation.verify?.();
+    return {remainingMs:Math.max(0,operation.deadline-Date.now())};
+  }
+
+  private consume(owner:Owner,body:Receipt,verified?:Operation):Promise<void>|undefined{
+    const {active,connection,operation}=this.current(owner,body);
+    if(!this.synthetic&&body.result.status==='success'&&
+       receiptSize(body.result.value,active.stamp.singlePass)>(active.stamp.singlePass?receiptLimits.resultBytes:800))
+      return fail(413,'tool_result_too_large');
     let result=active.stamp.forumRead&&body.result.status==='success'?
       {...body.result,value:forumReadSummary(active.stamp.forumRead,connection.ref.roleRef,operation.args,body.result.value)}:body.result;
     if(active.stamp.inspection&&result.status==='success'&&result.value.status==='ok'){
@@ -520,9 +550,11 @@ export function registerBrowserToolBridge(app:FastifyInstance,access:LocalAccess
   app.addHook('preClose',async()=>bridge.shutdown());
   app.post(prefix+'/connections',{bodyLimit:4096},req=>
     bridge.register(access.authorizedSession(req),parse(appToolReference,req.body)));
+  app.post(prefix+'/check',{bodyLimit:1024},req=>
+    bridge.check(access.authorizedSession(req),parse(operationRef,req.body)));
   if(bridge.requiresPermit)app.post(prefix+'/permit',{bodyLimit:8192},req=>
     bridge.permit(access.authorizedSession(req),parse(permit,req.body)));
-  app.post(prefix+'/results',{bodyLimit:4096},async req=>{
+  app.post(prefix+'/results',{bodyLimit:receiptLimits.resultBytes+1024},async req=>{
     await bridge.accept(access.authorizedSession(req),parse(receipt,req.body));
     return {ok:true};
   });

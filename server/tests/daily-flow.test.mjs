@@ -25,11 +25,14 @@ function lastReceipt(protocol,packet){
 }
 
 for(const [protocol,mode] of [
+  ['openai-compatible','inline-chat'],['openai-compatible','inline-missing'],['openai-compatible','inline-contact'],
+  ['openai-compatible','inline-contact-failed'],
   ['openai-compatible','chat'],['anthropic-native','chat'],['gemini-native','chat'],
   ['openai-compatible','desktop'],['openai-compatible','send'],['openai-compatible','skip'],['openai-compatible','race'],['openai-compatible','retry-save'],['openai-compatible','revoke'],['openai-compatible','reject']
 ])test(mode==='desktop'?'Desktop note planning bills one request on an empty day and none for an existing note':
   protocol+' '+mode+' MCP generates only authorized days with a verified receipt or deferred action',async t=>{
-  const idle=mode==='send'||mode==='skip';
+  const idle=mode==='send'||mode==='skip'||mode.startsWith('inline-contact');
+  const inline=mode.startsWith('inline-');
   let revoke=false;
   const root=realpathSync(mkdtempSync(join(tmpdir(),'cr-'))),business=join(root,'b');
   mkdirSync(business);
@@ -58,7 +61,7 @@ for(const [protocol,mode] of [
   const {id:accountId}=await post('state',{});
   authority.repo.dailyAvailable=(...args)=>accounts.dailyAvailable(accountId,...args);
   const packets=[],generated=[],errors=[],paths=[];
-  const plan=[{name:'use_package',args:{packages:idle?['diary']:['activity','diary']}}];
+  const plan=inline?[]:[{name:'use_package',args:{packages:idle?['diary']:['activity','diary']}}];
   const schedule=['00','05','08','11','14','17','20','23'].map(h=>h+':00 walk').join('\n');
   const transport=async(url,input)=>{
     if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
@@ -80,6 +83,10 @@ for(const [protocol,mode] of [
       const text=JSON.stringify({publishAt:'00:00',text:'Synthetic note from provider'});
       return new Response(mock(protocol,false,false,false,{text}),{headers:{'content-type':'application/json'}});
     }
+    if(mode.startsWith('inline-contact')){
+      const text=JSON.stringify({decision:'send',text:'想起云朵了。',action:{name:step.name,arguments:step.args}});
+      return new Response(mock(protocol,false,false,false,{text}),{headers:{'content-type':'application/json'}});
+    }
     const decision=mode==='send'?{decision:'send',text:'想起云朵了。'}:{decision:'skip'};
     const response=mock(protocol,!idle,!!step,false,{...step,id:'c'+index,text:JSON.stringify(idle?decision:{reply:'我想起那天的云了。'})});
     return new Response(response,{headers:{'content-type':idle?'application/json':'text/event-stream'}});
@@ -87,6 +94,7 @@ for(const [protocol,mode] of [
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');
   // Use an isolated account-mode core with its normal model transport injection point.
   const app=createCore({port:8765,bootstrap:randomUUID(),authority,repository,accountId,
+    ...(['chat','reject','send','skip'].includes(mode)&&{syntheticLegacyTurns:true}),
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
   let browser,context,second;
@@ -304,7 +312,10 @@ for(const [protocol,mode] of [
     return;
   }
   if(idle){
-    plan.push({name:'generate_character_diary',args:{day}});
+    plan.push({name:'generate_character_diary',args:{day,...(inline&&{text:'那天我们看了云。'})}});
+    const failSave=mode==='inline-contact-failed';
+    if(failSave)await page.evaluate(()=>globalThis.flow.failDiarySave());
+    const ack=inline?page.waitForResponse(response=>response.url().endsWith('/token-bill/result')):undefined;
     await page.evaluate(async()=>{
       const {flow}=globalThis;
       Object.assign(flow.state.settings,{toggle0:true,interval:1});
@@ -312,6 +323,32 @@ for(const [protocol,mode] of [
       if(!await flow.saveFixture())throw Error('fixture failed');
       await flow.contact();
     });
+    if(inline){
+      assert.equal((await ack).status(),200);
+      if(failSave){
+        await load();
+        const delivered=await page.evaluate(()=>({
+          messages:globalThis.flow.state.messages.filter(m=>m.kind==='proactive').length,
+          diaries:globalThis.flow.state.roles.find(r=>r.id==='a').chatDaily?.diaries?.length??0
+        }));
+        assert.deepEqual(delivered,{messages:0,diaries:0});
+        assert.equal(packets.length,1);
+        assert.deepEqual(generated,[]);
+        assert.deepEqual(repository.bill.list().map(row=>row.outcome),['save_failed']);
+        assert.deepEqual(errors,[]);
+        return;
+      }
+      await page.waitForFunction(()=>globalThis.flow.state.roles.find(r=>r.id==='a').chatDaily?.diaries?.length===1);
+      await load();
+      assert.deepEqual(await page.evaluate(()=>globalThis.flow.state.messages.filter(m=>m.kind==='proactive').map(m=>m.text)),['想起云朵了。']);
+      const saved=await page.evaluate(()=>globalThis.flow.state.roles.find(r=>r.id==='a').chatDaily.diaries);
+      assert.deepEqual(saved.map(({day,text})=>[day,text]),[[day,'那天我们看了云。']]);
+      assert.equal(packets.length,1);
+      assert.deepEqual(generated,[]);
+      assert.deepEqual(repository.bill.list().map(row=>row.scene),['account-wake']);
+      assert.deepEqual(errors,[]);
+      return;
+    }
     assert.equal(packets.length,3);
     assert.match(JSON.stringify(packets[2]),/pending_delivery/);
     if(mode==='send'){
@@ -331,6 +368,32 @@ for(const [protocol,mode] of [
     assert.equal(decision.outcome,mode==='send'?'saved':'skipped');
     assert.equal(decision.role,'synthetic');
     if(mode==='send')assert.equal(calls.find(row=>row.scene==='character-diary').outcome,'saved');
+    assert.deepEqual(errors,[]);
+    return;
+  }
+  if(inline){
+    const missing=mode==='inline-missing';
+    plan.push({name:'generate_character_diary',args:{day,...(!missing&&{text:'那天我们看了云。'}),replyAfterSuccess:'我把云朵记下了。'}});
+    await page.locator('#chatForm textarea[name=message]').fill('把那天的云写进日记。');
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+    if(missing)await page.locator('[data-action="retryChat"]').waitFor();
+    else await page.waitForFunction(()=>globalThis.flow.saved()&&globalThis.flow.state.messages.some(m=>m.author==='char'));
+    await load();
+    const result=await page.evaluate(()=>({
+      replies:globalThis.flow.state.messages.filter(m=>m.author==='char').map(m=>m.text),
+      entries:globalThis.flow.state.roles.flatMap(r=>(r.chatDaily?.diaries??[]).map(d=>[r.id,d.day,d.text]))
+    }));
+    assert.deepEqual(result.replies,missing?[]:['我把云朵记下了。']);
+    assert.deepEqual(result.entries,missing?[]:[['a',day,'那天我们看了云。']]);
+    assert.equal(packets.length,1);
+    assert.deepEqual(generated,[]);
+    assert.equal(paths.filter(path=>path.endsWith('/private-chat')).length,1);
+    assert.equal(paths.some(path=>path.includes('/language/character-')),false);
+    assert.deepEqual(repository.bill.list().map(row=>row.scene),['private-chat']);
+    const offered=JSON.stringify(packets[0].tools);
+    assert.match(offered,/generate_character_diary/);
+    assert.doesNotMatch(offered,/use_package/);
+    for(const date of [old,other,revoked])assert.ok(!offered.includes(date),date);
     assert.deepEqual(errors,[]);
     return;
   }

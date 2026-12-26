@@ -260,6 +260,7 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         legacyStore.prepare?.(snapshot);
         saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion);
         char.chatDaily=chatDaily;
+        dailyUpdate.onCommit?.(saveVersion);
         return;
       }
       if(!avatarUpdate){
@@ -1763,7 +1764,7 @@ async function recordDailyFailure(attemptKey,error){
   // session and the task keeps its not-done state.
   await save();
 }
-async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,confirmUnknown=false,now=new Date()){
+async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,confirmUnknown=false,now=new Date(),inline){
   const client=globalThis.SnowPhoneModelClient;
   const result=(status,created=false)=>({status,day,created});
   if(!client||client.dailyManaged?.includes(kind))return result('disabled');
@@ -1774,6 +1775,10 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
   const key=JSON.stringify([char.id,kind,day]),pending=dailyPending.get(key);
   if(source==='pending'&&!pending)return result('invalid');
   const origin=pending?.source||source,mcp=origin==='mcp',manual=origin==='manual';
+  // A chat entry is already part of a billed answer. Validate it before claiming
+  // the day and never substitute a fresh generation when the payload is missing.
+  if(inline!==undefined&&(pending||!mcp||source!=='mcp'||!accountMode||typeof inline?.text!=='string'||!inline.text.trim()||
+      inline.text.length>1800||kind==='schedule'&&!parseCharacterSchedule(inline.text)))return result('invalid');
   const dates=dailyDates(now);
   const date=new Date(day+'T12:00:00');
   if(!['schedule','diary'].includes(kind)||!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isFinite(date.getTime())||localDay(date)!==day||
@@ -1824,8 +1829,8 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
     const signal=outerSignal?AbortSignal.any([timeout,outerSignal]):timeout;
     let text,generated=pending?.generated;
     try{
-      if(!current()){await settle('failed');return result('changed');}
-      text=pending?.entry.text??await requestGlobalText('character-'+kind,{
+      if(!current()){await settle(inline?'unknown':'failed');return result('changed');}
+      text=pending?.entry.text??inline?.text??await requestGlobalText('character-'+kind,{
         current:{text:kind==='schedule'?'Write the character’s schedule for the supplied day.':'Write the character’s diary for the supplied day.'},
         history:history.map(item=>({role:item.author==='user'?'user':'assistant',text:item.text})),
         persona:characterPersona(char),
@@ -1834,7 +1839,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
       {role:char.id,source:manual?'manual':mcp?'mcp':'automatic'},
       accountMode?{role:char.id,kind,day,time:due,zone:options.zone,token:ticket,mcp,manual}:undefined);
     }catch(error){
-      const unknown=signal.aborted||error?.billing==='unknown'||[408,504,524].includes(error?.status)||
+      const unknown=!!inline||signal.aborted||error?.billing==='unknown'||[408,504,524].includes(error?.status)||
         /abort|timeout|timed_out|connection|unreachable|incomplete|HTTP 504|network|cancelled/i.test(error?.name+' '+error?.message);
       if(unknown&&accountMode)dailyUnknown.add(key);
       await settle(unknown?'unknown':'failed');
@@ -1859,7 +1864,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
         await settle('unknown');
         return result('changed');
       }
-      if(!await saveState({dailyUpdate:{char,kind,entry,current}})){
+      if(!await saveState({dailyUpdate:{char,kind,entry,current,onCommit:guard?.onDailyCommit}})){
         void client.billResult?.(generated?.requestId,'save_failed');
         return result('unsaved');
       }
@@ -3846,7 +3851,7 @@ async function commitPrivateAction(id,tool,args,guard){
     const space=state.couples?.[id],garden=structuredClone(space?.garden),plant=garden?.active;
     if(!space?.acceptedAt||!plant||plant.health<20||plant.care>=gardenGoal||plant.done||gardenNeed(plant)!==args.task||
        plant.careSlots?.[args.task]===plant.slot||args.generateNote||Date.now()>=gardenStart(plant)+gardenWindow)throw Error('tool_unavailable');
-    if(document.hidden||Date.now()<gardenStart(plant))throw Error('tool_state_conflict');
+    if((document.hidden&&!globalThis.SnowPhoneModelClient?.accountTools)||Date.now()<gardenStart(plant))throw Error('tool_state_conflict');
     if(Date.now()>=gardenStart(plant)+gardenWindow)throw Error('tool_state_conflict');
     if(guard.gardenTurn){
       if(garden.agentTurns?.includes(guard.gardenTurn))throw Error('already_recorded');
@@ -4040,7 +4045,7 @@ async function verifyLocalTarget(id,name,args,event){
     if(JSON.stringify(current)!==target)throw Error('tool_state_conflict');
   };
 }
-function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
+function appToolHandlers(id,reference,valid,turnId,forumRead,reading,backgroundValid=valid){
   const listening=chatJobs.get(id)?.listening;
   const playbackRevision=musicRequest,invitedRole=musicInviteRole,playingAtStart=Boolean(musicAudio&&!musicAudio.paused&&!musicAudio.ended);
   let switched=false;
@@ -4070,13 +4075,13 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
     ['give_user_simulated_money',['wallet.gift',(args,signal,guard)=>giveSimulatedGift(id,turnId,args,signal,guard)]]
   ]);
   const epoch=appToolEpoch;
-  const check=(permission,signal)=>{
+  const check=(permission,signal,background=false)=>{
     signal.throwIfAborted();
     if(legacyStore.currentReading&&['book.annotate','notes.read'].includes(permission)){
       const source=state.messages.find(m=>m.role===id&&m.author==='user'&&m.turnId===turnId&&!m.revoked);
-      if(!source||document.hidden||page!=='chat'||permission==='book.annotate'&&reading?.charId!==id)throw Error('tool_permission_denied');
+      if(!source||!background&&(document.hidden||page!=='chat')||permission==='book.annotate'&&reading?.charId!==id)throw Error('tool_permission_denied');
     }
-    if(!valid()||epoch!==appToolEpoch||appToolBinding?.bindingId!==reference.bindingId||
+    if(!(background?backgroundValid():valid())||epoch!==appToolEpoch||appToolBinding?.bindingId!==reference.bindingId||
       appToolBinding.revision!==reference.revision||roleId!==id||state.settings.behavior4!==true||
       !(appToolGranted.get(permission)>Date.now()))throw Error('tool_permission_denied');
   };
@@ -4104,7 +4109,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
       guard();
       const author=state.roles.find(r=>r.id===id);
       const source=state.messages.find(m=>m.role===id&&m.author==='user'&&m.turnId===turnId&&!m.revoked);
-      if(!author||!turnId||!source||document.hidden||page!=='chat'||roleId!==id)throw Error('tool_permission_denied');
+      if(!author||!turnId||!source||roleId!==id||!globalThis.SnowPhoneModelClient?.accountTools&&(document.hidden||page!=='chat'))throw Error('tool_permission_denied');
       const rows=notesEntries(),now=Date.now();
       if(!args?.title?.trim()||!args?.text?.trim()||args.title.length>120||args.text.length>400||
          Object.keys(args).some(k=>!['title','text'].includes(k)))throw Error('invalid_tool_arguments');
@@ -4126,11 +4131,12 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
     const char=state.roles.find(item=>item.id===id);
     for(const kind of ['schedule','diary']){
       if(char?.permissions?.[kind==='schedule'?11:12]!==true)continue;
-      actions.set('generate_character_'+kind,['character.schedule.read',async(args,signal,guard)=>{
-        if(!args||Object.keys(args).length!==1||typeof args.day!=='string'||reference.roleRef!==id)
+      actions.set('generate_character_'+kind,['character.schedule.read',async(args,signal,guard,event)=>{
+        const inline=event?.inlineGeneration===true;
+        if(!args||Object.keys(args).length!==(inline?2:1)||typeof args.day!=='string'||reference.roleRef!==id)
           throw Error('invalid_tool_arguments');
         guard();
-        const outcome=await requestCharacterDaily(char,kind,args.day,'mcp',guard,signal);
+        const outcome=await requestCharacterDaily(char,kind,args.day,'mcp',guard,signal,false,new Date(),inline?args:undefined);
         guard();
         return {status:outcome.created?'saved':'unavailable',day:args.day};
       }]);
@@ -4141,7 +4147,9 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
   }
   const reads=[...appToolReads,...(ownerPage?privateReads:[])].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
     .map(([name,[permission,read]])=>[name,async(args,signal,event)=>{
-      check(permission,signal);
+      const background=globalThis.SnowPhoneModelClient?.accountTools&&backgroundAppTools.has(name);
+      const verify=()=>check(permission,signal,background);
+      verify();
       if(!args||typeof args!=='object'||Array.isArray(args)||(!name.includes('events')&&!['inspect_phone_app','read_notes','read_character_diary'].includes(name)&&Object.keys(args).length)){
         throw Error('invalid_tool_arguments');
       }
@@ -4157,7 +4165,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
       }else if(life&&['calendar.read','character.schedule.read'].includes(permission)){
         const calendar=permission==='calendar.read';
         const data=await life.read(id,{view:calendar?'calendar':'activity',signal});
-        check(permission,signal);
+        verify();
         legacyStore.requireVersion(version);
         snapshot=calendar?{...snapshot,events:life.projectEvents(data)}:
           {...snapshot,roles:snapshot.roles.map(item=>item.id===id?life.projectRole(item,data):item)};
@@ -4165,12 +4173,12 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
       const social=globalThis.SnowPhoneModelClient?.isolatedSocial;
       if(social&&permission==='garden.read'){
         const data=await social.toolRead(reference,name,signal,event);
-        check(permission,signal);
+        verify();
         legacyStore.requireVersion(version);
         snapshot={...snapshot,couples:{[id]:data.couples[0]?.payload}};
       }
       const sensitive=legacyStore.requireCurrent&&['read_notes','read_shared_reading_position'].includes(name);
-      if(sensitive){await legacyStore.requireCurrent();check(permission,signal);}
+      if(sensitive){await legacyStore.requireCurrent();verify();}
       const result=await read(snapshot,id,args,new Date(),name==='read_notes'?event:reading);
       if(sensitive){
         await modelClient().modelSettings('/app-tools/permissions/current',{method:'POST',body:{reference,tool:name},autoConnect:false,signal});
@@ -4178,17 +4186,18 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading){
       }
       await Promise.resolve();
       legacyStore.requireVersion(version);
-      check(permission,signal);
+      verify();
       return result;
     }]);
   const writes=[...actions].filter(([, [permission]])=>appToolGranted.get(permission)>Date.now())
     .map(([name,[permission,run]])=>[name,async(args,signal,event)=>{
-      check(permission,signal);
+      const background=globalThis.SnowPhoneModelClient?.accountTools&&backgroundAppTools.has(name);
+      check(permission,signal,background);
       if(event?.writeDigest&&name==='use_x_forum'&&['publish','reply'].includes(args.action)&&
         Object.keys(args).some(field=>!['action','text','postId'].includes(field)&&!(field==='imageDescription'&&event.generation===true&&event.generated&&Object.hasOwn(event.generated,'image'))))throw Error('invalid_tool_arguments');
       const verify=event?.writeDigest?await verifyLocalTarget(id,name,args,event):undefined;
-      check(permission,signal);
-      const guard=(...target)=>{check(permission,signal);verify?.(...target);};
+      check(permission,signal,background);
+      const guard=(...target)=>{check(permission,signal,background);verify?.(...target);};
       if(event?.pageReceipt)guard.pageOperation=event.operationId;
       if(verify){
         guard.permit=async()=>{
@@ -4792,6 +4801,11 @@ function textResponseLanguage(){
 function textRequestFailure(error){
   const upstream=error.upstream;
   const help={
+    provider_stream_incomplete:['没有收到完整回复。','The reply stream ended early.'],
+    tool_cancelled:['工具操作已中止，请先核对操作结果。','The tool stopped. Check the outcome before trying again.'],
+    tool_timed_out:['工具等待超时，请先核对操作结果。','The tool timed out. Check the outcome before trying again.'],
+    tool_result_invalid:['工具回执已失效，请先核对操作结果。','The tool receipt is no longer valid. Check the outcome before trying again.'],
+    tool_connection_expired:['工具连接已过期。','The tool connection expired.'],
     memory_forbidden:['角色记忆授权已失效或不可用，请重新进入对话并核对角色权限。','Memory access is unavailable. Reopen the chat and check character permissions.'],
     chat_source_unavailable:['暂时无法核实本轮消息和引用，已保留消息，请稍后重试。','Unable to verify this message and its quotes. Your message is saved. Please retry later.'],
     context_budget_exceeded:['当前输入超出可用空间，请检查上下文窗口和最大输出 Token。','The input does not fit. Check the context window and maximum output tokens.'],
@@ -4940,7 +4954,7 @@ async function commitSharedGarden(id,turnId,args,version,guard){
   const check=()=>{
     guard();
     const source=state.messages.find(m=>m.role===id&&m.author==='user'&&m.turnId===turnId&&!m.revoked);
-    if(!source||declinesGarden(source.text)||document.hidden||page!=='chat'||roleId!==id||
+    if(!source||declinesGarden(source.text)||!globalThis.SnowPhoneModelClient?.accountTools&&(document.hidden||page!=='chat')||roleId!==id||
       state.couples?.[id]!==space||sharedGardenVersion(id)!==version||!sharedGardenChoices(space,turnId).includes(task))
       throw Error('tool_state_conflict');
   };
@@ -4967,8 +4981,8 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
   const source=state.messages.find(m=>m.role===id&&m.author==='user'&&m.turnId===turnId&&!m.revoked);
   if(!job||!char||!source||!turnId)return;
   const original=source.text;
-  const current=()=>{
-    if(job!==chatJobs.get(id)||document.hidden||page!=='chat'||role()!==char||!state.messages.includes(source)||
+  const current=(background=false)=>{
+    if(job!==chatJobs.get(id)||!background&&(document.hidden||page!=='chat')||role()!==char||!state.messages.includes(source)||
       source.turnId!==turnId||source.text!==original||source.revoked||job.declinedAction)throw Error('tool_permission_denied');
   };
   if(reading?.charId===id&&legacyStore.currentReading){
@@ -4997,7 +5011,7 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
   const version=saveVersion;
   const add=(tool,run)=>actions.set(tool,['garden.read',async(args,signal,guard)=>{
     const check=()=>{
-      guard();current();
+      guard();current(tool==='read_garden_journal');
       if(state.couples?.[id]!==space||!space.acceptedAt||saveVersion!==version)throw Error('tool_state_conflict');
       legacyStore.requireVersion(version);
     };
@@ -5060,14 +5074,20 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
       journal:{...garden.journal,[species]:{...garden.journal[species],charNote:comment}}}}),
     (saved,{species,comment})=>saved?.garden?.lastAgentTurn===turnId&&saved.garden.journal?.[species]?.charNote===comment);
 }
-function characterCatalog(handlers){
+function characterCatalog(handlers,actorId){
   const tools=['place_takeout_order','place_shopping_order','give_user_simulated_money'].filter(key=>handlers?.has(key));
   if(!tools.length)return;
   const prices={};
   if(tools.includes('place_shopping_order'))for(const {id,cents} of shopCatalog)prices[id]=cents;
-  if(tools.includes('place_takeout_order'))for(const [id,[shop,index]] of giftMenu)
-    prices[id]=Math.round(deliveryCart(shop,{[index]:1}).total*100);
-  return {tools,prices};
+  const meals=[];
+  if(tools.includes('place_takeout_order'))for(const [id,[shop,index]] of giftMenu){
+    const dish=deliveryCart(shop,{[index]:1});
+    prices[id]=Math.round(dish.total*100);
+    if(dish.items[0]?.name)meals.push({id,title:dish.items[0].name});
+  }
+  const balance=actorId&&globalThis.SnowPhoneModelClient?.accountTools?roleAccount(actorId).balance:undefined;
+  return {tools,prices,...(Number.isSafeInteger(balance)&&balance>=0&&{characterBalanceCents:balance}),...(tools.includes('place_shopping_order')&&{products:shopCatalog.map(({id,title})=>({id,title}))}),
+    ...(meals.length&&{meals})};
 }
 function privateTurnChoices(char,message,handlers){
   const space=state.couples?.[char.id],plant=space?.garden?.active,now=Date.now();
@@ -5194,6 +5214,15 @@ async function applyTurnChoices(char,message,choices,reply,handlers,job,valid){
     job.notices.push(voiceAddressText('已加入 Char 的收藏','Saved to Char’s collection'));
   }
 }
+function prepareTurnHandlers(handlers,job,accountTools){
+  if(!handlers)return;
+  observeTurnWrites(handlers,job);
+  watchActions(handlers,job);
+  // Mark the final wrappers so visibility changes do not cancel an authorized background action.
+  if(accountTools)for(const [name,handler] of handlers){
+    if(backgroundAppTools.has(name))handler.backgroundAppTool=true;
+  }
+}
 function observeTurnWrites(handlers,job){
   for(const name of ['draft_user_moment','draft_user_reply','publish_character_moment','change_chat_theme',
     'create_calendar_event','append_shared_note','read_notes','read_shared_reading_position','edit_signed_note','set_signed_note_star','search_signed_notes',
@@ -5216,7 +5245,7 @@ function observeTurnWrites(handlers,job){
     if(!handler)continue;
     handlers.set(name,async(...args)=>{
       const turn=job.message.turnId,role=job.message.role;
-      if(document.hidden||roleId!==role)throw Error('tool_permission_denied');
+      if(roleId!==role||document.hidden&&!(globalThis.SnowPhoneModelClient?.accountTools&&backgroundAppTools.has(name)))throw Error('tool_permission_denied');
       if(job.spent||deliveryOrder('gift-'+turn)||state.shopping?.orders?.some(o=>o.id==='gift-'+turn)||
         state.wallet?.ledger?.some(e=>e.id==='transfer:char-gift:'+role+':'+turn))throw Error('already_recorded');
       job.spent=true;
@@ -5622,7 +5651,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(playback)input.app.sharedPlayback=playback;
     if(music?.current())input.app.musicComments=JSON.stringify(music.offer);
     const reference=appToolBinding;
-    const handlers=message.kind!=='amber'&&!message.musicShare&&state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,foreground,turnId,forumRead,reading):undefined;
+    const handlers=message.kind!=='amber'&&!message.musicShare&&state.settings.behavior4===true&&reference?.roleRef===id?appToolHandlers(id,reference,foreground,turnId,forumRead,reading,valid):undefined;
     // These paths can capture a local writer before the normal chat action observer runs.
     removeDeclinedSpending(handlers,text,input.history);
     if(!capabilities.noteRole&&!hasForegroundTools())handlers?.delete('read_notes');
@@ -5679,20 +5708,19 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const client=modelClient();
     if(hasForegroundTools()&&!restricted&&state.settings.behavior4===true){
       job.track=true;
-      observeTurnWrites(handlers,job);
-      watchActions(handlers,job);
+      prepareTurnHandlers(handlers,job,client.accountTools);
       const choices=privateTurnChoices(char,message,handlers);
       if(media.length&&!handlers?.size)choices.nativeMedia=true;
       if(handlers?.has('invite_star_trail'))choices.game=true;
       if(client.ownerBudget&&!replaced&&canOfferToys(char,message))choices.toysRole=char.id;
-      const catalog=characterCatalog(handlers);
+      const catalog=characterCatalog(handlers,id);
       if(catalog)choices.catalog=catalog;
       if(job.listening&&handlers?.has('search_shared_music'))choices.music=job.listening.choices;
       if(Object.keys(choices).length)body.personal=choices;
     }
     if(client.accountTools&&!restricted&&message.kind!=='amber'){
       const daily=handlers?.has('generate_character_diary')||handlers?.has('generate_character_schedule');
-      body.personal={...body.personal,mcp:true,...(daily&&{dailyZone:dailyZone()}),...(!replaced&&mayOfferAgentCall(id)&&{voiceCall:true})};
+      body.personal={...body.personal,mcp:true,appSnapshot:true,inlineGeneration:true,...(daily&&{dailyZone:dailyZone()}),...(!replaced&&mayOfferAgentCall(id)&&{voiceCall:true})};
     }
     if(amber&&(!replaced||message.kind==='amber')&&message.id&&!message.musicShare&&(!message.kind||['amber','voiceMessage'].includes(message.kind))){
       body.personal={...body.personal,amber:{role:id,turnSource:message.id,
@@ -5874,8 +5902,13 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(handled)job.notices.push(job.unconfirmedTheme?
       voiceAddressText('背景保存未确认，请刷新后核对。','Background not confirmed. Reload to check.') :
       declinedToolNotice(job.declinedAction));
+    const interrupted=error.billing==='unknown'||['provider_stream_incomplete','model_connection_failed','tool_timed_out',
+      'tool_result_invalid','tool_cancelled','tool_connection_expired'].includes(error.message)||
+      job.requestId&&['AbortError','TimeoutError','TypeError'].includes(error.name);
+    const warning=interrupted?voiceAddressText(' 未自动重发，重试可能再次计费。',' No automatic retry. You may be charged again if you retry.'):'';
     chatResults.set(id,{notice:turnStatus(job),requestId:job.requestId||error.requestId,message,replaced,detail:error.detail,unsavedActivity,
-      error:handled?'':controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':'回复失败 · '+textRequestFailure(error)});
+      error:handled?'':controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':
+        voiceAddressText('回复失败 · ','Reply failed · ')+textRequestFailure(error)+warning});
     rememberChatFailure(id,chatResults.get(id));
   }finally{
     chatJobs.delete(id);pending.delete(id);
@@ -12735,15 +12768,19 @@ async function applySharedMusic(id,args,signal,guard=()=>signal.throwIfAborted()
   legacyStore.requireVersion(saveVersion);
   const previous=state.sharedMusicPlaylists;
   let value;
+  const select=index=>{
+    const track=Number.isInteger(index)&&index>=0&&index<300?tracks[index]:undefined;
+    return track&&{title:shortTitle(track),artist:appToolText(String(track.artist||''),60),
+      originalId:track.originalId,id:track.id,url:track.url};
+  };
   if(args.action==='create'){
     if(playlist||typeof args.title!=='string'||!args.title.trim()||args.title.trim().length>60)return {status:'unavailable'};
-    value={title:args.title.trim(),tracks:[]};
+    const first=select(args.queueIndex);
+    if(args.queueIndex!==undefined&&!first)return {status:'unavailable'};
+    value={title:args.title.trim(),tracks:first?[first]:[]};
   }else{
-    const index=args.queueIndex??musicIndex;
-    const track=Number.isInteger(index)&&index>=0&&index<300?tracks[index]:undefined;
-    if(!playlist||!track||!['add','replace'].includes(args.action))return {status:'unavailable'};
-    const selection={title:shortTitle(track),artist:appToolText(String(track.artist||''),60),
-      originalId:track.originalId,id:track.id,url:track.url};
+    const selection=select(args.queueIndex??musicIndex);
+    if(!playlist||!selection||!['add','replace'].includes(args.action))return {status:'unavailable'};
     const updated=[...playlist.tracks];
     if(args.action==='add'){
       if(updated.length>=50||updated.some(item=>item.title===selection.title&&item.artist===selection.artist))return {status:'unavailable'};
@@ -13304,28 +13341,67 @@ function shopAction(button){
   shopRefresh();
 }
 const giftMenu=new Map([['beef-noodles',[0,0]],['scallion-noodles',[0,1]],['pork-dumplings',[1,0]],['vegetable-buns',[1,1]],['soy-milk',[1,2]],['chicken-rice',[2,0]],['tomato-beef-rice',[2,1]],['grape-tea',[3,0]],['bubble-milk',[3,1]]]);
-// Selections are valid only for this character and this foreground turn.
+// Direct name lookup is deterministic. Ambiguity is unavailable, never a guess.
+function uniqueNamedGift(entries,name,shopName){
+  const normalized=value=>String(value??'').normalize('NFKC').trim().toLocaleLowerCase();
+  if(!normalized(name))return;
+  const found=entries.filter(entry=>normalized(entry.matchName)===normalized(name)&&
+    (!shopName||normalized(entry.matchShop)===normalized(shopName)));
+  if(found.length===1)return found[0];
+}
+const declinesExpedite=text=>/别催|不要加急|不用加急|不加急|不要立即|别立即|do not expedite|don't expedite/i.test(text);
+const backgroundAppTools=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule','get_garden_status',
+  'get_garden_tasks','read_daily_checkins','manage_shared_garden','tend_shared_plant','read_garden_journal',
+  'create_signed_note','browse_shopping','read_shopping_orders','place_shopping_order','send_shopping_gift','expedite_shopping_gift',
+  'browse_takeout','read_takeout_orders','place_takeout_order','send_takeout_gift']);
+// Selections belong to the original authorized turn, regardless of the displayed screen.
 function registerShopNoteTools(actions,id,turnId){
-  const refs=new Map(),t=voiceAddressText;
+  const refs=new Map(),snapshotQueries=new Map(),t=voiceAddressText;
   const text=(value,max=40)=>appToolText(String(value??''),max);
   const matches=(query,...values)=>{
     const haystack=values.join(' ').toLocaleLowerCase();
     return (query||'').trim().toLocaleLowerCase().split(/\s+/).every(term=>haystack.includes(term));
   };
-  const register=(name,scope,run)=>actions.set(name,[scope,async(args,signal,guard)=>{
+  const register=(name,scope,run)=>actions.set(name,[scope,async(args,signal,guard,event)=>{
     guard();
     const message=state.messages.find(m=>m.author==='user'&&m.role===id&&m.turnId===turnId&&!m.revoked);
-    if(!message||!turnId||roleId!==id||document.hidden||page!=='chat')throw Error('tool_permission_denied');
+    if(!message||!turnId||roleId!==id||!backgroundAppTools.has(name)&&(document.hidden||page!=='chat'))throw Error('tool_permission_denied');
     if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
     const version=saveVersion;
     await guard.permit();
     await legacyStore.requireCurrent?.();
     guard();
     if(saveVersion!==version||message.revoked||!state.messages.includes(message))throw Error('tool_state_conflict');
-    return run(args,guard,message);
+    return run(args,guard,message,event?.toolCallId?.startsWith('snapshot:')===true);
   }]);
-  function list(kind,args,entries){
+  function list(kind,args,entries,request){
     const items=entries.filter(item=>matches(args.query,...item.keys));
+    // Keep continuation offsets in the same order for the lifetime of this turn.
+    if(request)snapshotQueries.set(kind,request);
+    else if(!args.offset)snapshotQueries.delete(kind);
+    const ranking=!args.query&&snapshotQueries.get(kind);
+    if(ranking){
+      const query=ranking.normalize('NFKC').toLowerCase();
+      const mentioned=value=>value&&query.includes(value.normalize('NFKC').toLowerCase());
+      const score=({row})=>{
+        const title=row.title.replace(/ × \d+$/u,'');
+        const shop=mentioned(row.shop)?3:0;
+        if(mentioned(title))return 10+shop;
+        if(row.status==='pending'&&/代付|proxy/i.test(query))return 9;
+        if(kind==='shopping'&&row.sent&&row.status!=='delivered'&&/加急|立即送达|expedite/i.test(query))return 8;
+        // A short item name such as “花瓶” can be part of a longer saved title.
+        for(let i=0;i<title.length-1;i++){
+          const part=title.slice(i,i+2);
+          if(/^[\p{Script=Han}]{2}$/u.test(part)&&mentioned(part))return 4+shop;
+        }
+        if(shop)return shop;
+        if(mentioned(row.category))return 2;
+        return 0;
+      };
+      const price=/便宜|低价|省钱|最低|cheapest|lowest price/i.test(query)?1:
+        /最贵|最高价|most expensive/i.test(query)?-1:0;
+      items.sort((a,b)=>score(b)-score(a)||price*(a.row.cents-b.row.cents));
+    }
     const start=args.offset||0,rows=[];
     for(const item of items.slice(start,start+3)){
       const ref=uuid(),row={ref,...item.row};
@@ -13343,7 +13419,7 @@ function registerShopNoteTools(actions,id,turnId){
     if(!item.current()||JSON.stringify(item.record)!==item.version)throw Error('tool_state_conflict');
     return item.record;
   }
-  register('browse_takeout','takeout.order',args=>{
+  const takeoutEntries=()=>{
     const dishes=[];
     for(const [shop,store] of [...deliveryShops,...(state.generatedDeliveryShops||[])].entries()){
       const label=deliveryName(shop);
@@ -13351,25 +13427,27 @@ function registerShopNoteTools(actions,id,turnId){
         const {packing,fee,total,minutes}=deliveryCart(shop,{[index]:1});
         const cents=Math.round(total*100);
         if(!Number.isSafeInteger(cents)||cents<=0||!Number.isSafeInteger(minutes)||minutes<1)continue;
-        dishes.push({keys:[label,store.category,title,description],record:{store,shop,index},current:()=>deliveryStore(shop)===store&&deliveryName(shop)===label,
+        dishes.push({keys:[label,store.category,title,description],matchName:title,matchShop:label,record:{store,shop,index},current:()=>deliveryStore(shop)===store&&deliveryName(shop)===label,
           row:{title:text(title),shop:text(label),description:text(description,48),category:text(store.category,24),
             cents,packingCents:Math.round(packing*100),deliveryCents:Math.round(fee*100),minutes}});
       }
     }
-    return list('dish',args,dishes);
-  });
-  register('browse_shopping','shopping.order',args=>{
+    return dishes;
+  };
+  register('browse_takeout','takeout.order',(args,guard,message,snapshot)=>list('dish',args,takeoutEntries(),snapshot&&message.text));
+  const shoppingEntries=()=>{
     const picks=()=>state.shopping?.recommendations?.[id]||[];
     const products=[...picks(),...shopCatalog].filter(item=>item?.id&&item.title&&Number.isSafeInteger(item.cents)&&item.cents>0&&item.cents<=10000000);
-    return list('item',args,products.map(item=>({
-      keys:[item.title,item.category,item.description],record:item,current:()=>shopCatalog.includes(item)||picks().includes(item),
+    return products.map(item=>({
+      keys:[item.title,item.category,item.description],matchName:item.title,record:item,current:()=>shopCatalog.includes(item)||picks().includes(item),
       row:{title:text(item.title,55),description:text(item.description,80),category:text(item.category,24),
         cents:item.cents,recommended:!shopCatalog.includes(item)}
-    })));
-  });
+    }));
+  };
+  register('browse_shopping','shopping.order',(args,guard,message,snapshot)=>list('item',args,shoppingEntries(),snapshot&&message.text));
   for(const domain of ['shopping','takeout']){
     const food=domain==='takeout',scope=domain+'.order';
-    register('read_'+domain+'_orders',scope,args=>{
+    register('read_'+domain+'_orders',scope,(args,guard,message,snapshot)=>{
       const orders=()=>food?deliveryOrders():state.shopping?.orders||[];
       const rows=[];
       for(const order of orders()){
@@ -13385,13 +13463,20 @@ function registerShopNoteTools(actions,id,turnId){
           row:{title:text(title,54),cents,sent,status,...(Number.isSafeInteger(arrival)&&{arrival}),
             ...(food&&{shop:text(order.shop),...(order.review&&{review:text(order.review,80)})})}});
       }
-      return list(domain,args,rows);
+      return list(domain,args,rows,snapshot&&message.text);
     });
-    register('send_'+domain+'_gift',scope,async({ref},guard,message)=>{
+    register('send_'+domain+'_gift',scope,async({ref,productName,dishName,shopName,deliverNow},guard,message)=>{
       if(declinesSpending(message.text)||state.wallet?.ledger?.some(e=>e.id==='transfer:char-gift:'+id+':'+turnId))
         throw Error('tool_permission_denied');
-      const chosen=select(food?'dish':'item',ref);
-      const receipt=await sendCatalogGift(id,turnId,domain,{},guard,chosen);
+      let chosen;
+      if(ref)chosen=select(food?'dish':'item',ref);
+      else{
+        const entry=uniqueNamedGift(food?takeoutEntries():shoppingEntries(),food?dishName:productName,food?shopName:undefined);
+        if(!entry)return {status:'unavailable'};
+        if(!entry.current())throw Error('tool_state_conflict');
+        chosen=entry.record;
+      }
+      const receipt=await sendCatalogGift(id,turnId,domain,{deliverNow},guard,chosen);
       if(receipt.status!=='ok')throw Error('already_recorded');
       return receipt;
     });
@@ -13407,10 +13492,19 @@ function registerShopNoteTools(actions,id,turnId){
     await commitAppToolFields({deliveryOrders:{...state.deliveryOrders,[order.id]:changed}},guard);
     return {status:'ok'};
   });
-  register('expedite_shopping_gift','shopping.order',async({ref},guard,message)=>{
-    const order=select('shopping',ref);
-    if(order.payment!=='character'||order.recipientId!=='user'||order.notifiedAt||shopDeliveryStage(order)===shopDeliveredStage||
-      declinesSpending(message.text)||/别催|不要加急|不用加急|不加急|do not expedite/i.test(message.text))throw Error('tool_permission_denied');
+  register('expedite_shopping_gift','shopping.order',async({ref,onlyPending},guard,message)=>{
+    if(declinesSpending(message.text)||declinesExpedite(message.text))throw Error('tool_permission_denied');
+    const eligible=o=>o.roleId===id&&(!o.role||o.role===id)&&o.payment==='character'&&o.recipientId==='user'&&
+      !o.notifiedAt&&shopDeliveryStage(o)!==shopDeliveredStage;
+    let order;
+    if(onlyPending===true&&!ref){
+      const candidates=(state.shopping?.orders||[]).filter(eligible);
+      if(candidates.length!==1)return {status:'unavailable'};
+      order=candidates[0];
+    }else{
+      order=select('shopping',ref);
+      if(!eligible(order))throw Error('tool_permission_denied');
+    }
     const now=Date.now(),arrived={...order,shippedAt:Math.min(order.shippedAt||now,now),arrivesAt:now,notifiedAt:now};
     const notice={role:id,shopOrderId:order.id,kind:'shopArrived',text:'购物已送达 · '+order.lines.map(row=>row.title).join('、'),
       author:'char',createdAt:now};
@@ -13420,9 +13514,9 @@ function registerShopNoteTools(actions,id,turnId){
   });
   const signed=()=>privateNotes(state,id).filter(n=>n.authorRole===id&&['chat','idle'].includes(n.source));
   const editable=n=>!n.signedAppends?.length&&!!n.updatedAt&&(n.updatedAt===n.createdAt||n.updatedAt===n.authorEditedAt);
-  register('search_signed_notes','notes.read',async args=>{
+  register('search_signed_notes','notes.read',async(args,guard,message,snapshot)=>{
     const result=list('signed',args,signed().map(n=>({keys:[n.title,n.body],record:n,current:()=>signed().includes(n),
-      row:{title:text(n.title,50),excerpt:text(n.body,90),editable:editable(n)}})));
+      row:{title:text(n.title,50),excerpt:text(n.body,90),editable:editable(n)}})),snapshot&&message.text);
     if(result.rows.length)await approvePrivateAction(id,t('本次向模型分享这些署名备忘录摘录？','Share these signed note excerpts with the model this time?')+
       '\n'+result.rows.map(row=>row.title+'\n'+row.excerpt).join('\n\n'));
     return result;
@@ -13471,6 +13565,12 @@ async function sendCatalogGift(roleId,turnId,domain,args,guard,chosen){
     if(!item)throw Error('invalid_tool_arguments');
     title=item.title;cents=item.cents;
     Object.assign(order,{lines:[{...item,qty:1}],shippedAt:createdAt+shopDeliveryMs/4,arrivesAt:createdAt+shopDeliveryMs});
+    if(args.deliverNow===true){
+      const source=state.messages.find(m=>m.role===roleId&&m.author==='user'&&m.turnId===turnId&&!m.revoked);
+      if(!source||declinesExpedite(source.text))
+        throw Error('tool_permission_denied');
+      order.shippedAt=order.arrivesAt=order.notifiedAt=createdAt;
+    }
     const data=state.shopping||{cart:[],addresses:{},recommendations:{}};
     fields.shopping={...data,orders:[order,...(data.orders||[])]};
     message.shopOrderId=id;
@@ -13478,7 +13578,7 @@ async function sendCatalogGift(roleId,turnId,domain,args,guard,chosen){
   order.roleFunds=rolePosting(roleId,-cents);
   message.text='送给你的模拟订单 · '+title;
   await commitAppToolFields(fields,guard);
-  return {status:'ok',orderId:id,title,cents};
+  return {status:'ok',orderId:id,title,cents,...(domain==='shopping'&&order.notifiedAt&&{delivered:true})};
 }
 async function shopPlaceOrder(form){
   if(!form.isConnected||shop.screen!=='checkout')return;
@@ -13946,7 +14046,11 @@ async function applyForumTool(id,turnId,args,signal,guard,reference,event,forumR
     case 'refresh':{
       const prefs=local.preferences||current?.preferences||{};
       if(event?.writeDigest&&!event.generated?.post)throw Error('tool_permission_denied');
-      const generated=event?.writeDigest?{records:[event.generated.post],postCount:1,remainingReplies:0}:await requestForumRecords(prefs,signal,{role:id,source:'mcp'});
+      const post=event?.writeDigest?event.generated.post:args.post;
+      if(event?.inlineGeneration&&(!post||typeof post.text!=='string'||!post.text.trim()||post.text.length>1000||
+        typeof post.name!=='string'||!post.name.trim()||post.name.length>32||typeof post.handle!=='string'||
+        !/^[a-zA-Z0-9_]{1,15}$/.test(post.handle)||Object.keys(post).length!==3))throw Error('invalid_tool_arguments');
+      const generated=post?{records:[post],postCount:1,remainingReplies:0}:await requestForumRecords(prefs,signal,{role:id,source:'mcp'});
       signal.throwIfAborted();
       guard();
       if(!social&&(state.forum!==current||JSON.stringify(state.forum)!==currentVersion))throw Error('tool_state_conflict');
@@ -17995,7 +18099,8 @@ function accountContactCare(id,care,turn,now){
     now>=gardenStart(plant)&&now<gardenStart(plant)+gardenWindow&&
     garden.lastAgentTurn!==turn&&!garden.agentTurns?.includes(turn);
 }
-async function commitAccountContact(id,{message,note,care,daily},current,canAct){
+async function commitAccountContact(char,{message,note,care,daily},current,canAct,signal,onDailyCommit){
+  const id=char.id;
   const turn=message.id;
   if(typeof turn!=='string'||!turn||message.role!==id||message.author!=='char'||message.kind!=='proactive'||
      message.revoked||!Number.isSafeInteger(message.createdAt)||typeof message.text!=='string'||!message.text.trim()||
@@ -18003,7 +18108,9 @@ async function commitAccountContact(id,{message,note,care,daily},current,canAct)
   const guard=()=>{
     if(!current()||state.messages.some(m=>m.id===turn))throw Error('tool_state_conflict');
     if(daily!==undefined){
-      if(!daily||!['schedule','diary'].includes(daily.kind)||typeof daily.day!=='string'||Object.keys(daily).length!==2||
+      const inline=daily&&Object.hasOwn(daily,'text');
+      if(!daily||!['schedule','diary'].includes(daily.kind)||typeof daily.day!=='string'||Object.keys(daily).length!==(inline?3:2)||
+        inline&&(typeof daily.text!=='string'||!daily.text.trim()||daily.text.length>1800||daily.kind==='schedule'&&!parseCharacterSchedule(daily.text))||
         !canAct('character.schedule.read')||state.roles.find(r=>r.id===id)?.permissions?.[daily.kind==='schedule'?11:12]!==true)
         throw Error('tool_permission_denied');
       return;
@@ -18020,6 +18127,12 @@ async function commitAccountContact(id,{message,note,care,daily},current,canAct)
     if(care!==undefined&&(!care||!accountContactCare(id,care,turn,Date.now())))throw Error('tool_state_conflict');
   };
   guard();
+  if(daily&&Object.hasOwn(daily,'text')){
+    guard.onDailyCommit=onDailyCommit;
+    const result=await requestCharacterDaily(char,daily.kind,daily.day,'mcp',guard,signal,false,new Date(),daily);
+    if(result.status!=='saved'||result.created!==true)throw Error('daily_not_confirmed');
+    guard();
+  }
   const fields={messages:[...state.messages,message]};
   if(note!==undefined){
     const rows=notesEntries();
@@ -18069,7 +18182,8 @@ async function checkAccountContact({scheduled=false,since=0}={}){
       const allowed=()=>!signal.aborted&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&state.settings.toggle0&&char.permissions?.[0]===true&&
         (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&latestTimedText()===last;
-      const id=char.id,permissions=char.permissions,version=saveVersion;
+      const id=char.id,permissions=char.permissions;
+      let version=saveVersion;
       const mcp=modelClient().accountTools,proactiveActions=mcp&&state.settings.behavior4===true;
       const reference=appToolBinding?.roleRef===id?appToolBinding:undefined;
       const canAct=scope=>proactiveActions&&modelClient().accountTools&&state.settings.behavior4===true&&saveVersion===version&&
@@ -18083,7 +18197,7 @@ async function checkAccountContact({scheduled=false,since=0}={}){
       const before=contactState();
       const current=()=>allowed()&&navigator.onLine&&char.id===id&&char.permissions===permissions&&contactState()===before;
       const body={role:id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
-        ...(mcp&&{mcp:true,...(proactiveActions&&{proactiveActions:true}),...(mayOfferAgentCall(id)&&{voiceCall:true})})};
+        ...(mcp&&{mcp:true,inlineGeneration:true,...(proactiveActions&&{proactiveActions:true}),...(mayOfferAgentCall(id)&&{voiceCall:true})})};
       const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(45000)]);
       try{
         contactJobRole=id;
@@ -18101,11 +18215,12 @@ async function checkAccountContact({scheduled=false,since=0}={}){
         const result=event?.handled?event:await coreModelRequest('/account-wake',{method:'POST',body,signal:requestSignal()});
         if(!result.message)continue;
         if(result.voiceCall===true)result.message.voiceCall=true;
-        try{await commitAccountContact(id,result,current,canAct);}
+        // Only the confirmed daily write may advance the expected revision.
+        try{await commitAccountContact(char,result,current,canAct,signal,saved=>{version=saved});}
         catch(error){void modelClient().billResult?.(result.message.id,'save_failed');throw error;}
         void modelClient().billResult?.(result.message.id,'saved');
         showIncomingMessage(result.message);
-        if(result.daily){
+        if(result.daily&&!Object.hasOwn(result.daily,'text')){
           const check=()=>{
             if(signal.aborted||!state.settings.toggle0||char.permissions?.[0]!==true||
                !state.messages.includes(result.message)||result.message.revoked||hadSense&&char.permissions?.[14]!==true||

@@ -46,7 +46,7 @@ async function turn(t,protocol,args,options={}){
     // A server-only account turn. No browser bridge, memory read or plugin is registered.
     registerPrivateChat(host,access,repository,transport,headers,undefined,{privateOwner:true},
       options.memory,...Array(17).fill(undefined),/* accountActive */options.local?undefined:()=>active,
-      undefined,options.chat);
+      undefined,options.chat,undefined,!options.legacy);
   }}});
   t.after(()=>app.close());
   const host='127.0.0.1:'+port,origin='http://'+host;
@@ -104,7 +104,13 @@ for(const [label,patch,options] of [
   ['choice already made',{},{steps:[{name:'select_voice_reply',args:{}}]}]
 ]){
   test('Combined reply rejects '+label+' without delivery after at most one correction',async t=>{
-    const {end,packets}=await turn(t,'openai-compatible',{...prompt,...patch},options);
+    const {end,packets}=await turn(t,'openai-compatible',{...prompt,...patch},{...options,legacy:true});
+    if(!options?.steps){
+      const current=await turn(t,'openai-compatible',{...prompt,...patch},options);
+      assert.equal(current.packets.length,1);
+      assert.equal(current.end.code,options?.revoke?'configuration_changed':'invalid_tool_arguments');
+      assert.equal(current.end.reply,undefined);
+    }
     assert.equal(end.code,options?.revoke?'configuration_changed':options?.steps?'tool_not_registered':'invalid_tool_arguments');
     assert.equal(end.reply,undefined);
     assert.equal(packets.length,options?.revoke?1:2);
@@ -216,7 +222,11 @@ for(const [label,patch] of [
   ['invalid quote bubble',{quotes:[{index:1,refs:['m1']}]}],
   ['repeated source',{quotes:[{index:0,refs:['m1','m1']}]}]
 ])test('Chat actions reject '+label,async t=>{
-  const {end,packets}=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{}});
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{},legacy:true});
+  const current=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{}});
+  assert.equal(current.packets.length,1);
+  assert.equal(current.end.code,'invalid_tool_arguments');
+  assert.equal(current.end.reply,undefined);
   assert.equal(end.code,'invalid_tool_arguments');
   assert.equal(end.reply,undefined);
   assert.equal(packets.length,2);
@@ -282,7 +292,7 @@ test('Recheck the user turn and visible history before returning an action recei
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   test(protocol+' corrects one rejected private batch without leaking arguments',async t=>{
     const steps=[{name,args:{...prompt,reaction:'PRIVATE_BAD_VALUE'}},{name,args:prompt}];
-    const {end,packets}=await turn(t,protocol,prompt,{steps});
+    const {end,packets}=await turn(t,protocol,prompt,{steps,legacy:true});
     assert.equal(packets.length,2);
     assert.equal(end.calls,2);
     assert.deepEqual(end.reply.bubbles,prompt.reply);
@@ -318,5 +328,7 @@ for(const reject of [false,true])test('Private Sol reports the Responses endpoin
   }else{
     assert.deepEqual(end.reply.bubbles,prompt.reply);
     assert.equal(end.modelRounds[0].receipts,1);
+    assert.ok(end.agentBudget.usedTokens>0);
+    assert.equal(end.agentBudget.usedTokens+end.agentBudget.remainingTokens,end.agentBudget.limitTokens);
   }
 });

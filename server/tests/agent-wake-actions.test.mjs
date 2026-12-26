@@ -14,7 +14,7 @@ import {openAuthority} from '../dist/business/authority.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {mock} from './sdk-provider.mjs';
 
-for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','anthropic-native','gemini-native'])test(protocol+' awake with a saved action and a call '+kind,async t=>{
+for(const single of [false,true])for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','anthropic-native','gemini-native'])test(protocol+(single?' one request':' legacy')+' awake with a saved action and a call '+kind,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'sp-flow-'))),business=join(root,'business');
   mkdirSync(business);
   await initialize(business);
@@ -30,18 +30,21 @@ for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','
     const body=JSON.parse(input.body.toString()),index=packets.length;
     packets.push(body);
     const def=t=>(protocol==='gemini-native'?(t.tools?.[0]?.functionDeclarations??[]):t.tools??[]).map(d=>d.function??d);
-    const care=def(body).find(d=>d.name==='tend_shared_plant');
-    const task=care&&(care.parameters??care.input_schema??care.parametersJsonSchema).properties.task.enum[0];
+    const offered=single?JSON.parse(body.contents?.at(-1).parts[0].text??body.messages.at(-1).content).actions:def(body);
+    const care=offered.find(d=>d.name==='tend_shared_plant');
+    const task=care&&(care.inputSchema??care.parameters??care.input_schema??care.parametersJsonSchema).properties.task.enum[0];
     const action=kind==='garden'?{name:'tend_shared_plant',args:{task}}:{name:'create_signed_note',args:{title:'明天',text:'泳帽'}};
-    const step=[{name:'use_package',args:{packages:[kind==='garden'?'garden':'notes','calls']}},action,{name:'start_voice_call',args:{}}][index];
-    const text=JSON.stringify({decision:'send',text:'合成主动来电'});
+    const step=single?undefined:[{name:'use_package',args:{packages:[kind==='garden'?'garden':'notes','calls']}},action,{name:'start_voice_call',args:{}}][index];
+    const text=JSON.stringify({decision:'send',text:'合成主动来电',...single&&{
+      action:{name:action.name,arguments:action.args},invitation:'start_voice_call'
+    }});
     const response=mock(protocol,false,Boolean(step),false,{...step,id:'c'+index,text});
     return new Response(response,{headers:{'content-type':'application/json'}});
   };
   const origin='https://phone.example',host='phone.example',pool=new Agent({keepAlive:true,maxSockets:3});
   const socketPath=process.platform==='win32'?'\\\\.\\pipe\\'+randomUUID():join(root,'app.sock');
   // Use an isolated account-mode core with its normal model transport injection point.
-  const app=createCore({port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
+  const app=createCore({...(!single&&{syntheticLegacyTurns:true}),port:8765,bootstrap:randomUUID(),authority,repository,accountId:randomUUID(),
     accountActive:()=>true,accountClaim:()=>true,chat:{transport,approveAddress:async()=>{}},
     proxy:{origin,path:socketPath,isHealth:()=>false,accept:req=>req.headers.host===host}});
   let browser,context;
@@ -126,8 +129,16 @@ for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','
     throw new Error('No incoming call '+kind+' '+JSON.stringify({errors,
       offers:packets.map(p=>p.tools?.map(t=>t.function?.name||t.name||t.functionDeclarations?.map(d=>d.name)))}),{cause:error});
   });
-  assert.equal(packets.length,4);
-  assert.match(JSON.stringify(packets[2]),/pending_delivery/);
+  if(single){
+    assert.equal(packets.length,1);
+    const wire=JSON.stringify(packets[0]);
+    assert.match(wire,/start_voice_call/);
+    assert.match(wire,kind==='garden'?/tend_shared_plant/:/create_signed_note/);
+    assert.doesNotMatch(wire,/use_package/);
+  }else{
+    assert.equal(packets.length,4);
+    assert.match(JSON.stringify(packets[2]),/pending_delivery/);
+  }
   await panel.locator('[data-call-decline]').click();
   await page.waitForFunction(()=>globalThis.flow.saved());
   await load();

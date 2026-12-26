@@ -1,0 +1,83 @@
+import type {ToolCall} from '../b1/tool-turns.ts';
+
+export type Read=Pick<ToolCall,'name'|'arguments'>;
+export type ReadResult=Read&{value:Record<string,unknown>;complete:boolean};
+
+// A name is not a grant. The caller checks the live tool, projected schema,
+// current user, source and role before either consulting or populating the cache.
+export const pagedReads=new Set(['browse_shopping','browse_takeout','read_shopping_orders','read_takeout_orders','search_signed_notes']);
+const reads=new Set([
+  ...pagedReads,'get_calendar_events','get_upcoming_events','get_character_schedule',
+  'read_daily_checkins','read_relationship_date','read_character_diary','read_visible_moments',
+  'read_notes','get_couple_overview','get_garden_status','get_garden_tasks','read_garden_journal',
+  'read_shared_reading_position','read_shared_discussion','inspect_phone_app',
+  'recall_character_memory','read_character_letters','breathe_character_memory','explore_memory_network',
+  'get_user_status','get_local_time'
+]);
+
+export const isWorkflowRead=(name:string)=>reads.has(name);
+
+// Only these fixed projections of mixed local tools can be prepared before the decision.
+// External search, plugins, writes, invitations and page interactions never qualify.
+export const canPrepare=({name,arguments:args}:Read)=>isWorkflowRead(name)||
+  name==='manage_shared_music'&&args.action==='list'||
+  name==='use_x_forum'&&(args.action==='browse'||args.action==='inbox');
+
+export function readKey({name,arguments:args}:Read){
+  // The authorized read schemas have flat arguments. Page zero is also the default.
+  const keys=Object.keys(args).filter(k=>!(pagedReads.has(name)&&k==='offset'&&args.offset===0)).sort();
+  return JSON.stringify([name,keys.map(k=>[k,args[k]])]);
+}
+
+function complete(value:Record<string,unknown>,read:Read){
+  if(value.truncated||value.hasMore||value.nextOffset!==undefined||value.nextCursor!==undefined)return false;
+  if(typeof value.status==='string'&&!['ok','empty','found','recorded','live'].includes(value.status))return false;
+  if(read.name==='get_user_status'){
+    if(read.arguments.mode==='live'&&value.status!=='live')return false;
+    if(read.arguments.mode==='history'&&Array.isArray(value.records)&&value.records.length>=12)return false;
+  }
+  if(Array.isArray(value.notes)&&value.notes.some(item=>item.nextOffset!==undefined))return false;
+  return true;
+}
+
+// Never share results between attempts or roles. Preserve a page's exact receipt,
+// including its cursor. Coverage means that the cached pages cover the query.
+export class TurnReads{
+  private readonly results=new Map<string,ReadResult>();
+  private readonly pending=new Map<string,Read>();
+  clear(){this.results.clear();this.pending.clear()}
+  get(read:Read){
+    const row=this.results.get(readKey(read));
+    return row&&structuredClone(row);
+  }
+  rows(){return structuredClone([...this.results.values()])}
+  deferred(){return structuredClone([...this.pending.values()])}
+  defer({name,arguments:args}:Read){
+    const read={name,arguments:args};
+    if(canPrepare(read)&&!this.results.has(readKey(read)))this.pending.set(readKey(read),structuredClone(read));
+  }
+  remember({name,arguments:args}:Read,value:Record<string,unknown>){
+    const read={name,arguments:args};
+    if(!canPrepare(read))return;
+    const key=readKey(read);
+    this.pending.delete(key);
+    this.results.set(key,structuredClone({...read,value,complete:complete(value,read)}));
+    if(!pagedReads.has(name))return;
+    const pages:ReadResult[]=[];
+    let offset=0;
+    let covered=false;
+    const page=(offset:number)=>this.results.get(readKey({name,arguments:{...args,offset}}));
+    const total=page(0)?.value.total;
+    while(true){
+      const row=page(offset);
+      if(!row||row.value.total!==total||!Array.isArray(row.value.rows)||row.value.status!=='ok')break;
+      pages.push(row);
+      const end=offset+row.value.rows.length;
+      if(end===total&&complete(row.value,row)){covered=true;break}
+      if(end===offset||row.value.nextOffset!==end)break;
+      offset=end;
+    }
+    for(const row of pages)row.complete=covered;
+    if(!pages.includes(this.results.get(key)!))this.results.get(key)!.complete=false;
+  }
+}

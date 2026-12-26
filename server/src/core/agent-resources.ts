@@ -6,8 +6,10 @@ export type AgentLimits={
   concurrency?:number; queue?:number; waitMs?:number; stepMs?:number;
   tokens?:number; resultBytes?:number; totalBytes?:number; modelCalls?:number; toolCalls?:number;
 };
+export const receiptLimits={resultBytes:3584,totalBytes:8192};
+const estimate=(bytes:number)=>Math.ceil(bytes/3);
 const defaults={concurrency:1,queue:4,waitMs:5000,stepMs:20000,tokens:196608,
-  resultBytes:3584,totalBytes:8192,modelCalls:3,toolCalls:6};
+  ...receiptLimits,modelCalls:3,toolCalls:6};
 type Pending={role:string;foreground:boolean;start:()=>void;cancel:(error:unknown)=>void};
 const limit=(code:string)=>new DirectFailure(code,429);
 
@@ -90,9 +92,9 @@ export class AgentGate {
 export class AgentBudget {
   static forChat(base:AgentGate['limits'],controller:AbortController,options:{
     mcp:boolean;explicitModelLimit:boolean;task:boolean;generation?:{nestedCalls?:0|1};
-    singleAction:boolean;allowNested:boolean;waitForReply:boolean;
+    singleAction:boolean;allowNested:boolean;waitForReply:boolean;singlePass?:boolean;
   }){
-    const {mcp,explicitModelLimit,task,generation,singleAction,allowNested,waitForReply}=options;
+    const {mcp,explicitModelLimit,task,generation,singleAction,allowNested,waitForReply,singlePass=false}=options;
     const limits={...base};
     if(mcp&&!generation&&!explicitModelLimit){
       limits.modelCalls=5;
@@ -104,8 +106,9 @@ export class AgentBudget {
       limits.modelCalls=Math.min(2,base.modelCalls);
       limits.toolCalls=1;
     }
+    if(singlePass)limits.modelCalls=1;
     const nested=allowNested?1:0;
-    return new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:nested,waitForReply);
+    return new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:nested,waitForReply,singlePass);
   }
   static forWake(base:AgentGate['limits'],controller:AbortController){
     return new AgentBudget({...base,modelCalls:1,toolCalls:Math.min(base.toolCalls,2)},controller);
@@ -123,7 +126,7 @@ export class AgentBudget {
   private reserved=0;
   private usage:Usage={};
   constructor(private readonly limits:AgentGate['limits'],private readonly controller:AbortController,
-    private readonly complex=false,private readonly nestedLimit:0|1=0,private readonly waitForReply=false){}
+    private readonly complex=false,private readonly nestedLimit:0|1=0,private readonly waitForReply=false,private readonly singlePass=false){}
   step(){
     this.controller.signal.throwIfAborted();
     if(++this.steps>(this.complex?5:3))throw limit('agent_step_limit');
@@ -133,43 +136,97 @@ export class AgentBudget {
   private armTimer(){
     this.timer=setTimeout(()=>this.controller.abort(new DirectFailure('agent_step_timeout',504)),this.limits.stepMs);
   }
+  private charge=0;
+  private measured=0;
+  private reported=0;
+  private blockedBy?:string;
+  private finalReason?:string;
+  private reject(code:string):never{
+    this.blockedBy=code;
+    throw limit(code);
+  }
+  diagnostics(code?:string){
+    const blockedBy=code&&/^(agent_((model|tool|token|nested|step|result)_limit|step_timeout|summary_budget|queue_(full|expired))|tool_results?_too_large|tool_round_limit)$/.test(code)?code:this.blockedBy;
+    return {limitTokens:this.limits.tokens,usedTokens:this.tokens,reportedTokens:this.reported,
+      estimatedTokens:this.tokens-this.reported,remainingTokens:Math.max(0,this.limits.tokens-this.tokens),
+      modelCalls:this.models,modelLimit:this.limits.modelCalls,toolCalls:this.tools,toolLimit:this.limits.toolCalls,
+      resultBytes:this.bytes,resultLimitBytes:this.limits.totalBytes,finalReason:this.finalReason,blockedBy};
+  }
+  // Plan before dispatch. Leave space for one text reply with receipts, without billing it now.
+  finishOnly(bytes:number,output:number){
+    const reserve=estimate(bytes)+output;
+    if(this.models+1>=this.limits.modelCalls)this.finalReason='agent_model_limit';
+    else if(this.steps+1>=(this.complex?5:3))this.finalReason='agent_step_limit';
+    else if(this.tools>=this.limits.toolCalls)this.finalReason='agent_tool_limit';
+    else if(this.bytes>=this.limits.totalBytes)this.finalReason='agent_result_limit';
+    else if(this.tokens+2*reserve+estimate(this.limits.totalBytes-this.bytes)>this.limits.tokens)
+      this.finalReason='agent_token_limit';
+    return !!this.finalReason;
+  }
+  closeToolRounds(){
+    this.finalReason='tool_round_limit';
+  }
+  canCorrectClosingReply(){
+    return this.models<this.limits.modelCalls&&this.steps<(this.complex?5:3)&&this.tokens+this.reserved<this.limits.tokens;
+  }
+  remainingTools(){return Math.max(0,this.limits.toolCalls-this.tools);}
+  canReadAhead(){
+    return this.tools+1<this.limits.toolCalls&&this.bytes+this.limits.resultBytes+512<=this.limits.totalBytes;
+  }
+  fitsBatch(count:number){
+    if(this.tools+count<=this.limits.toolCalls)return true;
+    this.finalReason='agent_tool_limit';
+    return false;
+  }
   model(bytes:number,output:number){
     this.step();
-    if(++this.models>this.limits.modelCalls)throw limit('agent_model_limit');
-    // Reserve conservatively from the serialized native request, including history and tools.
-    this.reserved=bytes+output;
+    if(this.models>=this.limits.modelCalls)this.reject('agent_model_limit');
+    if(!Number.isSafeInteger(bytes)||bytes<0||!Number.isSafeInteger(output)||output<0)this.reject('agent_token_limit');
+    this.reserved=estimate(bytes)+output;
     this.usage={};
-    this.tokens+=this.reserved;
-    if(!Number.isSafeInteger(this.tokens)||this.tokens>this.limits.tokens)throw limit('agent_token_limit');
+    if(!Number.isSafeInteger(this.tokens+this.reserved)||this.reserved<0||this.tokens+this.reserved>this.limits.tokens)
+      this.reject('agent_token_limit');
+    this.models++;
+    this.measured=0;
+    this.charge=this.reserved;
+    this.tokens+=this.charge;
   }
   observe(value:Usage){
-    this.usage={...this.usage,...value};
-    const actual=Math.max(this.usage.total??0,(this.usage.input??0)+(this.usage.output??0));
-    if(actual>this.reserved){
-      this.tokens+=actual-this.reserved;
-      this.reserved=actual;
-      if(this.tokens>this.limits.tokens)throw limit('agent_token_limit');
+    for(const field of ['total','input','output'] as const){
+      const n=value[field];
+      if(n!==undefined&&Number.isSafeInteger(n)&&n>=0)this.usage[field]=Math.max(this.usage[field]??0,n);
     }
+    const {input,output,total}=this.usage;
+    const actual=Math.max(total??0,(input??0)+(output??0));
+    // Partial stream counters may increase the reservation but cannot release it.
+    const complete=actual>0&&(!!total&&total>=actual||input!==undefined&&output!==undefined);
+    const charge=complete?actual:Math.max(actual,this.reserved);
+    this.tokens+=charge-this.charge;
+    this.charge=charge;
+    this.reported-=this.measured;
+    this.measured=complete?actual:0;
+    this.reported+=this.measured;
+    if(this.tokens>this.limits.tokens)this.reject('agent_token_limit');
   }
   requireSummary(receipt:unknown){
     const size=Buffer.byteLength(JSON.stringify(receipt));
-    if(size>this.limits.resultBytes||size+this.bytes>this.limits.totalBytes)throw limit('agent_result_limit');
+    if(size>this.limits.resultBytes||size+this.bytes>this.limits.totalBytes)this.reject('agent_result_limit');
     this.controller.signal.throwIfAborted();
-    // Check headroom without charging the next round twice.
-    if(this.models>=this.limits.modelCalls||this.tokens+this.reserved+8192>this.limits.tokens)
-      throw limit('agent_summary_budget');
+    if(this.singlePass)return; // The verified receipt is consumed locally, without a summary request.
+    if(this.models>=this.limits.modelCalls||this.tokens+this.reserved+estimate(this.limits.totalBytes-this.bytes)>this.limits.tokens)
+      this.reject('agent_summary_budget');
   }
   batch(calls:readonly ToolCall[],generating=false){
     if(generating&&this.limits.modelCalls<3&&calls.some(c=>
       (c.name==='tend_shared_plant'&&c.arguments.generateNote===true&&!c.arguments.message)||
-      c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined))
+      c.arguments.action==='refresh'&&!c.arguments.post||c.arguments.imageDescription!==undefined))
       return fail(429,'agent_model_limit');
     // A slow provider must not spend the time allowed for a local action.
     if(this.waitForReply){clearTimeout(this.timer);this.armTimer();}
     this.tools+=calls.length;
     if(this.tools>this.limits.toolCalls)throw limit('agent_tool_limit');
     for(const call of calls){
-      if((call.name==='tend_shared_plant'&&call.arguments.generateNote===true&&!call.arguments.message)||call.name==='use_x_forum'&&(call.arguments.action==='refresh'||call.arguments.imageDescription!==undefined)){
+      if((call.name==='tend_shared_plant'&&call.arguments.generateNote===true&&!call.arguments.message)||call.name==='use_x_forum'&&(call.arguments.action==='refresh'&&!call.arguments.post||call.arguments.imageDescription!==undefined)){
         if(++this.nested>this.nestedLimit)throw limit('agent_nested_limit');
       }
     }
