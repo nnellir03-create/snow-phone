@@ -7,6 +7,7 @@ import {gardenTarget} from './garden-write.ts';
 import {archiveAction,archiveTargets} from './archive-write.ts';
 import {roleReads,trialRole} from './role-read.ts';
 import {AgentGate} from './agent-resources.ts';
+import {accountAgents} from './agent-runtime.ts';
 import {CharacterWake,type WakeOptions} from './character-wake.ts';
 import {CharacterDaily,type DailyOptions} from './character-daily.ts';
 import {BackgroundQueue,registerBackground,type BackgroundRegistry} from './background.ts';
@@ -180,7 +181,8 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
-    const agents=new AgentGate(wake?.managed?{...agentLimits,concurrency:1}:agentLimits);
+    const limits=wake?.managed?{...agentLimits,concurrency:1}:agentLimits;
+    const agents=accountId&&authority?accountAgents(authority.repo,limits):new AgentGate(limits);
     const initialize=()=>{
       const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
         new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed))):undefined;

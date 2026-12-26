@@ -728,7 +728,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
         }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
-      if(serverTools){
+      // A saved private turn still owns its role when no tools are offered.
+      if(serverTools||accountActive&&origin&&!body.toolConnectionId){
         release=await agents.acquire(origin?.role??memoryRole??perception?.role??pluginTurn?.role??'media:'+owner,controller.signal);
         validateMemory();
       }

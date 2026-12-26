@@ -1,4 +1,5 @@
 import {pluginAgent,type PluginSource} from './plugin-agent.ts';
+import {accountAgents} from './agent-runtime.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {callOutreach,type SenseReader} from './sense-tool.ts';
@@ -70,15 +71,8 @@ const decision=z.strictObject({decision:z.literal('send'),text:z.string().trim()
 const invitation=decision.extend({amberAction:z.literal('invite').optional()});
 const skipped=z.strictObject({decision:z.literal('skip')});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
-// Fastify instances own separate repositories. Keep active work local to a
-// single role, including calls arriving from another tab of the same account.
-const ongoing=new WeakMap<ProfileRepository,Set<string>>();
-export async function duringContact<T>(repo:ProfileRepository,role:string,run:()=>Promise<T>){
-  const roles=ongoing.get(repo)??new Set<string>();
-  if(roles.has(role))return;
-  ongoing.set(repo,roles);
-  roles.add(role);
-  try{return await run()}finally{roles.delete(role)}
+export function duringContact<T>(repo:ProfileRepository,role:string,run:()=>Promise<T>){
+  return accountAgents(repo).duringContact(role,run);
 }
 export function scheduledIdle(time:number,interval:number,now:number){
   return interval&&time<=now?now-(now-time)%interval:time;
