@@ -69,10 +69,15 @@ export function accountDaily(db:DatabaseSync){
   function available(owner:string,role:string,kind:DailyKind,day:string,today:string,regular:string){
     return !status(owner,keyOf(role,kind,day),Date.now())&&(day===regular||!extra.get(owner,role,today));
   }
-  function retries(owner:string,openedAt=0){
+  function retries(owner:string,openedAt=0):Pick<Task,'role'|'kind'|'day'>[]{
+    // A legacy retry row has no time zone. Prune only dates outside every
+    // supported local window. The claimant must still prove its exact date.
+    const now=Date.now(),first=new Date(now-14*3600000).toISOString().slice(0,10);
+    const last=new Date(now+14*3600000).toISOString().slice(0,10);
     return db.prepare(`SELECT s.role,s.kind,s.day FROM daily_sources s JOIN daily_runs r USING(owner,task)
       WHERE s.owner=? AND s.source='mcp' AND r.status='failed' AND r.attempts<2 AND r.updated>? AND r.updated<=?
-      ORDER BY r.updated`).all(owner,openedAt,Date.now()-retryDelay);
+      AND s.day BETWEEN CASE s.kind WHEN 'schedule' THEN ? ELSE ? END AND ?
+      ORDER BY r.updated`).all(owner,openedAt,now-retryDelay,first,offsetDay(first,-7),last) as Pick<Task,'role'|'kind'|'day'>[];
   }
   // The existing account claim store survives tab changes and server restarts.
   // A dispatch marker contains no credential and expires well after the lease.

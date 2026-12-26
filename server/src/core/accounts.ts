@@ -168,7 +168,13 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
       const request=z.strictObject({openedAt:z.int().positive().optional()}).safeParse(req.body??{});
       if(!request.success)return error(400);
       const {openedAt}=request.data;
-      return {openedAt,tasks:daily.retries(id,openedAt)};
+      const tasks=[];
+      for(const task of daily.retries(id,openedAt)){
+        const {role,kind,day}=task;
+        if(!dailyState||await dailyState(id,role,kind,day,{now:Date.now(),mcp:true})==='missing')tasks.push(task);
+      }
+      if(identify(req)!==id)return error(401);
+      return {openedAt,tasks};
     }
     if(action==='claim'){
       const task=dailyTask.safeParse(req.body);

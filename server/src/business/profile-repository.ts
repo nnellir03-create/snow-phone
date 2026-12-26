@@ -117,11 +117,15 @@ export class ProfileRepository {
   // One dispatch per turn and effect. A marker never asserts that the operation succeeded.
   turnEffects(role:string,turn:string){
     const digest=createHash('sha256').update(JSON.stringify([role,turn])).digest('hex');
-    const id=(effect:string)=>effect+':'+digest;
+    const prefix='role:'+digest+':';
     return {
-      sent:(effect:string)=>!!this.db.prepare('SELECT 1 FROM operations WHERE id=?').get(id(effect)),
-      claim:(effect:string)=>this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
-        .run(id(effect),digest).changes===1)
+      sent:()=>new Set(this.db.prepare('SELECT id FROM operations WHERE id GLOB ?').all(prefix+'*')
+        .map(row=>String(row.id).slice(prefix.length))),
+      claim:(effect:string,target?:unknown)=>{
+        const key=target===undefined?effect:effect+':'+createHash('sha256').update(String(target)).digest('hex');
+        return this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
+          .run(prefix+key,digest).changes===1);
+      }
     };
   }
   wakeManaged(){
@@ -243,6 +247,13 @@ export class ProfileRepository {
     return {key,time,interval,context,timeAware,fingerprint};
   }
   accountClock?:AccountLifeClock;
+  // Only the background field belongs to a staged theme change.
+  otherSettingsStamp(){
+    this.assertActive();
+    const row=this.db.prepare(`SELECT json_remove(payload,'$.background') AS rest FROM app_records
+      WHERE domain='remaining-app' AND id='settings' AND deleted=0`).get();
+    if(row)return createHash('sha256').update(String(row.rest)).digest('hex');
+  }
   // A background read must not initialize account defaults or restore a revoked grant.
   outreachAccess(role:string,zone:string,now:number,day:string,chatScopes?:ReadonlySet<string>){
     this.assertActive();
@@ -258,7 +269,8 @@ export class ProfileRepository {
     const events=life&&grants.has('calendar.read')&&this.db.prepare(
       "SELECT 1 FROM calendar_events WHERE role_id=? AND deleted=0 AND id<>'anniversary'").get(role);
     return {
-      revision:[profile.revision,settings.revision,this.outreachEpoch,this.outreachRevocations.get(role)??0],
+      revision:[profile.revision,this.outreachEpoch,this.outreachRevocations.get(role)??0],
+      settingsRevision:Number(settings.revision),
       notes:grants.has('notes.read'),
       calendar:events?this.life.calendarStamp(role):undefined,
       activity:life&&grants.has('character.schedule.read')?activeSchedule(this.db,role,zone,now,day,this.accountClock):undefined,
