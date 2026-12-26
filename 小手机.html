@@ -9901,7 +9901,7 @@ async function refreshDailyInvitation(now=Date.now()){
   const char=state.roles.find(item=>item.id===state.togetherRoleId),space=char&&state.couples?.[char.id];
   if(!space?.acceptedAt)return;
   const day=localDay(when),previous=space.invitation;
-  let invitation=togetherInvitation(space,char,day);
+  const invitation=togetherInvitation(space,char,day);
   const retry=invitation===retryInvitation;
   if(invitation.done||invitation.generationAttempted&&!retry)return;
   dailyInvitationPending=true;
@@ -9917,13 +9917,18 @@ async function refreshDailyInvitation(now=Date.now()){
       if(!config.activeId)throw Error('llm_not_configured');
       if(space.invitation!==previous||state.togetherRoleId!==char.id||state.couples?.[char.id]!==space)return;
       if(!retry){
-        space.invitation=invitation={...invitation,generationAttempted:true};
+        const attempted=invitation.generationAttempted;
+        space.invitation=invitation;
+        invitation.generationAttempted=true;
         if(!await save()){
+          if(attempted===undefined)delete invitation.generationAttempted;
+          else invitation.generationAttempted=attempted;
           if(space.invitation===invitation){
             if(previous===undefined)delete space.invitation;else space.invitation=previous;
           }
           throw Error('邀请状态未保存。');
         }
+        if(space.invitation!==invitation||state.togetherRoleId!==char.id||state.couples?.[char.id]!==space)return;
       }
       retryInvitation=undefined;
       const choices=invitation.options.map(option=>systemEnglish.get(option)||option);
