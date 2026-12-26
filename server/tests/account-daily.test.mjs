@@ -61,7 +61,7 @@ function timedDaily(tab){
     ...(ctx.state.callHistory??[]).filter(c=>c.role===id).flatMap(c=>c.turns)];
   Object.assign(ctx,{role:()=>char,permissionNames:[['schedule',11],['diary',12]],outstandingSaves:0,
     pendingStateSave:false,deferredContactSignal:undefined,saveVersion:{},view:{querySelectorAll:()=>[],querySelector:()=>null},
-    chatStaged:new Map(),chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
+    chatPlayback:undefined,chatStaged:new Map(),chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
     pending:new Set(),uuid:()=>String(Date.now()),phoneDialogs:{alert(){}},voiceAddressText:t=>t});
   ctx.legacyStore.withSaveLock=work=>work();
   ctx.legacyStore.commitRaw=async()=>({});
