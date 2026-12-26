@@ -100,7 +100,16 @@ form.onsubmit=e=>{
 export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/|voice\/(?:tts|stt)$|image\/generate)|business\/memory\/action)/;
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
+  const diagnostics=/^\\/api\\/v1\\/b2\\/(?:probe|draft-models|voice\\/stt\\/test|(?:voice|image)\\/catalog)$/;
   let sessionWork=new AbortController();
+  function modelSignal(path,signal){
+    if(!modelPath.test(path)&&!diagnostics.test(path))return;
+    const current=sessionWork.signal;
+    current.throwIfAborted();
+    if(!signal||signal===current)return current;
+    signal.throwIfAborted();
+    return AbortSignal.any([current,signal]);
+  }
   try{sessionStorage.removeItem('${reopenFlag}')}catch{/* Storage may be unavailable. */}
   const user=document.querySelector('meta[name="snow-account"]').content;
   const prefix='snow.device.v1.'+user+'.';
@@ -112,6 +121,7 @@ export const accountClient=`(()=>{
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
     get signal(){return sessionWork.signal;},
+    modelSignal,
     async transfer(action,role,file){
       const {token}=await window.SnowPhoneModelClient.dataTicket(role?{action,role}:{action});
       const result=await send('/api/accounts/data/transfer',{method:'POST',mode:'same-origin',redirect:'error',
@@ -194,11 +204,8 @@ export const accountClient=`(()=>{
     const headers=new Headers(init.headers);
     headers.set('X-SP-Account',user);
     const path=url.pathname;
-    if(init.method==='POST'&&modelPath.test(path)){
-      const signal=sessionWork.signal;
-      signal.throwIfAborted();
-      init={...init,signal:init.signal?AbortSignal.any([init.signal,signal]):signal};
-    }
+    const signal=init.method==='POST'&&modelSignal(path,init.signal);
+    if(signal)init={...init,signal};
     const kind=path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
     const settings=path.match(/^\\/api\\/v1\\/b2\\/(?:voice\\/|image\\/)?settings(?:\\/([a-f0-9-]+))?$/);
     let draft;

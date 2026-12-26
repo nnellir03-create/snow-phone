@@ -59,6 +59,9 @@
     return openingSettings;
   }
   async function request(path,options={}){
+    // Capture the originating page before session negotiation or a CSRF retry.
+    const page=options.method==='POST'&&globalThis.snowAccount?.modelSignal?.((options.base??prefix)+path,options.signal);
+    if(page)options={...options,signal:page};
     const {method='GET',signal,token,autoConnect=!(businessGeneration&&options.base==='/api/v1/business')}=options;
     if(path==='/session'||token)return send(path,options);
     if(method!=='GET'&&!csrf){
