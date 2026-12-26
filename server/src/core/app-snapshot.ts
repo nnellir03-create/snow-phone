@@ -1,19 +1,65 @@
+import type {Tool} from '../b1/tool-codec.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import type {contextTools} from './sense-tool.ts';
 import {classify} from './app-tool-policy.ts';
-import {canReadAppSnapshot,directAppPackages,domain,priorLookup} from './tool-selection.ts';
+import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,observationCategories,priorLookup,type Context} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
-import {canPrepare,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
-export {TurnReads,isWorkflowRead} from './workflow-reads.ts';
+import {canPrepare,isWorkflowRead,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
+export {TurnReads,isWorkflowRead};
 
-type Tool={name:string;validateArguments:(args:unknown)=>boolean};
-type Input={current:{text:string};history:readonly {role:string;text:string}[]};
 type Options={
-  input:Input;
+  input:Context;
   routes:readonly string[];
   date?:string;
 };
+
+// Keep both the workflow signature and its host-side validator within the
+// projected grant. The only live branch is a receipt already in this attempt.
+function statusTool(tool:Tool,input:Context,cache:TurnReads):Tool|undefined{
+  const allowed=new Set<string>(observationCategories(input).map(([name])=>name));
+  const schema=structuredClone(tool.inputSchema);
+  const fields=schema.properties as {category?:{enum?:string[]};mode?:{enum?:string[]}}|undefined;
+  if(!fields?.category?.enum||!fields.mode?.enum)return;
+  const categories=fields.category.enum.filter(c=>allowed.has(c));
+  if(!categories.length)return;
+  const modes=fields.mode.enum.filter(mode=>mode!=='live');
+  const current=(args:Record<string,unknown>)=>{
+    const hit=cache.get({name:tool.name,arguments:args});
+    return hit?.complete&&hit.value.status==='live'&&hit.value.category===args.category;
+  };
+  const live=fields.mode.enum.includes('live')?cache.rows().filter(row=>row.name===tool.name&&
+    row.arguments.mode==='live'&&categories.includes(String(row.arguments.category))&&
+    tool.validateArguments(row.arguments)&&current(row.arguments)):[];
+  fields.category.enum=categories;
+  fields.mode.enum=modes;
+  const variants=live.map(({arguments:args})=>({type:'object',additionalProperties:false,required:Object.keys(args),
+    properties:Object.fromEntries(Object.entries(args).map(([key,value])=>[key,{type:typeof value,enum:[value]}]))}));
+  if(!modes.length&&!variants.length)return;
+  const inputSchema=variants.length?{anyOf:[...modes.length?[schema]:[],...variants]}:schema;
+  return {...tool,inputSchema,validateArguments:(value:unknown)=>{
+    if(!tool.validateArguments(value))return false;
+    const args=value as Record<string,unknown>;
+    if(!categories.includes(String(args.category)))return false;
+    if(args.mode!=='live')return modes.includes(String(args.mode));
+    return live.some(read=>readKey(read)===readKey({name:tool.name,arguments:args}))&&!!current(args);
+  }};
+}
+
+const browse=(route:string)=>route==='meals'?'browse_takeout':'browse_shopping';
+export function workflowReadTools(tools:readonly Tool[],input:Context,cache:TurnReads):readonly Tool[]{
+  const catalog=catalogOnly(priorLookup(input)??input.current.text);
+  const reads:Tool[]=[];
+  for(const tool of tools){
+    if(tool.name==='get_local_time'||!isWorkflowRead(tool.name))continue;
+    if(catalog&&!catalog.some(route=>browse(route)===tool.name))continue;
+    if(tool.name==='get_user_status'){
+      const status=statusTool(tool,input,cache);
+      if(status)reads.push(status);
+    }else if(canReadAppSnapshot(input,[packageTool(tool.name)?.pack??domain(tool.name)??'memory']))reads.push(tool);
+  }
+  return reads;
+}
 
 // Only request data with a known, read-only operation. Never pre-execute a
 // proposal, a plugin, an external search or a generated action. A live sensor
@@ -22,6 +68,8 @@ export function appReads({input,routes,date}:Options):Read[]{
   if(!canReadAppSnapshot(input,routes))return [];
   const prior=priorLookup(input);
   const text=prior??input.current.text.trim();
+  const catalog=catalogOnly(text);
+  if(catalog)return catalog.filter(key=>routes.includes(key)).map(key=>({name:browse(key),arguments:{}}));
   const reads:Read[]=[];
   const add=(name:string,args:Record<string,unknown>={})=>reads.push({name,arguments:args});
   const wants=(key:string)=>routes.includes(key);
@@ -82,12 +130,10 @@ export function appReads({input,routes,date}:Options):Read[]{
       if(!days.size&&date)days.add(relativeDay(text,date));
       for(const day of days)add('read_character_diary',{day});
     }
-    const category=[['weather',/天气|气温|weather/iu],['sleep',/睡眠|睡了多久|sleep/iu],
-      ['body',/心率|心跳|heart rate/iu],['activity',/运动记录|走了多少步|走了几步|步数|exercise|steps/iu],['location',/我的位置|我在哪|my location/iu]] as const;
     // A request to refresh a single category does not authorize refreshing
     // other readings mentioned in the same message.
     const clauses=text.split(/[，。！？,.!?；;、\n]|以及|还有|和|\band\b/iu);
-    if(!prior)for(const [name,pattern] of category){
+    if(!prior)for(const [name,pattern] of observationCategories(input)){
       const modes=new Set<string>();
       for(const clause of clauses){
         if(!pattern.test(clause))continue;
@@ -132,7 +178,7 @@ export function fullyAnswered({name,value,complete}:{name:string;value:unknown;c
 }
 
 type Turn=ReturnType<BrowserToolBridge['begin']>;
-export async function readAppSnapshot(reads:Read[],tools:readonly Tool[],turn:Turn|undefined,
+export async function readAppSnapshot(reads:Read[],tools:readonly Pick<Tool,'name'|'validateArguments'>[],turn:Turn|undefined,
   context:ReturnType<typeof contextTools>,budget:AgentBudget,signal:AbortSignal,foreground=false,cache=new TurnReads()){
   const loaded:Read[]=[];
   const seen=new Set<string>();

@@ -542,6 +542,9 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.deepEqual(writes,skip?[]:[[goods.write,{ref:selected.ref,deliverNow:true}]]);
       assert.deepEqual(reply.bubbles,[skip?plan.replyIfUnavailable:plan.replyAfterSuccess]);
       assert.equal(diagnostics.agentBudget.toolCalls,skip?2:3);
+      assert.equal(diagnostics.workflow?.outcome,skip?'unavailable':'success');
+      assert.equal(diagnostics.workflow?.planned,3);
+      assert.equal(diagnostics.workflow?.cachedReads,mode==='cached'?2:0);
       assert.ok(!JSON.stringify(diagnostics).includes(offer.ref));
     });
   }

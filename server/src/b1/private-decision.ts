@@ -36,7 +36,7 @@ function parseDecision(protocol:Parameters<typeof normalize>[0],parts:Parameters
 type Data=Record<string,unknown>;
 type Params=Parameters<typeof runToolTurns>;
 export async function runPrivateDecision(request:Params[0],definitions:Params[1],resolve:Params[2],
-  metrics:Params[3],features:Params[4]={},before:Params[5],active:Params[6]){
+  metrics:Params[3],features:Params[4]={},before?:Params[5],active?:Params[6]){
   const {signal,workflow,describeCapabilities}=request;
   const started=performance.now();
   let status:number|undefined,usage:Usage|undefined,dispatched=false;

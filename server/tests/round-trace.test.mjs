@@ -62,3 +62,47 @@ test('failed send or invalid tool never fabricates a selection or discloses the 
     assert.doesNotMatch(JSON.stringify([trace.rounds,bill.list()]),/untrusted_tool|UNSAVED/);
   }
 });
+
+for(const success of [true,false])test('one ledger entry for discovery-free music lookup and conditional invitation, match='+success,async t=>{
+  const {AgentGate,AgentBudget}=await import('../dist/core/agent-resources.js');
+  const {TurnReads}=await import('../dist/core/workflow-reads.js');
+  const controller=new AbortController();
+  const db=new DatabaseSync(':memory:');
+  const trace=new ModelTrace();
+  const bill=new TokenBill(db,()=>undefined);
+  const meter=bill.task('private-chat',{model:'mock',protocol:'openai-compatible'});
+  const budget=new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true,0,true,true);
+  t.after(()=>{budget.close();db.close();});
+  const reads=[],cache=new TurnReads(),sent=[],events=[];
+  const search={...tool,name:'search_shared_music'},invite={...tool,name:'listen_invite'};
+  const title='Fixture Ember',artist='Fixture Rain';
+  const response=invoke('run_private_workflow',{steps:[
+    {id:'search',name:search.name,arguments:{title},select:{order:'unique',by:'title',where:{field:'title',value:title}}},
+    {id:'invite',name:invite.name,arguments:{},bind:[
+      {from:'search',path:'selected.title',parameter:'title'},{from:'search',path:'selected.artist',parameter:'artist'}]}
+  ],replyAfterSuccess:'Here is an invitation.',replyIfUnavailable:'Which track did you mean?'});
+  const result=await runToolTurns({trace,meter,singlePass:true,agentBudget:budget,replyBudget:budget,
+    workflow:{reads,cache,budget,locks:()=>[]},url:new URL('https://example.test/v1'),model:'fixture',key:'fake',
+    stream:false,messages:[{role:'user',content:'UNSAVED INPUT'}],signal:controller.signal,
+    transport:async(_url,init)=>{
+      sent.push(JSON.parse(init.body));init.onConnected();assert.ok(init.beforeSend());init.onSent();
+      return Response.json({choices:[response]});
+    }},[search,invite],async calls=>{
+      budget.batch(calls);
+      return calls.map(({name,callId,arguments:args})=>{
+        events.push([name,args]);
+        return {callId,value:name===search.name?{status:'ok',tracks:success?[{title,artist}]:[{title,artist},{title,artist:'Other'}]}:
+          {status:'pending_delivery'}};
+      });
+    },()=>{},{},undefined,new Set());
+  meter.trace(trace.rounds);
+  assert.equal(sent.length,1);
+  assert.equal(bill.list().length,1);
+  assert.equal(trace.rounds.length,1);
+  assert.equal(budget.diagnostics().modelCalls,1);
+  assert.equal(budget.diagnostics().modelLimit,5);
+  assert.equal(trace.rounds[0].receipts,success?2:1);
+  assert.equal(JSON.parse(result).reply,success?'Here is an invitation.':'Which track did you mean?');
+  assert.deepEqual(events,[[search.name,{title}],...success?[[invite.name,{title,artist}]]:[]]);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM model_requests').all()),/UNSAVED|Fixture|never-store|invitation/);
+});

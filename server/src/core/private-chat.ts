@@ -1,5 +1,6 @@
-import {privateDecision} from '../b1/private-decision.ts';
-import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads} from './app-snapshot.ts';
+import type {WorkflowSummary,WorkflowContext} from './workflow-tool.ts';
+import {privateDecision,runPrivateDecision} from '../b1/private-decision.ts';
+import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads,workflowReadTools} from './app-snapshot.ts';
 import {withAppReply} from './app-replies.ts';
 import {pluginAgent,pluginCatalog,type PluginSource} from './plugin-agent.ts';
 import {pluginPromptsV1} from '../prompts.ts';
@@ -887,6 +888,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let noteTool:'filtered'|'offered'|'selected'|'receipt'|undefined;
     let offeredActions:string[]|undefined;
     const readCache=new TurnReads();
+    let workflowSummary:WorkflowSummary|undefined;
     let snapshotReads:string[]|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=name==='private-chat'?new ModelTrace():undefined;
@@ -894,7 +896,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
         inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(built.tokens).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
-      blockedTool,noteTool,...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
+      blockedTool,noteTool,...(workflowSummary&&{workflow:workflowSummary}),...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls});
     let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
@@ -1080,12 +1082,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }]:[...reads,...formats,...selections,...(final?[final]:[]),...(callAvailable?[voiceInvitation]:[]),...memoryTools?.definitions??[],...contextReads.definitions,...pluginTurn?.definitions??[]];
         // Keep the live read catalog separately from provider-facing actions. Topic
         // matching only chooses what to prepare. It never grants a capability.
-        const workflow=singlePass&&budget&&!describeCapabilities?{
-          cache:readCache,budget,locks:turnLocks,reads:!useSnapshot?[]:definitions.filter(t=>t.name!=='get_local_time'&&isWorkflowRead(t.name)&&
-            canReadAppSnapshot(body.input,[packageTool(t.name)?.pack??domain(t.name)??'memory'])).map(t=>
-            t.name!=='get_user_status'?t:{...t,validateArguments:(args:unknown)=>t.validateArguments(args)&&
-              (args as Record<string,unknown>).mode!=='live'})
-        }:undefined;
+        const catalogTools=definitions;
         const actionReplies:string[]=[];
         if(singlePass&&!describeCapabilities)definitions=definitions.flatMap(tool=>{
           if(memoryTools?.has(tool.name)&&!memoryTools.isWrite(tool.name))return [];
@@ -1121,7 +1118,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const chatRole=boundRole()??pluginTurn?.role;
         const packageKey=mcp&&!singlePass&&chatRole?JSON.stringify([sessionBinding(owner),chatRole]):undefined;
         const activePackages=mcp?new Set<string>(packageKey?packagesByChat.get(packageKey):undefined):undefined;
-        const run=task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
+        const run:typeof runToolTurns=singlePass&&!pilot?runPrivateDecision:task?(await import('../b1/sdk-single-tool.ts')).taskRunner(task):selectedRead?(await import('../b1/sdk-single-tool.ts')).runSingleTool:
           pilot?(await import('../b1/sdk-calendar.ts')).calendarRunner(syntheticCalendarPilot):runToolTurns;
         // Buffer the provider's tool envelope on this OpenAI gateway. Browser SSE stays enabled.
         const buffered=!task&&!selectedRead&&!pilot&&snapshot.protocol==='openai-compatible'&&new URL(snapshot.base).hostname==='11lab.cn';
@@ -1173,6 +1170,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             }
           }
         }
+        const workflow:WorkflowContext|undefined=singlePass&&budget&&!describeCapabilities?{
+          report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,
+          reads:useSnapshot?workflowReadTools(catalogTools,body.input,readCache):[]
+        }:undefined;
         if(singlePass&&!describeCapabilities){
           definitions=definitions.filter(tool=>!isWorkflowRead(tool.name));
           if(pluginTurn){

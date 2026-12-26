@@ -36,7 +36,7 @@ export const domains={
 export function domain(name:string):Topic|undefined{
   return Object.hasOwn(domains,name)?domains[name as keyof typeof domains]:undefined;
 }
-type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
+export type Context={current:{text:string};history:readonly {text:string;role:string}[];app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
 const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money','send_takeout_gift','send_shopping_gift','respond_takeout_proxy'];
 export const spendsFunds=(name:string)=>spending.includes(name);
@@ -412,17 +412,47 @@ export function declinesCall(text:string){
   return /(?:不要|不用|不想|别|禁止|不接|请勿|不许|拒接|勿扰|不方便|拒绝).{0,12}(?:电话|打来|打给|通话|来电|语音|打扰)|^(?:勿扰|别打了|别打来|不要打|不方便)|\b(?:no|never|stop|do not|don['\u2019]t)\s+(?:voice |phone )?(?:call|ring|disturb)/iu.test(text);
 }
 
+// A standalone spending veto can accompany an explicit catalog request. It
+// never grants access to past orders, other apps or the purchase action.
+const purchaseVeto=/^(?:(?:请|也)?(?:不要|不用|别|勿|不许|禁止)(?:再)?(?:下单|付款|买|花钱|点餐)|(?:please )?(?:do not|don['’]t|never) (?:order|place an order|buy(?: anything)?|purchase|pay|spend(?: money)?))$/iu;
+export function catalogOnly(text:string){
+  if(!refused.test(text)||stopReading.test(text)||privateNote.test(text)||restrictDisclosure.test(text))return;
+  const clauses=text.split(/[，。！？,.!?；;\n]/u).map(s=>s.trim()).filter(Boolean);
+  if(!clauses.some(part=>purchaseVeto.test(part)))return;
+  const request=clauses.filter(part=>!purchaseVeto.test(part)).join(' ');
+  if(!readRequest.test(request)||refused.test(request)||indirectRefusal.test(request)||
+    !/菜单|餐品|商品|商城|\b(?:menu|products?|shopping)\b/iu.test(request))return;
+  const routes=[...routeTopics(request)];
+  if(routes.length&&routes.every(route=>route==='meals'||route==='presents'))return routes;
+}
+
 export function canReadAppSnapshot(input:Context,routes:readonly string[]){
   const text=speech(input.current.text.trim());
   const cancelPlan=routes.length===1&&routes[0]==='calendar'&&/取消(?:了|约定|日程|预约)|\bcancel (?:our|the|that) (?:event|appointment|plan)\b/iu.test(text);
   const objection=cancelPlan?text.replace(/取消|cancel/giu,''):text;
-  if(!text||stopReading.test(text)||refused.test(objection)||privateNote.test(text)||
-    indirectRefusal.test(objection)||restrictDisclosure.test(text))return false;
+  if(!text||stopReading.test(text)||privateNote.test(text)||restrictDisclosure.test(text))return false;
+  if(refused.test(objection)||indirectRefusal.test(objection)){
+    const catalog=catalogOnly(text);
+    if(!catalog||!routes.length||!routes.every(route=>catalog.some(key=>key===route)))return false;
+  }
   // A past refusal must not become an automatic disclosure on a short follow-up.
   return !input.history.some(message=>{
     if(message.role!=='user'||!stopReading.test(message.text))return false;
     const excluded=routeTopics(message.text);
     return !excluded.size||[...excluded].some(key=>routes.includes(key));
+  });
+}
+
+const observations=[['weather',/天气|气温|weather/iu],['sleep',/睡眠|睡了多久|sleep/iu],
+  ['body',/心率|心跳|heart rate/iu],['activity',/运动记录|走了多少步|走了几步|步数|exercise|steps/iu],['location',/我的位置|我在哪|my location/iu]] as const;
+// A step count can also be read through the phone. A refusal applies to the
+// information, regardless of whether it came from check-ins or a device.
+export function observationCategories(input:Context){
+  if(!canReadAppSnapshot(input,['memory']))return [];
+  return observations.filter(([category,pattern])=>{
+    if(category==='activity'&&(!canReadAppSnapshot(input,['habits'])||declineCheckins.test(speech(input.current.text))))return false;
+    return !input.history.some(m=>m.role==='user'&&(stopReading.test(m.text)&&pattern.test(m.text)||
+      category==='activity'&&declineCheckins.test(speech(m.text))));
   });
 }
 
@@ -448,6 +478,8 @@ export function priorLookup(input:Context){
 export function directAppPackages(input:Context){
   const text=input.current.text.trim();
   if(!text||privateNote.test(text)||stopReading.test(text))return [];
+  const catalog=catalogOnly(text);
+  if(catalog)return catalog;
   const wanted=routeTopics(priorLookup(input)??text);
   if(!wanted.size&&/改到|改期|改成.{0,6}点|那天.{0,12}(?:见|几点)|刚才.{0,15}取消|reschedule|move (?:it|our appointment) to|cancel (?:our|the|that) (?:event|appointment|plan)/iu.test(text)){
     const plan=input.history.slice(-4).findLast(m=>m.role==='user');

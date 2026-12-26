@@ -1,13 +1,116 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import {randomUUID} from 'node:crypto';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {registerPrivateChat} from '../dist/core/private-chat.js';
 import * as snapshot from '../dist/core/app-snapshot.js';
-import {directAppPackages,canReadAppSnapshot} from '../dist/core/tool-selection.js';
+import {directAppPackages,canReadAppSnapshot,declinesSpending} from '../dist/core/tool-selection.js';
+import {senseToolV1} from '../dist/core/sense-tool.js';
+import {workflowTool,runWorkflowTool} from '../dist/core/workflow-tool.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 import {AgentBudget,AgentGate} from '../dist/core/agent-resources.js';
 
 const input=(text,...history)=>({current:{text},history:history.map(text=>({role:'user',text}))});
 const plan=chat=>snapshot.appReads({input:chat,routes:directAppPackages(chat),date:'2030-04-30'});
 const call=(name,args={})=>({name,arguments:args});
+test('The sole private decision can reference an explicit live heart rate without polling the phone twice',async t=>{
+  const app=Fastify(),repository=new ConfigRepository(':memory:');
+  t.after(async()=>{await app.close();repository.close()});
+  const base='https://provider.example/v1/';
+  repository.approve(base,0);
+  repository.activate(repository.save({base,key:'synthetic-key',label:'Synthetic',model:'fixture',protocol:'openai-compatible',parameters:{}},1),2);
+  const sent=[],reads=[];
+  const sense={bind:()=>({role:'A',verify(){},async read(args){
+    reads.push(args);
+    return {status:'live',category:'body',records:[{source:'ble',data:{heartRate:75}}]};
+  }})};
+  const live=call('get_user_status',{category:'body',mode:'live'});
+  const transport=async(_,req)=>{
+    sent.push(JSON.parse(Buffer.from(req.body)));
+    return Response.json({choices:[{finish_reason:'tool_calls',message:{content:null,tool_calls:[
+      {type:'function',id:'read',function:{name:'run_private_workflow',arguments:JSON.stringify({steps:[{id:'sample',...live}]})}}
+    ]}}]});
+  };
+  registerPrivateChat(app,{authorize:()=> 'owner'},repository,transport,{},...Array(17).fill(undefined),sense);
+  const response=await app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{
+    turnId:randomUUID(),attemptId:randomUUID(),stream:false,input:input('查一下实时心率？'),context:{}
+  }});
+  assert.equal(sent.length,1);
+  assert.deepEqual(reads,[live.arguments]);
+  assert.match(JSON.stringify(sent[0].messages),/heartRate.*75/u);
+  assert.equal(response.statusCode,200,response.body);
+  assert.match(response.body,/75/u);
+});
+test('A prior step-count refusal also excludes the activity sensor from preparation and workflow reads',()=>{
+  const chat=input('查一下运动记录？','不要查我的步数。');
+  assert.deepEqual(plan(chat),[]);
+  const [sensor]=snapshot.workflowReadTools([senseToolV1],input('再看看呢？','不要查我的步数。'),new snapshot.TurnReads());
+  assert.equal(sensor.validateArguments({category:'activity',mode:'latest'}),false);
+  assert.equal(sensor.validateArguments({category:'sleep',mode:'latest'}),true);
+  assert.equal(sensor.inputSchema.properties.category.enum.includes('activity'),false);
+  assert.deepEqual(snapshot.workflowReadTools([senseToolV1],input('不要看我的睡眠。'),new snapshot.TurnReads()),[]);
+});
+test('An explicit menu or catalog lookup with a separate no-purchase clause grants no order or unrelated lookup',()=>{
+  const names=['browse_shopping','browse_takeout','read_shopping_orders','read_takeout_orders','get_user_status',
+    'get_local_time','read_notes','recall_character_memory','place_takeout_order'];
+  const tools=names.map(name=>name===senseToolV1.name?senseToolV1:{name,validateArguments:()=>true});
+  const offered=chat=>snapshot.workflowReadTools(tools,chat,new snapshot.TurnReads()).map(t=>t.name);
+  for(const [text,name] of [['只看看外卖菜单，不要下单。','browse_takeout'],['Show the takeout menu, do not order.','browse_takeout'],
+    ['只看看购物商品，别买。','browse_shopping']]){
+    assert.deepEqual(plan(input(text)),[call(name)]);
+    assert.deepEqual(offered(input(text)),[name]);
+    assert.equal(declinesSpending(text),true);
+  }
+  for(const chat of [input('不要下单。'),input('不要查外卖菜单，也不要下单。'),input('看看外卖菜单，不要下单。','不要查外卖。'),
+    input('只看看外卖菜单，不要下单，也别告诉别人。'),input('只看看外卖菜单，不要下单，不要看我的记录。')]){
+    assert.deepEqual(plan(chat),[]);
+    assert.deepEqual(offered(chat),[]);
+  }
+});
+test('A workflow can reuse an exact foreground live receipt without performing or advertising a new measurement',async t=>{
+  const chat=input('查一下实时心率？');
+  const cache=new snapshot.TurnReads();
+  const tools=[senseToolV1,{name:'get_local_time',validateArguments:()=>true}];
+  const project=()=>snapshot.workflowReadTools(tools,chat,cache);
+  const {budget}=fixture(t);
+  const live=call('get_user_status',{category:'body',mode:'live'});
+  const signal=new AbortController().signal;
+  let reads=0;
+  const reader={names:['get_user_status'],verify(){},async read(){
+    reads++;
+    return {status:'live',category:'body',records:[{source:'ble',data:{heartRate:75}}]};
+  }};
+  const prepare=foreground=>snapshot.readAppSnapshot(plan(chat),tools,undefined,reader,budget,signal,foreground,cache);
+  assert.deepEqual(await prepare(false),[]);
+  assert.equal(reads,0);
+  const ordinary=project();
+  assert.deepEqual(ordinary.map(t=>t.name),['get_user_status']);
+  assert.doesNotMatch(workflowTool(ordinary,[]).description,/\blive\b/u);
+  assert.equal(ordinary[0].validateArguments(live.arguments),false);
+  assert.equal(ordinary[0].validateArguments({category:'body',mode:'history'}),true);
+  for(const value of [{category:'body',status:'recorded'},{category:'location',status:'live'}]){
+    cache.remember(live,value);
+    assert.equal(project()[0].validateArguments(live.arguments),false);
+    cache.clear();
+  }
+  await prepare(true);
+  const projection=project();
+  const [sensor]=projection;
+  assert.match(workflowTool(projection,[]).description,/category=body,mode=live/u);
+  assert.equal(sensor.validateArguments(live.arguments),true);
+  assert.equal(sensor.validateArguments({...live.arguments,hours:1}),false);
+  assert.equal(sensor.validateArguments({...live.arguments,category:'location'}),false);
+  const context={reads:projection,budget,cache,locks:()=>[]};
+  const reply=await runWorkflowTool({steps:[{id:'sample',...live}]},context,projection,()=>[live.name],
+    async()=>assert.fail('Live measurements may only be read from this turn’s verified cache.'),signal,chat.current.text);
+  assert.match(String(reply),/75/u);
+  assert.equal(budget.diagnostics().toolCalls,1);
+  assert.equal(reads,1);
+  cache.clear();
+  assert.equal(sensor.validateArguments(live.arguments),false);
+  assert.equal(senseToolV1.inputSchema.properties.mode.enum.includes('live'),true);
+});
 test('A combined request includes each independent context source, including repeatable categories',()=>{
   const reads=plan(input('看看花园的状态、任务和日志，另查共读进度和讨论，手机游戏与世界书、购物订单，还有天气、睡眠、心率？'));
   assert.deepEqual(reads.filter(r=>r.name==='get_user_status').map(r=>r.arguments.category).sort(),['body','sleep','weather']);

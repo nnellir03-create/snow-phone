@@ -8,5 +8,16 @@ export const workflowPromptsV1={
   success:'Write your natural reply for a verified action. For a lookup, introduce the results without guessing them. For several actions this reply is released only when all receipts are confirmed. The app displays the records separately. Do not imply that an invitation was accepted.',
   unavailable:'Write what to say when data is missing, ambiguous or outside your conditions. Never claim the action happened.',
   failed:'Write what to say if a receipt cannot confirm the action. Do not assume success or repeat a charge.',
+  track:'For a public music search, use search_shared_music first, then only listen_invite. Match one track with unique. Bind selected.title and selected.artist to title and artist. Never send private data to a catalog.',
+  args:'Use only the exact arguments allowed by the named tool. Leave bound parameters out. Use an empty object for a read that takes no arguments.',
+  fields:{
+    browse_shopping:'total, rows with ref/title/category/cents',browse_takeout:'total, rows with ref/title/shop/category/cents',
+    read_shopping_orders:'total, rows with ref/title/sent/status/cents',read_takeout_orders:'total, rows with ref/title/sent/status/cents',
+    search_signed_notes:'total, rows with ref/title/editable',get_garden_status:'data.health, data.care, data.careGoal',
+    get_garden_tasks:'data.tasks',read_daily_checkins:'steps, waterCups, mealsLogged',
+    get_calendar_events:'truncated, data.events',get_upcoming_events:'truncated, data.events',
+    read_shared_reading_position:'chapter, anchor',get_couple_overview:'messages, minutes, unlocked',
+    read_relationship_date:'date',get_user_status:'records',recall_character_memory:'items',read_character_letters:'items'
+  } as Record<string,string>,
   lookup:'Read arguments are listed below. Use the exact argument names. A question mark means optional. For an action use its offered schema. Choose freely based on the conversation and your own character. Do not act just because you can.'
 } as const;
