@@ -15,6 +15,7 @@ test('leaving during managed image generation keeps its pending receipt for the 
   },html=>html.replace('async function save(avatarUpdate){',
     "globalThis.mediaComplete=()=>!chatJobs.has('a')&&state.messages[1].charMedia.status;async function save(avatarUpdate){"));
   await page.addInitScript(()=>{globalThis.snowTaskSupport=true;});
+  await page.route('**/api/accounts/tasks',route=>route.fulfill({json:{pending:false}}));
   await page.goto(origin);
   await page.locator('#dock [data-go=messages]').tap();
   await page.locator('[data-role=a][data-go=chat]').tap();
