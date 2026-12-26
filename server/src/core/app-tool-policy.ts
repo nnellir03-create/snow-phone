@@ -494,7 +494,16 @@ export class AppToolPolicy {
   private readonly listeners=new Set<()=>void>();
   constructor(private readonly clock=Date.now,private readonly strict=false,private readonly reader?:import('./role-read.ts').RoleRead,private readonly localAction?:LocalAction,private readonly grants?:GrantStore){}
   get privateOwner(){return Boolean(this.grants);}
-  get receipt(){return this.grants?.receipt;}
+  receipt(...params:Parameters<GrantStore['receipt']>){
+    const [,,name,args]=params;
+    if(name==='use_x_forum'&&forumReads.some(action=>action===args.action))return;
+    if(this.grants?.accountTools&&name==='manage_shared_music'&&(args.action==='next'||args.action==='previous')){
+      // Only the live player can report playback. A stopped player is a valid outcome.
+      return (value:Record<string,unknown>)=>value.status==='unavailable'||
+        typeof value.title==='string'&&typeof value.playing==='boolean';
+    }
+    return this.grants?.receipt(...params);
+  }
   dailyDefinitions(role:string,zone?:string){
     if(!this.grants?.accountTools||!zone)return [];
     return dailyDefinitions(this.grants.dailyTargets(role,zone));
