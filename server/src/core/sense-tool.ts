@@ -1,6 +1,7 @@
 import {z} from 'zod';
-import {callModel} from '../b1/client.ts';
-import {abortable} from '../upstream.ts';
+import {callModel,target} from '../b1/client.ts';
+import {abortable,type Transport} from '../upstream.ts';
+import type {ConfigRepository} from '../b2/repository.ts';
 import {ModelTrace} from '../b1/round-trace.ts';
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {localTimeToolV1,type timeReader} from './time-tool.ts';
@@ -52,6 +53,35 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
 type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
   firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:(at?:number)=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
+export function decideOutreach(options:{
+  snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
+  system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
+  sent:()=>void;received?:(ok:boolean)=>void;
+},reader?:SenseReader,clock?:Clock,outreach?:Outreach){
+  const {snap,meter,system,request,signal,current,transport,sent,received}=options;
+  const p=snap.parameters;
+  return callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+    protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
+    messages:[{role:'system',content:system},{role:'user',content:request}],
+    nativeParameters:{top_k:p.topK,stop:p.stop},
+    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
+    onHeaders(){},onProgress(){},transport:async(url,req)=>{
+      received?.(false);
+      const response=await transport(url,{...req,beforeSend:()=>{
+        try{
+          outreach?.apps?.verify(Date.now());
+          outreach?.plugins?.verify();
+          if(req.signal.aborted||!current()||req.beforeSend&&!req.beforeSend())return false;
+        }catch{return false;}
+        sent();
+        return true;
+      }});
+      // A response also proves dispatch for local transports without a pre-send hook.
+      sent();
+      received?.(response.ok);
+      return response;
+    }},reader,clock,outreach);
+}
 export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
   const trace=new ModelTrace();
   try{return await runOutreach({...request,trace},reader,clock,outreach);}

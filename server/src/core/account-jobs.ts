@@ -3,12 +3,11 @@ import {accountAgents,roleEvents} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {callOutreach,type SenseReader} from './sense-tool.ts';
+import {decideOutreach,type SenseReader} from './sense-tool.ts';
 import {outreachTime} from './time-tool.ts';
 import {declinesTrail} from './app-tool-policy.ts';
 import {outreachApps} from './outreach-apps.ts';
 import {declinesCall} from './tool-selection.ts';
-import {target} from '../b1/client.ts';
 import type {Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -109,7 +108,6 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   const {key,time,interval,context,timeAware}=event.state;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=scheduledIdle(time,interval,now);
-  const sameDay=roleEvents.localDay(zone,now);
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
   const payload={localTime,trigger:'idle',...context};
@@ -127,12 +125,10 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   const meter=models.bill?.task('account-wake',snap,{id,role,source:'idle'});
   const reserved=claim(key,scheduled,interval);
   if(!reserved)return {};
-  const p=snap.parameters;
-  const current=()=>{
+  const current=roleEvents.eligible(signal,()=>{
     const at=Date.now();
-    if(signal.aborted||!valid()||!sameDay()||bar&&!bar.current()||!due(scheduled,at,0)||at-now>=86400000||models.read().revision!==snap.revision)return false;
-    return event.current();
-  };
+    return valid()&&(!bar||bar.current())&&due(scheduled,at,0)&&at-now<86400000&&models.read().revision===snap.revision;
+  },event,{zone,now});
   let dispatched=false,output:string,invited=false,invitedToBar=false;
   const voice=mcp&&voiceCall&&!(context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
     ()=>{invited=true;}:undefined;
@@ -143,21 +139,9 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
     const pluginTurn=mcp?pluginAgent(plugins,role,current,true,
       (context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
     const clock=timeAware?outreachTime(now,zone,current):undefined;
-    output=await callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
-      protocol:snap.protocol,stream:false,signal:AbortSignal.any([AbortSignal.timeout(35000),signal]),strictSingle:true,
-      messages:[{role:'system',content:offerBar&&!mcp?amberWakeV1:bar?wakePromptV1+amberPrivateV1.shared:wakePromptV1},{role:'user',content:request}],
-      nativeParameters:{top_k:p.topK,stop:p.stop},
-      parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-      onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>{
-        try{
-          apps?.verify(Date.now());
-          pluginTurn?.verify();
-          if(!current()||req.beforeSend&&!req.beforeSend())return false;
-        }catch{return false;}
-        // The foreground transport calls this immediately before sending bytes.
-        dispatched=true;
-        return true;
-      }})},read?.(role),clock,mcp?{voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined);
+    const system=offerBar&&!mcp?amberWakeV1:bar?wakePromptV1+amberPrivateV1.shared:wakePromptV1;
+    output=await decideOutreach({snap,meter,signal,current,transport,request,system,sent(){dispatched=true;}},
+      read?.(role),clock,mcp?{voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined);
     dispatched=true;
   }finally{
     if(!dispatched&&typeof reserved!=='boolean')reserved.release();

@@ -3,13 +3,13 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail,ServiceError} from '../contracts.ts';
 import type {SenseAttempt} from './sense-store.ts';
-import {callOutreach,type SenseReader} from './sense-tool.ts';
+import {decideOutreach,type SenseReader} from './sense-tool.ts';
 import {roleEvents} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
 import {outreachTime} from './time-tool.ts';
 import {outreachApps,type Delivery} from './outreach-apps.ts';
 import {declinesCall} from './tool-selection.ts';
-import {DirectFailure,target} from '../b1/client.ts';
+import {DirectFailure} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {MemoryService} from '../memory/service.ts';
@@ -51,10 +51,9 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const input=outreachContext(payload);
   if(!input)return {};
   const {request}=input;
-  const snap=models.snapshot(),p=snap.parameters;
-  const sameDay=roleEvents.localDay(zone,now);
-  const current=()=>!signal.aborted&&valid()&&sameDay()&&recent()&&models.read().revision===snap.revision&&
-    event.current()&&(!candidate.timeAware||repo.timeAware());
+  const snap=models.snapshot();
+  const current=roleEvents.eligible(signal,()=>valid()&&recent()&&models.read().revision===snap.revision&&
+    (!candidate.timeAware||repo.timeAware()),event,{zone,now});
   if(!current())return {};
   const pluginTurn=options?.mcp?pluginAgent(plugins,role,current,true,
     (candidate.context.history??[]).slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
@@ -64,30 +63,11 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   let received=false,invited=false;
   const voice=options?.mcp&&options.voiceCall&&!(candidate.context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
     ()=>{invited=true;}:undefined;
-  const guarded:Transport=async(url,req)=>{
-    received=false;
-    const response=await transport(url,{...req,beforeSend:()=>{
-      try{
-        apps?.verify(Date.now());
-        pluginTurn?.verify();
-        if(!current()||req.beforeSend&&!req.beforeSend())return false;
-      }catch{return false;}
-      // The transport can now send the body. A later tool round must never reset this boundary.
-      attempt.failure='unknown';
-      return true;
-    }});
-    attempt.failure='unknown';
-    received=response.ok;
-    return response;
-  };
   const id=randomUUID();
   const meter=models.bill?.task('sense-contact',snap,{id,role,source:'sense'});
-  const output=await callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
-    protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
-    messages:[{role:'system',content:options?.habit?habitContactV1:senseDecisionV1},{role:'user',content:request}],
-    nativeParameters:{top_k:p.topK,stop:p.stop},
-    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
-    onHeaders(){},onProgress(){},transport:guarded},reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined).catch(error=>{
+  const output=await decideOutreach({snap,meter,signal,current,transport,request,system:options?.habit?habitContactV1:senseDecisionV1,
+    sent(){attempt.failure='unknown';},received(ok){received=ok;}},
+    reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined).catch(error=>{
       if(signal.aborted)return;
       if(received&&(error instanceof DirectFailure||error instanceof ServiceError)&&
         ['invalid_upstream_json','invalid_upstream_reply','empty_upstream_reply'].includes(error.code))attempt.failure='invalid_reply';
