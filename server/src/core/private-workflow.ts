@@ -1,5 +1,4 @@
 import {z} from 'zod';
-import {isDeepStrictEqual} from 'node:util';
 import {createHash} from 'node:crypto';
 import {DirectFailure} from '../b1/client.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
@@ -234,6 +233,7 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
   const catalogs=new Set(steps.filter(n=>n.select?.scope==='catalog')
     .flatMap(n=>n.select?.exclude?[n.id,n.select.exclude.from]:[n.id]));
   reserve(effects);
+  const reads=new Set<string>();
   for(let index=0;index<readCount;){
     const jobs:{node:Step;call:ToolCall;cached?:Data}[]=[];
     const layer=new Set<string>();
@@ -243,7 +243,9 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
       const call=resolve(node,index,results,offered);
       if(!call)return finish('unavailable');
       if(jobs.length&&!host.parallel?.(call))break;
-      if(calls.some(c=>c.name===call.name&&isDeepStrictEqual(c.arguments,call.arguments)))return invalid();
+      const key=readKey(call);
+      if(reads.has(key))return invalid();
+      reads.add(key);
       check(call);
       jobs.push({node,call,cached:host.cached?.(call)});
       calls.push(call);

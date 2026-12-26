@@ -66,6 +66,18 @@ test('parallelize independent reads only and use a cached result without consumi
   assert.equal((await cached.execute(node('list'),node('save'))).outcome,'success');
   assert.deepEqual(cached.events,['save']);
 });
+test('a parallel workflow cannot dispatch page zero twice under different argument forms',async()=>{
+  const name='browse_shopping';
+  const {execute,events}=fixture({
+    tools:[{name,validateArguments:()=>true}],isRead:()=>true,parallel:()=>true,
+    runBatch:async calls=>calls.map(call=>{events.push(call.arguments);return {status:'ok'};})
+  });
+  const page=offset=>node('next',name,{arguments:{offset}});
+  await assert.rejects(execute(node('first',name),page(0)),{code:'invalid_tool_arguments'});
+  assert.deepEqual(events,[]);
+  assert.equal((await execute(node('first',name),page(3))).outcome,'success');
+  assert.deepEqual(events,[{},{offset:3}]);
+});
 test('reserve enough local calls for the complete write sequence',async()=>{
   const {execute,events}=fixture({remaining:()=>1});
   await assert.rejects(execute(node('save'),node('notify')),{code:'agent_tool_limit'});
