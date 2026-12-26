@@ -6,6 +6,7 @@ import {accountArchives} from './account-archives.ts';
 import {ModelQueue} from './account-jobs.ts';
 import {AccountLifeClock} from './daily-input.ts';
 import Fastify from 'fastify';
+import {observeHttp,requestId} from '../runtime-log.ts';
 import {randomBytes} from 'node:crypto';
 import {mkdir,realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
@@ -99,7 +100,8 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
   const {origin}=proxy;
   await mkdir(root,{recursive:true,mode:0o700});
   root=await realpath(root);
-  const app=Fastify({logger:false,requestIdHeader:false});
+  const app=Fastify({logger:false,requestIdHeader:false,genReqId:requestId});
+  observeHttp(app);
   const queue=new ModelQueue();
   const tasks=new AccountTasks();
   const clock=new AccountLifeClock();

@@ -2,7 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {mkdtemp,realpath,rm} from 'node:fs/promises';
 import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {turnId} from '../contracts.ts';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {hasAccountHistory} from './account-history.ts';
 import {withdrawn} from './chat-actions.ts';
 import {field,record,validId} from './conversation-import.ts';
@@ -157,7 +158,7 @@ export async function promoteAccountHistory(source:string,target:string){
     const copy=join(scratch,'copy');
     await restoreLibraryBackup(source,copy);
     const file=join(copy,'snow-phone-business.sqlite3');
-    const db=new DatabaseSync(file);
+    const db=openDatabase('business',file);
     let report;
     try{
       db.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');

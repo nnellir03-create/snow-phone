@@ -1,4 +1,5 @@
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {createHash,randomUUID} from 'node:crypto';
@@ -59,7 +60,7 @@ export class OBAdapter {
       OMBRE_CONFIG_PATH:path,OMBRE_BUCKETS_DIR:this.vault,OMBRE_TRANSPORT:'stdio',PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1'};
     const lock=join(this.base,'writer.sqlite3');
     if(existsSync(lock)&&(lstatSync(lock).isSymbolicLink()||lstatSync(lock).nlink!==1))throw Error('Invalid lease');
-    this.lease=new DatabaseSync(lock);
+    this.lease=openDatabase('ob-lease',lock);
     try{this.lease.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE')}
     catch{this.lease.close();throw Error('Memory space busy')}
   }

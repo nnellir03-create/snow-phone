@@ -3,6 +3,7 @@ import {request} from 'node:https';
 import {BlockList} from 'node:net';
 import {Readable} from 'node:stream';
 import {fail, ServiceError} from './contracts.ts';
+import {upstreamTimer} from './runtime-log.ts';
 
 const blocked = new BlockList();
 for (const [address, width] of [
@@ -73,14 +74,18 @@ export function socketTransport(socketPath:string):Transport {
 }
 function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
   return async (url, input) => {
+    const report=upstreamTimer(input.method,input.signal,input.mcp);
     let endpoint: Endpoint;
-    try { endpoint = policy?await policy.connect(url, input.signal):{base:url,address:''}; }
+    try {
+      endpoint = policy?await policy.connect(url, input.signal):{base:url,address:''};
+      input.signal.throwIfAborted();
+    }
     catch (error) {
+      report?.(undefined,error instanceof ServiceError?error.code:'provider_unreachable');
       if (input.signal.aborted || error instanceof ServiceError) throw error;
       return fail(502, 'provider_unreachable');
     }
-    input.signal.throwIfAborted();
-    return new Promise((resolve, reject) => {
+    return new Promise<Response>((resolve, reject) => {
       const req = request(endpoint.base, {
         method: input.method, headers: input.headers, signal: input.signal,
         agent: false, family: 4,
@@ -89,9 +94,14 @@ function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
       }, response => {
         const status = response.statusCode ?? 502;
         if (status >= 300 && status < 400) {
+          report?.(status,'provider_redirect');
           response.destroy();
           reject(new ServiceError(502, 'provider_redirect'));
           return;
+        }
+        if(report){
+          response.once('end',()=>report(status));
+          response.once('close',()=>report(status,response.complete?undefined:'upstream_stream_incomplete'));
         }
         const headers = new Headers();
         if(input.mcp&&typeof response.headers['mcp-session-id']==='string')
@@ -116,6 +126,9 @@ function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
           req.end(input.body);
         }));
       }
+    }).catch(error=>{
+      report?.(undefined,'provider_unreachable');
+      throw error;
     });
   };
 }

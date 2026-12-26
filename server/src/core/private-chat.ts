@@ -1,5 +1,6 @@
 import type {WorkflowSummary,WorkflowContext} from './workflow-tool.ts';
 import {workflowProgress} from './private-workflow.ts';
+import {logFailure} from '../runtime-log.ts';
 import {privateDecision,runPrivateDecision} from '../b1/private-decision.ts';
 import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads,workflowReadTools} from './app-snapshot.ts';
 import {withAppReply} from './app-replies.ts';
@@ -1480,6 +1481,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
+      logFailure(req.raw,failure.code);
       const result={...diagnostics(failure.code),...(failure instanceof DirectFailure?failure.upstream:undefined),
         code:failure.code,billing:controller.signal.aborted?'unknown':undefined};
       if(!reply.raw.headersSent)return reply.code(failure.status).send({error:result});

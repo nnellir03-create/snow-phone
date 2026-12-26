@@ -218,3 +218,22 @@ test('loss of model approval during detached chat prevents delivery of the late 
   assert.doesNotMatch(task.body,/event: done|回来见/);
   f.once();
 });
+
+test('a detached chat logs one disconnect and one separate task result under the same request ID',{timeout:15000},async t=>{
+  const {startRuntimeLog}=await import('../dist/runtime-log.js');
+  startRuntimeLog();
+  const lines=[];
+  t.mock.method(console,'error',line=>{if(line.startsWith('{'))lines.push(JSON.parse(line));});
+  const f=await start(t);
+  f.complete();
+  await f.finished;
+  const chat=lines.filter(row=>row.route===path);
+  assert.deepEqual(chat.map(row=>row.event),['http','task']);
+  assert.equal(chat[0].error,'client_disconnected');
+  assert.equal(chat[1].error,undefined);
+  assert.equal(chat[1].requestId,chat[0].requestId);
+  assert.equal(chat[1].status,200);
+  assert.ok(chat[1].durationMs>=chat[0].durationMs);
+  assert.doesNotMatch(JSON.stringify(lines),/synthetic-model-key|chatfixture|合成问候|回来见|fixture\.example/);
+  f.once();
+});

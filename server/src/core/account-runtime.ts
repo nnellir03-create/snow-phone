@@ -1,5 +1,6 @@
 import {closeSync, fstatSync, readFileSync} from 'node:fs';
 import {accountGateway} from './account-gateway.ts';
+import {startRuntimeLog} from '../runtime-log.ts';
 import {resendMail} from './account-mail.ts';
 import {foreground} from './foreground.ts';
 import {privateProxy} from './private-proxy.ts';
@@ -19,6 +20,7 @@ export function deliveryFromDescriptor(fd:number,send:Transport){
 }
 
 if(import.meta.main){
+  startRuntimeLog();
   const env=process.env;
   if(process.versions.node!=='24.13.0'||env.SP_SCOPE!=='prod'||env.SP_ACCOUNTS!=='v1'||
      env.NODE_TLS_REJECT_UNAUTHORIZED==='0'||process.getuid?.()!==21091||

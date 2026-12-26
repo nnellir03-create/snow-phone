@@ -5,7 +5,7 @@ import {SenseHub} from './sense-device.ts';
 import type {Transport} from '../upstream.ts';
 import {due} from './account-jobs.ts';
 import {accountDaily,dailyTask,type DailyScope,type DailyState} from './account-daily.ts';
-import {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -42,7 +42,7 @@ function session(req:FastifyRequest){
 
 export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender,tasks}:Options){
   if(new URL(origin).origin!==origin||!origin.startsWith('https://'))throw Error('Invalid account origin');
-  const db=new DatabaseSync(file);
+  const db=openDatabase('accounts',file);
   db.exec(`PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS accounts(
       id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,email TEXT UNIQUE NOT NULL,

@@ -1,4 +1,5 @@
-import {randomUUID,timingSafeEqual} from 'node:crypto';
+import {timingSafeEqual} from 'node:crypto';
+import {logFailure,observeHttp,requestId} from '../runtime-log.ts';
 import {readFileSync} from 'node:fs';
 import Fastify from 'fastify';
 import {z} from 'zod';
@@ -25,7 +26,8 @@ export function createB1({port,token,transport,timeout=45000}: {
   port:number; token:string; transport?:Transport; timeout?:number;
 }) {
   const origin = 'http://127.0.0.1:'+port;
-  const app = Fastify({logger:false, bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:()=>randomUUID()});
+  const app = Fastify({logger:false, bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:requestId});
+  observeHttp(app);
   const attempts = new Set<string>();
   let busy = false;
 
@@ -103,6 +105,7 @@ export function createB1({port,token,transport,timeout=45000}: {
     } catch(error) {
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof DirectFailure||reason instanceof ServiceError?reason:new DirectFailure('upstream_connection_failed');
+      logFailure(req.raw,failure.code);
       const result={...detail,localStatus:reply.raw.headersSent?200:failure.status,
         upstreamStatus,error:failure.code,durationMs:elapsed(),
         upstreamMessage:failure instanceof DirectFailure?failure.upstreamMessage:undefined};

@@ -3,7 +3,8 @@ import {VoiceRepository} from '../core/voice-repository.ts';
 import {ImageRepository} from '../core/image-repository.ts';
 import {LocationService} from '../core/location.ts';
 import {randomUUID} from 'node:crypto';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 
@@ -81,7 +82,7 @@ export class ConfigRepository {
   readonly device?:DeviceKeys;
   constructor(filename:string,deviceOnly=false){
     if(deviceOnly)this.device=new DeviceKeys();
-    this.db=new DatabaseSync(filename);
+    this.db=openDatabase('models',filename);
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000;');
       this.transaction(()=>{

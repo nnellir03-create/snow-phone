@@ -10,7 +10,8 @@ import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
 import {memoryTables,memorySchema,trackReplyEdits} from '../memory/schema.ts';
 import {RecoveryLog} from './recovery.ts';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {ConversationRepository} from './conversation-repository.ts';
 import {conversationMigration} from './conversation-schema.ts';
 import type {ConversationImport} from './conversation-import.ts';
@@ -87,7 +88,7 @@ export class ProfileRepository {
   readonly library?:LibraryRepository;
   private recovery?:RecoveryLog;
   constructor(filename:string,mediaRoot?:string,recovery?:{path:string;generation:string;initialize?:boolean}){
-    this.db=new DatabaseSync(filename);
+    this.db=openDatabase('business',filename);
     try{
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;');
       this.transaction(()=>{

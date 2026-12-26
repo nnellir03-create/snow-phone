@@ -6,7 +6,8 @@ import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {memorySchema,memoryTables} from '../memory/schema.ts';
 import {createHash} from 'node:crypto';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {join} from 'node:path';
 import {createReadStream} from 'node:fs';
 import {MediaFiles,type MediaObject} from './media-files.ts';
@@ -141,8 +142,8 @@ function replayRow(db:DatabaseSync,tables:Map<string,string[]>,change:Delta){
 
 // The caller freezes writes and retains the independently recorded final watermark.
 export async function replayFrozen(target:string,history:string,media:string,expected:Head){
-  const db=new DatabaseSync(join(target,'snow-phone-business.sqlite3'),{open:true});
-  const archive=new DatabaseSync(history,{readOnly:true});
+  const db=openDatabase('business',join(target,'snow-phone-business.sqlite3'),{open:true});
+  const archive=openDatabase('history',history,{readOnly:true});
   try{
     db.exec('PRAGMA foreign_keys=ON');
     let tables=schema(db);

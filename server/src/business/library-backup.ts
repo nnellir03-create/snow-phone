@@ -3,7 +3,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {constants,createReadStream} from 'node:fs';
 import {copyFile,mkdir,readFile,rename,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {MediaFiles,type MediaObject} from './media-files.ts';
 import type {ProfileRepository} from './profile-repository.ts';
 
@@ -15,7 +15,7 @@ async function digest(path:string){
   return hash.digest('hex');
 }
 function inspect(path:string){
-  const db=new DatabaseSync(path,{readOnly:true});
+  const db=openDatabase('business',path,{readOnly:true});
   try{
     if(db.prepare('PRAGMA integrity_check').get()?.integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length)
       throw Error('Business backup SQLite integrity check failed');

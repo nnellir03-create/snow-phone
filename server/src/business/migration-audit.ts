@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../timed-sqlite.ts';
 import {hasSalaryConflict,validSalaryCursor} from './apps-repository.ts';
 import {record} from './conversation-import.ts';
 import {decodeRecord} from './library-import.ts';
@@ -49,7 +50,7 @@ async function referenceInventory(input:unknown,scratch:string){
     const filename=join(root,'snow-phone-business.sqlite3');
     const repo=new ProfileRepository(filename,join(root,'media'));
     try{await importCandidate(repo,input,()=>{});}finally{repo.close();}
-    const db=new DatabaseSync(filename,{readOnly:true});
+    const db=openDatabase('business',filename,{readOnly:true});
     try{return inventoryOf(db);}finally{db.close();}
   }finally{await rm(root,{recursive:true,force:true});}
 }
@@ -60,7 +61,7 @@ export async function auditCandidate(directory:string,input:unknown,scratch:stri
   const data=JSON.parse(source.raw) as Profile;
   const manifest=await verifyLibraryBackup(directory);
   const baseline=await referenceInventory(input,scratch);
-  const db=new DatabaseSync(existingDatabase(directory),{readOnly:true});
+  const db=openDatabase('business',existingDatabase(directory),{readOnly:true});
   const blockers:string[]=[];
   try{
     const receipt=db.prepare('SELECT * FROM imports').get();

@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {logFailure,observeHttp,requestId} from '../runtime-log.ts';
 import Fastify from 'fastify';
 import type {FastifyInstance,FastifyServerOptions} from 'fastify';
 import {z} from 'zod';
@@ -35,7 +35,8 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
   core?: {privateOrigin?:string;serverFactory: FastifyServerOptions['serverFactory'];tailnet?:TailnetAccess;businessProfiles?:boolean;
     register(app:FastifyInstance,access:LocalAccess,headers:Record<string,string>):void};
 }){
-  const app=Fastify({serverFactory:core?.serverFactory,logger:false,bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:()=>randomUUID()});
+  const app=Fastify({serverFactory:core?.serverFactory,logger:false,bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:requestId});
+  observeHttp(app);
   const access=new LocalAccess('http://127.0.0.1:'+port,bootstrap,{name:'snow_phone_b2_session',path:core?.businessProfiles?'/api/v1':pre},core?.tailnet,core?.privateOrigin);
   const outbound=new EndpointPolicy();
   const probes=new Map<string,number>();
@@ -223,6 +224,7 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
     }catch(error){
       const reason=controller.signal.aborted?controller.signal.reason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
+      logFailure(req.raw,failure.code);
       const result={...summary(),localStatus:reply.raw.headersSent?200:failure.status,error:failure.code,
         upstreamMessage:failure instanceof DirectFailure?failure.upstreamMessage:undefined};
       if(reply.raw.headersSent){emit('error',result);reply.raw.end();return;}
