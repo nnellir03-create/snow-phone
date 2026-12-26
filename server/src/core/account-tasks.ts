@@ -75,6 +75,7 @@ export class AccountTasks{
     this.jobs.set(id,job);
     return {
       signal:job.stop.signal,
+      discard:()=>{if(this.jobs.get(id)===job&&!job.result)this.drop(job);},
       bind:(req:IncomingMessage,admit:()=>Promise<void>)=>bindings.set(req,async data=>{
         await admit();
         job.context=data;

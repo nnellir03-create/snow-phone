@@ -192,11 +192,15 @@ test('PRIVATE autoplay only plays a completed voice in the visible current chat'
   assert.ok(start>0);
   const calls=[],message={generatedVoice:{base64:'synthetic'}},state={messages:[message],settings:{toggle1:true}};
   const doc={visibilityState:'visible'};
-  const play=Function('state','document','view','playMessageVoice','currentSpeech','page','roleId',
-    html.slice(start,html.indexOf('async function completeCharAvatar(',start))+';return playCompletedVoice')(state,doc,{querySelector:()=>({})},(_,m)=>calls.push(m),null,'chat','a');
+  const playback={id:'a'},presentation=new WeakMap();
+  const play=Function('state','document','view','playMessageVoice','currentSpeech','page','roleId','chatPlayback','chatPresentation',
+    html.slice(start,html.indexOf('async function completeCharAvatar(',start))+';return playCompletedVoice')(state,doc,{querySelector:()=>({})},(_,m)=>calls.push(m),null,'chat','a',playback,presentation);
   play('b',message);play('a',{text:'plain'});doc.visibilityState='hidden';play('a',message);
   doc.visibilityState='visible';state.settings.toggle1=false;play('a',message);
   assert.equal(calls.length,0);
-  state.settings.toggle1=true;play('a',message);
+  state.settings.toggle1=true;presentation.set(message,null);play('a',message);
+  assert.equal(playback.autoplay,message);
+  assert.equal(calls.length,0);
+  presentation.delete(message);play('a',message);
   assert.deepEqual(calls,[message]);
 });

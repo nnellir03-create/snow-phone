@@ -122,7 +122,11 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 
 [账单实现](../server/src/core/token-bill.ts) · [账单测试](../server/tests/token-bill.test.mjs) · [设置测试](../server/tests/settings-hub.mjs)
 
-阶段摘要以 `memory-summary` 单列，事实提取继续使用 `memory-organize`。可在文字模型参数中填写该服务的上下文窗口 `contextWindow`，留空代表未知。该值用于[阶段摘要判断](MEMORY.md#阶段摘要与自然关心)及私聊文本输入预算，不向模型传递该参数。私聊按当前请求的 SQLite 模型快照，先扣除最大输出 Token，再按每 Token 约 3 个 UTF-8 字节估算输入空间。窗口留空时仍使用原来的 24,000 字节输入预算。窗口不够容纳输出预留和必要输入时，在发送前返回 `context_budget_exceeded`。该估算用于文本组装，图片、工具定义和后续工具调用会影响供应商实际用量。
+阶段摘要以 `memory-summary` 单列，事实提取继续使用 `memory-organize`。旧配置中的 `contextWindow` 仍可用于[阶段摘要判断](MEMORY.md#阶段摘要与自然关心)。账号版普通私聊按设置的完整轮数选取历史，关闭读取时不带入历史。旧窗口和 24,000 字节兜底不再截断这些轮次，诊断的 `contextWindow`、`inputBudgetBytes` 和 `inputBudgetTokens` 为 null。最大输出、单次决策和 Agent 的令牌与工具上限仍生效。历史较长时可能增加用量，超限时可能在派发前被拒绝。
+
+账号版不显示旧窗口输入框。通用参数滑杆在停止拖动或返回时保存改动，只提交用户编辑过的值。独立版保留窗口设置，按 SQLite 快照扣除最大输出 Token 后，每 Token 约计 3 个 UTF-8 字节，窗口留空时沿用 24,000 字节。必要输入无法放入时返回 `context_budget_exceeded`。
+
+私聊等待时显示输入提示。多条回复正常保存后分条显示，可以立即发送下一条。切换页面会结束展示动画。账号任务若在恢复过程中失去领取权，旧页面会在提交保存前停止，原来的服务端任务继续执行。
 
 普通私聊的「角色动态」和请求详情中的 `selection` 显示本轮读取情况。字段 `requestedTurns` 是请求轮数上限，`includedTurns` 是已组装的完整轮数。字段 `historyReason` 区分关闭读取、可用历史不足、来源无法核实、预算不足和达到轮数上限。一次用户发言及其连续回复气泡合计一轮。撤回的用户消息仍划分回复轮次，正文不参与组装，单独的撤回提示不计轮数。达到上限时只标记是否还有更早的有效对话，不附带额外正文或引用。已核实的私聊优先保留可容纳的最近完整轮，再按去重后的实际开销选择放得下的手动记忆。关闭历史或最近一轮超限时，仍逐条选择已核实的手动记忆，未带入的对话不用于去重。预算字段为 `contextWindow`、`outputReserveTokens`、`inputBudgetTokens`、`inputBudgetBytes`。不保存对话正文副本。
 ### 私聊上下文与配图重生

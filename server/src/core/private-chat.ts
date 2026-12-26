@@ -579,9 +579,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
     const gardenNote=name==='garden-note';
     const contextWindow=isChat||moments||gardenNote?snapshot.parameters.contextWindow:null;
-    // Select the requested turns within the active model's input allowance.
     const byTurns=isChat&&!body.personal?.amber?.eventId;
-    const inputLimit=contextWindow==null?24000:(contextWindow-outputBudget)*3;
+    // Only ordinary account chat selects history by turns alone. Local chat and bar events keep their window.
+    const accountTurns=byTurns&&!!accountRepo;
+    const inputLimit=accountTurns?Infinity:contextWindow==null?24000:(contextWindow-outputBudget)*3;
     if(inputLimit<=0)return fail(422,'context_budget_exceeded');
     const toolOwner=connection?access.authorizedSession(req):undefined;
     // Read the live binding on every check, including after awaiting the model.
@@ -936,8 +937,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const diagnostics=(code?:string)=>{
       const estimatedInput=meter?.systemBytes===undefined?built.tokens:{...built.tokens,system:meter.systemBytes};
       return {...detail,estimatedInput,...(isChat&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:isChat||sceneScope?{...built.selection,sceneContext,
-        contextWindow:contextWindow??null,outputReserveTokens:outputBudget,inputBudgetBytes:inputLimit,
-        inputBudgetTokens:Math.floor(inputLimit/3)}:built.selection,
+        contextWindow:accountTurns?null:contextWindow??null,outputReserveTokens:outputBudget,
+        inputBudgetBytes:accountTurns?null:inputLimit,inputBudgetTokens:accountTurns?null:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(estimatedInput).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
       blockedTool,noteTool,...(workflowSummary&&{workflow:workflowSummary}),...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       durationMs:Math.round(performance.now()-started),calls};

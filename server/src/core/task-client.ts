@@ -15,24 +15,32 @@ export const taskClient=`(send,user,session)=>{
     if(receiving.has(id))return;
     receiving.add(id);
     const claim=new AbortController();
-    const renew=async()=>{
-      try{if((await control('renew',id)).renewed===false)claim.abort();}catch{/* Retry after reconnection. */}
-    };
-    const lease=setInterval(renew,20000);
-    const visible=()=>{if(!document.hidden)void renew();};
-    document.addEventListener('visibilitychange',visible);
-    const release=()=>{clearInterval(lease);tell('release',id);};
-    owner.addEventListener('abort',release,{once:true});
-    let handled=false;
-    try{
-      try{handled=await window.snowRecoverTask?.(task)===true;}catch{}
-      if(!owner.aborted&&!handled&&!claim.signal.aborted)handled=await window.snowTaskInbox?.(task,claim.signal)===true;
-    }catch{}finally{
+    let finished=false;
+    const finish=action=>{
+      // A restored session can take this id before the old recovery returns.
+      if(finished)return;
+      finished=true;
       owner.removeEventListener('abort',release);
       document.removeEventListener('visibilitychange',visible);
       clearInterval(lease);
       receiving.delete(id);
-      if(!owner.aborted&&!claim.signal.aborted)tell(handled?'ack':'release',id);
+      if(action!=='ack')claim.abort();
+      if(action)tell(action,id);
+    };
+    const renew=async()=>{
+      try{if((await control('renew',id)).renewed===false)finish();}catch{/* Retry after reconnection. */}
+    };
+    const lease=setInterval(renew,20000);
+    const visible=()=>{if(!document.hidden)void renew();};
+    document.addEventListener('visibilitychange',visible);
+    const release=()=>finish('release');
+    owner.addEventListener('abort',release,{once:true});
+    let handled=false;
+    try{
+      try{handled=await window.snowRecoverTask?.(task,claim.signal)===true;}catch{}
+      if(!finished&&!handled)handled=await window.snowTaskInbox?.(task,claim.signal)===true;
+    }catch{}finally{
+      finish(handled?'ack':'release');
     }
   }
   async function recover(allowRetry=true){

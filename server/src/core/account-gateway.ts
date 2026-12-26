@@ -178,6 +178,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       else if(!reply.raw.writableFinished)job.detach();
     });
     const gone=()=>signal.aborted||(!job&&reply.raw.destroyed);
+    let reservation=job;
     await hosts.use(id,async host=>{
       if(gone())return;
       if(accounts.identify(req)!==id)return reply.code(401).send();
@@ -203,13 +204,15 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
           if(job)output.once('close',()=>{
             if(!output.writableFinished)job.finish(502,'application/json',Buffer.from('{"error":"task_incomplete"}'));
           });
+          // The response now owns completion, even if the browser disconnects.
+          reservation=undefined;
           output.once('close',resolve);
           output.once('finish',resolve);
           allowed.add(req.raw);
           try{host.core.server.emit('request',req.raw,output)}catch(e){output.destroy();reject(e)}
         }));
       }finally{release?.()}
-    });
+    }).finally(()=>reservation?.discard());
   });
   const pushSender=await createPushSender(root,origin,pushTransport?{transport:pushTransport,approveAddress:async()=>{}}:undefined);
   const accounts=registerAccounts(app,{tasks,pushSender,file:join(root,'identity.sqlite3'),origin,deliver,

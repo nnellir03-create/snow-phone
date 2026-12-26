@@ -22,7 +22,7 @@ function reference(row:Row,message:Record<string,unknown>,archived=false):ChatRe
 }
 
 export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
-    history:number|undefined,inputLimit=24000):ChatContext{
+    history:number|undefined,inputLimit=Infinity):ChatContext{
   const {role,id}=source;
   const event=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get()
     ? "AND NOT EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=messages.role_id AND w.message_id=messages.id AND json_extract(w.snapshot,'$.kind')='event')" : '';

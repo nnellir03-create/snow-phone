@@ -107,8 +107,9 @@ function recallContext(content:string){
     tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(content)}};
 }
 
-function uniqueAnswer(pool:Bucket[],question:(value:string)=>boolean){
-  const hits=pool.filter(row=>question(row.title+' '+row.content));
+function uniqueAnswer(pool:Bucket[],question:(value:string)=>boolean,barMatch?:ReturnType<typeof sceneMatch>){
+  // An incidental mention of the requested person must not make a direct bar answer ambiguous.
+  const hits=pool.filter(row=>question(row.title+' '+row.content)&&(!barMatch||barMatch(row.content,'memory')));
   return hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content)?hits[0]:undefined;
 }
 
@@ -258,7 +259,8 @@ export class MemoryService{
       const search=(!weights.enabled||weights.lexical)?
         await this.lookup(role,randomUUID(),query,signal,active,true):undefined;
       if(!active()||search&&!search.current())return fail(409,'memory_stale');
-      const hits=search?this.ranked(role,search.pool,search.rows,undefined,query,weights).rows:[];
+      const hits=search?this.ranked(role,search.pool,search.rows,undefined,query,weights,undefined,
+        scope==='game'?match:undefined).rows:[];
       const eligible=(r:Bucket)=>!r.material&&!r.hidden&&!r.archived&&!memoryPrivacyBoundary(r.content)&&
         r.content!==recent?.text&&match(r.content,'memory')&&
         (scope!=='moments'||!r.pinned||r.content.toLowerCase().includes(query.toLowerCase()));
@@ -320,7 +322,7 @@ export class MemoryService{
     return materialMatches(materialRows(materials(w,role)),query);
   }
   private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[]|undefined,text:string,
-      weights:z.infer<typeof weightsSchema>,facts?:ReturnType<typeof rankFacts>){
+      weights:z.infer<typeof weightsSchema>,facts?:ReturnType<typeof rankFacts>,barMatch?:ReturnType<typeof sceneMatch>){
     const linked=facts?.linked;
     const byId=new Map(pool.map(row=>[row.id,row]));
     const {retrieve}=this.writer.permissions(role).value;
@@ -337,7 +339,7 @@ export class MemoryService{
     if(question){
       // A native hit is a candidate, not proof of the requested person or date.
       // Check uniqueness against the authorized snapshot, not just the top hits.
-      const unique=uniqueAnswer(pool,question);
+      const unique=uniqueAnswer(pool,question,barMatch);
       // Version comparisons may explicitly request more than one verified subject.
       pool=pool.filter(row=>row===unique||facts?.history.has(row.id));
       lexical=lexical.filter(row=>row.id===unique?.id||facts?.history.has(row.id));

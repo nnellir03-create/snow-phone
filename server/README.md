@@ -14,7 +14,7 @@
 | `/api/v1/b2/language/:scene` | 业务场景语言生成 |
 | `/api/v1/ai/*` | 已退役的接口，返回 410 |
 
-B1 的低层协议用例保留在测试中。正常启动由 Fastify 核心提供全部正式文字接口。回归运行 `npm run test:all`。部署、数据保护和回滚见 [D2 实施及验证](../docs/MONOLITH_BATCH_D2_STATUS.md)。
+B1 的低层协议用例保留在测试中。正常启动由 Fastify 核心提供全部正式文字接口。按[工程验收规则](../AGENTS.md#engineering-quality)在本地定向复验，代码合并前要求 GitHub PR 完整 CI 通过。部署、数据保护和回滚见 [D2 实施及验证](../docs/MONOLITH_BATCH_D2_STATUS.md)。
 
 ## HTTP 与 SQLite 运行日志
 

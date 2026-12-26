@@ -318,7 +318,7 @@ final class MiRecords {
             if(unknown){
                 long midnight=chinaDay(now)*DAY-8*3600000L;
                 if(start>=midnight+4*3600000L||end>midnight+12*3600000L||minutes<180||
-                        (!measured&&!(stages&&awake>=0&&Math.abs(minutes+awake-span)<=1))){
+                        awake<0||Math.abs(minutes+awake-span)>1){
                     notes.put("raw.reason","缺少主睡眠标记及夜间证据");continue;
                 }
                 notes.put("raw.inferred","按夜间明细推断");
