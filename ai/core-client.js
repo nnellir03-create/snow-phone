@@ -171,40 +171,41 @@
     }
   }
 
-  function profileStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_profile_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_profile_source');
-    const call=async(path,options)=> (await request(path,{...options,base:'/api/v1/business'})).json();
-    return {
-      read:()=>call('/profiles'),
-      importBackup:backup=>call('/import',{method:'POST',body:backup}),
-      saveUser:body=>call('/user',{method:'PUT',body}),
-      saveRole:(id,body)=>call('/roles',{method:'PUT',body:{...body,id}})
+  function browserStore(name,{source='browser',legacy}){
+    if(source==='sqlite')return;
+    if(source!=='browser')throw new Error('invalid_'+name+'_source');
+    if(!legacy)throw new Error('browser_'+name+'_store_required');
+    return legacy;
+  }
+
+  const businessRequest=(path,options)=>request(path,{...options,base:'/api/v1/business'});
+  const json=async(path,options)=>(await businessRequest(path,options)).json();
+  const put=(path,body,signal)=>json(path,{method:'PUT',body,signal});
+
+  function profileStore(options={}){
+    return browserStore('profile',options)??{
+      read:()=>json('/profiles'),
+      importBackup:backup=>json('/import',{method:'POST',body:backup}),
+      saveUser:body=>put('/user',body),
+      saveRole:(id,body)=>put('/roles',{...body,id})
     };
   }
 
-  function conversationStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_conversation_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_conversation_source');
-    const call=async(path,options)=> (await request(path,{...options,base:'/api/v1/business'})).json();
+  function conversationStore(options={}){
+    const browser=browserStore('conversation',options);
+    if(browser)return browser;
     const query=(path,role,params)=>{
       const values=new URLSearchParams({role});
       for(const [key,value] of Object.entries(params))if(value!==undefined)values.set(key,key==='after'?JSON.stringify(value):value);
       return path+'?'+values;
     };
-    const saveMessages=(body,signal)=>call('/messages',{method:'PUT',body,signal});
+    const saveMessages=(body,signal)=>put('/messages',body,signal);
     return {
-      importBackup:(backup,signal)=>call('/conversation-import',{method:'POST',body:backup,signal}),
-      messages:(role,{limit,after,signal}={})=>call(query('/messages',role,{limit,after}),{signal}),
-      archivedMessages:(role,{limit,after,signal}={})=>call(query('/archived-messages',role,{limit,after}),{signal}),
-      message:(role,id,signal)=>call(query('/message',role,{id}),{signal}),
-      calls:(role,{limit,after,signal}={})=>call(query('/calls',role,{limit,after}),{signal}),
+      importBackup:(backup,signal)=>json('/conversation-import',{method:'POST',body:backup,signal}),
+      messages:(role,{limit,after,signal}={})=>json(query('/messages',role,{limit,after}),{signal}),
+      archivedMessages:(role,{limit,after,signal}={})=>json(query('/archived-messages',role,{limit,after}),{signal}),
+      message:(role,id,signal)=>json(query('/message',role,{id}),{signal}),
+      calls:(role,{limit,after,signal}={})=>json(query('/calls',role,{limit,after}),{signal}),
       saveMessages,
       savePrivateReply({role,source,operationId,turnId,attemptId,replaces,createdAt},result,signal){
         signal?.throwIfAborted();
@@ -216,25 +217,19 @@
         const command=replaces?{action:'regenerate',source,replaces,messages}:{action:'append',source,messages};
         return saveMessages({role,operationId,command},signal);
       },
-      saveCall:(body,signal)=>call('/calls',{method:'PUT',body,signal})
+      saveCall:(body,signal)=>put('/calls',body,signal)
     };
   }
 
-  function characterLifeStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_character_life_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_character_life_source');
-    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
-    return {
-      importBackup:(backup,signal)=>call('/character-life-import',{method:'POST',body:backup,signal}),
+  function characterLifeStore(options={}){
+    return browserStore('character_life',options)??{
+      importBackup:(backup,signal)=>json('/character-life-import',{method:'POST',body:backup,signal}),
       read:(role,{view='all',signal}={})=>{
         const params=new URLSearchParams({view});
         if(role!==undefined)params.set('role',role);
-        return call('/character-life?'+params,{signal});
+        return json('/character-life?'+params,{signal});
       },
-      save:(body,signal)=>call('/character-life',{method:'PUT',body,signal}),
+      save:(body,signal)=>put('/character-life',body,signal),
       projectRole:(role,{collections,insights})=>{
         const chatDaily={...role.chatDaily};
         if(collections.schedule){
@@ -250,21 +245,14 @@
     };
   }
 
-  function socialStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_social_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_social_source');
-    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
-    const put=(path,body,signal)=>call(path,{method:'PUT',body,signal});
-    return {
-      importBackup:(backup,signal)=>call('/social-import',{method:'POST',body:backup,signal}),
-      read:(role,signal)=>call('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
+  function socialStore(options={}){
+    return browserStore('social',options)??{
+      importBackup:(backup,signal)=>json('/social-import',{method:'POST',body:backup,signal}),
+      read:(role,signal)=>json('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
       saveMoment:(body,signal)=>put('/social-moment',body,signal),
       saveForum:(body,signal)=>put('/social-forum',body,signal),
       saveInteraction:(body,signal)=>put('/social-interaction',body,signal),
-      toolRead:(reference,tool,signal,event)=>call('/social-tool-read',{method:'POST',body:{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal}),
+      toolRead:(reference,tool,signal,event)=>json('/social-tool-read',{method:'POST',body:{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal}),
       saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
       project:({forum,moments,couples,keepsakes,settings,reels})=>({
         posts:(moments??[]).map(row=>row.payload),forum:forum?.value,
@@ -276,16 +264,10 @@
     };
   }
 
-  function libraryStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_library_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_library_source');
-    const call=(path,options)=>request(path,{...options,base:'/api/v1/business'});
+  function libraryStore(options={}){
+    const browser=browserStore('library',options);
+    if(browser)return browser;
     const query=(path,fields)=>path+'?'+new URLSearchParams(fields);
-    const json=async(path,options)=>(await call(path,options)).json();
-    const put=(path,body,signal)=>json(path,{method:'PUT',body,signal});
     const upload=async(bytes,kind,mime,signal)=>{
       const digest=await crypto.subtle.digest('SHA-256',bytes);
       const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -298,7 +280,7 @@
       shelf:(after=-1,limit=30,signal)=>json(query('/books',{after,limit}),{signal}),
       book:(id,signal)=>json(query('/book',{id}),{signal}),
       async body(id,version,signal){
-        const bytes=await (await call(query('/book-body',{id,version}),{signal})).arrayBuffer();
+        const bytes=await (await businessRequest(query('/book-body',{id,version}),{signal})).arrayBuffer();
         const view=new DataView(bytes),parts=[];
         for(let offset=0;offset<bytes.byteLength;offset+=16384){
           const codes=[];
@@ -322,21 +304,15 @@
       archive:(after=-1,limit=30,signal)=>json(query('/library-archive',{after,limit}),{signal}),
       annotations:(role,after=-1,limit=30,signal)=>json(query('/reading-annotations',{role,after,limit}),{signal}),
       mediaUrl:id=>query('/api/v1/business/media',{id}),
-      media:(id,{range,signal}={})=>call(query('/media',{id}),{range,signal})
+      media:(id,{range,signal}={})=>businessRequest(query('/media',{id}),{range,signal})
     };
   }
 
-  function remainingAppsStore({source='browser',legacy}={}){
-    if(source==='browser'){
-      if(!legacy)throw new Error('browser_remaining_apps_store_required');
-      return legacy;
-    }
-    if(source!=='sqlite')throw new Error('invalid_remaining_apps_source');
-    const call=async(path,options)=>(await request(path,{...options,base:'/api/v1/business'})).json();
-    return {
-      importBackup:(body,signal)=>call('/apps-import',{method:'POST',body,signal}),
-      read:signal=>call('/remaining-apps',{signal}),
-      save:(body,signal)=>call('/remaining-apps',{method:'PUT',body,signal}),
+  function remainingAppsStore(options={}){
+    return browserStore('remaining_apps',options)??{
+      importBackup:(body,signal)=>json('/apps-import',{method:'POST',body,signal}),
+      read:signal=>json('/remaining-apps',{signal}),
+      save:(body,signal)=>put('/remaining-apps',body,signal),
       project:({apps,notes,worldbooks,playlists,orders,wallet})=>{
         const fields=Object.fromEntries(apps.map(row=>[row.id,row.value]));
         const notesPresent=fields['notes-present'];
