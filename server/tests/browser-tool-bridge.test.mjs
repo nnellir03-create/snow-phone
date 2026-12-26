@@ -3425,6 +3425,35 @@ async function businessReadback(t,seed,role,day){
 const readerA='synthetic-f3-reader-a',readerB='synthetic-f3-reader-b',readDay='2024-02-29';
 const trialReads=[{name:'read_relationship_date',permission:'relationship.date.read',args:{}},{name:'read_shared_reading_position',permission:'book.position.read',args:{}},{name:'read_visible_moments',permission:'moments.read',args:{}},{name:'read_character_diary',permission:'diary.read',args:{day:readDay}}];
 
+test('F304F01 uninitialized legacy cards remain absent through first open and authorized read',async t=>{
+  const {address,outbound}=await fixture(t,'openai-compatible',{production:true});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const ctx=await browser.newContext();
+  await ctx.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==address||route.request().method()!=='GET')return route.abort();
+    if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
+      return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
+    return route.continue();
+  });
+  const text='  原文 · synthetic 🌱 ';
+  const seed={...fixtureSeed,roles:[{id:readerA,name:'A',chatDaily:{diaries:[{day:readDay,text}]}}]};
+  assert.equal(Object.hasOwn(seed,'cards'),false);
+  const raw=JSON.stringify(seed);
+  await ctx.addInitScript(raw=>localStorage.setItem('xiaoshouji-demo-v1',raw),raw);
+  const page=await ctx.newPage();
+  await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
+  await page.locator('#dock [data-go=messages]').waitFor();
+  const stored=()=>page.evaluate(()=>localStorage.getItem('xiaoshouji-demo-v1'));
+  assert.equal(await stored(),raw);
+  const read=role=>page.evaluate(readBoundArchive,{role,name:'read_character_diary',args:{day:readDay}});
+  assert.deepEqual(await read(readerA),{day:readDay,excerpt:text});
+  await assert.rejects(read(readerB),/tool_permission_denied/);
+  assert.equal(await stored(),raw);
+  assert.equal(outbound.length,0);
+});
+
 for(const {name,permission,args} of trialReads){
   const diary=permission==='diary.read';
   const position=permission==='book.position.read';
@@ -3454,6 +3483,7 @@ for(const {name,permission,args} of trialReads){
       t.after(()=>browser.close());
       const ctx=await browser.newContext();
       const seed=structuredClone(fixtureSeed);
+      seed.cards=['recent','note','calendar','couple'];
       seed.roles=[{id:role,name:'A',chatDaily:{diaries:[{day:readDay,text:content}]}},
         {id:readerB,name:'B',chatDaily:{diaries:[{day:readDay,text:'PRIVATE_B'}]}}];
       if(anniversary)seed.couples={[role]:{acceptedAt:11,anniversary:expected.date},[readerB]:{acceptedAt:22}};
@@ -3485,6 +3515,7 @@ for(const {name,permission,args} of trialReads){
       const page=await ctx.newPage();
       await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
       const stored=()=>page.evaluate(()=>localStorage.getItem('xiaoshouji-demo-v1'));
+      await page.locator('#dock [data-go=messages]').waitFor();
       await page.waitForFunction(()=>Boolean(JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).cards));
       if(position)await page.evaluate(async role=>{
         const db=globalThis.SnowPhoneLegacyStore.createStore();
