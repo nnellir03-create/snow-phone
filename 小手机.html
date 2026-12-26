@@ -7080,11 +7080,11 @@ async function generateAppImage(prompt,signal,feature,attemptId,options){
 async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision,maxEdge}={}){
   const chatImage=feature==='private-chat-image'||feature==='private-chat-auto-image';
   const char=chatImage&&role?state.roles.find(item=>item.id===role):undefined;
-  if(chatImage&&!char)throw Error('request_cancelled');
   const picture=char?.references?.[0],description=char?.prompt;
   if(expectedRevision===undefined)expectedRevision=(await imageAPI('/settings',{signal,autoConnect})).revision;
   signal?.throwIfAborted();
   check?.();
+  if(chatImage&&!char)throw Error('request_cancelled');
   let reference;
   if(char){
     const current=()=>char.id===role&&state.roles.includes(char)&&char.references?.[0]===picture&&char.prompt===description;

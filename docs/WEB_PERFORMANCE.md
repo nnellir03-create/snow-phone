@@ -2,6 +2,13 @@
 
 账号版通讯录仅显示头像与姓名，消息列表保留预览。带图单段回复按拆泡设置分行，超过气泡上限的文字留在末泡。语音转写保持完整。收藏立即显示保存中并防止重复点击。普通文字收藏在事务回执后只读回社交数据并检查页面版本，含图片或音频的写入保留完整复核。定向验证见[架构记录](BACKEND_ARCHITECTURE.md#私聊与日程本地复验)。
 
+[PR 首轮检查](https://github.com/nnellir03-create/snow-phone/actions/runs/51984496375)在自动配图撤权、来信和分享回执重叠两项失败。按[架构记录](BACKEND_ARCHITECTURE.md#私聊与日程本地复验)的 Docker 环境复现。原用例 2 项中撤权失败，退出 1。新增用例将分享回执置于入场结束时，再逐帧核对通知位置，初始重叠约 16 像素，退出 1。保留设置读取前的角色快照，读取后先检查撤权，再检查角色。回执在场时将通知入场位移限制为 8 像素。以下命令复跑 48/48，无跳过，均退出 0。
+
+```sh
+node --test --test-concurrency=2 server/tests/joint-context.test.mjs server/tests/desktop-appearance.test.mjs server/tests/chat-refresh-speed.test.mjs
+node_modules/.bin/eslint 小手机.html server/tests/desktop-appearance.test.mjs
+```
+
 ## 第三轮归档与数据复用（`d995b42` 到 `6ae6bb5`）
 
 04 使用本地 `node node_modules/.tmp-04/round.mjs 7`，按原脚本的完整网关、首翻、帧回调与长聊天终点交替对照。5,085 条合成消息，毫秒中位数，每版 7 次，退出 0。保留首次 100 条、首翻 200 条和连续加载至 1,000 条。只精简纯文字历史气泡，未缩减聊天窗口。

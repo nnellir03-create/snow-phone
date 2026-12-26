@@ -187,3 +187,24 @@ test('App labels and row spacing adapt without changing the original icons on sh
   assert.ok(narrow.below>=12&&narrow.below<normal.below);
   assert.equal(narrow.overflow,0);
 });
+
+test('an incoming message clears a settled music receipt throughout its entrance',async t=>{
+  const p=await open(t);
+  const gaps=await p.evaluate(()=>{
+    const doc=globalThis.document;
+    const stage=doc.createElement('div');
+    stage.className='snow-music';
+    doc.querySelector('#view').append(stage);
+    globalThis.showMusicReceipt({id:'synthetic-char',name:'Nellie'});
+    const receipt=doc.querySelector('.music-share-receipt');
+    for(const animation of receipt.getAnimations())animation.finish();
+    globalThis.showIncomingMessage({author:'char',role:'synthetic-char',text:'Two lines of text\nThe second line'});
+    const banner=doc.querySelector('.incoming-card');
+    const transitions=banner.getAnimations();
+    return [0,16,60,120,220].map(ms=>{
+      for(const animation of transitions){animation.pause();animation.currentTime=ms;}
+      return banner.getBoundingClientRect().top-receipt.getBoundingClientRect().bottom;
+    });
+  });
+  assert.ok(gaps.every(gap=>gap>=0),JSON.stringify(gaps));
+});
