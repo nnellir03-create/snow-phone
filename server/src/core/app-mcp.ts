@@ -167,23 +167,28 @@ export function openPackages(definitions:Definitions,active:Set<string>,execute:
       }
       // Validate every tools/call before allowing the executor to commit any
       // action. This preserves the bridge's duplicate and mixed-write checks.
-      const pending=new Map<number,string>();
+      type Prepared=ReturnType<ReturnType<typeof server>['prepare']>;
+      const pending=new Map<string,Prepared&{id:number}>();
       const prepared=calls.map(call=>{
         const session=sessions.get(group(call.name)??'builtin');
         if(!session||!offered.has(call.name)||!live(call.name))throw denied();
+        if(pending.has(call.callId))throw new DirectFailure('invalid_tool_arguments',400);
         const entry=request('tools/call',{name:call.name,arguments:call.arguments});
-        pending.set(entry.id,call.callId);
-        return {...session.prepare(entry),call};
+        const job=session.prepare(entry);
+        pending.set(call.callId,{id:entry.id,...job});
+        return {...call,...job.operation};
       });
-      const results=await execute(prepared.map(({operation,call})=>({...call,...operation})),signal);
+      const results=await execute(prepared,signal);
+      signal.throwIfAborted();
+      if(results.length!==pending.size)throw new DirectFailure('invalid_tool_results');
       return results.map(({callId,value})=>{
-        const job=prepared.find(item=>item.call.callId===callId);
+        const job=pending.get(callId);
         if(!job)throw new DirectFailure('invalid_tool_results');
+        if(!offered.has(job.operation.name)||!live(job.operation.name))throw denied();
         const response=job.reply(value);
-        const target=pending.get(response.id);
-        if(!target)throw new DirectFailure('invalid_tool_results');
-        pending.delete(response.id);
-        return {callId:target,value:response.result.structuredContent};
+        if(job.id!==response.id)throw new DirectFailure('invalid_tool_results');
+        pending.delete(callId);
+        return {callId,value:response.result.structuredContent};
       });
     }
   };
