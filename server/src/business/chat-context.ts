@@ -183,6 +183,10 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
       const item=JSON.parse(String(row.payload)),shop=!!item.shopOrderId;
       const orderId='gift-'+row.turn_id,domain=shop?'shopping':'takeout';
       if(shop===!!item.deliveryOrderId||(shop?item.shopOrderId:item.deliveryOrderId)!==orderId)return;
+      const prefix='送给你的模拟订单 · ';
+      if(typeof item.text!=='string'||!item.text.startsWith(prefix))return;
+      const title=item.text.slice(prefix.length);
+      if(!title.trim()||title.length>80||!recentOrderPriceIntent(input,{title,truncated:hasEarlierTurn||bytes>inputLimit}))return;
       const tool:OrderPriceTool=shop?'read_shopping_orders':'read_takeout_orders';
       if((shop&&/外卖|\bmeal\b/iu.test(text))||!allowed(tool))return;
       const orderRow=db.prepare('SELECT payload,revision FROM orders WHERE id=? AND role_id=? AND domain=? AND deleted=0').get(orderId,role,domain);
@@ -191,9 +195,8 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
       if(order?.id!==orderId||order.roleId!==role||order.payment!=='character'||order.recipientId!=='user'||order.roleFunds?.role!==role)return;
       const lines=shop?order.lines:order.items;
       if(!Array.isArray(lines)||lines.length!==1||!lines[0])return;
-      const line=lines[0],title=shop?line.title:line.name;
-      if(typeof title!=='string'||!title.trim()||title.length>80||item.text!=='送给你的模拟订单 · '+title||
-          !recentOrderPriceIntent(input,title))return;
+      const line=lines[0];
+      if((shop?line.title:line.name)!==title)return;
       if(shop?line.qty!==1||!Number.isSafeInteger(order.arrivesAt)||
         order.status!==undefined&&!['shipping','shipped','arrived'].includes(order.status):
         line.quantity!==1||!['delivering','completed'].includes(order.status)||!Number.isFinite(order.total)||

@@ -5,14 +5,14 @@ import {ProfileRepository} from '../dist/business/profile-repository.js';
 import * as selection from '../dist/core/tool-selection.js';
 
 const ask='刚才那把伞多少钱？告诉我就好，别再买一次。';
-function fixture(t,question=ask,food=false){
+function fixture(t,question=ask,food=false,product='折叠雨伞'){
   const repo=new ProfileRepository(':memory:'),db=repo.db;
   t.after(()=>repo.close());
   const grants=repo.appGrants(true);
   db.exec("INSERT INTO imports(digest,summary,apps_summary,life_summary,social_summary,conversation_summary) VALUES('mock','{}','{}','{}','{}','{}')");
   repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true}});
   repo.save('char','r',0,{name:'R'},randomUUID(),randomUUID());
-  const domain=food?'takeout':'shopping',title=food?'柚子茶':'折叠雨伞',turn=randomUUID(),id='gift-'+turn;
+  const domain=food?'takeout':'shopping',title=food?'柚子茶':product,turn=randomUUID(),id='gift-'+turn;
   grants.allow('r',domain+'.order');
   const put=(key,n,author,text,turnId)=>db.prepare('INSERT INTO messages (role_id,id,ordinal,author,revision,turn_id,payload) VALUES(?,?,?,?,1,?,?)')
     .run('r',key,n,author,turnId,JSON.stringify({text,author,turnId,createdAt:n}));
@@ -24,7 +24,7 @@ function fixture(t,question=ask,food=false){
     messages:[{id:'card',role:'r',value:{author:'char',text:'送给你的模拟订单 · '+title,createdAt:2,[food?'deliveryOrderId':'shopOrderId']:id}}]});
   put('reply',3,'char','已经送出。',turn);
   put('now',6,'user',question,'current');
-  const chat=(limit=2)=>repo.conversations.chatContext({role:'r',id:'now'},'current',question,limit);
+  const chat=(limit=2,bytes)=>repo.conversations.chatContext({role:'r',id:'now'},'current',question,limit,bytes);
   return {db,chat,put,title,tool:'read_'+domain+'_orders'};
 }
 
@@ -108,4 +108,82 @@ test('a previous refusal or a newer turn keeps the old price out',t=>{
   assert.equal(chat().recentOrderPrice(()=>true),undefined);
   put('other',4,'user','换个话题','next');
   assert.equal(chat(1).recentOrderPrice(()=>true),undefined);
+});
+
+const lamp='刚才那盏灯多少钱？告诉我就好，别再买一次。';
+for(const history of ['等等，先别放歌了，也别发邀请，我得接个电话。','先别看歌单，也别发邀请。','这首歌的名字先别告诉别人。','刚才那首歌是秘密。']){
+  test('turn ten keeps the receipt separate from music · '+history,t=>{
+    const {chat,put}=fixture(t,lamp,false,'便携夹式阅读灯');
+    for(let n=1;n<9;n++)put('old'+n,n-9,'user',n===6?history:'合成消息','turn'+n);
+    const context=chat(20);
+    assert.equal(selection.recentOrderPriceIntent({current:{text:lamp},history:context.history}),true);
+    assert.equal(context.recentOrderPrice(()=>true)?.cents,3990);
+  });
+}
+
+for(const refusal of ['不要翻我的订单。','不要查我的订单。','别把订单价格告诉别人。','订单是秘密。','别看歌单，也别翻我的订单。',"Don't look up my orders."]){
+  test('keep price-only routing without accessing a denied order · '+refusal,t=>{
+    const {chat,put}=fixture(t);
+    put('deny',0,'user',refusal,'old');
+    for(const limit of [2,1]){
+      const context=chat(limit);
+      assert.equal(selection.recentOrderPriceIntent({current:{text:ask},history:context.history}),true);
+      assert.equal(context.recentOrderPrice(()=>assert.fail('must not attempt an order read')),undefined);
+      if(limit===1)assert.ok(!context.history.some(m=>m.text===refusal));
+    }
+  });
+}
+
+test('only explicit fresh permission permits a lookup across a truncated boundary',t=>{
+  const {chat,put}=fixture(t,'请查一下刚才那单多少钱？别再买一次。');
+  put('deny',0,'user','不要翻我的订单。','old');
+  for(const limit of [2,1]){
+    const context=chat(limit);
+    assert.equal(context.recentOrderPrice(()=>false),undefined);
+    assert.equal(context.recentOrderPrice(()=>true)?.cents,3990);
+  }
+});
+
+test('an oversized older turn cannot silently clear an order refusal',t=>{
+  const {chat,put}=fixture(t);
+  put('deny',0,'user','不要翻我的订单。'+'x'.repeat(1000),'old');
+  const context=chat(20,256);
+  assert.ok(context.historyLimited);
+  assert.ok(context.history.some(m=>m.ref?.id==='card'));
+  assert.equal(context.recentOrderPrice(()=>assert.fail('truncated refusal')),undefined);
+});
+
+test('quoted permission in history cannot lift a later price restriction',t=>{
+  const {chat,put}=fixture(t);
+  put('deny',0,'user','不要翻我的订单。举例说“请查一下刚才那单多少钱”。','old');
+  assert.equal(chat().recentOrderPrice(()=>true),undefined);
+});
+
+test('a direct lookup still respects an explicit privacy boundary',t=>{
+  const {chat,put}=fixture(t,'请查一下刚才那单多少钱？');
+  put('deny',0,'user','订单价格要保密。','old');
+  assert.equal(chat().recentOrderPrice(()=>true),undefined);
+});
+
+test('recheck invalidates the projection after a refusal is added to the source',t=>{
+  const {db,chat}=fixture(t);
+  const price=chat().recentOrderPrice(()=>true);
+  assert.equal(price.verify(),true);
+  db.exec("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.text','不要翻我的订单。') WHERE id='source'");
+  assert.equal(price.verify(),false);
+  assert.equal(chat().recentOrderPrice(()=>true),undefined);
+});
+
+test('an attributed or quoted request cannot restore permission',t=>{
+  const {chat,put}=fixture(t,'他说“请查一下刚才那单多少钱？”');
+  put('deny',0,'user','不要翻我的订单。','old');
+  assert.equal(chat(1).recentOrderPrice(()=>true),undefined);
+});
+
+test('refusals from other roles are outside this conversation',t=>{
+  const {db,chat}=fixture(t);
+  db.exec(`INSERT INTO profiles(kind,id,ordinal,revision,payload) VALUES('char','other',1,1,'{}');
+    INSERT INTO messages(role_id,id,ordinal,author,revision,payload)
+      VALUES('other','deny',0,'user',1,'{"author":"user","text":"不要翻我的订单。"}')`);
+  assert.equal(chat().recentOrderPrice(()=>true)?.cents,3990);
 });
