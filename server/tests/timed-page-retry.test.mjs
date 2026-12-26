@@ -42,6 +42,20 @@ test('viewing invitations preserves yesterday’s original through an unrelated 
   assert.deepEqual(ctx.legacyStore.readState().couples.a.invitation,original);
 });
 
+test('the current invitation keeps its identity across reservation, refusal and completion',async()=>{
+  for(const confirmed of [false,true]){
+    const {ctx,space}=openEveningPage();
+    const selected=space.invitation={day:'2026-06-01',kind:'answer',options:[],generationAttempted:false};
+    ctx.save=async()=>confirmed;
+    ctx.requestGlobalText=async()=> 'A new question';
+    await ctx.refreshDailyInvitation();
+    assert.equal(space.invitation,selected);
+    assert.equal(selected.generationAttempted,confirmed);
+    assert.equal(selected.question,confirmed?'A new question':undefined);
+    assert.equal(selected.generationError,undefined);
+  }
+});
+
 test('a rejected invitation reservation leaves the previous invitation intact',async()=>{
   const {ctx,space}=openEveningPage();
   const original=space.invitation={day:'2026-05-31',question:'Keep this'};

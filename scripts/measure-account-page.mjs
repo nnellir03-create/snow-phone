@@ -94,17 +94,32 @@ async function measure(browser,{socketPath},client,total){
       }
       row.heapMiB=ready.JSHeapUsedSize/1048576;
       const rows=page.locator('#thread [data-archived-id]');
-      const mark=()=>page.evaluate(()=>globalThis.document.addEventListener('click',()=>performance.mark('action'),
-        {capture:true,once:true}));
+      const mark=archive=>page.evaluate(observe=>globalThis.document.addEventListener('click',()=>{
+        performance.mark('action');
+        if(!observe)return;
+        const observer=new globalThis.MutationObserver(()=>{
+          if(!globalThis.document.querySelector('#thread [data-archived-id]'))return;
+          observer.disconnect();
+          performance.mark('archive-attached');
+        });
+        observer.observe(globalThis.document.getElementById('view'),{childList:true,subtree:true});
+      },{capture:true,once:true}),archive);
       const elapsed=()=>page.evaluate(()=>performance.measure('elapsed','action').duration);
-      await mark();
+      await mark(true);
       await role.click();
       await rows.nth(Math.min(100,total)-1).waitFor({state:'attached'});
       row.chatMs=await elapsed();
+      const spans=await page.evaluate(()=>{
+        const start=performance.getEntriesByName('action')[0].startTime;
+        const resource=performance.getEntriesByType('resource').find(item=>item.name.includes('/archived-messages?'));
+        return {archiveDomMs:performance.getEntriesByName('archive-attached')[0].startTime-start,
+          archiveStartMs:resource.startTime-start,archiveEndMs:resource.responseEnd-start};
+      });
+      Object.assign(row,spans);
       assert.equal(await rows.count(),Math.min(100,total));
       assert.equal(await rows.last().innerText(),'Synthetic message '+(total-1));
       if(total>100){
-        await mark();
+        await mark(false);
         await page.locator('#thread [data-older]').click();
         await rows.nth(199).waitFor({state:'attached'});
         row.olderMs=await elapsed();

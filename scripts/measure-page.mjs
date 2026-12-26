@@ -1,6 +1,7 @@
 // Run node scripts/measure-page.mjs [runs] [--base | --compare] from the repository root.
 // --compare rotates the three clients each round and prints per-phase P50/P95 summaries.
 // --base loads the original client from the local snowphone/00-base Git tag.
+// Append --retained to sample the JS heap after GC, after both timed phases and all checks.
 // The local provider returns synthetic memory data, so these are not OB or device timings.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
@@ -245,6 +246,10 @@ async function measure(browser,origin,seed,count){
         ...interactions,idleTaskMs:work(idleStart,idleEnd).TaskMs,idleMs:(idleEnd.Timestamp-idleStart.Timestamp)*1000});
     }
     assert.deepEqual(errors,[]);
+    if(process.argv.includes('--retained')){
+      await session.send('HeapProfiler.collectGarbage');
+      results.at(-1).retainedHeapBytes=(await metrics(session)).JSHeapUsedSize;
+    }
     return results;
   }finally{
     await context.close();
