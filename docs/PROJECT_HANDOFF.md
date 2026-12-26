@@ -4,7 +4,9 @@
 
 ## 角色架构与性能候选版
 
-2026-12-26 在 `ebf7465` 上接入[请求与 SQLite 日志](../server/README.md#http-与-sqlite-运行日志)，代码 `a90a299`。本地回放中 20 条私聊请求包含 25,916 次数据库调用，含语句准备。第四轮已用隔离账号定位并复用预编译语句，保留权限、来源和回执复核。最新本地代码 `6521f8c` 修复了保存读回期间提前发起来电的问题。见[第四轮验收](AGENT_ACCEPTANCE.md#第四轮本地优化与五问复审)。详见[日志验收](AGENT_ACCEPTANCE.md#运行日志复验)。
+[架构精简专项](AGENT_ACCEPTANCE.md#架构精简专项)的代码范围为 `c0e4fa3..4253e85`。已完成本地定向验证，整体审查待安排。
+
+2026-12-26 在 `ebf7465` 上接入[请求与 SQLite 日志](../server/README.md#http-与-sqlite-运行日志)，代码 `a90a299`。本地回放中 20 条私聊请求包含 25,916 次数据库调用，含语句准备。第四轮已用隔离账号定位并复用预编译语句，保留权限、来源和回执复核。`6521f8c` 修复了保存读回期间提前发起来电的问题。见[第四轮验收](AGENT_ACCEPTANCE.md#第四轮本地优化与五问复审)。详见[日志验收](AGENT_ACCEPTANCE.md#运行日志复验)。
 
 先读[逐项验收与代码审查](AGENT_ACCEPTANCE.md)。当前整合目录为 `.snow-phone/snow-01`，分支 `feature/architecture-01`，本轮从 `d995b42` 接续。已接入 02、03、04、[21 私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流)和 Android 0.2.7。旧标签 `snowphone/01-integrated-21` 仅标识上一轮。使用 `git diff --name-status d995b42 HEAD` 核对本轮文件，另用 `git status --short` 核对未提交内容。保留未跟踪的原交接文档。
 

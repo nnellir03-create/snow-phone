@@ -1,5 +1,52 @@
 # 角色架构验收与代码审查
 
+## 架构精简专项
+
+2026-12-26，`feature/architecture-01` 从 `c0e4fa3` 到 `4253e85`。只记录精简和定向验证，整体审查另行安排。
+
+- 旧档导入共用角色映射和 ID 生成逻辑。重复来源仍隔离，角色 ID 沿用旧算法。六类写入共用[防重回执](../server/src/business/operation.ts)，五处只读事务共用快照处理。权限检查和事务边界留在各业务入口。
+- 文字、语音、生图设置共用页面和保存流程。B1、B2 共用[探测响应](../server/src/b1/probe.ts)。私聊和主动联系复用工具参数校验，实时复核授权时只取工具名。记忆操作复用请求定义和候选检查。移除无调用的包装、预留接口和多余样式。
+- 按 `小手机.html ai frontend storage server/src snow-phone-music.cjs` 统计，66 个生产文件 +1,117/−1,351，后端净减 143 行，网页净减 91 行。Git 文件总量从 3,839,912 降至 3,813,340 字节。新增与删除的非空行分别为 1,093 和 1,348。差异中超过 240 字符的行由 17 降至 8。4 个测试文件 +13/−4。Android、依赖和锁文件未改。相对架构起点 `1407aed` 生产仍净增 6,244 行，Android 另增 200 行。
+
+**回归记录**　Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6 r1208。只用隔离合成账号、无头浏览器和本地提供方。各组有重叠。
+
+| 检查 | 结果 | 退出码 |
+| --- | --- | --- |
+| 日程权限夹具补齐真实保存收尾函数 | 22/24 → 24/24 | 1 → 0 |
+| 音乐分享模拟重新联网，补齐测试页的账号信号 | 0/1 → 1/1 | 1 → 0 |
+| 可读记忆省略空的 `unavailableReason`，保留不可读原因和原断言 | 分线 250/251 → 251/251 | 1 → 0 |
+| 账号和业务切换，业务与后台任务，网页联验 | 113/113、321/321、97/97 | 0 |
+| 合入三线后的 45 文件定向组 | 1,193/1,193，零跳过 | 0 |
+| 最终撤权、便笺、离页续办、转账丢回执和音乐分享复验 | 10/10，零跳过 | 0 |
+
+`npm --prefix server run build`、`npm run lint`、`tsc -p server/tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters` 和 `git diff --check` 最终均退出 0。沙箱内首次 lint 卡住后结束，单独复跑发现测试脚本使用了未声明的 `window`，改用 `globalThis` 后通过。额外静态检查的未用声明由 6 处降至 0。
+
+<details>
+<summary>整合定向组复跑方式</summary>
+
+将 `SNOW_PHONE_OB_SERVER` 和 `SNOW_PHONE_OB_PYTHON` 指向[独立 OB 测试安装](MEMORY.md)，在仓库根目录执行。
+
+```powershell
+npm --prefix server run build
+$cases = @(
+  'account-browser','account-daily','account-idle-window','account-task-sessions','agent-contact-flow',
+  'agent-last-page','account-runtime-log','runtime-log','b1','b2',
+  'native-protocol','tool-turns','round-trace','core-language','sdk-app-contract',
+  'prompt-compact','private-workflow','workflow-reads','private-note-boundaries','outreach-workflow',
+  'account-tool-boundaries','app-tool-policy','app-tool-executor','app-snapshot','mcp-package',
+  'role-tool-receipt','role-app-changes','web-tool-receipts','task-inbox','task-gateway-chat',
+  'business-apps','business-authority','business-conversation','business-library','business-life',
+  'business-migration','business-profiles','business-recovery','business-social','memory-management',
+  'recall-budget','memory-account-recall','memory-privacy','music-workflow-invite'
+)
+$files = $cases | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 $files server/tests/memory-service.mjs
+```
+
+</details>
+
+未重跑本地全量。分线有两项 Linux 专属测试跳过。最新 PR CI、真机、真实模型、性能及本人体验未验证。未推送、合并 main 或部署。
+
 ## 第四轮本地优化与五问复审
 
 01 在 `feature/architecture-01` 从 `5162c17` 整合到 `6521f8c`。本页下方有[数据库计数和跨点复现](#连接内语句复用与跨整点来电)。本轮只改本地功能分支。合成服务和无头浏览器覆盖了实际产品入口，未使用真实模型或本人站点。
