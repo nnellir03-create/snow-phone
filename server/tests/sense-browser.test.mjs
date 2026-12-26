@@ -600,3 +600,31 @@ test('reading Sense settings reuses a legacy location identifier without creatin
     localStorage.getItem('snow-phone-location-device')]),[legacy,null]);
   assert.deepEqual(errors,[]);
 });
+
+test('automatic Sense polls keep the server opening time across old and new services',async t=>{
+  const {page,roles,errors}=await accountPage(t);
+  const role=roles[0],requests=[],messageId=randomUUID();
+  await page.route('**/api/v1/b2/sense-contact',route=>{
+    requests.push(route.request().postDataJSON());
+    if(requests.length===1)return route.fulfill({status:400,json:{error:'unknown_field'}});
+    return route.fulfill({json:{handled:true,message:{id:messageId,author:'char',role,kind:'proactive',text:'Fresh event',createdAt:Date.now()}}});
+  });
+  const result=await page.evaluate(async role=>{
+    const {state,checkAccountContact,save}=globalThis.testPage;
+    const since=Date.now()-1000;
+    for(const char of state.roles)char.permissions={0:char.id===role,14:char.id===role};
+    state.messages.push({id:crypto.randomUUID(),role,author:'user',text:'Earlier',createdAt:Date.now()});
+    Object.assign(state.settings,{toggle0:true,interval:1440});
+    if(!await save())throw Error('No synthetic fixture');
+    const count=()=>state.messages.filter(m=>m.text==='Fresh event').length;
+    await checkAccountContact({scheduled:true,since});
+    const first=count();
+    await checkAccountContact({scheduled:true,since});
+    state.settings.toggle0=false;
+    return {first,second:count(),openedAt:globalThis.snowAccount.openedAt??since};
+  },role);
+  assert.equal(result.first,0);
+  assert.equal(result.second,1);
+  assert.deepEqual(requests.map(r=>r.openedAt),[result.openedAt,result.openedAt]);
+  assert.deepEqual(errors,[]);
+});
