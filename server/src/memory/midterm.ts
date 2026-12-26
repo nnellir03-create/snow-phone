@@ -46,6 +46,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const lexical=!weights?.enabled||weights.lexical>0;
   if(!lexical&&!rerank)return;
   const longTerm=new Set(candidates.map(row=>row.content));
+  const excerpts=[...longTerm].filter(content=>content.trim());
   const db=writer.db,now=Date.now();
   const source=db.prepare('SELECT ordinal,created_at FROM messages WHERE role_id=? AND id=?').get(role,message);
   if(!source||typeof source.created_at!=='number')return;
@@ -86,7 +87,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
         return false;
       }
       return typeof row.createdAt==='number'&&row.createdAt>=now-week&&row.createdAt<=end&&
-        Buffer.byteLength(row.text)<=budget*0.4&&![...longTerm].some(content=>content.trim()&&row.text.includes(content));
+        Buffer.byteLength(row.text)<=budget*0.4&&!excerpts.some(content=>row.text.includes(content));
     }).filter(row=>!row.turn||!blocked.has(row.turn));
   };
   const rows=readWindow(),eligible=filterWindow(rows);

@@ -50,13 +50,18 @@ const browse=(route:string)=>route==='meals'?'browse_takeout':'browse_shopping';
 export function workflowReadTools(tools:readonly Tool[],input:Context,cache:TurnReads):readonly Tool[]{
   const catalog=catalogOnly(priorLookup(input)??input.current.text);
   const reads:Tool[]=[];
+  const routeConsent=new Map<string,boolean>();
   for(const tool of tools){
     if(tool.name==='get_local_time'||!isWorkflowRead(tool.name))continue;
     if(catalog&&!catalog.some(route=>browse(route)===tool.name))continue;
     if(tool.name==='get_user_status'){
       const status=statusTool(tool,input,cache);
       if(status)reads.push(status);
-    }else if(canReadAppSnapshot(input,[packageTool(tool.name)?.pack??domain(tool.name)??'memory']))reads.push(tool);
+    }else{
+      const route=packageTool(tool.name)?.pack??domain(tool.name)??'memory';
+      if(!routeConsent.has(route))routeConsent.set(route,canReadAppSnapshot(input,[route]));
+      if(routeConsent.get(route))reads.push(tool);
+    }
   }
   return reads;
 }
@@ -185,8 +190,10 @@ export async function readAppSnapshot(reads:Read[],tools:readonly Pick<Tool,'nam
   const queue=[...reads];
   for(const read of queue){
     signal.throwIfAborted();
-    if(!canPrepare(read)||seen.has(readKey(read)))continue;
-    seen.add(readKey(read));
+    if(!canPrepare(read))continue;
+    const key=readKey(read);
+    if(seen.has(key))continue;
+    seen.add(key);
     const internal=context.names.includes(read.name);
     if(internal){
       if(read.name!=='get_user_status'||!foreground&&read.arguments.mode!=='latest')continue;

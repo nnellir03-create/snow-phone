@@ -158,11 +158,13 @@ export class SenseJournal {
     this.prune();
     const now=this.now(),midnight=beijingMidnight(now);
     const end=now-endingHoursAgo*3600000;
-    const rows=this.rows.filter(p=>p.kind===group&&p.at<=end&&p.at>end-hours*3600000);
+    const start=end-hours*3600000;
     const fields=new Set<string>();
     const result=[];
-    for(const row of rows){
+    for(const row of this.rows){
       const {at,source}=row;
+      if(at<=start)break;
+      if(row.kind!==group||at>end)continue;
       const data=Object.fromEntries(Object.entries(visibleData(row,midnight)).filter(([key])=>!latest||!fields.has(key)));
       if(!Object.keys(data).length)continue;
       Object.keys(data).forEach(k=>fields.add(k));
@@ -182,8 +184,15 @@ export class SenseJournal {
       (e.reason!=='walking_increased'||currentSteps(e,midnight)));
     // Coalesce before applying backoff so an older reading cannot bypass it.
     // The companion can deliver an older measurement for the first time after navigation.
-    const events=pending.filter((e,i)=>e.receivedAt>openedAt&&pending.findIndex(x=>x.reason===e.reason)===i&&
-      (this.handled.get(key(e))?.retryAt??0)<=now&&!sent?.(e.id)).slice(0,8);
+    const seen=new Set<string>();
+    const events:typeof pending=[];
+    for(const e of pending){
+      if(seen.has(e.reason))continue;
+      seen.add(e.reason);
+      if(e.receivedAt<=openedAt||(this.handled.get(key(e))?.retryAt??0)>now||sent?.(e.id))continue;
+      events.push(e);
+      if(events.length===8)break;
+    }
     if(events.length)return {key,midnight,pending,events};
   }
   due(role:string,openedAt:number,sent:(id:string)=>boolean){

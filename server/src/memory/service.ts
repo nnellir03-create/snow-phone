@@ -22,7 +22,7 @@ import {configuredEncoder,type Encoder} from './encoder.ts';
 import {fuse,LocalIndex,standardWeights,topical,weightsSchema} from './hybrid.ts';
 import {editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion,
   snapshotEvidence,type SnapshotEvidence} from './facts.ts';
-import {applyCatalog,catalog,catalogActions,checkMaterials,documentInfo,locked,materialMatches,materialRows,
+import {applyCatalog,catalog,catalogActions,checkMaterials,documentInfo,materialMatches,materialRows,
   materials,materialSource,profile,saveMaterial,tagged} from './catalog.ts';
 
 const key=z.string().min(1).max(256);
@@ -351,13 +351,12 @@ export class MemoryService{
   }
   private candidates(role:string,rows:Bucket[],facts:ReturnType<typeof rankFacts>|undefined,tools:'live'|'preview'|'none'){
     const w=this.writer,{auto,value}=w.permissions(role);
+    const editable=tools!=='none'&&auto&&value.retrieve&&value.write&&!value.review?w.editableCandidates(role,rows):undefined;
     return rows.map(row=>{
       const details=facts?.meta.get(row.id);
-      const editable=tools!=='none'&&auto&&value.retrieve&&value.write&&!value.review&&!row.material&&
-        !locked(w,role,row.id)&&w.clearance(role,row)==='native';
       // Price the exact serialized field in a preview without issuing a usable reference.
       return {...row,...(details&&{event:{eventOn:details.eventOn,state:details.state,subject:details.entity}}),
-        source:materialSource(row),...(editable&&{ref:tools==='live'?randomUUID():'0'.repeat(36)})};
+        source:materialSource(row),...(editable?.has(row)&&{ref:tools==='live'?randomUUID():'0'.repeat(36)})};
     });
   }
   // Server-only. The scheduler binds the trigger, never a model-selected role or query.

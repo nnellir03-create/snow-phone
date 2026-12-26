@@ -573,6 +573,9 @@ test('A truncated sense batch handles only selected reasons and their older dupl
   add('weather',{condition:'Rain',temperatureC:14});
   add('location',{place:'Later'});
   add('location',{moving:true});
+  const checked=[];
+  assert.equal(journal.due('a',0,id=>{checked.push(id);return false}),true);
+  assert.equal(checked.length,8);
   const batch=role=>journal.decide(role,async events=>events.map(e=>e.reason));
   const first=['started_moving','place_changed','temperature_dropped','rain_started','workout_recorded',
     'workout_started','nap_recorded','short_sleep_recorded'];

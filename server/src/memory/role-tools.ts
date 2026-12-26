@@ -146,8 +146,9 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   function memories(rows:Bucket[],projection?:Projection){
     if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
     if(policy.value.advancedQueries||projection)rows=rows.filter(row=>!delivered.has(row.content));
+    const editable=canWrite?writer.editableCandidates(role,rows):undefined;
     const candidates=rows.map(row=>({
-      ...(canWrite&&!row.material&&!locked(writer,role,row.id)&&writer.clearance(role,row)==='native'&&{ref:randomUUID()}),
+      ...(editable?.has(row)&&{ref:randomUUID()}),
       ...(row.material&&{source:materialSource(row)}),
       title:row.title,content:row.content,anchored:row.anchor
     }));

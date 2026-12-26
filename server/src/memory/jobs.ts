@@ -276,6 +276,24 @@ export class MemoryWriter{
   reviewed(role:string,id:string){
     return this.importApproval(role)?.allows(id)??false;
   }
+  // Only for issuing references in this synchronous batch. Writes recheck the current record and lock.
+  editableCandidates(role:string,rows:Bucket[]){
+    const candidates=rows.filter(row=>!row.material);
+    const editable=new Set<Bucket>();
+    if(!candidates.length)return editable;
+    const space=this.activeSpace(role);
+    const records=this.db.prepare(`SELECT c.bucket,c.digest FROM memory_clearance c
+      WHERE c.role_id=? AND c.decision='native' AND c.bucket IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (SELECT 1 FROM memory_catalog m
+        WHERE m.role_id=c.role_id AND m.bucket=c.bucket AND m.locked=1)`)
+      .all(role,JSON.stringify(candidates.map(row=>row.id)));
+    const digests=new Map(records.map(r=>[r.bucket,r.digest]));
+    for(const row of candidates){
+      const digest=digests.get(row.id);
+      if(digest&&digest===this.rowDigest(space,role,row))editable.add(row);
+    }
+    return editable;
+  }
   clearance(role:string,row:Bucket){
     return this.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=?')
       .get(role,row.id,this.digest(role,row))?.decision;
