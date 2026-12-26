@@ -1,5 +1,158 @@
 # 角色架构验收与代码审查
 
+## 01 当前验收 · 含 21 私聊重构
+
+**四条线已在本地整合，主流程通过定向验证，整体尚未通过发布验收。** 代码和测试为 `feature/architecture-01` 上的 `9c3cd0a`，标签 `snowphone/01-integrated-21`。本节更新了旧报告对首开写入、私聊多轮协议和性能的判断。以下“通过”均限所列的隔离合成场景。
+
+| 目标 | 结论 | 还缺什么 |
+| --- | --- | --- |
+| 目标架构 | 两条入口、八项角色职责和 21 私聊已接通 | 应用变化只覆盖已定义的事件。未证明每个应用的每种任务都能在任意步骤恢复。 |
+| 代码精简 | 未通过 | 生产代码对原基线净增 3,796 行，私聊入口和网页仍大。 |
+| 网页与首开 | 部分通过 | 所测旧档只读场景通过。账号启动至会话可用缩短超过 20%，主线程、兼容版冷启动、刷新后首次打开聊天均未达标。 |
+| 上线 | 未验证，保持阻断 | 独立 OB、真实设备与上游、真机冻结及强杀、最新 PR 完整 CI 未验证。未推送、合入 main、迁移或部署。 |
+
+### 对照目标图
+
+```mermaid
+flowchart TB
+  U[用户] --> W[网页端] --> F[Fastify 统一入口] --> A[账号认证与权限]
+  A --> H[手动操作] --> S[应用服务]
+  A --> E[统一事件管理]
+  T[时间与日程] --> E
+  P[Android 感知 · 模拟验证] --> E
+  V[授权应用变化 · 部分覆盖] --> E
+  E --> R[角色运行管理] --> B[状态管理] --> C[上下文管理]
+  C <--> M[记忆管理] --> I[独立记忆系统]
+  C --> D[思考与决策 · 含 21 私聊]
+  D --> Q[任务调度] --> K[工具管理] --> S
+  K -->|核验真实回执| B
+  C --> L[统一模型服务]
+  D --> L
+  L --> G[SQLite 分能力配置快照]
+  I --> O[角色独立记忆空间]
+  S --> J[业务 SQLite · 媒体 · 浏览器兼容存储]
+```
+
+| 目标节点 | 运行证据与范围 |
+| --- | --- |
+| 网页、Fastify、认证和手动操作 | **通过**。[账号网关](../server/src/core/account-gateway.ts)和[服务入口](../server/src/core/app.ts)鉴权后，手动保存可直达[页面事务](../server/src/business/page-routes.ts)。保留原 Origin、会话、CSRF、回环端口 8765、Tailscale 私有入口与缓存。 |
+| Event Manager | **限定范围通过**。[事件入口](../server/src/core/agent-runtime.ts)核对聊天、时间、日程、空闲、感知、习惯、桌面计划和情侣邀请。日历、花园与阅读位置的变化只筛选本次已获授权的工具，匹配回复落盘后才消费，见[应用变化](../server/tests/role-app-changes.test.mjs)。没有给每个应用新增付费唤醒。 |
+| Agent Runtime | **通过**。同账号多页共用[角色互斥和预算](../server/src/core/agent-resources.ts)。私聊能中止过期主动工作，等待角色或日程时让出模型名额。见[离页](../server/tests/agent-last-page.test.mjs)和[排队](../server/tests/agent-slot.test.mjs)。 |
+| State Manager | **限定范围通过**。[角色状态](../server/src/core/role-state.ts)按已存日程、日历、花园目标、照料期限和待办重建。动作占位跨重启保留，单独占位不再使页面版本失效。见[重启](../server/tests/role-state-recovery.test.mjs)与[版本回归](../server/tests/background.test.mjs)。 |
+| Context Manager | **通过**。[场景上下文](../server/src/context.ts)和[预读](../server/src/core/app-snapshot.ts)按来源、角色、授权、明确拒绝与预算取数。保留用户配置，未配置时沿用 24,000 字节输入预算。界面语言、英文指令与角色回复语言独立，裁剪只作用于请求副本。 |
+| Memory Manager | **本地模拟通过**。[记忆服务](../server/src/memory/service.ts)复核账号、角色、场景及来源。短期上下文、中期整理、长期 OB、语义与混合检索和图谱按需读取。已测断连、撤权、搜索旧结果与首开不处理历史待办，见[记忆证据](MEMORY.md)。独立进程和真实检索质量未验。 |
+| Decision Engine 与 21 私聊 | **通过**。普通私聊、主动联系和感知共用[单次决策](../server/src/b1/private-decision.ts)。每次尝试最多一次语言请求，发送前拦截可以为零。角色能自主决定是否行动、查重、选择条件、发送或跳过。资料不足时不再追加总结、规划或纠错请求。用户主动重试、独立定时业务、语音和生图分别计数。 |
+| Task Scheduler | **限定范围通过**。[日程领取](../server/src/core/account-daily.ts)和[条件执行器](../server/src/core/private-workflow.ts)覆盖到期、延迟、并行查询与顺序写入。已保存的新消息、存档通话或新授权能恢复当日资格。仅浏览或重载不能触发。见[同日任务](../server/tests/account-daily.test.mjs)、[延迟](../server/tests/role-delay.test.mjs)与[定时应用](../server/tests/timed-app-events.test.mjs)。 |
+| Tool Manager | **限定范围通过**。[浏览器桥](../server/src/core/browser-tool-bridge.ts)复核权限和确认，[业务回执](../server/src/business/role-tool-receipt.ts)对照实际记录回写状态。改主题后建日历等多步操作遇撤权、缺回执或结果未知即停。跨应用写入分别提交，不能整体回滚。插件远端效果与临时播放队列的原始索引无法仅凭本地记录证明。 |
+| 统一模型服务 | **本地通过**。[SQLite 配置](../server/src/b2/repository.ts)按文字、图像、语音合成和语音识别能力固定请求快照。三种文字协议使用本地模拟供应商验证调用、计费、工具定义与原文。 |
+| 应用服务与存储 | **已接入，部分未实测**。朋友圈与论坛、聊天与通话、感知、MCP 与插件、日历与日记、音乐与阅读、花园与钱包保留手动路径。业务 SQLite、媒体、角色独立记忆与浏览器兼容存储边界见[网页证据](WEB_PERFORMANCE.md)和[工具合同](ACCOUNT_AGENT_TOOLS.md)。真实设备、音乐服务及第三方插件未实测。 |
+
+**锁屏、切应用与最后关页**。页面仍能执行时，隐藏本身不会取消已授权工作。检测到最后有效页离开后，所测场景中新增模型调用和外部动作均为零。账号网关的[本地时钟](../server/src/core/daily-input.ts)只维护时区时段，再次读取时按保存的日程还原活动。缺日程沿用原逻辑。没有在后台生成新剧情。已发出的请求可能已计费。独立托管工作器不计入账号版验收。
+
+**首开与重试**。复查了到期订单、未确认留言、旧记忆待办、旧定位设备、世界书原文、论坛预览、空书架、默认钱包与只读设置。到期旧订单与缺计划的留言不再因浏览自动处理，新事件仍可调度。桌面计划与情侣邀请需要角色、日期和时区凭据。旧账号页缺凭据时会拒绝这两类请求，正常重新打开即可取得新页面。仅同页明确收到派发前忙碌拒绝才重试，取消、超时与结果未知不重发。无需清理或迁移用户存储。
+
+### 交付与纠偏
+
+| 来源 | 已整合的交付 | 01 联验后的处理 |
+| --- | --- | --- |
+| 02 角色 | `29bc62a` | 关页取消感知和天气后续请求，补上时区时钟、同日新业务资格与定时应用互斥。 |
+| 03 记忆与回执 | `bb8d3f4` | 服务端游标隔离打开前的记忆待办。核对即时送达、按名购买、首曲歌单及空插件回执。 |
+| 04 网页 | `f22342c`，生产至 `967a93b` | 保留关页取消和设置只读，修复旧空闲时点阻断后续到期。真实点击进入留言板，未确认记录不重放。 |
+| 21 私聊 | 交付树 `8dd693b`，来源 `c461693`。01 接入提交 `96bccb0`、`d6a2210` | 按私聊范围核对差异，保留 01 运行时、预算与 03 回执。修复共读被派发占位误拦和订单数量后缀导致重复送礼。摘要可能截断时停止依赖查重的购买。21 的交付树没有独立提交。 |
+
+### 01 整合版性能复测
+
+`aaa7c2c` 测量后只改了测试替身和文档。以下是 5,085 条合成消息、7 轮、毫秒 P50/P95。使用锁定的桌面 Chromium 和全新上下文。P95 是该批最大值。账号网页对比轮换新旧入口，路由代理无 br 且禁用 HTTP 缓存。部分轮次与其他合成测试或恢复演练重叠，另见 [04 独立 20 轮对照](WEB_PERFORMANCE.md)。不外推到真机或本人站点。
+
+| 账号页面 | 上一整合点 1be6822 | 01 整合版 | 结论 |
+| --- | --- | --- | --- |
+| 首开到会话列表可用 | 356.2 / 383.5 | 234.1 / 272.3 | 中位数缩短 34.3% |
+| 刷新到会话列表可用 | 287.8 / 329.1 | 155.4 / 159.8 | 缩短 46.0% |
+| 首开到点击处理结束 | 232.1 / 241.2 | 227.4 / 262.8 | 缩短 2.0%，尾部变慢 |
+| 首开主线程任务 | 162.67 / 177.55 | 164.11 / 188.72 | 未达标 |
+| 首次进入聊天 | 31 / 40.7 | 28.2 / 30.9 | 缩短 9.0% |
+| 刷新后首次进入聊天 | 27.1 / 46.7 | 43.8 / 49.8 | **回退 16.7 毫秒** |
+| 首开后历史翻页 | 39.5 / 44.2 | 37.1 / 41.9 | 缩短 6.1% |
+
+首开点击处理结束到代理测量终点的等待中位数从 125.7 降至 7.7 毫秒。主要收益来自避免符号控件触发大字体传输，不能据此宣称主线程快了三成。
+
+| 账号记忆中心，500 条模拟记忆 | 1be6822 | 01 整合版 |
+| --- | --- | --- |
+| 首次进入 | 32.5 / 38.1 | 30.7 / 36.9 |
+| 再次进入 | 32.1 / 32.8 | 30.9 / 33.2 |
+| 图谱 | 40.5 / 44 | 36.5 / 41.8 |
+| 详情 | 19.9 / 25.7 | 9.9 / 11 |
+| 搜索 | 224.5 / 241.3 | 225 / 242.7 |
+| 管理 | 50.3 / 63.9 | 45.7 / 47.2 |
+
+记忆中心两版分别连续执行，先旧后新。搜索中位数相差 0.5 毫秒，未见明显改善。兼容存储使用不同口径，对原基线 `1407aed` 冷启动 175 → 144 毫秒，缩短 17.7%，未达标。重载 107 → 84 毫秒，首次进入聊天 267.4 → 50.8 毫秒，首次进入记忆页 291 → 31 毫秒，滚动 118 → 121.7 毫秒。仅代表模拟数据。
+
+```powershell
+node scripts/measure-account-page.mjs 7 working 1be6822 --compare-serving
+node scripts/measure-page.mjs 7 --compare
+node scripts/measure-memory-account.mjs 7 5085 500 1be6822
+node scripts/measure-memory-account.mjs 7 5085 500 current
+```
+
+中断后核对各版本 7 轮输出齐全。原测量进程退出码未能取回。
+
+### 定向联验
+
+Node `24.13.0`、npm `11.20.0`、Playwright `1.58.2`、Chromium `145.0.7632.6`。根目录和 server 分别执行 `npm ci --offline --no-audit --no-fund`，均退出 0。最终代码上重新构建、lint 与 481 项联验退出 0。使用临时目录、合成账号、全新浏览器和本地模拟供应商。为核对跨页防重、关页、权限时序及只读存档，扩大了相关模块覆盖。各组有重叠，不相加。
+
+| 范围 | 执行记录 |
+| --- | --- |
+| 账号、日程、关页、共读、手动应用和私聊 | 397 项初测有 3 项失败。补齐真实定时场景、忙碌重试和中英双语测试，404/404 通过。04 最后改动后再跑 88/88。 |
+| 记忆、语言、原文、计费与工具合同 | 935/935 通过。 |
+| 角色与工具大组 | 1,973 项初测有 18 项失败。合成页面与业务库未同步署名便签，部分模拟授权缺少回执方法，52 轮长历史超出默认预算。补入真实保存步骤、独立回执副本及合成长窗口配置，保留原来的 52 轮断言和生产预算。桥接复测 98/98，应用与内联回执复测 131/131。未重跑完整 1,973 项。 |
+| 工作流、模拟记忆浏览器与恢复 | 初测 475/481。补齐信件、图谱、断连、默认标记与已保存回复的日程来源。最终 481/481，零取消、零跳过。模拟评分只供接口与页面测试。 |
+| 独立 OB 入口 | 另一次组合执行 465/494。28 项来自未配置独立 OB 进程的 memory-live 入口，未获预期结果，不能用模拟组替代。另 1 项应用变化测试漏传新日程依赖，补齐后 2/2，已纳入 481 项复测。 |
+
+<details>
+<summary>定向命令与范围（PowerShell，仓库指定环境）</summary>
+
+```powershell
+npm --prefix server run build
+npm run lint
+$bridgeInitial = 'app-snapshot workflow-reads app-result-view outreach-workflow outreach-single role-life role-delay role-chat-recovery role-effect-replay agent-resources core-language tool-turns memory-scene-access account-idle-window mcp-package agent-budget private-workflow agent-runtime agent-slot role-state-recovery direct-app-turn role-tool-receipt role-app-changes role-event-continuity app-tool-policy round-trace browser-tool-bridge background business-recovery role-context-budget private-action-map agent-page-lifetime agent-last-page agent-orchestration'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+$account = 'timed-app-events daily-flow private-moments-refresh account-daily web-arrivals web-resume web-settings-start web-media-start web-fonts account-browser account-memory-opening account-memory-read account-reopen account-legacy-history account-tool-boundaries account-tools account-jobs account-idle-window agent-wake-actions agent-contact-flow agent-last-page agent-page-lifetime sense-browser sense-chat sense-device couple-reading-flow shop-note-tools inline-app-generation role-chat-recovery private-background plugin-agent memory-preload combined-reply time-awareness-tool midterm-private-chat private-wallet-transfer timed-page-retry'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+$memory = 'account-memory-opening account-memory-read memory-lifecycle memory-organize-disconnect background-lifecycle memory-stages memory-management sense-memory memory-account-recall memory-routing scene-continuity sdk-app-contract app-tool-audit app-tool-executor app-tool-guard token-bill role-letters role-ledger character-output owner-model-id joint-context daily-tools agent-call private-wait private-note-boundaries memory-scene-access core-language'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+$workflow = 'native-protocol account-package-policy agent-budget agent-resources app-snapshot direct-app-turn outreach-workflow outreach-single private-workflow role-delay role-effect-replay role-state-recovery role-tool-receipt round-trace app-result-view role-app-changes role-event-continuity workflow-reads agent-runtime agent-slot role-context-budget agent-orchestration mcp-package tool-turns background business-recovery app-tool-policy role-life private-action-map'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+$web = 'web-arrivals web-media-start web-fonts web-settings-start web-resume timed-app-events timed-page-retry account-daily'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 --test-reporter=spec $bridgeInitial
+node --test --test-concurrency=2 --test-reporter=spec $account tests/behavior-settings.cjs
+node --test --test-concurrency=1 --test-reporter=spec $memory
+node --test --test-concurrency=2 --test-reporter=spec $workflow server/tests/memory-browser-mock.mjs
+node --test --test-concurrency=2 --test-reporter=spec $web tests/behavior-settings.cjs
+node --test --test-reporter=spec --test-name-pattern="^PRIVATE |^All authorized apps |^late time context keeps|^F304F05 |^real tool stream|^F304C bridge (models|tokens|result|queue)$" server/tests/browser-tool-bridge.test.mjs
+node --test --test-concurrency=2 --test-reporter=spec server/tests/inline-app-generation.test.mjs server/tests/direct-app-turn.test.mjs server/tests/account-package-policy.test.mjs server/tests/app-snapshot.test.mjs
+```
+
+失败组退出 1，列为通过的复测退出 0。未运行本地全量 `test:all`。现有 [CI 配置](../.github/workflows/quality.yml)对代码改动要求浏览器与九个服务端分组。未改工作流，合并前仍须最新 PR 的完整检查通过，main CI 未验证。
+
+</details>
+
+### 两组五问
+
+使用 code-simplifier 和 ponytail-review 对照调用和回归证据复核。按 `git diff --shortstat 1407aed 9c3cd0a -- 小手机.html frontend ai storage server/src snow-phone-music.cjs` 统计，生产文件增 5,709 行、删 1,913 行。对上一整合点 `1be6822` 增 3,966 行、删 1,035 行，净增 2,931 行。
+
+| 日常审查 | 本轮结论 | 精简审查 | 处理 |
+| --- | --- | --- | --- |
+| 目标达成了吗 | 主流程联通，性能有回退，发布仍缺证据 | 能删什么 | 普通私聊去掉自动追加的纠错、总结和二次规划，保留旧协议对照测试。 |
+| 是否过度防御 | 明确未派发的忙碌任务允许再试，未知结果不重放 | 能合并什么 | 同时到期的两类订单一次保存，已核验的本轮读取复用。 |
+| 是否补丁式修复 | 在仓库版本判定处区分派发占位与真实业务修改 | 能简化什么 | 复用时区、角色互斥和日程领取，避免复制业务数据。 |
+| 是否有无效抽象 | 未增加服务进程、第二份角色库或付费判断模型 | 必须拆什么 | 语言决策、工具额度、用户确认、保存事实与成功回复分别核验。 |
+| 拆分后是否简单 | 工作流可单测，私聊和网页入口仍大，整体代码量上升 | 不应动什么 | 原访问地址、权限、缓存、设置、原文、存档、真实回执和既有测试门禁。 |
+
+### 本地恢复
+
+01 内独立目录和独立索引检出 `snowphone/01-before-completion`（`1be6822`），用二进制 Git 差异正向应用到 `9c3cd0a`，再逆向还原。两次 `git write-tree` 分别得到 `50735e42507209645fbf9b236b7d5e78728662fc` 和 `d6351cdc0cdfa3303059d656b4eb5ba24c289e3c`，与两端目标树相符。差异为空，未跟踪文件为 0，退出 0。仅验证代码恢复，未操作本人数据库、站点数据或浏览器存档。
+
+---
+
+## 历史记录（上一整合点 1be6822）
+
+
 **本地整合完成，整体验收未通过，禁止发布。** 本轮生产代码为 `40eb415`，增补联验至 `8954086`。02 角色 `3115506`、03 记忆 `66771ce`、04 网页 `842723f` 均已纳入。01 先快进到 02，再以 `7db4973` 整合 03，最后解决 04 在 [账号页](../server/src/core/account-page.ts) 的冲突。保留 modelSignal、设置读取的内存路由，去掉账号脚本启动时对恢复标记的清除。客户端保留记忆分区协商和断连信号。
 
 | 目标 | 通过 | 未通过或未验证 |
