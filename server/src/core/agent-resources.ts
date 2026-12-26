@@ -81,6 +81,31 @@ export class AgentGate {
 
 // One step includes a model round and its tool batch. Existing engines impose tighter ceilings.
 export class AgentBudget {
+  static forChat(base:AgentGate['limits'],controller:AbortController,options:{
+    mcp:boolean;explicitModelLimit:boolean;task:boolean;generation?:{nestedCalls?:0|1};
+    singleAction:boolean;allowNested:boolean;waitForReply:boolean;
+  }){
+    const {mcp,explicitModelLimit,task,generation,singleAction,allowNested,waitForReply}=options;
+    const limits={...base};
+    if(mcp&&!generation&&!explicitModelLimit){
+      limits.modelCalls=5;
+    }else if(task){
+      limits.toolCalls=Math.min(2,base.toolCalls);
+    }else if(generation){
+      limits.toolCalls=1;
+    }else if(singleAction){
+      limits.modelCalls=Math.min(2,base.modelCalls);
+      limits.toolCalls=1;
+    }
+    const nested=allowNested?1:0;
+    return new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:nested,waitForReply);
+  }
+  static forWake(base:AgentGate['limits'],controller:AbortController){
+    return new AgentBudget({...base,modelCalls:1,toolCalls:Math.min(base.toolCalls,2)},controller);
+  }
+  static forOutreach(controller:AbortController){
+    return new AgentBudget({...defaults,modelCalls:5},controller,true);
+  }
   private timer?:ReturnType<typeof setTimeout>;
   private steps=0;
   private models=0;
@@ -127,7 +152,11 @@ export class AgentBudget {
     if(this.models>=this.limits.modelCalls||this.tokens+this.reserved+8192>this.limits.tokens)
       throw limit('agent_summary_budget');
   }
-  batch(calls:readonly ToolCall[]){
+  batch(calls:readonly ToolCall[],generating=false){
+    if(generating&&this.limits.modelCalls<3&&calls.some(c=>
+      (c.name==='tend_shared_plant'&&c.arguments.generateNote===true&&!c.arguments.message)||
+      c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined))
+      return fail(429,'agent_model_limit');
     // A slow provider must not spend the time allowed for a local action.
     if(this.waitForReply){clearTimeout(this.timer);this.armTimer();}
     this.tools+=calls.length;

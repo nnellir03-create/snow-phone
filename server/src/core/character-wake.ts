@@ -154,7 +154,7 @@ export class CharacterWake{
     if(scope&&!scope.send)return;
     const controller=new AbortController();
     const signal=AbortSignal.any([this.stop.signal,controller.signal,AbortSignal.timeout(35000)]);
-    const budget=scope?new AgentBudget({...this.agents.limits,modelCalls:1,toolCalls:Math.min(this.agents.limits.toolCalls,2)},controller):undefined;
+    const budget=scope?AgentBudget.forWake(this.agents.limits,controller):undefined;
     let release:(()=>void)|undefined;
     try{
       if(scope){

@@ -6,7 +6,7 @@ import {localTimeToolV1,type timeReader} from './time-tool.ts';
 import {fail} from '../contracts.ts';
 import type {pluginAgent} from './plugin-agent.ts';
 import {privateSenseV1,packagePromptsV1,pluginPromptsV1} from '../prompts.ts';
-import {AgentBudget,AgentGate} from './agent-resources.ts';
+import {AgentBudget} from './agent-resources.ts';
 import {voiceInvitation,pendingCall,amberInvitation} from './app-mcp.ts';
 import {groups} from './sense-store.ts';
 import type {SenseAccess} from './sense.ts';
@@ -67,7 +67,7 @@ async function runOutreach(request:Parameters<typeof callModel>[0],reader?:Sense
   const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
   const verify=()=>{tools.verify();apps?.verify();plugins?.verify();};
   const controller=new AbortController();
-  const budget=outreach?new AgentBudget({...new AgentGate().limits,modelCalls:5},controller,true):undefined;
+  const budget=outreach?AgentBudget.forOutreach(controller):undefined;
   const signal=budget?AbortSignal.any([controller.signal,request.signal]):request.signal;
   try{
     const result=await runToolTurns({...request,messages,signal,firstReads:apps?.firstReads,agentBudget:budget??request.agentBudget},definitions,async(calls,signal)=>{

@@ -29,7 +29,7 @@ import {coupleActionsV1,toysInvitationV1} from '../prompts.ts';
 import type {ForumPilot,PhonePilot} from './app-tool-policy.ts';
 import {privateCalendarTools,privateChatTools,privateHomeTools,canOfferTakeout,privateGiftTools,declinesSpending,spendsFunds,domain,privateLibraryTools,allowsSharedReading} from './tool-selection.ts';
 import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedAppsV1,listeningInstructionV1,noToolsV1,capabilityPromptV1,plainChatInstructionV1,taskPromptsV1,appToolInstruction,musicListInstruction,forumReadInstruction,phoneReadInstruction,roleReadInstruction,noteReadInstruction,localWriteInstruction,forumGenerationInstruction,simulatedPlayerInstruction} from '../prompts.ts';
-import {runToolTurns} from '../b1/tool-turns.ts';
+import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind} from './daily-tools.ts';
 import {waitForDaily} from './account-jobs.ts';
@@ -267,6 +267,47 @@ function trailingKeyPrefix(text:string,key:string){
   let length=Math.min(text.length,key.length-1);
   while(length&&!text.endsWith(key.slice(0,length)))length--;
   return length;
+}
+
+// Resolve local reads before browser actions. Only the browser bridge charges
+// its own receipts, and a daily child needs the parent's gateway slot.
+async function resolvePrivateTools(calls:readonly ToolCall[],options:{
+  request:FastifyRequest['raw'];signal:AbortSignal;budget:AgentBudget;
+  memoryTools:ReturnType<MemoryService['openTools']>|undefined;validateMemory:()=>void;
+  contextReads:ReturnType<typeof contextTools>;toolTurn?:ReturnType<BrowserToolBridge['begin']>;
+  formats:readonly {name:string}[];mediaChosen:boolean;
+}){
+  const {request,signal,budget,memoryTools,validateMemory,contextReads,toolTurn,formats,mediaChosen}=options;
+  const toolSignal=toolTurn?.signal??signal;
+  const results=[];
+  const memoryCalls=calls.filter(call=>memoryTools?.has(call.name));
+  if(memoryTools&&memoryCalls.length){
+    if(memoryCalls.some(call=>memoryTools.isWrite(call.name))){
+      if(calls.length!==1)return fail(400,'memory_change_must_be_separate');
+      budget.requireSummary({status:'unavailable'});
+    }
+    for(const call of memoryCalls){
+      const value=await memoryTools.use(call,toolSignal,validateMemory);
+      budget.result(value);
+      results.push({callId:call.callId,value});
+    }
+  }
+  const observations=calls.filter(call=>contextReads.names.includes(call.name));
+  for(const call of observations){
+    const value=await contextReads.read(call,toolSignal);
+    budget.result(value);
+    results.push({callId:call.callId,value});
+  }
+  const choices=calls.filter(call=>formats.some(format=>format.name===call.name));
+  if(choices.length>1||choices.length&&mediaChosen)throw new DirectFailure('duplicate_media_choice',400);
+  const actions=calls.filter(call=>!choices.includes(call)&&!memoryCalls.includes(call)&&!observations.includes(call));
+  if(actions.length){
+    if(!toolTurn)return fail(403,'app_tool_permission_denied');
+    const resolve=()=>toolTurn.resolve(actions);
+    const receipts=actions.some(call=>dailyKind(call.name))?await waitForDaily(request,signal,resolve):await resolve();
+    results.push(...receipts);
+  }
+  return {results,choice:choices[0]};
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
@@ -679,9 +720,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const controller=new AbortController();
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
       controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
-    const generation=body.toolConnectionId&&bridge?.generation;
-    const limits=mcp&&!generation&&agentLimits?.modelCalls===undefined?{...agents.limits,modelCalls:5}:task?{...agents.limits,toolCalls:Math.min(2,agents.limits.toolCalls)}:generation?{...agents.limits,toolCalls:1}:roleRead||notes||serverCalendar||localAction?{...agents.limits,modelCalls:Math.min(2,agents.limits.modelCalls),toolCalls:1}:agents.limits;
-    const budget=body.toolConnectionId||serverTools?new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:strict||syntheticCalendarPilot?0:1,waitForReply):undefined;
+    const generation=body.toolConnectionId?bridge?.generation:undefined;
+    const budget=body.toolConnectionId||serverTools?AgentBudget.forChat(agents.limits,controller,{
+      mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
+      singleAction:!!(roleRead||notes||serverCalendar||localAction),
+      allowNested:!strict&&!syntheticCalendarPilot,waitForReply
+    }):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
     const timeout=()=>controller.abort(new DirectFailure('upstream_timeout',504));
@@ -978,10 +1022,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             switchedMusic=true;
           if(signing&&noteTool==='offered')noteTool='selected';
           try{
-            if(accounting&&calls.some(c=>(c.name==='tend_shared_plant'&&c.arguments.generateNote===true&&!c.arguments.message)||
-              c.arguments.action==='refresh'||c.arguments.imageDescription!==undefined)&&limits.modelCalls<3)
-              return fail(429,'agent_model_limit');
-            budget!.batch(calls);
+            budget!.batch(calls,!!accounting);
           }catch(error){
             // Stop SDK tool-error continuation before it masks the resource denial.
             if(localAction==='care')controller.abort(error);
@@ -1037,40 +1078,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             budget!.result(value);
             return [{callId:calls[0].callId,value}];
           }
-          const memoryCalls=calls.filter(call=>memoryTools?.has(call.name));
-          const memoryResults=[];
-          if(memoryTools&&memoryCalls.length){
-            if(memoryCalls.some(call=>memoryTools.isWrite(call.name))){
-              if(calls.length!==1)return fail(400,'memory_change_must_be_separate');
-              budget!.requireSummary({status:'unavailable'});
-            }
-            for(const call of memoryCalls){
-              const value=await memoryTools.use(call,toolTurn?.signal??controller.signal,validateMemory);
-              budget!.result(value);
-              memoryResults.push({callId:call.callId,value});
-            }
-          }
-          const observations=calls.filter(call=>contextReads.names.includes(call.name));
-          for(const call of observations){
-            const value=await contextReads.read(call,toolTurn?.signal??controller.signal);
-            budget!.result(value);
-            memoryResults.push({callId:call.callId,value});
-          }
-          const choices=calls.filter(call=>formats.some(format=>format.name===call.name));
-          if(choices.length>1||choices.length&&chosenMedia)throw new DirectFailure('duplicate_media_choice',400);
-          const actions=calls.filter(call=>!choices.includes(call)&&!memoryCalls.includes(call)&&!observations.includes(call));
-          if(!toolTurn&&actions.length)return fail(403,'app_tool_permission_denied');
-          const resolve=()=>toolTurn!.resolve(actions);
-          const appResults=!actions.length?[]:actions.some(call=>dailyKind(call.name))?
-            await waitForDaily(req.raw,controller.signal,resolve):await resolve();
-          const results=[...memoryResults,...appResults];
+          const {results,choice}=await resolvePrivateTools(calls,{
+            request:req.raw,signal:controller.signal,budget:budget!,memoryTools,validateMemory,
+            contextReads,toolTurn,formats,mediaChosen:!!chosenMedia
+          });
           if(signing)noteTool='receipt';
-          if(choices.length){
-            const picture=choices[0]!.name===imageSelection.name;
-            chosenMedia=picture?{kind:'image',bubbleIndex:0,description:String(choices[0]!.arguments.description).trim()}:{kind:'voice',bubbleIndex:0};
+          if(choice){
+            const picture=choice.name===imageSelection.name;
+            chosenMedia=picture?{kind:'image',bubbleIndex:0,description:String(choice.arguments.description).trim()}:{kind:'voice',bubbleIndex:0};
             const value={status:'pending_generation',instruction:(picture?imageReplyV1:voiceReplyV1).instruction};
             budget!.result(value);
-            return [...results,{callId:choices[0]!.callId,value}];
+            return [...results,{callId:choice.callId,value}];
           }
           return results;
         },metrics=>{
