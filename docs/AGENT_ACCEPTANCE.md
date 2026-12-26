@@ -1,5 +1,75 @@
 # 角色架构验收与代码审查
 
+**本地整合完成，整体验收未通过，禁止发布。** 本轮生产代码为 `40eb415`，增补联验至 `8954086`。02 角色 `3115506`、03 记忆 `66771ce`、04 网页 `842723f` 均已纳入。01 先快进到 02，再以 `7db4973` 整合 03，最后解决 04 在 [账号页](../server/src/core/account-page.ts) 的冲突。保留 modelSignal、设置读取的内存路由，去掉账号脚本启动时对恢复标记的清除。客户端保留记忆分区协商和断连信号。
+
+| 目标 | 通过 | 未通过或未验证 |
+| --- | --- | --- |
+| 架构 | 八项职责在下列路径有实现和定向验证。手动业务可经鉴权直接进入业务服务。 | 尚未证明每个应用都有完整的跨步骤恢复。独立托管与账号宿主分开，不能把独立宿主的后台能力算入账号验收。 |
+| 精简 | 合并重复的上下文预算、来源查询和钱包回滚，拆出角色状态及业务回执核验。 | 总量未达标。对 `1407aed` 增 1,905、删 1,040、净增 865 行。仅本轮对 `94c2b42` 净增 591 行。 |
+| 网页 | 普通只读首开、刷新、钱包、历史翻页、设置读取与记忆入口通过所测场景。 | 账号启动未达 20%。到期业务仍可自动写入。真机冻结、强杀、耗电及真实上游是否停止均未验证。 |
+
+## 八项职责与持久化
+
+1. **事件**。[roleEvents](../server/src/core/agent-runtime.ts) 接入聊天、感知、空闲、习惯、应用提示、日程与托管候选。应用变化仅缩小已授权工具范围，保存成功后消费。
+2. **运行**。同代账号仓库按角色互斥，私聊让过期主动任务退出。等待角色或日程时释放模型名额。[实际关页](../server/tests/agent-last-page.test.mjs) 在排队、发现和执行中断开，解除阻塞后未增加模型或插件调用。隐藏页面仅模拟，已发请求不承诺免计费。
+3. **状态**。[角色状态](../server/src/core/outreach-apps.ts) 从持久日程、日历、花园目标和待办重建。[重启验证](../server/tests/role-state-recovery.test.mjs) 覆盖时段、照料期限和结果未知。缺日程保持原逻辑，没有另建通用目标库。
+4. **上下文**。私聊按场景限制阅读、手机预览与召回。主动联系只裁剪本次副本。账号和托管预算分别为 32,000、16,384 字节。
+5. **决策**。保留发送、跳过和工具选择，复核撤权、跨日和私聊抢占。模型能力配置沿用 SQLite 请求快照。
+6. **调度**。[日程凭据](../server/src/core/account-daily.ts) 贯通领取、校验、派发和结算。跨页单发，过期凭据不能把未知状态改成可重试失败。账号最后一页关闭后不启动托管工作器，既有时间规则仍可重建生活状态。
+7. **工具**。[回执核验](../server/src/business/role-tool-receipt.ts) 对照日历新增记录与花园前后状态，再允许成功回执进入续轮。未证明全部第三方工具的远端效果。
+8. **记忆**。[场景测试](../server/tests/memory-scene-access.test.mjs) 区分账号空闲、日程与托管唤醒。记忆中心按需读取，核验来源和授权，忽略旧页面结果。未用真实 OB 或真实模型。
+
+详见[角色证据](AGENT_CORE.md)、[记忆合同与测量](MEMORY.md)、[手动应用和性能](WEB_PERFORMANCE.md)。
+
+## 发布阻断项
+
+- **到期订单**。[入口](../小手机.html) 首次渲染后直接调用 completeDeliveries 和 completeShopDeliveries。用 Node vm 分别取这两个函数，在首页放入一笔角色付款配送中外卖和一笔未通知的非自购订单，均在时间 1 到期。用计数替身替代 save，时间 2 调用两函数，得到两条通知、两次保存尝试，零写入断言失败，退出 1。该探针没有写真实存档，也不能证明事务已提交。
+- **缺当日留言计划**。每秒定时器进入 refreshPlannedDesktopNote，存在激活配置时先保存计划再生成。合成 [daily-flow](../server/tests/daily-flow.test.mjs) 验证空白日调用一次、已有留言不调用。有效习惯导入和其他自动事件也未证明零写入。
+- 保留既有自动送达与自主行为。只读场景通过不能解除上述阻断。未改变原访问地址、缓存策略、账号设置或本人站点数据。未推送、开 PR、合入 main、迁移或部署。最新 PR 完整 CI 和 main CI 均未验证。
+
+## 两组五问
+
+| 日常审查 | 结论 | 精简审查 | 结论 |
+| --- | --- | --- | --- |
+| 目标是否达成 | 角色和记忆主路径有证据，启动、减量和首开保护未全部达标 | 能删除什么 | 删除首开回执核销和无条件清除会话标记，避免重复绘制时钟 |
+| 是否过度防御 | 隐藏仍允许授权工作，离页才取消。保留工具前台确认 | 能合并什么 | 主动上下文、同次读取的授权批查、失败钱包恢复 |
+| 是否补丁式修复 | 以持久事实核验回执。钱包恢复属性描述符，避免失败后默认钱包变成可保存字段 | 能简化什么 | 首页只读计数，列表增量追加，旧服务仍可返回完整视图 |
+| 是否有无效抽象 | 复用业务仓库与任务领取表。未增通用总线和影子库 | 必须拆什么 | 角色资格、派发、业务保存与未知结果必须分开判断 |
+| 拆分后是否简单 | generate 从 935 行降至 828 行，私聊文件整体仍增加，网页仍承担自动结算 | 不应动什么 | 存储地址、缓存、原文、授权、确认流程、真实回执和输出合同 |
+
+代码量按 `git diff --shortstat 1407aed 8954086 -- 小手机.html frontend ai storage server/src snow-phone-music.cjs`。分线报告有交叉，未相加。
+
+## 01 联验与测量
+
+Node 24.13.0，npm 11.20.0，Playwright 1.58.2，Chromium 145.0.7632.6。根和 server 各执行 `npm ci --offline --no-audit --no-fund`，再执行 `npm --prefix server run build`，均退出 0。临时目录独立，账号、存档、浏览器上下文及供应商均为合成或本地替身。以下组有交集，不相加。
+
+各组执行 `node --test --test-concurrency=2 --test-reporter=spec`，下列短名展开为 `server/tests/<短名>.test.mjs`。
+
+- 组一 `agent-last-page agent-page-lifetime agent-slot agent-runtime daily-dispatch role-app-changes role-context-budget role-event-continuity role-state-recovery role-tool-receipt account-daily daily-flow agent-orchestration web-media-start web-settings-start account-browser memory-scene-access memory-browse memory-lifecycle memory-management ob-center ob-memory-center core-language tool-turns app-tool-policy private-wallet-transfer business-apps character-daily`。296/298，退出 1。沙箱出现 push_key_unavailable 和媒体暂存 local_configuration_failed。相同代码在沙箱外隔离复跑 `account-browser business-apps`，33/33，退出 0，包含前次未进入的子测试。
+- 组二 `web-settings-start agent-page-lifetime agent-last-page character-output sdk-app-contract app-tool-executor payment-stats account-tool-boundaries memory-account-recall chat-context sense-chat contact-receipt archived-chat-browser` 加 `tests/memory-browser.cjs tests/behavior-settings.cjs`。475/475，退出 0。覆盖原文、语言、结构、工具接口、钱包回滚、归档和记忆页面。
+- `npm run lint` 初次退出 1，两份测试共 9 处浏览器全局引用。显式引用后退出 0。最后复跑 `agent-page-lifetime web-settings-start`，4/4，退出 0。各组零跳过。未运行本地全量套件。
+
+三条脚本均退出 0。每版 5 轮，单位为毫秒。短测 P95 即最大值，仅用于整合复核。分线长测见上述报告。
+
+| 合成账号启动 P50 / P95 | 00 基线 | 94c2b42 | 01 整合 |
+| --- | --- | --- | --- |
+| 20 条首开 | 369.2 / 456.2 | 364.3 / 505.1 | 337.9 / 346.6 |
+| 20 条刷新 | 314.7 / 328.4 | 300.6 / 313.9 | 265.1 / 280.9 |
+| 5,085 条首开 | 362.3 / 382.9 | 368.3 / 420.4 | 337.4 / 378.8 |
+| 5,085 条刷新 | 300.4 / 326.9 | 311.1 / 323.7 | 251.9 / 253.8 |
+
+- `node scripts/measure-account-page.mjs 5` 使用同一服务及账号注入脚本轮换三版客户端。大档首开、刷新中位数相对 00 改善 6.9%、16.1%，均未到 20%。业务水位不变。
+- `node scripts/measure-memory-account.mjs 5 5085 500 current` 的 Fastify 合成账号记忆首次和再次打开中位数为 33.5、31.5，图谱 38.5，搜索 224.9，管理 48.9。未在本次短测轮换记忆后端版本。
+- `node scripts/measure-page.mjs 5` 的兼容大档启动 141，首次打开长聊天 55.4。大小档首开和刷新共 20 次，探针记录的存储写入尝试均为零，localStorage 与 IndexedDB 快照一致。03 分支单独出现的 removeItem 在这组未复现。
+
+## 01 回退演练
+
+本地标签 `snowphone/01-before-integration` 指向 `94c2b42`。独立目录与独立索引从该版本检出，用 `git diff --binary` 和 `git apply --index` 正向到 `8954086`，树为 `a08b554ab9842a352b40b319db1f0781b34b80c2`。逆向后为 `eded1e9feef5df21d67d43c08b52f848759fef72`，与回退点完全一致，无差异和未跟踪文件。首次检出未刷新独立索引，应用被拒绝。改用 `checkout-index -a -u` 并刷新索引后演练退出 0。只验证代码恢复，未操作数据库或用户浏览器。
+
+---
+
+## 历史记录（截至 94c2b42）
+
 **结论为阶段通过，架构终验未通过，暂停发布。** 对照用户确认的八项职责和分层图，候选代码为 `4ebd190`，基线为 `1407aed`。以下证据来自本地代码与隔离合成数据。图中的方框按运行时职责核对，单有同名文件不计通过。
 
 ## 两条路径

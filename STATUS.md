@@ -6,6 +6,8 @@
 
 ## 最新进度
 
+- 01 在本地 `feature/architecture-01` 整合三线，代码与联验至 `8954086`。到期业务首开写入、启动性能与生产代码减量仍未通过，未发布。见[验收记录](docs/AGENT_ACCEPTANCE.md)。
+
 - 记忆升级 15A 至 15E 依次通过本地验收。33 项功能的修正版 `5e53756` 已在 [#38](https://github.com/nnellir03-create/snow-phone/pull/38) 合并后的 `59eaadd` 主线上完成[本地集成验证](docs/archive/2026-12/MEMORY-15.md#与私聊工具纠错集成)，定向测试 90 项通过。08 已对 15R6 的[两项隐私阻塞](docs/archive/2026-12/MEMORY-15.md#第四轮隐私阻塞定向复核)完成一次独立定向复核，两项通过。未发布。已接入[本地语义与混合检索](docs/MEMORY.md#本地语义和混合检索)、[人物、事件和更正](docs/MEMORY.md#人物事件和更正)、[阶段摘要与关心](docs/MEMORY.md#阶段摘要与自然关心)、[管理与历史重整](docs/MEMORY.md#记忆管理与历史重整)、[单角色迁移及查询](docs/MEMORY.md#单角色迁移与高级查询)和[按任务选择文字模型](docs/MEMORY.md#按任务选择文字模型)。见[验证记录](docs/archive/2026-12/MEMORY-15.md)。
 - 首次打开论坛并快速生成时，先等待默认帖保存，再读取最新状态并写入新帖。音乐分享重试测试显式等待页面初始化。见[浏览器回归](server/README.md#浏览器回归)。
 - [私聊工具](docs/ACCOUNT_AGENT_TOOLS.md)已补充 Gemini 签名回传、只读能力问答和[逐轮诊断](docs/API.md#私聊工具诊断)。11lab 首轮 503 的具体原因仍待确认。
