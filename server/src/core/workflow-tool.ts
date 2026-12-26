@@ -41,31 +41,39 @@ function signature(schema:Shape):string{
 function eligible(tool:Tool){
   return tool.name!=='finish_private_reply'&&!tool.name.startsWith('sp_ext_');
 }
-export function workflowTool(reads:readonly Tool[],actions:readonly Tool[]):Tool|undefined{
-  if(!reads.length&&actions.filter(eligible).length<2)return;
-  const names=[...new Set([...reads,...actions.filter(eligible)].map(t=>t.name))];
-  const links=reads.flatMap(t=>(referenceLinks[t.name]??[]).filter(n=>names.includes(n)).map(n=>t.name+'.selected.ref -> '+n+'.ref'));
-  if(names.includes(musicSearch)&&names.includes('listen_invite'))links.push(prompt.track);
-  const lookup=reads.map(t=>t.name+'('+signature(t.inputSchema)+')'+
-    (prompt.fields[t.name]?' -> '+prompt.fields[t.name]:'')).join('. ');
+// Only the static wire format is shared. Each turn projects its own grants.
+function buildWorkflowTemplate(){
   const inputSchema=z.toJSONSchema(schema,{target:'draft-7'}) as Record<string,unknown>;
   delete inputSchema.$schema;
   const fields=inputSchema.properties as Record<string,Data>;
   const step=(fields.steps.items as Data).properties as Record<string,Data>;
   fields.steps.description=prompt.plan;
-  step.name.enum=names;
   // Keep the portable wire schema compact. Per-operation validation stays on
   // the host, where it also covers the final arguments after reference binding.
   step.arguments={type:'object',description:prompt.args};
+  fields.replyAfterSuccess.description=prompt.success;
+  fields.replyIfUnavailable.description=prompt.unavailable;
+  fields.replyIfFailed.description=prompt.failed;
+  return {inputSchema,step};
+}
+const workflowTemplate=buildWorkflowTemplate();
+
+export function workflowTool(reads:readonly Tool[],actions:readonly Tool[]):Tool|undefined{
+  const allowed=actions.filter(eligible);
+  if(!reads.length&&allowed.length<2)return;
+  const names=[...new Set([...reads,...allowed].map(t=>t.name))];
+  const links=reads.flatMap(t=>(referenceLinks[t.name]??[]).filter(n=>names.includes(n)).map(n=>t.name+'.selected.ref -> '+n+'.ref'));
+  if(names.includes(musicSearch)&&names.includes('listen_invite'))links.push(prompt.track);
+  const lookup=reads.map(t=>t.name+'('+signature(t.inputSchema)+')'+
+    (prompt.fields[t.name]?' -> '+prompt.fields[t.name]:'')).join('. ');
+  const {inputSchema,step}=structuredClone(workflowTemplate);
+  step.name.enum=names;
   if(reads.some(t=>pagedReads.has(t.name))||names.includes(musicSearch))step.select.description=prompt.select;
   else delete step.select;
   if(reads.length||names.includes(musicSearch))step.when.description=prompt.when;
   else delete step.when;
   if(links.length)step.bind.description=prompt.bind+' '+links.join(', ');
   else delete step.bind;
-  fields.replyAfterSuccess.description=prompt.success;
-  fields.replyIfUnavailable.description=prompt.unavailable;
-  fields.replyIfFailed.description=prompt.failed;
   return {name:workflowName,inputSchema,description:lookup?[prompt.description,prompt.lookup,lookup].join(' '):prompt.description,
     validateArguments:args=>schema.safeParse(args).success};
 }
@@ -73,23 +81,6 @@ export function workflowTool(reads:readonly Tool[],actions:readonly Tool[]):Tool
 const parallelReads=new Set(['browse_shopping','read_shopping_orders','browse_takeout','read_takeout_orders',
   'get_garden_status','get_garden_tasks','get_calendar_events','get_upcoming_events']);
 
-// Join contiguous pages already verified by the bridge. Never infer a complete
-// catalog from a shortlist, a stale cursor or a missing page.
-function lookup(cache:TurnReads,call:ToolCall):Data|undefined{
-  const first=cache.get(call);
-  if(!first)return;
-  const value=first.value;
-  if(!pagedReads.has(call.name)||call.arguments.offset||!first.complete||!Array.isArray(value.rows))return value;
-  const rows=[...value.rows];
-  let next=value.nextOffset;
-  while(typeof next==='number'&&next===rows.length){
-    const page=cache.get({...call,arguments:{...call.arguments,offset:next}})?.value;
-    if(!page||page.total!==value.total||!Array.isArray(page.rows)||!page.rows.length)break;
-    rows.push(...page.rows);
-    next=page.nextOffset;
-  }
-  return rows.length===value.total?{...value,rows,nextOffset:undefined}:value;
-}
 function validRead(name:string,value:Data){
   if(name==='get_local_time')return typeof value.localDate==='string';
   return value.status===undefined||['ok','found','recorded','live','empty'].includes(String(value.status));
@@ -124,7 +115,7 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
     return values;
   };
   const complete=async(call:ToolCall,value:Data,reserve:number)=>{
-    if(!pagedReads.has(call.name)||call.name==='search_signed_notes'||call.arguments.offset)return value;
+    if(value.nextOffset===undefined||call.arguments.offset||!pagedReads.has(call.name)||call.name==='search_signed_notes')return value;
     let page=value;
     const tool=candidates.find(t=>t.name===call.name)!;
     const total=value.total;
@@ -138,7 +129,7 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
       if(page.status!=='ok'||page.total!==total||!Array.isArray(page.rows)||!page.rows.length)break;
       end+=page.rows.length;
     }
-    return lookup(cache,call)??value;
+    return cache.lookup(call)??value;
   };
   const outcome=await executeWorkflow({steps:plan.steps},{
     signal,tools:candidates,available,isRead:lookupStep,beginWrites:context.beginWrites,
@@ -146,7 +137,7 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
     remaining:()=>budget.remainingTools(),parallel:c=>parallelReads.has(c.name),
     complete,canBind:linkAllowed,
     cached:call=>{
-      const record=lookup(cache,call);
+      const record=cache.lookup(call);
       if(record)summary.cachedReads++;
       return record;
     },

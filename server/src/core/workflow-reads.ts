@@ -54,30 +54,49 @@ export class TurnReads{
   deferred(){return structuredClone([...this.pending.values()])}
   defer({name,arguments:args}:Read){
     const read={name,arguments:args};
-    if(canPrepare(read)&&!this.results.has(readKey(read)))this.pending.set(readKey(read),structuredClone(read));
+    if(!canPrepare(read))return;
+    const key=readKey(read);
+    if(!this.results.has(key))this.pending.set(key,structuredClone(read));
   }
   remember({name,arguments:args}:Read,value:Record<string,unknown>){
     const read={name,arguments:args};
     if(!canPrepare(read))return;
     const key=readKey(read);
     this.pending.delete(key);
-    this.results.set(key,structuredClone({...read,value,complete:complete(value,read)}));
-    if(!pagedReads.has(name))return;
+    const paged=pagedReads.has(name);
+    const stored=structuredClone({...read,value,complete:!paged&&complete(value,read)});
+    this.results.set(key,stored);
+    if(!paged)return;
+    const {pages,covered}=this.coverage(read);
+    for(const row of pages)row.complete=covered;
+  }
+  // Workflow selection sees a joined catalog only after every page is verified.
+  // The original receipts and cursors remain available through get().
+  lookup(read:Read){
+    const first=this.results.get(readKey(read));
+    if(!first)return;
+    if(!first.complete||!pagedReads.has(read.name)||read.arguments.offset)return structuredClone(first.value);
+    const {pages,covered}=this.coverage(read,first);
+    if(!covered)return structuredClone(first.value);
+    const rows=pages.flatMap(page=>page.value.rows as unknown[]);
+    return structuredClone({...first.value,rows,nextOffset:undefined});
+  }
+  private coverage({name,arguments:args}:Read,first?:ReadResult){
     const pages:ReadResult[]=[];
     let offset=0;
     let covered=false;
     const page=(offset:number)=>this.results.get(readKey({name,arguments:{...args,offset}}));
-    const total=page(0)?.value.total;
-    while(true){
-      const row=page(offset);
-      if(!row||row.value.total!==total||!Array.isArray(row.value.rows)||row.value.status!=='ok')break;
+    let row=first??page(0);
+    const total=row?.value.total;
+    while(row){
+      if(row.value.total!==total||!Array.isArray(row.value.rows)||row.value.status!=='ok')break;
       pages.push(row);
       const end=offset+row.value.rows.length;
       if(end===total&&complete(row.value,row)){covered=true;break}
       if(end===offset||row.value.nextOffset!==end)break;
       offset=end;
+      row=page(offset);
     }
-    for(const row of pages)row.complete=covered;
-    if(!pages.includes(this.results.get(key)!))this.results.get(key)!.complete=false;
+    return {pages,covered};
   }
 }

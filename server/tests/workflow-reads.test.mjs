@@ -240,3 +240,40 @@ test('A letter already read for the user-bound memory turn is available without 
   assert.equal(cache.get(call('read_character_letters',{query:''})).value.items[0].content,'Letter sample');
   assert.equal(JSON.stringify(context.messages).split('Letter sample').length-1,1);
 });
+
+test('A workflow projection cannot change the schema or grants of another turn',()=>{
+  const tool=name=>({name,inputSchema:{type:'object',properties:{}}});
+  const catalog=()=>workflowTool([tool('browse_shopping')],[tool('send_shopping_gift')]).inputSchema;
+  const first=catalog();
+  const original=structuredClone(first);
+  const steps=first.properties.steps.items.properties;
+  assert.ok(steps.select&&steps.when&&steps.bind);
+  steps.name.enum.push('unrelated');
+  steps.bind.description='changed';
+  const next=workflowTool([],[tool('create_signed_note'),tool('start_voice_call')]).inputSchema;
+  const direct=next.properties.steps.items.properties;
+  assert.deepEqual(direct.name.enum,['create_signed_note','start_voice_call']);
+  for(const key of ['bind','select','when'])assert.ok(!Object.hasOwn(direct,key));
+  assert.deepEqual(catalog(),original);
+});
+
+test('Joined workflow rows are isolated and a replacement page must prove coverage again',()=>{
+  const cache=new snapshot.TurnReads();
+  const first=call('browse_takeout'),second=call('browse_takeout',{offset:1});
+  const receipt={status:'ok',rows:[{id:'a'}],total:2,nextOffset:1};
+  cache.remember(second,{status:'ok',rows:[{id:'b'}],total:2});
+  cache.remember(first,receipt);
+  const joined=cache.lookup(first);
+  assert.deepEqual(joined.rows,[{id:'a'},{id:'b'}]);
+  assert.equal(joined.nextOffset,undefined);
+  joined.rows[1].id='changed';
+  assert.deepEqual(cache.lookup(second).rows,[{id:'b'}]);
+  assert.deepEqual(cache.get(first).value,receipt);
+  for(const page of [{status:'ok',rows:[{id:'c'}],total:3},{status:'unavailable'}]){
+    cache.remember(second,page);
+    assert.deepEqual(cache.lookup(first),receipt);
+    assert.equal(cache.get(first).complete,false);
+  }
+  cache.clear();
+  assert.equal(cache.lookup(first),undefined);
+});
