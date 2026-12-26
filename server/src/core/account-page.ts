@@ -164,6 +164,7 @@ export const accountClient=`(()=>{
   window.snowAccount=Object.freeze({
     openedAt:Number(account.dataset?.openedAt)||undefined,
     get signal(){return sessionWork.signal;},
+    confirmTurn:continueTask?.confirmTurn,
     watchSense,
     modelSignal,
     async transfer(action,role,file){

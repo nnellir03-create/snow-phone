@@ -1,6 +1,6 @@
 // Only the account gateway offers continuation. The standalone client keeps its own lifecycle.
 export const taskClient=`(send,user,session)=>{
-  const reader=crypto.randomUUID(),active=new Set(),receiving=new Set();
+  const reader=crypto.randomUUID(),turns=new Map(),receiving=new Set();
   let timer,polling;
   async function control(action,id){
     const reply=await send('/api/accounts/tasks',{method:'POST',mode:'same-origin',redirect:'error',
@@ -51,24 +51,34 @@ export const taskClient=`(send,user,session)=>{
   window.addEventListener('snow-tasks-ready',recover);
   window.addEventListener('snow-account-restored',recover);
   window.addEventListener('online',recover);
-  return async(resource,init)=>{
+  async function submit(resource,init){
     const id=crypto.randomUUID(),owner=session();
     owner.throwIfAborted();
+    let attempt,finished=false;
+    if(new URL(resource,location.href).pathname==='/api/v1/b2/private-chat'){
+      try{attempt=JSON.parse(init.body).attemptId;}catch{}
+    }
     init.headers.set('X-SP-Task',id);
     init.headers.set('X-SP-Reader',reader);
-    active.add(id);
     const finish=action=>{
-      if(!active.delete(id))return;
+      if(finished)return;
+      finished=true;
+      if(attempt&&turns.get(attempt)===finish)turns.delete(attempt);
       init.signal?.removeEventListener('abort',abort);
       owner.removeEventListener('abort',leave);
       tell(action,id);
     };
     const leave=()=>finish('detach');
-    const abort=()=>finish(owner.aborted?'detach':'cancel');
+    const abort=()=>finish(owner.aborted||!navigator.onLine?'detach':'cancel');
     owner.addEventListener('abort',leave,{once:true});
     init.signal?.addEventListener('abort',abort,{once:true});
     try{
       const response=await send(resource,init);
+      if(response.ok&&attempt&&!finished){
+        // A final stream frame is not a saved conversation. Only the business write can confirm it.
+        turns.set(attempt,finish);
+        return response;
+      }
       // Consume a tee without accumulating media in a second array buffer.
       void (async()=>{
         const stream=response.clone().body?.getReader();
@@ -80,5 +90,7 @@ export const taskClient=`(send,user,session)=>{
       if(init.signal?.aborted)abort();else leave();
       throw error;
     }
-  };
+  }
+  submit.confirmTurn=attempt=>turns.get(attempt)?.('ack');
+  return submit;
 }`;

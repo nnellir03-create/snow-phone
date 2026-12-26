@@ -42,6 +42,40 @@ test('the account client detaches an accepted task and a new document collects i
   assert.equal(controls.filter(x=>x==='ack').length,1);
 });
 
+test('a completed chat remains recoverable until the business save is confirmed',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),actions=[];
+  await page.route('**/*',route=>{
+    const req=route.request();
+    if(req.isNavigationRequest())return route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'});
+    if(req.url().endsWith('/tasks'))actions.push(req.postDataJSON().action);
+    return route.fulfill({json:{reply:{bubbles:['Synthetic answer']}}});
+  });
+  await page.goto('https://phone.example/');
+  await page.evaluate(()=>{window.snowTaskSupport=true;});
+  await page.addScriptTag({content:accountClient});
+  const turn=()=>page.evaluate(async()=>{
+    const attemptId=crypto.randomUUID();
+    const reply=await fetch('/api/v1/b2/private-chat',{method:'POST',body:JSON.stringify({attemptId})});
+    await reply.json();
+    return attemptId;
+  });
+  const first=await turn();
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions,[]);
+  const posted=action=>page.waitForResponse(r=>r.url().endsWith('/tasks')&&r.request().postDataJSON().action===action);
+  const ack=posted('ack');
+  await page.evaluate(id=>window.snowAccount.confirmTurn(id),first);
+  await ack;
+  await turn();
+  const detach=posted('detach');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await detach;
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions,['ack','detach']);
+});
+
 test('pending results have a single reader, are session scoped and honour cancellation',async()=>{
   const {AccountTasks}=await import('../dist/core/account-tasks.js');
   const tasks=new AccountTasks();

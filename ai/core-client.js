@@ -241,7 +241,7 @@
       document.removeEventListener('visibilitychange',visibility);
       document.removeEventListener('freeze',freeze);
       document.removeEventListener('resume',resume);
-      if(connection&&!(window.snowTaskSupport&&account?.aborted))
+      if(connection&&!(window.snowTaskSupport&&(account?.aborted||!navigator.onLine)))
         void bridgePost('/cancel',{connectionId:connection.connectionId},AbortSignal.timeout(2000)).catch(()=>{});
     }
   }
