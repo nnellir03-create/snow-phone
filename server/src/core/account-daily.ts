@@ -49,6 +49,14 @@ export function accountDaily(db:DatabaseSync){
     CREATE INDEX IF NOT EXISTS daily_extra ON daily_sources(owner,role,extra_day);`);
   const row=db.prepare(`SELECT r.status,r.attempts,r.updated,r.token,s.source FROM daily_runs r
     LEFT JOIN daily_sources s USING(owner,task) WHERE r.owner=? AND r.task=?`);
+  const issued=db.prepare('SELECT 1 FROM claims WHERE owner=? AND task=? AND at=?');
+  function activeLease(owner:string,task:Task,now:number){
+    const {role,kind,day,token,time}=task;
+    if(!token||task.manual&&task.mcp)return;
+    const record=row.get(owner,keyOf(role,kind,day));
+    if(record?.token!==token||record.status!=='running'||record.source!==sourceOf(task)||!live(record.updated,now))return;
+    if(issued.get(owner,JSON.stringify([kind,role,time]),record.updated))return record;
+  }
   const extra=db.prepare(`SELECT 1 FROM daily_sources s JOIN daily_runs r USING(owner,task)
     WHERE s.owner=? AND s.role=? AND s.extra_day=? AND r.status IN ('running','saved','unknown') LIMIT 1`);
   const status=(owner:string,key:string,now:number,manual=false)=>{
@@ -69,25 +77,21 @@ export function accountDaily(db:DatabaseSync){
   // The existing account claim store survives tab changes and server restarts.
   // A dispatch marker contains no credential and expires well after the lease.
   function dispatch(owner:string,task:DailyProof,phase:'ready'|'send'|'sent'){
-    const {role,kind,day,token,time}=task,now=Date.now(),key=keyOf(role,kind,day);
-    const record=row.get(owner,key);
-    if(record?.token!==token||record.status!=='running'||record.source!==sourceOf(task)||
-       !live(record.updated,now)||!dailyWindow(task,now))return false;
+    const {role,kind,day,token}=task,now=Date.now(),key=keyOf(role,kind,day);
+    const record=activeLease(owner,task,now);
+    if(!record||!dailyWindow(task,now))return false;
     const marker=JSON.stringify([kind,role,day,'dispatch',record.attempts]);
     if(phase!=='send')return !!db.prepare('SELECT 1 FROM claims WHERE owner=? AND task=?').get(owner,marker)===(phase==='sent');
     return db.prepare(`INSERT OR IGNORE INTO claims SELECT owner,?,? FROM daily_runs
-      WHERE owner=? AND task=? AND token=? AND status='running' AND EXISTS
-      (SELECT 1 FROM claims WHERE owner=? AND task=? AND at=daily_runs.updated)`)
-      .run(marker,now,owner,key,token,owner,JSON.stringify([kind,role,time])).changes===1;
+      WHERE owner=? AND task=? AND token=? AND status='running' AND updated=?`)
+      .run(marker,now,owner,key,token,record.updated).changes===1;
   }
   function take(owner:string,task:Task,actual:DailyState|undefined,now:number){
-    const {role,kind,day,time,manual,mcp,token,result}=task;
+    const {role,kind,day,time,manual,token,result}=task;
     const key=keyOf(role,kind,day),legacy=JSON.stringify([kind,role,time]);
     const window=dailyWindow(task,now);
     if(result||token){
-      const record=row.get(owner,key);
-      if(!result||!token||record?.token!==token||record.status!=='running'||manual&&mcp||
-         record.source!==sourceOf(task)||!live(record.updated,now))return {accepted:false};
+      if(!result||!token||!activeLease(owner,task,now))return {accepted:false};
       if(result==='check')return {accepted:!!window&&(!actual||actual==='missing')};
       if(result==='saved'&&actual&&actual!=='saved')return {accepted:false};
       const changed=db.prepare("UPDATE daily_runs SET status=?,updated=? WHERE owner=? AND task=? AND token=? AND status='running'")

@@ -97,6 +97,15 @@ test('two tabs share one dispatch and cannot reuse its token after an uncertain 
   assert.equal(f.packets.length,1);
 });
 
+test('a valid ticket cannot be checked or settled against a different scheduled instant',t=>{
+  const f=fixture(t),proof=f.issue();
+  const shifted={...proof,time:proof.time+60000};
+  assert.equal(f.daily.take('one',{...shifted,result:'check'},'missing',now).accepted,false);
+  assert.equal(f.daily.dispatch('one',shifted,'ready'),false);
+  assert.equal(f.daily.take('one',{...shifted,result:'failed'},'missing',now).accepted,false);
+  assert.equal(f.daily.take('one',{...proof,result:'check'},'missing',now).accepted,true);
+});
+
 test('a schedule loses eligibility at midnight even inside its lease',async t=>{
   const f=fixture(t),day='2026-06-02';
   t.mock.timers.tick(12*3600000-1);
