@@ -20,44 +20,46 @@ function record(db:DatabaseSync,domain:string,id:string,role:string){
   if(row)return {revision:Number(row.revision),data:JSON.parse(String(row.payload))};
 }
 
-function keepsakeReceipt(db:DatabaseSync,role:string,turn:string,args:Fields){
-  const source=()=>db.prepare(`SELECT id,json_extract(payload,'$.text') AS text FROM messages
+function userSource(db:DatabaseSync,role:string,turn:string){
+  return db.prepare(`SELECT id,revision,source_ordinal,json_extract(payload,'$.text') AS text FROM messages
     WHERE role_id=? AND turn_id=? AND author='user' AND deleted=0 AND replaced_by_attempt IS NULL
     AND NOT coalesce(json_extract(payload,'$.revoked'),0)`).get(role,turn);
-  const original=source();
-  const saved=()=>record(db,'keepsake',JSON.stringify([role,original?.id]),role);
+}
+
+function keepsakeReceipt(db:DatabaseSync,role:string,turn:string,args:Fields){
+  const original=userSource(db,role,turn);
+  if(!original||typeof original.text!=='string')return ()=>false;
+  const saved=()=>record(db,'keepsake',JSON.stringify([role,original.id]),role);
   const before=saved();
   return ()=>{
-    const current=source(),after=saved();
-    return !!original&&typeof original.text==='string'&&current?.id===original.id&&current.text===original.text&&
-      (!before||before.data.by==='user')&&!!after&&after.revision>(before?.revision??0)&&
-      after.data.by===(before?'both':'char')&&after.data.text===original.text&&
-      (!args.comment||after.data.charNote===args.comment);
+    const after=saved();
+    return isDeepStrictEqual(original,userSource(db,role,turn))&&(!before||before.data.by==='user')&&
+      !!after&&after.revision>(before?.revision??0)&&after.data.by===(before?'both':'char')&&
+      after.data.text===original.text&&(!args.comment||after.data.charNote===args.comment);
   };
 }
 
 function readingReceipt(db:DatabaseSync,role:string,turn:string,args:Fields){
-  const books=db.prepare(`SELECT b.id,b.payload,s.version_id,s.payload AS position FROM reading_states s
-    JOIN books b ON b.id=s.book_id WHERE s.char_id=? AND b.deleted=0`);
-  const discussion=db.prepare('SELECT payload FROM reading_discussions WHERE book_id=? ORDER BY ordinal DESC');
   const operation='char-bubble:'+turn;
-  const bubble=(id:string)=>{
-    for(const row of discussion.iterate(id)){
-      const item=decodeRecord(String(row.payload));
-      if(item.operation===operation)return item;
-    }
+  const books=db.prepare(`SELECT s.book_id,s.version_id,s.payload FROM reading_states s
+    JOIN books b ON b.id=s.book_id WHERE s.char_id=? AND b.deleted=0`);
+  // Narrow candidates in SQLite. Decode and check the operation field before trusting a match.
+  const discussion=db.prepare(`SELECT s.book_id,s.version_id,s.payload,b.payload AS book,d.payload AS entry
+    FROM reading_states s JOIN books b ON b.id=s.book_id JOIN reading_discussions d ON d.book_id=s.book_id
+    WHERE s.char_id=? AND b.deleted=0 AND instr(d.payload,?)>0`);
+  const matches=()=>discussion.all(role,operation).map(row=>({item:decodeRecord(String(row.entry)),row}))
+    .filter(({item})=>item.operation===operation);
+  const before=new Map(books.all(role).map(row=>[row.book_id,row])),prior=matches();
+  return (value:Fields)=>{
+    if(value.status==='unavailable')return true;
+    const current=matches();
+    if(current.length!==1||prior.length!==(value.status==='already_recorded'?1:0))return false;
+    const {row,item}=current[0]!,old=before.get(row.book_id);
+    if(!old||old.version_id!==row.version_id||item.charId!==role||item.question!==''||item.answer!==args.text||
+       value.title!==excerpt(decodeRecord(String(row.book)).title,60))return false;
+    return prior.length?isDeepStrictEqual(prior,current):
+      item.anchor===decodeRecord(String(old.payload)).anchor&&item.anchor===decodeRecord(String(row.payload)).anchor;
   };
-  const before=new Map(books.all(role).map(row=>[String(row.id),{row,prior:bubble(String(row.id))}]));
-  return (value:Fields)=>value.status==='unavailable'||books.all(role).some(row=>{
-    const id=String(row.id),old=before.get(id);
-    if(!old||old.row.version_id!==row.version_id||!!old.prior!==(value.status==='already_recorded'))return false;
-    const title=excerpt(decodeRecord(String(row.payload)).title,60);
-    if(value.title!==title)return false;
-    const item=bubble(id),anchor=decodeRecord(String(old.row.position)).anchor;
-    return item?.charId===role&&item.question===''&&item.answer===args.text&&
-      (old.prior?old.prior.answer===item.answer&&old.prior.charId===role&&old.prior.anchor===item.anchor:
-        item.anchor===anchor&&decodeRecord(String(row.position)).anchor===anchor);
-  });
 }
 
 function linkedMessage(db:DatabaseSync,role:string,key:string,id:string,author='char',kind?:string){
@@ -228,11 +230,9 @@ function pageReceipt(db:DatabaseSync,role:string,name:string,args:Fields,selecte
 export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn:string,name:string,args:Fields,selected:Selection|undefined,operation:string):RoleToolReceipt|undefined{
   if(name==='create_signed_note'||name==='append_shared_note'){
     const append=name==='append_shared_note';
-    const source=()=>db.prepare(`SELECT id,revision FROM messages WHERE role_id=? AND turn_id=? AND author='user'
-      AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL AND NOT coalesce(json_extract(payload,'$.revoked'),0)`).get(role,turn);
-    const before=source();
+    const before=userSource(db,role,turn);
     return value=>{
-      if(!before||!isDeepStrictEqual(before,source()))return false;
+      if(before?.source_ordinal!==null||!isDeepStrictEqual(before,userSource(db,role,turn)))return false;
       const row=db.prepare('SELECT payload FROM notes WHERE id=? AND deleted=0').get(String(value.noteId));
       if(!row)return false;
       const note=JSON.parse(String(row.payload)),mark=append?note.signedAppends?.at(-1):note;
