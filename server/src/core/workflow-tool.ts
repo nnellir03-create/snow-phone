@@ -9,7 +9,11 @@ import {workflowPromptsV1 as prompt} from './workflow-prompts.ts';
 
 type Data=Record<string,unknown>;
 export type WorkflowSummary={planned:number;cachedReads:number;verified?:number;outcome:'success'|'failed'|'unavailable'|'interrupted'};
-export type WorkflowContext={report?:(summary:WorkflowSummary)=>void;reads:readonly Tool[];cache:TurnReads;budget:AgentBudget;locks:(name:string,action?:unknown)=>string[]};
+export type WorkflowContext={
+  report?:(summary:WorkflowSummary)=>void;
+  beginWrites?:(calls:readonly ToolCall[])=>void;
+  reads:readonly Tool[];cache:TurnReads;budget:AgentBudget;locks:(name:string,action?:unknown)=>string[];
+};
 export const workflowName='run_private_workflow';
 const reply=z.string().trim().min(1).max(16000).optional();
 const schema=workflowSchema.extend({replyAfterSuccess:reply,replyIfUnavailable:reply,replyIfFailed:reply});
@@ -94,7 +98,7 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   available:()=>readonly string[],dispatch:(calls:readonly ToolCall[])=>Promise<Data[]>,signal:AbortSignal,current:string){
   const plan=schema.parse(args);
   const {cache,budget}=context;
-  const summary:WorkflowSummary={planned:plan.steps.length,cachedReads:0,outcome:'interrupted'};
+  const summary:WorkflowSummary={planned:plan.steps.length,cachedReads:0,verified:0,outcome:'interrupted'};
   context.report?.(summary);
   // External search is opt-in. It can never be used as a prefetch or have a
   // query generated from another tool's results. Only the approved invitation
@@ -136,7 +140,8 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
     return lookup(cache,call)??value;
   };
   const outcome=await executeWorkflow({steps:plan.steps},{
-    signal,tools:candidates,available,isRead:lookupStep,
+    signal,tools:candidates,available,isRead:lookupStep,beginWrites:context.beginWrites,
+    progress:count=>{summary.verified=count;},
     remaining:()=>budget.remainingTools(),parallel:c=>parallelReads.has(c.name),
     complete,canBind:linkAllowed,
     cached:call=>{
@@ -156,7 +161,6 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   });
   const {results,calls}=outcome;
   summary.outcome=outcome.outcome;
-  summary.verified=results.size;
   const denied=()=>receiptReply([],new Map(),undefined,current,true);
   if(outcome.outcome==='unavailable')return plan.replyIfUnavailable??denied();
   const changes=calls.flatMap((call,i)=>{

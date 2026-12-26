@@ -1,5 +1,6 @@
 import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {roleToolReceipt} from './role-tool-receipt.ts';
+import {RoleChanges} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {appGrantSchema} from './recovery.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
@@ -65,6 +66,7 @@ import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type 
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
   ...memoryTables,'role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
+const grantKey=(role?:string)=>'role-grants:'+(role?createHash('sha256').update(role).digest('hex'):'all');
 
 function affectsPage({entity,after}:{entity:string;after:string|null}){
   if(bookkeeping.has(entity))return false;
@@ -151,6 +153,11 @@ export class ProfileRepository {
   private noteRevocations=new Map<string,number>();
   private outreachEpoch=0;
   private outreachRevocations=new Map<string,number>();
+  workflowVersion(role:string){
+    const head=this.pageHead();
+    if(head)return [head,this.changes.revokedAt(role)];
+    return this.db.prepare('SELECT digest FROM operations WHERE id IN (?,?) ORDER BY id').all(grantKey(),grantKey(role));
+  }
   noteGrant(role:string){
     if(this.hasAppGrants&&this.db.prepare("SELECT 1 FROM role_app_grants WHERE role=? AND scope='notes.read'").get(role))
       return [this.noteEpoch,this.noteRevocations.get(role)??0];
@@ -209,9 +216,14 @@ export class ProfileRepository {
           if(!role)db.exec('DELETE FROM role_plugin_grants');
           else db.prepare('DELETE FROM role_plugin_grants WHERE role=?').run(role);
         }
-        if(!role)db.exec('DELETE FROM role_app_grants;DELETE FROM role_app_defaults');
-        else if(scope)db.prepare('DELETE FROM role_app_grants WHERE role=? AND scope=?').run(role,scope);
-        else db.prepare('DELETE FROM role_app_grants WHERE role=?').run(role);
+        const removed=!role?db.prepare('DELETE FROM role_app_grants').run():
+          scope?db.prepare('DELETE FROM role_app_grants WHERE role=? AND scope=?').run(role,scope):
+          db.prepare('DELETE FROM role_app_grants WHERE role=?').run(role);
+        if(!role)db.exec('DELETE FROM role_app_defaults');
+        // Without the account commit log, keep only the last committed revocation
+        // per scope owner so a restart and re-grant cannot revive a stale workflow.
+        if(!this.recovery&&removed.changes)db.prepare(`INSERT INTO operations VALUES(?,lower(hex(randomblob(16))),'{"revoked":true}')
+          ON CONFLICT(id) DO UPDATE SET digest=excluded.digest`).run(grantKey(role));
       })
     };
   }
@@ -222,6 +234,41 @@ export class ProfileRepository {
   }
   timeAware(){
     return accountSettings(this.db).timeAware;
+  }
+  private idleAnchor(role:string){
+    return this.db.prepare(`SELECT id,json_extract(payload,'$.createdAt') AS createdAt FROM messages
+      WHERE role_id=? AND deleted=0 AND author IN ('user','char')
+        AND COALESCE(json_extract(payload,'$.revoked'),0) IN (0,'')
+        AND json_type(payload,'$.text')='text' AND json_extract(payload,'$.text')<>''
+        AND json_type(payload,'$.createdAt')='integer'
+        AND json_extract(payload,'$.createdAt') BETWEEN -9007199254740991 AND 9007199254740991
+      ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role);
+  }
+  idleAvailable?:(task:string,time:number,interval:number)=>boolean;
+  // Only project identifiers, timestamps and gates. A timer read does not need
+  // conversation context, full profiles, device observations or note bodies.
+  timedSources(){
+    this.assertActive();
+    const prefs=accountSettings(this.db);
+    const roles=this.db.prepare("SELECT id,json_extract(payload,'$.permissions') AS grants FROM profiles WHERE kind='char' ORDER BY ordinal,id")
+      .all().map(row=>{
+        const permissions=JSON.parse(String(row.grants??'null'));
+        const role=String(row.id),contact=prefs.enabled&&permissions?.[0]===true;
+        const anchor=contact&&this.idleAnchor(role);
+        return {role,sense:contact&&permissions?.[14]===true,contact,
+          idle:anchor?{time:Number(anchor.createdAt)+prefs.interval,interval:prefs.interval,
+            key:JSON.stringify([role,anchor.id,anchor.createdAt])}:undefined};
+      });
+    const plan=this.db.prepare(`SELECT role_id AS role,json_extract(payload,'$.day') AS day,
+      json_extract(payload,'$.minute') AS minute,length(trim(json_extract(payload,'$.text'))) AS ready
+      FROM app_records WHERE domain='desktop-note-plan' AND id='plan' AND deleted=0`).get();
+    const notes=this.db.prepare("SELECT json_extract(payload,'$.createdAt') AS at FROM desktop_notes WHERE deleted=0").all();
+    const couple=this.db.prepare(`SELECT c.role_id AS role,json_extract(c.payload,'$.invitation') AS invitation
+      FROM app_records s JOIN app_records c ON c.id=json_extract(s.payload,'$.togetherRoleId')
+      WHERE s.domain='social-settings' AND s.id='selection' AND s.deleted=0 AND c.domain='couple'
+      AND c.deleted=0 AND c.role_id=c.id AND json_extract(c.payload,'$.acceptedAt')`).get();
+    return {roles,plan,notes,interval:prefs.interval,couple:couple&&{role:String(couple.role),
+      invitation:JSON.parse(String(couple.invitation??'null'))}};
   }
   private outreach(role:string,sense:boolean){
     const p=this.get('char',role);
@@ -236,13 +283,7 @@ export class ProfileRepository {
     // scheduling needs a dated anchor, which can precede the entire window.
     let last=sense?messages[0]:messages.find(m=>Number.isSafeInteger(m.createdAt));
     if(!sense&&!last&&rows.length===12){
-      last=this.db.prepare(`SELECT id,json_extract(payload,'$.createdAt') AS createdAt FROM messages
-        WHERE role_id=? AND deleted=0 AND author IN ('user','char')
-          AND COALESCE(json_extract(payload,'$.revoked'),0) IN (0,'')
-          AND json_type(payload,'$.text')='text' AND json_extract(payload,'$.text')<>''
-          AND json_type(payload,'$.createdAt')='integer'
-          AND json_extract(payload,'$.createdAt') BETWEEN -9007199254740991 AND 9007199254740991
-        ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role);
+      last=this.idleAnchor(role);
     }
     const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
@@ -302,12 +343,15 @@ export class ProfileRepository {
     const profile=this.get('char',role);
     return profile&&JSON.parse(profile.payload).permissions?.[14]===true?role:undefined;
   }
-  habitCandidate(role:string,stamp:number,now=Date.now()){
+  habitCandidate(role:string,stamp:number|undefined,now=Date.now(),openedAt=0){
     const settings=accountSettings(this.db);
-    if(!settings.enabled||!Number.isSafeInteger(stamp)||now<stamp+settings.interval||
-      now-stamp-settings.interval>86400000||!this.senseCandidate(role))return;
+    const profile=this.get('char',role);
+    if(!settings.enabled||!profile||JSON.parse(profile.payload).permissions?.[0]!==true)return;
     const queue=pending(this.db,role);
-    if(queue.updatedAt!==stamp||!queue.updates||typeof queue.updates!=='object')return;
+    const at=queue.updatedAt;
+    if(!Number.isSafeInteger(at)||stamp!==undefined&&at!==stamp||!queue.updates||typeof queue.updates!=='object')return;
+    const due=at+settings.interval;
+    if(due<=openedAt||due>now||now-due>86400000)return;
     const batch:[string,Record<string,number>][]=[];
     for(const [day,data] of Object.entries(queue.updates)){
       if(!localDate(day)||!data||typeof data!=='object')return;
@@ -320,8 +364,10 @@ export class ProfileRepository {
       if(Object.keys(details).length)batch.push([day,details]);
       if(batch.length===14)break;
     }
-    if(!batch.length||queue.attempted!==JSON.stringify([stamp,batch]))return;
-    return {key:JSON.stringify([settings.revision,queue.attempted]),
+    const signature=JSON.stringify([at,batch]);
+    // A list read precedes the page's save. Dispatch requires that exact saved batch.
+    if(!batch.length||(queue.attempted===signature)!==(stamp!==undefined))return;
+    return {stamp:Number(at),key:JSON.stringify([settings.revision,profile.revision,signature]),
       records:batch.map(([date,details])=>({date,...details}))};
   }
   senseCandidate(role:string){
@@ -429,12 +475,21 @@ export class ProfileRepository {
   private pageCursor=0;
   private pageSequence=0;
   private pageDigest?:string;
+  private changes=new RoleChanges();
+  roleChanges(role:string){
+    if(!this.hasAppGrants||!this.pageHead())return;
+    const rows=this.db.prepare(`SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(
+      SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true')`).all(role);
+    return this.changes.read(role,new Set(rows.map(row=>String(row.scope))));
+  }
   pageHead(){
     const head=this.watermark();
     if(!head)return;
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
-      if(JSON.parse(String(row.body)).some(affectsPage)){
+      const batch=JSON.parse(String(row.body));
+      this.changes.observe(batch,Number(row.sequence));
+      if(batch.some(affectsPage)){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }

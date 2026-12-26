@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {createHash} from 'node:crypto';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {fail} from '../contracts.ts';
 import {calendar} from './daily-input.ts';
@@ -35,7 +36,7 @@ function savedGarden(repo:ProfileRepository,role:string,local:ReturnType<typeof 
   const status={status:'ok',data:{species:active.species,health:Math.min(100,Math.max(0,active.health)),
     care:Math.min(8,Math.max(0,active.care)),careGoal:8,source:'saved_state'}};
   if(!consistentResult('get_garden_status',{},status))return;
-  const recent=(careHistory??active.careLog??[]).filter(entry=>local(entry.at).schedule===day);
+  const recent=(careHistory??active.careLog??[]).filter(entry=>entry.at<=now&&local(entry.at).schedule===day);
   const tasks=['water','sun','dust','prune'].filter((_,i)=>i!==gardenRandom(day)%4).map(task=>{
     const goal=1+gardenRandom(day+task)%2;
     return {task,goal,completed:Math.min(goal,recent.filter(entry=>entry.task===task).length)};
@@ -81,7 +82,7 @@ export function roleState(repo:ProfileRepository,role:string,zone:string,now:num
       if(!current||current.settingsRevision!==access.settingsRevision+1)return fail(409,'tool_result_invalid');
       current.settingsRevision=access.settingsRevision;
     }
-    if(at<now||local(at).schedule!==day||care&&garden?.careUntil&&at>=garden.careUntil||
+    if(at<now||chatScopes?.size!==0&&local(at).schedule!==day||care&&garden?.careUntil&&at>=garden.careUntil||
        JSON.stringify(current)!==stamp)fail(403,'app_tool_permission_denied');
   }
   return {day,access,activity:access.activity,garden,care,daily,notes:mayAct&&access.notes,verify};
@@ -98,12 +99,14 @@ export type PageAction={toolName:string;arguments:Record<string,unknown>;pageRec
 export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:string|undefined,tools:readonly {name:string}[]){
   const names=new Set(tools.map(t=>t.name));
   const scopes=new Set<string>();
-  if(names.has('get_character_schedule')||names.has('generate_character_schedule'))scopes.add('character.schedule.read');
-  if(names.has('get_garden_status'))scopes.add('garden.read');
-  if(names.has('get_calendar_events'))scopes.add('calendar.read');
+  for(const name of names){
+    if(name==='get_character_schedule'||name==='read_character_diary'||dailyKind(name))scopes.add('character.schedule.read');
+    if(name==='get_garden_status'||name==='get_garden_tasks'||turnLocks(name).includes('garden')||name==='couple_question')scopes.add('garden.read');
+    if(name==='get_calendar_events'||name==='get_upcoming_events'||name==='create_calendar_event')scopes.add('calendar.read');
+  }
   const ledger=repo.turnEffects(role,turn);
   const sent=ledger.sent();
-  const read=()=>zone&&scopes.size?roleState(repo,role,zone,Date.now(),undefined,scopes):undefined;
+  const read=()=>zone&&names.size?roleState(repo,role,zone,Date.now(),undefined,scopes):undefined;
   let state=read();
   let otherSettings:string|undefined;
   const verify=()=>state?.verify(Date.now());
@@ -152,5 +155,14 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
       return fail(409,'tool_result_invalid');
     state=next;
   }
-  return {available,dispatch,receipt,verify};
+  function stamp(){
+    if(!state)return;
+    verify();
+    // Process-local revocation counters still protect verify(). Across restarts,
+    // compare the committed grant version and the actual business revisions.
+    const access={...state.access,revision:state.access.revision[0]};
+    return createHash('sha256').update(JSON.stringify([role,turn,zone,state.day,access,repo.workflowVersion(role),state.daily,
+      state.care,[...names].filter(name=>!dailyKind(name)).sort()])).digest('hex');
+  }
+  return {available,dispatch,receipt,verify,stamp,ledger,sent,changes:repo.roleChanges?.(role)};
 }

@@ -109,6 +109,9 @@ export class SenseJournal {
     this.prune();
     const now=this.now();
     if(row.at<=now-day||row.at>now+60_000)return;
+    // Device time identifies the sample. The local display time can change on redelivery.
+    const id=fingerprint([row.kind,row.source,row.at,Object.entries(row.data).sort()]);
+    if(this.rows.some(p=>p.id===id))return;
     if(row.kind==='sleep'){
       const {sleepStart:start,sleepEnd:end}=row.data;
       if(Number(start)>now+minute||Number(end)>now+minute||Number(start)>Number(end))return;
@@ -117,8 +120,6 @@ export class SenseJournal {
       if(!Object.keys(row.data).length)return;
     }
     if(row.at>now)row={...row,at:now};
-    const id=fingerprint([row.kind,row.source,row.at,Object.entries(row.data).sort()]);
-    if(this.rows.some(p=>p.id===id))return;
     const source=this.rows.filter(p=>p.kind===row.kind&&p.source===row.source);
     const reason=change(row,source,live);
     this.rows.push({...row,id,reason,receivedAt:now});
@@ -172,18 +173,27 @@ export class SenseJournal {
     return result;
   }
   isDeciding(role:string){return this.running.has(role)}
-  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>,openedAt=0){
-    this.prune();
+  private select(role:string,openedAt:number,sent?:(id:string)=>boolean){
     if(this.running.has(role))return;
     const key=(e:Entry)=>role+':'+e.id;
     const now=this.now(),midnight=beijingMidnight(now);
-    const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&this.handled.get(key(e))?.retryAt!==Infinity&&
+    const pending=this.rows.filter((e):e is Entry&{reason:string}=>e.at>now-day&&Boolean(e.reason)&&this.handled.get(key(e))?.retryAt!==Infinity&&
+      (e.kind!=='sleep'||Object.keys(e.data).some(k=>k!=='sleepStart'&&k!=='sleepEnd'||Number(e.data[k])>now-day))&&
       (e.reason!=='walking_increased'||currentSteps(e,midnight)));
     // Coalesce before applying backoff so an older reading cannot bypass it.
     // The companion can deliver an older measurement for the first time after navigation.
     const events=pending.filter((e,i)=>e.receivedAt>openedAt&&pending.findIndex(x=>x.reason===e.reason)===i&&
-      (this.handled.get(key(e))?.retryAt??0)<=now).slice(0,8);
-    if(!events.length)return;
+      (this.handled.get(key(e))?.retryAt??0)<=now&&!sent?.(e.id)).slice(0,8);
+    if(events.length)return {key,midnight,pending,events};
+  }
+  due(role:string,openedAt:number,sent:(id:string)=>boolean){
+    return !!this.select(role,openedAt,sent);
+  }
+  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>,openedAt=0,sent?:(id:string)=>boolean){
+    this.prune();
+    const batch=this.select(role,openedAt,sent);
+    if(!batch)return;
+    const {events,pending,midnight,key}=batch;
     const selected=new Set(events.map(e=>e.reason));
     const attempt:SenseAttempt={failure:'unknown'};
     let completed=false;

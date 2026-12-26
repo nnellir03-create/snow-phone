@@ -38,13 +38,16 @@ function fixture(t,plan){
   const turnId=randomUUID(),source={role:'a',id:randomUUID()},hosts=new Set();
   const message=plan?.message??text;
   const state={writes:[],packets:[],targets:[],turnId};
+  let initialize=true;
   t.after(async()=>{
     for(const close of hosts)await close();
     models.close();
     rmSync(root,{recursive:true,force:true});
   });
   state.open=()=>{
-    const repo=new ProfileRepository(join(root,'account.sqlite')),app=Fastify(),grants=repo.appGrants(true);
+    const history=plan?.logged?{generation:'synthetic',path:join(root,'events.sqlite'),initialize}:undefined;
+    const repo=new ProfileRepository(join(root,'account.sqlite'),undefined,history),app=Fastify(),grants=repo.appGrants(true);
+    initialize=false;
     if(!repo.get('char','a')){
       repo.db.exec("INSERT INTO imports(digest,summary,conversation_summary,apps_summary,life_summary) VALUES('mock','{}','{}','{}','{}')");
       repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true,toggle0:false}});
@@ -56,7 +59,7 @@ function fixture(t,plan){
     }
     const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
     const owner={id:randomUUID(),expiresAt:Date.now()+2*86400000};
-    const bridge=new BrowserToolBridge(policy),begin=bridge.begin.bind(bridge);
+    const bridge=new BrowserToolBridge(policy,false,state.timeout?50:undefined),begin=bridge.begin.bind(bridge);
     const playback=plan?.pack==='music'?listening(plan.tracks??[{title:'原文'},{title:'下一首'}]):undefined;
     const saveSchedule=()=>repo.life.fromPage(randomUUID(),[
       {domain:'schedule',role:'a',id:'a',expectedRevision:0,action:'save',payload:schedule}]);
@@ -68,6 +71,8 @@ function fixture(t,plan){
       if(type!=='tool_request')return;
       state.writes.push(op.toolName);
       if(state.lost)throw Error('lost receipt');
+      if(state.timeout)return;
+      if(state.cancelled)return bridge.accept(session,{...op,result:{status:'failure',code:'tool_cancelled'}});
       let value;
       if(op.toolName===theme){
         const command={action:'edit',kind:'app',id:'settings',revision:1,value:{
@@ -102,6 +107,18 @@ function fixture(t,plan){
       }else throw Error('unexpected action');
       await bridge.accept(session,{...op,result:{status:'success',value}});
     });
+    if(state.stopBeforeCalendar){
+      const start=bridge.begin;
+      bridge.begin=(...args)=>{
+        const turn=start(...args);
+        const resolve=turn.resolve;
+        turn.resolve=calls=>{
+          if(calls.some(call=>call.name===create))throw Error('interrupted before dispatch');
+          return resolve(calls);
+        };
+        return turn;
+      };
+    }
     const transport=async(_,req)=>{
       if(req.beforeSend?.()===false)throw Error('cancelled');
       if(state.interrupt&&state.writes.length)throw Error('interrupted after first commit');
@@ -163,6 +180,38 @@ for(const mode of ['saved','revoked','unverified','lost'])test('one decision rec
   await state.open().post('run_private_workflow');
   assert.equal(state.packets.length,2);
   assert.deepEqual(state.writes,mode==='saved'?[theme,create]:[theme]);
+});
+
+for(const mode of ['lost','cancelled','timeout','unverified','saved','saved with log','modified','next day','revoked','regranted','changed target'])test('a reopened single decision can resume only its proven next step · '+mode,async t=>{
+  const decision={steps:[{id:'background',name:theme,arguments:{theme:'lilac'}},{id:'meeting',name:create,arguments:event}]};
+  const next=mode==='changed target'?{...event,title:'不同的约定'}:event;
+  const state=fixture(t,{message:'换个浅紫色聊天背景，然后添加明早九点的日历约定。',
+    grant:'theme.change',pack:'theme',args:[decision,next],mode:mode==='unverified'?mode:'saved',single:true,logged:mode==='saved with log'});
+  state.stopBeforeCalendar=true;
+  state.lost=mode==='lost';
+  state.cancelled=mode==='cancelled';
+  state.timeout=mode==='timeout';
+  const first=state.open(),response=await first.post('run_private_workflow');
+  assert.match(response.body,/event: error/);
+  assert.deepEqual(state.writes,[theme]);
+  const summary=JSON.parse(response.body.split('event: error\ndata: ')[1]).workflow;
+  assert.equal(summary.outcome,'interrupted');
+  assert.equal(summary.verified,['lost','unverified','cancelled','timeout'].includes(mode)?0:1);
+  if(state.timeout)assert.match(response.body,/tool_timed_out/);
+  if(state.cancelled)assert.match(response.body,/tool_cancelled/);
+  if(mode==='revoked'||mode==='regranted')first.grants.remove('a','theme.change');
+  if(mode==='regranted')first.grants.allow('a','theme.change');
+  if(mode==='modified')first.repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:2,
+    value:{behavior4:true,toggle0:false,background:'另一个背景'}});
+  await first.close();
+  state.stopBeforeCalendar=state.lost=state.cancelled=state.timeout=false;
+  if(mode==='next day')t.mock.timers.tick(86400000);
+  const second=state.open(),resumed=await second.post(create);
+  assert.equal(state.packets.length,2);
+  const allowed=mode==='saved'||mode==='saved with log';
+  assert.deepEqual(state.writes,allowed?[theme,create]:[theme],resumed.body.slice(-450));
+  assert.equal(second.repo.life.read('a','calendar').collections.calendar.length,allowed?1:0);
+  assert.doesNotMatch(JSON.stringify(second.repo.db.prepare("SELECT id FROM operations WHERE id LIKE 'role:%'").all()),/约定|浅紫色|lilac/);
 });
 
 for(const name of ['couple_question','keep_message'])test('a couple revision belongs to the question, never a separate keepsake · '+name,async t=>{

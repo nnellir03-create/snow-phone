@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {executeWorkflow} from '../dist/core/private-workflow.js';
+import {executeWorkflow,workflowProgress} from '../dist/core/private-workflow.js';
 
 const node=(id,name=id,params={})=>({id,name,arguments:{},...params});
 function fixture(extra={}){
@@ -78,4 +78,22 @@ test('cancelled reads cannot trigger a later write',async()=>{
   }});
   await assert.rejects(execute(node('list'),node('save')),{name:'AbortError'});
   assert.deepEqual(events,['list']);
+});
+test('a checkpoint cannot skip a missing receipt in the middle of a three-step workflow',()=>{
+  const saved=new Set();
+  const reopen=()=>workflowProgress({sent:new Set(saved),stamp:()=>'same-state',receipt:()=>{},
+    ledger:{claim:key=>!saved.has(key)&&!!saved.add(key)}});
+  const first=node('a','change_chat_theme'),second=node('b','create_calendar_event'),last=node('c','create_signed_note');
+  const progress=reopen();
+  progress.beginWrites([first,second,last]);
+  assert.throws(()=>reopen().check(second),{code:'tool_state_conflict'});
+  // A transient first result can satisfy a live turn without proving a durable commit.
+  progress.receipt(second,{status:'ok'});
+  assert.throws(()=>reopen().check(last),{code:'tool_state_conflict'});
+  progress.receipt(first,{status:'ok'});
+  const afterFirst=reopen();
+  afterFirst.check(second);
+  assert.throws(()=>afterFirst.check(last),{code:'tool_state_conflict'});
+  afterFirst.receipt(second,{status:'ok'});
+  reopen().check(last);
 });

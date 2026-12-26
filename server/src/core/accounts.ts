@@ -200,15 +200,24 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     const row=db.prepare('SELECT username,settings FROM accounts WHERE id=?').get(id)!;
     return {id,username:row.username,settings:JSON.parse(String(row.settings))};
   });
+  function eligible(owner:string,time:number,now:number){
+    const since=Number(db.prepare('SELECT since FROM resumes WHERE owner=?').get(owner)?.since??now);
+    return active(owner)&&due(time,now,since);
+  }
+  const skipKey=(task:string)=>JSON.stringify(['idle-skip',task]);
+  function idleAvailable(owner:string,task:string,time:number,interval:number){
+    const now=Date.now();
+    return eligible(owner,time,now)&&!db.prepare(`SELECT 1 FROM claims WHERE owner=?
+      AND ((task=? AND at>=?) OR (task=? AND at>?))`).get(owner,task,now-86400000,skipKey(task),now-interval);
+  }
   function claim(owner:string,task:string,time:number,interval?:number){
     const now=Date.now();
-    const since=Number(db.prepare('SELECT since FROM resumes WHERE owner=?').get(owner)?.since??now);
-    if(!active(owner)||!due(time,now,since))return false;
+    if(!eligible(owner,time,now))return false;
     db.prepare('DELETE FROM claims WHERE at<?').run(now-86400000);
     if(interval===undefined)return !!db.prepare('INSERT OR IGNORE INTO claims VALUES(?,?,?)').run(owner,task,now).changes;
     // Keep the original key for in-flight, sent and uncertain attempts. An explicit
     // skip is a cooldown, not a completed delivery. Check it in the same write.
-    const skipped=JSON.stringify(['idle-skip',task]);
+    const skipped=skipKey(task);
     const reserved=db.prepare(`INSERT OR IGNORE INTO claims SELECT ?,?,? WHERE NOT EXISTS
       (SELECT 1 FROM claims WHERE owner=? AND task=? AND at>?)`).run(owner,task,now,owner,skipped,now-interval);
     if(!reserved.changes)return false;
@@ -251,5 +260,5 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
   const replaced=(owner:string)=>db.prepare('SELECT stamp FROM account_replacements WHERE owner=?').get(owner)?.stamp as string|undefined;
-  return {notifications,active,identify,claim,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
+  return {notifications,active,identify,claim,idleAvailable,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
 }

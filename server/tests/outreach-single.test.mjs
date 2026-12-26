@@ -5,6 +5,7 @@ import {SenseAccess} from '../dist/core/sense.js';
 import {singleOutreach} from '../dist/core/outreach-plan.js';
 import {SenseJournal} from '../dist/core/sense-store.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
+import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {contact} from '../dist/core/account-jobs.js';
 import {decideSense} from '../dist/core/sense-decision.js';
 
@@ -169,6 +170,10 @@ test('a malformed model reply cannot bill the same observation again at the next
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=fixture(t,'event');
   const device={journal:new SenseJournal()};
+  const archive=new ProfileRepository(':memory:');
+  t.after(()=>archive.close());
+  f.repo.turnEffects=archive.turnEffects.bind(archive);
+  f.repo.transaction=archive.transaction.bind(archive);
   const app=Fastify();
   t.after(async()=>{device.journal.close();await app.close()});
   const sense=new SenseAccess({find:()=>device},'synthetic',f.repo,()=>true);

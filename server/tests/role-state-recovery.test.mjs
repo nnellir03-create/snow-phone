@@ -8,6 +8,7 @@ import test from 'node:test';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {accountDaily} from '../dist/core/account-daily.js';
 import {outreachApps} from '../dist/core/outreach-apps.js';
+import {chatTasks} from '../dist/core/role-state.js';
 
 const day='2026-06-02',zone='UTC',now=Date.parse(day+'T13:59:59Z');
 const task={role:'a',kind:'schedule',day,time:Date.parse(day),zone,mcp:true};
@@ -112,4 +113,71 @@ test('a late tool result cannot propose care after the current care window',t=>{
   turn.read(call(tool.name,{task}));
   t.mock.timers.tick(1);
   assert.throws(()=>turn.delivery(randomUUID(),Date.now()),{code:'app_tool_permission_denied'});
+});
+
+test('a partial tool catalog still checks calendar revisions and eligible diary days',t=>{
+  const {first:{repo}}=fixture(t);
+  repo.appGrants(true).allow('a','calendar.read');
+  const work=name=>chatTasks(repo,'a','turn',zone,[{name}]);
+  const events=work('get_upcoming_events');
+  repo.life.fromPage(randomUUID(),[{domain:'calendar',role:'a',action:'save',id:'later',expectedRevision:0,
+    payload:{date:day,time:'18:00',title:'散步'}}]);
+  assert.throws(events.verify,{code:'app_tool_permission_denied'});
+  assert.equal(work('generate_character_diary').available('generate_character_diary'),false);
+});
+
+test('goal progress excludes future records even on the same local day',t=>{
+  const {first,restart}=fixture(t);
+  const active={species:'lemon',started:now-5000,slot:0,health:70,care:1,done:''};
+  const careLog=['water','sun','dust','prune'].map(task=>({at:now+1000,task}));
+  first.repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:0,
+    value:{acceptedAt:1,garden:{active:{...active,careLog}}}});
+  const counts=apps=>apps.read(call('get_garden_tasks')).data.tasks.map(goal=>goal.completed);
+  assert.deepEqual(counts(first.apps()),[0,0,0]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(counts(restart().apps()),[1,1,1]);
+});
+
+test('reopening a verified snapshot preserves its fingerprint until a tool, source or local day changes',t=>{
+  const {first,restart}=fixture(t);
+  const snapshot=(repo,...names)=>chatTasks(repo,'a','turn',zone,names.map(name=>({name}))).stamp();
+  const names=['get_character_schedule','change_chat_theme'];
+  const stamp=snapshot(first.repo,...names);
+  assert.match(stamp,/^[a-f0-9]{64}$/);
+  assert.match(snapshot(first.repo,'change_chat_theme','create_signed_note'),/^[a-f0-9]{64}$/);
+  const next=restart();
+  assert.equal(snapshot(next.repo,...names.toReversed()),stamp);
+  assert.notEqual(snapshot(next.repo,names[0]),stamp);
+  next.save();
+  const changed=snapshot(next.repo,...names);
+  assert.notEqual(changed,stamp);
+  t.mock.timers.tick(86400000);
+  assert.notEqual(snapshot(next.repo,...names),changed);
+});
+
+test('without a recovery log only an actual committed revocation updates the workflow version',t=>{
+  const {first:{repo},restart}=fixture(t);
+  const grants=repo.appGrants(true);
+  const versions=()=>repo.db.prepare("SELECT id,digest FROM operations WHERE id LIKE 'role-grants:%'").all();
+  const snapshot=repository=>chatTasks(repository,'a','turn',zone,[{name:'get_character_schedule'}]).stamp();
+  const before=snapshot(repo);
+  assert.deepEqual(versions(),[]);
+  assert.throws(()=>repo.transaction(()=>{grants.remove('a','garden.read');throw Error('abort');}),/abort/);
+  assert.deepEqual(versions(),[]);
+  grants.remove('a','garden.read');
+  const changed=versions();
+  assert.equal(changed.length,1);
+  grants.remove('a','garden.read');
+  grants.allow('a','garden.read');
+  const after=snapshot(repo);
+  assert.deepEqual(versions(),changed);
+  assert.notEqual(after,before);
+  assert.equal(snapshot(restart().repo),after);
+});
+
+test('a private conversation without dated tools can finish across midnight',t=>{
+  const {first:{repo}}=fixture(t);
+  const work=chatTasks(repo,'a','turn',zone,[{name:'read_notes'}]);
+  t.mock.timers.tick(86400000);
+  assert.doesNotThrow(work.verify);
 });

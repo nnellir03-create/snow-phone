@@ -117,6 +117,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       const ob=join(folder,'memory');
       if(memory)await mkdir(ob,{recursive:true,mode:0o700});
       authority.repo.dailyAvailable=(...args)=>accounts.dailyAvailable(id,...args);
+      authority.repo.idleAvailable=(...args)=>accounts.idleAvailable(id,...args);
       authority.repo.accountClock=clock;
       authority.repo.dailyDispatch=(proof,phase)=>accounts.dailyDispatch(id,proof,phase);
       const chat=foreground();

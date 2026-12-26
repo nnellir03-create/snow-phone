@@ -6,7 +6,11 @@ import {calendar} from './daily-input.ts';
 import type {Control,WakeHost} from '../business/wake-repository.ts';
 import type {WakeEvents} from '../business/wake-events.ts';
 
-const changeTools={calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble'};
+const changeTools={
+  calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble',
+  activity:'get_character_schedule',diary:'read_character_diary',moments:'read_visible_moments',
+  shopping:'read_shopping_orders',takeout:'read_takeout_orders',notes:'search_signed_notes',music:'manage_shared_music'
+};
 export type AppChange=keyof typeof changeTools;
 
 // One repository per open account generation. All tabs use that host's gate.
@@ -18,6 +22,16 @@ export function accountAgents(repo:ProfileRepository,limits?:AgentLimits):AgentG
     accounts.set(repo,gate);
   }
   return gate;
+}
+
+// A persisted reservation covers the event across attempts, tabs and restarts.
+// It is independent of the business receipt and never marks a write as saved.
+export function timedEffect(repo:ProfileRepository,role:string,scene:string,source:string|number){
+  return repo.turnEffects(role,JSON.stringify(['timed',scene,source]));
+}
+function once(repo:ProfileRepository,role:string,scene:string,source:string|number,current:()=>boolean){
+  const effect=timedEffect(repo,role,scene,source);
+  if(!effect.sent().has('send'))return {current,dispatch:()=>current()&&effect.claim('send')};
 }
 
 // A turn reads the existing repository, never a second copy of the role. Each
@@ -47,13 +61,23 @@ export const roleEvents={
     const date=dated&&calendar(dated.zone),day=dated&&date?.(dated.now).schedule;
     return ()=>!signal.aborted&&(!date||date(Date.now()).schedule===day)&&active()&&(!source||!!source.current());
   },
-  timed(repo:ProfileRepository,scene:'desktop-note-plan'|'together-invite-generate',
-    {role,day,zone}:{role:string;day:string;zone:string},kind?:string){
+  timed(repo:ProfileRepository,scene:'desktop-note-plan'|'together-invite-generate'|'habit-wake-up',
+    {role,day,zone,habitAt,openedAt}:{role:string;day:string;zone:string;habitAt?:number;openedAt?:number},
+    app?:{invitationKind?:string;today?:string;habitCheckins?:string}){
     const date=calendar(zone,repo.accountClock),now=Date.now();
-    if(date(now).schedule!==day||scene==='together-invite-generate'&&
+    const today=()=>date(Date.now()).schedule===day;
+    if(!today())return;
+    if(scene==='habit-wake-up'){
+      if(!habitAt||!openedAt||app?.today!==day)return;
+      const habit=roleEvents.habit(repo,role,habitAt,openedAt);
+      if(habit&&app.habitCheckins===JSON.stringify(habit.state.records))
+        return {current:()=>today()&&habit.current(),dispatch:()=>today()&&habit.dispatch()};
+      return;
+    }
+    if(habitAt||openedAt||scene==='together-invite-generate'&&
       Number(new Intl.DateTimeFormat('en',{timeZone:zone,hourCycle:'h23',hour:'2-digit'}).format(now))<17)return;
-    const stamp=repo.timedStamp(scene,role,day,kind);
-    if(stamp)return {current:()=>date(Date.now()).schedule===day&&stamp===repo.timedStamp(scene,role,day,kind)};
+    const stamp=repo.timedStamp(scene,role,day,app?.invitationKind);
+    if(stamp)return once(repo,role,scene,day,()=>today()&&stamp===repo.timedStamp(scene,role,day,app?.invitationKind));
   },
   daily(repo:ProfileRepository,proof:DailyProof,history:readonly {role:string;text:string}[]){
     if(!repo.dailyDispatch?.(proof,'ready'))return;
@@ -84,8 +108,11 @@ export const roleEvents={
     const state=repo.senseCandidate(role);
     if(state)return {state,current:()=>repo.senseCandidate(role)?.key===state.key};
   },
-  habit(repo:ProfileRepository,role:string,stamp:number){
-    const state=repo.habitCandidate(role,stamp);
-    if(state)return {state,current:()=>repo.habitCandidate(role,stamp)?.key===state.key};
+  habit(repo:ProfileRepository,role:string,stamp:number,openedAt=0){
+    const read=()=>repo.habitCandidate(role,stamp,Date.now(),openedAt);
+    const state=read();
+    if(!state)return;
+    const event=once(repo,role,'habit-wake-up',stamp,()=>read()?.key===state.key);
+    if(event)return {state,...event};
   }
 };

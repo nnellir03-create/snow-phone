@@ -2,6 +2,7 @@ import {PluginService} from './plugins.ts';
 import {brotliDecompress} from 'node:zlib';
 import {promisify} from 'node:util';
 import {contact,type IdleClaim} from './account-jobs.ts';
+import {registerTimedWork} from './timed-work.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
@@ -289,6 +290,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       }).register(app,access,accountActive);
     }
     if(accountId&&authority&&accountClaim&&accountActive&&chat){
+      registerTimedWork(app,access,authority.repo,accountActive,sense);
       sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim,!syntheticLegacyTurns);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
         access.authorize(req);
