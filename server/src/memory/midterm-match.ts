@@ -118,7 +118,7 @@ function dayHint(query:string){
 // Use a completed action and its object, never an assistant's guess or an
 // incidental overlap such as “的是”. Undefined leaves ordinary ranking intact.
 export function drinkEvidence(query:string,rows:readonly {author:string;text:string;createdAt:number}[],
-  now:number,offset?:number):number[]|undefined{
+  now:number,offset?:number,recent:readonly string[]=[]):number[]|undefined{
   const question=query.match(/喝(?:了|过|的)?(?:饮品|饮料)?是?(?:什么|啥|哪)/u);
   if(!question)return;
   const before=query.slice(0,question.index);
@@ -127,26 +127,40 @@ export function drinkEvidence(query:string,rows:readonly {author:string;text:str
   if(!(subject.endsWith('我')||!subject&&before.includes('我'))||/我们|问我|告诉我|跟我/u.test(subject)||
      /(?:周|星期|礼拜)[一二三四五六日天]|\d+[年月日号]/u.test(query))return [];
   const hint=dayHint(query);
+  // An undated follow-up can refer to the conversation itself. Never infer
+  // the user's calendar day from a rolling window or the server timezone.
+  const recap=offset===undefined&&hint===0&&recent.length>0&&
+    /今天[^，。！？,!?；;]*(?:聊|说)/u.test(before)&&dayHint(clause)===undefined;
+  if(hint!==undefined&&offset===undefined&&!recap)return [];
+  // Offsets have minute resolution. Only link a recap to a recent user
+  // message if no possible local midnight separates the two statements.
+  const anchor=recap?rows.find(row=>row.author==='user'&&recent.includes(row.text)):undefined;
   const date=(at:number)=>Math.floor((at+(offset??0)*60000)/day);
   let hit:number|undefined;
   for(const [i,row] of rows.entries()){
     if(row.author!=='user')continue;
-    if(hint!==undefined){
-      if(offset===undefined){if(hint!==0||now-row.createdAt>=day)continue}
-      else if(hint<0||date(now)-date(row.createdAt)!==hint)continue;
-    }
+    if(recap&&now-row.createdAt>=day)continue;
+    if(hint!==undefined&&!recap&&(hint<0||date(now)-date(row.createdAt)!==hint))continue;
     const text=row.text.trim();
-    if(/(?:没|不是|并非|不曾).{0,5}喝|喝错|改喝|换成/u.test(text))return [];
     if(/[？?给帮替送]|打算|准备|想喝|昨天|昨晚|前天|明天|上周|上次|(?:周|星期)[一二三四五六日天]|[零一二三四五六七八九十两\d][年月日号]/u.test(text))continue;
-    const match=text.match(/^(?:我|刚才|今天|顺路|顺便|路上|散步时|午休时|早上|中午|下午|晚上|刚|又|还)*(?:喝(?:了|的是)(?:一?[杯瓶罐])?|(?:买|点|要)了一?[杯瓶罐])([^，。！？,!?；;]+)/u);
-    if(!match)continue;
-    const value=match[1].trim();
+    const action=text.replace(/^(?:我|其实|真的|刚才|今天|顺路|顺便|路上|散步时|午休时|早上|中午|下午|晚上|刚|又|还|后来)+/u,'');
+    if(/^(?:没|不是|并非|不曾).{0,5}喝|喝错|改喝|换成|我(?:又|还|也)?(?:没|不是|并非|不曾).{0,5}喝/u.test(action))return [];
+    const match=action.match(/^(喝(?:了|的是)(?:一?[杯瓶罐])?|(?:买|点|要)了一?[杯瓶罐])([^，。！？,!?；;]+)/u);
+    if(!match){
+      if(/我(?:又|还|也)?喝(?:了|的是)/u.test(action))return [];
+      continue;
+    }
+    const value=match[2].trim();
+    // Purchasing a container alone does not identify a beverage.
+    if(!match[1].startsWith('喝')&&!/(?:茶|乌龙|拿铁|咖啡|冷萃|美式|汁|牛奶|酸奶|豆奶|椰奶|燕麦奶|汽水|苏打|气泡水|可乐|饮|酒|汤|奶昔|冰沙)$/u.test(value))continue;
     if(value.length<2||/^(?:[一二三几两多\d]*(?:口|点|些)?(?:白开|开|热|温|凉|清|冰|矿泉|纯净)?水|东西|饮料|饮品)$|^[子套盖垫]|[杯瓶罐]|或者|还是|和|、/u.test(value)||
-       /喝|[一两另\d][杯瓶罐]/u.test(text.slice(match[0].length)))return [];
+       /喝|[一两另\d][杯瓶罐]/u.test(action.slice(match[0].length)))return [];
     if(hit!==undefined&&rows[hit].text!==row.text)return [];
     hit=i;
   }
-  return hit===undefined?[]:[hit];
+  if(hit===undefined)return [];
+  if(recap&&(!anchor||Math.floor(rows[hit].createdAt/60000)!==Math.floor(anchor.createdAt/60000)))return [];
+  return [hit];
 }
 
 export function rankMidterm(current:string,recent:readonly string[],rows:readonly {text:string;createdAt:number}[],
