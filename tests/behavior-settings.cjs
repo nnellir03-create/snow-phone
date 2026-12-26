@@ -713,3 +713,40 @@ test('one deadline saves meal and shopping arrivals together, once, in timeline 
   await page.waitForLoadState('networkidle');
   assert.deepEqual(await page.evaluate(()=>globalThis.commits),[['shopArrived','deliveryArrived']]);
 });
+
+test('browsing empty apps before a language change leaves the archive without sample data',async t=>{
+  const origin=await serveStatic(t);
+  const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(key=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    delete state.shopping;
+    delete state.forum;
+    localStorage.setItem(key,JSON.stringify(state));
+  },stateKey);
+  await page.goto(origin);
+  const open=async label=>{
+    const app=page.locator('[data-desktop-app="'+label+'"]');
+    for(let i=1;i<=3&&!await app.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+    await app.click();
+  };
+  for(const label of ['购物','X 论坛']){
+    await open(label);
+    await page.locator('#view [data-action=back]').first().click();
+  }
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=language]').click();
+  await page.locator('[data-setting=systemLanguage]').selectOption('en');
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).settings.systemLanguage==='en',stateKey);
+  await page.reload();
+  const present=await page.evaluate(key=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    return ['shopping','forum'].filter(name=>Object.hasOwn(state,name));
+  },stateKey);
+  assert.deepEqual(present,[]);
+  await open('X 论坛');
+  await page.locator('[data-forum=like]').first().click();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).forum?.likes['forum-welcome'],stateKey);
+});

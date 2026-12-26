@@ -12950,7 +12950,8 @@ const shopImageJobs=new Set();
 const shopCategories=['家居','文具','服饰','数码','美妆','食品','运动','其他'];
 const shopModelCategories=['home','stationery','clothing','electronics','beauty','food','sports','other'];
 const shopActive=()=>page==='app'&&appName==='购物';
-const shopData=()=>state.shopping??={cart:[],orders:[],addresses:{},recommendations:{}};
+const shopData=()=>state.shopping??{cart:[],orders:[],addresses:{},recommendations:{}};
+const editShop=()=>state.shopping??=shopData();
 const shopMoney=cents=>'¥'+(cents/100).toFixed(2);
 const shopTotal=rows=>rows.reduce((sum,row)=>sum+row.cents*row.qty,0);
 const shopDate=ms=>new Date(ms).toLocaleString(systemLocale(),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
@@ -12997,7 +12998,7 @@ function shopPicture(item){
   return valid?'<img src="'+image+'" alt="'+esc(item.title)+'" loading="lazy">':'<span>暂无配图</span>';
 }
 function shopOpenProduct(item){
-  const data=shopData();
+  const data=editShop();
   const previous=(data.history||[]).filter(entry=>entry.id!==item.id);
   data.history=[{...item,viewedAt:Date.now()},...previous].slice(0,50);
   shop.detail=item;
@@ -13017,7 +13018,7 @@ async function shopGenerateImage(item,{batch=false}={}){
       AbortSignal.timeout(90000),'shopping-image'
     );
     const thumbnail=await compactAppImage(source,360);
-    const images=shopData().images??={};
+    const images=editShop().images??={};
     delete images[item.id];
     images[item.id]=thumbnail;
     for(const expired of Object.keys(images).slice(0,-24))delete images[expired];
@@ -13214,7 +13215,7 @@ async function shopRecommend({withImages=false}={}){
         [{id:uuid(),title,description,cents,category}]:[];
     }):[];
     if(!products.length)throw Error('文字模型没有返回可用的商品。');
-    shopData().recommendations[char.id]=products;
+    editShop().recommendations[char.id]=products;
     shop.query='';
     shop.note='';
     if(!await save())throw Error('商品未保存，请重试。');
@@ -13263,7 +13264,7 @@ function shopAction(button){
       shopProducts().find(row=>row.id===button.dataset.product);
     if(!product)return;
     if(item)item.qty=Math.min(item.qty+1,99);
-    else data.cart.push({...product,qty:1,selected:true});
+    else editShop().cart.push({...product,qty:1,selected:true});
     save();
   }else if(action==='remove'||action==='increase'||action==='decrease'){
     if(!item)return;
@@ -13812,8 +13813,12 @@ function createForumData(){
 }
 let forumSeed;
 function forumData(){
-  if(!state.forum)state.forum=forumSeed=createForumData();
-  return state.forum;
+  return state.forum??(forumSeed??=createForumData());
+}
+function saveForum(){
+  state.forum??=forumData();
+  forumSeed=undefined;
+  return save();
 }
 function forumPerson(id,data=forumData()){
   if(id==='self'){
@@ -14071,7 +14076,10 @@ function forumTabs(action,items,current){
 const forumRanges={posts:[[3,4],[5,8],[9,12]],comments:[[2,4],[14,18],[19,24]]};
 const forumCountries=['CN','KR','JP','GB','US','BR','FR','NG','IN','MX','DE','AU','TH','AR','TR','ID','KE','ES','VN','CA','ZA','IT','SG','PL','AE','NZ'];
 function forumPreferences(){
-  return forumData().preferences??={posts:0,comments:0,countries:[],images:false,dm:false};
+  return forumData().preferences??{posts:0,comments:0,countries:[],images:false,dm:false};
+}
+function editForumPreferences(){
+  return forumData().preferences??=forumPreferences();
 }
 function forumSettings(){
   const t=forumText,p=forumPreferences();
@@ -14090,10 +14098,10 @@ function forumSettings(){
 view.addEventListener('change',event=>{
   const input=event.target,key=input.dataset.forumSetting;
   if(!forumActive()||!key)return;
-  const prefs=forumPreferences();
+  const prefs=editForumPreferences();
   if(key==='images'||key==='dm')prefs[key]=input.checked;
   else if(Object.hasOwn(forumRanges,key)&&input.checked)prefs[key]=Number(input.value);
-  save();
+  saveForum();
 });
 function forumReplyTree(root){
   const children=new Map();
@@ -14361,7 +14369,7 @@ function showForumDelete(id){
     if(!removed.size)return;
     forumView.history=forumView.history.filter(entry=>!removed.has(entry.id));
     if(removed.has(forumView.replyTo))forumView.replyTo='';
-    save();
+    saveForum();
     if(!forumActive())return;
     if(removed.has(forumView.id)){
       if(!forumBack()){Object.assign(forumView,{screen:'feed',id:'',draft:'',replyTo:'',replyMedia:null,stickersOpen:false});redrawForum();}
@@ -14378,7 +14386,7 @@ function forumAction(button){
   if(action==='vote'){
     const poll=data.posts.find(post=>post.id===id)?.poll,index=Number(button.value);
     if(poll&&poll.vote==null&&Number.isInteger(index)&&index>=0&&index<poll.options.length){
-      poll.vote=index;save();redrawForum(true);
+      poll.vote=index;saveForum();redrawForum(true);
     }
     return;
   }
@@ -14396,16 +14404,16 @@ function forumAction(button){
     return;
   }
   if(action==='country'&&forumCountries.includes(id)){
-    const prefs=forumPreferences(),selected=prefs.countries.includes(id);
+    const prefs=editForumPreferences(),selected=prefs.countries.includes(id);
     prefs.countries=selected?prefs.countries.filter(code=>code!==id):[...prefs.countries,id];
     button.setAttribute('aria-pressed',String(!selected));
-    save();
+    saveForum();
     return;
   }
   if(action==='clear-countries'){
-    forumPreferences().countries=[];
+    editForumPreferences().countries=[];
     for(const chip of view.querySelectorAll('.forum-countries button[aria-pressed=true]'))chip.setAttribute('aria-pressed','false');
-    save();
+    saveForum();
     return;
   }
   if(action==='inbox'){openForum('inbox');return;}
@@ -14417,7 +14425,7 @@ function forumAction(button){
     const body=post.demo?forumText(...post.demo):post.text;
     const text=forumText('转发自 X Forum','Shared from X Forum')+' · '+author.name+' (@'+author.handle+')'+String.fromCharCode(10)+body;
     state.messages.push({id:uuid(),role:id,author:'user',text,photo:post.image,forumPostId:post.id,createdAt:Date.now()});
-    save();go('chat',id);return;
+    saveForum();go('chat',id);return;
   }
   if(action==='home'){
     Object.assign(forumView,{screen:'feed',id:'',history:[]});redrawForum();return;
@@ -14426,7 +14434,7 @@ function forumAction(button){
   if(action==='edit'){openForum('edit','self');return;}
   if(action==='thread'){if(forumView.screen!=='thread'||forumView.id!==id){
     const post=data.posts.find(item=>item.id===id);
-    if(post){post.views=(post.views||0)+1;save();openForum('thread',id);}
+    if(post){post.views=(post.views||0)+1;saveForum();openForum('thread',id);}
   }return;}
   if(['reply-stickers','pick-reply-sticker','clear-reply-media','reply-root'].includes(action)){
     if(action==='reply-stickers')forumView.stickersOpen=!forumView.stickersOpen;
@@ -14455,7 +14463,7 @@ function forumAction(button){
     const entries=action==='like'?data.likes:data.reposts;
     if(entries[id])delete entries[id];else{entries[id]=Date.now();if(action==='like'){const post=data.posts.find(item=>item.id===id);if(post)forumReactTo(post,true);}}
   }else return;
-  save();redrawForum(true);
+  saveForum();redrawForum(true);
 }
 async function submitForum(form){
   const send=form.querySelector('button[type=submit],button:not([type])')||view.querySelector('button[form="'+form.id+'"]'), status=form.querySelector('[role=status]');
@@ -14487,15 +14495,15 @@ async function submitForum(form){
       forumReactTo(post);
       if(forumView.screen==='thread'){
         Object.assign(forumView,{draft:'',replyTo:'',replyMedia:null,stickersOpen:false});
-        save();redrawForum(true);return;
+        saveForum();redrawForum(true);return;
       }
       const previous=forumView.history.at(-1);
       if(parent&&(previous?.screen!=='thread'||previous.id!==parent)){
         Object.assign(forumView,{screen:'thread',id:parent,draft:''});
-        save();redrawForum();return;
+        saveForum();redrawForum();return;
       }
     }
-    save();forumBack();
+    saveForum();forumBack();
   }catch(error){status.textContent=error.message;}
   finally{send.disabled=false;}
 }
@@ -14641,10 +14649,9 @@ async function generateForumPosts(){
   forumGenerationStatus=forumText('正在刷新帖子…','Generating new posts…');
   if(forumActive())redrawForum(true);
   try{
-    const initial=forumSeed===state.forum?save():undefined;
+    const initial=state.forum?undefined:saveForum();
     const generated=await requestForumRecords(prefs,AbortSignal.timeout(45000));
     if(initial&&!await initial)throw Error('tool_state_conflict');
-    forumSeed=undefined;
     const current=forumData();
     const next={...current,posts:[...current.posts],people:{...current.people}};
     const newPosts=collectForumRecords(next,generated);
