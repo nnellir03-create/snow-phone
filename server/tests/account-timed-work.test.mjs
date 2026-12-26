@@ -116,6 +116,13 @@ test('a selected couple may trigger at 17:00, while an attempted invitation stay
   assert.deepEqual(await list(),[]);
 });
 
+test('a malformed legacy permission value cannot block other roles or enable timed contact',async t=>{
+  const {repo,list}=fixture(t);
+  repo.save('char','legacy',0,{name:'Legacy',permissions:'unknown'},randomUUID(),randomUUID());
+  t.mock.timers.tick(60000);
+  assert.deepEqual(await list(),['idle']);
+});
+
 test('diary and schedule use the local date, existing history, saved facts and the daily lease',async t=>{
   const {repo,list,save,grant}=fixture(t);
   t.mock.timers.setTime(Date.parse(day+'T18:00:00Z'));

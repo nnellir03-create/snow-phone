@@ -250,7 +250,7 @@ export class ProfileRepository {
   timedSources(){
     this.assertActive();
     const prefs=accountSettings(this.db);
-    const roles=this.db.prepare("SELECT id,json_extract(payload,'$.permissions') AS grants FROM profiles WHERE kind='char' ORDER BY ordinal,id")
+    const roles=this.db.prepare("SELECT id,payload->'permissions' AS grants FROM profiles WHERE kind='char' ORDER BY ordinal,id")
       .all().map(row=>{
         const permissions=JSON.parse(String(row.grants??'null'));
         const role=String(row.id),contact=prefs.enabled&&permissions?.[0]===true;
@@ -263,7 +263,7 @@ export class ProfileRepository {
       json_extract(payload,'$.minute') AS minute,length(trim(json_extract(payload,'$.text'))) AS ready
       FROM app_records WHERE domain='desktop-note-plan' AND id='plan' AND deleted=0`).get();
     const notes=this.db.prepare("SELECT json_extract(payload,'$.createdAt') AS at FROM desktop_notes WHERE deleted=0").all();
-    const couple=this.db.prepare(`SELECT c.role_id AS role,json_extract(c.payload,'$.invitation') AS invitation
+    const couple=this.db.prepare(`SELECT c.role_id AS role,c.payload->'invitation' AS invitation
       FROM app_records s JOIN app_records c ON c.id=json_extract(s.payload,'$.togetherRoleId')
       WHERE s.domain='social-settings' AND s.id='selection' AND s.deleted=0 AND c.domain='couple'
       AND c.deleted=0 AND c.role_id=c.id AND json_extract(c.payload,'$.acceptedAt')`).get();
