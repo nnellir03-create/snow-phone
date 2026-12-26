@@ -2009,6 +2009,7 @@ const memoryPreview=(()=>{
         return true;
       }
       if(!Array.isArray(data.items))throw Error('memory_view_invalid');
+      if(operation.action!=='view')s.change++;
       // Keep the identities from this response. Regenerated messages can reuse an ID.
       const sources=new Map(),byId=new Map();
       for(const item of data.items){
@@ -2065,7 +2066,7 @@ const memoryPreview=(()=>{
   function session(){
     if(!preview&&!sessions.has(roleId)){
       selectMemoryRole(roleId);
-      sessions.set(roleId,{items:[],logs:[],turn:{injected:[],tokens:0},settings:{},online:false,ready:!live,pending:0,screen:screen('memory')});
+      sessions.set(roleId,{change:0,items:[],logs:[],turn:{injected:[],tokens:0},settings:{},online:false,ready:!live,pending:0,screen:screen('memory')});
     }
     if(!sessions.has(roleId)){
       const items=[
@@ -2122,7 +2123,9 @@ const memoryPreview=(()=>{
     if(!live||previous.page!=='memory')return;
     const s=session(),p=s.screen;
     if(p.key==='memory'&&!s.online)s.ready=false;
-    if(p.query&&['library','history'].includes(p.key)&&p.searchItems!==s.items)searchLongTerm(s,p);
+    if(p.change===s.change)return;
+    if(p.query&&['library','history'].includes(p.key))searchLongTerm(s,p);
+    if(p.data&&['network','breath'].includes(p.key))void loadNative(s,p,{action:p.key,...p.draft});
   }
   function refresh(s){
     if(page!=='memory'||sessions.get(roleId)!==s)return;
@@ -2201,6 +2204,7 @@ const memoryPreview=(()=>{
         p.indexNotice=true;
       }else{
         p.data=data;
+        p.change=s.change;
         if(operation.action==='rankPreview')s.index=data.index;
       }
     }catch(error){
@@ -2609,6 +2613,7 @@ const memoryPreview=(()=>{
     clearTimeout(s.searchTimer);
     s.searchRequest?.abort();
     p.hits=undefined;
+    p.change=undefined;
     p.docs=[];
     const query=p.query.trim(),id=roleId;
     if(!live||!['library','history'].includes(p.key)||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
@@ -2621,7 +2626,7 @@ const memoryPreview=(()=>{
         if(!current())return;
         const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}},signal);
         if(!current())return;
-        p.searchItems=s.items;
+        p.change=s.change;
         p.hits=new Set(data.items.map(item=>item.id));
         p.docs=data.items.filter(item=>item.material?.origin==='document');
         const target=view.querySelector('[data-mem-results]');

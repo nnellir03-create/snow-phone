@@ -76,6 +76,21 @@ test('Section-aware navigation loads graph titles once, then list, source and ti
     {action:'view',section:'library'},{action:'view',section:'timeline'}]);
 });
 
+test('Returning from a forget action refreshes the network without reusing the old title',async t=>{
+  const graph={nodes:[{id:'n',label:'Topic',kind:'tag',freq:1,buckets:['x']}],edges:[],items:[{id:'x',title:'Current'}]};
+  const hidden={...library,items:[{...library.items[0],hidden:true}]};
+  const page=await openMemory(t,[home,graph,library,hidden,{nodes:[],edges:[],items:[]}],true);
+  await page.click('[data-mem=network]');
+  await page.locator('.mem-map [data-node]').press('Enter');
+  await page.click('[data-mem="detail:x"]');
+  await page.locator('[data-mem-field=forget]').check();
+  await page.waitForFunction(()=>globalThis.views.some(op=>op.action==='forget'));
+  await page.click('.page-heading [data-action=back]');
+  await page.locator('.mem-map').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.map(op=>op.action)),['view','network','view','forget','network']);
+  assert.equal(await page.locator('.mem-map [data-node]').count(),0);
+});
+
 test('Leaving an unfinished library request allows immediate reopening and discards its late result',async t=>{
   const page=await openMemory(t,[home,'wait',library],true);
   const back=()=>page.click('.page-heading [data-action=back]');
