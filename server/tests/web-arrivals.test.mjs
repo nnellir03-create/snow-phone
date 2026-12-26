@@ -91,10 +91,20 @@ test('opening and paging a chat preserves the character name in archived titles'
   });
   const before=authority.repo.watermark();
   await page.goto(origin);
+  await page.evaluate(()=>{
+    globalThis.emptyReads=0;
+    const original=Object.getOwnPropertyDescriptor(globalThis.Element.prototype,'scrollHeight').get;
+    Object.defineProperty(globalThis.Element.prototype,'scrollHeight',{configurable:true,get(){
+      if(this.id==='thread'&&this.querySelector('[data-archive-end]')&&!this.querySelector('[data-archived-id]'))globalThis.emptyReads++;
+      return original.call(this);
+    }});
+  });
   await page.locator('#dock [data-go=messages]').tap();
   await page.locator('[data-role=a][data-go=chat]').tap();
   const rows=page.locator('#thread [data-archived-id]');
   await rows.nth(99).waitFor({state:'attached'});
+  assert.equal(await page.evaluate(()=>globalThis.emptyReads),0,'do not force layout for an empty archive placeholder');
+  assert.ok(await page.locator('#thread').evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<=1));
   await page.locator('#thread [data-older]').tap();
   await rows.nth(100).waitFor({state:'attached'});
   assert.equal(await page.locator('html').getAttribute('lang'),'en');

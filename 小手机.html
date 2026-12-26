@@ -1408,8 +1408,9 @@ async function fetchEarlierChat(h){
     if(!control)return;
     const first=!h.rows.length,start=next?items[0].profile.createdAt:-Infinity;
     const html=inlineHistory(h,items,start,h.start,first?chatIndices(h.id):[]);
-    const anchor=control.nextElementSibling,top=anchor?.getBoundingClientRect().top;
-    const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<32;
+    const anchor=control.nextElementSibling;
+    const follow=first&&(emptyArchive(thread)||thread.scrollHeight-thread.scrollTop-thread.clientHeight<32);
+    const top=!follow&&anchor?.getBoundingClientRect().top;
     if(first){
       const end=thread.querySelector('[data-archive-end]');
       if(!end)return;
@@ -1423,7 +1424,7 @@ async function fetchEarlierChat(h){
     h.after=next;
     h.loading=false;
     control.outerHTML=archiveControls(h)+cachedPictures(html);
-    if(first&&follow)thread.scrollTop=thread.scrollHeight;
+    if(follow)thread.scrollTop=thread.scrollHeight;
     else if(anchor?.isConnected)thread.scrollTop+=anchor.getBoundingClientRect().top-top;
   }catch{
     if(!h.current())return;
@@ -1432,6 +1433,10 @@ async function fetchEarlierChat(h){
     const control=view.querySelector('#thread .archive-paging');
     if(control)control.outerHTML=archiveControls(h);
   }
+}
+function emptyArchive(thread){
+  return thread.firstElementChild?.nextElementSibling?.hasAttribute('data-archive-end')&&
+    thread.lastElementChild?.matches('.chat-staged:empty')&&thread.childElementCount===3;
 }
 function historyDiagnostic(selection){
   if(!Number.isInteger(selection?.requestedTurns)||!Number.isInteger(selection.includedTurns))return '';
@@ -4688,9 +4693,8 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   const textParts=Array.isArray(m.bubbleParts)&&m.bubbleParts.length?m.bubbleParts:[m.text];
   const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+messageQuotes(m,i)+
     '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
-  const src=pic(m.photo);
-  const thumbnail=src?'<img loading="lazy" class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
-  const photo=thumbnail;
+  const src=m.photo&&pic(m.photo);
+  const photo=src?'<img loading="lazy" class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
   if(m.kind==='voiceCall'&&Number.isFinite(m.durationSeconds)){
     const outcome=m.callStatus==='declined'?voiceAddressText('已拒接','Declined'):
       m.callStatus==='missed'?voiceAddressText('未接','Missed'):formatCallDuration(m.durationSeconds);
@@ -4752,8 +4756,8 @@ function renderBubble(m,index=state.messages.indexOf(m)){
     return musicCard?bundle(voice):voice;
   }
   const bubble='<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+(musicCard?'':controls)+'>'+
-    quotes+trailCard(m)+
-    toysInviteCard(m,index)+(isChar&&m.songComment&&!m.revoked?'<small data-keep-language>♫ '+esc(m.songComment.title)+' · '+esc(m.songComment.author)+' · '+esc(m.songComment.text)+'</small><br>':'')+
+    quotes+(isChar?trailCard(m)+toysInviteCard(m,index):'')+
+    (isChar&&m.songComment?'<small data-keep-language>♫ '+esc(m.songComment.title)+' · '+esc(m.songComment.author)+' · '+esc(m.songComment.text)+'</small><br>':'')+
     '<span class="bubble-text">'+esc(m.text)+'</span>'+
     (isChar&&m.text||m.generatedVoice?.base64?'<div class="voice-strip"><button type="button" data-play-voice="'+index+'" aria-label="播放语音">▶</button><span class="voice-wave" aria-hidden="true">'+voiceWave+'</span><small data-voice-time>0:00</small></div>':'')+
     (musicCard?'':badges)+'</div>';
@@ -16150,7 +16154,7 @@ function render(){
   tick();
   syncLanguage();
   const thread=document.querySelector('#thread');
-  if(thread) thread.scrollTop=thread.scrollHeight;
+  if(thread&&!emptyArchive(thread))thread.scrollTop=thread.scrollHeight;
 }
 function go(target,id,source){
   if(target==='chat')dismissIncoming();
