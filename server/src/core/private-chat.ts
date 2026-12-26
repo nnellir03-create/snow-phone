@@ -19,6 +19,7 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import {topical} from '../memory/hybrid.ts';
 import {memoryTurn,sceneReference,type MemoryService} from '../memory/service.ts';
 import {once} from 'node:events';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact} from '../b1/client.ts';
@@ -564,6 +565,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     }
     const scene=scenes.get(name,body.stream?'stream':'text');
     const snapshot=repository.snapshot();
+    // A page write can verify this turn from a separate request without device keys.
+    // Bind only the live model check to the originating attempt.
+    const sameRevision=()=>repository.snapshot().revision===snapshot.revision;
+    const modelCurrent=repository.device?AsyncLocalStorage.bind(sameRevision):sameRevision;
     const {temperature,topP,frequency,presence,tokens}=snapshot.parameters;
     const outputBudget=tokens??scene.defaultOutput??4096;
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
@@ -704,7 +709,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       memoryRole??perception?.role??(matchingAmberRole()?amberRef?.role:undefined)??origin?.role;
     const pluginRole=plugins&&mcp&&!draftOnly?boundRole()??billRole(req):undefined;
     const pluginTurn=pluginRole&&plugins?pluginAgent(plugins,pluginRole,()=>
-      accountActive?.(req)===true&&repository.snapshot().revision===snapshot.revision&&
+      accountActive?.(req)===true&&modelCurrent()&&
       (!body.toolConnectionId||boundRole()===pluginRole)&&(!memoryRole||memoryRole===pluginRole)&&
       (!perception||perception.role===pluginRole)&&(!amberRef||amberRef.role===pluginRole)&&
       plugins.matches(pluginRole,body.turnId,body.input.current.text),false,
@@ -715,7 +720,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const controller=new AbortController();
     const bound=accountActive||timed||dailyEvent||sceneRead||origin||bar||pilotTask;
     const current=bound&&roleEvents.eligible(controller.signal,()=>(
-      dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&repository.snapshot().revision===snapshot.revision,timed??dailyEvent);
+      dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&modelCurrent(),timed??dailyEvent);
     const verifyTurn=()=>{
       if(bar&&(!matchingAmberRole()||!bar.current()))return fail(403,'app_tool_permission_denied');
       if(current&&!current()){
@@ -924,7 +929,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         mcp,singlePass,inlineGeneration:singlePass?options?.inlineGeneration:undefined,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
-          if(repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+          if(!modelCurrent())throw new DirectFailure('configuration_changed',409);
         }}:undefined,verifyTurn,accounting,musicListOnly,forumRead,inspection,roleRead,notes,resultBudget:value=>budget!.result(value),turnId:body.turnId,attemptId:body.attemptId,utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined
       },controller.signal,emit);
       // A saved private turn still owns its role when no tools are offered.
@@ -1304,7 +1309,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           actualUsage=metrics.actualUsage;
         },features,()=>{
           validateMemory();
-          if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
+          if(task&&!modelCurrent())throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
           if(pluginTurn?.done())return [];
           const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&canOffer(name,reserved);

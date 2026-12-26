@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -34,9 +35,10 @@ function listening(tracks){
 function fixture(t,plan){
   t.mock.timers.enable({apis:['Date'],now:instant});
   const root=mkdtempSync(join(tmpdir(),'role-chat-'));
-  const models=new ConfigRepository(':memory:'),base='https://model.example/v1/';
+  const models=new ConfigRepository(':memory:',plan?.device),base='https://model.example/v1/';
   models.approve(base,0);
-  models.activate(models.save({base,key:'mock',model:'fixture',label:'test',protocol:'openai-compatible',parameters:{}},1),2);
+  const id=models.save({base,key:'mock',model:'fixture',label:'test',protocol:'openai-compatible',parameters:{}},1);
+  models.activate(id,2);
   const turnId=randomUUID(),source={role:'a',id:randomUUID()},hosts=new Set();
   const message=plan?.message??text;
   const state={writes:[],packets:[],targets:[],turnId,active:true};
@@ -101,6 +103,8 @@ function fixture(t,plan){
         if(plan.mode==='regranted')grants.allow('a','calendar.read');
         if(plan.mode==='external')repo.apps.apply(randomUUID(),{...command,revision:2,value:{...command.value,font:14}});
         value={status:'ok'};
+      }else if(op.toolName==='create_signed_note'){
+        value=state.saveNote({repo,bridge,session,op,models});
       }else if(op.toolName===music){
         state.actions??=[];
         state.actions.push(op.arguments.action);
@@ -164,10 +168,42 @@ function fixture(t,plan){
     };
     const close=async()=>{await app.close();repo.close();hosts.delete(close);};
     hosts.add(close);
-    return {repo,post,plain,close,grants,saveSchedule,source};
+    const devicePost=(...targets)=>models.device.run([{id,base,protocol:'openai-compatible',key:'mock'}],()=>post(...targets));
+    return {repo,post,devicePost,plain,close,grants,saveSchedule,source};
   };
   return state;
 }
+
+for(const mode of ['saved','revoked','model','approval','source','session'])test('device chat checks a separate signed note request · '+mode,async t=>{
+  const title='出门清单',text='明天带图书证。';
+  const state=fixture(t,{device:true,single:true,grant:'notes.read',personal:{savedNotes:true},
+    message:'现在帮我写一条署名备忘录，明天带图书证。',args:[{title,text,replyAfterSuccess:'我记下来了。'}]});
+  const page=state.open(),id=state.turnId;
+  let checked=false;
+  // The business request has no device credentials, even while the model request is active.
+  state.saveNote=AsyncLocalStorage.bind(({repo,bridge,session,op,models})=>{
+    assert.throws(()=>models.snapshot(),{code:'new_key_required'});
+    if(mode==='revoked')page.grants.remove('a','notes.read');
+    if(mode==='approval')models.revoke('https://model.example/v1/',3);
+    if(mode==='model')models.save({base:'https://model.example/v1/',key:'mock',model:'changed',label:'test',
+      protocol:'openai-compatible',parameters:{}},3,models.read().activeId);
+    if(mode==='source')repo.db.prepare("UPDATE messages SET payload=json_set(payload,'$.revoked',1) WHERE id=?").run(page.source.id);
+    if(mode==='session')state.active=false;
+    const value={id,title,body:text,authorName:'a',authorRole:'a',sourceTurn:id,sourceOperation:op.operationId,
+      source:'chat',createdAt:instant,updatedAt:instant};
+    checked=true;
+    repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id,revision:0,value},
+      (turn,note)=>bridge.allowSignedNote(session,turn,note));
+    assert.throws(()=>models.snapshot(),{code:'new_key_required'});
+    return {status:'ok',noteId:id,updatedAt:instant};
+  });
+  const result=await page.devicePost('create_signed_note');
+  assert.equal(state.packets.length,1);
+  assert.deepEqual(state.writes,['create_signed_note'],result.body.slice(-300));
+  assert.equal(checked,true);
+  assert.match(result.body,mode==='saved'?/event: done/:/event: error/);
+  assert.deepEqual(page.repo.db.prepare("SELECT payload->>'body' AS body FROM notes").all().map(n=>n.body),mode==='saved'?[text]:[]);
+});
 
 for(const allowed of [true,false])test('only a saved private reply can consume the model’s selected hints · '+allowed,async t=>{
   const state=fixture(t,{single:true,logged:true,hints:true,message:allowed?'午休结束啦':'不要查看任何应用'});
