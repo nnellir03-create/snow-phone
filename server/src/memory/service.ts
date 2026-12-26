@@ -626,7 +626,8 @@ export class MemoryService{
       const unavailableReason=readable?undefined:!read?'disabled':row.hidden||row.archived?'hidden':
         w.filteredDomain(row)?'filtered':
         !row.material&&origin!=='legacy'&&decision?.(row)==='native'?'evidence':'permission';
-      return {...format(row,row.material?row.domain[0]:this.domain(row.id,row.domain[0],approval)),origin,readable,unavailableReason,...(row.material&&{material:row.material}),
+      return {...format(row,row.material?row.domain[0]:this.domain(row.id,row.domain[0],approval)),origin,readable,
+        ...(unavailableReason&&{unavailableReason}),...(row.material&&{material:row.material}),
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
   }
