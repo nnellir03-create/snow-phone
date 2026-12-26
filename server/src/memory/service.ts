@@ -93,6 +93,8 @@ type Ref=z.infer<typeof reference>;
 type Session={role:string;binding:string;expires:number;order:number};
 const acceptedTask=Symbol.for('snow-phone.acceptedTask');
 type TaskRequest=FastifyRequest['raw']&{[acceptedTask]?:()=>boolean};
+type TaskBinding={current:(owner:string,ref:Ref)=>string;initialized:()=>void;source?:{id:string;revision:number}};
+const taskReference=z.object({ref:reference,operation:z.object({action:z.string(),message:z.unknown().optional()})});
 const cancellableReads=new Set(['view','search','network','breath','inbox','letters']);
 
 export class MemoryService{
@@ -684,23 +686,36 @@ export class MemoryService{
       return view;
     }catch{return {job,state:'done'}}
   }
-  async handle(owner:string,ref:Ref,request:z.infer<typeof operation>,signal?:AbortSignal,task?:()=>boolean){
+  private pinTask(owner:string,{ref,operation}:z.infer<typeof taskReference>,active:()=>boolean):TaskBinding{
     const {role,expires}=this.session(owner,ref);
-    if(task&&!task())return fail(403,'memory_forbidden');
+    if(!active())return fail(403,'memory_forbidden');
     const w=this.writer;
-    // A new selection replaces the page channel. Only work already accepted by
-    // the gateway keeps its original role, space and session expiration.
-    const registry=task&&w.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=? AND archived=0');
-    let space=registry?.get(role)?.space;
+    const registry=w.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=? AND archived=0');
+    let space=registry.get(role)?.space;
+    const message=operation.action==='save'?w.source(role,parse(key,operation.message)):undefined;
+    if(operation.action==='save'&&!message)return fail(403,'memory_source_invalid');
+    return {
+      source:message&&{id:message.id,revision:message.revision},
+      current:(identity,reference)=>{
+        if(identity!==owner||reference.binding!==ref.binding||reference.channel!==ref.channel||
+          !active()||expires<=Date.now()||registry.get(role)?.space!==space||
+          space===undefined&&!w.unregistered(role))return fail(403,'memory_forbidden');
+        return role;
+      },
+      initialized:()=>{space=registry.get(role)?.space;}
+    };
+  }
+  async handle(owner:string,ref:Ref,request:z.infer<typeof operation>,signal?:AbortSignal,task?:TaskBinding){
+    const current=()=>task?task.current(owner,ref):this.current(owner,ref);
+    const role=current();
+    const w=this.writer;
     const op:typeof request=request.action==='settings'&&isDeepStrictEqual(w.permissions(role).value,request.value)
       ?{action:'view'}:request;
     const readSignal=cancellableReads.has(op.action)?signal:undefined;
     const retrieval=op.action==='search'||op.action==='network'||op.action==='breath';
     const check=()=>{
       readSignal?.throwIfAborted();
-      if(!task)this.current(owner,ref);
-      else if(!task()||expires<=Date.now()||registry?.get(role)?.space!==space||
-        space===undefined&&!w.unregistered(role))return fail(403,'memory_forbidden');
+      current();
       if(retrieval&&!w.permissions(role).value.retrieve)fail(403,'memory_search_disabled');
       return role;
     };
@@ -711,7 +726,11 @@ export class MemoryService{
         AND m.deleted=0 AND m.replaced_by_attempt IS NULL`).get(role,op.message);
       return {recorded:!!log,items:log?JSON.parse(String(log.injected)).slice(0,3):[]};
     }
-    if(op.action==='save'&&!w.source(role,op.message))return fail(403,'memory_source_invalid');
+    if(op.action==='save'){
+      const source=w.source(role,op.message);
+      if(!source||task&&(task.source?.id!==source.id||task.source.revision!==source.revision))
+        return fail(403,'memory_source_invalid');
+    }
     if(op.action==='run'&&!w.permissions(role).auto)return fail(403,'memory_write_disabled');
     const empty=w.unregistered(role);
     if(empty){
@@ -727,7 +746,7 @@ export class MemoryService{
       if(op.action==='breath')return {threshold:null,total_candidates:0,passed_count:0,results:[],...op.includeItems&&{items:[]}};
       if(op.action!=='rankPreview'&&op.action!=='indexBatch'&&op.action!=='summarize'){
         w.initialize(role);
-        space=registry?.get(role)?.space;
+        task?.initialized();
       }
     }
     if(op.action==='settings'){
@@ -1014,6 +1033,13 @@ export class MemoryService{
   register(app:FastifyInstance,access:LocalAccess,device?:{ready:(req:FastifyRequest)=>boolean;allowed:(role:string)=>boolean}){
     const scheduler=new MemoryScheduler(this.writer);
     const taskFor=(req:FastifyRequest)=>device&&this.writer.account?(req.raw as TaskRequest)?.[acceptedTask]:undefined;
+    const accepted=new WeakMap<FastifyRequest,TaskBinding>();
+    // The account gateway waits for a model slot in preHandler. Validate and
+    // retain only the original binding before another page can replace it.
+    const preValidation=async(req:FastifyRequest)=>{
+      const active=taskFor(req);
+      if(active)accepted.set(req,this.pinTask(access.authorize(req),parse(taskReference,req.body),active));
+    };
     app.addHook('onResponse',async(req,reply)=>{
       if(reply.statusCode<300&&req.method==='PUT'&&['/api/v1/business/page','/api/v1/business/roles'].includes(req.routeOptions.url??'')){
         try{this.writer.initialize()}catch{app.log.warn('Memory initialization deferred')}
@@ -1046,19 +1072,19 @@ export class MemoryService{
       const input=parse(z.strictObject({role:key,channel:z.uuid(),order:z.int().positive()}),req.body);
       return this.bind(session.id,input.channel,input.role,session.expiresAt,input.order);
     });
-    app.post('/api/v1/business/memory/action',{bodyLimit:128*1024},async(req,reply)=>{
+    app.post('/api/v1/business/memory/action',{bodyLimit:128*1024,preValidation},async(req,reply)=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation}),req.body);
       if(input.operation.action==='view'&&input.operation.summary)reply.header('X-SP-Memory-Sections','1');
       const {action}=input.operation;
       const cancel=cancellableReads.has(action)||['rankPreview','indexBatch','run','retry','summarize','startHistory','resumeHistory'].includes(action);
       if(cancel&&reply.raw.destroyed)return;
-      return this.handle(owner,input.ref,input.operation,cancel?untilClose(reply):undefined,taskFor(req));
+      return this.handle(owner,input.ref,input.operation,cancel?untilClose(reply):undefined,accepted.get(req));
     });
-    app.post('/api/v1/business/memory/transfer',{bodyLimit:4*1024*1024+4096},async req=>{
+    app.post('/api/v1/business/memory/transfer',{bodyLimit:4*1024*1024+4096,preValidation},async req=>{
       const owner=access.authorize(req);
       const input=parse(z.strictObject({ref:reference,operation:transferRequest}),req.body);
-      return this.handle(owner,input.ref,input.operation,undefined,taskFor(req));
+      return this.handle(owner,input.ref,input.operation,undefined,accepted.get(req));
     });
   }
 }

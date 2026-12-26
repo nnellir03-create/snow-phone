@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import test from 'node:test';
+import Fastify from 'fastify';
 import {MemoryWriter} from '../dist/memory/jobs.js';
 import {MemoryService} from '../dist/memory/service.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
@@ -12,7 +13,10 @@ function account(t,extractor={extract:assert.fail}){
   t.after(()=>writer.shutdown());
   writer.manager.run=f.writer.manager.run;
   const service=new MemoryService(writer),routes=new Map();
-  service.register({addHook(){},post(path,...args){routes.set(path,args.at(-1))}},
+  service.register({addHook(){},post(path,...args){routes.set(path,async(req,reply)=>{
+    await args[0].preValidation?.(req,reply);
+    return args.at(-1)(req,reply);
+  })}},
     {authorize:()=>'owner'},{ready:assert.fail,allowed:assert.fail});
   const channel=randomUUID();
   let order=0,active=true;
@@ -26,10 +30,53 @@ function account(t,extractor={extract:assert.fail}){
     const req={raw,headers:raw.headers,body:{ref:binding,operation}};
     return routes.get('/api/v1/business/memory/'+path)(req,{raw:new EventEmitter()});
   }
-  return {...f,writer,service,bind,request,logout:()=>{active=false}};
+  return {...f,ref,writer,service,bind,request,logout:()=>{active=false}};
 }
 
 const denied=error=>error.status===403||error.status===401;
+
+for(const change of ['switch','renew','header only','old binding','replace space','logout','expire','revoke','other owner','edit source']){
+  test('Fastify checks the original memory role before and after waiting for a model slot: '+change,async t=>{
+    let calls=0,active=true,owner='owner',admissions=0;
+    const f=account(t,{async extract([message]){
+      calls++;
+      return [{title:'Train',content:'From A',domain:'event',importance:6,sources:[message.id]}];
+    }});
+    f.configure({organize:true,write:true,review:false});
+    const message=f.add('Travel by train.');
+    const app=Fastify();
+    t.after(()=>app.close());
+    app.setErrorHandler((error,_req,reply)=>reply.code(error.status??500).send({code:error.code}));
+    app.addHook('onRequest',async req=>{
+      if(change!=='header only')req.raw[Symbol.for('snow-phone.acceptedTask')]=()=>active;
+    });
+    // Like the account gateway, wait for admission in a global preHandler.
+    app.addHook('preHandler',async()=>{
+      admissions++;
+      if(change==='replace space')f.db.prepare("UPDATE memory_runtime_registry SET space=? WHERE role_id='A'").run(randomUUID());
+      else if(change==='logout')active=false;
+      else if(change==='other owner')owner='another';
+      else if(change==='revoke')f.configure({organize:false});
+      else if(change==='edit source')f.db.prepare("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.text','Changed') WHERE id=?").run(message);
+      else if(change==='expire'){
+        const later=Date.now()+120000;
+        t.mock.method(Date,'now',()=>later);
+      }else f.bind(change==='renew'?'A':'B');
+    });
+    f.service.register(app,{authorize:()=>owner},{ready:assert.fail,allowed:assert.fail});
+    if(change==='old binding')f.bind('B');
+    const operation=change==='edit source'?{action:'save',message}:{action:'run'};
+    const response=await app.inject({method:'POST',url:'/api/v1/business/memory/action',
+      headers:{'x-snow-phone-accepted-task':'1'},payload:{ref:f.ref,operation}});
+    const continues=change==='switch'||change==='renew';
+    assert.equal(response.statusCode,continues?200:403,response.body.slice(0,120));
+    assert.equal(admissions,change==='old binding'?0:1);
+    assert.equal(calls,Number(continues));
+    assert.deepEqual(f.records.A.map(row=>row.content),continues?['From A']:[]);
+    assert.deepEqual(f.records.B,[]);
+    if(!continues)assert.equal(f.db.prepare('SELECT count(*) n FROM memory_jobs').get().n,0);
+  });
+}
 
 test('a task that lost its account before acceptance creates no job or OB request',async t=>{
   const f=account(t),message=f.add('Unsent plan');
