@@ -2,7 +2,7 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {AgentGate,type AgentLimits} from './agent-resources.ts';
 import type {DailyProof} from './account-daily.ts';
-import {calendar} from './daily-input.ts';
+import {calendar,localClock} from './daily-input.ts';
 import type {Control,WakeHost} from '../business/wake-repository.ts';
 import type {WakeEvents} from '../business/wake-events.ts';
 
@@ -12,6 +12,7 @@ const changeTools={
   shopping:'read_shopping_orders',takeout:'read_takeout_orders',notes:'search_signed_notes',music:'manage_shared_music'
 };
 export type AppChange=keyof typeof changeTools;
+export const invitationMinute=17*60;
 
 // One repository per open account generation. All tabs use that host's gate.
 const accounts=new WeakMap<ProfileRepository,AgentGate>();
@@ -64,20 +65,22 @@ export const roleEvents={
   timed(repo:ProfileRepository,scene:'desktop-note-plan'|'together-invite-generate'|'habit-wake-up',
     {role,day,zone,habitAt,openedAt}:{role:string;day:string;zone:string;habitAt?:number;openedAt?:number},
     app?:{invitationKind?:string;today?:string;habitCheckins?:string}){
-    const date=calendar(zone,repo.accountClock),now=Date.now();
-    const today=()=>date(Date.now()).schedule===day;
-    if(!today())return;
+    const clock=localClock(zone);
+    const inWindow=()=>{
+      const local=clock(Date.now());
+      return local.day===day&&(scene!=='together-invite-generate'||local.minute>=invitationMinute);
+    };
+    if(!inWindow())return;
     if(scene==='habit-wake-up'){
       if(!habitAt||!openedAt||app?.today!==day)return;
       const habit=roleEvents.habit(repo,role,habitAt,openedAt);
       if(habit&&app.habitCheckins===JSON.stringify(habit.state.records))
-        return {current:()=>today()&&habit.current(),dispatch:()=>today()&&habit.dispatch()};
+        return {current:()=>inWindow()&&habit.current(),dispatch:()=>inWindow()&&habit.dispatch()};
       return;
     }
-    if(habitAt||openedAt||scene==='together-invite-generate'&&
-      Number(new Intl.DateTimeFormat('en',{timeZone:zone,hourCycle:'h23',hour:'2-digit'}).format(now))<17)return;
+    if(habitAt||openedAt)return;
     const stamp=repo.timedStamp(scene,role,day,app?.invitationKind);
-    if(stamp)return once(repo,role,scene,day,()=>today()&&stamp===repo.timedStamp(scene,role,day,app?.invitationKind));
+    if(stamp)return once(repo,role,scene,day,()=>inWindow()&&stamp===repo.timedStamp(scene,role,day,app?.invitationKind));
   },
   daily(repo:ProfileRepository,proof:DailyProof,history:readonly {role:string;text:string}[]){
     if(!repo.dailyDispatch?.(proof,'ready'))return;
