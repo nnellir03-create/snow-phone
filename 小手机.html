@@ -1983,7 +1983,8 @@ const memoryPreview=(()=>{
     try{
       const ref=await binding(id);
       if(!current())return false;
-      const request=operation=>modelClient().memoryRequest(memoryRoute(operation),{ref,operation},read?.signal);
+      // Let a dispatched home count settle on navigation. Only the originating screen can consume it.
+      const request=operation=>modelClient().memoryRequest(memoryRoute(operation),{ref,operation},operation.summary?undefined:read?.signal);
       let data,failure='';
       try{data=await request(operation);}
       catch(error){
