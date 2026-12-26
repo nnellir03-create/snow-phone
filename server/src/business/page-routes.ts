@@ -61,7 +61,6 @@ function contactWrite(batch:z.infer<typeof envelope>){
 }
 
 export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge){
-  bridge.bindSignedNotes((...args)=>repo.apps.hasSignedNote(...args));
   const service=new ProfileService(repo);
   const route='/api/v1/business/page';
   app.get(route,req=>{access.authorize(req);return repo.pageHead();});

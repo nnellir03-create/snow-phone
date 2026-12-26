@@ -162,7 +162,7 @@ export class ProfileRepository {
     const enabled=()=>!accountTools||!!db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get();
     return {
       accountTools,
-      receipt:accountTools?roleToolReceipt.bind(null,db):undefined,
+      receipt:roleToolReceipt.bind(null,db,accountTools),
       dailyTargets:(role:string,zone:string)=>this.accountDailyTargets(role,zone,Date.now()),
       dailySaved:(role:string,kind:DailyKind,day:string)=>this.accountDailyState(role,kind,day,{now:Date.now(),mcp:true})==='saved',
       dailyEnabled:(role:string,kind:DailyKind)=>this.dailyEnabled(role,kind,true),

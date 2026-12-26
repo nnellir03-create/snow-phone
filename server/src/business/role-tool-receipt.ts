@@ -225,7 +225,23 @@ function pageReceipt(db:DatabaseSync,role:string,name:string,args:Fields,selecte
 }
 
 // Pin before sending the operation. A pre-existing match cannot prove this turn committed.
-export function roleToolReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fields,selected:Selection|undefined,operation:string):RoleToolReceipt|undefined{
+export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn:string,name:string,args:Fields,selected:Selection|undefined,operation:string):RoleToolReceipt|undefined{
+  if(name==='create_signed_note'||name==='append_shared_note'){
+    const append=name==='append_shared_note';
+    const source=()=>db.prepare(`SELECT id,revision FROM messages WHERE role_id=? AND turn_id=? AND author='user'
+      AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL AND NOT coalesce(json_extract(payload,'$.revoked'),0)`).get(role,turn);
+    const before=source();
+    return value=>{
+      if(!before||!isDeepStrictEqual(before,source()))return false;
+      const row=db.prepare('SELECT payload FROM notes WHERE id=? AND deleted=0').get(String(value.noteId));
+      if(!row)return false;
+      const note=JSON.parse(String(row.payload)),mark=append?note.signedAppends?.at(-1):note;
+      if(note.updatedAt!==value.updatedAt||mark?.sourceOperation!==operation||mark.sourceTurn!==turn||mark.authorRole!==role)return false;
+      return append?note.body?.slice(mark.start,mark.end)===args.text:
+        value.noteId===turn&&note.source==='chat'&&note.title===String(args.title).trim()&&note.body===String(args.text).trim();
+    };
+  }
+  if(!account)return;
   if(name==='use_x_forum'&&!forumReads.some(action=>action===args.action))return forumReceipt(db,role,turn,args,operation);
   if(['edit_signed_note','set_signed_note_star','respond_takeout_proxy','expedite_shopping_gift',
       'publish_character_moment','draft_user_moment','draft_user_reply','change_chat_theme'].includes(name)||
