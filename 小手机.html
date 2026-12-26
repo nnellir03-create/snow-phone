@@ -1995,10 +1995,13 @@ const memoryPreview=(()=>{
     if(!ref||selection!==current||id!==roleId)throw Error('memory_stale');
     return ref;
   }
-  function cancelReads(s){
-    if(!s)return;
+  function cancelSearch(s){
     clearTimeout(s.searchTimer);
     s.searchRequest?.abort();
+  }
+  function cancelReads(s){
+    if(!s)return;
+    cancelSearch(s);
     s.screen?.read?.abort();
     if(s.viewRequest){
       s.viewRequest.abort();
@@ -2654,15 +2657,15 @@ const memoryPreview=(()=>{
     return btn(sourceKey(m),'<strong data-keep-language>'+author+'</strong><small>'+esc(date)+'</small><span data-keep-language class="mem-summary">'+esc(m.text||m.kind||'…')+'</span>','glass mem-card');
   }
   function searchLongTerm(s,p){
-    clearTimeout(s.searchTimer);
-    s.searchRequest?.abort();
+    cancelSearch(s);
     p.hits=undefined;
     p.change=undefined;
     p.docs=[];
     const query=p.query.trim(),id=roleId;
     if(!live||!['library','history'].includes(p.key)||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
     const {signal}=s.searchRequest=new AbortController();
-    const current=()=>!signal.aborted&&sessions.get(id)===s&&id===roleId&&page==='memory'&&s.screen===p&&p.mode===0&&p.query.trim()===query;
+    const current=()=>!signal.aborted&&sessions.get(id)===s&&id===roleId&&page==='memory'&&
+      s.screen===p&&s.settings.retrieve&&p.mode===0&&p.query.trim()===query;
     s.searchTimer=setTimeout(async()=>{
       if(!current())return;
       try{
@@ -2676,7 +2679,7 @@ const memoryPreview=(()=>{
         const target=view.querySelector('[data-mem-results]');
         if(target)target.innerHTML=results(s);
       }catch{/* Keep local title and text matches when the runtime is unavailable. */}
-    },200);
+    },100);
   }
   function resultPage(p,from=0){
     const display=p.key==='saved'?original:card;
@@ -3474,9 +3477,22 @@ const memoryPreview=(()=>{
     }
     refresh(s);
   }
+  function updateSearch(event){
+    const input=event.target;
+    if(page!=='memory'||!input.hasAttribute('data-mem-query'))return;
+    const s=session(),p=s.screen;
+    if(event.type==='compositionstart'||event.isComposing)return cancelSearch(s);
+    p.query=input.value;
+    p.limit=20;
+    searchLongTerm(s,p);
+    view.querySelector('[data-mem-results]').innerHTML=results(s);
+  }
+  view.addEventListener('compositionstart',updateSearch);
+  view.addEventListener('compositionend',updateSearch);
   view.addEventListener('input',event=>{
     const input=event.target;
     if(page!=='memory'||!input.closest('.memory-ui'))return;
+    if(input.hasAttribute('data-mem-query'))return updateSearch(event);
     const s=session(),p=s.screen;
     if(input.dataset.selectEntry){
       p.selected??=new Set();
@@ -3516,13 +3532,6 @@ const memoryPreview=(()=>{
         view.querySelector('.memory-ui [role=status]')?.remove();
         if(field==='lockType')refresh(s);
       }
-      return;
-    }
-    if(input.hasAttribute('data-mem-query')){
-      p.query=input.value;
-      searchLongTerm(s,p);
-      p.limit=20;
-      view.querySelector('[data-mem-results]').innerHTML=results(s);
       return;
     }
     const key=input.dataset.memField;

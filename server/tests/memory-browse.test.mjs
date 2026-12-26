@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
 import fixture from '../../tests/fixtures/legacy-save.json' with {type:'json'};
 
-async function openMemory(t,replies=[],sections=false,exposeMessages=false){
+async function openPhone(t,replies,sections,seed=fixture,exposeMessages=false){
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
@@ -12,15 +12,22 @@ async function openMemory(t,replies=[],sections=false,exposeMessages=false){
   await page.route(/^https?:/,route=>route.abort());
   await page.route('**/ai/core-client.js',route=>route.fulfill({contentType:'application/javascript',body:`
     globalThis.searches=[];
+    globalThis.lookups=[];
     globalThis.views=[];
+    globalThis.bindings=[];
+    globalThis.viewRoles=[];
     globalThis.pending=[];
     globalThis.SnowPhoneModelClient={
       memoryEnabled:true,
       memorySections:${sections},
-      async memoryRequest(path,{operation}){
-        if(path==='bind')return {binding:'synthetic'};
-        if(operation.action==='search')return new Promise(resolve=>searches.push(resolve));
+      async memoryRequest(path,{operation,role,ref},signal){
+        if(path==='bind'){bindings.push(role);return {binding:role};}
+        if(operation.action==='search'){
+          lookups.push({query:operation.query,signal});
+          return new Promise(resolve=>searches.push(resolve));
+        }
         views.push(operation);
+        viewRoles.push(ref.binding);
         if(replies[0]==='wait'){replies.shift();return new Promise(resolve=>pending.push(resolve));}
         if(replies.length)return replies.shift();
         if(operation.summary)return {online:true,summary:{count:2,anchors:1}};
@@ -41,7 +48,7 @@ async function openMemory(t,replies=[],sections=false,exposeMessages=false){
     seed.messages[0].remembered=true;
     seed.messages.push({...message('recalled','Withdrawn source'),revoked:true});
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
-  },{seed:fixture,replies});
+  },{seed,replies});
   const url=new URL('../../小手机.html',import.meta.url);
   if(exposeMessages)await page.route('**/*.html',route=>route.fulfill({
     contentType:'text/html; charset=utf-8',body:readFileSync(url,'utf8').replace('const memoryPreview=',
@@ -49,6 +56,11 @@ async function openMemory(t,replies=[],sections=false,exposeMessages=false){
   }));
   await page.goto(url.href);
   await page.click('#dock [data-go=messages]');
+  return page;
+}
+
+async function openMemory(t,replies=[],sections=false,exposeMessages=false){
+  const page=await openPhone(t,replies,sections,fixture,exposeMessages);
   await page.click('[data-role=synthetic-char]');
   await page.click('[data-menu=chatInsights]');
   await page.click('[data-mem=memory]');
@@ -88,6 +100,28 @@ test('leaving memory while preferences wait cancels the pending navigation',asyn
   await page.evaluate(summary=>globalThis.pending[0](summary),home);
   assert.equal(await page.locator('#thread').count(),1);
   assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
+});
+
+test('after three role selections early profile preferences use only the final role',async t=>{
+  const roles=['Gamma','Beta','Alpha'].map(id=>({id,name:id,permissions:{}}));
+  const settings={online:true,settings:{organize:false,read:true,interval:20,idle:10,count:6},effective:{read:true}};
+  const page=await openPhone(t,['wait',settings],true,{...fixture,roles});
+  for(const {id} of roles){
+    await page.click('[data-role="'+id+'"]');
+    if(id!=='Alpha')await page.click('.chat-header [data-action=back]');
+  }
+  await page.click('[data-go=profileFromChat]');
+  await page.click('[data-mem=memory]');
+  await page.waitForFunction(()=>globalThis.pending.length===1);
+  await page.click('[data-mem=preferences]');
+  await page.evaluate(summary=>globalThis.pending[0](summary),home);
+  const organize=page.locator('[data-mem-field=organize]');
+  await organize.check();
+  assert.equal(await organize.isChecked(),true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.bindings),['Gamma','Beta','Alpha']);
+  assert.deepEqual(await page.evaluate(()=>globalThis.viewRoles),['Alpha','Alpha']);
+  assert.deepEqual(await page.evaluate(()=>globalThis.views),[
+    {action:'view',summary:true},{action:'view',section:'settings'}]);
 });
 
 test('Section-aware navigation loads graph titles once, then list, source and timeline only as needed',async t=>{
@@ -224,6 +258,65 @@ test('an unexpected summary on a full view cannot start a request loop',async t=
   await page.locator('[data-mem=test],[data-mem-query]').first().waitFor();
   assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true},{action:'view'}]);
   assert.equal(await page.locator('[data-mem=test]').count(),1);
+});
+
+async function searchPage(t,data=library){
+  const page=await openMemory(t,[home,data],true);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem-query]').waitFor();
+  const now=Date.now();
+  await page.clock.install({time:new Date(now-1000)});
+  await page.clock.pauseAt(new Date(now));
+  return page;
+}
+
+test('memory search cancels the previous lookup when composition starts and sends only committed text',async t=>{
+  const page=await searchPage(t);
+  const input=page.locator('[data-mem-query]');
+  await input.fill('old');
+  await page.clock.runFor(250);
+  await input.dispatchEvent('compositionstart');
+  assert.equal(await page.evaluate(()=>globalThis.lookups[0].signal.aborted),true);
+  await page.evaluate(()=>globalThis.searches[0]({items:[{id:'x'}]}));
+  assert.equal(await page.locator('[data-mem="detail:x"]').count(),0);
+  await input.evaluate(el=>{
+    el.value='ni';
+    el.dispatchEvent(new globalThis.InputEvent('input',{bubbles:true,isComposing:true}));
+  });
+  await page.clock.runFor(300);
+  assert.equal(await page.evaluate(()=>globalThis.searches.length),1);
+  await input.evaluate(el=>{
+    el.value='你好';
+    el.dispatchEvent(new globalThis.InputEvent('input',{bubbles:true,isComposing:true}));
+    el.dispatchEvent(new globalThis.CompositionEvent('compositionend',{bubbles:true,data:el.value}));
+  });
+  await page.clock.runFor(250);
+  assert.deepEqual(await page.evaluate(()=>globalThis.lookups.map(row=>row.query)),['old','你好']);
+});
+
+test('memory search merges quick edits, starts within 150 ms and ignores a late result after leaving',async t=>{
+  const page=await searchPage(t);
+  const input=page.locator('[data-mem-query]');
+  for(const value of ['a','ab','abc']){
+    await input.fill(value);
+    await page.clock.runFor(50);
+    assert.equal(await page.evaluate(()=>globalThis.searches.length),0);
+  }
+  await page.clock.runFor(100);
+  assert.deepEqual(await page.evaluate(()=>globalThis.lookups.map(row=>row.query)),['abc']);
+  await page.click('.page-heading [data-action=back]');
+  assert.equal(await page.evaluate(()=>globalThis.lookups[0].signal.aborted),true);
+  await page.evaluate(()=>globalThis.searches[0]({items:[{id:'x'}]}));
+  await page.locator('.mem-stats').waitFor();
+  assert.equal(await page.locator('[data-mem="detail:x"]').count(),0);
+});
+
+test('disabled memory retrieval keeps local matches without sending search text',async t=>{
+  const page=await searchPage(t,{...library,settings:{retrieve:false}});
+  await page.locator('[data-mem-query]').fill('Curr');
+  await page.clock.runFor(300);
+  assert.equal(await page.locator('[data-mem="detail:x"]').count(),1);
+  assert.equal(await page.evaluate(()=>globalThis.searches.length),0);
 });
 
 test('memory search keeps the latest repeated query and shows only unambiguous role sources',async t=>{
