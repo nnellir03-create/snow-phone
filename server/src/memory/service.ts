@@ -20,7 +20,7 @@ import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
 import {configuredEncoder,type Encoder} from './encoder.ts';
 import {fuse,LocalIndex,standardWeights,topical,weightsSchema} from './hybrid.ts';
-import {editFacts,evidenceGuard,factActions,factQuery,factView,groupSources,hasFacts,rankFacts,saveVersion} from './facts.ts';
+import {editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion} from './facts.ts';
 import {applyCatalog,catalog,catalogActions,checkMaterials,documentInfo,locked,materialMatches,materialRows,
   materials,materialSource,profile,saveMaterial,tagged} from './catalog.ts';
 
@@ -34,6 +34,7 @@ const unit=z.number().min(0).max(1);
 const lockType=z.enum(['none','timed','permanent']);
 const lock={lockType,unlockDate:z.iso.datetime({offset:true}).optional()};
 const validLock=(value:{lockType:string;unlockDate?:string})=>(value.lockType==='timed')===(value.unlockDate!==undefined);
+const section=z.enum(['library','settings','timeline','organizer','manage']);
 const operation=z.discriminatedUnion('action',[
   ...factActions,
   ...catalogActions,
@@ -41,7 +42,8 @@ const operation=z.discriminatedUnion('action',[
   ...transferActions,
   z.strictObject({action:z.literal('summarize')}),
   z.strictObject({action:z.literal('stageReview'),stage:z.uuid(),approve:z.boolean()}),
-  z.strictObject({action:z.literal('view'),summary:z.literal(true).optional()}),
+  z.strictObject({action:z.literal('view'),summary:z.literal(true).optional(),section:section.optional()})
+    .refine(op=>!op.summary||!op.section),
   z.strictObject({action:z.enum(['run','backup','archiveRole'])}),
   z.strictObject({action:z.enum(['approve','retry','reject']),job:z.uuid()}),
   z.strictObject({action:z.literal('settings'),value:settings}),
@@ -52,8 +54,8 @@ const operation=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('search'),query:key}),
   z.strictObject({action:z.literal('rankPreview'),query:key,weights:weightsSchema}),
   z.strictObject({action:z.literal('indexBatch'),restart:z.boolean()}),
-  z.strictObject({action:z.literal('network')}),
-  z.strictObject({action:z.literal('breath'),query:key,valence:unit.optional(),arousal:unit.optional()}),
+  z.strictObject({action:z.literal('network'),includeItems:z.literal(true).optional()}),
+  z.strictObject({action:z.literal('breath'),query:key,valence:unit.optional(),arousal:unit.optional(),includeItems:z.literal(true).optional()}),
   z.strictObject({action:z.literal('inbox')}),
   z.strictObject({action:z.literal('sendLetter'),title:z.string().min(1).max(120),text:z.string().min(1).max(10000),
     writer:z.string().max(80),...lock}).refine(validLock),
@@ -569,7 +571,7 @@ export class MemoryService{
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
   }
-  private snapshot(role:string,rows:Bucket[],summary=false){
+  private snapshot(role:string,rows:Bucket[],part?:z.infer<typeof section>|'summary'){
     const w=this.writer;
     w.pruneSense();
     const {read,auto,value}=w.permissions(role);
@@ -580,8 +582,8 @@ export class MemoryService{
         !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
     }
-    if(summary){
-      w.stages.view(role,'validate');
+    if(part&&part!=='settings')w.stages.view(role,'validate');
+    if(part==='summary'){
       // Home counts the owner's hidden items too. Only OB records can be anchors.
       const notes=w.db.prepare(`SELECT count(*) AS n FROM memory_materials
         WHERE role_id=? AND kind!='document' AND NOT COALESCE(json_extract(value,'$.archived'),0)
@@ -594,8 +596,18 @@ export class MemoryService{
       }
       return {online:true,summary:{count,anchors}};
     }
-    const approval=w.importApproval(role);
-    const all=materials(w,role),meta=catalog(w,role);
+    const common={settings:value,effective:{read,auto},online:true};
+    const all=part==='settings'&&(!read||!this.index.encoder)?[]:materials(w,role);
+    const indexInfo=(allowed:Bucket[])=>({
+      index:this.index.status(role,read&&this.index.encoder?[...allowed,...value.retrieve?
+        materialRows(all.filter(m=>m.kind==='document')):[]]:[]),
+      weights:value.hybrid??standardWeights,stage:w.stages.view(role)
+    });
+    if(part==='settings'){
+      const indexed=read&&this.index.encoder?this.modelRows(role,[...rows,...materialRows(all,true,false)]):[];
+      return {...common,...indexInfo(indexed)};
+    }
+    const approval=w.importApproval(role),meta=catalog(w,role);
     const pendingImports=new Set(all.filter(m=>m.kind==='imported'&&!m.authorized).map(m=>m.id));
     const ownerRows=[...rows,...materialRows(all,true,false)];
     const allowed=this.modelRows(role,ownerRows);
@@ -606,6 +618,16 @@ export class MemoryService{
       return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:!approval?.allows(row.id)&&row.origin==='legacy',
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
+    const documents=all.filter(m=>m.kind==='document').map(m=>part&&part!=='manage'?
+      {id:m.id,version:m.version,authorized:m.authorized}:documentInfo(m,meta));
+    const library={...common,items,documents};
+    const management=()=>({profile:profile(w,role,rows,meta),rebuilds:rebuildView(w,role),transfers:transfers(w,role,all)});
+    if(part==='library'||part==='manage'){
+      const factIds=read&&value.retrieve?factRows(w,role,rows,true).map(r=>r.id):[];
+      return {...library,factIds,...(part==='manage'&&management())};
+    }
+    const facts=factView(w,role,rows);
+    if(part==='timeline')return {...library,facts};
     const recalls=w.db.prepare('SELECT * FROM memory_recall_logs WHERE role_id=? ORDER BY created DESC LIMIT 100').all(role);
     const jobs=w.db.prepare(`SELECT j.*, (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n
       FROM memory_jobs j WHERE role_id=? AND state!='ready' ORDER BY state='review' DESC,created DESC LIMIT 100`).all(role);
@@ -614,12 +636,12 @@ export class MemoryService{
       reason:j.state==='failed'?w.failureReason(role,String(j.id)):undefined,
       review:j.state==='review'?JSON.parse(String(j.candidates)):undefined})),
       ...recalls.map(r=>({time:Number(r.created),type:'recall',tokens:r.tokens,reason:last&&last.attempt===r.attempt?last.reason:undefined,injected:JSON.parse(String(r.injected))}))].sort((a,b)=>b.time-a.time);
-    const index=this.index.status(role,read&&this.index.encoder?[...allowed,...value.retrieve?
-      materialRows(all.filter(m=>m.kind==='document')):[]]:[]);
-    return {items,logs,settings:value,effective:{read,auto},index,weights:value.hybrid??standardWeights,facts:factView(w,role,rows),
-      profile:profile(w,role,rows,meta),documents:all.filter(m=>m.kind==='document').map(m=>documentInfo(m,meta)),
-      rebuilds:rebuildView(w,role),transfers:transfers(w,role,all),
-      stage:w.stages.view(role),pending:Number(w.pending(role,true)[0]?.total),online:true};
+    const pending=Number(w.pending(role,true)[0]?.total);
+    if(part==='organizer')return {...common,items,logs,facts,pending};
+    const {index,weights,stage}=indexInfo(allowed);
+    const {profile:entries,rebuilds,transfers:batches}=management();
+    return {items,logs,settings:value,effective:{read,auto},index,weights,facts,profile:entries,documents,
+      rebuilds,transfers:batches,stage,pending,online:true};
   }
   private async savedResult(role:string,job:string,check:()=>string){
     const w=this.writer;
@@ -826,6 +848,10 @@ export class MemoryService{
         permitted();
         const result=op.action==='network'?await this.conceptNetwork(ob,ids):await this.breathScores(ob,ids,op);
         permitted();
+        if(op.includeItems){
+          if(this.confirmed(role,rows,true).length!==rows.length)return fail(409,'memory_stale');
+          return {...result,items:rows.map(({id,title})=>({id,title}))};
+        }
         return result;
       }
       // Legacy browser requests also act as the human, never as the MCP reader.
@@ -889,8 +915,10 @@ export class MemoryService{
         return {};
       }
       const rows=await ob.list();
-      const summary=op.action==='view'&&op.summary;
-      if(summary)check();
+      if(op.action==='view'){
+        check();
+        return this.snapshot(role,this.confirmed(role,rows),op.summary?'summary':op.section);
+      }
       if(op.action==='edit'&&edited){
         const original=edited;
         const updated=rows.find(row=>row.id===original.id);
@@ -907,7 +935,7 @@ export class MemoryService{
         if(!row||(op.action==='archive'?row.archived:op.action==='pin'?row.pinned:op.action==='forget'?row.hidden:row.anchor)!==op.value)
           return fail(409,'memory_change_unconfirmed');
       }
-      return this.snapshot(role,this.confirmed(role,rows),summary);
+      return this.snapshot(role,this.confirmed(role,rows));
     });
     if(op.action!=='archiveRole')check();
     return response;

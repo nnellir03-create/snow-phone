@@ -103,6 +103,49 @@ test('Management groups current sources per record without repeating joins for e
 
 const summary={action:'view',summary:true};
 
+test('Section views project only the requested management data and preserve the complete view',async t=>{
+  const {action,add,remember}=memoryFixture(t);
+  remember('  原文 🌙  ',{domain:'fact',sources:[add('Current text')]});
+  remember('hidden',{hidden:true});
+  const full=await action({action:'view'});
+  const section=name=>action({action:'view',section:name});
+  const list=await section('library');
+  assert.deepEqual(list.items,full.items);
+  assert.deepEqual(list.factIds,full.facts.records.map(r=>r.bucket));
+  for(const key of ['logs','stage','facts','profile','transfers','rebuilds'])assert.equal(key in list,false);
+  const settings=await section('settings');
+  assert.deepEqual(settings.settings,full.settings);
+  assert.equal('items' in settings,false);
+  const timeline=await section('timeline');
+  assert.deepEqual(timeline.facts,full.facts);
+  assert.equal('logs' in timeline,false);
+  const organizer=await section('organizer');
+  assert.deepEqual(organizer.logs,full.logs);
+  assert.equal(organizer.pending,full.pending);
+  assert.equal('profile' in organizer,false);
+  const manage=await section('manage');
+  assert.deepEqual(manage.profile,full.profile);
+  assert.equal('logs' in manage,false);
+  assert.deepEqual(await action({action:'view'}),full);
+});
+
+test('Network reuses the authorized title scan and rejects stale evidence before release',async t=>{
+  const {ob,remember,action,scans,db,add}=management(t);
+  const id=add('source');
+  remember('private body',{id:'a',title:'Only title',sources:[id]});
+  remember('hidden',{hidden:true});
+  const graph={mode:'concept',nodes:[{id:'node',kind:'tag',label:'topic',freq:1,buckets:['a'],anchor:false}],edges:[]};
+  ob.native=async()=>graph;
+  const request={action:'network',includeItems:true};
+  assert.deepEqual(await action(request),{...graph,items:[{id:'a',title:'Only title'}]});
+  assert.deepEqual(scans,['list']);
+  ob.native=async()=>{
+    db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(id);
+    return graph;
+  };
+  await assert.rejects(action(request),{code:'memory_stale'});
+});
+
 test('A home scan batches ownership checks and validates each duplicate against the current digest',async t=>{
   const {db,records,remember,action,writer}=memoryFixture(t);
   for(let i=0;i<80;i++)remember('native '+i,{id:'n'+i,anchor:i===0});
