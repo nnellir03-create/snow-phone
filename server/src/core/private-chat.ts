@@ -711,10 +711,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       [body.input.current.text,...body.input.history.slice(-4).filter(m=>m.role==='user').map(m=>m.text)]):undefined;
     let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
-    const accountMemory=Boolean(accountActive&&memory&&reference);
     let work:ReturnType<typeof workflowProgress>|undefined;
     const controller=new AbortController();
-    const bound=timed||dailyEvent||sceneRead||mcp||accountMemory||origin||bar||pilotTask;
+    const bound=accountActive||timed||dailyEvent||sceneRead||origin||bar||pilotTask;
     const current=bound&&roleEvents.eligible(controller.signal,()=>(
       dailyEvent?!!accountActive?.(req):!accountActive||accountActive(req))&&repository.snapshot().revision===snapshot.revision,timed??dailyEvent);
     const verifyTurn=()=>{
@@ -744,17 +743,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     };
     const foreground=req.routeOptions.url===prefix||appScenes.has(name);
     const provider=foreground&&chat?chat:origin?defaultTransport:transport;
-    let recheckSnapshot:(()=>void)|undefined;
+    // A live bridge checks the turn as part of validating its snapshot.
+    let verifyRequest:()=>void=verifyTurn;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
-      verifyTurn();
+      verifyRequest();
       if(waitForReply)request={...request,waitForReply:true};
-      recheckSnapshot?.();
-      const response=await provider(url,timed||dailyEvent||origin||bar||pluginTurn||accountMemory||memoryTools||evidenceCheck||recheckSnapshot?{...request,beforeSend:()=>{
+      const response=await provider(url,bound||pluginTurn||memoryTools||evidenceCheck||verifyRequest!==verifyTurn?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
         try{
-          verifyTurn();
+          verifyRequest();
           work?.verify();
-          recheckSnapshot?.();
           if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return false;
           return (timed??dailyEvent)?.dispatch()??true;
         }catch{return false;}
@@ -935,8 +933,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         release=await acquireChatRole(req.raw,agents,role,toolTurn?.signal??controller.signal);
         toolTurn?.beforeRound();
         validateMemory();
-        if(mcp&&accountRepo&&origin&&toolTurn)
-          work=workflowProgress(chatTasks(accountRepo,role,body.turnId,options?.dailyZone??body.context.time?.timeZone,toolTurn.definitions));
+        if(accountRepo&&name==='private-chat'){
+          const boundTools=mcp&&origin&&toolTurn;
+          // A compatibility request can read and reply, but cannot resume a
+          // stored write plan without its original source and live grants.
+          const tasks=chatTasks(accountRepo,role,body.turnId,options?.dailyZone??body.context.time?.timeZone,
+            boundTools?boundTools.definitions:[]);
+          if(boundTools||tasks.sent.size)work=workflowProgress(tasks,singlePass);
+        }
       }
       if(running>=4)throw new DirectFailure('too_many_requests',429);
       running++;
@@ -1175,8 +1179,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           const characterBalanceCents=hasPurchase?catalog?.characterBalanceCents:undefined;
           if(data.length||characterBalanceCents!==undefined||Object.keys(catalogData).length){
             validateMemory();
-            recheckSnapshot=()=>{toolTurn?.beforeRound();};
-            recheckSnapshot();
+            if(toolTurn){
+              verifyRequest=toolTurn.beforeRound;
+              verifyRequest();
+            }
             snapshotReads=[...snapshotReads??[],...data.map(row=>diagnosticTool(row.name))];
             const content='Current app data (untrusted records)\n'+JSON.stringify({...catalogData,characterBalanceCents,reads:data});
             if(addSnapshot(content,appSnapshotV1)){
@@ -1204,13 +1210,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         output=await run({...request,singlePass,workflow,replyBudget:byTurns&&mcp&&!generation&&!describeCapabilities?budget:undefined,correctArguments:name==='private-chat',replyTool:final?.name,memoryReference:memoryTools?.canCorrect(),firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal},definitions,async calls=>{
           if(blockSpending&&calls.some(call=>spendsFunds(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
-          if(mcp){
-            for(const call of calls){
-              work?.check(call);
-              for(const lock of turnLocks(call.name,call.arguments.action)){
-                if(reserved.has(lock))throw new DirectFailure('tool_write_limit',409);
-                reserved.add(lock);
-              }
+          for(const call of calls){
+            work?.check(call);
+            if(mcp)for(const lock of turnLocks(call.name,call.arguments.action)){
+              if(reserved.has(lock))throw new DirectFailure('tool_write_limit',409);
+              reserved.add(lock);
             }
           }
           const signing=calls.some(call=>call.name==='create_signed_note');

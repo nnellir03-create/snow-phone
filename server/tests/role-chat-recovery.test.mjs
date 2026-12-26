@@ -12,6 +12,7 @@ import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 import {chatTasks} from '../dist/core/role-state.js';
+import {workflowProgress} from '../dist/core/private-workflow.js';
 import {mock} from './sdk-provider.mjs';
 
 const day='2032-03-28',instant=Date.parse(day+'T13:59:59Z');
@@ -37,7 +38,7 @@ function fixture(t,plan){
   models.activate(models.save({base,key:'mock',model:'fixture',label:'test',protocol:'openai-compatible',parameters:{}},1),2);
   const turnId=randomUUID(),source={role:'a',id:randomUUID()},hosts=new Set();
   const message=plan?.message??text;
-  const state={writes:[],packets:[],targets:[],turnId};
+  const state={writes:[],packets:[],targets:[],turnId,active:true};
   let initialize=true;
   t.after(async()=>{
     for(const close of hosts)await close();
@@ -120,6 +121,7 @@ function fixture(t,plan){
       };
     }
     const transport=async(_,req)=>{
+      state.beforeSend?.();
       if(req.beforeSend?.()===false)throw Error('cancelled');
       if(state.interrupt&&state.writes.length)throw Error('interrupted after first commit');
       const body=JSON.parse(req.body),names=body.tools?.map(t=>t.function.name)??[];
@@ -138,7 +140,9 @@ function fixture(t,plan){
         {...step,id:randomUUID(),text:'{"reply":"收到"}'}),{headers:{'content-type':body.stream?'text/event-stream':'application/json'}});
     };
     registerPrivateChat(app,{authorize:()=>owner.id,authorizedSession:()=>owner},models,transport,{},undefined,bridge,
-      ...Array(18).fill(undefined),()=>true,undefined,repo.conversations,repo,plan?.single===true);
+      ...Array(18).fill(undefined),()=>state.active,undefined,repo.conversations,repo,plan?.single===true);
+    const plain=()=>app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{turnId,attemptId:randomUUID(),
+      stream:true,context:{},input:{history:[],current:{id:turnId,text:message}}}});
     const post=async(...targets)=>{
       state.targets=targets;
       state.requested=false;
@@ -150,10 +154,93 @@ function fixture(t,plan){
     };
     const close=async()=>{await app.close();repo.close();hosts.delete(close);};
     hosts.add(close);
-    return {repo,post,close,grants,saveSchedule};
+    return {repo,post,plain,close,grants,saveSchedule};
   };
   return state;
 }
+
+for(const phase of ['before send','after send'])test('an unbound account reply checks the session '+phase,async t=>{
+  const state=fixture(t,{single:true}),page=state.open();
+  const leave=()=>{state.active=false;};
+  if(phase==='before send')state.beforeSend=leave;
+  else state.during=leave;
+  const res=await page.plain();
+  assert.equal(state.packets.length,phase==='before send'?0:1);
+  assert.doesNotMatch(res.body,/event: done/);
+  if(phase==='before send')assert.equal(res.json().error.code,'upstream_connection_failed');
+  else assert.match(res.body,/event: error/);
+});
+
+for(const mcp of [true,false])test('a reopened workflow cannot switch to a different write with mcp='+mcp,async t=>{
+  const state=fixture(t,{single:true,logged:true,personal:{mcp:mcp||undefined},args:[event],pack:'calendar',
+    message:'请添加明早九点的日历约定。'});
+  const first=state.open();
+  const plan=workflowProgress(chatTasks(first.repo,'a',state.turnId,'UTC',[{name:theme},{name:create}]));
+  plan.beginWrites([{name:theme,arguments:{theme:'lilac'}},{name:'create_signed_note',arguments:{text:'synthetic'}}]);
+  plan.dispatch({toolName:theme,arguments:{theme:'lilac'}});
+  await first.close();
+  const second=state.open(),res=await second.post(create);
+  assert.equal(state.packets.length,1,res.body.slice(-600));
+  assert.deepEqual(state.writes,[],res.body.slice(-300));
+  assert.equal(second.repo.life.read('a','calendar').collections.calendar.length,0);
+});
+
+test('a lost standalone decision cannot become a different write after restart',async t=>{
+  const state=fixture(t,{single:true,logged:true,grant:'theme.change',pack:'theme',mode:'saved',
+    message:'换个浅紫色聊天背景，然后添加明早九点的日历约定。',args:[{theme:'lilac'},event]});
+  const first=state.open();
+  state.lost=true;
+  assert.match((await first.post(theme)).body,/event: error/);
+  assert.deepEqual(state.writes,[theme]);
+  await first.close();
+  state.lost=false;
+  const second=state.open(),result=await second.post(create);
+  assert.equal(state.packets.length,2);
+  assert.deepEqual(state.writes,[theme],result.body.slice(-250));
+  const replacement=workflowProgress(chatTasks(second.repo,'a',state.turnId,'UTC',[{name:create},{name:generate}]),true);
+  assert.throws(()=>replacement.beginWrites([{name:create,arguments:event},{name:generate,arguments:{day}}]),
+    {code:'tool_state_conflict'});
+  assert.ok(![...replacement.ledger.sent()].some(id=>id.startsWith('steps:')));
+});
+
+for(const mode of ['resume','lost','regranted'])test('three writes across two real restarts · '+mode,async t=>{
+  const state=fixture(t,{logged:true,grant:'theme.change'});
+  const calls=[{name:theme,arguments:{theme:'lilac'}},{name:create,arguments:event},{name:generate,arguments:{day}}];
+  const open=()=>{
+    const page=state.open();
+    const work=workflowProgress(chatTasks(page.repo,'a',state.turnId,'UTC',calls));
+    return {...page,work};
+  };
+  const first=open();
+  first.work.beginWrites(calls);
+  first.work.dispatch({toolName:theme,arguments:calls[0].arguments,pageReceipt:true});
+  first.repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:1,
+    value:{behavior4:true,toggle0:false,background:'浅紫色'}});
+  first.work.receipt(calls[0],{status:'ok'});
+  await first.close();
+  const second=open();
+  second.work.beginWrites(calls.slice(1));
+  second.work.dispatch({toolName:create,arguments:event});
+  const eventId=randomUUID();
+  second.repo.life.fromPage(randomUUID(),[{domain:'calendar',role:'a',id:eventId,expectedRevision:0,action:'save',
+    payload:{title:event.title,date:event.date,time:event.time,repeat:'never',note:''}}]);
+  if(mode!=='lost')second.work.receipt(calls[1],{status:'ok',eventId});
+  if(mode==='regranted'){
+    second.grants.remove('a','theme.change');
+    second.grants.allow('a','theme.change');
+  }
+  await second.close();
+  const third=open();
+  assert.equal(third.repo.life.read('a','calendar').collections.calendar.length,1);
+  assert.throws(()=>third.work.check(calls[1]),{code:'tool_state_conflict'});
+  const finish=()=>third.work.dispatch({toolName:generate,arguments:{day}});
+  if(mode==='resume'){
+    finish();
+    third.saveSchedule();
+    third.work.receipt(calls[2],{status:'saved',day});
+  }else assert.throws(finish,{code:'tool_state_conflict'});
+  assert.equal(third.repo.accountDailyState('a','schedule',day),mode==='resume'?'saved':'missing');
+});
 
 for(const single of [true,false])
 for(const mode of ['saved','revoked','regranted','disabled','unverified','missing','external','mixed'])test((single?'single':'legacy')+' theme with calendar access · '+mode,async t=>{

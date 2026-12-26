@@ -97,3 +97,43 @@ test('a checkpoint cannot skip a missing receipt in the middle of a three-step w
   afterFirst.receipt(second,{status:'ok'});
   reopen().check(last);
 });
+
+test('recovery permits reads and the exact next write, never a replacement or an unproven skip',()=>{
+  const saved=new Set();
+  let stamp='before';
+  const reopen=()=>workflowProgress({sent:new Set(saved),stamp:()=>stamp,receipt:()=>{},
+    ledger:{claim:key=>!saved.has(key)&&!!saved.add(key)}});
+  const first=node('a','change_chat_theme'),second=node('b','create_calendar_event'),third=node('c','create_signed_note');
+  const plan=reopen();
+  plan.beginWrites([first,second,third]);
+  reopen().check(first);
+  for(const call of [node('x','give_user_simulated_money'),node('y','publish_character_moment'),
+    node('z','use_x_forum',{arguments:{action:'publish'}})]){
+    assert.throws(()=>reopen().check(call),{code:'tool_state_conflict'});
+  }
+  for(const call of [node('r','get_calendar_events'),node('m','manage_shared_music',{arguments:{action:'list'}}),
+    node('f','use_x_forum',{arguments:{action:'thread'}}),node('final','finish_private_reply')])reopen().check(call);
+  stamp='revoked';
+  assert.throws(()=>reopen().check(first),{code:'tool_state_conflict'});
+  stamp='after-theme';
+  plan.receipt(first,{status:'ok'});
+  const next=reopen();
+  next.beginWrites([second,third]);
+  next.check(second);
+  assert.throws(()=>next.check(first),{code:'tool_state_conflict'});
+  stamp='after-calendar';
+  next.receipt(second,{status:'ok'});
+  reopen().check(third);
+  stamp='regranted';
+  assert.throws(()=>reopen().check(third),{code:'tool_state_conflict'});
+});
+
+test('an external music acknowledgement cannot prove a durable predecessor on restart',()=>{
+  const saved=new Set();
+  const reopen=()=>workflowProgress({sent:new Set(saved),stamp:()=>'same',receipt:()=>{},
+    ledger:{claim:key=>!saved.has(key)&&!!saved.add(key)}});
+  const like=node('like','song_like'),event=node('event','create_calendar_event'),plan=reopen();
+  plan.beginWrites([like,event]);
+  plan.receipt(like,{status:'ok'});
+  assert.throws(()=>reopen().check(event),{code:'tool_state_conflict'});
+});
