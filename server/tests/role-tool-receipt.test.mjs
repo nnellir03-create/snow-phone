@@ -8,11 +8,46 @@ import {encodeRecord} from '../dist/business/library-import.js';
 
 const event={date:'2032-03-29',time:'09:00',title:'约定 · 原文',repeat:'never',note:''};
 const initial={species:'lemon',health:70,care:1,slot:1,done:''};
+
+for(const mode of ['absent','wrong amount','old','withdrawn','already_recorded','saved'])test('wallet gift · '+mode,async t=>{
+  const {send,turnId,repo}=fixture(t,['wallet.gift']);
+  const id='char-gift:a:'+turnId,note='甜点',cents=350,message=randomUUID();
+  function save(){
+    repo.apps.apply(randomUUID(),{action:'ledger',revision:0,value:{id:'transfer:'+id,kind:'transfer',cents,createdAt:1},
+      messages:[{role:'a',id:message,value:{author:'char',kind:'transfer',text:'礼物',transferNote:note,transferId:id,transferCents:cents}}]});
+  }
+  const status=mode==='already_recorded'?mode:'ok';
+  if(mode==='old'||mode==='already_recorded')save();
+  const result=send('give_user_simulated_money',{cents,note},{status,cents:mode==='wrong amount'?1:cents},()=>{
+    if(mode!=='old'&&mode!=='already_recorded'&&mode!=='absent')save();
+    if(mode==='withdrawn')repo.db.prepare("UPDATE messages SET deleted=1 WHERE id=?").run(message);
+  });
+  if(mode==='saved'||mode==='already_recorded')assert.equal((await result)[0].value.status,status);
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const domain of ['shopping','takeout'])for(const mode of ['absent','old','wrong amount','wrong title','withdrawn','saved'])
+  test(domain+' gift · '+mode,async t=>{
+    const {send,turnId,repo}=fixture(t,[domain+'.order']);
+    const shop=domain==='shopping',id='gift-'+turnId,message=randomUUID(),title=shop?'杯子':'无糖豆浆',cents=1000;
+    const save=()=>repo.apps.apply(randomUUID(),{action:'checkout',role:'a',domain,id,walletRevision:0,
+      value:{id,roleId:'a',recipientId:'user',payment:'character',createdAt:10,...(shop?
+        {lines:[{id:'mug',title,cents,qty:1}],arrivesAt:20}:{total:10,status:'delivering',deliverAt:20,items:[{name:title,quantity:1,price:5}]})},
+      messages:[{id:message,role:'a',value:{author:'char',text:'gift',[shop?'shopOrderId':'deliveryOrderId']:id}}]});
+    if(mode==='old')save();
+    const result=send('place_'+domain+'_order',shop?{product:'mug'}:{dish:'soy-milk'},
+      {status:'ok',orderId:id,title:mode==='wrong title'?'other':title,cents:mode==='wrong amount'?1:cents},()=>{
+        if(mode!=='old'&&mode!=='absent')save();
+        if(mode==='withdrawn')repo.db.prepare("UPDATE messages SET payload=json_set(payload,'$.revoked',1) WHERE id=?").run(message);
+      });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
 function fixture(t,permissions=[]){
   const repo=new ProfileRepository(':memory:');
   t.after(()=>repo.close());
   const grants=repo.appGrants(true);
-  repo.db.prepare("INSERT INTO imports(digest,summary,apps_summary,life_summary,social_summary) VALUES('mock','{}','{}','{}','{}')").run();
+  repo.db.prepare("INSERT INTO imports(digest,summary,apps_summary,life_summary,social_summary,conversation_summary) VALUES('mock','{}','{}','{}','{}','{}')").run();
   repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true}});
   for(const role of ['a','b'])repo.save('char',role,0,{name:role},randomUUID(),randomUUID());
   for(const permission of ['calendar.read','garden.read',...permissions])grants.allow('a',permission);

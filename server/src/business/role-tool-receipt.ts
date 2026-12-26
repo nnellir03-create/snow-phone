@@ -2,6 +2,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import {decodeRecord} from './library-import.ts';
 
 type Fields=Record<string,unknown>;
+type Selection={name:string;row:Fields};
+const excerpt=(text:unknown,max:number)=>String(text??'').trim().slice(0,max).replace(/[\uD800-\uDBFF]$/u,'');
 type Garden={
   active?:{species:string;slot:number;health:number;care:number;done:string;careSlots?:Record<string,number>;note?:{text?:string}};
   journal?:Record<string,{count:number;harvest?:unknown;charNote?:string}>;lastAgentTurn?:string;agentTurns?:string[];
@@ -43,13 +45,56 @@ function readingReceipt(db:DatabaseSync,role:string,turn:string,args:Fields){
   return (value:Fields)=>value.status==='unavailable'||books.all(role).some(row=>{
     const id=String(row.id),old=before.get(id);
     if(!old||old.row.version_id!==row.version_id||!!old.prior!==(value.status==='already_recorded'))return false;
-    const title=String(decodeRecord(String(row.payload)).title).trim().slice(0,60).replace(/[\uD800-\uDBFF]$/u,'');
+    const title=excerpt(decodeRecord(String(row.payload)).title,60);
     if(value.title!==title)return false;
     const item=bubble(id),anchor=decodeRecord(String(old.row.position)).anchor;
     return item?.charId===role&&item.question===''&&item.answer===args.text&&
       (old.prior?old.prior.answer===item.answer&&old.prior.charId===role&&old.prior.anchor===item.anchor:
         item.anchor===anchor&&decodeRecord(String(row.position)).anchor===anchor);
   });
+}
+
+function linkedMessage(db:DatabaseSync,role:string,key:string,id:string,author='char'){
+  const row=db.prepare(`SELECT payload FROM messages WHERE role_id=? AND author=? AND deleted=0
+    AND replaced_by_attempt IS NULL AND json_extract(payload,?)=? AND NOT coalesce(json_extract(payload,'$.revoked'),0)`)
+    .get(role,author,'$.'+key,id);
+  if(row)return JSON.parse(String(row.payload)) as Fields;
+}
+
+function walletReceipt(db:DatabaseSync,role:string,turn:string,args:Fields){
+  const id='char-gift:'+role+':'+turn;
+  const entry=()=>db.prepare("SELECT cents,payload FROM wallet_ledger WHERE owner_id='user' AND id=?").get('transfer:'+id);
+  const before=entry();
+  return (value:Fields)=>{
+    const row=entry();
+    if(!row||row.cents!==args.cents||row.cents!==value.cents||!!before!==(value.status==='already_recorded'))return false;
+    const {roleFunds,kind}=JSON.parse(String(row.payload)),message=linkedMessage(db,role,'transferId',id);
+    return kind==='transfer'&&roleFunds?.role===role&&roleFunds.delta===-Number(row.cents)&&
+      message?.kind==='transfer'&&message.transferCents===row.cents&&message.transferNote===(args.note as string|undefined)?.trim();
+  };
+}
+
+// Fixed takeout items have names, but no persisted product IDs.
+const dishes=new Map(Object.entries({'beef-noodles':'红烧牛肉面','scallion-noodles':'葱油拌面','pork-dumplings':'鲜肉小笼包',
+  'vegetable-buns':'香菇青菜包','soy-milk':'无糖豆浆','chicken-rice':'照烧鸡腿饭','tomato-beef-rice':'番茄肥牛饭',
+  'grape-tea':'满杯葡萄茉莉','bubble-milk':'黑糖珍珠鲜奶'}));
+
+function giftReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fields,selected?:Selection){
+  const id='gift-'+turn,shop=name.includes('shopping'),domain=shop?'shopping':'takeout';
+  const before=db.prepare('SELECT 1 FROM orders WHERE id=?').get(id);
+  return (value:Fields)=>{
+    if(value.status==='unavailable')return true;
+    if(before||value.orderId!==id)return false;
+    const row=db.prepare('SELECT payload FROM orders WHERE id=? AND role_id=? AND domain=? AND deleted=0').get(id,role,domain);
+    if(!row)return false;
+    const order=JSON.parse(String(row.payload)),item=(shop?order.lines:order.items)?.[0];
+    if(order.payment!=='character'||order.recipientId!=='user'||order.roleFunds?.role!==role||
+       order.roleFunds.delta!==-Number(value.cents)||!item||!linkedMessage(db,role,shop?'shopOrderId':'deliveryOrderId',id))return false;
+    if(shop?item.title!==value.title||item.cents!==value.cents:item.name!==value.title||Math.round(order.total*100)!==value.cents)return false;
+    if(args.ref)return selected?.name==='browse_'+domain&&selected.row.cents===value.cents&&
+      selected.row.title===excerpt(value.title,shop?55:40)&&(shop||selected.row.shop===excerpt(order.shop,40));
+    return shop?item.id===args.product:item.name===dishes.get(String(args.dish));
+  };
 }
 
 function gardenEffect(before:Garden,after:Garden,turn:string,args:Fields,value:Fields){
@@ -73,7 +118,10 @@ function gardenEffect(before:Garden,after:Garden,turn:string,args:Fields,value:F
 }
 
 // Pin before sending the operation. A pre-existing match cannot prove this turn committed.
-export function roleToolReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fields){
+export function roleToolReceipt(db:DatabaseSync,role:string,turn:string,name:string,args:Fields,selected?:Selection){
+  if(name==='give_user_simulated_money')return walletReceipt(db,role,turn,args);
+  if(['place_shopping_order','place_takeout_order','send_shopping_gift','send_takeout_gift'].includes(name))
+    return giftReceipt(db,role,turn,name,args,selected);
   if(name==='create_calendar_event'){
     const latest=Number(db.prepare('SELECT coalesce(max(rowid),0) AS id FROM calendar_events').get()!.id);
     return (value:Fields)=>{

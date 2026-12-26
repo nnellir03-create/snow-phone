@@ -164,6 +164,7 @@ export class BrowserToolBridge {
     const notes=stamp.notes?noteScope(stamp.notes,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const reader=stamp.roleRead?roleScope(stamp.roleRead,connection.ref.roleRef,connection.ref.bindingId):undefined;
     const active:Active={reader,notes,audit,stamp,signal:combined,cancel,operations:new Map(),seen:new Set()};
+    const selections=new Map<string,{name:string;row:Record<string,unknown>}>();
     // The one-minute handshake must still be valid at begin(). Once claimed,
     // this single-use connection belongs to the live request and its session.
     // The watcher, permission revisions and individual operation deadlines remain active.
@@ -303,7 +304,10 @@ export class BrowserToolBridge {
               operation.finish({status:'success',value});
               return;
             }
-            operation.saved=this.policy.receipt?.(connection.ref.roleRef,stamp.turnId,call.name,call.arguments);
+            const ref=call.arguments.ref;
+            const selected=typeof ref==='string'?selections.get(ref):undefined;
+            if(selected)selections.delete(String(ref));
+            operation.saved=this.policy.receipt?.(connection.ref.roleRef,stamp.turnId,call.name,call.arguments,selected);
             operation.sentToPage=true;
             return emit('tool_request',{
               ...(local?.generation&&{generation:true}),
@@ -315,6 +319,9 @@ export class BrowserToolBridge {
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
           beforeRound();
           if(value.status==='failure')return fail(409,value.code);
+          if(this.policy.receipt&&Array.isArray(value.value.rows)){
+            for(const row of value.value.rows)if(typeof row.ref==='string')selections.set(row.ref,{name:call.name,row});
+          }
           if(proof)verified=true;
           operation.state='succeeded';
           audit('completed',call);
