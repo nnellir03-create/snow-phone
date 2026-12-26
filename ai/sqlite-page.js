@@ -819,8 +819,9 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery}={}){
         requireVersion(expected);
+        if(recovery&&(!accountPage()||unconfirmed))conflict();
         if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
         if(unconfirmed?.share&&(unconfirmed.share!==share||unconfirmed.raw!==raw))conflict();
         const retry=!!share&&unconfirmed?.share===share;
@@ -836,6 +837,9 @@
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }
         }
+        // The local draft can predate an edit, withdrawal or a reply from another tab.
+        // Validate against the very revision used by the atomic page transaction.
+        if(recovery&&!await recovery(view.data))conflict();
         if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&

@@ -3655,12 +3655,14 @@ const appToolPermissions=[
   ['forum.use','以 Char 身份使用 X 论坛','Use X Forum as Char']
 ];
 let appToolBinding, appToolClientId, appToolRestore, appToolPending=false, appToolEpoch=0;
+// A second bridge registration for the same client closes its previous turn.
+const managedTasks=accountMode&&window.snowTaskSupport===true;
 const appToolPageKey='snow-phone-app-tool-page-v1';
-try{appToolClientId=sessionStorage.getItem(appToolPageKey)||sessionStorage.getItem('nellie-app-tool-page-v1')||undefined;}catch{}
+if(!managedTasks)try{appToolClientId=sessionStorage.getItem(appToolPageKey)||sessionStorage.getItem('nellie-app-tool-page-v1')||undefined;}catch{}
 function ensureAppToolClientId(){
   if(!appToolClientId){
     appToolClientId=uuid();
-    try{sessionStorage.setItem(appToolPageKey,appToolClientId);}catch{}
+    if(!managedTasks)try{sessionStorage.setItem(appToolPageKey,appToolClientId);}catch{}
   }
   return appToolClientId;
 }
@@ -3714,6 +3716,7 @@ function restoreAppToolBinding(id,refresh=false){
       return;
     }
     if(epoch!==appToolEpoch||roleId!==id||state.settings.behavior4!==true){
+      if(managedTasks&&epoch!==appToolEpoch)return;
       void appToolRequest('/bindings/release','POST',reference).catch(()=>{});
       return;
     }
@@ -3731,6 +3734,14 @@ function restoreAppToolBinding(id,refresh=false){
   appToolRestore={id,promise};
   return promise;
 }
+function leaveAppToolRole(){
+  const job=managedTasks&&appToolBinding&&chatJobs.get(appToolBinding.roleRef);
+  if(job&&!job.detachedBinding){
+    job.detachedBinding=appToolBinding;
+    appToolBinding=appToolClientId=undefined;
+  }
+  invalidateAppToolBinding();
+}
 function invalidateAppToolBinding(suspend=false){
   appToolEpoch++;
   appToolRestore=undefined;
@@ -3738,6 +3749,7 @@ function invalidateAppToolBinding(suspend=false){
   appToolBinding=undefined;
   appToolGranted.clear();
   if(suspend)for(const control of view.querySelectorAll('[data-app-permission]'))control.checked=false;
+  if(suspend&&managedTasks){appToolClientId=undefined;return;}
   if(previous&&suspend)void modelClient().modelSettings('/app-tools/bindings/suspend',{
     method:'POST',body:previous,autoConnect:false,keepalive:true
   }).catch(()=>{});
@@ -4119,8 +4131,7 @@ function playlistTarget(role){
 async function verifyLocalTarget(id,name,args,event){
   const action=name==='leave_reading_bubble'?'bubble':name==='give_user_simulated_money'?'gift':args.action;
   const target=JSON.stringify(await localWriteSnapshot(id,action,event.generation));
-  const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(target));
-  if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==event.writeDigest)
+  if(await taskTextHash(target)!==event.writeDigest)
     throw Error('tool_state_conflict');
   return (progress,book)=>{
     if(action==='gift'||sensitiveForum.includes(action)){
@@ -5596,6 +5607,76 @@ function displayChatMessage(m){
 function withdrawalNotice({id,role,author,turnId,attemptId,createdAt}){
   return {id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
 }
+async function taskTextHash(text){
+  const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+}
+// Publish only the confirmed change. Never replay the original request or a tool frame.
+async function saveRecoveredTask(check,changes,delivery){
+  const session=window.snowAccount?.signal;
+  return legacyStore.withSaveLock(async()=>{
+    if(session?.aborted||pendingStateSave||pendingMusicShare||!await check(state))return false;
+    const saved=legacyStore.readState();
+    if(!await check(saved))return false;
+    const raw=JSON.stringify({...saved,...changes(saved)});
+    saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,
+      recovery:async latest=>!session?.aborted&&await check(latest)&&await check(state)});
+    if(await check(state))Object.assign(state,changes(state));
+    return true;
+  });
+}
+function applyChatQuotes(replies,chatActions){
+  for(const {index,refs} of chatActions?.quotes||[]){
+    replies[index].quotes=refs.map(({id,archived,attemptId})=>({id,...(archived&&{archived}),...(attemptId&&{attemptId})}));
+    if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
+  }
+}
+async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},result){
+  const {bubbles,chatActions}=result.reply;
+  if(!turnId||!sourceId||turnId!==result.turnId||attemptId!==result.attemptId||
+     !Array.isArray(bubbles)||!bubbles.length||bubbles.some(text=>typeof text!=='string'||!text.trim())||
+     legacyStore.isHistoryOnly?.(role,sourceId)||pending.has(role))return false;
+  // A cross-page withdrawal needs its live approval and UI. Do not downgrade it to an append.
+  if(chatActions&&(!chatActions.receipt||!Array.isArray(chatActions.withdraw)||chatActions.withdraw.length))return false;
+  const source=state.messages.find(m=>m.role===role&&m.id===sourceId);
+  if(!source||typeof source.text!=='string'||await taskTextHash(source.text)!==textHash)return false;
+  const original=source.text;
+  const matches=data=>{
+    const users=data.messages.filter(m=>m.role===role&&m.turnId===turnId&&m.author==='user');
+    return data.roles.some(r=>r.id===role)&&users.length===1&&users[0].id===sourceId&&
+      !users[0].revoked&&users[0].text===original&&!pending.has(role);
+  };
+  const existing=data=>data.messages.filter(m=>m.role===role&&m.author==='char'&&(m.turnId===turnId||m.attemptId===attemptId));
+  if(!matches(state))return false;
+  const replies=bubbles.map((text,index)=>({id:uuid(),role,author:'char',text,turnId,attemptId,createdAt:Date.now()+index}));
+  applyChatQuotes(replies,chatActions);
+  for(const index of chatActions?.retract||[])replies[index]=withdrawalNotice(replies[index]);
+  const rows=existing(state);
+  if(rows.length){
+    await legacyStore.requireCurrent();
+    return rows.length===replies.length&&rows.every((m,i)=>m.turnId===turnId&&m.attemptId===attemptId&&
+      m.text===replies[i].text&&Boolean(m.revoked)===Boolean(replies[i].revoked));
+  }
+  const delivery=chatActions&&{role,source:sourceId,attemptId,receipt:chatActions.receipt,withdraw:[],replaces:[]};
+  if(!await saveRecoveredTask(data=>matches(data)&&!existing(data).length,
+    data=>({messages:[...data.messages,...replies]}),delivery))return false;
+  const char=state.roles.find(r=>r.id===role);
+  if(char)for(const reply of replies)dailyChange(char).sources.add(reply);
+  if(chatResult(role)?.message?.turnId===turnId){chatResults.delete(role);rememberChatFailure(role,null);}
+  void modelClient().billResult?.(result.requestId,'saved');
+  showIncomingMessage(replies.findLast(m=>!m.revoked));
+  if(page==='chat'&&roleId===role||page==='messages')render();
+  return true;
+}
+async function recoverAccountTask(task){
+  try{
+    const {path,status,context,type,body}=task;
+    if(status!==200||!context?.role||!context.attemptId||context.superseded||window.snowAccount?.signal.aborted)return false;
+    const result=modelClient().readTaskResult(body,type);
+    if(path==='/api/v1/b2/private-chat')return await recoverPrivateReply(context,result);
+  }catch{/* Unconfirmed or stale output remains available in the task viewer. */}
+  return false;
+}
 async function showChatSequence(replies,temporary,active,signal){
   if((!temporary.size&&replies.length<2)||!active())return;
   const refresh=()=>{
@@ -5917,10 +5998,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       if(reply.savedVoice)reply.savedVoice=null;
       delete reply.voiceCall;
     }
-    for(const {index,refs} of chatActions?.quotes||[]){
-      replies[index].quotes=refs.map(({id,archived,attemptId})=>({id,...(archived&&{archived}),...(attemptId&&{attemptId})}));
-      if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
-    }
+    applyChatQuotes(replies,chatActions);
     if(replies.length&&body.personal?.voiceCall&&result.reply.voiceCall===true)replies[0].voiceCall=true;
     if(amber){
       for(const bubble of replies)delete bubble.amberCard;
@@ -5966,6 +6044,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       job.pendingBill=undefined;
       throw Error('回复未落盘，请重试。');
     }
+    window.snowAccount?.confirmTurn?.(attemptId);
     if(accountMode)for(const reply of replies)dailyChange(char).sources.add(reply);
     if(observed&&reference===appToolBinding)observed.commit();
     void client.billResult?.(result.requestId,'saved');
@@ -5999,6 +6078,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(!mediaError&&mediaMessage?.generatedVoice&&!controller.signal.aborted)job.autoplay=mediaMessage;
     chatResults.set(id,{notice:turnStatus(job),requestId:result.requestId,message,replaced,detail:completedReply?{...detail,...(music&&{musicShareSaved:Number(musicSaved)})}:undefined,mediaError});
   }catch(error){
+    if(managedTasks&&session?.aborted)return;
     if(job.pendingBill)void globalThis.SnowPhoneModelClient?.billResult?.(job.pendingBill,'discarded');
     const unsavedActivity=job.track&&job.actions?.length?activityReceipt(job,error.detail):undefined;
     const handled=error?.message==='tool_failed'&&!controller.signal.aborted&&(job.declinedAction||job.unconfirmedTheme);
@@ -6015,6 +6095,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     rememberChatFailure(id,chatResults.get(id));
   }finally{
     session?.removeEventListener('abort',stop);
+    if(job.detachedBinding&&!session?.aborted)void appToolRequest('/bindings/release','POST',job.detachedBinding).catch(()=>{});
     chatJobs.delete(id);pending.delete(id);
     if(amber&&!session?.aborted)void amber.completed(message);
     if(page==='chat'&&id===roleId){render();playCompletedVoice(id,job.autoplay);}
@@ -16169,7 +16250,7 @@ function go(target,id,source){
   const launching=apps.some(([label])=>label===target);
   const sourceRect=launching&&source?.getBoundingClientRect();
   if(target!==page) historyStack.push({page,roleId,back,appName,editing,memoryScreen:memoryPreview.leave()});
-  if(id&&id!==roleId)invalidateAppToolBinding();
+  if(id&&id!==roleId)leaveAppToolRole();
   if(id) roleId=id;
   if(role())memoryPreview.select(roleId);
   if(target==='profile') back='contacts';
@@ -16202,7 +16283,7 @@ function go(target,id,source){
     view.classList.add('app-opening');
   }
 }
-function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)invalidateAppToolBinding();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
+function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)leaveAppToolRole();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
 async function navigateBack(){
   if(amber&&amber.back())return;
   if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
@@ -18416,6 +18497,10 @@ function resumePage(){
   pageEvents();
 }
 if(accountMode){
+  if(saveVersion){
+    window.snowRecoverTask=recoverAccountTask;
+    window.dispatchEvent(new Event('snow-tasks-ready'));
+  }
   settingsHub.startPushLinks();
   setInterval(()=>{if(!away)refreshSense();},30000);
   setTimeout(()=>{if(!away&&lastPollMinute===Math.floor(openedAt/60000))void pollAccount(true);},5000);
