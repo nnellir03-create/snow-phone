@@ -1073,3 +1073,13 @@ for(const workflow of [false,true])test('Read-only library rejects a proposed wr
   assert.deepEqual(events,['model']);
   assert.ok(diagnostics.code);
 });
+
+for(const text of ['帮我找一下笔记本电脑。','Read the keynote.','把笔记本电脑的名称改成晨星。']){
+  test('An embedded topic cannot prefetch note content: '+text,async t=>{
+    const {packet,events}=await chat(t,{...cases.find(sample=>sample.read==='read_notes'),
+      extra:{read:'search_signed_notes',result:signedPage},text,reply:'Could you clarify?'});
+    assert.deepEqual(events,['model']);
+    assert.ok(JSON.stringify(packet.tools).includes('read_notes'));
+    assert.doesNotMatch(JSON.stringify(packet),/FixtureNoteText|AmberFixtureNote/);
+  });
+}

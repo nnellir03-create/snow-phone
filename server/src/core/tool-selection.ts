@@ -16,7 +16,7 @@ const topics={
   forum:/收件箱|inbox|论坛|帖子|发帖|投票|回帖|社交|forum|thread|\bposts?\b|poll|social|\bx forum\b/i,
   moments:/朋友圈|动态|社交|moments|social|\bposts?\b/i,
   reading:/阅读|共读|书签|章节|读到|看书|\bbook\b|\bread(?:ing)?\b|chapter/i,
-  notes:/笔记|筆記|便签|便箋|备忘|備忘|memo\b|notes?\b/i,
+  notes:/笔记|筆記|便签|便箋|备忘录?|備忘錄?|memo\b|notes?\b/i,
   diary:/日记|diary|journal/i,
   relationship:/纪念日|情侣|anniversary|couple/i,
   wallet:/钱包|转账|红包|赠礼|wallet|gift|money/i,
@@ -193,15 +193,20 @@ export function privateChatTools<T extends {name:string}>(tools:readonly T[],inp
   const otherApps=tools.filter(t=>domain(t.name)!=='notes');
   return [note,...chooseTools(otherApps,input,last,changes)];
 }
-// A question alone cannot authorize prefetch. An unrelated clause may
-// contain the text of the proposed note.
-export const noteLookup=(text:string)=>clauses(text).some(part=>topics.notes.test(part)&&readVerb.test(part));
+// Broad topic hints can occur inside unrelated words. Require a whole
+// dictionary token before preparing any disclosure, including signed notes.
+// If segmentation is uncertain, the granted tools remain available on demand.
+export function noteLookup(text:string){
+  const named=clauses(text).filter(part=>topics.notes.test(part)&&
+    parse(part).some(({word})=>topics.notes.exec(word)?.[0]===word));
+  return {named:named.length>0,read:named.some(part=>readVerb.test(part))};
+}
 function canSignNote(input:Context){
   const text=input.current.text.trim();
   // Signing creates a separate record immediately. It cannot stand in for
   // access to a particular existing note or a confirmed append.
   return !!text&&!libraryReadOnly(text)&&!appendRequest.test(text)&&
-    !noteLookup(text)&&!(topics.notes.test(text)&&replaceNote.test(text))&&
+    !noteLookup(text).read&&!(topics.notes.test(text)&&replaceNote.test(text))&&
     !blocksNewNote(text,input.history);
 }
 
