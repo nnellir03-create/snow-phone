@@ -682,7 +682,7 @@ test('Cancelling a music share leaves no message, playback or reply behind',asyn
 
 test('Sharing a song without a note starts a reply and never autoplays the card',async t=>{
   const {page,song,choose,send}=await openSharing(t);
-  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
   await song(daily[2]).click({delay:700});
   await page.locator('[data-share-song]').click();
   await choose('b');
