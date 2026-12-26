@@ -115,29 +115,38 @@ export function retired(w:MemoryWriter,role:string){
   return new Set(w.db.prepare("SELECT target FROM memory_edges WHERE role_id=? AND type IN ('corrects','duplicate')")
     .all(role).map(r=>String(r.target)));
 }
-export function staleReceipts(w:MemoryWriter){
+export function staleReceipts(w:MemoryWriter,batch=false){
   // A regenerated bubble can retain its ID. Start with the exact sources of
   // this record, so a missing mapping or changed revision also fails closed.
-  return w.db.prepare(`SELECT DISTINCT r.job,r.fingerprint FROM memory_live_receipts r JOIN json_each(r.sources) origin
+  return w.db.prepare(`SELECT DISTINCT ${batch?'r.bucket':'r.job,r.fingerprint'} FROM memory_live_receipts r JOIN json_each(r.sources) origin
     LEFT JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job AND s.message=origin.value
     LEFT JOIN messages m ON m.role_id=s.role_id AND m.id=s.message AND m.revision=s.revision
-    WHERE r.role_id=? AND r.bucket=? AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
+    WHERE r.role_id=? AND r.bucket ${batch?'IN (SELECT value FROM json_each(?))':'= ?'} AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
       OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL OR (
         EXISTS (SELECT 1 FROM memory_jobs j WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode IN ('auto','history'))
         AND ${protectedAutomaticSource}))
       AND NOT EXISTS (SELECT 1 FROM memory_jobs j JOIN memory_intents i ON i.role_id=j.role_id AND i.nonce=j.id
         WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode='sense' AND i.fingerprint=origin.value)`);
 }
-export function evidenceGuard(w:MemoryWriter,role:string,includePast=false){
+export function evidenceGuard(w:MemoryWriter,role:string,includePast=false,batch?:Bucket[]){
   const excluded=includePast?new Set<string>():retired(w,role);
+  // Only synchronous list filters pass a batch. Long-lived guards must recheck on every use.
+  if(batch&&batch.length>1){
+    const ids=JSON.stringify(batch.map(r=>r.id));
+    const live=new Set(w.db.prepare(`SELECT DISTINCT bucket FROM memory_live_receipts WHERE role_id=?
+      AND bucket IN (SELECT value FROM json_each(?))`).all(role,ids).map(r=>r.bucket));
+    for(const r of staleReceipts(w,true).all(role,ids))live.delete(r.bucket);
+    return (id:string)=>!excluded.has(id)&&live.has(id);
+  }
   const receipt=w.db.prepare('SELECT 1 FROM memory_live_receipts WHERE role_id=? AND bucket=?');
   const stale=staleReceipts(w);
   return (id:string)=>!excluded.has(id)&&!!receipt.get(role,id)&&!stale.get(role,id);
 }
 
 export function factRows(w:MemoryWriter,role:string,rows:Bucket[],includePast=false){
-  const allowed=evidenceGuard(w,role,includePast);
-  return rows.filter(row=>!row.hidden&&!row.archived&&w.clearance(role,row)==='native'&&allowed(row.id)&&
+  const allowed=evidenceGuard(w,role,includePast,rows);
+  const decision=w.confirmedDecisions(role,rows);
+  return rows.filter(row=>!row.hidden&&!row.archived&&decision(row)==='native'&&allowed(row.id)&&
     !row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
 }
 export function hasFacts(w:MemoryWriter,role:string){

@@ -162,6 +162,26 @@ test('A home scan batches ownership checks and validates each duplicate against 
   assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
 });
 
+test('Library evidence lookups are bounded and never reuse permissions or source versions',async t=>{
+  const {remember,action,db,add,configure}=memoryFixture(t);
+  for(let i=0;i<100;i++)remember('item '+i,{id:'r'+i,sources:[add('source '+i,{id:'s'+i})]});
+  const list=()=>action({action:'view',section:'library'});
+  const queries=t.mock.method(db,'prepare');
+  const result=await list();
+  const calls=queries.mock.callCount();
+  queries.mock.restore();
+  assert.equal(result.factIds.length,100);
+  assert.ok(calls<60,`Prepared ${calls} statements for one list`);
+  db.exec("UPDATE messages SET revision=2 WHERE id='s5'; DELETE FROM memory_source_map WHERE message='s2'");
+  const changed=await list();
+  assert.equal(changed.factIds.length,98);
+  assert.deepEqual(changed.items.filter(i=>!i.readable).map(i=>i.id),['r2','r5']);
+  configure({read:false});
+  const disabled=await list();
+  assert.deepEqual(disabled.factIds,[]);
+  assert.ok(disabled.items.every(i=>!i.readable));
+});
+
 test('Home counts match the owner list across permissions, inactive sources and local materials',async t=>{
   const {writer,remember,action,add,db,configure}=memoryFixture(t);
   assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});

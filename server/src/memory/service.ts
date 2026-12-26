@@ -516,10 +516,10 @@ export class MemoryService{
     return result;
   }
   private confirmed(role:string,rows:Bucket[],forModel=false,original=false){
-    const decisionFor=forModel?(row:Bucket)=>this.writer.clearance(role,row):this.writer.ownerDecisions(role,rows);
+    const decisionFor=this.writer.confirmedDecisions(role,rows);
     // A job can produce unrelated memories. Check the evidence for this bucket only.
     // Withdrawal changes the message revision, so match its stable identity across revisions.
-    const visible=forModel&&evidenceGuard(this.writer,role);
+    const visible=forModel&&evidenceGuard(this.writer,role,false,rows);
     const authorized=rows.some(r=>r.material)&&checkMaterials(this.writer,role,rows,!forModel);
     const approval=this.writer.importApproval(role);
     const alias=(id:string,domain:string)=>domain==='ghost_self'&&approval?.account&&approval.allows(id)
