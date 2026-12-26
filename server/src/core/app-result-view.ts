@@ -81,6 +81,16 @@ function external(t:Translate,value:unknown,depth=0):string[]{
   return [direct,...(nested?external(t,value[nested],depth+1):[])];
 }
 
+// The question concerns one paid amount. Preserve a matching reply, otherwise show the receipt.
+export function orderPriceReply(reply:string|string[],paidYuan?:string){
+  const message=Array.isArray(reply)?reply.join(' '):reply;
+  const amounts=message.normalize('NFKC').match(/[-+−]?\d+(?:[.,]\d+)?/gu)??[];
+  const otherAmount=/[零〇一二两三四五六七八九十百千万]+(?:块|元|角|分)|[$€£]|\b(?:coins?|dollars?|USD|EUR)\b/iu.test(message);
+  if(!paidYuan)return amounts.length||otherAmount?
+    language(message)('我没法核实金额。你说的是哪一单？','I can’t verify that amount. Which order did you mean?'):reply;
+  return !otherAmount&&amounts.length===1&&Number(amounts[0])===Number(paidYuan)?reply:'¥'+paidYuan;
+}
+
 export function renderReadResult(name:string,value:Row,current:string,args:Row={}):string|undefined{
   const t=language(current);
   const plugin=name.startsWith('sp_ext_');

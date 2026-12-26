@@ -107,10 +107,10 @@ export class BrowserToolBridge {
   }
 
   boundRole(owner:Owner,id:string){return this.lookup(owner,id).ref.roleRef;}
-  allows(owner:Owner,id:string,name:string){
+  allows(owner:Owner,id:string,name:string,mcp=false){
     const connection=this.connections.get(id);
     return Boolean(connection&&connection.owner.id===owner.id&&connection.expiresAt>Date.now()&&
-      this.policy.definitions(owner,connection.ref).some(tool=>tool.name===name));
+      this.policy.definitions(owner,connection.ref,mcp).some(tool=>tool.name===name));
   }
 
   private close(id:string){

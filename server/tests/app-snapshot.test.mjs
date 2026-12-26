@@ -137,6 +137,10 @@ async function chat(t,sample){
   repository.approve(base,0);
   repository.activate(repository.save({base,key:'test-only',label:'Synthetic',model:'fixture',protocol,parameters:{}},1),2);
   const transport=async(_url,init)=>{
+    if(sample.onConnect){
+      sample.onConnect();
+      if(!init.beforeSend?.())throw Error('Request cancelled before sending');
+    }
     packets.push(JSON.parse(init.body));
     events.push('model');
     const packet=packets.at(-1);
@@ -176,7 +180,7 @@ async function chat(t,sample){
     });
     sample.memory?.service.register(host,access);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,
-      sample.memory?.service,...Array(17).fill(undefined),()=>true,undefined,undefined,undefined,!sample.legacy);
+      sample.memory?.service,...Array(17).fill(undefined),()=>true,undefined,sample.chat,undefined,!sample.legacy);
   }}});
   t.after(()=>app.close());
   const host='127.0.0.1:'+port,origin='http://'+host;
@@ -198,6 +202,7 @@ async function chat(t,sample){
     memory={...bound.json(),message:turnId};
   }
   const response=await post('/private-chat',{
+    ...(sample.chat&&{chatSource:{role:roleRef,id:'msg'}}),
     stream:true,toolConnectionId:sample.noBridge?undefined:connectionId,turnId,attemptId:randomUUID(),memory,
     input:{history:sample.history??[],current:{id:turnId,text:sample.text},app:sample.app},context:{history:52},personal:{mcp:true,appSnapshot:true,...sample.personal}
   });
@@ -222,6 +227,55 @@ async function chat(t,sample){
     assert.ok(!details.includes(secret),'App or conversation data leaked into diagnostics');
   return {events,packet:packets[0],diagnostics,reply,bill:bill?.list()};
 }
+
+function giftThread(verify=()=>true){
+  const ref=(id,author,preview)=>({id,revision:1,author,preview,withdrawable:false});
+  const previous=[ref('prior-user','user','送我一盏灯'),ref('prior-card','char','送给你的模拟订单 · 便携夹式阅读灯')];
+  return {chatSourceCurrent:()=>true,chatContext(_source,_turn,text){
+    return {history:previous.map(ref=>({ref,role:ref.author==='user'?'user':'assistant',text:ref.preview})),
+      current:ref('msg','user',text),quotes:[],recentOrderPrice(allowed,visible){
+        assert.deepEqual([...visible.values()].map(r=>r.id).filter(id=>id.startsWith('prior-')).sort(),['prior-card','prior-user']);
+        if(allowed('read_shopping_orders'))return {tool:'read_shopping_orders',title:'便携夹式阅读灯',cents:3990,verify};
+      }};
+  }};
+}
+const priceQuestion={scope:'shopping.order',personal:{catalog,voiceCall:true},text:'刚才那盏灯多少钱？告诉我就好，别再买一次。',
+  markers:['便携夹式阅读灯','39.90'],reply:'That lamp cost ¥39.90.'};
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' gives a read-only price follow-up one verified amount and no action',async t=>{
+    const {packet,events,diagnostics}=await chat(t,{...priceQuestion,protocol,chat:giftThread()});
+    const content=JSON.stringify(packet);
+    assert.match(content,/39\.90/);
+    assert.match(content,/verifiedOrderPrice/);
+    assert.doesNotMatch(content,/prior-card|prior-user|991927|BuiltInSyntheticMug|expedite_shopping_gift|start_voice_call|run_private_workflow/);
+    assert.deepEqual(packet.tools??[],[]);
+    assert.deepEqual(events,['model']);
+    assert.deepEqual(diagnostics.snapshotReads,['read_shopping_orders']);
+  });
+}
+test('a price question without an order grant sends no price and offers no new action',async t=>{
+  const {packet,events}=await chat(t,{...priceQuestion,chat:giftThread(),scope:'garden.read',reply:'Which order do you mean?'});
+  assert.doesNotMatch(JSON.stringify(packet),/39\.90|3990|991927|BuiltInSyntheticMug/);
+  assert.deepEqual(packet.tools??[],[]);
+  assert.deepEqual(events,['model']);
+});
+test('a verified gift price is checked again before the provider can see it',async t=>{
+  let valid=true;
+  const {packets,diagnostics,reply}=await chat(t,{...priceQuestion,chat:giftThread(()=>valid),onConnect:()=>{valid=false;},
+    simulate:()=>new Response(mock('openai-compatible',true,false,false,{text:JSON.stringify({reply:'Unverified'})}))});
+  assert.equal(packets.length,0);
+  assert.ok(diagnostics.code);
+  assert.equal(reply,undefined);
+});
+for(const [reply,scope,expectedReply] of [
+  ['That clip-on reading light was 38 coins!','shopping.order','¥39.90'],
+  ['The receipt shows 39.90, but I paid 38.','shopping.order','¥39.90'],
+  ['那盏灯是三十八元。','shopping.order','¥39.90'],
+  ['That cost 38 coins.','garden.read','I can’t verify that amount. Which order did you mean?']
+])test('a price answer cannot substitute an unverified amount: '+reply,async t=>{
+  const {events}=await chat(t,{...priceQuestion,chat:giftThread(),scope,reply,expectedReply});
+  assert.deepEqual(events,['model']);
+});
 
 for(const [label,scope,personal,name,field] of [
   ['card','game.play',{game:true},'invite_star_trail','replyWithCard'],
