@@ -1563,7 +1563,11 @@ test('late time context keeps priority over optional music in the actual outboun
   const input={current:{text:'x'.repeat(15000)},history:[],app:{phonePreview:'',musicComments}};
   const opts={input:24000,settings:{}};
   const estimated=Object.values(builder.build('private-chat',scene,input,opts).tokens).reduce((a,b)=>a+b,0);
-  input.app.phonePreview='x'.repeat(23985-estimated);
+  // Leave the same 15 bytes free even when shorter prompts put padding over the preview limit.
+  const padding=23985-estimated;
+  input.app.phonePreview='x'.repeat(Math.min(4000,padding));
+  input.current.text+='x'.repeat(padding-input.app.phonePreview.length);
+  assert.equal(Object.values(builder.build('private-chat',scene,input,opts).tokens).reduce((a,b)=>a+b,0),23985);
   assert.equal(builder.build('private-chat',scene,input,opts).musicIncluded,true);
   const now=new Date(), represented=now.toISOString();
   const time={localDate:represented.slice(0,10),localTime:represented.slice(11,16),utcOffsetMinutes:0,timeZone:'UTC',
