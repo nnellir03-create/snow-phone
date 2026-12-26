@@ -4,7 +4,7 @@ import {memoryPromptsV1} from '../prompts.ts';
 import {fail} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
-import {rankMidterm} from './midterm-match.ts';
+import {drinkEvidence,rankMidterm} from './midterm-match.ts';
 import {detachedReply} from './source-window.ts';
 
 const week=168*3600000;
@@ -65,8 +65,9 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  let order=lexical?rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes):[];
-  if(rerank&&eligible.length){
+  const evidenceOrder=drinkEvidence(text,eligible,now,input.utcOffsetMinutes);
+  let order=lexical?(evidenceOrder??rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes)):[];
+  if(rerank&&eligible.length&&!evidenceOrder){
     const existing=context.messages.map(m=>m.content).join('\n');
     const absent=eligible.flatMap((r,i)=>existing.includes(r.text)||existing.includes(JSON.stringify(r.text).slice(1,-1))?[]:[i]);
     const positions=new Map(absent.map((id,i)=>[id,i]));
@@ -95,7 +96,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     slots-=keep;
     available-=builder.addCharacterMemories(preview(),selected,budget,keep,instruction).tokens;
   }
-  const result=builder.addMidterm(context,ranked,hit=>hit.turn?
+  const result=builder.addMidterm(context,ranked,hit=>!evidenceOrder&&hit.turn?
     eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined,budget,slots,available);
   if(!result)return;
   const hit=result.selected[0];
