@@ -34,6 +34,7 @@ import {imageReplyV1,voiceReplyV1,simulatedFundsV1,personalActionsV1,changedApps
 import {runToolTurns,type ToolCall} from '../b1/tool-turns.ts';
 import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind} from './daily-tools.ts';
+import {chatTasks} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {packageTool,reservations} from './account-package-tools.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
@@ -674,6 +675,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let evidenceCheck:(()=>void)|undefined;
     const grants=new Set<()=>void>();
     const accountMemory=Boolean(accountActive&&memory&&reference);
+    let work:ReturnType<typeof chatTasks>|undefined;
     const controller=new AbortController();
     const bound=dailyEvent||sceneRead||mcp||accountMemory||origin||bar||pilotTask;
     const current=bound&&roleEvents.eligible(controller.signal,()=>(
@@ -711,6 +713,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // The connection may have waited for TLS after the initial permission check.
         try{
           verifyTurn();
+          work?.verify();
           if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return false;
           return !dailyEvent||dailyEvent.dispatch();
         }catch{return false;}
@@ -721,6 +724,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     });
     const validateMemory=()=>{
       verifyTurn();
+      work?.verify();
       if(source&&reference){
         source.current(owner,reference);
         if(musicOwner&&body.toolConnectionId&&bridge?.boundRole(musicOwner,body.toolConnectionId)!==memoryRole)
@@ -847,6 +851,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       verifyTurn();
       controller.signal.throwIfAborted();
       if(reply.raw.destroyed)throw new DirectFailure('request_cancelled',409);
+      if(event==='tool_request')work?.dispatch(value as Parameters<NonNullable<typeof work>['dispatch']>[0]);
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
     };
     let toolTurn:ReturnType<BrowserToolBridge['begin']>|undefined;
@@ -883,6 +888,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         release=await acquireChatRole(req.raw,agents,role,toolTurn?.signal??controller.signal);
         toolTurn?.beforeRound();
         validateMemory();
+        if(mcp&&accountRepo&&origin&&toolTurn)
+          work=chatTasks(accountRepo,role,body.turnId,options?.dailyZone??body.context.time?.timeZone,toolTurn.definitions);
       }
       if(running>=4)throw new DirectFailure('too_many_requests',429);
       running++;
@@ -993,7 +1000,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
         const blockSpending=name==='private-chat'&&declinesSpending(body.input.current.text,body.input.history);
-        const eligible=(toolTurn?.definitions??[]).filter(tool=>!blockSpending||!spendsFunds(tool.name));
+        const eligible=(toolTurn?.definitions??[]).filter(tool=>
+          (!blockSpending||!spendsFunds(tool.name))&&work?.available(tool.name)!==false);
         const scopedReads=eligible.filter(tool=>{
           if(packageTool(tool.name))return false;
           if(task)return scope.some(name=>name===tool.name);
@@ -1088,7 +1096,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             validateMemory();
             toolTurn?.beforeRound();
             return pluginTurn.run(calls,toolTurn?.signal??controller.signal,budget!,
-              accountRepo&&(()=>accountRepo.claimExternalTurn(pluginTurn.role,body.turnId)));
+              accountRepo&&(()=>accountRepo.turnEffects(pluginTurn.role,body.turnId).claim('external')));
           }
           if(recall&&reference){
             const [call]=calls;
@@ -1129,6 +1137,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             request:req.raw,signal:controller.signal,budget:budget!,memoryTools,validateMemory,
             contextReads,toolTurn,formats,mediaChosen:!!chosenMedia
           });
+          if(work)for(const result of results){
+            const call=calls.find(c=>c.callId===result.callId);
+            if(call)work.receipt(call.name,result.value);
+          }
           if(signing)noteTool='receipt';
           if(choice){
             const picture=choice.name===imageSelection.name;
@@ -1151,7 +1163,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(task&&repository.snapshot().revision!==snapshot.revision)throw new DirectFailure('configuration_changed',409);
           const available=toolTurn?.beforeRound()??[];
           if(pluginTurn?.done())return [];
-          const unlocked=(name:string)=>!mcp||!locks(name).some(lock=>reserved.has(lock));
+          const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&!locks(name).some(lock=>reserved.has(lock));
           return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...(final&&!chosenMedia&&!reserved.size?[final.name]:[]),...memoryTools?.available()??[],...contextReads.names,...pluginTurn?.definitions.map(t=>t.name)??[],
             ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
         },activePackages,(calls,results)=>{

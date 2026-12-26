@@ -114,12 +114,15 @@ export class ProfileRepository {
     if(!this.db.isTransaction)throw Error('Page transaction required');
     this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run('page:'+id,digest,JSON.stringify({sequence}));
   }
-  // An external dispatch may outlive the connection. Store only the request identity,
-  // never arguments, credentials or a claim that the remote operation succeeded.
-  claimExternalTurn(role:string,turn:string){
+  // One dispatch per turn and effect. A marker never asserts that the operation succeeded.
+  turnEffects(role:string,turn:string){
     const digest=createHash('sha256').update(JSON.stringify([role,turn])).digest('hex');
-    return this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
-      .run('external:'+digest,digest).changes===1);
+    const id=(effect:string)=>effect+':'+digest;
+    return {
+      sent:(effect:string)=>!!this.db.prepare('SELECT 1 FROM operations WHERE id=?').get(id(effect)),
+      claim:(effect:string)=>this.transaction(()=>this.db.prepare("INSERT OR IGNORE INTO operations VALUES(?,?,'{\"dispatched\":true}')")
+        .run(id(effect),digest).changes===1)
+    };
   }
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
@@ -240,15 +243,16 @@ export class ProfileRepository {
     return {key,time,interval,context,timeAware,fingerprint};
   }
   // A background read must not initialize account defaults or restore a revoked grant.
-  outreachAccess(role:string,zone:string,now:number,day:string){
+  outreachAccess(role:string,zone:string,now:number,day:string,chatScopes?:ReadonlySet<string>){
     this.assertActive();
     if(!this.hasAppGrants)return;
     const profile=this.get('char',role);
-    if(!profile||JSON.parse(profile.payload).permissions?.[0]!==true)return;
+    if(!profile||!chatScopes&&JSON.parse(profile.payload).permissions?.[0]!==true)return;
     const settings=this.db.prepare(`SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'
-      AND deleted=0 AND json_type(payload,'$.behavior4')='true' AND json_type(payload,'$.toggle0')='true'`).get();
+      AND deleted=0 AND json_type(payload,'$.behavior4')='true' AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes?1:0);
     if(!settings)return;
     const grants=new Set(this.db.prepare('SELECT scope FROM role_app_grants WHERE role=?').all(role).map(row=>String(row.scope)));
+    if(chatScopes)for(const key of grants)if(!chatScopes.has(key))grants.delete(key);
     const life=!!this.db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL').get();
     const events=life&&grants.has('calendar.read')&&this.db.prepare(
       "SELECT 1 FROM calendar_events WHERE role_id=? AND deleted=0 AND id<>'anniversary'").get(role);
