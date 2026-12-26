@@ -2232,16 +2232,38 @@ const memoryPreview=(()=>{
     const pointers=new Map();
     let points,links,labelOrder,width,height,time=p.time||0,last=0,frame,dragged;
     // Like the OB overview, show the most frequent 30 concepts. A pick brings its neighbors into view.
-    const ranked=nodes.map((data,i)=>({data,i,r:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,data.freq)))}))
-      .sort((a,b)=>b.data.freq-a.data.freq);
+    const ranked=nodes.map((data,i)=>({data,i})).sort((a,b)=>b.data.freq-a.data.freq);
+    const overview=ranked.slice(0,30);
+    const neighbors=new Map();
+    let overviewLayout;
     function build(){
-      const focus=nodes[p.focus],near=new Set();
-      if(focus)for(const e of edges){
-        if(e.source===focus.id)near.add(e.target);
-        if(e.target===focus.id)near.add(e.source);
+      const focus=nodes[p.focus];
+      if(focus&&picker&&!neighbors.size){
+        for(const n of nodes)neighbors.set(n.id,new Set());
+        for(const edge of edges){
+          neighbors.get(edge.source)?.add(edge.target);
+          neighbors.get(edge.target)?.add(edge.source);
+        }
       }
-      const priority=a=>a.data===focus?2:Number(near.has(a.data.id));
-      points=focus&&ranked.length>30?[...ranked].sort((a,b)=>priority(b)-priority(a)).slice(0,30):ranked.slice(0,30);
+      const near=neighbors.get(focus?.id);
+      const visible=new Set();
+      if(near){
+        visible.add(p.focus);
+        for(const {data,i} of ranked){
+          if(visible.size===30)break;
+          if(near.has(data.id))visible.add(i);
+        }
+      }
+      for(const {i} of overview)if(visible.size<30)visible.add(i);
+      // A change of selection within this layout must not move nodes or discard keyboard focus.
+      if(points&&points.every(a=>visible.has(a.i)))return;
+      if(!focus&&overviewLayout){
+        ({points,links}=overviewLayout);
+        for(const a of points){a.x=a.startX;a.y=a.startY;}
+        layer.replaceChildren(...overviewLayout.children);
+        return;
+      }
+      points=Array.from(visible,i=>({data:nodes[i],i,r:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,nodes[i].freq)))}));
       const byId=new Map(points.map(a=>[a.data.id,a]));
       links=[];
       for(const e of edges){
@@ -2262,11 +2284,16 @@ const memoryPreview=(()=>{
         a.el=el;a.orbit=el.querySelector('.orbit');
         a.text=el.querySelector('text');a.half=a.text.getComputedTextLength()/2;
       });
+      if(!focus){
+        for(const a of points){a.startX=a.x;a.startY=a.y;}
+        overviewLayout={points,links,children:Array.from(layer.children)};
+      }
     }
     function focusNode(i){
       p.focus=i;
       if(picker)picker.value=i??'';
-      if(!points||nodes.length>30)build();
+      const prior=points;
+      if(!points||picker)build();
       const node=nodes[i],lit=new Set([i]);
       for(const {a,b,el} of links){
         const linked=a.i===i||b.i===i;
@@ -2279,14 +2306,15 @@ const memoryPreview=(()=>{
       }
       if(!node)matches.replaceChildren();
       else{
-        const ids=new Set(node.buckets),items=active(s).filter(m=>ids.has(m.id)&&!m.hidden);
+        const ids=new Set(node.buckets),items=(p.data.items??active(s)).filter(m=>ids.has(m.id)&&!m.hidden);
         matches.innerHTML='<header><strong data-keep-language>'+esc(node.label)+'</strong><button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></header>'+
           (items.map(m=>btn('detail:'+esc(m.id),'<span data-keep-language>'+esc(m.title)+'</span><span aria-hidden="true">›</span>','mem-row')).join('')||status(tr('暂无可查看的记忆','No memories available')));
         matches.scrollTop=0;
       }
       const point=points.find(a=>a.i===i);
       labelOrder=point?[point,...points.filter(a=>a!==point)]:points;
-      draw();
+      if(prior===points)placeLabels();
+      else draw();
       if(node){
         const x=point.px*camera.k+camera.x,y=point.py*camera.k+camera.y;
         const bottom=height-matches.offsetHeight-38;
@@ -2315,7 +2343,10 @@ const memoryPreview=(()=>{
         const dx=b.px-a.px,dy=b.py-a.py,d=Math.hypot(dx,dy)||1;
         el.setAttribute('transform','matrix('+[dx,dy,-dy/d,dx/d,a.px,a.py].join(' ')+')');
       }
-      // Prefer upright labels below the point. Give the selected label priority in dense clusters.
+      placeLabels();
+    }
+    // Prefer upright labels below the point. Give the selected label priority in dense clusters.
+    function placeLabels(){
       const boxes=[];
       for(const a of labelOrder){
         let visible=false;
@@ -2323,7 +2354,9 @@ const memoryPreview=(()=>{
           const top=a.py+offset-12,left=a.px-a.half,right=a.px+a.half;
           if(boxes.some(b=>left<b.right+4&&right>b.left-4&&Math.abs(top-b.top)<17))continue;
           if(points.some(b=>a!==b&&b.px>left-b.r-2&&b.px<right+b.r+2&&b.py>top-b.r-2&&b.py<top+16+b.r))continue;
-          boxes.push({left,right,top});a.text.setAttribute('y',offset);visible=true;break;
+          boxes.push({left,right,top});
+          if(a.offset!==offset){a.offset=offset;a.text.setAttribute('y',offset);}
+          visible=true;break;
         }
         a.text.style.display=visible?'':'none';
       }
@@ -2379,7 +2412,8 @@ const memoryPreview=(()=>{
     svg.onkeydown=e=>{
       const el=e.target.closest('[data-node]');
       if(e.key==='Escape')focusNode();
-      if(el&&['Enter',' '].includes(e.key)){e.preventDefault();toggle(Number(el.dataset.node));}
+      else if(el&&['Enter',' '].includes(e.key)){e.preventDefault();toggle(Number(el.dataset.node));}
+      if(el&&!el.isConnected)(points.find(a=>a.i===Number(el.dataset.node))?.el??picker)?.focus({preventScroll:true});
     };
     map.onclick=e=>{
       const action=e.target.closest('[data-graph-action]')?.dataset.graphAction;
@@ -2389,7 +2423,10 @@ const memoryPreview=(()=>{
         Object.assign(camera,{k:1,x:0,y:0});time=0;points=null;focusNode();
       }
     };
-    function resize(){width=svg.clientWidth;height=svg.clientHeight;draw();}
+    function resize(){
+      if(width===svg.clientWidth&&height===svg.clientHeight)return;
+      width=svg.clientWidth;height=svg.clientHeight;draw();
+    }
     const observer=new ResizeObserver(resize);
     width=svg.clientWidth;height=svg.clientHeight;
     focusNode(p.focus);
