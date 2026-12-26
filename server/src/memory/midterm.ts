@@ -1,16 +1,39 @@
 import {isDeepStrictEqual} from 'node:util';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {fail} from '../contracts.ts';
+import {fail,type Message} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
 import {drinkEvidence,rankMidterm} from './midterm-match.ts';
 import {detachedReply} from './source-window.ts';
 
 const week=168*3600000;
-type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number};
+type Row={id:string;revision:number;turn:string|null;author:string;text:string;createdAt:number;blocked:number;shopOrderId:string|null};
 export type MidtermInput={recent:readonly string[];utcOffsetMinutes?:number;timeAllowed?:()=>boolean};
 export type MidtermRead={texts:readonly string[];tokens:number;verify:()=>void};
+
+// Match a topic only in the dialogue already selected for this request.
+// A simulated order label corroborates the subject of a gift request, never
+// payment, delivery or permission. Browser-created cards can lack a turn ID.
+function visibleTopic(dialogue:readonly Message[],items:Row[],window:Row[],index:number):Row[]|undefined{
+  const user=items[index];
+  const at=dialogue.findIndex(m=>m.role==='user'&&m.content===user.text);
+  if(at<0)return;
+  if(!/[？?吗呢啥哪]|什么|怎么|是否/u.test(user.text))return [user];
+  if(!/(?:愿意|能|可以|请).{0,32}送(?:给)?我/u.test(user.text))return;
+  for(let j=at+1;dialogue[j]?.role==='assistant';j++){
+    const content=dialogue[j].content;
+    const title=content.match(/^送给你的模拟订单 · (.{2,})$/u)?.[1];
+    if(!title||!user.text.includes(title))continue;
+    for(let k=index-1;k>=0&&items[k].author!=='user';k--){
+      const card=items[k];
+      if(card.text!==content)continue;
+      if(!user.turn)continue;
+      if(card.turn===user.turn||(!card.turn&&card.shopOrderId==='gift-'+user.turn&&window[window.indexOf(user)-1]===card))
+        return [user,card];
+    }
+  }
+}
 
 // Work only from live, server-owned messages. Receipted sources stay under OB's
 // visibility policy, including after a memory is hidden, archived or corrected.
@@ -31,6 +54,8 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   // turn an archived or promoted message into a native midterm memory.
   const promoted=writer.promotedSourceSql();
   const sql=`SELECT id,revision,turn_id AS turn,author,created_at AS createdAt,
+    CASE WHEN author IN ('char','assistant') AND source_ordinal IS NULL AND turn_id IS NULL
+      AND json_extract(payload,'$.deliveryOrderId') IS NULL THEN json_extract(payload,'$.shopOrderId') END AS shopOrderId,
     CASE WHEN source_ordinal IS NULL AND NOT ${promoted} AND NOT ${detachedReply('messages')}
       AND deleted=0 AND replaced_by_attempt IS NULL AND NOT ${writer.eventSourceSql()}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
@@ -68,8 +93,16 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  const drinks=(items:Row[])=>drinkEvidence(text,items,Date.now(),input.utcOffsetMinutes,input.recent);
-  const evidenceOrder=drinks(eligible);
+  const dialogue=context.dialogueStart===undefined?[]:context.messages.slice(context.dialogueStart,-1);
+  const drinks=(items:Row[],window:Row[])=>{
+    let topic:Row[]|undefined;
+    const order=drinkEvidence(text,items,Date.now(),input.utcOffsetMinutes,index=>{
+      topic=visibleTopic(dialogue,items,window,index);
+      return !!topic;
+    });
+    return {order,topic};
+  };
+  const {order:evidenceOrder,topic}=drinks(eligible,rows);
   let order=lexical?(evidenceOrder??rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes)):[];
   if(rerank&&eligible.length&&!evidenceOrder){
     const existing=context.messages.map(m=>m.content).join('\n');
@@ -119,9 +152,10 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     // Recheck uniqueness on edits and the question's date across midnight.
     const minute=Math.floor(Date.now()/60000);
     if(evidenceOrder&&(changed||minute!==checkedMinute)){
-      const fresh=filterWindow(readWindow());
-      const [index]=drinks(fresh)??[];
-      if(fresh[index]?.id!==hit.id)return fail(403,'memory_stale');
+      const window=readWindow(),fresh=filterWindow(window);
+      const current=drinks(fresh,window);
+      if(fresh[current.order?.[0]??-1]?.id!==hit.id||!isDeepStrictEqual(current.topic,topic))
+        return fail(403,'memory_stale');
     }
     checkedMinute=minute;
     seen=next;

@@ -118,7 +118,7 @@ function dayHint(query:string){
 // Use a completed action and its object, never an assistant's guess or an
 // incidental overlap such as “的是”. Undefined leaves ordinary ranking intact.
 export function drinkEvidence(query:string,rows:readonly {author:string;text:string;createdAt:number}[],
-  now:number,offset?:number,recent:readonly string[]=[]):number[]|undefined{
+  now:number,offset:number|undefined,visibleTopic:(index:number)=>boolean):number[]|undefined{
   const question=query.match(/喝(?:了|过|的)?(?:饮品|饮料)?是?(?:什么|啥|哪)/u);
   if(!question)return;
   const before=query.slice(0,question.index);
@@ -146,8 +146,8 @@ export function drinkEvidence(query:string,rows:readonly {author:string;text:str
     // Keep the original age cap without treating it as a calendar day.
     if(recap&&now-row.createdAt>=day)continue;
     // The authorized window is ordered newest first.
-    if(recap&&anchor===undefined&&recent.includes(row.text)&&!/[？?没未不]|打算|准备/u.test(row.text)&&
-       topics.every(key=>normalize(row.text).includes(key)))anchor=i;
+    if(recap&&anchor===undefined&&!/[没未不猜]|打算|准备|计划|考虑|想要|想买|想选|我要|明天|也许|可能/u.test(row.text)&&
+       topics.every(key=>normalize(row.text).includes(key))&&visibleTopic(i))anchor=i;
     if(hint!==undefined&&!recap&&(hint<0||date(now)-date(row.createdAt)!==hint))continue;
     const text=row.text.trim();
     if(/[？?给帮替送]|打算|准备|想喝|昨天|昨晚|前天|明天|上周|上次|(?:周|星期)[一二三四五六日天]|[零一二三四五六七八九十两\d][年月日号]/u.test(text))continue;
