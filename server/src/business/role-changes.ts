@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type {AppChange} from '../core/agent-runtime.ts';
 
 type Delta={entity:string;prior:string|null;after:string|null};
@@ -11,22 +12,37 @@ const sources=new Set(['role_app_grants','messages','calendar_events','app_recor
   'reading_states','moments','orders','notes','shared_playlists']);
 // JSON-valued columns can already be decoded in older SQLite trigger images.
 const decoded=(value:unknown)=>typeof value==='string'?JSON.parse(value):value;
+const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
+export const turnDigest=(role:string,turn:string)=>hash(JSON.stringify([role,turn]));
+export const observation=(attempt:string,keys:readonly AppChange[])=>'observed:'+hash(attempt)+':'+keys.join(',');
 
 // Project the account's existing commit stream once, alongside the page cursor.
 // Keep only identifiers and sequence numbers. No content, tool arguments or new writes.
 export class RoleChanges {
   private roles=new Map<string,Cursor>();
   private revoked=new Map<string,number>();
+  private delivered=new Map<string,Map<string,Set<string>>>();
   revokedAt(role:string){return this.revoked.get(role)??0;}
-  read(role:string,grants:ReadonlySet<string>){
+  read(role:string,grants:ReadonlySet<string>,turn?:string){
     const cursor=this.roles.get(role);
-    if(!cursor?.ready)return [];
+    if(!cursor?.ready||turn!==undefined&&cursor.turn!==turn)return [];
     return [...cursor.pending].filter(([key,at])=>(!cursor.turn||at<=cursor.start)&&grants.has(scopes[key])).map(([key])=>key);
   }
   observe(batch:Delta[],sequence:number){
     // An imported archive is a baseline, never a set of fresh app events.
-    if(batch.some(change=>change.entity==='imports')){this.roles.clear();return;}
+    if(batch.some(change=>change.entity==='imports')){this.roles.clear();this.delivered.clear();return;}
     for(const {entity,prior,after} of batch){
+      if(entity==='operations'){
+        if(!after?.startsWith('["role:')||!after.includes(':observed:'))continue;
+        const [id,digest,result]=decoded(after);
+        if(result!=='{"dispatched":true}'||!id.startsWith('role:'+digest+':observed:'))continue;
+        const [,,,attempt,keys]=id.split(':');
+        if(!attempt||!keys)continue;
+        const attempts=this.delivered.get(digest)??new Map();
+        attempts.set(attempt,new Set(keys.split(',')));
+        this.delivered.set(digest,attempts);
+        continue;
+      }
       if(!sources.has(entity)||!after&&entity!=='role_app_grants')continue;
       // Recovery images follow the stored (non-generated) columns of each table.
       const row=decoded(after??prior);
@@ -44,12 +60,17 @@ export class RoleChanges {
         if(previous&&previous[11]===attempt&&previous[10]===turn)continue;
         const cursor=this.roles.get(role);
         if(author==='user'){
+          if(cursor?.turn&&this.delivered.size)this.delivered.delete(turnDigest(role,cursor.turn));
           if(cursor){cursor.turn=turn;cursor.start=sequence;}
           else this.roles.set(role,{turn,start:sequence,ready:false,pending:new Map()});
         }else if(author==='char'&&attempt&&cursor&&cursor.turn===turn){
-          // A failed or stale response cannot consume this turn's observations.
-          // A commit made while the reply was in flight belongs to the next turn.
-          for(const [key,at] of cursor.pending)if(at<=cursor.start)cursor.pending.delete(key);
+          // Only the saved attempt can acknowledge names it actually received.
+          // Newer changes in the same app stay pending for the next turn.
+          if(this.delivered.size){
+            const digest=turnDigest(role,turn),seen=this.delivered.get(digest)?.get(hash(attempt));
+            for(const [key,at] of cursor.pending)if(at<=cursor.start&&seen?.has(key))cursor.pending.delete(key);
+            this.delivered.delete(digest);
+          }
           cursor.ready=true;
           cursor.turn=undefined;
         }

@@ -67,11 +67,19 @@ test('committed app changes survive restart and failed turns, with isolated gran
     grants.allow(role,'calendar.read');
   }
   const tools=['get_upcoming_events','get_garden_status','read_character_diary','get_character_schedule'].map(name=>({name}));
-  const changes=(role='a')=>chatTasks(repo,role,'synthetic','UTC',tools).changes;
-  const user=(role,turnId)=>repo.conversations.saveMessages(role,randomUUID(),{action:'append',
-    messages:[{id:turnId,profile:{role,author:'user',turnId,text:'你好'}}]});
-  const reply=(role,turnId)=>repo.conversations.saveMessages(role,randomUUID(),{action:'append',source:{id:turnId,revision:1},
-    messages:[{id:randomUUID(),profile:{role,author:'char',turnId,attemptId:randomUUID(),text:'你好'}}]});
+  const turns=new Map();
+  const changes=(role='a')=>chatTasks(repo,role,turns.get(role)??'initial','UTC',tools).changes;
+  const user=(role,turnId)=>{
+    repo.conversations.saveMessages(role,randomUUID(),{action:'append',
+      messages:[{id:turnId,profile:{role,author:'user',turnId,text:'你好'}}]});
+    turns.set(role,turnId);
+  };
+  const reply=(role,turnId)=>{
+    const work=chatTasks(repo,role,turnId,'UTC',tools),attemptId=randomUUID();
+    work.observed(attemptId,work.changes);
+    return repo.conversations.saveMessages(role,randomUUID(),{action:'append',source:{id:turnId,revision:1},
+      messages:[{id:randomUUID(),profile:{role,author:'char',turnId,attemptId,text:'你好'}}]});
+  };
   const save=(domain,id,payload)=>repo.life.fromPage(randomUUID(),[{role:'a',domain,id,expectedRevision:0,action:'save',payload}]);
   const day='2026-12-25';
   const event={title:'私密内容',date:day,time:'09:00'};
@@ -84,11 +92,12 @@ test('committed app changes survive restart and failed turns, with isolated gran
   save('diary','item',{day,text:'保留日记原文'});
   repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:0,
     value:{acceptedAt:1,garden:{active:{species:'lemon',health:70,care:1}}}});
+  user('a','failed');
+  user('b','checking');
   const head=repo.pageHead();
   assert.deepEqual(changes(),['calendar','diary','garden']);
   assert.deepEqual(changes('b'),[]);
   assert.deepEqual(repo.pageHead(),head);
-  user('a','failed');
   repo.close();repo=open(false);grants=repo.appGrants(true);
   assert.deepEqual(changes(),['calendar','diary','garden']);
   grants.remove('a','calendar.read');
@@ -101,8 +110,10 @@ test('committed app changes survive restart and failed turns, with isolated gran
   save('calendar','during',event);
   assert.deepEqual(changes(),['diary','garden'],'a second page cannot announce an in-flight change twice');
   reply('a','pending');
+  user('a','done');
   assert.deepEqual(changes(),['calendar']);
-  user('a','done');reply('a','done');
+  reply('a','done');
+  user('a','after');
   assert.deepEqual(changes(),[]);
   const stamp=()=>chatTasks(repo,'a','done','UTC',tools).stamp();
   repo.close();repo=open(false);grants=repo.appGrants(true);
@@ -162,4 +173,97 @@ test('recovery images with nested JSON values remain readable',async()=>{
   const couple=care=>JSON.stringify(['a','a','char',0,1,0,null,{acceptedAt:1,garden:{care}},'couple']);
   changes.observe([{entity:'app_records',prior:couple(0),after:couple(1)}],3);
   assert.deepEqual(changes.read('a',new Set(['garden.read'])),['garden']);
+});
+
+function inFlight(t){
+  const root=mkdtempSync(join(tmpdir(),'role-cursor-'));
+  const open=initialize=>new ProfileRepository(join(root,'db.sqlite'),undefined,
+    {generation:'cursor',path:join(root,'history.sqlite'),initialize});
+  let repo=open(true);
+  t.after(()=>{repo.close();rmSync(root,{recursive:true,force:true});});
+  const role='a',tools=['get_upcoming_events','read_character_diary'].map(name=>({name}));
+  const grants=repo.appGrants(true);
+  repo.transaction(()=>repo.db.exec("INSERT INTO imports(digest,summary,conversation_summary,apps_summary,life_summary) VALUES('mock','{}','{}','{}','{}')"));
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true}});
+  repo.save('char',role,0,{name:role},randomUUID(),randomUUID());
+  grants.allow(role,'calendar.read');
+  const send=turnId=>repo.conversations.saveMessages(role,randomUUID(),{action:'append',
+    messages:[{id:turnId,profile:{role,author:'user',turnId,text:'你好'}}]});
+  const reply=(turnId,attemptId)=>repo.conversations.saveMessages(role,randomUUID(),{action:'append',source:{id:turnId,revision:1},
+    messages:[{id:randomUUID(),profile:{role,author:'char',turnId,attemptId,text:'你好'}}]});
+  const event=domain=>repo.life.fromPage(randomUUID(),[{role,domain,id:randomUUID(),expectedRevision:0,action:'save',
+    payload:domain==='calendar'?{date:'2026-12-24',time:'09:00',title:'私密日历'}:{day:'2026-12-24',text:'私密日记'}}]);
+  send('initial');reply('initial','first');
+  event('calendar');event('diary');send('a');
+  return {send,reply,event,grants,work:(turn,catalog=tools)=>chatTasks(repo,role,turn,'UTC',catalog),
+    head:()=>repo.pageHead(),sequence:()=>repo.watermark().sequence,
+    restart(){repo.close();repo=open(false);repo.appGrants(true);}};
+}
+
+test('a second tab cannot consume changes it never saw or expose them to an older source',t=>{
+  const f=inFlight(t),a=f.work('a');
+  assert.deepEqual(a.changes,['calendar','diary']);
+  a.observed('late',a.changes);
+  f.send('b');
+  assert.deepEqual(f.work('a').changes,[]);
+  const before=f.sequence();
+  a.observed('superseded',a.changes);
+  assert.equal(f.sequence(),before);
+  f.reply('b','no-tools');
+  f.reply('a','late');
+  f.restart();
+  f.send('c');
+  assert.deepEqual(f.work('c').changes,['calendar','diary']);
+});
+
+test('only the saved attempt consumes its selected app names, including after restart',t=>{
+  const f=inFlight(t),a=f.work('a'),head=f.head(),before=f.sequence();
+  a.observed('empty',[]);
+  a.observed('unseen',['music']);
+  assert.equal(f.sequence(),before);
+  a.observed('failed',['diary']);
+  a.observed('delivered',['calendar','calendar']);
+  a.observed('delivered',['calendar']);
+  assert.equal(f.sequence(),before+2);
+  assert.doesNotMatch(JSON.stringify([...a.ledger.sent()]),/failed|delivered|私密/);
+  assert.deepEqual(f.head(),head);
+  f.restart();
+  assert.deepEqual(f.work('a').changes,['calendar','diary']);
+  f.reply('a','delivered');
+  f.restart();
+  f.send('b');
+  assert.deepEqual(f.work('b').changes,['diary']);
+});
+
+test('a reply without an observation cannot clear an earlier turn’s events',t=>{
+  const f=inFlight(t);
+  f.send('b');
+  f.reply('b','no-tools');
+  f.restart();
+  f.send('c');
+  assert.deepEqual(f.work('c').changes,['calendar','diary']);
+});
+
+test('the current page cannot acknowledge a grant missing from its bound tool catalog',t=>{
+  const f=inFlight(t),before=f.sequence(),page=f.work('a',[{name:'get_upcoming_events'}]);
+  assert.deepEqual(page.changes,['calendar']);
+  page.observed('attempt',['diary']);
+  assert.equal(f.sequence(),before);
+  f.reply('a','attempt');
+  f.send('b');
+  assert.deepEqual(f.work('b').changes,['calendar','diary']);
+});
+
+test('revocation or a new app revision in flight cannot be acknowledged by an earlier observation',t=>{
+  const f=inFlight(t),a=f.work('a');
+  f.grants.remove('a','character.schedule.read');
+  const before=f.sequence();
+  a.observed('delivery',['diary']);
+  assert.equal(f.sequence(),before);
+  a.observed('delivery',['calendar']);
+  f.event('calendar');
+  f.reply('a','delivery');
+  f.restart();
+  f.send('b');
+  assert.deepEqual(f.work('b').changes,['calendar']);
 });

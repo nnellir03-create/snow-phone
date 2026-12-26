@@ -1,6 +1,6 @@
 import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {roleToolReceipt} from './role-tool-receipt.ts';
-import {RoleChanges} from './role-changes.ts';
+import {RoleChanges,turnDigest} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {appGrantSchema} from './recovery.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
@@ -131,7 +131,7 @@ export class ProfileRepository {
   }
   // One dispatch per turn and effect. A marker never asserts that the operation succeeded.
   turnEffects(role:string,turn:string){
-    const digest=createHash('sha256').update(JSON.stringify([role,turn])).digest('hex');
+    const digest=turnDigest(role,turn);
     const prefix='role:'+digest+':';
     return {
       sent:()=>new Set(this.db.prepare('SELECT id FROM operations WHERE id GLOB ?').all(prefix+'*')
@@ -476,11 +476,11 @@ export class ProfileRepository {
   private pageSequence=0;
   private pageDigest?:string;
   private changes=new RoleChanges();
-  roleChanges(role:string){
-    if(!this.hasAppGrants||!this.pageHead())return;
+  roleChanges(role:string,turn:string){
+    if(!turn||!this.hasAppGrants||!this.pageHead())return;
     const rows=this.db.prepare(`SELECT scope FROM role_app_grants WHERE role=? AND EXISTS(
       SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true')`).all(role);
-    return this.changes.read(role,new Set(rows.map(row=>String(row.scope))));
+    return this.changes.read(role,new Set(rows.map(row=>String(row.scope))),turn);
   }
   pageHead(){
     const head=this.watermark();

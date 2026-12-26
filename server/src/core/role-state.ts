@@ -1,6 +1,8 @@
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import type {ProfileRepository} from '../business/profile-repository.ts';
+import {observation} from '../business/role-changes.ts';
+import {roleEvents,type AppChange} from './agent-runtime.ts';
 import {fail} from '../contracts.ts';
 import {calendar} from './daily-input.ts';
 import {dailyKind} from './daily-tools.ts';
@@ -164,5 +166,13 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
     return createHash('sha256').update(JSON.stringify([role,turn,zone,state.day,access,repo.workflowVersion(role),state.daily,
       state.care,[...names].filter(name=>!dailyKind(name)).sort()])).digest('hex');
   }
-  return {available,dispatch,receipt,verify,stamp,ledger,sent,changes:repo.roleChanges?.(role)};
+  // The request still checks that it has a shared reading position before
+  // selecting a reading hint. The bound catalog can only narrow account grants.
+  const changes=names.size?roleEvents.apps(tools,repo.roleChanges?.(role,turn),true):[];
+  function observed(attemptId:string,selected:readonly AppChange[]){
+    if(!attemptId||!changes.length||!selected.length)return;
+    const live=repo.roleChanges(role,turn)?.filter(name=>changes.includes(name)&&selected.includes(name));
+    if(live?.length)ledger.claim(observation(attemptId,live));
+  }
+  return {available,dispatch,receipt,verify,stamp,ledger,sent,changes,observed};
 }

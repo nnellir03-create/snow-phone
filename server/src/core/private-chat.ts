@@ -904,6 +904,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let offeredActions:string[]|undefined;
     const readCache=new TurnReads();
     let workflowSummary:WorkflowSummary|undefined;
+    let selectedChanges:AppChange[]|undefined;
     let snapshotReads:string[]|undefined;
     let toolRounds:{tools:string[];status?:number}[]|undefined;
     const trace=name==='private-chat'?new ModelTrace():undefined;
@@ -1084,7 +1085,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           fixed,flexible,library,game,listening,discovery,musicAllowed,musicComment:!!(built.musicIncluded&&musicOffer),
           social:privateOwner&&!fixed&&!recall
         });
-        if(system&&changes.length)system.content+=' '+changedAppsV1+' '+JSON.stringify(changes);
+        if(system&&changes.length){
+          system.content+=' '+changedAppsV1+' '+JSON.stringify(changes);
+          selectedChanges=changes;
+        }
         if(system&&prices){
           system.content+=simulatedFundsV1;
           if(!useSnapshot)system.content+=JSON.stringify({currentPrices:prices});
@@ -1419,6 +1423,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const card=commitBar();
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
+      if(selectedChanges)work?.observed(body.attemptId,selectedChanges);
       if(name==='private-chat'||daily)meter?.result('pending');
       if(contextEligible&&!describeCapabilities&&memoryRole&&memory&&body.memory&&meter?.peakInput!==undefined){
         try{memory.observePressure?.(memoryRole,meter.peakInput,snapshot.parameters.contextWindow)}
