@@ -1,4 +1,6 @@
 import {z} from 'zod';
+import type {Tool} from '../b1/tool-codec.ts';
+import type {workflowSchema} from './private-workflow.ts';
 
 const catalogText=z.string().trim().min(1).max(80).regex(/^(?!.*\d{7})[^:<>@/\\\r\n]+$/);
 const song=z.strictObject({
@@ -9,9 +11,22 @@ const pending=z.strictObject({status:z.enum(['pending_delivery','unavailable'])}
 const empty=z.strictObject({});
 const music={pack:'music',permission:'music.control'} as const;
 
+// Only after strict outer parsing. The workflow still validates the stripped
+// arguments, rechecks live grants and releases the reply on a verified receipt.
+export function normalizeListenInvite<T extends z.infer<typeof workflowSchema>>(plan:T,tools:readonly Tool[]){
+  const [step]=plan.steps;
+  if(plan.steps.length!==1||Object.keys(plan).length!==1||step.name!=='listen_invite'||
+    step.when||step.bind||step.select)return plan;
+  const {replyWithCard,...args}=step.arguments;
+  if(typeof replyWithCard!=='string'||!replyWithCard.trim()||replyWithCard.length>16000||
+    typeof args.artist!=='string'||!song.safeParse(args).success||
+    !tools.find(tool=>tool.name===step.name)?.validateArguments(step.arguments))return plan;
+  return {...plan,steps:[{...step,arguments:args}],replyAfterSuccess:replyWithCard.trim()};
+}
+
 export const musicChatTools=[
   {...music,name:'listen_invite',risk:3,
-    description:'Invite the user to listen together to one matching song. The invitation is delivered with your reply. Only the user can join or start playback.',
+    description:'Invite the user to listen together. When the title and artist are known, call listen_invite directly. The invitation accompanies your reply. Only the user can join or start playback.',
     input:song,output:pending},
   {...music,name:'song_share',risk:3,
     description:'Attach the current shared song to your next reply. This does not publish anything outside the conversation.',

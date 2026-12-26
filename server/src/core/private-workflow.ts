@@ -262,6 +262,8 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
     for(const {node,call,cached} of jobs){
       let value=cached??fresh[pos++];
       if(!value||!host.verified(call,value))return finish('failed');
+      if(call.name==='search_shared_music'&&steps[readCount]?.name==='listen_invite'&&
+        (!Array.isArray(value.tracks)||!value.tracks.length))return finish('unavailable');
       if(catalogs.has(node.id)&&host.complete){
         value=await host.complete(call,value,steps.length-index);
         host.signal.throwIfAborted();
