@@ -331,10 +331,12 @@ for(const mode of ['disabled','oversize','oversize-marked'])for(const longFirst 
     if(mode!=='oversize-marked')put('later',12,'user','later question');
     put('answer',13,'char','x'.repeat(900));
     put('now',14,'user','Now',{turnId:'turn'});
-    const run=memories=>{
+    // A shorter base prompt leaves room for both marks. Preserve the original
+    // tight-space case at the same 3072-byte cap with a synthetic profile.
+    const run=(memories,persona={background:'P'.repeat(1100)})=>{
       const chat=repo.conversations.chatContext(source,'turn','Now',count,3072);
       assert.deepEqual(chat.localMemories(memories),memories);
-      const result=new ContextBuilder().build('private-chat',scene,{current:{text:'Now'},history:[],memories},
+      const result=new ContextBuilder().build('private-chat',scene,{current:{text:'Now'},history:[],memories,persona},
         {chat,input:3072,memoryReserve:1200,settings:{history:count}});
       assert.equal(chat.verify(),true);
       assert.equal(result.tokens.history,0);
@@ -347,6 +349,11 @@ for(const mode of ['disabled','oversize','oversize-marked'])for(const longFirst 
     const result=run(longFirst?[large,short]:[short,large]);
     assert.equal(result.tokens.memory,42);
     assert.deepEqual(result.messages,control.messages);
+    if(!count){
+      const both=longFirst?[large,short]:[short,large];
+      const saved=run(both,null).messages.find(message=>message.content.startsWith('Saved local memories'));
+      assert.deepEqual(JSON.parse(saved.content.split('\n')[1]),both);
+    }
   });
 }
 

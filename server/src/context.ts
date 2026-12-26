@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
-import {isCharacterScene,memoryPromptsV1,systemPrompt} from './prompts.ts';
+import {isCharacterScene,memoryPromptsV1,privateActivityV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
 
@@ -357,6 +357,7 @@ export class ContextBuilder {
     };
 
     const rules = systemPrompt(name, {actorKind:input.app?.actorKind,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+      media: Boolean(input.app?.media),habitStatus: Boolean(input.app?.habitStatus),
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
@@ -387,10 +388,18 @@ export class ContextBuilder {
         if (Object.keys(selected).length) take('persona','user','Persona\n'+JSON.stringify(selected));
       }
     }
-    if (appContent && !take('app', 'user', appContent) &&
-        !(optionalActivity&&requiredApp&&take('app','user',requiredApp))) {
-      return fail(422, 'context_budget_exceeded');
+    // Keep the optional activity and its instruction together, after the persona.
+    let context=requiredApp;
+    if(optionalActivity&&appContent){
+      const cost=Buffer.byteLength(privateActivityV1);
+      if(estimate(appContent)+cost<=remaining){
+        context=appContent;
+        messages[0].content+=privateActivityV1;
+        tokens.system+=cost;
+        remaining-=cost;
+      }
     }
+    if(context&&!take('app','user',context))return fail(422,'context_budget_exceeded');
     const selection:Selection={};
     const chat=name==='private-chat'?params.chat:undefined;
     // Keep every visible chat bubble and its reference together in the same budget.

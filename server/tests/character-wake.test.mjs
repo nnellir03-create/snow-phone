@@ -1647,6 +1647,8 @@ test('PRIVATE star trail '+mode+(legacy?' legacy continuation':''),async t=>{
    assert.equal(counts(),0);
    return;
  }
+ // Saving the response precedes the card's separate authoritative match check.
+ await accept.waitFor();
  assert.equal(await accept.count(),1);
  assert.equal(counts(),1);
  if(legacy){

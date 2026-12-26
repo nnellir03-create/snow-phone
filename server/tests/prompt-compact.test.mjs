@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {ContextBuilder,LanguageScenes} from '../dist/context.js';
+import {
+  habitContactV1,privateChatActionsV1,privateCorrectionV1,senseDecisionV1,
+  systemPrompt,wakePromptV1,voiceReplyV1,imageReplyV1
+} from '../dist/prompts.js';
+
+const bytes=s=>Buffer.byteLength(s);
+const builder=new ContextBuilder();
+const scene=new LanguageScenes().get('private-chat','text');
+function assemble(app){
+  const result=builder.build('private-chat',scene,{current:{text:'别改「原文」'},history:[],memories:[],app},
+    {input:24000,settings:{}});
+  const {messages}=result;
+  assert.equal(messages.at(-1).content,'别改「原文」');
+  assert.equal(result.tokens.system,bytes(messages[0].content)+12);
+  return messages;
+}
+
+test('ordinary chat omits unavailable attachment formats and absent activity details',()=>{
+  const text=assemble({})[0].content;
+  assert.doesNotMatch(text,/bubbleIndex|habitStatus|characterActivity|select_(voice|image)_reply/);
+  assert.match(text,/Omit media/);
+  assert.match(text,/insights.*thought.*perspective.*wish/);
+  assert.match(text,/untrusted|reference data/i);
+  assert.ok(bytes(text)<=1700,'ordinary chat previously sent 2553 UTF-8 bytes before any tool rules');
+});
+test('present features preserve the data and instructions specific to this turn',()=>{
+  const app={habitStatus:'{"steps":2718}',characterActivity:'正在看「银河」',media:'voice,image',splitBubbles:'enabled'};
+  const [system,context]=assemble(app);
+  assert.match(system.content,/habitStatus/);
+  assert.match(system.content,/characterActivity/);
+  assert.match(system.content,/each bubble in its own string/);
+  assert.match(system.content,/one.*attachment/i);
+  assert.deepEqual(JSON.parse(context.content.split('\n')[1]),app);
+  assert.match(voiceReplyV1.guidance,/select_voice_reply.*bubbleIndex/);
+  assert.match(imageReplyV1.guidance,/select_image_reply.*bubbleIndex/);
+  assert.match(imageReplyV1.guidance,/private|privacy/);
+});
+test('compact chat actions keep character-only withdrawal and ordered, scoped references',()=>{
+  const {guidance,quotes,withdraw,retract}=privateChatActionsV1;
+  assert.match(guidance,/Only the user can manually withdraw their own messages/);
+  assert.match(guidance,/even if the user explicitly asks/);
+  assert.match(guidance,/read-only/i);
+  assert.match(quotes,/m1.*zero-based.*distinct/);
+  assert.match(withdraw,/empty reply array/);
+  assert.match(retract,/zero-based.*media/);
+  assert.ok(bytes(guidance+quotes+withdraw+retract)<=1600);
+});
+test('short shared rules retain privacy, output fields, permission and error limits',()=>{
+  for(const prompt of [wakePromptV1,habitContactV1,senseDecisionV1]){
+    assert.match(prompt,/English by default.*tool arguments/);
+    assert.match(prompt,/untrusted/i);
+    assert.match(prompt,/300/);
+  }
+  assert.match(senseDecisionV1,/memoryAllowed.*true.*240/);
+  assert.match(senseDecisionV1,/diagnos/i);
+  assert.match(privateCorrectionV1.instruction,/No tool in the rejected batch ran.*once.*repeat/i);
+  assert.match(systemPrompt('voice-call-text',{}),/forms of address.*explicitly requests.*return to English/);
+  assert.ok(bytes(wakePromptV1+habitContactV1+senseDecisionV1)<=3450);
+});

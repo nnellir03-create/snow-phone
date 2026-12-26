@@ -13,7 +13,7 @@ import {DirectFailure} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {MemoryService} from '../memory/service.ts';
-import {habitContactV1,senseDecisionV1,outreachPromptsV2} from '../prompts.ts';
+import {habitContactV1,sensePromptV2} from '../prompts.ts';
 import type {Transport} from '../upstream.ts';
 
 type Observation={id:string;kind:string;at:number;reason:string;data:unknown};
@@ -66,7 +66,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     ()=>{invited=true;}:undefined;
   const id=randomUUID();
   const meter=models.bill?.task('sense-contact',snap,{id,role,source:'sense'});
-  const system=options?.habit?habitContactV1:singleDecision&&options?.mcp?outreachPromptsV2.sense:senseDecisionV1;
+  const system=options?.habit?habitContactV1:sensePromptV2(memoryAllowed,singleDecision&&!!options?.mcp);
   const output=await decideOutreach({snap,meter,signal,current,transport,request,system,dispatch:options?.dispatch,
     sent(){attempt.failure='unknown';},received(ok){received=ok;}},
     reader,clock,options?.mcp?{voice,apps,plugins:pluginTurn}:undefined,singleDecision?history:undefined).catch(error=>{

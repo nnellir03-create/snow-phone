@@ -113,13 +113,16 @@ test('manual memory cannot replace a fitting latest turn at the input boundary',
   const sample=run([small]);
   assert.ok(sample.tokens.memory>0);
   assert.equal(sample.tokens.history,3459);
+  const exact=size(sample);
+  // Reproduce the same one-small-mark boundary independently of prompt length.
+  assert.ok(run([large]).tokens.memory>sample.tokens.memory);
   for(const memories of [[large],[large,small],[history[1],large,small]]){
-    const fitted=run(memories);
+    const fitted=run(memories,exact);
     assert.deepEqual(fitted.messages.slice(-4,-1).map(m=>m.content),history.map(m=>m.text));
     assert.equal(fitted.tokens.memory,memories.includes(small)?sample.tokens.memory:0);
     assert.ok(size(fitted)<=6144);
+    assert.ok(size(fitted)<=exact);
   }
-  const exact=size(sample);
   assert.equal(run([small],exact).tokens.memory,sample.tokens.memory);
   assert.equal(run([small],exact-1).tokens.history,3459);
   assert.equal(run([small],exact-1).tokens.memory,0);
