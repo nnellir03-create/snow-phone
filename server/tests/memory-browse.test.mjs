@@ -38,6 +38,7 @@ async function openMemory(t,replies=[],sections=false){
     seed.messages=[message('shared','Expected'),message('shared','Different role','another-role'),
       message('duplicate','One'),message('duplicate','Two'),message('other','Unrelated','another-role')];
     seed.messages[0].remembered=true;
+    seed.messages.push({...message('recalled','Withdrawn source'),revoked:true});
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
   },{seed:fixture,replies});
   await page.goto(new URL('../../小手机.html',import.meta.url).href);
@@ -86,6 +87,49 @@ test('Leaving an unfinished library request allows immediate reopening and disca
   await page.locator('[data-mem="detail:x"]').waitFor();
   await page.evaluate(()=>globalThis.pending[0]({online:true,items:[],logs:[]}));
   assert.equal(await page.locator('[data-mem="detail:x"]').count(),1);
+});
+
+test('Details retain independent memory text and omit withdrawn chat sources',async t=>{
+  const item={...library.items[0],sourceIds:['shared','recalled']};
+  const page=await openMemory(t,[home,{...library,items:[item]}],true);
+  await page.click('[data-mem=library]');
+  await page.click('[data-mem="detail:x"]');
+  assert.deepEqual(await page.locator('[data-mem^="source:"] .mem-summary').allTextContents(),['Expected']);
+  assert.match(await page.locator('.memory-ui').textContent(),/Body/);
+});
+
+test('Editing a remote hit invalidates the old query and refreshes results on return',async t=>{
+  const updated={...library,items:[{...library.items[0],title:'Changed',text:'Edited'}]};
+  const page=await openMemory(t,[home,library,updated],true);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem-query]').fill('remote');
+  await page.waitForFunction(()=>globalThis.searches.length===1);
+  await page.evaluate(()=>globalThis.searches[0]({items:[{id:'x'}]}));
+  await page.click('[data-mem="detail:x"]');
+  await page.click('[data-mem=editor]');
+  await page.locator('[data-mem-field=title]').fill('Changed');
+  await page.locator('[data-mem-field=text]').fill('Edited');
+  await page.click('[data-mem=apply]');
+  await page.locator('.mem-card').getByText('Edited',{exact:true}).waitFor();
+  await page.click('.page-heading [data-action=back]');
+  assert.equal(await page.locator('[data-mem="detail:x"]').count(),0);
+  await page.waitForFunction(()=>globalThis.searches.length===2);
+  await page.evaluate(()=>globalThis.searches[1]({items:[]}));
+  assert.equal(await page.locator('[data-mem-results] .mem-card').count(),0);
+  await page.locator('[data-mem-query]').fill('');
+  assert.equal(await page.locator('[data-mem="detail:x"] strong').textContent(),'Changed');
+});
+
+test('A failed section can be reopened from home without loading unrelated views',async t=>{
+  const page=await openMemory(t,[home,{},home,library],true);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem=test]').waitFor();
+  await page.click('.page-heading [data-action=back]');
+  await page.locator('[data-mem=library],[data-mem=test]').first().waitFor();
+  assert.equal(await page.locator('[data-mem=library]').count(),1);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem="detail:x"]').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.map(op=>op.section??op.summary)),[true,'library',true,'library']);
 });
 
 test('Pagination appends the next twenty cards, preserves earlier nodes and resets on an empty query result',async t=>{

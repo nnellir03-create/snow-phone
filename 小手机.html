@@ -2008,9 +2008,19 @@ const memoryPreview=(()=>{
         return true;
       }
       if(!Array.isArray(data.items))throw Error('memory_view_invalid');
+      // Keep the identities from this response. Regenerated messages can reuse an ID.
+      const sources=new Map(),byId=new Map();
+      for(const item of data.items){
+        if(!byId.has(item.id))byId.set(item.id,item);
+        for(const key of item.sourceIds??[])sources.set(key,undefined);
+      }
+      if(sources.size)for(const m of state.messages){
+        if(m.role!==id||!sources.has(m.id)||!visibleInChat(m))continue;
+        sources.set(m.id,sources.get(m.id)===undefined&&!m.revoked?{message:m,text:m.text}:null);
+      }
       const turn=log=>({reason:log?.reason,tokens:log?.tokens??0,injected:log?.injected||[]});
       const logs=(data.logs??[]).map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
-      Object.assign(s,{facts:null,factIds:null},data,{summary:undefined,logs,turn:turn(data.logs?.find(l=>l.type==='recall')),
+      Object.assign(s,{facts:null,factIds:null},data,{sources,byId,summary:undefined,logs,turn:turn(data.logs?.find(l=>l.type==='recall')),
         result:failure,testResult:tr('已连接','Connected')});
       if(failure)return false;
       if(back&&page==='memory'&&s.screen===originalScreen)navigateBack();
@@ -2108,6 +2118,10 @@ const memoryPreview=(()=>{
     cancelReads(sessions.get(roleId));
     if(previous.memoryScreen)session().screen=previous.memoryScreen;
     else if(previous.page==='memory')session().screen=screen('memory');
+    if(!live||previous.page!=='memory')return;
+    const s=session(),p=s.screen;
+    if(p.key==='memory'&&!s.online)s.ready=false;
+    if(p.query&&['library','history'].includes(p.key)&&p.searchItems!==s.items)searchLongTerm(s,p);
   }
   function refresh(s){
     if(page!=='memory'||sessions.get(roleId)!==s)return;
@@ -2134,7 +2148,7 @@ const memoryPreview=(()=>{
     const stat=(n,text)=>'<div><b>'+n+'</b><small>'+text+'</small></div>';
     return group('<div class="mem-person">'+avatar(role())+'<div><strong data-keep-language>'+esc(name(role()))+'</strong><small>Ombre-Brain · '+connection(s)+'</small></div></div>'+
       '<div class="mem-stats">'+stat(count,tr('长期记忆','Memories'))+stat(anchors,tr('锚点','Anchors'))+
-      btn('saved','<b>'+messages(roleId).filter(saved).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
+      btn('saved','<b>'+state.messages.filter(m=>m.role===roleId&&saved(m)&&visibleInChat(m)).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
       (sceneDiagnostics.has(roleId)?group('<b>'+tr('各场景最近一次带入','Latest context by scene')+'</b>'+sceneUsage(roleId)):'')+
       '<div class="mem-grid mem-home">'+nav('library','memVault',tr('查看、搜索、编辑','Browse and edit'))+
       nav('forgotten','memHidden',tr('遗忘、恢复','Hide and restore'))+
@@ -2606,12 +2620,13 @@ const memoryPreview=(()=>{
         if(!current())return;
         const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}},signal);
         if(!current())return;
+        p.searchItems=s.items;
         p.hits=new Set(data.items.map(item=>item.id));
         p.docs=data.items.filter(item=>item.material?.origin==='document');
         const target=view.querySelector('[data-mem-results]');
         if(target)target.innerHTML=results(s);
       }catch{/* Keep local title and text matches when the runtime is unavailable. */}
-    },280);
+    },200);
   }
   function resultPage(p,from=0){
     const display=p.key==='saved'?original:card;
@@ -2708,7 +2723,7 @@ const memoryPreview=(()=>{
       '<p class="mem-hint">'+tr('这里列出由你亲口说明的偏好和事实。锁定后，角色不能自动改写这条记忆。来源撤回后会停用。','Preferences and facts based on your messages. A lock blocks automatic edits. Withdrawing evidence disables the entry.')+'</p>');
     return header+(disabled?status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.')):s.profile.length?
       s.profile.map(m=>{
-        const i=s.items.find(i=>i.id===m.id);
+        const i=s.byId.get(m.id);
         if(!i)return '';
         return group('<b data-keep-language>'+esc(i.title)+'</b><p data-keep-language>'+esc(i.text)+'</p>'+
           row(m.locked?tr('已锁定','Locked'):tr('可自动更新','Automatic edits allowed'),m.sources.length+tr(' 条依据',' sources'))+
@@ -2925,9 +2940,9 @@ const memoryPreview=(()=>{
     const p=s.screen,book=s.facts;
     if(!book)return status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.'));
     const record=id=>book.records.find(r=>r.bucket===id);
-    const memory=id=>s.items.find(r=>r.id===id);
-    const short=id=>{const m=memory(id);return m?m.title+' · '+m.text.slice(0,40):'—';};
-    const retired=id=>book.retired.includes(id);
+    const short=id=>{const m=s.byId.get(id);return m?m.title+' · '+m.text.slice(0,40):'—';};
+    const past=new Set(book.retired);
+    const retired=id=>past.has(id);
     const labels=phaseNames(),relations=relationNames();
     if(p.key==='timeline'){
       const events=book.records.filter(r=>r.details.eventOn||r.details.state||r.details.entity||retired(r.bucket))
@@ -3115,7 +3130,7 @@ const memoryPreview=(()=>{
         (live&&(s.sections?s.effective?.read&&s.settings.retrieve:s.facts)?link('timeline'):'')+(live&&s.stage?link('phase'):'')+(live&&(s.sections||s.profile)?link('catalog'):'')+link('service')+link('advanced'))+saveButton;
   }
   function detailPage(s){
-    const p=s.screen,item=s.items.find(i=>i.id===p.id);
+    const p=s.screen,item=live?s.byId?.get(p.id):s.items.find(i=>i.id===p.id);
     if(!item)return status(tr('记忆已删除','Memory deleted'));
     const evidence=item.origin?group(entryInfo(item)+row(tr('本角色可读取','Readable by this character'),
       item.readable?tr('是','Yes'):tr('否','No'))+(item.unavailableReason?status(memoryReason(item.unavailableReason)):'')+(item.locked?status(tr('已锁定自动改写','Automatic edits locked'))+
@@ -3136,10 +3151,13 @@ const memoryPreview=(()=>{
     const message=item.source&&messages(roleId).includes(item.source)?item.source:null;
     let source='';
     if(live&&item.sourceIds?.length){
-      const selected=new Map(item.sourceIds.map(id=>[id,undefined]));
-      for(const m of messages(roleId))if(selected.has(m.id))
-        selected.set(m.id,selected.get(m.id)===undefined?m:null);
-      const originals=item.sourceIds.map(id=>selected.get(id)).filter(Boolean);
+      const selected=new Set(item.sourceIds),valid=new Set();
+      for(const m of state.messages){
+        if(m.role!==roleId||!selected.has(m.id)||m.revoked||!visibleInChat(m))continue;
+        const prior=s.sources.get(m.id);
+        if(prior?.message===m&&prior.text===m.text)valid.add(m);
+      }
+      const originals=item.sourceIds.map(id=>s.sources.get(id)?.message).filter(m=>valid.has(m));
       if(originals.length)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+originals.map(original).join(''));
     }else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
@@ -3348,7 +3366,7 @@ const memoryPreview=(()=>{
     if(Object.hasOwn(titles,action))return open(action,{id:live?(value||p.id):Number(value)||p.id});
     if(live){
       if(action==='turn'){s.turn=s.logs[Number(value)].turn;return open('recalled');}
-      if(action==='test')return sync(s);
+      if(action==='test')return sync(s,s.sections?viewOperation(s,p.key):undefined);
       if(action==='run')return sync(s,{action:'run'});
       if(['approve','reject','retry'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});
       if(action==='delete'){
