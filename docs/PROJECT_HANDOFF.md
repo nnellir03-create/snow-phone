@@ -4,7 +4,9 @@
 
 ## 角色架构与性能候选版
 
-先读[逐项验收与代码审查](AGENT_ACCEPTANCE.md)。当前整合目录为 `.snow-phone/snow-01`，分支 `feature/architecture-01`，以 `0cfd950` 为交接点。已接入 02、03、04、[21 私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流)和 Android 0.2.7。旧标签 `snowphone/01-integrated-21` 仅标识上一轮。使用 `git diff --name-status 0cfd950 HEAD` 核对文件，另用 `git status --short` 核对未提交内容。保留未跟踪的原交接文档。
+先读[逐项验收与代码审查](AGENT_ACCEPTANCE.md)。当前整合目录为 `.snow-phone/snow-01`，分支 `feature/architecture-01`，本轮从 `d995b42` 接续。已接入 02、03、04、[21 私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流)和 Android 0.2.7。旧标签 `snowphone/01-integrated-21` 仅标识上一轮。使用 `git diff --name-status d995b42 HEAD` 核对本轮文件，另用 `git status --short` 核对未提交内容。保留未跟踪的原交接文档。
+
+2026-12-26 已用独立测试账号验证登录、保存、工具回执、离页接回、换行暂存操作、感知读回、模型请求体积和用量。此前两批真实请求授权均已用完。后续回归使用模拟服务。`8a618d1` 已完成[修复后的 20 轮复验](AGENT_ACCEPTANCE.md#修复后的-20-轮复验)。实测与离线回放的区别见[对话实测与离线复验](AGENT_ACCEPTANCE.md#对话实测与离线复验)。`Open-Snow-Test.cmd` 仅存在本机整合目录的上一级，使用临时回环地址和新浏览器。关闭最后一个测试页即可退出。
 
 最新要求是离页后继续已受理任务。关闭最后一页后不新开定时任务。重开须核对账号、设备会话与原业务记录，禁止重发结果未知的模型或工具请求。仅用合成账号、全新浏览器和本地模拟服务验证。仍需核实性能和真机行为，最新 PR CI 通过前不得合并。未发布，保留原访问地址、设置、缓存与存档。
 
