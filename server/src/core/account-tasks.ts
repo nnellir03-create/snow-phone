@@ -113,9 +113,9 @@ export class AccountTasks{
     if(job&&matches(job)&&job.reader===cmd.reader){
       if(cmd.action==='detach'&&!job.detached){job.detached=true;job.until=0;}
       if(cmd.action==='release')job.until=0;
-      if(cmd.action==='renew')job.until=Date.now()+60000;
+      if(cmd.action==='renew'){job.until=Date.now()+60000;return {renewed:true};}
       if(cmd.action==='cancel'||cmd.action==='ack'&&job.result)this.drop(job);
     }
-    return {};
+    return cmd.action==='renew'?{renewed:false}:{};
   }
 }

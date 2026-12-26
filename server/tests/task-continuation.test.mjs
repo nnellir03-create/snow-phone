@@ -3,6 +3,86 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
 import {accountClient} from '../dist/core/account-page.js';
+import {taskInbox} from '../dist/core/task-inbox.js';
+
+test('contact replies wait for save while empty decisions release immediately',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),actions=[];
+  await page.route('**/*',route=>{
+    const req=route.request();
+    if(req.isNavigationRequest())return route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'});
+    if(req.url().endsWith('/tasks'))actions.push(req.postDataJSON().action);
+    return route.fulfill({json:req.postDataJSON().empty?{}:{message:{id:randomUUID(),text:'ready'}}});
+  });
+  await page.goto('https://phone.example/');
+  await page.evaluate(()=>{globalThis.snowTaskSupport=true;});
+  await page.addScriptTag({content:accountClient});
+  const [first]=await page.evaluate(async()=>{
+    const ids=[];
+    for(const route of ['account-wake','sense-contact','account-wake']){
+      const result=await fetch('/api/v1/b2/'+route,{method:'POST',body:JSON.stringify({empty:ids.length===2})});
+      ids.push((await result.json()).message?.id);
+    }
+    return ids;
+  });
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions,['ack']);
+  const posted=action=>page.waitForResponse(r=>r.url().endsWith('/tasks')&&r.request().postDataJSON().action===action);
+  const ack=posted('ack');
+  await page.evaluate(id=>globalThis.snowAccount.confirmTurn(id),first);
+  await ack;
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions,['ack','ack']);
+  const detach=posted('detach');
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('pagehide')));
+  await detach;
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(actions,['ack','ack','detach']);
+});
+
+test('a frozen reader drops the displayed result after another page confirms it',async t=>{
+  const {AccountTasks}=await import('../dist/core/account-tasks.js');
+  const tasks=new AccountTasks(),id=randomUUID();
+  t.after(()=>tasks.close());
+  const job=tasks.start('a','s',id,'/api/v1/b2/account-wake',{});
+  job.detach();
+  job.finish(200,'application/json',Buffer.from('{"message":{"text":"Synthetic"}}'));
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  let renewals=0;
+  await page.route('**/*',route=>{
+    const req=route.request();
+    if(req.isNavigationRequest())return route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'});
+    const cmd=req.postDataJSON();
+    if(cmd.action==='renew')renewals++;
+    return route.fulfill({json:tasks.control('a','s',cmd)});
+  });
+  await page.goto('https://phone.example/');
+  await page.clock.install();
+  await page.evaluate(()=>{globalThis.snowTaskSupport=true;globalThis.snowRecoverTask=async()=>false;});
+  await page.addScriptTag({content:accountClient+taskInbox});
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('snow-tasks-ready')));
+  await page.locator('[data-inbox-open]').click();
+  await page.locator('[data-inbox-item]').click();
+  const then=Date.now();
+  t.mock.method(Date,'now',()=>then+61000);
+  const reader=randomUUID();
+  assert.equal(tasks.control('a','s',{action:'take',reader}).task.id,id);
+  tasks.control('a','s',{action:'ack',reader,id});
+  assert.equal(tasks.hasWork('a','s'),false);
+  const renewed=page.waitForResponse(r=>r.url().endsWith('/tasks')&&r.request().postDataJSON().action==='renew');
+  await page.clock.fastForward(21000);
+  await renewed;
+  await page.locator('[data-inbox-open]').waitFor({state:'detached'});
+  await page.waitForLoadState('networkidle');
+  assert.equal(renewals,1);
+  assert.equal(await page.locator('[data-inbox-open]').count(),0);
+  await page.clock.fastForward(21000);
+  await page.waitForLoadState('networkidle');
+  assert.equal(renewals,1);
+});
 
 test('account diagnostics detach independently of model slots and settings changes',async t=>{
   const browser=await chromium.launch();

@@ -255,7 +255,7 @@ export const taskInbox=String.raw`
       toggle.textContent=tr('任务结果','Results')+' · '+pending.size;
       if(dialog.open&&!selected)list();
     }
-    return {update,remove(){dismiss();host.remove()}};
+    return {update,forget(id){if(selected===id)clear();update();},remove(){dismiss();host.remove()}};
   }
   function dispose(){
     ui?.remove();
@@ -266,7 +266,8 @@ export const taskInbox=String.raw`
   window.addEventListener('pagehide',()=>{away=true;dispose()});
   window.addEventListener('snow-account-closed',()=>{closed=true;dispose()});
   window.addEventListener('snow-account-restored',()=>{away=false});
-  window.snowTaskInbox=async task=>{
+  window.snowTaskInbox=async(task,signal)=>{
+    if(signal?.aborted)return false;
     if(away||closed||!document.body||window.snowAccount?.signal?.aborted||typeof task?.id!=='string'||!task.id)return false;
     const {id}=task;
     const existing=pending.get(id);
@@ -274,6 +275,12 @@ export const taskInbox=String.raw`
     let resolve;
     const promise=new Promise(done=>{resolve=done});
     pending.set(id,{...result(task),number:++sequence,promise,resolve});
+    signal?.addEventListener('abort',()=>{
+      if(pending.get(id)?.promise!==promise)return;
+      pending.delete(id);
+      resolve(false);
+      if(pending.size)ui.forget(id);else dispose();
+    },{once:true});
     ui??=mount();
     ui.update();
     return promise;

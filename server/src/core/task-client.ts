@@ -14,18 +14,25 @@ export const taskClient=`(send,user,session)=>{
     const id=task.id;
     if(receiving.has(id))return;
     receiving.add(id);
-    const lease=setInterval(()=>tell('renew',id),20000);
+    const claim=new AbortController();
+    const renew=async()=>{
+      try{if((await control('renew',id)).renewed===false)claim.abort();}catch{/* Retry after reconnection. */}
+    };
+    const lease=setInterval(renew,20000);
+    const visible=()=>{if(!document.hidden)void renew();};
+    document.addEventListener('visibilitychange',visible);
     const release=()=>{clearInterval(lease);tell('release',id);};
     owner.addEventListener('abort',release,{once:true});
     let handled=false;
     try{
       try{handled=await window.snowRecoverTask?.(task)===true;}catch{}
-      if(!owner.aborted&&!handled)handled=await window.snowTaskInbox?.(task)===true;
+      if(!owner.aborted&&!handled&&!claim.signal.aborted)handled=await window.snowTaskInbox?.(task,claim.signal)===true;
     }catch{}finally{
       owner.removeEventListener('abort',release);
+      document.removeEventListener('visibilitychange',visible);
       clearInterval(lease);
       receiving.delete(id);
-      if(!owner.aborted)tell(handled?'ack':'release',id);
+      if(!owner.aborted&&!claim.signal.aborted)tell(handled?'ack':'release',id);
     }
   }
   async function recover(){
@@ -82,6 +89,12 @@ export const taskClient=`(send,user,session)=>{
     init.signal?.addEventListener('abort',abort,{once:true});
     try{
       const response=await send(resource,init);
+      if(response.ok&&(path==='/api/v1/b2/account-wake'||path==='/api/v1/b2/sense-contact')){
+        const contact=await response.clone().json();
+        attempt=contact?.message?.id;
+        if(!attempt)finish('ack');
+        if(finished)return response;
+      }
       if(response.ok&&attempt&&!finished){
         // The application confirms delivery after saving the matching attempt.
         turns.set(attempt,finish);

@@ -800,6 +800,7 @@ async function flushHabitWakeup(now=Date.now(),since,task){
       return;
     }
     saved=true;
+    if(combinedId)globalThis.snowAccount?.confirmTurn?.(combinedId);
     lastHabitActivity=Date.now();
     showIncomingMessage(reply);
     if(page==='messages'||page==='chat'&&roleId===char.id)render();
@@ -18578,6 +18579,7 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         // Only the confirmed daily write may advance the expected revision.
         try{await commitAccountContact(char,result,current,canAct,signal,saved=>{version=saved});}
         catch(error){void modelClient().billResult?.(result.message.id,'save_failed');throw error;}
+        globalThis.snowAccount?.confirmTurn?.(result.message.id);
         void modelClient().billResult?.(result.message.id,'saved');
         showIncomingMessage(result.message);
         if(result.daily&&!Object.hasOwn(result.daily,'text')){
