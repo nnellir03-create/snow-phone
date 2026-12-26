@@ -1,3 +1,4 @@
+import {cut_all,tag} from 'jieba-wasm';
 const words=new Intl.Segmenter('zh',{granularity:'word'});
 const noise=new Set([
   '我 你 他 她 它 的 是 了 啊 吗 呀 吧 呢 和 在 就 也 都 要 去 有 又 还 过 想 很 把 没 不 哦 嗯 嘛',
@@ -48,62 +49,43 @@ export function fallbackTopicKeys(text:string){
 }
 export function hasTopic(text:string){return topicKeys(text).length>0}
 
-// Unlike ranking terms, question constraints must retain dates, numbers and
-// even one-character names. Only split at grammatical boundaries, never inside
-// an unknown word. Adjacent words form a single literal phrase.
-const framing=new Set([
-  '我 我们 我又 你 你们 她 它 他 咱们 咱 俩 那个 这个 那件 之前 当时 平时 上回 已经 刚 还 又 最',
-  '的 是 了 吗 呀 呢 来着 给 在 到 去 能 要 一下 一遍 麻烦 提醒 记得 忘了 确认 我想 再说 聊到',
-  '多少 什么 什么东西 啥 哪个 哪儿 哪里 几号 路过 经过 回到 来到 走进 放在 放了',
-  '拿 报 挑 买 好了'
-].join(' ').split(' '));
-const dated=/(?:周|星期|礼拜)[一二三四五六日天]|[零一二三四五六七八九十百两\d]{1,8}[年月日号点时分]|[前昨今明后]天/u;
+// Use noun phrases as lexical evidence. Retain identity, explicit dates and
+// quantities as constraints even for a semantic paraphrase. No domain aliases.
+const dated=/(?:周|星期|礼拜)[一二三四五六日天]|[零一二三四五六七八九十百两\d]{1,8}[年月日号点时分]|[前昨今明后]天/gu;
 export function questionEvidence(text:string){
-  if(!/\p{Script=Han}/u.test(text)||!/[?？]|[吗呢]\s*[。！!]?$/u.test(text))return;
+  if(!/\p{Script=Han}/u.test(text)||!/[?？]|[吗呢]\s*[。！!]?$/u.test(text)||text.length>256)return;
   const query=normalize(text);
-  if(query.length>256)return;
-  // A visit can prompt a question about an undated fact. It cannot establish
-  // the date of a saved appointment or disambiguate two dated events.
-  const visit=query.match(/^(今天|昨天|前天)(?=路过|经过|来到|走进|回到)/u)?.[1];
-  const parts=query.slice(visit?.length??0).split(/[,。!?;，；\n]/u);
-  const required:string[]=[];
-  for(let part of parts){
-    part=part.trim();
-    if(/^(?:请)?用(?:中文|英文|汉语|英语)(?:回我|回答|回复我?)$/u.test(part))continue;
-    part=part.replace(/^(?:等会儿?|待会儿?)(?=给)/u,'').replace(/^(?:绕|转|走)了一圈(?=回到|来到|经过)/u,'')
-      .replace(/(?:还记得不|是哪一种|是几号|是多少)(?:吗)?$/u,'')
-      .replace(/(?:门口|附近)了$/u,'').replace(/哪(?:种|一个)/gu,' ')
-      .replace(/约的是/gu,' ').replace(/过(?=生日)/gu,' ')
-      .replace(/第(?=\d)/gu,' ')
-      .replace(/(?:买|带)(?:点|杯|份)(?:吃|喝)的$/u,'')
-      .replace(/(?:给|才)?想起来?还?有(?:东西|事情)没(?:拿|取|办|做)$/u,'');
-    if(/[不没勿非未否]|别提|保密/u.test(part))return ()=>false;
-    let phrase='';
-    const flush=()=>{if(phrase)required.push(phrase);phrase=''};
-    for(const {segment,isWordLike} of words.segment(part)){
-      if(!isWordLike||framing.has(segment)){flush();continue}
-      if(/^[\p{Script=Latin}\d]+$/u.test(segment)){flush();required.push(segment)}
-      else phrase+=segment;
+  const names:string[]=[],terms:string[]=[];
+  const tokens=parse(query);
+  for(let i=0;i<tokens.length;i++){
+    const token=tokens[i];
+    if(token.tag==='eng'){
+      names.push(token.word);
+      continue;
     }
-    flush();
+    if(!/^(?:n|j|l|a)/u.test(token.tag)||noise.has(token.word))continue;
+    let phrase=token.word,person=token.tag==='nr';
+    while(tokens[i+1]&&/^(?:n|j|l|a)/u.test(tokens[i+1].tag)&&!noise.has(tokens[i+1].word)){
+      i++;
+      person||=tokens[i].tag==='nr';
+      phrase+=tokens[i].word;
+    }
+    if(tokens[i+1]?.tag==='p'&&!person){
+      // Do not drop a qualifier attached to the following possessive.
+      if(tokens[i+3]?.tag==='uj')phrase+=tokens[i+1].word+tokens[i+2].word;
+      else if(tokens[i+2]?.tag==='j'||tokens[i+2]?.tag==='nr')continue;
+    }
+    if(person)names.push(phrase);
+    else if(tokens[i-1]?.word!=='什么')terms.push(phrase);
   }
-  if(!required.some(p=>p.length>=2)||required.length<2&&!dated.test(query))return;
-  // A number elsewhere in the record (e.g. a floor) cannot satisfy a window number.
-  const units=Array.from(query.matchAll(/[零一二三四五六七八九十百两\d]+[年月日号点时分楼层室]/gu),
-    m=>new RegExp('(?<![零一二三四五六七八九十百两\\d])'+m[0],'u'));
-  const constraints=required.map(p=>{
-    if(/^[\p{Script=Latin}\d]+$/u.test(p))return new RegExp('(?<![\\p{Script=Latin}\\d])'+p+'(?![\\p{Script=Latin}\\d])','u');
-    if(p==='爱'||p==='喜欢')return /爱|喜欢|偏好/u;
-    if(p==='碰头'||p==='见面')return /碰头|见面/u;
-    return p;
-  });
-  return (value:string)=>{
+  const units=Array.from(query.matchAll(dated),m=>new RegExp('(?<![零一二三四五六七八九十百两\\d])'+m[0],'u'));
+  if(names.length+terms.length<2&&!units.length)return;
+  const negative=/[没勿非未否]|不(?:是|爱|喜欢)|别提|保密/u.test(query);
+  return (value:string,semantic=false)=>{
     const record=normalize(value);
-    if(visit&&dated.test(record)&&!record.includes(visit))return false;
-    if(/不喜欢|不爱|讨厌|并非|不是/u.test(record))return false;
-    if(!units.every(p=>p.test(record)))return false;
-    const compact=record.replaceAll('的','');
-    return constraints.every(p=>typeof p==='string'?record.includes(p)||compact.includes(p):p.test(record));
+    if(negative||/不喜欢|不爱|讨厌|并非|不是/u.test(record))return false;
+    if(!units.every(p=>p.test(record))||!names.every(name=>record.includes(name)))return false;
+    return semantic||terms.every(term=>record.includes(term));
   };
 }
 
@@ -114,61 +96,163 @@ function dayHint(query:string){
   if(/前几天|\bfew days ago\b/u.test(query))return -1;
 }
 
-// A first-person question about a drink often shares no nouns with the answer.
-// Use a completed action and its object, never an assistant's guess or an
-// incidental overlap such as “的是”. Undefined leaves ordinary ranking intact.
-export function drinkEvidence(query:string,rows:readonly {author:string;text:string;createdAt:number}[],
-  now:number,offset:number|undefined,visibleTopic:(index:number)=>boolean):number[]|undefined{
-  const question=query.match(/喝(?:了|过|的)?(?:饮品|饮料)?是?(?:什么|啥|哪)/u);
-  if(!question)return;
-  const before=query.slice(0,question.index);
-  const clause=before.split(/[，。！？,!?；;]/u).at(-1)!;
-  const subject=clause.slice(-64).replace(/(?:今天|昨天|前天|早上|中午|下午|晚上|刚才|之前|后来|当时|又|还)+$/u,'');
-  if(!(subject.endsWith('我')||!subject&&before.includes('我'))||/我们|问我|告诉我|跟我/u.test(subject)||
-     /(?:周|星期|礼拜)[一二三四五六日天]|\d+[年月日号]/u.test(query))return [];
+export const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu.test(s);
+
+// Keep alphanumeric identifiers adjacent to Han text even when they are
+// too short to be useful independent ranking terms.
+const identifiers=(s:string):string[]=>normalize(s).match(/(?<=\p{Script=Han})[a-z\d]+|[a-z\d]+(?=\p{Script=Han})/gu)??[];
+const owner=(s:string)=>s.includes('的')?parse(s.split('的',1)[0]).findLast(t=>t.tag==='nr'||t.tag==='r')?.word:undefined;
+
+// Follow explicit changes in source order, including an edit whose object
+// names the old value instead of repeating the original predicate.
+export function corrected<T extends Original>(rows:readonly T[],source:T,query:string){
+  const chain=[source];
+  if(source.author!=='user')return chain;
+  const keys=topicKeys(query).filter(k=>normalize(source.text).includes(k)&&
+    parse(k).some(t=>t.tag.startsWith('n')||t.tag==='eng'));
+  const labels=identifiers(source.text);
+  let current=source;
+  for(let i=rows.indexOf(source)-1;i>=0;i--){
+    const next=rows[i];
+    if(next.author!=='user'||!decisive(next.text))continue;
+    const value=normalize(next.text);
+    if(!keys.every(k=>value.includes(k))||!labels.every(k=>identifiers(value).includes(k)))continue;
+    if(!topicKeys(current.text).some(key=>!decisive(key)&&value.includes(key)))continue;
+    const person=owner(next.text);
+    if(person&&person!==(owner(source.text)??'我'))continue;
+    current=next;
+    chain.push(current);
+  }
+  return chain;
+}
+
+// Extract open predicates from grammar, keeping the original surface form.
+// The local dictionary runs without HMM inference. It never supplies facts.
+const clauses=/[，。！？,!?；;、\n]/u;
+const interrogative=/什么|啥|哪/u;
+const parse=(text:string)=>tag(text,false).filter(t=>t.word.trim());
+function actionQuestion(query:string){
+  if(!interrogative.test(query)||!query.includes('我'))return;
+  const parts=query.split(clauses);
+  const predicates=new Set<string>();
+  let index=-1;
+  for(const [i,part] of parts.entries()){
+    const at=part.search(interrogative);
+    if(at<1)continue;
+    const tokens=parse(part.slice(0,at));
+    const subject=tokens.findLastIndex(t=>t.tag==='r');
+    if(subject<0&&!predicates.size||subject>=0&&tokens[subject].word!=='我')continue;
+    const frame=tokens.slice(subject+1);
+    const aspect=frame.findIndex(t=>t.tag==='ul'||t.tag==='uj'||t.tag==='ug');
+    const verb=frame[aspect<0?frame.length-1:aspect-1];
+    if(!verb||aspect<0&&!verb.tag.startsWith('v'))continue;
+    const prefix=frame.slice(0,frame.indexOf(verb));
+    if(prefix.some(t=>t.tag==='nr'||t.tag==='r'||t.tag==='n')&&!prefix.some(t=>t.tag==='p'))continue;
+    if(/[没未不]/u.test(prefix.at(-1)?.word??''))return false;
+    if(index<0)index=i;
+    predicates.add(verb.word);
+  }
+  if(predicates.size)return {predicates,parts,index};
+}
+export const hasActionQuestion=(query:string)=>!!actionQuestion(query);
+
+const tentative=/[没未不猜]|打算|准备|计划|考虑|想要|想买|想选|我要|明天|也许|可能/u;
+const otherDate=/昨天|昨晚|前天|明天|上周|上次|(?:周|星期)[一二三四五六日天]|[零一二三四五六七八九十两\d][年月日号]/u;
+type Original={author:string;text:string;createdAt:number};
+const compound=(verb:string,word:string)=>words.segment(verb+word).containing(0)?.segment===verb+word;
+
+// A different predicate is never a lexical hit by itself. A classifier can
+// connect it to the question only when ICU recognizes the joined word AND
+// the object carries its own description. Keep this as a related quote only.
+function actionMatch(text:string,predicates:Set<string>){
+  const tokens=parse(text);
+  const direct=tokens.findIndex(t=>predicates.has(t.word));
+  const aspect=tokens.findIndex(t=>t.tag==='ul'||t.tag==='ug');
+  const at=direct>=0?direct:aspect-1;
+  if(at<0)return;
+  const lead=tokens.slice(tokens.slice(0,at).findLastIndex(t=>clauses.test(t.word))+1,at);
+  const speaker=lead.findLastIndex(t=>t.tag==='r');
+  if(speaker>=0&&lead[speaker].word!=='我'||lead.some(t=>t.tag==='c'))return 'exclude';
+  if(speaker>=0&&lead.slice(0,speaker).some(t=>t.tag==='v'||t.tag==='nr'))return 'exclude';
+  if(speaker<0&&lead.some(t=>t.tag==='nr'||t.tag==='a'||direct>=0&&t.tag==='n'))return 'exclude';
+  const rest=tokens.slice(at+1);
+  const end=rest.findIndex(t=>clauses.test(t.word));
+  const object=rest.slice(0,end<0?undefined:end).filter(t=>t.tag!=='x'&&!t.tag.startsWith('u'));
+  const terms=object.filter(t=>t.tag!=='q'&&t.tag!=='m'&&t.tag!=='r');
+  if(tentative.test(text)){
+    if(direct<0||!/[没未不]/u.test(text))return 'exclude';
+    // An objectless retraction can refer to the previous claim. A named
+    // denial can only contradict the same object.
+    return {denied:terms.map(t=>t.word)};
+  }
+  if(lead.slice(speaker+1).some(t=>t.tag==='v')&&direct>=0)return 'exclude';
+  if(!terms.length)return;
+  if(rest.some(t=>predicates.has(t.word)||t.tag==='c'))return 'conflict';
+  if(direct<0){
+    const unit=object.find(t=>t.tag==='q');
+    if(!unit||!Array.from(predicates).some(p=>compound(p,unit.word)))return;
+    // An isolated category plus a measure is weak evidence. Look for a
+    // distinct modifier of the noun, never a minimum name length.
+    const phrase=terms.map(t=>t.word).join('');
+    const keys=topicKeys(phrase);
+    return keys.some(k=>keys.some(other=>other!==k&&phrase.indexOf(other)>=phrase.indexOf(k)+k.length))?'related':'exclude';
+  }
+  // A quantified generic activity can be a dictionary verb in its own
+  // right. Require an independent description or name in that case.
+  const verb=tokens[at].word;
+  const routine=(word:string)=>cut_all(word).some(part=>{
+    const [entry]=parse(verb+part);
+    return entry?.word===verb+part&&entry.tag==='v';
+  });
+  if(object.some(t=>t.tag==='m')&&terms.every(t=>t.tag==='n'&&routine(t.word)))return 'exclude';
+  return 'direct';
+}
+
+// Rows are newest first. A veto and an empty lexical ranking are different
+// outcomes. Even a lexical miss can leave eligible originals for local ranking.
+export function dialogueScope(query:string,rows:readonly Original[],now:number,offset:number|undefined,
+  visibleTopic:(index:number)=>boolean){
+  const question=actionQuestion(query);
+  if(!question)return question;
+  const {predicates,parts,index}=question;
   const hint=dayHint(query);
-  // A date on a conversation preamble does not date the drink. Require
-  // another requested topic in a later, visible user statement instead.
-  const recap=offset===undefined&&hint!==undefined;
-  let topics:string[]=[];
-  if(recap){
-    const opening=query.match(/^[^，。！？,!?；;]*今天(?:我们|咱们)?(?:聊|说)[^，。！？,!?；;]*[，。！？,!?；;]/u);
-    if(hint!==0||!opening||opening[0].length>before.length||dayHint(query.slice(opening[0].length))!==undefined)return [];
-    const followup=query.slice(before.length+question[0].length).match(/[，,、；;][^，。！？,!?；;]*?(?:什么|啥|哪种|哪个|哪本)([^，。！？,!?；;]+)/u);
-    if(!followup)return [];
-    topics=topicKeys(followup[1]);
-    if(!topics.length)return [];
+  if(/(?:周|星期|礼拜)[一二三四五六日天]|\d+[年月日号]/u.test(query)||hint===-1)return false;
+  let anchor:number|undefined;
+  if(hint!==undefined&&offset===undefined){
+    // Only an independent, visible later topic can ground a conversation
+    // recap. It never establishes a calendar date for the earlier event.
+    if(hint!==0||!index||dayHint(parts.slice(index).join(' '))!==undefined)return false;
+    const later=parts.slice(index+1).find(p=>interrogative.test(p));
+    if(!later)return false;
+    const keys=topicKeys(later.split(interrogative).at(-1)!);
+    if(!keys.length)return false;
+    anchor=rows.findIndex((r,i)=>r.author==='user'&&now-r.createdAt<day&&!tentative.test(r.text)&&
+      keys.every(k=>normalize(r.text).includes(k))&&visibleTopic(i));
+    if(anchor<0)return false;
+    // The secondary topic is already in view, not a competing answer.
+    for(const verb of predicates)if(later.includes(verb))predicates.delete(verb);
   }
   const date=(at:number)=>Math.floor((at+(offset??0)*60000)/day);
-  let hit:number|undefined,anchor:number|undefined;
+  const allowed:number[]=[],sources:number[]=[],denied:string[][]=[];
   for(const [i,row] of rows.entries()){
-    if(row.author!=='user')continue;
-    // Keep the original age cap without treating it as a calendar day.
-    if(recap&&now-row.createdAt>=day)continue;
-    // The authorized window is ordered newest first.
-    if(recap&&anchor===undefined&&!/[没未不猜]|打算|准备|计划|考虑|想要|想买|想选|我要|明天|也许|可能/u.test(row.text)&&
-       topics.every(key=>normalize(row.text).includes(key))&&visibleTopic(i))anchor=i;
-    if(hint!==undefined&&!recap&&(hint<0||date(now)-date(row.createdAt)!==hint))continue;
-    const text=row.text.trim();
-    if(/[？?给帮替送]|打算|准备|想喝|昨天|昨晚|前天|明天|上周|上次|(?:周|星期)[一二三四五六日天]|[零一二三四五六七八九十两\d][年月日号]/u.test(text))continue;
-    const action=text.replace(/^(?:我|其实|真的|刚才|今天|顺路|顺便|路上|散步时|午休时|早上|中午|下午|晚上|刚|又|还|后来)+/u,'');
-    if(/^(?:没|不是|并非|不曾).{0,5}喝|喝错|改喝|换成|我(?:又|还|也)?(?:没|不是|并非|不曾).{0,5}喝/u.test(action))return [];
-    const match=action.match(/^(喝(?:了|的是)(?:一?[杯瓶罐])?|(?:买|点|要)了一?[杯瓶罐])([^，。！？,!?；;]+)/u);
-    if(!match){
-      if(/我(?:又|还|也)?喝(?:了|的是)/u.test(action))return [];
+    if(row.author!=='user'||anchor!==undefined&&(now-row.createdAt>=day||anchor===i))continue;
+    if(hint!==undefined&&anchor===undefined&&date(now)-date(row.createdAt)!==hint)continue;
+    const value=row.text.trim();
+    if(/[？?给帮替送]/u.test(value)||otherDate.test(value))continue;
+    const kind=actionMatch(value,predicates);
+    if(kind==='conflict')return false;
+    if(typeof kind==='object'){
+      if(!kind.denied.length)return false;
+      denied.push(kind.denied);
       continue;
     }
-    const value=match[2].trim();
-    // Purchasing a container alone does not identify a beverage.
-    if(!match[1].startsWith('喝')&&!/(?:茶|乌龙|拿铁|咖啡|冷萃|美式|汁|牛奶|酸奶|豆奶|椰奶|燕麦奶|汽水|苏打|气泡水|可乐|饮|酒|汤|奶昔|冰沙)$/u.test(value))continue;
-    if(value.length<2||/^(?:[一二三几两多\d]*(?:口|点|些)?(?:白开|开|热|温|凉|清|冰|矿泉|纯净)?水|东西|饮料|饮品)$|^[子套盖垫]|[杯瓶罐]|或者|还是|和|、/u.test(value)||
-       /喝|[一两另\d][杯瓶罐]/u.test(action.slice(match[0].length)))return [];
-    if(hit!==undefined&&rows[hit].text!==row.text)return [];
-    hit=i;
+    if(kind==='exclude'||tentative.test(value)||denied.some(keys=>keys.every(k=>value.includes(k))))continue;
+    if(kind)sources.push(i);
+    allowed.push(i);
   }
-  if(hit===undefined)return [];
-  if(recap&&(anchor===undefined||anchor>=hit))return [];
-  return [hit];
+  if(new Set(sources.map(i=>rows[i].text)).size>1)return false;
+  if(anchor!==undefined&&sources.some(i=>i<=anchor))return false;
+  return {allowed:anchor===undefined?allowed:allowed.filter(i=>i>anchor!),sources,anchor};
 }
 
 export function rankMidterm(current:string,recent:readonly string[],rows:readonly {text:string;createdAt:number}[],
@@ -180,9 +264,11 @@ export function rankMidterm(current:string,recent:readonly string[],rows:readonl
   const hint=utcOffsetMinutes===undefined?undefined:dayHint(normalize(current));
   const date=(at:number)=>Math.floor((at+(utcOffsetMinutes??0)*60000)/day);
   const today=date(now);
+  const labels=identifiers(current);
   const frequency=keys.map(()=>0);
   const matches=rows.flatMap(({text,createdAt},index)=>{
     const value=normalize(text);
+    if(labels.length&&!labels.every(k=>identifiers(value).includes(k)))return [];
     let latin:string|undefined;
     const contains=(key:string)=>han.test(key)?value.includes(key):
       (latin??=' '+value.replace(/[^\p{Script=Latin}\d]+/gu,' ')+' ').includes(' '+key+' ');

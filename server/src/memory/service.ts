@@ -8,7 +8,7 @@ import {abortable} from '../upstream.ts';
 import {barText,sceneMatch,recentForScene,projectedContext,sceneBooks,type Scope} from './scene-context.ts';
 import {validOriginals} from './source-window.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
-import {fallbackTopicKeys,questionEvidence} from './midterm-match.ts';
+import {fallbackTopicKeys,hasActionQuestion,questionEvidence} from './midterm-match.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {roleProfileFields} from '../core/wake-context.ts';
@@ -107,9 +107,9 @@ function recallContext(content:string){
     tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(content)}};
 }
 
-function uniqueAnswer(pool:Bucket[],question:(value:string)=>boolean,barMatch?:ReturnType<typeof sceneMatch>){
+function uniqueAnswer(pool:Bucket[],question:(value:string,semantic?:boolean)=>boolean,barMatch?:ReturnType<typeof sceneMatch>,semantic?:Set<string>){
   // An incidental mention of the requested person must not make a direct bar answer ambiguous.
-  const hits=pool.filter(row=>question(row.title+' '+row.content)&&(!barMatch||barMatch(row.content,'memory')));
+  const hits=pool.filter(row=>question(row.title+' '+row.content,semantic?.has(row.id))&&(!barMatch||barMatch(row.content,'memory')));
   return hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content)?hits[0]:undefined;
 }
 
@@ -342,7 +342,8 @@ export class MemoryService{
     if(question){
       // A native hit is a candidate, not proof of the requested person or date.
       // Check uniqueness against the authorized snapshot, not just the top hits.
-      const unique=uniqueAnswer(pool,question,barMatch);
+      const semantic=new Set(matches?.map(hit=>hit.id));
+      const unique=uniqueAnswer(pool,question,barMatch,semantic);
       // Version comparisons may explicitly request more than one verified subject.
       pool=pool.filter(row=>row===unique||facts?.history.has(row.id));
       lexical=lexical.filter(row=>row.id===unique?.id||facts?.history.has(row.id));
@@ -433,6 +434,7 @@ export class MemoryService{
     const canRetrieve=input&&initial.read&&initial.value.retrieve;
     const hasTopic=input&&initial.read&&topical(text);
     const hybrid=!!(hasTopic&&weights.enabled&&this.index.encoder);
+    const shortQuery=!!(input&&initial.read&&!hasTopic&&weights.enabled&&this.index.encoder&&hasActionQuestion(text));
     const organized=!!(canRetrieve&&initial.value.structure!==false&&factQuery(text)&&hasFacts(w,role));
     const extra=!!(canRetrieve&&hasTopic&&
       w.db.prepare('SELECT 1 FROM memory_catalog WHERE role_id=? UNION ALL SELECT 1 FROM memory_materials WHERE role_id=? LIMIT 1').get(role,role));
@@ -443,8 +445,8 @@ export class MemoryService{
     const local=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
     // Start the authorized local query alongside the OB lookup. Keep their
     // deadlines shared even when the worker has to load its weights.
-    const encoding=hybrid&&weights.semantic&&available&&allowed()?
-      this.index.query(text,local).catch(()=>undefined):undefined;
+    const encoding=(hybrid||shortQuery)&&weights.semantic&&available&&allowed()?
+      this.index.query(text,local,shortQuery).catch(()=>undefined):undefined;
     let {rows,originals,pool,observed,current,failure}=available
       ?await this.lookup(role,attempt,text,signal,allowed,inspect)
       :{rows:[] as Bucket[],originals:[] as Bucket[],pool:[] as Bucket[],observed:[] as Bucket[],failure:'unavailable',current:()=>true};
@@ -473,10 +475,10 @@ export class MemoryService{
       originals=originals.filter(allowed);
     }
     let matches:{id:string;score:number}[]|undefined;
-    if(hybrid&&read&&deadline>Date.now()){
+    if((hybrid||shortQuery)&&read&&deadline>Date.now()){
       try{
         vector=await encoding;
-        if(pool.length&&(!weights.semantic||vector))matches=vector?await this.index.search(role,pool,vector,local,check):[];
+        if(hybrid&&pool.length&&(!weights.semantic||vector))matches=vector?await this.index.search(role,pool,vector,local,check):[];
       }catch{/* Continue with the authorized non-vector channels. */}
       check();
     }
