@@ -1,3 +1,4 @@
+import {factoryBody} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -9,13 +10,15 @@ import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 
 const bindingSource=phoneSource('tool-binding'),navigation=phoneSource('navigation');
 const clientSource=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
-const start=bindingSource.indexOf('let appToolBinding,');
-const end=bindingSource.indexOf('function appToolPermissionRows(',start);
-const change=bindingSource.indexOf('async function changeAppToolPermission(',end);
-const hide=bindingSource.indexOf("window.addEventListener('pagehide'",change);
-const storage=bindingSource.indexOf("window.addEventListener('storage'",hide);
-const open=navigation.indexOf('function openPage(target){');
-const back=navigation.indexOf('async function navigateBack(',open);
+const bindingsBody=factoryBody(bindingSource).body,nav=factoryBody(navigation).body;
+const start=bindingsBody.find(node=>node.kind==='let'&&node.declarations.some(item=>item.id.name==='appToolBinding')).start;
+const end=bindingsBody.find(node=>node.id?.name==='appToolPermissionRows').start;
+const change=bindingsBody.find(node=>node.async&&node.id?.name==='changeAppToolPermission').start;
+const listener=event=>bindingsBody.find(({expression:call})=>call?.callee?.object?.name==='window'&&
+  call.callee.property.name==='addEventListener'&&call.arguments[0].value===event).start;
+const hide=listener('pagehide'),storage=listener('storage');
+const open=nav.find(node=>node.id?.name==='openPage').start;
+const back=nav.find(node=>node.async&&node.id?.name==='navigateBack').start;
 assert.ok(start>0&&end>start&&change>end&&hide>change&&storage>hide&&open>0&&back>open);
 
 function bindings(ctx){

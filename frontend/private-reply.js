@@ -1,20 +1,16 @@
-function createPrivateReply({legacyStore,state,route,pending,view,messages,eligibleChatContext,archiveModelOutput,save,
-    saveState,localDay,sampleLocalTime,accountMode,amber,habitChatContext,
-    readCharacterActivity,dailyChange,dailyZone,memoryPreview,hasForegroundTools,
-    toolBindingApi,managedTasks,appToolGranted,readAppFeatureCapabilities,appToolRequest,
-    restoreAppToolBinding,appToolHandlers,defaultReactions,chatJobs,chatResults,avatarAttempts,
-    avatarChangeEnabled,modelClient,userAvatarForModel,textRequestFailure,chatReplyLanguages,
-    changedChatApps,characterCatalog,privateTurnChoices,calendarWriteRequest,applyTurnChoices,
-    prepareTurnHandlers,declinedToolNotice,turnStatus,rememberChatFailure,clearWithdrawnMedia,
-    syncChatWithdrawals,chatPersona,chatPlaybackApi,withdrawalNotice,applyChatQuotes,
-    presentChatReplies,renderChatReply,playCompletedVoice,completeCharAvatar,charMediaEnabled,
-    completeCharMedia,clearMessageAudio,logAction,removeDeclinedSpending,activityReceipt,
-    showIncomingMessage,reversePeekAllows,passivePhoneApps,authorizedPhonePreview,
+function createPrivateReply({legacyStore,state,route,pending,view,archiveModelOutput,save,amber,dailyZone,
+    memoryPreview,hasForegroundTools,toolBindingApi,managedTasks,appToolGranted,
+    readAppFeatureCapabilities,appToolRequest,restoreAppToolBinding,appToolHandlers,
+    chatJobs,chatResults,avatarAttempts,avatarChangeEnabled,modelClient,userAvatarForModel,
+    textRequestFailure,changedChatApps,characterCatalog,privateTurnChoices,
+    calendarWriteRequest,applyTurnChoices,prepareTurnHandlers,declinedToolNotice,turnStatus,
+    rememberChatFailure,syncChatWithdrawals,chatPlaybackApi,presentChatReplies,
+    renderChatReply,playCompletedVoice,completeCharAvatar,completeCharMedia,logAction,
+    removeDeclinedSpending,activityReceipt,reversePeekAllows,passivePhoneApps,
     prepareCharacterWeather,voiceAddressText,privateListening,prepareListeningChoice,
-    attachListeningChoice,rememberMusicJudgment,sharedPlaybackContext,prepareMusicShare,
-    saveMusicShare,canOfferToys,attachToysInvitation,worldbookContext,sharedBookForRole,
-    sharedReadingContext,trailGames,canInviteTrail,trailRequest,render,uuid,mayOfferAgentCall,
-    showAgentVoiceCall}){
+    rememberMusicJudgment,sharedPlaybackContext,prepareMusicShare,saveMusicShare,
+    canOfferToys,sharedBookForRole,trailGames,canInviteTrail,trailRequest,render,uuid,
+    mayOfferAgentCall,showAgentVoiceCall,replyContext,stageReply}){
 async function replyToPrivateMessage(message, replaced, retry=false){
   const {role:id,text}=message;
   const session=globalThis.snowAccount?.signal;
@@ -44,19 +40,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     }
     const char=state.roles.find(entry=>entry.id===id);
     if(!char)throw Error('角色不存在。');
-    const conversation=messages(id);
-    const preceding=conversation.slice(0,conversation.indexOf(message)).filter(eligibleChatContext);
-    const hidden=(state.callHistory||[]).filter(call=>call.role===id).flatMap(call=>call.turns)
-      .filter(eligibleChatContext).filter(item=>!message.createdAt||item.createdAt<=message.createdAt);
-    const prior=[...preceding,...hidden].sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
-      .filter(item=>item.text&&(!item.kind||item.kind==='voiceMessage')&&String(item.text).length<=16000).slice(-100);
-    // Only the server knows which complete history turns fit this request.
-    const memories=state.settings.behavior0?[...preceding,...hidden].filter(item=>item.remembered&&item.text&&String(item.text).length<=500)
-      .slice(-12).map(item=>String(item.text)):[];
-    const allowReaction=state.settings.behavior8===true&&!conversation.slice(-5).some(item=>item.aiReaction);
-    const projection=object=>Object.fromEntries(Object.entries(object).filter(([,value])=>typeof value==='string'&&value.length<=4000));
-    const parameters=Object.fromEntries(['history','maxReplies']
-      .filter(key=>typeof state.settings[key]==='number').map(key=>[key,state.settings[key]]));
+    const {prior,memories,allowReaction,parameters}=replyContext.history(id,message);
     const turnId=message.turnId||uuid(), attemptId=uuid();
     if(!message.turnId){
       message.turnId=turnId;
@@ -80,18 +64,11 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       try{reading=legacyStore.currentReading?await legacyStore.currentReading(id):sharedBookForRole(id);}catch{}
       if(!valid())throw Error('request_cancelled');
     }
-    const worldbookLayout=[];
-    const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000,worldbookLayout);
-    const input={current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
-        text:String(item.text)})),persona:chatPersona(char),worldbook:worldbook||undefined,worldbookLayout:worldbookLayout.length?worldbookLayout:undefined,
-        worldbookLimited:worldbookLayout.limited||undefined,
-        userAvatar:await userAvatarForModel(),memories,app:projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
-          reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
-          avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
-          texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
-          splitBubbles:capabilities.chatContext&&state.settings.replies2?'enabled':undefined,habitStatus:capabilities.chatContext&&!hasForegroundTools()?habitChatContext():undefined,
-          readingPosition:reading?sharedReadingContext(id,reading):undefined,
-          memeSearch:!restricted&&state.settings.replies0?'enabled':undefined,phonePreview:restricted?undefined:authorizedPhonePreview(id)})};
+    const input=replyContext.compose({id,char,turnId,text,prior});
+    input.userAvatar=await userAvatarForModel();
+    input.memories=memories;
+    input.app=replyContext.preferences({id,job,allowReaction,media,thought,perspective,wish,
+      capabilities,reading,restricted});
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
         if(event==='delta'&&foreground()){
@@ -112,19 +89,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const life=globalThis.SnowPhoneModelClient?.isolatedCharacterLife;
     const lifeData=life?await life.read(id,{view:'chat',signal:controller.signal}):undefined;
     if(lifeData&&!valid())throw Error('request_cancelled');
-    const now=new Date();
-    const activeChar=lifeData?life.projectRole(char,lifeData):char;
-    if(lifeData){
-      for(const key of ['thought','perspective','wish','habitStatus'])delete input.app[key];
-      const {thought,perspective,wish}=activeChar.chatInsights||{};
-      Object.assign(input.app,projection({thought,perspective,wish,
-        habitStatus:capabilities.chatContext&&!hasForegroundTools()?habitChatContext(lifeData.collections['habit-checkin']
-          .find(entry=>entry.id===localDay(now))?.payload??{}):undefined}));
-    }
-    const activity=capabilities.chatContext?readCharacterActivity(activeChar,now):undefined;
-    if(activity&&activity.length<=512)input.app.characterActivity=activity;
-    // Only send the browser sample when time awareness is enabled.
-    const time=state.settings.behavior2===true?sampleLocalTime(now):undefined;
+    const time=replyContext.sampleLife({char,input,capabilities,life,lifeData});
     const body={turnId,attemptId,input,context:{history:parameters.history,maxReplies:parameters.maxReplies,weather,time}};
     if(memoryPreview.live&&message.id&&message.kind!=='amber'){
       // Server-side role bindings expire independently of an open chat page.
@@ -283,80 +248,18 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       }
       if(!valid())throw Error('request_cancelled');
     }
-    const previous=state.messages.slice(), oldReaction=message.aiReaction;
-    const oldInsights=char.chatInsights;
-    if(result.reply.insights&&Object.keys(result.reply.insights).length){
-      char.chatInsights={...oldInsights,...result.reply.insights};
-    }
-    const targets=result.reply.bubbles.length?siblings:[];
-    const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
-    if(targets.length)state.messages=state.messages.filter(item=>!targets.includes(item));
-    const replies=result.reply.bubbles.map((bubble,index)=>({...targets[index],role:id,text:bubble,author:'char',
-      createdAt:targets[index]?.createdAt??Date.now()+index,turnId,attemptId}));
-    for(const reply of replies){
-      if(reply.charMedia?.kind==='image')delete reply.photo;
-      delete reply.quotes;
-      delete reply.quotePreviews;
-      delete reply.agentActivity;
-      delete reply.charMedia;
-      delete reply.generatedVoice;
-      if(reply.savedVoice)reply.savedVoice=null;
-      delete reply.voiceCall;
-    }
-    applyChatQuotes(replies,chatActions);
-    if(replies.length&&body.personal?.voiceCall&&result.reply.voiceCall===true)replies[0].voiceCall=true;
-    if(amber){
-      for(const bubble of replies)delete bubble.amberCard;
-      const card=result.reply.amberCard;
-      if(card?.roleId===id&&card.type==='invite')replies.at(-1).amberCard=card;
-      if(card?.roleId===id&&message.kind==='amber'&&message.amberCard.id===card.id)message.amberCard=card;
-    }
-    attachListeningChoice(replies,lastVisible?job:{});
-
-    for(const reply of replies)delete reply.gameInvite;
-    if(lastVisible&&job.gameInvite&&reference===toolBindingApi.appToolBinding&&canInviteTrail(message))replies.at(-1).gameInvite=job.gameInvite;
-    attachToysInvitation(replies,char,message,body.personal?.toysRole===id&&result.reply.toysInvite===true&&!job.invite);
-    if(replies.some(r=>r.gameInvite?.id))logAction(job,'invite_star_trail','saved');
-    else if(job.trailStrategy)logAction(job,'invite_star_trail','unknown');
-    if(replies.some(r=>r.toysInvite===true))logAction(job,'toys_invite','saved');
-    if(body.personal?.mcp){
-      if(replies.some(r=>r.amberCard?.type==='invite'))logAction(job,'invite_amber','saved');
-      if(result.reply.voiceCall===true)logAction(job,'start_voice_call','selected');
-      if(result.reply.avatarAction)logAction(job,'change_character_avatar','done');
-      if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))logAction(job,'react_to_message','saved');
-    }
-    if(replies.length&&(job.track||hasForegroundTools()&&media.length||body.personal?.mcp&&job.actions?.length))replies[0].agentActivity=activityReceipt(job,result);
-    const action=result.reply.media, mediaMessage=replies[action?.bubbleIndex];
-    if(mediaMessage&&media.includes(action.kind)&&charMediaEnabled(action.kind)){
-      mediaMessage.charMedia={kind:action.kind,description:action.description,id:uuid(),status:'pending',selectedAt:Date.now()};
-    }
-    const temporary=new Map();
-    for(const i of chatActions?.retract||[]){
-      const visible=replies[i];
-      replies[i]=withdrawalNotice(visible);
-      temporary.set(replies[i],visible);
-    }
-    const delivery=chatActions&&{role:id,source:message.id,attemptId,receipt:chatActions.receipt,
-      withdraw:chatActions.withdraw,replaces:targets.map(({id})=>({id}))};
-    if(withdrawing.length)state.messages=state.messages.map(m=>withdrawing.includes(m)?withdrawalNotice(m):m);
-    state.messages.splice(index,0,...replies);
-    if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
-    if(!await (delivery?saveState({delivery}):save())){
-      state.messages=previous;
-      if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
-      if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
+    const draft=stageReply({id,char,job,result,body,lastVisible,reference,media,allowReaction,withdrawing});
+    const {replies,mediaMessage,temporary}=draft;
+    if(!await draft.save()){
+      draft.rollback();
       void client.billResult?.(result.requestId,'save_failed');
       job.pendingBill=undefined;
       throw Error('回复未落盘，请重试。');
     }
-    window.snowAccount?.confirmTurn?.(attemptId);
-    if(accountMode)for(const reply of replies)dailyChange(char).sources.add(reply);
-    if(observed&&reference===toolBindingApi.appToolBinding)observed.commit();
+    draft.confirm(observed);
     void client.billResult?.(result.requestId,'saved');
     job.pendingBill=undefined;
-    if(!targets.length&&!controller.signal.aborted&&!result.reply.voiceCall)showIncomingMessage(replies.findLast(r=>!r.revoked));
-    for(const target of targets)clearMessageAudio(target);
-    for(const target of withdrawing)clearWithdrawnMedia(target);
+    draft.notify();
     const presentation=presentChatReplies(job,replies,temporary,session);
     if(session?.aborted)return;
     if(body.personal?.voiceCall&&result.reply.voiceCall===true&&mayOfferAgentCall(id)&&route.page==='chat'&&route.roleId===id&&!controller.signal.aborted)

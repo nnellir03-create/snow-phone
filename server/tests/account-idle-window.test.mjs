@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {factoryBody} from '../../tests/phone-fixture.cjs';
 import {phoneFactory,phoneSource,pageTimers} from './schedule-fixture.mjs';
 import {readFileSync} from 'node:fs';
 import {scheduledIdle} from '../dist/core/account-jobs.js';
@@ -54,8 +55,9 @@ test('an old read cannot apply or restart after a different page is restored',as
 
 test('an open page skips earlier idle checks but can reach the next live slot',async()=>{
   const source=phoneSource('account-contact');
-  const start=source.indexOf('async function checkAccountContact(');
-  const end=source.indexOf('\n}',start);
+  const handler=factoryBody(source).body.find(node=>node.id?.name==='checkAccountContact');
+  assert.equal(handler.async,true);
+  const {start,end}=handler;
   assert.ok(start>0&&end>start);
   const first=Date.UTC(2030,1,1),minute=60000,since=first+2*minute;
   const sent=[];
@@ -83,8 +85,9 @@ test('an open page skips earlier idle checks but can reach the next live slot',a
 
 test('A delayed contact checks the current session and fresh grants after the last save',async()=>{
   const source=phoneSource('timed-work');
-  const start=source.indexOf('function scheduleAccountContact(');
-  const end=source.indexOf('let timedCheck;',start);
+  const statements=factoryBody(source).body;
+  const start=statements.find(node=>node.id?.name==='scheduleAccountContact').start;
+  const end=statements.find(node=>node.kind==='let'&&node.declarations.some(item=>item.id.name==='timedCheck')).start;
   assert.ok(start>0&&end>start);
   for(const change of ['none','revoke','failed','offline','away','switch','logout']){
     const session=new AbortController(),reads=[],contacts=[];

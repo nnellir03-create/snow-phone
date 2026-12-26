@@ -345,7 +345,7 @@ async function privateTurn({replaced,message={},memoryPreview={live:false},amber
   const captured=Error('captured');
   let body;
   const createReply=factory('private-reply','createPrivateReply',{AbortController});
-  const {replyToPrivateMessage}=createReply({
+  const services={
     state,route:{roleId:'a'},memoryPreview,amber,pending:new Set(),chatJobs:new Map(),chatResults:new Map(),
     legacyStore:{withSaveLock:run=>run()},syncChatWithdrawals(){},hasForegroundTools:()=>false,
     messages:()=>state.messages,eligibleChatContext:()=>true,uuid:()=>crypto.randomUUID(),
@@ -354,6 +354,10 @@ async function privateTurn({replaced,message={},memoryPreview={live:false},amber
     chatReplyLanguages:new Map(),prepareCharacterWeather(){},removeDeclinedSpending(){},turnStatus(){},
     voiceAddressText:String,textRequestFailure(error){if(error!==captured)throw error;return '';},
     modelClient:()=>({privateChat(request){body=request;throw captured;}})
+  };
+  const {replyToPrivateMessage}=createReply({
+    ...services,replyContext:factory('reply-context','createReplyContext')(services),
+    stageReply:factory('reply-draft','createReplyDraft')(services)
   });
   await replyToPrivateMessage(user,replaced);
   assert.ok(body);

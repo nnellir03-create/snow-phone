@@ -1,3 +1,4 @@
+import {factoryBody} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
@@ -7,9 +8,9 @@ import {runInNewContext} from 'node:vm';
 export function phoneSource(name,handles=''){
   const source=readFileSync(new URL('../../frontend/'+name+'.js',import.meta.url),'utf8');
   if(!handles)return source;
-  const api=source.lastIndexOf('\n  return {');
-  assert.ok(api>0,'Missing factory exports in '+name);
-  const at=source.indexOf('{',api)+1;
+  const api=factoryBody(source).body.find(node=>node.type==='ReturnStatement')?.argument;
+  assert.equal(api?.type,'ObjectExpression','Missing factory exports in '+name);
+  const at=api.start+1;
   return source.slice(0,at)+handles+','+source.slice(at);
 }
 

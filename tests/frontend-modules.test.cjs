@@ -128,3 +128,35 @@ test('memory navigation invalidates only saved screens and preserves the parent 
   assert.equal(route.historyStack[0].roleId,'a');
   assert.equal(route.role().id,'b');
 });
+
+test('a failed replacement restores original message, reaction and insight references across roles',async()=>{
+  const original={id:'1',role:'a',author:'char',text:'Original',createdAt:1};
+  const other={...original,role:'b'};
+  const message={id:'source',role:'a',author:'user',aiReaction:'before'};
+  const insights={wish:'before'},char={id:'a',chatInsights:insights};
+  const state={messages:[message,original,other],settings:{behavior8:true}};
+  let writes=0;
+  const stage=factory('reply-draft','createReplyDraft')({
+    state,defaultReactions:['after'],applyChatQuotes(){},attachListeningChoice(){},attachToysInvitation(){},
+    hasForegroundTools:()=>false,save(){writes++;return false;},
+    clearMessageAudio(){assert.fail('discarded original audio before confirmation');}
+  });
+  const reply={bubbles:['Replacement'],reaction:'after',insights:{wish:'after'}};
+  const job={message,siblings:[original],controller:new AbortController()};
+  const draft=stage({id:'a',char,job,body:{},allowReaction:true,media:[],lastVisible:true,
+    result:{reply,turnId:'turn',attemptId:'attempt'},withdrawing:[]});
+  assert.equal(state.messages[1],draft.replies[0]);
+  assert.equal(state.messages[2],other);
+  assert.equal(state.messages[1].createdAt,1);
+  assert.equal(message.aiReaction,'after');
+  assert.equal(char.chatInsights.wish,'after');
+  assert.equal(await draft.save(),false);
+  draft.rollback();
+  assert.equal(writes,1);
+  assert.equal(state.messages.length,3);
+  assert.equal(state.messages[0],message);
+  assert.equal(state.messages[1],original);
+  assert.equal(state.messages[2],other);
+  assert.equal(char.chatInsights,insights);
+  assert.equal(message.aiReaction,'before');
+});

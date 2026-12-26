@@ -22,7 +22,7 @@ async function finish(observed,reference,binding,save,window,attemptId){
   const {dailyChange}=appFactory('daily-work')({});
   const chatResults=new Map(),toolBindingApi={appToolBinding:reference};
   const noop=()=>{};
-  const {replyToPrivateMessage}=appFactory('private-reply',{window,AbortController})({
+  const services={
     legacyStore:{},state,route:{page:'home'},pending:new Set(),chatJobs:new Map(),chatResults,
     messages:()=>state.messages,eligibleChatContext:()=>true,accountMode:true,dailyChange,toolBindingApi,
     hasForegroundTools:()=>false,avatarChangeEnabled:()=>false,chatReplyLanguages:new Map(),memoryPreview:{},
@@ -35,6 +35,9 @@ async function finish(observed,reference,binding,save,window,attemptId){
     attachToysInvitation:noop,showIncomingMessage:noop,presentChatReplies:noop,turnStatus:noop,render:noop,
     rememberChatFailure:noop,textRequestFailure:error=>error.message,voiceAddressText:zh=>zh,
     save(){toolBindingApi.appToolBinding=binding;return save();}
+  };
+  const {replyToPrivateMessage}=appFactory('private-reply',{window,AbortController})({
+    ...services,replyContext:appFactory('reply-context')(services),stageReply:appFactory('reply-draft',{window})(services)
   });
   await replyToPrivateMessage(message);
   const result=chatResults.get('a');

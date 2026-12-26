@@ -1,6 +1,16 @@
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
+const {parse}=require('acorn');
+
+// Locate the real factory and its statements without assuming indentation,
+// line numbers, or the position of neighboring declarations.
+function factoryBody(source){
+  const declarations=parse(source,{ecmaVersion:'latest'}).body.filter(node=>node.type==='FunctionDeclaration');
+  assert.equal(declarations.length,1,'Expected one page factory');
+  return declarations[0].body;
+}
+exports.factoryBody=factoryBody;
 
 // Only instrument the requested closures in a synthetic response. Other scripts,
 // including storage, keep their actual URLs, order and independent scopes.
@@ -59,25 +69,27 @@ function probePhone(html, setup, transforms = {}) {
     assert.match(file, /^[a-z-]+\.js$/);
     let src=read('frontend/'+file).replaceAll('\r\n','\n');
     if (transforms[file]) src = transforms[file](src);
+    if(file!=='start.js'&&!taps.has(file))return src;
+    const body=factoryBody(src);
     if (file === 'start.js') {
-      const marker = '  render();\n  completeDeliveries();';
-      assert.ok(src.includes(marker));
-      src = src.replace(marker, () => '  const {state}=probe;\n' + setup + '\n' + marker);
-    } else if (taps.has(file)) {
-      const access = [];
-      for (const {key, writable} of taps.get(file)) {
-        access.push(key + ':{get(){return ' + key + '}' + (writable ? ',set(value){' + key + '=value}' : '') + '}');
-        // A replaced callable must also reach modules that imported it before the test ran.
-        if (writable && src.includes('function ' + key + '(')) {
-          const index = src.lastIndexOf('\n  return {');
-          if (index >= 0) src = src.slice(0,index) + src.slice(index).replace(
-            new RegExp('\\b' + key + '\\b(?=[,}])'), key + ':(...args)=>' + key + '(...args)');
-        }
-      }
-      const body = src.search(/\)\{\r?\n/);
-      assert.ok(body > 0, file);
-      src = src.slice(0,body+2) + '\nObject.defineProperties(probe,{' + access.join(',') + '});' + src.slice(body+2);
+      const initial=body.body.find(item=>item.type==='ExpressionStatement'&&item.expression.callee?.name==='render');
+      assert.ok(initial,'Missing initial render');
+      return src.slice(0,initial.start)+'const {state}=probe;\n'+setup+'\n'+src.slice(initial.start);
     }
+    const access=[],forward=[];
+    const api=body.body.find(item=>item.type==='ReturnStatement')?.argument;
+    for(const {key,writable} of taps.get(file)){
+      access.push(key+':{get(){return '+key+'}'+(writable?',set(value){'+key+'=value}':'')+'}');
+      // A replaced callable must also reach modules that imported it before the test ran.
+      if(!writable||!body.body.some(node=>node.type==='FunctionDeclaration'&&node.id.name===key))continue;
+      const property=api?.properties?.find(node=>node.shorthand&&node.key.name===key);
+      if(property)forward.push({key,start:property.start,end:property.end});
+    }
+    for(const {key,start,end} of forward.sort((a,b)=>b.start-a.start)){
+      src=src.slice(0,start)+key+':(...args)=>'+key+'(...args)'+src.slice(end);
+    }
+    const offset=body.start+1;
+    src=src.slice(0,offset)+'\nObject.defineProperties(probe,{'+access.join(',')+'});'+src.slice(offset);
     return src;
   }
   // The HTTP host coalesces the very same files. Keep each original group

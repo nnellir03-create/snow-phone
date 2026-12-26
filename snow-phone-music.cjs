@@ -35,7 +35,8 @@ const groups = {
   ],
   chat: [
     'conversation', 'chat-history', 'chat-playback', 'chat-jobs', 'chat-clicks',
-    'chat-extras', 'chat-gifts', 'chat-submit', 'bubbles', 'private-reply', 'task-recovery',
+    'chat-extras', 'chat-gifts', 'chat-submit', 'bubbles', 'reply-context', 'reply-draft',
+    'private-reply', 'task-recovery',
     'message-actions', 'withdrawals', 'reply-media', 'calls', 'speech', 'recording',
     'images'
   ],
