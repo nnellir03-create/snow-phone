@@ -1356,16 +1356,16 @@ function inlineHistory(history,rows,from,until,liveIndices){
   if(from===Infinity)return liveIndices.map(timelineBubble).join('');
   const stamp=rows.length&&archiveClock(systemLocale());
   const events=[];
-  function add(time,html){
-    if(time>=from&&time<until)events.push({time,html});
+  function add(time,render,value){
+    if(time>=from&&time<until)events.push({time,html:render(value)});
   }
   // Show the standard notice once per original writing time. Only the diary reader opens the text.
   for(const entry of orderedDiaries(char)){
     if(Array.isArray(entry.legacyEntries)&&entry.legacyEntries.length){
-      for(const part of entry.legacyEntries)add(diaryMoment(entry,part),diaryNotice(entry));
-    }else add(diaryTime(entry),diaryNotice(entry));
+      for(const part of entry.legacyEntries)add(diaryMoment(entry,part),diaryNotice,entry);
+    }else add(diaryTime(entry),diaryNotice,entry);
   }
-  for(const note of chatSignedNotes(id))add(note.time,signedNoteNotice(note.id));
+  for(const note of chatSignedNotes(id))add(note.time,signedNoteNotice,note.id);
   events.sort((a,b)=>a.time-b.time);
   let index=0,html='';
   function through(time){
