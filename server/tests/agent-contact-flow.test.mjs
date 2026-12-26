@@ -98,7 +98,7 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
-      globalThis.flow={state,save,
+      globalThis.flow={state,save,dispatches:[],
         // Avoid scheduling an unrelated model request while the seeded note is being committed.
         saveFixture:async()=>{
           const previous=desktopPlanBusy;
@@ -110,6 +110,16 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
       async function save(avatarUpdate){
         if(globalThis.interruptCall&&state.messages.some(m=>m.author==='char'&&m.agentActivity))
           Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});`);
+    if(info.isNavigationRequest())result.body=result.body
+      .replace('await syncChatWithdrawals(false);',`
+        await syncChatWithdrawals(false);
+        if(globalThis.flow.pollDuringSave){
+          globalThis.flow.pollDuringSave=false;
+          await pollAccount();
+        }`)
+      .replace("const result=event?.handled?event:await coreModelRequest('/account-wake'",`
+        if(!event?.handled)globalThis.flow.dispatches.push(outstandingSaves>0);
+        const result=event?.handled?event:await coreModelRequest('/account-wake'`);
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -185,17 +195,21 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
   // Normal: cross before saving an already due source, as in the duplicate-call reproducer.
   if(!crossing)await advance();
   assert.equal(await page.evaluate(async crossing=>{
+    globalThis.flow.pollDuringSave=!crossing;
     globalThis.flow.state.roles.push({id:'b',name:'合成乙',permissions:{0:true}});
     Object.assign(globalThis.flow.state.settings,{toggle0:true,interval:1});
     globalThis.flow.state.messages.push({id:crypto.randomUUID(),role:'b',author:'user',text:'上次对话',createdAt:Date.now()-(crossing?119_000:120_000)});
     return globalThis.flow.save();
   },crossing),true);
+  assert.equal(await page.evaluate(()=>globalThis.flow.pollDuringSave),false);
+  assert.ok(!await page.evaluate(()=>globalThis.flow.dispatches.includes(true)));
   // In the boundary case the saved source becomes due exactly at 20:00 UTC.
   if(crossing)await advance();
   const {key,time,interval}=authority.repo.contactCandidate('b');
   await page.evaluate(()=>globalThis.window.dispatchEvent(new Event('online')));
   await expectCall('b','合成主动来电');
   assert.ok(paths.includes('/api/v1/b2/account-wake'));
+  assert.deepEqual(await page.evaluate(()=>globalThis.flow.dispatches),[false]);
   const slot=time+interval;
   assert.ok(slot>start&&slot<=Date.now());
   assert.equal(accounts.idleAvailable(accountId,key,slot,interval),false);

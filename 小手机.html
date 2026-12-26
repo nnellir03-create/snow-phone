@@ -83,6 +83,7 @@ const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女'
 let state;
 let lastSaveFailure='';
 let pendingStateSave=false, outstandingSaves=0, saveVersion, pendingMusicShare;
+let deferredContactSignal;
 function withStateDefaults(stored){
   const value=stored||structuredClone(defaults);
   value.settings??={};
@@ -212,7 +213,7 @@ async function changeRolePermission(input){
       voiceAddressText('未能确认撤权，原权限可能仍有效。请刷新后核对。','Revocation unconfirmed. The permission may still be active. Reload to check.'));
   }finally{
     rolePermissionCommit=undefined;
-    outstandingSaves--;
+    finishPageSave();
     for(const control of controls)control.disabled=false;
     if(role()===char){
       const current=view.querySelector('[data-permission="'+key+'"]');
@@ -322,7 +323,7 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
     reportSaveFailure(error);
     return false;
   }finally{
-    outstandingSaves--;
+    finishPageSave();
     if(confirmedShare)finishMusicShare(confirmedShare);
   }
 }
@@ -13165,7 +13166,7 @@ async function commitAppToolFields(fields,guard){
       }
       Object.assign(state,fields);
     });
-  }finally{outstandingSaves--;}
+  }finally{finishPageSave();}
 }
 async function applySharedMusic(id,args,signal,guard=()=>signal.throwIfAborted()){
   signal.throwIfAborted();
@@ -18735,6 +18736,22 @@ function checkTimedWork(){
   if(accountMode)void pollAccount();
   else void refreshCharacterDaily(new Date(),undefined,openingDaily);
 }
+// The server may already see a saved source while this page is still reading it back.
+// Remember only the session, never an old grant, task list or model request.
+function scheduleAccountContact(since,tasks){
+  if(outstandingSaves||pendingStateSave){
+    deferredContactSignal=globalThis.snowAccount.signal;
+    return;
+  }
+  void checkAccountContact({scheduled:true,since,tasks});
+}
+function finishPageSave(){
+  outstandingSaves--;
+  if(!deferredContactSignal||outstandingSaves||pendingStateSave)return;
+  const signal=deferredContactSignal;
+  deferredContactSignal=undefined;
+  if(!away&&!signal.aborted&&signal===globalThis.snowAccount?.signal&&navigator.onLine)void pollAccount(true);
+}
 const pollAccount=accountWork(async(clock,signal)=>{
   const activity=lastHabitActivity;
   const result=await coreModelRequest('/timed-work',{method:'POST',signal,
@@ -18753,7 +18770,7 @@ const pollAccount=accountWork(async(clock,signal)=>{
   // A fresh source can change eligibility, but cannot add a daily call to its own private turn.
   if(!changed||tasks.some(task=>task.kind==='schedule'||task.kind==='diary'))
     void refreshCharacterDaily(new Date(now),undefined,openingDaily,tasks);
-  if(tasks.some(task=>task.kind==='sense'||task.kind==='idle'))void checkAccountContact({scheduled:true,since,tasks});
+  if(tasks.some(task=>task.kind==='sense'||task.kind==='idle'))scheduleAccountContact(since,tasks);
 });
 let timedCheck;
 function queueTimedCheck(){

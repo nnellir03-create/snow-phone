@@ -65,3 +65,49 @@ test('an open page skips earlier idle checks but can reach the next live slot',a
   await contact({scheduled:true,since,tasks:[{kind:'idle',role:'other'}]});
   assert.equal(sent.length,2,'an unrelated due role must not start an idle check');
 });
+
+test('A delayed contact checks the current session and fresh grants after the last save',async()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const start=html.indexOf('function scheduleAccountContact(');
+  const end=html.indexOf('let timedCheck;',start);
+  assert.ok(start>0&&end>start);
+  for(const change of ['none','revoke','failed','offline','away','switch','logout']){
+    const session=new AbortController(),reads=[],contacts=[];
+    const ctx={navigator:{onLine:true},AbortSignal,snowAccount:{openedAt:1,signal:session.signal},
+      openedAt:1,lastHabitActivity:1,state:{},away:false,desktopChar:()=>undefined,
+      outstandingSaves:2,pendingStateSave:false,deferredContactSignal:undefined,
+      coreModelRequest(path){
+        reads.push(path);
+        const tasks=change==='revoke'?[]:[{kind:'sense',role:'b',day:'today'}];
+        return {now:2,day:'today',tasks};
+      },
+      checkAccountContact:({tasks})=>contacts.push(tasks[0].kind)};
+    const {scheduleAccountContact,finishPageSave,pollAccount}=vm.runInNewContext(clock+
+      "\nconst {accountWork}=createPhoneClock(()=> 'today');\n"+html.slice(start,end)+
+      '({scheduleAccountContact,finishPageSave,pollAccount})',ctx);
+    for(let i=0;i<2;i++)scheduleAccountContact(1,[{kind:'idle',role:'a'}]);
+    finishPageSave();
+    assert.deepEqual(reads,[]);
+    if(change==='failed')ctx.pendingStateSave=true;
+    if(change==='offline')ctx.navigator.onLine=false;
+    if(change==='away')ctx.away=true;
+    if(change==='switch')ctx.snowAccount={openedAt:2,signal:new AbortController().signal};
+    if(change==='logout')session.abort();
+    finishPageSave();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(reads,['none','revoke'].includes(change)?['/timed-work']:[],change);
+    assert.deepEqual(contacts,change==='none'?['sense']:[],change);
+    if(change==='offline'){
+      ctx.navigator.onLine=true;
+      await pollAccount(true);
+      assert.deepEqual(contacts,['sense']);
+    }
+    if(change==='failed'){
+      ctx.outstandingSaves=1;
+      ctx.pendingStateSave=false;
+      finishPageSave();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(contacts,['sense']);
+    }
+  }
+});
