@@ -4,17 +4,18 @@ import test from 'node:test';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
+import {encodeRecord} from '../dist/business/library-import.js';
 
 const event={date:'2032-03-29',time:'09:00',title:'约定 · 原文',repeat:'never',note:''};
 const initial={species:'lemon',health:70,care:1,slot:1,done:''};
-function fixture(t){
+function fixture(t,permissions=[]){
   const repo=new ProfileRepository(':memory:');
   t.after(()=>repo.close());
   const grants=repo.appGrants(true);
   repo.db.prepare("INSERT INTO imports(digest,summary,apps_summary,life_summary,social_summary) VALUES('mock','{}','{}','{}','{}')").run();
   repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true}});
   for(const role of ['a','b'])repo.save('char',role,0,{name:role},randomUUID(),randomUUID());
-  for(const permission of ['calendar.read','garden.read'])grants.allow('a',permission);
+  for(const permission of ['calendar.read','garden.read',...permissions])grants.allow('a',permission);
   const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
   const owner={id:'test',expiresAt:Date.now()+60000};
   const {reference}=policy.resume(owner,randomUUID(),'a');
@@ -22,9 +23,9 @@ function fixture(t){
   const {connectionId}=bridge.register(owner,reference);
   const turnId=randomUUID(),attemptId=randomUUID();
   const send=async(name,args,value,commit)=>{
-    const active=bridge.begin(owner,connectionId,{turnId,attemptId},new AbortController().signal,async(type,operation)=>{
+    const active=bridge.begin(owner,connectionId,{turnId,attemptId,mcp:true},new AbortController().signal,async(type,operation)=>{
       assert.equal(type,'tool_request');
-      commit?.();
+      commit?.(operation);
       await bridge.accept(owner,{...operation,result:{status:'success',value}});
       assert.throws(()=>bridge.accept(owner,{...operation,result:{status:'success',value}}),{code:'tool_result_invalid'});
     });
@@ -38,8 +39,66 @@ function fixture(t){
     {status:'ok',eventId},commit);
   const garden=(garden,expectedRevision=1)=>repo.social.saveRecord(randomUUID(),{
     domain:'couple',role:'a',id:'a',expectedRevision,value:{acceptedAt:1,garden}});
-  return {saveEvent,calendar,send,garden,turnId};
+  return {saveEvent,calendar,send,garden,turnId,repo};
 }
+
+for(const mode of ['absent','old turn','changed','saved']){
+  test('couple question · '+mode,async t=>{
+    const {send,garden,turnId,repo}=fixture(t);
+    garden({},0);
+    const question='下雨了吗？';
+    const result=send('couple_question',{question},{status:'ok'},()=>{
+      if(mode!=='absent')repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:1,
+        value:{invitation:{kind:'answer',sourceTurn:mode==='old turn'?randomUUID():turnId,question:mode==='changed'?'other':question}}});
+    });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+  test('harvest comment · '+mode,async t=>{
+    const {send,garden,turnId}=fixture(t);
+    const lemon={count:2,harvest:1},comment='新鲜 🍋';
+    garden({journal:{lemon}},0);
+    const turn=mode==='old turn'?randomUUID():turnId;
+    const result=send('comment_garden_harvest',{species:'lemon',comment},{status:'ok'},()=>{
+      if(mode!=='absent')garden({journal:{lemon:{...lemon,charNote:mode==='changed'?'other':comment}},agentTurns:[turn],lastAgentTurn:turn});
+    });
+    if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+    else await assert.rejects(result,{code:'tool_result_invalid'});
+  });
+}
+
+for(const mode of ['absent','old turn','revoked','changed','saved'])test('keepsake · '+mode,async t=>{
+  const {send,garden,turnId,repo}=fixture(t);
+  garden({},0);
+  const id=randomUUID(),text='原话 🌿',comment='纪念';
+  repo.db.prepare("INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload) VALUES(?,'a',1,1,'user',?,?)")
+    .run(id,mode==='old turn'?randomUUID():turnId,JSON.stringify({text}));
+  const result=send('keep_message',{comment},{status:'ok'},()=>{
+    if(mode!=='absent')repo.social.saveRecord(randomUUID(),{domain:'keepsake',role:'a',id,expectedRevision:0,
+      value:{id,text:mode==='changed'?'other':text,by:'char',charNote:comment}});
+    if(mode==='revoked')repo.db.prepare("UPDATE messages SET payload='{\"revoked\":true}' WHERE id=?").run(id);
+  });
+  if(mode==='saved')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
+
+for(const mode of ['absent','old turn','other role','anchor','saved','already_recorded'])test('reading bubble · '+mode,async t=>{
+  const {send,turnId,repo:{db}}=fixture(t,['book.annotate']);
+  const text='一条气泡',title='书名';
+  db.prepare("INSERT INTO books(id,revision,ordinal,payload) VALUES('b',1,1,?)").run(encodeRecord({title}));
+  db.exec("INSERT INTO media_objects VALUES('m',printf('%064d',1),'text/plain',42); INSERT INTO book_versions VALUES('b','v','m',21)");
+  db.prepare("INSERT INTO reading_states(book_id,version_id,char_id,payload) VALUES('b','v','a',?)").run(encodeRecord({anchor:7}));
+  const save=()=>db.prepare("INSERT INTO reading_discussions VALUES('b',1,?)").run(encodeRecord({
+    operation:'char-bubble:'+(mode==='old turn'?randomUUID():turnId),answer:text,question:'',
+    charId:mode==='other role'?'b':'a',anchor:mode==='anchor'?8:7}));
+  if(mode==='already_recorded')save();
+  const status=mode==='already_recorded'?mode:'ok';
+  const result=send('leave_reading_bubble',{text},{status,title},()=>{
+    if(mode!=='absent'&&status==='ok')save();
+  });
+  if(mode==='saved'||mode==='already_recorded')assert.equal((await result)[0].value.status,status);
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});
 
 for(const [task,before,after] of [
   ['plant_lemon',{}, {active:{...initial,care:0}}],
