@@ -33,6 +33,54 @@ flowchart TB
 
 在 `0cfd950` 上，离线恢复失败、再次离页、再收到联网事件后，账号探测次数从 1 变为 2，任务信号重新有效。沙箱首跑因临时路径过长报 ENAMETOOLONG，未执行断言。隔离 Chromium 复现 0/1，退出 1。`f9d8d14` 让已离开的页面仅在缓存页返回后开始核验。构建及 web-resume、agent-page-lifetime、agent-last-page 共 14/14，退出 0。
 
+### 01 逐项证据
+
+✓ 指 01 用隔离数据跑通表内路径。桌面 Chromium 的手机视口不能证明真机行为。七组应用的范围见[工具与业务回执](ACCOUNT_AGENT_TOOLS.md#第二轮分组联验)，定时触发和角色恢复见[角色核心](AGENT_CORE.md#第二轮--账号事件与-21-私聊)。
+
+| 图中节点 | 本地验收依据 |
+| --- | --- |
+| ✓ 网页端、Fastify、账号认证 | 合成注册、设置、刷新、设备退出、会话恢复。旧页在账号和存档复核前不可用。只读到期请求不带设备密钥。 |
+| ✓ 手动操作、应用服务、数据持久化 | 两页业务保存、首开和浏览原档、日历、购物、花园、论坛、通话、共读及音乐。保存失败或未确认不展示成功。仅对所测旧档确认站点存储和业务版本未被改写。 |
+| ◐ Android 感知助手 | 感知接收、撤权、迟到与断连使用合成设备。真实锁屏、冻结和强杀未验。 |
+| ✓ 应用事件、时间与日程、统一事件管理 | 十类已授权变化从事务记录重建。定时列表按服务器开页时间判断七类工作，读取不领取。时钟回拨至 17 时前会取消尚未派发的邀请。 |
+| ✓ Agent 统一调度、状态管理 | 同角色互斥、等待让出名额、私聊抢占。单次决策在请求阶段关页时累计 1 次模型、0 次插件，在插件阶段关页时为 1 次模型、1 次插件。关页后均零新增。只按已存日程和时区推算活动。 |
+| ✓ 上下文、决策、统一模型服务 | 21 私聊三协议、场景语言、原文与引用位置、预算及工具合同。每次尝试至多一次语言调用。媒资、明确重试和独立定时任务分别计数。 |
+| ✓ 记忆管理、独立记忆系统 | [OB 专项](MEMORY.md#第二轮记忆与跨应用联验)使用独立 Python 进程、临时角色库和合成模型。三角色快速切换后立即进入设置可正常读取。未验证真实检索质量。 |
+| ✓ 任务调度、工具管理 | 有业务证明且日期、目标和权限仍一致才能续办。缺少中间证明、撤权后重授、取消或未知结果均不得自行续写。远端效果无法由本地回执证明。 |
+
+### 01 本地记录
+
+Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。沿用交接时从两份锁文件安装的依赖。下列各组均退出 0、无跳过，范围有重叠。服务端变动后先用 `npm --prefix server run build` 重新构建。
+
+| 版本 | 验证 |
+| --- | --- |
+| `a692396` | core 901/901。独立进程 memory-live 30/30。 |
+| `81537bf` | web 283/283，含账号浏览器、手动操作、原档只读、感知和双页关停。 |
+| `5eb88c8` | receipt 193/193，含时钟回拨、三协议应用操作与钱包回执。 |
+| `cb18320` | timed-app-events 13/13。移除夹具手动续签，17 小时后真实内部会话自动续签。外层登录由夹具模拟，拒绝续签时无写入、重新进入不补发。 |
+| `82407b4` | session 85/85。明确列出无需设备密钥的读取路径，分开习惯与留言、邀请的请求凭据。 |
+
+<details>
+<summary>01 定向命令</summary>
+
+```powershell
+npm --prefix server run build
+npm run lint
+$coreFiles = 'role-app-changes role-event-continuity role-state-recovery role-life role-effect-replay role-chat-recovery role-context-budget agent-runtime agent-slot agent-resources agent-budget agent-orchestration account-timed-work account-daily role-delay private-workflow midterm-private-chat combined-reply native-protocol outreach-single sense-chat core-language sdk-app-contract app-tool-audit account-memory-opening account-memory-read memory-management memory-organize-disconnect role-tool-receipt plugin-agent app-tool-policy business-recovery'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 --test-reporter=spec $coreFiles
+$webFiles = 'accounts account-browser agent-last-page agent-page-lifetime web-resume web-settings-start web-tool-receipts web-arrivals web-media-start web-fonts timed-app-events timed-page-retry account-idle-window memory-browse sense-browser sense-device private-background navigation-refresh business-cutover account-timed-work account-daily business-social agent-call daily-tools role-ledger sense-memory'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 --test-reporter=spec $webFiles tests/behavior-settings.cjs
+$receiptFiles = 'music-chat-tools couple-reading-tools shop-note-tools app-snapshot mcp-package account-package-policy direct-app-turn inline-app-generation private-wallet-transfer couple-reading-flow timed-app-events account-timed-work role-life role-event-continuity'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 --test-reporter=spec $receiptFiles
+$sessionFiles = 'timed-app-events timed-page-retry web-settings-start web-resume agent-page-lifetime agent-last-page account-timed-work sense-browser account-idle-window account-memory-opening'.Split(' ') | ForEach-Object { "server/tests/$_.test.mjs" }
+node --test --test-concurrency=2 --test-reporter=spec $sessionFiles
+node --test --test-concurrency=1 --test-reporter=spec server/tests/timed-app-events.test.mjs
+# SNOW_PHONE_OB_SERVER 和 SNOW_PHONE_OB_PYTHON 指向独立 OB 测试安装
+node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-live.mjs
+```
+
+</details>
+
 ## 上一轮验收 · 含 21 私聊重构
 
 **四条线已在本地整合，主流程通过定向验证，整体尚未通过发布验收。** 代码和测试为 `feature/architecture-01` 上的 `9c3cd0a`，标签 `snowphone/01-integrated-21`。本节更新了旧报告对首开写入、私聊多轮协议和性能的判断。以下“通过”均限所列的隔离合成场景。
