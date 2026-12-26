@@ -17,10 +17,10 @@ export type Delivery={note?:ReturnType<typeof issueContactNote>;care?:Care;daily
 type OutreachApps={
   firstReads?:readonly string[];
   available?:(name:string)=>boolean;
-  delivery?:(id:string)=>Delivery;
+  delivery?:(id:string,at?:number)=>Delivery;
   definitions:Parameters<typeof runToolTurns>[1];
   read:(call:ToolCall)=>Record<string,unknown>;
-  verify:()=>void;
+  verify:(at?:number)=>void;
 };
 const denied=()=>fail(403,'app_tool_permission_denied');
 const log=z.array(z.object({at:z.number().int().min(0).max(8640000000000000),task:z.string()}));
@@ -55,14 +55,41 @@ function savedGarden(repo:ProfileRepository,role:string,local:ReturnType<typeof 
     return {task,goal,completed:Math.min(goal,recent.filter(entry=>entry.task===task).length)};
   });
   const plant=activeSlot.safeParse((space.payload.garden as {active:unknown}).active);
-  let care:Care|undefined;
+  let care:Care|undefined,careUntil:number|undefined;
   if(plant.success&&active.health>=20&&active.care<8){
     const {started,slot,careEpoch,careSlots,done}=plant.data;
     const start=(careEpoch??started)+slot*10800000;
     const task=['water','sun','dust'][gardenRandom(started+'/'+slot)%3]!;
-    if(!done&&now>=start&&now<start+1200000&&careSlots?.[task]!==slot)care={started,slot,task};
+    if(!done&&now>=start&&now<start+1200000&&careSlots?.[task]!==slot){
+      care={started,slot,task};
+      careUntil=start+1200000;
+    }
   }
-  return {revision:space.revision,care,status,progress:{status:'ok',data:{tasks}}};
+  return {revision:space.revision,care,careUntil,status,progress:{status:'ok',data:{tasks}}};
+}
+
+// Rebuild activities, goals and unfinished work from the current account generation.
+// Never store a pending tool selection as a completed business action.
+function roleState(repo:ProfileRepository,role:string,zone:string,now:number,context?:ContactContext){
+  if(!repo.outreachAccess||!Number.isSafeInteger(now))return;
+  let local:ReturnType<typeof calendar>,day:string;
+  try{local=calendar(zone);day=local(now).schedule;}catch{return;}
+  const access=repo.outreachAccess(role,zone,now,day);
+  if(!access)return;
+  const stamp=JSON.stringify(access);
+  const garden=access.garden?savedGarden(repo,role,local,day,now):undefined;
+  if(garden&&garden.revision!==access.gardenRevision)return;
+  const writable=context?.owner&&!context.history.some(m=>m.author==='user'&&notePrivacyBoundary(m.text));
+  const mayAct=writable&&context.history.at(-1)?.author==='user';
+  const care=mayAct?garden?.care:undefined;
+  const daily=writable&&repo.accountDailyTargets?repo.accountDailyTargets(role,zone,now):undefined;
+  // Receipt verification may run inside the save transaction. Compare revisions
+  // directly instead of opening a nested transaction to read the garden again.
+  function verify(at=now){
+    if(at<now||local(at).schedule!==day||care&&garden?.careUntil&&at>=garden.careUntil||
+       JSON.stringify(repo.outreachAccess(role,zone,at,day))!==stamp)denied();
+  }
+  return {day,access,activity:access.activity,garden,care,daily,notes:mayAct&&access.notes,verify};
 }
 
 // Only successful read names survive across proactive turns. Never retain
@@ -71,34 +98,22 @@ type RecentRead={at:number;name:string};
 const recent=new WeakMap<ProfileRepository,Map<string,RecentRead[]>>();
 export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:number,context?:ContactContext,session=context?.owner):OutreachApps{
   const empty={definitions:[],read:denied,verify(){}};
-  if(!repo.outreachAccess||!Number.isSafeInteger(now))return empty;
-  let local:ReturnType<typeof calendar>,day:string;
-  try{local=calendar(zone);day=local(now).schedule;}catch{return empty;}
-  const snapshot=()=>repo.outreachAccess(role,zone,now,day);
-  const access=snapshot();
-  if(!access)return empty;
-  // Verify only revisions in a save transaction. The full garden reader
-  // opens its own read transaction and is needed just once, during discovery.
-  const stamp=JSON.stringify(access),activity=access.activity;
-  const garden=access.garden?savedGarden(repo,role,local,day,now):undefined;
-  if(garden&&garden.revision!==access.gardenRevision)return empty;
+  const state=roleState(repo,role,zone,now,context);
+  if(!state)return empty;
+  const {day,access,activity,garden,care,daily,notes,verify}=state;
   const declarations=[
     ...(access.calendar?['get_calendar_events','get_upcoming_events']:[]),
     ...(access.activity&&access.activity.length<=240?['get_character_schedule']:[]),
     ...(garden?['get_garden_status','get_garden_tasks']:[])
   ].map(appReadContract);
   const definitions:OutreachApps['definitions'][number][]=[...declarations];
-  const mayAct=context?.owner&&context.history.at(-1)?.author==='user'&&
-    !context.history.some(m=>m.author==='user'&&notePrivacyBoundary(m.text));
-  const care=mayAct?garden?.care:undefined;
   function offer(name:string,description:string,input:z.ZodType){
     const {$schema,...inputSchema}=z.toJSONSchema(input,{io:'input'});
     definitions.push({name,description,inputSchema,validateArguments:args=>input.safeParse(args).success});
   }
-  if(mayAct&&access.notes)offer('create_signed_note',prompt.wakeNote,proactiveNoteInput);
+  if(notes)offer('create_signed_note',prompt.wakeNote,proactiveNoteInput);
   if(care)offer('tend_shared_plant',prompt.wakeCare,z.strictObject({task:z.enum([care.task]).describe(prompt.careTask)}));
-  if(context?.owner&&repo.accountDailyTargets&&!context.history.some(m=>m.author==='user'&&notePrivacyBoundary(m.text)))
-    definitions.push(...dailyDefinitions(repo.accountDailyTargets(role,zone,now),true));
+  if(daily)definitions.push(...dailyDefinitions(daily,true));
   if(!definitions.length)return empty;
   const scope=session&&JSON.stringify([sessionBinding(session),role]);
   const cache=recent.get(repo)??new Map<string,RecentRead[]>();
@@ -117,9 +132,9 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
   const write=(name:string)=>name==='create_signed_note'||name==='tend_shared_plant'||!!dailyKind(name);
   let staged:ToolCall|undefined;
   const available=(name:string)=>!staged||!write(name);
-  function delivery(id:string):Delivery{
+  function delivery(id:string,at=now):Delivery{
     if(!staged||!context)return {};
-    verify();
+    verify(at);
     const kind=dailyKind(staged.name);
     if(kind){
       const day=String(staged.arguments.day);
@@ -128,10 +143,7 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
     }
     if(staged.name==='tend_shared_plant')return {care};
     const args=proactiveNoteInput.parse(staged.arguments);
-    return {note:issueContactNote(repo,context.owner,role,id,args,verify)};
-  }
-  function verify(){
-    if(JSON.stringify(snapshot())!==stamp)denied();
+    return {note:issueContactNote(repo,context.owner,role,id,args,()=>verify(Date.now()))};
   }
   function read(call:ToolCall){
     const {name,arguments:args}=call;

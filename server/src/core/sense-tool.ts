@@ -50,7 +50,7 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
 // Reuse the same bounded tool loop on a visible, authorized proactive turn.
 // No scheduled sensor job starts a model call.
 type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
-  firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:()=>void;read:(call:ToolCall)=>Record<string,unknown>
+  firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:(at?:number)=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
 export async function callOutreach(request:Parameters<typeof callModel>[0],reader?:SenseReader,clock?:Clock,outreach?:Outreach){
   const trace=new ModelTrace();
@@ -67,7 +67,7 @@ async function runOutreach(request:Parameters<typeof callModel>[0],reader?:Sense
   const definitions=[...tools.definitions,...(apps?.definitions??[]),...(plugins?.definitions??[]),...(voice?[voiceInvitation]:[]),...(bar?[amberInvitation]:[])];
   const guidance=(reader?privateSenseV1:'')+(outreach?packagePromptsV1.wake:'')+(plugins?pluginPromptsV1.guidance:'');
   const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
-  const verify=()=>{tools.verify();apps?.verify();plugins?.verify();};
+  const verify=()=>{tools.verify();apps?.verify(Date.now());plugins?.verify();};
   const controller=new AbortController();
   const budget=outreach?AgentBudget.forOutreach(controller):undefined;
   const signal=budget?AbortSignal.any([controller.signal,request.signal]):request.signal;

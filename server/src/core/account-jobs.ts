@@ -150,7 +150,7 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
       parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
       onHeaders(){},onProgress(){},transport:(url,req)=>transport(url,{...req,beforeSend:()=>{
         try{
-          apps?.verify();
+          apps?.verify(Date.now());
           pluginTurn?.verify();
           if(!current()||req.beforeSend&&!req.beforeSend())return false;
         }catch{return false;}
@@ -175,5 +175,5 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions}:z.infer<ty
   const amberCard=bar&&offerBar&&!invited&&(invitedToBar||!mcp&&'amberAction' in result.data&&result.data.amberAction==='invite')?bar.invite():undefined;
   const message={id,role,author:'char',kind:'proactive',text:result.data.text,createdAt:Date.now(),...(amberCard?{amberCard}:{})};
   meter?.result('pending');
-  return {message,...apps?.delivery?.(id),...(invited&&!amberCard?{voiceCall:true}:{})};
+  return {message,...apps?.delivery?.(id,Date.now()),...(invited&&!amberCard?{voiceCall:true}:{})};
 }

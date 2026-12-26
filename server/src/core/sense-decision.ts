@@ -68,7 +68,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     received=false;
     const response=await transport(url,{...req,beforeSend:()=>{
       try{
-        apps?.verify();
+        apps?.verify(Date.now());
         pluginTurn?.verify();
         if(!current()||req.beforeSend&&!req.beforeSend())return false;
       }catch{return false;}
@@ -110,5 +110,5 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
     return {};
   }
   meter?.result('pending');
-  return {...apps?.delivery?.(id),...(invited?{voiceCall:true as const}:{}),message:{id,role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
+  return {...apps?.delivery?.(id,Date.now()),...(invited?{voiceCall:true as const}:{}),message:{id,role,author:'char',kind:'proactive',text:choice.text,createdAt:Date.now()}};
 }

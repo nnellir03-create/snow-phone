@@ -19,6 +19,7 @@ export type DailyAvailability=(role:string,kind:DailyKind,day:string,today:strin
 const keyOf=(role:string,kind:DailyKind,day:string)=>JSON.stringify([kind,role,day]);
 const retryDelay=600000;
 const lease=120000;
+const live=(updated:unknown,now:number)=>Number(updated)<=now&&now-Number(updated)<=lease;
 const offsetDay=(day:string,n:number)=>new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10);
 
 export function dailyWindow(task:Task,now:number){
@@ -53,7 +54,7 @@ export function accountDaily(db:DatabaseSync){
   const status=(owner:string,key:string,now:number,manual=false)=>{
     const prior=row.get(owner,key);
     if(!prior)return;
-    const state=prior.status==='running'&&now-Number(prior.updated)>lease?'unknown':String(prior.status);
+    const state=prior.status==='running'&&!live(prior.updated,now)?'unknown':String(prior.status);
     if(state==='failed'&&(manual||prior.source!=='manual'&&Number(prior.attempts)<2&&now-Number(prior.updated)>=retryDelay))return;
     return state;
   };
@@ -71,7 +72,7 @@ export function accountDaily(db:DatabaseSync){
     const {role,kind,day,token,time}=task,now=Date.now(),key=keyOf(role,kind,day);
     const record=row.get(owner,key);
     if(record?.token!==token||record.status!=='running'||record.source!==sourceOf(task)||
-       Number(record.updated)>now||now-Number(record.updated)>lease||!dailyWindow(task,now))return false;
+       !live(record.updated,now)||!dailyWindow(task,now))return false;
     const marker=JSON.stringify([kind,role,day,'dispatch',record.attempts]);
     if(phase!=='send')return !!db.prepare('SELECT 1 FROM claims WHERE owner=? AND task=?').get(owner,marker)===(phase==='sent');
     return db.prepare(`INSERT OR IGNORE INTO claims SELECT owner,?,? FROM daily_runs
@@ -86,7 +87,7 @@ export function accountDaily(db:DatabaseSync){
     if(result||token){
       const record=row.get(owner,key);
       if(!result||!token||record?.token!==token||record.status!=='running'||manual&&mcp||
-         record.source!==sourceOf(task))return {accepted:false};
+         record.source!==sourceOf(task)||!live(record.updated,now))return {accepted:false};
       if(result==='check')return {accepted:!!window&&(!actual||actual==='missing')};
       if(result==='saved'&&actual&&actual!=='saved')return {accepted:false};
       const changed=db.prepare("UPDATE daily_runs SET status=?,updated=? WHERE owner=? AND task=? AND token=? AND status='running'")
