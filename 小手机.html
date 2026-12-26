@@ -1358,16 +1358,19 @@ function inlineHistory(history,rows,from,until,liveIndices){
   if(from===Infinity)return liveIndices.map(timelineBubble).join('');
   const stamp=rows.length&&archiveClock(systemLocale());
   const events=[];
-  function add(time,render,value){
-    if(time>=from&&time<until)events.push({time,html:render(value)});
+  const inRange=time=>time>=from&&time<until;
+  function addDiary(time,entry){
+    if(inRange(time))events.push({time,html:diaryNotice(entry)});
   }
   // Show the standard notice once per original writing time. Only the diary reader opens the text.
   for(const entry of orderedDiaries(char)){
     if(Array.isArray(entry.legacyEntries)&&entry.legacyEntries.length){
-      for(const part of entry.legacyEntries)add(diaryMoment(entry,part),diaryNotice,entry);
-    }else add(diaryTime(entry),diaryNotice,entry);
+      for(const part of entry.legacyEntries)addDiary(diaryMoment(entry,part),entry);
+    }else addDiary(diaryTime(entry),entry);
   }
-  for(const note of chatSignedNotes(id))add(note.time,signedNoteNotice,note.id);
+  for(const {time,id:noteId} of chatSignedNotes(id)){
+    if(inRange(time))events.push({time,html:signedNoteNotice(noteId)});
+  }
   events.sort((a,b)=>a.time-b.time);
   let index=0,html='';
   function through(time){
@@ -5781,11 +5784,14 @@ function animateChatArrival(reply){
     ],{duration:230,easing:'cubic-bezier(.18,.78,.22,1)'});
   });
 }
-function presentChatReplies(job,replies,temporary,session){
+async function presentChatReplies(job,replies,temporary,session){
   job.delivered=true;
   const id=job.message.role;
-  if(!replies.length||page!=='chat'||roleId!==id||document.hidden||job.controller.signal.aborted)return;
-  if(replies.length===1&&!temporary.size)return animateChatArrival(replies[0]);
+  if(!replies.length||page!=='chat'||roleId!==id||document.hidden||job.controller.signal.aborted)return false;
+  if(replies.length===1&&!temporary.size){
+    animateChatArrival(replies[0]);
+    return true;
+  }
   // Only presentation waits. The saved turn is available to the next request immediately.
   const controller=new AbortController(),{signal}=controller;
   const playback=chatPlayback={controller,id,job,replies};
@@ -5794,12 +5800,15 @@ function presentChatReplies(job,replies,temporary,session){
   const stop=()=>controller.abort();
   job.controller.signal.addEventListener('abort',stop,{signal});
   session?.addEventListener('abort',stop,{signal});
-  void showChatSequence(replies,temporary,active,signal,animateChatArrival).finally(()=>{
+  try{
+    await showChatSequence(replies,temporary,active,signal,animateChatArrival);
+    return active()&&!signal.aborted;
+  }finally{
     const play=active()&&!signal.aborted&&playback.autoplay;
     controller.abort();
     if(chatPlayback===playback)chatPlayback=undefined;
     if(play)playCompletedVoice(id,play);
-  });
+  }
 }
 async function showChatSequence(replies,temporary,active,signal,arrive){
   if(!active())return;
@@ -6186,7 +6195,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(!targets.length&&!controller.signal.aborted&&!result.reply.voiceCall)showIncomingMessage(replies.findLast(r=>!r.revoked));
     for(const target of targets)clearMessageAudio(target);
     for(const target of withdrawing)clearWithdrawnMedia(target);
-    presentChatReplies(job,replies,temporary,session);
+    const presentation=presentChatReplies(job,replies,temporary,session);
     if(session?.aborted)return;
     if(body.personal?.voiceCall&&result.reply.voiceCall===true&&mayOfferAgentCall(id)&&page==='chat'&&roleId===id&&!controller.signal.aborted)
       showAgentVoiceCall(id,attemptId);
@@ -6198,11 +6207,22 @@ async function replyToPrivateMessage(message, replaced, retry=false){
         trailGames.set(id,confirmed);
       }catch{job.notices.push(voiceAddressText('游戏邀请保存未确认，请在大厅核对。','Invitation unconfirmed. Check Games.'));}
     }
-    if(mediaMessage?.charMedia&&!controller.signal.aborted&&page==='chat'&&id===roleId){
-      job.media=mediaMessage.charMedia.kind;
-      renderChatReply();
+    let mediaError;
+    if(mediaMessage?.charMedia){
+      // Keep the original session and cancel handle, but let a new turn interrupt playback.
+      if(chatPlayback?.job===job){
+        pending.delete(id);
+        renderChatReply();
+      }
+      const presented=await presentation;
+      if(session?.aborted||chatJobs.get(id)!==job)return;
+      if(presented&&!controller.signal.aborted&&!document.hidden&&page==='chat'&&id===roleId){
+        pending.add(id);
+        job.media=mediaMessage.charMedia.kind;
+        renderChatReply();
+        mediaError=await completeCharMedia(mediaMessage,char,controller.signal);
+      }
     }
-    const mediaError=mediaMessage?.charMedia?await completeCharMedia(mediaMessage,char,controller.signal):undefined;
     if(session?.aborted)return;
     if(result.reply.avatarAction&&job.avatarController&&avatarSession)await completeCharAvatar(result.reply.avatarAction,char,job,avatarSession);
     const quoteChoice=job.musicClaimed?job.musicQuoteChoice:!result.reply.musicAction&&result.reply.musicShare;
@@ -6235,7 +6255,9 @@ async function replyToPrivateMessage(message, replaced, retry=false){
   }finally{
     session?.removeEventListener('abort',stop);
     if(job.detachedBinding&&!session?.aborted)void appToolRequest('/bindings/release','POST',job.detachedBinding).catch(()=>{});
-    chatJobs.delete(id);pending.delete(id);
+    if(chatJobs.get(id)===job){
+      chatJobs.delete(id);pending.delete(id);
+    }
     if(amber&&!session?.aborted)void amber.completed(message);
     if(page==='chat'&&id===roleId){renderChatReply();playCompletedVoice(id,job.autoplay);}
     else if(page==='messages')render();
@@ -7073,7 +7095,7 @@ async function compactAppImage(source,maxEdge){
 }
 function chat(){
   const r=role();
-  const generating=chatJobs.has(roleId);
+  const generating=pending.has(roleId);
   const sendButton=generating
     ?'<button type="button" class="primary round-button chat-send" data-action="cancelChat" aria-label="'+(systemLocale()==='en'?'Stop generating':'停止生成')+'"><svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4" width="12" height="12" rx="1.5"/></svg></button>'
     :'<button type="submit" class="primary round-button chat-send" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3m-6 6 6-6 6 6"/></svg></button>';
@@ -15226,9 +15248,9 @@ async function generateForumPosts(){
   forumGenerationStatus=forumText('正在刷新帖子…','Generating new posts…');
   if(forumActive())redrawForum(true);
   try{
-    const initial=state.forum?undefined:saveForum();
+    const forumInitialSave=state.forum?undefined:saveForum();
     const generated=await requestForumRecords(prefs,AbortSignal.timeout(45000));
-    if(initial&&!await initial)throw Error('tool_state_conflict');
+    if(forumInitialSave&&!await forumInitialSave)throw Error('tool_state_conflict');
     const current=forumData();
     const next={...current,posts:[...current.posts],people:{...current.people}};
     const newPosts=collectForumRecords(next,generated);
@@ -18387,6 +18409,7 @@ view.addEventListener('submit',async e=>{
         if(!recording)await retryChat(id);
         return;
       }
+      if(chatPlayback?.id===id)chatPlayback.controller.abort();
       f.dataset.saving='true';
       const message={role:id,text:msg,author:'user',createdAt:Date.now(),turnId:uuid()};
       const drafts=staged.flatMap((item,part)=>item.drafts

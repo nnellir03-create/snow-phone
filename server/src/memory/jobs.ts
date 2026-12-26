@@ -144,11 +144,7 @@ export class MemoryWriter{
     this.db=repo.enableMemory();
     // Reopened stores can verify a prior receipt or resume a job before the
     // scheduler has counted any pending messages on this connection.
-    if(!filteredConnections.has(this.db)){
-      this.db.function('private_memory_source',{deterministic:true,directOnly:true},text=>
-        Number(typeof text==='string'&&automaticMemoryBoundary(text)));
-      filteredConnections.add(this.db);
-    }
+    this.ensureSourceFilter();
     this.db.exec(maintainEvidence);
     this.stages=new Stages(this,extractor.summarize?.bind(extractor));
     if(!account)this.prepareWrite();
@@ -333,13 +329,22 @@ export class MemoryWriter{
       ? `EXISTS (SELECT 1 FROM account_message_origins p WHERE p.message_id=${table}.id
           AND p.role_id=${table}.role_id AND p.attempt_id IS ${table}.attempt_id)` : '0';
   }
+  // Source queries can run on a reopened connection without constructing a writer.
+  private ensureSourceFilter(){
+    if(filteredConnections.has(this.db))return;
+    this.db.function('private_memory_source',{deterministic:true,directOnly:true},text=>
+      Number(typeof text==='string'&&automaticMemoryBoundary(text)));
+    filteredConnections.add(this.db);
+  }
   source(role:string,id:string,automatic=false){
+    if(automatic)this.ensureSourceFilter();
     return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages m
       WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
       ${automatic?'AND NOT '+protectedAutomaticSource:''}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0) AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
   }
   private pendingFilter(){
+    this.ensureSourceFilter();
     // A promoted account message may be saved explicitly. Its original reply must
     // never queue a bulk backfill. A newly generated replacement has a new attempt.
     return `m.role_id=? AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL

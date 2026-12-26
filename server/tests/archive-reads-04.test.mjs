@@ -51,3 +51,11 @@ test('timeline formats only notices in the requested interval, including tied le
   assert.equal(inline({},[],2,4,[]),'AAY');
   assert.deepEqual(formatted,['A','A','Y']);
 });
+
+test('the account release check requires the standard diary notice without diary contents in inline history',()=>{
+  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+  const inline=html.split('function inlineHistory(')[1].split('function historyThread(')[0];
+  for(const field of ['entry.text','part.periods','part.overallMood'])assert.ok(!inline.includes(field));
+  assert.ok(inline.includes('diaryNotice(entry)'));
+  assert.ok(html.includes('class="chat-diary-notice"'));
+});
