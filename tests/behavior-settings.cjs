@@ -611,6 +611,12 @@ test('chat photos have their own bubble with no empty caption or extra recording
   assert.equal(await photos.first().locator('img').getAttribute('src'),original);
 });
 
+async function openDesktopApp(page,label){
+  const app=page.locator('[data-desktop-app="'+label+'"]');
+  for(let i=1;i<=3&&!await app.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
+  await app.click();
+}
+
 for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden', 'forum']) {
   test('opening and browsing with pending ' + scenario + ' keeps the original archive', async t => {
     const origin = await serveStatic(t);
@@ -636,16 +642,15 @@ for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden',
       localStorage.setItem(key, JSON.stringify(state));
       return localStorage.getItem(key);
     }, {key:stateKey,scenario,now});
-    await page.route(origin+'/', async route => {
-      const html = readFileSync(path.join(root, '小手机.html'), 'utf8');
-      await route.fulfill({contentType:'text/html', body:html.replace('function go(target,id,source){','globalThis.go=go;function go(target,id,source){')});
-    });
     const requests = [];
     await page.route(origin+'/api/v1/b2/**', route => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith('/session')) return route.fulfill({json:{csrf:'fixture'}});
       requests.push(path);
       if (path.endsWith('/settings')) return route.fulfill({json:{activeId:'test'}});
+      if (path.endsWith('/language/desktop-note-plan'))return route.fulfill({json:{
+        text:JSON.stringify({publishAt:'18:08',text:'Planned after confirmation'}),requestId:'synthetic'
+      }});
       return route.fulfill({status:403,json:{error:'unexpected'}});
     });
     await page.addInitScript(() => {
@@ -661,23 +666,35 @@ for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden',
       if(i)await page.reload();
       await page.locator('#dock [data-go=messages]').click();
       await page.locator('[data-role=synthetic-char]').click();
-      if(scenario==='forum'||scenario==='garden'){
-        await page.evaluate(label=>globalThis.go(label),scenario==='forum'?'X 论坛':'情侣空间');
-      }
+      await page.locator('.chat-header [data-action=back]').click();
+      await page.locator('.page-heading [data-action=back]').click();
+      if(scenario==='forum'||scenario==='garden')await openDesktopApp(page,scenario==='forum'?'X 论坛':'情侣空间');
       await page.clock.fastForward(125000);
       await page.waitForLoadState('networkidle');
       assert.deepEqual(await page.evaluate(({key,raw})=>[globalThis.writeCount,localStorage.getItem(key)===raw],{key:stateKey,raw}),[0,true]);
       assert.deepEqual(requests,[]);
     }
     if(scenario==='steps'){
-      await page.evaluate(()=>globalThis.go('home'));
       await page.locator('[data-habit="habit-steps"]').click();
       assert.equal(await page.locator('input[name=steps]').inputValue(),'1650');
       await page.locator('.habit-steps-sheet button.primary').click();
       await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).habitCheckins?.['2026-06-06']?.['habit-steps']===1650,stateKey);
     }
+    if(scenario==='missing note'){
+      await page.locator('[data-card=board] [data-go=desktopBoard]').click();
+      assert.equal(await page.evaluate(()=>globalThis.writeCount),0);
+      await page.locator('[data-action=desktopNote]').click();
+      await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotePlan?.text==='Planned after confirmation',stateKey);
+      assert.deepEqual(requests,['/api/v1/b2/settings','/api/v1/b2/language/desktop-note-plan']);
+      await page.locator('[data-action=desktopNote]').filter({hasText:'18:08'}).waitFor();
+      await page.clock.fastForward(240000);
+      await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotes?.[0].text==='Planned after confirmation',stateKey);
+    }
     if(scenario==='due note'){
-      await page.evaluate(()=>globalThis.go('desktopBoard'));
+      await page.locator('[data-card=board] [data-go=desktopBoard]').click();
+      await page.locator('.desktop-board').getByText('Existing note').waitFor();
+      assert.equal(await page.locator('[data-action=desktopNote]').innerText(),'确认发布');
+      assert.equal(await page.evaluate(()=>globalThis.writeCount),0);
       await page.locator('[data-action=desktopNote]').click();
       await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotes?.[0].text==='Existing note',stateKey);
     }
@@ -727,13 +744,8 @@ test('browsing empty apps before a language change leaves the archive without sa
     localStorage.setItem(key,JSON.stringify(state));
   },stateKey);
   await page.goto(origin);
-  const open=async label=>{
-    const app=page.locator('[data-desktop-app="'+label+'"]');
-    for(let i=1;i<=3&&!await app.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
-    await app.click();
-  };
   for(const label of ['购物','X 论坛']){
-    await open(label);
+    await openDesktopApp(page,label);
     await page.locator('#view [data-action=back]').first().click();
   }
   await page.locator('#dock [data-go=settings]').click();
@@ -746,7 +758,7 @@ test('browsing empty apps before a language change leaves the archive without sa
     return ['shopping','forum'].filter(name=>Object.hasOwn(state,name));
   },stateKey);
   assert.deepEqual(present,[]);
-  await open('X 论坛');
+  await openDesktopApp(page,'X 论坛');
   await page.locator('[data-forum=like]').first().click();
   await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).forum?.likes['forum-welcome'],stateKey);
 });
@@ -794,9 +806,7 @@ test('reading an empty legacy shelf leaves IndexedDB absent until the first book
   page.setDefaultTimeout(6000);
   const open=async()=>{
     await page.goto(origin);
-    const entry=page.locator('[data-desktop-app="阅读"]');
-    for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
-    await entry.click();
+    await openDesktopApp(page,'阅读');
   };
   const databases=()=>page.evaluate(async()=>(await globalThis.indexedDB.databases()).map(db=>db.name));
   await open();
@@ -860,9 +870,7 @@ for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can b
     return route.fulfill({contentType:'text/html',body:html.replace(marker,'globalThis.inspectOrders=()=>state;'+marker)});
   });
   await page.goto(origin);
-  const entry=page.locator('[data-desktop-app="'+(app==='shop'?'购物':'外卖')+'"]');
-  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
-  await entry.click();
+  await openDesktopApp(page,app==='shop'?'购物':'外卖');
   await page.locator('[data-'+app+'=orders]').first().click();
   const confirm=page.locator('[data-'+app+'=confirm-arrival]');
   const inspect=()=>page.evaluate(()=>{
@@ -949,9 +957,7 @@ test('reading an old worldbook never replaces an original entry or adds preset b
     localStorage.setItem(key,JSON.stringify(state));
   },{key:stateKey,original});
   await page.goto(origin);
-  const entry=page.locator('[data-desktop-app="世界书"]');
-  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
-  await entry.click();
+  await openDesktopApp(page,'世界书');
   await page.locator('[data-world-toggle="worldbook-little-closer"]').waitFor();
   await page.locator('#view [data-action=back]').first().click();
   await page.locator('#dock [data-go=settings]').click();
@@ -961,8 +967,7 @@ test('reading an old worldbook never replaces an original entry or adds preset b
   const books=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)).worldbooks,stateKey);
   assert.deepEqual(await books(),[original]);
   await page.reload();
-  for(let i=1;i<=3&&!await entry.count();i++)await page.locator('[data-desktop-page="'+i+'"]').click();
-  await entry.click();
+  await openDesktopApp(page,'世界书');
   await page.locator('[data-world-toggle="worldbook-little-closer"]').check();
   await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).worldbooks.length===2,stateKey);
   const saved=await books();

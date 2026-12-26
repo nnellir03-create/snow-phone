@@ -861,11 +861,11 @@ function desktopCards(){
       '<div class="our-days-count"><strong>'+esc(daysTogether())+'</strong><small>相伴天数</small></div>'+
       '<div class="our-days-person">'+avatar(user)+'<b>'+esc(userName)+'</b></div></div>':'<div class="our-days-count our-days-empty" data-keep-language>Not yet</div>'],
     recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?'<span class="recent-name" data-keep-language>'+esc(recent.name||'Char')+'</span>'+voiceAddressText('：',': '):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
-    board:['留言板',null,desktopNotePreview()]
+    board:['留言板','desktopBoard',desktopNotePreview()]
   };
   return '<div class="desktop-cards">'+desktopCardOrder().map(id=>{
     const [title,target,content,r]=cards[id];
-    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+(target?button(title,target,'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"'):'<span class="card-title">'+title+'</span>')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>';
+    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+button(title,target,id==='board'?'link card-title':'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>';
   }).join('')+'</div>';
 }
 function home({slots,count}){
@@ -886,11 +886,15 @@ function home({slots,count}){
 }
 function desktopBoard(){
   const char=desktopChar(), notes=state.desktopNotes||[],plan=state.desktopNotePlan;
-  const pending=plan?.day===localDay()&&plan.text&&plan.minute<=new Date().getHours()*60+new Date().getMinutes()&&
-    !notes.some(note=>localDay(new Date(note.createdAt))===plan.day);
+  const now=new Date(),day=localDay(now);
+  const published=notes.some(note=>localDay(new Date(note.createdAt))===day);
+  const planned=!published&&plan?.day===day&&plan.text;
+  const pending=planned&&plan.minute<=now.getHours()*60+now.getMinutes();
+  const label=published?gardenText('今日已留言','Posted today'):pending?gardenText('确认发布','Publish note'):
+    planned?gardenText('计划发布于 ','Scheduled for ')+peekClock(new Date(now.setHours(0,plan.minute))):'请 Char 留一句话';
   return heading('留言板')+'<div class="desktop-board"><section class="glass card"><div class="row hero">'+avatar(char)+
     '<strong>'+esc(char?name(char):'暂无角色')+'</strong></div><button type="button" class="primary" data-action="desktopNote" '+
-    (!char||desktopBoardBusy?'disabled':'')+'>'+(desktopBoardBusy?'正在写留言…':'请 Char 留一句话')+
+    (!char||desktopBoardBusy||published||planned&&!pending?'disabled':'')+'>'+(desktopBoardBusy?'正在写留言…':label)+
     '</button>'+(pending?'<p data-keep-language>'+esc(plan.text)+'</p>':'')+'<p role="status">'+esc(desktopBoardStatus)+'</p></section>'+
     (notes.map(note=>'<article class="glass card"><small>'+esc(note.author)+' · '+esc(shopDate(note.createdAt))+'</small><p>'+esc(note.text)+'</p></article>').join('')||
       '<p class="muted">还没有留言。</p>')+'</div>';
@@ -930,6 +934,7 @@ async function refreshPlannedDesktopNote(now){
       const [hours,mins]=draft.publishAt.split(':').map(Number);
       plan.minute=Math.max(minutes,hours*60+mins);plan.text=draft.text.trim().slice(0,120);
       if(!await save())throw Error('留言计划未保存。');
+      if(page==='desktopBoard'&&minutes<plan.minute)render();
     }
     if(!plan.text||minutes<plan.minute)return;
     const author=state.roles.find(item=>item.id===plan.roleId);
