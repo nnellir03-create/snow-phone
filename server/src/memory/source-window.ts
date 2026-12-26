@@ -35,7 +35,8 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
     condition='created_at>=? AND created_at<?';args.push(filter.from,filter.to);
   }
   const order=filter.after||filter.from!==undefined?'ASC':'DESC';
-  const rows=w.db.prepare(`WITH scope AS (
+  // The primary key puts job before message. Drive both receipt checks from the message index.
+  const rows=w.db.prepare(`WITH scope AS MATERIALIZED (
       SELECT id,turn_id FROM messages WHERE role_id=? AND ${condition}
       ORDER BY ordinal ${order},bubble ${order},id ${order} LIMIT ?
     ) SELECT m.id,m.ordinal,m.bubble,m.revision,m.author,m.turn_id AS turn,m.created_at AS createdAt,
@@ -48,12 +49,14 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
         WHEN m.author NOT IN ('user','char','assistant') OR COALESCE(json_extract(m.payload,'$.kind'),'') NOT IN ('','text','voiceMessage')
           OR COALESCE(json_type(m.payload,'$.text'),'')!='text' OR length(trim(json_extract(m.payload,'$.text')))=0 THEN 'unsupported'
         WHEN m.id IN (SELECT message FROM memory_isolated_sources WHERE role_id=?) THEN 'restricted'
-        WHEN EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
+        WHEN EXISTS (SELECT 1 FROM memory_source_map s INDEXED BY memory_message_source
+          CROSS JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
           WHERE s.role_id=m.role_id AND s.message=m.id AND s.job!=? AND (j.state IN ('review','rejected','dispatched','failed')
           OR EXISTS (SELECT 1 FROM memory_write_records r JOIN memory_edges e ON e.role_id=r.role_id AND e.target=r.bucket
             WHERE r.role_id=s.role_id AND r.job=s.job AND s.message IN (SELECT value FROM json_each(r.sources))
             AND e.type IN ('corrects','duplicate')))) THEN 'restricted'
-        WHEN EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_write_records r ON r.role_id=s.role_id AND r.job=s.job
+        WHEN EXISTS (SELECT 1 FROM memory_source_map s INDEXED BY memory_message_source
+          CROSS JOIN memory_write_records r ON r.role_id=s.role_id AND r.job=s.job
           WHERE s.role_id=m.role_id AND s.message=m.id
           AND m.id IN (SELECT value FROM json_each(r.sources)) AND (
             NOT EXISTS (SELECT 1 FROM memory_visible_sources v JOIN memory_clearance c

@@ -69,6 +69,11 @@ test('Only the owner view accepts the optional home summary and ordinary views s
   assert.ok(full.logs.length);
   assert.deepEqual(await post({action:'view',summary:true}),{online:true,summary:{count:1,anchors:0}});
   assert.deepEqual(await post({action:'view'}),full);
+  const library=await post({action:'view',section:'library'});
+  assert.deepEqual(library.items,full.items);
+  assert.equal('logs' in library,false);
+  await post({action:'view',summary:true,section:'library'},400);
+  await post({action:'view',section:'unknown'},400);
   await post({action:'view',summary:false},400);
   await post({action:'run',summary:true},400);
 });

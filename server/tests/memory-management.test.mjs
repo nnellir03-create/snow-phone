@@ -45,6 +45,27 @@ test('Owner search shares one scan with labels and retains hidden and archived l
   assert.deepEqual(scans,['list','list']);
 });
 
+test('Owner search rechecks retrieval permission after a late OB response',async t=>{
+  const {remember,action,ob,configure}=management(t);
+  const tea=remember('tea');
+  ob.search=async()=>{configure({retrieve:false});return [tea]};
+  await assert.rejects(action({action:'search',query:'tea'}),{code:'memory_search_disabled'});
+});
+
+test('A reviewed alias is checked against its original record on the graph and simulation paths',async t=>{
+  const {remember,action,ob,db,writer}=management(t);
+  const row=remember('private',{id:'alias',domain:'ghost_self'});
+  writer.recordDecision('A',row,'local');
+  const {space}=db.prepare("SELECT space FROM memory_runtime_registry WHERE role_id='A'").get();
+  writer.config.accountRecall=()=>({role:'A',space,digests:new Map([[row.id,writer.digest('A',row)]])});
+  ob.native=async({action,ids})=>{
+    assert.deepEqual(ids,[row.id]);
+    return action==='network'?{mode:'concept',nodes:[],edges:[]}:{threshold:0,total_candidates:1,passed_count:0,results:[]};
+  };
+  for(const op of [{action:'network'},{action:'breath',query:'tea'}])
+    assert.deepEqual((await action({...op,includeItems:true})).items,[{id:row.id,title:row.title}]);
+});
+
 test('Anchor quota uses the lookup scan and a separate scan confirms the write',async t=>{
   const {remember,action,ob,scans}=management(t);
   for(let i=0;i<24;i++)remember('anchor '+i,{anchor:true,archived:i===0});
@@ -102,6 +123,145 @@ test('Management groups current sources per record without repeating joins for e
 });
 
 const summary={action:'view',summary:true};
+
+test('Section views project only the requested management data and preserve the complete view',async t=>{
+  const {action,add,remember}=memoryFixture(t);
+  remember('  原文 🌙  ',{domain:'fact',sources:[add('Current text')]});
+  remember('hidden',{hidden:true});
+  const full=await action({action:'view'});
+  const section=name=>action({action:'view',section:name});
+  const list=await section('library');
+  assert.deepEqual(list.items,full.items);
+  assert.deepEqual(list.factIds,full.facts.records.map(r=>r.bucket));
+  for(const key of ['logs','stage','facts','profile','transfers','rebuilds'])assert.equal(key in list,false);
+  const settings=await section('settings');
+  assert.deepEqual(settings.settings,full.settings);
+  assert.equal('items' in settings,false);
+  const timeline=await section('timeline');
+  assert.deepEqual(timeline.facts,full.facts);
+  assert.equal('logs' in timeline,false);
+  const organizer=await section('organizer');
+  assert.deepEqual(organizer.logs,full.logs);
+  assert.equal(organizer.pending,full.pending);
+  assert.equal('profile' in organizer,false);
+  const manage=await section('manage');
+  assert.deepEqual(manage.profile,full.profile);
+  assert.equal('logs' in manage,false);
+  assert.deepEqual(await action({action:'view'}),full);
+});
+
+test('Network reuses the authorized title scan and rejects stale evidence before release',async t=>{
+  const {ob,remember,action,scans,db,add}=management(t);
+  const id=add('source');
+  remember('private body',{id:'a',title:'Only title',sources:[id]});
+  remember('hidden',{hidden:true});
+  const graph={mode:'concept',nodes:[{id:'node',kind:'tag',label:'topic',freq:1,buckets:['a'],anchor:false}],edges:[]};
+  ob.native=async()=>graph;
+  const request={action:'network',includeItems:true};
+  assert.deepEqual(await action(request),{...graph,items:[{id:'a',title:'Only title'}]});
+  assert.deepEqual(scans,['list']);
+  ob.native=async()=>{
+    db.prepare('UPDATE messages SET revision=revision+1 WHERE id=?').run(id);
+    return graph;
+  };
+  await assert.rejects(action(request),{code:'memory_stale'});
+});
+
+test('A home scan batches ownership checks and validates each duplicate against the current digest',async t=>{
+  const {db,records,remember,action,writer}=memoryFixture(t);
+  for(let i=0;i<80;i++)remember('native '+i,{id:'n'+i,anchor:i===0});
+  for(let i=0;i<80;i++)writer.recordDecision('A',remember('legacy '+i),'local');
+  records.A.push({...records.A[0],content:'other version'});
+  const query=t.mock.method(db,'prepare');
+  assert.deepEqual((await action(summary)).summary,{count:160,anchors:1});
+  const calls=query.mock.callCount();
+  query.mock.restore();
+  assert.ok(calls<40,`Expected bounded SQL preparation, saw ${calls}`);
+  db.exec("DELETE FROM memory_write_records WHERE role_id='A' AND bucket='n0'");
+  assert.deepEqual((await action(summary)).summary,{count:159,anchors:0});
+  db.exec("UPDATE memory_runtime_registry SET space='other' WHERE role_id='A'");
+  assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
+});
+
+test('Home batches reviewed account aliases and rechecks replacement grants and digests',async t=>{
+  const {db,writer,action,remember}=memoryFixture(t);
+  const {space}=db.prepare("SELECT space FROM memory_runtime_registry WHERE role_id='A'").get();
+  const digests=new Map();
+  for(let i=0;i<100;i++){
+    const row=remember('item '+i,{id:'alias'+i,domain:'ghost_self',anchor:i===1});
+    writer.recordDecision('A',row,'local');
+    digests.set(row.id,writer.digest('A',row));
+  }
+  writer.config.accountRecall=()=>({role:'A',space,digests});
+  const prepare=db.prepare.bind(db);
+  let calls=0;
+  t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('memory_clearance'))for(const method of ['get','all']){
+      const run=statement[method].bind(statement);
+      statement[method]=(...args)=>{calls++;return run(...args)};
+    }
+    return statement;
+  });
+  assert.deepEqual((await action(summary)).summary,{count:100,anchors:1});
+  assert.ok(calls<8,`Queried clearance ${calls} times for one account scan`);
+  digests.set('alias1',digests.get('alias2'));
+  assert.deepEqual((await action(summary)).summary,{count:99,anchors:0});
+  writer.config.accountRecall=()=>undefined;
+  assert.deepEqual((await action(summary)).summary,{count:0,anchors:0});
+});
+
+test('Profile checks seek each message directly and keep the whole turn for withdrawal checks',async t=>{
+  const {add,db,remember,action}=memoryFixture(t);
+  for(let i=0;i<50;i++){
+    const source=add('preference '+i,{turn:'turn'+i});
+    remember('memory '+i,{id:'p'+i,sources:[source],domain:'preference'});
+  }
+  add('withdrawn',{turn:'turn5',extra:{revoked:true}});
+  const prepare=db.prepare.bind(db),plan=[];
+  t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('WITH scope AS')){
+      const all=statement.all.bind(statement);
+      statement.all=(...args)=>{
+        plan.push(...prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail));
+        return all(...args);
+      };
+    }
+    return statement;
+  });
+  const {profile}=await action({action:'view',section:'manage'});
+  assert.equal(profile.length,49);
+  assert.ok(profile.every(item=>item.id!=='p5'));
+  assert.equal(plan.filter(step=>step.includes('memory_message_source (role_id=? AND message=?)')).length,2);
+});
+
+test('Library evidence lookups are bounded and never reuse permissions or source versions',async t=>{
+  const {remember,action,db,add,configure}=memoryFixture(t);
+  for(let i=0;i<100;i++)remember('item '+i,{id:'r'+i,sources:[add('source '+i,{id:'s'+i})]});
+  const list=()=>action({action:'view',section:'library'});
+  const queries=t.mock.method(db,'prepare');
+  const result=await list();
+  const calls=queries.mock.callCount();
+  queries.mock.restore();
+  assert.equal(result.factIds.length,100);
+  assert.ok(calls<60,`Prepared ${calls} statements for one list`);
+  db.exec("UPDATE messages SET revision=2 WHERE id='s5'; DELETE FROM memory_source_map WHERE message='s2'");
+  const changed=await list();
+  assert.equal(changed.factIds.length,98);
+  assert.deepEqual(changed.items.filter(i=>!i.readable).map(i=>i.id),['r2','r5']);
+  db.exec('UPDATE messages SET revision=3');
+  const stale=t.mock.method(db,'prepare');
+  const withdrawn=await list();
+  const staleCalls=stale.mock.callCount();
+  stale.mock.restore();
+  assert.ok(withdrawn.items.every(i=>!i.readable&&i.unavailableReason==='evidence'));
+  assert.ok(staleCalls<60,`Prepared ${staleCalls} statements for withdrawn evidence`);
+  configure({read:false});
+  const disabled=await list();
+  assert.deepEqual(disabled.factIds,[]);
+  assert.ok(disabled.items.every(i=>!i.readable));
+});
 
 test('Home counts match the owner list across permissions, inactive sources and local materials',async t=>{
   const {writer,remember,action,add,db,configure}=memoryFixture(t);

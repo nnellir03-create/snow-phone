@@ -190,16 +190,36 @@ export class MemoryWriter{
     return {value,read:value.read&&flags.behavior0===true,auto:value.organize&&flags.behavior1===true};
   }
   // Scope approvals to this database, the current space and the exact reviewed record.
-  digest(role:string,row:Bucket){
+  private activeSpace(role:string){
     const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=? AND archived=0').get(role)?.space;
-    if(!space)throw Error('Inactive character');
+    if(typeof space!=='string'||!space)throw Error('Inactive character');
+    return space;
+  }
+  private rowDigest(space:string,role:string,row:Bucket){
     return hash(JSON.stringify([space,role,row.id,row.title,row.content,row.domain,row.tags]));
   }
-  importApproval(role:string){
+  digest(role:string,row:Bucket){
+    return this.rowDigest(this.activeSpace(role),role,row);
+  }
+  // An owner may inspect a withdrawn record, but never a native OB write without its receipt.
+  confirmedDecisions(role:string,rows:Bucket[]){
+    const space=this.activeSpace(role);
+    const records=this.db.prepare(`SELECT c.bucket,c.decision,c.digest FROM memory_clearance c
+      WHERE c.role_id=? AND c.bucket IN (SELECT value FROM json_each(?)) AND
+        (c.decision='local' OR (c.decision='native' AND EXISTS (
+          SELECT 1 FROM memory_write_records r WHERE r.role_id=c.role_id AND r.bucket=c.bucket)))`)
+      .all(role,JSON.stringify(rows.map(r=>r.id)));
+    const byId=new Map(records.map(r=>[r.bucket,r]));
+    return (row:Bucket)=>{
+      const record=byId.get(row.id);
+      if(record&&record.digest===this.rowDigest(space,role,row))return record.decision;
+    };
+  }
+  importApproval(role:string,batch?:Bucket[]){
     // The account callback takes precedence even when it returns no approval.
     if(this.config.accountRecall){
       const approval=this.config.accountRecall();
-      if(approval?.role===role)return this.accountApproval(approval);
+      if(approval?.role===role)return this.accountApproval(approval,batch);
       return;
     }
     const approval=this.config.approvedImport;
@@ -207,8 +227,15 @@ export class MemoryWriter{
       'SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,approval.space))return;
     return {account:false,allows:(id:string)=>approval.ids.has(id)};
   }
-  private accountApproval({role,space,digests}:AccountReview){
+  private accountApproval({role,space,digests}:AccountReview,batch?:Bucket[]){
     if(!this.db.prepare('SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,space))return;
+    // Only synchronous list operations supply a batch. Re-read consent for the next operation.
+    if(batch&&batch.length>1){
+      const rows=this.db.prepare(`SELECT bucket,digest FROM memory_clearance WHERE role_id=? AND decision='local'
+        AND bucket IN (SELECT value FROM json_each(?))`).all(role,JSON.stringify(batch.map(r=>r.id)));
+      const approved=new Set(rows.filter(r=>digests.get(String(r.bucket))===r.digest).map(r=>r.bucket));
+      return {account:true,allows:(id:string)=>approved.has(id)};
+    }
     const match=this.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND decision='local' AND digest=?");
     return {account:true,allows:(id:string)=>{
       const digest=digests.get(id);
@@ -795,10 +822,14 @@ export class MemoryScheduler{
       const role=String(row.role_id);
       if(this.running.has(role)||allowed&&!allowed(role))continue;
       if(!w.mayAutoWrite(role))continue;
+      // The account or role grant can expire while queued, in OB or at the provider.
+      const authorize=allowed?()=>{
+        if(!allowed(role)||!w.mayAutoWrite(role))fail(403,'memory_extraction_paused');
+      }:undefined;
       const extract=w.mayExtract(role)&&w.modelReady('memory-organize');
       const {auto,value}=w.permissions(role);
       if(auto&&value.stage?.enabled&&w.mayExtract(role)){
-        const stage=w.stages.generate(role,false,allowed?()=>{if(!allowed(role))throw Error('Summary paused')}:undefined,signal);
+        const stage=w.stages.generate(role,false,authorize,signal);
         if(stage){
           this.running.add(role);
           const work=stage.catch(()=>{}).finally(()=>this.running.delete(role));
@@ -822,7 +853,7 @@ export class MemoryScheduler{
       const job=previous?String(previous.id):due?w.enqueue(role):undefined;
       if(!job)continue;
       this.running.add(role);
-      const work=w.execute(role,job,false,undefined,signal).catch(()=>{}).finally(()=>this.running.delete(role));
+      const work=w.execute(role,job,false,authorize,signal).catch(()=>{}).finally(()=>this.running.delete(role));
       if(allowed)return work;
     }
   }

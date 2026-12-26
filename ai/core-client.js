@@ -404,6 +404,7 @@
     },
     async memoryRequest(path,body,signal){
       const response=await request('/memory/'+path,{method:'POST',base:'/api/v1/business',body,signal});
+      if(body.operation?.summary)this.memorySections=response.headers.get('X-SP-Memory-Sections')==='1';
       return response.json();
     },
     async amber(body,signal){

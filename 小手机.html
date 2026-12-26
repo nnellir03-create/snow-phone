@@ -1929,6 +1929,7 @@ const memoryPreview=(()=>{
   function selectMemoryRole(id,renew=false){
     if(preview||!renew&&selection&&selection.role===id)return;
     if(activeRole!==id){
+      cancelReads(sessions.get(activeRole));
       sessions.clear();
       for(const entry of historyStack)delete entry.memoryScreen;
       activeRole=id;
@@ -1961,14 +1962,30 @@ const memoryPreview=(()=>{
     if(!ref||selection!==current||id!==roleId)throw Error('memory_stale');
     return ref;
   }
+  function cancelReads(s){
+    if(!s)return;
+    clearTimeout(s.searchTimer);
+    s.searchRequest?.abort();
+    s.screen?.read?.abort();
+    if(s.viewRequest){
+      s.viewRequest.abort();
+      s.viewRequest=null;
+      s.busy=s.loading=false;
+      s.ready=true;
+    }
+  }
   async function sync(s,operation={action:'view'},back=false){
     if(s.busy||sessions.get(roleId)!==s)return false;
     const id=roleId;
     const originalScreen=s.screen;
+    const read=operation.action==='view'?(s.viewRequest=new AbortController()):null;
+    const current=()=>!read?.signal.aborted&&id===roleId&&sessions.get(id)===s;
     s.busy=true;
     try{
       const ref=await binding(id);
-      const request=operation=>modelClient().memoryRequest(memoryRoute(operation),{ref,operation});
+      if(!current())return false;
+      // Let a dispatched home count settle on navigation. Only the originating screen can consume it.
+      const request=operation=>modelClient().memoryRequest(memoryRoute(operation),{ref,operation},operation.summary?undefined:read?.signal);
       let data,failure='';
       try{data=await request(operation);}
       catch(error){
@@ -1979,38 +1996,50 @@ const memoryPreview=(()=>{
           tr('操作未确认，请核对记录。','Operation unconfirmed. Check activity.');
         data=await request({action:'view'});
       }
-      if(id!==roleId||sessions.get(id)!==s)return false;
+      if(!current())return false;
       if(data.state==='done'&&data.job)return true;
       if(operation.summary===true&&Number.isSafeInteger(data.summary?.count)&&Number.isSafeInteger(data.summary?.anchors)){
+        s.sections=modelClient().memorySections;
         s.summary=data.summary;
         s.online=data.online;
         s.result='';
         return true;
       }
+      if(operation.section==='settings'&&data.settings&&!data.items){
+        Object.assign(s,data,{result:''});
+        return true;
+      }
       if(!Array.isArray(data.items))throw Error('memory_view_invalid');
-      if(data.items.some(item=>item.sourceIds?.length)){
-        const originals=new Map();
-        // Duplicate IDs within the visible conversation have no unambiguous source.
-        for(const m of messages(id))originals.set(m.id,originals.has(m.id)?null:m);
-        for(const item of data.items)if(item.sourceIds?.length)
-          item.originals=item.sourceIds.map(key=>originals.get(key)).filter(Boolean);
+      if(operation.action!=='view')s.change++;
+      // Keep the identities from this response. Regenerated messages can reuse an ID.
+      const sources=new Map(),byId=new Map();
+      for(const item of data.items){
+        if(!byId.has(item.id))byId.set(item.id,item);
+        for(const key of item.sourceIds??[])sources.set(key,undefined);
+      }
+      if(sources.size)for(const m of state.messages){
+        if(m.role!==id||!sources.has(m.id)||!visibleInChat(m))continue;
+        sources.set(m.id,sources.get(m.id)===undefined&&!m.revoked?{message:m,text:m.text}:null);
       }
       const turn=log=>({reason:log?.reason,tokens:log?.tokens??0,injected:log?.injected||[]});
-      const logs=data.logs.map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
-      Object.assign(s,{facts:null},data,{summary:undefined,logs,turn:turn(data.logs.find(l=>l.type==='recall')),
+      const logs=(data.logs??[]).map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
+      Object.assign(s,{facts:null,factIds:null},data,{sources,byId,summary:undefined,logs,turn:turn(data.logs?.find(l=>l.type==='recall')),
         result:failure,testResult:tr('已连接','Connected')});
       if(failure)return false;
       if(back&&page==='memory'&&s.screen===originalScreen)navigateBack();
       return true;
     }catch(error){
-      if(id!==roleId||sessions.get(id)!==s)return false;
+      if(!current())return false;
       if(error.message==='memory_forbidden')selection=undefined;
       s.online=false;
       s.testResult=s.result=tr('操作失败，请检查权限和服务。','Check permissions and service availability.');
       return false;
     }finally{
-      s.ready=true;s.loading=false;s.busy=false;
-      refresh(s);
+      if(current()){
+        s.viewRequest=null;
+        s.ready=true;s.loading=false;s.busy=false;
+        refresh(s);
+      }
     }
   }
   const tr=(zh,en)=>systemLocale()==='en'?en:zh;
@@ -2038,7 +2067,7 @@ const memoryPreview=(()=>{
   function session(){
     if(!preview&&!sessions.has(roleId)){
       selectMemoryRole(roleId);
-      sessions.set(roleId,{items:[],logs:[],turn:{injected:[],tokens:0},settings:{},online:false,ready:!live,pending:0,screen:screen('memory')});
+      sessions.set(roleId,{change:0,items:[],logs:[],turn:{injected:[],tokens:0},settings:{},online:false,ready:!live,pending:0,screen:screen('memory')});
     }
     if(!sessions.has(roleId)){
       const items=[
@@ -2059,25 +2088,45 @@ const memoryPreview=(()=>{
   function screen(key,extra={}){
     return {key,query:'',filter:0,mode:0,limit:20,scroll:0,...extra};
   }
+  const viewSections={library:'library',history:'library',anchors:'library',forgotten:'library',detail:'library',
+    timeline:'timeline',facts:'timeline',preferences:'settings',phase:'settings',organizer:'organizer',
+    catalog:'manage',profileView:'manage',rebuild:'manage',documents:'manage',transfer:'manage'};
+  function viewOperation(s,key){
+    if(key==='memory')return {action:'view',summary:true};
+    const section=s.sections&&viewSections[key];
+    return section?{action:'view',section}:{action:'view'};
+  }
   function open(key,extra={}){
     const s=session();
+    cancelReads(s);
     if(page==='memory'){
       s.screen.scroll=view.scrollTop;
       historyStack.push({page,roleId,back,appName,editing,memoryScreen:s.screen});
     }
-    if(live&&(page!=='memory'||['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents','transfer'].includes(key)))s.ready=false;
+    const fresh=['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents','transfer'].includes(key);
+    if(live&&(page!=='memory'||fresh||s.sections&&(key==='preferences'||(['timeline','facts'].includes(key)&&!s.facts))))s.ready=false;
     s.screen=screen(key,extra);
     if(page==='memory')openPage('memory');
     else go('memory');
     if(key==='network'||key==='letters')void loadNative(s,s.screen,{action:key==='network'?'network':'inbox'});
   }
   function leave(){
-    if(page==='memory')session().screen.scroll=view.scrollTop;
+    if(page==='memory'){
+      cancelReads(session());
+      session().screen.scroll=view.scrollTop;
+    }
     return page==='memory'?session().screen:undefined;
   }
   function restore(previous){
+    cancelReads(sessions.get(roleId));
     if(previous.memoryScreen)session().screen=previous.memoryScreen;
     else if(previous.page==='memory')session().screen=screen('memory');
+    if(!live||previous.page!=='memory')return;
+    const s=session(),p=s.screen;
+    if(p.key==='memory'&&!s.online)s.ready=false;
+    if(p.change===s.change)return;
+    if(p.query&&['library','history'].includes(p.key))searchLongTerm(s,p);
+    if(p.data&&['network','breath'].includes(p.key))void loadNative(s,p,{action:p.key,...p.draft});
   }
   function refresh(s){
     if(page!=='memory'||sessions.get(roleId)!==s)return;
@@ -2104,7 +2153,7 @@ const memoryPreview=(()=>{
     const stat=(n,text)=>'<div><b>'+n+'</b><small>'+text+'</small></div>';
     return group('<div class="mem-person">'+avatar(role())+'<div><strong data-keep-language>'+esc(name(role()))+'</strong><small>Ombre-Brain · '+connection(s)+'</small></div></div>'+
       '<div class="mem-stats">'+stat(count,tr('长期记忆','Memories'))+stat(anchors,tr('锚点','Anchors'))+
-      btn('saved','<b>'+messages(roleId).filter(saved).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
+      btn('saved','<b>'+state.messages.filter(m=>m.role===roleId&&saved(m)&&visibleInChat(m)).length+'</b><small>'+tr('消息收藏','Saved')+'</small>','')+'</div>')+
       (sceneDiagnostics.has(roleId)?group('<b>'+tr('各场景最近一次带入','Latest context by scene')+'</b>'+sceneUsage(roleId)):'')+
       '<div class="mem-grid mem-home">'+nav('library','memVault',tr('查看、搜索、编辑','Browse and edit'))+
       nav('forgotten','memHidden',tr('遗忘、恢复','Hide and restore'))+
@@ -2129,15 +2178,17 @@ const memoryPreview=(()=>{
   async function loadNative(s,p,operation){
     if(p.loading)return;
     const id=roleId;
-    const current=()=>id===roleId&&sessions.get(id)===s&&page==='memory'&&p===s.screen;
+    const current=()=>!read?.signal.aborted&&id===roleId&&sessions.get(id)===s&&page==='memory'&&p===s.screen;
     const write=['sendLetter','letterLock'].includes(operation.action);
+    const read=write?null:(p.read=new AbortController());
+    if(s.sections&&['network','breath'].includes(operation.action))operation={...operation,includeItems:true};
     p.loading=true;p.failure='';p.data=null;
     refresh(s);
     try{
       if(!live){p.failure=tr('示例未连接 OB，无法使用此功能。','This preview is not connected to OB.');return;}
       const ref=await binding(id);
       if(!current())return;
-      const data=await modelClient().memoryRequest(memoryRoute(operation),{ref,operation});
+      const data=await modelClient().memoryRequest(memoryRoute(operation),{ref,operation},read?.signal);
       if(!current())return;
       if(operation.action==='exportMemories'){
         downloadBlob(new Blob([JSON.stringify(data)],{type:'application/json'}),'SnowPhone-memory-'+Date.now()+'.json');
@@ -2154,6 +2205,7 @@ const memoryPreview=(()=>{
         p.indexNotice=true;
       }else{
         p.data=data;
+        p.change=s.change;
         if(operation.action==='rankPreview')s.index=data.index;
       }
     }catch(error){
@@ -2233,16 +2285,38 @@ const memoryPreview=(()=>{
     const pointers=new Map();
     let points,links,labelOrder,width,height,time=p.time||0,last=0,frame,dragged;
     // Like the OB overview, show the most frequent 30 concepts. A pick brings its neighbors into view.
-    const ranked=nodes.map((data,i)=>({data,i,r:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,data.freq)))}))
-      .sort((a,b)=>b.data.freq-a.data.freq);
+    const ranked=nodes.map((data,i)=>({data,i})).sort((a,b)=>b.data.freq-a.data.freq);
+    const overview=ranked.slice(0,30);
+    const neighbors=new Map();
+    let overviewLayout;
     function build(){
-      const focus=nodes[p.focus],near=new Set();
-      if(focus)for(const e of edges){
-        if(e.source===focus.id)near.add(e.target);
-        if(e.target===focus.id)near.add(e.source);
+      const focus=nodes[p.focus];
+      if(focus&&picker&&!neighbors.size){
+        for(const n of nodes)neighbors.set(n.id,new Set());
+        for(const edge of edges){
+          neighbors.get(edge.source)?.add(edge.target);
+          neighbors.get(edge.target)?.add(edge.source);
+        }
       }
-      const priority=a=>a.data===focus?2:Number(near.has(a.data.id));
-      points=focus&&ranked.length>30?[...ranked].sort((a,b)=>priority(b)-priority(a)).slice(0,30):ranked.slice(0,30);
+      const near=neighbors.get(focus?.id);
+      const visible=new Set();
+      if(near){
+        visible.add(p.focus);
+        for(const {data,i} of ranked){
+          if(visible.size===30)break;
+          if(near.has(data.id))visible.add(i);
+        }
+      }
+      for(const {i} of overview)if(visible.size<30)visible.add(i);
+      // A change of selection within this layout must not move nodes or discard keyboard focus.
+      if(points&&points.every(a=>visible.has(a.i)))return;
+      if(!focus&&overviewLayout){
+        ({points,links}=overviewLayout);
+        for(const a of points){a.x=a.startX;a.y=a.startY;}
+        layer.replaceChildren(...overviewLayout.children);
+        return;
+      }
+      points=Array.from(visible,i=>({data:nodes[i],i,r:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,nodes[i].freq)))}));
       const byId=new Map(points.map(a=>[a.data.id,a]));
       links=[];
       for(const e of edges){
@@ -2263,11 +2337,16 @@ const memoryPreview=(()=>{
         a.el=el;a.orbit=el.querySelector('.orbit');
         a.text=el.querySelector('text');a.half=a.text.getComputedTextLength()/2;
       });
+      if(!focus){
+        for(const a of points){a.startX=a.x;a.startY=a.y;}
+        overviewLayout={points,links,children:Array.from(layer.children)};
+      }
     }
     function focusNode(i){
       p.focus=i;
       if(picker)picker.value=i??'';
-      if(!points||nodes.length>30)build();
+      const prior=points;
+      if(!points||picker)build();
       const node=nodes[i],lit=new Set([i]);
       for(const {a,b,el} of links){
         const linked=a.i===i||b.i===i;
@@ -2280,14 +2359,15 @@ const memoryPreview=(()=>{
       }
       if(!node)matches.replaceChildren();
       else{
-        const ids=new Set(node.buckets),items=active(s).filter(m=>ids.has(m.id)&&!m.hidden);
+        const ids=new Set(node.buckets),items=(p.data.items??active(s)).filter(m=>ids.has(m.id)&&!m.hidden);
         matches.innerHTML='<header><strong data-keep-language>'+esc(node.label)+'</strong><button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></header>'+
           (items.map(m=>btn('detail:'+esc(m.id),'<span data-keep-language>'+esc(m.title)+'</span><span aria-hidden="true">›</span>','mem-row')).join('')||status(tr('暂无可查看的记忆','No memories available')));
         matches.scrollTop=0;
       }
       const point=points.find(a=>a.i===i);
       labelOrder=point?[point,...points.filter(a=>a!==point)]:points;
-      draw();
+      if(prior===points)placeLabels();
+      else draw();
       if(node){
         const x=point.px*camera.k+camera.x,y=point.py*camera.k+camera.y;
         const bottom=height-matches.offsetHeight-38;
@@ -2316,7 +2396,10 @@ const memoryPreview=(()=>{
         const dx=b.px-a.px,dy=b.py-a.py,d=Math.hypot(dx,dy)||1;
         el.setAttribute('transform','matrix('+[dx,dy,-dy/d,dx/d,a.px,a.py].join(' ')+')');
       }
-      // Prefer upright labels below the point. Give the selected label priority in dense clusters.
+      placeLabels();
+    }
+    // Prefer upright labels below the point. Give the selected label priority in dense clusters.
+    function placeLabels(){
       const boxes=[];
       for(const a of labelOrder){
         let visible=false;
@@ -2324,7 +2407,9 @@ const memoryPreview=(()=>{
           const top=a.py+offset-12,left=a.px-a.half,right=a.px+a.half;
           if(boxes.some(b=>left<b.right+4&&right>b.left-4&&Math.abs(top-b.top)<17))continue;
           if(points.some(b=>a!==b&&b.px>left-b.r-2&&b.px<right+b.r+2&&b.py>top-b.r-2&&b.py<top+16+b.r))continue;
-          boxes.push({left,right,top});a.text.setAttribute('y',offset);visible=true;break;
+          boxes.push({left,right,top});
+          if(a.offset!==offset){a.offset=offset;a.text.setAttribute('y',offset);}
+          visible=true;break;
         }
         a.text.style.display=visible?'':'none';
       }
@@ -2380,7 +2465,8 @@ const memoryPreview=(()=>{
     svg.onkeydown=e=>{
       const el=e.target.closest('[data-node]');
       if(e.key==='Escape')focusNode();
-      if(el&&['Enter',' '].includes(e.key)){e.preventDefault();toggle(Number(el.dataset.node));}
+      else if(el&&['Enter',' '].includes(e.key)){e.preventDefault();toggle(Number(el.dataset.node));}
+      if(el&&!el.isConnected)(points.find(a=>a.i===Number(el.dataset.node))?.el??picker)?.focus({preventScroll:true});
     };
     map.onclick=e=>{
       const action=e.target.closest('[data-graph-action]')?.dataset.graphAction;
@@ -2390,7 +2476,10 @@ const memoryPreview=(()=>{
         Object.assign(camera,{k:1,x:0,y:0});time=0;points=null;focusNode();
       }
     };
-    function resize(){width=svg.clientWidth;height=svg.clientHeight;draw();}
+    function resize(){
+      if(width===svg.clientWidth&&height===svg.clientHeight)return;
+      width=svg.clientWidth;height=svg.clientHeight;draw();
+    }
     const observer=new ResizeObserver(resize);
     width=svg.clientWidth;height=svg.clientHeight;
     focusNode(p.focus);
@@ -2424,7 +2513,7 @@ const memoryPreview=(()=>{
       '<p class="mem-hint">'+tr('只查看 OB 的模拟评分，不发送消息或保存新记忆。','Preview OB scores without sending a message or saving memories.')+'</p>')+
       btn('simulate',tr('模拟浮现','Simulate recall'),'primary',p.loading?'disabled':'');
     if(!p.data)return form+nativeStatus(p);
-    const data=p.data,items=new Map(active(s).filter(i=>!i.hidden).map(i=>[i.id,i]));
+    const data=p.data,items=new Map((data.items??active(s)).filter(i=>!i.hidden).map(i=>[i.id,i]));
     const summary=row(tr('达到浮现阈值','Above threshold'),data.passed_count+' / '+data.total_candidates)+row(tr('浮现阈值','Threshold'),data.threshold);
     return form+group(summary)+data.results.map(r=>{
       const item=items.get(r.id);
@@ -2525,6 +2614,7 @@ const memoryPreview=(()=>{
     clearTimeout(s.searchTimer);
     s.searchRequest?.abort();
     p.hits=undefined;
+    p.change=undefined;
     p.docs=[];
     const query=p.query.trim(),id=roleId;
     if(!live||!['library','history'].includes(p.key)||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
@@ -2537,22 +2627,27 @@ const memoryPreview=(()=>{
         if(!current())return;
         const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}},signal);
         if(!current())return;
+        p.change=s.change;
         p.hits=new Set(data.items.map(item=>item.id));
         p.docs=data.items.filter(item=>item.material?.origin==='document');
         const target=view.querySelector('[data-mem-results]');
         if(target)target.innerHTML=results(s);
       }catch{/* Keep local title and text matches when the runtime is unavailable. */}
-    },280);
+    },200);
+  }
+  function resultPage(p,from=0){
+    const display=p.key==='saved'?original:card;
+    return p.results.slice(from,p.limit).map(display).join('')+
+      (p.results.length>p.limit?btn('more',tr('加载更多','Load more')):'');
   }
   function results(s){
     const p=s.screen;
     p.sources=[];
     const query=p.query.trim().toLowerCase();
     const matches=value=>!query||String(value||'').toLowerCase().includes(query);
-    let list,display;
+    let list;
     if(p.key==='saved'){
       list=messages(roleId).filter(m=>saved(m)&&matches(m.text)).reverse();
-      display=original;
     }else{
       if(!s.online)return offline();
       list=s.items.filter(i=>!i.pendingImport&&Boolean(i.archived)===(p.mode===3)&&(!p.filter||i.category===p.filter)&&
@@ -2561,10 +2656,10 @@ const memoryPreview=(()=>{
         .sort((a,b)=>Number(!!b.pin)-Number(!!a.pin)||(p.mode===4?b.autoOrganizedAt-a.autoOrganizedAt:0));
       if(!p.mode&&!p.filter&&p.query&&p.docs)list.push(...p.docs.filter(i=>s.documents?.some(d=>
         d.authorized&&d.id===i.material.id&&d.version===i.material.version)));
-      display=card;
     }
+    p.results=list;
     if(!list.length)return status(tr('暂无匹配内容','No matching entries'));
-    return list.slice(0,p.limit).map(display).join('')+(list.length>p.limit?btn('more',tr('加载更多','Load more')):'');
+    return resultPage(p);
   }
   function browse(s){
     const p=s.screen;
@@ -2573,7 +2668,7 @@ const memoryPreview=(()=>{
     if(p.key==='library')filters=chips('filter',categories.map((_,i)=>label(i)),p.filter)+
       (p.filters||p.mode?chips('mode',[label(0),tr('置顶','Pinned'),tr('锚点','Anchors'),tr('已归档','Archived'),tr('角色自动整理','Auto-organized')],p.mode):'');
 
-    return search+filters+(p.key==='library'&&live&&s.profile?group(link('catalog')):'')+
+    return search+filters+(p.key==='library'&&live&&(s.sections||s.profile)?group(link('catalog')):'')+
       '<div class="mem-stack" data-mem-results>'+results(s)+'</div>';
   }
   function toggle(key,text,on,hint=''){
@@ -2635,7 +2730,7 @@ const memoryPreview=(()=>{
       '<p class="mem-hint">'+tr('这里列出由你亲口说明的偏好和事实。锁定后，角色不能自动改写这条记忆。来源撤回后会停用。','Preferences and facts based on your messages. A lock blocks automatic edits. Withdrawing evidence disables the entry.')+'</p>');
     return header+(disabled?status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.')):s.profile.length?
       s.profile.map(m=>{
-        const i=s.items.find(i=>i.id===m.id);
+        const i=s.byId.get(m.id);
         if(!i)return '';
         return group('<b data-keep-language>'+esc(i.title)+'</b><p data-keep-language>'+esc(i.text)+'</p>'+
           row(m.locked?tr('已锁定','Locked'):tr('可自动更新','Automatic edits allowed'),m.sources.length+tr(' 条依据',' sources'))+
@@ -2852,9 +2947,9 @@ const memoryPreview=(()=>{
     const p=s.screen,book=s.facts;
     if(!book)return status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.'));
     const record=id=>book.records.find(r=>r.bucket===id);
-    const memory=id=>s.items.find(r=>r.id===id);
-    const short=id=>{const m=memory(id);return m?m.title+' · '+m.text.slice(0,40):'—';};
-    const retired=id=>book.retired.includes(id);
+    const short=id=>{const m=s.byId.get(id);return m?m.title+' · '+m.text.slice(0,40):'—';};
+    const past=new Set(book.retired);
+    const retired=id=>past.has(id);
     const labels=phaseNames(),relations=relationNames();
     if(p.key==='timeline'){
       const events=book.records.filter(r=>r.details.eventOn||r.details.state||r.details.entity||retired(r.bucket))
@@ -3029,7 +3124,7 @@ const memoryPreview=(()=>{
     };
     const saveButton=btn('apply',tr('保存','Save'),'primary');
     if(p.key==='advanced')return group(toggle('retrieve',tr('扩展记忆检索','Extended memory search'),d.retrieve)+toggle('write',tr('整理后直接入库','Save organized memories directly'),d.write&&!d.review)+
-      (live&&s.transfers?toggle('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,
+      (live&&(s.sections||s.transfers)?toggle('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,
         tr('按标题、目录、时间、关系和资料段落查询，共用每轮额度。','Filter by title, folder, time, links or document passages within the same turn budget.')):'')+
       '<label class="mem-row">'+tr('记忆预算（字节，含格式）','Memory budget (bytes including formatting)')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
       toggle('retry',tr('失败重试','Retry failures'),d.retry))+saveButton;
@@ -3039,10 +3134,10 @@ const memoryPreview=(()=>{
           tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')))+
       group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
         option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+
-        (live&&s.facts?link('timeline'):'')+(live&&s.stage?link('phase'):'')+(live&&s.profile?link('catalog'):'')+link('service')+link('advanced'))+saveButton;
+        (live&&(s.sections?s.effective?.read&&s.settings.retrieve:s.facts)?link('timeline'):'')+(live&&s.stage?link('phase'):'')+(live&&(s.sections||s.profile)?link('catalog'):'')+link('service')+link('advanced'))+saveButton;
   }
   function detailPage(s){
-    const p=s.screen,item=s.items.find(i=>i.id===p.id);
+    const p=s.screen,item=live?s.byId?.get(p.id):s.items.find(i=>i.id===p.id);
     if(!item)return status(tr('记忆已删除','Memory deleted'));
     const evidence=item.origin?group(entryInfo(item)+row(tr('本角色可读取','Readable by this character'),
       item.readable?tr('是','Yes'):tr('否','No'))+(item.unavailableReason?status(memoryReason(item.unavailableReason)):'')+(item.locked?status(tr('已锁定自动改写','Automatic edits locked'))+
@@ -3062,15 +3157,20 @@ const memoryPreview=(()=>{
     p.sources=[];
     const message=item.source&&messages(roleId).includes(item.source)?item.source:null;
     let source='';
-    if(live&&item.originals?.length){
-      const visible=new Set(messages(roleId));
-      source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+
-        item.originals.filter(m=>visible.has(m)).map(original).join(''));
+    if(live&&item.sourceIds?.length){
+      const selected=new Set(item.sourceIds),valid=new Set();
+      for(const m of state.messages){
+        if(m.role!==roleId||!selected.has(m.id)||m.revoked||!visibleInChat(m))continue;
+        const prior=s.sources.get(m.id);
+        if(prior?.message===m&&prior.text===m.text)valid.add(m);
+      }
+      const originals=item.sourceIds.map(id=>s.sources.get(id)?.message).filter(m=>valid.has(m));
+      if(originals.length)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+originals.map(original).join(''));
     }else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
     return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+'</strong><small>'+label(item.category)+' · '+(esc(item.date)||tr('日期未知','Unknown date'))+
       '</small><span data-keep-language>'+esc(item.text)+'</span>'+organizedByCharacter(item)+'</section>'+
-      evidence+(live&&s.facts?.records.some(r=>r.bucket===item.id)?group(link('facts:'+esc(item.id),title('facts'))):'')+
+      evidence+(live&&(s.factIds?.includes(item.id)||s.facts?.records.some(r=>r.bucket===item.id))?group(link('facts:'+esc(item.id),title('facts'))):'')+
       (item.localOnly?group(status(tr('仅本地查阅，不参与自动召回','Local only. Excluded from automatic recall.'))+row(tr('锚点','Anchor'),item.anchor?'✓':'—')):
       group(toggle('pin',tr('置顶','Pinned'),item.pin)+toggle('anchor',tr('锚点','Anchor'),item.anchor)+
         (item.archived?'':toggle('forget',tr('主动遗忘','Forget'),item.hidden,tr('保留原文，停止自动召回。关闭后可再次召回。','Keep this memory out of automatic recall until restored.')))))+source+(item.localOnly?'':
@@ -3156,12 +3256,12 @@ const memoryPreview=(()=>{
       documents:documentPage,docForm:capturePage,docReader:documentPage,rebuild:historyPage,transfer:transferPage,
       service:servicePage,organizer:organizerPage,recalled:recallPage,detail:detailPage,editor:detailPage,ranking:rankingPage};
     let body;
-    const needsItems=s.online&&s.summary&&!['memory','saved','letters','composeLetter','letterDetail'].includes(p.key);
+    const needsItems=s.online&&s.summary&&(s.sections?p.key==='detail':!['memory','saved','letters','composeLetter','letterDetail'].includes(p.key));
     if(!s.ready||needsItems){
       body=status(tr('加载中…','Loading…'));
       if(!s.loading){
         s.loading=true;
-        if(live)void sync(s,p.key==='memory'?{action:'view',summary:true}:undefined);
+        if(live)void sync(s,viewOperation(s,p.key));
         else setTimeout(()=>{s.ready=true;refresh(s);},300);
       }
     }else if(!preview&&!s.online){
@@ -3273,7 +3373,7 @@ const memoryPreview=(()=>{
     if(Object.hasOwn(titles,action))return open(action,{id:live?(value||p.id):Number(value)||p.id});
     if(live){
       if(action==='turn'){s.turn=s.logs[Number(value)].turn;return open('recalled');}
-      if(action==='test')return sync(s);
+      if(action==='test')return sync(s,s.sections?viewOperation(s,p.key):undefined);
       if(action==='run')return sync(s,{action:'run'});
       if(['approve','reject','retry'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});
       if(action==='delete'){
@@ -3291,15 +3391,24 @@ const memoryPreview=(()=>{
       }
       case 'filters':
         p.filters=!p.filters;
-        if(!p.filters)p.mode=0;
+        if(!p.filters&&p.mode){p.mode=0;searchLongTerm(s,p);}
         break;
       case 'mode':
       case 'filter':
         p[action]=Number(value);
-        searchLongTerm(s,p);
+        if(action==='mode')searchLongTerm(s,p);
         p.limit=20;
+        for(const chip of button.parentElement.children)chip.setAttribute('aria-pressed',String(chip===button));
+        view.querySelector('[data-mem-results]').innerHTML=results(s);
+        button.scrollIntoView({block:'nearest',inline:'nearest'});
+        return;
+      case 'more':
+        p.limit+=20;
+        if(p.results){
+          button.outerHTML=resultPage(p,p.limit-20);
+          return;
+        }
         break;
-      case 'more':p.limit+=20;break;
       case 'apply':return apply(s,item);
       case 'test':return testConnection(s);
       case 'run':return organize(s);
@@ -3316,7 +3425,6 @@ const memoryPreview=(()=>{
         return;
     }
     refresh(s);
-    if(action==='filter'||action==='mode')view.querySelector('[data-mem="'+button.dataset.mem+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   view.addEventListener('input',event=>{
     const input=event.target;

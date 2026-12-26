@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import fixture from '../../tests/fixtures/legacy-save.json' with {type:'json'};
 
-async function openMemory(t,replies=[]){
+async function openMemory(t,replies=[],sections=false){
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
@@ -12,12 +12,15 @@ async function openMemory(t,replies=[]){
   await page.route('**/ai/core-client.js',route=>route.fulfill({contentType:'application/javascript',body:`
     globalThis.searches=[];
     globalThis.views=[];
+    globalThis.pending=[];
     globalThis.SnowPhoneModelClient={
       memoryEnabled:true,
+      memorySections:${sections},
       async memoryRequest(path,{operation}){
         if(path==='bind')return {binding:'synthetic'};
         if(operation.action==='search')return new Promise(resolve=>searches.push(resolve));
         views.push(operation);
+        if(replies[0]==='wait'){replies.shift();return new Promise(resolve=>pending.push(resolve));}
         if(replies.length)return replies.shift();
         if(operation.summary)return {online:true,summary:{count:2,anchors:1}};
         if(operation.action==='inbox')return {letters:[{title:'Example',content:'Hello',locked:false,lock_owner:true}]};
@@ -35,6 +38,7 @@ async function openMemory(t,replies=[]){
     seed.messages=[message('shared','Expected'),message('shared','Different role','another-role'),
       message('duplicate','One'),message('duplicate','Two'),message('other','Unrelated','another-role')];
     seed.messages[0].remembered=true;
+    seed.messages.push({...message('recalled','Withdrawn source'),revoked:true});
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
   },{seed:fixture,replies});
   await page.goto(new URL('../../小手机.html',import.meta.url).href);
@@ -50,6 +54,113 @@ test('saved messages use the local conversation without loading management data'
   await page.click('[data-mem=saved]');
   assert.equal(await page.locator('[data-mem^="source:"] .mem-summary').textContent(),'Expected');
   assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
+});
+
+const home={online:true,summary:{count:1,anchors:0}};
+const library={online:true,items:[{id:'x',title:'Current',text:'Body',category:1,sourceIds:['shared']}],
+  settings:{retrieve:true},documents:[],factIds:['x']};
+
+test('Section-aware navigation loads graph titles once, then list, source and timeline only as needed',async t=>{
+  const page=await openMemory(t,[home,{nodes:[],edges:[],items:[]},library,
+    {...library,facts:{records:[{bucket:'x',details:{},evidence:1,credibility:1}],retired:[],versions:[],edges:[]}}],true);
+  await page.click('[data-mem=network]');
+  await page.locator('.mem-map').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.slice(1)),[{action:'network',includeItems:true}]);
+  await page.click('.page-heading [data-action=back]');
+  await page.click('[data-mem=library]');
+  await page.click('[data-mem="detail:x"]');
+  assert.equal(await page.locator('[data-mem^="source:"] .mem-summary').textContent(),'Expected');
+  await page.click('[data-mem="facts:x"]');
+  await page.locator('[data-mem=saveFacts]').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.slice(2)),[
+    {action:'view',section:'library'},{action:'view',section:'timeline'}]);
+});
+
+test('Returning from a forget action refreshes the network without reusing the old title',async t=>{
+  const graph={nodes:[{id:'n',label:'Topic',kind:'tag',freq:1,buckets:['x']}],edges:[],items:[{id:'x',title:'Current'}]};
+  const hidden={...library,items:[{...library.items[0],hidden:true}]};
+  const page=await openMemory(t,[home,graph,library,hidden,{nodes:[],edges:[],items:[]}],true);
+  await page.click('[data-mem=network]');
+  await page.locator('.mem-map [data-node]').press('Enter');
+  await page.click('[data-mem="detail:x"]');
+  await page.locator('[data-mem-field=forget]').check();
+  await page.waitForFunction(()=>globalThis.views.some(op=>op.action==='forget'));
+  await page.click('.page-heading [data-action=back]');
+  await page.locator('.mem-map').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.map(op=>op.action)),['view','network','view','forget','network']);
+  assert.equal(await page.locator('.mem-map [data-node]').count(),0);
+});
+
+test('Leaving an unfinished library request allows immediate reopening and discards its late result',async t=>{
+  const page=await openMemory(t,[home,'wait',library],true);
+  const back=()=>page.click('.page-heading [data-action=back]');
+  await page.click('[data-mem=library]');
+  await page.waitForFunction(()=>globalThis.pending.length===1);
+  await back();
+  await page.locator('[data-mem=library]').waitFor();
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem="detail:x"]').waitFor();
+  await page.evaluate(()=>globalThis.pending[0]({online:true,items:[],logs:[]}));
+  assert.equal(await page.locator('[data-mem="detail:x"]').count(),1);
+});
+
+test('Details retain independent memory text and omit withdrawn chat sources',async t=>{
+  const item={...library.items[0],sourceIds:['shared','recalled']};
+  const page=await openMemory(t,[home,{...library,items:[item]}],true);
+  await page.click('[data-mem=library]');
+  await page.click('[data-mem="detail:x"]');
+  assert.deepEqual(await page.locator('[data-mem^="source:"] .mem-summary').allTextContents(),['Expected']);
+  assert.match(await page.locator('.memory-ui').textContent(),/Body/);
+});
+
+test('Editing a remote hit invalidates the old query and refreshes results on return',async t=>{
+  const updated={...library,items:[{...library.items[0],title:'Changed',text:'Edited'}]};
+  const page=await openMemory(t,[home,library,updated],true);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem-query]').fill('remote');
+  await page.waitForFunction(()=>globalThis.searches.length===1);
+  await page.evaluate(()=>globalThis.searches[0]({items:[{id:'x'}]}));
+  await page.click('[data-mem="detail:x"]');
+  await page.click('[data-mem=editor]');
+  await page.locator('[data-mem-field=title]').fill('Changed');
+  await page.locator('[data-mem-field=text]').fill('Edited');
+  await page.click('[data-mem=apply]');
+  await page.locator('.mem-card').getByText('Edited',{exact:true}).waitFor();
+  await page.click('.page-heading [data-action=back]');
+  assert.equal(await page.locator('[data-mem="detail:x"]').count(),0);
+  await page.waitForFunction(()=>globalThis.searches.length===2);
+  await page.evaluate(()=>globalThis.searches[1]({items:[]}));
+  assert.equal(await page.locator('[data-mem-results] .mem-card').count(),0);
+  await page.locator('[data-mem-query]').fill('');
+  assert.equal(await page.locator('[data-mem="detail:x"] strong').textContent(),'Changed');
+});
+
+test('A failed section can be reopened from home without loading unrelated views',async t=>{
+  const page=await openMemory(t,[home,{},home,library],true);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem=test]').waitFor();
+  await page.click('.page-heading [data-action=back]');
+  await page.locator('[data-mem=library],[data-mem=test]').first().waitFor();
+  assert.equal(await page.locator('[data-mem=library]').count(),1);
+  await page.click('[data-mem=library]');
+  await page.locator('[data-mem="detail:x"]').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.map(op=>op.section??op.summary)),[true,'library',true,'library']);
+});
+
+test('Pagination appends the next twenty cards, preserves earlier nodes and resets on an empty query result',async t=>{
+  const items=Array.from({length:65},(_,id)=>({id:String(id),title:'Row '+id,text:'Text',category:1}));
+  const page=await openMemory(t,[home,{...library,items,logs:[]}],true);
+  await page.click('[data-mem=library]');
+  const cards=page.locator('[data-mem-results] .mem-card');
+  await cards.first().waitFor();
+  const first=await cards.first().elementHandle();
+  await page.click('[data-mem=more]');
+  assert.equal(await cards.count(),40);
+  assert.ok(await first.evaluate(el=>el.isConnected));
+  await page.locator('[data-mem-query]').fill('unmatched');
+  assert.equal(await cards.count(),0);
+  await page.locator('[data-mem-query]').fill('');
+  assert.equal(await cards.count(),20);
 });
 
 test('mailbox navigation needs only the inbox while the concept map still loads the full view',async t=>{

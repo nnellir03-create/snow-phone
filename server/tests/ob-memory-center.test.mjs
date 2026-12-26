@@ -346,6 +346,62 @@ test('OB map keeps less frequent concepts reachable beyond the overview',async t
   assert.deepEqual(errors,[]);
 });
 
+test('OB map keeps focus, the viewport and node positions when the same thirty concepts remain visible',async t=>{
+  const labels=Array.from({length:500},(_,i)=>'Concept '+i);
+  const {page,errors,requests}=await openCenter(t,{labels});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.click('[data-mem=network]');
+  const graph=page.locator('.mem-map svg.mem-graph');
+  const selected=graph.locator('[data-node="11"]');
+  await selected.waitFor();
+  const initialNode=await selected.elementHandle();
+  const positions=()=>graph.locator('[data-node]').evaluateAll(list=>list.map(n=>n.getAttribute('transform')));
+  const overview=await positions();
+  assert.equal(overview.length,30);
+  await page.click('[data-graph-action=in]');
+  await selected.press('Enter');
+  assert.equal(await selected.getAttribute('aria-pressed'),'true');
+  assert.equal(await selected.evaluate(el=>el===globalThis.document.activeElement),true);
+  assert.deepEqual(await positions(),overview);
+  await page.keyboard.press('Escape');
+  assert.equal(await selected.getAttribute('aria-pressed'),'false');
+  assert.equal(await graph.locator('[data-viewport]').evaluate(el=>el.getCTM().a),1.25);
+  const picker=page.locator('.mem-locate select');
+  const hub=graph.locator('[data-node="0"]');
+  await hub.press('Enter');
+  assert.equal(await graph.locator('[data-edge].lit').count(),8);
+  assert.equal(await hub.evaluate(el=>el===globalThis.document.activeElement),true);
+  await picker.selectOption('496');
+  assert.equal(await graph.locator('[data-node="496"]').getAttribute('aria-pressed'),'true');
+  await page.click('[data-graph-action=fit]');
+  assert.deepEqual(await positions(),overview);
+  assert.ok(await initialNode.evaluate(el=>el.isConnected),'Fit should reuse the original overview');
+  assert.equal(requests.filter(op=>op.action==='network').length,1);
+  const svg=await graph.elementHandle();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.click('.page-heading [data-action=back]');
+  await graph.waitFor({state:'detached'});
+  assert.equal(await moving(svg),false);
+  assert.deepEqual(errors,[]);
+});
+
+test('OB map uses only authorized titles from its own response when supplied',async t=>{
+  const {page,errors}=await openCenter(t);
+  await page.route('**/business/memory/action',route=>{
+    if(route.request().postDataJSON().operation.action!=='network')return route.fallback();
+    return route.fulfill({json:{
+      nodes:[{id:'c',label:'Synthetic',freq:1,buckets:['first','outside']}],edges:[],
+      items:[{id:'first',title:'Current title'},{id:'another',title:'Different concept'}]
+    }});
+  });
+  await page.click('[data-mem=network]');
+  await page.locator('.mem-map [data-node]').press('Enter');
+  const rows=page.locator('.mem-matches [data-mem]');
+  assert.deepEqual(await rows.allTextContents(),['Current title›']);
+  assert.equal(await rows.getAttribute('data-mem'),'detail:first');
+  assert.deepEqual(errors,[]);
+});
+
 test('OB library and details mark only automatic entries with the local organization time',async t=>{
   const {page,errors}=await openCenter(t);
   await page.click('[data-mem=library]');
