@@ -103,7 +103,7 @@ export const accountClient=`(()=>{
   const diagnostics=/^\\/api\\/v1\\/b2\\/(?:probe|draft-models|voice\\/stt\\/test|(?:voice|image)\\/catalog)$/;
   let sessionWork=new AbortController();
   function modelSignal(path,signal){
-    if(!modelPath.test(path)&&!diagnostics.test(path))return;
+    if(path!=='/api/v1/b2/timed-work'&&!modelPath.test(path)&&!diagnostics.test(path))return;
     const current=sessionWork.signal;
     current.throwIfAborted();
     if(!signal||signal===current)return current;
@@ -249,7 +249,7 @@ export const accountClient=`(()=>{
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if(path!=='/api/v1/b2/settings-session'&&!path.startsWith('/api/v1/b2/token-bill')&&path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
+    if(path!=='/api/v1/b2/timed-work'&&path!=='/api/v1/b2/settings-session'&&!path.startsWith('/api/v1/b2/token-bill')&&path!=='/api/v1/b2/sense'&&!path.startsWith('/api/v1/b2/music/')&&(path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))&&init.method&&init.method!=='GET'){
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
       let ids=id?[id]:vault.active||[];

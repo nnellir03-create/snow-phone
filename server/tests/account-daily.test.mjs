@@ -94,6 +94,19 @@ test('a saved chat can start this page’s missing schedule without backfilling 
   assert.deepEqual(requests,['character-schedule']);
 });
 
+test('a timed read cannot start a second decision during the private turn that saved the new source',async t=>{
+  const {tab,requests}=await fixture(t);
+  const {ctx,send}=timedDaily(tab);
+  const now=new Date(Date.now()),after=ctx.dailyDates(now);
+  ctx.chatJobs=new Map([['a',{}]]);
+  await send();
+  await ctx.refreshCharacterDaily(now,undefined,after,[]);
+  assert.deepEqual(requests,[]);
+  ctx.chatJobs.clear();
+  await ctx.refreshCharacterDaily(now,undefined,after,[]);
+  assert.deepEqual(requests,['character-schedule']);
+});
+
 test('only a confirmed permission change can activate this page’s same-day schedule',async t=>{
   const {tab,requests}=await fixture(t);
   const {ctx,char,tick,allow}=timedDaily(tab);

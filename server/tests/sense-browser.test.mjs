@@ -516,6 +516,12 @@ test('overlapping scheduled checks coalesce into one follow-up while hidden',asy
 test('Visible account checks recent conversations independently after a failed sense decision',async t=>{
   const {page,roles,ready,errors,gateway,origin}=await accountPage(t);
   const attempts=[],idle=[],id=randomUUID();
+  await page.route('**/api/v1/b2/timed-work',route=>{
+    const {zone,openedAt}=route.request().postDataJSON(),now=Date.now();
+    assert.ok(openedAt>0&&openedAt<=now);
+    const day=new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(now);
+    return route.fulfill({json:{day,now,tasks:roles.map(role=>({role,day,kind:'sense'}))}});
+  });
   await page.route('**/api/v1/b2/account-wake',async route=>{
     idle.push(route.request().postDataJSON().role);
     await route.fulfill({json:{}});
@@ -542,6 +548,7 @@ test('Visible account checks recent conversations independently after a failed s
     Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:false});
     globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
   });
+  await page.waitForFunction(messageId=>globalThis.testPage.state.messages.some(m=>m.id===messageId),id);
   await page.waitForFunction(()=>!globalThis.testPage.busy());
   assert.deepEqual(attempts,roles);
   assert.deepEqual(idle,[]);

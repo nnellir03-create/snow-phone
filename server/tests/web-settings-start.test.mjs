@@ -126,6 +126,27 @@ test('reading model routes uses the latest matching device profiles without rewr
   assert.deepEqual(await read(),edited);
 });
 
+test('timed work is an account read without model credentials and stops with its page',async t=>{
+  const requests=[];
+  const page=await fixture(t,(url,route)=>{
+    if(url.pathname!=='/api/v1/b2/timed-work')return route.abort();
+    const headers=route.request().headers();
+    requests.push([headers['x-sp-account'],Boolean(headers['x-sp-device'])]);
+    return route.fulfill({json:{tasks:[]}});
+  });
+  await page.addScriptTag({content:accountClient});
+  await page.addScriptTag({content:client});
+  const stopped=await page.evaluate(async()=>{
+    localStorage.setItem('snow.device.v1.test.text',JSON.stringify({active:['synthetic'],synthetic:{id:'synthetic'}}));
+    const poll=()=>globalThis.SnowPhoneModelClient.modelSettings('/timed-work',{method:'POST',body:{openedAt:1,zone:'UTC'}});
+    await poll();
+    globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pagehide',{persisted:true}));
+    try{await poll();return false;}catch(error){return error.name==='AbortError';}
+  });
+  assert.deepEqual(requests,[['test',false]]);
+  assert.equal(stopped,true);
+});
+
 test('automatic daily retry reads require the exact opening timestamp from the service',async t=>{
   const requests=[],openedAt=1763000000000;
   const page=await fixture(t,(url,route)=>{
