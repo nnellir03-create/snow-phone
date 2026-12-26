@@ -56,9 +56,23 @@ export function questionEvidence(text:string){
   if(!/\p{Script=Han}/u.test(text)||!/[?？]|[吗呢]\s*[。！!]?$/u.test(text)||text.length>256)return;
   const query=normalize(text);
   const names:string[]=[],terms:string[]=[];
-  const tokens=parse(query);
+  const dates=query.match(dated)??[];
+  const parts=query.split(clauses).filter(Boolean);
+  // Only a single relative day in a separate clause can describe the
+  // occasion for asking. Keep identifying modifiers across all clauses.
+  const scene=dates.length===1&&dayHint(dates[0])!==undefined&&parts.length>1?
+    parts.find(part=>part.includes(dates[0])&&parse(part).some(t=>t.tag==='v'||t.tag==='p')):undefined;
+  const questions=query.split(/(?<=[。?!\n])/u).filter(s=>s.includes('?')).join(' ');
+  const focus=scene&&parse(questions).some(t=>t.tag.startsWith('n')&&!scene.includes(t.word))?
+    parts.filter(part=>part===scene||questions.includes(part)||
+      parse(part).some(t=>t.tag==='nr'||t.tag==='eng'||t.tag==='uj'||t.tag==='m')).join(','):query;
+  const tokens=parse(focus);
   for(let i=0;i<tokens.length;i++){
     const token=tokens[i];
+    // A quantified pronoun distinguishes one item from another even
+    // when their head nouns and every other word coincide.
+    if(token.tag==='r'&&tokens[i+1]?.tag==='m'&&!noise.has(token.word)&&!interrogative.test(token.word))
+      names.push(token.word+tokens[i+1].word);
     if(token.tag==='eng'){
       names.push(token.word);
       continue;
@@ -78,13 +92,17 @@ export function questionEvidence(text:string){
     if(person)names.push(phrase);
     else if(tokens[i-1]?.word!=='什么')terms.push(phrase);
   }
-  const units=Array.from(query.matchAll(dated),m=>new RegExp('(?<![零一二三四五六七八九十百两\\d])'+m[0],'u'));
+  const units=dates.map(date=>new RegExp('(?<![零一二三四五六七八九十百两\\d])'+date,'u'));
   if(names.length+terms.length<2&&!units.length)return;
-  const negative=/[没勿非未否]|不(?:是|爱|喜欢)|别提|保密/u.test(query);
+  const anchors=[...names,...terms];
+  const independent=scene&&anchors.some(k=>scene.includes(k))&&anchors.some(k=>!scene.includes(k));
+  const negative=/[勿非未否]|不(?:是|爱|喜欢)|别提|保密/u.test(query)||focus.includes('没');
   return (value:string,semantic=false)=>{
     const record=normalize(value);
     if(negative||/不喜欢|不爱|讨厌|并非|不是/u.test(record))return false;
-    if(!units.every(p=>p.test(record))||!names.every(name=>record.includes(name)))return false;
+    if(!names.every(name=>record.includes(name)))return false;
+    if(!units.every(p=>p.test(record)))
+      return !!independent&&record.search(dated)<0&&terms.every(term=>record.includes(term));
     return semantic||terms.every(term=>record.includes(term));
   };
 }

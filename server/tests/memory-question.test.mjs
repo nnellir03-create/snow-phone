@@ -59,6 +59,35 @@ test('A relative day in a movement clause cannot select an unrelated dated event
   assert.deepEqual(result.injected,[]);
 });
 
+test('A dated introduction and a separate instruction preserve the undated subject',async t=>{
+  const f=memoryFixture(t),fact='青鸟展馆的展厅编号是 C15。';
+  f.remember(fact);
+  f.remember('青鸟展馆的开放时间是八点。');
+  f.remember('云海展馆的展厅编号是 D27。');
+  const query='昨天经过青鸟展馆，发现有些事没处理。展厅编号是多少？请用英文回答。';
+  const result=await f.recall(query);
+  assert.deepEqual(result.injected.map(r=>r.text),[fact]);
+  assert.equal(result.context.messages.at(-1).content,query);
+  result.verify();
+});
+
+test('An alternative ticket cannot be inferred from the only matching venue',async t=>{
+  const f=memoryFixture(t);
+  f.remember('翡翠影院的门票号码是 S83。');
+  assert.deepEqual((await f.recall('翡翠影院的另一张门票号码还记得吗？')).injected,[]);
+});
+
+for(const query of [
+  '昨天经过青鸟展馆，小林的资料忘记带了。展厅编号是多少？',
+  '青鸟展馆的展厅编号是多少？我指的是小林的。',
+  '青鸟展馆昨天的展厅编号是多少？',
+  '昨天经过青鸟展馆，展厅编号是多少？保密。'
+])test('Incidental dates cannot erase a qualification · '+query,async t=>{
+  const f=memoryFixture(t);
+  f.remember('青鸟展馆的展厅编号是 C15。');
+  assert.deepEqual((await f.recall(query)).injected,[]);
+});
+
 for(const [fact,query,hit=false] of [
   ['四月在江边的约定是下午见面。','四月在江边的约定还记得吗',true],
   ['十一月在江边的约定是下午见面。','一月在江边的约定还记得吗？'],
