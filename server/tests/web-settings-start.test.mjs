@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
+import {accountClient} from '../src/core/account-page.ts';
 
 const client=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
 const origin='http://127.0.0.1:8765';
@@ -57,4 +58,58 @@ test('recovery verifies transaction markers without consuming them during startu
   receipt={...marker,digest:'b'.repeat(64)};
   await assert.rejects(page.evaluate(id=>globalThis.SnowPhoneModelClient.reconcile(id),generation),/business_operation_conflict/);
   assert.deepEqual(await read(),seed);
+});
+
+test('reading model routes uses the latest matching device profiles without rewriting either storage area',async t=>{
+  const a=randomUUID(),b=randomUUID();
+  const row=id=>({id,base:'https://model.example.test/v1',protocol:'openai-compatible',model:'synthetic',label:'Sample'});
+  const profile={...row(b),key:'synthetic-only'};
+  const key='snow.device.v1.test.text';
+  const vault={active:[a],memoryModels:{organize:a},[a]:{...row(a),base:'https://previous.example.test/',key:'unused'},[b]:profile};
+  const sent=[];
+  const page=await fixture(t,(url,route)=>{
+    if(url.pathname.endsWith('/settings'))return route.fulfill({json:{configs:[row(a),row(b)],activeId:b}});
+    if(url.pathname==='/api/v1/b2/private-chat'){
+      const header=route.request().headers()['x-sp-device'];
+      sent.push(header?JSON.parse(Buffer.from(header,'base64').toString()).map(item=>item.id):[]);
+      return route.fulfill({json:{}});
+    }
+    return route.abort();
+  });
+  await page.evaluate(({key,vault})=>{
+    localStorage.setItem(key,JSON.stringify(vault));
+    sessionStorage.setItem('snow.account.reopening','1');
+  },{key,vault});
+  const read=()=>page.evaluate(()=>({local:{...localStorage},session:{...sessionStorage}}));
+  const initial=await read();
+  for(let i=0;i<2;i++){
+    if(i)await page.reload();
+    await page.evaluate(()=>{
+      const prototype=globalThis.Storage.prototype;
+      globalThis.changes=[];
+      for(const method of ['setItem','removeItem','clear']){
+        const original=prototype[method];
+        prototype[method]=function(...args){
+          globalThis.changes.push(method);
+          return original.apply(this,args);
+        };
+      }
+    });
+    await page.addScriptTag({content:accountClient});
+    await page.addScriptTag({content:client});
+    await page.evaluate(async()=>{
+      const api=globalThis.SnowPhoneModelClient;
+      for(const path of ['/settings','/voice/settings','/image/settings'])await api.modelSettings(path);
+      await api.modelSettings('/private-chat',{method:'POST',body:{}});
+    });
+    assert.deepEqual(await page.evaluate(()=>globalThis.changes),[]);
+    assert.deepEqual(await read(),initial);
+  }
+  assert.deepEqual(sent,[[b],[b]]);
+  await page.evaluate(({row})=>globalThis.snowAccount.update('text',row,'synthetic-replacement'),{row:row(b)});
+  const saved=JSON.parse((await read()).local[key]);
+  assert.deepEqual(saved.active,[b]);
+  assert.equal(saved.memoryModels,undefined);
+  assert.equal(saved[a],undefined);
+  assert.equal(saved[b].key,'synthetic-replacement');
 });

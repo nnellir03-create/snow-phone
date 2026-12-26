@@ -101,14 +101,35 @@ export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
   let sessionWork=new AbortController();
-  try{sessionStorage.removeItem('${reopenFlag}')}catch{/* Storage may be unavailable. */}
   const user=document.querySelector('meta[name="snow-account"]').content;
   const prefix='snow.device.v1.'+user+'.';
-  const load=kind=>JSON.parse(localStorage.getItem(prefix+kind)||'{}');
-  const save=(kind,data)=>localStorage.setItem(prefix+kind,JSON.stringify(data));
+  // Apply the latest server choices in this tab. A settings read never edits device keys.
+  const matches=(item,row)=>!!item&&!!row&&item.id===row.id&&item.base===row.base&&item.protocol===row.protocol;
+  const routes=new Map();
+  window.addEventListener('storage',event=>{
+    if(!event.key)routes.clear();
+    else if(event.key.startsWith(prefix))routes.delete(event.key.slice(prefix.length));
+  });
+  function load(kind){
+    const vault=JSON.parse(localStorage.getItem(prefix+kind)||'{}');
+    const data=routes.get(kind);
+    if(!data)return vault;
+    for(const id of Object.keys(vault)){
+      if(id!=='active'&&id!=='memoryModels'&&!matches(vault[id],data.profiles.get(id)))delete vault[id];
+    }
+    vault.active=data.active;
+    if(kind==='text'){
+      if(data.memoryModels)vault.memoryModels=data.memoryModels;
+      else delete vault.memoryModels;
+    }
+    return vault;
+  }
+  function save(kind,vault){
+    localStorage.setItem(prefix+kind,JSON.stringify(vault));
+    routes.delete(kind);
+  }
   const send=window.fetch.bind(window);
   const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
-  const matches=(item,row)=>item?.id===row?.id&&item?.base===row?.base&&item?.protocol===row?.protocol;
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
     get signal(){return sessionWork.signal;},
@@ -141,7 +162,7 @@ export const accountClient=`(()=>{
     has(kind,row){
       try{
         const item=row?.id&&load(kind)[row.id];
-        return !!item&&matches(item,row)&&validKey(item.key);
+        return matches(item,row)&&validKey(item.key);
       }catch{return false;}
     },
     async update(kind,row,key){
@@ -149,13 +170,17 @@ export const accountClient=`(()=>{
       const path=(kind==='text'?'':'/'+kind)+'/settings';
       const data=await window.SnowPhoneModelClient.modelSettings(path,{signal:AbortSignal.timeout(10000)});
       const current=data.configs.find(r=>matches(r,row));
-      if(!current||current.model!==row.model||current.label!==row.label)throw Error('stale_config');
-      const {id,base,protocol}=current;
+      const valid=current&&current.model===row.model&&current.label===row.label;
       const vault=load(kind);
-      if(key===null)delete vault[id];
-      else vault[id]={id,key,base,protocol};
+      if(valid){
+        const {id,base,protocol}=current;
+        if(key===null)delete vault[id];
+        else vault[id]={id,key,base,protocol};
+      }
+      // An explicit key edit syncs the routes even when its draft is stale.
       save(kind,vault);
-      if((load(kind)[id]?.key??null)!==key)throw Error('key_not_saved');
+      if(!valid)throw Error('stale_config');
+      if((load(kind)[current.id]?.key??null)!==key)throw Error('key_not_saved');
     }
   });
   const memoryIds=(vault,tasks)=>[...new Set(tasks.flatMap(task=>
@@ -223,6 +248,10 @@ export const accountClient=`(()=>{
     if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
       const data=await result.clone().json();
       if(Array.isArray(data.configs)){
+        const profiles=new Map(data.configs.map(({id,base,protocol})=>[id,{id,base,protocol}]));
+        const active=data.active?Object.values(data.active).filter(Boolean):[data.activeId].filter(Boolean);
+        routes.set(kind,{profiles,active,memoryModels:data.memoryModels});
+        if(!['POST','PATCH','DELETE'].includes(init.method))return result;
         const vault=load(kind);
         const id=settings?.[1]||data.id;
         if(draft?.key&&id){
@@ -230,14 +259,6 @@ export const accountClient=`(()=>{
           if(row&&new URL(row.base).origin===new URL(draft.base).origin){
             vault[id]={id,key:draft.key,base:row.base,protocol:row.protocol};
           }
-        }
-        for(const k of Object.keys(vault)){
-          if(k!=='active'&&k!=='memoryModels'&&!data.configs.some(r=>r.id===k&&r.base===vault[k].base&&r.protocol===vault[k].protocol))delete vault[k];
-        }
-        vault.active=data.active?Object.values(data.active).filter(Boolean):[data.activeId].filter(Boolean);
-        if(kind==='text'){
-          if(data.memoryModels)vault.memoryModels=data.memoryModels;
-          else delete vault.memoryModels;
         }
         save(kind,vault);
       }
