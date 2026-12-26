@@ -16203,14 +16203,54 @@ function trailActions(id){
   return '<div class="trail-choices"><button type="button" data-trail-accept="'+esc(id)+'">'+t('加入对局','Join game')+'</button>'+
     '<button type="button" data-trail-decline="'+esc(id)+'">'+t('婉拒','Decline')+'</button></div>';
 }
+// One role has at most one current match. Verify every visible card with the same read.
+let trailCardsQueued=false,trailRead=0;
+function trailPending(){
+  return '<div class="trail-choices"><button disabled type="button">'+voiceAddressText('正在核对…','Checking…')+'</button></div>';
+}
+document.addEventListener('visibilitychange',()=>{
+  if(page!=='chat'||!view.querySelector('[data-trail-card]'))return;
+  trailRead++;
+  if(document.hidden){
+    for(const card of view.querySelectorAll('[data-trail-card]'))card.innerHTML=trailPending();
+  }else queueTrailCards();
+});
+function queueTrailCards(){
+  if(trailCardsQueued)return;
+  trailCardsQueued=true;
+  queueMicrotask(syncTrailCards);
+}
+async function syncTrailCards(){
+  trailCardsQueued=false;
+  if(page!=='chat'||document.hidden)return;
+  const cards=view.querySelectorAll('#thread [data-trail-card]'),id=roleId,epoch=appToolEpoch,t=voiceAddressText;
+  if(!cards.length)return;
+  const read=++trailRead;
+  const current=()=>read===trailRead&&page==='chat'&&roleId===id&&epoch===appToolEpoch&&cards[0].isConnected&&!document.hidden;
+  let game;
+  try{
+    await restoreAppToolBinding(id);
+    if(!current())return;
+    game=await trailRequest({action:'read'});
+  }catch{
+    if(!current())return;
+    for(const card of cards)card.innerHTML='<button type="button" data-trail-check>'+t('核对游戏授权并重试','Check game access and retry')+'</button>';
+    return;
+  }
+  if(!current())return;
+  for(const card of cards){
+    if(!game||game.id!==card.dataset.trailCard)card.textContent=t('邀请已失效','Invitation expired');
+    else if(game.status==='invited')card.innerHTML=trailActions(game.id);
+    else card.innerHTML='<div class="trail-choices"><button type="button" data-trail-open>'+t(game.status==='playing'?'继续游戏':'查看对局',game.status==='playing'?'Continue':'View game')+'</button></div>';
+  }
+}
 function trailCard(row){
   if(!row.gameInvite?.id||row.author!=='char'||row.revoked||!hasForegroundTools())return '';
-  const t=voiceAddressText,game=trailGames.get(row.role),id=row.gameInvite.id;
-  const live=game?.id===id&&game.status!=='invited';
+  queueTrailCards();
+  const t=voiceAddressText;
   return '<section class="trail-card" data-trail-ui><b>✦ '+t('摘星径','Star Trail')+'</b><small>'+
     t('双人回合制 · 摘取 12 颗星，比比谁更亮。','Two players · Collect 12 stars. Highest score wins.')+'</small>'+
-    (live?'<div class="trail-choices"><button type="button" data-trail-open>'+t(game.status==='playing'?'继续游戏':'查看对局',game.status==='playing'?'Continue':'View game')+'</button></div>':
-      trailActions(id))+'<small role="status"></small></section>';
+    '<div data-trail-card="'+esc(row.gameInvite.id)+'">'+trailPending()+'</div><small role="status"></small></section>';
 }
 function trailScreen(){
   const t=voiceAddressText;
@@ -16266,6 +16306,7 @@ async function syncTrail(){
 async function trailClick(button){
   const d=button.dataset,id=roleId;
   const target=globalThis.SnowPhoneModelClient?.accountTools?'starTrail':'游戏大厅';
+  if(d.trailCheck!==undefined){await restoreAppToolBinding(id,true);if(button.isConnected&&roleId===id)queueTrailCards();return;}
   if(d.trailRole!==undefined){go(target,d.trailRole);return;}
   if(d.trailChat!==undefined){go('chat',id);return;}
   if(d.trailOpen!==undefined){go(target,id);return;}
