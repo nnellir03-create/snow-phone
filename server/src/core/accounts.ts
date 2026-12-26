@@ -164,7 +164,15 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     const id=identify(req);
     if(!id)return error(401);
     if(req.headers['x-sp-account']!==undefined&&req.headers['x-sp-account']!==id)return error(409);
-    if(action==='daily-retries')return {tasks:daily.retries(id)};
+    if(action==='daily-retries'){
+      const tasks=[];
+      for(const task of daily.retries(id)){
+        const {role,kind,day}=task;
+        if(!dailyState||await dailyState(id,role,kind,day,{now:Date.now(),mcp:true})==='missing')tasks.push(task);
+      }
+      if(identify(req)!==id)return error(401);
+      return {tasks};
+    }
     if(action==='claim'){
       const task=dailyTask.safeParse(req.body);
       if(!task.success)return error(400);
