@@ -75,7 +75,8 @@ export function pluginAgent(source:PluginSource|undefined,role:string|undefined,
       try{
         const data=await tool.invoke(call.arguments,signal,()=>!signal.aborted&&active());
         const result={status:'ok',untrustedData:data};
-        if(data!==undefined)value=Buffer.byteLength(JSON.stringify(result))<=3584?result:
+        const missingAck=!tool.readOnly&&(data===null||typeof data==='string'&&!data.trim());
+        if(data!==undefined&&!missingAck)value=Buffer.byteLength(JSON.stringify(result))<=3584?result:
           {status:'unavailable',notice:prompt.large};
       }catch{
         // Transport exceptions can contain private configuration or response bodies.

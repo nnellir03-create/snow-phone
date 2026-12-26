@@ -183,6 +183,16 @@ test('a revoked catalog is withheld even after the model request was prepared',a
   assert.deepEqual(s.calls,[]);
 });
 
+for(const output of [null,'  '])test('an empty plugin write result is uncertain and never replayed · '+JSON.stringify(output),async t=>{
+  const s=fixture(t);
+  s.output=output;
+  const result=await s.chat([discover,action]);
+  assert.equal(result.statusCode,200,result.body);
+  assert.deepEqual(receipt(s.requests.at(-1)),{status:'unavailable',notice:pluginPromptsV1.failed});
+  assert.deepEqual(names(s.requests.at(-1)),[]);
+  assert.equal(s.calls.length,1);
+});
+
 test('failures and oversized results never forward raw error details or unbounded output',async t=>{
   for(const fail of [true,false]){
     const s=fixture(t);
