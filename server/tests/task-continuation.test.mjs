@@ -29,7 +29,7 @@ test('a lost take response is recovered after the lease without another page eve
   await page.evaluate(()=>{
     globalThis.snowTaskSupport=true;
     globalThis.saved=[];
-    globalThis.snowRecoverTask=async task=>{saved.push(task.id);return true;};
+    globalThis.snowRecoverTask=async task=>{globalThis.saved.push(task.id);return true;};
   });
   await page.addScriptTag({content:accountClient});
   await page.evaluate(()=>globalThis.dispatchEvent(new Event('snow-tasks-ready')));
