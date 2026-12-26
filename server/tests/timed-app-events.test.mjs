@@ -100,7 +100,9 @@ test('private chat cancels a running desktop plan and waits for cleanup',async t
   assert.deepEqual(gate.counts,{active:0,queued:0});
 });
 
-for(const busy of [note,invite])test('account page retries '+busy+' once after the private turn releases the role',{timeout:30000},async t=>{
+for(const busy of [note,invite,undefined])test(busy?
+  'account page retries '+busy+' once after the private turn releases the role':
+  'a refused renewal after seventeen hours cannot write or replay the missed invitation on reload',{timeout:30000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'timed-app-'));
   let app,browser,channel;
   t.after(async()=>{
@@ -131,7 +133,11 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
   const page=await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror',error=>channel.failures.push(error.message));
-  const requests=[],polls=[];
+  const requests=[],polls=[],sessions=[];
+  page.on('response',response=>{
+    const path=new URL(response.url()).pathname;
+    if(path.endsWith('/settings-session')||path.endsWith('/timed-work'))sessions.push([path.split('/').at(-1),response.status()]);
+  });
   page.on('request',request=>{
     const path=new URL(request.url()).pathname;
     if(path==='/api/v1/b2/timed-work')polls.push(request.postDataJSON());
@@ -143,9 +149,6 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
   await page.locator('#dock [data-go=messages]').waitFor();
   const advance=async ms=>{
     t.mock.timers.tick(ms);
-    // This jump skips seventeen hours of normal account activity. Renew through
-    // the real authenticated route before the page resumes its one-hour session.
-    if(ms>=3600000)await page.evaluate(()=>globalThis.SnowPhoneModelClient.resumeBusinessSession());
     await page.clock.fastForward(ms);
   };
   const tick=async(ms,scene,status)=>{
@@ -155,6 +158,10 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
         scene===note?'"text":"Synthetic note."':'"question":"Which one?"'));
     await advance(ms);
     const result=await response;
+    if(ms>=3600000){
+      assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
+      assert.deepEqual(sessions.slice(-3),[['timed-work',401],['settings-session',200],['timed-work',200]]);
+    }
     assert.equal(result.status(),status,await result.text());
     assert.equal(await result.request().headerValue('x-sp-bill-role'),'a');
     assert.deepEqual(result.request().postDataJSON().timed,{role:'a',day,zone:'UTC'});
@@ -184,6 +191,30 @@ for(const busy of [note,invite])test('account page retries '+busy+' once after t
   await deliver(3000,note);
   const saved=plan();
   assert.equal(saved.text,'Synthetic note.');
+  if(!busy){
+    // The fixture has an active outer account. Model a gateway rejecting its renewal.
+    const before=repo.watermark(),renew='**/api/v1/b2/settings-session';
+    await page.route(renew,route=>route.fulfill({status:401,json:{error:'session_required'}}));
+    const denied=page.waitForResponse(r=>r.url().endsWith('/settings-session')&&r.status()===401);
+    await advance(17*3600000);
+    await denied;
+    await page.waitForLoadState('networkidle');
+    assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
+    assert.deepEqual(sessions.slice(-2),[['timed-work',401],['settings-session',401]]);
+    assert.deepEqual(repo.watermark(),before);
+    await page.unroute(renew);
+    await page.reload({waitUntil:'networkidle'});
+    await page.locator('#dock [data-go=messages]').waitFor();
+    const read=page.waitForResponse(r=>r.url().endsWith('/timed-work')&&r.status()===200);
+    await advance(61000);
+    assert.deepEqual((await (await read).json()).tasks,[]);
+    await page.waitForLoadState('networkidle');
+    assert.deepEqual(requests,[note]);
+    assert.equal(calls.length,1);
+    assert.equal(invitation(),undefined);
+    assert.deepEqual(repo.watermark(),before);
+    return;
+  }
   await deliver(17*3600000,invite);
   assert.equal(invitation().question,'Which one?');
   await advance(125000);
