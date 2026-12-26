@@ -1,5 +1,32 @@
 # 角色架构验收与代码审查
 
+## 运行日志复验
+
+2026-12-26，`feature/architecture-01` 从 `ebf7465` 到 `a90a299`。见[日志开关和字段](../server/README.md#http-与-sqlite-运行日志)。Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6 r1208。使用临时合成账号、SQLite、独立 OB 和本地模拟服务。未读取本人站点，未使用 11lab，未发布。
+
+- 旧版 HTTP 专项 1/4，账号网关 9 次返回但没有运行日志，SQLite 旧接口对照 0/3，退出 1。首次沙箱临时目录 ENOENT 属环境失败。首版整合 5/8，定位到本地管道客户端先于服务端完成、B1 的错误状态映射及断流代码分类。测试改为等服务端完成，按 B1 原有映射构造状态，并验证原错误码与日志一致。复验 15/15。
+- 第二次增加并发和计时检查时 6/8，错误码归类过宽，且请求结束后触发的独立工作会沿用旧编号。收紧请求有效期并区分已受理的离页任务。增加允许列表中的账号操作名和拒绝原因。最终专项 17/17，包含合成库触发器抛错、9 个请求与日志一一对应、SQLite 迭代中断、单次离页任务终态、跨请求复用语句和敏感字段排除。关闭日志后另行核对原生方法、HTTP 结果和无日志输出，退出 0。
+- `npm --prefix server run build`、`npm run lint`、`git diff --check` 均通过。第一组为 `node --test --test-concurrency=1` 的 17 项。后两组设置 `SP_PERF_LOG=summary`，使用 `node --test --test-concurrency=2`。第二组在补充后台关联验证前通过 753/753，第三组在 `a90a299` 通过 169/169，均退出 0、零跳过，组间重叠。文件名补上 `server/tests/` 与 `.test.mjs`。
+
+```text
+runtime-log account-runtime-log timed-sqlite task-gateway-chat
+
+accounts account-data account-reopen account-legacy-history b1
+b2 core-language core-tailnet task-continuation task-response
+task-response-access business-authority business-recovery business-library business-migration
+business-profiles memory-exchange memory-management managed-guard managed-start
+midterm-memory role-tool-receipt agent-orchestration private-workflow native-protocol
+sdk-app-contract token-bill
+
+runtime-log account-runtime-log timed-sqlite task-gateway-chat accounts
+account-task-sessions agent-last-page core-tailnet core-language account-timed-work
+private-workflow business-recovery b1 b2 agent-orchestration
+memory-management managed-start task-response task-response-access task-continuation
+account-browser agent-contact-flow
+```
+
+开启摘要执行本机 `../replay-01-r20.ps1`，退出 0。20 轮离线对话 20 次模型派发、20 次保存，工具结果和实际存档相符。提取标准错误流的结构化记录，1,576 条 HTTP 日志对应 1,576 个不同编号，包含登录前预期的 401。无意外 HTTP 错误、数据库错误、丢弃或合成敏感标记。SQLite 共 58,794 次调用，包括 20 次私聊中的 25,916 次。业务页请求 279 次，含测试脚本主动读回。统计包含准备和执行，无法直接判定重复查询量。未向真实供应商发出验证请求，未验证线上日志采集与轮转、Linux 专项、真机或最新 PR CI，未跑本地全量。
+
 ## 本地通路与用户操作轮查（从 `d995b42` 开始）
 
 本轮只合入本地 `feature/architecture-01`。使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6 r1208。三个新树分别按双锁离线 `npm ci`。01 复用原整合树，核对原交接文件与独立恢复副本一致。使用独立账号、合成存档和全新浏览器上下文。除下节单独列出的两批授权调用，均使用模拟上游。未访问本人站点。
