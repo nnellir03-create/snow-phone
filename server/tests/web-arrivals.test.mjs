@@ -130,3 +130,53 @@ test('opening and paging a chat preserves the character name in archived titles'
   assert.equal(await rows.evaluateAll(nodes=>nodes.filter(row=>row.title.startsWith('设置 · ')&&row.textContent==='消息').length),101);
   assert.deepEqual(authority.repo.watermark(),before);
 });
+
+test('a missing calendar receipt cannot replay the event with a later manual post',async t=>{
+  const {page,authority}=await openAccount(t,{
+    roles:[{id:'a',name:'Synthetic',permissions:{}}],user:{name:'User'},settings:{systemLanguage:'zh-CN'},messages:[]
+  });
+  const writes=[];
+  await page.route('**/api/v1/business/page',route=>{
+    const request=route.request();
+    if(request.method()==='PUT'){
+      writes.push(request.postDataJSON().changes);
+      if(writes.length===1)return route.abort();
+    }
+    return route.fallback();
+  });
+  const create=async()=>{
+    const calendar=page.locator('[data-desktop-app="日历"]');
+    for(let i=1;i<=3&&!await calendar.count();i++)await page.locator('[data-desktop-page="'+i+'"]').tap();
+    await calendar.tap();
+    await page.locator('[data-calendar-event=""]').tap();
+    await page.locator('#calendarForm [name=title]').fill('原日程 Original');
+    await page.locator('#calendarForm button.primary').tap();
+  };
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').waitFor();
+  await create();
+  await page.locator('dialog[data-phone-question=alert] [value=accept]').tap();
+  assert.equal(await page.locator('#calendarForm [name=title]').inputValue(),'原日程 Original');
+  const back=page.locator('#view [data-action=back]').first();
+  await back.tap();
+  await back.tap();
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('#dock [data-go=feed]').tap();
+  await page.locator('[data-go=composeMoment]').tap();
+  await page.locator('#postForm [name=text]').fill('手动动态 Original');
+  await page.locator('#postForm button.primary').tap();
+  await page.locator('#postForm').waitFor({state:'detached'});
+  assert.equal(writes.length,2);
+  assert.ok(writes[0].some(change=>change.type==='life'));
+  assert.ok(!writes[1].some(change=>change.type==='life'));
+  const calendar=()=>authority.repo.life.read().collections.calendar.map(row=>row.payload.title);
+  assert.deepEqual(calendar(),[]);
+  assert.deepEqual(authority.repo.social.read().moments.map(row=>row.payload.text),['手动动态 Original']);
+  await page.reload();
+  await page.locator('#dock [data-go=messages]').waitFor();
+  assert.equal(writes.length,2);
+  await create();
+  await page.locator('#calendarForm').waitFor({state:'detached'});
+  assert.deepEqual(calendar(),['原日程 Original']);
+  assert.equal(writes.length,3);
+});

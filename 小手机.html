@@ -220,7 +220,7 @@ async function changeRolePermission(input){
 async function save(avatarUpdate){
   return saveState({avatarUpdate});
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,onRejected}){
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,manualEdit,onRejected}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -277,7 +277,10 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
           const roles=current?state.roles.map(r=>r===current?record:r):[...state.roles,record];
           snapshot={...state,roles};
         }
+        // Stage the edit under the save lock. A missing receipt must not leak it into a later save.
+        if(manualEdit)snapshot={...state,...manualEdit()};
         saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion,delivery?{delivery}:undefined);
+        if(manualEdit)Object.assign(state,manualEdit());
         await syncChatWithdrawals(false);
         if(roleEdit){
           if(current)Object.assign(current,roleEdit.draft);
@@ -503,6 +506,26 @@ function newCalendarEvent(source){
   const messageId=source.id||(source.id=uuid());
   eventDraft={date:localDay(),role:source.role,title:'',note:source.text||'',source:{role:source.role,id:messageId}};
   go('calendarEvent');
+}
+
+async function saveManualEntry(form,manualEdit){
+  if(form.dataset.saving)return false;
+  form.dataset.saving='true';
+  const buttons=form.querySelectorAll('button.primary,[data-action=deleteEvent]');
+  for(const button of buttons)button.disabled=true;
+  const saved=await saveState({manualEdit,onRejected(){
+    delete form.dataset.saving;
+    for(const button of buttons)button.disabled=false;
+  }});
+  return saved&&form.isConnected;
+}
+function saveCalendarChange(form,event){
+  const id=event?.id??eventDraft.id;
+  return saveManualEntry(form,()=>{
+    const events=(state.events||[]).filter(item=>item.id!==id);
+    if(event)events.push(event);
+    return {events};
+  });
 }
 
 const accountMode=Boolean(document.querySelector('meta[name="snow-account"]'));
@@ -10057,11 +10080,8 @@ function flipTogetherKeepsake(button){
   const item=coupleData().keepsakes[button.dataset.keepsakeFlip];
   if(!item||!['char','both'].includes(item.by))return;
   const show=button.getAttribute('aria-pressed')!=='true';
-  if(show&&!item.charNote){
-    item.charNote='看到「'+Array.from(item.text.trim()).slice(0,28).join('')+'」这句，我想把当时的心情也留在这里。';
-    save();
-  }
-  button.querySelector('[data-comment-text]').textContent=item.charNote||'';
+  if(show)button.querySelector('[data-comment-text]').textContent=item.charNote||
+    '看到「'+Array.from((item.text||'').trim()).slice(0,28).join('')+'」这句，我想把当时的心情也留在这里。';
   button.setAttribute('aria-pressed',String(show));
   button.querySelector('.saved-front').setAttribute('aria-hidden',String(show));
   button.querySelector('.saved-back').setAttribute('aria-hidden',String(!show));
@@ -15177,7 +15197,7 @@ function worldbookAction(button){
 }
 const bookText=(zh,en)=>systemLocale()==='en'?en:zh;
 const bookActive=()=>page==='app'&&appName==='阅读';
-const bookPrefs=()=>state.settings.bookReader??={size:18,leading:1.7,paper:'white'};
+const bookPrefs=()=>state.settings.bookReader??{size:18,leading:1.7,paper:'white'};
 let bookShelf=null,bookCurrent=null,bookStatus='',bookImporting=false;
 let bookFinishedTab=false;
 const deletingBooks=new Set();
@@ -15432,7 +15452,7 @@ function mountBookReader(){
   bookPagination?.observer.disconnect();
   bookPagination=null;
   if(!bookActive()||!bookCurrent)return;
-  const book=bookCurrent, prefs=bookPrefs(), pages=view.querySelector('.book-pages');
+  const book=bookCurrent, pages=view.querySelector('.book-pages');
   const columns=pages.firstElementChild, paragraph=columns.firstElementChild, slider=view.querySelector('.book-reader-progress');
   const text=paragraph.appendChild(document.createTextNode(book.text));
   if(!text)return;
@@ -15493,6 +15513,7 @@ function mountBookReader(){
     if(!pages.isConnected)return;
     const width=pages.clientWidth,height=pages.clientHeight;
     if(!width||!height)return;
+    const prefs=bookPrefs();
     const key=[width,height,prefs.mode,prefs.size,prefs.leading,prefs.paper].join('|');
     if(key===layoutKey)return;
     layoutKey=key;
@@ -15643,7 +15664,7 @@ async function bookAction(button){
           '<option value="'+id+'" '+(prefs.paper===id?'selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
         '<label class="line">'+t('阅读方式','Reading mode')+'<select name="mode"><option value="pages">'+t('左右翻页','Horizontal pages')+'</option><option value="scroll" '+(prefs.mode==='scroll'?'selected':'')+'>'+t('上下滚动','Vertical scrolling')+'</option></select></label>'+
         '<button class="primary">'+t('保存','Save')+'</button></form>',(form,dialog)=>{
-          Object.assign(prefs,{size:form.elements.size.valueAsNumber,leading:form.elements.leading.valueAsNumber,paper:form.elements.paper.value,mode:form.elements.mode.value});
+          state.settings.bookReader={...prefs,size:form.elements.size.valueAsNumber,leading:form.elements.leading.valueAsNumber,paper:form.elements.paper.value,mode:form.elements.mode.value};
           save();bookPagination?.layout();dialog.close();
         });break;
     }
@@ -16711,9 +16732,9 @@ document.addEventListener('click',async e=>{
     go('calendarEvent');return;
   }
   if(action==='deleteEvent'){
-    if(await phoneDialogs.confirm(voiceAddressText('删除这条日程？','Delete this event?'))){
-      state.events=(state.events||[]).filter(e=>e.id!==eventDraft.id);
-      save();historyStack.pop();openPage('app');
+    if(!b.form.dataset.saving&&await phoneDialogs.confirm(voiceAddressText('删除这条日程？','Delete this event?'))&&
+       b.isConnected&&await saveCalendarChange(b.form)){
+      historyStack.pop();openPage('app');
     }
     return;
   }
@@ -17934,7 +17955,7 @@ view.addEventListener('submit',async e=>{
       return;
     }
     if(f.id==='postForm'){
-      if(f.dataset.busy)return;
+      if(f.dataset.busy||f.dataset.saving)return;
       f.dataset.busy='true';
       try{
         const message=data.get('text').trim(), visibility=data.get('visibility');
@@ -17947,9 +17968,9 @@ view.addEventListener('submit',async e=>{
         const location=data.get('location').trim();
         const post={id:uuid(),text:message,photo,visibility,audience,location,comments:[],createdAt:Date.now()};
         post.mentions=data.getAll('mention').filter(id=>allowed.has(id)&&canViewMoment(post,id));
-        state.posts.push(post);
+        if(!await saveManualEntry(f,()=>({posts:[...state.posts,post]})))return;
         if(historyStack.at(-1)?.page==='feed')historyStack.pop();
-        save();openPage('feed');return;
+        openPage('feed');return;
       }finally{delete f.dataset.busy;}
     }
     if(f.dataset.comment){
@@ -17991,9 +18012,8 @@ view.addEventListener('submit',async e=>{
       if(!title||!date){phoneDialogs.alert('请填写标题和日期。');return;}
       const event={...eventDraft,id:eventDraft.id||uuid(),title,date,time:data.get('time'),note:data.get('note').trim(),
         role:data.get('role'),repeat:calendarRepeat(data.get('repeat'))};
-      state.events=[...(state.events||[]).filter(e=>e.id!==event.id),event];
+      if(!await saveCalendarChange(f,event))return;
       selectedDay=date;visibleMonth=date.slice(0,7);
-      save();
       if(historyStack.at(-1)?.appName==='日历'&&historyStack.at(-1)?.page==='app')historyStack.pop();
       appName='日历';openPage('app');return;
     }

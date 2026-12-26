@@ -859,6 +859,115 @@ async function rejectNextSave(page){
   },stateKey);
 }
 
+test('previewing reading preferences leaves an absent setting untouched until Save',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(origin);
+  await openDesktopApp(page,'阅读');
+  await page.getByText('导入 TXT 或 EPUB 开始阅读。').waitFor();
+  await page.locator('[data-book-file]').setInputFiles({name:'Preview.txt',mimeType:'text/plain',buffer:Buffer.from('原文 Original text.')});
+  const reader=async()=>{
+    await page.locator('[data-book=open]').click();
+    await page.locator('.book-menu summary').click();
+    await page.locator('[data-book=settings]').click();
+  };
+  await reader();
+  await page.locator('.book-dialog [method=dialog] button').click();
+  const back=page.locator('#view [data-action=back]').first();
+  await back.click();
+  await back.click();
+  await page.locator('#dock [data-go=settings]').click();
+  await page.locator('[data-go=language]').click();
+  await page.locator('[data-setting=systemLanguage]').selectOption('en');
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).settings.systemLanguage==='en',stateKey);
+  assert.equal(await page.evaluate(key=>Object.hasOwn(JSON.parse(localStorage.getItem(key)).settings,'bookReader'),stateKey),false);
+  await page.reload();
+  await openDesktopApp(page,'阅读');
+  await reader();
+  await page.locator('[data-book-form] [name=paper]').selectOption('night');
+  await page.locator('[data-book-form] button.primary').click();
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).settings.bookReader?.paper==='night',stateKey);
+  assert.equal(await page.locator('.book-reader').evaluate(node=>node.style.getPropertyValue('--book-paper')),'#202124');
+});
+
+test('flipping a legacy keepsake displays its preview without saving a comment',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(origin+'/?maintenance=1');
+  const original=await page.evaluate(key=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    state.togetherRoleId='synthetic-char';
+    state.couples={[state.togetherRoleId]:{acceptedAt:Date.now()-86400000,keepsakes:{old:{id:'old',by:'char',text:'保留这段原文'}}}};
+    localStorage.setItem(key,JSON.stringify(state));
+    return localStorage.getItem(key);
+  },stateKey);
+  await page.goto(origin);
+  await openDesktopApp(page,'情侣空间');
+  await page.locator('[data-couple-panel=saved-char]').click();
+  const flip=page.locator('[data-keepsake-flip=old]');
+  await flip.click();
+  assert.match(await flip.locator('[data-comment-text]').innerText(),/保留这段原文/);
+  await flip.click();
+  assert.equal(await page.evaluate(key=>globalThis.navigator.locks.request(key,()=>localStorage.getItem(key)),stateKey),original);
+});
+
+for(const action of ['post','create','edit','delete'])test('a rejected manual '+action+' keeps its draft and cannot leak into another save',async t=>{
+  const origin=await serveStatic(t);
+  const page=await (await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC')).newPage();
+  page.setDefaultTimeout(6000);
+  await page.clock.setFixedTime(new Date('2026-06-06T12:00:00Z'));
+  await page.goto(origin+'/?maintenance=1');
+  await page.evaluate(key=>{
+    const state=JSON.parse(localStorage.getItem(key));
+    state.events=[{id:'original',date:'2026-06-06',time:'13:30',title:'原日程',note:'Original note',repeat:'never'}];
+    localStorage.setItem(key,JSON.stringify(state));
+  },stateKey);
+  await page.route(origin+'/',route=>{
+    const html=readFileSync(path.join(root,'小手机.html'),'utf8'),marker='async function save(avatarUpdate){';
+    return route.fulfill({contentType:'text/html',body:html.replace(marker,
+      "globalThis.saveUnrelated=()=>{state.settings.systemLanguage='en';return save();};"+marker)});
+  });
+  await page.goto(origin);
+  const post=action==='post',remove=action==='delete';
+  const read=()=>page.evaluate(key=>{
+    const {events,posts}=JSON.parse(localStorage.getItem(key));
+    return {events,posts};
+  },stateKey);
+  const before=await read();
+  if(post){
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('#dock [data-go=feed]').click();
+    await page.locator('[data-go=composeMoment]').click();
+  }else{
+    await openDesktopApp(page,'日历');
+    await page.locator(action==='create'?'[data-calendar-event=""]':'[data-calendar-event=original]').click();
+  }
+  const form=page.locator(post?'#postForm':'#calendarForm');
+  const input=form.locator(post?'[name=text]':'[name=title]');
+  if(!remove)await input.fill('重试 Original');
+  const submit=form.locator(remove?'[data-action=deleteEvent]':'button.primary');
+  await rejectNextSave(page);
+  await submit.click();
+  await page.waitForFunction(()=>globalThis.rejected);
+  if(remove)await page.locator('dialog[data-phone-question=alert] [value=accept]').click();
+  assert.equal(await page.evaluate(()=>globalThis.saveUnrelated()),true);
+  assert.deepEqual(await read(),before);
+  assert.equal(await input.inputValue(),remove?'原日程':'重试 Original');
+  if(remove)await oncePhoneDialog(page,dialog=>dialog.accept());
+  await submit.click();
+  await form.waitFor({state:'detached'});
+  const {events,posts}=await read();
+  if(post){
+    assert.equal(posts.length,before.posts.length+1);
+    assert.equal(posts.at(-1).text,'重试 Original');
+  }else{
+    assert.deepEqual(events.map(item=>item.title),remove?[]:action==='edit'?['重试 Original']:['原日程','重试 Original']);
+    if(action==='edit')assert.equal(events[0].id,'original');
+  }
+});
+
 for(const app of ['delivery','shop'])test('a rejected '+app+' confirmation can be retried without duplicate notices',async t=>{
   const origin=await serveStatic(t);
   const context=await seededContext(await launch(t),origin,{systemLanguage:'zh-CN'},'UTC');
