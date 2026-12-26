@@ -27,7 +27,7 @@ export const groups=['body','sleep','activity','location','weather'] as const;
 export type Group=typeof groups[number];
 type Measure={kind:Group;source:string;at:number;data:Record<string,string|number|boolean>};
 type Observation={source:string;measuredAt:string;data:Measure['data']};
-type Entry=Measure&{id:string;reason?:string};
+type Entry=Measure&{id:string;reason?:string;receivedAt:number};
 export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply'};
 type Request={id:string;kind:'location'|'heart'};
 type Waiter={request:Request;timer:NodeJS.Timeout;listeners:Set<(at?:number)=>void>;work:AbortController};
@@ -121,7 +121,7 @@ export class SenseJournal {
     if(this.rows.some(p=>p.id===id))return;
     const source=this.rows.filter(p=>p.kind===row.kind&&p.source===row.source);
     const reason=change(row,source,live);
-    this.rows.push({...row,id,reason});
+    this.rows.push({...row,id,reason,receivedAt:now});
     this.rows.sort((a,b)=>b.at-a.at);
     if(this.rows.length>2048){
       // Frequent measurements can otherwise evict both daily reports, even on replay.
@@ -172,7 +172,7 @@ export class SenseJournal {
     return result;
   }
   isDeciding(role:string){return this.running.has(role)}
-  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>){
+  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>,openedAt=0){
     this.prune();
     if(this.running.has(role))return;
     const key=(e:Entry)=>role+':'+e.id;
@@ -180,7 +180,8 @@ export class SenseJournal {
     const pending=this.rows.filter((e):e is Entry&{reason:string}=>Boolean(e.reason)&&this.handled.get(key(e))?.retryAt!==Infinity&&
       (e.reason!=='walking_increased'||currentSteps(e,midnight)));
     // Coalesce before applying backoff so an older reading cannot bypass it.
-    const events=pending.filter((e,i)=>pending.findIndex(x=>x.reason===e.reason)===i&&
+    // The companion can deliver an older measurement for the first time after navigation.
+    const events=pending.filter((e,i)=>e.receivedAt>openedAt&&pending.findIndex(x=>x.reason===e.reason)===i&&
       (this.handled.get(key(e))?.retryAt??0)<=now).slice(0,8);
     if(!events.length)return;
     const selected=new Set(events.map(e=>e.reason));

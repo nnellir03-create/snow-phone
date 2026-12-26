@@ -49,8 +49,28 @@ async function fixture(t){
     runInNewContext(persona+html.slice(html.indexOf('const characterScheduleHours='),html.indexOf('function readCharacterActivity'))+daily,ctx);
     return {ctx,char,refresh:()=>ctx.refreshCharacterDaily(new Date(Date.now()))};
   }
-  return {tab,claim,requests};
+  return {tab,claim,requests,post};
 }
+
+test('reloading skips earlier failed daily claims but keeps failures from this page eligible',async t=>{
+  const {claim,post}=await fixture(t);
+  const options={day,mcp:true,zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+  const time=new Date(day+'T00:00:00').getTime();
+  async function fail(role){
+    const {token}=await claim(role,'schedule',time,options);
+    assert.ok(token);
+    assert.equal((await claim(role,'schedule',time,{...options,result:'failed',token})).accepted,true);
+  }
+  await fail('before');
+  const openedAt=Date.now();
+  t.mock.timers.tick(1);
+  await fail('after');
+  t.mock.timers.tick(600000);
+  const retry=body=>post('daily-retries',body);
+  assert.deepEqual((await retry({})).tasks.map(x=>x.role),['before','after']);
+  assert.deepEqual(await retry({openedAt}),{openedAt,tasks:[{role:'after',kind:'schedule',day}]});
+  assert.deepEqual((await retry({openedAt:Date.now()})).tasks,[]);
+});
 
 test('a closed page cannot claim daily work, and closing the last tab stops the next task',async t=>{
   const {tab,requests}=await fixture(t);

@@ -69,10 +69,10 @@ export function accountDaily(db:DatabaseSync){
   function available(owner:string,role:string,kind:DailyKind,day:string,today:string,regular:string){
     return !status(owner,keyOf(role,kind,day),Date.now())&&(day===regular||!extra.get(owner,role,today));
   }
-  function retries(owner:string){
+  function retries(owner:string,openedAt=0){
     return db.prepare(`SELECT s.role,s.kind,s.day FROM daily_sources s JOIN daily_runs r USING(owner,task)
-      WHERE s.owner=? AND s.source='mcp' AND r.status='failed' AND r.attempts<2 AND r.updated<=?
-      ORDER BY r.updated`).all(owner,Date.now()-retryDelay);
+      WHERE s.owner=? AND s.source='mcp' AND r.status='failed' AND r.attempts<2 AND r.updated>? AND r.updated<=?
+      ORDER BY r.updated`).all(owner,openedAt,Date.now()-retryDelay);
   }
   // The existing account claim store survives tab changes and server restarts.
   // A dispatch marker contains no credential and expires well after the lease.

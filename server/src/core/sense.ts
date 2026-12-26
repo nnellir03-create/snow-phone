@@ -14,7 +14,7 @@ import {duringContact,scheduledIdle,type IdleClaim} from './account-jobs.ts';
 import {roleEvents} from './agent-runtime.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
-const decision=z.strictObject({habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
+const decision=z.strictObject({openedAt:z.int().positive().optional(),habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true}catch{return false}
 })});
 export class SenseAccess {
@@ -63,7 +63,7 @@ export class SenseAccess {
     app.post('/api/v1/b2/sense-contact',async(req,reply)=>{
       access.authorize(req);
       if(reply.raw.destroyed)return {};
-      const {role,zone,habitAt,...options}=parse(decision,req.body);
+      const {role,zone,habitAt,openedAt,...options}=parse(decision,req.body);
       const device=this.hub.find(this.owner);
       const reader=device&&this.outreach(req,role);
       if(!device||!reader)return {};
@@ -79,7 +79,8 @@ export class SenseAccess {
         const response=await device.journal.decide(role,async(events,valid,attempt)=>{
           const now=Date.now(),idle=claim&&roleEvents.idle(this.profiles,role);
           const due=idle?.state;
-          const reserved=claim&&due&&due.time<=now&&claim(due.key,scheduledIdle(due.time,due.interval,now),due.interval);
+          const slot=due&&scheduledIdle(due.time,due.interval,now);
+          const reserved=claim&&due&&slot!==undefined&&slot<=now&&(openedAt===undefined||slot>openedAt)&&claim(due.key,slot,due.interval);
           const eligible=()=>valid()&&current()&&(!reserved||idle!.current())&&(!habit||habit.current());
           attempt.failure='unsent';
           try{
@@ -96,7 +97,7 @@ export class SenseAccess {
             sent=attempt.failure!=='unsent';
             if(reserved&&typeof reserved!=='boolean'&&!sent)reserved.release();
           }
-        });
+        },openedAt);
         // A stale observation drops the reply, not the fact that the model was called.
         return response??(sent?{handled:true}:{});
       })??{handled:true,busy:true};

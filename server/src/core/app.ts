@@ -343,7 +343,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
         if(accountId){
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
-          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'"><script src="/account-client.js"></script>');
+          html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"><script src="/account-client.js"></script>');
         }
         if(authority){
           const marker='const legacyStore=SnowPhoneLegacyStore.createStore();';

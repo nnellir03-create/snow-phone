@@ -137,6 +137,33 @@ function senseChecks(t,transport,options={}){
   return {check,calls,phone,repo,models};
 }
 
+test('a new page only combines sense events received and idle slots due after opening',async t=>{
+  const slots=[];
+  const due=Date.now()-1000;
+  const {check,calls,phone}=senseChecks(t,req=>{
+    assert.equal(req.beforeSend(),true);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"decision":"skip"}'}}]});
+  },{claim:(_,at)=>{slots.push(at);return true;},repo:{
+    contactCandidate:()=>({key:'slot',time:due,interval:60000,context:{},fingerprint:'same'})
+  }});
+  const openedAt=Date.now();
+  const read=()=>check('role',{openedAt});
+  assert.deepEqual((await read()).json(),{});
+  assert.deepEqual(calls,[]);
+  t.mock.timers.tick(1000);
+  phone.journal.add({kind:'sleep',source:'phone',at:openedAt-5000,data:{napMinutes:30}});
+  assert.deepEqual((await read()).json(),{handled:true});
+  assert.deepEqual(calls,[['nap_recorded']]);
+  assert.deepEqual(slots,[]);
+  t.mock.timers.tick(60000);
+  phone.journal.add({kind:'location',source:'phone',at:Date.now(),data:{place:'New place'}});
+  await read();
+  assert.deepEqual(slots,[due+60000]);
+  assert.deepEqual(calls,[['nap_recorded'],['place_changed']]);
+  await read();
+  assert.equal(calls.length,2);
+});
+
 for(const failure of ['not sent','invalid envelope','invalid JSON','invalid decision']){
   test('Sense retry after '+failure+' has backoff and a per-event attempt limit',async t=>{
     const {check,calls,phone}=senseChecks(t,req=>{

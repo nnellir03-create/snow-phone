@@ -112,6 +112,7 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
       for(let pass=0;pass<2;pass++){
         if(pass)await page.reload();
         await page.waitForFunction(()=>!!globalThis.testPage);
+        assert.ok(await page.evaluate(()=>Number.isSafeInteger(globalThis.snowAccount.openedAt)));
         await page.locator('#dock [data-go=messages]').tap();
         await page.locator('#dock [data-go=me]').tap();
         await page.locator('[data-go="钱包"]').tap();

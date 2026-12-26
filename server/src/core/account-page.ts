@@ -110,7 +110,8 @@ export const accountClient=`(()=>{
     signal.throwIfAborted();
     return AbortSignal.any([current,signal]);
   }
-  const user=document.querySelector('meta[name="snow-account"]').content;
+  const account=document.querySelector('meta[name="snow-account"]');
+  const user=account.content;
   const prefix='snow.device.v1.'+user+'.';
   // Apply the latest server choices in this tab. A settings read never edits device keys.
   const matches=(item,row)=>!!item&&!!row&&item.id===row.id&&item.base===row.base&&item.protocol===row.protocol;
@@ -141,6 +142,7 @@ export const accountClient=`(()=>{
   const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
   // Settings may inspect availability, never read a stored key into a form.
   window.snowAccount=Object.freeze({
+    openedAt:Number(account.dataset?.openedAt)||undefined,
     get signal(){return sessionWork.signal;},
     modelSignal,
     async transfer(action,role,file){
