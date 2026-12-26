@@ -5805,6 +5805,15 @@ async function showChatSequence(replies,temporary,active,signal){
     refresh();
   }
 }
+// A pending reply can finish while the user is already composing the next message.
+function renderChatReply(){
+  const draft=view.querySelector('#chatForm textarea[name=message]');
+  const focused=draft===document.activeElement;
+  render();
+  if(!draft?.value)return;
+  view.querySelector('#chatForm textarea[name=message]').replaceWith(draft);
+  if(focused)draft.focus({preventScroll:true});
+}
 async function replyToPrivateMessage(message, replaced, retry=false){
   const {role:id,text}=message;
   const session=globalThis.snowAccount?.signal;
@@ -6162,7 +6171,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     }
     if(mediaMessage?.charMedia&&!controller.signal.aborted&&page==='chat'&&id===roleId){
       job.media=mediaMessage.charMedia.kind;
-      render();
+      renderChatReply();
     }
     const mediaError=mediaMessage?.charMedia?await completeCharMedia(mediaMessage,char,controller.signal):undefined;
     if(session?.aborted)return;
@@ -6194,7 +6203,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(job.detachedBinding&&!session?.aborted)void appToolRequest('/bindings/release','POST',job.detachedBinding).catch(()=>{});
     chatJobs.delete(id);pending.delete(id);
     if(amber&&!session?.aborted)void amber.completed(message);
-    if(page==='chat'&&id===roleId){render();playCompletedVoice(id,job.autoplay);}
+    if(page==='chat'&&id===roleId){renderChatReply();playCompletedVoice(id,job.autoplay);}
     else if(page==='messages')render();
   }
 }

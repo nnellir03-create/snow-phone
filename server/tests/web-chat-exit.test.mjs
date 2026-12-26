@@ -3,9 +3,9 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {openAccount,origin} from './web-account-fixture.mjs';
 
-async function chatPage(t,instrument,managed=false){
+async function chatPage(t,instrument,managed=false,extraRoles=[]){
   const {page,authority}=await openAccount(t,{
-    user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],
+    user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}},...extraRoles],
     messages:[],settings:{systemLanguage:'en'}
   },instrument);
   if(managed){
@@ -101,4 +101,44 @@ for(const managed of [false,true])test(managed
   assert.deepEqual(calls,managed?['Shared song: Original song\nArtist: Synthetic']:[]);
   assert.deepEqual(items.filter(row=>row.profile.musicShare).map(row=>row.profile.musicShare.song.title),['Original song']);
   assert.deepEqual(items.slice(1).map(row=>row.profile.text),managed?['Synthetic reply']:[]);
+});
+
+for(const stop of [false,true])test('a next draft survives reentry and '+(stop?'manual stop':'reply completion'),async t=>{
+  const {page,authority,send,calls,release}=await chatPage(t,undefined,true,[{id:'b',name:'Other',permissions:{}}]);
+  release.resolve();
+  const input=page.locator('#chatForm textarea[name=message]'),submit=page.locator('#chatForm .chat-send[type=submit]');
+  const back=page.locator('.chat-header [data-action=back]');
+  const held=Promise.withResolvers(),draft='下一句先打好 🌿';
+  await page.route('**/api/v1/b2/private-chat',async route=>{
+    await held.promise;
+    return route.fallback();
+  },{times:1});
+  const request=page.waitForRequest(r=>r.url().endsWith('/private-chat'));
+  await send('Sent once');
+  await request;
+  try{
+    await back.tap();
+    await page.locator('[data-role=a][data-go=chat]').tap();
+    assert.equal(await input.inputValue(),'');
+    await input.fill(draft);
+    await input.evaluate(el=>el.setSelectionRange(1,5,'backward'));
+    if(stop)await page.locator('[data-action=cancelChat]').tap();
+    else held.resolve();
+    await submit.waitFor();
+    if(!stop)await page.locator('#thread').getByText('Synthetic reply',{exact:true}).waitFor();
+    assert.equal(await input.inputValue(),draft);
+    assert.deepEqual(await input.evaluate(el=>[el===globalThis.document.activeElement,el.selectionStart,
+      el.selectionEnd,el.selectionDirection]),[!stop,1,5,'backward']);
+    assert.deepEqual(authority.repo.conversations.list('a',10).items.map(row=>row.profile.text),
+      stop?['Sent once']:['Sent once','Synthetic reply']);
+    if(!stop){
+      await submit.tap();
+      await page.locator('#thread').getByText('Synthetic reply',{exact:true}).nth(1).waitFor();
+      assert.deepEqual(calls,['Sent once',draft]);
+      assert.equal(await input.inputValue(),'');
+    }
+    await back.tap();
+    await page.locator('[data-role=b][data-go=chat]').tap();
+    assert.equal(await input.inputValue(),'');
+  }finally{held.resolve();}
 });
