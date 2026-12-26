@@ -4819,8 +4819,8 @@ function chatDeliveryStatus(read){
   const labels=read?['已读','Read']:['已发送','Sent'];
   return '<small class="chat-delivery-status">'+labels[systemLocale()==='en'?1:0]+'</small>';
 }
-function stagedBubble(id,{text,drafts}){
-  return '<div class="chat-status-item"><div class="bubble mine">'+
+function stagedBubble(id,{key,text,drafts}){
+  return '<div class="chat-status-item"><div class="bubble mine" data-staged="'+key+'" tabindex="0" role="button" aria-haspopup="dialog">'+
     messageQuotes({role:id,quotes:drafts.map(d=>d.ref),quotePreviews:drafts.map(d=>d.preview)})+
     '<span class="bubble-text" data-keep-language>'+esc(text)+
     '</span></div>'+chatDeliveryStatus(false)+'</div>';
@@ -4832,7 +4832,7 @@ function stageChatText(input){
   const text=input.value.trim();
   if(!text)return;
   const drafts=draftQuotes(roleId);
-  const item={text,drafts};
+  const item={key:uuid(),text,drafts};
   const staged=chatStaged.get(roleId);
   if(staged)staged.push(item);
   else chatStaged.set(roleId,[item]);
@@ -6354,7 +6354,58 @@ function readReactions(value){
   const split=new Intl.Segmenter(undefined,{granularity:'grapheme'});
   return [...new Set([...split.segment(value)].map(item=>item.segment).filter(item=>/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(item)))];
 }
+function messageActionButton(key,icon,label,saved){
+  return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
+    uiIcon(icon)+'</span><span class="message-action-label">'+label+'</span></button>';
+}
+function stagedMessageMenu(bubble){
+  const id=roleId,parts=chatStaged.get(id),item=parts?.find(part=>part.key===bubble.dataset.staged);
+  const current=()=>page==='chat'&&roleId===id&&view.contains(bubble)&&chatStaged.get(id)===parts&&
+    parts.includes(item)&&!view.querySelector('#chatForm[data-saving]');
+  if(!item||!current())return;
+  const dialog=document.createElement('dialog'),t=voiceAddressText;
+  dialog.className='message-dialog';
+  dialog.dataset.messageRole=id;
+  dialog.setAttribute('aria-label',systemText('消息操作'));
+  dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+systemText('消息操作')+
+    '</b><button class="sheet-close" data-message="close" aria-label="'+systemText('关闭')+'">×</button></div><div class="message-actions">'+
+    messageActionButton('copy','copy',t('复制','Copy'))+messageActionButton('edit','pencil',systemText('编辑'))+
+    messageActionButton('delete','extraDelete',systemText('删除'))+'</div><div data-message-edit></div><p class="message-status" role="status"></p>';
+  const status=dialog.querySelector('.message-status');
+  dialog.onclick=async e=>{
+    e.stopPropagation();
+    const action=e.target.closest('button')?.dataset.message;
+    if(!action&&e.target!==dialog)return;
+    if(!current()||action==='close'||e.target===dialog)return dialog.close();
+    if(action==='copy'){
+      try{await navigator.clipboard.writeText(item.text);dialog.close();}
+      catch{status.textContent=t('无法复制，请检查剪贴板权限。','Could not copy. Check clipboard access.');}
+    }else if(action==='edit'){
+      dialog.querySelector('[data-message-edit]').innerHTML='<label class="line">'+systemText('编辑文字')+
+        '<textarea></textarea></label><button class="primary" data-message="commit">'+systemText('保存')+'</button>';
+      const editor=dialog.querySelector('textarea');
+      editor.value=item.text;
+      editor.focus();
+    }else if(action==='commit'){
+      const text=dialog.querySelector('textarea').value.trim();
+      if(!text){status.textContent=t('请输入消息文字。','Enter message text.');return;}
+      item.text=text;
+      bubble.querySelector('span.bubble-text').textContent=text;
+      dialog.close();
+    }else if(action==='delete'){
+      if(!await phoneDialogs.confirm(t('删除这段文字？','Delete this part?'))||!dialog.open||!current())return;
+      parts.splice(parts.indexOf(item),1);
+      if(!parts.length)chatStaged.delete(id);
+      bubble.closest('.chat-status-item').remove();
+      dialog.close();
+    }
+  };
+  dialog.onclose=()=>dialog.remove();
+  document.body.append(dialog);
+  phoneDialogs.show(dialog);
+}
 function openChatBubble(bubble){
+  if(bubble.hasAttribute('data-staged'))return stagedMessageMenu(bubble);
   const message=state.messages[Number(bubble.dataset.bubble)];
   if(!message||page!=='chat'||message.role!==roleId)return;
   const thumbnail=bubble.querySelector(':scope > img.photo');
@@ -6554,8 +6605,7 @@ function messageMenu(m){
       isChar||key==='mp3'&&m.recording||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
       const saved=key==='couple'&&messageSavedByUser(m);
       const text=saved?'取消收藏':label;
-      return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
-        uiIcon(key==='couple'&&!saved?'extraHeartOutline':icon)+'</span><span class="message-action-label">'+text+'</span></button>';
+      return messageActionButton(key,key==='couple'&&!saved?'extraHeartOutline':icon,text,saved);
     }).join('')+'</div><div data-message-edit></div><p class="message-status" role="status"></p>';
   dialog.addEventListener('close',()=>dialog.remove());
   dialog.addEventListener('click',async e=>{
@@ -7023,6 +7073,7 @@ function uiIcon(key){
     walletCard:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-14 5h4"/>',
     stickerSheet:'<path d="M4 4h16v10l-6 6H4zM14 20v-6h6M9 9h.1M15 9h.1M9 12q2 2 4 0"/>',
     identity:'<rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="9" cy="10" r="2.4"/><path d="M5 17q4-7 8 0m2-8h4m-4 4h3"/>',
+    copy:'<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v1"/>',
     pencil:'<path d="m4 16-1 5 5-1L20 8l-4-4Z M14 6l4 4"/>',
     notesFile:'<path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6m-6 4h6"/>',
     info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
@@ -16791,7 +16842,7 @@ view.addEventListener('pointerdown',e=>{
     return;
   }
   if(e.target.closest('.chat-quote'))return;
-  const bubble=e.target.closest('[data-bubble]');
+  const bubble=e.target.closest('[data-bubble],[data-staged]');
   if(bubble?.classList.contains('recorded-voice')&&e.isPrimary&&e.button===0){
     const play=bubble.querySelector('[data-play-voice]');
     if(play)heldVoiceButtons.delete(play);
@@ -16828,7 +16879,7 @@ view.addEventListener('keydown',e=>{
   if(e.target.matches('[data-quote-id], [data-archived-id][tabindex]')&&['Enter',' '].includes(e.key)){
     e.preventDefault();e.target.click();return;
   }
-  if(e.target.matches('[data-bubble]')&&['Enter',' '].includes(e.key)){
+  if(e.target.matches('[data-bubble],[data-staged]')&&['Enter',' '].includes(e.key)){
     e.preventDefault();openChatBubble(e.target);
   }
 });
@@ -16894,7 +16945,7 @@ document.addEventListener('click',async e=>{
     if(e.detail===0||!heldVoiceButtons.delete(play))playMessageVoice(play,state.messages[Number(play.dataset.playVoice)]);
     return;
   }
-  const bubble=e.target.closest('[data-bubble]');
+  const bubble=e.target.closest('[data-bubble],[data-staged]');
   if(e.target.closest('[data-character-voice] summary'))return;
   if(bubble&&!e.target.closest('button')){
     if(Date.now()>=suppressBubbleUntil&&!window.getSelection()?.toString())openChatBubble(bubble);
