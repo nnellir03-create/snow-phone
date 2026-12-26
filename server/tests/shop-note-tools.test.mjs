@@ -122,6 +122,8 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
       const {state,save}=globalThis.testPage;
       state.roles.push(...['actor-a','actor-b'].map(id=>({id,name:id,permissions:{}})));
       state.settings.behavior4=true;
+      // Persist the synthetic user's opening ledger so reload compares an actual saved wallet.
+      state.wallet=structuredClone(state.wallet);
       state.generatedDeliveryShops=[{name:'TestCafe',category:'Pastry',fee:2,minutes:4,menu:[['Scone','Fresh',8]]}];
       state.shopping={cart:[],orders:[],recommendations:{
         'actor-a':[{id:'a-pick',title:'Travel pen',description:'Blue',category:'Stationery',cents:500}],
@@ -252,6 +254,7 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
         !!shopping.orders[0].notifiedAt,Object.values(deliveryOrders)[0].payment];
     });
     assert.deepEqual(persisted,['Bring a pen',true,'actor-a','character',true,'character']);
+    assert.equal(await page.evaluate(()=>Object.prototype.propertyIsEnumerable.call(globalThis.testPage.state,'wallet')),true);
     const walletBefore=await page.evaluate(()=>JSON.stringify(globalThis.testPage.state.wallet));
     await begin();
     await page.evaluate(()=>{

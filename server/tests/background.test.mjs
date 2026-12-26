@@ -134,6 +134,31 @@ test('E3: stopped generations must not schedule or dispatch',t=>{
   assert.equal(count,0);
 });
 
+test('role dispatch claims survive a restart without invalidating the live page',t=>{
+  const root=mkdtempSync(join(tmpdir(),'snow-claim-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const open=initialize=>new ProfileRepository(join(root,'db'),join(root,'media'),{
+    generation:'synthetic',path:join(root,'history'),initialize
+  });
+  const repo=open(true);
+  const page=repo.pageHead(),before=repo.watermark();
+  try{
+    assert.equal(repo.turnEffects('a','turn').claim('couple_question'),true);
+    assert.equal(repo.watermark().sequence,before.sequence+1);
+    assert.deepEqual(repo.pageHead(),page);
+  }finally{repo.close()}
+  const reopened=open(false);
+  try{
+    assert.equal(reopened.turnEffects('a','turn').claim('couple_question'),false);
+    assert.deepEqual(reopened.pageHead(),page);
+    reopened.transaction(()=>{
+      reopened.turnEffects('a','next').claim('couple_question');
+      reopened.db.exec("INSERT INTO profiles VALUES('char','a',0,1,'{}')");
+    });
+    assert.equal(reopened.pageHead().sequence,page.sequence+1);
+  }finally{reopened.close()}
+});
+
 test('E3: replay from a pre-F2 snapshot includes jobs and effects, never repeats F1 work',async t=>{
   const root=mkdtempSync(join(tmpdir(),'snow-f2-replay-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));

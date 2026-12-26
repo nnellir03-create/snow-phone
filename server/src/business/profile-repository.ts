@@ -63,6 +63,19 @@ import {settings as accountSettings,confirmed,pending} from './wake-repository.t
 import {wakeContext} from '../core/wake-context.ts';
 import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
+const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
+  ...memoryTables,'role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
+
+function affectsPage({entity,after}:{entity:string;after:string|null}){
+  if(bookkeeping.has(entity))return false;
+  // A dispatch claim is durable before the browser applies the actual edit.
+  if(entity==='operations'&&after){
+    const [id,digest,result]=JSON.parse(after);
+    if(result==='{"dispatched":true}'&&id.startsWith('role:'+digest+':'))return false;
+  }
+  return true;
+}
+
 export class ProfileRepository {
   private readonly db:DatabaseSync;
   readonly conversations:ConversationRepository;
@@ -401,8 +414,7 @@ export class ProfileRepository {
     if(!head)return;
     // Queue bookkeeping and memory-only changes do not invalidate the page.
     for(const row of this.db.prepare('SELECT * FROM history.envelopes WHERE sequence>? ORDER BY sequence').iterate(this.pageCursor)){
-      const changes=JSON.parse(String(row.body)) as {entity:string}[];
-      if(changes.some(change=>!pluginTables.includes(change.entity)&&!amberTables.includes(change.entity)&&change.entity!=='role_game_matches'&&change.entity!=='role_app_defaults'&&change.entity!=='role_app_grants'&&!managedTables.includes(change.entity)&&!wakeTables.includes(change.entity)&&!dailyTables.includes(change.entity)&&change.entity!=='background_jobs'&&!memoryTables.includes(change.entity))){
+      if(JSON.parse(String(row.body)).some(affectsPage)){
         this.pageSequence++;
         this.pageDigest=String(row.digest);
       }
