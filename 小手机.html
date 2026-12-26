@@ -677,12 +677,12 @@ function recordHabit(id,value){
   save();
   return true;
 }
-function pendingHabitWakeup(now){
+function pendingHabitWakeup(now,since=0){
   if(globalThis.SnowPhoneModelClient?.wakeManaged||!state.settings.toggle0||habitWakeJob)return;
   const interval=Math.min(1440,Math.max(1,Number(state.settings.interval)||60))*60000;
   if(now-lastHabitActivity<interval)return;
   const char=desktopChar(),queue=char&&state.habitWakeups?.[char.id];
-  if(!queue||queue.updatedAt+interval<=openedAt||now-queue.updatedAt<interval)return;
+  if(!queue||queue.updatedAt+interval<=since||now-queue.updatedAt<interval)return;
   if(accountMode&&(!char.permissions?.[0]||now-queue.updatedAt-interval>86400000))return;
   const updates=Object.entries(queue.updates);
   const batch=(accountMode?updates.map(([day,{steps,...details}])=>[day,details])
@@ -700,7 +700,7 @@ async function senseContact(body,signal,since){
   }
 }
 async function flushHabitWakeup(now=Date.now(),since){
-  const plan=pendingHabitWakeup(now);
+  const plan=pendingHabitWakeup(now,since);
   if(!plan)return;
   const {char,queue,batch,signature,stamp}=plan;
   const sense=accountMode&&char.permissions?.[14]===true,permissions=char.permissions;
@@ -18030,7 +18030,7 @@ async function checkAccountContact({scheduled=false,since=0}={}){
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
       if(habitWakeJob===char.id)continue;
       const now=Date.now();
-      if(pendingHabitWakeup(now)?.char===char){
+      if(pendingHabitWakeup(now,since)?.char===char){
         void flushHabitWakeup(now,since);
         continue;
       }
