@@ -40,6 +40,8 @@
 - `903f0f6` 酒吧已结算的回复没有确认，红测 0/1。补确认后 59/60，注销误报配置变化 409。恢复原授权错误 403，排队期间换角、换库和编辑消息也纳入联验，216/216，覆盖 inline-app-generation amber-model amber-service amber-browser archived-chat-browser web-recover-chat task-continuation memory-task-continuity memory-organize-disconnect account-memory-opening memory-management memory-exchange role-chat-recovery task-gateway-chat。
 - `c65bc23` 连接测试、模型列表、语音和图片目录及听写测试最初两项均失败，接入后 60/60。仅预览成功状态、条目数或听写文本，不回填设置。登录替换只释放原会话，重置密码释放原账号的全部会话，数据库事务失败不取消任务。合并复验 130/130，覆盖 accounts account-task-sessions task-gateway-chat task-continuation task-inbox web-resume web-chat-exit memory-task-continuity managed-tool-departure web-recover-binding web-recover-chat web-recover-media web-recover-timed account-timed-work agent-slot。构建及 `npm run lint` 退出 0。进度图在 320、736、1024 像素宽度逐项展开，19 项均可读。
 
+- `0180d7c` 主动和感知消息保存前就被确认，冻结页面仍显示另一页已确认的结果，两项均先复现。消息和合并习惯提醒保存后才确认，空决定立即释放。恢复可见及续约时复核领取权，失效条目关闭并停止续约。首次联验 121/122，新增用例在确认请求到达前取样，单跑复现。等待实际确认及退订响应后，task-continuation task-inbox sense-browser timed-app-events account-idle-window contact-receipt 共 59/59，零跳过。构建和 lint 退出 0。冻结通过浏览器时钟和服务端过期模拟，未覆盖真机。
+
 ### 性能复核
 
 02 在 `5a5b140` 隔离副本执行 `node scripts/measure-account-page.mjs 7 working 1be6822 --compare-serving 0cfd950`，退出 0。5,085 条合成消息，从 `1be6822` 到整合版的 P50 毫秒，首开 371.2 → 245.0，刷新 286.9 → 159.9，首聊 26.7 → 25.0，刷新后首聊 25.6 → 38.5。该脚本给各版使用同一客户端，没有加载网关专用结果查看器。
@@ -52,7 +54,7 @@
 
 04 用本地账号网关、5,085 条合成消息和空任务队列复测 20 轮，退出 0。依次为 `0cfd950`、`4e12114` 和后者加 `1a85c0e` 的分块布局。刷新后首聊 P50 为 41.50 → 43.55 → 40.05 毫秒，首次翻页 34.20 → 40.45 → 38.45，刷新后翻页 40.70 → 38.80 → 35.35。首次翻页的锚点定位 8.0 → 2.6 → 2.2，但请求返回及后续绘制仍耗时。早期七轮中曾有一帧 117.3 毫秒，复测 20 轮最慢 18.5 毫秒。未缩小显示范围。各次测量使用的版本不同，不能当作最终整合版的统一提速比例。
 
-截至 `c65bc23`，按下方同一生产范围与 `1407aed` 对照，增 7,712 行、删 2,146 行，净增 5,566 行。另计 android/src 净增 200 行。页面和账号队列复用现有入口，新增离页续办、结果校验及回收逻辑。总量精简和网页普遍提速 20% 两项未通过。
+截至 `0180d7c`，按下方同一生产范围与 `1407aed` 对照，增 7,734 行、删 2,146 行，净增 5,588 行。另计 android/src 净增 200 行。页面和账号队列复用现有入口，新增离页续办、结果校验及回收逻辑。总量精简和网页普遍提速 20% 两项未通过。分阶段测量见[网页验收](WEB_PERFORMANCE.md)。
 
 ## 01 第二轮联验
 
