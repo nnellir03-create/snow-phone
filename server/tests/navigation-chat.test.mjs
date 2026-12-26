@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
@@ -57,13 +58,14 @@ async function setup(t,payday){
       if(!route.request().isNavigationRequest())return route.continue();
       const response=await route.fetch();
       // Hold one reply at the client boundary while the original page and persistence code run.
-      const html=(await response.text()).replace('return globalThis.SnowPhoneModelClient;',`
+      const html=probePhone(await response.text(),'globalThis.pendingReply=()=>chatJobs.has("a");',{
+        'model-requests.js':source=>source.replace('return globalThis.SnowPhoneModelClient;',`
         return {...globalThis.SnowPhoneModelClient, privateChat:async(body,signal,emit)=>{
           await new Promise(resolve=>{globalThis.finishReply=resolve;});
           globalThis.interrupted=signal.aborted;
           emit('delta',{text:'pending'});
           return {...body,requestId:crypto.randomUUID(),reply:{bubbles:['雨停以后去散步。']}};
-        }};`).replace('const chatJobs=new Map()', 'globalThis.pendingReply=()=>chatJobs.has("a");const chatJobs=new Map()');
+        }};`)});
       await route.fulfill({response,body:html});
     });
     await page.goto(origin,{waitUntil:'networkidle'});

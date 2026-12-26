@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {gardenAccess} from '../dist/core/garden-browser.js';
 import {mock} from './sdk-provider.mjs';
 import assert from 'node:assert/strict';
@@ -67,9 +68,9 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
         if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
           return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
         if(url.pathname==='/snow-phone'){
-          const response=await route.fetch(),marker='function gardenAction(button){';
-          return route.fulfill({response,body:(await response.text()).replace(marker,
-            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks,tendGarden});'+marker)});
+          const response=await route.fetch();
+          return route.fulfill({response,body:probePhone(await response.text(),
+            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks:probe.gardenDailyTasks,growGarden:probe.growGarden,tendGarden});')});
         }
         return route.continue();
       });
@@ -108,6 +109,8 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
       if(mode==='bonus')assert.equal(initial.bonus,true);
       args.task=mode==='wrong'?(initial.need==='sun'?'water':'sun'):initial.need;
       const before=await stored();
+      // Exercise the real reader before the bridge turns page exceptions into a generic transport error.
+      if(mode==='plain')assert.equal((await page.evaluate(gardenAccess,{role,turn:body.turnId})).started,pin.started);
       const response=await request('/private-chat',body);
       if(mode==='grant'){assert.equal(response.status,403);assert.equal(http.length,0);return;}
       const flow=events(response);

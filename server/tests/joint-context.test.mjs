@@ -1,3 +1,4 @@
+import {appFactory,privateFunction} from './app-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chooseTools} from '../dist/core/tool-selection.js';
@@ -110,16 +111,14 @@ test('F404 changed apps only suggest granted reads, never writes or unrelated to
 });
 
 test('F404 browser observation isolates bindings and consumes changes once',async()=>{
- const {readFileSync}=await import('node:fs');
- const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
- const observe=Function(html.slice(html.indexOf('const appChangeHistory='),html.indexOf('function stopChatJob('))+';return changedChatApps')();
+ const {changedChatApps:observe}=appFactory('chat-jobs',{window:new EventTarget()})({});
  const ref={},signal=new AbortController().signal;
  let version=1;
  const handlers=new Map(['get_upcoming_events','get_garden_status','leave_reading_bubble'].map(name=>[name,async()=>({version})]));
  const run=async(binding=ref)=>{
    const result=await observe(binding,handlers,'chapter '+version,signal);
    result.commit();
-   return result.changes;
+   return Array.from(result.changes);
  };
  assert.deepEqual(await run(),[]);
  version++;
@@ -166,9 +165,6 @@ test('F405 authorized reads retain priority at the final byte limit',async()=>{
 });
 
 test('F407 revoking automatic images during settings lookup prevents generation',async()=>{
- const {readFileSync}=await import('node:fs');
- const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
- const block=(start,end)=>html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start)));
  const message={charMedia:{kind:'image',id:'synthetic',description:'A lake',status:'pending'}};
  const state={messages:[message],settings:{charAutoImage:true}};
  const calls=[];
@@ -177,24 +173,22 @@ test('F407 revoking automatic images during settings lookup prevents generation'
    state.settings.charAutoImage=false;
    return {};
  };
- const run=Function('state','imageAPI','save','textRequestFailure',
-   block('function charMediaEnabled(','function readReactions(')+
-   block('async function generateAppImage(','async function compactAppImage(')+';return completeCharMedia')(state,api,async()=>true,()=> 'mock');
+ const {generateAppImage}=appFactory('images',{window:new EventTarget()})({state,imageAPI:api});
+ const {completeCharMedia:run}=appFactory('reply-media')({state,generateAppImage,save:async()=>true,textRequestFailure:()=> 'mock'});
  await run(message,{},new AbortController().signal);
  assert.deepEqual(calls,['/settings']);
  assert.equal(message.charMedia.status,'cancelled');
 });
 
 test('PRIVATE autoplay only plays a completed voice in the visible current chat',async()=>{
-  const {readFileSync}=await import('node:fs');
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const start=html.indexOf('function playCompletedVoice(');
-  assert.ok(start>0);
   const calls=[],message={generatedVoice:{base64:'synthetic'}},state={messages:[message],settings:{toggle1:true}};
   const doc={visibilityState:'visible'};
   const playback={id:'a'},presentation=new WeakMap();
-  const play=Function('state','document','view','playMessageVoice','currentSpeech','page','roleId','chatPlayback','chatPresentation',
-    html.slice(start,html.indexOf('async function completeCharAvatar(',start))+';return playCompletedVoice')(state,doc,{querySelector:()=>({})},(_,m)=>calls.push(m),null,'chat','a',playback,presentation);
+  const play=privateFunction('chat-playback','playCompletedVoice',{
+    state,document:doc,view:{querySelector:()=>({})},playMessageVoice:(_,m)=>calls.push(m),
+    linked:{speechPlayer:{currentSpeech:null}},route:{page:'chat',roleId:'a'},chatPlayback:playback,chatPresentation:presentation
+  });
+  assert.equal(typeof play,'function');
   play('b',message);play('a',{text:'plain'});doc.visibilityState='hidden';play('a',message);
   doc.visibilityState='visible';state.settings.toggle1=false;play('a',message);
   assert.equal(calls.length,0);
@@ -203,4 +197,13 @@ test('PRIVATE autoplay only plays a completed voice in the visible current chat'
   assert.equal(calls.length,0);
   presentation.delete(message);play('a',message);
   assert.deepEqual(calls,[message]);
+});
+
+test('Legacy topic inheritance needs a missing subject, not a new request',()=>{
+ const history=[{role:'user',text:'Open my calendar'}];
+ const follow=text=>chooseTools(tools,{current:{text},history}).map(tool=>tool.name);
+ assert.deepEqual(follow('Can you explain gravity?'),[]);
+ assert.deepEqual(follow('Play another song, check the train.'),['manage_shared_music']);
+ assert.deepEqual(follow('听首歌，顺便看一下之前的。'),['manage_shared_music','get_calendar_events','get_upcoming_events']);
+ assert.deepEqual(follow('听首歌，顺便查一下车票。'),['manage_shared_music']);
 });

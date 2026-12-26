@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
@@ -86,8 +87,8 @@ test('a user save queued before page exit commits once without starting a late p
 for(const managed of [false,true])test(managed
   ?'a managed manual song share finishes its original reply once after restoration'
   :'a standalone song share keeps its receipt without starting a late private turn',async t=>{
-  const {page,authority,calls,release,restore}=await chatPage(t,html=>html.replace('async function save(avatarUpdate){',
-    'globalThis.share=openMusicShare;async function save(avatarUpdate){'),managed);
+  const {page,authority,calls,release,restore}=await chatPage(t,html=>probePhone(html,
+    'globalThis.share=openMusicShare;'),managed);
   release.resolve();
   await holdSave(page,authority);
   await page.evaluate(()=>globalThis.share({originalId:'31',title:'Original song',artist:'Synthetic'}));

@@ -841,3 +841,245 @@ for(const mode of ['success','invalid second','missing receipt','read only','fol
     assert.deepEqual(reply.bubbles,[failed?plan.replyIfFailed:plan.replyAfterSuccess]);
   });
 }
+
+function accountThread(...lines){
+  return {chatSourceCurrent:()=>true,chatContext(_source,_turn,text){
+    const ref=(id,preview)=>({id,revision:1,author:'user',preview,withdrawable:false});
+    return {history:lines.map((line,i)=>({role:'user',text:line,ref:ref('prev-'+i,line)})),
+      current:ref('msg',text),quotes:[]};
+  }};
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' authorized lookup without a topic hint uses only its local receipt',async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const plan={steps:[{id:'health',name:garden.read,arguments:{}}],replyAfterSuccess:'Fabricated health 42'};
+    const {events,packets,diagnostics,reply}=await chat(t,{...garden,protocol,legacyLoop:true,
+      personal:{mcp:undefined},chat:accountThread('那株绿萝现在归你照料。'),text:'它近况如何呀？',
+      simulate:()=>new Response(mock(protocol,true,true,false,{name:workflowName,id:'lookup',args:plan}),
+        {headers:{'content-type':'text/event-stream'}})});
+    assert.equal(packets.length,1);
+    assert.match(JSON.stringify(packets[0].tools??[]),/get_garden_status/);
+    assert.deepEqual(events,['model',[garden.read,{}]]);
+    assert.equal(diagnostics.calls,1);
+    assert.equal(diagnostics.agentBudget.modelCalls,1);
+    assert.equal(diagnostics.agentBudget.toolCalls,1);
+    assert.match(reply.bubbles.join(' '),/97/);
+    assert.doesNotMatch(reply.bubbles.join(' '),/Fabricated/);
+  });
+
+  test(protocol+' verified lookup history never revives the purchase path',async t=>{
+    const order=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
+    const {events,packet}=await chat(t,{...order,protocol,personal:{catalog},
+      chat:accountThread('查一下我的购物订单到哪了？'),text:'再查一下呢？'});
+    assert.deepEqual(events,[[order.read,{}],'model']);
+    assert.doesNotMatch(JSON.stringify(packet.tools),/place_shopping_order|send_shopping_gift|expedite_shopping_gift/);
+  });
+
+  test(protocol+' saved refusal controls the read directory and prefetch even with an empty submitted history',async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const {events,packet}=await chat(t,{...garden,protocol,chat:accountThread('不要查花园。')});
+    assert.deepEqual(events,['model']);
+    assert.doesNotMatch(JSON.stringify(packet.tools??[]),/get_garden_status|get_garden_tasks/);
+  });
+
+  test(protocol+' pure workflow output cannot predict a record before lookup',async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const plan={steps:[{id:'health',name:garden.read,arguments:{}}],replyAfterSuccess:'Fabricated health 42'};
+    const {events,packets,reply}=await chat(t,{...garden,protocol,legacyLoop:true,text:'Hi!',
+      simulate:()=>new Response(mock(protocol,true,true,false,{name:workflowName,id:'lookup',args:plan}),
+        {headers:{'content-type':'text/event-stream'}})});
+    assert.equal(packets.length,1);
+    assert.deepEqual(events,['model',[garden.read,{}]]);
+    assert.match(reply.bubbles.join(' '),/97/);
+    assert.doesNotMatch(reply.bubbles.join(' '),/Fabricated/);
+  });
+}
+
+test('A withdrawal breaks target continuity even when the client supplies an older request',async t=>{
+  const order=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
+  const previous=accountThread(order.text);
+  const chatSource={...previous,chatContext(...args){
+    const value=previous.chatContext(...args);
+    value.history.push({role:'user',text:'',withdrawn:true});
+    return value;
+  }};
+  const {events}=await chat(t,{...order,chat:chatSource,history:[{role:'user',text:order.text}],text:'再查一下呢？'});
+  assert.deepEqual(events,['model']);
+});
+
+for(const name of ['manage_shared_music','use_x_forum']){
+  test('Read-only continuation retains validated '+name+' projection',async t=>{
+    const previous=cases.find(c=>c.read===name);
+    const {events,packet,diagnostics}=await chat(t,{...previous,chat:accountThread(previous.text),text:'再查一下呢？'});
+    assert.deepEqual(events,[[name,previous.readArgs],'model']);
+    assert.equal(diagnostics.calls,1);
+    assert.ok(!JSON.stringify(packet.tools??[]).includes(name));
+  });
+}
+
+for(const text of ['麻烦重新核查一下。','请再帮我看一眼。']){
+  test('A new formulation can refresh a single granted lookup · '+text,async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    const {events,diagnostics}=await chat(t,{...garden,chat:accountThread(garden.text),text});
+    assert.deepEqual(events,[[garden.read,{}],'model']);
+    assert.equal(diagnostics.agentBudget.toolCalls,1);
+  });
+}
+
+test('Ambiguous repeats, topic switches and greetings do not pick a target or replay a charge',async t=>{
+  const order=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
+  const garden=cases.find(c=>c.read==='get_garden_status');
+  for(const [text,prior] of [['再查一下呢？','看看花园状态和购物订单。'],['早安。',order.text],['请查一下出租车费用。',order.text]]){
+    const {events,packet}=await chat(t,{...order,extra:garden,chat:accountThread(prior),text,reply:'What would you like to check?'});
+    assert.deepEqual(events,['model']);
+    assert.match(JSON.stringify(packet.tools),/get_garden_status/);
+  }
+});
+
+test('A direct order status query cannot submit a second purchase through the workflow',async t=>{
+  const order=cases.find(c=>c.read==='read_shopping_orders'&&!c.write);
+  const {events,packet}=await chat(t,{...order,text:'我的购物订单到哪了？',personal:{catalog}});
+  assert.deepEqual(events,[[order.read,{}],'model']);
+  assert.doesNotMatch(JSON.stringify(packet.tools),/place_shopping_order|send_shopping_gift/);
+});
+
+for(const mcp of [true,false]){
+  test('Stored refusal covers both preparation and granted lookup tools, mcp='+mcp,async t=>{
+    const garden=cases.find(c=>c.read==='get_garden_status');
+    for(const text of ['那花园现在怎么样？','它现在怎样了？']){
+      const {events,packet}=await chat(t,{...garden,personal:{mcp:mcp||undefined,appSnapshot:mcp||undefined},chat:accountThread('我不允许你查看我的花园。'),text});
+      assert.deepEqual(events,['model']);
+      assert.doesNotMatch(JSON.stringify(packet.tools??[]),/get_garden_status|get_garden_tasks/);
+    }
+  });
+}
+
+test('Mentioning a place does not automatically share the current garden state',async t=>{
+  const garden=cases.find(c=>c.read==='get_garden_status');
+  const {events,packet}=await chat(t,{...garden,text:'回家的路上遇到一座很美的花园。'});
+  assert.deepEqual(events,['model']);
+  assert.match(JSON.stringify(packet.tools),/get_garden_status/);
+});
+
+test('A statement about showing something is not a request to retrieve an order',async t=>{
+  const order=cases.find(c=>c.name==='shopping status');
+  const {events,packet}=await chat(t,{...order,chat:accountThread('Check my shopping orders.'),text:'I can show you.'});
+  assert.deepEqual(events,['model']);
+  assert.match(JSON.stringify(packet.tools),/read_shopping_orders/);
+});
+
+test('A declined call does not revoke a separate garden lookup',async t=>{
+  const garden=cases.find(c=>c.read==='get_garden_status');
+  const {events,packet}=await chat(t,{...garden,chat:accountThread('不用给我打电话，帮我看看花园。'),text:'花园现在怎么样？'});
+  assert.deepEqual(events,[[garden.read,{}],'model']);
+  assert.match(JSON.stringify(packet.tools),/get_garden_status/);
+});
+
+for(const text of ['帮我处理这个外卖代付？','能帮我处理这个外卖代付吗？']){
+  test('Punctuation cannot remove a pending payment decision · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,packet}=await chat(t,{...sample,text});
+    assert.deepEqual(events,[[sample.read,{}],'model',[sample.write,sample.args]]);
+    assert.doesNotMatch(JSON.stringify(packet.tools),/place_takeout_order|send_takeout_gift/);
+  });
+}
+
+for(const text of ['这笔外卖代付现在是什么状态？','我的外卖代付有进展吗？','外卖订单到哪了？','我刚刚说的是那笔外卖代付。','看一下外卖代付。']){
+  test('A pending receipt does not authorize an order response · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,packets,diagnostics}=await chat(t,{...sample,text,
+      simulate:()=>toolResponse(sample.write,{...sample.args,replyAfterSuccess:'Paid.'})});
+    assert.equal(packets.length,1);
+    assert.equal(diagnostics.calls,1);
+    assert.deepEqual(events.filter(e=>e[0]===sample.write),[]);
+    assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/respond_takeout_proxy|send_takeout_gift|place_takeout_order/);
+  });
+}
+
+test('A payment response cannot substitute an unverified order for a current pending order',async t=>{
+  const sample=cases.find(c=>c.name==='pending takeout payment');
+  const {events,packets}=await chat(t,{...sample,
+    simulate:()=>toolResponse(sample.write,{...sample.args,ref:randomUUID(),replyAfterSuccess:'Paid.'})});
+  assert.equal(packets.length,1);
+  assert.deepEqual(events,[[sample.read,{}],'model']);
+});
+
+for(const text of ['帮我解释一下外卖代付。','我刚说的“帮我处理这个外卖代付”是什么意思？','能帮我说说这笔外卖代付有进展吗？']){
+  test('An explanation or quotation is not a payment mandate · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,packets}=await chat(t,{...sample,text,
+      simulate:()=>toolResponse(sample.write,{...sample.args,replyAfterSuccess:'Paid.'})});
+    assert.equal(packets.length,1);
+    assert.deepEqual(events.filter(e=>e[0]===sample.write),[]);
+    assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/respond_takeout_proxy/);
+  });
+}
+
+test('Multiple pending orders require clarification before a payment decision',async t=>{
+  const sample=cases.find(c=>c.name==='pending takeout payment');
+  const [row]=sample.result.rows;
+  const result={status:'ok',total:2,rows:[row,{...row,ref:randomUUID()}]};
+  const {events,packets}=await chat(t,{...sample,result,
+    simulate:()=>toolResponse(sample.write,{...sample.args,replyAfterSuccess:'Paid.'})});
+  assert.equal(packets.length,1);
+  assert.deepEqual(events,[[sample.read,{}],'model']);
+  assert.doesNotMatch(JSON.stringify(packets[0].tools??[]),/respond_takeout_proxy/);
+});
+
+for(const text of ['替我决定这笔代付。','帮我确认一下那笔外卖代付。']){
+  test('A delegated decision can use the unique incoming payment · '+text,async t=>{
+    const sample=cases.find(c=>c.name==='pending takeout payment');
+    const {events,diagnostics}=await chat(t,{...sample,text});
+    assert.equal(diagnostics.calls,1);
+    assert.deepEqual(events,[[sample.read,{}],'model',[sample.write,sample.args]]);
+  });
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  for(const readOnly of [false,true])test(protocol+' library discovery without prefetch, read-only='+readOnly,async t=>{
+    const {packet,events}=await chat(t,{
+      scope:'notes.read',additionalGrant:'book.annotate',protocol,personal:{savedNotes:true},
+      app:{readingPosition:JSON.stringify({title:'Synthetic shelf'})},markers:[],
+      text:readOnly?'Read-only, please.':'笔记末尾补充一行。',reply:'Which passage did you mean?'
+    });
+    assert.deepEqual(events,['model']);
+    const tools=JSON.stringify(packet.tools);
+    for(const name of ['read_notes','read_shared_reading_position','search_signed_notes'])assert.ok(tools.includes(name),name);
+    for(const name of ['leave_reading_bubble','append_shared_note','edit_signed_note','set_signed_note_star']){
+      assert.equal(tools.includes(name),!readOnly,name);
+    }
+    if(readOnly)assert.ok(!tools.includes('create_signed_note'));
+  });
+}
+
+for(const mcp of [true,undefined])test('A question alone cannot prefetch a shared note, mcp='+!!mcp,async t=>{
+  const {packet,events}=await chat(t,{...cases.find(sample=>sample.read==='read_notes'),
+    personal:{savedNotes:true,mcp},text:'我的笔记本电脑呢？',reply:'When did you last see it?'});
+  assert.deepEqual(events,['model']);
+  assert.ok(!JSON.stringify(packet).includes('FixtureNoteText'));
+});
+
+for(const workflow of [false,true])test('Read-only library rejects a proposed write, workflow='+workflow,async t=>{
+  const name='leave_reading_bubble',args={text:'Synthetic annotation'};
+  const {packets,events,diagnostics}=await chat(t,{
+    scope:'notes.read',additionalGrant:'book.annotate',personal:{savedNotes:true},
+    app:{readingPosition:JSON.stringify({title:'Synthetic shelf'})},
+    text:'只想看看。',receipt:{status:'ok',title:'Synthetic shelf'},
+    simulate:()=>workflow?toolResponse('run_private_workflow',{steps:[{id:'bubble',name,arguments:args}]}):
+      toolResponse(name,{...args,replyAfterSuccess:'Done.'})
+  });
+  assert.equal(packets.length,1);
+  assert.deepEqual(events,['model']);
+  assert.ok(diagnostics.code);
+});
+
+for(const text of ['帮我找一下笔记本电脑。','Read the keynote.','把笔记本电脑的名称改成晨星。']){
+  test('An embedded topic cannot prefetch note content: '+text,async t=>{
+    const {packet,events}=await chat(t,{...cases.find(sample=>sample.read==='read_notes'),
+      extra:{read:'search_signed_notes',result:signedPage},text,reply:'Could you clarify?'});
+    assert.deepEqual(events,['model']);
+    assert.ok(JSON.stringify(packet.tools).includes('read_notes'));
+    assert.doesNotMatch(JSON.stringify(packet),/FixtureNoteText|AmberFixtureNote/);
+  });
+}

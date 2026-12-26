@@ -60,10 +60,10 @@ async function fixture(t,protocol,{tool=false,revoke=false,serverHistory=false}=
   const headers={host,origin,cookie:open.headers['set-cookie'].split(';')[0],'x-snow-csrf':open.json().csrf};
   const bound=await app.inject({method:'POST',url:'/api/v1/business/memory/bind',headers,payload:{role:'a',channel:randomUUID(),order:1}});
   assert.equal(bound.statusCode,200,bound.body);
-  const chat=(history=1,prior=[recent])=>app.inject({method:'POST',url:'/api/v1/b2/private-chat',headers,payload:{
+  const chat=(history=1,prior=[recent],memories)=>app.inject({method:'POST',url:'/api/v1/b2/private-chat',headers,payload:{
     turnId,attemptId:randomUUID(),stream:false,memory:{...bound.json(),message:'current'},context:{history},
     ...(serverHistory&&{chatSource:{role:'a',id:'current'}}),
-    input:{current:{id:turnId,text:question},history:prior.map((text,i)=>({id:'prior-'+i,role:'user',text}))}
+    input:{current:{id:turnId,text:question},memories,history:prior.map((text,i)=>({id:'prior-'+i,role:'user',text}))}
   }});
   return {chat,packets,manual,db};
 }
@@ -124,5 +124,19 @@ for(const revoke of [false,true]){
     assert.ok(packets.every(packet=>packet.includes(old)));
     if(revoke)assert.ok(response.statusCode>=400,response.body);
     else assert.equal(response.statusCode,200,response.body);
+  });
+}
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' account refusal also covers automatic recall and submitted memory bookmarks',async t=>{
+    const {chat,db,packets}=await fixture(t,protocol,{serverHistory:true});
+    db.exec("UPDATE messages SET payload=json_set(payload,'$.text','不要查我的记忆。'),revision=revision+1 WHERE id='recent'");
+    db.exec("UPDATE messages SET payload=json_set(payload,'$.remembered',json('true')),revision=revision+1 WHERE id='old'");
+    const response=await chat(1,[],[old]);
+    assert.equal(response.statusCode,200,response.body);
+    assert.equal(packets.length,1);
+    assert.ok(!packets[0].includes(old));
+    assert.ok(!packets[0].includes('recall_character_memory'));
+    assert.ok(packets[0].includes('不要查我的记忆。'));
   });
 }

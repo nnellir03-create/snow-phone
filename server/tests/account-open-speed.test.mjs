@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {request} from 'node:http';
@@ -24,6 +25,11 @@ test('the account entry negotiates lossless compression without caching or encod
     req.on('error',reject);
     req.end();
   });
+  const speech=await load('/voice-runtime/speech-segmenter.mjs','identity');
+  assert.equal(speech.status,200);
+  assert.match(speech.headers['content-type'],/^text\/javascript/);
+  assert.match(speech.body.toString(),/splitSpeech/);
+  assert.equal((await load('/voice-runtime/unlisted.mjs','identity')).status,404);
   const plain=await load('/ai/sqlite-page.js','gzip;q=0,br;q=0');
   assert.equal(plain.status,200);
   assert.equal(plain.headers['content-encoding'],undefined);
@@ -35,7 +41,16 @@ test('the account entry negotiates lossless compression without caching or encod
     const html=await load('/',accept);
     assert.equal(html.headers['content-encoding'],encoding);
     assert.match(html.headers['cache-control'],/no-store/);
-    assert.match(decode(html.body).toString(),/openSnowPhonePage/);
+    const page=decode(html.body).toString();
+    assert.match(page,/openSnowPhonePage/);
+    const files=[...page.matchAll(/src="(frontend\/[^"]+\.js)"/g)].map(match=>match[1]);
+    assert.equal(files.length,new Set(files).size);
+    assert.ok(files.length<=9);
+    assert.ok(files.includes('frontend/phone-shell.js'));
+    const shell=await load('/frontend/phone-shell.js',accept);
+    assert.equal(shell.status,200);
+    assert.equal(shell.headers['content-encoding'],encoding);
+    assert.match(decode(shell.body).toString(),/function createRoute\(/);
     assert.ok(html.body.length<decode(html.body).length/2);
   }
   const denied=await load('/api/v1/business/messages?role=a','br');
@@ -44,8 +59,8 @@ test('the account entry negotiates lossless compression without caching or encod
 });
 
 test('a slow role does not delay the next role and saved role order stays intact',async t=>{
-  const {page}=await openAccount(t,initial,html=>html.replace('async function save(avatarUpdate){',
-    'globalThis.fixtureRoles=state.roles.map(role=>role.id);async function save(avatarUpdate){'));
+  const {page}=await openAccount(t,initial,html=>probePhone(html,
+    'globalThis.fixtureRoles=state.roles.map(role=>role.id);'));
   let active=0,peak=0;
   await page.route('**/business/messages?*',async route=>{
     peak=Math.max(peak,++active);

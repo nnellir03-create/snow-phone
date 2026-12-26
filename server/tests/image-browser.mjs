@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
@@ -20,7 +21,7 @@ globalThis.imageFixtures={
   async chatMedia(text,voice,image){
     state.settings.replies2=true;
     const char=state.roles[0];
-    roleId=char.id;
+    route.roleId=char.id;
     openPage('chat');
     state.settings.charAutoVoice=voice;
     state.settings.charAutoImage=image;
@@ -52,7 +53,7 @@ globalThis.imageFixtures={
   },
   async avatarChat(text,master=true,enabled=true,reuse=false){
     const char=state.roles[0];
-    roleId=char.id;
+    route.roleId=char.id;
     openPage('chat');
     state.settings.behavior4=master;
     state.settings.behavior6=enabled;
@@ -77,7 +78,7 @@ globalThis.imageFixtures={
   disableAvatar(){state.settings.behavior6=false;cancelAvatarChanges();},
   switchAvatarRole(){
     const char=state.roles[0];
-    roleId='synthetic-other-role';
+    route.roleId='synthetic-other-role';
     stopChatJob(char.id);
   },
   conflictAvatar(){localStorage.setItem('xiaoshouji-demo-v1:restore-generation',uuid());},
@@ -109,14 +110,14 @@ globalThis.imageFixtures={
       throw Error('Expected a separate image message');
     state.messages=state.messages.filter(row=>row.text!=='Future message');
     const garden={count:1,charNote:'合成批注'};
-    await generateGardenEntry(char,'lemon',garden);
+    await probe.generateGardenEntry(char,'lemon',garden);
     inspected.role=char.id;
     state.inspectedPhones??={};
     state.inspectedPhones[char.id]={content:{photos:[{title:'合成照片',prompt:'保留照片描述'}]}};
-    const photo=phoneSnapshot(char).content.photos[0];
+    const photo=probe.phoneSnapshot(char).content.photos[0];
     await inspectPhoneAction({dataset:{phone:'image',index:'0'}});
-    await shopGenerateImage({id:'fixture-product',title:'合成商品',description:'保留商品资料'});
-    editForumPreferences().images=true;
+    await probe.shopGenerateImage({id:'fixture-product',title:'合成商品',description:'保留商品资料'});
+    probe.editForumPreferences().images=true;
     if(!forumPreferences().images)throw Error('Fixture did not enable forum images');
     const random=Math.random;
     Math.random=()=>0;
@@ -124,8 +125,8 @@ globalThis.imageFixtures={
     const forum=forumData().posts.find(post=>post.text==='合成论坛帖子');
     const moment={id:uuid(),text:'合成朋友圈文字',author:char.id,comments:[],createdAt:Date.now()};
     state.posts.push(moment);
-    await addMomentImage(moment);
-    return [manual.photo,garden.image,inspected.images.get(phoneImageKey(char.id,photo)),shopData().images['fixture-product'],forum?.image,moment.photo]
+    await probe.addMomentImage(moment);
+    return [manual.photo,garden.image,inspected.images.get(probe.phoneImageKey(char.id,photo)),shopData().images['fixture-product'],forum?.image,moment.photo]
       .map(image=>Boolean(pic(image)));
   },
   revokeSource(){
@@ -148,8 +149,8 @@ globalThis.imageFixtures={
     const thumbnail=new Image();
     thumbnail.className='photo';thumbnail.src=pic(message.photo);
     bubble.append(thumbnail);
-    const savedPage=page,savedRole=roleId;
-    page='chat';roleId=message.role;
+    const savedPage=route.page,savedRole=route.roleId;
+    route.page='chat';route.roleId=message.role;
     try{
       openChatBubble(bubble);
       const dialog=document.querySelector('dialog.chat-photo-preview[open]');
@@ -157,11 +158,11 @@ globalThis.imageFixtures={
       const error=Boolean(dialog.querySelector('[role=status]').textContent);
       dialog.close();
       return {error,kept:original===message.photo,source:source.text,keys:Object.keys(message)};
-    }finally{page=savedPage;roleId=savedRole;}
+    }finally{route.page=savedPage;route.roleId=savedRole;}
   },
   enableMoments(){openPage('feed');},
   openShop(){
-    const character=shopRole();
+    const character=probe.shopRole();
     state.messages.push({role:character.id,author:'user',text:'想买一只绿色杯子',createdAt:Date.now()});
     go('购物');
   },
@@ -269,9 +270,8 @@ test('image settings, visual compatibility and all apps use the active image mod
   let old=false;
   await page.route(origin+'/',async route=>{
     const response=await route.fetch(),html=old?readFileSync(baseline,'utf8'):await response.text();
-    const marker=/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/;
-    assert.match(html,marker);
-    await route.fulfill({response,body:old?html:html.replace(marker,match=>fixtures+match)});
+    assert.match(html,old?/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/:/<script src="frontend\/start\.js"><\/script>/);
+    await route.fulfill({response,body:old?html:probePhone(html,fixtures)});
   });
   async function settings(name){
     await page.goto(origin);

@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {createServer} from 'node:net';
 import assert from 'node:assert/strict';
@@ -78,15 +79,14 @@ test('voice settings match the text template and cached MP3 is reused for downlo
   await page.route(origin+'/',async route=>{
     const response=await route.fetch();
     const html=useLegacyTemplate?readFileSync(process.env.SNOW_PHONE_TEXT_UI_BASELINE,'utf8'):await response.text();
-    const marker=/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/;
-    assert.match(html,marker);
-    await route.fulfill({response,body:html.replace(marker,matched=>`
+    assert.match(html,useLegacyTemplate?/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/:/<script src="frontend\/start\.js"><\/script>/);
+    await route.fulfill({response,body:useLegacyTemplate?html:probePhone(html,`
       const audioFixture={role:'demo',text:'原始语音文字'};
       globalThis.voiceFixture={
         async play(){return (await voiceBlob(audioFixture)).type;},
         async download(){downloadBlob(await voiceBlob(audioFixture),'synthetic.mp3');}
       };
-    `+matched)});
+    `)});
   });
   await page.goto(origin+'/model-settings/');
   await page.getByText(/当前激活 .* Synthetic language/).waitFor();

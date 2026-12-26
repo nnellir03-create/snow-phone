@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import test from 'node:test';
@@ -12,8 +13,8 @@ const speaker={id:'a',name:'Synthetic',permissions:{},voiceId:'synthetic-voice',
 test('leaving during managed image generation keeps its pending receipt for the next page',async t=>{
   const {page,authority:{repo}}=await openAccount(t,{
     roles:[speaker],messages:[],settings:{charAutoImage:true,systemLanguage:'en'}
-  },html=>html.replace('async function save(avatarUpdate){',
-    "globalThis.mediaComplete=()=>!chatJobs.has('a')&&state.messages[1].charMedia.status;async function save(avatarUpdate){"));
+  },html=>probePhone(html,
+    "globalThis.mediaComplete=()=>!chatJobs.has('a')&&state.messages[1].charMedia.status;"));
   await page.addInitScript(()=>{globalThis.snowTaskSupport=true;});
   await page.route('**/api/accounts/tasks',route=>route.fulfill({json:{pending:false}}));
   await page.goto(origin);

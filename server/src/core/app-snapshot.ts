@@ -3,7 +3,7 @@ import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import type {contextTools} from './sense-tool.ts';
 import {classify} from './app-tool-policy.ts';
-import {canReadAppSnapshot,catalogOnly,directAppPackages,domain,groupTools,observationCategories,priorLookup,type Context} from './tool-selection.ts';
+import {calendarContinuation,canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,groupTools,noteLookup,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 import {canPrepare,isWorkflowRead,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
 export {TurnReads,isWorkflowRead};
@@ -80,7 +80,7 @@ export function appReads({input,routes,date}:Options):Read[]{
   const reads:Read[]=[];
   const add=(name:string,args:Record<string,unknown>={})=>reads.push({name,arguments:args});
   const wants=(key:string)=>routes.includes(key);
-  const inquiry=/查|看|读|找|多少|吗|呢|有哪些|什么|怎样|如何|进度|状态|记录|[?？]|\b(?:where|when|what|how|check|read|show|list|find|status)\b/iu.test(text);
+  const inquiry=requestsRead(text);
   const orders=/订单|訂單|到哪|配送|包裹|快递|代付|加急|催单|送到了|物流|\b(?:orders?|tracking|shipment|delivery status|expedite)\b/iu.test(text);
   const existing=/(?:刚才|之前|已经|上次|那[份件个]|之前的|existing|previous|that).{0,12}(?:送达|礼物|deliver|gift)/iu.test(text)&&
     !/买|下单|购买|\bbuy\b/iu.test(text);
@@ -98,22 +98,21 @@ export function appReads({input,routes,date}:Options):Read[]{
       days.add(relativeDay(text,date));
     return days;
   };
-  if(wants('calendar')&&!/新建|添加|创建|写入|写到|记到|设个|约个|create|save|add/iu.test(text)){
+  if(wants('calendar')&&(inquiry||calendarContinuation(input))&&!/新建|添加|创建|写入|写到|记到|设个|约个|create|save|add/iu.test(text)){
     const days=daysFor('calendar');
     for(const day of days)add('get_calendar_events',{startDate:day,endDate:day});
     if(!days.size)add('get_upcoming_events');
   }
-  if(wants('activity')&&(!wants('calendar')||/在做|在干|在忙|你的日程|your schedule/iu.test(text)))add('get_character_schedule');
-  if(wants('habits')&&(inquiry||/打卡|步数|饮水量|喝了几|吃了几|\b(?:steps|water intake)\b/iu.test(text)))add('read_daily_checkins');
-  if(wants('garden')){
+  if(inquiry&&wants('activity')&&(!wants('calendar')||/在做|在干|在忙|你的日程|your schedule/iu.test(text)))add('get_character_schedule');
+  if(wants('habits')&&inquiry)add('read_daily_checkins');
+  if(wants('garden')&&(inquiry||gardenDestination.test(text))){
     const journal=/日志|收获记录|journal/iu.test(text);
     const tasks=/任务|进度|tasks?|progress/iu.test(text);
     if(journal)add('read_garden_journal');
     if(tasks)add('get_garden_tasks');
-    if(journal||tasks?/状态|status|health/iu.test(text):
-      inquiry||!/浇水|修剪|播种|除尘|晒太阳|收获|water|prune/iu.test(text))add('get_garden_status');
+    if(!journal&&!tasks||/状态|status|health/iu.test(text))add('get_garden_status');
   }
-  if(wants('music')&&/歌单|播放列表|在听|正在播放|queue|playlist|now playing/iu.test(text))add('manage_shared_music',{action:'list'});
+  if(inquiry&&wants('music')&&/歌单|播放列表|在听|正在播放|queue|playlist|now playing/iu.test(text))add('manage_shared_music',{action:'list'});
   if(wants('forum')&&inquiry&&!/刷新|refresh/iu.test(text))add('use_x_forum',{action:/收件箱|inbox/iu.test(text)?'inbox':'browse'});
   if(wants('phone')&&inquiry){
     const app=[['worldbook',/世界书|worldbook/iu],['toys',/玩具|toys/iu],['games',/游戏|games/iu],['peek',/快照|snapshot/iu]] as const;
@@ -122,8 +121,9 @@ export function appReads({input,routes,date}:Options):Read[]{
   // The phone retains its per-read consent dialog for these requests.
   if(!prior&&wants('notes')&&!/新建|写下|记下|添加|追加|续写|create|write|append/iu.test(text)){
     const edit=/收藏|星标|编辑|修改|改成|改为|\b(?:star|edit|revise)\b/iu.test(text);
-    if(edit||inquiry&&/署名|signed|starred/iu.test(text))add('search_signed_notes');
-    else if(inquiry)add('read_notes');
+    const lookup=noteLookup(text);
+    if(lookup.named&&(edit||inquiry&&/署名|signed|starred/iu.test(text)))add('search_signed_notes');
+    else if(lookup.read)add('read_notes');
   }
   if(inquiry){
     if(wants('moments')&&/朋友圈|moments/iu.test(text))add('read_visible_moments');

@@ -56,6 +56,58 @@
 
 参见[三协议场景](../server/tests/app-snapshot.test.mjs)、[执行器](../server/tests/private-workflow.test.mjs)、[主动联系](../server/tests/outreach-workflow.test.mjs)和[请求账单](../server/tests/round-trace.test.mjs)测试。设计参考 Operit Android 的[依赖与条件调度](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/core/workflow/WorkflowExecutor.kt#L878-L984)。本项目只支持声明式的有限步骤，不运行任意脚本。
 
+### 私聊的工具选择与拒查
+
+[服务端入口](../server/src/core/private-chat.ts)分开处理可见工具、预读和执行。普通账号单次决策使用[本轮授权目录](../server/src/core/tool-selection.ts)，允许角色根据对话自行选取缺失资料。预读不全时可通过 `run_private_workflow` 请求获准的读取。仅查询时，应用展示核验后的记录，丢弃模型在读取前写好的成功描述。结果要进一步解释时留到下一轮。目标不明确时应追问。
+
+- 绑定服务端历史时，只有该对话可提供上一个目标。客户端补交的历史只能收紧拒绝。用户撤回、出现多个可能目标、最新用户发言转移话题时，不自动沿用更早的对象。查询接续只保留读操作，可以读取共听列表、论坛浏览或收件箱，不把混合工具的写入分支交给模型。不能继承同意、消费或实时测量。
+- 预读按应用与操作参数取最少资料。提到某个地点不会自动打开共同花园。私密笔记、已拒绝的资料、角色授权、当前设备读数类别和每次确认继续限制读取。自动记忆、旧标记和已有历史的边界见[记忆说明](MEMORY.md#私聊原文与更正)。
+- 查看订单不会新增购买。处理模拟代付须有用户本轮的委托和目标线索，完整快照中须只有一笔收到的待处理请求，执行时还要核对本轮引用。明确拒绝、引用他人指令、查询、多个候选或目标不符时不应执行。页面和服务端依然负责当前角色、订单、权限与回执检查。自然语言委托有歧义，仍可能漏判或误判，不能将这套规则用于真实资金。
+- [插件](../server/src/core/plugin-agent.ts)不再按特定车站或时刻表问法开放查询。只有历史拒绝限于重复购买且本轮有查询对象时，才可在该例外内展示服务端验证的离线只读插件。插件拒绝与禁联网仍有效。写插件、外部服务和主动任务不享有该例外。
+- 仍有文字规则直接影响可见性。拒记、拒查、私密内容、电话、消费和公开发布的拒绝需要在提供工具前落实。代用户起草、阅读与追加已有笔记、共读、论坛刷新、近期订单价格、能力清单要遵守各自的授权和回执约束。应用名、查询动词、日期和对象提示还影响预读，旧入口的兼容选择也保留部分主题规则。新目录不以问候或固定代词作为总开关。未匹配预读提示时仍能看到经授权的普通查询。
+
+[私聊协议对照](../server/tests/app-snapshot.test.mjs)、[记忆拒查](../server/tests/midterm-private-chat.test.mjs)和[离线插件](../server/tests/plugin-local-query.test.mjs)均使用本地模拟数据。三种协议分别断言请求包数。记忆对照中，获准的旧语音转写在请求内出现一次，拒查时旧书签和自动召回候选均为零。下表列出其余模拟事件。
+
+| 协议 | 无主题命中的授权查询 | 已确定的订单接续 | 有历史拒查的花园 | 每例语言请求 |
+| --- | --- | --- | --- | --- |
+| OpenAI 兼容 | 预读 0，目录可见，模型后读取 1 | 预读 1，购买不可见，写入 0 | 预读 0，目录隐藏，执行 0 | 1 |
+| Gemini 原生 | 预读 0，目录可见，模型后读取 1 | 预读 1，购买不可见，写入 0 | 预读 0，目录隐藏，执行 0 | 1 |
+| Anthropic 原生 | 预读 0，目录可见，模型后读取 1 | 预读 1，购买不可见，写入 0 | 预读 0，目录隐藏，执行 0 | 1 |
+
+#### 本地复验
+
+基线 `dae34bc` 至服务端 `26dd715`。按 TypeScript 语法树统计正则字面量与 `new RegExp`，工具选择 152 → 153，预读 36 → 33，中期匹配 50 → 28。工具选择中 `topics` 18 处和 `routeTopics` 11 处仍为预读、风险收窄及兼容路径提供线索，`chooseTools` 内 9 处用于旧选择逻辑。普通 MCP 单次决策从授权目录选取普通查询，不走该兼容分支。预读和兼容路径仍有手写文字判断，数量不能表示语言理解准确率。
+
+使用隔离 Docker、Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208，双锁 `npm ci` 后断网。以下定向命令依次通过 1461、7、4、6 项，零跳过，退出均为 0。最后一条 ESLint 检查退出 0。服务器构建通过。历史拒查、撤回、错误目标、误代付与跨轮更正均先用失败测试复现。环境首次缺少 Chromium 系统库和测试依赖，补齐后按原测试复跑。未运行全量、GitHub CI、真实模型和真实账号。
+
+```sh
+npm --prefix server run build
+node --test --test-concurrency=2 server/tests/midterm*.test.mjs server/tests/memory-hybrid.test.mjs server/tests/memory-question.test.mjs server/tests/memory-facts.test.mjs server/tests/bar-memory-match.test.mjs server/tests/memory-catalog.test.mjs server/tests/memory-scene-access.test.mjs server/tests/memory-preload.test.mjs server/tests/memory-stages.test.mjs server/tests/memory-privacy.test.mjs server/tests/memory-query.test.mjs server/tests/memory-account-recall.test.mjs server/tests/app-snapshot.test.mjs server/tests/private-workflow.test.mjs server/tests/workflow-reads.test.mjs server/tests/private-note-boundaries.test.mjs server/tests/mcp-package.test.mjs server/tests/private-forum-lookup.test.mjs server/tests/note-empty-receipt.test.mjs server/tests/plugin-agent.test.mjs server/tests/direct-app-turn.test.mjs server/tests/joint-context.test.mjs server/tests/account-tool-boundaries.test.mjs server/tests/tool-turns.test.mjs server/tests/role-app-changes.test.mjs server/tests/plugin-local-query.test.mjs server/tests/role-tool-receipt.test.mjs server/tests/outreach-workflow.test.mjs
+node --test --test-name-pattern="F308 uncertain|PRIVATE instant signed note selection|PRIVATE signed note initiative|PRIVATE note opportunity|PRIVATE model chooses from live note|PRIVATE prior objections|PRIVATE signed note protects" server/tests/browser-tool-bridge.test.mjs
+node --test --test-concurrency=1 server/tests/music-chat-tools.test.mjs server/tests/shop-note-tools.test.mjs
+node --test --test-name-pattern="PRIVATE instant signed note in open chat" server/tests/browser-tool-bridge.test.mjs
+node_modules/.bin/eslint server/tests/app-snapshot.test.mjs server/tests/midterm-originals.test.mjs server/tests/midterm-private-chat.test.mjs server/tests/plugin-local-query.test.mjs
+```
+
+#### 笔记与共读的候选和预读
+
+`d40d04e` 和 `30d67be` 调整了普通私聊的笔记和共读目录。两种入口都从本轮有效授权取候选。删除了随身物品例外、按特定问法在读和追加间二选一、按章节或进度问法隐藏共读气泡、旧选择器单独识别新建话术的分支。用户提到其他应用时，已有笔记的读取与追加、共读位置与批注仍可一起出现。目录中只有工具定义。未启用已有笔记、没有有效共读位置、缺少角色授权或触及拒绝时，相关能力继续受限。
+
+- 读取、追加、修订与收藏已有笔记仍需用户当次确认。追加须由用户选择笔记。新建署名笔记会直接保存，因此保留明确读取、追加、改写和拒记对新建的限制。只读时隐藏所有笔记写入与共读批注，后加入的工具包和工作流也不能恢复写入。共读仍需核验角色、书籍、位置与回执。
+- [自动预读](../server/src/core/app-snapshot.ts)在本地按完整分词匹配笔记主题。读取普通笔记还要求同一分句中有读取动作。复合词内的局部命中和单独的问号不会触发普通笔记预读。分词有误时可能漏预读，已授权查询仍可按需发起。旧入口的首轮工具提示只在本轮有读取动作时才沿用之前的目标。
+- 旧接口 `chooseTools` 仍需满足既有单选契约。普通账号的笔记和共读候选绕过这一路。花园留言与备忘录的目的地冲突、查询能力、拒绝与只读限制仍有文本判断。复用已有只读边界时，先查再改的复合请求可能分两轮完成。按同一 TypeScript 语法树口径，工具选择从上批 153 处降到 144 处，含旧选择器 7 处，预读仍为 33 处。
+
+[选择边界](../server/tests/private-note-boundaries.test.mjs)、[旧入口](../server/tests/first-reads.test.mjs)和[请求记录](../server/tests/app-snapshot.test.mjs)先复现候选互斥、只读时仍能写入、沿用过期主题及误预读。OpenAI 兼容、Gemini 原生和 Anthropic 原生的两组模拟对照每例均请求模型 1 次、预读 0 次、执行 0 次。普通对照可见获准的读与追加，明确只读时只有读取。另用直接调用和工作流分别强行提议批注，均在写入前拦截，未重试。
+
+在独立 Docker 容器复用上述版本和双锁安装流程，断网后构建、定向测试、ESLint 均退出 0。两组分别通过 295 和 7 项，零跳过。第二组只运行选择逻辑。未重跑浏览器、全量回归或远程 CI，未调用真实模型。
+
+```sh
+npm --prefix server run build
+node --test server/tests/private-note-boundaries.test.mjs server/tests/note-empty-receipt.test.mjs server/tests/app-snapshot.test.mjs server/tests/mcp-package.test.mjs server/tests/first-reads.test.mjs server/tests/joint-context.test.mjs server/tests/role-app-changes.test.mjs server/tests/workflow-reads.test.mjs server/tests/private-workflow.test.mjs server/tests/app-tool-policy.test.mjs
+node --test --test-name-pattern="F308 uncertain|PRIVATE instant signed note selection|PRIVATE signed note initiative|PRIVATE note opportunity|PRIVATE model chooses from live note|PRIVATE prior objections|PRIVATE signed note protects" server/tests/browser-tool-bridge.test.mjs
+node_modules/.bin/eslint server/tests/private-note-boundaries.test.mjs server/tests/app-snapshot.test.mjs server/tests/first-reads.test.mjs
+```
+
 ### 触发方式
 
 - 普通账号私聊每次尝试最多发出一条语言模型请求。旧页面省略 personal.appSnapshot 时也由服务器先[读取本轮需要的应用数据](../server/src/core/app-snapshot.ts)。读取前与发送前核对角色、授权和拒绝记录。隐私确认仍由用户完成。按需读取日历、日程、日记、打卡、花园、情侣空间、共读、笔记、朋友圈、论坛、共听列表、手机概览和设备记录。实时心率或位置仅限前台明确请求和有效设备授权。

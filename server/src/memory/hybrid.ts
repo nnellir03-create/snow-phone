@@ -3,7 +3,7 @@ import {abortable} from '../upstream.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {Encoder} from './encoder.ts';
 import {hash,type Bucket} from './ob.ts';
-import {hasTopic} from './midterm-match.ts';
+import {hasActionQuestion,hasTopic} from './midterm-match.ts';
 
 const weight=z.number().min(0).max(3);
 export const weightsSchema=z.strictObject({enabled:z.boolean(),lexical:weight,semantic:weight,tags:weight,links:weight})
@@ -135,8 +135,8 @@ export class LocalIndex{
     }
     return active;
   }
-  async query(text:string,signal:AbortSignal){
-    if(!this.encoder||!topical(text))return;
+  async query(text:string,signal:AbortSignal,dialogue=false){
+    if(!this.encoder||!topical(text)&&!(dialogue&&!memoryPrivacyBoundary(text)&&hasActionQuestion(text)))return;
     return (await vectors(this.encoder,['query: '+text],signal))[0];
   }
   async search(role:string,rows:Bucket[],query:Float32Array,signal:AbortSignal,check:BatchCheck){

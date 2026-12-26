@@ -4,7 +4,7 @@ import {memoryPromptsV1} from '../prompts.ts';
 import {fail,type Message} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
-import {drinkEvidence,rankMidterm} from './midterm-match.ts';
+import {corrected,dialogueScope,rankMidterm} from './midterm-match.ts';
 import {detachedReply,validOriginals} from './source-window.ts';
 
 const week=168*3600000;
@@ -83,23 +83,34 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  const dialogue=context.dialogueStart===undefined?[]:context.messages.slice(context.dialogueStart,-1);
-  const drinks=(items:Row[],window:Row[])=>{
+  const dialogue=context.messages.slice(context.dialogueStart??0,-1);
+  const select=(items:Row[],window:Row[])=>{
     let topic:Row[]|undefined;
-    const order=drinkEvidence(text,items,Date.now(),input.utcOffsetMinutes,index=>{
+    const scope=dialogueScope(text,items,Date.now(),input.utcOffsetMinutes,index=>{
       topic=visibleTopic(dialogue,items,window,index);
       return !!topic;
-    });
-    return {order,topic};
+    },input.recent);
+    if(scope===false)return;
+    const pool=scope?scope.allowed.map(i=>items[i]):items;
+    // A missing predicate can still have a concrete lexical anchor.
+    // Generic question words alone must not identify another event.
+    const candidates=scope?.sources.length?scope.sources.map(i=>items[i]):
+      rankMidterm(text,input.recent,pool,now,input.utcOffsetMinutes).map(i=>pool[i])
+        .filter(row=>!scope||scope.focus.some(word=>row.text.normalize('NFKC').toLowerCase().includes(word)));
+    const timeline=scope?scope.timeline.map(i=>items[i]):items;
+    return {pool,candidates,topic,scoped:!!scope,timeline};
   };
-  const {order:evidenceOrder,topic}=drinks(eligible,rows);
-  let order=lexical?(evidenceOrder??rankMidterm(text,input.recent,eligible,now,input.utcOffsetMinutes)):[];
-  if(rerank&&eligible.length&&!evidenceOrder){
+  const initial=select(eligible,rows);
+  if(!initial)return;
+  const {pool,candidates:matches,scoped}=initial;
+  const positionsInPool=new Map(pool.map((row,i)=>[row,i]));
+  let order=lexical?matches.map(row=>positionsInPool.get(row)!):[];
+  if(rerank&&pool.length){
     const existing=context.messages.map(m=>m.content).join('\n');
-    const absent=eligible.flatMap((r,i)=>existing.includes(r.text)||existing.includes(JSON.stringify(r.text).slice(1,-1))?[]:[i]);
+    const absent=pool.flatMap((r,i)=>existing.includes(r.text)||existing.includes(JSON.stringify(r.text).slice(1,-1))?[]:[i]);
     const positions=new Map(absent.map((id,i)=>[id,i]));
     if(absent.length)try{
-      const reranked=await rerank(absent.map(i=>eligible[i].text),order.filter(i=>positions.has(i)).map(i=>positions.get(i)!),()=>{
+      const reranked=await rerank(absent.map(i=>pool[i].text),order.filter(i=>positions.has(i)).map(i=>positions.get(i)!),()=>{
         if(!isDeepStrictEqual(seen,stamp.get()))throw Error('Source revision changed');
       });
       order=reranked.map(i=>absent[i]);
@@ -107,8 +118,17 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     // Never select from a turn which changed while local inference was in flight.
     if(!isDeepStrictEqual(seen,stamp.get()))return;
   }
-  const ranked=order.map(i=>eligible[i]);
-  if(!ranked.length)return;
+  // Follow updates before context deduplication. A correction already in
+  // view must not cause the older original to be selected in its place.
+  if(!order.length)return;
+  const {timeline}=initial;
+  let selected:ReturnType<typeof corrected<Row>>|undefined;
+  function* ranked(){
+    for(const index of order){
+      selected=corrected(timeline,pool[index],text);
+      yield selected.chain.at(-1)!;
+    }
+  }
   // Price the existing OB order on a scratch context, including correction refs.
   // Protect the prefix ending at the last verbatim hit even across unrelated turns.
   const builder=new ContextBuilder();
@@ -123,10 +143,11 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     slots-=keep;
     available-=builder.addCharacterMemories(preview(),selected,budget,keep,instruction).tokens;
   }
-  const result=builder.addMidterm(context,ranked,hit=>!evidenceOrder&&hit.turn?
-    eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined,budget,slots,available);
-  if(!result)return;
+  const result=builder.addMidterm(context,ranked(),hit=>selected?.companion??(!scoped&&hit.turn?
+    eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined),budget,slots,available);
+  if(!result||!selected)return;
   const hit=result.selected[0];
+  const {chain}=selected;
   const evidence=rows.filter(row=>row.id===hit.id||hit.turn&&row.turn===hit.turn);
   let checkedMinute=Math.floor(now/60000);
   const verify=()=>{
@@ -141,10 +162,13 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
       return fail(403,'memory_stale');
     // Recheck uniqueness on edits and the question's date across midnight.
     const minute=Math.floor(Date.now()/60000);
-    if(evidenceOrder&&(changed||minute!==checkedMinute)){
+    if(changed||scoped&&minute!==checkedMinute){
       const window=readWindow(),fresh=filterWindow(window);
-      const current=drinks(fresh,window);
-      if(fresh[current.order?.[0]??-1]?.id!==hit.id||!isDeepStrictEqual(current.topic,topic))
+      const current=select(fresh,window);
+      const source=current?.pool.find(row=>row.id===chain[0].id);
+      if(!source||!current||!isDeepStrictEqual(current.topic,initial.topic)||
+        scoped&&!isDeepStrictEqual(current.candidates,initial.candidates)||
+        !isDeepStrictEqual(corrected(current.timeline,source,text),selected))
         return fail(403,'memory_stale');
     }
     checkedMinute=minute;

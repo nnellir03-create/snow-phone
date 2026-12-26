@@ -1,3 +1,4 @@
+import {appFactory} from './app-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runToolTurns} from '../dist/b1/tool-turns.js';
@@ -130,10 +131,7 @@ test('Responses commentary is excluded from final private text',async()=>{
   assert.equal(result,'OK');
 });
 test('Phone displays the safe 400 category and field without echoing a provider message',async()=>{
-  const {readFileSync}=await import('node:fs');
-  const {runInNewContext}=await import('node:vm');
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const format=runInNewContext(html.slice(html.indexOf('function textRequestFailure('),html.indexOf('const chatReplyLanguages='))+'\ntextRequestFailure');
+  const {textRequestFailure:format}=appFactory('model-requests')({systemLocale:()=> 'en'});
   const text=format({message:'upstream_failed',requestId:'fixture',detail:{upstreamStatus:400,upstreamCode:'invalid_function_parameters',
     upstreamParam:'tools',message:'privateText'}});
   assert.match(text,/HTTP 400.*invalid_function_parameters \/ tools.*fixture/);

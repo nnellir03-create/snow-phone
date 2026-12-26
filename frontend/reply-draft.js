@@ -1,0 +1,86 @@
+// Stage the actual reply rows once. Keep the original references for rollback and
+// expose them to playback only after the existing save path confirms this attempt.
+function createReplyDraft({state,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
+    canInviteTrail,attachToysInvitation,logAction,defaultReactions,hasForegroundTools,
+    activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
+    dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia}){
+  return function stageReply({id,char,job,result,body,lastVisible,reference,media,allowReaction,withdrawing}){
+    const {message,siblings,controller}=job;
+    const {turnId,attemptId,reply:{chatActions}}=result;
+    const previous=state.messages.slice(), oldReaction=message.aiReaction;
+    const oldInsights=char.chatInsights;
+    if(result.reply.insights&&Object.keys(result.reply.insights).length){
+      char.chatInsights={...oldInsights,...result.reply.insights};
+    }
+    const targets=result.reply.bubbles.length?siblings:[];
+    const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
+    if(targets.length)state.messages=state.messages.filter(item=>!targets.includes(item));
+    const replies=result.reply.bubbles.map((bubble,index)=>({...targets[index],role:id,text:bubble,author:'char',
+      createdAt:targets[index]?.createdAt??Date.now()+index,turnId,attemptId}));
+    for(const reply of replies){
+      if(reply.charMedia?.kind==='image')delete reply.photo;
+      delete reply.quotes;
+      delete reply.quotePreviews;
+      delete reply.agentActivity;
+      delete reply.charMedia;
+      delete reply.generatedVoice;
+      if(reply.savedVoice)reply.savedVoice=null;
+      delete reply.voiceCall;
+    }
+    applyChatQuotes(replies,chatActions);
+    if(replies.length&&body.personal?.voiceCall&&result.reply.voiceCall===true)replies[0].voiceCall=true;
+    if(amber){
+      for(const bubble of replies)delete bubble.amberCard;
+      const card=result.reply.amberCard;
+      if(card?.roleId===id&&card.type==='invite')replies.at(-1).amberCard=card;
+      if(card?.roleId===id&&message.kind==='amber'&&message.amberCard.id===card.id)message.amberCard=card;
+    }
+    attachListeningChoice(replies,lastVisible?job:{});
+
+    for(const reply of replies)delete reply.gameInvite;
+    if(lastVisible&&job.gameInvite&&reference===toolBindingApi.appToolBinding&&canInviteTrail(message))replies.at(-1).gameInvite=job.gameInvite;
+    attachToysInvitation(replies,char,message,body.personal?.toysRole===id&&result.reply.toysInvite===true&&!job.invite);
+    if(replies.some(r=>r.gameInvite?.id))logAction(job,'invite_star_trail','saved');
+    else if(job.trailStrategy)logAction(job,'invite_star_trail','unknown');
+    if(replies.some(r=>r.toysInvite===true))logAction(job,'toys_invite','saved');
+    if(body.personal?.mcp){
+      if(replies.some(r=>r.amberCard?.type==='invite'))logAction(job,'invite_amber','saved');
+      if(result.reply.voiceCall===true)logAction(job,'start_voice_call','selected');
+      if(result.reply.avatarAction)logAction(job,'change_character_avatar','done');
+      if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))logAction(job,'react_to_message','saved');
+    }
+    if(replies.length&&(job.track||hasForegroundTools()&&media.length||body.personal?.mcp&&job.actions?.length))replies[0].agentActivity=activityReceipt(job,result);
+    const action=result.reply.media, mediaMessage=replies[action?.bubbleIndex];
+    if(mediaMessage&&media.includes(action.kind)&&charMediaEnabled(action.kind)){
+      mediaMessage.charMedia={kind:action.kind,description:action.description,id:uuid(),status:'pending',selectedAt:Date.now()};
+    }
+    const temporary=new Map();
+    for(const i of chatActions?.retract||[]){
+      const visible=replies[i];
+      replies[i]=withdrawalNotice(visible);
+      temporary.set(replies[i],visible);
+    }
+    const delivery=chatActions&&{role:id,source:message.id,attemptId,receipt:chatActions.receipt,
+      withdraw:chatActions.withdraw,replaces:targets.map(({id})=>({id}))};
+    if(withdrawing.length)state.messages=state.messages.map(m=>withdrawing.includes(m)?withdrawalNotice(m):m);
+    state.messages.splice(index,0,...replies);
+    if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
+    function rollback(){
+      state.messages=previous;
+      if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
+      if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
+    }
+    function confirm(observed){
+      window.snowAccount?.confirmTurn?.(attemptId);
+      if(accountMode)for(const reply of replies)dailyChange(char).sources.add(reply);
+      if(observed&&reference===toolBindingApi.appToolBinding)observed.commit();
+    }
+    function notify(){
+      if(!targets.length&&!controller.signal.aborted&&!result.reply.voiceCall)showIncomingMessage(replies.findLast(r=>!r.revoked));
+      for(const target of targets)clearMessageAudio(target);
+      for(const target of withdrawing)clearWithdrawnMedia(target);
+    }
+    return {replies,mediaMessage,temporary,rollback,confirm,notify,
+      save:()=>delivery?saveState({delivery}):save()};
+  };
+}

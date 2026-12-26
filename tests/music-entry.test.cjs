@@ -32,7 +32,10 @@ test('existing music entry serves approved scripts and keeps localhost challenge
   const home = await fetch(origin + '/?maintenance=1');
   assert.equal(home.status, 200);
   const html = await home.text();
-  const files = [...html.matchAll(/(?:href|src)="(frontend\/[^"]+)"/g)].map(match => match[1]);
+  const standalone = require('node:fs').readFileSync(path.join(__dirname, '..', '小手机.html'), 'utf8');
+  const scripts = [...html.matchAll(/src="(frontend\/[^"]+\.js)"/g)].map(match => match[1]);
+  assert.ok(scripts.length <= 9, 'blocking frontend scripts = ' + scripts.length);
+  const files = [...standalone.matchAll(/(?:href|src)="(frontend\/[^"]+)"/g)].map(match => match[1]);
   assert.ok(files.some(file => file.endsWith('.css')));
   assert.ok(files.some(file => file.endsWith('.js')));
   for (const file of files) {
@@ -51,6 +54,18 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     assert.match(response.headers.get('content-type'), /^text\/javascript/);
     assert.ok((await response.text()).length > 0);
   }
+  const {phoneScripts} = require('../snow-phone-music.cjs');
+  assert.deepEqual(scripts.flatMap(file => phoneScripts.get('/' + file) ?? [file]), files.filter(file => file.endsWith('.js')));
+  assert.equal(new Set(files).size, files.length);
+  for (const [url, sources] of phoneScripts) {
+    const response = await fetch(origin + url);
+    assert.equal(response.status, 200, url);
+    assert.match(response.headers.get('content-type'), /^text\/javascript/);
+    assert.equal(await response.text(), sources.map(file =>
+      require('node:fs').readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n;\n'));
+    assert.equal((await fetch(origin + url, {headers:{'Sec-Fetch-Site':'cross-site'}})).status, 403);
+  }
+  assert.equal((await fetch(origin + '/frontend/phone-other.js')).status, 404);
   const localhost = 'http://localhost:' + port;
   assert.equal((await fetch(localhost + '/')).status, 403);
   assert.equal((await fetch(localhost + '/api/music/qr/challenge')).status, 200);

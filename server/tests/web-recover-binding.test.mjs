@@ -1,21 +1,34 @@
+import {factoryBody} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import {phoneFactory,phoneSource} from './schedule-fixture.mjs';
 import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+const bindingSource=phoneSource('tool-binding'),navigation=phoneSource('navigation');
 const clientSource=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
-const start=html.indexOf('let appToolBinding,');
-const end=html.indexOf('function appToolPermissionRows(',start);
-const change=html.indexOf('async function changeAppToolPermission(',end);
-const hide=html.indexOf("window.addEventListener('pagehide'",change);
-const storage=html.indexOf("window.addEventListener('storage'",hide);
-const open=html.indexOf('function openPage(target){');
-const back=html.indexOf('async function navigateBack(',open);
+const bindingsBody=factoryBody(bindingSource).body,nav=factoryBody(navigation).body;
+const start=bindingsBody.find(node=>node.kind==='let'&&node.declarations.some(item=>item.id.name==='appToolBinding')).start;
+const end=bindingsBody.find(node=>node.id?.name==='appToolPermissionRows').start;
+const change=bindingsBody.find(node=>node.async&&node.id?.name==='changeAppToolPermission').start;
+const listener=event=>bindingsBody.find(({expression:call})=>call?.callee?.object?.name==='window'&&
+  call.callee.property.name==='addEventListener'&&call.arguments[0].value===event).start;
+const hide=listener('pagehide'),storage=listener('storage');
+const open=nav.find(node=>node.id?.name==='openPage').start;
+const back=nav.find(node=>node.async&&node.id?.name==='navigateBack').start;
 assert.ok(start>0&&end>start&&change>end&&hide>change&&storage>hide&&open>0&&back>open);
+
+function bindings(ctx){
+  return phoneFactory('tool-binding',ctx,`
+    ensureAppToolClientId,
+    seed(reference){
+      appToolBinding=reference;
+      appToolClientId=reference.clientInstanceId;
+    }`)(ctx);
+}
 
 function departure(reference){
   return {path:'/app-tools/bindings/depart',method:'POST',body:reference,keepalive:true,autoConnect:false};
@@ -50,12 +63,11 @@ for(const [label,accountMode,support,managed] of [
       if(path==='/app-tools/bindings/suspend')policy.suspend(owner,body);
       if(path==='/app-tools/bindings/release')policy.unbind(owner,body);
     };
-    const inspect=vm.runInNewContext(html.slice(start,end)+html.slice(hide,storage)+`
-      appToolBinding=binding.reference;
-      appToolGranted.set('calendar.read',binding.permissions['calendar.read']);
-      ()=>!appToolBinding&&!appToolGranted.size
-    `,{window,snowTaskSupport:support,accountMode,binding,modelClient:()=>({modelSettings}),
+    const api=bindings({window,snowTaskSupport:support,accountMode,modelClient:()=>({modelSettings}),
       chatJobs:new Map(),view:{querySelectorAll:()=>[control]},sessionStorage:{getItem:()=>null}});
+    api.seed(binding.reference);
+    api.appToolGranted.set('calendar.read',binding.permissions['calendar.read']);
+    const inspect=()=>!api.appToolBinding&&!api.appToolGranted.size;
     window.dispatchEvent(new Event('pagehide'));
     assert.equal(inspect(),true);
     assert.equal(control.checked,false);
@@ -71,14 +83,17 @@ function managedPage(modelSettings){
   const window=new EventTarget(),document=new EventTarget();
   window.snowTaskSupport=true;
   const control={checked:false,dataset:{appPermission:'calendar.read'}};
-  const api=vm.runInNewContext(html.slice(start,end)+html.slice(change,storage)+html.slice(open,back)+`
-    ({restore:()=>restoreAppToolBinding(roleId,true),binding:()=>appToolBinding,
-      grant:()=>changeAppToolPermission(control),openPage})
-  `,{window,document,control,accountMode:true,uuid:randomUUID,AbortSignal,roleId:'a',page:'chat',
-    state:{settings:{behavior4:true}},role:()=>({id:'a'}),roleAppScopes:()=>[['calendar.read']],
-    hasForegroundTools:()=>true,modelClient:()=>({modelSettings}),chatJobs:new Map(),
+  const ctx={window,document,accountMode:true,uuid:randomUUID,AbortSignal,route:{roleId:'a',page:'chat'},
+    state:{settings:{behavior4:true}},role:()=>({id:'a'}),permissionNames:[],SnowPhoneModelClient:{accountTools:true},
+    modelClient:()=>({modelSettings}),chatJobs:new Map(),
     view:{querySelectorAll:()=>[control],querySelector:()=>null},settingsHub:{enter(){}},memoryPreview:{select(){}},
-    imagePreview:null,forumView:{},peekSession:null,musicAudio:null,musicMinimized:true,stopSpeech(){},render(){}});
+    leaveImagePreview(){},enterModelPage(){},resetForum(){},leaveInspection(){},
+    switchMusicPage(){},closeCouplePanel(){},stopSpeech(){},render(){}};
+  const tools=bindings(ctx);
+  const {openPage}=phoneFactory('navigation',ctx)({...ctx,toolBindingApi:tools,
+    restoreAppToolBinding:tools.restoreAppToolBinding,leaveAppToolRole:tools.leaveAppToolRole});
+  const api={restore:()=>tools.restoreAppToolBinding(ctx.route.roleId,true),binding:()=>tools.appToolBinding,
+    grant:()=>tools.changeAppToolPermission(control),openPage};
   return {window,document,control,...api};
 }
 
@@ -161,8 +176,8 @@ test('a managed binding created after pagehide departs instead of releasing the 
 });
 
 function pageClient(sessionStorage,accountMode,snowTaskSupport){
-  return vm.runInNewContext(html.slice(start,end)+'\nensureAppToolClientId',
-    {window:{snowTaskSupport},snowTaskSupport,sessionStorage,accountMode,uuid:randomUUID});
+  const window=Object.assign(new EventTarget(),{snowTaskSupport});
+  return bindings({window,sessionStorage,accountMode,uuid:randomUUID}).ensureAppToolClientId;
 }
 
 test('managed documents keep separate stable client IDs without replacing a previous tab ID',()=>{
@@ -206,14 +221,12 @@ test('resuming an unchanged account grant keeps the bridge until the same client
 
 test('a managed role switch leaves the active bridge to its original turn',t=>{
   const {owner,policy,binding,turn}=activeTurn(t);
-  const job={},window={snowTaskSupport:true};
-  const change=vm.runInNewContext(html.slice(start,end)+`
-    appToolBinding=binding.reference;
-    appToolClientId=binding.reference.clientInstanceId;
-    ()=>{leaveAppToolRole();return [appToolBinding,ensureAppToolClientId()];}
-  `,{window,accountMode:true,binding,chatJobs:new Map([['a',job]]),uuid:randomUUID,
+  const job={},window=Object.assign(new EventTarget(),{snowTaskSupport:true});
+  const api=bindings({window,accountMode:true,chatJobs:new Map([['a',job]]),uuid:randomUUID,
     modelClient:()=>({modelSettings:async(path,{body})=>policy.unbind(owner,body)})});
-  const [current,next]=change();
+  api.seed(binding.reference);
+  api.leaveAppToolRole();
+  const current=api.appToolBinding,next=api.ensureAppToolClientId();
   assert.equal(current,undefined);
   assert.notEqual(next,binding.reference.clientInstanceId);
   assert.equal(job.detachedBinding,binding.reference);
