@@ -96,10 +96,11 @@ for (const scenario of ['missing', 'overdue']) test('read-only navigation preser
     ['opening', 'salary:2026-07-05'] : ['opening', 'salary:2026-06-05', 'salary:2026-07-05']);
 });
 
-test('a first-run wallet is visible to app code but an unrelated save omits it', async t => {
+for (const result of ['untouched', 'declined', 'save failure', 'confirmed']) test('first-run wallet after transfer ' + result, async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
   const page = await context.newPage();
+  page.setDefaultTimeout(5000);
   await page.route(origin + '/', async route => {
     const html = readFileSync(path.join(root, '小手机.html'), 'utf8');
     const hook = 'async function save(avatarUpdate){';
@@ -114,10 +115,41 @@ test('a first-run wallet is visible to app code but an unrelated save omits it',
   }, stateKey);
   await page.goto(origin);
   assert.equal(await page.evaluate(() => globalThis.fixture.state.wallet?.ledger[0].kind), 'opening');
+  if (result !== 'untouched') {
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('[data-role=synthetic-char]').click();
+    await page.locator('[data-action=extras]').click();
+    await page.locator('[data-extra="转账"]').click();
+    await page.locator('#chatTransferAmount').fill(result === 'declined' ? '999999' : '3.25');
+    if (result === 'save failure') {
+      await oncePhoneDialog(page, dialog => dialog.accept());
+      await page.evaluate(key => {
+        const write = globalThis.Storage.prototype.setItem;
+        globalThis.Storage.prototype.setItem = function(name, value) {
+          if (name === key) {
+            globalThis.Storage.prototype.setItem = write;
+            throw new globalThis.DOMException('simulation', 'QuotaExceededError');
+          }
+          return write.call(this, name, value);
+        };
+      }, stateKey);
+    }
+    await page.locator('#chatTransfer button[type=submit]').click();
+    if (result === 'confirmed') {
+      await page.locator('.mine.chat-transfer-message').waitFor();
+      const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), stateKey);
+      assert.equal(saved.wallet.ledger.at(-1).cents, -325);
+      assert.equal(saved.messages.filter(row => row.transferCents === 325).length, 1);
+      return;
+    }
+    await page.locator('#chatTransfer [role=status]').filter({hasText:result === 'declined' ? /不足/ : /未保存/}).waitFor();
+  }
   assert.equal(await page.evaluate(async key => {
     const {state,save} = globalThis.fixture;
     state.settings.systemLanguage = 'en';
     if (!await save()) throw Error('save failed');
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (saved.settings.systemLanguage !== 'en' || saved.messages.some(row => row.transferCents === 325)) throw Error('unexpected save');
     return Object.hasOwn(JSON.parse(localStorage.getItem(key)), 'wallet');
   }, stateKey), false);
 });

@@ -346,8 +346,14 @@ if(!state.wallet){
   });
 }
 let walletSalaryPending=false,walletSalaryRetry=0,walletView={category:'expense'};
-function settleWallet(now=new Date()){
-  state.wallet=settleWalletRecord(state.wallet,now);
+function walletRollback(snapshot=state){
+  // Preserve the non-enumerable opening balance as well as existing ledgers.
+  const before=Object.getOwnPropertyDescriptor(state,'wallet');
+  return ()=>{state=snapshot;Object.defineProperty(state,'wallet',before);};
+}
+function settleWallet(now){
+  const {wallet}=state;
+  state.wallet=settleWalletRecord({...wallet,ledger:wallet.ledger.slice()},now);
   return state.wallet;
 }
 function runWalletTask(task){
@@ -378,9 +384,9 @@ function syncWalletSalary(now){
   walletSalaryPending=true;
   runWalletTask(async()=>{
     if(state.wallet?.nextSalaryMonth>due)return;
-    const previous=state.wallet?structuredClone(state.wallet):undefined;
+    const rollback=walletRollback();
     settleWallet(now);
-    if(!await save()){state.wallet=previous;walletSalaryRetry=now.getTime()+60000;return;}
+    if(!await save()){rollback();walletSalaryRetry=now.getTime()+60000;return;}
     if(page==='app'&&appName==='钱包')render();
   }).finally(()=>{walletSalaryPending=false;});
 }
@@ -10282,7 +10288,7 @@ async function placeWalletDelivery(){
   const cart=deliveryCart();
   const recipient=state.roles.find(char=>char.id===delivery.recipient);
   if(!cart.count||!recipient)return;
-  const previous=structuredClone(state);
+  const rollback=walletRollback(structuredClone(state));
   const order={
     id:uuid(),shop:deliveryName(delivery.shop),roleId:recipient.id,recipient:name(recipient),
     items:cart.items,packing:cart.packing,fee:cart.fee,total:cart.total,
@@ -10290,14 +10296,14 @@ async function placeWalletDelivery(){
   };
   if(order.payment==='self'){
     if(!walletDebit(order.id,'takeout',order.shop,Math.round(order.total*100),order.createdAt)){
-      state=previous;walletPaymentError();return;
+      rollback();walletPaymentError();return;
     }
     startDelivery(order);
   }
   (state.deliveryOrders??={})[order.id]=order;
   state.messages.push({role:recipient.id,deliveryOrderId:order.id,text:'外卖订单 · '+order.shop,author:order.payment==='character'?'char':'user',createdAt:order.createdAt});
   if(order.status==='delivering')deliveryReply(order,'I saw your order. Thanks for getting me '+order.items[0].name+'!');
-  if(!await save()){state=previous;return;}
+  if(!await save()){rollback();return;}
   delivery.orderId=order.id;
   delete delivery.carts[delivery.shop];
   delivery.view='result';
@@ -13314,17 +13320,17 @@ async function shopPlaceOrder(form){
   const lines=data.cart.filter(row=>row.selected).map(({selected,...row})=>row);
   if(!lines.length||(recipientId!=='user'&&!char))return;
   const createdAt=Date.now();
-  const previous=structuredClone(state);
+  const rollback=walletRollback(structuredClone(state));
   const id=uuid();
   if(!walletDebit(id,'shopping',lines[0].title,shopTotal(lines),createdAt)){
-    state=previous;walletPaymentError();return;
+    rollback();walletPaymentError();return;
   }
   const arrivesAt=createdAt+shopDeliveryMs;
   data.orders.unshift({id,lines,recipientId,roleId:char?.id,
     recipient:char?name(char):(state.user?.nickname||state.user?.name||'User'),
     createdAt,shippedAt:createdAt+shopDeliveryMs/4,arrivesAt});
   data.cart=data.cart.filter(row=>!row.selected);
-  if(!await save()){state=previous;return;}
+  if(!await save()){rollback();return;}
   shop.draft=null;
   shop.orderBack=false;
   shop.screen='orders';
@@ -17136,11 +17142,11 @@ function showChatTransfer(container,recipientId){
           status.textContent=t('找不到收款角色。','The recipient could not be found.');
           return;
         }
-        const previousWallet=structuredClone(state.wallet),createdAt=Date.now();
+        const rollback=walletRollback(),createdAt=Date.now();
         const text=t('转账','Transfer')+' · '+walletMoney(cents);
         const transferId=uuid();
         if(!walletDebit(transferId,'transfer',text+' · '+name(recipient),cents,createdAt)){
-          state.wallet=previousWallet;
+          rollback();
           status.textContent=t('钱包余额不足。','Insufficient wallet balance.');
           return;
         }
@@ -17148,7 +17154,7 @@ function showChatTransfer(container,recipientId){
         state.messages.push({role:recipientId,text:text+(description?'\n'+description:''),kind:'transfer',
           transferId,transferCents:cents,transferNote:description,author:'user',createdAt});
         if(!await save()){
-          state.wallet=previousWallet;
+          rollback();
           state.messages.pop();
           status.textContent=t('转账未保存，请重试。','The transfer could not be saved. Try again.');
           return;
