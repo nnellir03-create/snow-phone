@@ -124,7 +124,8 @@ export const accountClient=`(()=>{
       if(action!=='clear')for(const kind of ['text','voice','image']){
         try{localStorage.removeItem(prefix+kind);}catch{/* A disabled storage area cannot supply device keys. */}
       }
-      if(action!=='clear')window.dispatchEvent(new Event('snow-account-closed'));
+      if(action==='clear')await window.SnowPhoneModelClient.releaseRoleMedia?.(role);
+      else window.dispatchEvent(new Event('snow-account-closed'));
       location.reload();
     },
     async name(){
