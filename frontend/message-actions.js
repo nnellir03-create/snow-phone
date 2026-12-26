@@ -1,0 +1,444 @@
+function createMessageActions({phoneDialogs,legacyStore,state,systemLocale,systemText,showTemporaryDialog,route,view,esc,
+    pic,messages,save,walletMoney,newCalendarEvent,chatQuoteDrafts,quoteUnavailable,quoteText,
+    draftQuotes,addChatQuote,readOnlyQuoteMenu,memoryPreview,messageSavedByUser,savedHeart,
+    savedReactions,reactionButtons,chatJobs,chatResults,chatStaged,modelClient,
+    textRequestFailure,stopChatJob,rememberChatFailure,clearWithdrawnMedia,withdrawalNotice,
+    replyToPrivateMessage,saveChatPhoto,clearMessageAudio,voiceBlob,downloadBlob,imagesApi,
+    sceneRowIds,generateMessageImage,generateChatScene,generateAppImage,uiIcon,
+    voiceAddressText,saveMessageVoice,toggleCoupleMessage,musicShareText,render,uuid}){
+function readReactions(value){
+  const split=new Intl.Segmenter(undefined,{granularity:'grapheme'});
+  return [...new Set([...split.segment(value)].map(item=>item.segment).filter(item=>/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(item)))];
+}
+function messageActionButton(key,icon,label,saved){
+  return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
+    uiIcon(icon)+'</span><span class="message-action-label">'+label+'</span></button>';
+}
+function stagedMessageMenu(bubble){
+  const id=route.roleId,parts=chatStaged.get(id),item=parts?.find(part=>part.key===bubble.dataset.staged);
+  const current=()=>route.page==='chat'&&route.roleId===id&&view.contains(bubble)&&chatStaged.get(id)===parts&&
+    parts.includes(item)&&!view.querySelector('#chatForm[data-saving]');
+  if(!item||!current())return;
+  const dialog=document.createElement('dialog'),t=voiceAddressText;
+  dialog.className='message-dialog';
+  dialog.dataset.messageRole=id;
+  dialog.setAttribute('aria-label',systemText('消息操作'));
+  dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+systemText('消息操作')+
+    '</b><button class="sheet-close" data-message="close" aria-label="'+systemText('关闭')+'">×</button></div><div class="message-actions">'+
+    messageActionButton('copy','copy',t('复制','Copy'))+messageActionButton('edit','pencil',systemText('编辑'))+
+    messageActionButton('delete','extraDelete',systemText('删除'))+'</div><div data-message-edit></div><p class="message-status" role="status"></p>';
+  const status=dialog.querySelector('.message-status');
+  dialog.onclick=async e=>{
+    e.stopPropagation();
+    const action=e.target.closest('button')?.dataset.message;
+    if(!action&&e.target!==dialog)return;
+    if(!current()||action==='close'||e.target===dialog)return dialog.close();
+    if(action==='copy'){
+      try{await navigator.clipboard.writeText(item.text);dialog.close();}
+      catch{status.textContent=t('无法复制，请检查剪贴板权限。','Could not copy. Check clipboard access.');}
+    }else if(action==='edit'){
+      dialog.querySelector('[data-message-edit]').innerHTML='<label class="line">'+systemText('编辑文字')+
+        '<textarea></textarea></label><button class="primary" data-message="commit">'+systemText('保存')+'</button>';
+      const editor=dialog.querySelector('textarea');
+      editor.value=item.text;
+      editor.focus();
+    }else if(action==='commit'){
+      const text=dialog.querySelector('textarea').value.trim();
+      if(!text){status.textContent=t('请输入消息文字。','Enter message text.');return;}
+      item.text=text;
+      bubble.querySelector('span.bubble-text').textContent=text;
+      dialog.close();
+    }else if(action==='delete'){
+      if(!await phoneDialogs.confirm(t('删除这段文字？','Delete this part?'))||!dialog.open||!current())return;
+      parts.splice(parts.indexOf(item),1);
+      if(!parts.length)chatStaged.delete(id);
+      bubble.closest('.chat-status-item').remove();
+      dialog.close();
+    }
+  };
+  showTemporaryDialog(dialog);
+}
+function openChatBubble(bubble){
+  if(bubble.hasAttribute('data-staged'))return stagedMessageMenu(bubble);
+  const message=state.messages[Number(bubble.dataset.bubble)];
+  if(!message||route.page!=='chat'||message.role!==route.roleId)return;
+  const thumbnail=bubble.querySelector(':scope > img.photo');
+  if(!thumbnail||!bubble.classList.contains('chat-photo'))return messageMenu(message);
+  if(thumbnail.getAttribute('src')!==pic(message.photo))return;
+  const dialog=document.createElement('dialog');
+  const en=systemLocale()==='en';
+  dialog.className='chat-photo-preview';
+  dialog.dataset.messageRole=message.role;
+  dialog.dataset.messageId=message.id||'';
+  dialog.setAttribute('aria-label',en?'Image preview':'图片预览');
+  dialog.innerHTML='<header><button type="button" data-preview-actions aria-label="'+systemText('消息操作')+'">'+uiIcon('photoMore')+
+    '</button><button type="button" data-preview-close autofocus aria-label="'+systemText('关闭')+'">'+
+    '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>'+
+    '</header><img alt="'+(en?'Chat image':'聊天图片')+'"><footer><button type="button" data-preview-favorite></button>'+
+    '<a download aria-label="'+(en?'Save image':'保存图片')+'">'+uiIcon('extraDownload')+'</a>'+
+    '<button type="button" data-preview-regenerate aria-label="'+systemText('重生')+'">'+uiIcon('refresh')+'</button></footer><div role="status"></div>';
+  const image=dialog.querySelector('img'),link=dialog.querySelector('a');
+  const status=dialog.querySelector('[role=status]'),favorite=dialog.querySelector('[data-preview-favorite]');
+  const regenerate=dialog.querySelector('[data-preview-regenerate]'),actions=dialog.querySelector('[data-preview-actions]');
+  const controller=new AbortController();
+  function updateFavorite(){
+    const saved=messageSavedByUser(message);
+    favorite.setAttribute('aria-pressed',String(saved));
+    favorite.setAttribute('aria-label',saved?systemText('取消收藏'):(en?'Favorite':'收藏'));
+    favorite.innerHTML=uiIcon(saved?'extraHeart':'extraHeartOutline');
+  }
+  updateFavorite();
+  favorite.onclick=async()=>{
+    if(!state.messages.includes(message))return;
+    favorite.disabled=regenerate.disabled=actions.disabled=true;
+    const saved=await toggleCoupleMessage(message);
+    if(saved===undefined)status.textContent=en?'Could not save changes.':'收藏变更未保存。';
+    else{
+      status.textContent='';
+      bubble.querySelector('.message-saved-heart')?.remove();
+      if(saved)bubble.insertAdjacentHTML('beforeend',savedHeart(true));
+    }
+    updateFavorite();
+    favorite.disabled=regenerate.disabled=actions.disabled=false;
+  };
+  dialog.addEventListener('click',event=>{
+    if(event.target===dialog){dialog.close();return;}
+    if(event.target!==image||!image.naturalWidth||!image.naturalHeight)return;
+    // The image element covers the full grid cell. Only the contained pixels count as the picture.
+    const rect=image.getBoundingClientRect();
+    const scale=Math.min(rect.width/image.naturalWidth,rect.height/image.naturalHeight);
+    if(Math.abs(event.clientX-rect.left-rect.width/2)>image.naturalWidth*scale/2||
+       Math.abs(event.clientY-rect.top-rect.height/2)>image.naturalHeight*scale/2)dialog.close();
+  });
+  image.onerror=()=>{
+    status.textContent=en?'Unable to load the image.':'图片加载失败。';
+    link.removeAttribute('href');
+  };
+  // The thumbnail can be evicted while the preview stays open. Own its URL until close.
+  const original=message.photo;
+  let previewUrl;
+  if(legacyStore.media&&/^(?:snow-phone|nellie)-media:/.test(original)){
+    void legacyStore.media.blob(original).then(blob=>{
+      if(!dialog.open||message.photo!==original||!state.messages.includes(message))return;
+      previewUrl=URL.createObjectURL(blob);
+      image.src=link.href=previewUrl;
+    }).catch(()=>{if(dialog.open&&message.photo===original)image.onerror();});
+  }else image.src=link.href=thumbnail.src;
+  link.download='SnowPhone-'+Date.now();
+  regenerate.onclick=async()=>{
+    if(!state.messages.includes(message)||regenerate.disabled)return;
+    const previous=message.photo;
+    const source=message.text&&message.author==='char'?message:messages(message.role).find(row=>
+      (message.imageSourceId&&row.id===message.imageSourceId)||(message.id&&row.charMedia?.id===message.id));
+    const media=source?.charMedia;
+    const description=media?.kind==='image'&&(source===message||media.id===message.id)?media.description:'';
+    const custom=!description&&!source?.text;
+    const prompt=custom?(await phoneDialogs.prompt(en?'Describe a new image. The original will be kept.':'请描述要生成的新图片，原图会保留。'))?.trim():'';
+    if(custom&&(!prompt||!dialog.open||message.revoked||!state.messages.includes(message)))return;
+    favorite.disabled=regenerate.disabled=actions.disabled=true;
+    status.textContent=en?'Generating image…':'正在生成图片…';
+    try{
+      const {signal}=controller;
+      const attempt=description&&uuid();
+      const photo=description?await generateChatScene(description,signal,attempt,message.role):
+        custom?await generateAppImage(prompt,signal,'private-chat-image',undefined,{role:message.role}):await generateMessageImage(source,signal);
+      if(!dialog.open||!state.messages.includes(message)||message.photo!==previous)return;
+      if(custom){
+        await saveChatPhoto({role:message.role,author:message.author},photo);
+        dialog.close();render();return;
+      }
+      message.photo=photo;
+      if(!await save()){
+        message.photo=previous;
+        throw Error(en?'Could not save image.':'图片未保存。');
+      }
+      if(attempt)window.snowAccount?.confirmTurn?.(attempt);
+      thumbnail.removeAttribute('srcset');
+      thumbnail.src=image.src=link.href=pic(photo);
+      link.download='SnowPhone-'+Date.now();
+      status.textContent='';
+    }catch(error){
+      if(dialog.open)status.textContent=textRequestFailure(error);
+    }finally{favorite.disabled=regenerate.disabled=actions.disabled=false;}
+  };
+  dialog.querySelector('[data-preview-close]').onclick=()=>dialog.close();
+  dialog.querySelector('[data-preview-actions]').onclick=()=>{
+    dialog.close();
+    if(state.messages.includes(message))messageMenu(message);
+  };
+  dialog.addEventListener('close',()=>{
+    controller.abort(new DOMException('page_detached','AbortError'));
+    if(previewUrl)URL.revokeObjectURL(previewUrl);
+    dialog.remove();
+  },{once:true});
+  document.body.append(dialog);
+  phoneDialogs.show(dialog);
+}
+function canWithdrawMessage(m){
+  return m.role===route.roleId&&m.author==='user'&&!m.revoked&&!legacyStore.isHistoryOnly?.(m.role,m.id)&&
+    (!m.kind||['text','voiceMessage','photo','image','sticker'].includes(m.kind))&&
+    !['transferId','transferCents','shopOrderId','deliveryOrderId','gift','amberCard','gameInvite','toysInvite',
+      'voiceCall','listenInvite','musicShare','songComment','musicQuote','forumPostId'].some(key=>m[key]!=null);
+}
+function withdrawSelection(dialog,m){
+  const id=m.role,items=messages(id).filter(canWithdrawMessage);
+  if(!items.includes(m))return;
+  const t=voiceAddressText;
+  dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+
+    t('撤回消息','Withdraw messages')+'</b><button type="button" data-message="close" class="sheet-close" aria-label="'+systemText('关闭')+'">×</button></div>'+
+    '<div class="withdraw-list">'+items.map((item,i)=>'<label><input type="checkbox" data-withdraw-item="'+i+'"'+(item===m?' checked':'')+'>'+
+      '<span data-keep-language>'+esc(quoteText(item)||t('消息','Message'))+'</span></label>').join('')+'</div>'+
+    '<p class="message-status" role="status"></p><button type="button" class="primary" data-withdraw-confirm></button>';
+  const inputs=Array.from(dialog.querySelectorAll('[data-withdraw-item]'));
+  const selected=()=>inputs.filter(input=>input.checked).map(input=>items[Number(input.dataset.withdrawItem)]);
+  const submit=dialog.querySelector('[data-withdraw-confirm]');
+  const status=dialog.querySelector('.message-status');
+  dialog.onchange=()=>{
+    const count=selected().length;
+    submit.textContent=t('确认撤回','Withdraw')+' · '+count;
+    submit.disabled=!count;
+  };
+  dialog.onchange();
+  dialog.querySelector(':checked').scrollIntoView({block:'nearest'});
+  submit.onclick=async e=>{
+    e.stopPropagation();
+    const targets=new Set(selected());
+    if(route.page!=='chat'||id!==route.roleId||!targets.size||[...targets].some(row=>!state.messages.includes(row)||!canWithdrawMessage(row))){
+      status.textContent=t('消息已变更，请重新选择。','Messages changed. Select them again.');return;
+    }
+    submit.disabled=true;
+    for(const input of inputs)input.disabled=true;
+    const job=chatJobs.get(id);
+    if(job&&targets.has(job.message))stopChatJob(id);
+    const replaced=new Map();
+    state.messages=state.messages.map(item=>{
+      if(!targets.has(item))return item;
+      const withdrawn=withdrawalNotice(item);
+      replaced.set(withdrawn,item);
+      return withdrawn;
+    });
+    if(!await save()){
+      state.messages=state.messages.map(item=>replaced.get(item)||item);
+      status.textContent=t('未能保存，请重试。','Could not save. Please retry.');
+      for(const input of inputs)input.disabled=false;
+      submit.disabled=false;
+      if(route.page==='chat'&&route.roleId===id)render();
+      return;
+    }
+    for(const target of targets)clearWithdrawnMedia(target);
+    chatQuoteDrafts.set(id,draftQuotes(id));
+    if(targets.has(chatResults.get(id)?.message)){
+      chatResults.delete(id);
+      rememberChatFailure(id,null);
+    }
+    dialog.close();
+    if(route.page==='chat'&&route.roleId===id)render();
+  };
+}
+function messageMenu(m){
+  if(!m||m.revoked)return;
+  if(legacyStore.isHistoryOnly?.(m.role,m.id))return readOnlyQuoteMenu(m);
+  const isChar=m.author==='char';
+  const canClearRemembered=()=>isChar&&m.remembered===true&&m.role===route.roleId&&state.messages.includes(m)&&
+    !legacyStore.isHistoryOnly?.(m.role,m.id);
+  const dialog=document.createElement('dialog');
+  dialog.className='message-dialog';
+  dialog.dataset.messageRole=m.role;
+  dialog.dataset.messageId=m.id||'';
+  dialog.setAttribute('aria-label','消息操作');
+  dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="sheet-header"><div class="sheet-header-left"><button class="sheet-close" data-message="reactions" aria-controls="reactionPanel" aria-expanded="false" aria-label="表情回应">☺</button></div><b>消息操作</b><button class="sheet-close" data-message="close" aria-label="关闭">×</button></div>'+
+    '<div class="reaction-picker" id="reactionPanel" hidden><div class="reaction-input"><div class="reaction-picker" data-reaction-buttons>'+reactionButtons(m)+'</div><details class="emoji-preference"><summary>自选 12 个常用表情</summary><label class="line">用设备表情键盘输入 12 个不同的表情<input data-emoji-input value="'+esc(savedReactions().join(' '))+'"></label><button class="soft" data-message="saveReactions">保存常用表情</button></details></div></div>'+
+    '<div class="message-actions">'+[
+      ...(quoteText(m)?[['quote','chatQuote',voiceAddressText('引用','Quote')]]:[]),
+      ...(canWithdrawMessage(m)?[['withdraw','chatWithdraw',voiceAddressText('撤回','Withdraw')]]:[]),
+      ['regen','refresh','重生'],['delete','extraDelete','删除'],['turnMemory','notesFile',systemLocale()==='en'?'Turn memories':'本轮记忆'],
+      ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏'],
+      ...(canClearRemembered()?[['clearRemembered','notesFile',systemLocale()==='en'?'Remove memory flag':'取消记忆标记']]:[]),
+      ['longTerm','layers',systemLocale()==='en'?'Save to long-term memory':'保存为长期记忆']
+    ].filter(([key])=>key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
+      isChar||key==='mp3'&&m.recording||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
+      const saved=key==='couple'&&messageSavedByUser(m);
+      const text=saved?'取消收藏':label;
+      return messageActionButton(key,key==='couple'&&!saved?'extraHeartOutline':icon,text,saved);
+    }).join('')+'</div><div data-message-edit></div><p class="message-status" role="status"></p>';
+  dialog.addEventListener('close',()=>dialog.remove());
+  dialog.addEventListener('click',async e=>{
+    e.stopPropagation();
+    if(e.target===dialog){const box=dialog.getBoundingClientRect();if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)dialog.close();return;}
+    const target=e.target.closest('button');
+    if(!target)return;
+    if(!dialog.open||m.revoked||!state.messages.includes(m)){dialog.close();return;}
+    const status=dialog.querySelector('.message-status');
+    if(target.dataset.reaction!==undefined){
+      const emoji=savedReactions()[Number(target.dataset.reaction)];
+      m.reaction=m.reaction===emoji?'':emoji;
+      save();dialog.close();render();return;
+    }
+    const action=target.dataset.message;
+    if(action==='quote'){dialog.close();addChatQuote(m);return;}
+    if(action==='withdraw'){withdrawSelection(dialog,m);return;}
+    if(action==='clearRemembered'){
+      if(!canClearRemembered())return;
+      target.disabled=true;
+      m.remembered=false;
+      if(await save()){dialog.close();return;}
+      m.remembered=true;
+      target.disabled=false;
+      status.textContent=systemLocale()==='en'?'Could not save. Please retry.':'未能保存，请重试。';
+      return;
+    }
+    if(action==='turnMemory'){
+      const en=systemLocale()==='en';
+      const panel=dialog.querySelector('[data-message-edit]');
+      panel.style.cssText='max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left';
+      panel.replaceChildren();
+      if(!m.id||legacyStore.isHistoryOnly?.(m.role,m.id)){
+        status.textContent=en?'No recall log for this message.':'这条消息没有本轮召回记录。';return;
+      }
+      target.disabled=true;
+      status.textContent=en?'Loading…':'正在读取…';
+      try{
+        const ref=await memoryPreview.binding(m.role);
+        const data=await modelClient().memoryRequest('action',{ref,operation:{action:'turn',message:m.id}});
+        if(!dialog.open||route.roleId!==m.role)return;
+        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):(en?'No recalled items are available to show.':'本轮暂无可查看的召回内容。');
+        for(const item of data.items){
+          const block=document.createElement('article');
+          block.dataset.turnMemory='';
+          block.className='glass mem-card';
+          block.innerHTML='<strong>'+esc(item.title)+'</strong><p>'+esc(item.text)+'</p>';
+          panel.append(block);
+        }
+      }catch{status.textContent=en?'Recall log unavailable.':'暂时无法读取本轮记忆。';}
+      finally{target.disabled=false;}
+      return;
+    }
+    if(action==='longTerm'){memoryPreview.fromMessage(m,status);return;}
+    if(action==='couple'){
+      if(target.disabled)return;
+      target.disabled=true;
+      status.textContent=voiceAddressText('正在保存…','Saving…');
+      const saved=await toggleCoupleMessage(m).catch(()=>undefined);
+      target.disabled=false;
+      if(saved===undefined){status.textContent='收藏变更未保存。';return;}
+      const bubble=view.querySelector('[data-bubble="'+state.messages.indexOf(m)+'"]');
+      bubble?.querySelector('.message-saved-heart')?.remove();
+      if(saved&&bubble)bubble.insertAdjacentHTML('beforeend',savedHeart(true));
+      dialog.close();return;
+    }
+    if(action==='calendar'){dialog.close();newCalendarEvent(m);return;}
+    if(action==='close'){dialog.close();return;}
+    if(action==='reactions'){
+      const panel=dialog.querySelector('#reactionPanel');
+      panel.hidden=!panel.hidden;
+      target.setAttribute('aria-expanded',String(!panel.hidden));
+      return;
+    }
+    if(action==='saveReactions'){
+      const chosen=readReactions(dialog.querySelector('[data-emoji-input]').value);
+      if(chosen.length!==12){status.textContent='请选择 12 个不同的表情。当前 '+chosen.length+' 个。';return;}
+      state.settings.reactions=chosen;
+      const persisted=await save();
+      dialog.querySelector('[data-reaction-buttons]').innerHTML=reactionButtons(m);
+      status.textContent=persisted?'常用表情已保存。':'常用表情已暂存。';
+      return;
+    }
+    if(action==='edit'){
+      const editable=!isChar&&m.musicShare?m.musicShare.note:m.kind==='virtualLocation'?m.locationName:m.kind==='transfer'?m.transferNote:m.text;
+      dialog.querySelector('[data-message-edit]').innerHTML='<label class="line">编辑文字<textarea'+
+        (!isChar&&m.musicShare?' maxlength="2000"':m.kind==='virtualLocation'?' maxlength="40"':m.kind==='transfer'?' maxlength="120"':'')+'>'+esc(editable||'')+
+        '</textarea></label><button class="primary" data-message="commit">保存</button>';
+      dialog.querySelector('textarea').focus();return;
+    }
+    if(action==='mp3'||action==='image'){
+      target.disabled=true;
+      try{
+        if(action==='mp3'){
+          status.textContent='正在准备语音…';
+          const audio=await voiceBlob(m);
+          if(!dialog.open||!state.messages.includes(m)||m.revoked)return;
+          await saveMessageVoice(m,audio);
+          const extension={'audio/webm':'webm','audio/mp4':'m4a','audio/ogg':'ogg','audio/wav':'wav','audio/mpeg':'mp3'}[audio.type]||'mp3';
+          if(dialog.open){downloadBlob(audio,'语音-'+Date.now()+'.'+extension);status.textContent='已交给浏览器下载。';}
+        }else{
+          status.textContent='正在生成图片…';
+          const controller=new AbortController();
+          const close=()=>controller.abort(new DOMException('page_detached','AbortError'));
+          dialog.addEventListener('close',close,{once:true});
+          try{
+            const photo=await generateMessageImage(m,controller.signal);
+            if(!state.messages.includes(m)||!dialog.open)return;
+            await saveChatPhoto(m,photo);
+            dialog.close();if(route.page==='chat'&&route.roleId===m.role)render();
+          }finally{dialog.removeEventListener('close',close);}
+        }
+      }catch(error){status.textContent=textRequestFailure(error);}
+      finally{target.disabled=false;}
+      return;
+    }
+    let deletedPhotoIndex=-1;
+    if(action==='delete'){
+      if(!await phoneDialogs.confirm(voiceAddressText('删除这条消息？','Delete this message?'))||!dialog.open||m.revoked||!state.messages.includes(m))return;
+      const index=state.messages.indexOf(m);
+      if(m.photo)deletedPhotoIndex=index;
+      if(index>=0)state.messages.splice(index,1);
+    }
+
+    if(action==='commit'){
+      const text=dialog.querySelector('textarea').value.trim();
+      if(!text&&m.kind!=='transfer'&&(isChar||!m.musicShare)){status.textContent='请输入消息文字。';return;}
+      if(m.savedVoice?.audio)m.savedVoice=null;
+      if(!isChar&&m.musicShare){
+        m.musicShare.note=text;
+        m.text=musicShareText(m.musicShare);
+      }else if(m.kind==='virtualLocation'){
+        m.locationName=text;
+        m.text=systemText('位置')+' · '+text;
+      }else if(m.kind==='transfer'){
+        m.transferNote=text;
+        m.text=systemText('转账')+' · '+walletMoney(m.transferCents)+(text?'\n'+text:'');
+      }else if(m.kind==='shopGift'&&m.gift){
+        m.gift.title=text;
+        m.text=systemText('送礼')+' · '+text;
+      }else{
+        m.text=text;
+        if(Array.isArray(m.bubbleParts))m.bubbleParts=text.split(/\r?\n/).map(part=>part.trim()).filter(Boolean);
+      }
+    }
+    if(action==='regen'){
+      if(m.attemptId&&state.messages.some(item=>item.role===m.role&&item.attemptId===m.attemptId&&item.revoked)){
+        status.textContent=voiceAddressText('本轮含已撤回的消息，无法重生。','This reply contains a withdrawn message and cannot be regenerated.');return;
+      }
+      const index=state.messages.indexOf(m);
+      const prior=state.messages.slice(0,index);
+      const user=m.turnId?prior.find(item=>item.role===m.role&&item.author==='user'&&item.turnId===m.turnId):
+        prior.findLast(item=>item.role===m.role&&item.author==='user'&&(item.text||item.revoked));
+      if(!user||user.revoked){status.textContent=quoteUnavailable();return;}
+      dialog.close();
+      void replyToPrivateMessage(user,m);
+      return;
+    }
+    if(['delete','commit'].includes(action)){
+      clearMessageAudio(m);
+      imagesApi.messageImageScenes.delete(m);
+      sceneRowIds.delete(m);
+      const job=chatJobs.get(m.role);
+      if(job&&(job.message===m||job.siblings.includes(m)))stopChatJob(m.role);
+    }
+    if(deletedPhotoIndex>=0){
+      target.disabled=true;
+      if(!await save()){
+        state.messages.splice(deletedPhotoIndex,0,m);
+        status.textContent=systemLocale()==='en'?'Could not delete the image.':'图片删除未保存。';
+        target.disabled=false;
+        return;
+      }
+    }else void save();
+    dialog.close();render();
+  });
+  document.body.append(dialog);
+  phoneDialogs.show(dialog);
+}
+
+  return {openChatBubble,messageMenu};
+}

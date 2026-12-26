@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -76,17 +77,17 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
       globalThis.flow={state,save,
         // Avoid scheduling an unrelated model request while the seeded note is being committed.
         saveFixture:async()=>{
-          const previous=desktopPlanBusy;
-          desktopPlanBusy=true;
-          try{return await save()}finally{desktopPlanBusy=previous}
+          const previous=probe.desktopPlanBusy;
+          probe.desktopPlanBusy=true;
+          try{return await save()}finally{probe.desktopPlanBusy=previous}
         },
         open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
-        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};
-      async function save(avatarUpdate){`);
+        saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};
+      `);
     await route.fulfill(result);
   });
   const page=await context.newPage();

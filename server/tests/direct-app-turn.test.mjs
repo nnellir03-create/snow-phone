@@ -183,8 +183,7 @@ for(const sample of [
   });
 }
 
-import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
+import {appFactory} from './app-source.mjs';
 import {shopNoteTools} from '../dist/core/shop-note-tools.js';
 
 test('direct-name interfaces accept exactly one selector, retain original refs and distinguish missing receipts',()=>{
@@ -202,23 +201,21 @@ test('direct-name interfaces accept exactly one selector, retain original refs a
 });
 
 test('actual phone named-gift handler resolves current role catalog without a search or selecting an ambiguous item',async()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const code=html.slice(html.indexOf('function uniqueNamedGift('),html.indexOf('async function shopPlaceOrder('));
   const turnId=randomUUID(),state={user:{nickname:'Synthetic'},messages:[{author:'user',role:'a',turnId,text:'帮我买个礼物'}],
     shopping:{orders:[],recommendations:{a:[{id:'p1',title:'Travel pen',description:'Blue',category:'Stationery',cents:500},
       {id:'p2',title:'Duplicate',cents:700},{id:'p3',title:'Duplicate',cents:800}],b:[{id:'b1',title:'Other role only',cents:200}]}},wallet:{ledger:[]},deliveryOrders:{}};
   const stores=[{name:'Cafe A',category:'Food',menu:[['Scone','Fresh',8]]},{name:'Cafe B',category:'Food',menu:[['Scone','Fresh',9]]}];
   let writes=0;
-  const context={state,roleId:'a',page:'chat',document:{hidden:false},outstandingSaves:0,pendingStateSave:false,saveVersion:1,
-    legacyStore:{requireCurrent:async()=>{}},voiceAddressText:zh=>zh,TextEncoder,uuid:randomUUID,appToolText:(s,max)=>s.slice(0,max),
+  const context={state,route:{roleId:'a',page:'chat'},pageWrites:{outstandingSaves:0,pendingStateSave:false,saveVersion:1},
+    legacyStore:{requireCurrent:async()=>{}},voiceAddressText:zh=>zh,uuid:randomUUID,appToolText:(s,max)=>s.slice(0,max),
     shopCatalog:[],deliveryShops:stores,deliveryName:i=>stores[i].name,deliveryStore:i=>stores[i],
-    deliveryCart:i=>({packing:0,fee:0,total:stores[i].menu[0][2],minutes:5,items:[{name:'Scone'}]}),giftMenu:new Map(),
+    deliveryCart:i=>({packing:0,fee:0,total:stores[i].menu[0][2],minutes:5,items:[{name:'Scone'}]}),
     declinesSpending:text=>text.includes('不要'),deliveryOrder:id=>state.deliveryOrders[id],startDelivery:()=>{},shopDeliveryMs:1000,
-    shopDeliveredStage:2,shopDeliveryStage:o=>o.notifiedAt?2:0,rolePosting:()=>({}),commitAppToolFields:async fields=>{writes++;Object.assign(state,fields);}};
-  runInNewContext(code+';globalThis.registerGiftTools=registerShopNoteTools;',context);
+    shopDeliveryStage:o=>o.notifiedAt?2:0,rolePosting:()=>({}),commitAppToolFields:async fields=>{writes++;Object.assign(state,fields);}};
+  const {registerShopNoteTools}=appFactory('gift-tools',{document:{hidden:false},TextEncoder})(context);
   const guard=()=>{};guard.permit=async()=>{};
   const handlers=new Map();
-  context.registerGiftTools(handlers,'a',turnId);
+  registerShopNoteTools(handlers,'a',turnId);
   const run=(name,args)=>handlers.get(name)[1](args,AbortSignal.timeout(2000),guard);
   for(const productName of ['Other role only','Duplicate','Missing']){
     assert.equal((await run('send_shopping_gift',{productName})).status,'unavailable');
@@ -232,7 +229,7 @@ test('actual phone named-gift handler resolves current role catalog without a se
   await assert.rejects(run('send_shopping_gift',{productName:'Travel pen'}),/already_recorded/);
   assert.equal(writes,1);
   const mealTurn=randomUUID();state.messages.push({author:'user',role:'a',turnId:mealTurn,text:'帮我点外卖'});
-  context.registerGiftTools(handlers,'a',mealTurn);
+  registerShopNoteTools(handlers,'a',mealTurn);
   assert.equal((await run('send_takeout_gift',{dishName:'Scone'})).status,'unavailable');
   assert.equal(writes,1);
   assert.equal((await run('send_takeout_gift',{dishName:'Scone',shopName:'Cafe B'})).status,'ok');

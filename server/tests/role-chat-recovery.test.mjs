@@ -1,11 +1,11 @@
+import {appFactory} from './app-source.mjs';
 import assert from 'node:assert/strict';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {runInNewContext} from 'node:vm';
 import Fastify from 'fastify';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
@@ -25,12 +25,10 @@ const event={title:'约定',date:'2032-03-29',time:'09:00',utcOffsetMinutes:0};
 const create='create_calendar_event',generate='generate_character_schedule';
 const theme='change_chat_theme',music='manage_shared_music';
 function listening(tracks){
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const appText=html.slice(html.indexOf('function appToolText('),html.indexOf('function appToolLocalDate('));
-  const apply=html.slice(html.indexOf('async function applySharedMusic('),html.indexOf('function attachMusicAudio('));
-  const page={state:{},musicInviteRole:'a',musicTracks:()=>tracks,musicIndex:0,musicAudio:{paused:false},
-    hasForegroundTools:()=>false,performMusicAction:async()=>{page.musicIndex++;}};
-  return runInNewContext(appText+apply+'\napplySharedMusic',page);
+  const {appToolText}=appFactory('app-reads')({});
+  const player={musicInviteRole:'a',musicIndex:0,musicAudio:{paused:false}};
+  return appFactory('listening')({state:{},player,musicTracks:()=>tracks,appToolText,
+    hasForegroundTools:()=>false,performMusicAction:async()=>{player.musicIndex++;}}).applySharedMusic;
 }
 function fixture(t,plan){
   t.mock.timers.enable({apis:['Date'],now:instant});

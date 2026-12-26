@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {request} from 'node:http';
@@ -44,8 +45,8 @@ test('the account entry negotiates lossless compression without caching or encod
 });
 
 test('a slow role does not delay the next role and saved role order stays intact',async t=>{
-  const {page}=await openAccount(t,initial,html=>html.replace('async function save(avatarUpdate){',
-    'globalThis.fixtureRoles=state.roles.map(role=>role.id);async function save(avatarUpdate){'));
+  const {page}=await openAccount(t,initial,html=>probePhone(html,
+    'globalThis.fixtureRoles=state.roles.map(role=>role.id);'));
   let active=0,peak=0;
   await page.route('**/business/messages?*',async route=>{
     peak=Math.max(peak,++active);

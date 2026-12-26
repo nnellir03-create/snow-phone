@@ -1,5 +1,5 @@
 function createMemoryCatalog({tr,view,esc,btn,group,link,title,status,row,name,role,categories,label,nativeStatus,
-    loadNative,refresh,route,sessions,sync,phoneDialogs,open,toggle}){
+    loadNative,refresh,isCurrent,sync,phoneDialogs,open,toggle}){
   const relationNames=()=>({related:tr('相关','Related to'),samePerson:tr('同一人物','Same person'),before:tr('发生在此前','Happened before'),
     causes:tr('导致','Causes'),partOf:tr('属于','Part of'),updates:tr('后续进展','Follow-up to'),corrects:tr('更正旧记录','Corrects'),
     duplicate:tr('合并重复项','Merge duplicate')});
@@ -144,7 +144,7 @@ function createMemoryCatalog({tr,view,esc,btn,group,link,title,status,row,name,r
     if(action==='filePreview'){
       const file=view.querySelector('[data-memory-import]').files[0];
       if(!file||file.size>4*1024*1024){p.failure=tr('请选择不超过 4 MiB 的 JSON。','Choose a JSON file up to 4 MiB.');p.data=null;return refresh(s);}
-      const current=()=>route.page==='memory'&&sessions.get(route.roleId)===s&&s.screen===p;
+      const current=()=>isCurrent(s)&&s.screen===p;
       try{
         const bytes=await file.arrayBuffer();
         if(!current()||view.querySelector('[data-memory-import]').files[0]!==file)return;

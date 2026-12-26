@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {gardenAccess} from '../dist/core/garden-browser.js';
 import {mock} from './sdk-provider.mjs';
 import assert from 'node:assert/strict';
@@ -67,9 +68,9 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
         if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
           return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
         if(url.pathname==='/snow-phone'){
-          const response=await route.fetch(),marker='function gardenAction(button){';
-          return route.fulfill({response,body:(await response.text()).replace(marker,
-            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks,tendGarden});'+marker)});
+          const response=await route.fetch();
+          return route.fulfill({response,body:probePhone(await response.text(),
+            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks:probe.gardenDailyTasks,tendGarden});')});
         }
         return route.continue();
       });

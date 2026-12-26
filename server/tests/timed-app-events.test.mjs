@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -172,8 +173,8 @@ for(const busy of [note,invite,undefined])test(busy?
   const repo=target.authority.repo;
   browser=await chromium.launch();
   const context=await browser.newContext({timezoneId:'UTC',serviceWorkers:'block'});
-  channel=await routeAccount(context,target.socketPath,undefined,html=>html.replace('async function save(avatarUpdate){',
-    'globalThis.settled=()=>!outstandingSaves&&!desktopPlanBusy&&!dailyInvitationPending;async function save(avatarUpdate){'));
+  channel=await routeAccount(context,target.socketPath,undefined,html=>probePhone(html,
+    'globalThis.settled=()=>!pageWrites.outstandingSaves&&!probe.desktopPlanBusy&&!probe.dailyInvitationPending;'));
   const page=await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror',error=>channel.failures.push(error.message));

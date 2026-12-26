@@ -1,15 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
-import {readFileSync} from 'node:fs';
+import {appFactory} from './app-source.mjs';
 import {canOfferTakeout,declinesSpending,spendsFunds} from '../dist/core/tool-selection.js';
 
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
 function pageTools(context={}){
-  const section=(from,to)=>html.slice(html.indexOf(from),html.indexOf(to,html.indexOf(from)));
-  vm.runInNewContext(section('function observeTurnWrites(', 'function declinedToolNotice(')+
-    section('const activityNames=', 'function activityReceipt('),context);
-  return context;
+  return appFactory('activity')(context);
 }
 const spending=['place_takeout_order','place_shopping_order','give_user_simulated_money','send_takeout_gift','send_shopping_gift','respond_takeout_proxy'];
 const history=text=>[{role:'user',text},...Array.from({length:11},()=>({role:'assistant',text:'Ordinary conversation.'}))];
@@ -47,17 +42,21 @@ test('past lookups, recommendations, unrelated refusals and assistant text do no
 });
 function noteTurn(){
   let confirmations=0;
-  const env=pageTools({
-    hasForegroundTools:()=>true,privateNotes:source=>source.notes,
+  const state={roles:[{id:'a'}],settings:{behavior4:true},notes:[{title:'Synthetic',body:'雪'.repeat(80)+'第二段'}]};
+  const env={saveVersion:{raw:JSON.stringify(state)}},reference={bindingId:'test',revision:1};
+  const {appToolHandlers}=appFactory('app-tools',{SnowPhoneLegacyStore:{parseState:JSON.parse}})({
+    state,pageWrites:env,route:{roleId:'a',page:'chat'},player:{},chatJobs:new Map(),
+    toolBindingApi:{appToolBinding:reference},appToolGranted:new Map([['notes.read',Infinity]]),
+    legacyStore:{requireVersion:version=>assert.equal(version,env.saveVersion)},
+    hasForegroundTools:()=>true,privateNotes:source=>source.notes,privateReads:[],sharedGardenVersion:()=>null,
     privateNote:source=>{confirmations++;return source.notes[0]},
-    appToolText:(text,max)=>text.slice(0,max),saveVersion:{}
+    appToolText:(text,max)=>text.slice(0,max)
   });
-  const start=html.indexOf('const appToolReads=new Map([');
-  vm.runInNewContext(html.slice(start,html.indexOf("  ['inspect_phone_app'",start))+']);globalThis.read=appToolReads.get("read_notes")[1]',env);
-  const source={notes:[{title:'Synthetic',body:'雪'.repeat(80)+'第二段'}]};
-  const handlers=new Map([['read_notes',args=>env.read(source,'a',args)]]);
-  env.observeTurnWrites(handlers,{attempted:new Set()});
-  return {read:handlers.get('read_notes'),env,count:()=>confirmations};
+  const {prepareTurnHandlers}=appFactory('turn-actions')({pageWrites:env,watchActions:()=>{}});
+  const handlers=appToolHandlers('a',reference,()=>true,'note-turn');
+  prepareTurnHandlers(handlers,{attempted:new Set()});
+  const signal=new AbortController().signal;
+  return {read:args=>handlers.get('read_notes')(args,signal),env,count:()=>confirmations};
 }
 test('an approved read can continue at the exact next offset, and asks again before sharing',async()=>{
   const {read,count}=noteTurn();

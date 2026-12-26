@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
@@ -86,15 +87,15 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
       globalThis.flow={state,
         // Keep the desktop planner from consuming a scripted turn before the seeded note is committed.
         saveFixture:async()=>{
-          const previous=desktopPlanBusy;
-          desktopPlanBusy=true;
-          try{return await save()}finally{desktopPlanBusy=previous}
+          const previous=probe.desktopPlanBusy;
+          probe.desktopPlanBusy=true;
+          try{return await save()}finally{probe.desktopPlanBusy=previous}
         },books:legacyStore.books,chat:()=>go('chat','a'),open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
-        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave,
+        saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,
         replay:()=>{
           const message=state.messages.findLast(m=>m.role==='a'&&m.author==='user');
           const actions=new Map();
@@ -108,7 +109,7 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
               retained:!!privateTurnChoices(char,{...next,text:'不要收藏'},actions).keep};
           }finally{chatJobs.delete('a');}
         }};
-      async function save(avatarUpdate){`);
+      `);
     await route.fulfill(result);
   });
   await context.addInitScript(()=>{

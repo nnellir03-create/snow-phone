@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
@@ -142,7 +143,7 @@ for(const [protocol,mode] of [
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
       globalThis.flow={state,contact:checkAccountContact,daily:requestCharacterDaily,plan:refreshPlannedDesktopNote,
         failDiarySave:()=>{
           const original=saveState;
@@ -152,12 +153,12 @@ for(const [protocol,mode] of [
             return false;
           };
         },saveFixture:async()=>{
-        const prior=desktopPlanBusy;
-        desktopPlanBusy=true;
-        try{return await save()}finally{desktopPlanBusy=prior}
+        const prior=probe.desktopPlanBusy;
+        probe.desktopPlanBusy=true;
+        try{return await save()}finally{probe.desktopPlanBusy=prior}
       },open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},chat:()=>go('chat','a'),
-      saved:()=>!outstandingSaves&&!pendingStateSave,grant:changeAppToolPermission};
-      async function save(avatarUpdate){`);
+      saved:()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,grant:changeAppToolPermission};
+      `);
     await route.fulfill(result);
   };
   disposeRoute=await routeGateway(context,routePage);

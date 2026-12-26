@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
@@ -57,16 +58,16 @@ async function setup(t,payday){
       if(!route.request().isNavigationRequest())return route.continue();
       const response=await route.fetch();
       // Keep the original parameter list when inserting the synthetic text transport.
-      const html=(await response.text()).replace(/async function requestGlobalText\([^)]*\)\{/,`
+      const html=probePhone(await response.text(),`
         globalThis.navBack=()=>navigateBack();
-        globalThis.savedRefresh=()=>!pendingStateSave&&!outstandingSaves;
+        globalThis.savedRefresh=()=>!pageWrites.pendingStateSave&&!pageWrites.outstandingSaves;
         globalThis.readSample=()=>JSON.stringify([state.posts,state.forum,state.generatedDeliveryShops,state.shopping,state.inspectedPhones?.a?.mode]);
-        $&
+        `,{'model-requests.js':source=>source.replace(/async function requestGlobalText\([^)]*\)\{/,`$&
           if(globalThis.sample&&scene===globalThis.sample.scene){
             await new Promise(resolve=>{globalThis.releaseSample=resolve;});
             signal.throwIfAborted();
             return JSON.stringify(globalThis.sample.value);
-          }`);
+          }`)});
       await route.fulfill({response,body:html});
     });
     await page.goto(origin,{waitUntil:'networkidle'});

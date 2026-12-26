@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -67,8 +68,8 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
     if(new URL(route.request().url()).origin!==origin)return route.abort();
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
-    const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.fixture={state,save,go,get memoryPreview(){return memoryPreview}};async function save(avatarUpdate){');
+    const html=probePhone((await res.text()),
+      'globalThis.fixture={state,save,go,get memoryPreview(){return memoryPreview}};');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);

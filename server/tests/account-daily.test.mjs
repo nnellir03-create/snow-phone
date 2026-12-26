@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import {accountClient} from '../dist/core/account-page.js';
 import Fastify from 'fastify';
 import {readFileSync} from 'node:fs';
+import {phoneFactory,phoneSource} from './schedule-fixture.mjs';
 import {runInNewContext} from 'node:vm';
 import {registerAccounts} from '../dist/core/accounts.js';
 
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-const persona=html.slice(html.indexOf('function characterPersona('),html.indexOf('async function replyAtBar('));
-const daily=html.slice(html.indexOf('const dailyCharacterRuns='),html.indexOf('// F1 preview.'));
 const schedule=['00','05','08','11','14','17','20','23'].map(h=>h+':00 walk').join('\n');
 const day='2026-06-02',yesterday='2026-06-01';
 const morning=new Date(day+'T08:00:00').getTime();
@@ -34,7 +32,7 @@ async function fixture(t){
   function tab(){
     const char={id:'a',permissions:{11:true,12:true}};
     const ctx={Date,AbortSignal,TextEncoder,navigator:{onLine:true},URLSearchParams,location:{search:''},accountMode:true,
-      SnowPhoneModelClient:{},state:{roles:[char],settings:{}},page:'home',roleId:'a',
+      SnowPhoneModelClient:{},state:{roles:[char],settings:{}},route:{page:'home',roleId:'a'},addEventListener(){},
       modelConversation:()=>[{text:'hello',author:'user',createdAt:morning-12*3600000}],
       localDay:d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),
       legacyStore:{readState:()=>({roles:[]})},requestGlobalText:async scene=>{requests.push(scene);return scene==='character-schedule'?schedule:'diary'},
@@ -47,7 +45,11 @@ async function fixture(t){
     ctx.window=ctx;
     const postAccount=accountClient.slice(accountClient.indexOf('function postAccount('),accountClient.indexOf('const accountState='));
     runInNewContext(postAccount+accountClient.slice(accountClient.indexOf('window.snowClaimDaily='),accountClient.indexOf('window.fetch=')),ctx);
-    runInNewContext(persona+html.slice(html.indexOf('const characterScheduleHours='),html.indexOf('function readCharacterActivity'))+daily,ctx);
+    const scheduleApi=phoneFactory('schedule',ctx)(ctx),persona=phoneFactory('persona',ctx)(ctx);
+    const daily=phoneFactory('daily-work',ctx)({...ctx,...scheduleApi,...persona,
+      modelConversation:id=>ctx.modelConversation(id),requestGlobalText:(...args)=>ctx.requestGlobalText(...args),
+      chatJobs:{has:id=>ctx.chatJobs.has(id)},save:()=>ctx.save()});
+    Object.assign(ctx,daily);
     return {ctx,char,refresh:()=>ctx.refreshCharacterDaily(new Date(Date.now()))};
   }
   return {tab,claim,requests,post};
@@ -59,20 +61,22 @@ function timedDaily(tab){
   ctx.state.messages=[];
   ctx.modelConversation=id=>[...ctx.state.messages.filter(m=>m.role===id),
     ...(ctx.state.callHistory??[]).filter(c=>c.role===id).flatMap(c=>c.turns)];
-  Object.assign(ctx,{role:()=>char,permissionNames:[['schedule',11],['diary',12]],outstandingSaves:0,
-    pendingStateSave:false,deferredContactSignal:undefined,saveVersion:{},view:{querySelectorAll:()=>[],querySelector:()=>null},
-    chatPlayback:undefined,chatStaged:new Map(),chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
+  Object.assign(ctx,{role:()=>char,permissionNames:[['schedule',11],['diary',12]],
+    view:{querySelectorAll:()=>[],querySelector:()=>null},chatPlaybackApi:{},chatStaged:new Map(),
+    chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
     pending:new Set(),uuid:()=>String(Date.now()),phoneDialogs:{alert(){}},voiceAddressText:t=>t});
+  ctx.legacyStore.readVersion=()=>({raw:ctx.state});
   ctx.legacyStore.withSaveLock=work=>work();
   ctx.legacyStore.commitRaw=async()=>({});
-  const submit=html.slice(html.indexOf("if(f.id==='chatForm'){"),html.indexOf("if(f.id==='postForm'){"));
-  const finishSave=html.slice(html.indexOf('function finishPageSave('),html.indexOf('const pollAccount='));
-  runInNewContext(finishSave+html.slice(html.indexOf('let rolePermissionCommit;'),html.indexOf('async function save(avatarUpdate)'))+
-    'async function chat(f,data){'+submit+'}',ctx);
+  const pageWrites=phoneFactory('persistence',ctx)({...ctx,legacy:{parseState:raw=>raw},
+    finishPageSave:()=>timers.finishPageSave()},{ui:ctx});
+  const timers=phoneFactory('timed-work',ctx)({...ctx,pageWrites,accountWork:()=>()=>{},
+    openingDate:new Date(Date.now()),openedAt:Date.now()});
+  const {submitChat}=phoneFactory('chat-submit',ctx)({...ctx,save:()=>ctx.save()});
   return {ctx,char,
     tick:()=>ctx.refreshCharacterDaily(new Date(Date.now()),undefined,after),
-    send:()=>ctx.chat({id:'chatForm',dataset:{}},{get:key=>key==='message'?'A new message':''}),
-    allow:(key,enabled=true)=>ctx.changeRolePermission({dataset:{featureId:key===11?'schedule':'diary',permission:String(key)},checked:enabled})};
+    send:()=>submitChat({id:'chatForm',dataset:{}},{get:key=>key==='message'?'A new message':''}),
+    allow:(key,enabled=true)=>pageWrites.changeRolePermission({dataset:{featureId:key===11?'schedule':'diary',permission:String(key)},checked:enabled})};
 }
 
 test('a saved chat can start this page’s missing schedule without backfilling yesterday or another role',async t=>{
@@ -176,8 +180,11 @@ test('granting access without usable history does not arm an old future message'
 test('only a committed archived call can make an empty role eligible on this page',async t=>{
   const {tab,requests}=await fixture(t);
   const {ctx,char,tick}=timedDaily(tab);
-  const start=html.indexOf('if(callStarted||eventId){');
-  const close=html.slice(start,html.indexOf("phone.querySelector('[data-action=extras]')",start));
+  const calls=phoneSource('calls');
+  const start=calls.indexOf('if(callStarted||eventId){');
+  const end=calls.indexOf("phone.querySelector('[data-action=extras]')",start);
+  assert.ok(start>0&&end>start);
+  const close=calls.slice(start,end);
   Object.assign(ctx,{char,callStarted:morning-1000,eventId:null,t:s=>s,preferences:{archive:false},
     sessionTurns:[{role:'user',text:'A call',createdAt:morning}]});
   runInNewContext('function finishCall(){'+close+'}',ctx);

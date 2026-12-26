@@ -1,0 +1,85 @@
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const path = require('node:path');
+
+// Only instrument the requested closures in a synthetic response. Other scripts,
+// including storage, keep their actual URLs, order and independent scopes.
+// '!' marks a test that replaces a value, e.g. the synthetic text provider.
+const probes = {
+  'persistence.js': 'state saveVersion! commitAppToolFields!',
+  'model-requests.js': 'requestGlobalText!',
+  'tool-binding.js': 'roleAppScopes appToolRequest! ensureAppToolClientId appToolBinding!',
+  'desktop-notes.js': 'desktopPlanBusy! createDesktopNote',
+  'calls.js': 'canReceiveAgentCall',
+  'ledger.js': 'walletSalaryPending',
+  'timed-work.js': 'pollAccount',
+  'weather.js': 'prepareCharacterWeather!',
+  'garden.js': 'writeGardenText gardenDailyTasks generateGardenEntry',
+  'delivery.js': 'refreshDeliveryShops',
+  'inspection.js': 'syncPhone phoneContext phoneSnapshot phoneImageKey',
+  'shopping.js': 'shopRecommend shopGenerateImage shopRole',
+  'toys.js': 'toys',
+  'reader.js': 'bookShelf! bookPagination! bookCurrent! showBookDiscussion loadBookShelf saveCurrentBook closeBookDiscussion',
+  'habits.js': 'lastHabitActivity! recordHabit',
+  'player.js': 'musicInviteRole! neteaseQueue! sharedMusicQueue! musicIndex! musicAudio! musicRequest! attachMusicAudio',
+  'app-tools.js': 'appToolReads localWriteSnapshot',
+  'together.js': 'coupleRoleId!',
+  'turn-actions.js': 'observeTurnWrites',
+  'calendar.js': 'visibleMonth! selectedDay!',
+  'chat-extras.js': 'showChatTransfer',
+  'music-share.js': 'showMusicReceipt',
+  'forum.js': 'editForumPreferences',
+  'moments.js': 'addMomentImage',
+  'sense.js': 'senseRest',
+  'account-contact.js': 'checkingContact',
+  'invitations.js': 'dailyInvitationPending',
+  'images.js': 'generateMessageImage!'
+};
+
+function probePhone(html, setup, transforms = {}) {
+  // The account gateway serves login and password forms at the same URL.
+  if (!html.includes('<main class="phone">')) return html;
+  const needed = new Set([...setup.matchAll(/\bprobe\.(\w+)/g)].map(match => match[1]));
+  if (/\bstate\b/.test(setup)) needed.add('state');
+  const files = new Set(['start.js', ...Object.keys(transforms)]);
+  const taps = new Map();
+  for (const [file, entries] of Object.entries(probes)) {
+    for (const entry of entries.split(' ')) {
+      const key = entry.replace(/!$/, '');
+      if (!needed.delete(key)) continue;
+      files.add(file);
+      if (!taps.has(file)) taps.set(file, []);
+      taps.get(file).push({key, writable:entry.endsWith('!')});
+    }
+  }
+  assert.deepEqual([...needed], [], 'Unknown fixture field');
+  for (const file of files) {
+    assert.match(file, /^[a-z-]+\.js$/);
+    const tag = '<script src="frontend/' + file + '"></script>';
+    assert.ok(html.includes(tag), file);
+    let src = readFileSync(path.join(__dirname, '..', 'frontend', file), 'utf8').replaceAll('\r\n','\n');
+    if (transforms[file]) src = transforms[file](src);
+    if (file === 'start.js') {
+      const marker = '  render();\n  completeDeliveries();';
+      assert.ok(src.includes(marker));
+      src = src.replace(marker, () => '  const {state}=probe;\n' + setup + '\n' + marker);
+    } else if (taps.has(file)) {
+      const access = [];
+      for (const {key, writable} of taps.get(file)) {
+        access.push(key + ':{get(){return ' + key + '}' + (writable ? ',set(value){' + key + '=value}' : '') + '}');
+        // A replaced callable must also reach modules that imported it before the test ran.
+        if (writable && src.includes('function ' + key + '(')) {
+          const index = src.lastIndexOf('\n  return {');
+          if (index >= 0) src = src.slice(0,index) + src.slice(index).replace(
+            new RegExp('\\b' + key + '\\b(?=[,}])'), key + ':(...args)=>' + key + '(...args)');
+        }
+      }
+      const body = src.search(/\)\{\r?\n/);
+      assert.ok(body > 0, file);
+      src = src.slice(0,body+2) + '\nObject.defineProperties(probe,{' + access.join(',') + '});' + src.slice(body+2);
+    }
+    html = html.replace(tag, () => '<script>' + src + '</script>');
+  }
+  return html.replace('<main class="phone">','<script>const probe={};</script><main class="phone">');
+}
+exports.probePhone = probePhone;

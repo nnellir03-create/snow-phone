@@ -1,6 +1,6 @@
 /* global createMemoryBinding, createMemoryNetwork, createMemoryCatalog, createMemoryLetters, createMemorySettings */
 // Screen state and cancellable reads are scoped to this page instance.
-function createMemoryPreview({route,historyStack,view,phoneDialogs,legacyStore,systemLocale,esc,role,name,
+function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,systemLocale,esc,role,name,
     cachedPictures,avatar,headingAction,visibleInChat,messages,localDay,showChatSource,
     messageSavedByUser,modelClient,sceneUsage,downloadBlob,uiIcon,render,go,openPage,
     navigateBack,hasScene,conversation,findRole,motionEnabled}){
@@ -12,7 +12,7 @@ function createMemoryPreview({route,historyStack,view,phoneDialogs,legacyStore,s
   const {selectMemoryRole,binding,invalidate}=createMemoryBinding({live,preview,route,modelClient,findRole,reset(id){
     cancelReads(sessions.get(id));
     sessions.clear();
-    for(const entry of historyStack)delete entry.memoryScreen;
+    memoryHistory.invalidate();
   }});
   function cancelSearch(s){
     clearTimeout(s.searchTimer);
@@ -157,7 +157,7 @@ function createMemoryPreview({route,historyStack,view,phoneDialogs,legacyStore,s
     cancelReads(s);
     if(route.page==='memory'){
       s.screen.scroll=view.scrollTop;
-      historyStack.push({page:route.page,roleId:route.roleId,back:route.back,appName:route.appName,editing:route.editing,memoryScreen:s.screen});
+      memoryHistory.push(s.screen);
     }
     const fresh=['organizer','library','anchors','forgotten','phase','catalog','profileView','rebuild','documents','transfer'].includes(key);
     if(live&&(route.page!=='memory'||fresh||s.sections&&(key==='preferences'||(['timeline','facts'].includes(key)&&!s.facts))))s.ready=false;
@@ -403,7 +403,7 @@ function createMemoryPreview({route,historyStack,view,phoneDialogs,legacyStore,s
   const {relationNames,originName,entryInfo,catalogPage,profilePage,capturePage,documentPage,
     transferPage,transferAction,historyPage,catalogAction,factPage,factAction,phasePage,
     phaseAction}=createMemoryCatalog({tr,view,esc,btn,group,link,title,status,row,name,role,categories,label,nativeStatus,
-    loadNative,refresh,route,sessions,sync,phoneDialogs,open,toggle});
+    loadNative,refresh,isCurrent:s=>route.page==='memory'&&sessions.get(route.roleId)===s,sync,phoneDialogs,open,toggle});
   const {breathPage,lettersPage,letterPage,saveLetter}=createMemoryLetters({group,tr,esc,btn,nativeStatus,active,row,link,live,uiIcon,title,status,view,
     refresh,loadNative});
   const {rankingPage,settingsPage,detailPage,servicePage,offline,recallPage,organizerPage}=createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,select,live,link,entryInfo,
@@ -495,7 +495,7 @@ function createMemoryPreview({route,historyStack,view,phoneDialogs,legacyStore,s
         value.review=false;
       }
       if(p.key==='advanced'&&p.explicitWrite){
-        const parent=historyStack.at(-1)?.memoryScreen;
+        const parent=memoryHistory.parent();
         if(parent?.key==='preferences')parent.explicitWrite=true;
       }
       if(live)return sync(s,{action:'settings',value},true);

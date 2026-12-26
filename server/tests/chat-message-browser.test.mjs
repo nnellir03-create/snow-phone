@@ -6,16 +6,19 @@ import {chromium} from 'playwright';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
+function factory(file,name,globals={}){
+  const source=readFileSync(new URL('../../frontend/'+file+'.js',import.meta.url),'utf8');
+  return runInNewContext(source+'\n'+name,globals);
+}
+
 for(const phase of ['obsolete menu','withdrawal while loading settings','edit while loading settings']){
   test('TTS never receives a stale chat message during '+phase,async()=>{
-    const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-    const source=html.slice(html.indexOf('function activeVoice('),html.indexOf('function stopSpeech('));
     const message={id:'old',role:'r',author:'char',text:'Withdrawn TTS body'};
     const state={messages:[message],roles:[{id:'r',voiceId:'test'}]};
     const withdraw=()=>{state.messages=[{...message,text:'',revoked:true}];};
     const settings=Promise.withResolvers();
     const calls=[];
-    const voice=runInNewContext(source+'\nvoiceBlob',{state,legacyStore:{},messageAudio:new WeakMap(),
+    const {voiceBlob:voice}=factory('speech','createSpeech')({state,legacyStore:{},
       voiceAPI:()=>settings.promise,requestVoice:data=>{calls.push(data);return Promise.resolve();}});
     if(phase==='obsolete menu')withdraw();
     const result=voice(message).catch(error=>error.message);
@@ -30,36 +33,46 @@ for(const phase of ['obsolete menu','withdrawal while loading settings','edit wh
 
 for(const action of ['commit','delete','replace']){
   test('TTS cancellation survives '+action+' before a remote withdrawal',async()=>{
-    const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-    const part=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
     const message={id:'sample',author:'char',role:'r',text:'Unchanged'};
     const state={messages:[message],roles:[{id:'r',voiceId:'voice'}]};
     const started=Promise.withResolvers(),response=Promise.withResolvers(),archived=[];
     let revision=1;
-    const api=runInNewContext([
-      part('function activeVoice(','function stopSpeech('),
-      part('async function requestVoice(','async function voiceUpload('),
-      part('function clearWithdrawnMedia(','async function syncChatWithdrawals('),
-      'function edit(m,action){',part("if(['delete','commit'].includes(action))","if(deletedPhotoIndex>=0)"),'}',
-      '({voiceBlob,edit,clearWithdrawnMedia})'
-    ].join('\n'),{state,legacyStore:{},messageAudio:new WeakMap(),messageImageScenes:new WeakMap(),
-      sceneRowIds:new WeakMap(),chatJobs:new Map(),document:{querySelector:()=>null},currentSpeech:null,
-      crypto:globalThis.crypto,AbortController,Blob,atob:globalThis.atob,
-      archiveModelOutput:async feature=>archived.push(feature),
-      voiceAPI:async(path,options)=>{
-        if(path==='/settings')return {active:{tts:'test'},configs:[{id:'test'}],revision};
-        started.resolve(options.signal);
-        return response.promise;
-      }});
-    const pending=[api.voiceBlob(message).catch(error=>error.name)];
+    const voiceAPI=async(path,options)=>{
+      if(path==='/settings')return {active:{tts:'test'},configs:[{id:'test'}],revision};
+      started.resolve(options.signal);
+      return response.promise;
+    };
+    const {requestVoice}=factory('voice-settings','createVoiceSettings',{crypto:globalThis.crypto,Blob,atob})({
+      voiceAPI,archiveModelOutput:async feature=>archived.push(feature)
+    });
+    const {voiceBlob,clearMessageAudio}=factory('speech','createSpeech',{AbortController})({
+      state,legacyStore:{},voiceAPI,requestVoice
+    });
+    const dialog={open:true,dataset:{},setAttribute(){},close(){this.open=false;},
+      addEventListener(type,fn){if(type==='click')this.click=fn;},
+      querySelector:()=>({value:message.text})};
+    const document={createElement:()=>dialog,querySelector:()=>null,body:{append(){}}};
+    const media={state,legacyStore:{},imagesApi:{messageImageScenes:new WeakMap()},sceneRowIds:new WeakMap(),clearMessageAudio};
+    const {clearWithdrawnMedia}=factory('withdrawals','createWithdrawals',{document})(media);
+    const {messageMenu}=factory('message-actions','createMessageActions',{document})({...media,
+      route:{roleId:'r'},phoneDialogs:{show(){},confirm:async()=>true},chatJobs:new Map(),
+      savedReactions:()=>[],reactionButtons:()=>'',esc:String,quoteText:()=>'',uiIcon:String,
+      voiceAddressText:String,systemLocale:()=>'en',messageSavedByUser:()=>false,save(){},render(){}
+    });
+    const pending=[voiceBlob(message).catch(error=>error.name)];
     const signal=await started.promise;
     if(action==='replace'){
       revision++;
-      pending.push(api.voiceBlob(message).catch(error=>error.name));
+      pending.push(voiceBlob(message).catch(error=>error.name));
       await new Promise(resolve=>setImmediate(resolve));
-    }else api.edit(message,action);
+    }else{
+      messageMenu(message);
+      await dialog.click({stopPropagation(){},target:{closest:()=>({dataset:{message:action}})}});
+      assert.equal(dialog.open,false);
+      assert.equal(signal.aborted,true);
+    }
     state.messages=[{...message,revoked:true,text:''}];
-    api.clearWithdrawnMedia(message);
+    clearWithdrawnMedia(message);
     response.resolve({audio:'AA==',mime:'audio/mpeg'});
     await Promise.all(pending);
     assert.equal(signal.aborted,true);
@@ -277,14 +290,16 @@ test('Private chat quotes persist by sender and attempt and withdrawn messages s
   assert.deepEqual(errors,[]);
 });
 test('Ordinary replies appear in order and the whole saved turn survives cancellation',async()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
   const replies=['First','Second','Third'].map(text=>({text})),frames=[],waits=[];
   const thread={},signal=new AbortController();
-  const api=runInNewContext(html.slice(html.indexOf('const chatPresentation='),html.indexOf('async function replyToPrivateMessage('))+
-    '\n({showChatSequence,displayChatMessage})',{roleId:'a',view:{querySelector:()=>thread},cachedPictures:s=>s,chatJobStatus:()=>'pending',chatStagedBubbles:()=>'',
-    chatTimeline:()=>frames.push(replies.map(api.displayChatMessage).filter(Boolean).map(r=>r.text)),
-    setTimeout:(fn,delay)=>waits.push({fn,delay}),clearTimeout(){}});
-  const job=api.showChatSequence(replies,new Map(),()=>true,signal.signal);
+  const createPlayback=factory('chat-playback','createChatPlayback',{
+    document:Object.assign(new EventTarget(),{hidden:false}),AbortController,
+    setTimeout:(fn,delay)=>waits.push({fn,delay}),clearTimeout(){}
+  });
+  const api=createPlayback({state:{settings:{interfaceMotion:false}},route:{roleId:'a',page:'chat'},
+    view:{querySelector:()=>thread},cachedPictures:s=>s,chatJobStatus:()=>'pending',chatStagedBubbles:()=>'',
+    chatTimeline:()=>frames.push(replies.map(api.displayChatMessage).filter(Boolean).map(r=>r.text))});
+  const job=api.presentChatReplies({message:{role:'a'},controller:signal},replies,new Map());
   assert.deepEqual(frames[0],['First']);
   assert.match(thread.innerHTML,/pending/);
   const first=waits.shift();
@@ -298,19 +313,19 @@ test('Ordinary replies appear in order and the whole saved turn survives cancell
 });
 
 test('An already generated voice clip waits for its bubble and skips autoplay after hiding',async()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const code=html.slice(html.indexOf('const chatPresentation='),html.indexOf('async function replyToPrivateMessage('))+
-    html.slice(html.indexOf('function playCompletedVoice('),html.indexOf('async function completeCharAvatar('));
   for(const hide of [false,true]){
     const clip={text:'Voice',generatedVoice:{base64:'YQ=='}},messages=[{text:'First'},clip];
     const document=Object.assign(new EventTarget(),{hidden:false,visibilityState:'visible'});
     const played=[],timers=[],thread={};
-    const api=runInNewContext(code+'\n({presentChatReplies,playCompletedVoice,displayChatMessage})',{
-      roleId:'a',page:'chat',document,AbortController,state:{messages,settings:{interfaceMotion:false,toggle1:true}},
+    const createPlayback=factory('chat-playback','createChatPlayback',{
+      document,AbortController,setTimeout:fn=>timers.push(fn),clearTimeout(){}
+    });
+    const api=createPlayback({
+      route:{roleId:'a',page:'chat'},state:{messages,settings:{interfaceMotion:false,toggle1:true}},
       view:{querySelector:selector=>selector==='#thread'?thread:api.displayChatMessage(clip)&&{}},
       cachedPictures:s=>s,chatJobStatus:()=>'',chatStagedBubbles:()=>'',chatTimeline:()=>'',
-      setTimeout:fn=>timers.push(fn),clearTimeout(){},currentSpeech:null,playMessageVoice:(_button,m)=>played.push(m)
-    });
+      playMessageVoice:(_button,m)=>played.push(m)
+    },{speechPlayer:{currentSpeech:null}});
     api.presentChatReplies({message:{role:'a'},controller:new AbortController()},messages,new Map());
     api.playCompletedVoice('a',clip);
     assert.deepEqual(played,[]);
@@ -323,37 +338,52 @@ test('An already generated voice clip waits for its bubble and skips autoplay af
     assert.deepEqual(played,hide?[]:[clip]);
   }
 });
-test('Regeneration omits a fresh Amber invitation but retains an existing event',()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const block=html.slice(html.indexOf('    if(amber&&',html.indexOf('async function replyToPrivateMessage(')),html.indexOf('    // A failed optional capability lookup'));
-  const offer=(replaced,message={id:'m'})=>{
-    const body={};
-    runInNewContext(block,{amber:true,replaced,message,body,id:'a'});
+// Capture the actual request after role checks without requesting or saving a reply.
+async function privateTurn({replaced,message={},memoryPreview={live:false},amber}){
+  const user={id:'m',role:'a',author:'user',text:'Synthetic turn',turnId:'turn',...message};
+  const state={messages:replaced?[user,replaced]:[user],roles:[{id:'a'}],settings:{}};
+  const captured=Error('captured');
+  let body;
+  const createReply=factory('private-reply','createPrivateReply',{AbortController});
+  const {replyToPrivateMessage}=createReply({
+    state,route:{roleId:'a'},memoryPreview,amber,pending:new Set(),chatJobs:new Map(),chatResults:new Map(),
+    legacyStore:{withSaveLock:run=>run()},syncChatWithdrawals(){},hasForegroundTools:()=>false,
+    messages:()=>state.messages,eligibleChatContext:()=>true,uuid:()=>crypto.randomUUID(),
+    rememberChatFailure(){},render(){},avatarChangeEnabled:()=>false,readAppFeatureCapabilities:()=>({}),
+    restoreAppToolBinding(){},toolBindingApi:{},worldbookContext(){},chatPersona(){},userAvatarForModel(){},
+    chatReplyLanguages:new Map(),prepareCharacterWeather(){},removeDeclinedSpending(){},turnStatus(){},
+    voiceAddressText:String,textRequestFailure(error){if(error!==captured)throw error;return '';},
+    modelClient:()=>({privateChat(request){body=request;throw captured;}})
+  });
+  await replyToPrivateMessage(user,replaced);
+  assert.ok(body);
+  return body;
+}
+
+test('Regeneration omits a fresh Amber invitation but retains an existing event',async()=>{
+  const offer=async(replaced,message={id:'m'})=>{
+    const body=await privateTurn({replaced,message,amber:{completed(){}}});
     return body.personal?.amber;
   };
-  assert.equal(offer(null).turnSource,'m');
-  assert.equal(offer({}),undefined);
-  assert.equal(offer({},{id:'m',kind:'amber',amberCard:{id:'event'}}).eventId,'event');
+  assert.equal((await offer(null)).turnSource,'m');
+  assert.equal(await offer({}),undefined);
+  assert.equal((await offer({},{id:'m',kind:'amber',amberCard:{id:'event'}})).eventId,'event');
 });
 test('Private turns refresh the active role binding and propagate a permission denial',async()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
   const calls=[];
   let denied=false;
-  const createBinding=runInNewContext(readFileSync(new URL('../../frontend/memory-binding.js',import.meta.url),'utf8')+'\ncreateMemoryBinding',{crypto:globalThis.crypto});
+  const createBinding=factory('memory-binding','createMemoryBinding',{crypto:globalThis.crypto});
   const api=createBinding({live:true,preview:false,route:{roleId:'a'},reset(){},
     modelClient:()=>({memoryRequest:async(action,body)=>{calls.push(body);if(denied)throw Error('memory_forbidden');return {binding:'ref'+calls.length,channel:body.channel};}})});
   api.selectMemoryRole('a');
   const first=await api.binding('a');
-  const portion=html.slice(html.indexOf('if(memoryPreview.live&&message.id'),html.indexOf('const playback=restricted||job.listening'));
-  const body={};
-  await runInNewContext('(async()=>{'+portion+'})()',{memoryPreview:{live:true,select:api.selectMemoryRole,binding:api.binding},
-    roleId:'a',id:'a',message:{id:'m'},valid:()=>true,body});
+  const memoryPreview={live:true,select:api.selectMemoryRole,binding:api.binding};
+  const body=await privateTurn({memoryPreview});
   assert.notEqual(body.memory.binding,first.binding);
   assert.equal(body.memory.channel,first.channel);
   assert.deepEqual(calls.map(c=>[c.role,c.order]),[['a',1],['a',2]]);
   denied=true;
-  await assert.rejects(runInNewContext('(async()=>{'+portion+'})()',{memoryPreview:{live:true,select:api.selectMemoryRole,binding:api.binding},
-    roleId:'a',id:'a',message:{id:'m'},valid:()=>true,body:{}}),/memory_forbidden/);
+  await assert.rejects(privateTurn({memoryPreview}),/memory_forbidden/);
   assert.equal(calls.length,3);
 });
 

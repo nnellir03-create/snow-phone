@@ -1,6 +1,7 @@
+import {appFactory} from './app-source.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -8,22 +9,45 @@ import {selectPrivateTools} from '../dist/core/tool-selection.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {chatTasks} from '../dist/core/role-state.js';
 
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-const observe=Function(html.slice(html.indexOf('const appChangeHistory='),html.indexOf('function stopChatJob('))+';return changedChatApps')();
-const begin=html.indexOf('if(!await (delivery?saveState({delivery}):save()))');
-const end=html.indexOf("void client.billResult?.(result.requestId,'saved')",begin);
-const premature=html.slice(html.indexOf('const observed=!restricted'),begin).split('\n').find(line=>line.includes('observed.commit()'));
-const finish=Function('observed','reference','appToolBinding','save','window','attemptId',`return (async()=>{
-  const delivery=null,previous=[],state={},oldInsights=undefined,char={},oldReaction=undefined,message={},job={},client={},result={};
-  const accountMode=true,replies=[{}];
-  ${html.slice(html.indexOf('const dailyChanges='),html.indexOf('const dailyZone='))}
-  ${premature??''}
-  ${html.slice(begin,end)}
-  return dailyChange(char).sources.has(replies[0]);
-})()`);
+const {changedChatApps}=appFactory('chat-jobs',{window:new EventTarget()})({});
+async function observe(...args){
+  const observed=await changedChatApps(...args);
+  return {...observed,changes:Array.from(observed.changes)};
+}
+
+// Drive an actual private turn. Change the binding during the save to model switching roles.
+async function finish(observed,reference,binding,save,window,attemptId){
+  const char={id:'a'},message={role:'a',turnId:randomUUID(),author:'user',text:'Hello'};
+  const state={roles:[char],messages:[message],settings:{behavior4:true}};
+  const {dailyChange}=appFactory('daily-work')({});
+  const chatResults=new Map(),toolBindingApi={appToolBinding:reference};
+  const noop=()=>{};
+  const {replyToPrivateMessage}=appFactory('private-reply',{window,AbortController})({
+    legacyStore:{},state,route:{page:'home'},pending:new Set(),chatJobs:new Map(),chatResults,
+    messages:()=>state.messages,eligibleChatContext:()=>true,accountMode:true,dailyChange,toolBindingApi,
+    hasForegroundTools:()=>false,avatarChangeEnabled:()=>false,chatReplyLanguages:new Map(),memoryPreview:{},
+    readAppFeatureCapabilities:()=>({localActions:true}),restoreAppToolBinding:noop,
+    appToolHandlers:()=>new Map([['leave_reading_bubble',noop]]),removeDeclinedSpending:noop,
+    modelClient:()=>({privateChatWithTools:async body=>({turnId:body.turnId,attemptId:body.attemptId,reply:{bubbles:['Hi']}})}),
+    changedChatApps:()=>observed,uuid:()=>attemptId,worldbookContext:noop,chatPersona:noop,
+    userAvatarForModel:noop,authorizedPhonePreview:noop,prepareCharacterWeather:noop,prepareMusicShare:noop,
+    sharedPlaybackContext:noop,archiveModelOutput:noop,applyChatQuotes:noop,attachListeningChoice:noop,
+    attachToysInvitation:noop,showIncomingMessage:noop,presentChatReplies:noop,turnStatus:noop,render:noop,
+    rememberChatFailure:noop,textRequestFailure:error=>error.message,voiceAddressText:zh=>zh,
+    save(){toolBindingApi.appToolBinding=binding;return save();}
+  });
+  await replyToPrivateMessage(message);
+  const result=chatResults.get('a');
+  if(result.error){
+    assert.deepEqual(state.messages,[message]);
+    throw Error(result.error);
+  }
+  assert.equal(state.messages.length,2);
+  return dailyChange(char).sources.has(state.messages[1]);
+}
 
 test('the account page consumes a change only after the matching reply commits',async()=>{
-  const reference={},signal=new AbortController().signal;
+  const reference={roleRef:'a'},signal=new AbortController().signal;
   const check=reading=>observe(reference,new Map([['leave_reading_bubble',true]]),reading,signal);
   (await check('page 1')).commit();
   const next=await check('page 2');
@@ -35,8 +59,10 @@ test('the account page consumes a change only after the matching reply commits',
   await finish(next,reference,{},()=>true,browser,other);
   assert.deepEqual(confirmed,[other]);
   assert.deepEqual((await check('page 2')).changes,['reading']);
-  const save=Promise.withResolvers();
-  const pending=finish(next,reference,reference,()=>save.promise,browser,matching);
+  const save=Promise.withResolvers(),started=Promise.withResolvers();
+  const pending=finish(next,reference,reference,()=>{started.resolve();return save.promise;},browser,matching);
+  await Promise.race([started.promise,pending.then(()=>assert.fail('The reply completed without saving'))]);
+  assert.deepEqual((await check('page 2')).changes,['reading']);
   assert.deepEqual(confirmed,[other]);
   save.resolve(true);
   assert.equal(await pending,true);

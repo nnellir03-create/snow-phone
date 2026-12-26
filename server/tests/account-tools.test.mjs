@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
@@ -74,8 +75,8 @@ test('account tools persist per character, respect opt-outs and expose all app h
     if(result.status>=400&&result.status!==401)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      `globalThis.testPage={state,save,go,roleAppScopes,restoreAppToolBinding,appToolRequest,ensureAppToolClientId,
+    if(requestInfo.isNavigationRequest())result.body=Buffer.from(probePhone(result.body.toString(),
+      `globalThis.testPage={state,save,go,roleAppScopes:probe.roleAppScopes,restoreAppToolBinding,appToolRequest:probe.appToolRequest,ensureAppToolClientId:probe.ensureAppToolClientId,
         read:()=>[...appToolGranted.keys()].sort(),
         grant:changeAppToolPermission,
         saveInvite:async id=>{
@@ -92,17 +93,17 @@ test('account tools persist per character, respect opt-outs and expose all app h
           state.messages.push(message);
           if(!await save())throw Error('Synthetic turn not saved');
           chatJobs.set(id,{message,listening:{}});
-          await appToolRequest('/bridge/connections','POST',appToolBinding);
-          const handlers=appToolHandlers(id,appToolBinding,()=>true,turnId);
+          await probe.appToolRequest('/bridge/connections','POST',probe.appToolBinding);
+          const handlers=appToolHandlers(id,probe.appToolBinding,()=>true,turnId);
           globalThis.testPage.receive=async event=>{
             const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
             const value=await handlers.get(event.toolName)(event.arguments,AbortSignal.timeout(8000),event);
-            await appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
+            await probe.appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
               toolCallId,permissionRevision,result:{status:'success',value}});
           };
           return [...handlers.keys()];
         }};
-        async function save(avatarUpdate){`));
+        `));
     await route.fulfill(result);
   });
   const page=await context.newPage();

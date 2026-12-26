@@ -1,12 +1,12 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {openAccount,origin} from './web-account-fixture.mjs';
 
 async function fixture(t,emptyShop=false){
   const {page}=await openAccount(t,{roles:[{id:'a',name:'Test',permissions:{}}],user:{name:'User'},
-    messages:[],settings:{systemLanguage:'zh-CN'},...(!emptyShop&&{shopping:{recommendations:{},cart:[],orders:[],addresses:{}}})},html=>html
-    .replace('async function save(avatarUpdate){',String.raw`
-      globalThis.fixture={state,save,go,roleList,messageMenu,requestAppImage,dailyFeedback,normalizeSchedule,get shop(){return shop},get delivery(){return delivery},get products(){return shopCatalog},itemArt,shopRecommend,refreshDeliveryShops,renderBubble,archiveModelOutput,textRequestFailure,
+    messages:[],settings:{systemLanguage:'zh-CN'},...(!emptyShop&&{shopping:{recommendations:{},cart:[],orders:[],addresses:{}}})},html=>probePhone(html,String.raw`
+      globalThis.fixture={state,save,go,roleList,messageMenu,requestAppImage,dailyFeedback,normalizeSchedule,get shop(){return shop},get delivery(){return delivery},get products(){return shopCatalog},itemArt,shopRecommend:probe.shopRecommend,refreshDeliveryShops:probe.refreshDeliveryShops,renderBubble,archiveModelOutput,textRequestFailure,
         requests:[],active:0,peak:0,settings:0,notes:[],generation:0,
         async image(path,options){
           if(path==='/settings'){this.settings++;return {activeId:'fixture',revision:7};}
@@ -19,17 +19,17 @@ async function fixture(t,emptyShop=false){
           c.getContext('2d').fillRect(1,1,10,10);
           return {image:c.toDataURL()};
         }};
-      async function save(avatarUpdate){`)
-    .replace("const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);",
-      'const imageAPI=(path,options)=>globalThis.fixture.image(path,options);')
-    .replace(/async function requestGlobalText\([^)]*\)\{/,`$&
+      `,{
+    'model-settings.js':source=>source.replace("const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);",
+      'const imageAPI=(path,options)=>globalThis.fixture.image(path,options);'),
+    'model-requests.js':source=>source.replace(/async function requestGlobalText\([^)]*\)\{/,`$&
       const f=globalThis.fixture;
-      f.notes.push(scene==='delivery-shops'?delivery.shopNote:shop.note);
+      f.notes.push(scene==='delivery-shops'?f.delivery.shopNote:f.shop.note);
       if(scene==='delivery-shops')return JSON.stringify([{name:'食堂'+f.generation,category:'点心',description:'手工',
         menu:[{name:'蒸饺',description:'鲜虾',price:9}]}]);
       if(scene==='shopping-recommendation')return JSON.stringify(Array.from({length:4},(_,i)=>({
         title:'铅笔'+f.generation+'-'+i,description:'蓝色',price:5,category:'stationery'})));
-      throw Error('unexpected scene');`));
+      throw Error('unexpected scene');`)}));
   await page.goto(origin,{waitUntil:'networkidle'});
   await page.waitForFunction(()=>!!globalThis.fixture);
   assert.equal(await page.evaluate(async()=>{

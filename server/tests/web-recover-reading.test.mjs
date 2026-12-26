@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {openAccount,origin} from './web-account-fixture.mjs';
@@ -5,27 +6,27 @@ import {openAccount,origin} from './web-account-fixture.mjs';
 for(const action of ['close','leave','replace'])test('an accepted discussion stays with its original passage on '+action,async t=>{
   const {page,authority:{repo}}=await openAccount(t,{
     roles:['a','b'].map(id=>({id,name:'Synthetic '+id,permissions:{}})),messages:[],settings:{systemLanguage:'en'}
-  },html=>html.replace('async function save(avatarUpdate){',`
+  },html=>probePhone(html,`
     globalThis.startDiscussion=async()=>{
       const book={id:'sample',format:'txt',title:'Example',text:'Original passage. Later passage.',chapters:[]};
       await useBookStore('readwrite',store=>store.put(book));
       Object.assign(book,{charId:'a',openedAt:Date.now(),anchor:0,progress:0.1,discussion:[]});
-      bookShelf=[book];bookCurrent=book;
-      await saveCurrentBook(book);
+      probe.bookShelf=[book];probe.bookCurrent=book;
+      await probe.saveCurrentBook(book);
       const panel=document.createElement('aside');
       panel.id='bookChat';
       view.append(panel);
-      bookPagination={rememberSelection(){},passage:()=>({anchor:0,start:0,end:17,excerpt:'Original passage.'})};
-      showBookDiscussion(book);
+      probe.bookPagination={rememberSelection(){},passage:()=>({anchor:0,start:0,end:17,excerpt:'Original passage.'})};
+      probe.showBookDiscussion(book);
       const form=panel.querySelector('form');
       globalThis.discussionDone=()=>!form.querySelector('button').disabled;
       globalThis.leaveDiscussion=action=>{
-        if(action==='close')return closeBookDiscussion();
+        if(action==='close')return probe.closeBookDiscussion();
         if(action==='replace')book.charId='b';
-        bookCurrent=null;bookPagination=null;panel.remove();
+        probe.bookCurrent=null;probe.bookPagination=null;panel.remove();
       };
     };
-    async function save(avatarUpdate){`));
+    `));
   await page.addInitScript(()=>{globalThis.snowTaskSupport=true;});
   await page.route('**/api/accounts/tasks',route=>route.fulfill({json:{pending:false}}));
   const start=Promise.withResolvers(),release=Promise.withResolvers(),requests=[];

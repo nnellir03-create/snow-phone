@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -57,13 +58,12 @@ async function setup(t,{observeShare=false}={}){
       if(!route.request().isNavigationRequest())return route.continue();
       const res=await route.fetch();
       // Test-only handles to the original module closure. No replacement storage or save functions.
-      let html=(await res.text()).replace('async function save(avatarUpdate){',
-        'globalThis.testPage={state,save,go,voiceBlob,toggleCoupleMessage,discardPhoto(){legacyStore.media.discard(state.messages[0].photo)},withdrawPhoto(){clearWithdrawnMedia(state.messages[0])},renderShelf(){bookShelf=[{id:"book",format:"txt",title:"Sample",cover:state.messages[0].photo}];renderBookView()},get saving(){return outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf,showChatTransfer};async function save(avatarUpdate){if(globalThis.testPage.inspectSave)return globalThis.testPage.inspectSave();');
-      html=html.replace('globalThis.testPage={state,save,go,','globalThis.testPage={state,save,go,requestGlobalText,');
-      if(observeShare)html=html.replace('async function save(avatarUpdate){',
-        'Object.assign(globalThis.testPage,{openMusicShare,replies:[]});async function save(avatarUpdate){')
-        .replace(/async function replyToPrivateMessage\([^)]*\)\{/,
-          '$&globalThis.testPage.replies.push(message.id);return;');
+      const html=probePhone(await res.text(),`globalThis.testPage={state,save,go,requestGlobalText:probe.requestGlobalText,voiceBlob,toggleCoupleMessage,discardPhoto(){legacyStore.media.discard(state.messages[0].photo)},withdrawPhoto(){clearWithdrawnMedia(state.messages[0])},renderShelf(){probe.bookShelf=[{id:"book",format:"txt",title:"Sample",cover:state.messages[0].photo}];renderBookView()},get saving(){return pageWrites.outstandingSaves;},apps,giveSimulatedGift,useBookStore,loadBookShelf:probe.loadBookShelf,showChatTransfer:probe.showChatTransfer};
+        if(${observeShare})Object.assign(globalThis.testPage,{openMusicShare,replies:[]});`,{
+        'persistence.js':source=>source.replace('async function save(avatarUpdate){','async function save(avatarUpdate){if(globalThis.testPage.inspectSave)return globalThis.testPage.inspectSave();'),
+        'private-reply.js':source=>observeShare?source.replace(/async function replyToPrivateMessage\([^)]*\)\{/,
+          '$&globalThis.testPage.replies.push(message.id);return;'):source
+      });
       await route.fulfill({response:res,body:html});
     });
     await page.goto(origin+path);

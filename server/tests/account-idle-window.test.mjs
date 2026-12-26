@@ -1,23 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {phoneFactory,phoneSource,pageTimers} from './schedule-fixture.mjs';
 import {readFileSync} from 'node:fs';
 import {scheduledIdle} from '../dist/core/account-jobs.js';
 
 const clock=readFileSync(new URL('../../frontend/clock.js',import.meta.url),'utf8');
 test('a delayed opening check and a minute tick issue a single regular poll in either order',()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const regular=html.slice(html.indexOf('function checkTimedWork(){'),html.indexOf('\n}',html.indexOf('function checkTimedWork(){'))+2);
-  const start=html.indexOf('setTimeout(',html.indexOf('settingsHub.startPushLinks();'));
-  const opening=html.slice(start,html.indexOf('},5000);',start)+8);
   for(const order of ['opening','minute','same-minute']){
     const calls=[];
-    let delayed;
-    const ctx={openedAt:60000,lastPollMinute:1,away:false,accountMode:true,
-      Date:{now:()=>order==='same-minute'?65000:121000},pollAccount:(changed=false)=>calls.push(changed),
-      setTimeout(fn,ms){assert.equal(ms,5000);delayed=fn;}};
-    vm.runInNewContext(regular+'\n'+opening,ctx);
-    const tick=()=>{if(ctx.lastPollMinute!==Math.floor(ctx.Date.now()/60000))ctx.checkTimedWork();};
+    const DateStub=class extends Date{static now(){return order==='same-minute'?65000:121000;}};
+    const ctx={Date:DateStub,openedAt:60000};
+    const {opening:delayed,pageEvents:tick}=pageTimers(ctx,{openedAt:ctx.openedAt,accountMode:true,
+      accountWork:()=>(changed=false)=>calls.push(changed)});
     if(order==='minute')tick();
     delayed();
     tick();
@@ -58,22 +53,22 @@ test('an old read cannot apply or restart after a different page is restored',as
 });
 
 test('an open page skips earlier idle checks but can reach the next live slot',async()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const start=html.indexOf('async function checkAccountContact(');
-  const end=html.indexOf('\n}',start);
+  const source=phoneSource('account-contact');
+  const start=source.indexOf('async function checkAccountContact(');
+  const end=source.indexOf('\n}',start);
   assert.ok(start>0&&end>start);
   const first=Date.UTC(2030,1,1),minute=60000,since=first+2*minute;
   const sent=[];
   let now=since;
-  const contact=vm.runInNewContext('('+html.slice(start,end+2)+')',{
-    accountMode:true,checkingContact:false,contactAgain:undefined,contactJobRole:undefined,
+  const ctx={accountMode:true,
     window:{snowAccount:{openedAt:since,signal:new AbortController().signal},addEventListener(){},removeEventListener(){}},
     navigator:{onLine:true},document:{hidden:true},AbortSignal,AbortController,Date:{now:()=>now},
     state:{settings:{toggle0:true,interval:1},roles:[{id:'a',permissions:[true]}],
       messages:[{role:'a',author:'user',text:'Meet on Friday',createdAt:first}]},
-    chatJobs:new Map(),barPending:new Map(),habitWakeJob:undefined,pendingHabitWakeup(){},
-    appToolBinding:null,saveVersion:1,modelClient:()=>({}),coreModelRequest:(path,{body})=>{sent.push([path,now,body.openedAt]);return {}}
-  });
+    chatJobs:new Map(),barPending:new Map(),habitsApi:{},pendingHabitWakeup(){},
+    toolBindingApi:{appToolBinding:null},pageWrites:{saveVersion:1},modelClient:()=>({}),
+    coreModelRequest:(path,{body})=>{sent.push([path,now,body.openedAt]);return {}}};
+  const {checkAccountContact:contact}=phoneFactory('account-contact',ctx)(ctx);
   for(const offset of [0,1,minute-1,minute,4*minute+100]){
     now=since+offset;
     const before=sent.length;
@@ -87,14 +82,14 @@ test('an open page skips earlier idle checks but can reach the next live slot',a
 });
 
 test('A delayed contact checks the current session and fresh grants after the last save',async()=>{
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const start=html.indexOf('function scheduleAccountContact(');
-  const end=html.indexOf('let timedCheck;',start);
+  const source=phoneSource('timed-work');
+  const start=source.indexOf('function scheduleAccountContact(');
+  const end=source.indexOf('let timedCheck;',start);
   assert.ok(start>0&&end>start);
   for(const change of ['none','revoke','failed','offline','away','switch','logout']){
     const session=new AbortController(),reads=[],contacts=[];
     const ctx={navigator:{onLine:true},AbortSignal,snowAccount:{openedAt:1,signal:session.signal},
-      openedAt:1,lastHabitActivity:1,state:{},away:false,desktopChar:()=>undefined,
+      openedAt:1,state:{},desktopChar:()=>undefined,
       outstandingSaves:2,pendingStateSave:false,deferredContactSignal:undefined,
       coreModelRequest(path){
         reads.push(path);
@@ -102,15 +97,15 @@ test('A delayed contact checks the current session and fresh grants after the la
         return {now:2,day:'today',tasks};
       },
       checkAccountContact:({tasks})=>contacts.push(tasks[0].kind)};
-    const {scheduleAccountContact,finishPageSave,pollAccount}=vm.runInNewContext(clock+
-      "\nconst {accountWork}=createPhoneClock(()=> 'today');\n"+html.slice(start,end)+
-      '({scheduleAccountContact,finishPageSave,pollAccount})',ctx);
+    const {accountWork}=vm.runInNewContext(clock+"\ncreatePhoneClock(()=> 'today')",ctx);
+    const {scheduleAccountContact,finishPageSave,pollAccount,window}=pageTimers(ctx,{
+      ...ctx,accountMode:true,accountWork,pageWrites:ctx,habitsApi:{lastHabitActivity:1}});
     for(let i=0;i<2;i++)scheduleAccountContact(1,[{kind:'idle',role:'a'}]);
     finishPageSave();
     assert.deepEqual(reads,[]);
     if(change==='failed')ctx.pendingStateSave=true;
     if(change==='offline')ctx.navigator.onLine=false;
-    if(change==='away')ctx.away=true;
+    if(change==='away')window.dispatchEvent(new Event('pagehide'));
     if(change==='switch')ctx.snowAccount={openedAt:2,signal:new AbortController().signal};
     if(change==='logout')session.abort();
     finishPageSave();

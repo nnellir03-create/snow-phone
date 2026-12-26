@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
@@ -122,9 +123,8 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.route(origin+'/',async route=>{
     const response=await route.fetch();
     const html=await response.text();
-    const marker=/\r?\nrender\(\);\r?\ncompleteDeliveries\(\);/;
-    assert.match(html,marker);
-    await route.fulfill({response,body:html.replace(marker,matched=>'\n'+sceneFixtures+matched)});
+    assert.match(html,/<script src="frontend\/start\.js"><\/script>/);
+    await route.fulfill({response,body:probePhone(html,sceneFixtures)});
   });
   page.setDefaultTimeout(5000);
   const dialogs=[];
