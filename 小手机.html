@@ -220,7 +220,7 @@ async function changeRolePermission(input){
 async function save(avatarUpdate){
   return saveState({avatarUpdate});
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,onRejected}){
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,manualEdit,onRejected}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -277,7 +277,10 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
           const roles=current?state.roles.map(r=>r===current?record:r):[...state.roles,record];
           snapshot={...state,roles};
         }
+        // Stage the edit under the save lock. A missing receipt must not leak it into a later save.
+        if(manualEdit)snapshot={...state,...manualEdit()};
         saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion,delivery?{delivery}:undefined);
+        if(manualEdit)Object.assign(state,manualEdit());
         await syncChatWithdrawals(false);
         if(roleEdit){
           if(current)Object.assign(current,roleEdit.draft);
@@ -503,6 +506,26 @@ function newCalendarEvent(source){
   const messageId=source.id||(source.id=uuid());
   eventDraft={date:localDay(),role:source.role,title:'',note:source.text||'',source:{role:source.role,id:messageId}};
   go('calendarEvent');
+}
+
+async function saveManualEntry(form,manualEdit){
+  if(form.dataset.saving)return false;
+  form.dataset.saving='true';
+  const buttons=form.querySelectorAll('button.primary,[data-action=deleteEvent]');
+  for(const button of buttons)button.disabled=true;
+  const saved=await saveState({manualEdit,onRejected(){
+    delete form.dataset.saving;
+    for(const button of buttons)button.disabled=false;
+  }});
+  return saved&&form.isConnected;
+}
+function saveCalendarChange(form,event){
+  const id=event?.id??eventDraft.id;
+  return saveManualEntry(form,()=>{
+    const events=(state.events||[]).filter(item=>item.id!==id);
+    if(event)events.push(event);
+    return {events};
+  });
 }
 
 const accountMode=Boolean(document.querySelector('meta[name="snow-account"]'));
@@ -1972,10 +1995,13 @@ const memoryPreview=(()=>{
     if(!ref||selection!==current||id!==roleId)throw Error('memory_stale');
     return ref;
   }
-  function cancelReads(s){
-    if(!s)return;
+  function cancelSearch(s){
     clearTimeout(s.searchTimer);
     s.searchRequest?.abort();
+  }
+  function cancelReads(s){
+    if(!s)return;
+    cancelSearch(s);
     s.screen?.read?.abort();
     if(s.viewRequest){
       s.viewRequest.abort();
@@ -2631,15 +2657,15 @@ const memoryPreview=(()=>{
     return btn(sourceKey(m),'<strong data-keep-language>'+author+'</strong><small>'+esc(date)+'</small><span data-keep-language class="mem-summary">'+esc(m.text||m.kind||'…')+'</span>','glass mem-card');
   }
   function searchLongTerm(s,p){
-    clearTimeout(s.searchTimer);
-    s.searchRequest?.abort();
+    cancelSearch(s);
     p.hits=undefined;
     p.change=undefined;
     p.docs=[];
     const query=p.query.trim(),id=roleId;
     if(!live||!['library','history'].includes(p.key)||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
     const {signal}=s.searchRequest=new AbortController();
-    const current=()=>!signal.aborted&&sessions.get(id)===s&&id===roleId&&page==='memory'&&s.screen===p&&p.mode===0&&p.query.trim()===query;
+    const current=()=>!signal.aborted&&sessions.get(id)===s&&id===roleId&&page==='memory'&&
+      s.screen===p&&s.settings.retrieve&&p.mode===0&&p.query.trim()===query;
     s.searchTimer=setTimeout(async()=>{
       if(!current())return;
       try{
@@ -2653,7 +2679,7 @@ const memoryPreview=(()=>{
         const target=view.querySelector('[data-mem-results]');
         if(target)target.innerHTML=results(s);
       }catch{/* Keep local title and text matches when the runtime is unavailable. */}
-    },200);
+    },100);
   }
   function resultPage(p,from=0){
     const display=p.key==='saved'?original:card;
@@ -3282,9 +3308,7 @@ const memoryPreview=(()=>{
     if(!s.ready||needsItems){
       body=status(tr('加载中…','Loading…'));
       if(!s.loading){
-        s.loading=true;
-        if(live)void sync(s,viewOperation(s,p.key));
-        else setTimeout(()=>{s.ready=true;refresh(s);},300);
+        s.loading=live?sync(s,viewOperation(s,p.key)):setTimeout(()=>{s.ready=true;refresh(s);},300);
       }
     }else if(!preview&&!s.online){
       end='';
@@ -3358,6 +3382,11 @@ const memoryPreview=(()=>{
   async function click(button){
     const [action,...parts]=button.dataset.mem.split(':'),value=parts.join(':');
     const s=session(),p=s.screen,item=live?s.byId?.get(p.id):s.items.find(i=>i.id===p.id);
+    // The first summary establishes which settings route this server supports.
+    if(live&&action==='preferences'&&s.loading){
+      button.disabled=true;
+      if(!await s.loading||!s.online||page!=='memory'||sessions.get(roleId)!==s||s.screen!==p)return;
+    }
     if(live&&action.startsWith('cat')&&action!=='catalog')return catalogAction(s,action,value);
     if(live&&action.startsWith('file'))return transferAction(s,action,value);
     if(live&&p.key==='phase'&&['phaseSave','phaseRun','phaseYes','phaseNo','phaseRefresh'].includes(action))
@@ -3448,9 +3477,22 @@ const memoryPreview=(()=>{
     }
     refresh(s);
   }
+  function updateSearch(event){
+    const input=event.target;
+    if(page!=='memory'||!input.hasAttribute('data-mem-query'))return;
+    const s=session(),p=s.screen;
+    if(event.type==='compositionstart'||event.isComposing)return cancelSearch(s);
+    p.query=input.value;
+    p.limit=20;
+    searchLongTerm(s,p);
+    view.querySelector('[data-mem-results]').innerHTML=results(s);
+  }
+  view.addEventListener('compositionstart',updateSearch);
+  view.addEventListener('compositionend',updateSearch);
   view.addEventListener('input',event=>{
     const input=event.target;
     if(page!=='memory'||!input.closest('.memory-ui'))return;
+    if(input.hasAttribute('data-mem-query'))return updateSearch(event);
     const s=session(),p=s.screen;
     if(input.dataset.selectEntry){
       p.selected??=new Set();
@@ -3490,13 +3532,6 @@ const memoryPreview=(()=>{
         view.querySelector('.memory-ui [role=status]')?.remove();
         if(field==='lockType')refresh(s);
       }
-      return;
-    }
-    if(input.hasAttribute('data-mem-query')){
-      p.query=input.value;
-      searchLongTerm(s,p);
-      p.limit=20;
-      view.querySelector('[data-mem-results]').innerHTML=results(s);
       return;
     }
     const key=input.dataset.memField;
@@ -3926,7 +3961,11 @@ async function commitPrivateAction(id,tool,args,guard){
   }
   if(result.eventId)await requireCalendarReceipt(fields.events.find(e=>e.id===result.eventId));
 
-  if(guard.gardenTurn&&savedCouple(id)?.garden?.lastAgentTurn!==guard.gardenTurn)throw Error('tool_state_conflict');
+  if(guard.gardenTurn){
+    const saved=savedCouple(id)?.garden;
+    if(saved?.lastAgentTurn!==guard.gardenTurn||JSON.stringify(saved)!==JSON.stringify(fields.couples[id].garden))
+      throw Error('tool_state_conflict');
+  }
   return result;
 }
 
@@ -9833,7 +9872,7 @@ function togetherInvitation(space,char,day=localDay()){
   const kind=['guess','photo','answer'][elapsed%3];
   const options=['安静地散步','一起听歌','随便聊聊最近的小事'];
   const correctIndex=(elapsed+String(char.id).length)%options.length;
-  return space.invitation={day,kind,options,correctIndex};
+  return {day,kind,options,correctIndex};
 }
 let dailyInvitationPending=false,dailyInvitationRetryAt=0,retryInvitation;
 async function refreshDailyInvitation(now=Date.now()){
@@ -9841,7 +9880,8 @@ async function refreshDailyInvitation(now=Date.now()){
   if(when.getHours()<17||dailyInvitationPending||now<dailyInvitationRetryAt)return;
   const char=state.roles.find(item=>item.id===state.togetherRoleId),space=char&&state.couples?.[char.id];
   if(!space?.acceptedAt)return;
-  const day=localDay(when),invitation=togetherInvitation(space,char,day);
+  const day=localDay(when),previous=space.invitation;
+  let invitation=togetherInvitation(space,char,day);
   const retry=invitation===retryInvitation;
   if(invitation.done||invitation.generationAttempted&&!retry)return;
   dailyInvitationPending=true;
@@ -9850,14 +9890,20 @@ async function refreshDailyInvitation(now=Date.now()){
     const generate=async()=>{
       const disk=legacyStore.readState()?.couples?.[char.id]?.invitation;
       if(disk?.day===day&&(disk.done||disk.question||disk.generationError||disk.generationAttempted&&!retry)){
-        if(space.invitation===invitation)space.invitation=disk;
+        if(space.invitation===previous)space.invitation=disk;
         return;
       }
       const config=await coreModelRequest('/settings');
       if(!config.activeId)throw Error('llm_not_configured');
+      if(space.invitation!==previous||state.togetherRoleId!==char.id||state.couples?.[char.id]!==space)return;
       if(!retry){
-        invitation.generationAttempted=true;
-        if(!await save()){delete invitation.generationAttempted;throw Error('邀请状态未保存。');}
+        space.invitation=invitation={...invitation,generationAttempted:true};
+        if(!await save()){
+          if(space.invitation===invitation){
+            if(previous===undefined)delete space.invitation;else space.invitation=previous;
+          }
+          throw Error('邀请状态未保存。');
+        }
       }
       retryInvitation=undefined;
       const choices=invitation.options.map(option=>systemEnglish.get(option)||option);
@@ -9873,7 +9919,7 @@ async function refreshDailyInvitation(now=Date.now()){
   }catch(error){
     dailyInvitationRetryAt=now+60000;
     if(error.message==='timed_event_busy')retryInvitation=invitation;
-    else if(invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
+    else if(space.invitation===invitation&&invitation.generationAttempted){invitation.generationError=textRequestFailure(error);save();}
   }finally{
     dailyInvitationPending=false;
     if(page==='app'&&appName==='情侣空间'&&togetherTab==='invites'&&state.togetherRoleId===char.id)render();
@@ -10047,11 +10093,8 @@ function flipTogetherKeepsake(button){
   const item=coupleData().keepsakes[button.dataset.keepsakeFlip];
   if(!item||!['char','both'].includes(item.by))return;
   const show=button.getAttribute('aria-pressed')!=='true';
-  if(show&&!item.charNote){
-    item.charNote='看到「'+Array.from(item.text.trim()).slice(0,28).join('')+'」这句，我想把当时的心情也留在这里。';
-    save();
-  }
-  button.querySelector('[data-comment-text]').textContent=item.charNote||'';
+  if(show)button.querySelector('[data-comment-text]').textContent=item.charNote||
+    '看到「'+Array.from((item.text||'').trim()).slice(0,28).join('')+'」这句，我想把当时的心情也留在这里。';
   button.setAttribute('aria-pressed',String(show));
   button.querySelector('.saved-front').setAttribute('aria-hidden',String(show));
   button.querySelector('.saved-back').setAttribute('aria-hidden',String(!show));
@@ -13532,8 +13575,9 @@ function registerShopNoteTools(actions,id,turnId){
   });
   register('expedite_shopping_gift','shopping.order',async({ref,onlyPending},guard,message)=>{
     if(declinesSpending(message.text)||declinesExpedite(message.text))throw Error('tool_permission_denied');
+    const now=Date.now();
     const eligible=o=>o.roleId===id&&(!o.role||o.role===id)&&o.payment==='character'&&o.recipientId==='user'&&
-      !o.notifiedAt&&shopDeliveryStage(o)!==shopDeliveredStage;
+      o.notifiedAt===undefined&&Number.isSafeInteger(o.arrivesAt)&&o.arrivesAt>now;
     let order;
     if(onlyPending===true&&!ref){
       const candidates=(state.shopping?.orders||[]).filter(eligible);
@@ -13543,7 +13587,7 @@ function registerShopNoteTools(actions,id,turnId){
       order=select('shopping',ref);
       if(!eligible(order))throw Error('tool_permission_denied');
     }
-    const now=Date.now(),arrived={...order,shippedAt:Math.min(order.shippedAt||now,now),arrivesAt:now,notifiedAt:now};
+    const arrived={...order,shippedAt:Math.min(order.shippedAt||now,now),arrivesAt:now,notifiedAt:now};
     const notice={role:id,shopOrderId:order.id,kind:'shopArrived',text:'购物已送达 · '+order.lines.map(row=>row.title).join('、'),
       author:'char',createdAt:now};
     await commitAppToolFields({shopping:{...state.shopping,orders:state.shopping.orders.map(o=>o===order?arrived:o)},
@@ -15167,7 +15211,7 @@ function worldbookAction(button){
 }
 const bookText=(zh,en)=>systemLocale()==='en'?en:zh;
 const bookActive=()=>page==='app'&&appName==='阅读';
-const bookPrefs=()=>state.settings.bookReader??={size:18,leading:1.7,paper:'white'};
+const bookPrefs=()=>state.settings.bookReader??{size:18,leading:1.7,paper:'white'};
 let bookShelf=null,bookCurrent=null,bookStatus='',bookImporting=false;
 let bookFinishedTab=false;
 const deletingBooks=new Set();
@@ -15422,7 +15466,7 @@ function mountBookReader(){
   bookPagination?.observer.disconnect();
   bookPagination=null;
   if(!bookActive()||!bookCurrent)return;
-  const book=bookCurrent, prefs=bookPrefs(), pages=view.querySelector('.book-pages');
+  const book=bookCurrent, pages=view.querySelector('.book-pages');
   const columns=pages.firstElementChild, paragraph=columns.firstElementChild, slider=view.querySelector('.book-reader-progress');
   const text=paragraph.appendChild(document.createTextNode(book.text));
   if(!text)return;
@@ -15483,6 +15527,7 @@ function mountBookReader(){
     if(!pages.isConnected)return;
     const width=pages.clientWidth,height=pages.clientHeight;
     if(!width||!height)return;
+    const prefs=bookPrefs();
     const key=[width,height,prefs.mode,prefs.size,prefs.leading,prefs.paper].join('|');
     if(key===layoutKey)return;
     layoutKey=key;
@@ -15633,7 +15678,7 @@ async function bookAction(button){
           '<option value="'+id+'" '+(prefs.paper===id?'selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
         '<label class="line">'+t('阅读方式','Reading mode')+'<select name="mode"><option value="pages">'+t('左右翻页','Horizontal pages')+'</option><option value="scroll" '+(prefs.mode==='scroll'?'selected':'')+'>'+t('上下滚动','Vertical scrolling')+'</option></select></label>'+
         '<button class="primary">'+t('保存','Save')+'</button></form>',(form,dialog)=>{
-          Object.assign(prefs,{size:form.elements.size.valueAsNumber,leading:form.elements.leading.valueAsNumber,paper:form.elements.paper.value,mode:form.elements.mode.value});
+          state.settings.bookReader={...prefs,size:form.elements.size.valueAsNumber,leading:form.elements.leading.valueAsNumber,paper:form.elements.paper.value,mode:form.elements.mode.value};
           save();bookPagination?.layout();dialog.close();
         });break;
     }
@@ -16701,9 +16746,9 @@ document.addEventListener('click',async e=>{
     go('calendarEvent');return;
   }
   if(action==='deleteEvent'){
-    if(await phoneDialogs.confirm(voiceAddressText('删除这条日程？','Delete this event?'))){
-      state.events=(state.events||[]).filter(e=>e.id!==eventDraft.id);
-      save();historyStack.pop();openPage('app');
+    if(!b.form.dataset.saving&&await phoneDialogs.confirm(voiceAddressText('删除这条日程？','Delete this event?'))&&
+       b.isConnected&&await saveCalendarChange(b.form)){
+      historyStack.pop();openPage('app');
     }
     return;
   }
@@ -17924,7 +17969,7 @@ view.addEventListener('submit',async e=>{
       return;
     }
     if(f.id==='postForm'){
-      if(f.dataset.busy)return;
+      if(f.dataset.busy||f.dataset.saving)return;
       f.dataset.busy='true';
       try{
         const message=data.get('text').trim(), visibility=data.get('visibility');
@@ -17937,9 +17982,9 @@ view.addEventListener('submit',async e=>{
         const location=data.get('location').trim();
         const post={id:uuid(),text:message,photo,visibility,audience,location,comments:[],createdAt:Date.now()};
         post.mentions=data.getAll('mention').filter(id=>allowed.has(id)&&canViewMoment(post,id));
-        state.posts.push(post);
+        if(!await saveManualEntry(f,()=>({posts:[...state.posts,post]})))return;
         if(historyStack.at(-1)?.page==='feed')historyStack.pop();
-        save();openPage('feed');return;
+        openPage('feed');return;
       }finally{delete f.dataset.busy;}
     }
     if(f.dataset.comment){
@@ -17981,9 +18026,8 @@ view.addEventListener('submit',async e=>{
       if(!title||!date){phoneDialogs.alert('请填写标题和日期。');return;}
       const event={...eventDraft,id:eventDraft.id||uuid(),title,date,time:data.get('time'),note:data.get('note').trim(),
         role:data.get('role'),repeat:calendarRepeat(data.get('repeat'))};
-      state.events=[...(state.events||[]).filter(e=>e.id!==event.id),event];
+      if(!await saveCalendarChange(f,event))return;
       selectedDay=date;visibleMonth=date.slice(0,7);
-      save();
       if(historyStack.at(-1)?.appName==='日历'&&historyStack.at(-1)?.page==='app')historyStack.pop();
       appName='日历';openPage('app');return;
     }
@@ -18288,9 +18332,11 @@ function pageEvents(){
   const later=today>openingDay,plan=state.desktopNotePlan;
   completeDeliveries(now);
   refreshGarden(now);
-  if(later||plan?.day===today&&plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute)
+  if(later||plan?.day===today&&(plan===retryPlan&&plan.roleId===desktopChar()?.id||
+    plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute))
     void refreshPlannedDesktopNote(now);
-  if(later||openingMinutes<17*60)void refreshDailyInvitation(now);
+  if(later||openingMinutes<17*60||retryInvitation?.day===today&&retryInvitation===state.couples?.[state.togetherRoleId]?.invitation)
+    void refreshDailyInvitation(now);
   void flushHabitWakeup(now,openedAt);
   tick();
 }
