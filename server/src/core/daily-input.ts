@@ -9,18 +9,15 @@ function localClock(zone:string){
     hour:'2-digit',hourCycle:'h23'});
   return (ms:number)=>{
     const {year,month,day,hour}=Object.fromEntries(fmt.formatToParts(ms).map(p=>[p.type,p.value]));
-    return {day:year+'-'+month+'-'+day,hour:Number(hour)};
+    const date=year+'-'+month+'-'+day;
+    return {day:date,hour:Number(hour),diary:diaryDay(date,Number(hour))};
   };
 }
 export function calendar(zone:string,account?:AccountLifeClock){
-  if(account)return (ms:number)=>{
-    const {day,diary}=account.at(zone,ms);
-    return {schedule:day,diary};
-  };
-  const clock=localClock(zone);
+  const clock=account?(ms:number)=>account.at(zone,ms):localClock(zone);
   return (ms:number)=>{
-    const {day,hour}=clock(ms);
-    return {schedule:day,diary:diaryDay(day,hour)};
+    const {day,diary}=clock(ms);
+    return {schedule:day,diary};
   };
 }
 const diaryDay=(day:string,hour:number)=>hour<20?new Date(Date.parse(day)-86400000).toISOString().slice(0,10):day;
@@ -29,9 +26,9 @@ const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(Strin
 import {languages,roleProfileFields} from './wake-context.ts';
 const scheduleHours=['00','05','08','11','14','17','20','23'];
 function periodAt(clock:ReturnType<typeof localClock>,now:number){
-  const {day,hour}=clock(now);
+  const {day,hour,diary}=clock(now);
   const index=scheduleHours.findLastIndex(h=>Number(h)<=hour);
-  return {day,index,slot:scheduleHours[index]+':00',diary:diaryDay(day,hour)};
+  return {day,index,slot:scheduleHours[index]+':00',diary};
 }
 
 // The eight daily periods are common to all schedules in a zone. Keep only time, never

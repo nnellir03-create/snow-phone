@@ -2,6 +2,7 @@ import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './w
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
+import {validSchedule} from '../core/daily-input.ts';
 import {canonical,type ConversationRepository} from './conversation-repository.ts';
 import {record} from './conversation-import.ts';
 import {lifeDomains,type LifeDomain,type LifeEntry,type LifeImport} from './life-import.ts';
@@ -223,12 +224,7 @@ export class LifeRepository{
     if(domain==='diary'||domain==='schedule'){
       if(!localDate(payload.day)||typeof payload.text!=='string'||!payload.text.trim())
         return fail(400,'business_life_payload_invalid');
-      if(domain==='schedule'){
-        const lines=payload.text.trim().split(/\r?\n/);
-        const hours=['00','05','08','11','14','17','20','23'];
-        if(lines.length!==hours.length||lines.some((line,index)=>!line.startsWith(hours[index]+':00 ')||!line.slice(6).trim()))
-          return fail(400,'business_schedule_format_invalid');
-      }
+      if(domain==='schedule'&&!validSchedule(payload.text))return fail(400,'business_schedule_format_invalid');
       if(domain==='schedule'&&localDate(previous.day)&&payload.day<previous.day)
         return fail(409,'business_schedule_stale');
       if(domain==='diary'&&(activate||previous.day!==payload.day)&&this.db.prepare(`SELECT 1 FROM role_diaries
