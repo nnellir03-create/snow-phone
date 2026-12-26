@@ -610,3 +610,76 @@ test('chat photos have their own bubble with no empty caption or extra recording
   assert.equal(await photos.count(),3);
   assert.equal(await photos.first().locator('img').getAttribute('src'),original);
 });
+
+for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden', 'forum']) {
+  test('opening and browsing with pending ' + scenario + ' keeps the original archive', async t => {
+    const origin = await serveStatic(t);
+    const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const now = Date.parse('2026-06-06T18:00:00Z');
+    await page.clock.install({time:new Date(now - 1000)});
+    await page.clock.pauseAt(new Date(now));
+    await page.goto(origin + '/?maintenance=1');
+    const raw = await page.evaluate(({key, scenario, now}) => {
+      const state = JSON.parse(localStorage.getItem(key)), roleId='synthetic-char';
+      if (scenario === 'orders') {
+        state.deliveryOrders = {meal:{id:'meal', roleId, payment:'character', status:'delivering', deliverAt:now-1, shop:'tea'}};
+        state.shopping = {orders:[{id:'parcel', roleId, recipientId:'char:'+roleId, arrivesAt:now, lines:[{title:'box'}]}]};
+      }
+      if (scenario === 'due note') state.desktopNotePlan = {day:'2026-06-06', minute:1079, roleId, text:'Existing note'};
+      if (scenario === 'garden') {
+        state.togetherRoleId = roleId;
+        state.couples = {[roleId]:{acceptedAt:now-90000000, garden:{active:{type:'lemon', health:90, care:0, started:now-400000}}}};
+      }
+      if (scenario === 'forum') delete state.forum;
+      localStorage.setItem(key, JSON.stringify(state));
+      return localStorage.getItem(key);
+    }, {key:stateKey,scenario,now});
+    await page.route(origin+'/', async route => {
+      const html = readFileSync(path.join(root, '小手机.html'), 'utf8');
+      await route.fulfill({contentType:'text/html', body:html.replace('function go(target,id,source){','globalThis.go=go;function go(target,id,source){')});
+    });
+    const requests = [];
+    await page.route(origin+'/api/v1/b2/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/session')) return route.fulfill({json:{csrf:'fixture'}});
+      requests.push(path);
+      if (path.endsWith('/settings')) return route.fulfill({json:{activeId:'test'}});
+      return route.fulfill({status:403,json:{error:'unexpected'}});
+    });
+    await page.addInitScript(() => {
+      globalThis.writeCount = 0;
+      const storage = globalThis.Storage.prototype, put = storage.setItem;
+      storage.setItem = function(...args) {
+        globalThis.writeCount++;
+        return put.apply(this,args);
+      };
+    });
+    await page.goto(origin+(scenario==='steps'?'#snow-phone-steps=1650&date=2026-06-06':''));
+    for(let i=0;i<2;i++){
+      if(i)await page.reload();
+      await page.locator('#dock [data-go=messages]').click();
+      await page.locator('[data-role=synthetic-char]').click();
+      if(scenario==='forum'||scenario==='garden'){
+        await page.evaluate(label=>globalThis.go(label),scenario==='forum'?'X 论坛':'情侣空间');
+      }
+      await page.clock.fastForward(125000);
+      await page.waitForLoadState('networkidle');
+      assert.deepEqual(await page.evaluate(({key,raw})=>[globalThis.writeCount,localStorage.getItem(key)===raw],{key:stateKey,raw}),[0,true]);
+      assert.deepEqual(requests,[]);
+    }
+    if(scenario==='steps'){
+      await page.evaluate(()=>globalThis.go('home'));
+      await page.locator('[data-habit="habit-steps"]').click();
+      assert.equal(await page.locator('input[name=steps]').inputValue(),'1650');
+      await page.locator('.habit-steps-sheet button.primary').click();
+      await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).habitCheckins?.['2026-06-06']?.['habit-steps']===1650,stateKey);
+    }
+    if(scenario==='due note'){
+      await page.evaluate(()=>globalThis.go('desktopBoard'));
+      await page.locator('[data-action=desktopNote]').click();
+      await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotes?.[0].text==='Existing note',stateKey);
+    }
+  });
+}

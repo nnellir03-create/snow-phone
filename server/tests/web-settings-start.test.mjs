@@ -125,3 +125,22 @@ test('reading model routes uses the latest matching device profiles without rewr
   assert.deepEqual(sent,[[b],[b]]);
   assert.deepEqual(await read(),edited);
 });
+
+test('automatic daily retry reads require the exact opening timestamp from the service',async t=>{
+  const requests=[],openedAt=1763000000000;
+  const page=await fixture(t,(url,route)=>{
+    if(url.pathname!=='/api/accounts/daily-retries')return route.abort();
+    requests.push(route.request().postDataJSON());
+    const echo=[undefined,openedAt-1,openedAt,undefined][requests.length-1];
+    return route.fulfill({json:{openedAt:echo,tasks:[{role:'a',kind:'diary'}]}});
+  });
+  await page.addScriptTag({content:accountClient});
+  const results=await page.evaluate(async at=>{
+    localStorage.setItem('snow.device.v1.test.text',JSON.stringify({active:['x'],x:{}}));
+    const result=[];
+    for(const stamp of [at,at,at,undefined])result.push((await globalThis.snowDailyRetries(stamp)).length);
+    return result;
+  },openedAt);
+  assert.deepEqual(requests,[{openedAt},{openedAt},{openedAt},{}]);
+  assert.deepEqual(results,[0,0,1,1]);
+});
