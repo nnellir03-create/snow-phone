@@ -9,6 +9,13 @@ node --test --test-concurrency=2 server/tests/joint-context.test.mjs server/test
 node_modules/.bin/eslint 小手机.html server/tests/desktop-appearance.test.mjs
 ```
 
+[PR 第二轮检查](https://github.com/nnellir03-create/snow-phone/actions/runs/51985105575)中上述两组通过。角色图片重开测试过早解码占位图。延后合成媒体请求到参考图面板打开后再放行，原断言得到三个 1 像素的占位图，退出 1。测试现等待三张原图载入，再按原断言核对各宽 300 像素。保留 3 MiB 限制、超限拒绝、超时和原图解码。下列命令在相同 Docker 环境中退出 0，8/8，无跳过。
+
+```sh
+node --test --test-name-pattern="Role images|New role saves|Chat media previews" server/tests/business-cutover.test.mjs
+node_modules/.bin/eslint server/tests/business-cutover.test.mjs
+```
+
 ## 第三轮归档与数据复用（`d995b42` 到 `6ae6bb5`）
 
 04 使用本地 `node node_modules/.tmp-04/round.mjs 7`，按原脚本的完整网关、首翻、帧回调与长聊天终点交替对照。5,085 条合成消息，毫秒中位数，每版 7 次，退出 0。保留首次 100 条、首翻 200 条和连续加载至 1,000 条。只精简纯文字历史气泡，未缩减聊天窗口。
