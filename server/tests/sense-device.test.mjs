@@ -76,7 +76,7 @@ test('a paired companion alone can report a location but cannot start external l
   assert.equal((await manage(cookie,'summary')).records.location[0].data.place,fix.place);
 });
 
-test('only authenticated pages keep passive enrichment alive, until the last socket closes', {timeout:10000},async t=>{
+test('only authenticated pages start passive enrichment, and leaving lets the accepted lookup finish', {timeout:10000},async t=>{
   const calls=[],started=Promise.withResolvers(),finish=Promise.withResolvers();
   const {app,hub,register,pair,post,companion}=serve(t,':memory:',async(url,{signal})=>{
     calls.push(signal);
@@ -115,10 +115,13 @@ test('only authenticated pages keep passive enrichment alive, until the last soc
   await a();
   assert.equal(calls[0].aborted,false);
   await b();
-  assert.equal(calls[0].aborted,true);
+  assert.equal(calls[0].aborted,false);
   finish.resolve(new Response(null,{status:503}));
   await sync;
+  await device.sync({samples:[],fix:{latitude:4,longitude:5,accuracy:10,at:Date.now()}},active);
   assert.equal(calls.length,1);
+  device.close();
+  assert.equal(calls[0].aborted,true);
 });
 
 test('sense pairing requires a current account session, an unused five-minute code and a native request',async t=>{

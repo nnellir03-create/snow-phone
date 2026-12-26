@@ -55,7 +55,12 @@ export const taskClient=`(send,user,session)=>{
     const id=crypto.randomUUID(),owner=session();
     owner.throwIfAborted();
     let attempt,finished=false;
-    if(new URL(resource,location.href).pathname==='/api/v1/b2/private-chat'){
+    const path=new URL(resource,location.href).pathname;
+    const purpose=init.headers.get('X-SP-Bill-Purpose');
+    if(path==='/api/v1/b2/private-chat'||path==='/api/v1/b2/language/desktop-note-plan'||
+       path==='/api/v1/b2/language/together-invite-generate'||
+       path==='/api/v1/b2/image/generate'&&purpose==='private-chat-auto-image'||
+       path==='/api/v1/b2/voice/tts'&&purpose==='private-chat-auto-voice'){
       try{attempt=JSON.parse(init.body).attemptId;}catch{}
     }
     init.headers.set('X-SP-Task',id);
@@ -69,13 +74,18 @@ export const taskClient=`(send,user,session)=>{
       tell(action,id);
     };
     const leave=()=>finish('detach');
-    const abort=()=>finish(owner.aborted||!navigator.onLine?'detach':'cancel');
+    const abort=()=>{
+      if(owner.aborted||!navigator.onLine)return leave();
+      if(init.signal?.reason?.message!=='page_detached')return finish('cancel');
+      leave();
+      if(!polling)timer=setTimeout(recover,500);
+    };
     owner.addEventListener('abort',leave,{once:true});
     init.signal?.addEventListener('abort',abort,{once:true});
     try{
       const response=await send(resource,init);
       if(response.ok&&attempt&&!finished){
-        // A final stream frame is not a saved conversation. Only the business write can confirm it.
+        // The application confirms delivery after saving the matching attempt.
         turns.set(attempt,finish);
         return response;
       }

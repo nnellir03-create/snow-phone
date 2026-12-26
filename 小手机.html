@@ -2026,9 +2026,9 @@ const memoryPreview=(()=>{
   function cancelReads(s){
     if(!s)return;
     cancelSearch(s);
-    s.screen?.read?.abort();
+    s.screen?.read?.abort(new DOMException('page_detached','AbortError'));
     if(s.viewRequest){
-      s.viewRequest.abort();
+      s.viewRequest.abort(new DOMException('page_detached','AbortError'));
       s.viewRequest=null;
       s.busy=s.loading=false;
       s.ready=true;
@@ -9394,6 +9394,7 @@ async function saveVoiceModel(form){
 }
 
 let imageModelState,imageEditor=null,imageLoading=false,imageError='',imagePreview;
+function leaveImagePreview(){imagePreview?.abort(new DOMException('page_detached','AbortError'));}
 const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);
 async function loadImageModels(){
   if(imageLoading)return;
@@ -16356,10 +16357,10 @@ function go(target,id,source){
     view.classList.add('app-opening');
   }
 }
-function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)leaveAppToolRole();imagePreview?.abort();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
+function openPage(target){if(accountMode)settingsHub.enter(target);if(target==='ownerBudget')void budgetRequest();if(role())memoryPreview.select(roleId);if(appToolBinding&&appToolBinding.roleRef!==roleId)leaveAppToolRole();leaveImagePreview();if(target==='imageModel'){imageEditor=null;imageError='';void loadImageModels();}if(target==='voiceModel'){voiceEditor=null;voiceError='';void loadVoiceModels();}if(target==='textModel'){coreModelEditor=null;coreModelError='';void loadCoreModels();}if(target!=='app'||appName!=='X 论坛')Object.assign(forumView,{screen:'feed',id:'',history:[],draft:'',replyTo:'',replyMedia:null,stickersOpen:false});if(peekSession){updatePeekVisit();peekSession=null;inspected.section='pick';}if(musicAudio){if(!(target==='app'&&appName==='听歌'))musicMinimized=true;}else if(!musicMinimized)stopMusic();openCouplePanel='';stopSpeech();page=target;render();if(target==='chat'||target==='profile')void restoreAppToolBinding(roleId,true);view.scrollTop=0;}
 async function navigateBack(){
   if(amber&&amber.back())return;
-  if(page==='imageModel'&&imageEditor!==null){imagePreview?.abort();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
+  if(page==='imageModel'&&imageEditor!==null){leaveImagePreview();imageEditor=null;imageError='';render();view.scrollTop=0;return;}
   if(page==='voiceModel'&&voiceEditor!==null){voiceEditor=null;voiceError='';render();view.scrollTop=0;return;}
   if(page==='textModel'&&coreModelEditor!==null){
     coreModelEditor=null;coreModelError='';render();view.scrollTop=0;return;

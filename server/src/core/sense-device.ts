@@ -58,7 +58,7 @@ class PlaceResolver {
 export class SenseDevice {
   readonly journal=new SenseJournal();
   private pages=new Map<AbortSignal,()=>boolean>();
-  private online?:AbortController;
+  private readonly paired=new AbortController();
   private hasPage(){
     for(const valid of this.pages.values())if(valid())return true;
     return false;
@@ -66,14 +66,10 @@ export class SenseDevice {
   watch(signal:AbortSignal,valid:()=>boolean){
     if(signal.aborted)return;
     this.pages.set(signal,valid);
-    this.online??=new AbortController();
-    signal.addEventListener('abort',()=>{
-      this.pages.delete(signal);
-      if(!this.hasPage()){this.online?.abort();this.online=undefined;}
-    },{once:true});
+    signal.addEventListener('abort',()=>this.pages.delete(signal),{once:true});
   }
   close(){
-    this.online?.abort();
+    this.paired.abort();
     this.pages.clear();
     this.journal.close();
   }
@@ -107,7 +103,7 @@ export class SenseDevice {
     if(fix&&fix.at>now-day){
       // A paired phone may keep uploading after the last browser has left.
       // Store its own observation locally, without retaining coordinates for replay.
-      const page=live??(this.hasPage()?this.online?.signal:undefined);
+      const page=live??(this.hasPage()?this.paired.signal:undefined);
       let name=fix.home||fix.resolve===false?undefined:fix.place;
       let conditions;
       if(page&&!page.aborted){

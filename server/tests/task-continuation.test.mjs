@@ -76,6 +76,65 @@ test('a completed chat remains recoverable until the business save is confirmed'
   assert.deepEqual(actions,['ack','detach']);
 });
 
+test('automatic media and timed writing keep their results until the original app confirms storage',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',route=>route.request().isNavigationRequest()?
+    route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'}):route.fulfill({json:{ok:true}}));
+  await page.goto('https://phone.example/');
+  await page.evaluate(()=>{
+    window.snowTaskSupport=true;
+    window.actions=[];
+    const send=window.fetch.bind(window);
+    window.fetch=(path,init)=>{
+      if(path==='/api/accounts/tasks')window.actions.push(JSON.parse(init.body).action);
+      return send(path,init);
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  const actions=await page.evaluate(async()=>{
+    for(const [path,purpose] of [['image/generate','private-chat-auto-image'],['voice/tts','private-chat-auto-voice'],
+      ['language/desktop-note-plan','desktop-note-plan'],['language/together-invite-generate','together-invite-generate']]){
+      const attemptId=crypto.randomUUID();
+      const response=await fetch('/api/v1/b2/'+path,{method:'POST',headers:{'X-SP-Bill-Purpose':purpose},body:JSON.stringify({attemptId})});
+      await response.json();
+    }
+    window.dispatchEvent(new Event('pagehide'));
+    return window.actions;
+  });
+  assert.deepEqual(actions,Array(4).fill('detach'));
+});
+
+test('in-app navigation detaches a running preview while the explicit stop button cancels it',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<meta name="snow-account" content="owner"><body>'}));
+  await page.goto('https://phone.example/');
+  await page.evaluate(()=>{
+    window.snowTaskSupport=true;
+    window.actions=[];
+    window.fetch=async(path,init)=>{
+      if(path==='/api/accounts/tasks'){
+        window.actions.push(JSON.parse(init.body).action);
+        return Response.json({});
+      }
+      return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason)));
+    };
+  });
+  await page.addScriptTag({content:accountClient});
+  assert.deepEqual(await page.evaluate(async()=>{
+    for(const leave of [true,false]){
+      const controller=new AbortController();
+      const request=fetch('/api/v1/b2/image/generate',{method:'POST',signal:controller.signal,body:'{}'}).catch(()=>{});
+      controller.abort(leave?new DOMException('page_detached','AbortError'):undefined);
+      await request;
+    }
+    return window.actions;
+  }),['detach','cancel']);
+});
+
 test('pending results have a single reader, are session scoped and honour cancellation',async()=>{
   const {AccountTasks}=await import('../dist/core/account-tasks.js');
   const tasks=new AccountTasks();
