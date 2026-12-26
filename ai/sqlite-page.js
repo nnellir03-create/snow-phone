@@ -126,7 +126,7 @@
     }
     return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
   }
-  function plan(view,before,after,delivery){
+  function plan(view,before,after,delivery,toolOperation){
     const changes=[];
     const add=(type,body)=>changes.push({type,body:{...body,operationId:uuid()}});
     const app=command=>add('app',{command});
@@ -166,8 +166,17 @@
     }
     const order=rows=>(rows||[]).map(row=>row.id);
     if(!same(order(before.notes),order(after.notes)))add('note-order',{ids:order(after.notes)});
-    const settings=pageSettings(after);
-    if(settings!==undefined&&!same(pageSettings(before),settings))edit('app','settings',settings,appRows.apps);
+    const previous=pageSettings(before),settings=pageSettings(after);
+    if(settings!==undefined&&!same(previous,settings)){
+      let value=settings;
+      if(toolOperation){
+        // A confirmed theme changes only the background. Display defaults are not saved preferences.
+        const saved=keyed(appRows.apps).get('settings')?.value;
+        if(!saved||saved.chatWallpaper||!same({...previous,background:undefined},{...settings,background:undefined}))conflict();
+        value={...saved,background:settings.background};
+      }
+      edit('app','settings',value,appRows.apps);
+    }
     for(const key of ['note','inspectedPhones','inspectCards','inspectLikes','inspectSent','deliveryNames','generatedDeliveryShops']){
       if(!same(before[key],after[key])&&after[key]!==undefined)edit('app',key,after[key],appRows.apps);
     }
@@ -819,8 +828,10 @@
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&
           before.user?.identityVersion!==view.data.user?.identityVersion)conflict();
+        if(account&&toolOperation&&before.settings.background!==after.settings.background&&
+          before.settings.background!==view.data.settings.background)conflict();
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
-          plan(view,view.data,mergeEdits(before,after,view.data),delivery):plan(view,before,after,delivery);
+          plan(view,view.data,mergeEdits(before,after,view.data),delivery,toolOperation):plan(view,before,after,delivery);
         if(changes.length){
           const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation})};
           unconfirmed={raw,changes,batch,share};

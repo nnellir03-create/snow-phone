@@ -3961,7 +3961,11 @@ async function commitPrivateAction(id,tool,args,guard){
   }
   if(result.eventId)await requireCalendarReceipt(fields.events.find(e=>e.id===result.eventId));
 
-  if(guard.gardenTurn&&savedCouple(id)?.garden?.lastAgentTurn!==guard.gardenTurn)throw Error('tool_state_conflict');
+  if(guard.gardenTurn){
+    const saved=savedCouple(id)?.garden;
+    if(saved?.lastAgentTurn!==guard.gardenTurn||JSON.stringify(saved)!==JSON.stringify(fields.couples[id].garden))
+      throw Error('tool_state_conflict');
+  }
   return result;
 }
 
@@ -13571,8 +13575,9 @@ function registerShopNoteTools(actions,id,turnId){
   });
   register('expedite_shopping_gift','shopping.order',async({ref,onlyPending},guard,message)=>{
     if(declinesSpending(message.text)||declinesExpedite(message.text))throw Error('tool_permission_denied');
+    const now=Date.now();
     const eligible=o=>o.roleId===id&&(!o.role||o.role===id)&&o.payment==='character'&&o.recipientId==='user'&&
-      !o.notifiedAt&&shopDeliveryStage(o)!==shopDeliveredStage;
+      o.notifiedAt===undefined&&Number.isSafeInteger(o.arrivesAt)&&o.arrivesAt>now;
     let order;
     if(onlyPending===true&&!ref){
       const candidates=(state.shopping?.orders||[]).filter(eligible);
@@ -13582,7 +13587,7 @@ function registerShopNoteTools(actions,id,turnId){
       order=select('shopping',ref);
       if(!eligible(order))throw Error('tool_permission_denied');
     }
-    const now=Date.now(),arrived={...order,shippedAt:Math.min(order.shippedAt||now,now),arrivesAt:now,notifiedAt:now};
+    const arrived={...order,shippedAt:Math.min(order.shippedAt||now,now),arrivesAt:now,notifiedAt:now};
     const notice={role:id,shopOrderId:order.id,kind:'shopArrived',text:'购物已送达 · '+order.lines.map(row=>row.title).join('、'),
       author:'char',createdAt:now};
     await commitAppToolFields({shopping:{...state.shopping,orders:state.shopping.orders.map(o=>o===order?arrived:o)},
