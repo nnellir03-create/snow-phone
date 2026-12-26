@@ -27,7 +27,7 @@ const tables=['profiles','messages','call_sessions','call_turns','memory_links',
 // Host-side only. No request can select a filesystem path or activate a candidate.
 export function importCandidate(repo:ProfileRepository,input:unknown,authorize:()=>unknown){
   if(!repo.library)throw Error('Candidate requires a private media directory');
-  return new ProfileService(repo).import(input,authorize,true,true,true,true,true);
+  return new ProfileService(repo).import(input,authorize,'apps');
 }
 
 function inventoryOf(db:DatabaseSync){

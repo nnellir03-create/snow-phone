@@ -1,3 +1,4 @@
+import {readSnapshot,applyOperation} from './operation.ts';
 import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {roleToolReceipt} from './role-tool-receipt.ts';
 import {RoleChanges,turnDigest} from './role-changes.ts';
@@ -24,7 +25,7 @@ import {LibraryRepository} from './library-repository.ts';
 import {libraryMigration} from './library-schema.ts';
 import type {LibraryImport} from './library-import.ts';
 import {AppsRepository} from './apps-repository.ts';
-import {appsMigration} from './apps-schema.ts';
+import {appsMigration,toolSettings} from './apps-schema.ts';
 import type {AppPlan} from './apps-import.ts';
 import {fail} from '../contracts.ts';
 
@@ -66,8 +67,6 @@ import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type 
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
   ...memoryTables,'role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
-const toolSettings=`FROM app_records WHERE domain='remaining-app' AND id='settings'
-  AND deleted=0 AND json_type(payload,'$.behavior4')='true'`;
 const grantKey=(role?:string)=>'role-grants:'+(role?createHash('sha256').update(role).digest('hex'):'all');
 
 function affectsPage({entity,after}:{entity:string;after:string|null}){
@@ -235,11 +234,6 @@ export class ProfileRepository {
       })
     };
   }
-  enableManaged(){
-    this.transaction(()=>this.db.exec(managedSchema));
-    this.recovery?.watch();
-    return this.db;
-  }
   timeAware(){
     return accountSettings(this.db).timeAware;
   }
@@ -384,11 +378,6 @@ export class ProfileRepository {
     const {last,revision,settingsRevision,context}=entry;
     return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context]),context,timeAware:entry.timeAware};
   }
-  enableWake(){
-    this.transaction(()=>this.db.exec(wakeSchema));
-    this.recovery?.watch();
-    return this.db;
-  }
   dailyAvailable?:DailyAvailability;
   timedStamp(scene:'desktop-note-plan'|'together-invite-generate',role:string,day:string,kind?:string){
     this.assertActive();
@@ -454,31 +443,19 @@ export class ProfileRepository {
     return Boolean(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='daily_control'").get()&&
       (kind===undefined||this.db.prepare('SELECT 1 FROM daily_control WHERE kind=?').get(kind)));
   }
-  enableDaily(){
-    this.transaction(()=>this.db.exec(dailySchema));
-    this.recovery?.watch();
+  private enableSchema(sql:string,onlyMemory=false){
+    this.transaction(()=>this.db.exec(sql));
+    this.recovery?.watch(onlyMemory);
     return this.db;
   }
-  enableBackground(){
-    this.transaction(()=>this.db.exec(backgroundSchema));
-    this.recovery?.watch();
-    return this.db;
-  }
-  enablePlugins(){
-    this.transaction(()=>this.db.exec(pluginSchemaSQL));
-    this.recovery?.watch();
-    return this.db;
-  }
-  enableAmber(){
-    this.transaction(()=>this.db.exec(amberSchema));
-    this.recovery?.watch();
-    return this.db;
-  }
-  enableMemory(){
-    this.transaction(()=>this.db.exec(memorySchema));
-    this.recovery?.watch(true);
-    return this.db;
-  }
+  enableManaged(){return this.enableSchema(managedSchema);}
+  enableWake(){return this.enableSchema(wakeSchema);}
+  enableDaily(){return this.enableSchema(dailySchema);}
+  enableBackground(){return this.enableSchema(backgroundSchema);}
+  enablePlugins(){return this.enableSchema(pluginSchemaSQL);}
+  enableAmber(){return this.enableSchema(amberSchema);}
+  enableMemory(){return this.enableSchema(memorySchema,true);}
+
   private pageCursor=0;
   private pageSequence=0;
   private pageDigest?:string;
@@ -515,9 +492,7 @@ export class ProfileRepository {
   }
   source(){return this.db.prepare('SELECT digest FROM imports LIMIT 1').get()?'sqlite':'legacy';}
   snapshot(){
-    this.db.exec('BEGIN');
-    try{return {source:this.source(),rows:this.all()};}
-    finally{this.db.exec('ROLLBACK');}
+    return readSnapshot(this.db,()=>({source:this.source(),rows:this.all()}));
   }
   private all(){return this.db.prepare('SELECT * FROM profiles ORDER BY kind,ordinal,id').all() as ProfileRow[];}
   get(kind:ProfileKind,id:string){
@@ -555,23 +530,20 @@ export class ProfileRepository {
   save(kind:ProfileKind,id:string,revision:number,patch:Profile,operationId:string,digest:string){
     return this.transaction(()=>{
       if(this.source()!=='sqlite')return fail(409,'business_source_legacy');
-      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
-      if(receipt){
-        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
-        return {row:JSON.parse(String(receipt.result)) as ProfileRow,replayed:true};
-      }
-      const existing=this.get(kind,id);
-      if((existing?.revision??0)!==revision)return fail(409,'business_revision_conflict');
-      const ordinal=existing?.ordinal??Number(this.db.prepare('SELECT COALESCE(MAX(ordinal),-1)+1 AS next FROM profiles WHERE kind=?').get(kind)?.next);
-      const row={kind,id,ordinal,revision:revision+1,payload:JSON.stringify({...JSON.parse(existing?.payload??'{}'),...patch,...(kind==='char'&&{id})})};
-      this.db.prepare(`INSERT INTO profiles VALUES(?,?,?,?,?)
-        ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
-        .run(row.kind,row.id,row.ordinal,row.revision,row.payload);
-      if(this.hasAppGrants&&!existing&&kind==='char')this.db.prepare(
-        "INSERT INTO role_app_grants SELECT ?,scope FROM role_app_defaults WHERE scope IN ('garden.read','character.schedule.read')"
-      ).run(id);
-      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(row));
-      return {row,replayed:false};
+      const {result:row,replayed}=applyOperation(this.db,operationId,digest,()=>{
+        const existing=this.get(kind,id);
+        if((existing?.revision??0)!==revision)return fail(409,'business_revision_conflict');
+        const ordinal=existing?.ordinal??Number(this.db.prepare('SELECT COALESCE(MAX(ordinal),-1)+1 AS next FROM profiles WHERE kind=?').get(kind)?.next);
+        const row={kind,id,ordinal,revision:revision+1,payload:JSON.stringify({...JSON.parse(existing?.payload??'{}'),...patch,...(kind==='char'&&{id})})};
+        this.db.prepare(`INSERT INTO profiles VALUES(?,?,?,?,?)
+          ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
+          .run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+        if(this.hasAppGrants&&!existing&&kind==='char')this.db.prepare(
+          "INSERT INTO role_app_grants SELECT ?,scope FROM role_app_defaults WHERE scope IN ('garden.read','character.schedule.read')"
+        ).run(id);
+        return row;
+      });
+      return {row,replayed};
     });
   }
 }

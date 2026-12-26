@@ -243,19 +243,22 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       if(!accountActive(req))return fail(401,'session_required');
       return accountTicket(req.body);
     });
-    const accountTools=Boolean(accountId&&accountActive&&authority&&chat);
+    const hasAccount=!!accountId&&!!authority&&!!accountActive;
+    const accountTools=hasAccount&&!!chat;
     const grants=ownerRegister||accountTools?authority?.repo.appGrants(accountTools):undefined;
-    if(notifications&&accountActive&&accountId&&authority){
+    if(notifications&&hasAccount){
       app.post('/api/v1/business/notifications',{bodyLimit:8192},async req=>{
         access.authorize(req);
         if(!accountActive(req))return fail(401,'session_required');
         return notifications.manage(req,accountId,authority.repo.watermark()!);
       });
     }
-    const plugins=accountId&&authority&&accountActive&&chat?new PluginService(authority.repo,chat,
+    const plugins=accountTools?new PluginService(authority.repo,chat,
       (role,name)=>notifications?.plugin(accountId,role,name)):undefined;
     if(plugins&&accountActive)plugins.register(app,access,accountActive);
-    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader,grants,Boolean(authority&&!syntheticToolSecurity));
+    const policy=registerAppToolPolicy(app,access,Boolean(syntheticToolSecurity),musicListRole,forumPilot,phonePilot,
+      Boolean(syntheticNoteRead),Boolean(serverCalendar),localWrite?.action,Boolean(generation),reader,grants,
+      Boolean(authority&&!syntheticToolSecurity));
     const activityMode=process.env.SP_PAGE_ACTIVITY;
     if(activityMode!==undefined&&(activityMode!=='unix'||!proxy||!authority||process.env.SP_SCOPE!=='prod'))
       throw Error('Invalid activity mode');
@@ -271,9 +274,9 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     }
     const bridge=new BrowserToolBridge(policy,Boolean(syntheticToolBridge),syntheticToolBridge?.deadlineMs??(grants?55000:undefined),
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
-    const sense=senseHub&&accountId&&authority&&accountActive?
+    const sense=senseHub&&hasAccount?
       new SenseAccess(senseHub,accountId,authority.repo,accountActive):undefined;
-    const amber=accountId&&authority&&accountActive&&chat?registerAmber(app,access,authority.repo):undefined;
+    const amber=accountTools?registerAmber(app,access,authority.repo):undefined;
     if(amber){
       const assets=new Map([
         ['amber-view.js','text/javascript'],['amber.js','text/javascript'],['amber.css','text/css'],
@@ -282,7 +285,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       for(let i=0;i<14;i++)assets.set('amber/spirit-'+i+'.jpg','image/jpeg');
       for(const [file,mime] of assets)app.get('/ai/'+file,(_req,reply)=>reply.type(mime).send(readFileSync(new URL(file,clientFile))));
     }
-    if(accountId&&authority&&accountActive&&chat){
+    if(accountTools){
       options.repository.enableBill(id=>{
         const row=authority.repo.get('char',id);
         if(!row)return;
@@ -291,7 +294,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
         return typeof label==='string'?label.slice(0,100):undefined;
       }).register(app,access,accountActive);
     }
-    if(accountId&&authority&&accountClaim&&accountActive&&chat){
+    if(accountTools&&accountClaim){
       registerTimedWork(app,access,authority.repo,accountActive,sense);
       sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim,!syntheticLegacyTurns);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
@@ -303,11 +306,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
           role=>sense?.outreach(req,role),stop.signal,amber,access.authorizedSession(req).id,plugins,!syntheticLegacyTurns);
       });
     }
-    if(accountId&&authority&&accountActive&&chat)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
+    if(accountTools)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
     if(authority)registerPageRoutes(app,access,authority.repo,bridge);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
-    memory?.register(app,access,accountId&&authority&&accountActive?{
+    memory?.register(app,access,hasAccount?{
       ready:req=>{
         if(!accountActive(req))return false;
         if(!options.repository.hasMemoryRoutes())options.repository.snapshot();
@@ -378,8 +381,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     registerImage(app,access,options.repository.image,chat?.transport??options.transport,chat?.approveAddress??options.approveAddress,imageTimeout,options.repository.bill);
     registerLocation(app,access,options.repository.location);
     registerBrowserToolBridge(app,access,bridge);
-    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,ownerRegister?authority?.repo.conversations:undefined,sense,
-      accountId&&authority&&accountActive?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,
+    registerPrivateChat(app,access,options.repository,accountId?chat?.transport:options.transport,headers,timeouts,bridge,
+      memory,syntheticCalendarPilot,agentLimits,Boolean(syntheticToolSecurity),syntheticSchedulePilot,syntheticGardenPilot,
+      musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,
+      ownerRegister?authority?.repo.conversations:undefined,sense,
+      hasAccount?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,
       authority?.repo.conversations,accountId?authority?.repo:undefined,!syntheticLegacyTurns);
   },serverFactory(handler){
     return createServer((req,res)=>{

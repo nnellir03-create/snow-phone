@@ -7,14 +7,9 @@ export type LifeDomain=typeof lifeDomains[number];
 export type LifeEntry={domain:LifeDomain;id:string;role:string|null;ordinal:number;legacyId:string|null;payload:Profile};
 export type LifeImport={entries:LifeEntry[];issues:{code:string;path:string;payload:unknown}[];summary:object};
 
-export function planLifeImport(data:Profile,digest:string,profiles:ImportRow[]):LifeImport{
+export function planLifeImport(data:Profile,digest:string,profiles:ImportRow[],roles:ReadonlyMap<string,string|null>):LifeImport{
   const entries:LifeEntry[]=[];
   const issues:LifeImport['issues']=[];
-  const roles=new Map<string,string|null>();
-  for(const {row,legacyId} of profiles){
-    if(row.kind==='char'&&legacyId!==null&&validId(JSON.parse(legacyId)))
-      roles.set(JSON.parse(legacyId),roles.has(JSON.parse(legacyId))?null:row.id);
-  }
   const append=(domain:LifeDomain,id:string,role:string|null,payload:Profile,legacyId:string|null=null)=>{
     entries.push({domain,id,role,ordinal:entries.length,legacyId,payload});
   };

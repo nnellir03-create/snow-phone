@@ -1,9 +1,10 @@
+import {readSnapshot,applyOperation,canonicalDigest} from './operation.ts';
 import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './wake-repository.ts';
 import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
 import {validSchedule} from '../core/daily-input.ts';
-import {canonical,type ConversationRepository} from './conversation-repository.ts';
+import type {ConversationRepository} from './conversation-repository.ts';
 import {record} from './conversation-import.ts';
 import {lifeDomains,type LifeDomain,type LifeEntry,type LifeImport} from './life-import.ts';
 import type {Profile} from './profile-repository.ts';
@@ -82,8 +83,7 @@ export class LifeRepository{
     return hash.digest('hex');
   }
   read(role?:string,view:keyof typeof viewDomains='all'){
-    this.db.exec('BEGIN');
-    try{
+    return readSnapshot(this.db,()=>{
       this.ready();
       const actor=role===undefined?undefined:this.profile(role);
       const profile=view==='all'||view==='chat'?actor:undefined;
@@ -105,7 +105,7 @@ export class LifeRepository{
       }));
       return {role:role??null,collections,insights:profile?{revision:profile.revision,
         payload:profile.payload.chatInsights??null}:null};
-    }finally{this.db.exec('ROLLBACK');}
+    });
   }
 
   fromPage(operationId:string,changes:LifeChange[],report?:HabitReport,sources?:CheckinSources){
@@ -123,19 +123,13 @@ export class LifeRepository{
   }
 
   mutate(operationId:string,changes:LifeChange[],report?:HabitReport,sources:CheckinSources=new Map()){
-    const digest=createHash('sha256').update(JSON.stringify(canonical({kind:'character-life',changes,report}))).digest('hex');
+    const digest=canonicalDigest({kind:'character-life',changes,report});
     return this.write(()=>{
       this.ready();
-      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
-      if(receipt){
-        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
-        return {result:JSON.parse(String(receipt.result)),replayed:true};
-      }
-      const results=changes.map(change=>this.change(change,sources));
-      const message=report?this.consumeHabitReport(report,changes):null;
-      const result={changes:results,message};
-      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
-      return {result,replayed:false};
+      return applyOperation(this.db,operationId,digest,()=>({
+        changes:changes.map(change=>this.change(change,sources)),
+        message:report?this.consumeHabitReport(report,changes):null
+      }));
     });
   }
 

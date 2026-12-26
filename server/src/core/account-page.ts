@@ -143,6 +143,11 @@ export const accountClient=`(()=>{
     routes.delete(kind);
   }
   const send=window.fetch.bind(window);
+  function postAccount(action,body={},options={}){
+    return send('/api/accounts/'+action,{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',...options,
+      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify(body)});
+  }
+  const accountState=()=>postAccount('state',{},{redirect:'error',signal:AbortSignal.timeout(8000)});
   const continueTask=window.snowTaskSupport&&(${taskClient})(send,user,()=>sessionWork.signal);
   let watchingSense;
   async function watchSense(){
@@ -152,9 +157,9 @@ export const accountClient=`(()=>{
     try{
       while(!signal.aborted){
         const start=performance.now();
-        const response=await send('/api/accounts/sense-page',{method:'POST',mode:'same-origin',redirect:'error',
-          referrerPolicy:'same-origin',headers:{'Content-Type':'application/json','X-SP-Account':user},
-          body:'{}',signal:AbortSignal.any([signal,AbortSignal.timeout(35000)])});
+        const response=await postAccount('sense-page',{},{
+          redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(35000)])
+        });
         if(!response.ok||!(await response.json()).paired||performance.now()-start<1000)return;
       }
     }catch{/* A later authenticated summary can reconnect. */}
@@ -185,9 +190,7 @@ export const accountClient=`(()=>{
       location.reload();
     },
     async name(){
-      const response=await send('/api/accounts/state',{method:'POST',mode:'same-origin',redirect:'error',
-        referrerPolicy:'same-origin',signal:AbortSignal.timeout(8000),
-        headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+      const response=await accountState();
       if(response.ok){
         const data=await response.json();
         if(data.id===user)return data.username;
@@ -239,16 +242,14 @@ export const accountClient=`(()=>{
   window.snowClaimDaily=async(role,kind,time,options={})=>{
     const vault=load('text');
     if(!options.result&&!vault.active?.some(id=>vault[id]))return options.day?{claimed:false,status:'missing_key'}:false;
-    const response=await send('/api/accounts/claim',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({role,kind,time,...options}),signal:AbortSignal.timeout(10000)});
+    const response=await postAccount('claim',{role,kind,time,...options},{signal:AbortSignal.timeout(10000)});
     const result=response.ok?await response.json():{claimed:false};
     return options.day?result:result.claimed;
   };
   window.snowDailyRetries=async openedAt=>{
     const vault=load('text');
     if(!vault.active?.some(id=>vault[id]))return [];
-    const result=await send('/api/accounts/daily-retries',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:JSON.stringify({openedAt}),signal:AbortSignal.timeout(10000)});
+    const result=await postAccount('daily-retries',{openedAt},{signal:AbortSignal.timeout(10000)});
     if(!result.ok)return [];
     const data=await result.json();
     return openedAt===undefined||data.openedAt===openedAt?data.tasks:[];
@@ -320,8 +321,7 @@ export const accountClient=`(()=>{
   };
   document.addEventListener('click',async e=>{
     if(!e.target.closest('[data-account-exit]'))return;
-    const r=await send('/api/accounts/logout',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',
-      headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+    const r=await postAccount('logout');
     if(r.ok||r.status===401){
       document.documentElement.hidden=true;
       window.dispatchEvent(new Event('snow-account-closed'));
@@ -353,9 +353,7 @@ export const accountClient=`(()=>{
     const attempt=++restoreId;
     document.documentElement.hidden=true;
     try{
-      const response=await send('/api/accounts/state',{method:'POST',mode:'same-origin',redirect:'error',
-        referrerPolicy:'same-origin',signal:AbortSignal.timeout(8000),
-        headers:{'Content-Type':'application/json','X-SP-Account':user},body:'{}'});
+      const response=await accountState();
       if(attempt!==restoreId)return;
       if(response.status===401||response.status===409)return location.replace('/');
       if(!response.ok||(await response.json()).id!==user)throw Error('account_unavailable');

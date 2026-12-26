@@ -1,9 +1,10 @@
+import {readSnapshot,applyOperation,canonicalDigest} from './operation.ts';
+import {toolSettings} from './apps-schema.ts';
 import {chatContext} from './chat-context.ts';
 import {canWithdraw,checkChatReceipt,validateQuotes,withdrawn,withPreviews,type AgentReply} from './chat-actions.ts';
 import {archivedCount,archivedPage,hasAccountHistory,stageAccountHistory} from './account-history.ts';
 import {userActivity} from './wake-repository.ts';
 import type {DatabaseSync} from 'node:sqlite';
-import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
 import {field,type ConversationImport,type SourceRow} from './conversation-import.ts';
 import type {Profile} from './profile-repository.ts';
@@ -33,13 +34,6 @@ export function requireWritableMessage(db:DatabaseSync,id:string){
   if(db.prepare(`SELECT 1 FROM messages WHERE id=? AND source_ordinal IS NOT NULL
       AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name='recovery_head')`).get(id))
     return fail(403,'app_tool_permission_denied');
-}
-
-export function canonical(value:unknown):unknown{
-  if(Array.isArray(value))return value.map(canonical);
-  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0)
-    .map(([key,item])=>[key,canonical(item)]));
-  return value;
 }
 
 // An invitation is a chat card, never consent to a session or a device action.
@@ -129,8 +123,7 @@ export class ConversationRepository{
 
   calls(role:string,limit:number,after?:CallCursor){
     this.ready(role);
-    this.db.exec('BEGIN');
-    try{
+    return readSnapshot(this.db,()=>{
       const rows=(after
         ?this.db.prepare('SELECT * FROM call_sessions WHERE role_id=? AND (ordinal,id)>(?,?) ORDER BY ordinal,id LIMIT ?')
           .all(role,after.ordinal,after.id,limit+1)
@@ -138,21 +131,14 @@ export class ConversationRepository{
       const items=rows.slice(0,limit);
       const last=items.at(-1);
       return {items:items.map(row=>this.call(row)),next:rows.length>limit&&last?{ordinal:last.ordinal,id:last.id}:null};
-    }finally{this.db.exec('ROLLBACK');}
+    });
   }
 
   private mutate<T>(role:string,operationId:string,command:unknown,apply:()=>T){
-    const digest=createHash('sha256').update(JSON.stringify(canonical({role,command}))).digest('hex');
+    const digest=canonicalDigest({role,command});
     return this.transaction(()=>{
       this.ready(role);
-      const receipt=this.db.prepare('SELECT digest,result FROM operations WHERE id=?').get(operationId);
-      if(receipt){
-        if(receipt.digest!==digest)return fail(409,'business_operation_conflict');
-        return {result:JSON.parse(String(receipt.result)) as T,replayed:true};
-      }
-      const result=apply();
-      this.db.prepare('INSERT INTO operations VALUES(?,?,?)').run(operationId,digest,JSON.stringify(result));
-      return {result,replayed:false};
+      return applyOperation(this.db,operationId,digest,apply);
     });
   }
 
@@ -214,7 +200,7 @@ export class ConversationRepository{
     if(user.revoked||typeof user.text!=='string'||text!==undefined&&user.text!==text||!wantsToyInvitation(user.text))return false;
     const profile=this.db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(role);
     return !!profile&&JSON.parse(String(profile.payload)).permissions?.[0]===true&&
-      !!this.db.prepare("SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_type(payload,'$.behavior4')='true'").get();
+      !!this.db.prepare(`SELECT 1 ${toolSettings}`).get();
   }
 
   bindUserTurn(role:string,operationId:string,target:Ref,turnId:string){

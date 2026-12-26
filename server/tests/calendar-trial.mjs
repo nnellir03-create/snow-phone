@@ -24,6 +24,6 @@ export async function trial(seed=sample()){
   const repo=new CalendarTrialRepository();
   const payload=JSON.stringify({source:'synthetic',createdAt:'2026-12-17T00:00:00.000Z',raw:JSON.stringify(seed),books:['array',0,[]]});
   await new ProfileService(repo).import({format:'snow-phone-backup',version:1,payload,
-    sha256:createHash('sha256').update(payload).digest('hex')},()=>{},true,true);
+    sha256:createHash('sha256').update(payload).digest('hex')},()=>{},'character-life');
   return repo;
 }

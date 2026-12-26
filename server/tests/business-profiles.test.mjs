@@ -69,6 +69,10 @@ test('authenticated import preserves profiles and quarantines invalid records wi
   assert.deepEqual(result.roles[0].profile,role);
   assert.equal(new Set(result.roles.map(item=>item.id)).size,4);
   assert.ok(result.roles.slice(1).every(item=>item.id.startsWith('legacy-')));
+  assert.deepEqual(result.roles.slice(1).map(item=>item.id),[1,2,4].map(ordinal=>{
+    const key=JSON.stringify([archive.sha256,ordinal,0]);
+    return 'legacy-'+createHash('sha256').update(key).digest('hex').slice(0,32);
+  }));
   const db=new DatabaseSync(filename);
   try{
     assert.equal(db.prepare('SELECT legacy_id FROM legacy_map WHERE ordinal=4').get().legacy_id,'17');

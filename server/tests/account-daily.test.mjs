@@ -45,7 +45,8 @@ async function fixture(t){
       return true;
     };
     ctx.window=ctx;
-    runInNewContext(accountClient.slice(accountClient.indexOf("window.snowClaimDaily="),accountClient.indexOf("window.fetch=")),ctx);
+    const postAccount=accountClient.slice(accountClient.indexOf('function postAccount('),accountClient.indexOf('const accountState='));
+    runInNewContext(postAccount+accountClient.slice(accountClient.indexOf('window.snowClaimDaily='),accountClient.indexOf('window.fetch=')),ctx);
     runInNewContext(persona+html.slice(html.indexOf('const characterScheduleHours='),html.indexOf('function readCharacterActivity'))+daily,ctx);
     return {ctx,char,refresh:()=>ctx.refreshCharacterDaily(new Date(Date.now()))};
   }

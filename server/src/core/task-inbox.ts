@@ -110,9 +110,14 @@ export const taskInbox=String.raw`
     const chat=route==='private-chat',speech=route==='voice/tts',image=route==='image/generate';
     const memories=path==='/api/v1/business/memory/action'||route==='account-organize';
     const scene=route.startsWith('language/')?route.slice(9):'';
-    const title=chat?tr('私聊回复','Chat reply'):speech?tr('合成语音','Speech'):image?tr('生成图片','Image'):
-      memories?tr('记忆整理','Memory'):route==='voice/stt'?tr('语音转文字','Transcript'):
-      previews.has(scene)?tr(...previews.get(scene)):scene?tr('生成文本','Generated text'):tr('任务结果','Task result');
+    let title;
+    if(chat)title=tr('私聊回复','Chat reply');
+    else if(speech)title=tr('合成语音','Speech');
+    else if(image)title=tr('生成图片','Image');
+    else if(memories)title=tr('记忆整理','Memory');
+    else if(route==='voice/stt')title=tr('语音转文字','Transcript');
+    else if(previews.has(scene))title=tr(...previews.get(scene));
+    else title=scene?tr('生成文本','Generated text'):tr('任务结果','Task result');
     if(context?.superseded)return {title,text:tr('已有更新的尝试，请在原应用中核对。','A newer attempt exists. Check the original app.')};
     let data;
     try{

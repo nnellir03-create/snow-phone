@@ -3,33 +3,25 @@ import type {FastifyInstance} from 'fastify';
 import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
 import {parse} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
-import {appToolReference,type AppToolPolicy} from '../core/app-tool-policy.ts';
-import {validId} from './conversation-import.ts';
-import type {ProfileService} from './profile-service.ts';
+import {appToolReference} from '../core/app-tool-policy.ts';
+import {id,revision,payload as value} from './route-fields.ts';
 import type {SocialRepository} from './social-repository.ts';
 
-const id=z.string().refine(validId);
-const value=z.record(z.string(),z.unknown());
-const version=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-1);
 const operation=z.strictObject({operationId:z.uuid()});
 const query=z.strictObject({role:id.optional()});
-export const moment=operation.extend({id,expectedRevision:version,value:value.optional(),
+export const moment=operation.extend({id,expectedRevision:revision,value:value.optional(),
   action:z.enum(['save','delete','like','comment','remove-comment']),
   commentId:id.optional(),parentId:id.optional(),role:id.optional(),enabled:z.boolean().optional()});
 const share=z.strictObject({role:id,id,message:value});
-export const forum=operation.extend({expectedRevision:version,value,share:share.optional()});
+export const forum=operation.extend({expectedRevision:revision,value,share:share.optional()});
 const forumTool=forum.extend({reference:appToolReference,connectionId:z.uuid()});
 const toolRead=z.strictObject({connectionId:z.uuid().optional(),operationId:z.uuid().optional(),reference:appToolReference,tool:z.enum(['use_x_forum','get_garden_status','get_garden_tasks'])});
-export const interaction=operation.extend({id,role:id.nullable(),expectedRevision:version,value:value.optional(),remove:z.boolean().optional(),
+export const interaction=operation.extend({id,role:id.nullable(),expectedRevision:revision,value:value.optional(),remove:z.boolean().optional(),
   domain:z.enum(['couple','keepsake','social-settings','reel-save'])});
 
-export function registerSocialRoutes(app:FastifyInstance,access:LocalAccess,profile:ProfileService,
-    repo:SocialRepository,policy:AppToolPolicy,bridge:BrowserToolBridge){
+export function registerSocialRoutes(app:FastifyInstance,access:LocalAccess,
+    repo:SocialRepository,bridge:BrowserToolBridge){
   const prefix='/api/v1/business';
-  app.post(prefix+'/social-import',{bodyLimit:48*1024*1024},req=>{
-    access.authorize(req);
-    return profile.import(req.body,()=>access.authorize(req),true,true,true);
-  });
   app.get(prefix+'/social',req=>{
     access.authorize(req);
     return repo.read(parse(query,req.query).role);

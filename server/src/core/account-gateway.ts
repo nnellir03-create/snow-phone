@@ -105,7 +105,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
   const queue=new ModelQueue();
   const tasks=new AccountTasks();
   const clock=new AccountLifeClock();
-  app.setErrorHandler((_,req,reply)=>{if(!reply.sent)reply.code(500).send({ok:false})});
+  app.setErrorHandler((_error,_request,reply)=>{if(!reply.sent)reply.code(500).send({ok:false})});
   const allowed=new WeakSet<import('node:http').IncomingMessage>();
   async function open(id:string){
     archives.recover(id);

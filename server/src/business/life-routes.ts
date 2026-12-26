@@ -2,16 +2,13 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import {parse} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
-import {validId} from './conversation-import.ts';
+import {id,revision,payload} from './route-fields.ts';
 import {lifeDomains} from './life-import.ts';
 import type {LifeRepository} from './life-repository.ts';
-import type {ProfileService} from './profile-service.ts';
 
-const id=z.string().refine(validId);
-const payload=z.record(z.string(),z.unknown());
 const change=z.strictObject({
   domain:z.enum([...lifeDomains,'insights']),
-  id,role:id.nullable(),expectedRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),
+  id,role:id.nullable(),expectedRevision:revision,
   action:z.enum(['save','delete']),payload:payload.optional()
 });
 const consumed=z.strictObject({day:z.string().regex(/^\d{4}-\d\d-\d\d$/),
@@ -21,12 +18,8 @@ export const mutation=z.strictObject({operationId:z.uuid(),changes:z.array(chang
 }).refine(value=>value.changes.length>0||value.habitReport!==undefined);
 const query=z.strictObject({role:id.optional(),view:z.enum(['all','calendar','activity','chat']).optional()});
 
-export function registerLifeRoutes(app:FastifyInstance,access:LocalAccess,profile:ProfileService,repo:LifeRepository){
+export function registerLifeRoutes(app:FastifyInstance,access:LocalAccess,repo:LifeRepository){
   const prefix='/api/v1/business';
-  app.post(prefix+'/character-life-import',{bodyLimit:48*1024*1024},req=>{
-    access.authorize(req);
-    return profile.import(req.body,()=>access.authorize(req),true,true);
-  });
   app.get(prefix+'/character-life',req=>{
     access.authorize(req);
     const {role,view}=parse(query,req.query);

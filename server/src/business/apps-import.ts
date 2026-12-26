@@ -1,19 +1,10 @@
 import {record,sequence,validId} from './conversation-import.ts';
-import type {ImportRow,Profile} from './profile-repository.ts';
+import type {Profile} from './profile-repository.ts';
 
 export const appFields=['shopping','generatedDeliveryShops','deliveryNames','inspectedPhones','inspectLikes',
   'inspectCards','inspectSent','note','settings'] as const;
 const durableSettings=/^(behavior\d+|toggle\d+|replies\d+|charAuto(Voice|Image)|interval|history|maxReplies|callHistory|stickers|voiceCall|language|reactions|momentsImages|momentsCover|reversePeek)$/;
-export type AppPlan={data:Profile;roles:Map<string,string|null>;digest:string};
-export function planApps(data:Profile,digest:string,rows:ImportRow[]):AppPlan{
-  const roles=new Map<string,string|null>();
-  for(const {row,legacyId} of rows){
-    if(row.kind!=='char'||legacyId===null)continue;
-    const key:unknown=JSON.parse(legacyId);
-    if(validId(key))roles.set(key,roles.has(key)?null:row.id);
-  }
-  return {data,roles,digest};
-}
+export type AppPlan={data:Profile;roles:ReadonlyMap<string,string|null>};
 const transientTrack=new Set(['streamUrl','hotComments','cookie','token','authorization','audio']);
 const sensitiveTrackParams=/token|signature|secret|key|auth|cookie|session|expire|credential/i;
 function durableSource(source:unknown){

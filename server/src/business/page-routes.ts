@@ -8,18 +8,19 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail,parse} from '../contracts.ts';
-import {command} from './apps-routes.ts';
+import {appWrite} from './apps-routes.ts';
 import {write,call} from './conversation-routes.ts';
 import {moment,forum,interaction} from './social-routes.ts';
 import {mutation} from './life-routes.ts';
-import {ProfileService,validLegacyId} from './profile-service.ts';
+import {id,payload} from './route-fields.ts';
+import {ProfileService} from './profile-service.ts';
 import type {ProfileRepository} from './profile-repository.ts';
 
-const profile=z.strictObject({id:z.string().refine(validLegacyId),kind:z.enum(['user','char']),
-  expectedRevision:z.number().int().nonnegative(),profile:z.record(z.string(),z.unknown()),operationId:z.uuid()});
+const profile=z.strictObject({id,kind:z.enum(['user','char']),
+  expectedRevision:z.number().int().nonnegative(),profile:payload,operationId:z.uuid()});
 const changes=z.discriminatedUnion('type',[
-  z.strictObject({type:z.literal('archive'),body:z.strictObject({operationId:z.uuid(),value:z.record(z.string(),z.unknown())})}),
-  z.strictObject({type:z.literal('book'),body:z.strictObject({operationId:z.uuid(),id:z.string().refine(validLegacyId),text:z.string().min(1),book:z.record(z.string(),z.unknown())})}),
+  z.strictObject({type:z.literal('archive'),body:z.strictObject({operationId:z.uuid(),value:payload})}),
+  z.strictObject({type:z.literal('book'),body:z.strictObject({operationId:z.uuid(),id,text:z.string().min(1),book:payload})}),
   z.strictObject({type:z.literal('profile'),body:profile}),
   z.strictObject({type:z.literal('turn'),body:z.strictObject({operationId:z.uuid(),role:z.string().min(1),turnId:z.string().min(1).max(256),
     target:z.strictObject({id:z.string().min(1),revision:z.number().int().positive()})})}),
@@ -30,7 +31,7 @@ const changes=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('forum'),body:forum}),
   z.strictObject({type:z.literal('interaction'),body:interaction}),
   z.strictObject({type:z.literal('note-order'),body:z.strictObject({operationId:z.uuid(),ids:z.array(z.string())})}),
-  z.strictObject({type:z.literal('app'),body:z.strictObject({operationId:z.uuid(),command})})
+  z.strictObject({type:z.literal('app'),body:appWrite})
 ]);
 export type PageChange=z.infer<typeof changes>;
 const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),toolOperation:z.uuid().optional(),

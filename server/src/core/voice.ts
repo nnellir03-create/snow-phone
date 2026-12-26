@@ -186,7 +186,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
       const init:Parameters<Transport>[1]={method:bytes?'POST':'GET',headers,body:bytes,signal:pending.signal};
       const loopback=compatible&&url.protocol==='http:';
       const response=await abortable(loopback&&qwenLinked?privateQwen(url,init):loopback&&!transport?
-        fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(error=>{
+        fetch(url,{...init,body:bytes?Buffer.from(bytes):undefined,redirect:'manual'}).catch(()=>{
           pending.signal.throwIfAborted();
           throw new ServiceError(502,'voice_local_service_unavailable');
         }):(options.round?.wrap(send)??send)(url,init),pending.signal);
