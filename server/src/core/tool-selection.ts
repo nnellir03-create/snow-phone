@@ -135,6 +135,9 @@ const recordingSubject=/备忘|備忘|[笔筆][记記]|便签|便箋|[记記][�
 const rejectRecording=/(?:[别別勿]|不[想能許许准用必]|不可以|不希望|不允许|不要|禁止|无需)(?:再|去|帮我|幫我|给我|給我|替我|你|让你|为我|特意|继续|随便|直接|擅自){0,5}(?:[写寫存留抄]|[记記](?!得))|不(?:[写寫存留]|[记記](?!得))/u;
 const indirectRefusal=/(?:[别別]|不要|不用|无需|不必|不想|不希望|禁止|不许|不准)(?:你|再|继续){0,3}(?:这么|这样|那样|做|干|弄|帮我|麻烦|给我|管|把|将|往|了|啦|哦|哈|吧|啊|呀|[，。！？,.!?；;\s]|$)|算了|停止|取消|\b(?:stop|no more|never again|(?:never|don['’]t|do not)(?:\s+(?:do|that|it|this|again|continue|repeat|bother)\b|[.!?,\s]*$))/iu;
 const restrictDisclosure=/(?:不希望|不想|不要|不能|不可|[别別]|不许|不准).{0,16}(?:知道|告[诉訴]|外[传傳]|透露|分享|泄露|洩露)|\b(?:do not|never|don['’]t)\s+(?:share|disclose|tell|reveal)\b/iu;
+// An empty read's stock "records" line is not a proposal. Keep its subject
+// (including Notes), user wording and any free-form assistant text in scope.
+const emptyRead=/^(?:(【[^】\r\n]+】)\n没有可展示的记录。|(\[[^\]\r\n]+\])\nNo records to display\.)$/u;
 function blocksNewNote(text:string,history:Context['history']){
   return [...history,{role:'user',text}].some((message,i)=>{
     if(message.role!=='user')return false;
@@ -144,7 +147,8 @@ function blocksNewNote(text:string,history:Context['history']){
     // A refusal may answer an earlier note proposal or omit the object entirely.
     // An unrelated negative in a past conversation is not a standing veto.
     return recordingSubject.test(prior)||indirectRefusal.test(prior)||
-      history.slice(Math.max(0,i-3),i).some(m=>recordingSubject.test(m.text));
+      history.slice(Math.max(0,i-3),i).some(m=>recordingSubject.test(
+        m.role==='assistant'?m.text.replace(emptyRead,'$1$2'):m.text));
   });
 }
 const appendRequest=/追加|续写|接着写|原有|原来那|已有|append|existing note/i;
