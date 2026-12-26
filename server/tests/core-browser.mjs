@@ -258,6 +258,10 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
   await page.locator('[data-message=regen]').click();
   await page.waitForFunction(({key,previousAttempt})=>JSON.parse(localStorage.getItem(key)).messages
     .filter(message=>message.author==='char').at(-1).attemptId!==previousAttempt,{key,previousAttempt});
+  // The first saved bubble can precede the final chat render. Wait for the
+  // composer to return before mounting the synthetic book panel in this view.
+  await page.locator('#chatForm .chat-send[type=submit]').waitFor();
+  await page.getByText('合成回复乙',{exact:true}).nth(1).waitFor();
   assert.equal((await messages()).filter(message=>message.text==='次轮').length,1);
   assert.deepEqual(await page.evaluate(async()=>[
     window.__legacyCredentialOpens,await window.__readSyntheticLegacyCredential()
