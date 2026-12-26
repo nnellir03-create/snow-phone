@@ -208,18 +208,30 @@ function versionsFor(w:MemoryWriter,role:string,rows:Bucket[]){
     .all(role) as Version[]).filter(r=>valid.has(r.bucket)).map(r=>({...r,previous:JSON.parse(r.previous) as Pick<Bucket,'title'|'content'|'domain'|'created'>}));
 }
 
+export function groupSources<T extends Record<string,unknown>>(sources:T[]){
+  const groups=new Map<string,T[]>();
+  for(const source of sources){
+    const id=String(source.bucket);
+    const group=groups.get(id);
+    if(group)group.push(source);
+    else groups.set(id,[source]);
+  }
+  return groups;
+}
+
 export function factView(w:MemoryWriter,role:string,raw:Bucket[]){
   const p=w.permissions(role);
   if(!p.read||!p.value.retrieve)return;
   const rows=factRows(w,role,raw,true),past=retired(w,role),meta=detailsFor(w,role,rows);
-  const sources=w.db.prepare(`SELECT MIN(m.created_at) AS sentAt,
+  const sources=new Map(w.db.prepare(`SELECT r.bucket,MIN(m.created_at) AS sentAt,
     COUNT(DISTINCT CASE WHEN m.author='user' THEN COALESCE(m.turn_id,m.id) END) AS direct,
     COUNT(DISTINCT m.id) AS n FROM memory_live_receipts r
     JOIN memory_source_map s ON s.job=r.job AND s.role_id=r.role_id
     JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND s.revision=m.revision
-    WHERE r.role_id=? AND r.bucket=? AND s.message IN (SELECT value FROM json_each(r.sources))`);
+    WHERE r.role_id=? AND r.bucket IN (SELECT value FROM json_each(?)) AND s.message IN (SELECT value FROM json_each(r.sources))
+    GROUP BY r.bucket`).all(role,JSON.stringify(rows.map(r=>r.id))).map(r=>[r.bucket,r]));
   const records=rows.map(row=>{
-    const {sentAt,direct,n}=sources.get(role,row.id)!;
+    const {sentAt,direct,n}=sources.get(row.id)??{sentAt:null,direct:0,n:0};
     // A display estimate, not a probability. Importance is intentionally absent.
     const credibility=Number(direct)>1?0.95:Number(direct)?0.85:n?0.55:0.35;
     return {bucket:row.id,details:meta.get(row.id)??{},sentAt,created:row.created,credibility,evidence:Number(n),direct:Number(direct)};

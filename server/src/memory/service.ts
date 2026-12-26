@@ -20,7 +20,7 @@ import {readMidterm,type MidtermInput,type MidtermRead} from './midterm.ts';
 import type {Bucket,OBAdapter} from './ob.ts';
 import {configuredEncoder,type Encoder} from './encoder.ts';
 import {fuse,LocalIndex,standardWeights,topical,weightsSchema} from './hybrid.ts';
-import {editFacts,evidenceGuard,factActions,factQuery,factView,hasFacts,rankFacts,saveVersion} from './facts.ts';
+import {editFacts,evidenceGuard,factActions,factQuery,factView,groupSources,hasFacts,rankFacts,saveVersion} from './facts.ts';
 import {applyCatalog,catalog,catalogActions,checkMaterials,documentInfo,locked,materialMatches,materialRows,
   materials,materialSource,profile,saveMaterial,tagged} from './catalog.ts';
 
@@ -533,25 +533,32 @@ export class MemoryService{
     // Never leave a second copy of a document or an imported note in a recall log.
     return this.formatted(role,rows,new Set(rows.map(r=>r.id))).map(row=>row.material?{...row,title:'',text:''}:row);
   }
-  private formatted(role:string,rows:Bucket[],visible=new Set(this.modelRows(role,rows).map(r=>r.id))){
+  private itemSources(role:string,rows:Bucket[]){
+    const w=this.writer;
+    // Start with the requested receipts even for a short recall log in a large role.
+    const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id,${w.promotedSourceSql('m')} AS promoted FROM memory_live_receipts r
+      CROSS JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
+      JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision
+      WHERE r.role_id=? AND r.bucket IN (SELECT value FROM json_each(?)) AND m.deleted=0
+        AND s.message IN (SELECT value FROM json_each(r.sources))
+      ORDER BY r.bucket,m.id`).all(role,JSON.stringify(rows.map(r=>r.id)));
+    return groupSources(sources);
+  }
+  private formatted(role:string,rows:Bucket[],visible=new Set(this.modelRows(role,rows).map(r=>r.id)),
+      sources=this.itemSources(role,rows)){
+    const w=this.writer,read=w.permissions(role).read,ids=JSON.stringify(rows.map(r=>r.id));
+    const local=new Set(w.db.prepare(`SELECT bucket FROM memory_clearance WHERE role_id=? AND decision='local'
+      AND bucket IN (SELECT value FROM json_each(?))`).all(role,ids).map(r=>r.bucket));
     // Use the same task time as the activity log, never an inferred or client date.
-    const w=this.writer,read=w.permissions(role).read;
-    const promoted=w.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='account_message_origins'").get();
-    const promotion=promoted?"EXISTS (SELECT 1 FROM account_message_origins p WHERE p.role_id=m.role_id "+
-      "AND p.message_id=m.id AND p.attempt_id IS m.attempt_id)":"0";
-    const source=w.db.prepare("SELECT MAX("+promotion+") promoted FROM memory_live_receipts r "+
-      "JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job "+
-      "JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision "+
-      "WHERE r.role_id=? AND r.bucket=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))");
-    const decision=w.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=?');
-    const latest=this.writer.db.prepare(`SELECT MAX(j.created) AS time FROM memory_live_receipts r
+    const latest=new Map(w.db.prepare(`SELECT r.bucket,MAX(j.created) AS time FROM memory_live_receipts r
       JOIN memory_jobs j ON j.role_id=r.role_id AND j.id=r.job
-      WHERE r.role_id=? AND r.bucket=? AND j.mode='auto' AND j.state='done'`);
+      WHERE r.role_id=? AND r.bucket IN (SELECT value FROM json_each(?)) AND j.mode='auto' AND j.state='done'
+      GROUP BY r.bucket`).all(role,ids).map(r=>[r.bucket,r.time]));
     return rows.map(row=>{
-      const time=latest.get(role,row.id)?.time;
-      const history=source.get(role,row.id)?.promoted;
-      const origin=row.material?.origin??(decision.get(role,row.id)?.decision==='local'?'legacy':
-        history===1?'promoted':history===0?'chat':'other');
+      const time=latest.get(row.id);
+      const refs=sources.get(row.id);
+      const origin=row.material?.origin??(local.has(row.id)?'legacy':
+        refs?.some(r=>r.promoted)?'promoted':refs?'chat':'other');
       const readable=read&&visible.has(row.id);
       const unavailableReason=readable?undefined:!read?'disabled':row.hidden||row.archived?'hidden':
         row.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d)))?'filtered':
@@ -569,8 +576,6 @@ export class MemoryService{
         !r.domain.some(d=>['fiction','inference'].includes(w.domainAlias(d))));
       if(missing.length)w.repo.transaction(()=>{for(const row of missing)w.surface(role,row,true)});
     }
-    const sources=w.db.prepare(`SELECT DISTINCT r.bucket,m.id FROM memory_live_receipts r JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
-      JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND m.revision=s.revision WHERE r.role_id=? AND m.deleted=0 AND s.message IN (SELECT value FROM json_each(r.sources))`).all(role);
     const approval=w.importApproval(role);
     const all=materials(w,role),meta=catalog(w,role);
     const pendingImports=new Set(all.filter(m=>m.kind==='imported'&&!m.authorized).map(m=>m.id));
@@ -578,8 +583,9 @@ export class MemoryService{
     const allowed=this.modelRows(role,ownerRows);
     const visible=new Set(allowed.map(r=>r.id));
     const {read,auto,value}=w.permissions(role);
-    const items=this.formatted(role,ownerRows,visible).map(row=>{
-      const ids=sources.filter(s=>s.bucket===row.id).map(s=>s.id);
+    const sources=this.itemSources(role,ownerRows);
+    const items=this.formatted(role,ownerRows,visible,sources).map(row=>{
+      const ids=sources.get(row.id)?.map(s=>s.id)??[];
       return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:!approval?.allows(row.id)&&row.origin==='legacy',
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
