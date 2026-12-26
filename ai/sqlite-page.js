@@ -20,6 +20,17 @@
     for(const [id,row] of next)if(!same(row,old.get(id)))apply(id,row,old.get(id));
     for(const [id,row] of old)if(!next.has(id))apply(id,undefined,row);
   }
+  // A plan and its publication are one decision. Merging two pages' drafts can
+  // overwrite a confirmed plan or publish it twice under different note IDs.
+  function checkTimedEdits(before,after,latest){
+    const unchanged=data=>same(before.desktopNotePlan,data.desktopNotePlan)&&same(before.desktopNotes,data.desktopNotes);
+    if(!unchanged(after)&&!unchanged(latest))conflict();
+    for(const id of new Set([...Object.keys(before.couples||{}),...Object.keys(after.couples||{})])){
+      const prior=before.couples?.[id]?.invitation;
+      if(!same(prior,after.couples?.[id]?.invitation)&&
+        (!same(prior,latest.couples?.[id]?.invitation)||before.togetherRoleId!==latest.togetherRoleId))conflict();
+    }
+  }
   // Apply only local edits to a newer account revision. Keep independent remote edits.
   function mergeEdits(before,after,latest){
     if(same(before,after))return latest;
@@ -825,6 +836,7 @@
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }
         }
+        if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&
           before.user?.identityVersion!==view.data.user?.identityVersion)conflict();
