@@ -90,6 +90,7 @@ export function createCore({senseHub,notifications,accountTicket,accountId,accou
   syntheticSchedulePilot?:boolean;
   syntheticCalendarPilot?:boolean|'get_upcoming_events';tailnet?:TailnetAccess;timeouts?:Parameters<typeof registerPrivateChat>[5];voiceTimeout?:number;imageTimeout?:number;syntheticToolBridge?:{deadlineMs?:number}
 }){
+  if(accountId&&(managed||wake||daily||backgroundDispatch))throw Error('Account work requires a live page');
   if(daily&&(!authority||!options.transport||!authority.repo.library))throw Error('Daily requires isolated authority and transport');
   if(!daily&&authority?.repo.dailyManaged())throw Error('Daily ownership must be explicitly retained');
   if(wake&&(!authority||!options.transport))throw Error('Wake requires isolated authority and transport');
