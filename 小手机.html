@@ -2001,11 +2001,12 @@ const memoryPreview=(()=>{
       }
       if(id!==roleId||sessions.get(id)!==s)return false;
       if(data.state==='done'&&data.job)return true;
-      for(const item of data.items){
-        item.originals=(item.sourceIds||[]).flatMap(key=>{
-          const matches=messages(id).filter(m=>m.id===key&&m.role===id);
-          return matches.length===1?matches:[];
-        });
+      if(data.items.some(item=>item.sourceIds?.length)){
+        const originals=new Map();
+        // Duplicate IDs within the visible conversation have no unambiguous source.
+        for(const m of messages(id))originals.set(m.id,originals.has(m.id)?null:m);
+        for(const item of data.items)if(item.sourceIds?.length)
+          item.originals=item.sourceIds.map(key=>originals.get(key)).filter(Boolean);
       }
       const turn=log=>({reason:log?.reason,tokens:log?.tokens??0,injected:log?.injected||[]});
       const logs=data.logs.map(log=>({...log,time:new Date(log.time).toLocaleString(),turn:turn(log)}));
@@ -2242,7 +2243,7 @@ const memoryPreview=(()=>{
     const picker=map.querySelector('.mem-locate select');
     if(picker)picker.onchange=()=>focusNode(picker.value===''?undefined:Number(picker.value));
     const pointers=new Map();
-    let points,links,width,height,time=p.time||0,last=0,frame,dragged;
+    let points,links,labelOrder,width,height,time=p.time||0,last=0,frame,dragged;
     // Like the OB overview, show the most frequent 30 concepts. A pick brings its neighbors into view.
     const ranked=nodes.map((data,i)=>({data,i,r:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,data.freq)))}))
       .sort((a,b)=>b.data.freq-a.data.freq);
@@ -2253,7 +2254,7 @@ const memoryPreview=(()=>{
         if(e.target===focus.id)near.add(e.source);
       }
       const priority=a=>a.data===focus?2:Number(near.has(a.data.id));
-      points=ranked.length>30?[...ranked].sort((a,b)=>priority(b)-priority(a)).slice(0,30):ranked;
+      points=focus&&ranked.length>30?[...ranked].sort((a,b)=>priority(b)-priority(a)).slice(0,30):ranked.slice(0,30);
       const byId=new Map(points.map(a=>[a.data.id,a]));
       links=[];
       for(const e of edges){
@@ -2271,7 +2272,8 @@ const memoryPreview=(()=>{
       layer.querySelectorAll('[data-edge]').forEach((el,i)=>links[i].el=el);
       layer.querySelectorAll('[data-node]').forEach((el,i)=>{
         const a=points[i];
-        a.el=el;a.text=el.querySelector('text');a.half=a.text.getComputedTextLength()/2;
+        a.el=el;a.orbit=el.querySelector('.orbit');
+        a.text=el.querySelector('text');a.half=a.text.getComputedTextLength()/2;
       });
     }
     function focusNode(i){
@@ -2295,19 +2297,22 @@ const memoryPreview=(()=>{
           (items.map(m=>btn('detail:'+esc(m.id),'<span data-keep-language>'+esc(m.title)+'</span><span aria-hidden="true">›</span>','mem-row')).join('')||status(tr('暂无可查看的记忆','No memories available')));
         matches.scrollTop=0;
       }
+      const point=points.find(a=>a.i===i);
+      labelOrder=point?[point,...points.filter(a=>a!==point)]:points;
       draw();
       if(node){
-        const point=points.find(a=>a.i===i);
         const x=point.px*camera.k+camera.x,y=point.py*camera.k+camera.y;
         const bottom=height-matches.offsetHeight-38;
         if(x<30||x>width-30)camera.x+=width/2-x;
         if(y<72||y>bottom)camera.y+=(bottom+72)/2-y;
-        draw();
       }
+      applyCamera();
     }
-    function draw(){
+    function applyCamera(){
       const {x,y,k}=camera;
       layer.setAttribute('transform','translate('+x+' '+y+') scale('+k+')');
+    }
+    function draw(){
       const angle=time*.012,cos=Math.cos(angle),sin=Math.sin(angle);
       const rx=Math.max(1,width/2-52),ry=Math.max(1,height/2-100),cy=height/2+10;
       for(const a of points){
@@ -2317,7 +2322,7 @@ const memoryPreview=(()=>{
         const pulse=Math.sin(time*2.2+a.i);
         a.el.setAttribute('transform','translate('+a.px.toFixed(2)+' '+a.py.toFixed(2)+')');
         a.el.firstElementChild.setAttribute('r',a.r*(1+.12*pulse));
-        a.el.querySelector('.orbit').setAttribute('r',a.r+6+1.6*pulse);
+        a.orbit.setAttribute('r',a.r+6+1.6*pulse);
       }
       for(const {a,b,el} of links){
         const dx=b.px-a.px,dy=b.py-a.py,d=Math.hypot(dx,dy)||1;
@@ -2325,7 +2330,7 @@ const memoryPreview=(()=>{
       }
       // Prefer upright labels below the point. Give the selected label priority in dense clusters.
       const boxes=[];
-      for(const a of [...points].sort((a,b)=>Number(b.i===p.focus)-Number(a.i===p.focus))){
+      for(const a of labelOrder){
         let visible=false;
         for(const offset of [a.r+20,-a.r-11]){
           const top=a.py+offset-12,left=a.px-a.half,right=a.px+a.half;
@@ -2339,7 +2344,7 @@ const memoryPreview=(()=>{
     function zoom(factor,x=width/2,y=height/2){
       const k=Math.max(.55,Math.min(5,camera.k*factor));
       camera.x=x-(x-camera.x)*k/camera.k;camera.y=y-(y-camera.y)*k/camera.k;camera.k=k;
-      draw();
+      applyCamera();
     }
     function position(e){
       const rect=svg.getBoundingClientRect();
@@ -2372,8 +2377,9 @@ const memoryPreview=(()=>{
         const angle=time*.012,x=dx/(camera.k*Math.max(1,width/2-52)),y=dy/(camera.k*Math.max(1,height/2-100));
         old.node.x+=x*Math.cos(angle)+y*Math.sin(angle);
         old.node.y+=y*Math.cos(angle)-x*Math.sin(angle);
-      }else{camera.x+=dx;camera.y+=dy;}
-      Object.assign(old,pt);draw();
+        draw();
+      }else{camera.x+=dx;camera.y+=dy;applyCamera();}
+      Object.assign(old,pt);
     };
     function toggle(i){focusNode(p.focus===i?undefined:i);}
     svg.onpointerup=e=>{
@@ -2404,8 +2410,8 @@ const memoryPreview=(()=>{
     function animate(now){
       if(!svg.isConnected)return;
       if(now-last>=32){
-        if(!pointers.size)time+=Math.min(64,now-last)/1000;
-        last=now;draw();
+        if(!pointers.size){time+=Math.min(64,now-last)/1000;draw();}
+        last=now;
       }
       frame=requestAnimationFrame(animate);
     }
@@ -2529,16 +2535,20 @@ const memoryPreview=(()=>{
   }
   function searchLongTerm(s,p){
     clearTimeout(s.searchTimer);
+    s.searchRequest?.abort();
     p.hits=undefined;
     p.docs=[];
     const query=p.query.trim(),id=roleId;
     if(!live||!['library','history'].includes(p.key)||p.mode!==0||!s.settings.retrieve||!query||query.length>256)return;
+    const {signal}=s.searchRequest=new AbortController();
+    const current=()=>!signal.aborted&&sessions.get(id)===s&&id===roleId&&page==='memory'&&s.screen===p&&p.mode===0&&p.query.trim()===query;
     s.searchTimer=setTimeout(async()=>{
-      if(sessions.get(id)!==s||id!==roleId||s.screen!==p)return;
+      if(!current())return;
       try{
         const ref=await binding(id);
-        const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}});
-        if(id!==roleId||sessions.get(id)!==s||page!=='memory'||s.screen!==p||p.mode!==0||p.query.trim()!==query)return;
+        if(!current())return;
+        const data=await modelClient().memoryRequest('action',{ref,operation:{action:'search',query}},signal);
+        if(!current())return;
         p.hits=new Set(data.items.map(item=>item.id));
         p.docs=data.items.filter(item=>item.material?.origin==='document');
         const target=view.querySelector('[data-mem-results]');
@@ -2549,7 +2559,8 @@ const memoryPreview=(()=>{
   function results(s){
     const p=s.screen;
     p.sources=[];
-    const matches=value=>String(value||'').toLowerCase().includes(p.query.trim().toLowerCase());
+    const query=p.query.trim().toLowerCase();
+    const matches=value=>!query||String(value||'').toLowerCase().includes(query);
     let list,display;
     if(p.key==='saved'){
       list=messages(roleId).filter(m=>saved(m)&&matches(m.text)).reverse();
@@ -3063,9 +3074,11 @@ const memoryPreview=(()=>{
     p.sources=[];
     const message=item.source&&messages(roleId).includes(item.source)?item.source:null;
     let source='';
-    if(live&&item.originals?.length)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+
-      item.originals.filter(m=>m.role===roleId&&messages(roleId).includes(m)).map(original).join(''));
-    else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
+    if(live&&item.originals?.length){
+      const visible=new Set(messages(roleId));
+      source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+
+        item.originals.filter(m=>visible.has(m)).map(original).join(''));
+    }else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
     return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+'</strong><small>'+label(item.category)+' · '+(esc(item.date)||tr('日期未知','Unknown date'))+
       '</small><span data-keep-language>'+esc(item.text)+'</span>'+organizedByCharacter(item)+'</section>'+
