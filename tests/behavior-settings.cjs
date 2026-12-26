@@ -60,6 +60,42 @@ async function launch(t) {
   return browser;
 }
 
+for (const scenario of ['missing', 'overdue']) test('read-only navigation preserves old keys and a ' + scenario + ' wallet', async t => {
+  const origin = await serveStatic(t);
+  const context = await seededContext(await launch(t), origin, {systemLanguage:'zh-CN'}, 'UTC');
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-06-06T12:00:00Z'));
+  await page.goto(origin + '/?maintenance=1');
+  const raw = await page.evaluate(({key, scenario}) => {
+    const state = JSON.parse(localStorage.getItem(key));
+    state.desktopNotes = [{roleId:'synthetic-char', text:'Today', createdAt:Date.now()}];
+    if (scenario === 'missing') delete state.wallet;
+    else state.wallet = {nextSalaryMonth:2026 * 12 + 5, ledger:[{id:'opening', kind:'opening', cents:2000}]};
+    localStorage.setItem('snow-phone-owntracks-password', 'synthetic-sentinel');
+    localStorage.setItem(key, JSON.stringify(state));
+    return localStorage.getItem(key);
+  }, {key:stateKey, scenario});
+  await page.goto(origin);
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass) await page.reload();
+    await page.locator('#dock [data-go=messages]').click();
+    await page.locator('#dock [data-go=me]').click();
+    await page.locator('[data-go="钱包"]').click();
+    const amount = await page.locator('.wallet-balance').innerText();
+    assert.match(amount, scenario === 'missing' ? /11,?000\.00/ : /6,?020\.00/);
+    assert.equal(await page.evaluate(({key, raw}) => localStorage.getItem(key) === raw, {key:stateKey, raw}), true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('snow-phone-owntracks-password')), 'synthetic-sentinel');
+  }
+  // An actual payday while this page is running remains a once-only business event.
+  await page.clock.setFixedTime(new Date('2026-07-05T00:01:00Z'));
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).wallet?.ledger
+    .some(row => row.id === 'salary:2026-07-05'), stateKey);
+  const ledger = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).wallet.ledger, stateKey);
+  assert.deepEqual(ledger.map(row => row.id), scenario === 'missing' ?
+    ['opening', 'salary:2026-07-05'] : ['opening', 'salary:2026-06-05', 'salary:2026-07-05']);
+});
+
 test('home skips memory CSS, then navigation retries a failed load in the original cascade position', async t => {
   const origin = await serveStatic(t);
   const context = await seededContext(await launch(t), origin, {});

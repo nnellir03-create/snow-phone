@@ -334,7 +334,9 @@ function tick(){
 
 const localDay=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 const {sampleLocalTime}=createPhoneClock(localDay);
-const {walletMonth,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet);
+const {walletMonth,salaryThrough,projectedWallet,settleWalletRecord,walletBalance,walletMoney}=createWalletHelpers(localDay,systemLocale,()=>state.wallet);
+// Catch up old balances on a wallet transaction. Only a new payday should write from the clock.
+const openingPayday=salaryThrough(new Date());
 let walletSalaryPending=false,walletSalaryRetry=0,walletView={category:'expense'};
 function settleWallet(now=new Date()){
   state.wallet=settleWalletRecord(state.wallet,now);
@@ -361,7 +363,8 @@ function runWalletTask(task){
   }
 }
 function syncWalletSalary(now){
-  const due=walletMonth(now)-(now.getDate()<5?1:0);
+  const due=salaryThrough(now);
+  if(due<=openingPayday)return;
   if(lastSaveFailure==='corrupt'||pendingStateSave||walletSalaryPending||now.getTime()<walletSalaryRetry||
      state.wallet?.nextSalaryMonth>due)return;
   walletSalaryPending=true;
@@ -415,7 +418,7 @@ async function openWallet(){
   if(current===walletView&&page==='app'&&appName==='钱包')render();
 }
 function walletScreen(){
-  const wallet=walletView.wallet??state.wallet;
+  const wallet=projectedWallet(walletView.wallet??state.wallet);
   const total=walletMoney(walletBalance(wallet));
   const income=walletView.category==='income';
   const entries=(wallet?.ledger||[]).filter(entry=>income?entry.cents>0:entry.cents<0)
@@ -17149,7 +17152,6 @@ function openChatExtra(label){
   }
   status.textContent=label+' · 功能预览，服务待接入。';
 }
-try{legacyStore.removeOldLocationPassword();}catch{}
 function showVirtualChatLocation(container,recipientId){
   const t=(zh,en)=>systemLocale()==='en'?en:zh;
   container.innerHTML='<form id="virtualLocationForm" class="chat-virtual-location"><header>'+
@@ -17194,7 +17196,10 @@ async function giveSimulatedGift(id,turnId,args,signal,guard=()=>signal.throwIfA
   const transferId='char-gift:'+id+':'+turnId;
   const entryId='transfer:'+transferId;
   const old=state.wallet?.ledger.find(entry=>entry.id===entryId);
-  if(old)return {status:'already_recorded',cents:old.cents};
+  if(old){
+    globalThis.SnowPhoneModelClient?.clearConfirmedReceipts?.();
+    return {status:'already_recorded',cents:old.cents};
+  }
   const createdAt=Date.now(),text=systemText('转账')+' · '+walletMoney(args.cents);
   const wallet=settleWalletRecord(state.wallet?structuredClone(state.wallet):undefined,new Date(createdAt));
   const entry={id:entryId,kind:'transfer',title:text+' · '+name(sender),cents:args.cents,createdAt,roleFunds:rolePosting(id,-args.cents)};
