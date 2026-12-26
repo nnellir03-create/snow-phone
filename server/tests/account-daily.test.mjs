@@ -52,6 +52,26 @@ async function fixture(t){
   return {tab,claim,requests};
 }
 
+test('a closed page cannot claim daily work, and closing the last tab stops the next task',async t=>{
+  const {tab,requests}=await fixture(t);
+  const closed=tab(),active=tab(),controller=new AbortController();
+  closed.ctx.snowAccount={signal:AbortSignal.abort()};
+  let claims=0;
+  closed.ctx.snowClaimDaily=()=>{claims++;return {claimed:false};};
+  await closed.refresh();
+  assert.equal(claims,0);
+  assert.deepEqual(requests,[]);
+  active.ctx.snowAccount={signal:controller.signal};
+  const generate=active.ctx.requestGlobalText;
+  active.ctx.requestGlobalText=async scene=>{
+    const reply=await generate(scene);
+    controller.abort();
+    return reply;
+  };
+  await active.refresh();
+  assert.deepEqual(requests,['character-schedule']);
+});
+
 test('daily claims recover after morning login and serialize competing tabs',async t=>{
   const {tab,requests}=await fixture(t);
   const a=tab(),b=tab();

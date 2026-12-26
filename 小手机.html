@@ -1726,7 +1726,7 @@ function dailyRetryButtons(char){
   }).join('');
 }
 async function refreshCharacterDaily(now=new Date(),manualKey){
-  if(!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.SnowPhoneModelClient)return;
+  if(globalThis.snowAccount?.signal.aborted||!navigator.onLine||new URLSearchParams(location.search).has('maintenance')||!globalThis.SnowPhoneModelClient)return;
   const client=globalThis.SnowPhoneModelClient;
   const managed=client.dailyManaged||[];
   if(managed.length){
@@ -1792,6 +1792,8 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
   const client=globalThis.SnowPhoneModelClient;
   const result=(status,created=false)=>({status,day,created});
   if(!client||client.dailyManaged?.includes(kind))return result('disabled');
+  const session=globalThis.snowAccount?.signal;
+  if(session)outerSignal=outerSignal?AbortSignal.any([session,outerSignal]):session;
   if(!navigator.onLine||new URLSearchParams(location.search).has('maintenance'))return result('offline');
   if(!char||!state.roles.includes(char))return result('disabled');
   const key=JSON.stringify([char.id,kind,day]),pending=dailyPending.get(key);
@@ -18038,7 +18040,10 @@ async function checkAccountContact({scheduled=false}={}){
 if(accountMode){
   settingsHub.startPushLinks();
   window.addEventListener('online',()=>void checkAccountContact());
-  window.addEventListener('snow-account-restored',()=>void checkAccountContact());
+  window.addEventListener('snow-account-restored',()=>{
+    void checkAccountContact();
+    void refreshCharacterDaily();
+  });
   setInterval(()=>refreshSense(),30000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshSense(true);});
   window.addEventListener('online',()=>refreshSense(true));
