@@ -1,5 +1,86 @@
 # 02 角色运行与服务端交接
 
+## 1be6822 整合后的角色核心
+
+本轮在 `feature/agent-core-02` 本地快进到 `1be6822`，私聊编排冻结在 `8e7cf6e`。`b1aaabe` 只增加共听回归。01 接入无页面时的本地生活推进并整合 21 的私聊单次语言决策，03 负责工具效果证明和记忆，04 负责页面定时任务。以下结果限本分支和列明的合成联验。
+
+### 提供给 01 的纯读取接口
+
+[daily-input.ts](../server/src/core/daily-input.ts) 的 `roleLifeAt({day,text}, zone, now)` 接收已保存日程、有效命名时区和毫秒时刻，返回 `{day,slot,activity}`。例如柏林 2032 年 3 月 28 日 03:00 UTC 使用 `05:00` 的原文。缺日程、格式错误、跨日均返回 `undefined`。`activeSchedule` 共用该函数，调用方缓存的昨日日期不能延长活动。函数不访问数据库、不写状态、不调用模型或外部服务。[时段测试](../server/tests/role-life.test.mjs) 包括夏令时和跨日。无页面定时接线由 01 在整合分支验证。
+
+### 从入口到回执
+
+| 职责 | 当前调用与本轮证据 |
+| --- | --- |
+| 事件 | [roleEvents](../server/src/core/agent-runtime.ts) 按账号仓库绑定已保存的私聊消息、日程凭据、空闲、感知及习惯来源。托管沿用 managed。普通应用变化仅在现有对话中筛选已授权工具，不增付费请求。见 [事件连续性](../server/tests/role-event-continuity.test.mjs) 与 [应用变化](../server/tests/role-app-changes.test.mjs)。 |
+| 运行 | [账号任务](../server/src/core/account-jobs.ts) 复用 AgentGate、模型名额让渡和主动请求占用。私聊、日程及主动行为通过 eligible 复核中止、配置、来源和需要的本地日期。[单名额测试](../server/tests/agent-slot.test.mjs) 与 [关页测试](../server/tests/agent-last-page.test.mjs) 覆盖排队、抢占和迟到响应。 |
+| 状态 | [roleState 与 chatTasks](../server/src/core/role-state.ts) 依据当前角色、授权、当日活动、日历、情侣空间、照料日志、日程及日记可领取日期恢复。只读已保存事实，私聊不借用主动开关。缺时区的兼容请求保留原工具校验，不能推断时段。[双库恢复](../server/tests/role-state-recovery.test.mjs) 验证未落盘的拟议任务不会计入目标。 |
+| 上下文 | [私聊](../server/src/core/private-chat.ts) 在取得角色名额后读取当前状态，按原开关、拒绝和预算选择资料。[主动联系](../server/src/core/account-jobs.ts) 与 [感知](../server/src/core/sense-decision.ts) 共用 outreachContext。语言、原文和预算见 [core-language](../server/tests/core-language.test.mjs) 与 [role-context-budget](../server/tests/role-context-budget.test.mjs)。 |
+| 记忆 | 继续使用原 MemoryService、私聊来源绑定、写入与更正授权、感知记忆条件。习惯合并、日程、普通应用变化不增加记忆权限。见 [记忆场景](../server/tests/memory-scene-access.test.mjs) 与 [感知记忆](../server/tests/sense-memory.test.mjs)。未验收 03 的独立记忆内部实现。 |
+| 决策 | [decideOutreach](../server/src/core/sense-tool.ts) 统一主动行为的模型快照、原有超时、发送前复核和有界工具续轮，沿用各场景原提示和选择合同。私聊按原合同判断回复可见性和媒体。未添加裁判模型。 |
+| 调度 | [accountDaily](../server/src/core/account-daily.ts) 继续绑定日期、来源、领取令牌和业务事实。[账号接口](../server/src/core/accounts.ts) 在返回到期任务前排除已保存、已撤权和所有时区均不可能的日期，领取时依实际时区精确复查。[延迟测试](../server/tests/role-delay.test.mjs) 在 599999 和 600000 毫秒边界、重启、两页抢占、过期和未知结果下核实原有次数限制。 |
+| 工具 | [仓库](../server/src/business/profile-repository.ts) 和 [插件](../server/src/core/plugin-agent.ts) 复用 operations 记录同一来源已派发的动作。[插件测试](../server/tests/role-effect-replay.test.mjs) 验证跨页和重启后未知外部效果只派发一次，另一账号及只读插件不受影响。[私聊恢复](../server/tests/role-chat-recovery.test.mjs) 验证日历提交后重开只继续日程、伪回执中止、共听、主题和撤权。 |
+
+### 01 与 21 整合时必须保留的挂接点
+
+位置以 [private-chat.ts](../server/src/core/private-chat.ts) 的 `8e7cf6e` 为准。改变语言决策次数时，以下检查仍在对应业务边界执行，不依赖另一次模型调用。
+
+| 时机 | 必留行为 | 定向回归 |
+| --- | --- | --- |
+| 请求进入，约 534、645、704 行 | roleEvents.daily、chat、eligible 校验任务、账号角色、持久来源及配置快照。计费字段不能代替来源。 | daily-dispatch、chat-context、role-event-continuity |
+| 角色排队后，约 910 行 | acquireChatRole、toolTurn.beforeRound、validateMemory 逐项复核，使用绑定的账号仓库、角色、turnId、时区和授权工具创建 chatTasks。 | agent-slot、agent-runtime、role-chat-recovery |
+| 发现和实际调用，约 1026、1090、1184 行 | work.available 与 canOffer 保留仍合法的读取，turnLocks 使用实际 action 拒绝第二次同组写入。每次执行前复核当前工具授权。 | account-package-policy、role-chat-recovery 的共听与重开用例 |
+| 发出前，约 739、750、876、1121 行 | 模型 beforeSend、validateMemory 都检查 work.verify。写出 tool_request 之前同步 work.dispatch，插件在 invoke 前原子 claim。已取消或断连不得开始新的模型或外部调用。 | role-effect-replay、agent-last-page、agent-page-lifetime |
+| 结果与结束，约 329、332、1261、1286、1313 行 | 日程子任务通过 waitForDaily 让出父名额。按 callId 关联工具桥已核验的业务回执并调用 work.receipt，随后重读当前状态。保留 visibleReply、消息撤回、媒体可见性和最终提交前的授权、来源、记忆复核。 | role-chat-recovery、role-tool-receipt、daily-flow、private-action-map |
+
+### 派发、恢复和未知效果的界限
+
+- 同一账号业务库内，以角色和已保存用户消息对应的 turnId 摘要绑定一次对话。普通写操作按已有互斥组防重，赠送、笔记、花园和共听各有自己的额度。无组的写工具按工具名，论坛按动作和目标摘要。新 attemptId、换页、重启不获得新写额度。不同角色、账号或新用户轮次独立。插件非只读调用同轮最多一次。纯读取、待随回复送达的附件和独立日程租约保留原规则。
+- `operations` 标记只证明已保留派发机会。提交成功仍需真实业务记录，未收到回执、断连、超时或只返回 `unavailable` 均不会自动重发。普通工具不持久化另一份成功或失败状态，不保存参数、令牌或内容。已知未执行也不退回同轮额度。只有后续获授权请求可以继续未完成的其他步骤。日程另用原有 saved、failed、unknown 协议，只有已知失败依原冷却期与次数重试。
+- 共听只剩一首时，网页原 `applySharedMusic` 对 next 返回 unavailable。当轮和重开后仍可 list，第二次切歌写入被拦截。使用隔离脚本环境、合成队列和模拟播放器，未连接音乐服务。
+- 主题更新要求 03 工具桥发出 pageReceipt、提交验证通过、设置修订恰好前进一次且除背景外的设置保持不变。未核实、缺少提交、混合写入、额外写入、撤权或撤权再授权均中止。情侣问答及花园动作可推进对应空间，收藏消息的独立回执不能掩盖空间变化。需和 03 的 `0cf17a8` 或后继兼容版本一同整合。
+- 最后一页关闭的 Chromium 回环测试在发现阶段记录 1 次模型、0 次插件，在插件执行阶段记录 2 次模型、1 次插件。释放迟到结果并重开后计数不变。双页生命周期模拟覆盖 13 条路径。只证明客户端和服务端感知关闭后的行为，无法保证已发出的上游请求停止执行或计费。未测真机冻结、强杀、网络分区和真实第三方服务。
+
+### 本轮复核与交付
+
+按 code-simplifier 和 ponytail-review 复核两组问题。
+
+| 检查 | 保留或调整 |
+| --- | --- |
+| 目标达成程度 | 有角色来源、授权、跨步骤恢复和关页证据。01 与 21 整合后的私聊、纯本地推进、完整 PR CI 和真机仍待验证。 |
+| 过度防御 | 在实际发送、回执及结束前复核，未增加轮询或模型。设置摘要只为主题写入计算。 |
+| 补丁风险 | 复用角色仓库、operations、daily_runs 和原有授权。未增加状态表或迁移。 |
+| 重复和抽象 | 共用主动决策、角色状态和已有互斥组。日程租约与普通写入的失败恢复不同，保持各自语义。 |
+| 拆分程度 | 私聊的可见回复和工具回执已独立处理，generate 仍较长，冻结给 21 后续整合。 |
+| 可删 | 去掉主动模型参数和发送检查的重复实现，去掉私聊主函数对非应用回执的遍历。 |
+| 可合并 | 活动、照料目标和可领取日期共用同一已存事实视图。 |
+| 可简化 | 发现与执行复用同一组互斥规则，混合工具保留可用读操作。 |
+| 必须拆开 | 模型选择、派发占位、已核验业务提交、超时或未知结果分别处理。 |
+| 不动 | 授权、前台确认、缓存、手动入口、原文、模型预算、超时、访问地址、用户设置和存档。 |
+
+`git diff --numstat 1be6822..b1aaabe -- server/src server/tests` 中生产 12 文件增加 334 行、删除 194 行，新增合成测试 4 文件增加 457 行。沿用下文 TypeScript AST 计数口径，generate 行数 828 → 815、分支分数 944 → 924。private-chat.ts 行数 1334 → 1345、分支分数 1126 → 1127。改动生产文件合计分数 1866 → 1941，包含新增角色状态和恢复逻辑，整体仍增加。
+
+按提交顺序为 `a48a453` 纯活动读取、`8b4180c` 插件防重、`1e54340` 共同资格与主动决策、`627041b` 跨应用私聊状态、`06936ab` 到期复核、`dcfc6eb` 普通工具派发、`86df69b` 可见回复与执行回执、`8e7cf6e` 主题与共听续轮、`b1aaabe` 单曲回归。整合保留 03 的工具桥事务证明，按反向依赖顺序回退代码，保留现有数据库和派发记录。
+
+### 合成验证记录
+
+- 首次核对 6 个文件 23 项通过。修复前的复现命令因断言失败退出 1。已复现跨日沿用昨日活动、未知插件动作同来源执行 3 次、重开重复创建日历、丢失回执重发、活动变化后继续执行、已撤权及已保存任务仍被列入重试、跨页赠送未互斥、已提交主题被中止、缺提交未中止、切歌后无法读取播放列表，以及收藏回执掩盖空间变更。修复后相关用例通过，未修改原有断言或超时。
+- Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 1208。复用此工作树按下文双锁离线 ci 安装的依赖，锁未变。限定新建合成库、临时目录、模拟提供商及新浏览器上下文。build、lint 和 diff 检查退出 0。
+- 最终分组分别通过 723 项、232 项、134 项，均退出 0，无跳过、取消或失败。各组不与前序及跨线测试相加。
+- 单独在内存中通过 Node registerHooks 读取 `git show 0cf17a8:server/src/business/role-tool-receipt.ts` 与同提交的 `server/src/core/browser-tool-bridge.ts`，以本地 TypeScript 转译后替换这两个测试模块。运行本分支 role-chat-recovery 及该提交 role-tool-receipt 共 104 项通过，退出 0。没有变更其他分支或工作树。该组验证工具桥、仓库与私聊的联动，未覆盖 03 完整网页入口。
+- 下列 PowerShell 调用使用下文 Invoke-AgentTests 函数及同一隔离临时目录。全量 PR CI 未运行。没有推送、合并到 main、部署、迁移或本人数据操作，首开风险仍以 [总体验收](AGENT_ACCEPTANCE.md) 为准。
+
+```powershell
+node $npm --prefix server run build
+node $npm run lint
+Invoke-AgentTests 'account-daily account-jobs account-package-policy agent-budget agent-contact-flow agent-last-page agent-orchestration agent-page-lifetime agent-resources agent-runtime agent-slot agent-wake-actions app-tool-policy chat-context contact-receipt core-language daily-dispatch daily-flow daily-tools joint-context mcp-package memory-account-recall memory-scene-access outreach-apps plugin-agent private-action-map private-note-boundaries private-wait role-app-changes role-chat-recovery role-context-budget role-delay role-effect-replay role-event-continuity role-life role-state-recovery role-tool-receipt sdk-app-contract sense-chat sense-memory tool-turns web-resume'
+Invoke-AgentTests 'account-tool-boundaries app-tool-guard app-tool-executor music-chat-tools token-bill image voice memory-organize-disconnect wake-agent wake-reliability character-wake'
+node --test --test-reporter=spec --test-name-pattern="^PRIVATE social|^SQLite character life|^E2.4 authorized garden|^PRIVATE instant signed note in open chat|^PRIVATE choose a voice reply|^PRIVATE choose an image reply|^PRIVATE gateway capability question|All authorized apps|cancels a pending synthetic handler|private model disconnect|bridge terminates pending work|bridge resolves out-of-order|^B2d rejects old structured|^F303 P2 (invalid receipt|persisted effects)|^B1a invalid receipt|resource (competition|queued abort)|^F308 calendar receipt|^PRIVATE (home|spending refusal|social a user draft)|^PRIVATE ordinary memory continuation|^F304E2 protected (refresh|publish|reply) (no-final|nested-limit|model-limit)$|^F305F ordinary chat|^F304C bridge (models|tokens|result|queue)$" server/tests/browser-tool-bridge.test.mjs
+git diff --check 1be6822..HEAD
+```
+
+## 历史记录（94c2b42 基线）
+
 工作树 `snow-02`，本地分支 `feature/agent-core-02`。与 `94c2b42` 比较，最后一个生产提交为 `76c2775`。本文只记录这一分支的合成证据。全局验收仍见 [差距清单](AGENT_ACCEPTANCE.md)。
 
 ## 账号版的八项职责
@@ -8,7 +89,7 @@
 | --- | --- | --- |
 | Event Manager | [roleEvents](../server/src/core/agent-runtime.ts) 按账号仓库读取私聊来源、空闲、Android 感知、习惯、日程、应用变化和独立托管触发。感知可合并到期空闲和习惯，托管保留习惯、事件、空闲的选择顺序。 | [事件连续性](../server/tests/role-event-continuity.test.mjs) 和 [应用变化](../server/tests/role-app-changes.test.mjs) 验证跨日、撤权再授权、去重、失败保存和换绑定。日历、花园、阅读变化只在有效私聊中提供已授权提示，不能唤起额外付费请求。 |
 | Agent Runtime | [网关](../server/src/core/account-gateway.ts) 先鉴别账号再进入该账号的 Fastify 实例。[AgentGate](../server/src/core/agent-resources.ts) 按角色互斥。[acquireChatRole](../server/src/core/account-jobs.ts) 在等待角色时让出模型名额。 | [资源交接](../server/tests/agent-slot.test.mjs) 验证一个名额下的子日程、父总结、后续私聊顺序及撤销。主动请求已发送后被私聊取代，仍保留原防重记录。未增加名额或延长等待。 |
-| State Manager | [roleState](../server/src/core/outreach-apps.ts) 依据 [ProfileRepository](../server/src/business/profile-repository.ts) 的授权、日程、日历修订、花园照料历史和可领取任务重建本轮视图。 | [重开两个 SQLite 库](../server/tests/role-state-recovery.test.mjs) 验证活动切换、实际保存先于结算、未知结果、花园目标和照料时窗。只使用已有目标，缺日程时不提供活动。 |
+| State Manager | [roleState](../server/src/core/role-state.ts) 依据 [ProfileRepository](../server/src/business/profile-repository.ts) 的授权、日程、日历修订、花园照料历史和可领取任务重建本轮视图。 | [重开两个 SQLite 库](../server/tests/role-state-recovery.test.mjs) 验证活动切换、实际保存先于结算、未知结果、花园目标和照料时窗。只使用已有目标，缺日程时不提供活动。 |
 | Context Manager | [私聊](../server/src/core/private-chat.ts) 的 restrictReading、restrictPhone、restrictScene 和 sceneQuery 限制资料，ContextBuilder 保留整条原文。账号空闲、感知和托管使用 [outreachContext](../server/src/context.ts)。日程使用 [dailySource](../server/src/core/daily-input.ts) 对照已保存对话及通话。 | [上下文预算](../server/tests/role-context-budget.test.mjs) 验证账号 32,000 字节、托管 16,384 字节及原始输入不变。日程最多取 12 条，日记最多取对应日 40 条。裁剪不修改存档，拒绝写入的原话仍参与权限判断。 |
 | Decision Engine | [选择器](../server/src/core/tool-selection.ts) 从当前授权中缩小范围。[callOutreach](../server/src/core/sense-tool.ts) 保留模型发送、跳过及工具选择。 | [私聊编排](../server/tests/agent-orchestration.test.mjs)、[感知](../server/tests/sense-chat.test.mjs) 和 [主动来电](../server/tests/agent-contact-flow.test.mjs) 覆盖多协议、拒绝及中断。未新增评判模型、额外调用或模型指令。 |
 | Task Scheduler | [accountDaily](../server/src/core/account-daily.ts) 复用 claims、daily_runs、daily_sources。独立 [CharacterWake](../server/src/core/character-wake.ts) 复用原持久候选和原预算。 | [日程凭据](../server/tests/daily-dispatch.test.mjs) 验证账号、角色、来源、动作、日期、约定时刻、原文和授权。双页只发一次，过期任务不能凭迟到的失败回执进入重试。 |
