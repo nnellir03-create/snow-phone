@@ -48,6 +48,65 @@ export function fallbackTopicKeys(text:string){
 }
 export function hasTopic(text:string){return topicKeys(text).length>0}
 
+// Unlike ranking terms, question constraints must retain dates, numbers and
+// even one-character names. Only split at grammatical boundaries, never inside
+// an unknown word. Adjacent words form a single literal phrase.
+const framing=new Set([
+  '我 我们 我又 你 你们 她 它 他 咱们 咱 俩 那个 这个 那件 之前 当时 平时 上回 已经 刚 还 又 最',
+  '的 是 了 吗 呀 呢 来着 给 在 到 去 能 要 一下 一遍 麻烦 提醒 记得 忘了 确认 我想 再说 聊到',
+  '多少 什么 什么东西 啥 哪个 哪儿 哪里 几号 路过 经过 回到 来到 走进 放在 放了',
+  '拿 报 挑 买 好了'
+].join(' ').split(' '));
+const dated=/(?:周|星期|礼拜)[一二三四五六日天]|[零一二三四五六七八九十百两\d]{1,8}[年月日号点时分]|[前昨今明后]天/u;
+export function questionEvidence(text:string){
+  if(!/\p{Script=Han}/u.test(text)||!/[?？]|[吗呢]\s*[。！!]?$/u.test(text))return;
+  const query=normalize(text);
+  if(query.length>256)return;
+  // A visit can prompt a question about an undated fact. It cannot establish
+  // the date of a saved appointment or disambiguate two dated events.
+  const visit=query.match(/^(今天|昨天|前天)(?=路过|经过|来到|走进|回到)/u)?.[1];
+  const parts=query.slice(visit?.length??0).split(/[,。!?;，；\n]/u);
+  const required:string[]=[];
+  for(let part of parts){
+    part=part.trim();
+    if(/^(?:请)?用(?:中文|英文|汉语|英语)(?:回我|回答|回复我?)$/u.test(part))continue;
+    part=part.replace(/^(?:等会儿?|待会儿?)(?=给)/u,'').replace(/^(?:绕|转|走)了一圈(?=回到|来到|经过)/u,'')
+      .replace(/(?:还记得不|是哪一种|是几号|是多少)(?:吗)?$/u,'')
+      .replace(/(?:门口|附近)了$/u,'').replace(/哪(?:种|一个)/gu,' ')
+      .replace(/约的是/gu,' ').replace(/过(?=生日)/gu,' ')
+      .replace(/第(?=\d)/gu,' ')
+      .replace(/(?:买|带)(?:点|杯|份)(?:吃|喝)的$/u,'')
+      .replace(/(?:给|才)?想起来?还?有(?:东西|事情)没(?:拿|取|办|做)$/u,'');
+    if(/[不没勿非未否]|别提|保密/u.test(part))return ()=>false;
+    let phrase='';
+    const flush=()=>{if(phrase)required.push(phrase);phrase=''};
+    for(const {segment,isWordLike} of words.segment(part)){
+      if(!isWordLike||framing.has(segment)){flush();continue}
+      if(/^[\p{Script=Latin}\d]+$/u.test(segment)){flush();required.push(segment)}
+      else phrase+=segment;
+    }
+    flush();
+  }
+  if(!required.some(p=>p.length>=2)||required.length<2&&!dated.test(query))return;
+  // A number elsewhere in the record (e.g. a floor) cannot satisfy a window number.
+  const units=Array.from(query.matchAll(/[零一二三四五六七八九十百两\d]+[年月日号点时分楼层室]/gu),
+    m=>new RegExp('(?<![零一二三四五六七八九十百两\\d])'+m[0],'u'));
+  const constraints=required.map(p=>{
+    if(/^[\p{Script=Latin}\d]+$/u.test(p))return new RegExp('(?<![\\p{Script=Latin}\\d])'+p+'(?![\\p{Script=Latin}\\d])','u');
+    if(p==='爱'||p==='喜欢')return /爱|喜欢|偏好/u;
+    if(p==='碰头'||p==='见面')return /碰头|见面/u;
+    return p;
+  });
+  return (value:string)=>{
+    const record=normalize(value);
+    if(visit&&dated.test(record)&&!record.includes(visit))return false;
+    if(/不喜欢|不爱|讨厌|并非|不是/u.test(record))return false;
+    if(!units.every(p=>p.test(record)))return false;
+    const compact=record.replaceAll('的','');
+    return constraints.every(p=>typeof p==='string'?record.includes(p)||compact.includes(p):p.test(record));
+  };
+}
+
 function dayHint(query:string){
   if(/前天|\bday before yesterday\b/u.test(query))return 2;
   if(/昨天|昨晚|\byesterday\b/u.test(query))return 1;

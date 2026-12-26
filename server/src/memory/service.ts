@@ -8,7 +8,7 @@ import {abortable} from '../upstream.ts';
 import {barText,sceneMatch,recentForScene,projectedContext,sceneBooks,type Scope} from './scene-context.ts';
 import {validOriginals} from './source-window.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
-import {fallbackTopicKeys} from './midterm-match.ts';
+import {fallbackTopicKeys,questionEvidence} from './midterm-match.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {roleProfileFields} from '../core/wake-context.ts';
@@ -97,21 +97,9 @@ type TaskBinding={current:(owner:string,ref:Ref)=>string;initialized:()=>void;so
 const taskReference=z.object({ref:reference,operation:z.object({action:z.string(),message:z.unknown().optional()})});
 const cancellableReads=new Set(['view','search','network','breath','inbox','letters']);
 
-// Only trim conversational framing at clause boundaries. Keep every remaining
-// phrase intact, including short names and qualifiers that segmentation can lose.
-function questionPhrases(text:string){
-  if(text.length>256||!/[?？]/u.test(text))return;
-  const phrases=text.normalize('NFKC').split(/[，,。！!？?；;]/u).map(part=>part.trim())
-    .filter(part=>!/^(?:请)?用(?:中文|英文|汉语|英语)(?:回我|回答|回复我?)$/u.test(part))
-    .filter(part=>!/^(?:才|刚|突然)?想起来?还?有(?:东西|事情)没(?:拿|取|办|做)$/u.test(part))
-    .map(part=>part
-      .replace(/^(?:今天|昨天|刚才|绕了一圈)?(?:路过|经过|回到|来到)/u,'')
-      .replace(/^(?:咱们|我们)(?:那个|这个)/u,'')
-      .replace(/(?:我又?给?忘了|还记得吗|是几号|(?:放|装|存)了(?:啥|什么)(?:来着)?)$/u,''))
-    .filter(Boolean);
-  if(new Set(phrases).size<2||!phrases.some(p=>p.length>=3)||
-     phrases.some(p=>!/^\p{Script=Han}{2,}$/u.test(p)||/[不没无别勿非未否]/u.test(p)))return;
-  return phrases;
+function uniqueAnswer(pool:Bucket[],question:(value:string)=>boolean){
+  const hits=pool.filter(row=>question(row.title+' '+row.content));
+  return hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content)?hits[0]:undefined;
 }
 
 export class MemoryService{
@@ -289,7 +277,7 @@ export class MemoryService{
     let failure:string|undefined;
     let pool:Bucket[]=[],observed:Bucket[]=[];
     let rows:Bucket[]=[],originals:Bucket[]=[],version=this.revision(role);
-    if(permission.read){
+    if(permission.read&&!memoryPrivacyBoundary(text)){
       const deadline=AbortSignal.timeout(1800);
       const active=AbortSignal.any([signal,deadline]);
       try{
@@ -322,7 +310,8 @@ export class MemoryService{
     return materialMatches(materialRows(materials(w,role)),query);
   }
   private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[]|undefined,text:string,
-      weights:z.infer<typeof weightsSchema>,linked?:ReadonlyMap<string,number>){
+      weights:z.infer<typeof weightsSchema>,facts?:ReturnType<typeof rankFacts>){
+    const linked=facts?.linked;
     const byId=new Map(pool.map(row=>[row.id,row]));
     const labels=this.writer.permissions(role).value.retrieve?catalog(this.writer,role):new Map();
     // Undefined means the optional path is unavailable. Both preview and chat
@@ -332,8 +321,17 @@ export class MemoryService{
       tags:labels.size&&topical(text)?weights.tags:0,links:linked?.size?weights.links:0};
     // A full-sentence search can miss an exact topic. Use only the same
     // authorized snapshot and do not manufacture matches for generic chatter.
-    if(!lexical.some(r=>!r.pinned)&&effective.enabled&&effective.lexical&&topical(text)&&
-       this.writer.permissions(role).value.retrieve){
+    const question=questionEvidence(text);
+    const fallback=effective.enabled&&effective.lexical&&topical(text)&&this.writer.permissions(role).value.retrieve;
+    if(question){
+      // A native hit is a candidate, not proof of the requested person or date.
+      // Check uniqueness against the authorized snapshot, not just the top hits.
+      const unique=uniqueAnswer(pool,question);
+      // Version comparisons may explicitly request more than one verified subject.
+      pool=pool.filter(row=>row===unique||facts?.history.has(row.id));
+      lexical=lexical.filter(row=>row.id===unique?.id||facts?.history.has(row.id));
+      if(fallback&&unique&&!unique.material&&!unique.pinned&&!lexical.some(r=>r.id===unique.id))lexical=[...lexical,unique];
+    }else if(!lexical.some(r=>!r.pinned)&&fallback){
       // A distinctive topic is necessary, but shorter terms such as names
       // must also match. Never broaden a query by dropping those constraints.
       const keys=fallbackTopicKeys(text);
@@ -346,14 +344,6 @@ export class MemoryService{
           return patterns.every(p=>typeof p==='string'?value.includes(p):p.test(value));
         });
         if(exact.length<=6)lexical=[...lexical,...exact];
-        if(!exact.length){
-          const phrases=questionPhrases(text);
-          if(phrases){
-            const hits=pool.filter(row=>!row.pinned&&!row.material&&
-              phrases.every(p=>row.content.includes(p)||row.title.includes(p)));
-            if(hits.length===1&&!memoryPrivacyBoundary(hits[0].title+' '+hits[0].content))lexical=[...lexical,hits[0]];
-          }
-        }
       }
     }
     const result=fuse(tagged(pool,labels),lexical,matches??[],text,effective,linked,full);
@@ -478,8 +468,15 @@ export class MemoryService{
     const filtered=originals.length>0&&!rows.length;
     if(pool.length&&(hybrid||extra||facts||fallback)||input&&read&&weights.enabled&&!weights.lexical){
       const candidates=pool.length?pool:this.modelRows(role,originals);
-      originals=this.ranked(role,candidates,rows,matches,text,weights,facts?.linked).rows;
+      originals=this.ranked(role,candidates,rows,matches,text,weights,facts).rows;
       rows=this.confirmed(role,originals,true);
+    }else if(rows.length){
+      // Basic recall has no extended snapshot. Narrow only the hits it supplied.
+      const question=questionEvidence(text);
+      if(question){
+        const answer=uniqueAnswer(rows,question);
+        rows=answer?[answer]:[];
+      }
     }
     const candidates=this.candidates(role,rows,facts,track?'live':'none');
     let midterm:MidtermRead|undefined;
@@ -858,7 +855,7 @@ export class MemoryService{
       const allowed=new Map(current.map(r=>[r.id,r]));
       const baseline=lexical.filter(r=>allowed.has(r.id));
       const prior=new Map(baseline.map((r,i)=>[r.id,i+1]));
-      const result=this.ranked(role,current,baseline,hybrid&&!unavailable?semantic:undefined,op.query,op.weights,facts?.linked);
+      const result=this.ranked(role,current,baseline,hybrid&&!unavailable?semantic:undefined,op.query,op.weights,facts);
       const {count,budget}=w.permissions(role).value;
       const context={messages:[{role:'user' as const,content:op.query}],
         tokens:{system:0,persona:0,history:0,worldbook:0,memory:0,app:0,current:Buffer.byteLength(op.query)}};
