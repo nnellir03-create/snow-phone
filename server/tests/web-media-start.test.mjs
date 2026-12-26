@@ -142,3 +142,44 @@ test('reload and restore keep existing files untouched, clear removes only the c
   await page.waitForFunction(()=>globalThis.cache.writes.length===1);
   assert.deepEqual(await keys(page),[]);
 });
+
+test('snapshot reads overlap independent domains, preserve cursor and role order, and reject mixed revisions',async t=>{
+  const {page,boot}=await fixture(t);
+  await boot();
+  const result=await page.evaluate(async()=>{
+    const client=globalThis.SnowPhoneModelClient;
+    const active=new Set(),overlap=[];
+    for(const [name,methods] of Object.entries({
+      profileStore:['read'],socialStore:['read'],remainingAppsStore:['read'],
+      characterLifeStore:['read'],conversationStore:['messages','calls']
+    })){
+      const adapter=client[name]();
+      client[name]=()=>adapter;
+      for(const method of methods){
+        const read=adapter[method];
+        adapter[method]=async(...args)=>{
+          const role=typeof args[0]==='string'?args[0]:'shared';
+          const label=[name,method,role].join(':');
+          active.add(label);
+          overlap.push([...active]);
+          await Promise.resolve();
+          active.delete(label);
+          if(method!=='messages')return read(...args);
+          const {limit,after}=args[1];
+          if(limit!==100||after&&after!==role)throw Error('cursor scope');
+          return {items:[{id:role+(after?'2':'1'),profile:{}}],next:after?undefined:role};
+        };
+      }
+    }
+    const open=()=>globalThis.openSnowPhonePage('fixture');
+    const {messages}= (await open()).readState();
+    let sequence=0;
+    client.pageTransaction=async()=>({generation:'fixture',sequence:sequence++});
+    const error=await open().then(()=>null,e=>e.message);
+    return {width:Math.max(...overlap.map(group=>group.length)),
+      grouped:overlap.every(group=>new Set(group.map(label=>label.split(':').at(-1))).size===1),
+      roleWidth:Math.max(...overlap.filter(group=>group[0].endsWith(':alpha')).map(group=>group.length)),
+      ids:messages.map(m=>m.id),error};
+  });
+  assert.deepEqual(result,{width:4,grouped:true,roleWidth:3,ids:['alpha1','alpha2','beta1','beta2'],error:'business_revision_conflict'});
+});

@@ -184,7 +184,7 @@
 
   function profileStore(options={}){
     return browserStore('profile',options)??{
-      read:()=>json('/profiles'),
+      read:signal=>json('/profiles',{signal}),
       importBackup:backup=>json('/import',{method:'POST',body:backup}),
       saveUser:body=>put('/user',body),
       saveRole:(id,body)=>put('/roles',{...body,id})

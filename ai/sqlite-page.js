@@ -50,17 +50,18 @@
     }
     return after;
   }
-  async function load(client){
+  async function load(client,signal){
     const mode={source:'sqlite'};
-    const profiles=await client.profileStore(mode).read();
+    const account=accountPage();
     const chat=client.conversationStore(mode);
     const life=client.characterLifeStore(mode);
     const social=client.socialStore(mode);
     const apps=client.remainingAppsStore(mode);
     const library=client.libraryStore(mode);
-    const socialRows=await social.read();
-    const appRows=await apps.read();
-    const shared=await life.read();
+    // Callers verify the same generation and sequence before and after this snapshot.
+    const [profiles,socialRows,appRows,shared]=await Promise.all([
+      client.profileStore(mode).read(signal),social.read(undefined,signal),apps.read(signal),life.read(undefined,{signal})
+    ]);
     const collections=shared.collections;
     const data={...apps.project(appRows),...social.project(socialRows),user:profiles.user?.profile,
       roles:[],messages:[],callHistory:[],events:life.projectEvents(shared),
@@ -73,7 +74,7 @@
       data.shopping.recommendations??={};
     }
     data.settings={...data.settings};
-    if(accountPage()){
+    if(account){
       for(const key of layoutKeys)if(Object.hasOwn(data.settings,key)){
         data[key]=data.settings[key];
         delete data.settings[key];
@@ -89,22 +90,25 @@
     data.settings.dailyGenAttempts={};
     const messages=[],daily=new Map(),historyOnly=new Set(),archivedCounts=new Map();
     for(const role of profiles.roles){
-      const details=await life.read(role.id);
+      // Only the first pages are independent. Bound concurrency to one role at a time.
+      const first={limit:100,signal};
+      const [details,firstMessages,firstCalls]=await Promise.all([
+        life.read(role.id,{signal}),chat.messages(role.id,first),chat.calls(role.id,first)
+      ]);
       daily.set(role.id,details.collections);
       const char=life.projectRole(role.profile,details);
       char.chatDaily.diaries=details.collections.diary.map(row=>({...row.payload,id:row.id}));
       data.roles.push(char);
       for(const row of details.collections['habit-wakeup'])data.habitWakeups[row.id]=row.payload;
       for(const row of details.collections['daily-attempt'])data.settings.dailyGenAttempts[row.id]=row.payload;
-      for(const group of ['messages','calls']){
-        let after;
-        do{
-          const result=await chat[group](role.id,{limit:100,after});
-          // The server selects archive context separately. Imported rows stay outside editable state.
-          if(accountPage()&&group==='messages'&&!after&&Number.isSafeInteger(result.archivedCount)&&result.archivedCount>0)
-            archivedCounts.set(role.id,result.archivedCount);
+      // The server selects archive context separately. Imported rows stay outside editable state.
+      if(account&&Number.isSafeInteger(firstMessages.archivedCount)&&firstMessages.archivedCount>0)
+        archivedCounts.set(role.id,firstMessages.archivedCount);
+      for(const [group,page] of [['messages',firstMessages],['calls',firstCalls]]){
+        let result=page;
+        for(;;){
           for(const row of result.items){
-            if(accountPage()&&group==='messages'&&row.historyOnly)conflict();
+            if(account&&group==='messages'&&row.historyOnly)conflict();
             const value={...row.profile,id:row.id,role:role.id};
             if(group==='messages'){
               if(row.historyOnly)historyOnly.add(JSON.stringify([role.id,row.id]));
@@ -115,8 +119,9 @@
               data.callHistory.push({...value,turns:row.turns.map(turn=>({...turn.profile,id:turn.id}))});
             }
           }
-          after=result.next;
-        }while(after);
+          if(!result.next)break;
+          result=await chat[group](role.id,{...first,after:result.next});
+        }
       }
     }
     return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
@@ -491,7 +496,7 @@
     await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
     let stamp=await head();
     if(stamp.generation!==generation)conflict();
-    let view=await load(client);
+    let view=await load(client,controller.signal);
     if(!same(stamp,await head()))conflict();
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
@@ -514,7 +519,7 @@
     async function refresh(){
       const next=await head();
       if(next.sequence!==stamp.sequence+1||next.generation!==generation)conflict();
-      const updated=await load(client);
+      const updated=await load(client,controller.signal);
       if(!same(next,await head()))conflict();
       view=updated;
       stamp=next;
@@ -683,7 +688,7 @@
           next=await head();
           if(next.generation!==generation)conflict();
           if(!same(next,stamp)){
-            updated=await load(client);
+            updated=await load(client,controller.signal);
             data=updated.data;
             if(!same(next,await head()))conflict();
           }
@@ -727,7 +732,7 @@
         const next=await head();
         if(same(next,stamp))return expected;
         if(unconfirmed||next.generation!==generation)conflict();
-        const updated=await load(client);
+        const updated=await load(client,controller.signal);
         if(!same(next,await head())||!canApply())conflict();
         requireVersion(expected);
         // Only adopt authoritative daily fields. Leave unrelated concurrent changes to normal conflict handling.
@@ -791,7 +796,7 @@
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
-            const updated=await load(client);
+            const updated=await load(client,controller.signal);
             if(!same(next,await head()))conflict();
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }
