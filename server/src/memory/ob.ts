@@ -178,9 +178,9 @@ export class OBAdapter {
   }
   grow(items:{content:string;title:string}[]){return this.call('grow',{items})}
   breath(query:string){return this.call('breath',{query,max_results:6})}
-  async search(query:string,mode:'automatic'|'manual'='manual',beforeDispatch?:()=>void,reviewedAccount=false,
+  async search(query:string,mode:'automatic'|'manual'|'owner'='manual',beforeDispatch?:()=>void,reviewedAccount=false,
       inspect?:(rows:Bucket[])=>void){
-    const args={query,mode,with_ids:true,max_results:30};
+    const args={query,mode:mode==='owner'?'manual':mode,with_ids:true,max_results:30};
     let response:string,snapshot:Bucket[]|undefined;
     if(mode==='automatic'&&(reviewedAccount||inspect)){
       // Both operations are read-only. Keep the exclusive role queue until both
@@ -193,10 +193,12 @@ export class OBAdapter {
       snapshot=rows.value;
     }else response=await this.call('breath_search',args,beforeDispatch);
     const trailer=response.split('=== ombre:result-ids ===').at(-1)?.match(/\x60{3}json\s*(\{[^\n]+\})/);
-    if(!trailer&&!inspect)return [];
+    if(!trailer&&(!inspect||mode==='owner'))return [];
     const ids:string[]=trailer?JSON.parse(trailer[1]).bucket_ids:[];
-    const rows=(snapshot??await this.list(beforeDispatch)).filter(row=>!row.archived&&!row.hidden);
-    inspect?.(rows);
+    const all=snapshot??await this.list(beforeDispatch);
+    const rows=all.filter(row=>!row.archived&&!row.hidden);
+    // Only the owner's catalog matches labels on hidden and archived records.
+    inspect?.(mode==='owner'?all:rows);
     const hits=ids.map(id=>rows.find(row=>row.id===id)).filter((row):row is Bucket=>!!row);
     return mode==='automatic'?[...rows.filter(row=>row.pinned),...hits.filter(row=>!row.pinned)]:hits;
   }

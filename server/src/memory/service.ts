@@ -774,9 +774,11 @@ export class MemoryService{
       if(op.action==='backup'||op.action==='archiveRole')await ob.backup();
       if(op.action==='search'&&!w.permissions(role).value.retrieve)return fail(403,'memory_search_disabled');
       if(op.action==='search'){
-        const hits=this.confirmed(role,await ob.search(op.query));
+        let snapshot:Bucket[]|undefined;
+        const hits=this.confirmed(role,await ob.search(op.query,'owner',check,false,rows=>{snapshot=rows}));
+        check();
         const meta=catalog(w,role);
-        const rows=meta.size?this.confirmed(role,await ob.list(check)):[];
+        const rows=meta.size?this.confirmed(role,snapshot??await ob.list(check)):[];
         const matches=rows.filter(r=>{
           const labels=meta.get(r.id);
           return labels&&[labels.folder,...labels.tags].some(s=>s.toLowerCase().includes(op.query.toLowerCase()));
@@ -820,7 +822,8 @@ export class MemoryService{
       let edited:Bucket|undefined;
       if('id' in op||op.action==='edit'){
         const id=op.action==='edit'?op.item.id:op.id;
-        const bucket=await ob.get(id);
+        const before=await ob.list(check);
+        const bucket=before.find(row=>row.id===id);
         if(!bucket||!this.confirmed(role,[bucket]).length)return fail(404,'memory_missing');
         if(w.clearance(role,bucket)==='local'&&!w.reviewed(role,id))return fail(403,'memory_local_only');
         check();
@@ -831,7 +834,7 @@ export class MemoryService{
         }
         if(op.action==='anchor'&&bucket.pinned&&op.value||op.action==='pin'&&bucket.anchor&&op.value)return fail(409,'memory_flag_conflict');
         if(op.action==='anchor'){
-          if(op.value&&!bucket.anchor&&(await ob.list()).filter(row=>!row.archived&&row.anchor).length>=24)
+          if(op.value&&!bucket.anchor&&before.filter(row=>!row.archived&&row.anchor).length>=24)
             return fail(409,'memory_anchor_limit');
           check();
           await ob.anchor(id,op.value);
