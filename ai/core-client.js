@@ -1,6 +1,6 @@
 (() => {
   let csrf,businessGeneration;
-  let openingSettings;
+  let openingSettings,sessionLease;
   const prefix = '/api/v1/b2';
   const localPage = () => location.protocol === 'http:' && location.hostname === '127.0.0.1';
   function requestError(detail, fallback, requestId) {
@@ -47,6 +47,7 @@
     return response;
   }
   async function openSession(original){
+    const started=Date.now();
     openingSettings??=fetch(prefix+'/settings-session',{
       // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
       // Keep the same-origin checks and omit the current page path and query.
@@ -54,7 +55,9 @@
       headers:{'X-Snow-Phone-Settings':'1'}
     }).then(async response=>{
       if(!response.ok)throw original;
-      csrf=(await response.json()).csrf;
+      const session=await response.json();
+      csrf=session.csrf;
+      sessionLease=Number.isFinite(session.expiresIn)?{started,until:started+session.expiresIn*1000}:undefined;
     }).finally(()=>{openingSettings=undefined;});
     return openingSettings;
   }
@@ -64,6 +67,14 @@
     if(page)options={...options,signal:page};
     const {method='GET',signal,token,autoConnect=!(businessGeneration&&options.base==='/api/v1/business')}=options;
     if(path==='/session'||token)return send(path,options);
+    // A suspended page can miss the end of its session. Check only when a poll is due.
+    if(businessGeneration&&path==='/timed-work'&&method==='POST'&&autoConnect&&sessionLease){
+      const now=Date.now();
+      if(now>=sessionLease.until||now<sessionLease.started){
+        signal?.throwIfAborted();
+        await openSession(Error('session_required'));
+      }
+    }
     if(method!=='GET'&&!csrf){
       try{csrf=(await (await send('/session',{signal})).json()).csrf;}
       catch(error){

@@ -8,11 +8,15 @@
 
 账号版原有「设置」页保留左上角返回键、外观与排版、模型与连接、通用与行为。点右上角菜单打开侧栏。侧栏按顺序提供数据管理、插件、Keys 管理、通知、Token 账单、主题。[插件](PLUGINS.md)支持在线接入、ZIP 与 Operit 工具包导入。[通知](NOTIFICATIONS.md)可按设备选择类型并开启后台推送。账号版仅在侧栏提供「主题」，紧接账单且不加分隔线。单机版仍从原设置页进入。设置和侧栏可跟随系统或手动选白色、黑色，保留强调色和透明度。主题导入留待后续。底部「退出当前账号」只退出当前设备，随后返回原登录页。
 
+### 账号定时请求与会话
+
+`POST /api/v1/b2/settings-session` 在签发和复用会话时都返回 `csrf` 和 `expiresIn`。复用时后者是实际剩余秒数，不延长会话。账号页发现有效期已过或时钟回拨时，在下一次 `POST /api/v1/b2/timed-work` 前先通过原同源入口确认会话。原认证、Origin、CSRF 校验和到期策略保留。
+
 ### 梦境花园到访
 
 账号页通过 [账号客户端](../server/src/core/account-page.ts) 向 `POST /api/v1/b2/garden-visit` 提交 `{role,page,zone,head}`。`head` 为当前页面读到的 `{generation,sequence,digest}`，服务端在发起模型请求前比对存档版本。角色必须与当前桌面选择相同。`page` 是本次 HTML 文档的一次性标识，`zone` 使用浏览器的 IANA 时区。请求沿用登录、Origin、CSRF、账号模型队列与设备密钥流程。首个合法请求消耗页面标识，不进入可恢复任务队列。
 
-[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道一次提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本，过期或冲突拒绝写入。断线、模型错误和保存冲突不重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
+[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求、回复截断、留言与动作明显不符或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道一次提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本，过期或冲突拒绝写入。断线、模型错误和保存冲突不重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
 
 ### 朋友圈、酒吧和花园上下文
 

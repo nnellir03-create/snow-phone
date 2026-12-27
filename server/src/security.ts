@@ -64,7 +64,7 @@ export class LocalAccess {
 
   private resumeOrIssue(request:FastifyRequest,reply:FastifyReply){
     const existing=this.readSession(request);
-    if(existing)return {csrf:existing.session.csrf};
+    if(existing)return {csrf:existing.session.csrf,expiresIn:Math.max(0,existing.session.expiry-Date.now())/1000};
     return this.issue(request,reply);
   }
 

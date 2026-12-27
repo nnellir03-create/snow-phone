@@ -34,10 +34,12 @@
 ### 触发与保存
 
 - [账号页](../server/src/core/account-page.ts)使用当前 HTML 文档的一次性标识请求 [到访接口](API.md)。标识限时五分钟，单账号服务最多保留 128 个。首次打开时若网页隐藏或离线，会等它可见且联网。页面内切换、切回前台、画面重载和再次联网均不会重复唤醒。
-- [服务端](../server/src/core/dream-garden.ts)核验账号、当前桌面选择、授权、存档与当天日期，复用模型配置快照、预算、计量和中止机制。仅发送所需角色设定、已抽动作，以及适用时的花种和天数。最近 12 条角色与用户消息仅供本地拒绝检查，不随请求发送。[说明提示词](../server/src/prompts.ts) `dreamGardenV2` 要求按角色口吻挑一个细节写一行，不复述私密资料。抽到邀请时明确邀请对方一起点水母。回复默认使用英文，界面语言独立。留言须少于 200 个 UTF-16 代码单元，拒绝多行、链接、JSON 和花园工具名。
+- [服务端](../server/src/core/dream-garden.ts)核验账号、当前桌面选择、授权、存档与当天日期，复用模型配置快照、预算、计量和中止机制。仅发送所需角色设定、已抽动作、留言重点和适用时的新种子名称。盆栽品种与养成天数不再作为留言的候选花种。最近 12 条角色与用户消息仅供本地拒绝检查，不随请求发送。[说明提示词](../server/src/prompts.ts) `dreamGardenV3` 按邀请、赠种、照料、触碰水母和便签的优先顺序选一个重点，让角色写一行。邀请要明确请对方一起点水母，赠种要写出实际品种。两者同时选中时只写邀请，种子仍按原计划放在花台。回复默认使用英文，界面语言独立。留言须少于 200 个 UTF-16 代码单元，拒绝多行、链接、JSON 和花园工具名。校验邀请用词和种子名称，拒绝明显不符或截断的回复，整次不写入、不补发、不替角色改写。文字规则不能保证识别所有语义偏差。
 - [客户端](../frontend/dream-garden.js)校验结果后在副本上一次执行全部动作，沿用页面保存通道并核对原状态。响应过期、换角色、跨日、存档冲突或授权变化时放弃过时结果。失败不补发，也不会作为下次打开要恢复的任务。
 - 入口渲染不等待来访。现有网关优先排队私聊，同角色前台请求可中断进行中的来访。保留单步 20 秒、上游 35 秒与客户端 40 秒的限时，未添加延时或轮询。首次隐藏或离线超过页面标识有效期的文档不会补发。
-- 启动和保存各省一次单独的版本查询。到访请求带上现有版本，保存时由[页面事务](../server/src/business/page-routes.ts)按原版本核对一次性到访标识，不合并到新存档。保存前仍检查角色选择、授权、最近拒绝、模型修订和日期。待保存标识按会话和角色绑定，从到访请求进入服务端起最多有效 40 秒，每个账号服务最多保留 128 个。关页或超时会中止尚未完成的请求。保存读回后，已打开的「便签」就地更新。
+- 启动和保存各省一次单独的版本查询。到访请求带上现有版本，保存时由[页面事务](../server/src/business/page-routes.ts)按原版本核对一次性到访标识，不合并到新存档。保存前仍检查角色选择、授权、最近拒绝、模型修订和日期。待保存标识按会话和角色绑定，从到访请求进入服务端起最多有效 40 秒，每个账号服务最多保留 128 个。关页或超时会中止尚未完成的请求。保存读回后，已打开的「便签」就地更新。只从记录中去掉与待处理邀请的动作、时间和原文匹配的一条副本，同一毫秒的普通便签仍可翻阅。
+- 花园文字请求默认上限为 512 token。仅当 OpenAI 兼容协议的来源为 `https://11lab.cn` 且模型为 `ais-gemini-3.8-flash` 时使用 2048 上限。全局快照中明确设置的更低额度始终优先。其他主动任务不变。便签长度限制不变。
+- [定时请求](../ai/core-client.js)使用会话的实际剩余时间。已过期或系统时间回拨时，会在下次定时请求前通过原同源入口取得有效会话。未新增轮询，也不会触发花园补访。
 - [养成规则](../frontend/dream-plants.js)只在用户操作或已授权到访时写入 `couples[id].garden.dream`。其中 `active` 是盆栽，`beds` 逐株记录移栽，`recent` 与每株的 `notes` 各保留最近 12 条，`watched` 记录已完成邀请。移栽同步更新 `garden.journal` 供已有图鉴工具读取。旧盆仍由[原花园](../frontend/garden.js)管理。
 
 ## 画面与资源
@@ -65,6 +67,36 @@
 动画上限约 30 帧每秒，页面隐藏时暂停，离开场景时移除监听和动画帧。关闭界面动效或开启系统减少动态效果后仍可照料。若图片加载失败，可在花园里重载画面。
 
 ## 定向验收
+
+### 花种、邀请、会话与 11lab 验收
+
+2026-12-27 在 `9643d7a` 上开发，使用 Docker、Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium 145.0.7632.6。两个锁文件安装、浏览器安装、构建和 lint 退出 0。最终模拟定向组 251/251，独立会话兼容用例 1/1 均通过，退出 0，无跳过或取消。未运行本地全量、远程 CI、真机或生产站验收。
+
+- [留言测试](../server/tests/dream-garden.test.mjs)先复现花种、邀请和未选动作的问题，新增 10 项最初均失败。输出截断与默认额度用例最初 2/4，通过供应商和模型区分额度的用例最初 3/5。上述失败均退出 1。调整后服务端花园组 48/48 通过，退出 0，含三种协议、重复请求、前台抢占和取消。
+- [浏览器测试](../server/tests/web-dream-garden.test.mjs)先复现同毫秒漏显，邀请组 1/2，修复后 2/2。[会话测试](../server/tests/web-timed-session.test.mjs)复现跨日或复用会话到期后的首个定时请求返回 401，修复前 0/2，修复后 2/2。前后退出码分别为 1 和 0。兼容组首次缺少容器内的 `server/b2/index.html`，24/25 退出 1，补齐原资源后 25/25 退出 0。
+- 11lab 最初被本机虚拟 DNS 解析到 `198.18.0.0/15`，由原出站策略在连接前拒绝。恢复公网解析后，原策略验证地址、TLS 通过。未带密钥查询模型列表返回 401，与定时会话问题无关。未放宽域名、地址或证书校验。
+- 经授权，使用全新 Chromium 上下文、合成账号与内存 SQLite 文字配置。只在隔离验收进程中固定动作抽样。真实服务走原 HTTPS 通道，按每次打开或刷新分别计量。首次两次独立请求的输出上限为 256、512，分别用掉 252、508 个输出 token，均返回 `length`。首次接口报 500，处理截断后返回空结果，均未写入，验收退出 1。未自动重发。临时测试脚本调整刷新场景时曾因抽样序列不匹配失败，修正后模拟预演通过。
+- 追加授权后使用 2048 上限。首次打开测白山茶与便签，刷新测邀请与照料。两次均为 1 个工具批次、1 次真实模型调用、1 次保存，上游及页面到访接口均为 HTTP 200，结束原因均为 `stop`。逐条比对模型原文、回执、存档读回、界面文本及另一角色存档。两项子测试及父测试 3/3 通过，退出 0。本轮累计 4 次外部模型调用，不含未带密钥的连通检查。
+
+| 真实场景 | 首页可操作 | 模型请求至完整响应 | 模型完成至读回 | 打开至看到留言 | 输入 / 输出 token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 白山茶赠种 | 251 ms | 5522 ms | 44 ms | 7059 ms | 311 / 747 |
+| 一起点水母 | 181 ms | 6092 ms | 42 ms | 7544 ms | 286 / 708 |
+
+真实测试使用 11lab 的 `ais-gemini-3.8-flash`，单次样本包含网络延时。最后一段包括脚本进入花园和打开便签的时间。测试入口采用隔离的账号路由，未验证生产网关。临时凭据不落盘，临时脚本随本轮容器清理。
+
+```sh
+npm ci --no-fund --no-audit
+npm --prefix server ci --no-fund --no-audit
+./node_modules/.bin/playwright install --with-deps chromium
+npm --prefix server run build
+npm run lint
+node --test --test-concurrency=2 tests/dream-garden.test.cjs tests/desktop-startup.test.cjs tests/frontend-modules.test.cjs tests/persistence.test.cjs tests/storage-compat.test.cjs tests/account-settings.test.cjs server/tests/dream-garden.test.mjs server/tests/web-dream-garden.test.mjs server/tests/account-open-speed.test.mjs server/tests/app-tool-policy.test.mjs server/tests/core-language.test.mjs server/tests/character-output.test.mjs server/tests/prompt-compact.test.mjs server/tests/agent-resources.test.mjs server/tests/agent-page-lifetime.test.mjs server/tests/web-manual-save.test.mjs server/tests/account-tools.test.mjs server/tests/web-timed-session.test.mjs server/tests/account-timed-work.test.mjs server/tests/timed-page-retry.test.mjs server/tests/core-tailnet.test.mjs server/tests/web-timed-conflict.test.mjs server/tests/outreach-single.test.mjs server/tests/outreach-apps.test.mjs
+node --test --test-name-pattern='PRIVATE visible page renews' server/tests/browser-tool-bridge.test.mjs
+# 仅在临时容器内执行，真实测试的密钥通过标准输入传入
+node server/tests/garden-check-11lab.mjs --dry
+node server/tests/garden-check-11lab.mjs --two
+```
 
 ### 单次来访与保存时序
 

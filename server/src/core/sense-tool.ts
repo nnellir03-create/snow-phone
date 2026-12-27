@@ -56,7 +56,7 @@ export type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;ba
 export function decideOutreach(options:{
   snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
   system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
-  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;agentBudget?:AgentBudget;
+  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;agentBudget?:AgentBudget;gardenLimit?:512|2048;
 },reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const {snap,meter,system,request,signal,current,transport,sent,received}=options;
   const p=snap.parameters;
@@ -64,7 +64,7 @@ export function decideOutreach(options:{
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
     messages:[{role:'system',content:system},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
-    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
+    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(options.gardenLimit??512,p.tokens??options.gardenLimit??256)},
     onHeaders(){},onProgress(){},transport:async(url,req)=>{
       received?.(false);
       const response=await transport(url,{...req,beforeSend:()=>{

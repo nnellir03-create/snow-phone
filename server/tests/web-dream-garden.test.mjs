@@ -12,6 +12,11 @@ const oneDay=86400000;
 const date=n=>new Date(now+n*oneDay).toISOString().slice(0,10);
 const opened=now-40*oneDay;
 const note='A quiet moment for us.';
+function visitText(packet){
+  const {focus,foundSeed}=JSON.parse(packet.messages.at(-1).content);
+  return focus==='invitation'?'Shall we tap a glowing jellyfish together?':
+    focus==='seed'?'I found a '+foundSeed+' seed for you.':note;
+}
 const select=async(page,key)=>page.locator(key).tap();
 const openGarden=async (page,art=true)=>{
   await page.locator('#dock [data-go=messages]').waitFor();
@@ -41,7 +46,7 @@ async function gardenPage(t,{dream={},legacy,desktop='a',respond,provider=false,
         const packet=JSON.parse(input.body.toString());
         packets.push(packet);
         await respond?.();
-        return new Response(mock('openai-compatible',false,false,false,{text:note}),{headers:{'content-type':'application/json'}});
+        return new Response(mock('openai-compatible',false,false,false,{text:visitText(packet)}),{headers:{'content-type':'application/json'}});
       };
     }
     return createCore(options);
@@ -286,7 +291,7 @@ test('A visit uses one local model request per page only for the opted-in deskto
     assert.equal(input.character.personality,'Voice a');
     assert.equal(input.history,undefined);
     assert.equal(saved().dream.recent.length,n);
-    assert.equal(saved().dream.recent[0].note,note);
+    assert.equal(saved().dream.recent[0].note,visitText(packets.at(-1)));
     assert.equal(saved().dream.recent[0].actions.length,input.actions.length);
     await openGarden(page);
     await select(page,'.dream-garden [data-together-tab=overview]');
@@ -308,6 +313,28 @@ test('A visit uses one local model request per page only for the opted-in deskto
   await page.reload({waitUntil:'networkidle'});
   assert.equal(packets.length,2);
   assert.deepEqual(saved(),state);
+});
+
+test('A pending invitation hides only its own copy, even when visits share a timestamp',async t=>{
+  const invite={at:now,note:'Tap a jellyfish together?'};
+  const recent=[
+    {at:now,actions:['note'],note:'A second note by the pond.'},
+    {at:now,actions:['touch'],note:invite.note},
+    {...invite,actions:['invite','note']}
+  ];
+  const {page,saved,visits,writes}=await gardenPage(t,{dream:{invite,inviteDay:date(0),recent}});
+  await page.goto(origin);
+  await openGarden(page);
+  await select(page,'footer [data-couple-panel=dream-notes]');
+  const dialog=page.locator('[data-couple-dialog=dream-notes][open]');
+  await dialog.waitFor();
+  assert.deepEqual(await dialog.locator('blockquote p').allTextContents(),[invite.note,recent[0].note,recent[1].note]);
+  assert.equal(await dialog.locator('[data-dream=watch]').count(),1);
+  assert.equal(await dialog.getByText(recent[0].note,{exact:true}).isVisible(),true);
+  await dialog.locator('[data-dg-turn="1"]').tap();
+  assert.equal(await dialog.locator('[data-dg-page]:visible blockquote p').innerText(),recent[1].note);
+  assert.deepEqual(saved().dream.recent,recent);
+  assert.equal(visits.length+writes.length,0);
 });
 
 test('A pending invitation stays on the entrance until both watch, with a signed note, seed and paired mark',async t=>{
@@ -654,9 +681,9 @@ for(const mode of ['open','reload'])test('Slow visit reaches open notes without 
   gate.resolve();
   await readback;
   mark('read');
-  try{await dialog.getByText(note,{exact:true}).first().waitFor({timeout:1400});mark('visible');}
+  try{await dialog.getByText(visitText(packets[0]),{exact:true}).first().waitFor({timeout:1400});mark('visible');}
   finally{t.diagnostic(JSON.stringify({marks,gets,batches,visits:visits.length,models:packets.length,puts:writes.length}));}
-  assert.equal(saved().dream.recent[0].note,note);
+  assert.equal(saved().dream.recent[0].note,visitText(packets[0]));
   assert.equal(visits.length,1);
   assert.equal(packets.length,1);
   assert.equal(writes.length,1);

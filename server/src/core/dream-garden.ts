@@ -1,9 +1,11 @@
 import {randomInt,randomUUID} from 'node:crypto';
 import {z} from 'zod';
+import {DirectFailure} from '../b1/client.ts';
+import {ServiceError} from '../contracts.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {Transport} from '../upstream.ts';
-import {dreamGardenV2} from '../prompts.ts';
+import {dreamGardenV3} from '../prompts.ts';
 import {accountAgents,roleEvents,sendContact} from './agent-runtime.ts';
 import {AgentBudget} from './agent-resources.ts';
 import {calendar} from './daily-input.ts';
@@ -27,7 +29,7 @@ type Garden=z.infer<typeof eligibleGarden>['dream'];
 const tasks=['water','sun','dust'] as const;
 const descriptions={
   water:'Water the plant',sun:'Let the plant bathe in moonlight',dust:'Gently dust the leaves',
-  note:'Leave a personal note',seed:'Find a new seed for your partner',touch:'Touch a drifting jellyfish',
+  note:'Leave a personal note',touch:'Touch a drifting jellyfish',
   invite:'Invite your partner to tap a glowing jellyfish together'
 };
 
@@ -47,6 +49,34 @@ export function planGardenVisit(garden:Garden,day:string,draw:(limit:number)=>nu
     ...(actions.includes('seed')&&{seed:locked[draw(locked.length)]!})};
 }
 
+const seedNames={
+  pinkrose:'blush rose',lilybell:'lily of the valley',sweetpea:'sweet pea',cosmos:'white cosmos',
+  ranunculus:'apricot ranunculus',forgetmenot:'forget-me-not',hydrangea:'blue hydrangea',tulip:'pink tulip',
+  alyssum:'sweet alyssum',pansy:'pansy',fuchsia:'fuchsia',muscari:'grape hyacinth',delphinium:'delphinium',
+  daffodil:'daffodil',peony:'pink peony',anemone:'Japanese anemone',camellia:'white camellia',poppy:'Iceland poppy'
+} satisfies Record<z.infer<typeof dreamSpecies>,string>;
+
+function letter(plan:ReturnType<typeof planGardenVisit>){
+  const foundSeed=plan.seed&&seedNames[plan.seed];
+  const focus=plan.actions.includes('invite')?'invitation':foundSeed?'seed':plan.task?'care':
+    plan.actions.includes('touch')?'touch':'note';
+  const actions=plan.actions.map(action=>action==='seed'?'Found a '+foundSeed+' seed for my partner':
+    descriptions[(action==='care'?plan.task:action) as keyof typeof descriptions]);
+  return {actions,focus,foundSeed,system:dreamGardenV3(focus,foundSeed)};
+}
+
+// Discard contradictions. Never patch words into a character's note or request another generation.
+function matchesLetter(text:string,{focus,foundSeed}:ReturnType<typeof letter>){
+  if(text.length>=200||/[\u2028\u2029]|\b(?:visit_dream_garden|manage_shared_garden|tend_shared_plant)\b/iu.test(text))return false;
+  const jellyfish=/\bjellyfish\b/i.test(text);
+  const together=/\b(?:together|with me|shall we|let['’]s|join me)\b/i.test(text);
+  if(focus==='invitation')return jellyfish&&together&&/\btap\b/i.test(text)&&!/\bseeds?\b/i.test(text);
+  if(jellyfish&&together)return false;
+  if(focus==='seed')return text.toLowerCase().includes(foundSeed!.toLowerCase()+' seed');
+  if(/\bseeds?\b/i.test(text))return false;
+  return !/\b(?:gift|bouquet)\b|\b(?:leave|left|bring|brought|give|gave|pick|picked)\b[^.!?]{0,45}\b(?:roses?|flowers?|blooms?)\b/i.test(text);
+}
+
 function permission(repo:ProfileRepository,role:string,zone:string,day:string,at:number){
   const access=repo.outreachAccess(role,zone,at,day);
   if(!access?.garden||!access.gardenRevision)return;
@@ -60,7 +90,8 @@ function permission(repo:ProfileRepository,role:string,zone:string,day:string,at
 const tool='visit_dream_garden';
 // One short-lived admission per delivered HTML document, scoped to this account host.
 // Consume before any asynchronous work so double delivery and failed calls cannot retry.
-export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,transport:Transport){
+export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,transport:Transport,
+    draw:(limit:number)=>number=randomInt){
   const pages=new Map<string,number>();
   // Completed requests release their HTTP signal. Keep only the facts needed
   // to recheck a single page write, never the model key or the request.
@@ -101,10 +132,10 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       const parsed=eligibleGarden.safeParse(space.payload.garden);
       if(!parsed.success)return {};
       const garden=parsed.data.dream;
-      const plan=planGardenVisit(garden,day);
-      const actions=plan.actions.map(action=>descriptions[(action==='care'?plan.task:action) as keyof typeof descriptions]);
-      const request=JSON.stringify({character:access.character,actions,flower:garden.active?.species,
-        growthDays:garden.active?.days.length,foundSeed:plan.seed});
+      const plan=planGardenVisit(garden,day,draw);
+      const brief=letter(plan);
+      const {actions,focus,foundSeed}=brief;
+      const request=JSON.stringify({character:access.character,actions,foundSeed,focus});
       if(Buffer.byteLength(request)>24000)return {};
       const config=models.read();
       if(!config.activeId)return {};
@@ -119,11 +150,14 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       try{
         if(!current())return {};
         budget.batch([{callId:id,name:tool,arguments:plan}]);
+        // This route has truncated a single short note at both 256 and 512 tokens.
+        const gardenLimit=snap.protocol==='openai-compatible'&&snap.model==='ais-gemini-3.8-flash'&&
+          new URL(snap.base).origin==='https://11lab.cn'?2048:512;
         const output=await decideOutreach({snap,meter,signal:active,current,transport,request,agentBudget:budget,
-          system:dreamGardenV2,sent(){}});
+          system:brief.system,gardenLimit,sent(){}});
         if(!current()){meter?.result('discarded');return {};}
         const note=sendContact.safeParse({decision:'send',text:output.trim()});
-        if(!note.success||note.data.text.length>=200||/[\u2028\u2029]|\b(?:visit_dream_garden|manage_shared_garden|tend_shared_plant)\b/iu.test(note.data.text)){meter?.result('invalid');return {};}
+        if(!note.success||!matchesLetter(note.data.text,brief)){meter?.result('invalid');return {};}
         const receipt={id,role,tool,day,at,...plan,note:note.data.text};
         budget.result(receipt);
         if(session){
@@ -132,6 +166,13 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
         }
         meter?.result('pending');
         return receipt;
+      }catch(error){
+        if((error instanceof DirectFailure||error instanceof ServiceError)&&
+           ['invalid_upstream_reply','upstream_output_truncated','empty_upstream_reply','invalid_upstream_json'].includes(error.code)){
+          meter?.result('invalid');
+          return {};
+        }
+        throw error;
       }finally{budget.close();}
     })??{};
   }

@@ -109,7 +109,11 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
   }
   const nightSky='<div class="dg-night" aria-hidden="true"><i></i><i></i></div>';
   function notes(dream,char){
-    const rows=(dream.recent||[]).filter(row=>row.at!==dream.invite?.at).map(row=>'<p>'+row.actions.map(key=>t(...labels[key==='care'?row.task:key])+
+    // The invitation is shown above the journal. Timestamps alone do not identify a visit.
+    const recent=dream.recent||[];
+    const pending=dream.invite?recent.findIndex(row=>row.at===dream.invite.at&&
+      row.actions.includes('invite')&&row.note===dream.invite.note):-1;
+    const rows=recent.filter((_,index)=>index!==pending).map(row=>'<p>'+row.actions.map(key=>t(...labels[key==='care'?row.task:key])+
       (key==='seed'?' · '+title(row.seed):'')).join(' / ')+'</p>'+signed(row,char));
     const enabled=dream.enabled===true;
     const settings=accountMode?'<div class="dg-settings"><p>'+t('从下次打开或刷新整个小手机网页起，只有当前桌面伴侣会来访。每次最多请求一次文字模型，写便签或邀请你一起点水母。需开启主动唤醒、允许发起 App 功能，并授权角色主动联系和访问共同花园。可随时在这里关闭。','Starting next time you open or reload Snow Phone, only your current desktop partner can visit. Each visit uses at most one text model request for a note or an invitation to tap a jellyfish together. Enable proactive wake, app actions, proactive contact and shared garden access. Turn visits off here anytime.')+'</p>'+
