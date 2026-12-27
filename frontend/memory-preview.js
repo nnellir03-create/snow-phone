@@ -48,6 +48,8 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
         failure=error.message==='memory_anchor_limit'?tr('已达到 24 条锚点上限，请先解除一条。','Release an anchor first. The limit is 24.'):
           error.message==='memory_flag_conflict'?tr('置顶和锚点不能同时开启','Pinned and anchor are mutually exclusive'):
           error.message==='memory_stale'&&operation.action==='reviewTransfer'?tr('记忆库已变化。请撤销这批待审导入，重新预览并核对文件。','The library has changed. Discard this pending import and preview the file again.'):
+          error.message==='memory_stale'&&operation.legacyRevision?tr('记忆或授权已变化，请在详情中核对最新内容。','The memory or its permissions changed. Review the latest details before trying again.'):
+          error.message==='memory_review_failed'?tr('授权未能保存。内容可能已更新，请重新打开详情核对。','Read access could not be saved. The content may have changed. Reopen the details to check.'):
           tr('操作未确认，请核对记录。','Operation unconfirmed. Check activity.');
         data=await request({action:'view'});
       }
@@ -318,6 +320,7 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       return btn('catHit:'+session().screen.docs.indexOf(item),'<strong data-keep-language>'+esc(item.title)+'</strong><span data-keep-language class="mem-summary">'+
         esc(item.text)+'</span><small>'+tr('资料 · 第 ','Document · Paragraph ')+item.material.paragraph+tr(' 段','')+' · v'+item.material.version+'</small>','glass mem-card');
     const marker=[item.pin?tr('置顶','Pinned'):'',item.anchor?tr('锚点','Anchor'):'',item.hidden?tr('已遗忘','Forgotten'):''].filter(Boolean);
+    if(item.localOnly&&item.canReauthorize&&item.legacyRevision)marker.push(tr('可重新授权','Can restore access'));
     return btn('detail:'+esc(item.id),'<strong data-keep-language>'+esc(item.title)+'</strong><span class="mem-summary" data-keep-language>'+esc(item.text)+'</span><small>'+
       [label(item.category),esc(item.date)||tr('日期未知','Unknown date'),...marker].join(' · ')+'</small>'+
       (item.material||item.folder||item.tags?.length?entryInfo(item):'')+organizedByCharacter(item),'glass mem-card');
@@ -431,7 +434,7 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       btn('filters',uiIcon('tune'),'model-add','aria-label="'+tr('筛选','Filter')+'" aria-expanded="'+Boolean(p.filters||p.mode)+'"')+'</div>';
     if(p.key==='detail'&&s.online){
       const item=s.byId?.get(p.id);
-      if(!item?.localOnly&&!item?.material)end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
+      if(!live||item&&!item.material&&(!item.localOnly||item.legacyRevision))end=btn('editor',uiIcon('pencil'),'heading-end model-add','aria-label="'+title('editor')+'"');
     }
     const pages={memory:homePage,library:browse,history:browse,saved:browse,preferences:settingsPage,advanced:settingsPage,
       forgotten:memorySubset,anchors:memorySubset,network:networkPage,breath:breathPage,letters:lettersPage,composeLetter:letterPage,letterDetail:letterPage,
@@ -491,8 +494,8 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       if(!input.value.trim()){input.focus();return;}
     }
     if(p.key==='editor'){
-      const {id,title,text,date,category}=p.draft;
-      if(live)return sync(s,{action:'edit',item:{id,title,text,date,category}},true);
+      const {id,title,text,date,category,legacyRevision}=p.draft;
+      if(live)return sync(s,{action:'edit',item:{id,title,text,date,category},...(legacyRevision&&{legacyRevision})},true);
       Object.assign(item,p.draft);
     }else{
       const value={...s.settings};
@@ -553,9 +556,26 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       return loadNative(s,p,{action:'breath',...p.draft});
     }
     if(action==='sendLetter'||action==='letterLock')return saveLetter(s,p);
+    if(live&&action==='editor'&&s.busy)return;
     if(Object.hasOwn(titles,action))return open(action,{id:live?(value||p.id):Number(value)||p.id});
     if(live){
       if(action==='turn'){s.turn=s.logs[Number(value)].turn;return open('recalled');}
+      if(action==='restoreLegacy'||action==='unforgetLegacy'){
+        if(s.busy||p.key!=='detail'||!item?.localOnly||!item.legacyRevision)return;
+        const restore=action==='restoreLegacy';
+        if(restore?!item.archived:item.archived||!item.hidden)return;
+        return sync(s,{action:restore?'archive':'forget',id:item.id,value:false,legacyRevision:item.legacyRevision});
+      }
+      if(action==='reauthorize'){
+        if(s.busy||p.key!=='detail'||!item?.canReauthorize||!item.legacyRevision||item.hidden||item.archived)return;
+        button.disabled=true;
+        const confirmed=await phoneDialogs.confirm(tr(
+          '允许「'+name(role())+'」读取「'+item.title+'」的当前内容吗？只会重新授权这一条记忆。',
+          'Allow '+name(role())+' to read the current contents of “'+item.title+'”? Only this memory will be reauthorized.'));
+        if(route.page!=='memory'||sessions.get(route.roleId)!==s||s.screen!==p||s.byId.get(p.id)!==item)return;
+        if(!confirmed){button.disabled=false;return;}
+        return sync(s,{action,id:item.id,legacyRevision:item.legacyRevision});
+      }
       if(action==='test')return sync(s,s.sections?viewOperation(s,p.key):undefined);
       if(action==='run')return sync(s,{action:'run'});
       if(['approve','reject','retry'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});

@@ -10,7 +10,9 @@ import {fileURLToPath} from 'node:url';
 import {sourceRow,VaultIndex} from './vault-index.ts';
 
 type RpcResult={tools?:{name:string}[];content?:{text:string}[]};
-export type AccountReview={role:string;space:string;digests:ReadonlyMap<string,string>};
+export type AccountReview={role:string;space:string;digests:ReadonlyMap<string,string>;
+  ownerVersion?:(id:string,current:string,hidden:boolean,archived:boolean,reviewed:boolean)=>
+    {revision:string;writable:boolean;save:(digest:string|null)=>void}|undefined};
 export type RuntimeConfig={
   accountRecall?:()=>AccountReview|undefined;
   approvedImport?:{role:string;space:string;ids:ReadonlySet<string>};root:string;python:string;server:string;domainAliases?:ReadonlyMap<string,typeof import('./jobs.ts').domains[number]>};
@@ -222,7 +224,7 @@ export class OBAdapter {
     return this.call('trace',{bucket_id,...fields},beforeDispatch);
   }
   archive(bucket_id:string){return this.call('trace',{bucket_id,delete:true})}
-  restore(bucket_id:string){return this.call('trace',{bucket_id,restore:true})}
+  restore(bucket_id:string,beforeDispatch?:()=>void){return this.call('trace',{bucket_id,restore:true},beforeDispatch)}
   anchor(bucket_id:string,value:boolean,beforeDispatch?:()=>void){
     return this.call(value?'anchor':'release',{bucket_id},beforeDispatch);
   }

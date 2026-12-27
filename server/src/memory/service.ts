@@ -38,6 +38,12 @@ const lockType=z.enum(['none','timed','permanent']);
 const lock={lockType,unlockDate:z.iso.datetime({offset:true}).optional()};
 const validLock=(value:{lockType:string;unlockDate?:string})=>(value.lockType==='timed')===(value.unlockDate!==undefined);
 const section=z.enum(['library','settings','timeline','organizer','manage']);
+const legacyRevision=z.string().regex(/^[a-f0-9]{64}$/);
+const ownerChanges=[
+  z.strictObject({action:z.literal('edit'),item,legacyRevision:legacyRevision.optional()}),
+  z.strictObject({action:z.literal('reauthorize'),id:key,legacyRevision}),
+  z.strictObject({action:z.enum(['archive','forget']),id:key,value:z.boolean(),legacyRevision:legacyRevision.optional()})
+] as const;
 const operation=z.discriminatedUnion('action',[
   ...factActions,
   ...catalogActions,
@@ -52,8 +58,8 @@ const operation=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('settings'),value:settings}),
   z.strictObject({action:z.literal('turn'),message:key}),
   z.strictObject({action:z.literal('save'),message:key}),
-  z.strictObject({action:z.literal('edit'),item}),
-  z.strictObject({action:z.enum(['pin','anchor','archive','forget']),id:key,value:z.boolean()}),
+  ...ownerChanges,
+  z.strictObject({action:z.enum(['pin','anchor']),id:key,value:z.boolean()}),
   z.strictObject({action:z.literal('search'),query:key}),
   z.strictObject({action:z.literal('rankPreview'),query:key,weights:weightsSchema}),
   z.strictObject({action:z.literal('indexBatch'),restart:z.boolean()}),
@@ -686,8 +692,88 @@ export class MemoryService{
     if(result.results.some(row=>!allowed.has(row.id)))return fail(503,'memory_native_unavailable');
     return result;
   }
-  private domain(id:string,domain:string,approval:ReturnType<MemoryWriter['importApproval']>){
-    return domain==='ghost_self'&&approval?.account&&approval.allows(id)?'character_self':this.writer.domainAlias(domain);
+  // This runs under the same per-role OB lease as the initial list and the readback.
+  private async changeLegacy(role:string,ob:OBAdapter,before:Bucket[],bucket:Bucket,
+      op:z.infer<typeof ownerChanges[number]>,check:()=>void){
+    const w=this.writer,{id}=bucket;
+    const approval=w.importApproval(role);
+    const reviewed=approval?.allows(id)??false;
+    if(w.clearance(role,bucket)!=='local'||!approval?.ownerVersion?.(bucket,reviewed))return fail(403,'memory_local_only');
+    if(before.filter(row=>row.id===id).length!==1)return fail(409,'memory_stale');
+    // The page revision detects stale forms. Only a current host grant defines scope.
+    const verify=(source=bucket)=>{
+      check();
+      if(!currentFiles([source]))return fail(409,'memory_stale');
+      const version=w.importApproval(role)?.ownerVersion?.(bucket,reviewed);
+      if(version&&!version.writable)return fail(503,'memory_review_failed');
+      if(!version||version.revision!==op.legacyRevision)return fail(409,'memory_stale');
+      return version;
+    };
+    // Commit the draft separately so a failed grant can never roll back to
+    // an old owner digest that happens to match the newly written receipt.
+    const saveDraft=(row:Bucket)=>w.repo.transaction(()=>w.recordDecision(role,row,'draft'));
+    const saveReview=(row:Bucket|null)=>{
+      const version=verify(row??bucket);
+      try{version.save(row?w.digest(role,row):null)}catch{return fail(503,'memory_review_failed')}
+      if(row)w.repo.transaction(()=>{
+        w.recordDecision(role,row,'owner');
+        if(!w.reviewed(role,id))return fail(409,'memory_stale');
+      });
+    };
+    verify();
+    const snapshot=(rows:Bucket[])=>this.snapshot(role,this.confirmed(role,rows),undefined,true);
+    if(op.action==='reauthorize'){
+      if(reviewed||!w.permissions(role).read||bucket.hidden||bucket.archived||w.filteredDomain(bucket))
+        return fail(403,'memory_local_only');
+      this.invalidate(role,false);
+      saveDraft(bucket);
+      saveReview(bucket);
+      return snapshot(before);
+    }
+    if(op.action!=='edit'){
+      if(reviewed||op.value||(op.action==='archive'?!bucket.archived:bucket.archived||!bucket.hidden))
+        return fail(403,'memory_local_only');
+      this.invalidate(role);
+      if(op.action==='archive')await ob.restore(id,verify);
+      else await ob.update(id,{dont_surface:0},verify);
+      const rows=await ob.list(check);
+      const restored=rows.find(row=>row.id===id);
+      if(!restored||w.clearance(role,restored)!=='local'||restored.archived||
+          restored.hidden!==(op.action==='archive'&&bucket.hidden))return fail(409,'memory_change_unconfirmed');
+      verify(restored);
+      return snapshot(rows);
+    }
+    const shown=format(bucket,this.domain(bucket,bucket.domain[0],approval));
+    const {title,text,category:kind,date}=op.item;
+    if(shown.title===title&&shown.text===text&&shown.category===kind&&shown.date===date)return snapshot(before);
+    // The displayed creation date is only a fallback. Never turn it into a new tag on save.
+    const tags=shown.date===date?bucket.tags:
+      [...bucket.tags.filter(tag=>!tag.startsWith('date:')),...date?['date:'+date]:[]];
+    const domain=shown.category===kind?bucket.domain:[domains[kind-1]];
+    this.invalidate(role);
+    await ob.update(id,{...(shown.title!==title&&{title}),...(shown.text!==text&&{content:text}),
+      ...(domain!==bucket.domain&&{domain:domain[0]}),...(tags!==bucket.tags&&{tags:tags.join(',')})},
+      reviewed?verify:()=>saveReview(null));
+    const rows=await ob.list();
+    const matches=rows.filter(row=>row.id===id),updated=matches[0];
+    if(matches.length!==1||w.clearance(role,bucket)!=='local'||updated.title!==title||
+       updated.content!==(shown.text===text?text:text.trim())||
+       !isDeepStrictEqual(updated.domain,domain)||!isDeepStrictEqual(updated.tags,tags)||
+       updated.archived!==bucket.archived||updated.hidden!==bucket.hidden)return fail(409,'memory_change_unconfirmed');
+    // A legitimate edit changes the source file. Verify the new bytes before
+    // recording the owner's version, even if the host revoked access meanwhile.
+    if(!currentFiles([updated]))return fail(409,'memory_stale');
+    // Persist the local restriction with the new content before trying to
+    // carry forward consent. A missing receipt cannot restore the host grant.
+    saveDraft(updated);
+    if(reviewed)saveReview(updated);
+    check();
+    return snapshot(rows);
+  }
+  private domain(row:Bucket,domain:string,approval:ReturnType<MemoryWriter['importApproval']>){
+    // Keep scoped drafts visible to the owner. Model reads still require allows().
+    return domain==='ghost_self'&&approval?.account&&(approval.allows(row.id)||approval.ownerVersion?.(row,false))
+      ?'character_self':this.writer.domainAlias(domain);
   }
   // Keep original domains until every digest check has finished.
   private confirmed(role:string,rows:Bucket[],forModel=false,original=!forModel,checks?:SnapshotEvidence){
@@ -697,15 +783,15 @@ export class MemoryService{
     const visible=forModel&&(checks?.current??evidenceGuard(this.writer,role,false,rows));
     const authorized=rows.some(r=>r.material)&&checkMaterials(this.writer,role,rows,!forModel);
     const approval=this.writer.importApproval(role,rows);
-    const alias=(id:string,domain:string)=>this.domain(id,domain,approval);
+    const alias=(row:Bucket,domain:string)=>this.domain(row,domain,approval);
     return rows.filter(row=>{
       if(row.material)return authorized&&authorized.has(row.id);
       if(row.id.startsWith('material-'))return false;
       if(forModel&&(row.hidden||row.archived))return false;
       const decision=decisionFor(row);
-      if(decision==='local')return (!forModel||approval?.allows(row.id))&&row.domain.length===1&&category(alias(row.id,row.domain[0]))>0;
+      if(decision==='local')return (!forModel||approval?.allows(row.id))&&row.domain.length===1&&category(alias(row,row.domain[0]))>0;
       return decision==='native'&&(!visible||visible(row.id));
-    }).map(row=>original||row.material?row:{...row,domain:row.domain.map(d=>alias(row.id,d))});
+    }).map(row=>original||row.material?row:{...row,domain:row.domain.map(d=>alias(row,d))});
   }
   private logItems(role:string,rows:Bucket[]){
     // Never leave a second copy of a document or an imported note in a recall log.
@@ -743,7 +829,7 @@ export class MemoryService{
       const unavailableReason=readable?undefined:!read?'disabled':row.hidden||row.archived?'hidden':
         w.filteredDomain(row)?'filtered':
         !row.material&&origin!=='legacy'&&decision?.(row)==='native'?'evidence':'permission';
-      return {...format(row,row.material?row.domain[0]:this.domain(row.id,row.domain[0],approval)),origin,readable,
+      return {...format(row,row.material?row.domain[0]:this.domain(row,row.domain[0],approval)),origin,readable,
         ...(unavailableReason&&{unavailableReason}),...(row.material&&{material:row.material}),
         ...(typeof time==='number'?{autoOrganizedAt:time}:{})};
     });
@@ -790,9 +876,13 @@ export class MemoryService{
     const allowed=this.modelRows(role,ownerRows,checks);
     const visible=new Set(allowed.map(r=>r.id));
     const sources=this.itemSources(role,ownerRows);
-    const items=this.formatted(role,ownerRows,visible,sources,approval,checks).map(row=>{
+    const items=this.formatted(role,ownerRows,visible,sources,approval,checks).map((row,i)=>{
       const ids=sources.get(row.id)?.map(s=>s.id)??[];
-      return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly:row.origin==='legacy'&&!approval?.allows(row.id),
+      const localOnly=row.origin==='legacy'&&!approval?.allows(row.id);
+      const version=row.origin==='legacy'&&approval?.ownerVersion?.(ownerRows[i],!localOnly);
+      return {...row,...meta.get(row.id),...(pendingImports.has(row.id)&&{pendingImport:true}),localOnly,
+        ...(version&&version.writable&&{legacyRevision:version.revision}),
+        ...(version&&version.writable&&localOnly&&row.unavailableReason==='permission'&&{canReauthorize:true}),
         sourceId:ids.length===1?ids[0]:undefined,sourceIds:ids};
     });
     const documents=all.filter(m=>m.kind==='document').map(m=>part&&part!=='manage'?
@@ -926,6 +1016,7 @@ export class MemoryService{
     if(empty){
       // Binding a newly imported profile must not create an OB space on a read.
       check();
+      if(op.action==='reauthorize'||'legacyRevision' in op&&op.legacyRevision)return fail(404,'memory_missing');
       if('job' in op||op.action==='stageReview')return fail(409,'memory_job_state');
       if(op.action==='readDocument')return fail(409,'memory_stale');
       if(op.action==='view')return this.snapshot(role,[],op.summary?'summary':op.section,true);
@@ -1144,7 +1235,11 @@ export class MemoryService{
         const before=await ob.list(check);
         const bucket=before.find(row=>row.id===id);
         if(!bucket||!this.confirmed(role,[bucket]).length)return fail(404,'memory_missing');
-        if(w.clearance(role,bucket)==='local'&&!w.reviewed(role,id))return fail(403,'memory_local_only');
+        const local=w.clearance(role,bucket)==='local';
+        if(op.action==='reauthorize'||'legacyRevision' in op&&op.legacyRevision||
+            op.action==='edit'&&local&&w.importApproval(role)?.account)
+          return this.changeLegacy(role,ob,before,bucket,op,check);
+        if(local&&!w.reviewed(role,id))return fail(403,'memory_local_only');
         check();
         if(op.action==='archive'&&bucket.archived!==op.value||op.action==='forget'&&bucket.hidden!==op.value){
           if(op.value){w.repo.transaction(()=>w.surface(role,bucket,false));w.stages.invalidateRecord(role,id);}

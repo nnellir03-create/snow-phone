@@ -147,6 +147,18 @@
 3. 核对目标副本后，由受信任的主机操作员将清单以 UTF-8 JSON 原子发布到账号根目录下的 `approved-recall/<account>.json`。生产根目录为 `/state/accounts`，清单目录建议权限 `0700`，文件建议 `0600`。清单位于每个账号的业务目录以外。切换数据库代次、清单缺失或损坏、移除清单或其中的 ID 后，旧授权失效。账号还原后需重新核对代次。
 4. 确认全局读取开关 `settings.behavior0` 与角色读取开关 `memory_settings.read` 均开启。导入授权不会更改自动整理或模型写入权限。自动召回和主动搜索都只向模型展示获批旧记忆的内容，不为这些只读记录提供修改引用。经批准的 `ghost_self` 在展示和自动回忆时映射为 `character_self`，原文件不变。隐藏、归档、虚构和推断仍按原规则过滤，自动回忆仍受条数和上下文预算约束。内容变更后，旧摘要不再有效。
 
+### 编辑和重新授权旧库记忆
+
+- 在「记忆库」打开来源为「旧库」的已授权条目，可以反复编辑。保存时核对当前版本，写后读回标题、正文、分类、标签和可见状态。核对成功才将原有读取授权延续到该版本。表单没有变化时不写回，也不会把用于显示的创建日期补成日期标签。
+- 编辑只提交实际发生变化的底层字段。只改日期时保留正文、原分类及非日期标签。主机范围内的 `ghost_self` 按角色自身分类展示，记录仅本地时仍可查看和确认。是否向模型提供内容始终单独核对当前授权。
+- 旧版编辑后已变为「否」的条目仍可仅在本地修改。在列表找「可重新授权」，进入详情点「重新授权角色读取」，核对角色与内容后确认。取消不会改变授权。归档或主动遗忘的条目需要先分别恢复。关闭全局或角色读取、虚构和推断类别仍受原有限制。清单已撤销、从未获批、账号代次或角色空间不符的条目不能通过此操作授权。
+- 服务端在账号根目录的 `owner-recall/<account>.json` 单独保存用户确认的版本，按账号、代次、角色、空间、条目 ID 和原清单摘要核对。文件不含正文，不进入账号导出包，不改写主机授权清单。首次查看不建文件、不重整旧档。首次保存时目录须允许服务写入，目录权限 `0700`、文件权限 `0600`，采用临时文件和原子替换。原清单失效时，用户确认不能单独授予读取权。
+- 仅本地编辑在写入前先用空摘要暂停旧授权。读回成功后，服务在已有的 `memory_clearance.digest` 中用 `draft:` 标记新版本。即使改回主机批准过的原文、用户授权文件丢失或主机清单暂时缩小，草稿也不会自动变成可读。每次重新授权前也会单独保存该草稿标记。仅在延续有效授权或用户逐条确认时，服务才写入用户确认的版本，并在事务内把对应记录改为 `owner:` 标记的摘要。复核失败则回滚到草稿。此后必须同时匹配主机范围和用户确认版本。原有未编辑记录继续使用原摘要，无需迁移。
+- 如编辑期间授权或内容变化，请回到详情核对当前版本。若正文已保存但授权记录写入失败，保留仅本地内容，修复授权存储问题后可单条重新确认。模型不能使用这些所有者操作，也不会得到旧库条目的写入引用。
+- 每次读取及模型发送前都重新核对主机清单和用户授权文件。两份文件的实际字节及存在状态均相同才复用上次解析结果。写入前核对旧文件，写后按新文件核对，不凭索引命中或缓存中的旧授权放行。改版前的召回不能继续用于发送。
+
+### 预热和召回
+
 账号服务启动时预热清单中已核准、当前可读且有本地记录的角色。进入对话后也可按当前绑定预热。配置了本地 OB 的账号自动检索直接使用[角色内存索引](../server/src/memory/vault-index.ts)，无需先打开记忆页或等待完整 OB 进程启动。手动工具、写入和管理功能仍使用原角色队列。未使用该索引的旧运行方式保留原有启动路径。
 
 普通自动检索保留 1.8 秒等待上限。[增量读取器](../server/src/memory/list.py)只接收刷新信号。首次解析当前目录，之后每轮检查文件标识、大小和时间，只重读有变化的文件并移除已删除或失效的条目。解析优先用 PyYAML 的 `CSafeLoader`，缺失时用 `SafeLoader`。服务内存保留最近角色的只读快照与倒排索引，回收时释放。没有向记忆目录写入索引，也不复用旧轮次的授权结论。模型请求发出前复核命中文件的原始字节摘要、角色绑定、消息状态、读取权限和来源。没有改变前台聊天模型的等待策略。
@@ -164,7 +176,32 @@
 使用仓库锁定的 Node 和 npm 版本，先运行 `npm --prefix server run build`。独立测试使用临时数据库和随机账号、代次及记忆空间。
 
 - `node --test server/tests/memory-account-recall.test.mjs` 检查清单范围、内容变更、重启预热及事务回滚。挂起启动的合成测试覆盖撤回消息、关闭读取、撤销清单、取消本轮及启动失败，并确认 OB 未收到查询正文。测试不运行模型。
+- [旧库版本与撤权](../server/tests/memory-account-recall.test.mjs)、[记忆库页面](../server/tests/memory-browse.test.mjs)和[账号版真实 OB 读回](../server/tests/account-recall-phone.mjs)覆盖连续编辑、取消与确认授权、归档与遗忘恢复、旧表单失效及撤权时的召回。
 - 将 `SNOW_PHONE_OB_SERVER` 和 `SNOW_PHONE_OB_PYTHON` 指向隔离的 OB 3.6.14 测试安装后运行 `node --test server/tests/memory-account-volume.mjs`。该测试创建 897 条合成记忆，保留一条含相同关键词的未授权对照，重开数据库及 OB 进程后检查两次自动回忆和可见总数。应在目标部署环境另测实际时延。
+
+#### 旧库编辑修复的 Docker 验证
+
+2026-12-27，以 `15eb527` 为基线，Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。首次用例在保存后读回不可读、缺少版本和授权入口等断言上按预期失败，退出 1。一次并行验证中 Chromium 启动崩溃，退出 1，串行复验保留原断言和超时。最终以下安装、构建、检查与定向测试均退出 0，267 项通过，失败、跳过和取消均为 0。
+
+```sh
+npm ci --no-audit --no-fund
+npm --prefix server ci --no-audit --no-fund
+npm --prefix server run build
+./node_modules/.bin/eslint frontend/memory-preview.js frontend/memory-settings.js server/tests/memory-browse.test.mjs server/tests/memory-account-recall.test.mjs server/tests/account-recall-phone.mjs
+node --test --test-concurrency=1 --test-reporter=spec server/tests/memory-account-recall.test.mjs server/tests/memory-management.test.mjs server/tests/memory-catalog.test.mjs server/tests/memory-facts.test.mjs server/tests/memory-account-volume.mjs server/tests/account-recall-phone.mjs server/tests/memory-browse.test.mjs
+```
+
+另在临时容器的账号手机用例中，使用 897 条合成记忆、真实本地 OB 和模拟聊天服务。通过页面确认恢复一条旧记录、连续修改两次、核对可读状态及发送前撤权，1/1 通过，退出 0。未运行远端 CI、未部署，未使用真实账号和存档。
+
+在 [召回集成版本](https://github.com/nnellir03-create/snow-phone/commit/c268ecc68559867a23c202331a82b1711d9a9657) 上同步后，新增文件被替换的三项复现，写入前、授权前和读回后均未拒绝，首次退出 1。加入文件核对后，这三项、同大小同时间的授权替换和真实 OB 连续编辑共 5/5 通过。沿用上方 Docker 版本和命令，在最后一条命令追加 `server/tests/recall-vault.mjs server/tests/recall-*.test.mjs server/tests/turn-recall*.test.mjs`，共 356/356 通过，无跳过。另以 897 条合成记忆复验本轮记忆弹窗、单条授权、两次保存与发送前撤权，1/1 通过。构建、ESLint 和两组复验均退出 0。该集成版本的 CI 不覆盖本次新增改动。
+
+独立审查指出仅本地草稿恢复成原文时可能重新获得读取权。按上述环境运行 `node --test --test-concurrency=1 --test-reporter=spec --test-name-pattern='^Local draft matching host text|^Interrupted owner' server/tests/memory-account-recall.test.mjs`。首次复现中，保存后丢失授权文件、写入时丢失文件、主机临时缩小范围时编辑其他条目均失败，另一个写入中断对照通过，合计 1/4，退出 1。修复后补测确认中断，旧表单仍能覆盖新授权，4/5 通过，退出 1。表单版本加入读取授权状态后 5/5 通过。构建和 ESLint 通过，同一组集成定向测试 361/361 通过，无跳过。另用 897 条合成记忆的手机页面验证单条确认、连续保存两次、召回和撤权，1/1 通过。复验均退出 0。
+
+第二轮独立复审核对了已授权版本在凭据丢失后再次确认的中断路径。沿用上述命令，修复前 5/6 通过，主机恢复后模型候选多出一条，退出 1。将草稿标记提前单独提交后，6/6 通过。构建、ESLint、集成定向回归 362/362 和独立手机页面联测 1/1 均退出 0，无跳过。以上为本地 Docker 结果，未运行本修复的远端 CI。
+
+在 Wake 2.0 的 `366c1bf` 上对齐后，以同一 Docker 环境执行 `node --test --test-concurrency=1 --test-reporter=spec --test-name-pattern='^Owner date-only|^Owner can reauthorize a private|^Account owner can edit' server/tests/memory-account-recall.test.mjs server/tests/account-recall-phone.mjs`。前两项先复现只改日期会改写分类、仅本地旧分类无法进入详情，0/2，退出 1。修复并补充真实 OB 日期读回后 3/3 通过。沿用集成定向命令并追加 `server/tests/wake-service.test.mjs server/tests/wake-context.test.mjs server/tests/wake-gateway-flow.test.mjs server/tests/wake-ui.test.mjs server/tests/wake-sense-flow.test.mjs server/tests/account-idle-window.test.mjs server/tests/role-chat-recovery.test.mjs`，492/492 通过，无跳过。构建、ESLint 与上述复测均退出 0。
+
+容器内另用全新 Chromium 和 897 条合成记忆复验单条授权、两次保存、召回与撤权，1/1 通过。首次加载检查最初使用未启用记忆模块的夹具，因缺少记忆表退出 1，未进入页面断言。换用有旧库的账号夹具，加载前预置 localStorage 和 IndexedDB，在首次显示和 32 秒后检查两种浏览器存储、角色、消息、应用记录、记忆设置和授权记录，均未改变，1/1 通过。两项联测退出 0。版本发布前仍须核对本次提交的远端 CI。
 
 ## 独立记忆接入与验收
 

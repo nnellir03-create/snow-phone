@@ -57,6 +57,13 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
         option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+
         (live&&(s.sections?s.effective?.read&&s.settings.retrieve:s.facts)?link('timeline'):'')+(live&&s.stage?link('phase'):'')+(live&&(s.sections||s.profile)?link('catalog'):'')+link('service')+link('advanced'))+saveButton;
   }
+  function localAction(item,busy){
+    if(!item.legacyRevision)return '';
+    const disabled=busy?'disabled':'';
+    if(item.archived)return btn('restoreLegacy',tr('取消归档','Restore from archive'),'soft',disabled);
+    if(item.hidden)return btn('unforgetLegacy',tr('取消主动遗忘','Undo forget'),'soft',disabled);
+    return item.canReauthorize?btn('reauthorize',tr('重新授权角色读取','Restore read access'),'primary',disabled):'';
+  }
   function detailPage(s){
     const p=s.screen,item=live?s.byId?.get(p.id):s.items.find(i=>i.id===p.id);
     if(!item)return status(tr('记忆已删除','Memory deleted'));
@@ -69,11 +76,15 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
       btn('archive',item.archived?tr('恢复','Restore'):tr('归档','Archive'));
     if(p.key==='editor'){
       const d=p.draft??={...item};
+      const notice=!d.legacyRevision?'':!d.localOnly?
+        tr('保存后保留当前角色的读取授权。记忆设置、分类和隐藏状态仍然生效。','This character keeps read access to your edits. Memory settings, category and visibility still apply.'):
+        d.canReauthorize?tr('保存后仍仅供本地查阅。你可以在详情中单独授权角色读取。','Saving keeps this memory local. You can grant read access from its details.'):
+          tr('保存后仍仅供本地查阅，当前无法授权角色读取。','Saving keeps this memory local. Read access is currently unavailable.');
       return group('<label class="line">'+tr('标题','Title')+'<input required data-mem-field="title" value="'+esc(d.title)+'"></label>'+
         '<label class="line">'+tr('正文','Text')+'<textarea required data-mem-field="text" data-keep-language>'+esc(d.text)+'</textarea></label>'+
         select('category',tr('分类','Category'),d.category,categories.slice(1).map((_,i)=>[i+1,label(i+1)]))+
         '<label class="line">'+tr('日期','Date')+'<input type="date" data-mem-field="date" value="'+esc(d.date)+'"></label>')+
-        btn('apply',tr('保存','Save'),'primary');
+        (notice?status(notice):'')+btn('apply',tr('保存','Save'),'primary',d.legacyRevision!==item.legacyRevision?'disabled':'');
     }
     p.sources=[];
     const message=item.source&&messages(route.roleId).includes(item.source)?item.source:null;
@@ -91,7 +102,8 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
     return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+'</strong><small>'+label(item.category)+' · '+(esc(item.date)||tr('日期未知','Unknown date'))+
       '</small><span data-keep-language>'+esc(item.text)+'</span>'+organizedByCharacter(item)+'</section>'+
       evidence+(live&&(s.factIds?.includes(item.id)||s.facts?.records.some(r=>r.bucket===item.id))?group(link('facts:'+esc(item.id),title('facts'))):'')+
-      (item.localOnly?group(status(tr('仅本地查阅，不参与自动召回','Local only. Excluded from automatic recall.'))+row(tr('锚点','Anchor'),item.anchor?'✓':'—')):
+      (item.localOnly?group(status(tr('仅本地查阅，不参与自动召回','Local only. Excluded from automatic recall.'))+
+        localAction(item,s.busy)+row(tr('锚点','Anchor'),item.anchor?'✓':'—')):
       group(toggle('pin',tr('置顶','Pinned'),item.pin)+toggle('anchor',tr('锚点','Anchor'),item.anchor)+
         (item.archived?'':toggle('forget',tr('主动遗忘','Forget'),item.hidden,tr('保留原文，停止自动召回。关闭后可再次召回。','Keep this memory out of automatic recall until restored.')))))+source+(item.localOnly?'':
       '<div class="mem-grid">'+btn('archive',item.archived?tr('恢复','Restore'):tr('归档','Archive'),'glass')+

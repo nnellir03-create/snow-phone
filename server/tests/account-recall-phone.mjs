@@ -1,6 +1,7 @@
 import {probePhone} from '../../tests/phone-fixture.cjs';
 import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import {MemoryWriter} from '../dist/memory/jobs.js';
+import {MemoryService} from '../dist/memory/service.js';
 import {accountRecall,prepareAccountRecall} from '../dist/memory/account-recall.js';
 import {hash} from '../dist/memory/ob.js';
 import {routeGateway} from './gateway-route.mjs';
@@ -51,6 +52,79 @@ async function archiveFixture(root){
     return openAuthority(live);
   }finally{repo.close()}
 }
+
+test('Account owner can edit a reviewed OB memory twice and reauthorize an older local revision',async t=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'sp-owner-recall-')));
+  const account=randomUUID(),generation=randomUUID(),role='a';
+  const cfg={root:join(root,'memory'),python:process.env.SNOW_PHONE_OB_PYTHON,server:process.env.SNOW_PHONE_OB_SERVER,
+    ...accountRecall(root,account,generation)};
+  const repo=new ProfileRepository(join(root,'fixture.sqlite3'));
+  const writer=new MemoryWriter(repo,cfg,{extract(){assert.fail('No extraction')}},undefined,true);
+  t.after(async()=>{
+    try{await writer.shutdown()}finally{repo.close();await rm(root,{recursive:true,force:true})}
+  });
+  writer.db.exec(`INSERT INTO profiles VALUES('char','a',0,1,'{}');
+    INSERT INTO app_records(id,ordinal,revision,payload,domain) VALUES('settings',0,1,'{"behavior0":true}','remaining-app');
+    INSERT INTO messages(id,role_id,ordinal,revision,author,turn_id,payload)
+      VALUES('m','a',0,1,'user','turn','{"text":"clocktower","createdAt":1}')`);
+  writer.initialize(role);
+  const runtime=fn=>writer.manager.run(role,randomUUID(),fn);
+  const original=await runtime(async ob=>{
+    await ob.hold('The clocktower is blue.','Clocktower','event',6,'synthetic');
+    const [row]=await ob.list();
+    await ob.update(row.id,{pinned:1});
+    return ob.get(row.id);
+  });
+  const {id}=original;
+  const grant=await prepareAccountRecall(writer,account,generation,role,new Map([[id,writer.digest(role,original)]]));
+  mkdirSync(join(root,'approved-recall'),{mode:0o700});
+  writeFileSync(join(root,'approved-recall',account+'.json'),JSON.stringify(grant),{flag:'wx',mode:0o600});
+  const service=new MemoryService(writer);
+  const ref=service.bind('owner',randomUUID(),role,Date.now()+60000,1);
+  const act=op=>service.handle('owner',ref,op);
+  const read=async()=>(await act({action:'view',section:'library'})).items.find(row=>row.id===id);
+  let verifyPrevious;
+  const recall=async()=>{
+    const context={messages:[{role:'user',content:'clocktower'}],tokens:{memory:0}};
+    const check=await service.recall('owner',{...ref,message:'m'},'turn',randomUUID(),'clocktower',context,AbortSignal.timeout(5000));
+    check();
+    verifyPrevious=check;
+    return context.messages.slice(0,-1).map(row=>JSON.parse(row.content.split('\n').at(-1)).memory);
+  };
+  for(const text of ['The clocktower is green.','The clocktower is gold.']){
+    const {title,date,category,legacyRevision,readable}=await read();
+    assert.equal(readable,true);
+    await act({action:'edit',legacyRevision,item:{id,title,text,date,category}});
+    if(verifyPrevious)assert.throws(verifyPrevious,{code:'memory_stale'});
+    const saved=await read();
+    assert.equal(saved.text,text);
+    assert.equal(saved.readable,true);
+    assert.deepEqual(await recall(),[text]);
+  }
+  // The old editor only updated OB and the local decision, without a new owner approval.
+  const text='The clocktower is silver.';
+  await runtime(async ob=>{
+    await ob.update(id,{content:text});
+    const changed=await ob.get(id);
+    repo.transaction(()=>writer.recordDecision(role,changed,'local'));
+  });
+  const local=await read();
+  assert.equal(local.readable,false);
+  assert.deepEqual(await recall(),[]);
+  await act({action:'reauthorize',id,legacyRevision:local.legacyRevision});
+  assert.equal((await read()).readable,true);
+  assert.deepEqual(await recall(),[text]);
+  const {title,category,legacyRevision}=await read();
+  const date='2025-03-21';
+  await act({action:'edit',legacyRevision,item:{id,title,text,date,category}});
+  const dated=await runtime(ob=>ob.get(id));
+  assert.deepEqual(dated.domain,original.domain);
+  assert.deepEqual(dated.tags,[...original.tags,'date:'+date]);
+  assert.equal(dated.content,text);
+  assert.equal((await read()).date,date);
+  assert.equal((await read()).readable,true);
+  assert.deepEqual(await recall(),[text]);
+});
 
 test('An account phone applies private history windows independently of approved recall and memory revocation',{timeout:90000},async t=>{
   const root=await realpath(await mkdtemp(join(tmpdir(),'sp-chat-')));

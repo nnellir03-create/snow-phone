@@ -11,6 +11,7 @@ import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selectio
 import {safeSenseText} from '../core/sense-text.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,contentFingerprint as fingerprintOf,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
+import {ownerDigest} from './account-recall.ts';
 import {weightsSchema} from './hybrid.ts';
 import {maintainEvidence} from './schema.ts';
 import {locked} from './catalog.ts';
@@ -24,6 +25,15 @@ export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),inte
   stage:stageOptions.optional(),selectionPreferences:z.string().max(800).optional(),advancedQueries:z.boolean().optional()});
 // Only new characters get this policy. Existing write and review decisions are preserved.
 const defaults={read:true,organize:false,interval:20,idle:10,count:6,retrieve:true,write:true,budget:1200,review:false,retry:false};
+const draftDigest=(value:string)=>'draft:'+value;
+// The owner can inspect both kinds of edited local records. Model access
+// separately requires an exact match against the current consent in accountApproval.
+function matchingDecision(record:Record<string,unknown>|undefined,value:string){
+  if(!record)return;
+  const {decision,digest}=record;
+  if(digest===value&&(decision==='native'||decision==='excluded'||decision==='local'))return decision;
+  if(decision==='local'&&(digest===draftDigest(value)||digest===ownerDigest(value)))return 'local';
+}
 export const domains=['preference','event','relationship','fact','character_self','ongoing','fiction','inference'] as const;
 const candidates=z.array(z.strictObject({title:z.string().trim().min(1).max(20),content:z.string().min(1).max(4000),
   domain:z.enum(domains),importance:z.int().min(1).max(10),sources:z.array(z.string()).min(1).max(40),
@@ -243,10 +253,7 @@ export class MemoryWriter{
           SELECT 1 FROM memory_write_records r WHERE r.role_id=c.role_id AND r.bucket=c.bucket)))`)
       .all(role,JSON.stringify(rows.map(r=>r.id)));
     const byId=new Map(records.map(r=>[r.bucket,r]));
-    return (row:Bucket)=>{
-      const record=byId.get(row.id);
-      if(record&&record.digest===this.rowDigest(space,role,row))return record.decision;
-    };
+    return (row:Bucket)=>matchingDecision(byId.get(row.id),this.rowDigest(space,role,row));
   }
   importApproval(role:string,batch?:Bucket[]){
     // The account callback takes precedence even when it returns no approval.
@@ -258,19 +265,21 @@ export class MemoryWriter{
     const approval=this.config.approvedImport;
     if(!approval||approval.role!==role||!this.db.prepare(
       'SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,approval.space))return;
-    return {account:false,allows:(id:string)=>approval.ids.has(id)};
+    return {account:false,allows:(id:string)=>approval.ids.has(id),ownerVersion:undefined};
   }
-  private accountApproval({role,space,digests}:AccountReview,batch?:Bucket[]){
+  private accountApproval({role,space,digests,ownerVersion:version}:AccountReview,batch?:Bucket[]){
     if(!this.db.prepare('SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND space=? AND archived=0').get(role,space))return;
+    const ownerVersion=version&&((row:Bucket,reviewed:boolean)=>
+      version(row.id,this.rowDigest(space,role,row),row.hidden,row.archived,reviewed));
     // Only synchronous list operations supply a batch. Re-read consent for the next operation.
     if(batch&&batch.length>1){
       const rows=this.db.prepare(`SELECT bucket,digest FROM memory_clearance WHERE role_id=? AND decision='local'
         AND bucket IN (SELECT value FROM json_each(?))`).all(role,JSON.stringify(batch.map(r=>r.id)));
       const approved=new Set(rows.filter(r=>digests.get(String(r.bucket))===r.digest).map(r=>r.bucket));
-      return {account:true,allows:(id:string)=>approved.has(id)};
+      return {account:true,ownerVersion,allows:(id:string)=>approved.has(id)};
     }
     const match=this.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND decision='local' AND digest=?");
-    return {account:true,allows:(id:string)=>{
+    return {account:true,ownerVersion,allows:(id:string)=>{
       const digest=digests.get(id);
       return !!digest&&!!match.get(role,id,digest);
     }};
@@ -305,11 +314,14 @@ export class MemoryWriter{
     return editable;
   }
   clearance(role:string,row:Bucket){
-    return this.db.prepare('SELECT decision FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=?')
-      .get(role,row.id,this.digest(role,row))?.decision;
+    const record=this.db.prepare('SELECT decision,digest FROM memory_clearance WHERE role_id=? AND bucket=?').get(role,row.id);
+    return matchingDecision(record,this.digest(role,row));
   }
-  recordDecision(role:string,row:Bucket,decision:'native'|'local'|'excluded'){
-    this.db.prepare('INSERT INTO memory_clearance VALUES(?,?,?,?) ON CONFLICT(role_id,bucket) DO UPDATE SET digest=excluded.digest,decision=excluded.decision').run(role,row.id,this.digest(role,row),decision);
+  recordDecision(role:string,row:Bucket,decision:'native'|'local'|'excluded'|'draft'|'owner'){
+    const value=this.digest(role,row);
+    const digest=decision==='draft'?draftDigest(value):decision==='owner'?ownerDigest(value):value;
+    this.db.prepare('INSERT INTO memory_clearance VALUES(?,?,?,?) ON CONFLICT(role_id,bucket) DO UPDATE SET digest=excluded.digest,decision=excluded.decision')
+      .run(role,row.id,digest,decision==='draft'||decision==='owner'?'local':decision);
     this.surface(role,row,decision==='native');
   }
   // A saved source is eligible for derived work only after its current OB
