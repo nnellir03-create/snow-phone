@@ -93,7 +93,7 @@ function archivedQuoteMenu(node){
   const row=archivedChat.rows.find(item=>item.id===node.dataset.archivedId);
   if(row)readOnlyQuoteMenu(row.profile,row);
 }
-function readOnlyQuoteMenu(message,row){
+function readOnlyQuoteMenu(message,row,showTurnMemory){
   if(!quoteText(message))return;
   // A migrated local reply can explain the missing recall log. Account archive rows remain quote-only.
   const localReply=!row&&message.author==='char'&&legacyStore.isHistoryOnly?.(message.role,message.id);
@@ -108,7 +108,9 @@ function readOnlyQuoteMenu(message,row){
   dialog.onclick=e=>{
     if(!e.target.closest('button')&&e.target!==dialog)return;
     if(localReply&&e.target.closest('[data-message=turnMemory]')){
-      dialog.querySelector('.message-status').textContent=voiceAddressText('这条消息没有本轮召回记录。','No recall log for this message.');
+      dialog.close();
+      dialog.remove();
+      showTurnMemory();
       return;
     }
     dialog.close();

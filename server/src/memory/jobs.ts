@@ -122,7 +122,8 @@ export class MemoryWriter{
     while(this.waiting.length&&this.initializing.size<3){
       const role=this.waiting.shift()!;
       const task=this.manager.run(role,randomUUID(),async ob=>{
-        await ob.health();
+        if(this.manager.indexed)await ob.indexed(()=>{});
+        else await ob.health();
         if(this.waiting.length)await ob.stop();
       }).catch(()=>{}).finally(()=>{
         this.initializing.delete(task);
@@ -152,7 +153,7 @@ export class MemoryWriter{
       const space=this.db.prepare('SELECT space FROM memory_runtime_registry WHERE role_id=?').get(role)?.space;
       if(typeof space!=='string'||!space)throw Error('Missing memory space');
       return space;
-    });
+    },account&&!!config.server&&!!config.python);
   }
   // Account reads must reflect interrupted work without repairing it on page open.
   jobState(job:Record<string,unknown>){
@@ -219,8 +220,14 @@ export class MemoryWriter{
     if(typeof space!=='string'||!space)throw Error('Inactive character');
     return space;
   }
+  private immutableDigests=new WeakMap<Bucket,{role:string;space:string;digest:string}>();
   private rowDigest(space:string,role:string,row:Bucket){
-    return hash(JSON.stringify([space,role,row.id,row.title,row.content,row.domain,row.tags]));
+    const cached=this.immutableDigests.get(row);
+    if(cached?.space===space&&cached.role===role)return cached.digest;
+    const digest=hash(JSON.stringify([space,role,row.id,row.title,row.content,row.domain,row.tags]));
+    if(Object.isFrozen(row)&&Object.isFrozen(row.tags)&&Object.isFrozen(row.domain))
+      this.immutableDigests.set(row,{role,space,digest});
+    return digest;
   }
   digest(role:string,row:Bucket){
     return this.rowDigest(this.activeSpace(role),role,row);
@@ -267,12 +274,13 @@ export class MemoryWriter{
       return !!digest&&!!match.get(role,id,digest);
     }};
   }
-  async warmAccountRecall(selectedRole?:string){
+  async warmAccountRecall(selectedRole?:string,prepare?:(role:string)=>Promise<void>){
     const approval=this.config.accountRecall?.();
     if(!approval||(selectedRole!==undefined&&selectedRole!==approval.role))return;
     const {role,digests}=approval,match=this.accountApproval(approval);
     if(!match||!this.permissions(role).read||!Array.from(digests.keys()).some(match.allows))return;
-    await this.manager.startup(role);
+    if(prepare&&this.manager.indexed)await prepare(role);
+    else await this.manager.startup(role);
   }
   reviewed(role:string,id:string){
     return this.importApproval(role)?.allows(id)??false;
@@ -416,7 +424,8 @@ export class MemoryWriter{
   // The foreground model already extracted this candidate. Never enqueue a second
   // model call or hand an interrupted foreground operation to the scheduler.
   async rememberFromChat(role:string,turn:string,message:string,
-    item:{title:string;content:string;domain:typeof domains[number]},check:()=>void,previous?:Bucket
+    item:{title:string;content:string;domain:typeof domains[number]},check:()=>void,previous?:Bucket,
+    verifiedUpdate?:(row:Bucket)=>void
   ):Promise<{status:'saved'|'updated'|'unchanged'|'unavailable';id?:string}>{
     const denied={status:'unavailable'} as const;
     try{
@@ -484,7 +493,8 @@ export class MemoryWriter{
           else if(!intent){
             await ob.update(current.id,{title,content},reserve);
             result=await ob.get(current.id);
-            if(!isDeepStrictEqual(result,expected))return denied;
+            if(!result||!isDeepStrictEqual(result,expected))return denied;
+            verifiedUpdate?.(result);
             status='updated';
           }
         }else if(duplicates.length&&!intent){

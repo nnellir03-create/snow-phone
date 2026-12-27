@@ -17,7 +17,8 @@ export async function loadEncoder(folder){
   const vocab=checked(folder,'tokenizer.json','0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39');
   const tokenizer=new Tokenizer(JSON.parse(vocab.toString()),JSON.parse(config.toString()));
   const model=checked(folder,'model_qint8_avx512_vnni.onnx','dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88');
-  const session=await InferenceSession.create(model,{executionProviders:['cpu'],interOpNumThreads:1,intraOpNumThreads:2,
+  // Leave a core for chat and the account server on a two-core installation.
+  const session=await InferenceSession.create(model,{executionProviders:['cpu'],interOpNumThreads:1,intraOpNumThreads:1,
     logSeverityLevel:3,enableCpuMemArena:false});
   async function encode(inputs){
     if(!inputs.length||inputs.length>16)throw Error('Invalid local batch size');

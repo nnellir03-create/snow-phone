@@ -2,7 +2,7 @@
 
 ## 当前版本
 
-- 本地待发布的[梦境花园](docs/DREAM_GARDEN.md)已调整私聊查看、入园音乐、标题、便签及图鉴字号、深紫玻璃浮窗与浅色文字、场景光影。本次修改尚未验证远程 CI、付费模型和真机。
+- 2026-12-27 香港时间 13:58:22，原账号站上线 [梦境花园](docs/DREAM_GARDEN.md) 及私聊调整 `ui9-de6a6fb1186c`，对应 [e4d016d](https://github.com/nnellir03-create/snow-phone/commit/e4d016d35968d8f70464e71aece5571e071176dc)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52064980760) 12/12 通过。
 - 2026-12-27 香港时间 12:09:27，原账号站切换至 `ui9-e11a98d3a589`，对应 [15eb527](https://github.com/nnellir03-create/snow-phone/commit/15eb527fcbc49e4b058fa5c634c73f437d87e8b7)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52054200714) 12/12 通过。
 
 ### 此前版本
@@ -19,6 +19,7 @@
 
 ## 最新进度
 
+- 2026-12-27，私聊记忆候选版已通过独立复审。[记忆支线](https://github.com/nnellir03-create/snow-phone/commit/f0a0aa845e0e2306deee1ec66eba254fcd60c5d3)和[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52123072548) 已核对，12/12 通过。保留现网花园，加入分阶段召回统计、角色增量索引、普通记忆与资料独立匹配、离线语义后台补齐和独立的「本轮记忆」窗口。召回详情在窗口内默认收起。[本地验证](docs/archive/2026-12-27-recall.md)使用合成账号和模拟聊天模型，复审后定向回归 376/376，离线模型测试 2/2。最终集成 CI 与上线结果以发布回执为准。未验证真实聊天模型、真机和线上端到端时延。
 - 2026-12-27 本地分支 `feature/dream-garden` 的[梦境花园](docs/DREAM_GARDEN.md)修正花种和邀请提示词、同毫秒便签漏显、定时会话到期和截断处理。基于 `9643d7a` 的 Docker 定向测试 251/251，独立会话兼容 1/1。11lab `ais-gemini-3.8-flash` 最终赠种和邀请各一次完成保存、读回及界面验收。[PR #51](https://github.com/nnellir03-create/snow-phone/pull/51) 已纳入线上社交与浮窗修复。首轮 CI 暴露的续期与旧盆回执夹具问题已在 Docker 复现，补齐新旧会话场景后定向 21/21。发布前以最新提交的 CI 和独立上线回执为准，真机未验。
 - 2026-12-27，修正[私聊与系统浮层](docs/FRONTEND.md#私聊与社交交互)在低透明度下不透光和发送气泡出现白边的问题。新增多个透明度档位、跨应用面板及收件箱独立样式的浏览器回归。
 - 2026-12-27，`improve/chat-social-1227` 基于 `e3d7457`。已在当前模块内接入[私聊与社交交互](docs/FRONTEND.md#私聊与社交交互)、[记忆依据](docs/MEMORY.md)和[日程上下文](docs/BACKEND_ARCHITECTURE.md#私聊与社交整合验证)。Docker 合成账号与模拟模型定向验证通过。独立审查后修复恢复私聊时的撤权与改名、首次打开论坛时的并发删除、编辑合并气泡时的贴纸丢失。Docker Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208，定向回归 31/31，退出码 0。发布前未验证付费模型和真机，远程 CI 与部署以对应提交的验收记录为准。
