@@ -66,7 +66,7 @@ const phoneScripts = new Map(Object.entries(groups).map(([name, modules]) =>
 const phoneAssets = new Map([
   'base.css', 'communication.css', 'apps.css', 'layout.css', 'memory.css', 'overrides.css',
   'dialogs.js', 'start.js', 'dream.css', ...Object.values(groups).flat().map(id => id + '.js'),
-  ...['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies'].map(id => 'garden/' + id + '.webp')
+  ...['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane'].map(id => 'garden/' + id + '.webp')
 ].map(name => ['/frontend/' + name, 'frontend/' + name]));
 
 const scriptTag = file => '<script src="' + file + '"></script>';

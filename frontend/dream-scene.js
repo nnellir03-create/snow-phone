@@ -6,24 +6,53 @@ function createDreamScene(plants){
   const art={};
   let loading,epoch;
   function load(){
-    return loading??=Promise.all(['pool','pot','hedge','leaves','heads0','heads1','heads2','bank','sprigs','jellies'].map(async key=>{
+    return loading??=Promise.all(['pool','pot','hedge','leaves','heads0','heads1','heads2','bank','sprigs','jellies','cane'].map(async key=>{
       if(art[key])return;
       const img=new Image();
       img.src='frontend/garden/'+key+'.webp';
       await img.decode();
-      art[key]=img;
+      art[key]=key==='cane'?roseJoints(img):
+        key.startsWith('heads')||key==='leaves'||key==='sprigs'?backlight(img,key):img;
     })).catch(error=>{loading=undefined;throw error;});
+  }
+  // Light each tile once, in its own coordinate system. Thin petals transmit
+  // more light near the upper lip. Leaves receive a cooler bounce from the pool.
+  function backlight(image,key){
+    const tile=document.createElement('canvas');
+    const w=tile.width=image.width,h=tile.height=image.height;
+    const g=tile.getContext('2d');
+    g.drawImage(image,0,0);
+    const pixels=g.getImageData(0,0,w,h),rgba=pixels.data;
+    for(let y=0;y<h;y++){
+      const petals=key!=='leaves'&&(key!=='sprigs'||y<320);
+      const lift=1-(y%320)/320;
+      for(let x=0;x<w;x++){
+        const k=4*(y*w+x);
+        if(!rgba[k+3])continue;
+        const r=rgba[k],green=rgba[k+1],b=rgba[k+2];
+        const l=.26*r+.61*green+.13*b;
+        const rose=y<320&&(key==='sprigs'||key==='heads0'&&x<320);
+        const light=petals?(.08+.21*lift)*Math.min(1,(260-l)/60):.025+.08*lift;
+        const chroma=petals?.19:.035;
+        const shade=key==='leaves'&&(x<320)?.86:1;
+        rgba[k]=shade*(r+(r-l)*chroma+light*((rose?274:304)-r));
+        rgba[k+1]=shade*(green+(green-l)*chroma+light*(255-green)*(rose?.27:1));
+        rgba[k+2]=shade*(b+(b-l)*chroma+light*(266-b)*(rose?.72:1));
+      }
+    }
+    g.putImageData(pixels,0,0);
+    return tile;
   }
   // Pivots are measured at each blossom's connection to the stem in the 3 x 2 atlases.
   const pivots=[
-    [.55,.85],[.1,.81],[.45,.84],[.52,.83],[.50,.82],[.47,.77],
+    [.56,.766],[.1,.81],[.45,.84],[.52,.83],[.50,.82],[.47,.77],
     [.51,.85],[.49,.84],[.50,.84],[.52,.9],[.5,.06],[.52,.9],
     [.51,.93],[.45,.9],[.46,.9],[.50,.9],[.46,.89],[.45,.88]
   ];
-  const leafBase=[[.54,.92],[.46,.93],[.48,.93],[.51,.87],[.48,.88],[.26,.91]];
+  const leafBase=[[.445,.95],[.46,.93],[.48,.93],[.08,.854],[.48,.88],[.26,.91]];
   const habit={
     // Main blossom size, stem height above soil, foliage tile, wind response.
-    pinkrose:[91,121,0,.83],lilybell:[90,94,1,1],sweetpea:[66,154,1,1.26],
+    pinkrose:[99,120,0,.79],lilybell:[90,94,1,1],sweetpea:[66,154,1,1.26],
     cosmos:[72,149,7,1.3],ranunculus:[91,112,4,.94],forgetmenot:[50,110,1,1.2],
     hydrangea:[117,94,0,.64],tulip:[91,124,5,.88],alyssum:[65,68,1,1],
     pansy:[75,92,4,1.12],fuchsia:[72,166,1,1.1],muscari:[67,112,5,1.04],
@@ -87,18 +116,18 @@ function createDreamScene(plants){
       if(!row.char||!row.user)continue;
       g.rotate((row.char.at<row.user.at?2.38:-2.38)+.23*plants.tools.indexOf(row.user.task));
       const band=g.createLinearGradient(0,0,0,-146);
-      band.addColorStop(0,'#ffedf100');band.addColorStop(.52,'#fff3bb66');band.addColorStop(1,'#ffcfdb00');
+      band.addColorStop(0,'#ffedf100');band.addColorStop(.52,'#fff3bb47');band.addColorStop(1,'#ffcfdb00');
       g.fillStyle=band;
       g.beginPath();g.moveTo(0,-14);g.bezierCurveTo(40,-61,21,-108,0,-144);
       g.bezierCurveTo(8,-74,6,-61,0,-14);g.fill();
-      line(g,0,-14,-11,-80,-30,-94,2,'#b2eeff6b');
-      line(g,1,-14,23,-71,5,-117,2,'#fff1c393');
+      line(g,0,-14,-11,-80,-30,-94,1.8,'#b2eeff50');
+      line(g,1,-14,23,-71,5,-117,1.8,'#fff1c373');
     }
     return tile;
   }
   function showPortrait(figure,plant){
     load().then(()=>{
-      if(!figure.isConnected||!figure.parentElement.open||figure.querySelector('canvas'))return;
+      if(!figure.isConnected||figure.closest('[hidden]')||figure.querySelector('canvas'))return;
       const image=portrait(plant,320);
       if(image)figure.prepend(image);
     },()=>{}); // The main scene already provides an artwork retry.
@@ -106,7 +135,7 @@ function createDreamScene(plants){
   const budColors=['#ed779c','#fffce7','#c39bdd','#ffefdc','#f8b080','#93acf0',
     '#99aada','#f384a3','#fffbe6','#9771dc','#ec508e','#7053c6','#8885d7',
     '#fadc79','#e983ac','#fdeaeb','#fff0cc','#ee9869'];
-  const sprigBase=[[.35,.69],[.66,.66],[.44,.87],[.51,.88],[.5,.88],[.5,.88]];
+  const sprigBase=[[.31,.8],[.756,.76],[.43,.921],[.51,.88],[.5,.88],[.5,.88]];
   function sprig(ctx,id,...args){tile(ctx,art.sprigs,id,sprigBase[id],...args);}
   function bud(ctx,i,x,y,scale,angle){
     if(i===0){sprig(ctx,2,x,y,35*scale,angle);return;}
@@ -163,6 +192,24 @@ function createDreamScene(plants){
     }
     ctx.restore();
   }
+  // Cut at the two forks, with a little overlap inside each node. Each lateral
+  // shoot rotates about its own joint. The four receptacles move with the wood.
+  function roseJoints(image){
+    const left='M0 379 L280 442 333 560 351 634 323 656 0 656Z';
+    const right='M495 0 L495 276 355 358 361 406 436 479 380 568 405 589 768 589 768 0Z';
+    return [
+      ['M0 0H768V768H0Z'+left+right,182,111,318,639],
+      [left,31,380,320,276],[right,353,20,390,570]
+    ].map(([path,x,y,w,h])=>{
+      const part=document.createElement('canvas');
+      part.width=w;part.height=h;
+      const g=part.getContext('2d');
+      g.translate(-x,-y);
+      g.clip(new Path2D(path),'evenodd');
+      g.drawImage(image,0,0);
+      return {part,x,y};
+    });
+  }
   function paintPlant(ctx,plant,t,sway,opening,pattern){
     const i=ids.indexOf(plant.species);
     if(i<0)return;
@@ -179,7 +226,7 @@ function createDreamScene(plants){
     const rise=growth[days-1]+(growth[days]-growth[days-1])*opening;
     const spread=rise*(.56+.44*rise);
     const gust=(sin(t*1.16)*.021+sin(t*.53)*.018)*flex+sway;
-    const woody=i===0||i===10||i===16;
+    const woody=i===10||i===16;
     const shoots=[],tips=[];
     // Coordinates describe the mature plant, with y measured upwards from the soil.
     // Sway increases with height and lags towards the ends of spreading branches.
@@ -198,19 +245,28 @@ function createDreamScene(plants){
       const at=u=>[(1-u)**2*start[0]+2*u*(1-u)*mx+u*u*ex,(1-u)**2*start[1]+2*u*(1-u)*my+u*u*ey];
       if(!length)return at;
       const thickness=width*(.58+.42*rise)*(.6+.4*length);
+      const span=Math.hypot(ex-start[0],ey-start[1])||1;
+      const nx=(ey-start[1])/span,ny=(start[0]-ex)/span;
+      const base=thickness*(basal?(woody?.87:.68):.54),tip=thickness*.34;
+      // The two contours converge towards the bud. Edges and veins follow
+      // the curve itself, so a tilted shoot is still lit on the sunward side.
+      const edge=(q,a)=>[q[0]+nx*a,q[1]+ny*a];
+      const from=u=>edge(start,base*u);
+      const mid=u=>edge([mx,my],(base+tip)*.49*u);
+      const to=u=>edge([ex,ey],tip*u);
       const color=ctx.createLinearGradient(...start,ex,ey);
-      color.addColorStop(0,woody?'#79513a':'#58603a');
-      color.addColorStop(.65,woody?'#806e45':'#82914b');
-      color.addColorStop(1,'#707835');
-      line(ctx,...start,mx,my,ex,ey,thickness,color);
-      if(woody&&basal&&origin===0){
-        for(const u of [.46,.22,.11]){
-          line(ctx,...start,start[0]+(mx-start[0])*u,start[1]+(my-start[1])*u,
-            ...at(u),thickness*(1.82-u),color);
-        }
+      color.addColorStop(0,woody?'#705133':'#596740');
+      color.addColorStop(.47,woody?'#957d49':'#81974e');
+      color.addColorStop(1,'#a9ad5f');
+      ctx.beginPath();ctx.moveTo(...from(-1));ctx.quadraticCurveTo(...mid(-1),...to(-1));
+      ctx.lineTo(...to(1));ctx.quadraticCurveTo(...mid(1),...from(1));ctx.fillStyle=color;ctx.fill();
+      const lit=nx+.32*ny<0?1:-1;
+      line(ctx,...from(.57*lit),...mid(.57*lit),...to(.57*lit),thickness*.28,'#ffedb29e');
+      line(ctx,...from(-.75*lit),...mid(-.75*lit),...to(-.75*lit),thickness*.22,'#48385072');
+      if(!basal&&length>.3){
+        oval(ctx,...start,thickness*.8,thickness*.66,woody?'#986a4a':'#8e9b52');
+        oval(ctx,start[0]-thickness*.29,start[1]-.24,thickness*.33,thickness*.25,'#ffefb0b0');
       }
-      const edge=thickness*.22;
-      line(ctx,start[0]-edge,start[1],mx-edge,my,ex-edge,ey,thickness*.31,'#ffdf9499');
       return at;
     }
     function foliage(p,angle,w,id=leafId,narrow=1){
@@ -261,26 +317,34 @@ function createDreamScene(plants){
     }
     switch(plant.species){
       case 'pinkrose':{
-        // One woody cane forks above the soil. The side roses face outwards.
-        const cane=branch(0,17,65,-23,height,3.15);
-        const left=branch(cane(.06),-12,30,-64,54,2.2);
-        const right=branch(cane(.19),19,42,35,79,2.7);
-        const tip=branch(right(1),48,107,58,143,2.06);
-        const spur=branch(right(.8),55,71,60,81,1.85);
-        foliage(cane(.8),1.04,41,0,.71);
-        foliage(cane(.56),-1.13,34,0,.74);
-        foliage(right(.52),-1.02,30,6,.72);
-        foliage(right(.51),1.8,40,0,.72);
-        foliage(left(.67),-2.13,36,0,.77);
-        for(const [twig,u,dir] of [[left,.54,-1],[left,.84,1],[tip,.5,-1],[tip,.76,1],[cane,.72,-1],[spur,.48,-1]]){
-          const [x,y]=twig(u);
-          ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+dir*4*rise,y-3*rise);
-          ctx.lineTo(x,y-4*rise);ctx.fillStyle='#97634f';ctx.fill();
+        const factor=height/580*rise,lean=-.061+gust+.014*sin(t*.68);
+        const side=progress(1.52,2.49);
+        // The base remains planted; each young shoot gradually unfurls.
+        const shoot=(n,ox,oy,angle,k,flowers)=>{
+          if(!k)return;
+          const {part,x,y}=art.cane[n];
+          const ax=ox-351,ay=oy-735;
+          const rx=factor*(ax*cos(lean)-ay*sin(lean));
+          const ry=factor*(ax*sin(lean)+ay*cos(lean));
+          const scale=factor*k;
+          ctx.save();ctx.translate(rx,ry);ctx.rotate(angle);ctx.scale(scale,scale);
+          ctx.drawImage(part,x-ox,y-oy);
+          ctx.restore();
+          for(const [px,py,width,tilt,kind] of flowers){
+            const dx=px-ox,dy=py-oy;
+            const tip=[rx+scale*(dx*cos(angle)-dy*sin(angle)),ry+scale*(dx*sin(angle)+dy*cos(angle))];
+            head(()=>tip,width,tilt+angle-lean,kind);
+          }
+        };
+        shoot(0,351,735,lean,1,[[271,156,1,-.035,'open']]);
+        shoot(1,341,644,lean-.091+.55*(1-side)+.031*sin(1.23*t+.8),side,[[96,435,.64,.045,'left']]);
+        shoot(2,390,575,lean+.084-.46*(1-side)+.019*sin(1.12*t-1.2),side,[
+          [670,320,.61,-.12,'right'],[667,78,1.08,.08,'bud']]);
+        oval(ctx,0,.6,6*rise,1.7*rise,'#321b1f99');
+        for(const [x,y,r] of [[-3,.2,1.4],[-1,1,1.5],[.65,.33,.94],[2.1,.4,1.12]]){
+          oval(ctx,x*rise,y*rise,r*rise,r*rise*.73,'#4c3836');
+          oval(ctx,x*rise-.2,y*rise-.52,r*rise*.64,r*rise*.21,'#936d60');
         }
-        head(cane,1,.03);
-        head(left,.69,-.04,'left');
-        head(spur,.65,-.06,'right');
-        head(tip,1.2,.31,'bud');
         break;
       }
       case 'lilybell':{
@@ -502,7 +566,7 @@ function createDreamScene(plants){
     }
     // Draw the foliage in front of the stalks, then open the crown before the side flowers.
     ctx.save();
-    ctx.globalAlpha=.91;
+    ctx.globalAlpha=.98;
     for(const {p,id,extent,tilt,flip} of shoots){
       if(id<6)leaf(ctx,id,...p,extent,tilt,flip);
       else sprig(ctx,id-3,...p,extent,tilt,flip);
@@ -532,133 +596,141 @@ function createDreamScene(plants){
     const horizon=Math.min(h*.374,sky),edge=h*.766;
     ctx.drawImage(art.pool,x,0,sourceWidth,630,0,horizon-sky,400,sky);
     ctx.drawImage(art.pool,x,630,sourceWidth,635,0,horizon-.5,400,edge-horizon+.5);
+    // Diffuse the caustics at depth, keeping clear tile lines by the near lip.
+    const haze=ctx.createLinearGradient(0,horizon,0,edge);
+    haze.addColorStop(0,'#f3c5e723');
+    haze.addColorStop(.34,'#b7b3e350');
+    haze.addColorStop(.73,'#a79dd64c');
+    haze.addColorStop(1,'#cca6e420');
+    ctx.fillStyle=haze;ctx.fillRect(0,horizon,400,edge-horizon);
     ctx.drawImage(art.pool,0,1265,w,height-1265,0,edge-.4,400,h-edge+.4);
     return {zoom,horizon,edge};
   }
 
-  // The three flowering vines grow up the columns. Each is revealed from its
-  // base, so individual flowers keep their proportions as the gallery fills.
+  // Alternating left and right plantings. The rows below group the sites
+  // into separate, uneven drifts on each bank. Measurements are distance
+  // from the wall, depth over the lip, vine width, variety and lean.
+  const drifts=[
+    [19,8,70,0,-.18],  [14,8,62,2,-.28],
+    [69,1,46,1,-.16],  [44,3,49,0,.19],
+    [12,-7,62,2,.46],  [92,4,42,1,.19],
+    [122,4,32,2,.28],  [51,10,47,1,-.26],
+    [83,9,44,0,.41],   [72,-7,39,0,-.32],
+    [43,12,48,1,-.36], [138,1,26,0,.34],
+    [134,2,24,1,.11],  [101,6,33,2,-.19],
+    [58,-9,52,2,-.26], [20,-9,55,1,.38],
+    [98,4,29,1,-.41],  [151,3,18,1,.24],
+    [145,1,17,0,.19],  [127,-1,22,2,.18],
+    [5,17,36,1,.22],   [65,4,42,0,-.09],
+    [116,-5,34,0,-.09],[31,18,38,2,.48]
+  ];
+  // Use the actual flowering tips from the same rose, lavender and camellia
+  // vines that grow up the columns. Fade the cut into the foliage behind.
+  function vineTip(id){
+    const c=document.createElement('canvas');
+    c.width=art.hedge.width/3;c.height=294;
+    const g=c.getContext('2d');
+    g.drawImage(art.hedge,-id*c.width,c.height-art.hedge.height);
+    const fade=g.createLinearGradient(0,0,0,60);
+    fade.addColorStop(0,'transparent');fade.addColorStop(1,'white');
+    g.globalCompositeOperation='destination-in';
+    g.fillStyle=fade;g.fillRect(0,0,c.width,c.height);
+    return c;
+  }
   function climbers(ctx,beds,{zoom,horizon}){
-    const height=Math.min(1,(beds.length-15)/9);
-    if(height<=0)return;
-    const kinds=[...new Set(beds.flatMap(({species:id})=>
-      id==='pinkrose'?[0]:id==='sweetpea'?[1]:id==='lilybell'||id==='camellia'?[2]:[]))];
+    if(beds.length<16)return;
+    const kinds=[...new Set(beds.flatMap(({species})=>
+      species==='pinkrose'?[0]:species==='sweetpea'?[1]:['lilybell','camellia'].includes(species)?[2]:[]))];
     if(!kinds.length)return;
-    const w=art.hedge.width/3;
-    kinds.sort();
-    const columns=[[12,89,21],[394,72,12],[101,39,8],[330,31,6],[132,21,3],[258,16,2]];
-    for(const [j,[x,size,depth]] of columns.entries()){
-      const progress=Math.min(1,Math.max(0,1.32*height-.064*j));
-      if(!progress)continue;
-      const ew=size*zoom,eh=3*ew*progress;
-      const pos=j<2?x:200+(x-200)*zoom;
+    const width=art.hedge.width/3;
+    for(const [n,[x,w,base]] of [[11,81,21],[333,38,8],[394,54,6],[104,32,7]].entries()){
+      const amount=Math.min(1,(beds.length-15-n*2)/5);
+      if(amount<=0)continue;
+      const height=3*width*amount;
       ctx.save();
-      ctx.globalAlpha=1-j*.078;
-      ctx.translate(pos,horizon+depth);
-      if(j%2)ctx.scale(-1,1);
-      ctx.drawImage(art.hedge,kinds[j%kinds.length]*w,3*w*(1-progress),w,3*w*progress,-ew*.5,-eh,ew,eh);
+      ctx.translate(n===1||n===3?200+(x-200)*zoom:x,horizon+base);
+      if(n===1||n===2)ctx.scale(-1,1);
+      ctx.globalAlpha=n===0?.94:.75;
+      ctx.drawImage(art.hedge,width*kinds[n%kinds.length],3*width-height,width,height,
+        -w*.5,-3*w*amount,w,3*w*amount);
       ctx.restore();
     }
   }
-
-  // The waterline is gently irregular. A foreground group covers a wider
-  // angle and casts a longer reflection than one near the vanishing point.
   function shores(ctx,beds,layout){
-    const slots=Array.from({length:24},()=>[]);
-    const near=[],targets=[],reflections=[];
+    const near=[],targets=[],slots=drifts.map(()=>[]);
     for(const [index,plant] of beds.entries()){
       const i=ids.indexOf(plant.species);
       if(i>=0)slots[index%slots.length].push({i,index,plant});
     }
-    const {horizon,edge}=layout;
+    if(!beds.length)return {near,targets};
+    const {horizon,edge,zoom}=layout;
+    const tips=[0,1,2].map(vineTip),patches=[];
+    const accents=[1,0,4,4,5,4,2,5,4,4,1,3,3,0,5,4,5,5];
     climbers(ctx,beds,layout);
-    const distances=[17,54,79,99,124,138,150,158,165,171,176,181];
-    const clump=[1,0,4,4,5,4,2,5,4,4,1,3,3,0,5,4,5,5];
-    const side=art.bank.width/3;
-    function drift(id,size,x,y,flip=1){
-      ctx.save();
-      ctx.translate(x,y);ctx.scale(flip,1);
-      ctx.drawImage(art.bank,id%3*side,Math.floor(id/3)*side,side,side,-size*.5,-size*.832,size,size);
-      ctx.restore();
-    }
-    for(let j=slots.length-1;j>=0;j--){
-      const group=slots[j];
+    for(const [j,group] of slots.entries()){
       if(!group.length)continue;
-      const {i,index,plant}=group.at(-1);
-      const depth=Math.floor(j/2),dir=j%2?-1:1;
-      const d=distances[depth]+(dir===-1?6*cos(j*.85)*(1-depth/12):0);
+      const [d,depth,w,id,lean]=drifts[j],dir=j%2?-1:1;
       const x=dir===1?d:400-d;
-      const z=(193-d)/181,scale=.114+.886*z;
-      const y=horizon+(edge-horizon)*(.018+.188*z*z)+scale*(6*sin(j*2.51)+4);
-      const pattern=petalPattern(plant,80);
-      targets.push({x,y:y-24*scale,scale,index});
-      const id=clump[i],size=(j<2?116:98+20*cos(2.66*j))*(id===3?.94:1);
-      const alpha=.36+.64*Math.sqrt(z);
+      const u=(.5+(d-200)/zoom/400)*art.pool.width;
+      // The bare ledge runs from (0,744) to (370,630) in pool.webp.
+      const y=horizon+(edge-horizon)*114/635*Math.max(0,1-u/370)+depth;
+      const {index,plant,i}=group.at(-1),scale=w/70;
+      const sprigs=group.slice(-2).reverse().map(({i},n)=>accents[i]);
+      const spike=[1,11,12].includes(i);
+      const b={x,y,dir,scale,i,px:8+11*sin(j*1.74),py:i===10?-45:-12-9*(1+sin(j*2.29)),
+        w:spike?32:i===6?25:18+3*cos(j*1.47),angle:.26*sin(j+1),pattern:petalPattern(plant,96)};
+      targets.push({x,y:y-13*scale,scale,index});
+      patches.push({b,tip:tips[id],sprigs,lean});
+    }
+    // Draw in depth order. A few clusters spill past the lip, while others
+    // sit back from it. The submerged copy begins immediately at the leaves.
+    for(const {b,tip,sprigs,lean} of patches.sort((a,b)=>a.b.y-b.b.y)){
       ctx.save();
-      ctx.translate(x,y);
-      ctx.scale(scale*dir,scale);
-      ctx.globalAlpha=alpha;
-      oval(ctx,3,0,size*.48,5,'#3a2c5959');
-      // A dim inverted copy dissolves into short, moving flecks in the water.
-      ctx.save();
-      ctx.scale(1,-.68);
-      ctx.globalAlpha=alpha*.32;
-      drift(id,size,0,-1);
-      ctx.restore();
-      if(j<10)reflections.push({x,y,scale});
-      // Broken silhouettes follow the bend of the pool, with taller flowers
-      // behind the low foliage. Leave open water between the first plantings.
-      if(beds.length>=6&&j<18){
-        const other=slots[j+2]?.at(-1);
-        if(other){
-          const rise=21+18*cos(j*2.7);
-          drift(clump[other.i],83+13*sin(j),-17,-rise,-1);
-          if(j>1&&j%3!==0)drift(3,78+18*sin(j),-26,-21-rise);
+      ctx.translate(b.x,b.y);ctx.scale(b.scale*b.dir,b.scale);
+      const alpha=Math.min(1,.46+.61*b.scale);
+      function cluster(){
+        ctx.save();ctx.rotate(lean);
+        ctx.drawImage(tip,-35,-83,70,86);
+        ctx.restore();
+        for(const [n,id] of sprigs.entries()){
+          const size=n?42:57;
+          ctx.drawImage(art.bank,id%3*384,Math.floor(id/3)*384,384,384,
+            n?-47:18-size*.5,n?-48:-size*.84,size,size);
         }
       }
-      drift(id,size,0,0);
-      if(group.length>1)drift(clump[group.at(-2).i],74,22,-15,-1);
-      if(beds.length>=8&&j<12){
-        // Let a few runners dip below the rim instead of ending in a line.
-        const dx=30+12*cos(j*5);
-        drift(j%3===1?5:4,45+16*sin(j*4.3),dx,4+9*sin(j*.74),-1);
-      }
-      // The individual bloom at the water's edge belongs to this planting,
-      // complete with the markings kept in the journal.
-      if(i!==1||group.length>1){
-        const hanging=i===10;
-        const w=i===6?36:i===12||i===11?42:23+4*cos(j*2);
-        const px=15+12*sin(j*.92),py=-(hanging?49:9+6*(1+sin(j*2.4)));
-        const angle=sin(j+1)*.31,sign=j%3?1:-1;
-        if(j<6)near.push({x,y,dir,scale,i,px,py,w,angle,sign,pattern});
-        else bloom(ctx,i,pattern,px,py,w,angle,sign);
-      }
+      ctx.save();ctx.transform(1,-.15,0,-.49,0,-6);
+      ctx.globalAlpha=.37*alpha;cluster();
       ctx.restore();
+      ctx.save();ctx.transform(1,-.14,0,.24,0,-3);
+      glow(ctx,1,0,47,'rgba(36,30,64,'+(.69*alpha)+')');
+      ctx.restore();
+      ctx.globalAlpha=alpha;cluster();
+      ctx.restore();
+      if(b.scale>.68)near.push(b);
+      else runner(ctx,b,0);
     }
-    return {near,targets,reflections};
+    return {near,targets};
+  }
+  function runner(ctx,b,wind){
+    ctx.save();
+    ctx.translate(b.x,b.y);ctx.scale(b.scale*b.dir,b.scale);
+    ctx.globalAlpha=Math.min(1,.39+.61*b.scale);
+    const x=b.px-wind*b.py;
+    if(b.py<-25)line(ctx,7,-13,9,b.py*.7,x,b.py,1.05,'#9b9968');
+    bloom(ctx,b.i,b.pattern,x,b.py,b.w,b.angle+wind);
+    ctx.restore();
   }
   function bankWind(ctx,banks,t){
-    for(const b of banks.reflections){
-      for(let n=0;n<9;n++){
-        const dx=sin(n*27)*29+3*cos(t*1.5+n);
-        const x=b.x+dx*b.scale,y=b.y+(2+n*2.6+sin(t*2+n))*b.scale;
-        const r=(6+3*sin(n+t))*b.scale;
-        oval(ctx,x,y,r,.62*b.scale,n%3?'#f4cae42e':'#70649132');
-      }
-    }
     for(const [n,b] of banks.near.entries()){
-      ctx.save();
-      ctx.translate(b.x,b.y);
-      ctx.scale(b.scale*b.dir,b.scale);
-      const wind=sin(t*1.16+n*2.7)*.056+.032*cos(1.62*t+n);
-      const x=b.px-wind*b.py;
-      line(ctx,1,-3,3,b.py*.6,x,b.py,1.4,'#798254');
-      leaf(ctx,0,9,b.py*.46,18,.96,1);
-      bloom(ctx,b.i,b.pattern,x,b.py,b.w,b.angle+wind,b.sign);
-      ctx.restore();
+      for(let i=0;i<8;i++){
+        const dx=sin(i*29)*26+3*cos(t*1.5+i);
+        const x=b.x+dx*b.scale*b.dir,y=b.y+(6+i*2.7+sin(t*2+i)-dx*.19)*b.scale;
+        const r=(6+4*sin(i+t))*b.scale;
+        oval(ctx,x,y,r,.68*b.scale,i%3?'#ffdcef38':'#68587524');
+      }
+      runner(ctx,b,sin(t*1.16+n*2.7)*.05+.034*cos(1.62*t+n));
     }
   }
-
   function jelly(ctx,x,y,r,t,dir,meeting){
     const beat=sin(t*2.14),drift=.13*sin(.61*t);
     ctx.save();
@@ -713,7 +785,7 @@ function createDreamScene(plants){
   function water(ctx,{horizon,edge,zoom},t){
     // Intersecting travelling wave fronts, clipped to the pool's perspective.
     const depthRange=edge-horizon;
-    const rim=horizon+depthRange*.18;
+    const rim=horizon+depthRange*.2;
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(0,rim);ctx.lineTo(169,horizon+5);ctx.lineTo(231,horizon+5);
@@ -729,7 +801,7 @@ function createDreamScene(plants){
         const slope=sin(phase+j*2.84)+.54*sin(j*1.1-2*t);
         const x=200+(col-200)*zoom+(2+7*d)*slope+cos(phase)*2*d;
         const width=(2.2+7.4*d)*(1+.5*sin(phase*2));
-        ctx.globalAlpha=(.07+.19*d)*(.6+.4*cos(phase*3));
+        ctx.globalAlpha=(.06+.12*d)*(.6+.4*cos(phase*3));
         line(ctx,x-width,y,x,y+2*slope,x+width,y+slope,1.2+d,'#ffe6f2');
         line(ctx,x-width*.88,y+2,x,y+2+1.4*slope,x+width*.9,y+2,.85+d,'#755881');
       }
@@ -742,7 +814,7 @@ function createDreamScene(plants){
       const col=[26,63,132,200,283,347,382][i%7];
       const x=200+(col-200)*zoom+offset,amplitude=depth*1.4+.35;
       const length=(16+(1+sin(t*1.8+i))*22)*(.55+depth);
-      ctx.globalAlpha=.07+.19*(1+cos(t*2-i*.49))*.5;
+      ctx.globalAlpha=.04+.13*(1+cos(t*2-i*.49))*.5;
       line(ctx,x-length/2,y,x,y+amplitude*sin(i+t*1.8),x+length/2,y-.8,amplitude,i%3?'#ffc1db':'#d1f5ff');
     }
     ctx.restore();
@@ -756,10 +828,45 @@ function createDreamScene(plants){
     line(ctx,-7,-1,1,6,6,1,.9,'#ef91c1');
     ctx.restore();
   }
+  // Work in plant coordinates, with the soil as origin. Only the flower,
+  // leaves and glaze receive the moving reflections, never the empty space.
+  function poolLight(g,t){
+    g.save();
+    g.globalCompositeOperation='source-atop';
+    const beam=sin(.79*t)*27+sin(t*1.19)*14;
+    const key=g.createLinearGradient(-118+beam,-167,93+beam,-42);
+    key.addColorStop(0,'#fff6d800');
+    key.addColorStop(.14,'#fff3d738');
+    key.addColorStop(.37,'#ffeff00d');
+    key.addColorStop(.61,'#ffe1f100');
+    key.addColorStop(.86,'#ffe9cc2c');
+    key.addColorStop(1,'#f4e2ff00');
+    g.fillStyle=key;g.fillRect(-169,-250,338,246);
+    // Soft caustic bands shift phase in step with the travelling pool highlights.
+    for(let i=0;i<4;i++){
+      const phase=t*1.45+i*2.1;
+      const y=46-59*i+11*sin(phase*.7);
+      g.save();
+      g.translate(0,y);g.rotate(.24*cos(phase*.7));
+      const sheen=g.createLinearGradient(0,-17,0,17);
+      sheen.addColorStop(0,'#ffeefb00');
+      sheen.addColorStop(.48,i%2?'#c6f3ff1b':'#fff4df34');
+      sheen.addColorStop(1,'#ffeefb00');
+      g.fillStyle=sheen;g.fillRect(-167,-17,334,34);
+      g.restore();
+    }
+    for(const side of [-1,1]){
+      const x=side*(32+9*sin(t*1.45+side)),y=45+11*cos(t+side);
+      glow(g,x,y,19,'#fff8d55b');
+      glow(g,x,y,6,'#fff6d466');
+    }
+    g.restore();
+  }
   function mount(panel,dream,motion,showBed){
     const canvas=panel.querySelector('canvas'),ctx=canvas.getContext('2d');
     const reduce=matchMedia('(prefers-reduced-motion: reduce)');
     const plate=document.createElement('canvas');
+    const subject=document.createElement('canvas'),fg=subject.getContext('2d');
     let ready=false,disposed=false,frame,last=-100,h,gesture,enabled,pattern,layout,banks,tool;
     // Keep the same wind and water phase as the UI remounts after tending a plant.
     const start=epoch??=performance.now(),waves=[];
@@ -772,13 +879,21 @@ function createDreamScene(plants){
       const box=canvas.getBoundingClientRect();
       if(disposed||!ready||!box.width||!box.height)return;
       h=400*box.height/box.width;
-      const density=Math.min(2,devicePixelRatio||1);
+      const density=Math.min(2.5,devicePixelRatio||1,1080/box.width);
       canvas.width=plate.width=Math.round(box.width*density);
       canvas.height=plate.height=Math.round(box.height*density);
+      const scale=Math.min(1.14,h/710)*canvas.width/400;
+      subject.width=Math.ceil(344*scale);
+      subject.height=Math.ceil(366*scale);
+      fg.scale(subject.width/344,subject.height/366);
+      fg.translate(172,264);
+      fg.lineCap='round';
+      fg.imageSmoothingQuality='high';
       const back=plate.getContext('2d');
       for(const g of [ctx,back]){
         g.setTransform(canvas.width/400,0,0,canvas.height/h,0,0);
         g.lineCap='round';
+        g.imageSmoothingQuality='medium';
       }
       layout=courtyard(back,h);
       banks=shores(back,dream.beds||[],layout);
@@ -850,16 +965,19 @@ function createDreamScene(plants){
       shadow.addColorStop(1,'#633e6400');
       oval(ctx,3,-19,85,85,shadow);
       ctx.restore();
-      ctx.drawImage(art.pot,-62.5,-115,125,116);
       ctx.translate(0,-96);
+      fg.clearRect(-172,-264,344,366);
+      fg.drawImage(art.pot,-62.5,-19,125,116);
       if(dream.active){
         const sway=since<2?.085*sin(since*9)*Math.exp(-since*1.8):0;
         const open=gesture?.grow?1-(1-Math.min(1,since))**3:1;
-        paintPlant(ctx,dream.active,t,sway,open,pattern);
-        if(dream.active.days.length>=6){
-          const p=t%14/4;
-          if(p>0&&p<1)petal(ctx,-74-36*p+10*sin(p*9),-149+220*p*p,p*6,.85);
-        }
+        paintPlant(fg,dream.active,t,sway,open,pattern);
+      }
+      poolLight(fg,t);
+      ctx.drawImage(subject,-172,-264,344,366);
+      if(dream.active?.days.length>=6){
+        const p=t%14/4;
+        if(p>0&&p<1)petal(ctx,-74-36*p+10*sin(p*9),-149+220*p*p,p*6,.85);
       }
       if(since<2&&kind==='water'){
         for(let i=0;i<22;i++){

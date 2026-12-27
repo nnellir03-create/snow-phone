@@ -149,18 +149,18 @@ function gardenView(garden){
 function gardenScreen(space,char,now=Date.now()){
   if(!space.garden?.active){
     const oldEntries=Object.entries(space.garden?.journal||{}).filter(([id])=>Object.hasOwn(legacyPlants,id));
-    const old=oldEntries.map(([id,entry])=>'<details><summary>'+gardenText(...legacyPlants[id])+'</summary>'+
+    const old=oldEntries.map(([id,entry])=>'<article><h3>'+gardenText(...legacyPlants[id])+'</h3>'+
       '<div data-garden-output="'+id+'">'+gardenJournalOutput(id,entry,char)+'</div>'+
       '<form data-garden-journal="'+id+'"><textarea aria-label="'+gardenText('我的评语','My note')+'" name="comment" maxlength="400" data-keep-language>'+esc(entry.user||'')+'</textarea>'+
-      '<button type="submit" class="soft">'+gardenText('保存评语','Save note')+'</button></form></details>').join('');
+      '<button type="submit" class="soft">'+gardenText('保存评语','Save note')+'</button></form></article>').join('');
     const history=(space.garden?.careHistory||[]).slice(-12).reverse().map(row=>{
       const actor=row.who==='char'?esc(name(char)):gardenText('我','Me');
       const label=Object.hasOwn(gardenTasks,row.task)?gardenText(...gardenTasks[row.task]):gardenText('照料','Care');
       return '<li><time>'+esc(new Date(row.at).toLocaleDateString(systemLocale()))+'</time><span data-keep-language>'+
         actor+' · '+label+'</span></li>';
     });
-    const previous=history.length?'<details data-old-care><summary>'+gardenText('最近的旧花照料记录','Recent care in your earlier garden')+
-      '</summary><ul>'+history.join('')+'</ul></details>':'';
+    const previous=history.length?'<article data-old-care><h3>'+gardenText('最近的旧花照料记录','Recent care in your earlier garden')+
+      '</h3><ul>'+history.join('')+'</ul></article>':'';
     return dream.screen(space,char,old+previous);
   }
   const garden=gardenView(space.garden)||{}, plant=gardenPlant(garden), species=plant?.species;

@@ -71,7 +71,7 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   page.on('response',r=>{
     if(!r.url().includes('/frontend/garden/'))return;
     const name=r.url().split('/').pop();
-    if(['bank.webp','sprigs.webp','jellies.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
+    if(['bank.webp','sprigs.webp','jellies.webp','cane.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
     else assets.push(r.headers()['content-type']);
   });
   await page.goto(origin,{waitUntil:'networkidle'});
@@ -79,7 +79,7 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   assert.equal(layers.length,0);
   await openGarden(page);
   assert.ok(assets.length===7&&assets.every(type=>type==='image/webp'));
-  assert.deepEqual(layers.sort(),['bank.webp','jellies.webp','sprigs.webp'].map(key=>[key,'image/webp']));
+  assert.deepEqual(layers.sort(),['bank.webp','cane.webp','jellies.webp','sprigs.webp'].map(key=>[key,'image/webp']));
   assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
   assert.equal(await page.locator('[data-dream=plant]').count(),3);
   assert.equal(writes.length,0);
@@ -105,14 +105,14 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   assert.equal(saved().dream.beds[0].species,'pinkrose');
   assert.equal(saved().journal.pinkrose.count,1);
   await page.locator('.dream-garden canvas').tap({position:{x:22,y:350}});
-  const first=page.locator('dialog[open] [data-dream-bed="0"][open]');
+  const first=page.locator('dialog[open] [data-dream-bed="0"]:visible');
   assert.equal(await first.locator('li').count(),7);
-  assert.match(await first.locator('summary').innerText(),/粉玫瑰/);
+  assert.match(await first.locator('h3').innerText(),/粉玫瑰/);
   await page.reload();
   await openGarden(page);
   assert.equal(await page.locator('[data-dream=plant]').count(),4);
   await select(page,'[data-couple-panel=dream-journal]');
-  await select(page,'[data-couple-dialog=dream-journal] details summary');
+  await select(page,'[data-couple-dialog=dream-journal] [data-dream=specimen]');
   const message='一朵花 <b>不改变</b> 🌷';
   await page.locator('[data-couple-dialog=dream-journal] textarea').fill(message);
   await action('[data-dream=comment]');
@@ -132,7 +132,8 @@ test('Archived flowers keep their own paired markings across reloads, even for t
   const {page,writes}=await gardenPage(t,{dream:{beds}});
   const portrait=async index=>{
     const entry=page.locator('[data-dream-bed="'+index+'"]');
-    await entry.locator('summary').tap();
+    await select(page,index?'[data-dream=specimen][data-value="1"]':'[data-dream=previous]');
+    await entry.waitFor({state:'visible'});
     const picture=entry.locator('figure');
     assert.equal(await picture.count(),1);
     await picture.locator('canvas').waitFor();
@@ -271,6 +272,78 @@ test('Dragging a tool needs a drop over the pot, repeat gestures stay visual, an
   assert.equal(saved().dream.active.days.length,4);
 });
 
+function floweringBed(index){
+  return {species:'pinkrose',started:now-(index+1)*8*oneDay,movedAt:now-index*8*oneDay,
+    days:Array.from({length:7},(_,i)=>({day:date(i-index*8-8),user:{task:'water',at:now+(i-index*8-8)*oneDay}}))};
+}
+
+test('The flower album opens a separate specimen and returns to flowers without expanding a row',async t=>{
+  const beds=[floweringBed(1),floweringBed(0)];
+  const {page,writes,visits}=await gardenPage(t,{dream:{beds}});
+  await page.setViewportSize({width:320,height:568});
+  await page.goto(origin);
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-journal]');
+  const album=page.locator('dialog[open]');
+  assert.equal(await album.locator('details,summary').count(),0);
+  const rose=album.locator('[data-dream=specimen][data-value="1"]');
+  await rose.tap();
+  const flower=album.locator('[data-dream-bed="1"]');
+  await flower.locator('figure canvas').waitFor();
+  assert.equal(await rose.isVisible(),false);
+  await flower.locator('[data-dg-day="0"]').tap();
+  await flower.locator('[data-dg-event="0"]').waitFor();
+  await select(page,'[data-dream=previous]:visible');
+  await album.locator('[data-dream-bed="0"] figure canvas').waitFor();
+  assert.equal(await flower.isVisible(),false);
+  await select(page,'[data-dream=album]:visible');
+  await rose.waitFor();
+  assert.ok(await album.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await album.locator('.dg-album [data-dg-turn="1"]').tap();
+  const preview=album.locator('.dg-seeds [data-dream=preview]:visible').first();
+  await preview.tap();
+  await album.locator('.dg-preview h3').waitFor();
+  await select(page,'[data-dream=album]:visible');
+  assert.equal(await preview.evaluate(el=>el.ownerDocument.activeElement===el),true);
+  const area=await album.locator('.dg-album .dg-seeds:visible').boundingBox();
+  const device=await page.context().newCDPSession(page);
+  for(const [type,x] of [['touchStart',.18],['touchMove',.38],['touchMove',.76],['touchEnd',0]]){
+    await device.send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x:area.x+x*area.width,y:area.y+48}]:[]});
+  }
+  await rose.waitFor();
+  assert.equal(await album.locator('[data-dream-bed]:visible,.dg-preview:visible').count(),0);
+  assert.equal(writes.length+visits.length,0);
+});
+
+test('Rose petals catch the light and both transplanted plants cover the tiled rim on tall screens',async t=>{
+  const {page,writes}=await gardenPage(t,{dream:{active:floweringBed(0),beds:[floweringBed(2),floweringBed(1)]}});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await openGarden(page);
+  const {light,coverage}=await page.locator('.dream-garden canvas').evaluate(c=>{
+    const w=c.width,h=c.height,data=c.getContext('2d').getImageData(0,0,w,h).data;
+    let lit=0,pink=0;
+    const coverage=[0,0];
+    for(let i=0;i<data.length;i+=4){
+      const x=i/4%w/w,y=Math.floor(i/4/w)/h;
+      const r=data[i],g=data[i+1],b=data[i+2];
+      // Use the large blossom above the pot, excluding the pink arch reflections.
+      if(x>.32&&x<.52&&y>.43&&y<.57&&r>202&&r-b>15&&r-g>23){
+        pink++;
+        if(r>=246)lit++;
+      }
+      // Near each outer wall, test the leaves/petals where the coping meets the water.
+      if((x<.075||x>.925)&&y>.396&&y<.414&&(g>b+3||r>b+12))coverage[Number(x>.5)]++;
+    }
+    return {light:lit/Math.max(pink,1),coverage:coverage.map(n=>n/(w*h*.075*.018))};
+  });
+  t.diagnostic(JSON.stringify({light,coverage}));
+  assert.ok(coverage.every(value=>value>.3),'The planting must touch both banks');
+  assert.ok(light>.52,'The pink petals need a broad luminous face');
+  assert.equal(writes.length,0);
+});
+
 test('The moon and its arches keep equal horizontal and vertical scale on tall and short phones',async t=>{
   const {page,writes}=await gardenPage(t);
   await page.addInitScript(()=>{
@@ -324,7 +397,7 @@ test('Hiding the controls, stroking the pool and tapping jellyfish do not save o
   await page.mouse.up();
   assert.equal(await page.locator('dialog[open]').count(),0);
   await page.locator('.dream-garden canvas').tap({position:{x:20,y:239}});
-  await page.locator('[data-dream-bed="0"][open]').waitFor();
+  await page.locator('[data-dream-bed="0"]').waitFor({state:'visible'});
   assert.equal(writes.length+visits.length,0);
 });
 
@@ -352,12 +425,12 @@ test('An existing pot stays in its original garden until the user finishes it an
   assert.equal(writes.length,0);
   await action('[data-garden-action=clear]');
   await select(page,'[data-couple-panel=dream-journal]');
-  await select(page,'[data-couple-dialog=dream-journal] details:has([data-garden-journal=rose]) summary');
+  await select(page,'[data-couple-dialog=dream-journal] [data-dream=old]');
   await page.locator('[data-garden-output=rose] span').waitFor({state:'visible'});
   assert.equal(await page.locator('[data-garden-journal=rose] textarea').inputValue(),'旧评语 🌹');
   assert.ok((await page.locator('[data-garden-output=rose]').innerText()).includes('My first rose.'));
   assert.equal(await page.locator('[data-old-care] li').count(),1);
-  await select(page,'[data-old-care] summary');
+  assert.equal(await page.locator('dialog[open] details,dialog[open] summary').count(),0);
   await page.locator('[data-old-care] li').waitFor({state:'visible'});
   assert.match(await page.locator('[data-old-care] li').innerText(),/浇水/);
   assert.deepEqual(saved().careHistory,legacy.active.careLog);

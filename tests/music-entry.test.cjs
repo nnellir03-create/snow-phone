@@ -54,7 +54,7 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     assert.match(response.headers.get('content-type'), /^text\/javascript/);
     assert.ok((await response.text()).length > 0);
   }
-  for (const id of ['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies']) {
+  for (const id of ['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane']) {
     const file = 'frontend/garden/' + id + '.webp';
     const response = await fetch(origin + '/' + file);
     assert.equal(response.status, 200, file);

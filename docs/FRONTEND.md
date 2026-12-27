@@ -13,7 +13,7 @@
 
 ## 情侣空间花园
 
-[梦境花园](DREAM_GARDEN.md) 在「种花」页面加载[样式](../frontend/dream.css)和十张本地 WebP。[生长规则](../frontend/dream-plants.js)、[场景](../frontend/dream-scene.js)与[交互和保存](../frontend/dream-garden.js)均在 social 脚本组。月亮和拱门保持原始宽高比，池水单独适配屏幕。切页或重新渲染时释放上一幅画面的动画帧、尺寸观察和可见性监听。打开整页时只登记一次角色到访，渲染和重载画面都不会再次登记。
+[梦境花园](DREAM_GARDEN.md) 在「种花」页面加载[样式](../frontend/dream.css)和十一张本地 WebP。[生长规则](../frontend/dream-plants.js)、[场景](../frontend/dream-scene.js)与[交互和保存](../frontend/dream-garden.js)均在 social 脚本组。月亮和拱门保持原始宽高比，池水单独适配屏幕。花册和单株页支持滑动或点按箭头翻页。切页或重新渲染时释放上一幅画面的动画帧、尺寸观察和可见性监听。打开整页时只登记一次角色到访，渲染和重载画面都不会再次登记。
 
 ## 状态和生命周期
 
