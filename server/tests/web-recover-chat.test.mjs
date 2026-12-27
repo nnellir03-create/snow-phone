@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import test from 'node:test';
+import seed from '../../tests/fixtures/legacy-save.json' with {type:'json'};
 import {openAccount,origin} from './web-account-fixture.mjs';
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const text='  原文 🌿\nDo not trim this.  ',bubbles=['始终保留  原文','One more line.'];
-async function conversation(t){
+async function conversation(t,{settings={},reply={}}={}){
   const {page,context,authority:{repo}}=await openAccount(t,{
-    roles:['a','b'].map(id=>({id,name:'Synthetic '+id,permissions:{}})),messages:[],settings:{systemLanguage:'en'}
+    roles:['a','b'].map(id=>({id,name:'Synthetic '+id,permissions:{}})),messages:[],settings:{systemLanguage:'en',...settings}
   });
   const sourceId=randomUUID(),turnId=randomUUID(),attemptId=randomUUID();
   const profile={id:sourceId,role:'a',author:'user',turnId,text,createdAt:Date.now()};
   repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:sourceId,profile}]});
-  const result={turnId,attemptId,requestId:randomUUID(),reply:{bubbles}};
+  const result={turnId,attemptId,requestId:randomUUID(),reply:{bubbles,...reply}};
   const task={path:'/api/v1/b2/private-chat',id:randomUUID(),status:200,type:'text/event-stream; charset=utf-8',
     context:{sourceId,turnId,attemptId,role:'a',textHash:hash(text)},
     body:'event: tool_request\ndata: {"toolName":"create_signed_note"}\n\nevent: delta\ndata: {"text":"Partial"}\n\nevent: done\ndata: '+JSON.stringify(result)+'\n\n'};
@@ -55,6 +56,22 @@ test('a detached private stream saves only the final bubbles to its original con
   assert.deepEqual(repo.watermark(),head);
   assert.deepEqual(requests,[]);
 });
+
+for(const [behavior8,reaction,expected] of [[true,'❤️','❤️'],[false,'❤️',undefined],[true,'not an emoji',undefined]]){
+  test('detached reaction respects the current setting '+behavior8+' and validates '+reaction,async t=>{
+    const {page,load,repo,recover,requests}=await conversation(t,{settings:{behavior8},reply:{reaction}});
+    assert.equal(await recover(),true);
+    const rows=()=>repo.conversations.list('a',10).items.map(row=>row.profile);
+    assert.deepEqual(rows().map(m=>m.text),[text,...bubbles]);
+    assert.deepEqual(rows().map(m=>m.aiReaction),[expected,undefined,undefined]);
+    const head=repo.watermark();
+    await load(page);
+    assert.equal(await recover(),true);
+    assert.deepEqual(repo.watermark(),head);
+    assert.equal(rows()[0].aiReaction,expected);
+    assert.deepEqual(requests,[]);
+  });
+}
 
 test('recovery rejects unknown sources, expired attempts, incomplete streams and other roles',async t=>{
   const {repo,task,recover,result,requests}=await conversation(t);
@@ -132,3 +149,42 @@ test('the original document acknowledges a private turn only after its business 
   assert.deepEqual(await page.evaluate(()=>globalThis.acknowledged),[attempt]);
   assert.equal(repo.conversations.list('a',10).items.at(-1).profile.attemptId,attempt);
 });
+
+for(const [enabled,label,expected] of [[true,'Wave',0],[false,'Wave',undefined],[true,'New name',undefined]]){
+  test('detached sticker checks permission '+enabled+' and current label '+label,async t=>{
+    const settings={behavior4:enabled,stickers:[seed.messages[1].photo],stickerNames:[label]};
+    const {page,load,repo,recover,requests}=await conversation(t,{settings,reply:{sticker:{index:0,name:'Wave'}}});
+    assert.equal(await recover(),true);
+    assert.deepEqual(repo.conversations.list('a',10).items.map(row=>row.profile.stickerIndex),[undefined,undefined,expected]);
+    await load(page);
+    await page.locator('#dock [data-go=messages]').tap();
+    await page.locator('[data-role=a][data-go=chat]').tap();
+    await page.locator('#thread').getByText(bubbles[1],{exact:true}).waitFor();
+    assert.deepEqual(await page.locator('#thread .chat-sticker').evaluateAll(nodes=>nodes.map(n=>n.alt)),expected===0?['Wave']:[]);
+    assert.deepEqual(requests,[]);
+  });
+}
+
+for(const change of ['rename','disable','unchanged']){
+  test('private recovery checks the final sticker and reaction permissions after '+change,async t=>{
+    const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const {page,repo,recover,requests}=await conversation(t,{
+      settings:{behavior4:true,behavior8:true,stickerNames:['Wave'],stickers:[image]},
+      reply:{reaction:'❤️',sticker:{index:0,name:'Wave'}}
+    });
+    const {revision,value}=repo.apps.read().apps.find(row=>row.id==='settings');
+    const patch=change==='rename'?{stickerNames:['Hello']}:change==='disable'?{behavior4:false,behavior8:false}:{};
+    if(change!=='unchanged')repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{...value,...patch}});
+    assert.equal(await recover(),true);
+    const rows=repo.conversations.list('a',10).items.map(row=>row.profile);
+    assert.deepEqual(rows.map(m=>m.text),[text,...bubbles]);
+    assert.equal(rows[0].aiReaction,change==='disable'?undefined:'❤️');
+    assert.equal(rows.at(-1).stickerIndex,change==='unchanged'?0:undefined);
+    await page.locator('#dock [data-go=messages]').tap();
+    await page.locator('[data-role=a][data-go=chat]').tap();
+    await page.locator('#thread').getByText(bubbles[1],{exact:true}).waitFor();
+    assert.equal(await page.locator('#thread .chat-sticker').count(),change==='unchanged'?1:0);
+    assert.equal(await page.locator('#thread .reaction-badge').count(),change==='disable'?0:1);
+    assert.deepEqual(requests,[]);
+  });
+}

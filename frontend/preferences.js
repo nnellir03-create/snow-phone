@@ -87,12 +87,17 @@ function stickerImportHint(){
 }
 function stickerPreviewHTML(){
   const alt=voiceAddressText('已导入的表情','Imported sticker');
-  return (state.settings.stickers||[]).map(src=>'<img class="ref" alt="'+alt+'" src="'+pic(src)+'">').join('');
+  const label=voiceAddressText('表情名称','Sticker name');
+  return (state.settings.stickers||[]).map((src,i)=>'<label><img class="ref" alt="'+alt+'" src="'+pic(src)+'">'+
+    '<input type="text" data-sticker-name="'+i+'" maxlength="32" aria-label="'+label+' '+(i+1)+'" placeholder="'+label+
+    '" value="'+esc(state.settings.stickerNames?.[i]||'')+'"></label>').join('');
 }
 function stickerManagement(){
   return heading('表情包')+'<div class="grouped-card" style="padding:14px 16px;gap:12px">'+
     '<button type="button" class="black-pill-action" data-action="chooseStickers">导入表情包</button>'+
     '<input id="stickers" type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif">'+
+    '<small>'+voiceAddressText('开启「允许发起 App 功能」后，私聊模型可按名称选用表情。留空仅自己使用。',
+      'With tools enabled, the chat model can choose stickers by name. Leave a name blank to keep it private.')+'</small>'+
     '<small id="stickerStatus" role="status"></small><div id="stickerPreview">'+stickerPreviewHTML()+'</div></div>';
 }
 function general(){
@@ -195,6 +200,17 @@ async function changeWallpaper(t){
   }
 }
 async function changePreference(t){
+  if(t.dataset.stickerName!==undefined){
+    const index=Number(t.dataset.stickerName),stickers=state.settings.stickers;
+    if(!Number.isSafeInteger(index)||!stickers?.[index])return;
+    t.value=t.value.trim().slice(0,32);
+    state.settings.stickerNames=stickers.map((_,i)=>i===index?t.value:state.settings.stickerNames?.[i]||'');
+    const status=view.querySelector('#stickerStatus');
+    status.textContent='';
+    const persisted=await save();
+    status.textContent=persisted?voiceAddressText('名称已保存','Name saved'):voiceAddressText('名称待保存','Name pending save');
+    return;
+  }
   if(t.dataset.setting!==undefined){
     if(t.checkValidity()){
       state.settings[t.dataset.setting]=t.type==='checkbox'?t.checked:(t.type==='number'||t.type==='range')?t.valueAsNumber:t.value;

@@ -354,3 +354,85 @@ test('a role replacement during image settings lookup cannot substitute another 
   });
   assert.deepEqual(result,['request_cancelled',0]);
 });
+
+test('A slow favorite dismisses the glass sheet, then draws a heart only after save',async t=>{
+  const page=await fixture(t);
+  const gate=Promise.withResolvers();
+  let writes=0;
+  await page.route('**/business/page',async route=>{
+    if(route.request().method()==='PUT'){writes++;await gate.promise;}
+    await route.fallback();
+  });
+  await page.evaluate(()=>{
+    fixture.go('chat','a');
+    fixture.messageMenu(fixture.state.messages[0]);
+  });
+  const sheet=page.locator('dialog.message-dialog'),heart=page.locator('.message-saved-heart');
+  for(const selector of ['.composer','.bubble.mine','dialog.message-dialog']){
+    const styles=await page.locator(selector).first().evaluate(el=>{
+      const css=globalThis.getComputedStyle(el);
+      return [css.backdropFilter,css.backgroundColor,css.boxShadow];
+    });
+    assert.match(styles[0],/blur\(12px\)/);
+    assert.match(styles[1],/^rgba/);
+    assert.match(styles[2],/inset/);
+  }
+  try{
+    const status=await sheet.locator('[data-message=couple]').evaluate(el=>{
+      el.click();
+      return el.closest('dialog').querySelector('.message-status').textContent;
+    });
+    assert.equal(status,'');
+    await sheet.waitFor({state:'detached'});
+    await page.evaluate(()=>fixture.go('chat','a'));
+    await page.locator('.composer textarea[name=message]').fill('still typing');
+    assert.equal(await heart.count(),0);
+  }finally{gate.resolve();}
+  await heart.waitFor();
+  assert.equal(writes,1);
+  assert.equal(await heart.evaluate(el=>globalThis.getComputedStyle(el).animationName),'favorite-pop');
+  assert.equal(await page.locator('.composer textarea[name=message]').inputValue(),'still typing');
+});
+
+test('A rejected favorite keeps the heart off and permits retry with motion disabled',async t=>{
+  const page=await fixture(t);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.route('**/business/page',route=>route.request().method()==='PUT'?
+    route.fulfill({status:422,json:{code:'invalid'}}):route.fallback());
+  await page.evaluate(()=>{
+    fixture.go('chat','a');
+    fixture.messageMenu(fixture.state.messages[0]);
+  });
+  await page.locator('[data-message=couple]').click();
+  await page.locator('dialog.phone-question[data-phone-question=alert]').waitFor();
+  assert.equal(await page.locator('.message-saved-heart').count(),0);
+  assert.equal(await page.evaluate(()=>Object.keys(fixture.state.couples.a.keepsakes).length),0);
+  await page.locator('dialog.phone-question button').last().click();
+  await page.unroute('**/business/page');
+  await page.evaluate(()=>fixture.messageMenu(fixture.state.messages[0]));
+  await page.locator('[data-message=couple]').click();
+  const heart=page.locator('.message-saved-heart');
+  await heart.waitFor();
+  assert.equal(await heart.evaluate(el=>globalThis.getComputedStyle(el).animationName),'none');
+});
+
+test('Saving a staged message keeps the heart on the same bubble after a redraw',async t=>{
+  const page=await fixture(t);
+  await page.evaluate(()=>{
+    const m=fixture.state.messages[0];
+    m.bubbleParts=['One','Two'];
+    m.text=m.bubbleParts.join('\n');
+    fixture.go('chat','a');
+    fixture.messageMenu(m);
+  });
+  const button=page.locator('[data-message=couple]');
+  await button.click();
+  const heart=page.locator('#thread [data-bubble]:has(.message-saved-heart) .bubble-text');
+  await heart.waitFor();
+  assert.equal(await heart.textContent(),'Two');
+  await page.evaluate(()=>fixture.go('chat','a'));
+  assert.equal(await heart.textContent(),'Two');
+  await page.evaluate(()=>fixture.messageMenu(fixture.state.messages[0]));
+  await button.click();
+  await heart.waitFor({state:'detached'});
+});

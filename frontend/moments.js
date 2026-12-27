@@ -101,7 +101,12 @@ async function refreshMoments(button){
   momentRefreshJobs.add(char.id);
   button.disabled=true;button.setAttribute('aria-busy','true');status.textContent='';
   try{
-    const raw=await requestGlobalText('moment-update-with-image',{current:{text:'Write a new post for Moments.'},history:[],
+    // Give each author a text-only turn even if the provider always suggests a picture.
+    const recent=state.posts.filter(post=>post.author===char.id).slice(-2);
+    const textOnly=state.settings.momentsImages===false||recent.length===2&&recent.every(post=>post.photo);
+    const prompt=textOnly?'Write a text-only post for Moments. Leave imageDescription empty.':
+      'Write a new post for Moments. Only suggest a picture if it adds something to the story.';
+    const raw=await requestGlobalText('moment-update-with-image',{current:{text:prompt},history:[],
       persona:characterPersona(char),
       app:textResponseLanguage()},AbortSignal.timeout(35000),undefined,{role:char.id});
     if(!state.roles.includes(char))return;
@@ -113,7 +118,7 @@ async function refreshMoments(button){
       if(typeof result.imageDescription==='string')description=result.imageDescription.trim().slice(0,1600);
     }catch(error){if(/^\s*(?:\{|```)/.test(raw))throw error;}
     const post={id:uuid(),author:char.id,text:text.trim().slice(0,1000),visibility:'public',comments:[],createdAt:Date.now()};
-    if(description&&state.settings.momentsImages!==false)post.imageDescription=description;
+    if(!textOnly&&description&&state.settings.momentsImages!==false)post.imageDescription=description;
     state.posts.push(post);
     if(!await save()){state.posts=state.posts.filter(item=>item!==post);throw Error('动态未保存。');}
     if(['feed','charFeed'].includes(route.page))render();

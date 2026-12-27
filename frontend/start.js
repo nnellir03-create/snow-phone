@@ -94,7 +94,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     forumText,forumActive,forumView,forumPeople,createForumData,forumData,saveForum,
     forumPerson,forumEngagement,forumRanges,forumCountries,forumPreferences,forumScreen,
     redrawForum,forumBack,deleteForumPost,showForumDelete,submitForum,clickForum}=forum;
-  const chatJobsApi=createChatJobs({state:fields('settings messages'),systemLocale,systemText,route,view,esc,
+  const chatJobsApi=createChatJobs({pic,state:fields('settings messages'),systemLocale,systemText,route,view,esc,
     messages:(...args)=>messages(...args),
     eligibleChatContext:(...args)=>eligibleChatContext(...args),accountMode,
     messageQuotes:(...args)=>messageQuotes(...args),
@@ -459,7 +459,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {userProfile,identityCards,clickIdentity}=createIdentity({legacyStore,phoneDialogs,state:fields('user'),route,view,esc,avatar,heading,saveState,
     field,profileImagePicker,uiIcon,forumText,render,uuid,
     imageDataUrl,readImage});
-  const {messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
+  const {savingFavorites,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
     renderBubble,defaultReactions,savedReactions,reactionButtons}=createBubbles({state:fields('couples messages settings roles'),systemLocale,systemText,esc,pic,name,
     walletMoney,amber,withdrawnLabel,messageQuotes,chatDeliveryStatus,displayChatMessage,
     uiIcon,voiceAddressText,sttMicIcon,deliveryOrder,giftLid,deliveryChatCard,player,
@@ -482,7 +482,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
     route,pending,view,name,cachedPictures,localDay,desktopNotePreview,parsePlannedNote,
     chatTimeline,dailyChange,dailyZone,chatResults,modelClient,rememberChatFailure,chatResult,
-    chatThreadContent,withdrawalNotice,saveRecoveredTask,
+    chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
     recoverCharMedia:(...args)=>recoverCharMedia(...args),
     showIncomingMessage:(...args)=>showIncomingMessage(...args),togetherSpace,
     render,uuid},{
@@ -494,7 +494,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {openChatBubble,messageMenu}=createMessageActions({phoneDialogs,legacyStore,state:fields('settings','messages'),systemLocale,systemText,
     showTemporaryDialog,route,view,esc,pic,messages,save,walletMoney,newCalendarEvent,
     chatQuoteDrafts,quoteUnavailable,quoteText,draftQuotes,addChatQuote,readOnlyQuoteMenu,
-    memoryPreview,messageSavedByUser,savedHeart,savedReactions,reactionButtons,chatJobs,
+    memoryPreview,savingFavorites,messageSavedByUser,savedHeart,savedReactions,reactionButtons,chatJobs,
     chatResults,chatStaged,modelClient,textRequestFailure,stopChatJob,rememberChatFailure,
     clearWithdrawnMedia,withdrawalNotice,replyToPrivateMessage:(...args)=>replyToPrivateMessage(...args),saveChatPhoto,clearMessageAudio,
     voiceBlob,downloadBlob,imagesApi,sceneRowIds,generateMessageImage,generateChatScene,
@@ -601,7 +601,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     mayOfferAgentCall,showAgentVoiceCall,replyContext,stageReply});
   const {openChatExtra,giveSimulatedGift}=createChatExtras({legacyStore,state:fields('messages settings roles wallet'),pageWrites,systemLocale,
     systemText,route,view,pic,role,name,cachedPictures,infoBubble,save,settleWalletRecord,
-    walletMoney,walletRollback,runWalletTask,walletDebit,amber,uiIcon,stickerImportHint,
+    walletMoney,walletRollback,runWalletTask,walletDebit,amber,uiIcon,stickerImportHint,chatStaged,chatStagedBubbles,
     rolePosting,player,musicApp,commitAppToolFields,shop,toysApi,
     render,go,uuid,readImage,setChatExtras,
     showChatGifts,openVoiceCall});

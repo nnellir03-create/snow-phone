@@ -390,10 +390,6 @@ button.profile-hero strong{min-width:0;overflow-wrap:anywhere;font-size:1.27em;l
 .voice-wave{display:flex;gap:2px;align-items:center;height:12px}
 .chat-screen .bubble{position:relative}
 .message-saved-heart{position:absolute;top:0;right:10px;transform:translateY(-50%);display:grid;place-items:center;width:21px;height:19px;border-radius:20px;background:var(--surface);color:var(--ink);box-shadow:0 1px 5px #0002;font-size:12px;line-height:1}
-.message-saved-heart.just-saved{animation:saved-heart-pop .24s ease-out}
-@keyframes saved-heart-pop{from{transform:translateY(-50%) scale(.45);opacity:0}to{transform:translateY(-50%) scale(1);opacity:1}}
-@media(prefers-reduced-motion:reduce){.message-saved-heart.just-saved{animation:none}}
-body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .voice-wave i{width:2px;border-radius:3px;background:var(--ink-muted);opacity:.6}
 .bubble-reactions{position:absolute;bottom:-8px;left:calc(100% - 13px);display:flex;gap:2px;width:max-content;pointer-events:none;user-select:none;direction:ltr}
 .mine>.bubble-reactions{left:auto;right:calc(100% - 13px)}
@@ -531,3 +527,16 @@ body[data-snow-phone-motion=off] .message-saved-heart.just-saved{animation:none}
 .reaction-input input{min-width:0}
 .emoji-preference{margin-top:8px}
 .post-delete{background:#FEE2E2!important;color:#DC2626!important;font-weight:600}
+
+/* Shared sticker picker and named library. Reserve space before local media resolves. */
+#extraStatus .chat-sticker-tray,#stickerPreview{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,72px),1fr));gap:8px}
+#extraStatus:has(.chat-sticker-tray){max-height:min(38dvh,280px);overflow:auto;overscroll-behavior:contain}
+#extraStatus .chat-sticker-tray{padding:8px}
+#extraStatus .chat-sticker-tray button,#stickerPreview label{display:grid;min-width:0;gap:5px;align-content:start;justify-items:center;padding:6px;border-radius:15px;background:var(--surface-soft)}
+#extraStatus .chat-sticker-tray img,#stickerPreview .ref{display:block;margin:0;aspect-ratio:1;width:100%;height:auto;object-fit:contain;border-radius:10px}
+#extraStatus .chat-sticker-tray span{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px}
+#stickerPreview{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr))}
+#stickerPreview input{width:100%;min-width:0;text-align:center;padding:7px 2px;border-radius:10px;font-size:14px}
+#thread img.chat-sticker{display:block;width:88px;height:88px;object-fit:contain;border-radius:12px}
+#thread .chat-sticker.from-user,#thread .chat-status-item .chat-sticker{justify-self:end;margin-inline-start:auto}
+#thread .chat-sticker.from-role{justify-self:start}

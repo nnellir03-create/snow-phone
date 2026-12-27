@@ -19,6 +19,7 @@ function createReplyDraft({state,amber,toolBindingApi,applyChatQuotes,attachList
       createdAt:targets[index]?.createdAt??Date.now()+index,turnId,attemptId}));
     for(const reply of replies){
       if(reply.charMedia?.kind==='image')delete reply.photo;
+      delete reply.stickerIndex;
       delete reply.quotes;
       delete reply.quotePreviews;
       delete reply.agentActivity;
@@ -27,7 +28,7 @@ function createReplyDraft({state,amber,toolBindingApi,applyChatQuotes,attachList
       if(reply.savedVoice)reply.savedVoice=null;
       delete reply.voiceCall;
     }
-    applyChatQuotes(replies,chatActions);
+    applyChatQuotes(replies,chatActions,result.reply.sticker);
     if(replies.length&&body.personal?.voiceCall&&result.reply.voiceCall===true)replies[0].voiceCall=true;
     if(amber){
       for(const bubble of replies)delete bubble.amberCard;

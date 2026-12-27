@@ -28,6 +28,14 @@
 | 桌面与生活 | [桌面](../frontend/home.js) 保管分页与编辑状态。[日历](../frontend/calendar.js) 保管当前月、选择日、事件草稿及提交锁。[日程](../frontend/daily-work.js) 负责角色日程与日记刷新。[账本](../frontend/ledger.js)、[购物](../frontend/shopping.js)、[外卖](../frontend/delivery.js) 分别处理付款、购物车和订单交互。 |
 | 媒体与社交 | [播放器](../frontend/player.js) 按消息身份重新定位播放卡片，离开时按原规则缩小或停止。[音乐界面](../frontend/music-view.js) 保留列表与搜索返回位置。[论坛](../frontend/forum.js) 退出清理草稿，[朋友圈](../frontend/moments.js) 管理动态，[情侣空间](../frontend/together.js) 关闭面板，[查手机](../frontend/inspection.js) 结束访问计时。[阅读](../frontend/reader.js)、[世界书](../frontend/worldbook.js) 优先处理应用内返回，[备忘录](../frontend/notes.js) 管理编辑与搜索。 |
 
+## 私聊与社交交互
+
+- [消息操作](../frontend/message-actions.js)和[气泡](../frontend/bubbles.js)共用收藏的上一次确认状态。点击后弹层用 175 毫秒收起，保存成功再绘制爱心，失败沿用现有保存错误提示。分段文字的爱心固定在最后一段，系统减少动态效果和应用动画开关均生效。
+- [共用样式](../frontend/overrides.css)为发送栏、悬浮导航、菜单和弹层设置 12 像素背景模糊、透白底色、内高光和浅阴影。发送气泡沿用原主题色及透明度。全屏预览和通话保留主体，单独处理浮层控件。
+- [表情设置](../frontend/preferences.js)按导入顺序保存可编辑名称。表情索引跟随暂存文字段落。编辑合并末尾气泡时，保留这些段落的表情顺序。[私聊上下文](../frontend/reply-context.js)只在允许 App 功能时提供最近至多 64 个命名表情的索引和名称。名称最多 32 个字符，目录序列化后上限 4000 个字符。空名仅供用户自己用。角色回复与[任务恢复](../frontend/task-recovery.js)复核名称、索引和开关，贴在最后一条回复下。恢复提交时以最新存档再次核对表情回应开关和贴纸权限，失效时保留文字。
+- [X 论坛](../frontend/forum-posts.js)沿用全局开关和角色授权。刷新回到新帖，保留旧帖，标题和选项卡位于滚动区外。[页面写入](../ai/sqlite-page.js)补齐首次打开时合并所需的初始帖子和作者集合，从两个页面合并预置帖基线，保留双方的新增与删除。
+- [朋友圈](../frontend/moments.js)单图按原比例缩放。手动刷新时，同一角色最近两条都带照片或关闭配图时仅发文字，其余轮次由模型选择。
+
 ## 修改与验证
 
 - [独立模块测试](../tests/frontend-modules.test.cjs)、[保存测试](../tests/persistence.test.cjs) 与[账号设置测试](../tests/account-settings.test.cjs) 可在没有完整页面时加载实际工厂。使用合成消息、受控返回和失败读写。

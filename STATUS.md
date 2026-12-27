@@ -2,11 +2,19 @@
 
 ## 当前版本
 
+- 据本机发布记录，2026-12-27 香港时间 03:27，账号站在原地址切换到 `ui9-2b7b665e2dcc`，对应发布支线 [e3d7457](https://github.com/nnellir03-create/snow-phone/commit/e3d7457a9756e2373df9f1ed3f7a0051abcf28c0)。以下本地改动尚未发布。
+
+## 前次上线记录
+
 - 2026-12-26 香港时间 23:32:13，账号站在原地址上线 `ui9-213495545019`。[PR #47](https://github.com/nnellir03-create/snow-phone/pull/47) 已合入 [main 0602bca](https://github.com/nnellir03-create/snow-phone/commit/0602bcaf5b8354dc301c8b33544ec48c75c132e8)。[PR CI](https://github.com/nnellir03-create/snow-phone/actions/runs/51967747273) 和 [main CI](https://github.com/nnellir03-create/snow-phone/actions/runs/51968138448) 各 12/12 通过。运行中 4,971 个文件与发布包一致，加密备份、账号服务、中继和 29 项匿名 HTTPS 检查通过。
 - 已上线账号版私聊按完整轮数读取、已受理任务恢复、启动压缩和分批并行读取。购物和外卖刷新保留上一轮内容，聊天礼物卡片保留图片和名称，移除价格、订单入口及动作回执。配图并发上限为 2。模型输出截断时仅接收可验证完整且无动作的纯文字回复，不重放未知结果。
 - [安卓感知助手 0.2.8](https://github.com/nnellir03-create/snow-phone/releases/tag/v0.2.8) 已发布。签名与 0.2.7 一致，下载回验通过，未做真机验证。默认安装移除 68 个包，旧音乐 CLI 已改为按需安装，独立锁仍包含 3 个上游弃用依赖。
 
 ## 最新进度
+
+- 2026-12-27，`improve/chat-social-1227` 基于 `e3d7457`。已在当前模块内接入[私聊与社交交互](docs/FRONTEND.md#私聊与社交交互)、[记忆依据](docs/MEMORY.md)和[日程上下文](docs/BACKEND_ARCHITECTURE.md#私聊与社交整合验证)。Docker 合成账号与模拟模型定向验证通过。独立审查后修复恢复私聊时的撤权与改名、首次打开论坛时的并发删除、编辑合并气泡时的贴纸丢失。Docker Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208，定向回归 31/31，退出码 0。发布前未验证付费模型和真机，远程 CI 与部署以对应提交的验收记录为准。
+
+## 此前的开发记录
 
 - 私聊服务端分支 `work/ai-autonomy` 基于 `dae34bc`，已完成[授权原文与更正复核](docs/MEMORY.md#私聊原文与更正)、[查询目录、预读与回执保护](docs/ACCOUNT_AGENT_TOOLS.md#私聊的工具选择与拒查)。普通账号单次尝试最多一条语言模型请求。首批 Docker 合成定向组 1461/1461。补充[笔记与共读候选、只读和预读边界](docs/ACCOUNT_AGENT_TOOLS.md#笔记与共读的候选和预读)至 `30d67be`，本批定向组 295/295、兼容逻辑 7/7。尚未合入、发布或验证远程 CI 与真实模型。
 - 2026-12-27 基于 `0602bca` 完成私聊参考图、带图拆泡、转账上下文、通讯录、记忆查看、收藏读回和日程错误提示的[审查与复验](docs/BACKEND_ARCHITECTURE.md#私聊与日程本地复验)。参考图发送前复核角色，查看召回时复核权限。发布以对应提交的 PR、main 检查和账号站验收记录为准。

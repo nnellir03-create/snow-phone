@@ -187,6 +187,8 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const observed=!restricted&&handlers?.size?await changedChatApps(reference,handlers,input.app.readingPosition,controller.signal):undefined;
     if(!valid()||observed&&reference!==toolBindingApi.appToolBinding)throw Error('request_cancelled');
     if(observed?.changes.length)body.changedApps=observed.changes;
+    const stickers=replyContext.stickerCatalog(restricted||message.kind==='amber');
+    if(stickers)input.app.stickers=stickers;
     const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):
       await client.privateChat(body,controller.signal,onEvent,id);
     job.pendingBill=result.requestId;

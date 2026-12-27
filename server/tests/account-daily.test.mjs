@@ -512,3 +512,16 @@ test('account claim enforces calendar window, role-specific allowance and token 
   assert.ok((await issue('a','diary',yesterday)).claimed);
   assert.ok((await issue('a','diary',eight,{manual:true,mcp:false})).claimed);
 });
+
+for(const enabled of [false,true])test('Manual schedule uses only permitted local timing '+enabled,async t=>{
+  const {tab}=await fixture(t);
+  const {ctx,char}=tab();
+  ctx.state.settings.behavior2=enabled;
+  ctx.modelConversation=()=>[{text:'Still here',author:'user',createdAt:morning-60000}];
+  let request;
+  ctx.requestGlobalText=async(_scene,input)=>{request=input;return schedule};
+  assert.equal((await ctx.requestCharacterDaily(char,'schedule',day,'manual')).status,'saved');
+  assert.equal(request.history.at(-1).text,'Still here');
+  assert.equal(request.app.localTime,enabled?'08:00':undefined);
+  assert.equal(request.app.lastMessageAt,enabled?day+' 07:59':undefined);
+});

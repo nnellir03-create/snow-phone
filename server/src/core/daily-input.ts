@@ -131,11 +131,17 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     personality:char.personality,relation:char.relation,prompt:char.prompt,background:char.bs,
     foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview},20000);
   const responseLanguage=languages.get(String(settings.language));
+  const clock=kind==='schedule'&&settings.behavior2===true?localClock(zone):undefined;
+  const hm=({hour,minute}:{hour:number;minute:number})=>
+    String(hour).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');
+  const latest=clock?.(items[0]!.at);
   const input=textInput.parse({current:{text:'Write the character’s '+kind+' for the supplied day.'},persona,
     history:items.reverse().map(i=>({role:i.author==='user'?'user':'assistant',text:i.text})),
-    app:{day,...responseLanguage?{responseLanguage}:{}}});
+    app:{day,...responseLanguage?{responseLanguage}:{},...latest&&{lastMessageAt:latest.day+' '+hm(latest)}}});
   const revision=kind==='schedule'?Number(existing?.revision??0):0;
   const fingerprint=createHash('sha256').update(JSON.stringify([role,row.revision,grant,zone,kind,revision,items,input])).digest('hex');
+  // A minute boundary during generation must not invalidate an otherwise unchanged day.
+  if(clock)input.app!.localTime=hm(clock(now));
   return {input,day,revision,fingerprint};
 }
 

@@ -28,6 +28,10 @@ function dailyHistory(char,kind,day,now){
   return modelConversation(char.id).filter(item=>dailyMaterial(char,item,now)&&
     (kind==='schedule'||localDay(new Date(item.createdAt))===day)).slice(kind==='schedule'?-12:-40);
 }
+function scheduleClock(now,last){
+  const hm=date=>date.toTimeString().slice(0,5);
+  return {localTime:hm(now),lastMessageAt:localDay(last)+' '+hm(last)};
+}
 function hasDailyEntry(char,kind,day){
   const data=char?.chatDaily;
   return kind==='schedule'?data?.schedule?.day>=day&&typeof data.schedule.text==='string'&&Boolean(parseCharacterSchedule(data.schedule.text)):
@@ -166,12 +170,13 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
   if(!accountMode&&!manual&&(attempts>=dailyGenAttemptLimit||dailyCharacterFailures.has(key)))return result('failed');
   const history=dailyHistory(char,kind,day,now);
   if(!history.length)return result('no_history');
-  const stamp=items=>JSON.stringify(items.map(item=>[item.id,item.author,item.createdAt,item.text]));
+  const timeAware=kind==='schedule'&&state.settings.behavior2===true;
+  const stamp=items=>JSON.stringify([timeAware,...items.map(item=>[item.id,item.author,item.createdAt,item.text])]);
   const snapshot=stamp(history);
   if(pending&&pending.snapshot!==snapshot){dailyPending.delete(key);return result('changed');}
   const current=()=>{
     guard?.();
-    return allowed()&&!done()&&stamp(dailyHistory(char,kind,day,now))===snapshot;
+    return allowed()&&!done()&&(!timeAware||state.settings.behavior2===true)&&stamp(dailyHistory(char,kind,day,now))===snapshot;
   };
   const wasUnknown=dailyUnknown.has(key);
   dailyCharacterRuns.add(key);
@@ -206,7 +211,7 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
         current:{text:kind==='schedule'?'Write the character’s schedule for the supplied day.':'Write the character’s diary for the supplied day.'},
         history:history.map(item=>({role:item.author==='user'?'user':'assistant',text:item.text})),
         persona:characterPersona(char),
-        app:{day,...textResponseLanguage()}
+        app:{day,...textResponseLanguage(),...timeAware&&scheduleClock(now,new Date(history.at(-1).createdAt))}
       },signal,accountMode?result=>{generated={text:result.text,requestId:result.requestId,attemptId:result.attemptId};}:undefined,
       {role:char.id,source:manual?'manual':mcp?'mcp':'automatic'},
       accountMode?{role:char.id,kind,day,time:due,zone:options.zone,token:ticket,mcp,manual}:undefined);
