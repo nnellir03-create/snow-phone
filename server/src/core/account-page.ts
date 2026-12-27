@@ -167,9 +167,10 @@ export const accountClient=`(()=>{
   }
   const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
   // Settings may inspect availability, never read a stored key into a form.
+  let gardenPage=account.dataset?.gardenPage;
   window.snowAccount=Object.freeze({
     openedAt:Number(account.dataset?.openedAt)||undefined,
-    gardenPage:account.dataset?.gardenPage,
+    takeGardenPage(){const page=gardenPage;gardenPage=undefined;return page;},
     get signal(){return sessionWork.signal;},
     confirmTurn:continueTask?.confirmTurn,
     watchSense,

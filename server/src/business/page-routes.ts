@@ -34,7 +34,7 @@ const changes=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('app'),body:appWrite})
 ]);
 export type PageChange=z.infer<typeof changes>;
-const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),toolOperation:z.uuid().optional(),
+const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),toolOperation:z.uuid().optional(),gardenVisit:z.uuid().optional(),
   changes:z.array(changes).min(1).max(500)});
 
 // Idle notes are created only alongside one new proactive message. Ordinary edits to
@@ -61,7 +61,8 @@ function contactWrite(batch:z.infer<typeof envelope>){
   }
 }
 
-export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge){
+export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge,
+  consumeGarden?:(id:string,session:string,role:string)=>boolean){
   const service=new ProfileService(repo);
   const route='/api/v1/business/page';
   app.get(route,req=>{access.authorize(req);return repo.pageHead();});
@@ -110,6 +111,14 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       const head=repo.pageHead();
       if(!head||head.generation!==batch.generation||head.sequence!==batch.sequence)
         return fail(409,'business_generation_conflict');
+      if(batch.gardenVisit){
+        const row=batch.changes[0]!;
+        if(batch.toolOperation||batch.changes.length!==1||row.type!=='interaction'||row.body.domain!=='couple'||
+           !row.body.role||row.body.role!==row.body.id||row.body.remove||
+           !z.object({dream:z.object({lastVisit:z.literal(batch.gardenVisit)})}).safeParse(row.body.value?.garden).success||
+           !consumeGarden?.(batch.gardenVisit,access.authorizedSession(req).id,row.body.role))
+          return fail(409,'tool_result_invalid');
+      }
       if(contact)consume=checkContactNote(repo,access.authorizedSession(req).id,contact.value);
       const tool=batch.toolOperation?bridge.stagePage(access.authorizedSession(req),batch.toolOperation,batch.changes):undefined;
       const sources:CheckinSources=new Map();

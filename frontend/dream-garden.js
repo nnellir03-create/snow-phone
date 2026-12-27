@@ -112,7 +112,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     const rows=(dream.recent||[]).filter(row=>row.at!==dream.invite?.at).map(row=>'<p>'+row.actions.map(key=>t(...labels[key==='care'?row.task:key])+
       (key==='seed'?' · '+title(row.seed):'')).join(' / ')+'</p>'+signed(row,char));
     const enabled=dream.enabled===true;
-    const settings=accountMode?'<div class="dg-settings"><p>'+t('每次打开或刷新小手机，邀请桌面角色来照料、找花种或看水母。每次最多调用一次文字模型，需要开启主动唤醒、主动联系、发起 App 功能和共同花园权限。','Invite your desktop partner on each launch or reload. Uses up to one text model request. Requires proactive wake, proactive contact, app actions and shared garden access.')+'</p>'+
+    const settings=accountMode?'<div class="dg-settings"><p>'+t('从下次打开或刷新整个小手机网页起，只有当前桌面伴侣会来访。每次最多请求一次文字模型，写便签或邀请你一起点水母。需开启主动唤醒、允许发起 App 功能，并授权角色主动联系和访问共同花园。可随时在这里关闭。','Starting next time you open or reload Snow Phone, only your current desktop partner can visit. Each visit uses at most one text model request for a note or an invitation to tap a jellyfish together. Enable proactive wake, app actions, proactive contact and shared garden access. Turn visits off here anytime.')+'</p>'+
       action('visits',enabled?t('关闭自动到访','Disable visits'):t('开启自动到访','Enable visits'),'',enabled?'dg-muted':'dg-primary')+
       (enabled&&(!state.settings.toggle0||!state.settings.behavior4||char.permissions?.[0]!==true||state.coupleDesktopRoleId!==char.id)?
         '<p>'+t('请核对桌面角色和主动联系设置。','Check the desktop partner and wake settings.')+'</p>':'')+'</div>':'';
@@ -168,8 +168,8 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       collection(seeds.map(id=>action('plant',thumb(id)+'<span>'+title(id)+'</span>',id)))+
       (accountMode&&dream.enabled===undefined&&state.coupleDesktopRoleId===char.id?
         '<label class="dg-offer"><input type="checkbox" data-dream-offer><span>'+
-        t('打开或刷新小手机时，让桌面角色来访。每次最多调用一次文字模型，需开启角色和花园权限。',
-          'Invite the desktop partner on launch or reload. Uses up to one text model request with the required permissions.')+'</span></label>':'');
+        t('下次打开或刷新小手机网页时，邀请已授权的桌面伴侣来访。每次最多请求一次文字模型。可在「便签」关闭。',
+          'Invite your authorized desktop partner on each new page load or reload. At most one text model request per visit. Turn off in Notes.')+'</span></label>':'');
     const info=plant?'<div class="dg-sample">'+thumb(plant.species)+'<h3>'+plantTitle+' · '+stage(level)+'</h3></div>'+
       record(plant,char)+'<p>'+t('每天任意一人照料即可长大，七天盛开。两人同日照料会留下双色花纹。错过几天也不会枯萎。','One of you can help it grow each day. Seven days to bloom. Tend together for two-tone petals. Missed days are fine.')+'</p>'+
       (ready?action('archive',icon('move')+t('移入花园','Move to the bank'),'','dg-primary'):''):bag;
@@ -388,11 +388,13 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     for(const event of ['pointerup','pointercancel','lostpointercapture'])tray.addEventListener(event,release);
   }
   // Compare the actual space, including in-place edits, again under the page's save lock.
-  function commit(id,space,garden,before,verify){
-    return commitAppToolFields({couples:{...state.couples,[id]:{...space,garden}}},()=>{
+  function commit(id,space,garden,before,verify,gardenVisit){
+    const guard=()=>{
       if(!verify()||state.couples[id]!==space||!space.acceptedAt||JSON.stringify(space.garden)!==before)
         throw Error('tool_state_conflict');
-    });
+    };
+    if(gardenVisit)guard.gardenVisit=gardenVisit;
+    return commitAppToolFields({couples:{...state.couples,[id]:{...space,garden}}},guard);
   }
   async function click(button){
     if(!panel||writing||!button.isConnected)return;
@@ -484,19 +486,27 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
 
   function onOpen(){
     const session=globalThis.snowAccount;
-    const page=session?.gardenPage;
+    const page=session?.takeGardenPage?.();
     const id=state.coupleDesktopRoleId,space=id&&state.couples?.[id];
     if(!page||!space?.acceptedAt||!space.garden?.dream?.enabled||!modelClient().accountTools)return;
     const char=state.roles.find(item=>item.id===id);
     const signal=session.signal;
+    function declined(){
+      let remaining=12;
+      for(let i=state.messages.length-1;i>=0&&remaining;i--){
+        const m=state.messages[i];
+        if(m.role!==id||(m.author!=='user'&&m.author!=='char'))continue;
+        remaining--;
+        if(m.author==='user'&&!m.revoked&&m.kind!=='amber'&&typeof m.text==='string'&&
+           declinesGarden(m.text.replace(/(?:[别別]|不[要想])(?:[又再]?忘)/gu,' ')))return true;
+      }
+      return false;
+    }
     const allowed=()=>!signal.aborted&&state.settings.toggle0===true&&state.settings.behavior4===true&&
       char?.permissions?.[0]===true&&state.roles.includes(char)&&state.coupleDesktopRoleId===id&&
-      state.couples[id]===space&&space.garden?.dream?.enabled&&!space.garden.active&&
+      state.couples[id]===space&&space.acceptedAt&&space.garden?.dream?.enabled&&!space.garden.active&&
       (toolBindingApi.appToolBinding?.roleRef!==id||!toolBindingApi.appToolPending&&appToolGranted.get('garden.read')>Date.now())&&
-      !state.messages.filter(m=>m.role===id&&(m.author==='user'||m.author==='char')).slice(-12)
-        .some(m=>m.author==='user'&&!m.revoked&&m.kind!=='amber'&&typeof m.text==='string'&&
-          declinesGarden(m.text.replace(/(?:[别別]|不[要想])(?:[又再]?忘)/gu,' ')));
-    if(!allowed())return;
+      !declined();
     function launch(){
       if(document.hidden||!navigator.onLine)return;
       document.removeEventListener('visibilitychange',launch);
@@ -507,27 +517,38 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       const before=JSON.stringify(space.garden);
       let result;
       try{
-        await legacyStore.requireCurrent();
-        if(!allowed()||JSON.stringify(space.garden)!==before)return;
+        const head=legacyStore.gardenHead();
+        const active=AbortSignal.any([signal,AbortSignal.timeout(40000)]);
         result=await coreModelRequest('/garden-visit',{method:'POST',
-          body:{role:id,page,zone:Intl.DateTimeFormat().resolvedOptions().timeZone},
-          signal:AbortSignal.any([signal,AbortSignal.timeout(40000)])});
+          body:{role:id,page,head,zone:Intl.DateTimeFormat().resolvedOptions().timeZone},
+          signal:active});
         if(!result?.id)return;
         const garden=structuredClone(space.garden);
         if(result.role!==id||!plants.visit(garden,result,localDay()))throw Error('tool_state_conflict');
-        await commit(id,space,garden,before,()=>allowed()&&result.day===localDay());
-        void modelClient().billResult?.(result.id,'saved');
-        if(state.togetherRoleId===id&&(panel||view.querySelector('[data-together-tab=plant]'))){
-          pendingVisit=true;
-          refreshDay(Date.now());
-        }
+        await commit(id,space,garden,before,()=>!active.aborted&&allowed()&&result.day===localDay(),{head,id:result.id,signal:active});
       }catch{
         if(result?.id)void modelClient().billResult?.(result.id,'save_failed');
+        return;
       }
+      void modelClient().billResult?.(result.id,'saved');
+      if(state.togetherRoleId!==id)return;
+      if(!panel){
+        if(result.actions.includes('invite')&&view.querySelector('[data-together-tab=plant]'))render();
+        return;
+      }
+      pendingVisit=true;
+      const dialog=view.querySelector('[data-couple-dialog=dream-notes][open]');
+      if(dialog){
+        dialog.querySelector('.couple-section').innerHTML=notes(state.couples[id].garden.dream,char);
+        dialog.scrollTop=0;
+        dialog.addEventListener('close',()=>refreshDay(Date.now()),{once:true,signal});
+      }else refreshDay(Date.now());
     }
-    document.addEventListener('visibilitychange',launch,{signal});
-    window.addEventListener('online',launch,{signal});
-    launch();
+    if(document.hidden||!navigator.onLine){
+      if(!allowed())return;
+      document.addEventListener('visibilitychange',launch,{signal});
+      window.addEventListener('online',launch,{signal});
+    }else launch();
   }
   return {screen,click,inviteIcon,mount,refreshDay,onOpen};
 }

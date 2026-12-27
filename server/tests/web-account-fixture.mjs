@@ -40,7 +40,7 @@ export async function openAccount(t,state,instrument,core=createCore){
   const page=await context.newPage();
   page.setDefaultTimeout(6000);
   page.on('pageerror',e=>failures.push(e.message));
-  return {context,page,authority};
+  return {context,page,authority,failures};
 }
 
 export async function account(root,state,core=createCore){

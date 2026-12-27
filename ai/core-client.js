@@ -508,6 +508,7 @@
       const key=ackPrefix(body.generation)+id;
       const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body)));
       const digest=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+      if(body.gardenVisit)signal?.throwIfAborted();
       const expected={digest,sequence:body.sequence+1};
       const marker=JSON.stringify(expected);
       const old=localStorage.getItem(key);

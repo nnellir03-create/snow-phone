@@ -268,7 +268,7 @@ async function commitAppToolFields(fields,guard){
       guard();
       if(guard.permit){await guard.permit();guard();}
       if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
-      saveVersion=await legacyStore.commitRaw(raw,expected,{toolOperation:guard.pageOperation});
+      saveVersion=await legacyStore.commitRaw(raw,expected,{toolOperation:guard.pageOperation,gardenVisit:guard.gardenVisit});
       if(fields.settings?.background&&legacyStore.confirmedBackground){
         let actual;
         try{actual=legacyStore.confirmedBackground();}catch{throw Error('theme_receipt_missing');}

@@ -330,7 +330,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
         if(reply.raw.destroyed)return {};
         const stop=new AbortController();
         reply.raw.once('close',()=>stop.abort());
-        return visits.visit(req.body,()=>accountActive(req),stop.signal);
+        return visits.visit(req.body,()=>accountActive(req),stop.signal,access.authorizedSession(req).id);
       });
       sense?.register(app,access,options.repository,chat.transport,memory,plugins,accountClaim,!syntheticLegacyTurns);
       app.post('/api/v1/b2/account-wake',async(req,reply)=>{
@@ -343,7 +343,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       });
     }
     if(accountTools)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
-    if(authority)registerPageRoutes(app,access,authority.repo,bridge);
+    if(authority)registerPageRoutes(app,access,authority.repo,bridge,visits?.consume);
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access,hasAccount?{

@@ -10,9 +10,9 @@
 
 ### 梦境花园到访
 
-账号页通过 [账号客户端](../server/src/core/account-page.ts) 向 `POST /api/v1/b2/garden-visit` 提交 `{role,page,zone}`。角色必须与当前桌面选择相同。`page` 是本次 HTML 文档的一次性标识，`zone` 使用浏览器的 IANA 时区。请求沿用登录、Origin、CSRF、账号模型队列与设备密钥流程。首个合法请求消耗页面标识，不进入可恢复任务队列。
+账号页通过 [账号客户端](../server/src/core/account-page.ts) 向 `POST /api/v1/b2/garden-visit` 提交 `{role,page,zone,head}`。`head` 为当前页面读到的 `{generation,sequence,digest}`，服务端在发起模型请求前比对存档版本。角色必须与当前桌面选择相同。`page` 是本次 HTML 文档的一次性标识，`zone` 使用浏览器的 IANA 时区。请求沿用登录、Origin、CSRF、账号模型队列与设备密钥流程。首个合法请求消耗页面标识，不进入可恢复任务队列。
 
-[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道一次提交。断线、模型错误和保存冲突不重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
+[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道一次提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本，过期或冲突拒绝写入。断线、模型错误和保存冲突不重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
 
 ### 朋友圈、酒吧和花园上下文
 

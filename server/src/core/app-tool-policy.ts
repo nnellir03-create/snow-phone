@@ -260,8 +260,8 @@ const registry = [
   {name:'get_upcoming_events',permission:'calendar.read',description:'Check upcoming events from today. Use a date range for specific dates.',
     input:upcoming,output:eventList(5),defaultLimit:3},
   {name:'get_character_schedule',permission:'character.schedule.read',description:'Read only the current character activity for the unlocked schedule period.',input:empty,output:schedule},
-  {name:'get_garden_status',permission:'garden.read',description:'Read saved shared plant status without advancing growth.',input:empty,output:plant},
-  {name:'get_garden_tasks',permission:'garden.read',description:'Read recorded progress for today in the shared garden without changing plant state.',input:empty,output:tasks}
+  {name:'get_garden_status',permission:'garden.read',description:'Read saved plant status without advancing growth. Dream flowers bloom after seven care days. Missed days pause growth.',input:empty,output:plant},
+  {name:'get_garden_tasks',permission:'garden.read',description:'Read today’s recorded garden progress. In a dream garden, either partner can earn the day. A second contribution adds a shared marking, never another day. This read does not start a visit.',input:empty,output:tasks}
 ] as const;
 
 const byName=new Map<string,typeof registry[number]>(registry.map(tool=>[tool.name,tool]));

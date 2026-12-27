@@ -34,8 +34,10 @@
 ### 触发与保存
 
 - [账号页](../server/src/core/account-page.ts)使用当前 HTML 文档的一次性标识请求 [到访接口](API.md)。标识限时五分钟，单账号服务最多保留 128 个。首次打开时若网页隐藏或离线，会等它可见且联网。页面内切换、切回前台、画面重载和再次联网均不会重复唤醒。
-- [服务端](../server/src/core/dream-garden.ts)核验账号、当前桌面选择、授权、存档与当天日期，复用模型配置快照、预算、计量和中止机制。仅发送所需角色设定、已抽动作，以及适用时的花种和天数。最近 12 条角色与用户消息仅供本地拒绝检查，不随请求发送。模型输出仅作文本展示。
+- [服务端](../server/src/core/dream-garden.ts)核验账号、当前桌面选择、授权、存档与当天日期，复用模型配置快照、预算、计量和中止机制。仅发送所需角色设定、已抽动作，以及适用时的花种和天数。最近 12 条角色与用户消息仅供本地拒绝检查，不随请求发送。[说明提示词](../server/src/prompts.ts) `dreamGardenV2` 要求按角色口吻挑一个细节写一行，不复述私密资料。抽到邀请时明确邀请对方一起点水母。回复默认使用英文，界面语言独立。留言须少于 200 个 UTF-16 代码单元，拒绝多行、链接、JSON 和花园工具名。
 - [客户端](../frontend/dream-garden.js)校验结果后在副本上一次执行全部动作，沿用页面保存通道并核对原状态。响应过期、换角色、跨日、存档冲突或授权变化时放弃过时结果。失败不补发，也不会作为下次打开要恢复的任务。
+- 入口渲染不等待来访。现有网关优先排队私聊，同角色前台请求可中断进行中的来访。保留单步 20 秒、上游 35 秒与客户端 40 秒的限时，未添加延时或轮询。首次隐藏或离线超过页面标识有效期的文档不会补发。
+- 启动和保存各省一次单独的版本查询。到访请求带上现有版本，保存时由[页面事务](../server/src/business/page-routes.ts)按原版本核对一次性到访标识，不合并到新存档。保存前仍检查角色选择、授权、最近拒绝、模型修订和日期。待保存标识按会话和角色绑定，从到访请求进入服务端起最多有效 40 秒，每个账号服务最多保留 128 个。关页或超时会中止尚未完成的请求。保存读回后，已打开的「便签」就地更新。
 - [养成规则](../frontend/dream-plants.js)只在用户操作或已授权到访时写入 `couples[id].garden.dream`。其中 `active` 是盆栽，`beds` 逐株记录移栽，`recent` 与每株的 `notes` 各保留最近 12 条，`watched` 记录已完成邀请。移栽同步更新 `garden.journal` 供已有图鉴工具读取。旧盆仍由[原花园](../frontend/garden.js)管理。
 
 ## 画面与资源
@@ -63,6 +65,40 @@
 动画上限约 30 帧每秒，页面隐藏时暂停，离开场景时移除监听和动画帧。关闭界面动效或开启系统减少动态效果后仍可照料。若图片加载失败，可在花园里重载画面。
 
 ## 定向验收
+
+### 单次来访与保存时序
+
+2026-12-27 在独立工作树中以 `c847826` 为基线。Docker 使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2 与 Chromium 145.0.7632.6。使用隔离合成账号、全新浏览器上下文和本地模型替身。两个锁文件安装、浏览器安装、构建、静态检查均退出 0。最终定向组共 169 项，通过 169，失败 0，取消 0，跳过 0，退出 0。
+
+```sh
+npm ci --no-fund --no-audit
+npm --prefix server ci --no-fund --no-audit
+./node_modules/.bin/playwright install --with-deps chromium
+npm --prefix server run build
+npm run lint
+node --test --test-concurrency=2 tests/dream-garden.test.cjs tests/desktop-startup.test.cjs tests/frontend-modules.test.cjs tests/persistence.test.cjs tests/storage-compat.test.cjs tests/account-settings.test.cjs server/tests/dream-garden.test.mjs server/tests/web-dream-garden.test.mjs server/tests/account-open-speed.test.mjs server/tests/app-tool-policy.test.mjs server/tests/core-language.test.mjs server/tests/character-output.test.mjs server/tests/prompt-compact.test.mjs server/tests/agent-resources.test.mjs server/tests/agent-page-lifetime.test.mjs server/tests/web-manual-save.test.mjs server/tests/account-tools.test.mjs
+node --test --test-name-pattern="Slow visit" server/tests/web-dream-garden.test.mjs
+```
+
+[浏览器用例](../server/tests/web-dream-garden.test.mjs)打开便签后才释放上游响应，确保慢回复期间仍能操作首页和花园。每版各做三次打开和三次刷新，表中为各段中位数，单位毫秒。首页可操作以消息入口通过 Playwright 点击可用性检查为准。工具计时只含批次登记，动作在提交前应用于副本。替身一次性返回完整响应，不区分流式首字和末字。读回结束取保存后第二次版本查询返回，首条可见以已打开浮窗内出现便签原文为准。
+
+| 阶段 | 首次打开（原版） | 首次打开（改后） | 刷新（原版） | 刷新（改后） |
+| --- | ---: | ---: | ---: | ---: |
+| 导航至首页可操作 | 274.1 | 258.8 | 161.8 | 155.4 |
+| 导航至发起来访 | 233.6 | 184.9 | 126.9 | 106.8 |
+| 导航至调用替身 | 247.6 | 195.8 | 131.4 | 110.5 |
+| 工具批次登记 | 0.065 | 0.054 | 0.006 | 0.005 |
+| 替身等待打开便签 | 1292.6 | 1315.3 | 1387.6 | 1415.2 |
+| 替身返回至收到来访响应头 | 12.8 | 10.9 | 5.1 | 7.6 |
+| 收到来访响应头至发出保存 | 9.9 | 4.4 | 10.9 | 5.4 |
+| 发出保存至读回 | 27.8 | 30.8 | 28.3 | 39.5 |
+| 替身返回至便签可见 | 超时 | 54.3 | 超时 | 61.3 |
+| 导航至便签可见 | 超时 | 1564.1 | 超时 | 1587.1 |
+
+每次合格来访记录到 1 个工具批次、1 个模型请求和 1 次保存。含启动和读回的页面版本查询从 6 次减至 4 次。基线六次都已写入，但读回后再等 1,400 毫秒仍未在已打开的便签窗显示，三组退出 1。改后六次均可见，三组退出 0。发起保存更早，保存至读回的中位数有所增加。 本机样本不代表真实模型或手机网络速度。
+
+- 原实现还复现了撤权后仍提交、页面进入浏览器缓存时仍发出写入、接受 200 字符和纯文本工具指令，均退出 1。修复后定向复跑通过。前台私聊测试在同角色调度器上验证抢占，不测真实私聊首字延迟。
+- 首次搭建容器时遗漏音乐入口，补齐仓库文件后继续。初版计时夹具的固定等待、时间取整、预热页面识别和预期冲突响应处理导致测试失败，分别改为事件同步、原始计时、显式窗口标记和精确核对 409。计时复测中 Chromium 曾有一次启动崩溃，退出 1。重启本次容器后完整重做三组，表中只用完整组。未放宽超时。未跑本地全量、远程 CI、真机或真实付费模型，未合并或发布。
 
 ### 蓝绣球、近景色彩、浮窗和碎片
 

@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
+import {accountAgents} from '../dist/core/agent-runtime.js';
 import {gardenVisits,planGardenVisit} from '../dist/core/dream-garden.js';
 import {dreamSpecies} from '../dist/core/couple-reading-tools.js';
 import {consistentResult} from '../dist/core/app-tool-policy.js';
@@ -17,7 +18,7 @@ const saved={enabled:true,active};
 const plants=runInNewContext(readFileSync(new URL('../../frontend/dream-plants.js',import.meta.url),'utf8')+'\ncreateDreamPlants()');
 const profile='My name is 如月 🌷';
 const text='I found a little light by the pool.';
-function fixture(t,{protocol='openai-compatible',response=text,afterSend,garden={dream:saved},accept=true}={}){
+function fixture(t,{protocol='openai-compatible',response=text,limits,afterSend,garden={dream:saved},accept=true}={}){
   t.mock.timers.enable({apis:['Date'],now});
   const repo=new ProfileRepository(':memory:'),models=new ConfigRepository(':memory:');
   t.after(()=>{repo.close();models.close()});
@@ -44,10 +45,11 @@ function fixture(t,{protocol='openai-compatible',response=text,afterSend,garden=
   const id=models.save({base,protocol,label:'Synthetic',model:'fixture',key:'fixture-key',parameters:{}},models.read().revision);
   models.activate(id,models.read().revision);
   const packets=[];
+  if(limits)accountAgents(repo,limits);
   const api=gardenVisits(repo,models,async(_,input)=>{
     assert.ok(input.beforeSend());
     packets.push(JSON.parse(input.body.toString()));
-    afterSend?.({repo,models,grants,desktop,settings});
+    await afterSend?.({repo,models,grants,desktop,settings});
     return new Response(mock(protocol,false,false,false,{text:response}),{headers:{'content-type':'application/json'}});
   });
   const request=(page=api.issue(),role='a',signal=new AbortController().signal)=>api.visit({page,role,zone},()=>true,signal);
@@ -97,6 +99,10 @@ for(const protocol of ['openai-compatible','anthropic-native','gemini-native']){
     const raw=JSON.stringify(packets[0]);
     assert.ok(raw.includes(profile));
     assert.match(raw,/Use English by default/);
+    assert.match(raw,/tap a glowing jellyfish together/);
+    assert.match(raw,/one plain line under 200 characters/);
+    assert.match(raw,/never a checklist/);
+    assert.match(raw,/without quoting private details/);
     assert.doesNotMatch(raw,/other profile|Do not copy|fixture-key|history":\[/);
     assert.deepEqual(await request(page),{});
     assert.equal(packets.length,1);
@@ -155,6 +161,7 @@ for(const [label,options] of [
   ['Revoking then regranting access',{afterSend:({grants})=>{grants.remove('a','garden.read');grants.allow('a','garden.read')}}],
   ['Changing partners',{afterSend:({desktop})=>desktop('b')}],
   ['Crossing midnight',{midnight:true}],
+  ['Plain tool instruction',{response:'visit_dream_garden(water)'}],
   ['Model trying to select actions',{response:'{"actions":["archive"]}'}],
   ['Editing the pot',{afterSend:({repo})=>repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',
     expectedRevision:1,value:{garden:{dream:{enabled:false}}}})}]
@@ -177,4 +184,43 @@ test('Read tools expose seven-day status, not plant notes, and never offer a leg
   for(const data of [{species:'lemon'},{care:8},{careGoal:8},{health:90}])
     assert.equal(consistentResult('get_garden_status',{},{status:'ok',data:{
       species:'pinkrose',care:1,careGoal:7,health:100,source:'saved_state',...data}}),false);
+});
+
+test('Foreground chat supersedes a slow visit and a competing wake skips the busy role',async t=>{
+  const sent=Promise.withResolvers(),late=Promise.withResolvers();
+  const {repo,api,request,packets}=fixture(t,{afterSend:()=>{sent.resolve();return late.promise;}});
+  const gate=accountAgents(repo),page=api.issue();
+  const visit=request(page);
+  await sent.promise;
+  assert.equal(await gate.duringContact('a',()=>assert.fail('duplicate wake')),undefined);
+  const release=await gate.acquire('a',new AbortController().signal);
+  assert.deepEqual(await visit,{});
+  assert.deepEqual(await request(),{});
+  release();
+  late.resolve();
+  assert.deepEqual(await request(page),{});
+  assert.equal(packets.length,1);
+  assert.deepEqual(gate.counts,{active:0,queued:0});
+});
+
+for(const reason of ['page close','timeout','provider failure'])test(reason+' never replays a visit',async t=>{
+  const controller=new AbortController(),late=Promise.withResolvers();
+  const {request,api,packets}=fixture(t,{limits:{stepMs:50},afterSend:()=>{
+    if(reason==='provider failure')throw Error('offline');
+    if(reason==='page close')controller.abort();
+    return late.promise;
+  }});
+  const page=api.issue();
+  await assert.rejects(request(page,'a',controller.signal));
+  late.resolve();
+  assert.deepEqual(await request(page),{});
+  assert.equal(packets.length,1);
+});
+
+test('Reject overlong garden text without retry',async t=>{
+  const {request,api,packets}=fixture(t,{response:'x'.repeat(200)});
+  const page=api.issue();
+  assert.deepEqual(await request(page),{});
+  assert.deepEqual(await request(page),{});
+  assert.equal(packets.length,1);
 });

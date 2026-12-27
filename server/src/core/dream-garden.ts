@@ -3,7 +3,7 @@ import {z} from 'zod';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {Transport} from '../upstream.ts';
-import {dreamGardenV1} from '../prompts.ts';
+import {dreamGardenV2} from '../prompts.ts';
 import {accountAgents,roleEvents,sendContact} from './agent-runtime.ts';
 import {AgentBudget} from './agent-resources.ts';
 import {calendar} from './daily-input.ts';
@@ -11,7 +11,8 @@ import {dreamPlant,dreamSpecies} from './couple-reading-tools.ts';
 import {decideOutreach} from './sense-tool.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 
-const ask=z.strictObject({role:z.string().min(1).max(128),page:z.uuid(),zone:z.string().min(1).max(80)});
+const ask=z.strictObject({role:z.string().min(1).max(128),page:z.uuid(),zone:z.string().min(1).max(80),
+  head:z.strictObject({generation:z.uuid(),sequence:z.int().nonnegative(),digest:z.string().length(64)}).optional()});
 const eligibleGarden=z.object({
   active:z.null().optional(),
   dream:z.object({
@@ -27,7 +28,7 @@ const tasks=['water','sun','dust'] as const;
 const descriptions={
   water:'Water the plant',sun:'Let the plant bathe in moonlight',dust:'Gently dust the leaves',
   note:'Leave a personal note',seed:'Find a new seed for your partner',touch:'Touch a drifting jellyfish',
-  invite:'Invite your partner to watch a glowing jellyfish together'
+  invite:'Invite your partner to tap a glowing jellyfish together'
 };
 
 // The tool has no model-selected arguments. Only the short text comes from the model.
@@ -61,19 +62,34 @@ const tool='visit_dream_garden';
 // Consume before any asynchronous work so double delivery and failed calls cannot retry.
 export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,transport:Transport){
   const pages=new Map<string,number>();
+  // Completed requests release their HTTP signal. Keep only the facts needed
+  // to recheck a single page write, never the model key or the request.
+  const pending=new Map<string,{session:string;role:string;stamp:string;revision:number;zone:string;day:string;until:number}>();
+  function consume(id:string,session:string,role:string){
+    const entry=pending.get(id);
+    if(!entry||entry.session!==session||role!==entry.role)return false;
+    pending.delete(id);
+    const now=Date.now();
+    return now<entry.until&&calendar(entry.zone)(now).schedule===entry.day&&
+      models.read().revision===entry.revision&&permission(repo,role,entry.zone,entry.day,now)?.stamp===entry.stamp;
+  }
   function issue(){
     const id=randomUUID();
     while(pages.size>=128)pages.delete(pages.keys().next().value!);
     pages.set(id,Date.now()+5*60000);
     return id;
   }
-  async function visit(body:unknown,valid:()=>boolean,signal:AbortSignal){
-    const {role,page,zone}=ask.parse(body);
+  async function visit(body:unknown,valid:()=>boolean,signal:AbortSignal,session?:string){
+    const {role,page,zone,head}=ask.parse(body);
     const expires=pages.get(page);
     if(!expires)return {};
     pages.delete(page);
     const at=Date.now();
     if(at>expires||signal.aborted||!valid())return {};
+    if(session){
+      const latest=repo.pageHead();
+      if(!head||!latest||latest.generation!==head.generation||latest.sequence!==head.sequence||latest.digest!==head.digest)return {};
+    }
     const agents=accountAgents(repo);
     return await agents.duringContact(role,async superseded=>{
       let day:string;
@@ -104,16 +120,20 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
         if(!current())return {};
         budget.batch([{callId:id,name:tool,arguments:plan}]);
         const output=await decideOutreach({snap,meter,signal:active,current,transport,request,agentBudget:budget,
-          system:dreamGardenV1,sent(){}});
+          system:dreamGardenV2,sent(){}});
         if(!current()){meter?.result('discarded');return {};}
         const note=sendContact.safeParse({decision:'send',text:output.trim()});
-        if(!note.success){meter?.result('invalid');return {};}
+        if(!note.success||note.data.text.length>=200||/[\u2028\u2029]|\b(?:visit_dream_garden|manage_shared_garden|tend_shared_plant)\b/iu.test(note.data.text)){meter?.result('invalid');return {};}
         const receipt={id,role,tool,day,at,...plan,note:note.data.text};
         budget.result(receipt);
+        if(session){
+          while(pending.size>=128)pending.delete(pending.keys().next().value!);
+          pending.set(id,{session,role,zone,day,stamp:access.stamp,revision:snap.revision,until:at+40000});
+        }
         meter?.result('pending');
         return receipt;
       }finally{budget.close();}
     })??{};
   }
-  return {issue,visit};
+  return {issue,visit,consume};
 }

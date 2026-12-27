@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {AgentBudget} from '../dist/core/agent-resources.js';
 import {createCore} from '../dist/core/app.js';
 import {mock} from './sdk-provider.mjs';
 import {openAccount,origin} from './web-account-fixture.mjs';
@@ -20,10 +21,10 @@ const openGarden=async (page,art=true)=>{
   await select(page,'[data-together-tab=plant]');
   if(art)await page.waitForFunction(()=>globalThis.document.querySelector('.dream-garden canvas')?.width>300);
 };
-async function gardenPage(t,{dream={},legacy,desktop='a',provider=false,permission=true}={}){
+async function gardenPage(t,{dream={},legacy,desktop='a',respond,provider=false,permission=true}={}){
   t.mock.timers.enable({apis:['Date'],now});
   const packets=[],visits=[],writes=[];
-  const {page,authority}=await openAccount(t,{
+  const {page,authority,failures}=await openAccount(t,{
     user:{name:'User'},roles:['a','b'].map(id=>({id,name:'Synthetic '+id,personality:'Voice '+id,permissions:{0:permission}})),
     settings:{toggle0:true,behavior4:true},messages:[],coupleDesktopRoleId:desktop,togetherRoleId:'a',
     couples:{a:{acceptedAt:opened,garden:legacy??{dream}},b:{acceptedAt:opened,garden:{dream:{enabled:true}}}}
@@ -39,6 +40,7 @@ async function gardenPage(t,{dream={},legacy,desktop='a',provider=false,permissi
         if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
         const packet=JSON.parse(input.body.toString());
         packets.push(packet);
+        await respond?.();
         return new Response(mock('openai-compatible',false,false,false,{text:note}),{headers:{'content-type':'application/json'}});
       };
     }
@@ -62,7 +64,7 @@ async function gardenPage(t,{dream={},legacy,desktop='a',provider=false,permissi
     await stable();
   };
   await page.clock.setFixedTime(new Date(now));
-  return {page,repo,packets,writes,visits,saved,stable,action,grants};
+  return {page,repo,failures,packets,writes,visits,saved,stable,action,grants};
 }
 
 test('Dream pot and banks grow by local date, never on load, and survive reloading and repeat play',async t=>{
@@ -596,4 +598,141 @@ test('An existing pot stays in its original garden until the user finishes it an
   assert.deepEqual(saved().journal,legacy.journal);
   assert.equal(writes.length,1);
   assert.equal(visits.length,0);
+});
+
+for(const mode of ['open','reload'])test('Slow visit reaches open notes without a second gesture on '+mode,async t=>{
+  const gate=Promise.withResolvers();
+  const marks={},start=performance.now();
+  const mark=k=>{marks[k]=performance.now()-start};
+  const {page,saved,visits,packets,writes}=await gardenPage(t,{provider:true,dream:{enabled:true},
+    respond:async()=>{mark('model');await gate.promise;mark('headers')}});
+  if(mode==='reload'){
+    await page.addInitScript(()=>{
+      if(globalThis.name!=='ready-to-reload')
+        Object.defineProperty(globalThis.document,'hidden',{value:true});
+    });
+    await page.goto(origin,{waitUntil:'networkidle'});
+    assert.equal(visits.length,0);
+    await page.evaluate(()=>{globalThis.name='ready-to-reload';});
+  }
+  const gets=[];
+  const batch=AgentBudget.prototype.batch;
+  let batches=0;
+  t.mock.method(AgentBudget.prototype,'batch',function(calls,...rest){
+    if(calls[0]?.name==='visit_dream_garden'){
+      batches++;
+      mark('tool');
+      const result=batch.call(this,calls,...rest);
+      mark('planned');
+      return result;
+    }
+    return batch.call(this,calls,...rest);
+  });
+  page.on('request',r=>{
+    if(r.url().endsWith('/garden-visit'))mark('post');
+    if(r.url().endsWith('/business/page')){
+      if(r.method()==='PUT')mark('put');
+      else gets.push(Math.round(performance.now()-start));
+    }
+  });
+  page.on('response',r=>{
+    if(r.url().endsWith('/garden-visit'))mark('receipt');
+    if(r.url().endsWith('/business/page')&&r.request().method()==='PUT')mark('saved');
+  });
+  mark('open');
+  if(mode==='reload')await page.reload({waitUntil:'domcontentloaded'});
+  else await page.goto(origin,{waitUntil:'domcontentloaded'});
+  await page.locator('#dock [data-go=messages]').click({trial:true});
+  mark('ready');
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-notes]');
+  const dialog=page.locator('[data-couple-dialog=dream-notes][open]');
+  await dialog.waitFor();
+  mark('notes');
+  let reads=0;
+  const readback=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='GET'&&marks.saved&&++reads===2);
+  gate.resolve();
+  await readback;
+  mark('read');
+  try{await dialog.getByText(note,{exact:true}).first().waitFor({timeout:1400});mark('visible');}
+  finally{t.diagnostic(JSON.stringify({marks,gets,batches,visits:visits.length,models:packets.length,puts:writes.length}));}
+  assert.equal(saved().dream.recent[0].note,note);
+  assert.equal(visits.length,1);
+  assert.equal(packets.length,1);
+  assert.equal(writes.length,1);
+  assert.ok(marks.notes<marks.headers);
+  assert.equal(batches,1);
+  assert.equal(gets.length,4);
+});
+
+test('A stale document cannot dispatch a model request or write a visit',async t=>{
+  const {page,packets,writes,visits}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  let response;
+  await page.route('**/garden-visit',async route=>{
+    const body=route.request().postDataJSON();
+    body.head.sequence++;
+    await route.fallback({postData:JSON.stringify(body)});
+  });
+  page.on('response',r=>{if(r.url().endsWith('/garden-visit'))response=r;});
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal(visits.length,1);
+  assert.deepEqual(await response.json(),{});
+  assert.equal(packets.length+writes.length,0);
+});
+
+test('A late grant withdrawal before the visit write prevents saving',async t=>{
+  const {page,saved,packets,grants,failures}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  await page.route('**/business/page',async route=>{
+    if(route.request().method()==='PUT')grants.remove('a','garden.read');
+    await route.fallback();
+  });
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal(packets.length,1);
+  assert.equal(saved().dream.recent,undefined);
+  assert.deepEqual(failures.shift(),['/api/v1/business/page',409]);
+});
+
+for(const initial of ['hidden','offline'])test('First usable document visits only once after '+initial,async t=>{
+  const {page,visits,packets,writes}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  await page.addInitScript(mode=>{
+    Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:mode==='hidden'});
+    Object.defineProperty(globalThis.navigator,'onLine',{configurable:true,value:mode!=='offline'});
+  },initial);
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal(visits.length,0);
+  const saved=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+  await page.evaluate(()=>{
+    delete globalThis.document.hidden;
+    delete globalThis.navigator.onLine;
+    for(let i=0;i<3;i++){
+      globalThis.dispatchEvent(new globalThis.Event('online'));
+      globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
+    }
+  });
+  assert.equal((await saved).status(),200);
+  await page.waitForLoadState('networkidle');
+  assert.equal(visits.length,1);
+  assert.equal(writes.length,1);
+  assert.equal(packets.length,1);
+});
+
+test('A cached page cannot start a visit write after pagehide during the save digest',async t=>{
+  const {page,saved,packets,writes}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  await page.addInitScript(()=>{
+    const subtle=globalThis.crypto.subtle;
+    const digest=subtle.digest.bind(subtle);
+    subtle.digest=async(algorithm,data)=>{
+      const result=await digest(algorithm,data);
+      if(new globalThis.TextDecoder().decode(data).includes('"gardenVisit"')){
+        globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pagehide',{persisted:true}));
+        globalThis.visitPageHidden=true;
+      }
+      return result;
+    };
+  });
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal(packets.length,1);
+  assert.equal(await page.evaluate(()=>globalThis.visitPageHidden),true);
+  assert.equal(writes.length,0);
+  assert.equal(saved().dream.recent,undefined);
 });

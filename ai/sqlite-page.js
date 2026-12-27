@@ -755,6 +755,11 @@
         if(!/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(marker))throw Error('business_media_invalid');
         return media.blob(marker);
       },
+      gardenHead(){
+        requireVersion(current);
+        if(unconfirmed)conflict();
+        return {...stamp};
+      },
       async requireCurrent(){
         requireVersion(current);
         if(!same(stamp,await head()))conflict();
@@ -925,7 +930,7 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery,gardenVisit}={}){
         requireVersion(expected);
         if(recovery&&(!accountPage()||unconfirmed))conflict();
         if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
@@ -934,7 +939,10 @@
         if((checkOnly&&!retry)||(share&&unconfirmed&&!retry))conflict();
         const account=accountPage();
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
-        if(account&&(!unconfirmed||unconfirmed.batch.toolOperation)){
+        // Visits never rebase onto another save. The transaction checks this
+        // exact sequence and the pending visit together under the write lock.
+        if(gardenVisit&&(!account||unconfirmed||!same(stamp,gardenVisit.head)))conflict();
+        if(account&&!gardenVisit&&(!unconfirmed||unconfirmed.batch.toolOperation)){
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
@@ -955,13 +963,15 @@
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
           plan(view,view.data,mergePageEdits(before,after,view.data),delivery,toolOperation):plan(view,before,after,delivery);
         if(changes.length){
-          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation})};
+          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation}),
+            ...(gardenVisit&&{gardenVisit:gardenVisit.id})};
           unconfirmed={raw,changes,batch,share};
-          try{await client.pageTransaction(batch,controller.signal,{retry,checkOnly});}
+          const writeSignal=gardenVisit?AbortSignal.any([controller.signal,gardenVisit.signal]):controller.signal;
+          try{await client.pageTransaction(batch,writeSignal,{retry,checkOnly});}
           catch(error){
-            // Only a definite rejection can discard the batch. A lost reply still needs its original IDs.
+            // A visit cannot be replayed. Other uncertain writes retain their original IDs.
             if(retry&&!error.rejected)error.unconfirmed=true;
-            if(error.rejected||(!error.unconfirmed&&share)||
+            if(gardenVisit||error.rejected||(!error.unconfirmed&&share)||
               ['business_media_type_invalid','HTTP 413','FST_ERR_CTP_BODY_TOO_LARGE'].includes(error.message))unconfirmed=undefined;
             throw error;
           }
