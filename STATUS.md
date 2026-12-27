@@ -2,15 +2,19 @@
 
 ## 当前版本
 
-- 2026-12-27 香港时间 09:21:28，原账号站已切换至 `ui9-1602931ad5f0`，对应 [68f7800](https://github.com/nnellir03-create/snow-phone/commit/68f7800c1354abfd3b31605fe769a06f9c3cc633)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52036424884) 12/12，服务器隔离验收 22 项，匿名 HTTPS 38/38。
+- 2026-12-27 香港时间 09:49:59，原址上线 `ui9-0cbec201985e`，对应支线 [b1fe3e7](https://github.com/nnellir03-create/snow-phone/commit/b1fe3e7750df0eea6c62b12993e8fc954113c96b)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52039634233) 12/12，未合并 main。以下本地记忆优化不在该上线版本中。
 
 ## 前次上线记录
+
+- 2026-12-27 香港时间 09:21:28，原账号站已切换至 `ui9-1602931ad5f0`，对应 [68f7800](https://github.com/nnellir03-create/snow-phone/commit/68f7800c1354abfd3b31605fe769a06f9c3cc633)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52036424884) 12/12，服务器隔离验收 22 项，匿名 HTTPS 38/38。
 
 - 2026-12-26 香港时间 23:32:13，账号站在原地址上线 `ui9-213495545019`。[PR #47](https://github.com/nnellir03-create/snow-phone/pull/47) 已合入 [main 0602bca](https://github.com/nnellir03-create/snow-phone/commit/0602bcaf5b8354dc301c8b33544ec48c75c132e8)。[PR CI](https://github.com/nnellir03-create/snow-phone/actions/runs/51967747273) 和 [main CI](https://github.com/nnellir03-create/snow-phone/actions/runs/51968138448) 各 12/12 通过。运行中 4,971 个文件与发布包一致，加密备份、账号服务、中继和 29 项匿名 HTTPS 检查通过。
 - 已上线账号版私聊按完整轮数读取、已受理任务恢复、启动压缩和分批并行读取。购物和外卖刷新保留上一轮内容，聊天礼物卡片保留图片和名称，移除价格、订单入口及动作回执。配图并发上限为 2。模型输出截断时仅接收可验证完整且无动作的纯文字回复，不重放未知结果。
 - [安卓感知助手 0.2.8](https://github.com/nnellir03-create/snow-phone/releases/tag/v0.2.8) 已发布。签名与 0.2.7 一致，下载回验通过，未做真机验证。默认安装移除 68 个包，旧音乐 CLI 已改为按需安装，独立锁仍包含 3 个上游弃用依赖。
 
 ## 最新进度
+
+- 2026-12-27，仅本地开发。账号私聊加入分阶段召回统计、角色增量索引、普通记忆与资料独立匹配、离线语义后台补齐和独立的「本轮记忆」窗口。召回详情位于记忆下方，默认收起。[本地验证记录](docs/archive/2026-12-27-recall.md)使用合成账号及模拟聊天模型。未更改线上配置或用户数据。实际聊天模型、真机、线上时延及本轮 CI 未验证。
 
 - 2026-12-27，修正[私聊与系统浮层](docs/FRONTEND.md#私聊与社交交互)在低透明度下不透光和发送气泡出现白边的问题。新增多个透明度档位、跨应用面板及收件箱独立样式的浏览器回归。
 - 2026-12-27，`improve/chat-social-1227` 基于 `e3d7457`。已在当前模块内接入[私聊与社交交互](docs/FRONTEND.md#私聊与社交交互)、[记忆依据](docs/MEMORY.md)和[日程上下文](docs/BACKEND_ARCHITECTURE.md#私聊与社交整合验证)。Docker 合成账号与模拟模型定向验证通过。独立审查后修复恢复私聊时的撤权与改名、首次打开论坛时的并发删除、编辑合并气泡时的贴纸丢失。Docker Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208，定向回归 31/31，退出码 0。发布前未验证付费模型和真机，远程 CI 与部署以对应提交的验收记录为准。

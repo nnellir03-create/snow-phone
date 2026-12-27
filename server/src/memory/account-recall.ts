@@ -12,6 +12,7 @@ const receipt=z.strictObject({
 // The host keeps consent outside account exports. Read it once per batch, including
 // dispatch validation, so removal or replacement takes effect without a restart.
 export function accountRecall(root:string,account:string,generation:string){
+  let previous:{bytes:Buffer;grant:{role:string;space:string;digests:ReadonlyMap<string,string>}}|undefined;
   return {accountRecall:()=>{
     if(!z.uuid().safeParse(account).success||!z.uuid().safeParse(generation).success)return;
     const directory=join(root,'approved-recall'),path=join(directory,account+'.json');
@@ -19,11 +20,18 @@ export function accountRecall(root:string,account:string,generation:string){
       const info=lstatSync(path,{throwIfNoEntry:false});
       if(!info?.isFile()||info.nlink!==1||info.size>2*1024*1024||realpathSync(path)!==path||
         process.platform!=='win32'&&((info.mode|lstatSync(directory).mode)&0o022)!==0)return;
-      const parsed=receipt.safeParse(JSON.parse(readFileSync(path,'utf8')));
+      // Always re-read the actual receipt, including on dispatch. Only reuse
+      // validation for identical bytes, never just a matching size or mtime.
+      const bytes=readFileSync(path);
+      if(previous?.bytes.equals(bytes))return previous.grant;
+      const parsed=receipt.safeParse(JSON.parse(bytes.toString('utf8')));
       if(!parsed.success||parsed.data.account!==account||parsed.data.generation!==generation)return;
       const {role,space,records}=parsed.data;
       const digests=new Map(records.map(row=>[row.id,row.digest]));
-      if(digests.size===records.length)return {role,space,digests};
+      if(digests.size===records.length){
+        previous={bytes,grant:{role,space,digests}};
+        return previous.grant;
+      }
     }catch{/* Missing, unreadable or malformed consent cannot grant access. */}
   }};
 }

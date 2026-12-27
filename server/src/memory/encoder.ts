@@ -1,11 +1,21 @@
 import {fork,type ChildProcess} from 'node:child_process';
-import {isAbsolute} from 'node:path';
+import {existsSync} from 'node:fs';
+import {isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+// The account release mounts dist read-only. Developer installations keep the
+// optional worker outside dist and opt in with an explicit model directory.
+const bundledWorker=fileURLToPath(new URL('../memory-runtime/encoder.mjs',import.meta.url));
+const bundled=existsSync(bundledWorker);
+const workerPath=bundled?bundledWorker:fileURLToPath(new URL('../../memory-runtime/encoder.mjs',import.meta.url));
+const modelPath=fileURLToPath(new URL('../memory-runtime/e5',import.meta.url));
+const packagedModel=bundled&&['model_qint8_avx512_vnni.onnx','tokenizer.json','tokenizer_config.json']
+  .every(file=>existsSync(join(modelPath,file)))?modelPath:undefined;
+
 export type Encoder={version:string;dimensions:number;
-  encode:(inputs:string[],signal:AbortSignal)=>Promise<Float32Array[]>};
+  encode:(inputs:string[],signal:AbortSignal,background?:boolean,beforeDispatch?:()=>void)=>Promise<Float32Array[]>};
 type Job={id:number;inputs:string[];signal:AbortSignal;resolve:(v:Float32Array[])=>void;
-  reject:()=>void;abort:()=>void};
+  reject:()=>void;abort:()=>void;background:boolean;beforeDispatch?:()=>void};
 
 // A single stateless CPU process shares only model weights. Requests never share a batch.
 // No text in argv, env, exceptions, stderr, logs, or a cross-turn input cache.
@@ -36,11 +46,16 @@ export class LocalEncoder implements Encoder{
   private dispatch(){
     if(this.running||!this.ready||!this.worker)return;
     clearTimeout(this.watchdog);
-    const job=this.queue.shift();
+    // Give chat the next CPU slot, even when several accounts are warming.
+    const foreground=this.queue.findIndex(job=>!job.background);
+    const job=this.queue.splice(Math.max(foreground,0),1)[0];
     if(!job){
       this.watchdog=setTimeout(()=>this.close(),300000).unref();
       return;
     }
+    try{job.signal.throwIfAborted();job.beforeDispatch?.()}
+    catch{job.abort();this.dispatch();return}
+    job.beforeDispatch=undefined;
     this.running=job;
     this.watchdog=setTimeout(()=>this.stop(true),15000).unref();
     const child=this.worker;
@@ -54,8 +69,7 @@ export class LocalEncoder implements Encoder{
     const env:NodeJS.ProcessEnv={ORT_DISABLE_TELEMETRY:'1'};
     for(const key of ['SystemRoot','WINDIR','TEMP','TMP','TMPDIR','LANG'])
       if(process.env[key])env[key]=process.env[key];
-    const path=fileURLToPath(new URL('../../memory-runtime/encoder.mjs',import.meta.url));
-    const child=fork(path,['--isolated-encoder',this.folder],{env,execArgv:[],serialization:'advanced',
+    const child=fork(workerPath,['--isolated-encoder',this.folder],{env,execArgv:[],serialization:'advanced',
       stdio:['ignore','ignore','ignore','ipc']});
     this.worker=child;
     child.unref();
@@ -78,16 +92,17 @@ export class LocalEncoder implements Encoder{
       this.dispatch();
     });
   }
-  async encode(inputs:string[],signal:AbortSignal){
+  async encode(inputs:string[],signal:AbortSignal,background=false,beforeDispatch?:()=>void){
     signal.throwIfAborted();
-    if(!inputs.length||inputs.length>16||this.queue.length>=8||Date.now()<this.cooldown)
+    // Keep room for foreground requests while the worker loads its weights.
+    if(!inputs.length||inputs.length>16||this.queue.length>=(background?4:8)||Date.now()<this.cooldown)
       throw Error('Local encoder busy');
     if(!this.worker)this.start();
     return new Promise<Float32Array[]>((resolve,reject)=>{
       // Keep this request alive while waiting for IPC, but do not pin idle servers.
       const timer=setTimeout(()=>job.abort(),45000);
       const cleanup=()=>{clearTimeout(timer);signal.removeEventListener('abort',job.abort)};
-      const job:Job={id:++this.sequence,inputs:[...inputs],signal,
+      const job:Job={id:++this.sequence,inputs:[...inputs],signal,background,beforeDispatch,
         resolve:v=>{cleanup();resolve(v)},reject:()=>{cleanup();reject(Error('Local encoder unavailable'))},
         abort:()=>{
           this.queue=this.queue.filter(entry=>entry!==job);
@@ -103,7 +118,7 @@ export class LocalEncoder implements Encoder{
 
 let shared:LocalEncoder|undefined;
 export function configuredEncoder(){
-  const folder=process.env.SNOW_PHONE_MEMORY_MODEL_DIR;
+  const folder=process.env.SNOW_PHONE_MEMORY_MODEL_DIR??packagedModel;
   if(!folder||!isAbsolute(folder))return;
   return shared??=new LocalEncoder(folder);
 }

@@ -59,7 +59,7 @@ test('An account phone applies private history windows independently of approved
   repository.approve(base,repository.read().revision);
   const id=repository.save({base,protocol,label:'synthetic',model:'synthetic',key:'fixture-phone-key',parameters:{}},repository.read().revision);
   repository.activate(id,repository.read().revision);
-  const packets=[],errors=[],pages=[];
+  const packets=[],errors=[],pages=[],dispatched=[];
   let revoke=false;
   const checkSend=Promise.withResolvers();
   const transport=async(url,input)=>{
@@ -71,6 +71,7 @@ test('An account phone applies private history windows independently of approved
       throw Error('Cancelled synthetic dispatch');
     }
     if(input.beforeSend&&!input.beforeSend())throw Error('cancelled');
+    dispatched.push(performance.now());
     const body=JSON.parse(input.body.toString());
     packets.push(body);
     const response=mock(protocol,body.stream,false,false,{id:'c',text:JSON.stringify({reply:'Synthetic reply'})});
@@ -120,7 +121,7 @@ test('An account phone applies private history windows independently of approved
   });
   await app.listen({path:socketPath});
   browser=await chromium.launch();
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true});
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   disposeRoute=await routeGateway(context,async route=>{
     const info=route.request(),url=new URL(info.url());
     if(url.origin!==origin)return route.abort();
@@ -155,7 +156,7 @@ test('An account phone applies private history windows independently of approved
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),
-      'globalThis.fixture={state,chat:id=>go("chat",id),ready:()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};');
+      'globalThis.fixture={state,messageMenu,chat:id=>go("chat",id),ready:()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};');
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -170,9 +171,11 @@ test('An account phone applies private history windows independently of approved
     const startAt=Date.now();
     const start=packets.length;
     await page.locator('#chatForm textarea[name=message]').fill('clocktower');
+    const clicked=performance.now();
     await page.locator('#chatForm .chat-send[type=submit]').click();
     await page.waitForFunction(n=>globalThis.fixture.ready()&&globalThis.fixture.state.messages.filter(m=>m.author==='char'&&m.text==='Synthetic reply').length===n,start+1);
     assert.equal(packets.length,start+1);
+    t.diagnostic('Synthetic click to authorized model dispatch (ms) '+Math.round(dispatched[start]-clicked));
     const text=JSON.stringify(packets.at(-1));
     assert.doesNotMatch(text,/Archive only|Withdrawn body|Do not render|Available quote|private toy/);
     const log=authority.repo.enableMemory().prepare('SELECT count(*) AS n FROM memory_recall_logs').get().n;
@@ -186,6 +189,25 @@ test('An account phone applies private history windows independently of approved
   assert.ok(first);
   assert.ok(second);
   assert.ok(third&&fourth);
+  assert.deepEqual(errors,[]);
+  // Follow the real message binding through the HTTP gateway and turn log.
+  await page.evaluate(()=>{
+    const {state,messageMenu}=globalThis.fixture;
+    state.settings.systemLanguage='zh-CN';
+    messageMenu(state.messages.findLast(m=>m.author==='char'&&m.text==='Synthetic reply'));
+  });
+  await page.locator('[data-message=turnMemory]').tap();
+  const turnDialog=page.getByRole('dialog',{name:'本轮记忆'});
+  const details=turnDialog.locator('.turn-recall-details');
+  await details.waitFor({timeout:5000});
+  assert.equal(await page.locator('dialog[open] .message-actions').count(),0);
+  assert.match(await page.locator('[data-turn-memory]').first().innerText(),/lilac festival/);
+  await details.locator('summary').tap();
+  await page.locator('.turn-recall-details[open] dl').first().waitFor({timeout:5000});
+  assert.match(await details.innerText(),/普通长期记忆\s*1/);
+  assert.doesNotMatch(await details.innerText(),/private toy|Archive only|Withdrawn body/);
+  await page.keyboard.press('Escape');
+  await turnDialog.waitFor({state:'detached'});
   assert.deepEqual(errors,[]);
   // Four live turns leave one older turn in this private window.
   await page.evaluate(()=>{globalThis.fixture.state.settings.history=5;});

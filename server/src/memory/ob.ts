@@ -7,6 +7,7 @@ import {appendFileSync,existsSync,lstatSync,mkdirSync,readFileSync,realpathSync,
 import {cp} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {sourceRow,VaultIndex} from './vault-index.ts';
 
 type RpcResult={tools?:{name:string}[];content?:{text:string}[]};
 export type AccountReview={role:string;space:string;digests:ReadonlyMap<string,string>};
@@ -38,7 +39,8 @@ export class OBAdapter {
   private base:string;
   private vault:string;
   private env:NodeJS.ProcessEnv;
-  constructor(private config:RuntimeConfig,role:string,space:string){
+  private index?:VaultIndex;
+  constructor(private config:RuntimeConfig,role:string,space:string,private indexedSources=false){
     if(!role||readFileSync(join(dirname(config.server),'VERSION'),'utf8').trim()!=='3.6.14')throw Error('Invalid OB configuration');
     mkdirSync(config.root,{recursive:true,mode:0o700});
     this.base=folder(realpathSync(config.root),hash(space+'\0'+role));
@@ -66,7 +68,20 @@ export class OBAdapter {
     catch{this.lease.close();throw Error('Memory space busy')}
   }
   close(){
+    this.dropIndex();
     return this.closing??=this.stop().then(()=>this.lease.close());
+  }
+  dropIndex(){this.index?.close();this.index=undefined}
+  reviewSnapshot(check:()=>void){
+    check();
+    return this.readSnapshot(true);
+  }
+  async indexed(check:()=>void){
+    check();
+    const index=this.index??=new VaultIndex(this.config.python,this.base,this.vault,this.env);
+    const rows=await index.refresh();
+    check();
+    return {rows,index};
   }
   private rpc(method:string,params:object){
     if(this.closing||this.stopping||!this.process)return Promise.reject(Error('OB unavailable'));
@@ -250,13 +265,19 @@ export class OBAdapter {
     const script=fileURLToPath(new URL('../../src/memory/list.py',import.meta.url));
     return new Promise((resolve,reject)=>{
       const args=fast?['-B',script,'--fast']:['-B',script];
+      if(this.indexedSources)args.push('--sources');
       const child=spawn(this.config.python,args,{cwd:this.base,env:this.env,windowsHide:true,timeout:15000});
       let data='';
       child.stdout.setEncoding('utf8').on('data',part=>data+=part);
       child.stderr.resume();
       child.on('error',reject);
       child.on('close',code=>{
-        try{if(code)throw Error();resolve(JSON.parse(data))}
+        try{
+          if(code)throw Error();
+          const rows=JSON.parse(data);
+          resolve(this.indexedSources?rows.map(([path,digest,row]:[string,string,Bucket])=>
+            sourceRow(this.vault,path,digest,row)):rows);
+        }
         catch{reject(Error('Invalid memory snapshot'))}
       });
     });
@@ -270,9 +291,12 @@ export class CharacterMemoryManager {
   private shutdownRequested=false;
   private retiring=new Map<string,Promise<void>>();
   private idle=new Map<string,NodeJS.Timeout>();
-  constructor(private config:RuntimeConfig,private active:(role:string)=>boolean,private space:(role:string)=>string){}
+  private recent=new Set<string>();
+  constructor(private config:RuntimeConfig,private active:(role:string)=>boolean,private space:(role:string)=>string,
+    readonly indexed=false){}
   // Join a cold process start without waiting on unrelated writes in a warm role queue.
   startup(role:string){
+    if(this.indexed)return this.run(role,randomUUID(),async ob=>{await ob.indexed(()=>{})});
     return this.runtimes.get(role)?.startup()??this.run(role,randomUUID(),adapter=>adapter.health());
   }
   run<T>(role:string,job:string,action:(adapter:OBAdapter)=>Promise<T>):Promise<T>{
@@ -283,7 +307,7 @@ export class CharacterMemoryManager {
       clearTimeout(this.idle.get(role));
       let adapter=this.runtimes.get(role);
       if(!adapter){
-        adapter=new OBAdapter(this.config,role,this.space(role));
+        adapter=new OBAdapter(this.config,role,this.space(role),this.indexed);
         this.runtimes.set(role,adapter);
       }
       appendFileSync(join(this.config.root,hash(this.space(role)+'\0'+role),'runtime.log'),JSON.stringify({time:Date.now(),role:hash(role),job:hash(job)})+'\n');
@@ -294,12 +318,30 @@ export class CharacterMemoryManager {
       if(this.queues.get(role)!==task)return;
       this.queues.delete(role);
       if(this.closing)return;
-      this.idle.set(role,setTimeout(()=>{
+      if(this.indexed){
+        this.recent.delete(role);this.recent.add(role);
+        if(this.recent.size>2){
+          const oldest=this.recent.values().next().value!;
+          this.recent.delete(oldest);
+          if(!this.queues.has(oldest))this.runtimes.get(oldest)?.dropIndex();
+        }
+      }
+      const retire=()=>{
         this.idle.delete(role);
+        this.recent.delete(role);
         const adapter=this.runtimes.get(role);
         if(!adapter)return;
         this.runtimes.delete(role);
         this.retiring.set(role,adapter.close().finally(()=>this.retiring.delete(role)));
+      };
+      this.idle.set(role,setTimeout(()=>{
+        if(!this.indexed)return retire();
+        // Release the large tool runtime after five minutes. Keep the light
+        // reader through ordinary chat gaps, never beyond account shutdown.
+        const adapter=this.runtimes.get(role);
+        if(!this.recent.has(role))return retire();
+        void adapter?.stop();
+        this.idle.set(role,setTimeout(retire,3300000).unref());
       },300000).unref());
     });
   }

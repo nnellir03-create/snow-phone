@@ -255,9 +255,125 @@ function withdrawSelection(dialog,m){
     if(route.page==='chat'&&route.roleId===id)render();
   };
 }
+function recallDetails(data){
+  const t=voiceAddressText;
+  const lookup={
+    ok:t('完成','Complete'),timeout:t('超时','Timed out'),warming:t('未就绪','Warming up'),
+    disabled:t('未开启','Off'),privacy:t('按隐私要求跳过','Skipped for privacy'),
+    unavailable:t('不可用','Unavailable')
+  }[data.lookup];
+  const semantic={
+    ready:t('完成','Complete'),partial:t('部分就绪','Partially ready'),timeout:t('超时','Timed out'),
+    unavailable:t('不可用','Unavailable'),disabled:t('未开启','Off'),skipped:t('已跳过','Skipped')
+  }[data.semantic];
+  const details=document.createElement('details'),summary=document.createElement('summary');
+  details.className='turn-recall-details';
+  details.dataset.keepLanguage='';
+  const note=data.lookup!=='ok'&&lookup?t('普通检索'+lookup,lookup):
+    data.semantic==='timeout'?t('语义检索超时','Semantic search timed out'):'';
+  summary.textContent=[t('召回详情','Recall details'),note].filter(Boolean).join(' · ');
+  details.append(summary);
+  function group(title,rows){
+    const heading=document.createElement('strong'),list=document.createElement('dl');
+    heading.textContent=title;
+    for(const [label,value] of rows){
+      const term=document.createElement('dt'),result=document.createElement('dd');
+      term.textContent=label;
+      result.textContent=value??'—';
+      list.append(term,result);
+    }
+    details.append(heading,list);
+  }
+  group(t('本轮使用','Used this turn'),[
+    [t('普通长期记忆','Long-term memories'),data.regular],
+    [t('参考资料','Reference materials'),data.materials],
+    [t('七天内对话','7-day dialogue'),data.dialogue],
+    [t('主动读取','Tool reads'),data.tools]
+  ]);
+  group(t('检索过程','Retrieval'),[
+    [t('普通检索','Standard search'),lookup],
+    [t('普通记忆初次命中','Initial memory matches'),data.raw],
+    [t('关键词命中','Keyword matches'),data.lexical],
+    [t('语义检索','Semantic search'),semantic],
+    [t('语义命中','Semantic matches'),data.semanticHits],
+    [t('召回耗时','Recall time'),Number.isFinite(data.elapsedMs)?Math.round(data.elapsedMs)+' ms':'—']
+  ]);
+  group(t('未选入','Not included'),[
+    [t('来源或类别不符','Source or category checks'),data.filtered],
+    [t('重复内容','Duplicates'),data.duplicate],
+    [t('已在对话中','Already in the conversation'),data.present],
+    [t('超出容量','Over budget'),data.budget],
+    [t('条数已满','Item limit'),data.count]
+  ]);
+  return details;
+}
+async function showTurnMemory(m){
+  const en=systemLocale()==='en',label=en?'Turn memories':'本轮记忆';
+  const dialog=document.createElement('dialog');
+  dialog.className='message-dialog turn-memory-dialog';
+  dialog.dataset.messageRole=m.role;
+  dialog.dataset.messageId=m.id||'';
+  dialog.dataset.keepLanguage='';
+  dialog.setAttribute('aria-label',label);
+  dialog.setAttribute('aria-busy','true');
+  dialog.innerHTML='<div class="sheet-header"><h2>'+label+'</h2>'+
+    '<button type="button" data-message="close" class="sheet-close" aria-label="'+(en?'Close':'关闭')+'">×</button></div>'+
+    '<section class="turn-memory-panel" aria-label="'+label+'"><p class="message-status" role="status"></p></section>';
+  const status=dialog.querySelector('.message-status'),memories=dialog.querySelector('.turn-memory-panel');
+  dialog.addEventListener('click',e=>{
+    e.stopPropagation();
+    if(e.target.closest('[data-message=close]'))dialog.close();
+    else if(e.target===dialog){
+      const box=dialog.getBoundingClientRect();
+      if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)dialog.close();
+    }
+  });
+  showTemporaryDialog(dialog);
+  const current=()=>dialog.open&&route.page==='chat'&&route.roleId===m.role&&!m.revoked&&state.messages.includes(m);
+  try{
+    if(!m.id||legacyStore.isHistoryOnly?.(m.role,m.id)){
+      status.textContent=en?'No recall log for this message.':'这条消息没有本轮召回记录。';
+      return;
+    }
+    status.textContent=en?'Loading…':'正在读取…';
+    const ref=await memoryPreview.binding(m.role);
+    if(!current())return dialog.close();
+    const data=await modelClient().memoryRequest('action',{ref,operation:{action:'turn',message:m.id}});
+    if(!current())return dialog.close();
+    const lookup=data.diagnostics?.lookup;
+    const cause=lookup&&lookup!=='ok'&&['no_match','unavailable'].includes(data.reason)?lookup:data.reason;
+    const reason={
+      disabled:['记忆读取未开启。','Memory reading is off.'],
+      no_match:['本轮没有匹配的记忆。','No memories matched this turn.'],
+      present:['匹配内容已在对话中，本轮未重复调用。','The match was already in the conversation.'],
+      budget:['匹配内容超出本轮剩余空间。','The match did not fit in this turn.'],
+      filtered:['匹配内容未通过来源或类别检查。','Source or category checks excluded the match.'],
+      count:['本轮记忆条数已满。','This turn reached the memory item limit.'],
+      warming:['普通记忆检索尚未就绪。','Memory search was still warming up.'],
+      privacy:['已按隐私要求跳过记忆检索。','Memory search was skipped for privacy.'],
+      changed:['本轮记忆的原始版本已不可查看。','The original version is no longer available.'],
+      timeout:['本轮记忆检索超时。','Memory retrieval timed out.'],
+      unavailable:['本轮记忆检索服务不可用。','Memory retrieval was unavailable.']
+    }[cause];
+    status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):
+      reason?reason[en?1:0]:(en?'The original sources cannot be verified.':'已无法核实本轮记忆的原始来源。');
+    for(const item of data.items){
+      const block=document.createElement('article');
+      block.dataset.turnMemory='';
+      block.dataset.keepLanguage='';
+      block.className='mem-card';
+      block.innerHTML='<strong>'+esc(item.title)+'</strong><p>'+esc(item.text)+'</p>';
+      memories.append(block);
+    }
+    if(data.recorded&&data.diagnostics)memories.append(recallDetails(data.diagnostics));
+  }catch{
+    if(!current())return dialog.close();
+    status.textContent=en?'Recall log unavailable.':'暂时无法读取本轮记忆。';
+  }finally{dialog.setAttribute('aria-busy','false');}
+}
 function messageMenu(m){
   if(!m||m.revoked)return;
-  if(legacyStore.isHistoryOnly?.(m.role,m.id))return readOnlyQuoteMenu(m);
+  if(legacyStore.isHistoryOnly?.(m.role,m.id))return readOnlyQuoteMenu(m,undefined,()=>showTurnMemory(m));
   const isChar=m.author==='char';
   const canClearRemembered=()=>isChar&&m.remembered===true&&m.role===route.roleId&&state.messages.includes(m)&&
     !legacyStore.isHistoryOnly?.(m.role,m.id);
@@ -308,43 +424,9 @@ function messageMenu(m){
       return;
     }
     if(action==='turnMemory'){
-      const en=systemLocale()==='en';
-      const panel=dialog.querySelector('[data-message-edit]');
-      panel.style.cssText='max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left';
-      panel.replaceChildren();
-      if(!m.id||legacyStore.isHistoryOnly?.(m.role,m.id)){
-        status.textContent=en?'No recall log for this message.':'这条消息没有本轮召回记录。';return;
-      }
-      target.disabled=true;
-      status.textContent=en?'Loading…':'正在读取…';
-      try{
-        const ref=await memoryPreview.binding(m.role);
-        const data=await modelClient().memoryRequest('action',{ref,operation:{action:'turn',message:m.id}});
-        if(!dialog.open||route.roleId!==m.role||m.revoked||!state.messages.includes(m))return;
-        const reason={
-          disabled:['记忆读取未开启。','Memory reading is off.'],
-          no_match:['本轮没有匹配的记忆。','No memories matched this turn.'],
-          present:['匹配内容已在对话中，本轮未重复调用。','The match was already in the conversation.'],
-          budget:['匹配内容超出本轮剩余空间。','The match did not fit in this turn.'],
-          filtered:['匹配内容未通过来源或类别检查。','Source or category checks excluded the match.'],
-          changed:['本轮记忆的原始版本已不可查看。','The original version is no longer available.'],
-          timeout:['本轮记忆检索超时。','Memory retrieval timed out.'],
-          unavailable:['本轮记忆检索服务不可用。','Memory retrieval was unavailable.']
-        }[data.reason];
-        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):
-          reason?reason[en?1:0]:(en?'The original sources cannot be verified.':'已无法核实本轮记忆的原始来源。');
-        for(const item of data.items){
-          const block=document.createElement('article');
-          block.dataset.turnMemory='';
-          block.dataset.keepLanguage='';
-          block.className='glass mem-card';
-          block.innerHTML='<strong>'+esc(item.title)+'</strong><p>'+esc(item.text)+'</p>';
-          panel.append(block);
-        }
-        if(data.items.length)panel.scrollIntoView({block:'nearest'});
-      }catch{status.textContent=en?'Recall log unavailable.':'暂时无法读取本轮记忆。';}
-      finally{target.disabled=false;}
-      return;
+      dialog.close();
+      dialog.remove();
+      return showTurnMemory(m);
     }
     if(action==='longTerm'){memoryPreview.fromMessage(m,status);return;}
     if(action==='couple'){
