@@ -13,7 +13,7 @@ function createDreamPlants(){
   const paired=plant=>plant.days.filter(d=>d.user&&d.char).length;
   const today=(plant,day)=>plant?.days.find(row=>row.day===day);
   function seeds(dream){
-    // Gifts are additional unlocks, even if the seed was next in the usual order.
+    // Gifts and exchanges are extra unlocks, even for the next seed in the usual order.
     const found=new Set(dream.found||[]);
     let earned=dream.beds?.length||0;
     return ids.filter((id,index)=>{
@@ -22,6 +22,19 @@ function createDreamPlants(){
       earned--;
       return true;
     });
+  }
+  function shards(dream={}){
+    // The last day of one pot can also be the first day of another.
+    const days=new Set();
+    for(const plant of [dream.active,...(dream.beds||[])]){
+      for(const row of plant?.days||[])if(row.day&&row.user&&row.char)days.add(row.day);
+    }
+    const earned=days.size+(dream.watched?.length||0);
+    const spent=dream.shardsSpent??0;
+    const balance=Number.isSafeInteger(spent)&&spent>=0?Math.max(0,earned-spent):0;
+    const unlocked=seeds(dream);
+    const choices=ids.filter(id=>id!==dream.gift&&!unlocked.includes(id));
+    return {earned,balance,cost:3,choices};
   }
 
   // A day's first contribution grows the plant. The second adds its paired marking.
@@ -52,6 +65,15 @@ function createDreamPlants(){
   }
   function act(garden,action,value,day,at){
     if(garden.active)return false;
+    if(action==='exchange'){
+      const dream=garden.dream;
+      if(!dream)return false;
+      const {balance,cost,choices}=shards(dream);
+      if(balance<cost||!choices.includes(value))return false;
+      (dream.found??=[]).push(value);
+      dream.shardsSpent=(dream.shardsSpent??0)+cost;
+      return true;
+    }
     const dream=garden.dream??={};
     if(action==='plant'&&!dream.active&&seeds(dream).includes(value)){
       dream.active={species:value,started:at,days:[]};
@@ -96,5 +118,5 @@ function createDreamPlants(){
     if(plant)plant.notes=[...(plant.notes||[]),entry].slice(-12);
     return true;
   }
-  return {flowers,ids,goal,tools,paired,today,seeds,act,visit};
+  return {flowers,ids,goal,tools,paired,today,seeds,shards,act,visit};
 }

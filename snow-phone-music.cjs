@@ -52,7 +52,7 @@ const groups = {
   ],
   social: [
     'forum', 'forum-posts', 'forum-tools', 'moments', 'moment-actions', 'together',
-    'invitations', 'relationships', 'dream-plants', 'dream-scene', 'dream-garden', 'garden', 'toys', 'inspection', 'worldbook',
+    'invitations', 'relationships', 'dream-plants', 'dream-scene', 'dream-audio', 'dream-garden', 'garden', 'toys', 'inspection', 'worldbook',
     'reader', 'notes'
   ],
   media: [
@@ -66,7 +66,9 @@ const phoneScripts = new Map(Object.entries(groups).map(([name, modules]) =>
 const phoneAssets = new Map([
   'base.css', 'communication.css', 'apps.css', 'layout.css', 'memory.css', 'overrides.css',
   'dialogs.js', 'start.js', 'dream.css', ...Object.values(groups).flat().map(id => id + '.js'),
-  ...['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane'].map(id => 'garden/' + id + '.webp')
+  'garden/moonlight.mp3', 'garden/touches.mp3',
+  ...['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane',
+    'foliage0', 'foliage1', 'foliage2', 'ledge', 'petals0', 'petals1', 'petals2'].map(id => 'garden/' + id + '.webp')
 ].map(name => ['/frontend/' + name, 'frontend/' + name]));
 
 const scriptTag = file => '<script src="' + file + '"></script>';
@@ -456,7 +458,7 @@ async function handleLegacyRequest(req, res) {
     return;
   }
   if(asset){
-    res.setHeader('Content-Type',asset.endsWith('.webp')?'image/webp':
+    res.setHeader('Content-Type',asset.endsWith('.webp')?'image/webp':asset.endsWith('.mp3')?'audio/mpeg':
       asset.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');
     fs.createReadStream(path.join(__dirname,asset)).on('error',()=>res.end()).pipe(res);
     return;

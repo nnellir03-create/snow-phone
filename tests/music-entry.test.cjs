@@ -54,7 +54,8 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     assert.match(response.headers.get('content-type'), /^text\/javascript/);
     assert.ok((await response.text()).length > 0);
   }
-  for (const id of ['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane']) {
+  for (const id of ['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane',
+    'foliage0', 'foliage1', 'foliage2', 'ledge', 'petals0', 'petals1', 'petals2']) {
     const file = 'frontend/garden/' + id + '.webp';
     const response = await fetch(origin + '/' + file);
     assert.equal(response.status, 200, file);
@@ -62,6 +63,16 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     const disk = require('node:fs').readFileSync(path.join(__dirname, '..', file));
     assert.ok(disk.length > 0 && disk.equals(Buffer.from(await response.arrayBuffer())), file);
   }
+  for (const id of ['moonlight', 'touches']) {
+    const file = 'frontend/garden/' + id + '.mp3';
+    const response = await fetch(origin + '/' + file);
+    assert.equal(response.status, 200, file);
+    assert.equal(response.headers.get('content-type'), 'audio/mpeg');
+    const disk = require('node:fs').readFileSync(path.join(__dirname, '..', file));
+    assert.ok(disk.length > 0 && disk.equals(Buffer.from(await response.arrayBuffer())), file);
+    assert.equal((await fetch(origin + '/' + file, {headers:{'Sec-Fetch-Site':'cross-site'}})).status, 403);
+  }
+  assert.equal((await fetch(origin + '/frontend/garden/unlisted.mp3')).status, 404);
   const {phoneScripts} = require('../snow-phone-music.cjs');
   assert.deepEqual(scripts.flatMap(file => phoneScripts.get('/' + file) ?? [file]), files.filter(file => file.endsWith('.js')));
   assert.equal(new Set(files).size, files.length);

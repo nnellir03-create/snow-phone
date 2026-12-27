@@ -71,7 +71,7 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   page.on('response',r=>{
     if(!r.url().includes('/frontend/garden/'))return;
     const name=r.url().split('/').pop();
-    if(['bank.webp','sprigs.webp','jellies.webp','cane.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
+    if(['bank.webp','sprigs.webp','jellies.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
     else assets.push(r.headers()['content-type']);
   });
   await page.goto(origin,{waitUntil:'networkidle'});
@@ -79,7 +79,7 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   assert.equal(layers.length,0);
   await openGarden(page);
   assert.ok(assets.length===7&&assets.every(type=>type==='image/webp'));
-  assert.deepEqual(layers.sort(),['bank.webp','cane.webp','jellies.webp','sprigs.webp'].map(key=>[key,'image/webp']));
+  assert.deepEqual(layers.sort(),['bank.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','jellies.webp','sprigs.webp'].map(key=>[key,'image/webp']));
   assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
   assert.equal(await page.locator('[data-dream=plant]').count(),3);
   assert.equal(writes.length,0);
@@ -151,6 +151,109 @@ test('Archived flowers keep their own paired markings across reloads, even for t
   await select(page,'[data-couple-panel=dream-journal]');
   assert.equal(await portrait(1),paired);
   assert.equal(writes.length,0);
+});
+
+test('The sweet pea has glass controls and a signed letter and seed parcel resting on the ledge',async t=>{
+  const days=Array.from({length:7},(_,i)=>({
+    day:date(i-6),user:{task:'water',at:now+(i-6)*oneDay},
+    ...([1,4].includes(i)&&{char:{task:'sun',at:now+(i-6)*oneDay+100}})
+  }));
+  const dream={active:{species:'sweetpea',started:now-6*oneDay,days},gift:'peony',
+    recent:[{at:now,note,actions:['seed'],seed:'peony'}],watched:[{at:now-500,note,watchedAt:now}]};
+  const {page,writes,action,saved}=await gardenPage(t,{dream});
+  const media=[],blossoms=[];
+  page.on('response',r=>{
+    if(r.url().includes('/frontend/garden/')&&r.url().endsWith('.mp3'))media.push([r.status(),r.headers()['content-type']]);
+    if(r.url().includes('/frontend/garden/petals'))blossoms.push([r.url().split('/').pop(),r.headers()['content-type']]);
+  });
+  await page.goto(origin);
+  await openGarden(page);
+  assert.deepEqual(blossoms,[['petals0.webp','image/webp']]);
+  assert.equal(await page.locator('.dream-garden>footer .dg-orb').count(),2);
+  assert.equal(await page.locator('.dg-dots .paired').count(),2);
+  assert.equal(await page.locator('.dg-call').innerText(),'移入花园');
+  assert.deepEqual(media,[]);
+  for(const [width,height] of [[320,568],[390,844]]){
+    await page.setViewportSize({width,height});
+    const scene=await page.locator('.dream-garden').boundingBox();
+    for(const key of ['.dg-letter','.dg-gift']){
+      const item=await page.locator(key).boundingBox();
+      const y=(item.y+item.height/2-scene.y)/scene.height;
+      assert.ok(y>.766&&y<.864);
+      const x=(item.x+item.width/2-scene.x)/scene.width;
+      assert.ok(key==='.dg-letter'?x<.28:x>.72);
+    }
+  }
+  await select(page,'.dg-letter');
+  assert.match(await page.locator('dialog[open] blockquote').first().innerText(),/Synthetic a/);
+  await page.keyboard.press('Escape');
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(media,[[200,'audio/mpeg'],[200,'audio/mpeg']]);
+  for(const key of ['music','effects']){
+    const selector='[data-dream='+key+']';
+    await select(page,selector);
+    assert.equal(await page.locator(selector).getAttribute('aria-pressed'),'false');
+  }
+  await select(page,'.dg-shards');
+  assert.equal(writes.length,0);
+  await action('dialog[open] [data-dream=exchange]');
+  assert.equal(saved().dream.shardsSpent,3);
+  assert.notEqual(saved().dream.found[0],'peony');
+  assert.equal(await page.locator('.dg-shards').innerText(),'0');
+  await action('.dg-gift');
+  assert.equal(saved().dream.found[1],'peony');
+  assert.equal(await page.locator('.dg-gift').count(),0);
+  assert.equal(await page.locator('.dg-letter').count(),1);
+  assert.equal(await page.locator('[data-dream=music]').getAttribute('aria-pressed'),'false');
+  await page.reload();
+  await openGarden(page);
+  await select(page,'.dg-shards');
+  assert.ok(await page.locator('[data-dream=exchange]').isDisabled());
+  assert.equal(writes.length,2);
+});
+
+test('Garden audio decodes the seven cues, keeps one loop through a redraw and suspends on exit',async t=>{
+  const active={species:'tulip',started:now-4*oneDay,days:[-4,-3,-2,-1].map(n=>({
+    day:date(n),user:{task:'water',at:now+n*oneDay}
+  }))};
+  const {page,writes,action}=await gardenPage(t,{dream:{active}});
+  await page.addInitScript(()=>{
+    const events=globalThis.gardenSounds=[];
+    const proto=globalThis.AudioBufferSourceNode.prototype;
+    const start=proto.start;
+    proto.start=function(...args){
+      globalThis.gardenContext=this.context;
+      events.push(this.loop?'loop':args[1]);
+      return start.apply(this,args);
+    };
+  });
+  await page.goto(origin);
+  await openGarden(page);
+  const events=()=>page.evaluate(()=>globalThis.gardenSounds);
+  assert.deepEqual(await events(),[]);
+  await select(page,'.dg-jelly.far');
+  await page.waitForFunction(()=>globalThis.gardenSounds.length===2);
+  await page.locator('.dream-garden canvas').tap({position:{x:25,y:460}});
+  await select(page,'.dg-shards');
+  await page.keyboard.press('Escape');
+  for(const task of ['water','sun','dust','prune']){
+    await select(page,'.dg-pot');
+    const button='[data-dream=care][data-value='+task+']';
+    if(task==='water')await action(button);
+    else await select(page,button);
+  }
+  const played=await events();
+  assert.equal(played.filter(key=>key==='loop').length,1);
+  assert.deepEqual(played.filter(Number.isFinite).sort((a,b)=>a-b),[0,2,4,6,8,10,12]);
+  await select(page,'[data-dream=effects]');
+  await select(page,'.dg-jelly.far');
+  assert.deepEqual(await events(),played);
+  await select(page,'.dream-garden [data-together-tab=overview]');
+  await page.waitForFunction(()=>globalThis.gardenContext.state==='suspended');
+  await select(page,'[data-together-tab=plant]');
+  await page.waitForFunction(()=>globalThis.gardenContext.state==='running');
+  assert.deepEqual(await events(),played);
+  assert.equal(writes.length,1);
 });
 
 test('A visit uses one local model request per page only for the opted-in desktop partner',async t=>{

@@ -126,3 +126,64 @@ test('An early seed, accepted or waiting, never consumes the next earned unlock'
     assert.equal(plants.seeds(g.dream).length,5);
   }
 });
+
+test('Shards reflect distinct paired days across pots and completed invitations without editing old saves',()=>{
+  const g={dream:{enabled:true}};
+  assert.ok(act(g,'plant','pinkrose'));
+  for(let n=0;n<7;n++)assert.ok(act(g,'care','water',n));
+  assert.ok(visit(g,6,{actions:['care','invite']}));
+  assert.equal(plants.shards(g.dream).earned,1);
+  assert.ok(act(g,'archive','',6));
+  assert.ok(act(g,'plant','lilybell',6));
+  assert.ok(visit(g,6,{id:'second pot'}));
+  assert.ok(act(g,'care','dust',6));
+  assert.equal(plants.shards(g.dream).earned,1);
+  assert.ok(act(g,'watch','',7));
+  assert.ok(visit(g,7,{actions:['invite','care']}));
+  assert.ok(act(g,'watch','',7));
+  assert.equal(act(g,'watch','',7),false);
+  assert.ok(act(g,'care','sun',7));
+  const before=JSON.stringify(g);
+  const {earned,balance,cost}=plants.shards(g.dream);
+  assert.deepEqual({earned,balance,cost},{earned:4,balance:4,cost:3});
+  assert.equal(JSON.stringify(g),before);
+});
+
+test('Exchange spends once, skips reserved or unlocked seeds and keeps both other unlock paths',()=>{
+  const empty={};
+  assert.equal(act(empty,'exchange','cosmos'),false);
+  assert.deepEqual(empty,{});
+  const g={dream:{enabled:true}};
+  assert.ok(visit(g,0,{actions:['seed'],seed:'cosmos'}));
+  assert.ok(act(g,'plant','pinkrose'));
+  for(let n=1;n<=7;n++){
+    assert.ok(act(g,'care','water',n));
+    assert.ok(visit(g,n));
+    if(n===2)assert.equal(act(g,'exchange','ranunculus',n),false);
+  }
+  assert.deepEqual([...plants.shards(g.dream).choices],Array.from(plants.ids.slice(4)));
+  for(const id of ['pinkrose','cosmos','unknown'])assert.equal(act(g,'exchange',id,7),false);
+  assert.ok(act(g,'exchange','ranunculus',7));
+  const saved=JSON.parse(JSON.stringify(g));
+  assert.equal(act(saved,'exchange','ranunculus',7),false);
+  assert.equal(plants.shards(saved.dream).balance,4);
+  assert.equal(saved.dream.gift,'cosmos');
+  assert.ok(act(saved,'archive','',7));
+  assert.ok(plants.seeds(saved.dream).includes('forgetmenot'));
+  assert.ok(act(saved,'accept','cosmos',7));
+  assert.ok(act(saved,'exchange','poppy',7));
+  assert.equal(plants.shards(saved.dream).balance,1);
+  assert.equal(plants.seeds(saved.dream).length,7);
+  assert.ok(act(saved,'plant','ranunculus',8));
+});
+
+test('A complete album still accepts jellyfish invitations and retains its shard balance',()=>{
+  const g={dream:{enabled:true,found:Array.from(plants.ids.slice(3))}};
+  for(let n=0;n<3;n++){
+    assert.ok(visit(g,n,{actions:['invite']}));
+    assert.ok(act(g,'watch','',n));
+  }
+  assert.equal(plants.shards(g.dream).choices.length,0);
+  assert.equal(act(g,'exchange','poppy',3),false);
+  assert.equal(plants.shards(g.dream).balance,3);
+});

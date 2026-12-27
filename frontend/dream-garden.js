@@ -1,7 +1,9 @@
+/* global createDreamAudio */
 function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,state,accountMode,legacyStore,
     render,commitAppToolFields,coreModelRequest,modelClient,appToolGranted,toolBindingApi,
     declinesGarden,couplePanel,closePanel}){
   const {ids,flowers,goal,paired}=plants;
+  const audio=createDreamAudio();
   const t=(zh,en)=>systemLocale()==='en'?en:zh;
   const title=id=>Object.hasOwn(flowers,id)?t(...flowers[id]):'';
   const when=at=>new Date(at).toLocaleString(systemLocale(),{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -11,19 +13,30 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     invite:['邀你看水母','Jellyfish invitation'],care:['照料','Care']
   };
   const paths={
-    back:'M15 5l-7 7 7 7',
-    book:'M4 5q0-2 2-2h13v15H6a2 2 0 0 0 0 4h13M4 5v15M8 9q5 1 7-3 0 6-5 6l-2 2',
-    letter:'M2 6q0-1 2-1h16q2 0 2 1v12q0 1-2 1H4q-2 0-2-1zM2 6l10 7L22 6M3 18l6-7m6 0 6 7',
-    seed:'M10 21Q1 21 3 12q8-1 9 7v2M12 21V11Q11 3 21 3q0 10-9 10',
-    water:'M6 9h10v10q0 1-1 1H7q-1 0-1-1ZM6 10a3.5 3.5 0 1 0 0 7M16 12l5-5 1 2-6 8M7 9a4 4 0 0 1 8 0M19 6l4 4',
-    sun:'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11ZM17 3v6m-3-3h6',
-    dust:'M3 22 17 7M6 18Q4 2 21 3q0 5-2 8l-5 1 3 2q-4 5-11 4Z',
-    prune:'M8.5 9.5 21 20M8.5 15 21 4M9 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
-    jelly:'M3 12a9 9 0 0 1 18 0q-3 2-6 0-3 2-6 0-3 2-6 0ZM7 13c1 4-3 4-1 7m5-7c2 3-2 6 0 9m5-9c-2 3 3 5 1 8M7 9q1-2 3-3',
+    music:'M9 18V6l11-3v13M9 10l11-3M9 18a3.4 2.6-15 1 1-6 0 3.4 2.6-15 1 1 6 0m11-2a3.4 2.6-15 1 1-6 0 3.4 2.6-15 1 1 6 0',
+    effects:'M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q7 7 0 14',
+    lock:'M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+    back:'M12 4 4 12l8 8M4 12h16',
     scenery:'M8 3H5q-2 0-2 2v3m13-5h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M12 6q0 6-5 6 5 0 5 6 0-6 5-6-5 0-5-6Z',
-    lock:'M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3'
+    book:'M4 19V5a2 2 0 0 1 2-2h13v14H6a2 2 0 0 0 0 4h14M18 17v4M8 15l5-6M9.5 12.5Q7 8 16 6q0 9-6.5 6.5Z',
+    letter:'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM3 6l6 5m6 0 6-5M3 18l5-5m8 0 5 5',
+    seed:'M12 21v-6Q2 15 3 7q9 0 9 8v-4Q12 3 21 3q0 8-9 8M5 22q7-3 14 0',
+    move:'M6 21h12l1-5H5ZM12 16v-6M12 14q7 0 7-4-7 0-7 4Zm0-2q-7 0-7-5 7 0 7 5Z',
+    water:'M6 10h10l-.6 9q0 1-1.5 1H8q-1.4 0-1.5-1ZM6 11c-6-2-6 6 .5 6m9-2 5-6 1 2-6.5 8M7 10c0-8 8-8 8 0m4-2 4 4',
+    sun:'M21 14A9.4 9.4 0 0 1 10 3a9.4 9.4 0 1 0 11 11Z',
+    dust:'M3 22 16 9M6 18Q2 7 21 3q0 5-2 8l-5 1 3 2q-4 5-11 4Z',
+    prune:'M9 16Q18 3 21 3L10 15m4-2 2 3m-5-6L3 3q3 0 9 6M9 18a3 3 0 1 0-6 0 3 3 0 0 0 6 0Zm6 0a3 3 0 1 1 6 0 3 3 0 0 1-6 0Z',
+    jelly:'M3 12a9 9 0 0 1 18 0q-3 2-6 0-3 2-6 0-3 2-6 0ZM7 13c1 4-3 4-1 7m5-7c2 3-2 6 0 9m5-9c-2 3 3 5 1 8M7 9q1-2 3-3'
   };
-  const icon=key=>'<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[key]+'"/></svg>';
+  const details={
+    move:'M12 10c-7-4-2-9 0-6 2-3 7 2 0 6Z',
+    letter:'M12 14c-5.5-3-2-6.5 0-4 2-2.5 5.5 1 0 4Z',
+    sun:'M17 2q0 5-4 5 4 0 4 5 0-5 4-5-4 0-4-5Z',
+    water:'M11 13q-3 4 0 4 3 0 0-4Z'
+  };
+  const icon=key=>'<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[key]+'"/>'+
+    (details[key]?'<path class="dg-detail" d="'+details[key]+'"/>':'')+'</svg>';
+  const orb=key=>'<span class="dg-orb">'+icon(key)+'</span>';
   const inviteIcon=()=>'<i aria-label="'+t('有水母邀请','Jellyfish invitation')+'" class="dream-invited">'+icon('jelly')+'</i>';
   const thumb=id=>{
     const i=ids.indexOf(id);
@@ -31,7 +44,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       i%3*50+'% '+(i%6<3?0:100)+'%"></i>';
   };
   const action=(key,text,value='',style='')=>'<button type="button" class="'+style+'" data-dream="'+key+'" data-value="'+value+'">'+text+'</button>';
-  const panelButton=(key,art,label,style='')=>'<button type="button" class="dg-glass '+style+'" data-couple-panel="dream-'+key+'" aria-label="'+label+'">'+icon(art)+'</button>';
+  const panelButton=(key,art,label,style='',caption='')=>'<button type="button" class="dg-glass '+style+'" data-couple-panel="dream-'+key+'" aria-label="'+label+'">'+orb(art)+caption+'</button>';
   const stage=level=>t(...[
     ['种子','Seed'],['萌芽','Sprout'],['新叶','First leaves'],['幼苗','Seedling'],
     ['抽枝','Branching'],['结苞','Budding'],['初绽','First bloom'],['盛开','Full bloom']
@@ -110,22 +123,45 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       (dream.watched?.length?'<h3>'+t('一起看过的水母','Jellyfish memories')+'</h3>'+
         folio(dream.watched.slice().reverse().map(row=>signed(row,char)+'<small>'+when(row.watchedAt)+'</small>')):'')+settings;
   }
+  const crystal='<i aria-hidden="true" class="dg-crystal"></i>';
+  function exchange({balance,cost,choices}){
+    const canRedeem=choices.length&&balance>=cost;
+    return '<div class="dg-cache">'+crystal+'<strong>'+balance+'</strong></div>'+
+      '<p>'+t('同一天两人都来照料，会留下 1 枚碎片。每次应邀一起看水母，也能捡到 1 枚。',
+        'Earn one shard per day you both tend a plant, plus one each time you accept an invitation to watch the jellyfish.')+'</p>'+
+      '<h3>'+t('神秘种子','Mystery seed')+'</h3><p>'+
+      (choices.length?t('花 '+cost+' 枚碎片，随机得到一种还没有的花。新种子会收进花种袋。','Spend '+cost+' shards for a random new variety in your seed bag.'):
+        t('你们已经找齐所有花种了。','You found every variety.'))+'</p>'+
+      '<button type="button" class="dg-primary" data-dream="exchange"'+(canRedeem?'':' disabled')+'>'+
+      (!choices.length?t('已集齐','Complete'):canRedeem?t('兑换神秘种子','Get mystery seed'):
+        t('还差 '+(cost-balance)+' 枚碎片',(cost-balance)+' more needed'))+'</button>';
+  }
+  function ledge(dream,char){
+    const letter=dream.invite||dream.recent?.[0]||dream.watched?.at(-1);
+    const from=t('读便签 · ','Read note from ')+esc(name(char));
+    return (letter?'<button type="button" class="dg-letter" data-couple-panel="dream-notes" aria-label="'+from+'"></button>':'')+
+      (ids.includes(dream.gift)?'<button type="button" class="dg-gift" data-dream="accept" data-value="'+dream.gift+
+        '" aria-label="'+t('收下花种 · ','Accept seed · ')+title(dream.gift)+'"></button>':'');
+  }
+  const soundButton=(key,label)=>'<button type="button" data-dream="'+key+'" aria-label="'+label+
+    '" aria-pressed="'+audio.enabled(key)+'">'+icon(key)+'</button>';
   function screen(space,char,old){
     const styles=document.getElementById('dreamStyles');
     if(!styles.href)styles.href=styles.dataset.href;
     const garden=space.garden||{},dream=garden.dream||{},plant=dream.active,level=plant?.days.length||0;
     const day=localDay(),today=plants.today(plant,day);
+    const shards=plants.shards(dream),shardTitle=t('梦境碎片','Dream shards');
     const seeds=plants.seeds(dream);
     const ready=level===goal,canPair=today?.char&&!today.user;
     const move=ready&&!canPair;
-    const hint=move?t('移入花园','Move to the bank'):!plant?t('选择花种','Choose a seed'):
-      today?.user?t('今天已照料','Tended today'):canPair?t('一起照料','Tend together'):t('照料','Tend');
+    const hint=move?t('移入花园','Transplant'):!plant?t('选择花种','Seeds'):
+      today?.user?t('再次照料','Tend again'):canPair?t('一起照料','Together'):t('照料','Tend');
     const progress=Array.from({length:goal},(_,i)=>{
       const row=plant?.days[i];
       return '<i class="'+(row?(row.user&&row.char?'paired':'lit'):'')+'"></i>';
     }).join('');
     const controls=plants.tools.filter(id=>id!=='prune'||level>=3).map(id=>
-      action('care',icon(id)+'<span>'+t(...labels[id])+'</span>',id,'dg-glass')).join('');
+      action('care',orb(id)+'<span>'+t(...labels[id])+'</span>',id,'dg-glass')).join('');
     const plantTitle=plant?title(plant.species):t('等待播种','Ready to plant');
     const bag='<p>'+t('每养成一株，就能把它移到池边，解锁下一种花。','Move a bloom to the bank to unlock the next seed.')+'</p>'+
       collection(seeds.map(id=>action('plant',thumb(id)+'<span>'+title(id)+'</span>',id)))+
@@ -141,8 +177,11 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     return '<section class="dream-garden" data-dream-day="'+day+'" aria-label="'+t('梦境花园','Dream garden')+'">'+
       '<canvas aria-hidden="true"></canvas>'+
       action('reload-art',t('重新加载花园画面','Reload garden artwork'),'','dg-glass dg-reload')+
-      '<header><button type="button" class="dg-glass" aria-label="'+t('情侣空间','Couple space')+'" data-together-tab="overview">'+icon('back')+'</button>'+
+      '<header><button type="button" class="dg-glass" aria-label="'+t('情侣空间','Couple space')+'" data-together-tab="overview">'+orb('back')+'</button>'+
       '<h1>'+t('梦境花园','Dream garden')+'</h1>'+panelButton('journal','book',t('花卉图鉴','Journal'))+'</header>'+
+      '<button type="button" class="dg-shards" data-couple-panel="dream-shards" aria-label="'+shardTitle+' · '+shards.balance+'">'+
+        '<span>'+crystal+shards.balance+'</span></button>'+
+      '<div class="dg-sound">'+soundButton('music',t('背景音乐','Music'))+soundButton('effects',t('互动音效','Sound effects'))+'</div>'+
       '<button type="button" data-dream="scenery" class="dg-view" aria-pressed="false" aria-label="'+t('只看风景','Hide controls')+'">'+icon('scenery')+'</button>'+
       '<button type="button" data-dream="jelly" class="dg-jelly'+(dream.invite?' waiting':'')+'" aria-label="'+t('触碰水母','Touch jellyfish')+'"></button>'+
       '<button type="button" data-dream="jelly" class="dg-jelly far" aria-label="'+t('触碰小水母','Touch baby jellyfish')+'"></button>'+
@@ -150,15 +189,16 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       '<div role="status" class="dg-toast"></div>'+
       '<button type="button" class="dg-pot" aria-label="'+plantTitle+'" '+(plant?'data-dream="tend" aria-expanded="false"':'data-couple-panel="dream-plant"')+'></button>'+
       '<div class="dg-tools" role="group" aria-label="'+t('照料工具','Care tools')+'" hidden><small>'+t('轻点工具，或拖到花盆上','Tap a tool or drag it to the pot')+'</small>'+controls+'</div>'+
-      (dream.gift?action('accept',thumb(dream.gift)+'<span>'+t('收下花种','Accept seed')+'</span>',dream.gift,'dg-gift dg-glass'):'')+
-      '<footer>'+panelButton('notes','letter',t('便签与到访','Notes and visits'),dream.recent?.length?'has-note':'')+
+      ledge(dream,char)+
+      '<footer>'+panelButton('notes','letter',t('便签与到访','Notes and visits'),dream.recent?.length?'has-note':'',t('便签','Notes'))+
       (plant?'<button type="button" class="dg-status" data-couple-panel="dream-plant" aria-label="'+plantTitle+' · '+stage(level)+' · '+level+' / 7 · '+t('共同照料 ','Together ')+paired(plant)+'">'+
         '<span>'+plantTitle+' · '+stage(level)+'</span><span aria-hidden="true" class="dg-dots">'+progress+'</span></button>':
         '<span class="dg-status">'+plantTitle+'</span>')+
       '<button type="button" class="dg-glass dg-call" '+(!plant||move?'data-couple-panel="dream-plant"':'data-dream="tend" aria-expanded="false"')+'>'+
-        hint+'</button></footer>'+
+        orb(move?'move':!plant?'seed':'water')+hint+'</button></footer>'+
       '</section>'+couplePanel('dream-plant',plant?t('生长记录','Growth'):t('花种','Seeds'),info,spray)+
       couplePanel('dream-journal',t('花卉图鉴','Journal'),journal(garden,char,old),returnButton+spray)+
+      couplePanel('dream-shards',shardTitle,exchange(shards),spray)+
       couplePanel('dream-notes',t('便签与到访','Notes and visits'),notes(dream,char),spray);
   }
 
@@ -170,10 +210,14 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     pendingVisit=false;
     clearTimeout(clearMessage);
     panel=view.querySelector('.dream-garden');
+    audio.mount(panel);
     if(!panel)return;
     const space=state.couples[state.togetherRoleId];
     const dream=space.garden?.dream||{};
     activeScene=scene.mount(panel,dream,state.settings.interfaceMotion!==false,showBed);
+    panel.addEventListener('click',event=>{
+      if(event.target.closest('[data-couple-panel]'))void audio.play('paper');
+    });
     const album=view.querySelector('[data-couple-dialog=dream-journal]');
     album.addEventListener('close',()=>albumPage(album,'album'));
     for(const dialog of view.querySelectorAll('[data-couple-dialog^="dream-"]')){
@@ -203,6 +247,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       dialog.addEventListener('click',event=>{
         const turn=event.target.closest('[data-dg-turn]');
         if(turn){
+          void audio.play('paper');
           const book=turn.closest('.dg-folio');
           const pages=[...book.querySelectorAll('[data-dg-page]')];
           const next=(pages.findIndex(page=>!page.hidden)+Number(turn.dataset.dgTurn)+pages.length)%pages.length;
@@ -244,7 +289,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     if(page==='preview'){
       const hint=plants.seeds(dream).includes(id)?
         t('已收进花种袋，开花后就能移到池边。','In your seed bag. Grow it to add it to the banks.'):
-        t('每移栽一株，就能解锁新的花种。也许对方会提前找到它。','Each transplant unlocks a new seed. Your partner might find this one sooner.');
+        t('移栽能解锁新花种，点左上角的水晶也能换神秘种子。也许对方会提前找到它。','Transplant a bloom or tap the crystal to exchange shards for a mystery seed. Your partner might also find it.');
       preview.innerHTML='<div class="dg-sample">'+thumb(id)+'<h3>'+title(id)+'</h3></div><p>'+hint+'</p>';
     }
     dialog.scrollTop=0;
@@ -297,7 +342,11 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       const r=pot.getBoundingClientRect();
       return x>=r.left-12&&x<=r.right+12&&y>=r.top&&y<=r.bottom+6;
     };
-    root.querySelector('canvas').addEventListener('pointerdown',()=>tend(false));
+    root.querySelector('canvas').addEventListener('pointerdown',event=>{
+      tend(false);
+      const y=event.offsetY/event.currentTarget.clientHeight;
+      if(y>.39&&y<.766)void audio.play('drop');
+    });
     root.addEventListener('keydown',e=>{
       if(e.key==='Escape'&&!tray.hidden){tend(false);pot.focus();}
       if(e.key==='Escape'&&root.classList.contains('is-quiet'))scenery(false);
@@ -344,9 +393,20 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
   }
   async function click(button){
     if(!panel||writing||!button.isConnected)return;
-    const actionKey=button.dataset.dream,value=button.dataset.value;
+    const actionKey=button.dataset.dream;
+    let value=button.dataset.value;
     const id=state.togetherRoleId,space=state.couples[id];
     if(!space?.acceptedAt||space.garden?.active)return;
+    if(actionKey==='music'||actionKey==='effects'){
+      const enabled=audio.toggle(actionKey);
+      button.setAttribute('aria-pressed',String(enabled));
+      if(enabled&&actionKey==='effects')void audio.play('drop');
+      return;
+    }
+    if(actionKey==='exchange'){
+      const {choices}=plants.shards(space.garden?.dream);
+      value=choices[Math.floor(Math.random()*choices.length)];
+    }
     if(actionKey==='reload-art'){render();return;}
     if(actionKey==='scenery'){scenery(!panel.classList.contains('is-quiet'));return;}
     if(['previous','next','album','old','preview','specimen'].includes(actionKey)){
@@ -367,6 +427,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       return;
     }
     if(actionKey==='jelly'){
+      void audio.play('jelly');
       const far=button.classList.contains('far');
       activeScene.touch('jelly',false,far);
       if(!far&&space.garden?.dream?.invite)panel.querySelector('[data-couple-panel=dream-notes]').click();
@@ -381,6 +442,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     }else if(!plants.act(garden,actionKey,value,day,at)){
       if(actionKey==='care'){
         tend(false);
+        void audio.play(value==='sun'?'glow':value);
         activeScene.touch(value);
         notify(t('今天已经照料过，可以随时再来。','Already tended. You can still play.'));
       }
@@ -394,11 +456,15 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       if(!panel||state.togetherRoleId!==id)return;
       if(actionKey!=='visits')closePanel();
       render();
+      if(actionKey==='care')void audio.play(value==='sun'?'glow':value);
+      else if(actionKey==='watch')void audio.play('jelly');
+      else if(['archive','accept','exchange','plant'].includes(actionKey))void audio.play('glow');
       activeScene?.touch(actionKey==='care'?value:actionKey,actionKey==='care'&&!plants.today(garden.dream.active,day).char);
       if(actionKey==='care'){
         const plant=garden.dream.active,row=plants.today(plant,day);
         panel?.querySelectorAll('.dg-dots i')[plant.days.indexOf(row)]?.classList.add('dg-fresh');
-        notify(row.char?t('今天一起照料了，花瓣多了一层双色纹。','Tended together · a new petal marking'):
+        const gained=row.char&&plants.shards(garden.dream).earned>plants.shards(space.garden?.dream).earned;
+        notify(row.char?t('双色花纹','Two-tone petals')+(gained?t(' · 梦境碎片 +1',' · Dream shard +1'):''):
           plant.days.length===goal?t('花开了。','In bloom.'):t('已照料 · 第 '+plant.days.length+' 天','Tended · Day '+plant.days.length));
       }else if(actionKey==='archive'){
         const earned=plants.seeds(garden.dream).find(id=>!plants.seeds(space.garden.dream).includes(id));
@@ -406,7 +472,8 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
         notify(side+(earned?t(' · 解锁了',' · Unlocked ')+title(earned):t(' · 轻点池岸查看记录',' · Tap the bank for its story')));
       }
       else if(actionKey==='accept')notify(t('收到了','Unlocked ')+title(value));
-      else if(actionKey==='watch')notify(t('两只水母，碰在一起了。','The jellyfish meet in the moonlight.'));
+      else if(actionKey==='exchange')notify(t('神秘种子 · ','Mystery seed · ')+title(value)+t(' 已收入花种袋',' added to your seed bag'));
+      else if(actionKey==='watch')notify(t('一起看水母 · 梦境碎片 +1','Watched together · Dream shard +1'));
       else if(actionKey==='comment')notify(t('评语已保存','Note saved'));
     }catch{notify(t('未确认保存，请重新打开花园核对。','Save not confirmed. Reopen to check.'));}
     finally{writing=false;}
