@@ -2,7 +2,7 @@
 
 ## 当前版本
 
-- 据本机发布记录，2026-12-27 香港时间 03:27，账号站在原地址切换到 `ui9-2b7b665e2dcc`，对应发布支线 [e3d7457](https://github.com/nnellir03-create/snow-phone/commit/e3d7457a9756e2373df9f1ed3f7a0051abcf28c0)。以下本地改动尚未发布。
+- 2026-12-27 香港时间 09:21:28，原账号站已切换至 `ui9-1602931ad5f0`，对应 [68f7800](https://github.com/nnellir03-create/snow-phone/commit/68f7800c1354abfd3b31605fe769a06f9c3cc633)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52036424884) 12/12，服务器隔离验收 22 项，匿名 HTTPS 38/38。
 
 ## 前次上线记录
 
@@ -12,6 +12,7 @@
 
 ## 最新进度
 
+- 2026-12-27，修正[私聊与系统浮层](docs/FRONTEND.md#私聊与社交交互)在低透明度下不透光和发送气泡出现白边的问题。新增多个透明度档位、跨应用面板及收件箱独立样式的浏览器回归。
 - 2026-12-27，`improve/chat-social-1227` 基于 `e3d7457`。已在当前模块内接入[私聊与社交交互](docs/FRONTEND.md#私聊与社交交互)、[记忆依据](docs/MEMORY.md)和[日程上下文](docs/BACKEND_ARCHITECTURE.md#私聊与社交整合验证)。Docker 合成账号与模拟模型定向验证通过。独立审查后修复恢复私聊时的撤权与改名、首次打开论坛时的并发删除、编辑合并气泡时的贴纸丢失。Docker Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208，定向回归 31/31，退出码 0。发布前未验证付费模型和真机，远程 CI 与部署以对应提交的验收记录为准。
 
 ## 此前的开发记录

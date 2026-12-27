@@ -760,48 +760,59 @@ body>dialog:is(.sp-dialog,.sp-drawer) :where(*) {
   @keyframes incoming-drop{from{opacity:0;transform:translateY(var(--incoming-start,-35%))}}
 }
 
-/* One material for floating controls, sheets and the outgoing chat surface.
-   The opacity preference is shared with Appearance. Keep text legible on photos. */
+/* Use the wallpaper as the tint. Keep the blur on the floating surface,
+   and reserve opaque fills for accessibility and the no-filter fallback. */
 :root{
   --frost-fill:255 255 255;
-  --frost-edge:rgb(255 255 255 / .54);
+  --frost-edge:rgb(255 255 255 / .38);
   --frost-opacity:1;
   --frost-filter:none;
 }
 @supports ((backdrop-filter:blur(12px)) or (-webkit-backdrop-filter:blur(12px))){
   :root{
-    --frost-opacity:max(calc(.45 + var(--glass-alpha) * .16),calc(var(--glass-alpha) * 1.55 - .55));
-    --frost-filter:blur(12px) saturate(118%);
+    --frost-opacity:calc(.44 + var(--glass-alpha) * .08);
+    --frost-filter:blur(12px) saturate(125%);
   }
 }
 body dialog[open]:not(.voice-call,.chat-photo-preview),
-body :is(.phone>.dock,.phone .chat-screen>.composer.glass,.chat-screen .composer,.chat-screen .extras,.chat-dictation,.overflow-menu,
-  .chat-insights,.book-menu-items,.book-chat-form,.incoming-card,.shop-tabs,.takeout-tabs,
-  .inspect-composer,.inspect-head,.music-glass,.music-float,.music-share-receipt,.select-float,
+body :is(.phone .chat-screen>.composer.glass,.chat-screen .composer,.chat-screen .extras,.chat-dictation,.overflow-menu,
+  .chat-insights,.chat-transfer,.chat-virtual-location,.chat-gifts,.chat-sticker-tray,.call-settings-panel,
+  .book-menu-items,.book-chat-form,.incoming-card,.sense-undo,
+  .inspect-composer,.music-float,.music-share-receipt,.select-float,
   .takeout-cart,.ui-help p,.snow-music>.note,.forum-fab,.reel-stage button,.reel-upload,
-  .sp-push [role=status]:not(:empty),.sp-data output:not(:empty),.book-chat,.garden-note,
-  .chat-screen .bubble.mine:where(:not(.chat-transfer-message,.chat-photo,.virtual-location-card))),
+  .sp-push [role=status]:not(:empty),.sp-data output:not(:empty),.book-chat,.garden-note),
 body .chat-photo-preview button:not([data-preview-actions],[aria-pressed=true]),body .voice-call :is(.call-dock,[data-call-settings],[data-call-exit]){
   background:rgb(var(--frost-fill) / var(--pane-alpha,var(--frost-opacity)));
-  border-color:var(--frost-edge);
-  box-shadow:inset 0 1px 1px var(--frost-edge),inset 0 0 0 1px rgb(255 255 255 / .28),
-             0 4px 16px rgb(23 25 32 / .085);
+  border-color:transparent;
+  box-shadow:inset 0 1px 1px var(--frost-edge),0 6px 22px rgb(23 25 32 / .10);
   -webkit-backdrop-filter:var(--frost-filter);
   backdrop-filter:var(--frost-filter);
 }
 body dialog[open]:not(.voice-call,.chat-photo-preview)::backdrop{
-  background:rgb(19 22 28 / .19);
-  -webkit-backdrop-filter:blur(3px);
-  backdrop-filter:blur(3px);
+  background:rgb(19 22 28 / .11);
+  -webkit-backdrop-filter:blur(2px);
+  backdrop-filter:blur(2px);
 }
-body dialog[open],.overflow-menu,.select-float,.incoming-card,.chat-insights{
-  --pane-alpha:min(1,calc(var(--frost-opacity) + .1));
+/* Nested fills must leave a view through the panel, even at low interface transparency. */
+.chat-screen :is(.chat-gifts,.chat-sticker-tray){border-radius:20px}
+.chat-insights .insight,.message-dialog .sheet-close,.call-settings-panel .call-settings-group,
+.chat-screen :is(.chat-virtual-location-field:not(:focus-within),.chat-gifts button),
+body #extraStatus .chat-sticker-tray button{
+  background:rgb(255 255 255 / .19);
+}
+.chat-insights .insight p{color:var(--ink)}
+.message-dialog .sheet-handle{background:rgb(24 24 27 / .2)}
+.chat-screen :is(.composer textarea,.chat-transfer input,.chat-virtual-location input)::placeholder{color:#36363b;opacity:1}
+body .phone .chat-screen>.composer.glass{
+  --pane-alpha:min(1,calc(var(--frost-opacity) + .08));
+  box-shadow:inset 0 6px 18px rgb(255 254 250 / .11),0 4px 16px rgb(23 25 32 / .08);
 }
 [data-appearance=dark] :is(.sp-drawer,.sp-dialog,.incoming-card,.sp-detail .select-float,.settings-device .select-float){
   --frost-fill:29 30 36;
+  --pane-alpha:max(.76,var(--frost-opacity));
   --frost-edge:rgb(255 255 255 / .17);
 }
-.music-float,.music-share-receipt,
+.desktop-slot .sense-undo,.music-float,.music-share-receipt,
 .takeout-cart,.ui-help p,.snow-music>.note,.forum-fab,.reel-stage button,.reel-upload,
 .sp-push [role=status],.sp-data output,.chat-photo-preview button,.voice-call :is([data-call-settings],[data-call-exit]){
   --frost-fill:var(--chat-accent,24 24 27);
@@ -809,16 +820,17 @@ body dialog[open],.overflow-menu,.select-float,.incoming-card,.chat-insights{
   --frost-edge:rgb(255 255 255 / .3);
 }
 body .chat-screen .thread .bubble.mine:not(.chat-transfer-message,.chat-photo,.virtual-location-card){
-  --frost-fill:var(--chat-accent,24 24 27);
-  --pane-alpha:var(--glass-alpha);
-  background-image:linear-gradient(145deg,#ffffff20,transparent 43%,#ffffff07);
+  /* Keep the original bubble fill and silhouette, with no glass rim. */
+  -webkit-backdrop-filter:var(--frost-filter);
+  backdrop-filter:var(--frost-filter);
+  box-shadow:inset 0 -8px 18px rgb(0 0 0 / .04),0 4px 16px color-mix(in srgb,var(--accent) 18%,transparent);
 }
-body .book-chat{background:color-mix(in srgb,var(--book-paper,#fff) 78%,transparent)}
+body .book-chat{background:color-mix(in srgb,var(--book-paper,#fff) calc(var(--frost-opacity) * 100%),transparent)}
 [data-appearance=dark] :is(.sp-push [role=status],.sp-data output){--frost-fill:255 255 255}
 .chat-wallpaper .chat-header :is(.back-key,.icon-key){filter:drop-shadow(0 0 2px #fff)}
 .message-dialog :is(.message-actions,.reaction-picker) button:not(:hover,:active,[aria-pressed=true]){
-  background:rgb(255 255 255 / .43);
-  box-shadow:inset 0 1px 0 #ffffff82;
+  background:rgb(255 255 255 / .19);
+  box-shadow:none;
 }
 .message-dialog .message-actions button[aria-pressed=true]{
   background:var(--action-fill);color:var(--accent-contrast,#fff);
