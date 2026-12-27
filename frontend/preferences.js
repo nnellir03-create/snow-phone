@@ -121,8 +121,9 @@ function general(){
         (contextWindow??'')+'" '+(!active?'disabled':'')+'></label>')+'<p role="status">'+
       esc(draft?.error||(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):textPanel.error||'请先激活文字模型。'))+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
     ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
-      (accountMode?'Check for messages and voice invitations from enabled characters while this page is visible and online. Checks resume when you return.':'Let Char reach out while you are away, guided by the wake-up interval.'):
-      (accountMode?'网页在前台且联网时，已开启主动联系的角色会按间隔判断是否发消息或来电。回到网页会恢复检查。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))],
+      (accountMode?'Characters with permission check whether to reach out. The interval applies to fixed mode. Natural rhythm and background access require separate opt-in.':'Let Char reach out while you are away, guided by the wake-up interval.'):
+      (accountMode?'角色需有主动联系权限。下方间隔用于固定模式，自然节律和关页运行需另行开启。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))+
+      (accountMode?button(budgetText('自主唤醒与角色权限 ›','Autonomous wake & permissions ›'),'wakeSettings','settings-item'):'')],
     ['语音与通话',settingToggle('语音自动播放','toggle1')+parameterField(parameters.find(([,key])=>key==='callHistory'))]
   ];
   return heading('通用设置')+'<div class="glass settings-list">'+sections.map(([label,body])=>'<details><summary>'+label+'</summary>'+body+'</details>').join('')+'</div>';
@@ -271,4 +272,208 @@ async function changePreference(t){
   return {settingToggle,applySystemFont,fontFamilySettings,settings,applyTheme,appearance,
     personalPreference,stickerImportHint,stickerManagement,general,behavior,clickWallpaper,
     clickAppearance,changeWallpaper,changePreference};
+}
+
+function createWakeSettings({phoneDialogs,state,systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest}){
+function wakePage(){
+  return heading(route.page==='wakeRole'?budgetText('角色唤醒','Character wake'):budgetText('自主唤醒','Autonomous wake'))+
+    '<div class="wake-page" data-keep-language aria-busy="true"><p role="status">'+budgetText('正在读取…','Loading…')+'</p></div>';
+}
+let unmount;
+function mountWakePage(){
+  unmount?.();
+  unmount=undefined;
+  const root=view.querySelector('.wake-page'),t=budgetText;
+  if(!root)return;
+  const char=route.page==='wakeRole'?role():null;
+  const current=()=>root.isConnected&&(!char||state.roles.includes(char)&&role()===char);
+  const toggle=(key,label,on)=>'<label class="check"><span class="check-label">'+label+'</span><input type="checkbox" name="'+key+'"'+(on?' checked':'')+'></label>';
+  const field=(key,label,type,value,attrs='')=>'<label class="line">'+label+'<input name="'+key+'" type="'+type+'" value="'+esc(value)+'" '+attrs+'></label>';
+  const section=(title,body)=>'<section class="glass settings-list"><details><summary>'+title+'</summary>'+body+'</details></section>';
+  const muted=text=>'<p class="muted">'+text+'</p>';
+  const row=(left,right)=>'<div class="wake-row"><span>'+left+'</span><span>'+right+'</span></div>';
+  const form=body=>'<form class="glass wake-box" autocomplete="off">'+body+
+    '<div class="row"><button type="submit" class="black-pill-action">'+t('保存设置','Save settings')+'</button><output role="status"></output></div></form>';
+  function globalPage({settings:s,usage,hasKey,keyStored,configured}){
+    const zone=configured?s.zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+    const pair=(a,b)=>'<div class="wake-pair">'+a+b+'</div>';
+    return form(toggle('enabled',t('启用自然节律','Enable natural rhythm'),s.enabled)+
+      muted(t('未单独授权的角色仍按固定间隔判断。唤醒后即使保持沉默，模型也可能计费。','Characters without a grant keep their fixed interval. Even a silent decision can incur model charges.'))+
+      (!state.settings.toggle0?muted(t('当前主动唤醒总开关已关闭。','The main wake switch is off.')):'')+
+      '<h2>'+t('勿扰时段','Quiet hours')+'</h2>'+
+      pair(field('quietStart',t('开始','From'),'time',s.quietStart),field('quietEnd',t('结束','Until'),'time',s.quietEnd))+
+      muted(t('两项留空即关闭。','Leave both empty to disable.'))+
+      '<label class="line">'+t('计时时区','Scheduling time zone')+'<select name="zone">'+
+        [...new Set([zone,Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC','UTC'])].map(id=>'<option>'+esc(id)+'</option>').join('')+'</select></label>'+
+      toggle('background',t('关闭所有页面后继续运行','Run after all pages close'),s.background)+
+      muted(t('后台使用当前文字模型和服务地址，密钥须与前台不同，保存在服务器上并加密。关闭网页后仍可能计费。','Background runs use the current model and endpoint. Use a different key from the foreground key. It is encrypted on the server. Charges can continue after all pages close.'))+
+      field('key',t('后台密钥','Background key'),'password','','autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="4096" placeholder="'+
+        (hasKey?t('已设置，留空保留','Saved, leave blank to keep'):t('未设置','Not set'))+'"')+
+      (keyStored&&!hasKey?muted(t('文字模型已变化。后台已暂停，请重新设置或移除原密钥。','The model has changed. Background runs are paused. Replace or remove the old key.')):'')+
+      (keyStored?toggle('removeKey',t('移除已保存的后台密钥','Remove saved key'),false):'')) +
+      '<h2 class="section-label">'+t('角色权限与记录','Permissions & history')+'</h2><section class="glass settings-list">'+
+      (state.roles.map(r=>'<button type="button" class="settings-item" data-go="wakeRole" data-role="'+esc(r.id)+'"><span class="settings-item-label"><span>'+esc(name(r))+
+        '</span></span><span class="row-badge">'+(r.permissions?.[0]===true?t('管理','Manage'):t('主动联系已关','Contact off'))+' ›</span></button>').join('')||
+        muted(t('暂无角色。','No characters yet.')))+'</section>';
+  }
+  function rolePage(data){
+    const {settings,grants:g}=data;
+    return '<section class="glass wake-box"><h2>'+esc(name(char))+'</h2>'+
+      muted(!state.settings.toggle0?t('主动唤醒总开关已关闭','Main wake switch is off'):
+        char.permissions?.[0]!==true?t('请先在角色权限中开启主动联系。','Allow proactive contact in character permissions first.'):
+        !settings.enabled||!g.enabled?t('当前沿用固定间隔。','Using the fixed interval.'):t('自然节律已启用。','Natural rhythm is on.'))+'</section>'+
+      form(toggle('enabled',t('允许自主唤醒','Allow autonomous wake'),g.enabled)+
+        toggle('rhythm',t('允许角色调整节律和来源','Let the character adjust rhythm and sources'),g.rhythm)+
+        toggle('plan',t('允许角色安排未来唤醒','Let the character schedule future wakes'),g.plan))+roleRecords(data);
+  }
+  function roleRecords({settings,view:v,available,now}){
+    if(!v)return '';
+    const titles={normal:['正常','Normal'],low:['低频','Low'],silent:['静默','Silent'],custom:['自定义','Custom'],
+      schedule:['日程','Schedule'],memory:['记忆','Memory'],interaction:['互动','Interaction'],activity:['活动','Activity'],mood:['心情','Mood'],inclination:['角色当前意愿','Current inclination'],
+      calendar:['日历','Calendar'],sense:['现实感知','Reality sense'],reminder:['提醒','Reminder'],mode:['节律','Rhythm'],factor:['调整影响','Influence'],
+      source:['事件来源','Event source'],extend:['延长','Extended'],end:['提前结束','Ended'],reset:['重置','Reset'],cancel:['取消','Cancelled'],
+      expired:['已到期','Expired'],natural:['自然唤醒','Natural wake'],self:['定时唤醒','Scheduled wake'],missed:['错过','Missed'],
+      policy_suppressed:['已拦截','Suppressed'],acknowledged:['已告知角色','Acknowledged'],result:['运行结果','Result']};
+    const title=k=>Object.hasOwn(titles,k)?t(...titles[k]):esc(k);
+    const when=at=>esc(new Date(at).toLocaleString(systemLocale()==='en'?'en-GB':'zh-CN',{dateStyle:'short',timeStyle:'short',timeZone:settings.zone}));
+    const until=at=>at?' · '+t('至 ','until ')+when(at):'';
+    const blank=muted(t('暂无记录','No entries'));
+    const controls=(ids,items,initial)=>ids.map(id=>{
+      const item=items?.[id],value=item?.value??initial;
+      return row(title(id),(typeof value==='boolean'?value?available?.[id]===false?t('当前不可用','Unavailable'):t('开启','On'):t('关闭','Off'):'× '+esc(value))+until(item?.expiresAt))+
+        (item?.reason?muted(esc(item.reason)):'');
+    }).join('');
+    const outcomes={send:['已生成消息','Message prepared'],skip:['决定保持沉默','Chose silence'],saved:['消息已保存','Message saved'],
+      failed:['运行失败','Run failed'],discarded:['状态已变化，结果已丢弃','State changed, result discarded'],
+      invalid:['模型返回无效','Invalid model response'],missed:['未能按时运行','Missed'],save_failed:['保存失败','Save failed']};
+    const detail=item=>{
+      const value=item.detail||'';
+      if(item.kind!=='result')return value;
+      const key=value.split(' · ').at(-1);
+      return Object.hasOwn(outcomes,key)?t(...outcomes[key]):value;
+    };
+    const entry=(at,text,action='')=>'<div class="wake-entry">'+row('<time>'+when(at)+'</time>',action)+esc(text)+'</div>';
+    const profile={rate:['每小时唤醒率','Rate per hour'],gapMinutes:['最短间隔（分钟）','Minimum gap (min)'],quiet:['短期安静幅度','Quiet strength'],
+      recoveryMinutes:['恢复时间（分钟）','Recovery (min)'],slowHours:['慢状态（小时）','Slow period (h)'],slowAmplitude:['慢状态波动','Slow variation'],
+      fastMinutes:['短状态（分钟）','Fast period (min)'],fastAmplitude:['短状态波动','Fast variation'],minRate:['最低唤醒率','Minimum rate'],maxRate:['最高唤醒率','Maximum rate']};
+    return '<section class="glass wake-box">'+row(t('当前节律','Current rhythm'),title(v.mode)+until(v.modeExpiresAt))+
+      (v.modeReason?muted(esc(v.modeReason)):'')+muted(t('记录时区','Time zone')+' · '+esc(settings.zone))+'</section>'+
+      section(t('影响与事件来源','Influences and events'),(v.inclination?controls(['inclination'],v,1):'')+
+        controls(['schedule','memory','interaction','activity','mood'],v.factors,1)+
+        muted(t('以下事件独立于自然节律，仍需相应授权。','These events are independent of natural rhythm and still require permission.'))+
+        controls(['calendar','sense','reminder'],v.sources,true))+
+      (v.custom?section(t('自定义节律','Custom rhythm'),Object.entries(profile).map(([key,label])=>row(t(...label),esc(v.custom[key]))).join('')):'')+
+      section(t('已安排唤醒','Upcoming wakes')+' · '+v.pending.length,v.pending.map(item=>entry(item.at,item.note,
+        item.at<=now?t('已到时，等待处理','Due'):'<button type="button" class="soft" data-wake-cancel="'+esc(item.id)+'">'+t('取消','Cancel')+'</button>')).join('')||blank)+
+      section(t('错过的安排','Missed wakes')+' · '+v.missed.length,v.missed.map(item=>entry(item.at,item.note)).join('')||blank)+
+      section(t('唤醒记录','Wake history'),v.history.map(item=>entry(item.at,detail(item),title(item.kind))).join('')||blank)+
+      '<output role="status" data-wake-status></output>';
+  }
+
+  let refresh,refreshing=false;
+  function scheduleRecords({view:v,now}){
+    clearTimeout(refresh);
+    if(!char||!v)return;
+    const next=Math.min(...[v.modeExpiresAt,v.inclination?.expiresAt,...Object.values({...v.factors,...v.sources}).map(x=>x.expiresAt),
+      ...v.pending.flatMap(x=>[x.at,x.at+120001])].filter(at=>at>now));
+    if(next-now<2147483000)refresh=setTimeout(refreshRecords,next-now+100);
+  }
+  async function refreshRecords(){
+    const form=root.querySelector('form');
+    if(!current()||!form||document.hidden||refreshing||root.getAttribute('aria-busy')==='true')return;
+    refreshing=true;
+    try{
+      const data=await coreModelRequest('/wake-v2',{method:'POST',body:{role:char.id},signal:AbortSignal.timeout(15000)});
+      if(!current()||!form.isConnected||root.getAttribute('aria-busy')==='true')return;
+      // Keep the focused form and the revision that its submit handler originally read.
+      const open=[...root.querySelectorAll('details')].map(item=>item.open);
+      const records=roleRecords(data);
+      while(form.nextElementSibling)form.nextElementSibling.remove();
+      form.insertAdjacentHTML('afterend',records);
+      root.querySelectorAll('details').forEach((item,i)=>item.open=!!open[i]);
+      scheduleRecords(data);
+    }catch{
+      const status=root.querySelector('[data-wake-status]');
+      if(current()&&form.isConnected&&status)status.textContent=t('记录更新失败，重新进入可重试。','Could not update history. Reopen to retry.');
+    }finally{refreshing=false;}
+  }
+  if(char){
+    root.addEventListener('wake-resume',refreshRecords);
+    unmount=()=>{
+      clearTimeout(refresh);
+      root.removeEventListener('wake-resume',refreshRecords);
+    };
+  }
+  async function request(change={}){
+    if(!current())return;
+    const read=!Object.keys(change).length;
+    if(!read&&root.getAttribute('aria-busy')==='true')return;
+    const controls=root.querySelectorAll('input,button');
+    const status=root.querySelector(change.cancel?'[data-wake-status]':'[role=status]');
+    root.setAttribute('aria-busy','true');
+    for(const el of controls)el.disabled=true;
+    status.textContent=read?t('正在读取…','Loading…'):t('正在保存…','Saving…');
+    try{
+      const data=await coreModelRequest('/wake-v2',{method:'POST',body:{...char&&{role:char.id},...change},signal:AbortSignal.timeout(15000)});
+      if(!current())return;
+      const open=[...root.querySelectorAll('details')].map(item=>item.open);
+      root.innerHTML=char?rolePage(data):globalPage(data);
+      scheduleRecords(data);
+      root.querySelectorAll('details').forEach((item,i)=>item.open=!!open[i]);
+      if(!read)root.querySelector(change.cancel?'[data-wake-status]':'[role=status]').textContent=
+        change.cancel?t('已取消安排','Wake cancelled'):t('已保存','Saved');
+      const form=root.querySelector('form');
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        event.stopPropagation();
+        if(!event.isTrusted||!current())return;
+        const f=form.elements,enabled=f.enabled.checked;
+        if(char){
+          const rhythm=f.rhythm.checked,plan=f.plan.checked;
+          if(!plan&&data.grants.plan&&(data.view?.pending.length||data.view?.missed.length)&&
+             !await phoneDialogs.confirm(t('撤销安排权限将清除已安排和错过的唤醒。继续吗？','Revoking scheduling clears pending and missed wakes. Continue?')))return;
+          if(form.isConnected)void request({roleRevision:data.roleRevision,grants:{enabled,rhythm,plan}});
+          return;
+        }
+        const quietStart=f.quietStart.value,quietEnd=f.quietEnd.value,background=f.background.checked;
+        const error=msg=>{form.querySelector('output').textContent=msg;};
+        if(!!quietStart!==!!quietEnd||quietStart&&quietStart===quietEnd)return error(t('请填写不同的起止时间，或同时留空。','Enter two different times or leave both empty.'));
+        const key=f.key.value.trim(),remove=f.removeKey?.checked;
+        if(key&&remove)return error(t('不能同时替换和移除密钥。','Choose either replacement or removal.'));
+        if(background&&(remove||!data.hasKey&&!key))return error(t('关页运行需要独立后台密钥。','Enter a separate background key.'));
+        const zone=f.zone.value;
+        f.key.value='';
+        void request({revision:data.revision,settings:{enabled,background,quietStart,quietEnd,zone},
+          ...(remove||key?{key}: {})});
+      };
+    }catch(error){
+      if(!current())return;
+      if(!read&&error.message==='wake_changed'){
+        await request();
+        const notice=root.querySelector('form output');
+        if(notice)notice.textContent=t('其他页面或角色已更新设置或计划，请核对后再保存。','Settings or plans changed. Review them before saving.');
+        return;
+      }
+      status.textContent=read?t('读取失败，请重试。','Could not load settings.'):
+        error.message==='llm_not_configured'?t('请先启用并确认文字模型。','Set up and approve the text model first.'):
+        error.message==='background_key_required'?t('请使用与前台不同的后台密钥。','Use a separate key for background runs.'):
+        error.message==='wake_not_pending'?t('此安排已失效，请返回后重新查看。','This wake is no longer pending. Reopen to refresh.'):
+        t('未确认保存，请重新读取后核对。','Save not confirmed. Reload to verify.');
+      if(read)root.innerHTML='<p role="status">'+status.textContent+'</p><button type="button" class="soft" data-wake-retry>'+t('重新读取','Reload')+'</button>';
+    }finally{
+      for(const el of controls)el.disabled=false;
+      root.setAttribute('aria-busy','false');
+    }
+  }
+  root.onclick=async event=>{
+    if(!event.isTrusted)return;
+    if(event.target.closest('[data-wake-retry]'))return request();
+    const button=event.target.closest('[data-wake-cancel]');
+    if(button&&await phoneDialogs.confirm(t('取消这次唤醒安排？','Cancel this scheduled wake?'))&&button.isConnected)
+      void request({cancel:button.dataset.wakeCancel});
+  };
+  void request();
+}
+
+  return {wakePage,mountWakePage};
 }

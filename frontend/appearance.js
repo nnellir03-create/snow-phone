@@ -68,7 +68,7 @@ function createDeviceStyle({state,colors,systemLocale,systemFontSize,route,view,
     applyTransparency(state.settings.transparency??28);
     fitChatViewport();
     phone.classList.toggle('sp-detail',accountMode&&['data','plugins','keys','notifications','tokenBill'].includes(route.page));
-    phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','stickerManagement','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget'].includes(route.page));
+    phone.classList.toggle('settings-device',['settings','accent','font','fontFamily','chatBackground','stickerManagement','language','general','replies','behavior','textModel','voiceModel','imageModel','ownerBudget','wakeSettings','wakeRole'].includes(route.page));
     phone.classList.toggle('home-device',route.page==='home');
     phone.classList.toggle('sense-device',route.page==='sense'||route.page==='senseSettings');
     phone.classList.toggle('chat-device',route.page==='chat');

@@ -28,7 +28,8 @@ export type Group=typeof groups[number];
 type Measure={kind:Group;source:string;at:number;data:Record<string,string|number|boolean>};
 type Observation={source:string;measuredAt:string;data:Measure['data']};
 type Entry=Measure&{id:string;reason?:string;receivedAt:number};
-export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply'};
+type Excluded=(id:string,receivedAt:number)=>boolean;
+export type SenseAttempt={failure:'unknown'|'unsent'|'invalid_reply';sentAt?:number;result?:'send'|'skip'|'invalid'|'discarded'};
 type Request={id:string;kind:'location'|'heart'};
 type Waiter={request:Request;timer:NodeJS.Timeout;listeners:Set<(at?:number)=>void>;work:AbortController};
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -175,7 +176,7 @@ export class SenseJournal {
     return result;
   }
   isDeciding(role:string){return this.running.has(role)}
-  private select(role:string,openedAt:number,sent?:(id:string)=>boolean){
+  private select(role:string,openedAt:number,sent?:Excluded){
     if(this.running.has(role))return;
     const key=(e:Entry)=>role+':'+e.id;
     const now=this.now(),midnight=beijingMidnight(now);
@@ -189,16 +190,31 @@ export class SenseJournal {
     for(const e of pending){
       if(seen.has(e.reason))continue;
       seen.add(e.reason);
-      if(e.receivedAt<=openedAt||(this.handled.get(key(e))?.retryAt??0)>now||sent?.(e.id))continue;
+      if(e.receivedAt<=openedAt||(this.handled.get(key(e))?.retryAt??0)>now||sent?.(e.id,e.receivedAt))continue;
       events.push(e);
       if(events.length===8)break;
     }
     if(events.length)return {key,midnight,pending,events};
   }
-  due(role:string,openedAt:number,sent:(id:string)=>boolean){
+  due(role:string,openedAt:number,sent:Excluded){
     return !!this.select(role,openedAt,sent);
   }
-  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>,openedAt=0,sent?:(id:string)=>boolean){
+  // A read-only due check never settles work. Only an execution pass can close
+  // suppressed observations, without touching their availability to other roles.
+  settle(role:string,openedAt:number,closed:(id:string,at:number,covered:boolean)=>boolean){
+    if(this.running.has(role))return;
+    const cutoff=this.now()-day;
+    const covered=new Set<string>();
+    for(const e of this.rows){
+      if(!e.reason||e.at<=cutoff||e.receivedAt<=openedAt)continue;
+      const key=role+':'+e.id;
+      if(this.handled.get(key)?.retryAt!==Infinity&&closed(e.id,e.receivedAt,covered.has(e.reason))){
+        covered.add(e.reason);
+        this.handled.set(key,{at:e.at,count:0,retryAt:Infinity});
+      }
+    }
+  }
+  async decide<T>(role:string,run:(events:(Entry&{reason:string})[],valid:()=>boolean,attempt:SenseAttempt)=>Promise<T>,openedAt=0,sent?:Excluded){
     this.prune();
     const batch=this.select(role,openedAt,sent);
     if(!batch)return;

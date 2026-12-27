@@ -1,0 +1,466 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {mkdirSync,mkdtempSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import Fastify from 'fastify';
+import {ProfileRepository} from '../dist/business/profile-repository.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {WakeService,wakeTurn} from '../dist/core/wake-service.js';
+import {backgroundTick,wakeFile,wakeWorker} from '../dist/core/wake-worker.js';
+import {registerTimedWork} from '../dist/core/timed-work.js';
+import {contact,ModelQueue} from '../dist/core/account-jobs.js';
+
+const role='a',base='https://llm.example/v1/',protocol='openai-compatible',start=Date.parse('2030-06-08T23:00:00Z');
+const settings={enabled:true,background:true,dailyRequests:3,dailyTokens:100000,quietStart:'',quietEnd:'',zone:'UTC'};
+const grants={enabled:true,rhythm:true,plan:true};
+const plan={action:'schedule',afterMinutes:1,note:'A synthetic plan'};
+const backgroundKey='independent-fixture-only',primaryKey='device-fixture-only';
+
+function fixture(t){
+  t.mock.timers.enable({apis:['Date','setInterval'],now:start});
+  const root=mkdtempSync(join(tmpdir(),'wake-v2-')),owner=randomUUID(),folder=join(root,owner);
+  mkdirSync(folder);
+  const file=join(folder,wakeFile),master=join(root,'test-master');
+  const repo=new ProfileRepository(join(folder,'business.db')),models=new ConfigRepository(':memory:',true);
+  const queue=new ModelQueue(),controller=new AbortController(),packets=[];
+  models.approve(base,0);
+  const id=models.save({base,key:primaryKey,label:'Test',model:'Synthetic',protocol,parameters:{}},1);
+  models.activate(id,2);
+  const device=run=>models.device.run([{id,base,protocol,key:primaryKey}],run);
+  const app=Fastify();
+  repo.db.exec("INSERT INTO imports(digest,summary,life_summary,social_summary,apps_summary,conversation_summary) VALUES('mock','{}','{}','{}','{}','{}')");
+  function authorize(enabled=true){
+    repo.save('char',role,repo.get('char',role)?.revision??0,{name:'Example',permissions:{0:enabled}},randomUUID(),randomUUID());
+  }
+  authorize();
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{toggle0:true,interval:60}});
+  repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id:'anchor',
+    profile:{role,author:'user',text:'How are you?',createdAt:start-3_600_000}}]});
+  const fx={active:true,reply:{decision:'send',text:'Checking in.'},queue,controller,root,owner,folder,app,repo,models,file,authorize,packets,device};
+  const reopen=()=>{fx.service?.close();fx.service=new WakeService(repo,models,file,master);};
+  reopen();
+  const transport=async(_url,request)=>{
+    assert.equal(request.beforeSend?.(),true);
+    packets.push({key:request.headers.Authorization,body:JSON.parse(request.body)});
+    await fx.beforeResponse?.();
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(fx.reply)}}],
+      usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32}});
+  };
+  const host={repo,models,transport};
+  const pulse=()=>backgroundTick(host,queue,()=>fx.active,controller.signal);
+  const configure=(extra={})=>device(()=>fx.service.configure({settings:{...settings,...extra},role,grants,key:backgroundKey}));
+  const command=cmd=>assert.equal(wakeTurn(repo,role)?.complete(cmd),true);
+  const read=()=>fx.service.configure({role});
+  const saved=()=>repo.db.prepare("SELECT payload FROM messages WHERE author='char' ORDER BY ordinal").all().map(r=>JSON.parse(r.payload));
+  const foreground=()=>device(()=>contact({zone:'UTC',role,openedAt:start,mcp:true},repo,models,transport,
+    ()=>{throw Error('Legacy claim must not run');},()=>true,undefined,undefined,undefined,undefined,undefined,true));
+  const list=async(openedAt=start)=> (await app.inject({method:'POST',url:'/api/v1/b2/timed-work',payload:{openedAt,zone:'UTC'}})).json().tasks;
+  registerTimedWork(app,{authorize(){}},repo,()=>true);
+  t.after(async()=>{await app.close();fx.service.close();repo.close();models.close();rmSync(root,{force:true,recursive:true});});
+  return Object.assign(fx,{reopen,configure,command,read,saved,foreground,pulse,host,list});
+}
+
+test('fresh settings leave both protections optional and opting out preserves usage counters',async t=>{
+  const f=fixture(t);
+  assert.equal(f.read().settings.dailyRequests,null);
+  assert.equal(f.read().settings.dailyTokens,null);
+  await f.configure({dailyRequests:null,dailyTokens:null});
+  for(let i=0;i<11;i++){
+    f.command(plan);t.mock.timers.tick(60000);await f.pulse();
+  }
+  assert.deepEqual(f.read().usage,{requests:11,tokens:352});
+  assert.equal(f.saved().length,11);
+  await f.configure({dailyRequests:11,dailyTokens:null});
+  f.command(plan);t.mock.timers.tick(60000);
+  assert.deepEqual(await f.foreground(),{});
+  assert.equal(f.packets.length,11);
+  t.mock.timers.tick(3600000);
+  assert.deepEqual(f.read().usage,{requests:0,tokens:0});
+});
+
+test('a voluntary token guard skips a foreground decision without a 429 or an upstream call',async t=>{
+  const f=fixture(t);
+  await f.configure({dailyTokens:1000});f.command(plan);
+  t.mock.timers.tick(60000);
+  assert.deepEqual(await f.foreground(),{});
+  assert.deepEqual(f.read().usage,{requests:0,tokens:0});
+  assert.equal(f.packets.length,0);
+  assert.equal(f.read().view.missed[0]?.note,plan.note);
+});
+
+test('refusal at the last send check refunds the request and reports the missed plan once',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  let attempts=0;
+  f.host.transport=async(_,req)=>{
+    attempts++;
+    f.service.observePage(Date.now());
+    assert.equal(req.beforeSend(),false);
+    throw Error('not sent');
+  };
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(attempts,1);
+  assert.deepEqual(f.read().usage,{requests:0,tokens:0});
+  assert.deepEqual(f.read().view.missed.map(p=>p.note),[plan.note]);
+  f.reopen();
+  assert.equal(wakeTurn(f.repo,role).complete(),true);
+  assert.equal(f.read().view.missed.length,0);
+});
+
+test('a transport failure before sending is free, an uncertain result after sending is retained',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.host.transport=async()=>{throw Error('no connection')};
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.read().usage.requests,0);
+  assert.equal(f.read().view.missed.length,1);
+  f.command(plan);
+  f.host.transport=async(_,req)=>{assert.ok(req.beforeSend());throw Error('reply lost')};
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.read().usage.requests,1);
+  assert.ok(f.read().usage.tokens>0);
+  assert.equal(f.read().view.missed.length,0);
+  f.reopen();await f.pulse();
+  assert.equal(f.read().usage.requests,1);
+});
+
+test('opening a page after background dispatch preserves the accepted reply exactly once',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.beforeResponse=()=>f.service.observePage(Date.now());
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.saved().length,1);
+  assert.deepEqual(await f.foreground(),{});
+  assert.equal(f.packets.length,1);
+});
+
+test('all missed notes reach the next successful turn, without slicing at eight',async t=>{
+  const f=fixture(t);
+  await f.configure();
+  for(let i=0;i<12;i++)f.command({...plan,note:'Plan '+i});
+  assert.equal(wakeTurn(f.repo,role).context.pending.length,12);
+  t.mock.timers.tick(181000);
+  const turn=wakeTurn(f.repo,role);
+  assert.equal(turn.context.missed.length,12);
+  assert.equal(turn.context.missed.at(-1).note,'Plan 11');
+  assert.equal(turn.context.missed[0].lateMinutes,2);
+  assert.equal(turn.complete(),true);
+  assert.equal(wakeTurn(f.repo,role).context.missed.length,0);
+});
+
+test('a lazy account host uses actual worker startup for an appointment before its first poll',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  t.mock.timers.tick(45000);
+  await wakeWorker(f.app,f.root,f.queue,async(_,work)=>{f.reopen();await work(f.host);},id=>id===f.owner);
+  await f.app.ready();
+  t.mock.timers.tick(30000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.saved().length,1);
+  assert.equal(f.read().view.missed.length,0);
+});
+
+for(const stage of ['claimed','prepared','sent'])test('abrupt restart after '+stage+' settles a plan without replay',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(60000);
+  const run=f.service.take(role,Date.now(),start,true);
+  assert.ok(run);
+  if(stage!=='claimed')run.reserve(1200,300);
+  if(stage==='sent')assert.equal(run.dispatch(),true);
+  f.reopen();await f.pulse();f.reopen();
+  assert.equal(f.packets.length,0);
+  assert.deepEqual(f.read().view.pending,[]);
+  assert.equal(f.read().usage.requests,Number(stage==='sent'));
+  assert.deepEqual(f.read().view.missed.map(p=>p.note),stage==='sent'?[]:[plan.note]);
+});
+
+test('a plan due during quiet time does not fire just after it ends',async t=>{
+  const f=fixture(t);
+  await f.configure({quietStart:'22:00',quietEnd:'23:02'});f.command(plan);
+  t.mock.timers.tick(121000);await f.pulse();
+  assert.equal(f.packets.length,0);
+  assert.equal(f.read().view.missed.length,1);
+});
+
+test('re-enabling a role or the account never backfills a disabled instant',async t=>{
+  const f=fixture(t);
+  for(const account of [false,true]){
+    await f.configure();f.command(plan);
+    t.mock.timers.tick(20000);
+    f.service.configure(account?{settings:{...settings,enabled:false}}:{role,grants:{...grants,enabled:false}});
+    t.mock.timers.tick(50000);await f.configure();
+    await f.pulse();
+    assert.equal(f.packets.length,0);
+    assert.equal(f.read().view.missed.length,1);
+  }
+});
+
+test('accounting uses the larger complete total and keeps a partial report conservative',async t=>{
+  const f=fixture(t);await f.configure();
+  const b=f.service.budget(role);b.reserve(1200,300);
+  assert.ok(b.dispatch());
+  b.observe({input:10});assert.equal(f.read().usage.tokens,1500);
+  b.observe({input:80,output:12,total:50});assert.equal(f.read().usage.tokens,92);
+});
+
+test('simultaneous self appointments share one decision and a single model request',async t=>{
+  const f=fixture(t);await f.configure();
+  for(const note of ['First note','Second note','Third note'])f.command({...plan,note});
+  t.mock.timers.tick(60000);
+  await f.pulse();await f.pulse();await f.pulse();
+  assert.equal(f.packets.length,1);
+  for(const note of ['First note','Second note','Third note'])assert.ok(JSON.stringify(f.packets[0].body).includes(note));
+  assert.equal(f.read().view.pending.length,0);
+  assert.equal(f.saved().length,1);
+});
+
+test('stale settings cannot overwrite a newer global change or silently revoke a new plan',async t=>{
+  const f=fixture(t);const before=await f.configure();
+  await f.configure({background:false});
+  assert.throws(()=>f.service.configure({settings,revision:before.revision}),/wake_changed/);
+  const active=f.read();
+  f.command(plan);
+  assert.throws(()=>f.service.configure({role,grants:{...grants,plan:false},roleRevision:active.roleRevision}),/wake_changed/);
+  assert.equal(f.read().view.pending.length,1);
+  assert.equal(f.read().settings.background,false);
+});
+
+test('viewing a stale plan reports missed status without consuming it before a model decision',async t=>{
+  const f=fixture(t);await f.configure();f.command(plan);
+  t.mock.timers.tick(181000);
+  assert.equal(f.read().view.pending.length,0);
+  assert.equal(f.read().view.missed[0].note,plan.note);
+  assert.equal(f.read().view.missed.length,1);
+  assert.equal(wakeTurn(f.repo,role).context.missed.length,1);
+  assert.equal(f.packets.length,0);
+});
+
+test('a failed pre-send connection does not create the 90-minute low rhythm cooldown',async t=>{
+  const f=fixture(t);await f.configure();
+  f.command({action:'mode',mode:'low',minutes:120,reason:'Rest'});f.command(plan);
+  const transport=f.host.transport;
+  f.host.transport=async()=>{throw Error('no connection')};
+  t.mock.timers.tick(60000);await f.pulse();
+  f.host.transport=transport;
+  t.mock.method(Math,'random',()=>0);
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().view.missed.length,0);
+});
+
+test('ordinary settings saves preserve deployment limits without introducing default caps',async t=>{
+  const f=fixture(t);
+  const original=await f.configure({dailyRequests:31,dailyTokens:94000});
+  const change={enabled:true,background:false,zone:'UTC',quietStart:'04:00',quietEnd:'05:00'};
+  const updated=f.service.configure({settings:change,revision:original.revision},true);
+  assert.deepEqual(updated.settings,{...change,dailyRequests:31,dailyTokens:94000});
+});
+
+test('authorized diagnostics include recent outcomes without notes, event IDs or extra requests',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.reply={decision:'skip'};
+  t.mock.timers.tick(60000);await f.pulse();
+  f.command({...plan,note:'Private appointment'});
+  t.mock.timers.tick(60000);await f.pulse();
+  const diagnostics=wakeTurn(f.repo,role).context.diagnostics;
+  assert.equal(diagnostics.result,'skip');
+  assert.equal(diagnostics.earlier[0].result,'skip');
+  assert.doesNotMatch(JSON.stringify(diagnostics),/appointment|self-|plan/);
+  assert.equal(f.packets.length,2);
+});
+
+test('default settings do not write a sidecar and preserve the original idle slot',async t=>{
+  const f=fixture(t);
+  assert.equal(f.read().settings.enabled,false);
+  assert.equal(existsSync(f.file),false);
+  assert.equal(wakeTurn(f.repo,role),undefined);
+  t.mock.timers.tick(3600000);
+  assert.ok((await f.list()).some(item=>item.kind==='idle'));
+  await f.pulse();
+  assert.equal(f.packets.length,0);
+  assert.equal(existsSync(f.file),false);
+});
+
+test('foreground opportunity survives natural silence, is consumed once, and can set the next appointment',async t=>{
+  const f=fixture(t);
+  await f.configure({background:false});
+  f.command({action:'mode',mode:'silent',minutes:120,reason:'A break'});
+  f.command(plan);
+  f.reply={decision:'skip',wakeControl:{...plan,afterMinutes:5,note:'Second'}};
+  t.mock.timers.tick(60000);
+  assert.ok((await f.list()).some(item=>item.kind==='idle'));
+  assert.equal(f.read().view.pending.length,1,'listing is read-only');
+  await Promise.all([f.foreground(),f.foreground()]);
+  assert.equal(f.packets.length,1);
+  assert.equal(f.packets[0].key,'Bearer '+primaryKey);
+  assert.match(JSON.stringify(f.packets[0].body),/A synthetic plan/);
+  assert.equal(f.read().view.pending[0].note,'Second');
+  assert.equal(f.read().view.mode,'silent');
+  assert.equal(f.read().usage.requests,1);
+  assert.equal(f.saved().length,0);
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+});
+
+test('a natural draw can trigger a real model decision, but an ineligible draw is free',async t=>{
+  const f=fixture(t);
+  await f.configure({background:false});
+  const random=t.mock.method(Math,'random',()=>.98);
+  t.mock.timers.tick(60000);
+  assert.deepEqual(await f.foreground(),{});
+  assert.equal(f.read().usage.requests,0);
+  random.mock.mockImplementation(()=>0);
+  t.mock.timers.tick(60000);
+  const result=await f.foreground();
+  assert.equal(result.message.text,f.reply.text);
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().view.history.filter(x=>x.kind==='natural').length,1);
+  assert.equal(f.read().usage.requests,1);
+});
+
+test('changing another role does not discard an accepted decision for this role',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.repo.save('char','other',0,{name:'Other',permissions:{0:true}},randomUUID(),randomUUID());
+  f.beforeResponse=()=>f.service.configure({role:'other',grants});
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.saved().length,1);
+  assert.equal(f.service.configure({role:'other'}).view.history.length,0);
+});
+
+test('background uses the independent credential, persists a message and cannot replay across restart',async t=>{
+  const f=fixture(t);
+  const response=await f.configure();
+  assert.equal(response.hasKey,true);
+  assert.ok(!JSON.stringify(response).includes(backgroundKey));
+  assert.ok(!readFileSync(f.file).includes(backgroundKey));
+  f.command(plan);
+  t.mock.timers.tick(30000);
+  f.reopen();
+  t.mock.timers.tick(30000);
+  await Promise.all([f.pulse(),f.pulse()]);
+  assert.equal(f.packets.length,1);
+  assert.equal(f.packets[0].key,'Bearer '+backgroundKey);
+  assert.deepEqual(f.saved().map(m=>[m.kind,m.text]),[['proactive','Checking in.']]);
+  assert.deepEqual(f.read().usage,{requests:1,tokens:32});
+  f.reopen();await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().view.pending.length,0);
+  assert.equal(f.read().usage.requests,1);
+});
+
+test('quiet hours crossing midnight leave one missed appointment and no paid call',async t=>{
+  const f=fixture(t);
+  await f.configure({quietStart:'22:00',quietEnd:'07:00'});f.command(plan);
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets.length,0);
+  assert.equal(f.read().view.missed.length,1);
+  t.mock.timers.tick(9*3600000);await f.pulse();
+  assert.equal(f.packets.length,0);
+  assert.equal(wakeTurn(f.repo,role).context.missed.length,1);
+  assert.equal(wakeTurn(f.repo,role).complete(),true);
+  assert.equal(wakeTurn(f.repo,role).context.missed.length,0);
+});
+
+test('disabled background, session expiry and a live foreground prevent a new background model dispatch',async t=>{
+  const f=fixture(t);
+  await f.configure({background:false});f.command(plan);t.mock.timers.tick(60000);
+  await f.pulse();
+  await f.configure();f.active=false;await f.pulse();
+  f.active=true;await f.list();await f.pulse();
+  assert.equal(f.packets.length,0);
+  assert.equal(f.read().view.pending.length,1);
+});
+
+test('changing or revoking the active model cannot redirect the background secret',async t=>{
+  const f=fixture(t);
+  await assert.rejects(f.device(()=>f.service.configure({settings,key:primaryKey})),/background_key_required/);
+  await f.configure();f.command(plan);
+  f.models.revoke(base,3);
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.read().hasKey,false);
+  assert.equal(f.read().keyStored,true);
+  assert.equal(f.packets.length,0);
+});
+
+test('request and conservative token reservations stop dispatch before the provider',async t=>{
+  const f=fixture(t);
+  await f.configure({dailyRequests:1});f.command(plan);
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.saved().length,1);
+  f.command(plan);t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().view.missed.length,1);
+  await f.configure({dailyTokens:1000});f.command({...plan,note:'Insufficient budget'});
+  assert.deepEqual(f.read().view.missed,[],'second command acknowledged the first missed note');
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().usage.requests,1);
+  assert.deepEqual(f.read().view.missed.map(m=>m.note),['Insufficient budget'],'pre-dispatch budget rejection must leave a missed note');
+});
+
+test('a page reopened after the due instant can see its missed note before its first timed poll',async t=>{
+  const f=fixture(t);
+  await f.configure({background:false});f.command(plan);
+  t.mock.timers.tick(61000);
+  await f.list(Date.now());
+  const turn=wakeTurn(f.repo,role);
+  assert.equal(turn.context.missed[0]?.note,plan.note);
+  assert.equal(turn.complete(),true);
+  assert.equal(f.read().view.pending.length,0);
+  assert.equal(f.read().view.missed.length,0);
+  assert.equal(f.packets.length,0);
+});
+
+test('the real response boundary discards revoked roles and does not retry an already sent request',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.beforeResponse=()=>f.authorize(false);
+  t.mock.timers.tick(60000);await f.pulse();f.authorize(true);await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.deepEqual(f.saved(),[]);
+  assert.equal(f.read().usage.requests,1);
+  assert.match(f.read().view.history[0].detail,/discarded/);
+});
+
+test('an invalid provider decision is distinguished from a deliberate skip and never replays',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.reply={decision:'send',text:''};
+  t.mock.timers.tick(60000);
+  await f.pulse();await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.deepEqual(f.saved(),[]);
+  assert.match(f.read().view.history[0].detail,/invalid/);
+});
+
+test('a read-only instruction blocks new durable controls during a proactive turn',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.repo.conversations.saveMessages(role,randomUUID(),{action:'append',
+    messages:[{id:'private',profile:{role,author:'user',text:'只读。',createdAt:start+1}}]});
+  f.reply={decision:'skip',wakeControl:{...plan,note:'Do not persist this'}};
+  t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().view.pending.length,0);
+});
+
+test('the worker reserves a live host only for an opted-in account and stops on close',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  const owners=[];
+  const change=await wakeWorker(f.app,f.root,f.queue,async(id,work)=>{owners.push(id);await work(f.host);},id=>id===f.owner);
+  await f.app.ready();
+  t.mock.timers.tick(60000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(owners,[f.owner]);
+  assert.equal(f.saved().length,1);
+  change(f.owner,false);
+  t.mock.timers.tick(60000);
+  await f.app.close();
+  assert.deepEqual(owners,[f.owner]);
+});

@@ -4,7 +4,7 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import {observation} from '../business/role-changes.ts';
 import {roleEvents,type AppChange} from './agent-runtime.ts';
 import {fail} from '../contracts.ts';
-import {calendar} from './daily-input.ts';
+import {calendar,scheduleInfluence} from './daily-input.ts';
 import {dailyKind} from './daily-tools.ts';
 import {classify,consistentResult} from './app-tool-policy.ts';
 import {dreamPlant} from './couple-reading-tools.ts';
@@ -22,7 +22,7 @@ const gardenSchema=z.object({
   active:z.object({species:z.string(),health:z.number(),care:z.number(),careLog:log.optional()}),
   careHistory:log.optional()
 });
-const dreamGarden=z.object({active:z.null().optional(),dream:z.object({active:dreamPlant})});
+const dreamGarden=z.object({active:z.null().optional(),dream:z.object({active:dreamPlant,enabled:z.unknown().optional()})});
 
 // Same daily task order and selection as the browser, using only saved care
 // records. Reading a plant never advances growth or schedules a care action.
@@ -39,7 +39,10 @@ function savedGarden(repo:ProfileRepository,role:string,local:ReturnType<typeof 
     const {species,days}=dream.data.dream.active;
     const tasks=days.length===7?[]:[{task:'care',goal:1,completed:Number(days.some(row=>row.day===day))}];
     const status={status:'ok',data:{species,health:100,care:days.length,careGoal:7,source:'saved_state'}};
-    return {revision:space.revision,care:undefined,careUntil:undefined,status,
+    // Use the shared daily goal as a signal only. A Dream Garden never
+    // exposes a legacy care slot or starts a visit from a wake check.
+    const pendingDreamCare=dream.data.dream.enabled===true&&dream.data.dream.active.started<=now&&tasks[0]?.completed===0;
+    return {revision:space.revision,care:undefined,careUntil:undefined,pendingDreamCare,status,
       progress:{status:tasks.length?'ok':'empty',data:{tasks}}};
   }
   const parsed=gardenSchema.safeParse(space.payload.garden);
@@ -98,6 +101,13 @@ export function roleState(repo:ProfileRepository,role:string,zone:string,now:num
        JSON.stringify(current)!==stamp)fail(403,'app_tool_permission_denied');
   }
   return {day,access,activity:access.activity,garden,care,daily,notes:mayAct&&access.notes,verify};
+}
+
+// Waking needs only the granted source signals, never the activity text.
+export function wakeSources(repo:ProfileRepository,role:string,zone:string,now:number){
+  const state=roleState(repo,role,zone,now);
+  if(state)return {schedule:scheduleInfluence(state.activity),
+    gardenCare:!!(state.garden?.care||state.garden?.pendingDreamCare),calendar:!!state.access.calendar};
 }
 
 export const turnLocks=(name:string,action?:unknown)=>spendsFunds(name)?['gift']:reservations(name,action);

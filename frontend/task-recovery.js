@@ -1,7 +1,7 @@
 function createTaskRecovery({legacyStore,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
     parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,
     rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
-    recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid},linked){
+    recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid,pageWrites,chatJobs,barPending,coreModelRequest},linked){
 async function taskTextHash(text){
   const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
   return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
@@ -126,12 +126,48 @@ async function recoverTimedReply(scene,{role,day,zone,turnId,attemptId},result,s
   if(saved&&route.page==='app'&&route.appName==='情侣空间'&&togetherSpace.togetherTab==='invites'&&state.togetherRoleId===role)render();
   return saved;
 }
+async function recoverContact({path,context,body,type},signal){
+  const {role,generation,digest,resultHash,autonomous}=context;
+  const sense=path==='/api/v1/b2/sense-contact';
+  if(!generation||!digest||generation!==pageWrites.saveVersion?.generation||typeof autonomous!=='boolean'||
+     !/^application\/json\b/i.test(type)||!resultHash||await taskTextHash(body)!==resultHash||signal?.aborted)return false;
+  const result=JSON.parse(body),message=result.message;
+  if(!message||Object.keys(result).some(k=>k!=='message'&&!(sense&&k==='handled'&&result.handled===true))||
+     Object.keys(message).some(k=>!['id','role','author','kind','text','createdAt'].includes(k))||
+     message.role!==role||message.author!=='char'||message.kind!=='proactive'||
+     typeof message.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.id)||
+     typeof message.text!=='string'||!message.text.trim()||message.text.length>300||
+     !Number.isSafeInteger(message.createdAt)||message.createdAt<=0)return false;
+  const allowed=data=>!linked.timedWorkApi.away&&!chatJobs.has(role)&&!barPending.has(role)&&!pending.has(role)&&
+    data.settings?.toggle0===true&&data.roles.some(r=>r.id===role&&r.permissions?.[0]===true&&(!sense||r.permissions?.[14]===true));
+  if(!allowed(state))return false;
+  const existing=state.messages.find(m=>m.id===message.id);
+  if(existing){
+    await legacyStore.requireCurrent();
+    return !signal?.aborted&&!existing.revoked&&Object.keys(message).every(key=>existing[key]===message[key]);
+  }
+  const verifySource=async stamp=>{
+    if(generation!==stamp.generation||digest!==stamp.digest)return false;
+    if(!autonomous&&!sense)return true;
+    const current=await coreModelRequest('/wake-v2',{method:'POST',body:{role},signal});
+    return (!autonomous||current.settings?.enabled===true&&current.grants?.enabled===true)&&
+      (!sense||current.available?.sense===true);
+  };
+  if(!await saveRecoveredTask(signal,data=>allowed(data)&&!data.messages.some(m=>m.id===message.id),
+    data=>({messages:[...data.messages,message]}),undefined,verifySource))return false;
+  void modelClient().billResult?.(message.id,'saved');
+  showIncomingMessage(message);
+  refreshRecoveredChat(role);
+  return true;
+}
 async function recoverAccountTask(task,claim){
   try{
     const {path,status,context,type,body}=task;
     const session=window.snowAccount?.signal;
     const signal=claim&&session?AbortSignal.any([claim,session]):claim??session;
-    if(status!==200||!context?.role||!context.attemptId||context.superseded||signal?.aborted)return false;
+    if(status!==200||!context?.role||context.superseded||signal?.aborted)return false;
+    if(path==='/api/v1/b2/account-wake'||path==='/api/v1/b2/sense-contact')return await recoverContact(task,signal);
+    if(!context.attemptId)return false;
     const result=modelClient().readTaskResult(body,type);
     if(path==='/api/v1/b2/private-chat')return await recoverPrivateReply(context,result,signal);
     if(path==='/api/v1/b2/image/generate')return await recoverCharMedia('image',context,result,body,signal);

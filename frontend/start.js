@@ -9,7 +9,7 @@
   createHabits,createRelationships,createDesktopNotes,createDiary,createPrivateActions,
   createIdentity,createBubbles,createCoupleTools,createWithdrawals,createPersona,
   createTaskRecovery,createReplyContext,createReplyDraft,createPrivateReply,createReplyMedia,createMessageActions,createMoments,
-  createSense,createPreferences,createBilling,createNotifications,createWeather,
+  createSense,createPreferences,createWakeSettings,createBilling,createNotifications,createWeather,
   createImageSettings,createLayoutGestures,createMusicAccount,createNotes,createToys,
   createForumTools,createForumPosts,createWorldbook,createAppearance,createControls,
   createMomentActions,createPressEvents,createClicks,createChatGifts,createCalls,
@@ -198,7 +198,8 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const roleEditor=createCharacters({phoneDialogs,state:fields('roles messages posts'),permissionNames,systemText,route,view,
     esc,pic,role,name,avatar,button,heading,headingAction,menuKey,roleMenu,visibleInChat,save,
     saveState,field,quoteText:(...args)=>quoteText(...args),ownerRoleTools,hasForegroundTools,
-    appToolPermissionRows,activeVoice:(...args)=>activeVoice(...args),uiIcon,voiceAPI,
+    appToolPermissionRows,accountMode,budgetText:(...args)=>budgetText(...args),
+    activeVoice:(...args)=>activeVoice(...args),uiIcon,voiceAPI,
     testRoleVoice:(...args)=>testRoleVoice(...args),
     musicChatPreview:(...args)=>musicChatPreview(...args),forumText,go,
     uuid,readImage:(...args)=>readImage(...args),closeMenus:(...args)=>closeMenus(...args)});
@@ -485,6 +486,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     render});
   const {chatPersona,characterPersona}=createPersona({name,userPersona});
   const {taskTextHash,applyChatQuotes,refreshRecoveredChat,recoverAccountTask}=createTaskRecovery({legacyStore,
+    pageWrites,chatJobs,barPending,coreModelRequest,
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
     route,pending,view,name,cachedPictures,localDay,desktopNotePreview,parsePlannedNote,
     chatTimeline,dailyChange,dailyZone,chatResults,modelClient,rememberChatFailure,chatResult,
@@ -530,6 +532,8 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {budgetText,budgetRequest,ownerBudgetPage,submitBudget}=createBilling({phoneDialogs,state:fields('roles'),pageWrites,systemLocale,route,esc,name,heading,
     settingToggle,activitySummary,autoMediaSummary,offlineNoteSummary,coreModelRequest,
     render});
+  const {wakePage,mountWakePage}=createWakeSettings({phoneDialogs,state:fields('roles settings'),
+    systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest});
   const {dismissIncoming,chatComposerBusy,showIncomingMessage,showMessageCard}=createNotifications({state:fields('roles'),systemLocale,route,pending,view,quoteText,draftQuotes,chatStaged,
     settingsHub,voiceAddressText,recordingApi,chatRecordingDrafts});
   const {locationRequest,prepareCharacterWeather,weatherSetting,saveWeatherLocation,
@@ -647,7 +651,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const appScreen=createAppScreen({route,forumActive,forumScreen,toysScreen,worldbookScreen,bookScreen,musicApp,
     amber,trailScreen,deliveryScreen,shopScreen,walletScreen,accountLedger,notesScreen,
     calendarScreen,coupleScreen,inspectPhoneScreen,heading,esc});
-  const settingsPages=createSettingsPages({accountMode,senseDashboard,senseSetting,settingsHub,stickerManagement,
+  const settingsPages=createSettingsPages({accountMode,wakePage,senseDashboard,senseSetting,settingsHub,stickerManagement,
     personalPreference,appearance,fontFamilySettings,general,behavior,modelPage,textPanel,
     voicePanel,imagePanel,ownerBudgetPage});
   const pageHTML=createPageHTML({settingsPages,trailScreen,home,heading,roleList,headingAction,button,memoryPageHTML:memoryPreview.pageHTML,
@@ -668,11 +672,11 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     currentCharacterSchedule,dailyCharacterFailures,dailyDates,refreshCharacterDaily,
     recoverAccountTask,settingsHub,senseApi,refreshSense,coreModelRequest,refreshGarden,
     invitationsApi,refreshDailyInvitation,completeDeliveries,inspected,phoneActive,phoneNews,
-    updatePeekVisit,updateShopOrders,render,checkAccountContact});
+    updatePeekVisit,updateShopOrders,render,checkAccountContact,refreshRecoveredChat});
   const {tick,queueTimedCheck,startTimers}=timedWorkApi;
   const display=createRender({route,view,stopStalePlayback,memoryStyles,leaveStaleThread,musicApp,detachRecorder,
     readCoupleScroll,readDeliveryScroll,desktopSnapshot,releaseVoicePreview,prepareDevice,
-    cachedPictures,pageHTML,amber,accountMode,mountSense,mountMemory:memoryPreview.mount,mountBookReader,
+    cachedPictures,pageHTML,amber,accountMode,mountWakePage,mountSense,mountMemory:memoryPreview.mount,mountBookReader,
     updateRangeProgress,mountPagination,mountDelivery,mountCartSelection,rebindMusicCards,
     syncTrail,renderMusicFloat,restoreCouplePanel,renderDock,tick,syncLanguage,emptyArchive,dream});
   createClicks({go,closeMenus,clickThread,

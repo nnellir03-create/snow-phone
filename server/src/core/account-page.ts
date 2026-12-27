@@ -105,6 +105,16 @@ export const accountClient=`(()=>{
   const diagnostics=${diagnosticPath};
   const timedWork='/api/v1/b2/timed-work';
   const withoutDevice=new Set([timedWork,'/api/v1/b2/settings-session','/api/v1/b2/sense']);
+  // A background key is checked against the active text key only when replacing it.
+  // Reads, permission changes, cancellations and key removal never need the device vault.
+  function needsDevice(path,init){
+    if(path!=='/api/v1/b2/wake-v2')return !withoutDevice.has(path);
+    if(init.method!=='POST'||typeof init.body!=='string')return false;
+    try{
+      const key=JSON.parse(init.body)?.key;
+      return typeof key==='string'&&key.trim().length>0;
+    }catch{return false;}
+  }
   let sessionWork=new AbortController();
   function modelSignal(path,signal){
     if(path!==timedWork&&!modelPath.test(path)&&!diagnostics.test(path))return;
@@ -275,7 +285,7 @@ export const accountClient=`(()=>{
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if(init.method&&init.method!=='GET'&&!withoutDevice.has(path)&&
+    if(init.method&&init.method!=='GET'&&needsDevice(path,init)&&
        !path.startsWith('/api/v1/b2/token-bill')&&!path.startsWith('/api/v1/b2/music/')&&
        (path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))){
       const vault=load(kind);

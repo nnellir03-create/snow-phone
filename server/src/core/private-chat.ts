@@ -42,6 +42,9 @@ import {diagnosticTool,ModelTrace} from '../b1/round-trace.ts';
 import {dailyKind,singleDailyTool} from './daily-tools.ts';
 import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
+import {privateWakeText,requestsWakeCancellation,wakeTurn,type WakeTurn} from './wake-service.ts';
+import {plainWakeReply,wakeGuidance,wakeSchema} from './wake-model.ts';
+import type {WakeCommand} from './wake-policy.ts';
 import {packageTool} from './account-package-tools.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
 import type {ChatContext,ChatRef} from '../business/chat-context.ts';
@@ -228,9 +231,10 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   const retract=selection.retract??[];
   if(quotes.length||withdraw.length||retract.length)return {quotes,withdraw,retract};
 }
-function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>){
+function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn){
   const choices=reactionChoices(reactions);
-  if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size)return;
+  const control=wakeSchema(wake);
+  if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control)return;
   const available=Array.from(refs?.keys()??[]);
   const withdrawable=available.filter(key=>{
     const ref=refs!.get(key)!;
@@ -256,12 +260,13 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
     ...(stickers.size&&{stickerIndex:z.int().nonnegative().refine(i=>stickers.has(i)).describe('Send one fitting sticker by its listed index.').optional()}),
     ...(choices.length&&{reaction:z.enum(choices).describe(packagePromptsV1.emoji).optional()}),
     ...(suggest&&{memoryCandidate:z.enum(['fact','preference']).describe(packagePromptsV1.candidate).optional()}),
+    ...(control&&{wakeControl:control.optional()}),
     ...(kinds.length&&{media:media.optional()})
   });
   const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
   return {name:'finish_private_reply',description:available.length?privateChatActionsV1.finish:packagePromptsV1.finish,inputSchema,
     validateArguments(value:unknown){
-      const result=schema.safeParse(value);
+      const result=schema.safeParse(plainWakeReply(value,wake));
       if(!result.success)return false;
       // Zod infers conditionally offered fields as unknown even after validating them.
       const {reply,quotes=[],withdraw=[],retract=[],media}=result.data as ChatSelection&{reply:string[];media?:unknown};
@@ -950,11 +955,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     timed?.signal.addEventListener('abort',closed,{once:true});
     reply.raw.on('close',closed);
     if(reply.raw.destroyed)closed();
+    let wake:WakeTurn|undefined;
     const emit=async(event:string,value:unknown)=>{
       verifyTurn();
       controller.signal.throwIfAborted();
       if(reply.raw.destroyed)throw new DirectFailure('request_cancelled',409);
-      if(event==='tool_request')work?.dispatch(value as PageAction);
+      if(event==='tool_request'&&work){
+        const action=value as PageAction;
+        work.dispatch(action);
+        if(action.pageReceipt&&action.toolName==='change_chat_theme')wake?.expectTheme?.(action.arguments.theme);
+      }
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
     };
     const startStream=()=>{
@@ -1108,19 +1118,43 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         built.tokens.memory+=estimateText(sceneContent);
       }
       if(trace)preparationMs.context=elapsed();
+      // A follow-up lookup only offers reads. Keep both its prompt and its
+      // optional snapshots consistent with that same set of available tools.
+      const repeat=workflowEnabled&&!draftOnly&&priorLookup(policyInput);
       if(!skipRecall&&!amberEvent&&!recall&&memory&&isChat&&body.memory){
         const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
           utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
         const check=await memory.recall(owner,body.memory,body.turnId,body.attemptId,body.input.current.text,built,
           controller.signal,memoryTools?.track,midterm);
-        if(workflowEnabled&&memoryTools&&!priorLookup(policyInput)&&canReadAppSnapshot(policyInput,['memory']))
+        if(workflowEnabled&&memoryTools&&!repeat&&canReadAppSnapshot(policyInput,['memory']))
           snapshotReads=(await memoryTools.preload?.(built,controller.signal,validateMemory,readCache))?.map(diagnosticTool);
         // A tool continuation reuses the first request, including any recalled memories.
         if(built.tokens.memory>0&&!memoryTools)evidenceCheck=check;
       }
       validateMemory();
       if(trace)preparationMs.memory=elapsed();
+      // Only a verified account conversation may see its own controls. Build this
+      // projection after acquiring the role, so queued turns see the latest decision.
+      let command:WakeCommand|undefined;
+      const cancelOnly=requestsWakeCancellation(body.input.current.text);
+      const turn=accountRepo&&origin&&chatContext&&workflowEnabled&&contextEligible&&!repeat?
+        wakeTurn(accountRepo,origin.role,{id:body.turnId,cancelOnly}):undefined;
+      if(turn&&accountRepo&&origin&&chatContext){
+        const system=built.messages.find(message=>message.role==='system');
+        if(system&&(cancelOnly||!privateWakeText(body.input.current.text))&&!policyInput.history.some(m=>m.role==='user'&&privateWakeText(m.text))){
+          const content=JSON.stringify({wake:turn.context}),rules=wakeGuidance(turn,true);
+          const size=estimateText(content),cost=estimateText(rules);
+          if(size+cost<=memoryRoom(built)){
+            wake=turn;
+            grants.add(()=>{if(!turn.current())return fail(403,'app_tool_permission_denied');});
+            system.content+=rules;
+            built.tokens.system+=cost;
+            built.messages.splice(-1,0,{role:'user',content});
+            built.tokens.app+=size;
+          }
+        }
+      }
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
         const bound=bridgeRole();
@@ -1146,7 +1180,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const pilot=syntheticCalendarPilot&&isChat&&bridgeRole()==='synthetic-f3-calendar';
         if(pilot&&syntheticCalendarPilot==='get_upcoming_events'&&!timeBlock)throw new DirectFailure('invalid_time_context',400);
         // A catalog is optional. Apply a refusal before any topic or home suggestion.
-        const repeat=singlePass&&!describeCapabilities&&!draftOnly&&!priceOnly&&priorLookup(policyInput);
         const hints=singlePass&&!priceOnly&&!draftOnly&&!describeCapabilities&&!amberEvent?directAppPackages(policyInput):[];
         const preparation=singlePass&&!priceOnly&&!draftOnly&&!describeCapabilities&&!amberEvent?
           appReads({input:policyInput,routes:hints,date:timeBlock?body.context.time?.localDate:undefined}):[];
@@ -1206,7 +1239,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const final=(mcp||chatActionsEnabled)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
-          stickers,chatActionsEnabled?built.chatRefs:undefined):undefined;
+          stickers,chatActionsEnabled?built.chatRefs:undefined,wake):undefined;
         // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
         const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
         if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));
@@ -1504,7 +1537,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             clarify=requested===true;
             parsed=answer;
           }else if(finishedWithTool){
-            const {memoryCandidate,quotes,withdraw,retract,...visible}=JSON.parse(output);
+            const {memoryCandidate,quotes,withdraw,retract,wakeControl,...visible}=plainWakeReply(JSON.parse(output),wake) as Record<string,unknown>&{reply:string[]};
+            if(wakeControl!==undefined){
+              const checked=wakeSchema(wake)?.safeParse(wakeControl);
+              if(!checked?.success)throw Error('invalid wake control');
+              command=checked.data;
+            }
             if(memoryCandidate==='fact'||memoryCandidate==='preference')suggestion=memoryCandidate;
             parsed=messageActions?.withdraw.length&&!visible.reply.length?
               replySchema.extend({reply:z.array(bubble).length(0)}).parse(visible):replySchema.parse(visible);
@@ -1568,6 +1606,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(card)Object.assign((result as {reply:object}).reply,{amberCard:card});
       }
       if(selectedChanges)work?.observed(body.attemptId,selectedChanges);
+      if(wake&&accountRepo&&origin){
+        controller.signal.throwIfAborted();
+        // Regenerating a reply must not schedule the same reminder twice.
+        if(!wake.complete(command))return fail(409,'tool_state_conflict');
+      }
       if(isChat||daily)meter?.result('pending');
       if(contextEligible&&!describeCapabilities&&memoryRole&&memory&&body.memory&&meter?.peakInput!==undefined){
         try{memory.observePressure?.(memoryRole,meter.peakInput,snapshot.parameters.contextWindow)}

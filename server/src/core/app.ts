@@ -4,6 +4,7 @@ import {brotliCompress,brotliDecompress,constants,gzip} from 'node:zlib';
 import {promisify} from 'node:util';
 import {contact,type IdleClaim} from './account-jobs.ts';
 import {registerTimedWork} from './timed-work.ts';
+import {WakeService,wakeService} from './wake-service.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
@@ -229,7 +230,10 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
         reply.removeHeader('Content-Length').header('Content-Encoding',encoding);
         return packed;
       });
-      if(accountId)app.addHook('preHandler',async req=>{await captureTaskContext(req.raw,req.body)});
+      if(accountId)app.addHook('preHandler',async req=>{await captureTaskContext(req.raw,req.body,role=>{
+        const head=authority.repo.pageHead();
+        return head&&{...head,autonomous:wakeService(authority.repo)?.enabled(role)===true};
+      })});
       app.addHook('onRequest',async req=>{
         authority.guard();
         if(req.method!=='GET'&&req.routeOptions.url?.startsWith('/api/v1/business/')&&req.headers['x-snow-phone-generation']!==authority.generation)
@@ -324,6 +328,8 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     }
     const visits=accountTools&&accountClaim?gardenVisits(authority.repo,options.repository,chat.transport):undefined;
     if(accountTools&&accountClaim&&visits){
+      const autonomous=wakeService(authority.repo)??new WakeService(authority.repo,options.repository);
+      autonomous.register(app,access,accountActive,(req,role)=>!!sense?.outreach(req,role));
       registerTimedWork(app,access,authority.repo,accountActive,sense);
       app.post('/api/v1/b2/garden-visit',{bodyLimit:1024},async(req,reply)=>{
         access.authorize(req);
@@ -396,7 +402,9 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
           const cursor=memory?' data-memory-after="'+memory.pageCursor()+'"':'';
-          const gardenPage=visits&&!proxy?.isHealth(_req.raw)?' data-garden-page="'+visits.issue()+'"':'';
+          const interactive=!proxy?.isHealth(_req.raw);
+          if(interactive&&authority)wakeService(authority.repo)?.observePage(Date.now());
+          const gardenPage=visits&&interactive?' data-garden-page="'+visits.issue()+'"':'';
           html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><meta name="snow-account" content="'+accountId+'" data-opened-at="'+Date.now()+'"'+cursor+gardenPage+'><script src="/account-client.js"></script>');
         }
         if(authority){

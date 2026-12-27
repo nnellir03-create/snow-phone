@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import Fastify from 'fastify';
+import {ConfigRepository} from '../dist/b2/repository.js';
+import {ProfileRepository} from '../dist/business/profile-repository.js';
+import {contact} from '../dist/core/account-jobs.js';
+import {SenseAccess} from '../dist/core/sense.js';
+import {SenseHub} from '../dist/core/sense-device.js';
+import {registerTimedWork} from '../dist/core/timed-work.js';
+import {WakeService} from '../dist/core/wake-service.js';
+
+const openedAt=Date.parse('2031-05-01T23:58:00Z'),role='a',zone='Asia/Hong_Kong',minute=60000;
+const settings={enabled:true,background:false,zone,quietStart:'',quietEnd:'',dailyRequests:20,dailyTokens:100000};
+const grants={enabled:true,rhythm:true,plan:true};
+
+async function fixture(t,config=settings,permissions=grants){
+  t.mock.timers.enable({apis:['Date'],now:openedAt});
+  const app=Fastify(),db=new DatabaseSync(':memory:'),repo=new ProfileRepository(':memory:'),models=new ConfigRepository(':memory:');
+  const wake=new WakeService(repo,models);
+  t.after(async()=>{await app.close();wake.close();models.close();repo.close();db.close();});
+  db.exec("CREATE TABLE accounts(id TEXT PRIMARY KEY);CREATE TABLE devices(digest TEXT PRIMARY KEY,owner TEXT,expires INTEGER);INSERT INTO accounts VALUES('synthetic')");
+  db.prepare("INSERT INTO devices VALUES('session','synthetic',?)").run(openedAt+86400000);
+  const host='synthetic.example',origin='https://'+host,base=origin+'/v1/';
+  const hub=new SenseHub(db,()=> 'session',()=>assert.fail('No external lookup'));
+  hub.register(app,origin);
+  repo.db.exec("INSERT INTO imports(digest,summary,apps_summary,conversation_summary) VALUES('mock','{}','{}','{}')");
+  const grant=on=>repo.save('char',role,repo.get('char',role)?.revision??0,{name:'Synthetic',permissions:{0:true,14:on}},randomUUID(),randomUUID());
+  grant(true);
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{toggle0:true,interval:60}});
+  repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id:'anchor',
+    profile:{role,author:'user',text:'Hello',createdAt:openedAt-minute}}]});
+  models.approve(base,0);
+  models.activate(models.save({base,key:'fixture',label:'Test',model:'mock',protocol:'openai-compatible',parameters:{}},1),2);
+  wake.configure({role,settings:config,grants:permissions});
+  const calls=[],access={authorize(){}},active=()=>true,model={reply:{decision:'skip'}};
+  const transport=async(_,request)=>{
+    if(model.unsent)throw Error('Synthetic connection failed');
+    assert.equal(request.beforeSend(),true);
+    calls.push(JSON.parse(JSON.parse(request.body).messages.find(row=>row.role==='user').content));
+    model.onSend?.();
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(model.reply)}}]});
+  };
+  const sense=new SenseAccess(hub,'synthetic',repo,active);
+  const claim=()=>assert.fail('Autonomous contact must not claim a fixed interval');
+  registerTimedWork(app,access,repo,active,sense);
+  sense.register(app,access,models,transport,undefined,undefined,claim,true);
+  const post=async(url,payload,headers={},status=200)=>{
+    const res=await app.inject({method:'POST',url,headers:{host,origin,...headers},payload});
+    assert.equal(res.statusCode,status,res.body);
+    return res.json();
+  };
+  let token;
+  const pair=async()=>{
+    const {code}=await post('/api/v1/b2/sense',{action:'pairing'});
+    token=(await post('/api/sense/pair',{code})).token;
+  };
+  await pair();
+  const sync=(at=Date.now())=>post('/api/sense/sync',{samples:[{kind:'sleep',at,source:'xiaomi',data:{napMinutes:25}}]},{'x-sp-sense':token});
+  const list=async()=> (await post('/api/v1/b2/timed-work',{zone,openedAt})).tasks.map(item=>item.kind);
+  const check=status=>post('/api/v1/b2/sense-contact',{role,zone,openedAt},{},status);
+  const run=()=>contact({role,zone,openedAt},repo,models,transport,claim,active,undefined,undefined,undefined,undefined,undefined,true);
+  const command=cmd=>assert.equal(wake.turn(role).complete(cmd),true);
+  const state=()=>wake.read(role).state;
+  return {sync,list,check,run,command,calls,wake,grant,model,state,pair};
+}
+
+test('quiet hours beginning in flight discard the reply and its optional control without replay',async t=>{
+  const f=await fixture(t,{...settings,quietStart:'07:59',quietEnd:'08:00'});
+  t.mock.timers.tick(59000);
+  await f.sync();
+  f.model.reply={decision:'send',text:'Hello',wakeControl:{action:'schedule',afterMinutes:1,note:'Follow up'}};
+  f.model.onSend=()=>t.mock.timers.tick(1000);
+  assert.deepEqual(await f.check(),{handled:true});
+  assert.deepEqual(f.state().pending,[]);
+  assert.match(f.state().history[0].detail,/ · discarded$/);
+  t.mock.timers.tick(minute);
+  assert.deepEqual(await f.check(),{});
+  assert.equal(f.calls.length,1);
+});
+
+test('changing quiet hours before the first poll and re-pairing cannot replay a suppressed sample',async t=>{
+  const f=await fixture(t,{...settings,quietStart:'23:00',quietEnd:'08:00'});
+  t.mock.timers.tick(30000);
+  const stamp=Date.now();
+  await f.sync(stamp);
+  t.mock.timers.tick(1000);
+  f.wake.configure({settings});
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  await f.pair();
+  await f.sync(stamp);
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.state().history.filter(e=>e.kind==='policy_suppressed').length,1);
+});
+
+test('a new role grant cannot revive samples received before it was enabled',async t=>{
+  const f=await fixture(t);
+  f.wake.configure({role,grants:{...grants,enabled:false}});
+  t.mock.timers.tick(minute);
+  await f.sync();
+  t.mock.timers.tick(1000);
+  f.wake.configure({role,grants});
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.calls,[]);
+});
+
+test('an observation received during overnight quiet hours stays suppressed even without rhythm control',async t=>{
+  const f=await fixture(t,{...settings,quietStart:'23:00',quietEnd:'08:00'},{...grants,rhythm:false});
+  t.mock.timers.tick(90000);
+  await f.sync();
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  t.mock.timers.tick(30000);
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.calls,[]);
+  await f.sync();
+  assert.deepEqual(await f.check(),{handled:true});
+  assert.equal(f.calls.length,1);
+});
+
+test('the two-minute Wake window starts at device receipt and stale changes are settled once',async t=>{
+  const f=await fixture(t);
+  t.mock.timers.tick(minute);
+  await f.sync(openedAt-60*minute);
+  t.mock.timers.tick(2*minute);
+  assert.ok((await f.list()).includes('sense'));
+  t.mock.timers.tick(1);
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(f.state().history,[]);
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.state().history.map(item=>[item.kind,item.detail]),[['missed','sense']]);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('fixed interval roles keep the original observation lifetime and no Wake history',async t=>{
+  const f=await fixture(t,settings,{...grants,enabled:false});
+  t.mock.timers.tick(minute);
+  await f.sync();
+  t.mock.timers.tick(3*minute);
+  assert.ok((await f.list()).includes('sense'));
+  assert.deepEqual(await f.check(),{handled:true});
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.state().history,[]);
+});
+
+test('a clock run settles a suppressed source once without persisting observation details',async t=>{
+  const f=await fixture(t);
+  f.command({action:'mode',mode:'silent',minutes:10,reason:'Focus'});
+  f.command({action:'source',source:'sense',enabled:false,minutes:2,reason:'Focus'});
+  t.mock.timers.tick(minute);
+  await f.sync();
+  const initial=f.state().history;
+  assert.deepEqual(await f.list(),['idle']);
+  assert.deepEqual(f.state().history,initial);
+  await f.run();
+  t.mock.timers.tick(minute);
+  await f.run();
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.state().history.filter(e=>e.kind==='policy_suppressed').map(e=>e.detail),['sense']);
+  assert.equal(f.state().lastRun,undefined);
+  assert.doesNotMatch(JSON.stringify(f.state()),/napMinutes|nap_recorded|xiaomi/);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('send and skip update the same role history and recovery clock only after dispatch',async t=>{
+  const f=await fixture(t);
+  t.mock.timers.tick(minute);
+  await f.sync();
+  f.model.unsent=true;
+  await f.check(500);
+  assert.equal(f.state().lastRun,undefined);
+  f.model.unsent=false;
+  t.mock.timers.tick(minute);
+  assert.deepEqual(await f.check(),{handled:true});
+  assert.equal(f.state().lastRun,Date.now());
+  assert.match(f.state().history[0].detail,/^sense-\d+ · skip$/);
+  t.mock.timers.tick(minute);
+  await f.sync();
+  f.model.reply={decision:'send',text:'How are you?'};
+  assert.equal((await f.check()).message.text,'How are you?');
+  assert.equal(f.state().lastRun,Date.now());
+  assert.match(f.state().history[0].detail,/^sense-\d+ · send$/);
+  assert.equal(f.state().history.filter(e=>e.kind==='sense').length,2);
+  assert.doesNotMatch(JSON.stringify(f.state()),/napMinutes|nap_recorded|xiaomi|How are you/);
+});
+
+test('the foreground combines an exact plan and a simultaneous sense event into one decision',async t=>{
+  const f=await fixture(t);
+  f.command({action:'mode',mode:'silent',minutes:10,reason:'Focus'});
+  f.command({action:'schedule',afterMinutes:1,note:'Return as promised'});
+  t.mock.timers.tick(minute);
+  await f.sync();
+  assert.deepEqual(await f.list(),['sense','idle']);
+  assert.deepEqual(await f.check(),{handled:true});
+  assert.equal(f.calls[0]?.wake.trigger.kind,'self');
+  assert.equal(f.calls[0].wake.trigger.note,'Return as promised');
+  assert.deepEqual(f.calls[0].triggers,['sense','self']);
+  assert.equal(f.calls[0].observations[0].reason,'nap_recorded');
+  assert.deepEqual(await f.list(),[]);
+  assert.deepEqual(await f.check(),{});
+  await f.run();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.wake.configure({role}).usage.requests,1);
+  assert.equal(f.state().history.filter(e=>e.kind==='result').length,1);
+  assert.deepEqual(f.state().pending,[]);
+  assert.deepEqual(f.wake.configure({role}).view.missed,[]);
+});
+
+test('muted observations are skipped after expiry and fresh ones require a current device grant',async t=>{
+  const f=await fixture(t);
+  f.command({action:'source',source:'sense',enabled:false,minutes:1,reason:'Focus'});
+  t.mock.timers.tick(59000);
+  await f.sync();
+  t.mock.timers.tick(1000);
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  await f.sync();
+  assert.ok((await f.list()).includes('sense'));
+  f.grant(false);
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.calls,[]);
+});
+
+test('a muted latest observation never exposes an older change of the same kind on the next poll',async t=>{
+  const f=await fixture(t);
+  t.mock.timers.tick(1000);
+  await f.sync();
+  t.mock.timers.tick(1000);
+  f.command({action:'source',source:'sense',enabled:false,minutes:1,reason:'Focus'});
+  t.mock.timers.tick(1000);
+  await f.sync();
+  t.mock.timers.tick(minute);
+  assert.equal((await f.list()).includes('sense'),false);
+  assert.deepEqual(await f.check(),{});
+  assert.deepEqual(f.calls,[]);
+  await f.sync();
+  assert.deepEqual(await f.check(),{handled:true});
+  assert.equal(f.calls.length,1);
+});

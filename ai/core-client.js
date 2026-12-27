@@ -47,18 +47,25 @@
     return response;
   }
   async function openSession(original){
-    const started=Date.now();
-    openingSettings??=fetch(prefix+'/settings-session',{
-      // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
-      // Keep the same-origin checks and omit the current page path and query.
-      method:'POST',mode:'same-origin',redirect:'error',referrer:'/',referrerPolicy:'same-origin',
-      headers:{'X-Snow-Phone-Settings':'1'}
-    }).then(async response=>{
+    if(openingSettings)return openingSettings;
+    const negotiate=async()=>{
+      const started=Date.now();
+      const response=await fetch(prefix+'/settings-session',{
+        // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
+        // Keep the same-origin checks and omit the current page path and query.
+        method:'POST',mode:'same-origin',redirect:'error',referrer:'/',referrerPolicy:'same-origin',
+        headers:{'X-Snow-Phone-Settings':'1'}
+      });
       if(!response.ok)throw original;
       const session=await response.json();
       csrf=session.csrf;
       sessionLease=Number.isFinite(session.expiresIn)?{started,until:started+session.expiresIn*1000}:undefined;
-    }).finally(()=>{openingSettings=undefined;});
+    };
+    // Two new account tabs share one cookie. Let the second resume the first
+    // session instead of issuing a competing cookie with a different CSRF token.
+    const pending=businessGeneration&&globalThis.navigator?.locks?
+      navigator.locks.request('snow-phone-settings-'+businessGeneration,negotiate):negotiate();
+    openingSettings=pending.finally(()=>{openingSettings=undefined;});
     return openingSettings;
   }
   async function request(path,options={}){

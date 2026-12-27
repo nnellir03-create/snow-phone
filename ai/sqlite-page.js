@@ -602,10 +602,40 @@
       new BroadcastChannel('snow-phone-withdrawals-'+generation):undefined;
     controller.signal.addEventListener('abort',()=>channel?.close(),{once:true});
     const requireVersion=expected=>{if(stale||expected!==current||controller.signal.aborted)conflict();};
+    let acceptContacts,unrelatedHead;
+    // A suspended page may have missed a server-side append. Keep all other
+    // conflicts on the existing restoration path, including edits and withdrawals.
+    async function refreshContacts(observed,signal){
+      const next=observed??await head();
+      if(same(stamp,next))return true;
+      if(!acceptContacts||next.generation!==generation||stale||unconfirmed||signal?.aborted||
+        next.sequence<=stamp.sequence||same(unrelatedHead,next))return false;
+      return navigator.locks.request('snow-phone-page-'+generation,async()=>{
+        if(same(stamp,next))return true;
+        if(signal?.aborted||next.sequence<=stamp.sequence||same(unrelatedHead,next))return false;
+        const expected=current,updated=await load(client,controller.signal);
+        if(!same(next,await head())||expected!==current||stale||unconfirmed||controller.signal.aborted||signal?.aborted)return false;
+        const prior=keyed(view.data.messages),incoming=updated.data.messages.filter(m=>!prior.has(m.id));
+        const retained=updated.data.messages.filter(m=>prior.has(m.id));
+        if(!incoming.length||incoming.some(m=>m.author!=='char'||m.kind!=='proactive'||m.revoked||
+          !m.id||!m.role||typeof m.text!=='string'||!m.text.trim()||!Number.isSafeInteger(m.createdAt))||
+          retained.length!==prior.size||retained.some(m=>!same(m,prior.get(m.id)))||
+          !same({...view.data,messages:[]},{...updated.data,messages:[]})){
+          unrelatedHead=next;
+          return false;
+        }
+        const saved=JSON.parse(current.raw);
+        saved.messages.push(...incoming);
+        const version={generation,raw:JSON.stringify(saved)};
+        if(!acceptContacts(expected,version,structuredClone(incoming)))return false;
+        current=version;view=updated;stamp=next;
+        return true;
+      });
+    }
     client.confirmRestoredPage=async()=>{
       if(stale||unconfirmed||controller.signal.aborted)return false;
       await client.startBusinessPage(generation);
-      return same(stamp,await head());
+      return refreshContacts();
     };
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
@@ -838,6 +868,7 @@
       },
       chatActions:true,
       onWithdrawal(listener){if(channel)channel.onmessage=listener;},
+      onBackgroundContact(listener){acceptContacts=listener;return refreshContacts;},
       async chatWithdrawals(expected,checkRemote,identityVersion){
         if(!accountPage()||unconfirmed||stale||controller.signal.aborted)return;
         requireVersion(expected);
@@ -967,7 +998,7 @@
         // The local draft can predate an edit, withdrawal or a reply from another tab.
         // Validate against the very revision used by the atomic page transaction.
         if(recovery){
-          const fields=await recovery(view.data);
+          const fields=await recovery(view.data,stamp);
           if(!fields)conflict();
           // Rebuild only the recovered fields against the local baseline. The
           // ordinary three-way merge still owns unrelated changes from other tabs.

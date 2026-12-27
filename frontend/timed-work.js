@@ -4,7 +4,7 @@ function createTimedWork({state,pageWrites,systemLocale,route,view,role,localDay
     dailyDates,refreshCharacterDaily,recoverAccountTask,settingsHub,senseApi,refreshSense,
     coreModelRequest,refreshGarden,invitationsApi,refreshDailyInvitation,completeDeliveries,
     inspected,phoneActive,phoneNews,updatePeekVisit,updateShopOrders,render,
-    checkAccountContact}){
+    checkAccountContact,refreshRecoveredChat}){
 function tick(){
   const now=new Date();
   syncWalletSalary(now);
@@ -63,6 +63,8 @@ const pollAccount=accountWork(async(clock,signal)=>{
     body:{...clock,desktopRole:desktopChar()?.id,lastHabitActivity:clock.openedAt+Math.max(0,activity-openedAt)}
   });
   if(activity!==habitsApi.lastHabitActivity)result.tasks=result.tasks.filter(task=>task.kind!=='habit-wake-up');
+  if(result.pageHead&&!away&&!signal.aborted&&refreshBackgroundContacts)
+    await refreshBackgroundContacts(result.pageHead,signal);
   return result;
 },(now,day,tasks,since,changed)=>{
   if(away)return;
@@ -82,9 +84,13 @@ function queueTimedCheck(){
   clearTimeout(timedCheck);
   timedCheck=setTimeout(()=>{if(!away)void pollAccount(true);},250);
 }
+const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts(rows=>{
+  refreshRecoveredChat(rows.some(m=>m.role===route.roleId)?route.roleId:rows[0].role);
+});
 function resumePage(){
   if(away)return;
   if(accountMode){
+    if(route.page==='wakeRole')view.querySelector('.wake-page')?.dispatchEvent(new Event('wake-resume'));
     if(senseApi.senseData?.paired)void globalThis.snowAccount?.watchSense?.();
     refreshSense(true);
   }

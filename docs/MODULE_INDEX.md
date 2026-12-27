@@ -35,6 +35,7 @@
 | 第三方插件、在线 MCP、ZIP 和 Operit .toolpkg | [插件说明](PLUGINS.md) · [安装与授权](../server/src/core/plugins.ts) · [包解析](../server/src/core/plugin-package.ts) · [网络](../server/src/core/plugin-network.ts) · [角色调用](../server/src/core/plugin-agent.ts) |
 | 工具权限与浏览器桥接 | [工具清单](ACCOUNT_AGENT_TOOLS.md) · [策略](../server/src/core/app-tool-policy.ts) · [桥接测试](../server/tests/browser-tool-bridge.test.mjs) |
 | 唤醒与日程 | [角色唤醒](../server/src/core/character-wake.ts) · [日程](../server/src/core/character-daily.ts) · [唤醒测试](../server/tests/character-wake.test.mjs) |
+| 账号版自主唤醒 | [通路与验收](WAKE_V2.md) · [节律](../server/src/core/wake-policy.ts) · [来源](../server/src/business/wake-input.ts) · [状态与授权](../server/src/core/wake-service.ts) · [后台](../server/src/core/wake-worker.ts) · [浏览器通路](../server/tests/wake-flow.test.mjs) |
 | 记忆与后台任务 | [记忆服务](../server/src/memory/service.ts) · [任务](../server/src/memory/jobs.ts) · [重启测试](../server/tests/memory-restart.mjs) |
 | 私聊中期记忆 | [读取规则](MEMORY.md#私聊中期记忆) · [来源和复核](../server/src/memory/midterm.ts) · [本地匹配](../server/src/memory/midterm-match.ts) · [私聊验证](../server/tests/midterm-private-chat.test.mjs) |
 | 中长期混合检索 | [模型安装](MEMORY.md#可选-cpu-运行库) · [进程](../server/src/memory/encoder.ts) · [索引与排名](../server/src/memory/hybrid.ts) · [本地对照](../server/tests/memory-hybrid-local.mjs) |

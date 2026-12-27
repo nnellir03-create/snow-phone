@@ -23,11 +23,12 @@ function createAppScreen({route,forumActive,forumScreen,toysScreen,worldbookScre
   };
 }
 
-function createSettingsPages({accountMode,senseDashboard,senseSetting,settingsHub,stickerManagement,
+function createSettingsPages({accountMode,wakePage,senseDashboard,senseSetting,settingsHub,stickerManagement,
     personalPreference,appearance,fontFamilySettings,general,behavior,modelPage,textPanel,
     voicePanel,imagePanel,ownerBudgetPage}){
   return {
     ...(accountMode?{
+      wakeSettings:wakePage,wakeRole:wakePage,
       sense:senseDashboard,senseSettings:senseSetting,data:settingsHub.data,
       plugins:settingsHub.plugins,notifications:settingsHub.notifications,
       keys:settingsHub.keys,tokenBill:settingsHub.bill

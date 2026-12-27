@@ -60,6 +60,16 @@ function deferContact(signal,notify){
   deferredContact={signal,notify};
   return true;
 }
+function bindBackgroundContacts(refresh){
+  return legacyStore.onBackgroundContact?.((before,version,rows)=>{
+    if(saveVersion!==before||pendingStateSave||outstandingSaves||pendingMusicShare||
+      rows.some(m=>!state.roles.some(r=>r.id===m.role)||state.messages.some(old=>old.id===m.id)))return false;
+    saveVersion=version;
+    state.messages.push(...rows);
+    queueMicrotask(()=>refresh(rows));
+    return true;
+  });
+}
 function finishPageSave(){
   outstandingSaves--;
   if(!deferredContact||!canReadSavedState())return;
@@ -243,7 +253,7 @@ function walletRollback(full=false){
   return ()=>{state=snapshot;Object.defineProperty(state,'wallet',before);};
 }
 // Publish only the confirmed change. Never replay the original request or a tool frame.
-async function saveRecoveredTask(signal,check,changes,delivery){
+async function saveRecoveredTask(signal,check,changes,delivery,verifySource){
   if(signal?.aborted)return false;
   return legacyStore.withSaveLock(async()=>{
     if(signal?.aborted||pendingStateSave||pendingMusicShare||!await check(state))return false;
@@ -251,7 +261,8 @@ async function saveRecoveredTask(signal,check,changes,delivery){
     if(!await check(saved)||signal?.aborted)return false;
     const raw=JSON.stringify({...saved,...changes(saved)});
     saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,
-      recovery:async latest=>!signal?.aborted&&await check(latest)&&await check(state)&&!signal?.aborted&&changes(saved,latest)});
+      recovery:async (latest,stamp)=>!signal?.aborted&&(!verifySource||await verifySource(stamp))&&
+        await check(latest)&&await check(state)&&!signal?.aborted&&changes(saved,latest)});
     if(await check(state))Object.assign(state,changes(state));
     return true;
   });
@@ -294,7 +305,7 @@ function fields(read,replace=''){
 }
 
   return {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,
-    commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,refreshDaily,readWithdrawals,
+    commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,bindBackgroundContacts,refreshDaily,readWithdrawals,
     get lastSaveFailure(){return lastSaveFailure;},
     get pendingStateSave(){return pendingStateSave;},
     get outstandingSaves(){return outstandingSaves;},

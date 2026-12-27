@@ -77,7 +77,7 @@ function validDay(value:unknown):value is string{
 
 // Resolve local wall times in the subscription's zone, independently of the
 // server clock. Skip a spring-forward gap and choose the first repeated minute.
-function calendarClock(zone:string){
+export function calendarClock(zone:string){
   const format=new Intl.DateTimeFormat('en-GB',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   const local=(at:number)=>{

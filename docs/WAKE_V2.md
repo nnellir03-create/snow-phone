@@ -1,0 +1,144 @@
+# 账号版自主唤醒
+
+自主唤醒在账号运行时中执行，沿用 Fastify 账号网关、原站点和现有消息保存流程。只有原主动唤醒总开关、角色主动联系权限和有效带时间对话都存在时，角色才能主动联系。默认沿用固定间隔。已启用自主唤醒的角色可独立获准调整节律和安排回访。关页运行还需要有效登录和匹配当前模型的独立后台密钥。
+
+## 一轮需要几次模型请求
+
+| 场景 | 调用次数 | 在哪里完成 |
+|---|---:|---|
+| 读设置、检查时间、授权、勿扰、去重、自然概率未命中 | 0 | 本地代码和 SQLite |
+| 普通私聊，角色同时安排一次未来回访 | 1 | 原私聊回复附带可选控制，排期不额外计次 |
+| 回访到期，同一角色有多条可合并计划、日历、提醒或前台感知 | 1 | 先汇总，再由一次决策决定是否联系、生成文字并可调整后续计划 |
+| 模型决定静默 | 1 | 已完成判断，不再请求一轮解释 |
+| 确认消息、重新打开页面、恢复已受理的纯文字结果 | 0 | 校验已有结果和业务版本，写入或读回 |
+| 停机、停用或勿扰时错过自设计划 | 0 | 保留事实，下一次正常运行附带告知，不另起请求 |
+
+这里统计发往文字模型的请求。网页与本机服务器之间的定时查询、业务读取和保存另外计算。私聊与未来回访发生在不同的时间。不同角色各用自己的权限和上下文，习惯打卡等已有独立发送约定按原规则执行。
+
+## 通路图
+
+```mermaid
+flowchart TD
+  A["✓ W6 原总开关、角色授权、会话"] --> B{"自主唤醒已开启？"}
+  B -->|否| C["保留固定间隔"]
+  B -->|是| D["✓ W4 读取已授权来源"]
+  D --> E["✓ W1 本地演算自然概率"]
+  D --> F["✓ W3 自设计划、日历、提醒、感知"]
+  G["✓ W2 角色节律和来源控制"] --> E
+  G -->|仅控制外部来源| F
+  E -->|未命中| Z["结束 · 0 次模型请求"]
+  E -->|命中| H{"✓ W7 到期时和当前均可执行？"}
+  F --> H
+  H -->|否| I["丢弃自然机会，精确事件留记录"]
+  I -->|自设计划| P["下次正常运行告知，确认已展示项"]
+  H -->|是| J["同角色互斥、合并到期事件、复核授权"]
+  J -->|确定未发出| I
+  J -->|允许发送| K["✓ W5 一次模型决策"]
+  K -->|可选调整| G
+  K -->|静默| L["记录结果，不请求第二轮"]
+  K -->|生成文字| M{"复核会话、来源与权限"}
+  M -->|仍有效| N["前台按原流程保存，关页后台保存纯文字"]
+  M -->|已失效| X["丢弃结果，不重放"]
+  N --> O["✓ W8 页面恢复、重启、去重读回"]
+```
+
+## 执行规则
+
+- [自然节律](../server/src/core/wake-policy.ts) 的基础率为每小时 1.5。短期恢复、快慢随机波动和来源影响共同决定当前速率，默认范围每小时 0.15 到 8。一次评估的概率为 `1 - exp(-rate × elapsedHours)`。低频使用 0.25 倍速率和 90 分钟最小间隔，静默使自然机会为零。自定义档保存完整参数，控制到期恢复正常档。中断超过两分钟不追算。确认未发出的请求不会产生新冷却。
+- [业务来源](../server/src/business/wake-input.ts) 提供近期互动、连续未回复、花园待办和已确认关心回执。日程模块对明确活动提供数值，含混或缺失时保持中性。角色自述意愿范围为 0.5–1.5。来源系数 1 表示原影响，0 移除该影响，最高 2。自然静默不阻断精确事件。
+- 自设回访保存绝对时刻和原备注。当前实现接受 1 分钟到 365 天的延迟，最多 32 条待执行计划。日历沿用原表单，无新增开关。关联角色的标题以「提醒：」「提醒我：」「[提醒]」或英文 `Reminder:` 开头时按提醒处理，兼容已有 `reminder: true` 或 `kind: "reminder"`。仅改变分类不会让同一次事件重发。日历唤醒本身不携带原始标题、备注或用户通知内容。感知仍需配对、授权和前台事件通路。
+- [时钟](../server/src/core/timed-work.ts) 列表不领取计划。[实际执行](../server/src/core/account-jobs.ts) 检查到期时刻及当前授权、来源与勿扰。两分钟为轮询迟到容差。确定未发出的自设计划保留为错过，已发出但结果不明时不重试。模型可以在下一次正常运行读到错过的计划、备注和延迟。默认合并提供所有记录。长上下文优先当前触发和近期对话，仅确认实际送入成功决策的记录，余下的留待后续正常运行。
+- [角色控制](../server/src/core/wake-model.ts) 采用同轮读取。当前控制和最近三次运行结果分开投影，未增加第二轮查询模型的工具。关闭时间感知时只给相对时间。角色看不到内部随机量和计算阈值。私聊由 `finish_private_reply` 附加一条可选控制，主动和独立感知可在普通发送或静默决策中附加一条。无控制授权时普通私聊省略相关指令。可独立验证的正常回复可以保留，错误的可选时长不落库。越权、敏感数据和混合写入仍被拒绝。
+- [后台调度](../server/src/core/wake-worker.ts) 每 30 秒检查一次，网页最近活动后的 75 秒内优先交给前台。已获准发出的后台请求不会仅因重新打开页面而丢弃，权限撤销仍会阻止保存。恢复页面复用原定时查询的业务版本，仅合并能证明为新到的主动消息。脱离页面的已受理纯文字结果按原账号、角色、业务版本、结果和权限复核，混合操作或有其他并发修改时保留原有任务查看与冲突处理。通知沿用[原推送通路](NOTIFICATIONS.md)。
+
+## 接口与存储
+
+设置入口为「设置 → 通用设置 → 主动唤醒 → 自主唤醒与角色权限」。在角色资料的「角色权限 → 自主唤醒与记录」可查看节律、历史与计划，取消未到期计划。撤销安排权限前确认清除该角色的待执行和未告知计划。记录区刷新保留未保存表单。
+
+[同源接口](../server/src/core/wake-service.ts) `POST /api/v1/b2/wake-v2` 沿用登录、Origin、CSRF 和账号隔离。空对象读取设置，`role` 读取指定角色。写入 `settings` 或密钥带回 `revision`，写入角色 `grants` 带回 `roleRevision`。旧快照冲突返回 `wake_changed`，页面重新读取供核对。取消操作只接受指定角色的待执行 ID。接口不允许替角色新建控制。
+
+页面没有每日请求或 Token 限额选项，新配置默认不设上述限制。后端兼容已有部署显式设置的 `dailyRequests` 和 `dailyTokens`，省略时保留原值，单项 `null` 代表无该项限制。最终发送检查通过时才记账，收到有效用量后按总量与分项之和的较大值校正。未知用量保守保留。现有部署策略暂停主动决策时不会向普通私聊返回限额错误。
+
+首次显式保存才创建 `wake-v2.sqlite3`。重生防重标志与控制变更在同一数据库事务内提交，单角色清空不影响其他角色。后台密钥加密绑定账号路径、配置、地址、协议和模型，省略保留，空串删除，绝不回显。跨账号存档不转移授权、计划、密钥和用量。私有恢复材料见[部署说明](DEPLOYMENT.md)。
+
+## 与记忆和花园版本的集成
+
+基于 [PR #52 的 c268ecc](https://github.com/nnellir03-create/snow-phone/commit/c268ecc68559867a23c202331a82b1711d9a9657)。复用[网页装配](../frontend/start.js)、[设置与角色记录](../frontend/preferences.js)、[定时检查](../frontend/timed-work.js)和[结果恢复](../frontend/task-recovery.js)。保留现有入口、会话续期和消息保存锁。
+
+- 普通私聊在同一轮内可使用已授权的引用、反应、命名表情包和排期。只读请求及重复查询不附带排期信息。排期时长错误时单独验证可见回复。
+- 梦境花园已启用且允许读取时，尚未完成的当日共同照料目标可以影响自然节律。读状态不会启动到访、照料或额外调用模型。保留旧花盆的原时段规则。
+
+## 本地验收
+
+- [x] W1–W3　[节律、控制、精确计划](../server/tests/wake-policy.test.mjs)及[停用窗口](../server/tests/wake-contact-grants.test.mjs)
+- [x] W4　[来源和去重](../server/tests/wake-input.test.mjs)、[日历表单至聊天](../server/tests/wake-calendar-flow.test.mjs)、[真实合成设备配对与合并](../server/tests/wake-sense-flow.test.mjs)
+- [x] W5　[三协议、授权、取消与回复容错](../server/tests/wake-model.test.mjs)、[长上下文和请求计数](../server/tests/wake-context.test.mjs)
+- [x] W6　[设置、并发保存、到期展示与草稿保护](../server/tests/wake-ui.test.mjs)
+- [x] W7　[领取、发送边界、勿扰、重启及用量](../server/tests/wake-service.test.mjs)
+- [x] W8　[浏览器前后台](../server/tests/wake-flow.test.mjs)、[关闭或冻结后恢复与双页面首次启动](../server/tests/wake-recovery.test.mjs)、[真实网关与零连接自动调度](../server/tests/wake-gateway-flow.test.mjs)
+
+### 对齐 #52 后的验证
+
+Docker 隔离环境使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208。源码只读，使用空的依赖卷和编译卷、合成账号与本地模型。挂载点和卷权限调整后，按下节两份锁文件的安装命令执行，安装、TypeScript 构建和 ESLint 均退出 0。
+
+- 服务端组 558/558、私聊工具组 284/284、入口与存储组 33/33，均退出 0。补测先重现只读历史、重复查询、错误排期与表情包共存、梦境花园待办遗漏，再验证修复。
+- 浏览器与前端组 127/131，退出 1。四个失败均为 Chromium 启动时的 SIGSEGV。原用例在新容器单独重跑 3/4，退出 1。余下的聊天恢复用例随完整恢复文件、网关及唤醒通路复跑 38/38，退出 0。所有失败用例均已通过，断言和超时不变。两个前端测试组有重复。
+
+```sh
+node --test --test-concurrency=2 --test-reporter=spec \
+  server/tests/wake-agent.test.mjs server/tests/wake-budget.test.mjs server/tests/wake-contact-grants.test.mjs \
+  server/tests/wake-context.test.mjs server/tests/wake-gateway-flow.test.mjs server/tests/wake-input.test.mjs \
+  server/tests/wake-policy.test.mjs server/tests/wake-reliability.test.mjs server/tests/wake-sense-flow.test.mjs \
+  server/tests/wake-service.test.mjs server/tests/account-timed-work.test.mjs server/tests/account-jobs.test.mjs \
+  server/tests/account-task-sessions.test.mjs server/tests/timed-app-events.test.mjs server/tests/sense-chat.test.mjs \
+  server/tests/sense-memory.test.mjs server/tests/sense-device.test.mjs server/tests/memory-privacy.test.mjs \
+  server/tests/dream-garden.test.mjs server/tests/turn-recall.test.mjs server/tests/turn-recall-details.test.mjs \
+  server/tests/recall-pipeline.test.mjs server/tests/outreach-single.test.mjs server/tests/outreach-apps.test.mjs \
+  server/tests/outreach-workflow.test.mjs server/tests/core-language.test.mjs server/tests/prompt-compact.test.mjs \
+  server/tests/notification-events.test.mjs server/tests/time-awareness-tool.test.mjs server/tests/task-recovery-lease.test.mjs
+node --test --test-reporter=spec \
+  server/tests/wake-model.test.mjs server/tests/combined-reply.test.mjs server/tests/app-snapshot.test.mjs
+node --test --test-concurrency=1 --test-reporter=spec \
+  tests/account-settings.test.cjs tests/desktop-startup.test.cjs tests/persistence.test.cjs \
+  tests/storage-compat.test.cjs tests/dream-garden.test.cjs tests/music-entry.test.cjs
+node --test --test-concurrency=1 --test-reporter=spec \
+  tests/frontend-modules.test.cjs server/tests/wake-ui.test.mjs server/tests/wake-flow.test.mjs \
+  server/tests/wake-calendar-flow.test.mjs server/tests/wake-recovery.test.mjs server/tests/web-recover-chat.test.mjs \
+  server/tests/web-manual-save.test.mjs server/tests/web-timed-session.test.mjs server/tests/web-dream-garden.test.mjs \
+  server/tests/role-chat-recovery.test.mjs
+node --test --test-concurrency=1 --test-reporter=spec \
+  server/tests/web-recover-chat.test.mjs server/tests/wake-flow.test.mjs server/tests/wake-calendar-flow.test.mjs \
+  server/tests/wake-recovery.test.mjs server/tests/wake-ui.test.mjs server/tests/task-gateway-chat.test.mjs
+```
+
+### 对齐前的独立分支
+
+在 Docker 29.9.2 的隔离容器中使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。使用合成账号、全新浏览器上下文和本地模拟模型。两份锁文件安装、TypeScript 构建和 ESLint 均退出 0。以下命令在容器内项目根目录执行。
+
+```sh
+npm ci --no-audit --no-fund --prefer-offline --fetch-retries=1
+npm --prefix server ci --no-audit --no-fund --prefer-offline --fetch-retries=1
+npm --prefix server run build
+npm run lint
+node --test --test-reporter=spec server/tests/account-browser.test.mjs
+node --test --test-concurrency=2 --test-reporter=spec \
+  server/tests/wake-*.test.mjs server/tests/account-data.test.mjs server/tests/accounts.test.mjs \
+  server/tests/account-reopen.test.mjs server/tests/account-timed-work.test.mjs server/tests/account-idle-window.test.mjs \
+  server/tests/account-jobs.test.mjs server/tests/account-task-sessions.test.mjs server/tests/agent-runtime.test.mjs \
+  server/tests/outreach-single.test.mjs server/tests/outreach-apps.test.mjs server/tests/outreach-workflow.test.mjs \
+  server/tests/sense-chat.test.mjs server/tests/sense-memory.test.mjs server/tests/sense-device.test.mjs \
+  server/tests/memory-privacy.test.mjs server/tests/combined-reply.test.mjs server/tests/core-language.test.mjs \
+  server/tests/prompt-compact.test.mjs server/tests/notification-events.test.mjs server/tests/task-gateway-chat.test.mjs \
+  server/tests/role-chat-recovery.test.mjs server/tests/time-awareness-tool.test.mjs server/tests/task-recovery-lease.test.mjs \
+  server/tests/web-chat-exit.test.mjs server/tests/web-recover-chat.test.mjs server/tests/agent-page-lifetime.test.mjs \
+  server/tests/web-media-start.test.mjs server/tests/web-manual-save.test.mjs server/tests/timed-app-events.test.mjs \
+  server/tests/business-apps.test.mjs server/tests/business-profiles.test.mjs
+```
+
+对齐前共验证 47 个文件的 747 个不同用例。账号浏览器组 10/10 通过，退出 0。其余 46 个文件并行执行为 736/737，退出 1。唯一失败发生在 Chromium 启动阶段（SIGSEGV），尚未进入页面断言。用同一构建单独执行 `node --test --test-reporter=spec server/tests/task-gateway-chat.test.mjs`，包括该用例在内的 6/6 均通过，退出 0。未改断言或超时，未将重复执行计入总数。
+
+复审先重现断点再修复。同一角色的三条计划同时到期，原实现连续轮询会发出三次模型请求。修复后连续轮询三次，只发出一次请求，保留三条备注，只写入一条消息。日历表单生成的事件标识也已通过实际领取和消息读回验证。
+
+早期运行中出现过浏览器启动异常。禁用容器网络使浏览器处于离线状态，相关任务未执行（728/736）。常规网络下的一次并行运行遇到两个 Chromium 进程崩溃（734/736），原用例单独重跑 8/8 通过。串行复跑（735/736）另行暴露双页面首次建立会话时的 403。已用专门用例复现，并在支持 Web Locks 的浏览器中按账号串行建立会话。恢复组 7/7 通过。上述失败轮次退出 1，独立复测退出 0。最终验收使用常规 Docker 网络模式，模型与账号传输仍用本地夹具。
+
+本地验证未使用真实供应商、真机锁屏或公网推送，未重复运行全量本地回归。远端 CI 以对应 PR 最新提交的检查为准。未合并或部署。

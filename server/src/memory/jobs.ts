@@ -8,6 +8,7 @@ import type {ConfigRepository} from '../b2/repository.ts';
 import type {Transport} from '../upstream.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
+import {safeSenseText} from '../core/sense-text.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,contentFingerprint as fingerprintOf,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {weightsSchema} from './hybrid.ts';
@@ -554,14 +555,8 @@ export class MemoryWriter{
   // candidate and an opaque event receipt, never a synthetic message or sensor payload.
   async rememberSense(role:string,eventId:string,occurredAt:number,summary:string,valid:()=>boolean){
     const content=summary.trim();
-    // Reject explicit coordinates and biometric readings even if a model ignores
-    // the summary instructions. Ordinary dates and counts remain usable.
-    const normalized=content.normalize('NFKC');
-    const coordinates=/[-+]?\d{1,3}\.\d+\s*[,; ]\s*[-+]?\d{1,3}\.\d+|(?:latitude|longitude|纬度|经度)\s*[:=]?\s*[-+]?\d/i;
-    const reading=/(?:heart\s*rate|pulse|spo2|hrv|blood oxygen|stress score|心率|心跳|脉搏|血氧|压力值)\D{0,12}\d|\d\s*(?:bpm\b|次\s*\/\s*分)/i;
     if(!eventId.trim()||!Number.isSafeInteger(occurredAt)||!content||content.length>240||
-       coordinates.test(normalized)||reading.test(normalized)||
-       /[\u0000-\u001f\u007f]/u.test(content)||!valid()||!this.senseAllowed(role,occurredAt))return;
+       !safeSenseText(content)||!valid()||!this.senseAllowed(role,occurredAt))return;
     this.prepareWrite();
     const source='sense-'+hash(JSON.stringify([role,eventId]));
     const job=randomUUID();

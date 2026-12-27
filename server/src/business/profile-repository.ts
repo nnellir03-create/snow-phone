@@ -5,12 +5,13 @@ import {RoleChanges,turnDigest} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
+import {readWakeInput} from './wake-input.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
 import {memoryTables,memorySchema,trackReplyEdits} from '../memory/schema.ts';
 import {appGrantSchema,RecoveryLog} from './recovery.ts';
-import type {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
 import {ConversationRepository} from './conversation-repository.ts';
 import {conversationMigration} from './conversation-schema.ts';
@@ -151,6 +152,27 @@ export class ProfileRepository {
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
   }
+  // Keep switch edges in the same transaction as the actual profile or page
+  // write. The short execution window never needs to enter a user archive.
+  private contactGaps?:StatementSync;
+  watchContactGates(){
+    if(this.contactGaps)return;
+    this.db.exec('CREATE TEMP TABLE wake_contact_gaps(scope TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER) STRICT');
+    this.contactGaps=this.db.prepare("SELECT 1 FROM wake_contact_gaps WHERE scope IN (?,'') AND since<=? AND (until IS NULL OR until>?) LIMIT 1");
+    this.apps.contactChanged=enabled=>this.contactEdge('',enabled);
+  }
+  private contactEdge(scope:string,enabled:boolean){
+    const now=Date.now();
+    this.db.prepare('DELETE FROM wake_contact_gaps WHERE until<=?').run(now-120000);
+    if(!enabled)this.db.prepare('INSERT INTO wake_contact_gaps VALUES(?,?,NULL)').run(scope,now);
+    else if(!this.db.prepare('UPDATE wake_contact_gaps SET until=? WHERE scope=? AND until IS NULL').run(now,scope).changes){
+      // A lazy host may first observe an already-disabled switch.
+      this.db.prepare('INSERT INTO wake_contact_gaps VALUES(?,0,?)').run(scope,now);
+    }
+  }
+  contactPausedAt(role:string,at:number){
+    return !!this.contactGaps?.get(role,at,at);
+  }
   // Grants belong to this business database. Never serialize them into browser archives.
   private hasAppGrants=false;
   // In-flight wake decisions cannot survive a revoke and immediate re-grant.
@@ -237,6 +259,23 @@ export class ProfileRepository {
   timeAware(){
     return accountSettings(this.db).timeAware;
   }
+  wakeInput(role:string,zone:string,now:number,since?:number){
+    this.assertActive();
+    return readWakeInput(this.db,this,role,zone,now,since);
+  }
+  wakeSourceCurrent(role:string,zone:string,instant:number,event:{kind:string;id:string;at:number}|{kind:string;id:string;at:number}[]){
+    const external=(Array.isArray(event)?event:[event]).filter(e=>e.kind==='calendar'||e.kind==='reminder');
+    if(!external.length)return ()=>true;
+    const due=new Map(this.wakeInput(role,zone,instant).events.map(item=>[item.id,item]));
+    if(!external.every(e=>due.get(e.id)?.kind===e.kind&&due.get(e.id)?.at===e.at))return ()=>false;
+    const today=calendar(zone,this.accountClock)(instant).schedule;
+    const stamp=()=>{
+      const access=this.outreachAccess(role,zone,instant,today);
+      return access?.calendar&&JSON.stringify([access.revision,access.settingsRevision,access.calendar]);
+    };
+    const original=stamp();
+    return ()=>!!original&&original===stamp();
+  }
   private idleAnchor(role:string){
     return this.db.prepare(`SELECT id,json_extract(payload,'$.createdAt') AS createdAt FROM messages
       WHERE role_id=? AND deleted=0 AND author IN ('user','char')
@@ -321,6 +360,17 @@ export class ProfileRepository {
     return {key,time,interval,context,timeAware,fingerprint};
   }
   accountClock?:AccountLifeClock;
+  // An approved theme receipt increments settings exactly once. All other
+  // account settings, role grants and contact context must remain unchanged.
+  wakeThemeChange(role:string,theme:unknown){
+    const background=theme==='lilac'?'浅紫色':theme==='apricot'?'暖杏色':undefined;
+    const before=this.outreach(role,false),other=this.otherSettingsStamp();
+    if(!background||!before||!other)return;
+    const expected=JSON.stringify({...before,settingsRevision:Number(before.settingsRevision)+1});
+    return ()=>this.otherSettingsStamp()===other&&JSON.stringify(this.outreach(role,false))===expected&&
+      !!this.db.prepare(`SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0
+        AND payload->>'$.background'=?`).get(background);
+  }
   // Only the background field belongs to a staged theme change.
   otherSettingsStamp(){
     this.assertActive();
@@ -556,6 +606,10 @@ export class ProfileRepository {
         this.db.prepare(`INSERT INTO profiles VALUES(?,?,?,?,?)
           ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
           .run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+        if(this.contactGaps&&existing&&kind==='char'&&Object.hasOwn(patch,'permissions')){
+          const enabled=JSON.parse(row.payload).permissions?.[0]===true;
+          if(enabled!==(JSON.parse(existing.payload).permissions?.[0]===true))this.contactEdge(id,enabled);
+        }
         if(this.hasAppGrants&&!existing&&kind==='char')this.db.prepare(
           "INSERT INTO role_app_grants SELECT ?,scope FROM role_app_defaults WHERE scope IN ('garden.read','character.schedule.read')"
         ).run(id);
