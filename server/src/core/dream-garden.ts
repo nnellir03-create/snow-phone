@@ -9,7 +9,7 @@ import {dreamGardenV3} from '../prompts.ts';
 import {accountAgents,roleEvents,sendContact} from './agent-runtime.ts';
 import {AgentBudget} from './agent-resources.ts';
 import {calendar} from './daily-input.ts';
-import {dreamPlant,dreamSpecies} from './couple-reading-tools.ts';
+import {dreamPlant,dreamSpecies,seedNames} from './couple-reading-tools.ts';
 import {decideOutreach} from './sense-tool.ts';
 import {notePrivacyBoundary} from './tool-selection.ts';
 
@@ -48,13 +48,6 @@ export function planGardenVisit(garden:Garden,day:string,draw:(limit:number)=>nu
     ...(actions.includes('care')&&{task:tasks[draw(tasks.length)]!}),
     ...(actions.includes('seed')&&{seed:locked[draw(locked.length)]!})};
 }
-
-const seedNames={
-  pinkrose:'blush rose',lilybell:'lily of the valley',sweetpea:'sweet pea',cosmos:'white cosmos',
-  ranunculus:'apricot ranunculus',forgetmenot:'forget-me-not',hydrangea:'blue hydrangea',tulip:'pink tulip',
-  alyssum:'sweet alyssum',pansy:'pansy',fuchsia:'fuchsia',muscari:'grape hyacinth',delphinium:'delphinium',
-  daffodil:'daffodil',peony:'pink peony',anemone:'Japanese anemone',camellia:'white camellia',poppy:'Iceland poppy'
-} satisfies Record<z.infer<typeof dreamSpecies>,string>;
 
 function letter(plan:ReturnType<typeof planGardenVisit>){
   const foundSeed=plan.seed&&seedNames[plan.seed];

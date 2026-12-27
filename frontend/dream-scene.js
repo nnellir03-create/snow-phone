@@ -78,6 +78,8 @@ function createDreamScene(plants){
     g.drawImage(image,0,0);
     const pixels=g.getImageData(0,0,w,h),rgba=pixels.data;
     const foliage=key.startsWith('foliage');
+    // Read the original green channel before grading. It carries the petal folds.
+    const folds=key==='heads0'||key==='sprigs'?rgba.slice(0,w*320*4):null;
     const side=w/3;
     for(let y=0;y<h;y++){
       const petals=!foliage&&key!=='leaves'&&(key!=='sprigs'||y<side);
@@ -91,8 +93,14 @@ function createDreamScene(plants){
         const r=rgba[k],green=rgba[k+1],b=rgba[k+2];
         const l=.26*r+.61*green+.13*b;
         const rose=y<320&&(key==='sprigs'||key==='heads0'&&x<320);
+        let contour=0;
+        if(rose&&x>1&&x<w-2&&y>1&&y<318&&folds[k+3]===255){
+          const mean=(folds[k-7]+folds[k+9]+folds[k-8*w+1]+folds[k+8*w+1])*.25;
+          contour=Math.max(-13,Math.min(13,(green-mean)*.55));
+        }
         const light=petals?(.08+.21*lift)*Math.min(1,(260-l)/60):.025+.08*lift;
-        const chroma=petals?.19:.035;
+        // Preserve pale petal edges while giving the rose a deeper pink centre.
+        const chroma=rose?.33:petals?.19:.035;
         // Preserve the colour in thread-like leaflets when downsampling,
         // and soften the white edge of the hairy poppy against the water.
         const fine=cosmos&&x<side||middleRow&&x>=side*2;
@@ -100,10 +108,10 @@ function createDreamScene(plants){
         if(fine)rgba[k+3]*=2-rgba[k+3]/255;
         if(downy)rgba[k+3]*=Math.min(1,Math.max(0,(231-l)/65));
         const hydrangea=middleRow&&x<side;
-        const shade=key==='leaves'&&(x<320)?.86:fine?.74:downy?.83:hydrangea?.76+.18*lift:1;
-        rgba[k]=shade*(r+(r-l)*chroma+light*((rose?274:304)-r));
-        rgba[k+1]=shade*(green+(green-l)*chroma+light*(255-green)*(rose?.27:1));
-        rgba[k+2]=shade*(b+(b-l)*chroma+light*(266-b)*(rose?.72:1));
+        const shade=rose?1-.105*Math.max(0,Math.min(1,(247-l)/82)):key==='leaves'&&(x<320)?.86:fine?.74:downy?.83:hydrangea?.76+.18*lift:1;
+        rgba[k]=(rose?1:shade)*(r+(r-l)*chroma+light*((rose?274:304)-r));
+        rgba[k+1]=contour+shade*(green+(green-l)*chroma+light*(255-green)*(rose?.27:1));
+        rgba[k+2]=contour*.72+shade*(b+(b-l)*chroma+light*(266-b)*(rose?.70:1));
       }
     }
     g.putImageData(pixels,0,0);
@@ -136,7 +144,7 @@ function createDreamScene(plants){
   ];
   const habit={
     // Main blossom size, stem height above soil, calyx width, wind response.
-    pinkrose:[99,120,0,.79],lilybell:[96,94,0,1],sweetpea:[74,154,12,1.26],
+    pinkrose:[94,127,0,.79],lilybell:[96,94,0,1],sweetpea:[74,154,12,1.26],
     cosmos:[76,149,12,1.3],ranunculus:[91,112,16,.94],forgetmenot:[54,110,0,1.2],
     hydrangea:[112,99,0,.64],tulip:[91,124,0,.88],alyssum:[65,68,0,1],
     pansy:[75,92,14,1.12],fuchsia:[72,166,0,1.1],muscari:[72,112,0,1.04],
@@ -302,6 +310,7 @@ function createDreamScene(plants){
       const g=part.getContext('2d');
       g.translate(-x,-y);
       g.clip(new Path2D(path),'evenodd');
+      g.filter='brightness(.9) saturate(.78)';
       g.drawImage(image,0,0);
       return {part,x,y};
     });
@@ -481,7 +490,7 @@ function createDreamScene(plants){
     }
     switch(plant.species){
       case 'pinkrose':{
-        const factor=height/580*rise,lean=-.061+gust+.014*sin(t*.68);
+        const factor=height/580*rise,lean=-.052+gust+.014*sin(t*.68);
         const side=progress(1.52,2.49);
         // The base remains planted; each young shoot gradually unfurls.
         const shoot=(n,ox,oy,angle,k,flowers)=>{
@@ -501,8 +510,8 @@ function createDreamScene(plants){
           }
         };
         shoot(0,351,735,lean,1,[[271,156,1,-.035,'open']]);
-        shoot(1,341,644,lean-.091+.55*(1-side)+.031*sin(1.23*t+.8),side,[[96,435,.64,.045,'left']]);
-        shoot(2,390,575,lean+.084-.46*(1-side)+.019*sin(1.12*t-1.2),side,[
+        shoot(1,341,644,lean-.068+.55*(1-side)+.031*sin(1.23*t+.8),side,[[96,435,.64,.045,'left']]);
+        shoot(2,390,575,lean+.047-.46*(1-side)+.019*sin(1.12*t-1.2),side,[
           [670,320,.61,-.12,'right'],[667,78,1.08,.08,'bud']]);
         oval(ctx,0,.6,6*rise,1.7*rise,'#321b1f99');
         for(const [x,y,r] of [[-3,.2,1.4],[-1,1,1.5],[.65,.33,.94],[2.1,.4,1.12]]){
@@ -809,16 +818,31 @@ function createDreamScene(plants){
     const zoom=Math.max(1,Math.min(1.085,h/712));
     const sourceWidth=w/zoom,x=(w-sourceWidth)/2,sky=630*400/sourceWidth;
     const horizon=Math.min(h*.374,sky),edge=h*.766;
+    // Bake the light into the still backdrop, leaving the moving water and plants independent.
+    ctx.save();
+    ctx.imageSmoothingQuality='high';
+    ctx.filter='contrast(1.09) saturate(1.05)';
     ctx.drawImage(art.pool,x,0,sourceWidth,630,0,horizon-sky,400,sky);
+    ctx.filter='contrast(1.14) saturate(1.04)';
     ctx.drawImage(art.pool,x,630,sourceWidth,635,0,horizon-.5,400,edge-horizon+.5);
-    // Diffuse the caustics at depth, keeping clear tile lines by the near lip.
+    ctx.filter='none';
+    // Cool the deep water. Keep the broken pink arch reflections and the bright horizon.
+    ctx.globalCompositeOperation='multiply';
     const haze=ctx.createLinearGradient(0,horizon,0,edge);
-    haze.addColorStop(0,'#f3c5e723');
-    haze.addColorStop(.34,'#b7b3e350');
-    haze.addColorStop(.73,'#a79dd64c');
-    haze.addColorStop(1,'#cca6e420');
+    haze.addColorStop(0,'#ede6ff00');
+    haze.addColorStop(.34,'#9498d94a');
+    haze.addColorStop(.73,'#939bd959');
+    haze.addColorStop(1,'#b3b7eb25');
     ctx.fillStyle=haze;ctx.fillRect(0,horizon,400,edge-horizon);
+    ctx.globalCompositeOperation='source-over';
+    const depth=ctx.createLinearGradient(0,horizon,0,edge);
+    depth.addColorStop(0,'#8b82c000');
+    depth.addColorStop(.48,'#8a85bd10');
+    depth.addColorStop(1,'#898bc271');
+    ctx.fillStyle=depth;ctx.fillRect(0,horizon,400,edge-horizon);
+    ctx.filter='contrast(1.05) saturate(.90) brightness(.97)';
     ctx.drawImage(art.pool,0,1265,w,height-1265,0,edge-.4,400,h-edge+.4);
+    ctx.restore();
     return {zoom,horizon,edge};
   }
 
@@ -1016,7 +1040,7 @@ function createDreamScene(plants){
         const slope=sin(phase+j*2.84)+.54*sin(j*1.1-2*t);
         const x=200+(col-200)*zoom+(2+7*d)*slope+cos(phase)*2*d;
         const width=(2.2+7.4*d)*(1+.5*sin(phase*2));
-        ctx.globalAlpha=(.06+.12*d)*(.6+.4*cos(phase*3));
+        ctx.globalAlpha=(.04+.08*d)*(.6+.4*cos(phase*3));
         line(ctx,x-width,y,x,y+2*slope,x+width,y+slope,1.2+d,'#ffe6f2');
         line(ctx,x-width*.88,y+2,x,y+2+1.4*slope,x+width*.9,y+2,.85+d,'#755881');
       }
@@ -1029,7 +1053,7 @@ function createDreamScene(plants){
       const col=[26,63,132,200,283,347,382][i%7];
       const x=200+(col-200)*zoom+offset,amplitude=depth*1.4+.35;
       const length=(16+(1+sin(t*1.8+i))*22)*(.55+depth);
-      ctx.globalAlpha=.04+.13*(1+cos(t*2-i*.49))*.5;
+      ctx.globalAlpha=.018+.082*(1+cos(t*2-i*.49))*.5;
       line(ctx,x-length/2,y,x,y+amplitude*sin(i+t*1.8),x+length/2,y-.8,amplitude,i%3?'#ffc1db':'#d1f5ff');
     }
     ctx.restore();
@@ -1048,13 +1072,19 @@ function createDreamScene(plants){
   function poolLight(g,t){
     g.save();
     g.globalCompositeOperation='source-atop';
+    // Light comes from above and to the right. Let the clay darken towards its foot.
+    const ceramic=g.createLinearGradient(13,6,-9,96);
+    ceramic.addColorStop(0,'#36173500');
+    ceramic.addColorStop(.64,'#471c4512');
+    ceramic.addColorStop(1,'#2c183b66');
+    g.fillStyle=ceramic;g.fillRect(-64,6,128,92);
     const beam=sin(.79*t)*27+sin(t*1.19)*14;
     const key=g.createLinearGradient(-118+beam,-167,93+beam,-42);
     key.addColorStop(0,'#fff6d800');
-    key.addColorStop(.14,'#fff3d738');
+    key.addColorStop(.14,'#fff3d724');
     key.addColorStop(.37,'#ffeff00d');
     key.addColorStop(.61,'#ffe1f100');
-    key.addColorStop(.86,'#ffe9cc2c');
+    key.addColorStop(.86,'#ffe9cc1c');
     key.addColorStop(1,'#f4e2ff00');
     g.fillStyle=key;g.fillRect(-169,-250,338,246);
     // Soft caustic bands shift phase in step with the travelling pool highlights.
@@ -1094,7 +1124,7 @@ function createDreamScene(plants){
       const box=canvas.getBoundingClientRect();
       if(disposed||!ready||!box.width||!box.height)return;
       h=400*box.height/box.width;
-      const density=Math.min(2.5,devicePixelRatio||1,1080/box.width);
+      const density=Math.min(3,devicePixelRatio||1,1080/box.width);
       canvas.width=plate.width=Math.round(box.width*density);
       canvas.height=plate.height=Math.round(box.height*density);
       const scale=Math.min(1.14,h/710)*canvas.width/400;
@@ -1108,7 +1138,7 @@ function createDreamScene(plants){
       for(const g of [ctx,back]){
         g.setTransform(canvas.width/400,0,0,canvas.height/h,0,0);
         g.lineCap='round';
-        g.imageSmoothingQuality='medium';
+        g.imageSmoothingQuality='high';
       }
       layout=courtyard(back,h);
       banks=shores(back,dream.beds||[],layout);
@@ -1174,11 +1204,15 @@ function createDreamScene(plants){
       ctx.translate(200,base);ctx.scale(s,s);
       ctx.save();
       ctx.scale(1,.2);
-      const shadow=ctx.createRadialGradient(1,-21,14,3,-19,83);
+      const shadow=ctx.createRadialGradient(-4,-17,19,-12,-10,86);
       shadow.addColorStop(0,'#3623449c');
       shadow.addColorStop(.55,'#5035515c');
       shadow.addColorStop(1,'#633e6400');
-      oval(ctx,3,-19,85,85,shadow);
+      oval(ctx,-12,-10,86,86,shadow);
+      const contact=ctx.createRadialGradient(0,-12,17,0,-12,56);
+      contact.addColorStop(0,'#291233b8');
+      contact.addColorStop(1,'#30143900');
+      oval(ctx,0,-12,56,56,contact);
       ctx.restore();
       ctx.translate(0,-96);
       fg.clearRect(-172,-264,344,366);
@@ -1189,7 +1223,12 @@ function createDreamScene(plants){
         paintPlant(fg,dream.active,t,sway,open,pattern);
       }
       poolLight(fg,t);
-      ctx.drawImage(subject,-172,-264,344,366);
+      // Match the offscreen buffer to physical pixels to avoid softening fine stems twice.
+      ctx.save();
+      const origin=ctx.getTransform();
+      ctx.resetTransform();
+      ctx.drawImage(subject,Math.round(origin.e-subject.width/2),Math.round(origin.f-264*subject.height/366));
+      ctx.restore();
       if(dream.active?.days.length>=6){
         const p=t%14/4;
         if(p>0&&p<1)petal(ctx,-74-36*p+10*sin(p*9),-149+220*p*p,p*6,.85);

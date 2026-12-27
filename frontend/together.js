@@ -368,6 +368,8 @@ function clickTogether(b,action){
   if(action==='startTogether'){openTogetherPicker();return;}
   if(b.dataset.togetherTab&&togetherTabs.some(([key])=>key===b.dataset.togetherTab)){
     togetherTab=b.dataset.togetherTab;render();
+    // Use the tab gesture while the browser still permits audio playback.
+    if(togetherTab==='plant')dream.enter();
     view.querySelector('[data-together-tab="'+togetherTab+'"]')?.focus({preventScroll:true});
     return;
   }

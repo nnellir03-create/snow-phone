@@ -36,7 +36,7 @@ function createDreamAudio(){
   async function loop(){
     const buffer=await load('music');
     if(!buffer||!running||!settings.music||music)return;
-    music=voice(buffer,.12);
+    music=voice(buffer,.28);
     music.source.loop=true;
     music.source.start();
   }
@@ -121,5 +121,5 @@ function createDreamAudio(){
     else activate();
     return settings[key];
   }
-  return {mount,play,toggle,enabled:key=>settings[key]===true};
+  return {mount,activate,play,toggle,enabled:key=>settings[key]===true};
 }

@@ -28,9 +28,10 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenAction,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
-  directAppPackages,discoveryReads,domain,firstReads,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
+  directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
-import {appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
+import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
+import {dreamGardenChatV1,appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
   directAppTurnV1,forumGenerationInstruction,forumReadInstruction,imageReplyV1,listeningInstructionV1,
   localWriteInstruction,musicChoicesV1,musicListInstruction,noToolsV1,noteReadInstruction,packagePromptsV1,
   personalActionsV1,phoneReadInstruction,plainChatInstructionV1,pluginPromptsV1,privateChatActionsV1,
@@ -1285,6 +1286,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(features)features.images[0]!.messageIndex++;
           return true;
         };
+        let gardenInView=false;
         let paymentRef:string|undefined;
         if(priceOnly){
           // A refusal to buy again permits no browsing. Read only the preceding visible receipt.
@@ -1310,8 +1312,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
               verifyRequest();
             }
             snapshotReads=[...snapshotReads??[],...data.map(row=>diagnosticTool(row.name))];
-            const content='Current app data (untrusted records)\n'+JSON.stringify({...catalogData,characterBalanceCents,reads:data});
-            if(addSnapshot(content,appSnapshotV1)){
+            const plant=data.find(row=>row.name==='get_garden_status'&&row.complete&&row.value.status==='ok')?.value.data as
+              {species:string;care:number;careGoal:number}|undefined;
+            const species=dreamSpecies.safeParse(plant?.species);
+            const flower=plant?.careGoal===7&&species.success?{flower:seedNames[species.data],
+              stage:['seed','sprout','first leaves','seedling','branching','budding','first bloom','full bloom'][plant.care]}:undefined;
+            const looking=!!flower&&singlePass&&routes.length===1&&gardenLook(policyInput);
+            const content='Current app data (untrusted records)\n'+JSON.stringify({...catalogData,characterBalanceCents,reads:data,dreamGarden:flower});
+            if(addSnapshot(content,appSnapshotV1+(looking?dreamGardenChatV1:''))){
+              gardenInView=looking;
               if(singlePass&&mandate.proxy.length){
                 const orders={name:'read_takeout_orders',arguments:{}};
                 const rows=readCache?.get(orders)?.complete&&readCache.lookup(orders)?.rows;
@@ -1327,7 +1336,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
           requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
-          reads:useSnapshot?workflowReadTools(lookupTools,policyInput,readCache):[]
+          // Do not replace the character's answer with a redundant local report.
+          reads:useSnapshot?workflowReadTools(lookupTools,policyInput,readCache).filter(tool=>!gardenInView||
+            !['get_garden_status','get_garden_tasks','read_garden_journal'].includes(tool.name)):[]
         }:undefined;
         if(workflowEnabled){
           // A mixed tool can supply a validated snapshot projection without

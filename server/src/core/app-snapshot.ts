@@ -3,7 +3,7 @@ import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {AgentBudget} from './agent-resources.ts';
 import type {contextTools} from './sense-tool.ts';
 import {classify} from './app-tool-policy.ts';
-import {calendarContinuation,canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,groupTools,noteLookup,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
+import {calendarContinuation,canReadAppSnapshot,catalogOnly,directAppPackages,domain,gardenDestination,gardenLook,groupTools,noteLookup,observationCategories,priorLookup,requestsRead,type Context} from './tool-selection.ts';
 import {packageTool} from './account-package-tools.ts';
 import {canPrepare,isWorkflowRead,pagedReads,readKey,TurnReads,type Read,type ReadResult} from './workflow-reads.ts';
 export {TurnReads,isWorkflowRead};
@@ -105,7 +105,7 @@ export function appReads({input,routes,date}:Options):Read[]{
   }
   if(inquiry&&wants('activity')&&(!wants('calendar')||/在做|在干|在忙|你的日程|your schedule/iu.test(text)))add('get_character_schedule');
   if(wants('habits')&&inquiry)add('read_daily_checkins');
-  if(wants('garden')&&(inquiry||gardenDestination.test(text))){
+  if(wants('garden')&&(inquiry||gardenDestination.test(text)||gardenLook(input))){
     const journal=/日志|收获记录|journal/iu.test(text);
     const tasks=/任务|进度|tasks?|progress/iu.test(text);
     if(journal)add('read_garden_journal');

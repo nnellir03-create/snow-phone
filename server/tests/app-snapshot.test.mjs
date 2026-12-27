@@ -1083,3 +1083,37 @@ for(const text of ['帮我找一下笔记本电脑。','Read the keynote.','把�
     assert.doesNotMatch(JSON.stringify(packet),/FixtureNoteText|AmberFixtureNote/);
   });
 }
+
+const dreamLook={scope:'garden.read',read:'get_garden_status',markers:['pinkrose','saved_state'],
+  personal:{coupleSpace:true},result:{status:'ok',data:{species:'pinkrose',health:100,care:1,careGoal:7,source:'saved_state'}},
+  reply:'That little rose has its first sprout. Come see it with me.'};
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' dream garden look uses one verified snapshot before the character speaks',async t=>{
+    const {events,packet,diagnostics}=await chat(t,{...dreamLook,protocol,
+      chat:accountThread('We can visit our garden now!'),text:'Go take a look 😁'});
+    assert.deepEqual(events,[[dreamLook.read,{}],'model']);
+    assert.equal(diagnostics.agentBudget.modelCalls,1);
+    assert.equal(diagnostics.agentBudget.toolCalls,1);
+    const body=JSON.stringify(packet);
+    assert.match(body,/blush rose/);
+    assert.match(body,/sprout/i);
+    assert.doesNotMatch(JSON.stringify(packet.tools??[]),/get_garden_status|get_garden_tasks|read_garden_journal/);
+  });
+}
+test('dream garden look recognizes a direct invitation or a combined message without extra reads',async t=>{
+  for(const text of ['Go take a look at our garden!', 'We can visit our garden now!\nGo take a look 😁','去看看我们的花园吧','去逛逛梦境花园吧','Visit our garden!', '看看梦境花园吧']){
+    const {events,packet}=await chat(t,{...dreamLook,text});
+    assert.deepEqual(events,[[dreamLook.read,{}],'model'],text);
+    assert.doesNotMatch(JSON.stringify(packet.tools??[]),/get_garden_status|get_garden_tasks|read_garden_journal/);
+  }
+});
+test('dream garden look never guesses a target, crosses a refusal, or grants a write',async t=>{
+  for(const [prior,text] of [['We can visit our garden and read our calendar.','Go take a look!'],
+    ['I passed a public garden.','Go take a look!'],['Do not look at our garden.','Go take a look!'],
+    ['We can visit our garden.','Go take a look at this picture!'],['We can visit our garden.','Goodnight.'],
+    ['Hello.','Go take a look at a public garden.'],['Hello.','Our garden is lovely. Go take a look at this picture!'],
+    ['We can visit our garden.','Do not look.']]){
+    const {events}=await chat(t,{...dreamLook,chat:accountThread(prior),text,reply:'What did you mean?'});
+    assert.deepEqual(events,['model'],prior+' / '+text);
+  }
+});

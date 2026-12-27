@@ -6,6 +6,13 @@ const unavailable=z.strictObject({status:z.literal('unavailable')});
 export const shortText=z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
 export const dreamSpecies=z.enum(['pinkrose','lilybell','sweetpea','cosmos','ranunculus','forgetmenot',
   'hydrangea','tulip','alyssum','pansy','fuchsia','muscari','delphinium','daffodil','peony','anemone','camellia','poppy']);
+export const seedNames={
+  pinkrose:'blush rose',lilybell:'lily of the valley',sweetpea:'sweet pea',cosmos:'white cosmos',
+  ranunculus:'apricot ranunculus',forgetmenot:'forget-me-not',hydrangea:'blue hydrangea',tulip:'pink tulip',
+  alyssum:'sweet alyssum',pansy:'pansy',fuchsia:'fuchsia',muscari:'grape hyacinth',delphinium:'delphinium',
+  daffodil:'daffodil',peony:'pink peony',anemone:'Japanese anemone',camellia:'white camellia',poppy:'Iceland poppy'
+} satisfies Record<z.infer<typeof dreamSpecies>,string>;
+
 export const legacySpecies=z.enum(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
 export const species=z.enum([...legacySpecies.options,...dreamSpecies.options]);
 const contribution=z.object({task:z.enum(['water','sun','dust','prune']),at:z.int().nonnegative()});

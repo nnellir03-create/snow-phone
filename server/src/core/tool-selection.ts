@@ -600,7 +600,7 @@ const clauses=(text:string)=>text.split(/[，。！？；,.!?;\n]/u);
 const readVerb=/查|看|读|找|\b(?:check|read|show|list|find)\b/iu;
 function deniesRead(value:string){
   const text=speech(value);
-  return clauses(text).some(part=>stopReading.test(part.trim())||refused.test(part)&&readVerb.test(part));
+  return clauses(text).some(part=>stopReading.test(part.trim())||refused.test(part)&&(readVerb.test(part)||sharedGarden.test(part)&&/访问|訪問|逛逛|\b(?:visit|look)\b/iu.test(part)));
 }
 // Risk-3 order changes need a current instruction for the affected
 // operation. Neither past speech nor an order read can authorize them.
@@ -626,6 +626,26 @@ export const requestsRead=(text:string)=>readVerb.test(text)||/多少|吗|呢|[?
 export function offlineInquiry(text:string){
   return requestsRead(text)&&(/\p{Script=Han}/u.test(text)?parse(text).some(t=>t.tag.startsWith('n')):fallbackTopicKeys(text).length>0);
 }
+// A short invitation can name our garden in the preceding message. Do not
+// use a general "look" as permission to fetch a different app or make changes.
+const sharedGarden=/(?:我们|我們|咱们|咱們)的(?:梦境|夢境)?花[园園]|[梦夢]境花[园園]|\b(?:our|shared|dream) (?:dream )?garden\b/iu;
+const justLook=/^(?:(?:please\s+)?(?:go\s+|come\s+)?(?:take a look|have a look|look|check it out)(?:\s+(?:there|please))?|(?:你|快|请|請|来|來|去|也|再|帮我|幫我)*(?:看一?看|看一眼|瞧瞧|逛逛)(?:吧|呀|嘛|啦|哦|啊)?)[\s\p{Punctuation}\p{Extended_Pictographic}\uFE0F]*$/iu;
+export function gardenLook(input:Context){
+  const text=input.current.text.trim();
+  if(!text||!canReadAppSnapshot(input,['garden']))return false;
+  if(justLook.test(text)){
+    const prior=priorUser(input);
+    if(!prior||!sharedGarden.test(prior.text)||!canReadAppSnapshot({...input,current:prior},['garden']))return false;
+    const topics=routeTopics(prior.text);
+    return topics.size===1&&topics.has('garden');
+  }
+  if(!topics.garden.test(text)||/日志|图鉴|收获|任务|进度|记录|浇水|照料|留言|便签|\b(?:journal|tasks?|progress|water|tend|note|history|harvest)\b/iu.test(text))return false;
+  const invitation=/(?:看一?看|看一眼|瞧瞧|逛逛|访问|訪問)(?:(?:我们|我們|咱们|咱們)的)?(?:梦境|夢境)?花[园園]|(?:去|来|來)花[园園](?:看一?看|逛逛)|\b(?:take a look at|have a look at|look at|check out|visit|see) (?:our |the |my )?(?:dream |shared )?garden\b/iu;
+  if(invitation.test(text))return true;
+  // A single send may contain both the destination and a separate invitation.
+  const parts=text.split(/[\n.!?。！？]+/u).map(part=>part.trim()).filter(Boolean);
+  return parts.length>=2&&sharedGarden.test(parts.at(-2)!)&&justLook.test(parts.at(-1)!);
+}
 export function priorLookup(input:Context){
   const current=input.current.text.trim();
   if(!readVerb.test(current)||routeTopics(current).size||newObject(current)||!canReadAppSnapshot(input,[]))return;
@@ -647,6 +667,7 @@ export function directAppPackages(input:Context){
   const catalog=catalogOnly(text);
   if(catalog)return catalog;
   const wanted=routeTopics(priorLookup(input)??text);
+  if(!wanted.size&&gardenLook(input))wanted.add('garden');
   if(!wanted.size&&calendarContinuation(input))wanted.add('calendar');
   if(indirectRefusal.test(text)&&!(wanted.size===1&&wanted.has('calendar')&&canReadAppSnapshot(input,['calendar'])))return [];
   // A new purchase is a current action. The last turn can at most identify
@@ -674,7 +695,7 @@ function routeTopics(text:string){
     wanted.add('meals');
   }
   if(proxyPayment.test(text)||/餐馆|餐厅|菜单|menu\b/iu.test(text))wanted.add('meals');
-  if(/挑.{0,8}(?:礼|东西)|买东西|逛逛|商店|买点|购买/iu.test(text)&&!wanted.has('meals'))wanted.add('presents');
+  if(/挑.{0,8}(?:礼|东西)|买东西|逛逛(?!(?:我们|我們|咱们|咱們)?的?(?:梦境|夢境)?花[园園])|商店|买点|购买/iu.test(text)&&!wanted.has('meals'))wanted.add('presents');
   // Avoid unrelated groups introduced by shared topic words.
   if((wanted.has('presents')||wanted.has('meals'))&&!topics.phone.test(text.replace(/购物|外卖|商城|shopping|takeout/giu,'')))
     wanted.delete('phone');

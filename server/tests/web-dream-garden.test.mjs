@@ -18,11 +18,12 @@ function visitText(packet){
     focus==='seed'?'I found a '+foundSeed+' seed for you.':note;
 }
 const select=async(page,key)=>page.locator(key).tap();
-const openGarden=async (page,art=true)=>{
+const openGarden=async (page,art=true,beforeEnter)=>{
   await page.locator('#dock [data-go=messages]').waitFor();
   const app=page.locator('[data-desktop-app="情侣空间"]');
   for(let i=1;i<=3&&!await app.count();i++)await select(page,'[data-desktop-page="'+i+'"]');
   await app.tap();
+  await beforeEnter?.();
   await select(page,'[data-together-tab=plant]');
   if(art)await page.waitForFunction(()=>globalThis.document.querySelector('.dream-garden canvas')?.width>300);
 };
@@ -74,22 +75,28 @@ async function gardenPage(t,{dream={},legacy,desktop='a',respond,provider=false,
 
 test('Dream pot and banks grow by local date, never on load, and survive reloading and repeat play',async t=>{
   const {page,action,saved,writes,visits}=await gardenPage(t);
-  const assets=[],layers=[];
+  const assets=[],layers=[],sounds=[];
   page.on('response',r=>{
     if(!r.url().includes('/frontend/garden/'))return;
     const name=r.url().split('/').pop();
-    if(['bank.webp','sprigs.webp','jellies.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','shard.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
+    if(name.endsWith('.mp3'))sounds.push([name,r.headers()['content-type']]);
+    else if(['bank.webp','sprigs.webp','jellies.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','shard.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
     else assets.push(r.headers()['content-type']);
   });
   await page.goto(origin,{waitUntil:'networkidle'});
   assert.equal(assets.length,0);
   assert.equal(layers.length,0);
+  assert.equal(sounds.length,0);
   const crystal=page.waitForResponse(r=>r.url().endsWith('/garden/shard.webp'));
   await openGarden(page);
   assert.equal((await crystal).status(),200);
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(sounds.sort(),[['moonlight.mp3','audio/mpeg'],['touches.mp3','audio/mpeg']]);
   assert.ok(assets.length===7&&assets.every(type=>type==='image/webp'));
   assert.deepEqual(layers.sort(),['bank.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','jellies.webp','shard.webp','sprigs.webp'].map(key=>[key,'image/webp']));
   assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
+  const title=await page.locator('.dream-garden h1 .dg-wordmark').boundingBox();
+  assert.ok(title.width>80&&title.width<=116);
   assert.equal(await page.locator('[data-dream=plant]').count(),3);
   assert.equal(writes.length,0);
   await select(page,'.dg-pot');
@@ -176,12 +183,13 @@ test('The sweet pea has glass controls and a signed letter and seed parcel resti
     if(r.url().includes('/frontend/garden/petals'))blossoms.push([r.url().split('/').pop(),r.headers()['content-type']]);
   });
   await page.goto(origin);
-  await openGarden(page);
+  await openGarden(page,true,()=>assert.deepEqual(media,[]));
   assert.deepEqual(blossoms,[['petals0.webp','image/webp']]);
   assert.equal(await page.locator('.dream-garden>footer .dg-orb').count(),2);
   assert.equal(await page.locator('.dg-dots .paired').count(),2);
   assert.equal(await page.locator('.dg-call').innerText(),'移入花园');
-  assert.deepEqual(media,[]);
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(media,[[200,'audio/mpeg'],[200,'audio/mpeg']]);
   for(const [width,height] of [[320,568],[390,844]]){
     await page.setViewportSize({width,height});
     const scene=await page.locator('.dream-garden').boundingBox();
@@ -235,6 +243,21 @@ test('Garden audio decodes the seven cues, keeps one loop through a redraw and s
   const {page,writes,action}=await gardenPage(t,{dream:{active}});
   await page.addInitScript(()=>{
     const events=globalThis.gardenSounds=[];
+    const connect=globalThis.AudioNode.prototype.connect;
+    globalThis.AudioNode.prototype.connect=function(node,...args){
+      if(node===this.context.destination&&!globalThis.gardenMeter){
+        const meter=this.context.createAnalyser(),samples=new Float32Array(meter.fftSize);
+        globalThis.gardenMeter=meter;
+        connect.call(this,meter);
+        const sample=()=>{
+          meter.getFloatTimeDomainData(samples);
+          globalThis.gardenPeak=Math.max(...samples);
+          if(globalThis.gardenPeak<=.001)globalThis.requestAnimationFrame(sample);
+        };
+        sample();
+      }
+      return connect.call(this,node,...args);
+    };
     const proto=globalThis.AudioBufferSourceNode.prototype;
     const start=proto.start;
     proto.start=function(...args){
@@ -244,9 +267,12 @@ test('Garden audio decodes the seven cues, keeps one loop through a redraw and s
     };
   });
   await page.goto(origin);
-  await openGarden(page);
   const events=()=>page.evaluate(()=>globalThis.gardenSounds);
-  assert.deepEqual(await events(),[]);
+  await openGarden(page,true,async()=>assert.deepEqual(await events(),[]));
+  await page.waitForFunction(()=>globalThis.gardenSounds.includes('loop'));
+  assert.deepEqual(await events(),['loop']);
+  await page.waitForFunction(()=>globalThis.gardenContext.state==='running'&&globalThis.gardenContext.currentTime>.1);
+  await page.waitForFunction(()=>globalThis.gardenPeak>.001);
   await select(page,'.dg-jelly.far');
   await page.waitForFunction(()=>globalThis.gardenSounds.length===2);
   await page.locator('.dream-garden canvas').tap({position:{x:25,y:460}});

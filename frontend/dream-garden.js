@@ -127,6 +127,35 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       (dream.watched?.length?'<h3>'+t('一起看过的水母','Jellyfish memories')+'</h3>'+
         folio(dream.watched.slice().reverse().map(row=>signed(row,char)+'<small>'+when(row.watchedAt)+'</small>')):'')+settings;
   }
+  const wordmark=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 138" aria-hidden="true" class="dg-wordmark">
+<defs><linearGradient id="dg-rose-gold" x1="0" y1="0" x2=".15" y2="1">
+<stop stop-color="#fff7ff"/><stop offset=".33" stop-color="#fffefa"/><stop offset=".67" stop-color="#ffebd0"/><stop offset=".91" stop-color="#ffc6ae"/><stop offset="1" stop-color="#f7b7f4"/>
+</linearGradient></defs>
+<g fill="url(#dg-rose-gold)">
+<g transform="translate(13 9) skewX(-7)">
+<path d="M3 24H42L48 17L56 27H3ZM24 5L36 8L33 11L32 46L24 50ZM24 26L32 27Q22 46 0 55Q15 43 24 26M33 29Q54 32 49 43Q46 48 42 42Q39 35 33 29"/>
+<path d="M55 24H89L95 16L104 27H55ZM69 1L82 5L79 8L78 44L69 49ZM69 26L76 27Q65 43 43 50Q59 39 69 26M79 26Q90 42 108 42L99 51Q87 48 79 26"/>
+<path d="M43 43L55 47Q41 65 9 74Q31 60 43 43M42 56H79L85 50L96 60L89 62Q64 95 2 105Q55 89 78 59H39ZM32 67Q58 70 50 81Q46 85 43 78Q38 71 32 67"/>
+</g>
+<g transform="translate(118 14) skewX(-6)">
+<path d="M0 35H23L29 27L37 38H0ZM12 10L24 13L21 17V73L12 76ZM-1 72L36 61L3 82Z"/>
+<path d="M55 0Q77 5 67 15Q63 18 61 11ZM32 17H84L91 9L101 20H32ZM44 21Q63 27 53 35Q48 38 47 30ZM78 20L89 24L73 37H69ZM27 35H89L96 28L105 38H27Z"/>
+<path fill-rule="evenodd" d="M39 42L49 46H81L87 41L96 48L92 51V72L83 75V71H48V74L39 77ZM48 49V57H83V49ZM48 60V68H83V60Z"/>
+<path d="M51 71H61Q59 96 16 104Q48 92 51 71M68 71H77V90Q77 94 81 94H94Q98 94 102 77L103 91Q114 101 94 102H79Q68 102 68 93Z"/>
+</g>
+<g transform="translate(228 7) skewX(-7)">
+<path d="M0 24H89L96 15L106 27H0ZM25 6L38 9L35 12V35L26 39ZM67 4L81 7L78 11L75 33L65 37Z"/>
+<path d="M33 36L45 41Q23 71 -3 80Q21 59 33 36M22 61L32 55L31 98Q26 117 7 126Q22 108 22 95Z"/>
+<path d="M52 37L65 40L62 44L61 85Q61 90 69 90H88Q96 90 101 67L102 86Q111 92 103 96Q96 100 72 99Q51 100 51 88ZM89 43L99 52Q73 68 36 73Q72 61 89 43"/>
+</g>
+<g transform="translate(338 14) skewX(-6)">
+<path fill-rule="evenodd" d="M3 5L15 10H79L86 3L98 13L93 17L92 96L82 101V91H13V97L3 102ZM13 13V88H82V13Z"/>
+<path d="M24 30H59L65 22L74 33H24ZM17 47H64L71 39L80 50H17ZM34 50H43Q42 74 15 82Q33 70 34 50M51 50H60V70Q60 73 63 73H69Q72 73 76 59L77 71Q86 80 69 81H61Q50 81 50 73Z"/>
+</g>
+</g>
+<path fill="#ffe8de" d="M44 127C136 55 259 34 328 58C272 28 136 50 44 127Z"/>
+<path fill="#fff" d="M221 30Q223 45 237 47Q223 48 221 65Q219 49 205 47Q219 45 221 30M329 4Q329 15 340 17Q330 18 329 28Q328 19 318 17Q328 15 329 4M6 64L9 71L16 73L9 75L6 82L4 75L0 73L4 71Z"/>
+</svg>`;
   const crystal='<i aria-hidden="true" class="dg-crystal"></i>';
   function exchange({balance,cost,choices}){
     const canRedeem=choices.length&&balance>=cost;
@@ -183,7 +212,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       '<canvas aria-hidden="true"></canvas>'+
       action('reload-art',t('重新加载花园画面','Reload garden artwork'),'','dg-glass dg-reload')+
       '<header><button type="button" class="dg-glass" aria-label="'+t('情侣空间','Couple space')+'" data-together-tab="overview">'+orb('back')+'</button>'+
-      '<h1>'+t('梦境花园','Dream garden')+'</h1>'+panelButton('journal','book',t('花卉图鉴','Journal'))+'</header>'+
+      '<h1>'+t('<span class="dg-title-text">梦境花园</span>'+wordmark,'Dream garden')+'</h1>'+panelButton('journal','book',t('花卉图鉴','Journal'))+'</header>'+
       '<button type="button" class="dg-shards'+(shards.choices.length&&shards.balance>=shards.cost?' can-exchange':'')+
         '" data-couple-panel="dream-shards" aria-label="'+shardTitle+' · '+shards.balance+'">'+
         '<span>'+crystal+shards.balance+'</span></button>'+
@@ -554,5 +583,5 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       window.addEventListener('online',launch,{signal});
     }else launch();
   }
-  return {screen,click,inviteIcon,mount,refreshDay,onOpen};
+  return {screen,click,inviteIcon,mount,enter:audio.activate,refreshDay,onOpen};
 }
