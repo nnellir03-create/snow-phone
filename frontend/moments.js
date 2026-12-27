@@ -105,7 +105,7 @@ async function refreshMoments(button){
     const recent=state.posts.filter(post=>post.author===char.id).slice(-2);
     const textOnly=state.settings.momentsImages===false||recent.length===2&&recent.every(post=>post.photo);
     const prompt=textOnly?'Write a text-only post for Moments. Leave imageDescription empty.':
-      'Write a new post for Moments. Only suggest a picture if it adds something to the story.';
+      'Write a new post for Moments.';
     const raw=await requestGlobalText('moment-update-with-image',{current:{text:prompt},history:[],
       persona:characterPersona(char),
       app:textResponseLanguage()},AbortSignal.timeout(35000),undefined,{role:char.id});
