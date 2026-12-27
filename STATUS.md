@@ -2,7 +2,7 @@
 
 ## 当前版本
 
-- 本地待发布的[梦境花园](docs/DREAM_GARDEN.md)已调整私聊查看、入园音乐、标题、照料提示和场景光影。本次修改尚未验证远程 CI、付费模型和真机。
+- 本地待发布的[梦境花园](docs/DREAM_GARDEN.md)已调整私聊查看、入园音乐、标题、便签及图鉴字号、暖金色照料提示和场景光影。本次修改尚未验证远程 CI、付费模型和真机。
 - 2026-12-27 香港时间 12:09:27，原账号站切换至 `ui9-e11a98d3a589`，对应 [15eb527](https://github.com/nnellir03-create/snow-phone/commit/15eb527fcbc49e4b058fa5c634c73f437d87e8b7)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52054200714) 12/12 通过。
 
 ### 此前版本

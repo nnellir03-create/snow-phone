@@ -129,6 +129,12 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   assert.equal(await page.locator('[data-dream=plant]').count(),4);
   await select(page,'[data-couple-panel=dream-journal]');
   await select(page,'[data-couple-dialog=dream-journal] [data-dream=specimen]');
+  const entry=page.locator('dialog[open] [data-dream-bed]:visible');
+  const textSize=el=>globalThis.getComputedStyle(el).fontSize;
+  assert.equal(await page.locator('dialog[open] .dg-seeds button').first().evaluate(textSize),'12px');
+  assert.equal(await entry.locator('h3').evaluate(textSize),'13px');
+  assert.equal(await entry.locator('textarea').evaluate(textSize),'13px');
+  assert.match(await entry.locator('textarea').evaluate(el=>globalThis.getComputedStyle(el).fontFamily),/Garden Smiley/);
   const message='一朵花 <b>不改变</b> 🌷';
   await page.locator('[data-couple-dialog=dream-journal] textarea').fill(message);
   await action('[data-dream=comment]');
@@ -201,7 +207,33 @@ test('The sweet pea has glass controls and a signed letter and seed parcel resti
       assert.ok(key==='.dg-letter'?x<.28:x>.72);
     }
   }
+  const toast=page.locator('.dream-garden>.dg-toast');
+  await toast.evaluate(el=>{el.textContent='今天已经照料过，可以随时再来。';});
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('DOM.enable');
+  await cdp.send('CSS.enable');
+  const checkFace=async selector=>{
+    await page.evaluate(()=>globalThis.document.fonts.ready);
+    const {root}=await cdp.send('DOM.getDocument');
+    const {nodeId}=await cdp.send('DOM.querySelector',{nodeId:root.nodeId,selector});
+    const {fonts}=await cdp.send('CSS.getPlatformFontsForNode',{nodeId});
+    assert.ok(fonts.some(f=>f.isCustomFont&&/smiley|得意/i.test(f.familyName)&&f.glyphCount>0),selector+JSON.stringify(fonts));
+  };
+  await checkFace('.dream-garden>.dg-toast');
+  await checkFace('.dream-garden footer .dg-status>span:first-child');
+  await checkFace('.dream-garden footer .dg-glass');
+  assert.deepEqual(await toast.evaluate(el=>{
+    const css=globalThis.getComputedStyle(el);
+    return [css.color,css.fontSize,css.backgroundImage.includes('gradient'),css.textShadow!=='none'];
+  }),['rgb(255, 241, 205)','13px',true,true]);
+  await toast.evaluate(el=>{el.textContent='';});
   await select(page,'.dg-letter');
+  await checkFace('dialog[open] blockquote p');
+  await checkFace('dialog[open] blockquote footer span');
+  await checkFace('dialog[open] h2');
+  assert.equal(await page.locator('dialog[open] h2').evaluate(el=>globalThis.getComputedStyle(el).fontSize),'15px');
+  assert.equal(await page.locator('dialog[open] blockquote p').first().evaluate(el=>globalThis.getComputedStyle(el).fontSize),'13px');
+  await cdp.detach();
   assert.match(await page.locator('dialog[open] blockquote').first().innerText(),/Synthetic a/);
   await page.keyboard.press('Escape');
   await page.waitForLoadState('networkidle');
