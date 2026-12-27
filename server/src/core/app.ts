@@ -215,7 +215,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       // Account page reads only. Leave credentials, task streams, media, errors and ranges untouched.
       if(accountId)app.addHook('onSend',async(req,reply,body)=>{
         const route=req.routeOptions.url;
-        if(req.method!=='GET'||!route||route.endsWith('.webp')||route.endsWith('.mp3')||
+        if(req.method!=='GET'||!route||route.endsWith('.webp')||route.endsWith('.mp3')||route.endsWith('.woff2')||
            !startupReads.has(route)&&!phoneAssets.has(route)&&!phoneScripts.has(route)||
            reply.statusCode!==200||req.headers.range||reply.hasHeader('Content-Encoding')||
            typeof body!=='string'&&!Buffer.isBuffer(body)||Buffer.byteLength(body)<2048)return body;
@@ -359,6 +359,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       reply.type('text/javascript; charset=utf-8').send(readPhoneScript(url)));
     for(const [url,file] of phoneAssets)app.get(url,(_req,reply)=>
       reply.type(file.endsWith('.webp')?'image/webp':file.endsWith('.mp3')?'audio/mpeg':
+        file.endsWith('.woff2')?'font/woff2':
         file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8')
         .send(readFileSync(new URL(file,phoneFile))));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')

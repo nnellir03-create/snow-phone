@@ -1,3 +1,6 @@
+Dream Garden · Noto Serif CJK SC Bold (subset for headings and labels)
+© 2017-2022 Adobe (http://www.adobe.com/).
+
 Roboto
 Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 

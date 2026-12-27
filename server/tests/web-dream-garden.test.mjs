@@ -71,15 +71,17 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   page.on('response',r=>{
     if(!r.url().includes('/frontend/garden/'))return;
     const name=r.url().split('/').pop();
-    if(['bank.webp','sprigs.webp','jellies.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
+    if(['bank.webp','sprigs.webp','jellies.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','shard.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
     else assets.push(r.headers()['content-type']);
   });
   await page.goto(origin,{waitUntil:'networkidle'});
   assert.equal(assets.length,0);
   assert.equal(layers.length,0);
+  const crystal=page.waitForResponse(r=>r.url().endsWith('/garden/shard.webp'));
   await openGarden(page);
+  assert.equal((await crystal).status(),200);
   assert.ok(assets.length===7&&assets.every(type=>type==='image/webp'));
-  assert.deepEqual(layers.sort(),['bank.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','jellies.webp','sprigs.webp'].map(key=>[key,'image/webp']));
+  assert.deepEqual(layers.sort(),['bank.webp','cane.webp','foliage0.webp','foliage1.webp','foliage2.webp','jellies.webp','shard.webp','sprigs.webp'].map(key=>[key,'image/webp']));
   assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
   assert.equal(await page.locator('[data-dream=plant]').count(),3);
   assert.equal(writes.length,0);
@@ -195,6 +197,13 @@ test('The sweet pea has glass controls and a signed letter and seed parcel resti
     assert.equal(await page.locator(selector).getAttribute('aria-pressed'),'false');
   }
   await select(page,'.dg-shards');
+  const dialog=page.locator('dialog[open]');
+  assert.ok(await dialog.evaluate(async el=>{
+    const loaded=await el.ownerDocument.fonts.load('600 22px "Petal Serif"','梦境碎片');
+    return loaded.length>0&&el.scrollWidth<=el.clientWidth+1;
+  }));
+  assert.equal(await dialog.locator('.dg-cache .dg-crystal').count(),1);
+  assert.equal(await dialog.locator('[data-dream=exchange] .dg-crystal').count(),1);
   assert.equal(writes.length,0);
   await action('dialog[open] [data-dream=exchange]');
   assert.equal(saved().dream.shardsSpent,3);
@@ -416,6 +425,53 @@ test('The flower album opens a separate specimen and returns to flowers without 
   await rose.waitFor();
   assert.equal(await album.locator('[data-dream-bed]:visible,.dg-preview:visible').count(),0);
   assert.equal(writes.length+visits.length,0);
+});
+
+test('Hydrangea leaves fill the crown above the soil between its flowering shoots',async t=>{
+  const {page,writes}=await gardenPage(t,{dream:{active:{...floweringBed(0),species:'hydrangea'},found:['hydrangea']}});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await openGarden(page);
+  const coverage=await page.locator('.dream-garden canvas').evaluate(c=>{
+    const {data}=c.getContext('2d').getImageData(c.width*.44,c.height*.59,c.width*.12,c.height*.067);
+    let leaves=0;
+    for(let i=0;i<data.length;i+=4){
+      if(data[i+1]>data[i]+4&&data[i+1]>data[i+2]+16)leaves++;
+    }
+    return leaves*4/data.length;
+  });
+  assert.ok(coverage>.25,'green leaf coverage at the crown: '+coverage);
+  assert.equal(writes.length,0);
+});
+
+test('Sweet pea keeps its violet folds against the pool while the pearl camellia retains bright petals',async t=>{
+  const beds=['sweetpea','camellia'].map((species,n)=>({...floweringBed(1-n),species}));
+  const {page,writes}=await gardenPage(t,{dream:{beds,found:['camellia']}});
+  await page.goto(origin);
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-journal]');
+  await select(page,'[data-dream=specimen][data-value="0"]');
+  const sample=async index=>page.locator('[data-dream-bed="'+index+'"] figure canvas').evaluate(c=>{
+    const rgba=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+    let total=0,color=0,lights=0;
+    for(let i=0;i<rgba.length;i+=4){
+      const r=rgba[i],g=rgba[i+1],b=rgba[i+2];
+      if(rgba[i+3]<220||g>r+4||r>b+80&&g>b+40)continue;
+      const high=Math.max(r,g,b),low=Math.min(r,g,b);
+      color+=(high-low)/Math.max(high,1);
+      if(high>243&&low>183)lights++;
+      total++;
+    }
+    return {saturation:color/total,highlights:lights/total};
+  });
+  const pea=await sample(0);
+  await select(page,'[data-dream=next]');
+  const white=await sample(1);
+  t.diagnostic(JSON.stringify({pea,white}));
+  assert.ok(pea.saturation>.32&&pea.highlights>.15);
+  assert.ok(white.saturation<.26&&white.highlights>.3);
+  assert.equal(writes.length,0);
 });
 
 test('Rose petals catch the light and both transplanted plants cover the tiled rim on tall screens',async t=>{

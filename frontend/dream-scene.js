@@ -27,8 +27,11 @@ function createDreamScene(plants){
       return loading.get(key);
     }));
   }
-  // Match the rose's warm rim and cool reflected light. Retain the darker
-  // folds behind the lit petal edges, particularly on pale and blue blooms.
+  // The first close-up is the side camellia. Preserve pearly whites and
+  // give the pale violet flowers more separation from the lavender pool.
+  const petalColor=[
+    .25,.25,.66,.27,.48,.63, .62,.4,.26,.35,.39,.42, .57,.22,.51,.27,.25,.48
+  ];
   function moonlitPetals(image,key){
     const canvas=document.createElement('canvas');
     const w=canvas.width=image.width,h=canvas.height=image.height,side=w/3;
@@ -50,9 +53,17 @@ function createDreamScene(plants){
         const chroma=(i===17?.025:cold?.14:.095);
         const ambient=(i===9||i===11)?.13:.055;
         const base=l+(l-189)*.12+ambient*(235-l);
-        data[p]=base+(r-l)*(1+chroma)+rim*(cold?15:32);
-        data[p+1]=base+(green-l)*(1+chroma)+rim*9;
-        data[p+2]=base+(b-l)*(1+chroma)+rim*18+(1-bright)*6;
+        const red=Math.min(255,base+(r-l)*(1+chroma)+rim*(cold?12:32));
+        const jade=Math.min(255,base+(green-l)*(1+chroma)+rim*9);
+        const blue=Math.min(255,base+(b-l)*(1+chroma)+rim*18+(1-bright)*6);
+        // Keep green sepals, pollen and white reflections out of the colour lift.
+        const peak=Math.max(red,jade,blue),low=Math.min(red,jade,blue);
+        const pigment=Math.min(1,Math.max(0,(b-green+27)/28));
+        const strength=petalColor[i]*pigment*Math.min(1,(255-low)/85)*Math.max(0,1-(peak-low)/232);
+        const pivot=peak*.43+base*.57;
+        data[p]=red+(red-pivot)*strength;
+        data[p+1]=jade+(jade-pivot)*strength;
+        data[p+2]=blue+(blue-pivot)*strength;
       }
     }
     g.putImageData(pixels,0,0);
@@ -72,7 +83,7 @@ function createDreamScene(plants){
       const petals=!foliage&&key!=='leaves'&&(key!=='sprigs'||y<side);
       const lift=1-(y%side)/side;
       const cosmos=key==='foliage0'&&y>=side;
-      const alyssum=key==='foliage1'&&y<side;
+      const middleRow=key==='foliage1'&&y<side;
       const poppy=key==='foliage2'&&y>=side;
       for(let x=0;x<w;x++){
         const k=4*(y*w+x);
@@ -84,17 +95,30 @@ function createDreamScene(plants){
         const chroma=petals?.19:.035;
         // Preserve the colour in thread-like leaflets when downsampling,
         // and soften the white edge of the hairy poppy against the water.
-        const fine=cosmos&&x<side||alyssum&&x>=side*2;
+        const fine=cosmos&&x<side||middleRow&&x>=side*2;
         const downy=poppy&&x>=side*2;
         if(fine)rgba[k+3]*=2-rgba[k+3]/255;
         if(downy)rgba[k+3]*=Math.min(1,Math.max(0,(231-l)/65));
-        const shade=key==='leaves'&&(x<320)?.86:fine?.74:downy?.83:1;
+        const hydrangea=middleRow&&x<side;
+        const shade=key==='leaves'&&(x<320)?.86:fine?.74:downy?.83:hydrangea?.76+.18*lift:1;
         rgba[k]=shade*(r+(r-l)*chroma+light*((rose?274:304)-r));
         rgba[k+1]=shade*(green+(green-l)*chroma+light*(255-green)*(rose?.27:1));
         rgba[k+2]=shade*(b+(b-l)*chroma+light*(266-b)*(rose?.72:1));
       }
     }
     g.putImageData(pixels,0,0);
+    if(key==='foliage1'){
+      // Under the mopheads, inner leaves receive cooler reflected light.
+      const inner=document.createElement('canvas');
+      inner.width=inner.height=side;
+      const c=inner.getContext('2d');
+      c.drawImage(tile,0,0);
+      c.globalCompositeOperation='source-atop';
+      const shade=c.createLinearGradient(0,0,0,side);
+      shade.addColorStop(0,'#37596b36');shade.addColorStop(1,'#251f536e');
+      c.fillStyle=shade;c.fillRect(0,0,side,side);
+      art.innerLeaf=inner;
+    }
     return tile;
   }
   // Pivots are measured at each blossom's connection to the stem in the 3 x 2 atlases.
@@ -114,7 +138,7 @@ function createDreamScene(plants){
     // Main blossom size, stem height above soil, calyx width, wind response.
     pinkrose:[99,120,0,.79],lilybell:[96,94,0,1],sweetpea:[74,154,12,1.26],
     cosmos:[76,149,12,1.3],ranunculus:[91,112,16,.94],forgetmenot:[54,110,0,1.2],
-    hydrangea:[117,94,0,.64],tulip:[91,124,0,.88],alyssum:[65,68,0,1],
+    hydrangea:[112,99,0,.64],tulip:[91,124,0,.88],alyssum:[65,68,0,1],
     pansy:[75,92,14,1.12],fuchsia:[72,166,0,1.1],muscari:[72,112,0,1.04],
     delphinium:[100,119,0,1.1],daffodil:[79,131,0,1],peony:[113,107,20,.76],
     anemone:[76,146,10,1.21],camellia:[90,128,16,.6],poppy:[90,133,0,1.45]
@@ -224,8 +248,19 @@ function createDreamScene(plants){
       }
       ctx.restore();
       return;
+    }else if(i===6){
+      // The tight green florets gain colour around the edge of the dome first.
+      for(const [a,b] of [[-12,-15],[10,-16],[-3,-21],[4,-12]]){
+        line(ctx,0,0,a*.36,-8,a,b,1.7,'#7c935b');
+        for(let n=0;n<11;n++){
+          const phi=n*2.4+a,r=Math.sqrt(n)*2.45;
+          const x=a+r*cos(phi),y=b+r*sin(phi)*.8;
+          oval(ctx,x,y,3.45,3.5,'#5d7974');
+          oval(ctx,x,y-.7,3.05,3,n>6?tint:n>3?'#c2c8e5':'#b6cd8b');
+          oval(ctx,x-1,y-1.8,1.4,1.1,'#fff6f2b8');
+        }
+      }
     }else if(cluster){
-      // A raceme has several buds on short pedicels, a hydrangea forms a round head.
       const spike=[1,11,12].includes(i);
       for(let n=0;n<7;n++){
         const px=spike?sin(n*2)*4:cos(n*2.4)*7;
@@ -318,6 +353,7 @@ function createDreamScene(plants){
       bulb?['#455742','#6a8850','#a7b76f']:
       woody?['#594332','#817447','#93a55a']:['#515331','#788842','#a2ab58'];
     const shoots=[],tips=[];
+    let shadedLeaves=0;
     // Coordinates describe the mature plant, with y measured upwards from the soil.
     // Sway increases with height and lags towards the ends of spreading branches.
     function place(x,y){
@@ -476,29 +512,26 @@ function createDreamScene(plants){
         break;
       }
       case 'lilybell':{
-        // The bell tiles include the arching end of each scape.
-        head(branch(0,-12,66,0,height,3.25,.17),1,-.15);
-        head(branch(-8,-14,39,-23,66,2.7,-.33),.8,-.04,'open',-1);
-        head(branch(9,12,39,31,59,2.65,.62),.66,.3);
-        fan(place(-6,0),[[-.63,105,.83],[-.09,92,-.74],[-1.02,74,.9]]);
-        fan(place(8,0),[[.38,76,.87],[1.01,91,.76],[.15,66,-.91]]);
+        // Each shoot carries a pair of sheathing leaves and a one-sided raceme.
+        head(branch(0,1,73,7,height,3.35,.08),1,-.06);
+        head(branch(-11,-19,52,-32,66,2.83,-.24),.83,-.04,'open',-1);
+        fan(place(-11,0),[[-.65,106,.95],[-.05,92,-.91]]);
+        fan(place(4,0),[[.26,113,.97],[.89,95,.9]]);
         break;
       }
       case 'sweetpea':{
-        // Climbing shoots kink towards the light and carry paired leaflets
-        // and a curling terminal tendril on the same rachis.
-        const vine=branch(0,-23,47,-16,81,3.28,.48);
-        const leader=branch(vine(1),29,117,14,height,2.38,-.04);
-        const low=branch(vine(.33),23,37,54,79,2.21,.18);
-        head(leader,1,.21);
-        head(branch(vine(.82),-69,91,-62,120,2.18,-.3),.82,-.33,'open',-1);
-        head(low,.77,.2);
-        foliage(vine(.29),-1.25,64,.78,8);
-        foliage(low(.58),1.7,48,.79,6);
-        foliage(vine(.57),1.03,55,-.72,8);
-        foliage(vine(.89),-1.19,44,.71,6);
-        foliage(leader(.32),1.35,51,.71,8);
-        foliage(leader(.67),-1.22,62,-.72,8);
+        // A tendrilled leader grows past the two axillary flower stalks.
+        const vine=branch(0,-19,54,-7,85,3.12,.44);
+        const leader=branch(vine(1),18,109,23,128,2.52,.07);
+        const upper=branch(vine(.85),-16,109,-18,height,2.17,-.17);
+        head(upper,1,-.11);
+        head(branch(upper(.43),-52,111,-63,119,1.63,-.63),.8,-.43,'open',-1);
+        head(branch(vine(.49),48,68,61,87,2.04,.31),.84,.26);
+        foliage(vine(.28),-1.22,68,.83,9);
+        foliage(vine(.49),1.69,60,-.73,7);
+        foliage(vine(.85),-1.24,56,.71,8);
+        foliage(leader(.34),1.61,46,.66,5);
+        foliage(leader(1),.69,65,.76,5);
         break;
       }
       case 'cosmos':{
@@ -530,34 +563,42 @@ function createDreamScene(plants){
         break;
       }
       case 'forgetmenot':{
-        const spray=branch(0,16,58,-17,height,2.65,-.35);
+        // The little cymes curl off each shoot at different heights.
+        const spray=branch(0,11,71,-11,height,2.65,-.35);
+        const left=branch(spray(.27),-33,46,-45,76,2.2,-.38);
+        const right=branch(spray(.46),41,67,59,79,2.07,.67);
         head(spray,1,-.31);
-        // Slender alternating side sprays turn outwards at the tips.
-        for(const dir of [-1,1]){
-          const twig=branch(spray(.23+dir*.06),39*dir,46,62*dir,72+dir*9,2.04,dir*.48);
-          head(twig,1.07,dir*.41);
-          head(branch(twig(.5),73*dir,57,84*dir,56,1.57,dir*1.25),.75,dir*.69);
-          head(branch(twig(.67),43*dir,80,31*dir,85+dir*11,1.58,-dir*.08),.86,dir*.14);
-          foliage(twig(.25),dir*1.63,46,.82);
-          foliage(twig(.5),-dir*.35,33,.84);
-          foliage(twig(.77),dir*1.08,26,.97);
-        }
-        head(branch(spray(.72),9,118,39,125,1.77,.69),.76,.65);
-        foliage(spray(.49),-1.24,43,.9);
-        foliage(spray(.61),.91,34,.8);
+        head(branch(spray(.79),11,124,32,121,1.77,.52),.87,.37);
+        head(left,.93,-.31,'open',-1);
+        head(branch(left(.55),-66,62,-78,48,1.64,-1.76),.78,-.97);
+        head(right,1.04,.48);
+        head(branch(right(.29),59,44,74,45,1.76,1.26),.79,.74,'open',-1);
+        foliage(left(.38),-1.55,41,.92);
+        foliage(left(.61),.37,35,.8);
+        foliage(right(.33),1.97,40,.8);
+        foliage(right(.68),-.36,35,.94);
+        foliage(spray(.55),-1.05,37,.87);
+        foliage(spray(.73),.84,33,.76);
         fan(place(0,0),[[-1.18,45,.77],[-.6,54],[.35,44,.86],[1.03,51]]);
         break;
       }
       case 'hydrangea':{
-        // A woody fork carries two tiers of broad opposite leaves.
-        const main=branch(0,-27,58,-33,height,4.73,-.09);
-        const side=branch(main(.15),41,14,57,57,4.17,.22);
-        head(main,1,-.11);
-        head(side,.79,.18);
-        fan(main(.79),[[-1.78,81,.87,13],[.93,55,.68,10]]);
-        fan(main(.33),[[-1.91,60,.68,14],[.86,44,.69,7]]);
-        fan(side(.86),[[1.64,69,.88,11],[-2.25,49,.71,8]]);
-        foliage(side(.44),2.12,42,.74,8);
+        // Compact mophead. Separate canes rise from the crown, with a terminal
+        // dome on each. Alternate the perspective of the opposite leaf pairs.
+        const main=branch(0,-16,48,-11,height,4.8,.03);
+        const right=branch(12,48,20,54,71,4.2,.18);
+        const left=branch(-11,-46,12,-58,56,4,-.32);
+        head(main,1,-.03);
+        head(right,.84,.29,'open',-.96);
+        head(left,.84,-.35,'flank');
+        fan(main(.81),[[-1.17,83,.91,7],[1.03,78,.87,7]]);
+        fan(right(.55),[[.91,81,.76,7],[-.49,55,.73,5]]);
+        fan(left(.5),[[-1.4,79,.98,6],[.63,63,.93,5]]);
+        fan(main(.48),[[-1.68,72,.66,8],[1.27,79,.99,6]]);
+        shadedLeaves=shoots.length;
+        fan(right(.87),[[2.14,64,1,5],[-1.88,55,.77,5]]);
+        fan(left(.84),[[-2.15,64,.76,6],[1.16,53,.81,6]]);
+        fan(main(.32),[[-1.92,56,.85,5],[1.68,70,.76,7]]);
         break;
       }
       case 'tulip':{
@@ -594,24 +635,21 @@ function createDreamScene(plants){
         break;
       }
       case 'fuchsia':{
-        // Nodding lanterns hang from the tips of the arching branchlets.
-        const cane=branch(0,-23,44,-9,92,4.05,.17);
-        const leader=branch(cane(1),14,128,6,height,3.27,.09);
-        const low=branch(cane(.45),-48,72,-65,73,2.74,-1.3);
-        const high=branch(cane(.98),19,144,62,141,3.04,1.65);
-        const spur=branch(leader(.36),-27,161,-53,154,2.22,-1.66);
-        head(branch(high(1),72,140,73,118,1.91,PI-.13),1,-.07);
-        head(branch(low(1),-79,70,-74,54,1.96,PI-.19),.78,.13);
-        head(branch(spur(1),-67,150,-63,138,1.95,PI-.08),.82,.07);
-        head(branch(high(.45),25,110,23,96,1.83,PI+.14),.97,.15,'bud');
-        fan(cane(.28),[[-1.27,45,.78,6],[1.69,57,.88,6]]);
-        fan(cane(.79),[[-.74,48,.83,5],[1.7,41,.72,5]]);
-        fan(low(.59),[[-1.64,39,.73,4],[-.68,32,.78,6]]);
-        foliage(high(.44),.53,46,.74,4);
-        foliage(high(.98),1.91,44,.83,5);
-        foliage(spur(.92),-1.47,47,.74,5);
-        foliage(spur(.43),-.67,34,.72,4);
-        fan(leader(1),[[-.43,41,.85,4],[1.19,35,.7,5]]);
+        // A short, flexible pedicel hangs below each opposite pair of leaves.
+        const cane=branch(0,-19,48,-7,94,4.12,.14);
+        const high=branch(cane(1),33,161,62,144,3.19,1.42);
+        const low=branch(cane(.39),-42,76,-63,75,2.84,-1.37);
+        const spur=branch(cane(.77),-17,155,-49,height,2.76,-1.05);
+        head(branch(high(1),71,140,69,122,1.81,PI+.05),1,-.07);
+        head(branch(spur(1),-57,156,-56,141,1.78,PI-.1),.85,.03,'open',-1);
+        head(branch(low(1),-79,71,-77,56,1.77,PI-.17),.71,.12);
+        head(branch(high(.49),25,103,24,91,1.65,PI+.06),.93,.07,'bud');
+        fan(cane(.34),[[-1.36,46,.78,5],[1.71,59,.91,6]]);
+        fan(cane(.81),[[-.94,44,.78,4],[1.62,36,.7,5]]);
+        fan(low(1),[[-1.49,45,.78,5],[.35,32,.76,4]]);
+        fan(spur(1),[[-1.49,49,.83,5],[.86,37,.77,4]]);
+        fan(high(.49),[[-.48,42,.78,4],[1.33,36,.75,5]]);
+        fan(high(1),[[-.12,38,.72,5],[1.88,53,.83,5]]);
         break;
       }
       case 'muscari':{
@@ -624,10 +662,11 @@ function createDreamScene(plants){
         break;
       }
       case 'delphinium':{
-        const spire=branch(0,-14,61,-4,height,4.07,.06);
-        head(spire,1,.06);
-        head(branch(spire(.31),42,57,51,80,2.89,.24),.7,.25);
-        head(branch(spire(.23),-51,45,-59,61,2.64,-.23),.65,-.27);
+        // The lower shoots rise almost upright alongside the central spire.
+        const spire=branch(0,-7,66,-5,height,4.07,.02);
+        head(spire,1,.04);
+        head(branch(7,49,50,50,91,3.02,.04),.75,.13);
+        head(branch(-8,-46,37,-53,67,2.89,-.09),.62,-.14);
         foliage(spire(.76),1.11,44,.79,5);
         foliage(spire(.65),-1.09,52,.86,6);
         foliage(spire(.42),.95,63,.88,7);
@@ -636,64 +675,71 @@ function createDreamScene(plants){
         break;
       }
       case 'daffodil':{
-        const first=branch(0,16,103,-25,height,4.42,-.89);
-        const second=branch(13,32,69,57,82,3.71,.91);
-        head(first,1,-.41);
-        head(second,.84,.49);
-        fan(place(-4,0),[[-.34,126,.68],[-.01,96,-.57],[-.83,106,.71]]);
-        fan(place(5,0),[[.18,151,.65],[.44,113,-.61],[.88,94,.55]]);
+        // A single trumpet nods from the bent neck of each upright scape.
+        const first=branch(0,-4,82,-12,height-2,4.42,-.14);
+        const second=branch(10,22,55,28,96,3.98,.11);
+        head(branch(first(1),-16,136,-25,height,3.01,-1.84),1,-.24);
+        head(branch(second(1),33,102,45,95,2.6,1.91),.84,.29,'open',-1);
+        fan(place(-5,0),[[-.32,116,.64],[-.05,101,-.59],[-.58,108,.63]]);
+        fan(place(7,0),[[.08,142,.61],[.3,99,-.61],[.65,89,.6]]);
         break;
       }
       case 'peony':{
-        const main=branch(0,-6,58,-29,height,4.92,-.13);
-        const side=branch(4,43,31,63,62,3.93,.31);
-        const tip=branch(main(.44),35,67,61,135,3.22,.33);
-        head(main,1,-.11);
-        head(side,.75,.29);
-        head(tip,1.33,.36,'bud');
-        foliage(main(.77),-1.41,72,.86,13);
-        foliage(main(.36),-1.14,61,.92,14);
-        foliage(side(.74),1.74,61,.81,13);
-        foliage(tip(.57),-.42,54,.77,8);
-        foliage(tip(.34),1.09,45,.71,7);
-        foliage(main(.19),1.32,56,-.79,12);
+        // Strong herbaceous stems with a terminal flower and shorter axillary
+        // shoots. The lower leaves are broader than the uppermost leaflets.
+        const main=branch(0,-13,74,-32,height+12,5.27,-.19);
+        const side=branch(main(.39),51,67,64,75,3.77,.47);
+        const budStem=branch(main(.68),25,102,41,143,3.05,.17);
+        head(main,1,-.12);
+        head(side,.76,.25);
+        head(budStem,1.19,.17,'bud');
+        foliage(main(.87),-1.54,57,.72,8);
+        foliage(main(.68),.96,44,.72,6);
+        foliage(main(.47),-1.36,81,.84,12);
+        foliage(side(.79),1.72,61,.78,10);
+        foliage(main(.31),1.23,76,.79,13);
+        foliage(main(.16),-.77,66,.82,11);
         break;
       }
       case 'anemone':{
-        // A whorl of bracts sits at the fork below each fine flower stalk.
-        const stem=branch(0,-18,74,4,height,2.88,.13);
-        const right=branch(stem(.4),58,72,78,95,2.24,.34);
-        const left=branch(stem(.51),-59,87,-60,112,2.19,-.16);
+        // The wiry stems stand clear of a basal mound of three-part leaves.
+        const stem=branch(0,-12,88,4,height,2.88,.13);
+        const right=branch(stem(.44),57,86,74,92,2.24,.38);
+        const left=branch(stem(.56),-50,91,-59,119,2.19,-.17);
         head(stem,1,.11);
         head(left,.81,-.26);
         head(right,.74,.34);
-        head(branch(stem(.67),39,120,55,149,1.93,.21),.85,.25,'bud');
-        head(branch(left(.26),-76,83,-84,74,1.77,-1.47),.84,-1.18,'bud');
-        for(const point of [stem(.4),stem(.53),right(.58),left(.26)])
-          fan(point,[[-1.76,26,.77],[1.4,29,.8]]);
-        fan(place(0,0),[[-1.14,59,.82,12],[-.35,44,.91,10],[.45,51,.79,11],[1.19,55,.85,13]]);
+        head(branch(right(.45),41,121,54,144,1.91,.24),.85,.27,'bud');
+        head(branch(left(.39),-74,103,-82,82,1.75,-1.94),.81,-1.96,'bud');
+        fan(stem(.44),[[-1.33,33,.89],[1.7,37,.81]]);
+        foliage(stem(.56),-.63,29,.72);
+        foliage(right(.45),1.26,25,.84);
+        foliage(left(.39),-1.98,22,.76);
+        fan(place(0,0),[[-1.14,64,.79,12],[-.39,61,.88,9],[.41,52,.82,11],[1.1,67,.85,11]]);
         break;
       }
       case 'camellia':{
-        const trunk=branch(0,21,34,9,56,5.52,-.32);
-        const top=branch(trunk(1),10,97,43,height,4.13,.21);
-        const limb=branch(trunk(.7),-47,48,-64,78,3.66,-.41);
-        const west=branch(top(.36),-31,109,-26,141,2.99,-.07);
-        const east=branch(trunk(.9),65,48,88,81,2.84,.72);
-        head(top,1,.22);
-        head(limb,.79,-.38);
-        head(west,1.15,-.13,'bud');
-        head(east,.88,.68,'bud');
-        foliage(limb(.52),-.44,44,.86,4);
-        foliage(limb(.83),-1.85,54,.89,5);
-        foliage(west(.74),-1.11,52,.78,6);
-        foliage(top(.45),1.58,52,.78,5);
-        foliage(top(.77),-.73,43,.74,5);
-        foliage(top(.84),1.54,58,.79,6);
-        foliage(west(.48),.17,33,.68,4);
-        foliage(east(.8),1.99,46,.79,6);
-        foliage(trunk(.49),1.37,51,-.8,7);
-        foliage(trunk(.23),-1.26,41,.77,5);
+        // Alternate glossy leaves frame the flowers close to the woody shoots.
+        const trunk=branch(0,18,34,8,52,5.74,-.36);
+        const top=branch(trunk(1),23,103,38,height-5,4.23,.21);
+        const limb=branch(trunk(.74),-38,60,-51,77,3.87,-.48);
+        const west=branch(top(.29),-15,96,-16,139,3.27,-.06);
+        const east=branch(top(.14),55,57,73,72,3.09,.85);
+        head(branch(top(1),42,126,45,height,2.77,.61),1,.18);
+        head(branch(limb(1),-56,81,-59,82,2.58,-.79),.8,-.29);
+        head(branch(west(.94),-23,138,-24,141,2.22,-.54),1.06,-.26,'bud');
+        head(branch(east(.94),78,75,80,76,2.09,.68),.87,.62,'bud');
+        foliage(limb(1),-1.91,54,.84,4);
+        foliage(limb(.56),-.15,49,.83,4);
+        foliage(west(.94),-1.34,49,.77,4);
+        foliage(west(.68),.52,37,.74,3);
+        foliage(top(1),1.68,64,.88,4);
+        foliage(top(.74),-.67,43,.74,4);
+        foliage(top(.51),1.37,52,.78,4);
+        foliage(east(.94),2.18,45,.76,4);
+        foliage(east(.56),1.87,36,.79,4);
+        foliage(trunk(.47),1.44,55,-.8,6);
+        foliage(trunk(.27),-1.35,51,.82,5);
         break;
       }
       case 'poppy':{
@@ -710,7 +756,10 @@ function createDreamScene(plants){
     }
     // The crown opens before the laterals. Hold the cup on the actual neck
     // as the blossom tips in the wind, so it never floats off its pedicel.
-    for(const {x,y,extent,tilt,flip} of shoots)cutting(ctx,i,x,y,extent,tilt,flip);
+    for(const [layer,{x,y,extent,tilt,flip}] of shoots.entries()){
+      if(layer<shadedLeaves)tile(ctx,art.innerLeaf,0,[.5,.96],x,y,extent,tilt,flip);
+      else cutting(ctx,i,x,y,extent,tilt,flip);
+    }
     if(i!==0&&rise>0)soil(ctx,rise,spread);
     for(const {x,y,scale,tilt,kind,flip,main,stem} of tips){
       if(i!==0&&main&&!bulb&&stage<3){
@@ -737,12 +786,18 @@ function createDreamScene(plants){
         cutting(ctx,0,x-sin(neck)*width*.36,y+cos(neck)*width*.36,width*.79,neck,1.3);
       }
       if(kind==='left'||kind==='right')sprig(ctx,Number(kind==='left'),x,y,radius,tilt);
+      else if(kind==='flank')flower(ctx,i,x,y,radius,tilt,flip);
       else if(i===0)bloom(ctx,i,pattern,x,y,radius,tilt,flip);
       else{
         const side=i===16&&!main;
         const slot=side?0:i;
         const marked=pattern&&!side;
         const artboard=marked?pattern:art['petals'+Math.floor(slot/6)];
+        // A faint halo follows the centre of the flower, including hanging bells.
+        const dx=(.5-closeBase[slot][0])*radius*flip,dy=(.5-closeBase[slot][1])*radius;
+        const light=.18+.045*sin(t*1.3+tilt+x*.04);
+        glow(ctx,x+dx*cos(tilt)-dy*sin(tilt),y+dx*sin(tilt)+dy*cos(tilt),
+          radius*.68,'rgba(255,190,235,'+light+')');
         tile(ctx,artboard,marked?0:slot,closeBase[slot],x,y,radius,tilt,flip);
       }
     }

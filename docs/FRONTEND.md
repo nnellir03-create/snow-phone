@@ -13,6 +13,8 @@
 
 ## 情侣空间花园
 
+花园浮窗从 [Noto Serif CJK SC 子集](../frontend/garden/petal-serif.woff2)读取固定标题字形，[水晶](../frontend/garden/shard.webp)用于碎片入口、奖励提示和兑换。独立入口与账号版仅开放这两个新增文件的精确路径。蓝绣球等盆栽的株形和近景光色见[画面与资源](DREAM_GARDEN.md#画面与资源)。
+
 [梦境花园](DREAM_GARDEN.md) 在「种花」页面加载[样式](../frontend/dream.css)和本地 WebP，近景花朵与花台物件按需加载。[生长和碎片规则](../frontend/dream-plants.js)、[场景](../frontend/dream-scene.js)、[声音控制](../frontend/dream-audio.js)与[交互和保存](../frontend/dream-garden.js)均在 social 脚本组。月亮和拱门保持原始宽高比，池水单独适配屏幕。花册和单株页支持滑动或点按箭头翻页。切页或重新渲染时释放上一幅画面的动画帧、尺寸观察和可见性监听。两个本地 MP3 在首次交互时加载，切后台或退出花园时暂停。打开整页时只登记一次角色到访，渲染和重载画面都不会再次登记。
 
 ## 状态和生命周期

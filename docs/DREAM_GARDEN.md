@@ -44,13 +44,43 @@
 
 [场景](../frontend/dream-scene.js)把天空、池水与池前台面分开排布，月亮和拱门按同一比例缩放。18 种植物按各自的枝条结构、叶序和花序从土面生长。玫瑰的两根侧枝绕各自的分叉摆动，花朵和花苞跟随花萼。池水的反光会扫过花瓣、叶片和盆壁。图鉴按养成记录重绘双色花纹。池岸沿着水池透视放置花藤和花丛，用同一簇花的轮廓绘制水边倒影。
 
-[界面样式](../frontend/dream.css)与[本地素材](../frontend/garden/)按需加载。18 张 WebP 中有 14 张基础场景与植物素材，花台有信件或赠种时再显示信封和缎带袋。其余三张是近景花朵图集，非玫瑰盆栽初绽或打开相应单株页时才加载所需图集。玫瑰保留原枝条和花朵，其余 17 种使用独立叶形、花萼连接、枝节与土面遮挡。近景花瓣保留暖色亮沿、冷色背光和花心层次。岸边继续使用小花图集。美术素材由 ImageGen 生成，运行时无需图像生成请求。
+[界面样式](../frontend/dream.css)与[本地素材](../frontend/garden/)按需加载。19 张 WebP 包括 14 张基础图、花台信件和赠种袋共用的物件图、碎片水晶和 3 张近景花朵图集。非玫瑰盆栽初绽或打开相应单株页时才加载所需近景图集。保留粉玫瑰原有枝条和花朵，其余 17 种按品种调整花瓣饱和度，给白花保留珠光亮部。岸边继续使用小花图集。美术素材由 ImageGen 生成，运行时无需图像生成请求。
+
+浮窗标题、花名和主要按钮使用[本地宋体字形](../frontend/garden/petal-serif.woff2)，从 Noto Serif CJK SC Bold 提取固定文字，遵循 [SIL OFL 1.1](../fonts/LICENSES.txt)。便签正文和动态文字使用系统可用字体。水晶达到兑换条件时闪光，照料、收种和解锁提示显示对应的水晶或花朵。照料工具仍沿用玻璃圆键。
+
+### 盆栽株形参考
+
+以下资料用于校正枝条、叶序和花序。为让手机画面看清枝叶，游戏简化了花朵与叶片的数量。七日成长为玩法设定。
+
+- [英国皇家园艺学会的大叶绣球](https://www.rhs.org.uk/plants/40792/hydrangea-macrophylla-h/details)和[北卡州立大学的枝叶与花序说明](https://plants.ces.ncsu.edu/plants/hydrangea-macrophylla/)是蓝绣球的参考。三根枝条从基部抽出，宽叶成对着生，内层叶受花球遮蔽。第五日枝端出现花蕾，第六日中间的花球先开，第七日两侧盛开。
+- [铃兰](https://www.rhs.org.uk/plants/4327/convallaria-majalis/details)以基生叶衬托下垂的花铃，[洋水仙](https://www.rhs.org.uk/plants/84463/narcissus-pseudonarcissus-lobularis/details)的花葶直立、顶端弯向外侧。[香豌豆](https://climbers.lsa.umich.edu/lathyrus-odoratus/)沿主蔓抽出腋生花序，[倒挂金钟](https://plants.ces.ncsu.edu/plants/fuchsia-x-hybrida/common-name/fuchsia/)的花从叶腋垂落。
+- [粉芍药](https://www.rhs.org.uk/plants/12123/paeonia-lactiflora/details)舒展下层复叶，[白山茶](https://plants.ces.ncsu.edu/plants/camellia-japonica/)的花贴近木质枝条。[勿忘我](https://plants.ces.ncsu.edu/plants/myosotis-sylvatica/)、[飞燕草](https://plants.ces.ncsu.edu/plants/delphinium/)和[秋明菊](https://plants.ces.ncsu.edu/plants/eriocapitella-hupehensis/)分别调整小花簇、直立花序和细枝的方向。
+
+### 音效与动效
 
 首次在花园内点按或按键后，[声音控制器](../frontend/dream-audio.js)播放本地配乐和音效。右上角音符和扬声器分别控制背景音乐和互动音效，开关只在本次页面会话中保留。切到后台或退出花园时暂停，重绘不会叠播。Sound 生成的原创音乐剪成约 54 秒的循环，另一份录音剪配为七个音效，每段占两秒。触水、浇水、拂尘、修剪、触碰水母、翻信和沐月各有声音，播种与解锁复用沐月的提示音。
 
 动画上限约 30 帧每秒，页面隐藏时暂停，离开场景时移除监听和动画帧。关闭界面动效或开启系统减少动态效果后仍可照料。若图片加载失败，可在花园里重载画面。
 
 ## 定向验收
+
+### 蓝绣球、近景色彩、浮窗和碎片
+
+2026-12-27 在 `13e8f5c` 的独立工作树中调整。隔离 Docker 采用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 145.0.7632.6。合成账号、存档和本地模型替身均与用户数据隔离。
+
+```sh
+npm ci --no-audit --no-fund
+npm --prefix server ci --no-audit --no-fund
+./node_modules/.bin/playwright install --with-deps chromium
+npm --prefix server run build
+npm run lint
+node --test --test-concurrency=2 tests/dream-garden.test.cjs tests/desktop-startup.test.cjs tests/frontend-modules.test.cjs tests/music-entry.test.cjs server/tests/dream-garden.test.mjs server/tests/web-dream-garden.test.mjs server/tests/web-fonts.test.mjs
+```
+
+- [浏览器用例](../server/tests/web-dream-garden.test.mjs)先复现绣球基部缺叶、香豌豆色彩偏淡和碎片弹窗缺少资源。[独立入口](../tests/music-entry.test.cjs)复现资源 404。初测退出 1。修复后上列命令均退出 0，49/49 通过，无取消、跳过或遗留失败。
+- 同一时刻、尺寸及减少动效设置下检查 18 种盆栽。粉玫瑰前景图层的 SHA-256 与上版相同，另 17 种单株近景取样饱和度均有提升。蓝绣球近景取样从 31.5% 提高到 40.1%。合成账号界面截图 9/9 通过，离线样例覆盖 1280 × 900、390 × 844、320 × 568，无外部请求或本地存储写入，检查退出 0。
+- 用 Playwright 在离线试玩中录制蓝绣球七日成长和花园交互，使用加速日期、示例来访与游戏内原有配乐和音效。前者验证 7 次成长、1 次双人照料及 1 次水母邀请。FFmpeg 5.1.9 编码，`ffmpeg -v error -i <视频> -f null -` 解码和 `ffprobe` 检查均退出 0。两段均为 H.264 和 AAC，分别为 1080 × 1920、825 帧、33 秒和 810 × 1440、666 帧、26.64 秒。
+- 未运行全量本地回归、远程 CI、真实模型或真机验收，未合并或发布。合并仍需最新修订完整 PR CI 通过。
 
 ### 近景花朵、花台、碎片和声音
 

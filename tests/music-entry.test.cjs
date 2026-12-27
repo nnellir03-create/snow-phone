@@ -55,7 +55,7 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     assert.ok((await response.text()).length > 0);
   }
   for (const id of ['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane',
-    'foliage0', 'foliage1', 'foliage2', 'ledge', 'petals0', 'petals1', 'petals2']) {
+    'foliage0', 'foliage1', 'foliage2', 'ledge', 'petals0', 'petals1', 'petals2', 'shard']) {
     const file = 'frontend/garden/' + id + '.webp';
     const response = await fetch(origin + '/' + file);
     assert.equal(response.status, 200, file);
@@ -63,6 +63,11 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     const disk = require('node:fs').readFileSync(path.join(__dirname, '..', file));
     assert.ok(disk.length > 0 && disk.equals(Buffer.from(await response.arrayBuffer())), file);
   }
+  const font='frontend/garden/petal-serif.woff2';
+  const typeface=await fetch(origin+'/'+font);
+  assert.equal(typeface.status,200);
+  assert.equal(typeface.headers.get('content-type'),'font/woff2');
+  assert.ok(require('node:fs').readFileSync(path.join(__dirname,'..',font)).equals(Buffer.from(await typeface.arrayBuffer())));
   for (const id of ['moonlight', 'touches']) {
     const file = 'frontend/garden/' + id + '.mp3';
     const response = await fetch(origin + '/' + file);
