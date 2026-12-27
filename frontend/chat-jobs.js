@@ -1,4 +1,4 @@
-function createChatJobs({state,systemLocale,systemText,route,view,esc,messages,eligibleChatContext,accountMode,
+function createChatJobs({pic,state,systemLocale,systemText,route,view,esc,messages,eligibleChatContext,accountMode,
     messageQuotes,draftQuotes,updateQuotes,chatPresentation,chatPlaybackApi,
     replyToPrivateMessage,uiIcon,voiceAddressText,uuid}){
 let pending=new Set();
@@ -12,11 +12,13 @@ function chatDeliveryStatus(read){
   const labels=read?['已读','Read']:['已发送','Sent'];
   return '<small class="chat-delivery-status">'+labels[systemLocale()==='en'?1:0]+'</small>';
 }
-function stagedBubble(id,{key,text,drafts}){
+function stagedBubble(id,{key,text,drafts,stickers=[]}){
+  const images=stickers.map(i=>'<img class="chat-sticker" alt="'+esc(state.settings.stickerNames?.[i]||systemText('表情包'))+
+    '" src="'+pic(state.settings.stickers[i])+'">').join('');
   return '<div class="chat-status-item"><div class="bubble mine" data-staged="'+key+'" tabindex="0" role="button" aria-haspopup="dialog">'+
     messageQuotes({role:id,quotes:drafts.map(d=>d.ref),quotePreviews:drafts.map(d=>d.preview)})+
     '<span class="bubble-text" data-keep-language>'+esc(text)+
-    '</span></div>'+chatDeliveryStatus(false)+'</div>';
+    '</span></div>'+chatDeliveryStatus(false)+images+'</div>';
 }
 function chatStagedBubbles(id){
   return (chatStaged.get(id)||[]).map(item=>stagedBubble(id,item)).join('');

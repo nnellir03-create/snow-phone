@@ -83,8 +83,10 @@ export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,
   });
 }
 
-export function materials(w:MemoryWriter,role:string):Material[]{
-  return w.db.prepare('SELECT * FROM memory_materials WHERE role_id=?').all(role).map(row=>
+export function materials(w:MemoryWriter,role:string,ids?:string[]):Material[]{
+  const rows=ids?w.db.prepare('SELECT * FROM memory_materials WHERE role_id=? AND id IN (SELECT value FROM json_each(?))')
+    .all(role,JSON.stringify(ids)):w.db.prepare('SELECT * FROM memory_materials WHERE role_id=?').all(role);
+  return rows.map(row=>
     ({...JSON.parse(String(row.value)),kind:row.kind,id:row.id}));
 }
 export function saveMaterial(w:MemoryWriter,role:string,m:Material){

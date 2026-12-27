@@ -9,8 +9,10 @@ export type ChatRef={id:string;archived?:true;attemptId?:string;revision:number;
 export type ChatEntry={role:'user'|'assistant';text:string;ref?:ChatRef;withdrawn?:true};
 export type OrderPriceTool='read_shopping_orders'|'read_takeout_orders';
 type OrderPrice={tool:OrderPriceTool;title:string;cents:number;verify:()=>boolean};
+export type LocalMemoryRef={call:string|null;id:string;revision:number};
 export type ChatContext={history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;quotes:(ChatRef|null)[];
   recentOrderPrice?:(allowed:(tool:OrderPriceTool)=>boolean,visible?:ReadonlyMap<string,ChatRef>)=>OrderPrice|undefined;
+  localMemoryRefs?:ReadonlyMap<string,LocalMemoryRef>;
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
 type Row={id:string;revision:number;ordinal:number;payload:string;attempt_id?:string|null;source_ordinal?:number|null};
 
@@ -117,9 +119,10 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
   // Only the submitted subset is eligible, including on hosts without MemoryService.
   // Pin the backing record so a later edit, withdrawal or permission change invalidates the send.
-  const memoryRefs=new Map<string,string>();
+  const memoryRefs=new Map<string,LocalMemoryRef>();
+  result.localMemoryRefs=memoryRefs;
   function memorySources(values:readonly string[]){
-    const matches=new Map<string,string>();
+    const matches=new Map<string,LocalMemoryRef>();
     if(!values.length||!db.prepare(`SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings'
         AND deleted=0 AND json_type(payload,'$.behavior0')='true'`).get())return matches;
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_settings'").get()&&
@@ -133,7 +136,7 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
         AND json_type(t.payload,'$.remembered')='true' AND json_extract(t.payload,'$.text') IN requested`);
     for(const row of rows.iterate(JSON.stringify(values),role,ordinal,role,stamp,stamp)){
       if(typeof row.text==='string'&&!matches.has(row.text))
-        matches.set(row.text,JSON.stringify([row.call,row.id,row.revision]));
+        matches.set(row.text,{call:row.call as string|null,id:String(row.id),revision:Number(row.revision)});
       if(matches.size===values.length)break;
     }
     return matches;
@@ -152,7 +155,10 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
     if(seen===now)return true;
     if(memoryRefs.size){
       const fresh=memorySources([...memoryRefs.keys()]);
-      for(const [value,key] of memoryRefs)if(fresh.get(value)!==key)return false;
+      for(const [value,key] of memoryRefs){
+        const row=fresh.get(value);
+        if(!row||row.id!==key.id||row.call!==key.call||row.revision!==key.revision)return false;
+      }
     }
     const same=db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND revision=? AND deleted=0 AND replaced_by_attempt IS NULL');
     const sameArchive=archive&&db.prepare('SELECT 1 FROM account_history_messages WHERE role_id=? AND id=? AND revision=?');

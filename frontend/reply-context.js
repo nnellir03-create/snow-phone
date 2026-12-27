@@ -26,6 +26,20 @@ function createReplyContext({state,messages,eligibleChatContext,worldbookContext
         text:String(item.text)})),persona:chatPersona(char),worldbook:worldbook||undefined,worldbookLayout:worldbookLayout.length?worldbookLayout:undefined,
         worldbookLimited:worldbookLayout.limited||undefined};
   }
+  function stickerCatalog(restricted){
+    const names=state.settings.stickerNames;
+    if(restricted||state.settings.behavior4!==true||!Array.isArray(names))return;
+    const stickers=[];
+    for(let i=names.length-1;i>=0&&stickers.length<64;i--){
+      const name=names[i];
+      if(state.settings.stickers?.[i]&&typeof name==='string'&&name.trim()&&name.length<=32)stickers.push([i,name.trim()]);
+    }
+    while(stickers.length){
+      const catalog=JSON.stringify(stickers);
+      if(catalog.length<=4000)return catalog;
+      stickers.pop();
+    }
+  }
   function preferences({id,job,allowReaction,media,thought,perspective,wish,capabilities,reading,restricted}){
     return projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
           reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
@@ -50,5 +64,5 @@ function createReplyContext({state,messages,eligibleChatContext,worldbookContext
     // Only send the browser sample when time awareness is enabled.
     return state.settings.behavior2===true?sampleLocalTime(now):undefined;
   }
-  return {history,compose,preferences,sampleLife};
+  return {history,compose,preferences,stickerCatalog,sampleLife};
 }

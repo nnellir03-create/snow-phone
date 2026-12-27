@@ -16,7 +16,7 @@ view.addEventListener('change',async e=>{
   if(t.id==='chatWallpaper')return changeWallpaper(t);
   if(t.name==='visibility'||t.id==='momentPhoto'||t.id==='momentsCover')return changeMoment(t);
   if(t.name==='reversePeekMode'||t.id==='reversePeekApp')return changePeek(t);
-  if(t.dataset.setting!==undefined||['interfaceColor','transparency','fontSize'].includes(t.name)||t.id==='stickers')return changePreference(t);
+  if(t.dataset.setting!==undefined||['interfaceColor','transparency','fontSize'].includes(t.name)||t.id==='stickers'||t.dataset.stickerName!==undefined)return changePreference(t);
   if(t.dataset.appBatch!==undefined){if(e.isTrusted)await changeAppBatch(t);return;}
   if(t.dataset.appPermission!==undefined){if(e.isTrusted)await changeAppToolPermission(t);return;}
   if(t.dataset.permission!==undefined){await changeRolePermission(t);return;}

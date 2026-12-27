@@ -354,3 +354,179 @@ test('a role replacement during image settings lookup cannot substitute another 
   });
   assert.deepEqual(result,['request_cancelled',0]);
 });
+
+test('A slow favorite dismisses the glass sheet, then draws a heart only after save',async t=>{
+  const page=await fixture(t);
+  const gate=Promise.withResolvers();
+  let writes=0;
+  await page.route('**/business/page',async route=>{
+    if(route.request().method()==='PUT'){writes++;await gate.promise;}
+    await route.fallback();
+  });
+  await page.evaluate(()=>{
+    fixture.go('chat','a');
+    fixture.messageMenu(fixture.state.messages[0]);
+  });
+  const sheet=page.locator('dialog.message-dialog'),heart=page.locator('.message-saved-heart');
+  for(const selector of ['.composer','.bubble.mine','dialog.message-dialog']){
+    const styles=await page.locator(selector).first().evaluate(el=>{
+      const css=globalThis.getComputedStyle(el);
+      return [css.backdropFilter,css.backgroundColor,css.boxShadow];
+    });
+    assert.match(styles[0],/blur\(12px\)/);
+    assert.match(styles[1],/^rgba/);
+    assert.match(styles[2],/inset/);
+  }
+  try{
+    const status=await sheet.locator('[data-message=couple]').evaluate(el=>{
+      el.click();
+      return el.closest('dialog').querySelector('.message-status').textContent;
+    });
+    assert.equal(status,'');
+    await sheet.waitFor({state:'detached'});
+    await page.evaluate(()=>fixture.go('chat','a'));
+    await page.locator('.composer textarea[name=message]').fill('still typing');
+    assert.equal(await heart.count(),0);
+  }finally{gate.resolve();}
+  await heart.waitFor();
+  assert.equal(writes,1);
+  assert.equal(await heart.evaluate(el=>globalThis.getComputedStyle(el).animationName),'favorite-pop');
+  assert.equal(await page.locator('.composer textarea[name=message]').inputValue(),'still typing');
+});
+
+test('A rejected favorite keeps the heart off and permits retry with motion disabled',async t=>{
+  const page=await fixture(t);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.route('**/business/page',route=>route.request().method()==='PUT'?
+    route.fulfill({status:422,json:{code:'invalid'}}):route.fallback());
+  await page.evaluate(()=>{
+    fixture.go('chat','a');
+    fixture.messageMenu(fixture.state.messages[0]);
+  });
+  await page.locator('[data-message=couple]').click();
+  await page.locator('dialog.phone-question[data-phone-question=alert]').waitFor();
+  assert.equal(await page.locator('.message-saved-heart').count(),0);
+  assert.equal(await page.evaluate(()=>Object.keys(fixture.state.couples.a.keepsakes).length),0);
+  await page.locator('dialog.phone-question button').last().click();
+  await page.unroute('**/business/page');
+  await page.evaluate(()=>fixture.messageMenu(fixture.state.messages[0]));
+  await page.locator('[data-message=couple]').click();
+  const heart=page.locator('.message-saved-heart');
+  await heart.waitFor();
+  assert.equal(await heart.evaluate(el=>globalThis.getComputedStyle(el).animationName),'none');
+});
+
+test('Saving a staged message keeps the heart on the same bubble after a redraw',async t=>{
+  const page=await fixture(t);
+  await page.evaluate(()=>{
+    const m=fixture.state.messages[0];
+    m.bubbleParts=['One','Two'];
+    m.text=m.bubbleParts.join('\n');
+    fixture.go('chat','a');
+    fixture.messageMenu(m);
+  });
+  const button=page.locator('[data-message=couple]');
+  await button.click();
+  const heart=page.locator('#thread [data-bubble]:has(.message-saved-heart) .bubble-text');
+  await heart.waitFor();
+  assert.equal(await heart.textContent(),'Two');
+  await page.evaluate(()=>fixture.go('chat','a'));
+  assert.equal(await heart.textContent(),'Two');
+  await page.evaluate(()=>fixture.messageMenu(fixture.state.messages[0]));
+  await button.click();
+  await heart.waitFor({state:'detached'});
+});
+
+test('floating chat panels stay translucent without outlining the sent bubble or input',async t=>{
+  const page=await fixture(t);
+  const paint=selector=>page.locator(selector).first().evaluate(el=>{
+    const css=globalThis.getComputedStyle(el);
+    const alpha=color=>color.startsWith('rgba')?Number(color.split(',').at(-1).slice(0,-1)):1;
+    return {blur:css.backdropFilter,alpha:alpha(css.backgroundColor),image:css.backgroundImage,
+      edge:parseFloat(css.borderWidth)*alpha(css.borderColor),shadow:css.boxShadow};
+  });
+  const failures=[];
+  for(const transparency of [5,28,65]){
+    await page.evaluate(value=>{
+      fixture.state.settings.transparency=value;
+      fixture.go('chat','a');
+    },transparency);
+    const sent=await paint('.bubble.mine'),input=await paint('#chatForm');
+    for(const [control,style] of [['bubble',sent],['composer',input]]){
+      if(style.edge>0||style.image!=='none'||/255, 255, 255.*inset/.test(style.shadow))
+        failures.push([transparency,control,'outline',style]);
+    }
+    assert.ok(Math.abs(sent.alpha-(1-transparency/100))<.005);
+    await page.locator('[data-menu=chatInsights]').tap();
+    for(const [panel,inside] of [['#chatInsights','.insight'],['dialog.message-dialog','.message-actions button']]){
+      if(panel.startsWith('dialog')){
+        await page.locator('[data-menu=chatInsights]').tap();
+        await page.evaluate(()=>fixture.messageMenu(fixture.state.messages[0]));
+      }
+      await page.locator(panel).waitFor();
+      const outer=await paint(panel),inner=await paint(panel+' '+inside);
+      const combined=outer.alpha+(1-outer.alpha)*inner.alpha;
+      assert.match(outer.blur,/blur\(12px\)/);
+      if(outer.alpha>.55||combined>.66)failures.push([transparency,panel,outer.alpha,inner.alpha,combined]);
+    }
+    await page.locator('[data-message=close]').tap();
+    await page.locator('dialog.message-dialog').waitFor({state:'detached'});
+  }
+  assert.deepEqual(failures,[]);
+});
+
+test('chat popups use glass while permanent navigation keeps its original appearance',async t=>{
+  const page=await fixture(t);
+  const failures=[];
+  const navigation=async(selector,blur,alpha)=>{
+    const style=await page.locator(selector).first().evaluate(el=>{
+      const css=globalThis.getComputedStyle(el);
+      return [css.backgroundColor,css.backgroundImage,css.backdropFilter,css.boxShadow];
+    });
+    if(style[1]!=='none'||!style[2].includes('blur('+blur+'px)')||style[3].includes('inset')||
+      (alpha&&style[0]!=='rgba(255, 255, 255, '+alpha+')'))failures.push([selector,...style]);
+  };
+  const check=async selector=>{
+    const panel=page.locator(selector).first();
+    await panel.waitFor();
+    const styles=await panel.evaluate(el=>{
+      const css=globalThis.getComputedStyle(el);
+      return [css.backgroundColor,css.backdropFilter];
+    });
+    if(!/^rgba\(.*?, 0\.[1-6]\d*\)$/.test(styles[0])||!styles[1].includes('blur(12px)'))
+      failures.push([selector,...styles]);
+  };
+  await page.evaluate(()=>{
+    fixture.state.settings.transparency=5;
+    fixture.state.settings.stickers=[globalThis.document.createElement('canvas').toDataURL()];
+    fixture.go('chat','a');
+  });
+  await page.locator('[data-action=extras]').tap();
+  await check('#extras');
+  await page.locator('[data-extra="表情包"]').tap();
+  await check('.chat-sticker-tray');
+  for(const [label,selector] of [['转账','.chat-transfer'],['位置','.chat-virtual-location']]){
+    await page.locator('[data-action=extras]').tap();
+    await page.locator('[data-extra="'+label+'"]').tap();
+    await check(selector);
+  }
+  await page.evaluate(()=>{void globalThis.SnowPhoneDialogs.confirm('Synthetic confirmation');});
+  await check('dialog.phone-question');
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>fixture.go('messages'));
+  await navigation('.dock',22,.95);
+  await page.evaluate(()=>fixture.go('购物'));
+  await navigation('.shop-tabs',22,.88);
+  await page.locator('.shop-tabs [data-shop=cart]').tap();
+  await navigation('.shop-bar',18,.92);
+  await page.evaluate(()=>fixture.go('外卖'));
+  await navigation('.takeout-tabs',22,.88);
+  await page.evaluate(()=>fixture.go('听歌'));
+  await navigation('.links.music-glass',19);
+  await page.evaluate(()=>fixture.go('chat','a'));
+  await page.locator('[data-action=extras]').tap();
+  await page.locator('[data-extra="语音通话"]').tap();
+  await page.locator('[data-call-settings]').tap();
+  await check('.call-settings-panel');
+  assert.deepEqual(failures,[]);
+});

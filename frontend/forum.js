@@ -104,7 +104,6 @@ function forumTimeline(data,tab){
   return data.posts.flatMap(post=>{
     if(post.parent)return [];
     const reposted=Boolean(data.reposts[post.id]);
-    if(tab==='recommended'&&post.demo&&Object.keys(data.people||{}).length&&!reposted)return [];
     return allowed(post)||reposted?[{post,reposted,at:data.reposts[post.id]||post.at}]:[];
   }).sort((a,b)=>b.at-a.at);
 }
@@ -257,11 +256,12 @@ function forumScreen(){
   const t=forumText, data=forumData(), self=forumPerson('self');
   if(forumView.screen==='compose'&&!forumView.id)return forumComposePage(self);
   const post=data.posts.find(item=>item.id===forumView.id);
-  let title=t('X 论坛','X Forum'),content;
+  let title=t('X 论坛','X Forum'),content,tabs='';
   if(forumView.screen==='feed'){
     const following=forumView.tab==='following';
-    content=forumTabs('tab',[['recommended',t('为你推荐','For you')],['following',t('正在关注','Following')]],forumView.tab)+
-      (following?'<div class="forum-discover" aria-label="'+t('发现账号','Discover accounts')+'">'+[...new Set([...Object.keys(data.people||{}),...data.following])].map(id=>forumButton('profile',forumPerson(id).name,id,'forum-chip')).join('')+'</div>':'')+
+    tabs=forumTabs('tab',[['recommended',t('为你推荐','For you')],['following',t('正在关注','Following')]],forumView.tab);
+    const authors=following?data.posts.filter(post=>post.author.startsWith('char:')).map(post=>post.author):[];
+    content=(following?'<div class="forum-discover" aria-label="'+t('发现账号','Discover accounts')+'">'+[...new Set([...authors,...Object.keys(data.people||{}),...data.following])].map(id=>forumButton('profile',forumPerson(id).name,id,'forum-chip')).join('')+'</div>':'')+
       forumFeed(forumTimeline(data,forumView.tab),t('关注感兴趣的账号后，就能在这里看到动态。','Follow an account to see its posts here.'));
   }else if(forumView.screen==='inbox'){
     title=t('消息','Messages');
@@ -312,7 +312,7 @@ function forumScreen(){
   const editing=['compose','edit','share'].includes(forumView.screen);
   const headerAction=forumView.screen==='feed'?forumButton('refresh',t('生成新动态','Generate new posts'),'','heading-end forum-refresh',uiIcon('refresh')):
     forumView.screen==='edit'?'<button type="submit" form="forumProfile" class="primary heading-end">'+t('保存','Save')+'</button>':'';
-  return headingAction(title,headerAction)+
+  return headingAction(title,headerAction)+tabs+
     '<div class="forum-content">'+(forumView.screen==='feed'||forumGenerationStatus?'<p class="forum-status" role="status">'+esc(forumGenerationStatus)+'</p>':'')+content+'</div>'+
     (!editing?'<nav class="forum-nav" aria-label="X Forum" style="--forum-nav-index:'+
       (forumView.screen==='inbox'?1:forumView.screen==='profile'&&forumView.id==='self'?2:0)+'"><span class="forum-nav-indicator" aria-hidden="true"></span>'+

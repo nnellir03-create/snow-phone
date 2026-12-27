@@ -1,6 +1,6 @@
 function createChatExtras({legacyStore,state,pageWrites,systemLocale,systemText,route,view,pic,role,name,
     cachedPictures,infoBubble,save,settleWalletRecord,walletMoney,walletRollback,runWalletTask,
-    walletDebit,amber,uiIcon,stickerImportHint,rolePosting,player,musicApp,commitAppToolFields,
+    walletDebit,amber,uiIcon,stickerImportHint,chatStaged,chatStagedBubbles,rolePosting,player,musicApp,commitAppToolFields,
     shop,toysApi,render,go,uuid,readImage,setChatExtras,showChatGifts,openVoiceCall}){
 function openChatExtra(label){
   const status=document.querySelector('#extraStatus'), id=route.roleId;
@@ -46,11 +46,31 @@ function openChatExtra(label){
     if(!stickers.length)status.textContent=stickerImportHint();
     const tray=document.createElement('div');
     tray.className='chat-sticker-tray';
-    for(const src of stickers){
+    for(const [index,src] of stickers.entries()){
       const choice=document.createElement('button');
       choice.type='button';
       choice.innerHTML=cachedPictures('<img alt="发送表情" src="'+pic(src)+'">');
-      choice.addEventListener('click',()=>add('',src,'sticker'));
+      const label=state.settings.stickerNames?.[index];
+      if(label){
+        const caption=document.createElement('span');
+        caption.textContent=label;
+        choice.append(caption);
+      }
+      choice.addEventListener('click',()=>{
+        const staged=chatStaged.get(id)?.at(-1);
+        if(!staged){
+          const input=view.querySelector('#chatForm [name=message]'),draft=input?.value;
+          add('',src,'sticker');
+          if(draft)view.querySelector('#chatForm [name=message]').value=draft;
+          return;
+        }
+        // Keep the sticker with its preceding staged bubble until the turn is submitted.
+        (staged.stickers??=[]).push(index);
+        status.replaceChildren();
+        view.querySelector('.chat-staged').innerHTML=cachedPictures(chatStagedBubbles(id));
+        const thread=view.querySelector('#thread');
+        thread.scrollTop=thread.scrollHeight;
+      });
       tray.append(choice);
     }
     if(stickers.length)status.append(tray);

@@ -2,7 +2,7 @@ import {Buffer} from 'node:buffer';
 import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
-import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
+import type {ChatContext,ChatEntry,ChatRef,LocalMemoryRef} from './business/chat-context.ts';
 import {isCharacterScene,memoryPromptsV1,privateActivityV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
@@ -93,7 +93,9 @@ export class LanguageScenes {
     'garden-note': {operations: ['text'], history: 0, worldbook:true, context: z.strictObject({responseLanguage, gardenRecord: section})},
     'moment-reply': {operations:['text'],history:0,worldbook:true},
     'character-schedule': {operations:['text'],history:12,defaultOutput:512,
-      context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage})},
+      context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage,
+        localTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+        lastMessageAt:z.string().regex(/^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d$/).optional()})},
     'character-diary': {operations:['text'],history:40,defaultOutput:768,
       context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage})},
     'moment-update': {operations:['text'],history:0,worldbook:true},
@@ -126,7 +128,7 @@ export class LanguageScenes {
       avatarChange:z.literal('enabled').optional(),musicComments:z.string().refine(value=>Boolean(parseMusicOffer(value))).optional(),
       thought:section.max(240).optional(), perspective:section.max(240).optional(), wish:section.max(240).optional(),
       texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(), splitBubbles:z.literal('enabled').optional(),habitStatus:z.string().max(256).optional(),characterActivity:z.string().max(512).refine(value=>value.trim().length>0).optional(),readingPosition:z.string().max(512).optional(),
-      memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()
+      stickers:section.max(4000).optional(),memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()
     })},
     'voice-call-text': {operations: ['text', 'stream'], history: 8},
     'model-test': {operations: ['text', 'stream'], history: 0}
@@ -177,7 +179,7 @@ const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
 export type Selection={worldbook?:string;memory?:string;otherMemoryIncluded?:boolean;history?:string;requestedTurns?:number;includedTurns?:number;availableTurns?:number;historyReason?:string};
-type MemoryContext={inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
+type MemoryContext={localMemoryRefs?:LocalMemoryRef[];inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
 export const memoryRoom=(context:MemoryContext)=>(context.inputLimit??24000)-(context.framingEstimate??0)-Object.values(context.tokens).reduce((n,cost)=>n+cost,0);
 
 // Old clients send a single opaque block. Never guess boundaries from user text.
@@ -341,6 +343,7 @@ export class ContextBuilder {
 
     const rules = systemPrompt(name, {actorKind:input.app?.actorKind,phoneContext:input.app?.phoneContext,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
       media: Boolean(input.app?.media),habitStatus: Boolean(input.app?.habitStatus),
+      toolReactions: !!params.mcp&&Boolean(input.app?.reactions), stickers:Boolean(input.app?.stickers),
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
@@ -501,7 +504,13 @@ export class ContextBuilder {
     if(name==='private-chat')Object.assign(selection,historySelection(count,available,window.length,first,chat));
     remaining-=tokens.history;
     if(reserved>remaining)return fail(422,'chat_quotes_over_budget');
-    if(unique.length&&memoryCost(unique)+reserved<=remaining)take('memory','user',localMemory(unique));
+    const localMemoryRefs:LocalMemoryRef[]=[];
+    if(unique.length&&memoryCost(unique)+reserved<=remaining&&take('memory','user',localMemory(unique))){
+      for(const text of unique){
+        const ref=chat?.localMemoryRefs?.get(text);
+        if(ref)localMemoryRefs.push(ref);
+      }
+    }
     const selected=window.slice(first).flat();
     const dialogueStart=messages.length;
     let chatRefs:Map<string,ChatRef>|undefined;
@@ -519,6 +528,7 @@ export class ContextBuilder {
     }
     messages.push(...selected.map(({role, text}) => ({role, content: text})), current);
     const recent=window.slice(Math.max(first,window.length-3)).flat().filter(m=>!m.withdrawn).map(m=>m.text);
-    return {messages,tokens,selection,framingEstimate:4,dialogueStart,recent,...(chatRefs&&{chatRefs})};
+    return {messages,tokens,selection,framingEstimate:4,dialogueStart,recent,...(chatRefs&&{chatRefs}),
+      ...(localMemoryRefs.length&&{localMemoryRefs})};
   }
 }

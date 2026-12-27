@@ -2,7 +2,10 @@ function createBubbles({state,systemLocale,systemText,esc,pic,name,walletMoney,a
     chatDeliveryStatus,displayChatMessage,uiIcon,voiceAddressText,sttMicIcon,deliveryOrder,
     giftLid,deliveryChatCard,player,musicTracks,musicIcon,musicCardCover,musicCardTrack,
     shopData,shopChatCard,toysInviteCard,trailCard,chatGiftMedia,formatCallDuration}){
+// During a save, redraws must keep the last confirmed state, including an unsaved removal.
+const savingFavorites=new WeakMap();
 function messageSavedByUser(message){
+  if(savingFavorites.has(message))return savingFavorites.get(message);
   const record=message.id&&state.couples?.[message.role]?.keepsakes?.[message.id];
   return record?.by==='user'||record?.by==='both';
 }
@@ -123,10 +126,17 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   const reactions=reaction(m.reaction,en?'You reacted':'你的表情回应')+reaction(m.aiReaction,en?'Char reacted':'Char 的表情回应');
   const badges=(messageSavedByUser(m)?savedHeart():'')+(reactions?'<span class="bubble-reactions" data-keep-language>'+reactions+'</span>':'');
   const textParts=Array.isArray(m.bubbleParts)&&m.bubbleParts.length?m.bubbleParts:[m.text];
+  const stickersAt=part=>{
+    const items=isChar?[m.stickerIndex]:m.stickerParts?.[part];
+    if(!Array.isArray(items))return '';
+    return items.filter(i=>Number.isSafeInteger(i)&&state.settings.stickers?.[i]).map(i=>
+      '<img class="chat-sticker '+(isChar?'from-role':'from-user')+'" alt="'+esc(state.settings.stickerNames?.[i]||systemText('表情包'))+
+      '" src="'+pic(state.settings.stickers[i])+'">').join('');
+  };
   const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+messageQuotes(m,i)+
-    '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>').join('');
+    '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>'+stickersAt(i)).join('');
   const src=m.photo&&pic(m.photo);
-  const photo=src?'<img loading="lazy" class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
+  const photo=src?'<img loading="lazy" class="photo'+(m.kind==='sticker'?' chat-sticker':'')+'" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
   if(m.kind==='voiceCall'&&Number.isFinite(m.durationSeconds)){
     const outcome=m.callStatus==='declined'?voiceAddressText('已拒接','Declined'):
       m.callStatus==='missed'?voiceAddressText('未接','Missed'):formatCallDuration(m.durationSeconds);
@@ -173,18 +183,18 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   }
   if(musicCard&&!m.text&&!photo)return bundle('');
   const imageBubble=photo?'<div class="bubble chat-photo '+(isChar?'char-bubble':'mine')+'" data-bubble="'+index+
-    '" tabindex="0" role="button" aria-haspopup="dialog" aria-label="'+(en?'Preview image':'预览图片')+'">'+photo+(m.text?'':badges)+'</div>':'';
+    '" tabindex="0" role="button" aria-haspopup="dialog" aria-label="'+(en?'Preview image':'预览图片')+'">'+photo+(!m.text||textParts.length>1?badges:'')+'</div>':'';
   if(imageBubble&&!m.text)return imageBubble;
   if(!isChar&&!m.kind&&textParts.length>1){
     if(imageBubble)return userParts(textParts)+imageBubble;
-    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>';
+    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>'+stickersAt(textParts.length-1);
   }
   if(isChar&&m.charMedia?.kind==='voice'&&m.charMedia.status==='done'&&m.generatedVoice?.base64){
     const label=voiceAddressText('语音消息','Voice message');
     const voice='<div class="bubble char-bubble" data-character-voice'+(musicCard?'':controls)+'>'+quotes+trailCard(m)+toysInviteCard(m,index)+'<button type="button" data-play-voice="'+index+
       '" aria-pressed="false" aria-label="'+label+'">'+sttMicIcon()+'<span class="voice-wave" aria-hidden="true">'+voiceWave+'</span><small>'+label+'</small></button>'+
       '<details><summary>'+voiceAddressText('查看文字','Transcript')+'</summary><span class="bubble-text" data-keep-language>'+esc(m.text)+'</span></details>'+photo+(musicCard?'':badges)+'</div>';
-    return musicCard?bundle(voice):voice;
+    return (musicCard?bundle(voice):voice)+stickersAt(0);
   }
   const bubble='<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+(musicCard?'':controls)+'>'+
     quotes+(isChar?trailCard(m)+toysInviteCard(m,index):'')+
@@ -192,8 +202,8 @@ function renderBubble(m,index=state.messages.indexOf(m)){
     '<span class="bubble-text">'+esc(m.text)+'</span>'+
     (isChar&&m.text||m.generatedVoice?.base64?'<div class="voice-strip"><button type="button" data-play-voice="'+index+'" aria-label="播放语音">▶</button><span class="voice-wave" aria-hidden="true">'+voiceWave+'</span><small data-voice-time>0:00</small></div>':'')+
     (musicCard?'':badges)+'</div>';
-  if(musicCard)return bundle(bubble)+imageBubble;
-  return (m.author==='user'&&m.text&&!m.kind?'<div class="chat-status-item">'+bubble+chatDeliveryStatus(true)+'</div>':bubble)+imageBubble;
+  if(musicCard)return bundle(bubble)+imageBubble+stickersAt(0);
+  return (m.author==='user'&&m.text&&!m.kind?'<div class="chat-status-item">'+bubble+chatDeliveryStatus(true)+'</div>':bubble)+imageBubble+stickersAt(0);
 }
 const defaultReactions=['❤️','👍','👎','😂','‼️','❓','🥰','😭','😮','🔥','🎉','✨'];
 const savedReactions=()=>state.settings.reactions||defaultReactions;
@@ -201,6 +211,6 @@ function reactionButtons(m){
   return savedReactions().map((emoji,i)=>'<button data-reaction="'+i+'" aria-pressed="'+(m.reaction===emoji)+'">'+esc(emoji)+'</button>').join('');
 }
 
-  return {messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
+  return {savingFavorites,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
     renderBubble,defaultReactions,savedReactions,reactionButtons};
 }

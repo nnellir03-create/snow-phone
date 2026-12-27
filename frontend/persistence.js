@@ -251,7 +251,7 @@ async function saveRecoveredTask(signal,check,changes,delivery){
     if(!await check(saved)||signal?.aborted)return false;
     const raw=JSON.stringify({...saved,...changes(saved)});
     saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,
-      recovery:async latest=>!signal?.aborted&&await check(latest)&&await check(state)&&!signal?.aborted});
+      recovery:async latest=>!signal?.aborted&&await check(latest)&&await check(state)&&!signal?.aborted&&changes(saved,latest)});
     if(await check(state))Object.assign(state,changes(state));
     return true;
   });

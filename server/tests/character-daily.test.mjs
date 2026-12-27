@@ -78,6 +78,7 @@ test('schedule: last 12 eligible, no legacy duplicate, one archive, restart and 
   assert.deepEqual(body.messages.filter(m=>m.content.startsWith('历史')).map(m=>m.content),s.messages.slice(3,15).map(m=>m.text));
   assert.match(JSON.stringify(body),/zh-Hans/);
   assert.match(JSON.stringify(body),/角色原文/);
+  assert.doesNotMatch(JSON.stringify(body),/\\"(?:localTime|lastMessageAt)\\"/);
   await Promise.all([a.worker.tick(),a.worker.tick(),sync(a),sync(a)]);
   assert.equal((await a.legacy('schedule')).statusCode,409);
   assert.equal(a.calls.length,1);
@@ -548,4 +549,23 @@ test('P2 one broken grant cannot starve another role or the next kind',async t=>
   await a.worker.tick();
   assert.deepEqual(runs(a.repo).map(r=>[r.role,r.kind,r.state]),[['b','diary','done'],['b','schedule','done']]);
   assert.deepEqual([a.calls.length,...stats(a.repo)],[2,1,1,2]);
+});
+
+test('Time-aware schedules follow the ongoing conversation across a clock tick',async t=>{
+  const s=state();
+  s.settings.behavior2=true;
+  s.roles[0].prompt='Night shift baker';
+  s.messages[0].text='I am still here. How are the pastries?';
+  const start=await fixture(t,s);
+  let clock=now;
+  const a=await start({now:()=>clock,zone:'Asia/Hong_Kong'},()=>{
+    clock+=60000;
+    return reply(schedule);
+  });
+  await wait(()=>runs(a.repo)[0]?.state==='done');
+  assert.equal(a.calls.length,1);
+  const content=a.calls[0].messages.map(m=>m.content).join('\n');
+  for(const expected of ['Night shift baker',s.messages[0].text,'"localTime":"04:01"',
+    '"lastMessageAt":"2026-06-02 04:00"','keep the character awake','Never invent a sent message'])
+    assert.ok(content.includes(expected),expected);
 });

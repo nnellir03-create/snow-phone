@@ -1,12 +1,18 @@
 function createTaskRecovery({legacyStore,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
     parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,
-    rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,
+    rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
     recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid},linked){
 async function taskTextHash(text){
   const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
   return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
 }
-function applyChatQuotes(replies,chatActions){
+function stickerAllowed(settings,sticker){
+  return settings?.behavior4===true&&Number.isSafeInteger(sticker?.index)&&sticker.index>=0&&
+    typeof sticker.name==='string'&&sticker.name&&settings.stickerNames?.[sticker.index]===sticker.name&&
+    Boolean(settings.stickers?.[sticker.index]);
+}
+function applyChatQuotes(replies,chatActions,sticker){
+  if(replies.length&&stickerAllowed(state.settings,sticker))replies.at(-1).stickerIndex=sticker.index;
   for(const {index,refs} of chatActions?.quotes||[]){
     replies[index].quotes=refs.map(({id,archived,attemptId})=>({id,...(archived&&{archived}),...(attemptId&&{attemptId})}));
     if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
@@ -39,7 +45,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   const existing=data=>data.messages.filter(m=>m.role===role&&m.author==='char'&&(m.turnId===turnId||m.attemptId===attemptId));
   if(!matches(state))return false;
   const replies=bubbles.map((text,index)=>({id:uuid(),role,author:'char',text,turnId,attemptId,createdAt:Date.now()+index}));
-  applyChatQuotes(replies,chatActions);
+  applyChatQuotes(replies,chatActions,result.reply.sticker);
   for(const index of chatActions?.retract||[])replies[index]=withdrawalNotice(replies[index]);
   const rows=existing(state);
   if(rows.length){
@@ -48,8 +54,23 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
       m.text===replies[i].text&&Boolean(m.revoked)===Boolean(replies[i].revoked));
   }
   const delivery=chatActions&&{role,source:sourceId,attemptId,receipt:chatActions.receipt,withdraw:[],replaces:[]};
-  if(!await saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,
-    data=>({messages:[...data.messages,...replies]}),delivery))return false;
+  // Save the reaction with the reply. A failed commit must leave the original untouched.
+  const {reaction,sticker}=result.reply;
+  let attach=state.settings?.behavior8===true&&defaultReactions.includes(reaction);
+  const changes=(data,latest=data)=>{
+    // An in-flight choice may be removed, never re-enabled by a stale tab.
+    if(!stickerAllowed(state.settings,sticker)||!stickerAllowed(latest.settings,sticker))
+      delete replies.at(-1).stickerIndex;
+    const messages=[...data.messages,...replies];
+    if(attach){
+      const index=messages.findIndex(m=>m.id===sourceId&&m.role===role&&m.turnId===turnId&&m.author==='user');
+      attach=state.settings.behavior8===true&&latest.settings?.behavior8===true&&!messages[index].aiReaction&&
+        !latest.messages.find(m=>m.id===sourceId&&m.role===role)?.aiReaction;
+      if(attach)messages[index]={...messages[index],aiReaction:reaction};
+    }
+    return {messages};
+  };
+  if(!await saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,changes,delivery))return false;
   const char=state.roles.find(r=>r.id===role);
   if(char)for(const reply of replies)dailyChange(char).sources.add(reply);
   if(chatResult(role)?.message?.turnId===turnId){chatResults.delete(role);rememberChatFailure(role,null);}

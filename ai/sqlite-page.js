@@ -68,6 +68,19 @@
       // Opening Shopping for the first time supplies empty defaults, not a cart deletion.
       before={...before,shopping:{cart:[],orders:[],addresses:{},recommendations:{}}};
     }
+    if(after.forum&&latest.forum){
+      // Two tabs can both open the initial timeline before either has saved it.
+      // The seed is not an edit. Keep remote additions and respect deleted seed posts.
+      if(!before.forum){
+        // Either first edit can be a deletion. Reconstruct seed IDs from both
+        // views, preferring local seed timestamps so opening isn't an edit.
+        const seed=keyed(latest.forum.posts.filter(post=>post.demo));
+        for(const post of after.forum.posts)if(post.demo)seed.set(post.id,post);
+        before={...before,forum:{posts:[...seed.values()],following:['snow-studio'],likes:{},reposts:{},profile:{}}};
+      }
+      if(!before.forum.people&&after.forum.people&&latest.forum.people)
+        before={...before,forum:{...before.forum,people:{}}};
+    }
     const merged=mergeEdits(before,after,latest);
     if(merged===latest||merged===after)return merged;
     const old=before.generatedDeliveryShops??[],stores=after.generatedDeliveryShops;
@@ -953,7 +966,14 @@
         }
         // The local draft can predate an edit, withdrawal or a reply from another tab.
         // Validate against the very revision used by the atomic page transaction.
-        if(recovery&&!await recovery(view.data))conflict();
+        if(recovery){
+          const fields=await recovery(view.data);
+          if(!fields)conflict();
+          // Rebuild only the recovered fields against the local baseline. The
+          // ordinary three-way merge still owns unrelated changes from other tabs.
+          Object.assign(after,fields);
+          raw=JSON.stringify(after);
+        }
         if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&

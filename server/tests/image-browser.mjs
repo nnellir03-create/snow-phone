@@ -160,7 +160,12 @@ globalThis.imageFixtures={
       return {error,kept:original===message.photo,source:source.text,keys:Object.keys(message)};
     }finally{route.page=savedPage;route.roleId=savedRole;}
   },
-  enableMoments(){openPage('feed');},
+  enableMoments(){
+    // Both image model probes added photos. Start the image success/failure checks
+    // after a text turn, outside the two-photo cooldown covered by social-feed-refresh.
+    state.posts.push({id:uuid(),author:state.roles[0].id,text:'合成文字动态',comments:[],createdAt:Date.now(),visibility:'public'});
+    openPage('feed');
+  },
   openShop(){
     const character=probe.shopRole();
     state.messages.push({role:character.id,author:'user',text:'想买一只绿色杯子',createdAt:Date.now()});

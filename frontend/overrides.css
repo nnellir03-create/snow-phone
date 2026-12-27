@@ -759,3 +759,100 @@ body>dialog:is(.sp-dialog,.sp-drawer) :where(*) {
   body:not([data-snow-phone-motion=off]) .incoming-card{animation:incoming-drop .22s ease-out}
   @keyframes incoming-drop{from{opacity:0;transform:translateY(var(--incoming-start,-35%))}}
 }
+
+/* Use the wallpaper as the tint. Keep the blur on the floating surface,
+   and reserve opaque fills for accessibility and the no-filter fallback. */
+:root{
+  --frost-fill:255 255 255;
+  --frost-edge:rgb(255 255 255 / .38);
+  --frost-opacity:1;
+  --frost-filter:none;
+}
+@supports ((backdrop-filter:blur(12px)) or (-webkit-backdrop-filter:blur(12px))){
+  :root{
+    --frost-opacity:calc(.44 + var(--glass-alpha) * .08);
+    --frost-filter:blur(12px) saturate(125%);
+  }
+}
+body dialog[open]:not(.voice-call,.chat-photo-preview),
+body :is(.phone .chat-screen>.composer.glass,.chat-screen .composer,.chat-screen .extras,.chat-dictation,.overflow-menu,
+  .chat-insights,.chat-transfer,.chat-virtual-location,.chat-gifts,.chat-sticker-tray,.call-settings-panel,
+  .book-menu-items,.book-chat-form,.incoming-card,.sense-undo,
+  .inspect-composer,.music-float,.music-share-receipt,.select-float,
+  .takeout-cart,.ui-help p,.snow-music>.note,.forum-fab,.reel-stage button,.reel-upload,
+  .sp-push [role=status]:not(:empty),.sp-data output:not(:empty),.book-chat,.garden-note),
+body .chat-photo-preview button:not([data-preview-actions],[aria-pressed=true]),body .voice-call :is(.call-dock,[data-call-settings],[data-call-exit]){
+  background:rgb(var(--frost-fill) / var(--pane-alpha,var(--frost-opacity)));
+  border-color:transparent;
+  box-shadow:inset 0 1px 1px var(--frost-edge),0 6px 22px rgb(23 25 32 / .10);
+  -webkit-backdrop-filter:var(--frost-filter);
+  backdrop-filter:var(--frost-filter);
+}
+body dialog[open]:not(.voice-call,.chat-photo-preview)::backdrop{
+  background:rgb(19 22 28 / .11);
+  -webkit-backdrop-filter:blur(2px);
+  backdrop-filter:blur(2px);
+}
+/* Nested fills must leave a view through the panel, even at low interface transparency. */
+.chat-screen :is(.chat-gifts,.chat-sticker-tray){border-radius:20px}
+.chat-insights .insight,.message-dialog .sheet-close,.call-settings-panel .call-settings-group,
+.chat-screen :is(.chat-virtual-location-field:not(:focus-within),.chat-gifts button),
+body #extraStatus .chat-sticker-tray button{
+  background:rgb(255 255 255 / .19);
+}
+.chat-insights .insight p{color:var(--ink)}
+.message-dialog .sheet-handle{background:rgb(24 24 27 / .2)}
+.chat-screen :is(.composer textarea,.chat-transfer input,.chat-virtual-location input)::placeholder{color:#36363b;opacity:1}
+body .phone .chat-screen>.composer.glass{
+  --pane-alpha:min(1,calc(var(--frost-opacity) + .08));
+  box-shadow:inset 0 6px 18px rgb(255 254 250 / .11),0 4px 16px rgb(23 25 32 / .08);
+}
+[data-appearance=dark] :is(.sp-drawer,.sp-dialog,.incoming-card,.sp-detail .select-float,.settings-device .select-float){
+  --frost-fill:29 30 36;
+  --pane-alpha:max(.76,var(--frost-opacity));
+  --frost-edge:rgb(255 255 255 / .17);
+}
+.desktop-slot .sense-undo,.music-float,.music-share-receipt,
+.takeout-cart,.ui-help p,.snow-music>.note,.forum-fab,.reel-stage button,.reel-upload,
+.sp-push [role=status],.sp-data output,.chat-photo-preview button,.voice-call :is([data-call-settings],[data-call-exit]){
+  --frost-fill:var(--chat-accent,24 24 27);
+  --pane-alpha:min(1,calc(var(--frost-opacity) + .15));
+  --frost-edge:rgb(255 255 255 / .3);
+}
+body .chat-screen .thread .bubble.mine:not(.chat-transfer-message,.chat-photo,.virtual-location-card){
+  /* Keep the original bubble fill and silhouette, with no glass rim. */
+  -webkit-backdrop-filter:var(--frost-filter);
+  backdrop-filter:var(--frost-filter);
+  box-shadow:inset 0 -8px 18px rgb(0 0 0 / .04),0 4px 16px color-mix(in srgb,var(--accent) 18%,transparent);
+}
+body .book-chat{background:color-mix(in srgb,var(--book-paper,#fff) calc(var(--frost-opacity) * 100%),transparent)}
+[data-appearance=dark] :is(.sp-push [role=status],.sp-data output){--frost-fill:255 255 255}
+.chat-wallpaper .chat-header :is(.back-key,.icon-key){filter:drop-shadow(0 0 2px #fff)}
+.message-dialog :is(.message-actions,.reaction-picker) button:not(:hover,:active,[aria-pressed=true]){
+  background:rgb(255 255 255 / .19);
+  box-shadow:none;
+}
+.message-dialog .message-actions button[aria-pressed=true]{
+  background:var(--action-fill);color:var(--accent-contrast,#fff);
+}
+.message-status:empty{display:none}
+.message-saved-heart{background:#fff;color:#e13761;box-shadow:0 2px 6px #30142020}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-snow-phone-motion=off]) .message-saved-heart.just-saved{
+    animation:favorite-pop .46s cubic-bezier(.2,.72,.35,1);
+  }
+  body:not([data-snow-phone-motion=off]) .message-saved-heart.just-saved::after{
+    content:"";position:absolute;inset:1px;border:1.5px solid #ff638c;
+    border-radius:50%;opacity:0;pointer-events:none;animation:favorite-ring .5s ease-out;
+  }
+}
+@keyframes favorite-pop{
+  0%{scale:.35;opacity:0}
+  42%{scale:1.38;color:#ff426e;box-shadow:0 0 10px #ffb0c5}
+  70%{scale:.92}
+  100%{scale:1}
+}
+@keyframes favorite-ring{18%{scale:.6;opacity:0}38%{opacity:.88}100%{scale:2.05;opacity:0}}
+@media(prefers-reduced-transparency:reduce),(forced-colors:active){
+  :root{--frost-filter:none;--frost-opacity:1;--glass-alpha:1!important}
+}

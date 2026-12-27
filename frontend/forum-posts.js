@@ -119,14 +119,19 @@ async function generateForumPosts(){
     const next={...current,posts:[...current.posts],people:{...current.people}};
     const newPosts=collectForumRecords(next,generated);
     await commitAppToolFields({forum:next},()=>{});
-    if(forumActive()&&forumView.screen==='feed')redrawForum(true);
-    let notice='';
-    if(hasForegroundTools()&&state.settings.behavior4===true){
+    const character=hasForegroundTools()&&state.roles.length>0;
+    if(character)forum.forumGenerationStatus=state.settings.behavior4===true?
+      forumText('正在生成角色帖子…','Generating a character post…'):
+      forumText('全局 App 功能已关闭，角色未发帖。','App tools are off. No character posted.');
+    if(forumActive()&&forumView.screen==='feed')redrawForum();
+    if(character&&state.settings.behavior4===true){
       try{
-        await postFromForumCharacter();
-      }catch{
-        notice=forumText('角色发帖失败。','Character post failed.');
+        const posted=await postFromForumCharacter();
+        forum.forumGenerationStatus=posted?'':forumText('尚未给角色授权使用 X 论坛。','No character has permission to use X Forum.');
+      }catch(error){
+        forum.forumGenerationStatus=forumText('角色发帖失败','Character post failed')+' · '+textRequestFailure(error);
       }
+      if(forumActive()&&forumView.screen==='feed')redrawForum();
     }
     if(prefs.images&&Math.random()<.4){
       try{
@@ -138,7 +143,6 @@ async function generateForumPosts(){
         }
       }catch{}
     }
-    forum.forumGenerationStatus=notice;
   }catch(error){
     reportForumRequestFailure(error);
   }finally{

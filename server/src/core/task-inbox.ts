@@ -183,6 +183,13 @@ export const taskInbox=String.raw`
       '[data-inbox-open],[data-inbox-confirm]{background:var(--accent);color:white;font-weight:650}',
       'dialog{background:var(--paper);border:1px solid var(--line);border-radius:22px;width:min(420px,calc(100vw - 24px));max-height:82dvh;padding:0;box-shadow:0 20px 70px #0004}',
       'dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#10172266}',
+      // Shared properties cross the shadow boundary. Stay opaque until the phone CSS loads.
+      ':host{--tray:255 255 255;--tray-min:.56;--muted:#30353c}',
+      '@media(prefers-color-scheme:dark){:host{--tray:25 28 32;--tray-min:.74;--muted:#e3e9ee}}',
+      'dialog,[data-inbox-open]{-webkit-backdrop-filter:var(--frost-filter,none);backdrop-filter:var(--frost-filter,none)}',
+      'dialog{background:rgb(var(--tray) / max(var(--tray-min),var(--frost-opacity,1)));border-color:transparent;box-shadow:inset 0 1px 1px #fff5,0 6px 22px #10172220}',
+      'dialog::backdrop{background:#10172220}dialog button:not([data-inbox-confirm]){background:rgb(var(--tray) / .34)}',
+      '[data-inbox-open]{background:rgb(24 87 70 / max(.85,var(--frost-opacity,1)))}',
       'header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px}',
       'header{border-bottom:1px solid var(--line)}h2{font:650 18px/1.4 system-ui;margin:0}section{padding:16px;overflow:auto;overscroll-behavior:contain}',
       '[data-inbox-item]{display:flex;justify-content:space-between;width:100%;text-align:left;margin-bottom:8px}',

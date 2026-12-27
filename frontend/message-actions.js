@@ -1,11 +1,32 @@
 function createMessageActions({phoneDialogs,legacyStore,state,systemLocale,systemText,showTemporaryDialog,route,view,esc,
     pic,messages,save,walletMoney,newCalendarEvent,chatQuoteDrafts,quoteUnavailable,quoteText,
-    draftQuotes,addChatQuote,readOnlyQuoteMenu,memoryPreview,messageSavedByUser,savedHeart,
+    draftQuotes,addChatQuote,readOnlyQuoteMenu,memoryPreview,savingFavorites,messageSavedByUser,savedHeart,
     savedReactions,reactionButtons,chatJobs,chatResults,chatStaged,modelClient,
     textRequestFailure,stopChatJob,rememberChatFailure,clearWithdrawnMedia,withdrawalNotice,
     replyToPrivateMessage,saveChatPhoto,clearMessageAudio,voiceBlob,downloadBlob,imagesApi,
     sceneRowIds,generateMessageImage,generateChatScene,generateAppImage,uiIcon,
     voiceAddressText,saveMessageVoice,toggleCoupleMessage,musicShareText,render,uuid}){
+async function changeFavorite(message){
+  savingFavorites.set(message,messageSavedByUser(message));
+  try{return await toggleCoupleMessage(message);}
+  catch{return undefined;}
+  finally{savingFavorites.delete(message);}
+}
+function showFavorite(message,saved){
+  const bubbles=view.querySelectorAll('[data-bubble="'+state.messages.indexOf(message)+'"]');
+  const target=message.bubbleParts?.length>1?bubbles[bubbles.length-1]:bubbles[0];
+  target?.querySelector('.message-saved-heart')?.remove();
+  if(saved&&target)target.insertAdjacentHTML('beforeend',savedHeart(true));
+}
+async function dismissFavoriteSheet(dialog){
+  if(dialog.animate&&document.body.dataset.snowPhoneMotion!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    dialog.inert=true;
+    const exit=dialog.animate([{transform:'translateY(0)',opacity:1},{transform:'translateY(70%)',opacity:0}],
+      {duration:175,easing:'cubic-bezier(.4,0,.8,.3)',fill:'forwards'});
+    await exit.finished.catch(()=>{});
+  }
+  if(dialog.open)dialog.close();
+}
 function readReactions(value){
   const split=new Intl.Segmenter(undefined,{granularity:'grapheme'});
   return [...new Set([...split.segment(value)].map(item=>item.segment).filter(item=>/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(item)))];
@@ -89,14 +110,13 @@ function openChatBubble(bubble){
   }
   updateFavorite();
   favorite.onclick=async()=>{
-    if(!state.messages.includes(message))return;
+    if(!state.messages.includes(message)||savingFavorites.has(message))return;
     favorite.disabled=regenerate.disabled=actions.disabled=true;
-    const saved=await toggleCoupleMessage(message);
+    const saved=await changeFavorite(message);
     if(saved===undefined)status.textContent=en?'Could not save changes.':'收藏变更未保存。';
     else{
       status.textContent='';
-      bubble.querySelector('.message-saved-heart')?.remove();
-      if(saved)bubble.insertAdjacentHTML('beforeend',savedHeart(true));
+      showFavorite(message,saved);
     }
     updateFavorite();
     favorite.disabled=regenerate.disabled=actions.disabled=false;
@@ -300,15 +320,28 @@ function messageMenu(m){
       try{
         const ref=await memoryPreview.binding(m.role);
         const data=await modelClient().memoryRequest('action',{ref,operation:{action:'turn',message:m.id}});
-        if(!dialog.open||route.roleId!==m.role)return;
-        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):(en?'No recalled items are available to show.':'本轮暂无可查看的召回内容。');
+        if(!dialog.open||route.roleId!==m.role||m.revoked||!state.messages.includes(m))return;
+        const reason={
+          disabled:['记忆读取未开启。','Memory reading is off.'],
+          no_match:['本轮没有匹配的记忆。','No memories matched this turn.'],
+          present:['匹配内容已在对话中，本轮未重复调用。','The match was already in the conversation.'],
+          budget:['匹配内容超出本轮剩余空间。','The match did not fit in this turn.'],
+          filtered:['匹配内容未通过来源或类别检查。','Source or category checks excluded the match.'],
+          changed:['本轮记忆的原始版本已不可查看。','The original version is no longer available.'],
+          timeout:['本轮记忆检索超时。','Memory retrieval timed out.'],
+          unavailable:['本轮记忆检索服务不可用。','Memory retrieval was unavailable.']
+        }[data.reason];
+        status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):
+          reason?reason[en?1:0]:(en?'The original sources cannot be verified.':'已无法核实本轮记忆的原始来源。');
         for(const item of data.items){
           const block=document.createElement('article');
           block.dataset.turnMemory='';
+          block.dataset.keepLanguage='';
           block.className='glass mem-card';
           block.innerHTML='<strong>'+esc(item.title)+'</strong><p>'+esc(item.text)+'</p>';
           panel.append(block);
         }
+        if(data.items.length)panel.scrollIntoView({block:'nearest'});
       }catch{status.textContent=en?'Recall log unavailable.':'暂时无法读取本轮记忆。';}
       finally{target.disabled=false;}
       return;
@@ -317,14 +350,18 @@ function messageMenu(m){
     if(action==='couple'){
       if(target.disabled)return;
       target.disabled=true;
-      status.textContent=voiceAddressText('正在保存…','Saving…');
-      const saved=await toggleCoupleMessage(m).catch(()=>undefined);
-      target.disabled=false;
-      if(saved===undefined){status.textContent='收藏变更未保存。';return;}
-      const bubble=view.querySelector('[data-bubble="'+state.messages.indexOf(m)+'"]');
-      bubble?.querySelector('.message-saved-heart')?.remove();
-      if(saved&&bubble)bubble.insertAdjacentHTML('beforeend',savedHeart(true));
-      dialog.close();return;
+      const closing=dismissFavoriteSheet(dialog);
+      if(savingFavorites.has(m))return;
+      const saved=await changeFavorite(m);
+      await closing;
+      if(route.roleId!==m.role||!state.messages.includes(m)||m.revoked)return;
+      if(saved===undefined){
+        if(phoneDialogs.top()?.dataset.phoneQuestion==='alert')return;
+        void phoneDialogs.alert(voiceAddressText('收藏变更未保存，请重试。','Favorite change was not saved. Please try again.'));
+        return;
+      }
+      showFavorite(m,saved);
+      return;
     }
     if(action==='calendar'){dialog.close();newCalendarEvent(m);return;}
     if(action==='close'){dialog.close();return;}
@@ -402,7 +439,15 @@ function messageMenu(m){
         m.text=systemText('送礼')+' · '+text;
       }else{
         m.text=text;
-        if(Array.isArray(m.bubbleParts))m.bubbleParts=text.split(/\r?\n/).map(part=>part.trim()).filter(Boolean);
+        if(Array.isArray(m.bubbleParts)){
+          m.bubbleParts=text.split(/\r?\n/).map(part=>part.trim()).filter(Boolean);
+          // When combining bubbles, keep their stickers in order after the last remaining line.
+          const count=m.bubbleParts.length;
+          if(count&&Array.isArray(m.stickerParts)&&m.stickerParts.length>count){
+            const tail=m.stickerParts.splice(count-1).flat();
+            m.stickerParts.push(tail);
+          }
+        }
       }
     }
     if(action==='regen'){

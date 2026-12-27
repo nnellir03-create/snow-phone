@@ -26,6 +26,7 @@ async function submitChat(f,data){
         if(drafts.some(d=>d.ref.archived))message.quotePreviews=drafts.map(d=>d.preview??null);
       }
       if(parts.length>1)message.bubbleParts=parts;
+      if(staged.some(item=>item.stickers?.length))message.stickerParts=staged.map(item=>item.stickers||[]);
       if(recording)Object.assign(message,{kind:'voiceMessage',recording,voiceCaption:caption});
       state.messages.push(message);
       try{

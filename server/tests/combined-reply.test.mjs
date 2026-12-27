@@ -332,3 +332,26 @@ for(const reject of [false,true])test('Private Sol reports the Responses endpoin
     assert.equal(end.agentBudget.usedTokens+end.agentBudget.remainingTokens,end.agentBudget.limitTokens);
   }
 });
+
+test('An enabled account can quote the current line and react in the same private reply',async t=>{
+  const {packets,end}=await turn(t,'openai-compatible',{reply:['See you'],quotes:[{index:0,refs:['m1']}],reaction:'❤️'},
+    {chat:privateThread(),app:{reactions:'❤️ 👍'}});
+  assert.equal(packets.length,1);
+  const rules=packets[0].messages[0].content;
+  assert.doesNotMatch(rules,/Set reaction to an empty string/);
+  assert.match(rules,/finish_private_reply[^.]*reaction/);
+  assert.match(rules,/"refs":\["m1"\]/);
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'msg',preview:'晚上见'}]}]);
+  assert.equal(end.reply.reaction,'❤️');
+});
+
+test('a private sticker can accompany a quoted reply and reaction in one model call',async t=>{
+  const {packets,end}=await turn(t,'openai-compatible',{reply:['See you'],quotes:[{index:0,refs:['m1']}],reaction:'❤️',stickerIndex:3},
+    {chat:privateThread(),app:{reactions:'❤️ 👍',stickers:'[[3,"Wave"]]'}});
+  assert.equal(packets.length,1);
+  assert.match(JSON.stringify(packets[0].tools),/stickerIndex/);
+  assert.match(JSON.stringify(packets[0].messages),/Wave/);
+  assert.deepEqual(end.reply.sticker,{index:3,name:'Wave'});
+  assert.equal(end.reply.reaction,'❤️');
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'msg',preview:'晚上见'}]}]);
+});
