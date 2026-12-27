@@ -134,14 +134,13 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const builder=new ContextBuilder();
   const copies=new Set(rows.filter(row=>row.createdAt>=now-week&&row.createdAt<=end&&longTerm.has(row.text)).map(row=>row.text));
   let slots=count,available=budget;
-  if(copies.size){
-    const preview=()=>({messages:[...context.messages],tokens:{...context.tokens},framingEstimate:context.framingEstimate});
-    const instruction=memoryPromptsV1.recall+(candidates.some(row=>row.source)?memoryPromptsV1.materials:'');
-    const {selected}=builder.addCharacterMemories(preview(),candidates,budget,count,instruction);
-    const keep=selected.findLastIndex(row=>copies.has(row.content))+1;
+  if(copies.size||candidates.some(row=>row.requested)){
+    const preview=()=>({...context,messages:[...context.messages],tokens:{...context.tokens}});
+    const {selected}=builder.addCharacterMemories(preview(),candidates,budget,count,memoryPromptsV1.recall);
+    const keep=selected.findLastIndex(row=>row.requested||copies.has(row.content))+1;
     if(keep===count)return;
     slots-=keep;
-    available-=builder.addCharacterMemories(preview(),selected,budget,keep,instruction).tokens;
+    available-=builder.addCharacterMemories(preview(),selected.slice(0,keep),budget,keep,memoryPromptsV1.recall).tokens;
   }
   const result=builder.addMidterm(context,ranked(),hit=>selected?.companion??(!scoped&&hit.turn?
     eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined),budget,slots,available);

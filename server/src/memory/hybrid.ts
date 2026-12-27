@@ -97,9 +97,12 @@ export function fuse(rows:Bucket[],lexical:Bucket[],semantic:Hit[],text:string,w
   add('links',links);
   for(const r of lexical)if(r.pinned&&all.has(r.id)&&!scores.has(r.id))scores.set(r.id,{id:r.id,score:0,parts:{}});
   const ranked=[...scores.values()].sort((a,b)=>Number(!!all.get(b.id)!.pinned)-Number(!!all.get(a.id)!.pinned)||b.score-a.score);
-  const seen=new Set<string>();
+  // A reference and an ordinary memory can have identical text but different
+  // framing costs. Let context selection choose between the two representations.
+  const ordinary=new Set<string>(),references=new Set<string>();
   const diagnostics=ranked.map(hit=>{
-    const content=all.get(hit.id)!.content;
+    const {content,material}=all.get(hit.id)!;
+    const seen=material?references:ordinary;
     const duplicate=seen.has(content);
     seen.add(content);
     return {...hit,duplicate};

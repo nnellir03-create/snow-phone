@@ -48,13 +48,17 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
       (live&&(s.sections||s.transfers)?toggle('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,
         tr('按标题、目录、时间、关系和资料段落查询，共用每轮额度。','Filter by title, folder, time, links or document passages within the same turn budget.')):'')+
       '<label class="mem-row">'+tr('记忆预算（字节，含格式）','Memory budget (bytes including formatting)')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
+      '<p class="mem-hint">'+tr('可设为 1–8000 字节。即使条数未满，放不下的整条记忆也会跳过。','Set 1–8,000 bytes. Entries that do not fit are skipped even if the item limit has not been reached.')+'</p>'+
       toggle('retry',tr('失败重试','Retry failures'),d.retry))+saveButton;
     return group(toggle('read',tr('自动读取','Auto read'),d.read,tr('回复前查找相关记忆','Find memories before replying'))+
       toggle('organize',tr('自动整理','Auto organize'),d.organize,
         s.settings.organize&&(!s.settings.write||s.settings.review)?tr('原有审核设置已保留，可在高级设置中开启直接入库。','Review is still on. Enable direct saving in Advanced settings.'):
           tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')))+
       group(option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])+
-        option('count',tr('每轮召回上限','Maximum per turn'),[3,4,5,6]))+group(link('organizer')+(live&&s.index?link('ranking'):'')+
+        option('count',tr('每轮召回上限','Maximum per turn'),[1,2,3,4,5,6,7,8,9,10])+
+        '<p class="mem-hint">'+tr('长期记忆、参考资料、七天内对话、阶段摘要和主动读取共用条数与字节预算。可在高级设置调整当前预算（'+s.settings.budget+' 字节）。',
+          'Long-term memories, references, seven-day excerpts, phase summaries and tool reads share both limits. Change the current budget of '+s.settings.budget+' bytes in Advanced settings.')+'</p>')+
+      group(link('organizer')+(live&&s.index?link('ranking'):'')+
         (live&&(s.sections?s.effective?.read&&s.settings.retrieve:s.facts)?link('timeline'):'')+(live&&s.stage?link('phase'):'')+(live&&(s.sections||s.profile)?link('catalog'):'')+link('service')+link('advanced'))+saveButton;
   }
   function localAction(item,busy){
@@ -163,7 +167,11 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
         (locked?status(tr('关联的档案已锁定。要更新它，请先解除锁定。','Unlock the related profile entry before updating it.')):'')+
         btn('approve:'+i,tr('确认写入','Approve'),'soft',locked?'disabled':disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
       }
-      if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+status(memoryReason(log.reason))+btn('retry:'+i,tr('重试','Retry'),'soft',disabled));
+      if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+
+        (log.count?row(tr('本批消息','Batch size'),log.count):'')+status(memoryReason(log.reason))+
+        (log.canSplit?'<p class="mem-hint">'+tr('拆分只重新分组，之后可逐批重试。重试可能产生模型用量。','Split without sending. Retry each group separately. Retries may use model credits.')+'</p>'+
+          btn('splitFailed:'+i,tr('拆小批次','Split batch'),'soft',s.effective?.auto===false?'disabled':disabled):'')+
+        btn('retry:'+i,tr('重试','Retry'),'soft',disabled));
       return '';
     }).join('');
     const hint=s.effective?.auto===false?tr('请确认已开启全局和当前角色的自动整理，并保存设置。','Enable automatic organization globally and for this character, then save.'):

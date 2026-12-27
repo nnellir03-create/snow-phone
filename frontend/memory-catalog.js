@@ -375,6 +375,7 @@ function createMemoryCatalog({tr,view,esc,btn,group,link,title,status,row,name,r
         status(tr('重要进展合并 5 分钟。低频对话有新增时，满 24 小时补充。没有新内容不调用。','Important changes are grouped for 5 minutes. Check sparse updates after 24 hours. No request without new material.'))+
         (phase.rebuild?status(tr('来源变化，旧摘要已停用。','Sources changed. The earlier summary is inactive.')):'')+
         (!phase.available?status(tr('请检查全局整理、角色整理、模型与写入授权。','Check global and character organization, model and write permissions.')):'')+
+        (phase.retryStopped?status(tr('已连续失败 3 次，自动重试已暂停。手动重试先处理前半批消息，其余留给下一次总结。','Automatic retries paused after three failures. A manual retry processes the first half of the batch and leaves the rest for the next summary.')):'')+
         btn('phaseRun',phase.running?tr('正在总结','Summarizing'):phase.failed?tr('上次失败，重试','Retry failed summary'):tr('立即总结','Summarize now'),
           'primary',phase.pending||!phase.available||phase.running||s.busy?'disabled':'')+btn('phaseRefresh',tr('刷新','Refresh'))+
         (p.notice?status(p.notice):''))+section(phase.pending,true)+section(phase.active,false):'');

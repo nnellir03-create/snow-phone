@@ -38,6 +38,8 @@ test('F1 preview uses role-scoped session data and links back to original messag
   await back();
   await back();
   await action('preferences');
+  assert.deepEqual(await field('count').locator('option').evaluateAll(options=>options.map(o=>Number(o.value))),[1,2,3,4,5,6,7,8,9,10]);
+  await field('count').selectOption('4');
   await field('read').uncheck();
   await action('advanced');
   await field('budget').fill('512');
@@ -49,6 +51,13 @@ test('F1 preview uses role-scoped session data and links back to original messag
   await action('advanced');
   assert.equal(await field('budget').inputValue(),'512');
   assert.equal(await field('write').isChecked(),true);
+  await field('budget').fill('4800');
+  await action('apply');
+  await action('apply');
+  await action('preferences');
+  assert.equal(await field('count').inputValue(),'4');
+  await action('advanced');
+  assert.equal(await field('budget').inputValue(),'4800');
   await back();
   await action('service');
   await field('simulateFailure').check();

@@ -38,6 +38,11 @@ export const domains=['preference','event','relationship','fact','character_self
 const candidates=z.array(z.strictObject({title:z.string().trim().min(1).max(20),content:z.string().min(1).max(4000),
   domain:z.enum(domains),importance:z.int().min(1).max(10),sources:z.array(z.string()).min(1).max(40),
   details:detailsSchema.optional(),link:proposedLink.optional()})).max(6);
+// Accept a single provider envelope only on extraction. Stored candidates and
+// every item inside a response must still satisfy the original strict schema.
+const extractionOutput=z.union([candidates,
+  z.strictObject({items:candidates}).transform(value=>value.items),
+  z.strictObject({memories:candidates}).transform(value=>value.memories)]);
 type Source={id:string;revision:number;text:string;author:string};
 type Candidate=z.infer<typeof candidates>[number]&Proposed;
 
@@ -70,7 +75,7 @@ export class MemoryExtractor {
   }
   async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;related?:Prior[];preferences?:string;signal?:AbortSignal}){
     return this.generate('memory-organize',serialize(messages,scope?.related,scope?.preferences),
-      memoryPromptsV1.extract+memoryPromptsV1.organize+(scope?.preferences?memoryPromptsV1.preferences:''),candidates,scope);
+      memoryPromptsV1.extract+memoryPromptsV1.organize+(scope?.preferences?memoryPromptsV1.preferences:''),extractionOutput,scope);
   }
   async summarize(packet:StageInput,scope:StageScope){
     return this.generate('memory-summary',JSON.stringify(packet),memoryPromptsV1.summarize,stageOutput,scope);
@@ -95,12 +100,19 @@ export class MemoryExtractor {
       parameters:{temperature:parameters.temperature,max_tokens:Math.min(parameters.tokens??2000,2000),
         top_p:parameters.topP,frequency_penalty:parameters.frequency,presence_penalty:parameters.presence}});
     if(ticket&&!ticket.current())throw Error('Stale extraction');
-    try{return schema.parse(JSON.parse(output));}
+    try{
+      // A single closed Markdown block is presentation only. Never search for
+      // a usable fragment inside prose or repair an interrupted response.
+      const text=output.trim();
+      const fenced=/^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i.exec(text);
+      return schema.parse(JSON.parse(fenced?.[1]??text));
+    }
     catch(error){meter?.result('invalid');throw error;}
   }
 }
 
 const filteredConnections=new WeakSet<ReturnType<ProfileRepository['enableMemory']>>();
+const sourceTime=(value:unknown)=>Number(value)||Date.parse(String(value))||0;
 export class MemoryWriter{
   readonly db;
   readonly manager;
@@ -355,6 +367,7 @@ export class MemoryWriter{
     if(filteredConnections.has(this.db))return;
     this.db.function('private_memory_source',{deterministic:true,directOnly:true},text=>
       Number(typeof text==='string'&&automaticMemoryBoundary(text)));
+    this.db.function('memory_source_time',{deterministic:true,directOnly:true},sourceTime);
     filteredConnections.add(this.db);
   }
   source(role:string,id:string,automatic=false){
@@ -364,11 +377,12 @@ export class MemoryWriter{
       ${automatic?'AND NOT '+protectedAutomaticSource:''}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0) AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
   }
-  private pendingFilter(){
+  private pendingFilter(recent=false,exceptJob=false){
     this.ensureSourceFilter();
     // A promoted account message may be saved explicitly. Its original reply must
     // never queue a bulk backfill. A newly generated replacement has a new attempt.
-    return `m.role_id=? AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
+    return `m.role_id=? ${recent?'AND memory_source_time(m.created_at)>=?':''}
+      AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND deleted=0 AND replaced_by_attempt IS NULL
       AND NOT ${this.promotedSourceSql('m')}
       AND author IN ('user','char','assistant') AND length(trim(json_extract(payload,'$.text')))>0
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0)
@@ -376,19 +390,20 @@ export class MemoryWriter{
       AND m.id NOT IN (SELECT message FROM memory_isolated_sources WHERE role_id=? AND revision IS NULL)
       AND NOT EXISTS (SELECT 1 FROM memory_source_map s JOIN memory_jobs j ON j.role_id=s.role_id AND j.id=s.job
         WHERE s.role_id=m.role_id AND s.message=m.id AND s.revision=m.revision AND j.state!='cancelled'
+          ${exceptJob?'AND j.id!=?':''}
           ${this.prepared?'':"AND NOT (j.mode='manual' AND j.state='pending')"})
       AND NOT ${protectedAutomaticSource}`;
   }
-  hasPendingAfter(role:string,after:number){
+  hasPendingAfter(role:string,after:number,since?:number){
     // Seek past the page cursor instead of walking this role's entire history on each poll.
-    return !!this.db.prepare(`SELECT 1 FROM messages m NOT INDEXED WHERE m.rowid>? AND ${this.pendingFilter()} LIMIT 1`)
-      .get(after,role,role);
+    return !!this.db.prepare(`SELECT 1 FROM messages m NOT INDEXED WHERE m.rowid>? AND ${this.pendingFilter(since!==undefined)} LIMIT 1`)
+      .get(after,role,...(since===undefined?[]:[since]),role);
   }
-  pending(role:string,countOnly=false){
-    return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE ${this.pendingFilter()}
-      ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role,role);
+  pending(role:string,countOnly=false,since?:number){
+    return this.db.prepare(`SELECT ${countOnly?"count(*) AS total":"id,created_at"} FROM messages m WHERE ${this.pendingFilter(since!==undefined)}
+      ${countOnly?"":"ORDER BY ordinal,bubble,id LIMIT 40"}`).all(role,...(since===undefined?[]:[since]),role);
   }
-  enqueue(role:string,message?:string){
+  enqueue(role:string,message?:string,since?:number){
     const {auto,value}=this.permissions(role);
     if(message&&!this.source(role,message))throw Error('Invalid source');
     if(!message&&!auto)throw Error('Automatic writing disabled');
@@ -405,7 +420,7 @@ export class MemoryWriter{
     };
     return this.repo.transaction(()=>{
       const batch:Source[]=[];
-      const rows=message?[{id:message}]:this.pending(role);
+      const rows=message?[{id:message}]:this.pending(role,false,since);
       for(const row of rows){
         const source=this.source(role,String(row.id));
         if(!source)throw Error('Invalid source');
@@ -418,6 +433,44 @@ export class MemoryWriter{
         if(batch.length>=value.interval)break;
       }
       return batch.length?record(batch,'pending'):undefined;
+    });
+  }
+  // Only a confirmed failed extraction can be subdivided. Keep its source map
+  // for audit, and never restart the automatic attempt allowance on either half.
+  private stopped(job:Record<string,unknown>){
+    return job.mode==='auto'&&(Number(job.attempts)>=3||this.account&&Number(job.created)<Date.now()-86400000);
+  }
+  canSplit(job:Record<string,unknown>){
+    return job.mode==='auto'&&job.state==='failed'&&job.candidates===null&&Number(job.n)>1&&
+      !job.written&&this.stopped(job);
+  }
+  private eligibleRetrySources(role:string,job:string){
+    // Keep the claim while checking it. Any other job for this exact revision
+    // still takes precedence, including a later manual save.
+    return this.db.prepare(`SELECT m.id,m.revision FROM memory_source_map old JOIN messages m
+      ON m.role_id=old.role_id AND m.id=old.message AND m.revision=old.revision
+      WHERE old.role_id=? AND old.job=? AND ${this.pendingFilter(false,true)} ORDER BY m.ordinal,m.bubble,m.id`)
+      .all(role,job,role,role,job);
+  }
+  splitFailed(role:string,job:string){
+    if(!this.permissions(role).auto)return fail(403,'memory_write_disabled');
+    this.repo.transaction(()=>{
+      const prior=this.db.prepare(`SELECT j.*,
+        (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n,
+        EXISTS(SELECT 1 FROM memory_write_records r WHERE r.role_id=j.role_id AND r.job=j.id) written
+        FROM memory_jobs j WHERE role_id=? AND id=?`).get(role,job);
+      if(!prior||!this.canSplit(prior))return fail(409,'memory_job_state');
+      const eligible=this.eligibleRetrySources(role,job);
+      if(!eligible.length)return fail(409,'memory_stale');
+      this.db.prepare("UPDATE memory_jobs SET state='cancelled' WHERE role_id=? AND id=?").run(role,job);
+      const half=Math.ceil(eligible.length/2);
+      for(const group of [eligible.slice(0,half),eligible.slice(half)]){
+        if(!group.length)continue;
+        const id=randomUUID();
+        this.db.prepare(`INSERT INTO memory_jobs(role_id,id,mode,state,created,attempts,retry_at)
+          VALUES(?,?,'auto','failed',?,?,?)`).run(role,id,prior.created,prior.attempts,prior.retry_at);
+        for(const row of group)this.db.prepare('INSERT INTO memory_source_map VALUES(?,?,?,?)').run(role,id,row.id,row.revision);
+      }
     });
   }
   suggestForReview(role:string,source:Source,domain:'preference'|'fact',verify:()=>void){
@@ -654,7 +707,7 @@ export class MemoryWriter{
     if(renewed)this.advanceRevision(role);
     return renewed;
   }
-  async execute(role:string,job:string,approved=false,authorize?:()=>void,signal?:AbortSignal){
+  async execute(role:string,job:string,approved=false,authorize?:()=>void,signal?:AbortSignal,accountPoll=false){
     const checkExtraction=()=>{
       signal?.throwIfAborted();
       const row=this.db.prepare('SELECT mode,state,created,candidates,attempts,retry_at FROM memory_jobs WHERE role_id=? AND id=?').get(role,job);
@@ -687,6 +740,9 @@ export class MemoryWriter{
         try{authorize?.()}catch(error){invalidBinding=true;throw error}
       };
       const sources=this.db.prepare('SELECT * FROM memory_source_map WHERE role_id=? AND job=? ORDER BY rowid').all(role,job);
+      const extracting=row.mode==='auto'&&row.candidates===null;
+      const retrying=extracting&&row.state==='failed';
+      let expired=false,extractionStarted=false;
       let phase='source';
       let stale=false;
       const priorRows=new Map<string,Bucket>();
@@ -706,6 +762,16 @@ export class MemoryWriter{
           return [];
         }
         if(!sources.length){stale=true;throw Error('Missing evidence')}
+        if(accountPoll&&extracting&&this.db.prepare(`SELECT 1 FROM memory_source_map s JOIN messages m
+          ON m.role_id=s.role_id AND m.id=s.message WHERE s.role_id=? AND s.job=?
+          AND memory_source_time(m.created_at)<? LIMIT 1`).get(role,job,Date.now()-86400000)){
+          expired=true;
+          return fail(409,'memory_stale');
+        }
+        if((retrying||this.stopped(row))&&this.eligibleRetrySources(role,job).length!==sources.length){
+          stale=true;
+          throw Error('Source changed');
+        }
         if(history){
           checkExtraction();
           const fresh=sourceWindow(this,role,{ids:sources.map(s=>String(s.message)),exceptJob:job});
@@ -724,6 +790,15 @@ export class MemoryWriter{
         });
       };
       const state=(status:string)=>this.repo.transaction(()=>{
+        // A cancelled job normally releases its sources. Never restart automatic
+        // extraction for surviving messages of a stopped batch, even if it was
+        // awaiting approval or became too large after a preferences change.
+        if(status==='cancelled'&&this.stopped(row)&&this.eligibleRetrySources(role,job).length){
+          const written=this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? AND job=? LIMIT 1').get(role,job);
+          this.db.prepare('UPDATE memory_jobs SET state=?,candidates=NULL WHERE role_id=? AND id=?')
+            .run(written?'rejected':'failed',role,job);
+          return;
+        }
         const clear=row.mode==='sense'&&(status==='cancelled'||status==='done');
         this.db.prepare('UPDATE memory_jobs SET state=?,candidates=CASE WHEN ? THEN NULL ELSE candidates END WHERE role_id=? AND id=?')
           .run(status,+clear,role,job);
@@ -762,6 +837,7 @@ export class MemoryWriter{
         }
         check();
         phase='extraction';
+        extractionStarted=extracting;
         const proposed:Candidate[]=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
           candidates.parse(await this.extractor.extract(messages,{role,job,check,related,preferences,signal}));
@@ -862,7 +938,18 @@ export class MemoryWriter{
         state('done');
       }catch(error){
         if(error instanceof ReviewRequired){state('review');return}
-        if(stale||invalidBinding&&row.state==='pending')state('cancelled');
+        if(expired){
+          // Crossing the account window before dispatch must not consume a try
+          // or free these sources for a new automatic batch.
+          if(!extractionStarted)this.repo.transaction(()=>this.db.prepare(
+            "UPDATE memory_jobs SET state='failed',attempts=?,retry_at=? WHERE role_id=? AND id=?")
+            .run(row.attempts,row.retry_at,role,job));
+          else state('failed');
+        }else if(stale&&retrying&&!this.stopped(row)&&this.eligibleRetrySources(role,job).length){
+          // Leave surviving versions claimed. The user can regroup the failed
+          // batch without giving its unchanged messages a fresh automatic quota.
+          state('failed');
+        }else if(stale||invalidBinding&&row.state==='pending')state('cancelled');
         else if(!invalidBinding){
           this.recordFailure(role,job,error instanceof z.ZodError||error instanceof SyntaxError?'invalid_output':phase);
           state('failed');
@@ -901,7 +988,10 @@ export class MemoryScheduler{
       // Only an eligible insert or a deadline crossed on this page can resume work.
       // The insert may be beyond the first batch. Browser timestamps can be ahead.
       const opened=page?.openedAt??0;
-      const fresh=!page||w.hasPendingAfter(role,page.after);
+      // Apply the account age window before LIMIT, including when claiming the
+      // batch. An old backlog must neither block nor hitch a ride on fresh work.
+      const since=allowed?Date.now()-86400000:undefined;
+      const fresh=!page||w.hasPendingAfter(role,page.after,since);
       if(value.stage?.enabled&&w.mayExtract(role)){
         const stage=w.stages.generate(role,false,authorize,signal,fresh?0:opened);
         if(stage){
@@ -911,26 +1001,27 @@ export class MemoryScheduler{
           continue;
         }
       }
-      const previous=w.db.prepare(`SELECT id FROM memory_jobs WHERE role_id=? AND mode='auto'
+      const previous=w.db.prepare(`SELECT id FROM memory_jobs j WHERE role_id=? AND mode='auto'
         AND (? OR length(candidates)>0)
         AND (state='pending' OR (state='failed' AND ? AND attempts<3 AND retry_at<=?))
         AND (?=0 OR created>=?) AND (?=0 OR created>? OR (state='failed' AND retry_at>?))
-        ORDER BY created LIMIT 1`).get(role,+extract,+value.retry,Date.now(),+!!allowed,Date.now()-86400000,opened,opened,opened);
-      const pending=extract?w.pending(role):[];
-      const time=(stamp:unknown)=>Number(stamp)||Date.parse(String(stamp))||0;
+        AND (?=0 OR candidates IS NOT NULL OR NOT EXISTS(
+          SELECT 1 FROM memory_source_map s JOIN messages m ON m.role_id=s.role_id AND m.id=s.message
+          WHERE s.role_id=j.role_id AND s.job=j.id AND memory_source_time(m.created_at)<?))
+        ORDER BY created LIMIT 1`).get(role,+extract,+value.retry,Date.now(),+!!allowed,since??0,opened,opened,opened,+!!allowed,since??0);
+      const pending=extract?w.pending(role,false,since):[];
       const now=Date.now(),idle=value.idle*60000;
-      const last=time(pending.at(-1)?.created_at),oldest=time(pending[0]?.created_at);
+      const last=sourceTime(pending.at(-1)?.created_at),oldest=sourceTime(pending[0]?.created_at);
       // Respect small user thresholds. Let sparse conversations age out of
       // batching at the next idle check, even with only a single message.
       const idleAt=Math.max(last+idle,pending.length>=5?0:oldest+3*idle);
       const due=pending.length>=value.interval?fresh:pending.length>0&&now>=idleAt&&(fresh||idleAt>opened);
-      if(allowed&&!previous&&last<Date.now()-86400000)continue;
       if(!previous&&!due)continue;
       w.prepareWrite();
-      const job=previous?String(previous.id):w.enqueue(role);
+      const job=previous?String(previous.id):w.enqueue(role,undefined,since);
       if(!job)continue;
       this.running.add(role);
-      const work=w.execute(role,job,false,authorize,signal).catch(()=>{}).finally(()=>this.running.delete(role));
+      const work=w.execute(role,job,false,authorize,signal,!!allowed).catch(()=>{}).finally(()=>this.running.delete(role));
       if(allowed)return work;
     }
   }

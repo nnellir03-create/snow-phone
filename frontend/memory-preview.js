@@ -578,7 +578,7 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       }
       if(action==='test')return sync(s,s.sections?viewOperation(s,p.key):undefined);
       if(action==='run')return sync(s,{action:'run'});
-      if(['approve','reject','retry'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});
+      if(['approve','reject','retry','splitFailed'].includes(action))return sync(s,{action,job:s.logs[Number(value)].job});
       if(action==='delete'){
         if(item.archived||!await phoneDialogs.confirm(tr('删除会移入归档，可恢复。原消息和收藏将保留。','Move to the archive? You can restore it later. Messages and favorites are kept.')))return;
         return sync(s,{action:'archive',id:item.id,value:true},true);

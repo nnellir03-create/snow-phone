@@ -278,27 +278,57 @@ export class ContextBuilder {
       return {selected,tokens};
     }
   }
-  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object;source?:object}[],
-    budget:number,count:number,instruction:string,omitted?:Map<string,'count'|'present'|'budget'>){
+  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object;source?:object;requested?:boolean}[],
+    budget:number,count:number,instruction:string,omitted?:Map<string,'count'|'present'|'budget'|'duplicate'>){
     const selected:typeof rows=[];
     const existing=context.messages.map(m=>m.content).join('\n');
+    const present=(text:string)=>!text.trim()||existing.includes(text)||existing.includes(JSON.stringify(text).slice(1,-1));
+    const serialize=(row:typeof rows[number])=>JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event,source:row.source});
+    const header=Buffer.byteLength(instruction+'\n');
+    const messages:Message[]=[];
     let remaining=Math.min(budget,memoryRoom(context));
-    let tokens=0;
+    let tokens=0,hasSource=false,reserved:number|undefined,reservedText:string|undefined;
     for(const row of rows){
       if(selected.length>=count){
         if(!omitted)break;
         omitted.set(row.id,'count');
         continue;
       }
-      if(!row.content.trim()||existing.includes(row.content)||existing.includes(JSON.stringify(row.content).slice(1,-1))||
-        selected.some(other=>other.content===row.content)){omitted?.set(row.id,'present');continue}
-      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event,source:row.source});
-      const cost=estimate(content);
-      if(cost>remaining){omitted?.set(row.id,'budget');continue}
-      context.messages.splice(context.messages.length-1,0,{role:'user',content});
+      if(present(row.content)||selected.some(other=>other.content===row.content)){omitted?.set(row.id,'present');continue}
+      // Keep rank order, but don't spend the last slot or bytes on a reference
+      // before the first eligible ordinary hit. No reserve for an empty match.
+      if(row.source&&!row.requested&&reserved===undefined){
+        reserved=0;
+        for(const candidate of rows){
+          if(candidate.source||present(candidate.content)||selected.some(other=>other.content===candidate.content))continue;
+          const size=estimate(serialize(candidate));
+          if((selected.length?0:header)+size<=remaining){reserved=size;reservedText=candidate.content;break}
+        }
+      }
+      const hold=row.source&&!row.requested?reserved??0:0;
+      if(hold&&selected.length+1>=count){omitted?.set(row.id,'count');continue}
+      const content=serialize(row);
+      const warning=row.source&&!hasSource?Buffer.byteLength(memoryPromptsV1.materials):0;
+      const cost=estimate(content)+(selected.length?0:header)+warning;
+      if(cost+hold>remaining){omitted?.set(row.id,'budget');continue}
+      if(row.source){
+        hasSource=true;
+        // This representation already covers the reserved text. A different
+        // ordinary match may still need a slot when the next reference arrives.
+        if(row.content===reservedText){reserved=undefined;reservedText=undefined;}
+      }else reserved=0;
+      messages.push({role:'user',content});
       remaining-=cost;
       tokens+=cost;
       selected.push(row);
+    }
+    if(messages.length){
+      if(omitted&&rows.some(row=>row.source)){
+        const picked=new Map(selected.map(row=>[row.content,row.id]));
+        for(const row of rows)if(picked.has(row.content)&&picked.get(row.content)!==row.id)omitted.set(row.id,'duplicate');
+      }
+      messages[0].content=instruction+(hasSource?memoryPromptsV1.materials:'')+'\n'+messages[0].content;
+      context.messages.splice(context.messages.length-1,0,...messages);
     }
     context.tokens.memory+=tokens;
     return {selected,tokens};
