@@ -17,6 +17,17 @@ function visitText(packet){
   return focus==='invitation'?'Shall we tap a glowing jellyfish together?':
     focus==='seed'?'I found a '+foundSeed+' seed for you.':note;
 }
+// Check resolved colours with the account's global form and sheet rules loaded.
+async function checkGardenInk(scope,selectors){
+  for(const selector of selectors){
+    const [color,background]=await scope.locator(selector).first().evaluate(el=>{
+      const css=globalThis.getComputedStyle(el);
+      return [css.color,css.backgroundColor];
+    });
+    assert.ok(['rgb(255, 241, 205)','rgb(255, 247, 233)','rgb(240, 225, 250)'].includes(color),selector+' '+color);
+    assert.notEqual(background,'rgb(255, 255, 255)',selector);
+  }
+}
 const select=async(page,key)=>page.locator(key).tap();
 const openGarden=async (page,art=true,beforeEnter)=>{
   await page.locator('#dock [data-go=messages]').waitFor();
@@ -130,6 +141,8 @@ test('Dream pot and banks grow by local date, never on load, and survive reloadi
   await select(page,'[data-couple-panel=dream-journal]');
   await select(page,'[data-couple-dialog=dream-journal] [data-dream=specimen]');
   const entry=page.locator('dialog[open] [data-dream-bed]:visible');
+  await checkGardenInk(entry,['h3','figcaption','label','textarea','.dg-primary','.dg-track button span']);
+  await checkGardenInk(page.locator('dialog[open]'),['.dg-album p','.dg-seeds button','.dg-turns span']);
   const textSize=el=>globalThis.getComputedStyle(el).fontSize;
   assert.equal(await page.locator('dialog[open] .dg-seeds button').first().evaluate(textSize),'12px');
   assert.equal(await entry.locator('h3').evaluate(textSize),'13px');
@@ -231,6 +244,7 @@ test('The sweet pea has glass controls and a signed letter and seed parcel resti
   await checkFace('dialog[open] blockquote p');
   await checkFace('dialog[open] blockquote footer span');
   await checkFace('dialog[open] h2');
+  await checkGardenInk(page.locator('dialog[open]'),['h2','h3','blockquote p','blockquote footer','.dg-present','.sheet-close']);
   assert.equal(await page.locator('dialog[open] h2').evaluate(el=>globalThis.getComputedStyle(el).fontSize),'15px');
   assert.equal(await page.locator('dialog[open] blockquote p').first().evaluate(el=>globalThis.getComputedStyle(el).fontSize),'13px');
   await cdp.detach();
@@ -249,6 +263,7 @@ test('The sweet pea has glass controls and a signed letter and seed parcel resti
     const loaded=await el.ownerDocument.fonts.load('600 22px "Petal Serif"','梦境碎片');
     return loaded.length>0&&el.scrollWidth<=el.clientWidth+1;
   }));
+  await checkGardenInk(dialog,['.dg-cache strong','[data-dream=exchange]']);
   assert.equal(await dialog.locator('.dg-cache .dg-crystal').count(),1);
   assert.equal(await dialog.locator('[data-dream=exchange] .dg-crystal').count(),1);
   assert.equal(writes.length,0);

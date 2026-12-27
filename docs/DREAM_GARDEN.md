@@ -51,7 +51,7 @@
 
 [界面样式](../frontend/dream.css)与[本地素材](../frontend/garden/)按需加载。19 张 WebP 包括 14 张基础图、花台信件和赠种袋共用的物件图、碎片水晶和 3 张近景花朵图集。非玫瑰盆栽初绽或打开相应单株页时才加载所需近景图集。粉玫瑰调整花冠角度、花瓣层次和枝条明暗，水池、月拱和花台在底图缓存时增强局部对比，盆底增加接触阴影，其余 17 种按品种调整花瓣饱和度，给白花保留珠光亮部。岸边继续使用小花图集。美术素材由 ImageGen 生成，运行时无需图像生成请求。
 
-中文标题使用小幅渐变矢量字标并保留可访问文字。花园单独引用已有的 Smiley Sans 字体，便签、图鉴和评语中英文共用同一字形风格，缺字时回退。照料提示保留浅色渐隐底，使用 13px 暖金色文字和紫色阴影。图鉴花名 12px，便签正文、评语和输入框 13px，浮窗标题 15px。水晶达到兑换条件时闪光，照料、收种和解锁提示显示对应的水晶或花朵。照料工具仍沿用玻璃圆键。
+中文标题使用小幅渐变矢量字标并保留可访问文字。花园单独引用已有的 Smiley Sans 字体，便签、图鉴和评语中英文共用同一字形风格，缺字时回退。花园浮窗、便签、图鉴、评语框和领取按钮使用深紫半透明底，标题与操作用暖金，正文用象牙色，署名、日期与页码用浅丁香色。照料提示用 13px 暖金字配紫色渐隐底。仅在本模块覆盖通用输入框的白底。图鉴花名 12px，便签正文、评语和输入框 13px，浮窗标题 15px。水晶达到兑换条件时闪光，照料、收种和解锁提示显示对应的水晶或花朵。照料工具仍沿用玻璃圆键。
 
 ### 盆栽株形参考
 
@@ -242,3 +242,7 @@ npm --prefix server run build
 node_modules/.bin/eslint frontend/dream-audio.js frontend/dream-garden.js frontend/dream-scene.js frontend/together.js server/tests/app-snapshot.test.mjs server/tests/web-dream-garden.test.mjs
 node --test --test-concurrency=2 server/tests/app-snapshot.test.mjs server/tests/dream-garden.test.mjs server/tests/web-dream-garden.test.mjs server/tests/character-output.test.mjs server/tests/app-tool-policy.test.mjs server/tests/core-language.test.mjs server/tests/direct-app-turn.test.mjs server/tests/private-workflow.test.mjs server/tests/workflow-reads.test.mjs tests/dream-garden.test.cjs tests/frontend-modules.test.cjs
 ```
+
+### 花园配色复测（本地）
+
+Docker 内 Node 24.13.0、npm 11.20.0、Playwright 1.58.2。合成账号下先复现便签标题仍为深色（退出 1）。更新后 `node_modules/.bin/eslint server/tests/web-dream-garden.test.mjs` 与 `node --test server/tests/web-dream-garden.test.mjs` 均退出 0，23/23 通过，无跳过。检查账号版实际渲染的标题、便签、图鉴、评语输入框、记录、礼物和兑换文字。另用 320×568、390×844、1280×900 检查离线预览。未验证本次远程 CI 或真机。
