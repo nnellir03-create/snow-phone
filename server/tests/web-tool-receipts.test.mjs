@@ -39,7 +39,8 @@ test('garden receipt confirms the saved daily reward as well as the turn',async(
     structuredClone,localDay:date=>date.toISOString().slice(0,10),
     commitAppToolFields:async fields=>{ctx.saved=structuredClone(fields.couples.a);},
     savedCouple:()=>ctx.saved};
-  const garden=phoneFactory('garden',ctx,'gardenDailyTasks')(ctx);
+  const plants=phoneFactory('dream-plants',ctx)();
+  const garden=phoneFactory('garden',ctx,'gardenDailyTasks')({...ctx,plants});
   const actions=phoneFactory('private-actions',ctx)({...ctx,...garden,pageWrites:ctx,
     savedCouple:(...args)=>ctx.savedCouple(...args)});
   Object.assign(ctx,garden,actions);

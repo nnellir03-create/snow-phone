@@ -145,9 +145,10 @@ test('private chat cancels a running desktop plan and waits for cleanup',async t
   assert.deepEqual(gate.counts,{active:0,queued:0});
 });
 
-for(const busy of [note,invite,undefined])test(busy?
+for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
+  (legacy?'Unknown session lifetime: ':'Known session lifetime: ')+(busy?
   'account page retries '+busy+' once after the private turn releases the role':
-  'a refused renewal after seventeen hours cannot write or replay the missed invitation on reload',{timeout:30000},async t=>{
+  'a refused renewal after seventeen hours cannot write or replay the missed invitation on reload'),{timeout:30000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'timed-app-'));
   let app,browser,channel;
   t.after(async()=>{
@@ -167,7 +168,11 @@ for(const busy of [note,invite,undefined])test(busy?
     const config=options.repository,base='https://synthetic.example/v1/';
     config.approve(base,0);
     config.activate(config.save({base,key:'fixture',model:'mock',label:'mock',parameters:{},protocol:'openai-compatible'},1),2);
-    return createCore({...options,chat:{...options.chat,transport}});
+    const core=createCore({...options,chat:{...options.chat,transport}});
+    // An older gateway can omit the lifetime. Keep the real session and its server-side expiry.
+    if(legacy)core.addHook('preSerialization',async(req,_reply,value)=>
+      req.url==='/api/v1/b2/settings-session'&&value?.csrf?{csrf:value.csrf}:value);
+    return core;
   });
   app=target.app;
   const repo=target.authority.repo;
@@ -201,11 +206,14 @@ for(const busy of [note,invite,undefined])test(busy?
     const saved=status===200&&page.waitForResponse(r=>r.request().method()==='PUT'&&
       new URL(r.url()).pathname==='/api/v1/business/page'&&r.request().postData().includes(
         scene===note?'"text":"Synthetic note."':'"question":"Which one?"'));
+    const start=sessions.length;
     await advance(ms);
     const result=await response;
     if(ms>=3600000){
-      assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
-      assert.deepEqual(sessions.slice(-3),[['timed-work',401],['settings-session',200],['timed-work',200]]);
+      if(legacy)assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
+      assert.deepEqual(sessions.slice(start),[
+        ...(legacy?[['timed-work',401]]:[]),['settings-session',200],['timed-work',200]
+      ]);
     }
     assert.equal(result.status(),status,await result.text());
     assert.equal(await result.request().headerValue('x-sp-bill-role'),'a');
@@ -241,11 +249,13 @@ for(const busy of [note,invite,undefined])test(busy?
     const before=repo.watermark(),renew='**/api/v1/b2/settings-session';
     await page.route(renew,route=>route.fulfill({status:401,json:{error:'session_required'}}));
     const denied=page.waitForResponse(r=>r.url().endsWith('/settings-session')&&r.status()===401);
+    const start=sessions.length,priorPolls=polls.length;
     await advance(17*3600000);
     await denied;
     await page.waitForLoadState('networkidle');
-    assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
-    assert.deepEqual(sessions.slice(-2),[['timed-work',401],['settings-session',401]]);
+    if(legacy)assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
+    assert.deepEqual(sessions.slice(start),[...(legacy?[['timed-work',401]]:[]),['settings-session',401]]);
+    assert.equal(polls.length,priorPolls+(legacy?1:0));
     assert.deepEqual(repo.watermark(),before);
     await page.unroute(renew);
     await page.reload({waitUntil:'networkidle'});

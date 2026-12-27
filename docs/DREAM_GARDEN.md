@@ -66,6 +66,16 @@
 
 动画上限约 30 帧每秒，页面隐藏时暂停，离开场景时移除监听和动画帧。关闭界面动效或开启系统减少动态效果后仍可照料。若图片加载失败，可在花园里重载画面。
 
+## 线上版本整合验证
+
+与 `b1fe3e7` 整合后，[首轮 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52053508766) 的两组旧夹具在 Docker 复现 4 项失败（12/16，退出 1）。[定时任务](../server/tests/timed-app-events.test.mjs)现在分别检查已知到期时间时先续期、未知时间时保留 401 后续期。两种路径均检查私聊占用后只重试一次、续期被拒后不写入及刷新不补发。[旧盆回执](../server/tests/web-tool-receipts.test.mjs)使用和入口一致的花种模块，保留每日奖励与写入冲突断言。
+
+使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium r1208，以下命令 21/21 通过，无跳过，退出 0。两份修改的测试经 ESLint 检查退出 0。
+
+```sh
+node --test --test-concurrency=2 server/tests/timed-app-events.test.mjs server/tests/web-tool-receipts.test.mjs server/tests/web-timed-session.test.mjs
+```
+
 ## 定向验收
 
 ### 花种、邀请、会话与 11lab 验收
