@@ -67,12 +67,19 @@ async function gardenPage(t,{dream={},legacy,desktop='a',provider=false,permissi
 
 test('Dream pot and banks grow by local date, never on load, and survive reloading and repeat play',async t=>{
   const {page,action,saved,writes,visits}=await gardenPage(t);
-  const assets=[];
-  page.on('response',r=>{if(r.url().includes('/frontend/garden/'))assets.push(r.headers()['content-type']);});
+  const assets=[],layers=[];
+  page.on('response',r=>{
+    if(!r.url().includes('/frontend/garden/'))return;
+    const name=r.url().split('/').pop();
+    if(['bank.webp','sprigs.webp','jellies.webp'].includes(name))layers.push([name,r.headers()['content-type']]);
+    else assets.push(r.headers()['content-type']);
+  });
   await page.goto(origin,{waitUntil:'networkidle'});
   assert.equal(assets.length,0);
+  assert.equal(layers.length,0);
   await openGarden(page);
   assert.ok(assets.length===7&&assets.every(type=>type==='image/webp'));
+  assert.deepEqual(layers.sort(),['bank.webp','jellies.webp','sprigs.webp'].map(key=>[key,'image/webp']));
   assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
   assert.equal(await page.locator('[data-dream=plant]').count(),3);
   assert.equal(writes.length,0);
@@ -262,6 +269,63 @@ test('Dragging a tool needs a drop over the pot, repeat gestures stay visual, an
   assert.notEqual(await pixels(),frame);
   assert.equal(writes.length,1);
   assert.equal(saved().dream.active.days.length,4);
+});
+
+test('The moon and its arches keep equal horizontal and vertical scale on tall and short phones',async t=>{
+  const {page,writes}=await gardenPage(t);
+  await page.addInitScript(()=>{
+    const proto=globalThis.CanvasRenderingContext2D.prototype,draw=proto.drawImage;
+    globalThis.moonScales=[];
+    proto.drawImage=function(source,...args){
+      if(source.src?.endsWith('/garden/pool.webp')){
+        const {width:w,height:h}=source;
+        const [sx,sy,sw,sh,,,dw,dh]=args.length===8?args:[0,0,w,h,...args];
+        if(sx<=.63*w&&sx+sw>=.63*w&&sy<=.2*h&&sy+sh>=.2*h){
+          const matrix=this.getTransform();
+          globalThis.moonScales.push({width:globalThis.innerWidth,ratio:matrix.a*(dw??w)/sw/(matrix.d*(dh??h)/sh)});
+        }
+      }
+      return draw.call(this,source,...args);
+    };
+  });
+  await page.setViewportSize({width:390,height:880});
+  await page.goto(origin);
+  await openGarden(page);
+  for(const [width,height] of [[390,880],[375,630]]){
+    await page.setViewportSize({width,height});
+    await page.waitForFunction(w=>globalThis.moonScales.at(-1)?.width===w,width);
+    const ratio=await page.evaluate(()=>globalThis.moonScales.at(-1).ratio);
+    assert.ok(Math.abs(ratio-1)<.005,'Moon aspect ratio at '+width+' × '+height+' was '+ratio);
+  }
+  assert.equal(writes.length,0);
+});
+
+test('Hiding the controls, stroking the pool and tapping jellyfish do not save or wake a role',async t=>{
+  const bed={species:'pinkrose',started:now-8*oneDay,movedAt:now,
+    days:Array.from({length:7},(_,i)=>({day:date(i-7),user:{task:'water',at:now+(i-7)*oneDay}}))};
+  const {page,writes,visits}=await gardenPage(t,{dream:{beds:[bed]}});
+  await page.setViewportSize({width:320,height:568});
+  await page.goto(origin);
+  await openGarden(page);
+  const toggle=page.locator('.dg-view'),top=page.locator('.dream-garden>header');
+  await toggle.tap();
+  await top.waitFor({state:'hidden'});
+  assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+  await toggle.tap({position:{x:16,y:255}});
+  await top.waitFor();
+  assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+  await toggle.tap();
+  await page.keyboard.press('Escape');
+  await top.waitFor();
+  await select(page,'.dg-jelly.far');
+  await page.mouse.move(30,323);
+  await page.mouse.down();
+  await page.mouse.move(20,239,{steps:10});
+  await page.mouse.up();
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  await page.locator('.dream-garden canvas').tap({position:{x:20,y:239}});
+  await page.locator('[data-dream-bed="0"][open]').waitFor();
+  assert.equal(writes.length+visits.length,0);
 });
 
 test('A missing pool image can be retried inside the garden without saving or waking the partner',async t=>{

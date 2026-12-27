@@ -54,6 +54,14 @@ test('existing music entry serves approved scripts and keeps localhost challenge
     assert.match(response.headers.get('content-type'), /^text\/javascript/);
     assert.ok((await response.text()).length > 0);
   }
+  for (const id of ['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies']) {
+    const file = 'frontend/garden/' + id + '.webp';
+    const response = await fetch(origin + '/' + file);
+    assert.equal(response.status, 200, file);
+    assert.equal(response.headers.get('content-type'), 'image/webp');
+    const disk = require('node:fs').readFileSync(path.join(__dirname, '..', file));
+    assert.ok(disk.length > 0 && disk.equals(Buffer.from(await response.arrayBuffer())), file);
+  }
   const {phoneScripts} = require('../snow-phone-music.cjs');
   assert.deepEqual(scripts.flatMap(file => phoneScripts.get('/' + file) ?? [file]), files.filter(file => file.endsWith('.js')));
   assert.equal(new Set(files).size, files.length);
