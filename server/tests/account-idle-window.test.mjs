@@ -10,13 +10,19 @@ const clock=readFileSync(new URL('../../frontend/clock.js',import.meta.url),'utf
 test('a delayed opening check and a minute tick issue a single regular poll in either order',()=>{
   for(const order of ['opening','minute','same-minute']){
     const calls=[];
+    const subscriptions=[],refreshed=[];
     const DateStub=class extends Date{static now(){return order==='same-minute'?65000:121000;}};
     const ctx={Date:DateStub,openedAt:60000};
     const {opening:delayed,pageEvents:tick}=pageTimers(ctx,{openedAt:ctx.openedAt,accountMode:true,
+      pageWrites:{bindBackgroundContacts(refresh){subscriptions.push(refresh);}},
+      refreshRecoveredChat:role=>refreshed.push(role),
       accountWork:()=>(changed=false)=>calls.push(changed)});
+    assert.equal(subscriptions.length,1,order);
     if(order==='minute')tick();
     delayed();
     tick();
+    subscriptions[0]([{role:'a'}]);
+    assert.deepEqual(refreshed,['a'],order);
     assert.deepEqual(calls,[order==='same-minute'],order);
   }
 });

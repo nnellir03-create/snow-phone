@@ -83,6 +83,7 @@ Docker 隔离环境使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chr
 
 - 服务端组 558/558、私聊工具组 284/284、入口与存储组 33/33，均退出 0。补测先重现只读历史、重复查询、错误排期与表情包共存、梦境花园待办遗漏，再验证修复。
 - 浏览器与前端组 127/131，退出 1。四个失败均为 Chromium 启动时的 SIGSEGV。原用例在新容器单独重跑 3/4，退出 1。余下的聊天恢复用例随完整恢复文件、网关及唤醒通路复跑 38/38，退出 0。所有失败用例均已通过，断言和超时不变。两个前端测试组有重复。
+- [首轮 PR 检查](https://github.com/nnellir03-create/snow-phone/actions/runs/52127912412)中，服务端第 4 组的定时器夹具缺少后台消息订阅接口。Docker 原样复现 0/1，退出 1。补齐夹具后原用例 1/1，相关定向组 26/26，ESLint 及测试均退出 0。三个时序均断言只绑定一次，恢复消息只刷新对应聊天，不引入额外轮询。
 
 ```sh
 node --test --test-concurrency=2 --test-reporter=spec \
@@ -109,6 +110,10 @@ node --test --test-concurrency=1 --test-reporter=spec \
 node --test --test-concurrency=1 --test-reporter=spec \
   server/tests/web-recover-chat.test.mjs server/tests/wake-flow.test.mjs server/tests/wake-calendar-flow.test.mjs \
   server/tests/wake-recovery.test.mjs server/tests/wake-ui.test.mjs server/tests/task-gateway-chat.test.mjs
+node --test --test-reporter=spec --test-name-pattern="delayed opening check" server/tests/account-idle-window.test.mjs
+node --test --test-concurrency=1 --test-reporter=spec \
+  server/tests/account-idle-window.test.mjs server/tests/timed-page-retry.test.mjs \
+  server/tests/web-timed-session.test.mjs server/tests/wake-recovery.test.mjs
 ```
 
 ### 对齐前的独立分支
