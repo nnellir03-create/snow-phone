@@ -47,6 +47,28 @@ export function fallbackTopicKeys(text:string){
   // Strip only the possessive suffix in the lookup copy, before segmentation.
   return terms(text.slice(-2048).replace(/(\p{Script=Latin})['’]s(?![\p{L}\p{N}])/giu,'$1'),true).keys;
 }
+
+// Only a complete phrase can supplement a missed ordinary lookup. Retain
+// even one-character names and weekdays the segmenter treats as noise.
+export function recalledPhrase(text:string){
+  if(text.length>256)return;
+  const match=normalize(text).trim().match(/^(?:我|你)?(?:刚刚|刚才)?(?:突然|忽然)?又?(?:想起|想到|记起|还记得)(?:来)?了?(?:咱们|我们)?(?:那次|那回|当时)?在?([\p{Script=Han}]{4,64}?)(?:的事|的事情)?[了吗呢呀啊]?[。!?]*$/u);
+  const phrase=match?.[1];
+  if(phrase&&/别提|保密|不要提|别说|不要说|别再说/u.test(phrase))return {refused:true} as const;
+  // Open questions use the existing subject and date resolver. The answer
+  // cannot be expected to contain the interrogative in the question.
+  if(!phrase||interrogative.test(phrase)||/谁|几[号点日月年次种个]|怎么|多久/u.test(phrase))return;
+  const strict=phrase.includes('的')||phrase.search(dated)>=0||/不|没|勿|并非|忘掉|记错|取消|更正/u.test(phrase);
+  if(!strict&&topicKeys(phrase).length<2)return;
+  // The capture contains Han characters only. A platform number, date or
+  // quantity cannot start or end partway through another numeral.
+  const numeral='[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟\\p{Nd}]';
+  const digit=new RegExp(numeral,'u');
+  const left=digit.test(phrase[0])?'(?<!'+numeral+')':'';
+  const right=digit.test(phrase.at(-1)!)?'(?!'+numeral+')':'';
+  const literal=new RegExp(left+phrase+right,'u');
+  return {literal,strict:strict||digit.test(phrase[0])};
+}
 export function hasTopic(text:string){return topicKeys(text).length>0}
 
 // Use noun phrases as lexical evidence. Retain identity, explicit dates and

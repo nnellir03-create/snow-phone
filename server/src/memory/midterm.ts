@@ -4,7 +4,7 @@ import {memoryPromptsV1} from '../prompts.ts';
 import {fail,type Message} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import type {MemoryWriter} from './jobs.ts';
-import {corrected,dialogueScope,rankMidterm} from './midterm-match.ts';
+import {corrected,dialogueScope,rankMidterm,recalledPhrase} from './midterm-match.ts';
 import {detachedReply,validOriginals} from './source-window.ts';
 
 const week=168*3600000;
@@ -43,6 +43,8 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   candidates:Parameters<ContextBuilder['addCharacterMemories']>[1],
   rerank?:(texts:string[],lexical:number[],check:()=>void)=>Promise<number[]>):Promise<MidtermRead|undefined>{
   if(memoryPrivacyBoundary(text))return;
+  const phrase=recalledPhrase(text);
+  if(phrase?.refused)return;
   const weights=writer.permissions(role).value.hybrid;
   const lexical=!weights?.enabled||weights.lexical>0;
   if(!lexical&&!rerank)return;
@@ -126,7 +128,8 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   function* ranked(){
     for(const index of order){
       selected=corrected(timeline,pool[index],text);
-      yield selected.chain.at(-1)!;
+      const latest=selected.chain.at(-1)!;
+      if(!phrase?.strict||phrase.literal.test(latest.text.normalize('NFKC')))yield latest;
     }
   }
   // Price the existing OB order on a scratch context, including correction refs.
@@ -142,7 +145,7 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
     slots-=keep;
     available-=builder.addCharacterMemories(preview(),selected.slice(0,keep),budget,keep,memoryPromptsV1.recall).tokens;
   }
-  const result=builder.addMidterm(context,ranked(),hit=>selected?.companion??(!scoped&&hit.turn?
+  const result=builder.addMidterm(context,ranked(),hit=>phrase?.strict?undefined:selected?.companion??(!scoped&&hit.turn?
     eligible.find(other=>other.turn===hit.turn&&(other.author==='user')!==(hit.author==='user')):undefined),budget,slots,available);
   if(!result||!selected)return;
   const hit=result.selected[0];

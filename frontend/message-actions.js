@@ -292,6 +292,8 @@ function recallDetails(data){
   ]);
   group(t('检索过程','Retrieval'),[
     [t('普通检索','Standard search'),lookup],
+    ...(Number.isInteger(data.eligible)&&Number.isInteger(data.vectorReady)?
+      [[t('向量就绪 / 可检索普通记忆','Vectors ready / eligible memories'),data.vectorReady+' / '+data.eligible]]:[]),
     [t('普通记忆初次命中','Initial memory matches'),data.raw],
     [t('关键词命中','Keyword matches'),data.lexical],
     [t('语义检索','Semantic search'),semantic],

@@ -8,7 +8,7 @@ import {abortable} from '../upstream.ts';
 import {barText,sceneMatch,recentForScene,projectedContext,sceneBooks,type Scope} from './scene-context.ts';
 import {validOriginals} from './source-window.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
-import {fallbackTopicKeys,hasActionQuestion,questionEvidence} from './midterm-match.ts';
+import {fallbackTopicKeys,hasActionQuestion,questionEvidence,recalledPhrase} from './midterm-match.ts';
 import {ContextBuilder} from '../context.ts';
 import type {LocalMemoryRef} from '../business/chat-context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
@@ -141,6 +141,7 @@ type RecallDiagnostics={
   elapsedMs:number;lookup:'ok'|'timeout'|'unavailable'|'disabled'|'privacy'|'warming';
   semantic:'ready'|'partial'|'unavailable'|'disabled'|'timeout'|'skipped';
   raw:number;filtered:number;regular:number;materials:number;dialogue:number;tools:number;
+  eligible?:number;vectorReady?:number;
   duplicate:number;present:number;budget:number;count:number;lexical:number;semanticHits:number;
 };
 type RecallRefs={reason?:string;diagnostics?:RecallDiagnostics;local?:LocalMemoryRef[];dialogue?:DialogueRef[];history?:{id:string;digest:string}[];phase?:{id:string;digests:string[]}};
@@ -169,8 +170,9 @@ export class MemoryService{
     };
     const work=w.manager.run(role,randomUUID(),async ob=>{
       const {rows}=await ob.indexed(check);
-      const {value}=w.permissions(role);
-      if(this.index.encoder){
+      const {value}=w.permissions(role),weights=value.hybrid??standardWeights;
+      if(this.index.encoder&&weights.enabled&&weights.semantic){
+        this.index.encoder.prime?.();
         const documents=value.retrieve?materialRows(materials(w,role)):[];
         this.warmVectors(role,this.modelRows(role,[...rows,...documents]));
       }
@@ -397,6 +399,15 @@ export class MemoryService{
   private ranked(role:string,pool:Bucket[],lexical:Bucket[],matches:{id:string;score:number}[]|undefined,text:string,
       weights:z.infer<typeof weightsSchema>,facts?:ReturnType<typeof rankFacts>,barMatch?:ReturnType<typeof sceneMatch>){
     const linked=facts?.linked;
+    const phrase=recalledPhrase(text);
+    if(phrase?.refused)return {rows:[],diagnostics:[]};
+    // A high similarity score must not bypass a possessive or date in a
+    // conversational phrase. Keep the same scope for documents and memories.
+    if(phrase?.strict){
+      const matchesPhrase=(r:Bucket)=>phrase.literal.test((r.title+' '+r.content).normalize('NFKC').toLowerCase());
+      pool=pool.filter(matchesPhrase);
+      lexical=lexical.filter(matchesPhrase);
+    }
     const qualifies=qualifierMatch(text);
     if(qualifies){
       const eligible=(row:Bucket)=>row.pinned||facts?.history.has(row.id)||qualifies(row,facts?.meta.get(row.id)?.eventOn);
@@ -434,7 +445,7 @@ export class MemoryService{
         const exact=pool.filter(row=>{
           if(row.pinned||row.material)return false;
           const value=(row.title+' '+row.content).normalize('NFKC').toLowerCase();
-          return patterns.every(p=>typeof p==='string'?value.includes(p):p.test(value));
+          return phrase?.literal.test(value)||patterns.every(p=>typeof p==='string'?value.includes(p):p.test(value));
         });
         if(exact.length<=6)lexical=[...lexical.filter(r=>!r.material),...exact,...lexical.filter(r=>r.material)];
       }
@@ -526,7 +537,9 @@ export class MemoryService{
     const local=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
     // Encoding runs alongside retrieval. An optional CPU worker cannot hold
     // an otherwise complete turn for the whole ordinary search deadline.
-    const semanticSignal=AbortSignal.any([local,AbortSignal.timeout(120)]);
+    const cutoff=performance.now()+120;
+    const stopQuery=new AbortController();
+    const semanticSignal=AbortSignal.any([local,indexed?stopQuery.signal:AbortSignal.timeout(120)]);
     const encoding=(hybrid||shortQuery)&&weights.semantic&&available&&allowed()?
       this.index.query(text,semanticSignal,shortQuery).catch(()=>undefined):undefined;
     let {rows,originals,pool,observed,current,failure}=available
@@ -541,6 +554,7 @@ export class MemoryService{
     };
     let vector:Float32Array|undefined;
     const raw=originals.length,rejected=Math.max(0,raw-rows.length);
+    const ordinary=inspect&&read&&!failure&&!memoryPrivacyBoundary(text)?pool.slice():undefined;
     let duplicate=0,lexical=rows.length;
     let semantic:RecallDiagnostics['semantic']=!read||!weights.enabled||!weights.semantic?'disabled':
       !this.index.encoder?'unavailable':'skipped';
@@ -570,7 +584,14 @@ export class MemoryService{
     let matches:{id:string;score:number}[]|undefined;
     if((hybrid||shortQuery)&&read&&deadline>Date.now()){
       try{
-        vector=await encoding;
+        // Allow encoding to overlap all mandatory work. Once the original
+        // foreground allowance has elapsed, take only an already settled result.
+        if(encoding){
+          const left=Math.floor(cutoff-performance.now());
+          if(left<=0)stopQuery.abort();
+          const timer=left>0?setTimeout(()=>stopQuery.abort(),left):undefined;
+          try{vector=await encoding}finally{clearTimeout(timer)}
+        }
         if(hybrid&&pool.length&&(!weights.semantic||vector)){
           matches=!vector?[]:indexed?this.index.readySearch(role,pool,vector,check):
             await this.index.search(role,pool,vector,local,check);
@@ -602,7 +623,8 @@ export class MemoryService{
     const candidates=this.candidates(role,rows,facts,track?'live':'none',paragraph);
     let midterm:MidtermRead|undefined;
     if(read&&input){
-      const rerankSignal=indexed?semanticSignal:local;
+      const left=Math.floor(cutoff-performance.now());
+      const rerankSignal=!indexed?local:left<=0?AbortSignal.abort():AbortSignal.any([local,AbortSignal.timeout(left)]);
       try{midterm=await readMidterm(w,role,ref.message,text,input,context,value.budget,value.count,candidates,
         vector&&!rerankSignal.aborted?(texts,order,unchanged)=>this.index.midterm(texts,order,vector!,weights,rerankSignal,()=>{check();unchanged()}):undefined)}
       catch{/* Optional local lookup. Never log the query or candidate messages. */}
@@ -652,6 +674,7 @@ export class MemoryService{
       lookup:!read?'disabled':memoryPrivacyBoundary(text)?'privacy':failure==='timeout'?'timeout':
         failure==='warming'?'warming':failure?'unavailable':'ok',
       semantic,raw,filtered:rejected,lexical,semanticHits:matches?.length??0,
+      ...(ordinary&&{eligible:ordinary.length,vectorReady:this.index.status(role,ordinary).ready}),
       regular:injected.length-documents,materials:documents,dialogue:refs.dialogue?.length??0,tools:0,
       duplicate:duplicate+dropped.filter(v=>v==='duplicate').length,
       count:dropped.filter(v=>v==='count').length,present:dropped.filter(v=>v==='present').length,

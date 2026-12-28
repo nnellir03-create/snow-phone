@@ -2,6 +2,8 @@
 
 ## 当前版本
 
+- 2026-12-28 私聊召回修复基于已上线的 [#55](https://github.com/nnellir03-create/snow-phone/pull/55)（08:49:33，香港时间，`ui9-8a1daf44775e`）。调整本地语义查询并行等待、中文短语匹配和本轮统计，见[记忆说明](docs/MEMORY.md)。此处仅记录开发基线，线上版本以发布回执为准。
+
 - 2026-12-27 香港时间 23:34:18，原账号站上线 [Wake 2.0](https://github.com/nnellir03-create/snow-phone/pull/53)，版本 `ui9-9831386390ed` 对应 [366c1bf](https://github.com/nnellir03-create/snow-phone/commit/366c1bfb5954437ef1ba820164ac03f6ba267872)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52128968313) 12/12 通过，5,190 个运行文件及 44 项匿名 HTTPS 检查通过。
 - 2026-12-27 香港时间 22:53:48，原账号站上线私聊记忆召回和「本轮记忆」窗口，保留梦境花园。发布版本 `ui9-8b076a5bf89a` 对应 [c268ecc](https://github.com/nnellir03-create/snow-phone/commit/c268ecc68559867a23c202331a82b1711d9a9657)，不含下方旧库编辑修复。
 - 2026-12-27 香港时间 13:58:22，原账号站上线 [梦境花园](docs/DREAM_GARDEN.md) 及私聊调整 `ui9-de6a6fb1186c`，对应 [e4d016d](https://github.com/nnellir03-create/snow-phone/commit/e4d016d35968d8f70464e71aece5571e071176dc)。[支线 CI](https://github.com/nnellir03-create/snow-phone/actions/runs/52064980760) 12/12 通过。

@@ -57,10 +57,11 @@ test('The separate turn window discards late replies and scrolls long evidence b
   await page.keyboard.press('Escape');
   await panel.waitFor({state:'detached'});
   await page.evaluate(()=>globalThis.fixture.messageMenu(globalThis.fixture.state.messages.at(-1)));
-  await show({recorded:true,items:[{title:'长记忆',text:'晨间散步。'.repeat(260)}],diagnostics});
+  await show({recorded:true,items:[{title:'长记忆',text:'晨间散步。'.repeat(260)}],diagnostics:{...diagnostics,eligible:899,vectorReady:812}});
   await page.evaluate(()=>globalThis.finishTurn({recorded:true,items:[{title:'Old reply',text:'Wrong turn'}]}));
   await details.locator('summary').tap();
   await details.locator('dl').last().waitFor();
+  assert.match(await details.textContent(),/812\s*\/\s*899/);
   // Wait for the shared disclosure transition before measuring the final scroll range.
   await page.waitForFunction(()=>{
     const open=globalThis.document.querySelector('.turn-recall-details[open]');

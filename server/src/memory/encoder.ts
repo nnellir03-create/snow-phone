@@ -13,6 +13,7 @@ const packagedModel=bundled&&['model_qint8_avx512_vnni.onnx','tokenizer.json','t
   .every(file=>existsSync(join(modelPath,file)))?modelPath:undefined;
 
 export type Encoder={version:string;dimensions:number;
+  prime?:()=>void;
   encode:(inputs:string[],signal:AbortSignal,background?:boolean,beforeDispatch?:()=>void)=>Promise<Float32Array[]>};
 type Job={id:number;inputs:string[];signal:AbortSignal;resolve:(v:Float32Array[])=>void;
   reject:()=>void;abort:()=>void;background:boolean;beforeDispatch?:()=>void};
@@ -43,6 +44,13 @@ export class LocalEncoder implements Encoder{
     for(const job of this.queue.splice(0))job.reject();
   }
   close(){this.stop(false)}
+  // Opening a chat can reuse cached vectors after the CPU process has exited.
+  // Load only the weights. Never queue a dummy query or retain user text.
+  prime(){
+    if(Date.now()<this.cooldown)return;
+    if(!this.worker)this.start();
+    else if(this.ready&&!this.running)this.dispatch();
+  }
   private dispatch(){
     if(this.running||!this.ready||!this.worker)return;
     clearTimeout(this.watchdog);
