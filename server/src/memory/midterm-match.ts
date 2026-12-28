@@ -58,6 +58,10 @@ export function recalledPhrase(text:string){
   // Open questions use the existing subject and date resolver. The answer
   // cannot be expected to contain the interrogative in the question.
   if(!phrase||interrogative.test(phrase)||/谁|几[号点日月年次种个]|怎么|多久/u.test(phrase))return;
+  // A version marker and field describe the request, not the stored wording.
+  // Leave simple historical questions to the subject-aware version resolver.
+  if(/^[^的]+(?:之前|原来|原先|原本|当初)的(?:地址|地点|时间|日期|位置|名字|名称)$/u.test(phrase)
+    &&phrase.search(dated)<0&&!/不|没|勿|并非|忘掉|记错|取消|更正/u.test(phrase))return;
   const strict=phrase.includes('的')||phrase.search(dated)>=0||/不|没|勿|并非|忘掉|记错|取消|更正/u.test(phrase);
   if(!strict&&topicKeys(phrase).length<2)return;
   // The capture contains Han characters only. A platform number, date or
