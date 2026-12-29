@@ -359,7 +359,10 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       });
     }
     if(accountTools)registerAccountHistory(app,access,authority.repo.conversations,accountActive);
-    if(authority)registerPageRoutes(app,access,authority.repo,bridge,visits?.consume);
+    if(authority)registerPageRoutes(app,access,authority.repo,bridge,visits?.consumeWrite,id=>{
+      try{options.repository.bill?.result(id,'saved',true,undefined,'garden-visit');}
+      catch{/* Billing is best effort. A committed write must still return its receipt. */}
+    });
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access,hasAccount?{

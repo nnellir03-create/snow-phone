@@ -15,7 +15,9 @@ import {openAuthority} from '../dist/business/authority.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {mock} from './sdk-provider.mjs';
 
-for(const single of [false,true])for(const kind of ['note','garden'])for(const protocol of ['openai-compatible','anthropic-native','gemini-native'])test(protocol+(single?' one request':' legacy')+' awake with a saved action and a call '+kind,async t=>{
+for(const single of [false,true])for(const protocol of ['openai-compatible','anthropic-native','gemini-native'])
+for(const kind of ['note','garden',...single&&protocol==='openai-compatible'?['note after unrelated save']:[]])
+test(protocol+(single?' one request':' legacy')+' awake with a saved action and a call '+kind,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'sp-flow-'))),business=join(root,'business');
   mkdirSync(business);
   await initialize(business);
@@ -39,6 +41,11 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
       action:{name:action.name,arguments:action.args},invitation:'start_voice_call'
     }});
     const response=mock(protocol,false,Boolean(step),false,{...step,id:'c'+index,text});
+    if(kind==='note after unrelated save')assert.equal(await page.evaluate(()=>{
+      const {state,saveFixture}=globalThis.flow;
+      state.roles.push({id:'b',name:'Other role',permissions:{}});
+      return saveFixture();
+    }),true);
     return new Response(response,{headers:{'content-type':'application/json'}});
   };
   const origin='https://phone.example',host='phone.example',pool=new Agent({keepAlive:true,maxSockets:3});
@@ -126,7 +133,9 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     await page.evaluate(()=>globalThis.flow.care());
     await page.clock.setFixedTime(new Date());
   }
+  const savedAction=kind==='note after unrelated save'?page.waitForRequest('**/token-bill/result'):undefined;
   await page.evaluate(()=>globalThis.window.dispatchEvent(new Event('online')));
+  if(savedAction)assert.equal((await savedAction).postDataJSON().outcome,'saved');
   const panel=page.locator('.voice-call.ringing');
   await panel.waitFor().catch(error=>{
     throw new Error('No incoming call '+kind+' '+JSON.stringify({errors,
@@ -150,7 +159,8 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     return {messages:state.messages.filter(m=>m.kind==='proactive'),plant:state.couples.a.garden.active,days:state.couples.a.garden.dream.active.days,notes:state.notes||[]};
   });
   assert.equal(current.messages.length,1);
-  if(kind==='note'){
+  if(kind==='note after unrelated save')assert.ok(await page.evaluate(()=>globalThis.flow.state.roles.some(r=>r.id==='b')));
+  if(kind!=='garden'){
     assert.equal(current.notes.length,1);
     assert.equal(current.notes[0].authorRole,'a');
     assert.equal(current.notes[0].id,current.messages[0].id);

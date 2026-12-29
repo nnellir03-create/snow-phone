@@ -424,7 +424,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       if(!verify()||state.couples[id]!==space||!space.acceptedAt||JSON.stringify(space.garden)!==before)
         throw Error('tool_state_conflict');
     };
-    if(gardenVisit)guard.gardenVisit=gardenVisit;
+    if(gardenVisit)guard.gardenVisit={...gardenVisit,role:id,before};
     return commitAppToolFields({couples:{...state.couples,[id]:{...space,garden}}},guard);
   }
   async function click(button){
@@ -529,19 +529,23 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
         if(!space?.acceptedAt||!plant||!state.roles.some(r=>r.id===id))continue;
         const today=plants.today(plant,day);
         if(today?.char||!today&&plant.days.length>=plants.goal)continue;
-        const before=JSON.stringify(space.garden),head=legacyStore.gardenHead();
-        const active=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
-        const result=await coreModelRequest('/garden-care',{method:'POST',signal:active,
-          body:{role:id,head,zone:Intl.DateTimeFormat().resolvedOptions().timeZone}});
-        if(!result?.id||result.role!==id||result.started!==plant.started||result.day!==day)continue;
-        const garden=structuredClone(space.garden);
-        if(!plants.care(garden,garden.dream.active,'char',result.task,day,result.at))continue;
-        garden.dream.lastVisit=result.id;
-        await commit(id,space,garden,before,()=>!active.aborted&&day===localDay(),{head,id:result.id,signal:active});
-        if(state.togetherRoleId===id&&panel){pendingVisit=true;refreshDay(Date.now());}
+        try{
+          const before=JSON.stringify(space.garden);
+          const active=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
+          const head=await legacyStore.gardenCareHead(id,active);
+          const result=await coreModelRequest('/garden-care',{method:'POST',signal:active,
+            body:{role:id,head,zone:Intl.DateTimeFormat().resolvedOptions().timeZone}});
+          if(!result?.id||result.role!==id||result.started!==plant.started||result.day!==day)continue;
+          const garden=structuredClone(space.garden);
+          if(!plants.care(garden,garden.dream.active,'char',result.task,day,result.at))continue;
+          garden.dream.lastVisit=result.id;
+          await commit(id,space,garden,before,()=>!active.aborted&&day===localDay(),{head,id:result.id,signal:active});
+          if(state.togetherRoleId===id&&panel){pendingVisit=true;refreshDay(Date.now());}
+        }catch(error){
+          // Another partner's changed plant or withdrawn grant is local to that space.
+          if(!['garden_target_changed','garden_permission_changed','tool_state_conflict'].includes(error.message))break;
+        }
       }
-    }catch{
-      // A stale page or a competing visit must recheck the saved plant on the next poll.
     }finally{checking=false;}
   }
   function onOpen(){
@@ -587,8 +591,8 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
         const garden=structuredClone(space.garden);
         if(result.role!==id||!plants.visit(garden,result,localDay()))throw Error('tool_state_conflict');
         await commit(id,space,garden,before,()=>!active.aborted&&allowed()&&result.day===localDay(),{head,id:result.id,signal:active});
-      }catch{
-        if(result?.id)void modelClient().billResult?.(result.id,'save_failed');
+      }catch(error){
+        if(result?.id)void modelClient().billResult?.(result.id,'save_failed',error);
         return;
       }
       void modelClient().billResult?.(result.id,'saved');

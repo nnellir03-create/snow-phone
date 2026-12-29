@@ -20,7 +20,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     replaced?[replaced]:[];
   if(message.revoked||siblings.some(m=>m.revoked))return;
   const originalReplies=siblings.map(item=>({item,text:item.text}));
-  const job={controller,message,siblings,notices:[],attempted:new Set(),calendarRequested:hasForegroundTools()&&calendarWriteRequest(text)};
+  const job={controller,session,message,siblings,notices:[],attempted:new Set(),calendarRequested:hasForegroundTools()&&calendarWriteRequest(text)};
   chatJobs.set(id,job);pending.add(id);chatResults.delete(id);rememberChatFailure(id,null);
   if(!message.musicShare||route.page==='chat'&&route.roleId===id)render();
   const snapshot=text;
@@ -46,6 +46,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       message.turnId=turnId;
       if(!await save()){delete message.turnId;throw Error('消息尚未落盘。');}
     }
+    if(!retry&&!replaced&&!message.kind&&!message.musicShare)job.sourceVersion=legacyStore.readVersion?.();
     if(avatarChangeEnabled()&&!avatarAttempts.has(message))job.avatarController=new AbortController();
     const {media}=replyContext.delivery();
     const {thought,perspective,wish}=char.chatInsights||{};
@@ -255,10 +256,13 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     }
     const draft=stageReply({id,char,job,result,body,lastVisible,reference,media,allowReaction,withdrawing});
     const {replies,mediaMessage,temporary}=draft;
-    if(!await draft.save()){
+    let saveFailure;
+    if(!await draft.save(error=>{saveFailure=error;})){
       draft.rollback();
-      void client.billResult?.(result.requestId,'save_failed');
+      void client.billResult?.(result.requestId,'save_failed',saveFailure);
       job.pendingBill=undefined;
+      if(client.saveFailureReason?.(saveFailure)==='unconfirmed')
+        throw Object.assign(Error('business_commit_unconfirmed'),{billing:'unknown'});
       throw Error('回复未落盘，请重试。');
     }
     draft.confirm(observed);

@@ -7,12 +7,13 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
   return function stageReply({id,char,job,result,body,lastVisible,reference,media,allowReaction,withdrawing}){
     const {message,siblings,controller}=job;
     const {turnId,attemptId,reply:{chatActions}}=result;
-    const previous=state.messages.slice(), oldReaction=message.aiReaction;
+    const oldReaction=message.aiReaction;
     const oldInsights=char.chatInsights;
     if(result.reply.insights&&Object.keys(result.reply.insights).length){
       char.chatInsights={...oldInsights,...result.reply.insights};
     }
     const targets=result.reply.bubbles.length?siblings:[];
+    const previous=targets.length?state.messages.slice():[];
     const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
     if(targets.length)state.messages=state.messages.filter(item=>!targets.includes(item));
     const replyTime=targets[0]?.createdAt??Date.now();
@@ -64,15 +65,33 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
     }
     const delivery=chatActions&&{role:id,source:message.id,attemptId,receipt:chatActions.receipt,
       withdraw:chatActions.withdraw,replaces:targets.map(({id})=>({id}))};
-    if(withdrawing.length)state.messages=state.messages.map(m=>withdrawing.includes(m)?withdrawalNotice(m):m);
+    const withdrawals=new Map();
+    if(withdrawing.length)state.messages=state.messages.map(m=>{
+      if(!withdrawing.includes(m))return m;
+      const notice=withdrawalNotice(m);
+      withdrawals.set(notice,m);
+      return notice;
+    });
     state.messages.splice(index,0,...replies);
     if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
     const undoNote=lastVisible&&body.board&&desktopNotesApi.post(id,turnId,result.reply.desktopNote);
+    const stagedInsights=char.chatInsights,stagedReaction=message.aiReaction;
     function rollback(){
       if(undoNote)undoNote();
-      state.messages=previous;
-      if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
-      if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
+      // A different conversation may have received a reply or withdrawal during this save.
+      const rows=state.messages.filter(row=>!replies.includes(row)).map(row=>withdrawals.get(row)||row);
+      for(const original of targets){
+        if(rows.some(row=>row.id===original.id&&row.role===id))continue;
+        const prior=previous.slice(0,previous.indexOf(original)).findLast(row=>rows.includes(row));
+        rows.splice(prior?rows.indexOf(prior)+1:0,0,original);
+      }
+      state.messages=rows;
+      if(char.chatInsights===stagedInsights){
+        if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
+      }
+      if(message.aiReaction===stagedReaction){
+        if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;
+      }
     }
     function confirm(observed){
       window.snowAccount?.confirmTurn?.(attemptId);
@@ -84,7 +103,14 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
       for(const target of targets)clearMessageAudio(target);
       for(const target of withdrawing)clearWithdrawnMedia(target);
     }
+    const canRetry=!job.attempted?.size&&!job.actions?.length&&
+      Object.entries(result.reply).every(([key,value])=>key==='bubbles'||key==='desktopNote'||
+        key==='reaction'&&!value||key==='insights'&&value&&Object.keys(value).length===0);
+    const privateReply=accountMode&&job.session&&job.sourceVersion&&message.id&&!targets.length&&!withdrawing.length&&
+      !delivery&&!job.attempted?.size&&!job.actions?.some(row=>row.tool!=='react_to_message')&&replies.length?
+      {char,message,replies,turnId,attemptId,board:!!undoNote,sourceVersion:job.sourceVersion,
+        signal:controller.signal,session:job.session,canRetry,oldInsights,oldReaction,stagedInsights,stagedReaction}:undefined;
     return {replies,mediaMessage,temporary,rollback,confirm,notify,
-      save:()=>delivery?saveState({delivery}):save()};
+      save:onSaveError=>delivery||privateReply?saveState({delivery,privateReply,onSaveError}):save(undefined,onSaveError)};
   };
 }

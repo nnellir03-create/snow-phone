@@ -172,6 +172,9 @@ export async function settingsHubChecks(page,username){
     parts:i===2?{}:{current:6380},usage:i===2?{}:i===1?{input:13676,output:111,total:13787}:
       {input:4794,output:522,total:5316,cacheRead:0,cacheWrite:0}
   }));
+  rows[2].saveReason='conflict';
+  Object.assign(rows[4],{outcome:'pending',saveReason:'unconfirmed'});
+  Object.assign(rows[5],{outcome:'save_failed',saveReason:'PRIVATE NOTE'});
   await page.route(endpoint('/token-bill'),r=>r.fulfill({json:{rows}}));
   await open();
   await drawer.locator('[data-hub-page="tokenBill"]').click();
@@ -182,6 +185,10 @@ export async function settingsHubChecks(page,username){
   assert.match(await cards.first().innerText(),/5,316/);
   assert.match(await cards.nth(1).innerText(),/未发送|Not sent/i);
   assert.match(await cards.nth(2).innerText(),/保存失败|save failed/i);
+  assert.match(await cards.nth(2).innerText(),/存档已更新|Saved data changed/i);
+  assert.match(await cards.nth(4).innerText(),/回执待确认|Awaiting confirmation/i);
+  assert.doesNotMatch(await cards.nth(4).innerText(),/保存失败|save failed/i);
+  assert.doesNotMatch(await cards.nth(5).innerText(),/PRIVATE NOTE/);
   assert.match(await cards.nth(3).innerText(),/结果未知|unknown outcome/i);
   await cards.first().locator('summary').click();
   await cards.first().locator('details[open] .sp-part').waitFor();

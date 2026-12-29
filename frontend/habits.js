@@ -122,7 +122,7 @@ async function flushHabitWakeup(now=Date.now(),since,task){
   if(!stillAllowed())return;
   if(accountMode)window.addEventListener('offline',stop);
   habitWakeJob=char.id;
-  let combinedId,saved=false;
+  let combinedId,saved=false,failure;
   const previousAttempt=queue.attempted;
   queue.attempted=signature;
   try{
@@ -160,11 +160,13 @@ async function flushHabitWakeup(now=Date.now(),since,task){
       const pending=Object.fromEntries(Object.entries(remaining[day]||{}).filter(([key,value])=>values[key]!==value));
       if(Object.keys(pending).length)remaining[day]=pending;else delete remaining[day];
     }
-    const previous=queue.updates;
     queue.updates=remaining;
     state.messages.push(reply);
-    if(!await save()){
-      if(queue.updates===remaining)queue.updates=previous;
+    const source={role:char.id,permissions:sense?[0,14]:[0],habit:true};
+    if(!await (accountMode?pageWrites.saveState({source,onSaveError:error=>{failure=error;}}):save())){
+      // A check-in made while awaiting the receipt owns its latest value.
+      if(queue.updates===remaining)for(const [day,values] of batch)
+        remaining[day]={...values,...remaining[day]};
       state.messages=state.messages.filter(message=>message!==reply);
       return;
     }
@@ -174,6 +176,7 @@ async function flushHabitWakeup(now=Date.now(),since,task){
     showIncomingMessage(reply);
     if(route.page==='messages'||route.page==='chat'&&route.roleId===char.id)render();
   }catch(error){
+    failure=error;
     if(error.message==='timed_event_busy'&&queue.attempted===signature&&stillAllowed()){
       queue.attempted=previousAttempt;
       await save();
@@ -182,7 +185,7 @@ async function flushHabitWakeup(now=Date.now(),since,task){
     habitWakeJob=false;
     if(accountMode){
       window.removeEventListener('offline',stop);
-      if(combinedId)void modelClient().billResult?.(combinedId,saved?'saved':'save_failed');
+      if(combinedId)void modelClient().billResult?.(combinedId,saved?'saved':'save_failed',failure);
     }
   }
 }

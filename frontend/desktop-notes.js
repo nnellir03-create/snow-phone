@@ -81,8 +81,14 @@ async function refreshPlannedDesktopNote(now){
     const note=makeNote(id,turnId,text);
     if(!note)return;
     const before=state.desktopNotes;
-    state.desktopNotes=[note,...before||[]].slice(0,30);
-    return ()=>{state.desktopNotes=before;};
+    const staged=[note,...before||[]].slice(0,30);
+    state.desktopNotes=staged;
+    return ()=>{
+      if(state.desktopNotes===staged&&staged.length===Math.min(30,(before?.length||0)+1)&&
+          staged.every((entry,index)=>entry===(index?before[index-1]:note)))
+        state.desktopNotes=before;
+      else if(state.desktopNotes?.includes(note))state.desktopNotes=state.desktopNotes.filter(entry=>entry!==note);
+    };
   }
   return {canPost,makeNote,post,desktopNotePreview,parsePlannedNote,refreshPlannedDesktopNote,
     get retryPlan(){return retryPlan;}};

@@ -17,6 +17,20 @@ import {createCore} from '../dist/core/app.js';
 
 export const origin='https://phone.example';
 
+export async function addNote(page,body){
+  const app=page.locator('[data-desktop-app="备忘录"]');
+  for(let i=1;i<=3&&!await app.count();i++)await page.locator('[data-desktop-page="'+i+'"]').tap();
+  await app.tap();
+  await page.locator('[data-action=newNote]').tap();
+  await page.locator('.notes-editor textarea[name=body]').fill(body);
+  const saved=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/business/page'));
+  await page.locator('.notes-editor button.primary').tap();
+  const response=await saved;
+  assert.equal(response.status(),200);
+  await response.finished();
+  return response.request().postDataJSON().changes;
+}
+
 export async function openAccount(t,state,instrument,core=createCore){
   const root=await mkdtemp(join(tmpdir(),'web-arrival-'));
   let app,browser,close;

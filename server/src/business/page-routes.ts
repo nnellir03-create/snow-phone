@@ -62,7 +62,7 @@ function contactWrite(batch:z.infer<typeof envelope>){
 }
 
 export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge,
-  consumeGarden?:(id:string,session:string,role:string,value:unknown)=>boolean){
+  consumeGarden?:(id:string,session:string,role:string,value:unknown)=>boolean,confirmGarden?:(id:string)=>void){
   const service=new ProfileService(repo);
   const route='/api/v1/business/page';
   app.get(route,req=>{access.authorize(req);return repo.pageHead();});
@@ -105,6 +105,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
     access.authorize(req);
     const chatCommits:(()=>void)[]=[];
     let consume:(()=>void)|undefined;
+    let gardenCommit:string|undefined;
     const result=repo.transaction(()=>{
       const existing=replay();
       if(existing)return existing;
@@ -118,6 +119,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
            !z.object({dream:z.object({lastVisit:z.literal(batch.gardenVisit)})}).safeParse(row.body.value?.garden).success||
            !consumeGarden?.(batch.gardenVisit,access.authorizedSession(req).id,row.body.role,row.body.value))
           return fail(409,'tool_result_invalid');
+        gardenCommit=batch.gardenVisit;
       }
       if(contact)consume=checkContactNote(repo,access.authorizedSession(req).id,contact.value);
       const tool=batch.toolOperation?bridge.stagePage(access.authorizedSession(req),batch.toolOperation,batch.changes):undefined;
@@ -171,6 +173,8 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
       repo.recordPage(key,digest,head.sequence+1);
       return {sequence:head.sequence+1,digest};
     });
+    // Only a newly validated, committed visit can settle a bill. Receipt lookups and replays cannot.
+    if(gardenCommit)confirmGarden?.(gardenCommit);
     for(const fn of chatCommits)fn();
     consume?.();
     return result;

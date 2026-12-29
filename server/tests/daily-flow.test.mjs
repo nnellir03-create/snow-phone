@@ -28,6 +28,7 @@ function lastReceipt(protocol,packet){
 for(const [protocol,mode] of [
   ['openai-compatible','inline-chat'],['openai-compatible','inline-missing'],['openai-compatible','inline-contact'],
   ['openai-compatible','inline-contact-failed'],
+  ['openai-compatible','inline-contact-concurrent'],['openai-compatible','inline-contact-revoked'],['openai-compatible','retry-schedule'],
   ['openai-compatible','chat'],['anthropic-native','chat'],['gemini-native','chat'],
   ['openai-compatible','desktop'],['openai-compatible','send'],['openai-compatible','skip'],['openai-compatible','race'],['openai-compatible','retry-save'],['openai-compatible','revoke'],['openai-compatible','reject']
 ])test(mode==='desktop'?'Desktop note planning bills one request on an empty day and none for an existing note':
@@ -85,6 +86,11 @@ for(const [protocol,mode] of [
       return new Response(mock(protocol,false,false,false,{text}),{headers:{'content-type':'application/json'}});
     }
     if(mode.startsWith('inline-contact')){
+      if(mode==='inline-contact-concurrent')assert.equal(await page.evaluate(()=>{
+        const {state,saveFixture}=globalThis.flow;
+        state.notes=[{id:'separate',body:'Unrelated note'}];
+        return saveFixture();
+      }),true);
       const text=JSON.stringify({decision:'send',text:'想起云朵了。',action:{name:step.name,arguments:step.args}});
       return new Response(mock(protocol,false,false,false,{text}),{headers:{'content-type':'application/json'}});
     }
@@ -140,6 +146,11 @@ for(const [protocol,mode] of [
       });
       req.on('error',reject);req.end(info.postDataBuffer());
     });
+    if(mode==='inline-contact-revoked'&&url.pathname.endsWith('/account-wake')&&result.status===200){
+      const repo=authority.repo,row=repo.get('char','a'),data=JSON.parse(row.payload);
+      data.permissions[0]=false;
+      repo.save('char','a',row.revision,data,randomUUID(),randomUUID());
+    }
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
@@ -239,20 +250,21 @@ for(const [protocol,mode] of [
     assert.equal(JSON.stringify(records).includes('Synthetic note from provider'),false);
     return;
   }
-  if(mode==='retry-save'){
+  if(mode==='retry-save'||mode==='retry-schedule'){
+    const kind=mode==='retry-save'?'diary':'schedule';
     await page.evaluate(()=>globalThis.flow.failDiarySave());
     const write=async source=>{
       const ack=page.waitForResponse(response=>response.url().endsWith('/token-bill/result'));
-      const result=await page.evaluate(({source,day})=>{
+      const result=await page.evaluate(({source,day,kind})=>{
         const {flow}=globalThis;
-        return flow.daily(flow.state.roles.find(r=>r.id==='a'),'diary',day,source,()=>{});
-      },{source,day});
+        return flow.daily(flow.state.roles.find(r=>r.id==='a'),kind,day,source,()=>{});
+      },{source,day:kind==='schedule'?today:day,kind});
       assert.equal((await ack).status(),200);
       return result.status;
     };
     assert.equal(await write('manual'),'unsaved');
     const before=repository.bill.list();
-    assert.deepEqual(before.map(r=>[r.scene,r.source,r.status,r.outcome]),[['character-diary','manual','ok','save_failed']]);
+    assert.deepEqual(before.map(r=>[r.scene,r.source,r.status,r.outcome]),[['character-'+kind,'manual','ok','save_failed']]);
     assert.equal(await write('pending'),'saved');
     assert.equal(generated.length,1);
     assert.deepEqual(repository.bill.list(),[{...before[0],outcome:'saved'}]);
@@ -326,7 +338,8 @@ for(const [protocol,mode] of [
     });
     if(inline){
       assert.equal((await ack).status(),200);
-      if(failSave){
+      if(mode==='inline-contact-concurrent')assert.equal((await ack).request().postDataJSON().outcome,'saved');
+      if(failSave||mode==='inline-contact-revoked'){
         await load();
         const delivered=await page.evaluate(()=>({
           messages:globalThis.flow.state.messages.filter(m=>m.kind==='proactive').length,
@@ -343,6 +356,7 @@ for(const [protocol,mode] of [
       await load();
       assert.deepEqual(await page.evaluate(()=>globalThis.flow.state.messages.filter(m=>m.kind==='proactive').map(m=>m.text)),['想起云朵了。']);
       const saved=await page.evaluate(()=>globalThis.flow.state.roles.find(r=>r.id==='a').chatDaily.diaries);
+      if(mode==='inline-contact-concurrent')assert.equal(await page.evaluate(()=>globalThis.flow.state.notes[0].body),'Unrelated note');
       assert.deepEqual(saved.map(({day,text})=>[day,text]),[[day,'那天我们看了云。']]);
       assert.equal(packets.length,1);
       assert.deepEqual(generated,[]);

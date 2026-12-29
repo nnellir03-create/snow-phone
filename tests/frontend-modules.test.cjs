@@ -188,6 +188,46 @@ test('a failed replacement restores original message, reaction and insight refer
   assert.equal(message.aiReaction,'before');
 });
 
+test('a failed private reply rolls back its own board note, preserving another role and later withdrawal',async()=>{
+  const a={id:'a',name:'A'},b={id:'b',name:'B'},message={id:'m',role:'a',author:'user'};
+  const previous={id:'old',role:'b',text:'prior'},incoming={id:'new',role:'b',text:'concurrent'};
+  const state={roles:[a,b],settings:{},messages:[message,previous],desktopNotes:[]};
+  const desktopNotesApi=factory('desktop-notes','createDesktopNotes')({
+    state,accountMode:true,desktopChar:()=>a,name:r=>r.name,uuid:()=> 'local-note',localDay:()=> '2026-12-29'
+  });
+  const pending=Promise.withResolvers();
+  const stage=factory('reply-draft','createReplyDraft')({
+    state,desktopNotesApi,applyChatQuotes(){},attachListeningChoice(){},attachToysInvitation(){},
+    hasForegroundTools:()=>false,save:()=>pending.promise
+  });
+  const job={message,siblings:[],controller:new AbortController()};
+  const draft=stage({id:'a',char:a,job,body:{board:true},media:[],lastVisible:true,
+    result:{reply:{bubbles:['Reply'],desktopNote:'Notice'},turnId:'t',attemptId:'attempt'},withdrawing:[]});
+  assert.equal(state.desktopNotes[0].sourceTurn,'t');
+  const saving=draft.save();
+  const withdrawn={...previous,text:'',revoked:true},otherNote={id:'new-note',sourceTurn:'later'};
+  state.messages[1]=withdrawn;
+  state.messages.push(incoming);
+  state.desktopNotes=[otherNote,...state.desktopNotes];
+  pending.resolve(false);
+  assert.equal(await saving,false);
+  draft.rollback();
+  assert.deepEqual([...state.messages],[message,withdrawn,incoming]);
+  assert.deepEqual([...state.desktopNotes],[otherNote]);
+});
+
+test('undoing a private note preserves an in-place edit to a previous board entry',()=>{
+  const state={desktopNotes:[{id:'previous',text:'Before'}]};
+  const notes=factory('desktop-notes','createDesktopNotes')({
+    state,accountMode:true,desktopChar:()=>({id:'a'}),name:()=> 'A',uuid:()=> 'staged',localDay:()=> '2026-12-29'
+  });
+  const undo=notes.post('a','turn','Notice');
+  const edited={id:'previous',text:'Edited'};
+  state.desktopNotes[1]=edited;
+  undo();
+  assert.deepEqual([...state.desktopNotes],[edited]);
+});
+
 test('building memory HTML never fetches a view, remounts share one read and leaving cancels the section',async()=>{
   const calls=[];
   const route={page:'memory',roleId:'a'};

@@ -64,6 +64,14 @@
   // A stale tab can be adding the first batch, with no array in its baseline.
   // Keep store indices stable and put the newest recommendations first.
   function mergePageEdits(before,after,latest){
+    // A missing list carries no deletion intent. Two pages must not create
+    // different notes with the same new ID, even when earlier notes exist.
+    if(Array.isArray(after.notes)&&latest.notes?.length&&!same(before.notes,after.notes)){
+      if(before.notes===undefined)before={...before,notes:[]};
+      const prior=keyed(before.notes),incoming=keyed(latest.notes);
+      if(!latest.notes.every(n=>typeof n?.id==='string')||
+        after.notes.some(n=>typeof n?.id!=='string'||!prior.has(n.id)&&incoming.has(n.id)&&!same(incoming.get(n.id),n)))conflict();
+    }
     if(!before.shopping&&after.shopping&&latest.shopping){
       // Opening Shopping for the first time supplies empty defaults, not a cart deletion.
       before={...before,shopping:{cart:[],orders:[],addresses:{},recommendations:{}}};
@@ -640,6 +648,46 @@
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
     media.sync(view.data);
+    // A media reference identifies a slot, not its bytes. Bind the editor's representation
+    // only to rows loaded at open or changed by this page's own confirmed transaction.
+    // A remote head refresh alone must never bless a newer image at the same slot.
+    const confirmedMedia=new Map(),rowIndexes=new WeakMap();
+    const index=rows=>{
+      if(!rowIndexes.has(rows))rowIndexes.set(rows,keyed(rows));
+      return rowIndexes.get(rows);
+    };
+    function mediaOwner({id,owner}){
+      if(owner==='user')return view.profiles.user;
+      if(owner==='settings')return index(view.appRows.apps).get('settings');
+      return index(owner==='role'?view.profiles.roles:view.messages).get(id);
+    }
+    function bindMediaSources(previous,local){
+      function bind(row,prior,editor,owner){
+        if(!row||prior?.revision===row.revision)return;
+        const visit=(value,localValue)=>{
+          if(typeof value==='string'&&/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(value)){
+            const known=confirmedMedia.get(value);
+            if(known&&known.revision!==prior?.revision&&known.local===localValue)return;
+            confirmedMedia.set(value,{owner,id:row.id,revision:row.revision,local:localValue});
+          }else if(value&&typeof value==='object'){
+            for(const [key,child] of Object.entries(value))visit(child,localValue?.[key]);
+          }
+        };
+        visit(row.profile??row.value,editor);
+      }
+      if(previous?.appRows!==view.appRows)
+        bind(index(view.appRows.apps).get('settings'),previous&&index(previous.appRows.apps).get('settings'),local.settings,'settings');
+      // Partial refreshes keep the profile table and never publish new message media.
+      if(previous?.profiles!==view.profiles){
+        bind(view.profiles.user,previous?.profiles.user,local.user,'user');
+        const roles=keyed(local.roles),messages=keyed(local.messages);
+        for(const row of view.profiles.roles)bind(row,previous&&index(previous.profiles.roles).get(row.id),roles.get(row.id),'role');
+        for(const row of view.messages)bind(row,previous&&index(previous.messages).get(row.id),messages.get(row.id),'message');
+      }
+      // Drop deleted or replaced slots, including any old inline image held by this tab.
+      for(const [marker,saved] of confirmedMedia)if(mediaOwner(saved)?.revision!==saved.revision)confirmedMedia.delete(marker);
+    }
+    if(accountPage())bindMediaSources(undefined,view.data);
     if(accountPage())client.releaseRoleMedia=role=>media.sync(view.data,{clearRole:role});
     const shelf=new Map();
     // Only after a verified page receipt. Refresh actual committed rows, never the draft.
@@ -706,6 +754,25 @@
       stamp=next;
       void media.sync(view.data,{committed:true});
     }
+    // Called under the page save lock. A second page can advance the sequence
+    // while the plant and its owner stay identical. Never merge two gardens.
+    async function refreshGardenHead(role,signal){
+      requireVersion(current);
+      if(!accountPage()||unconfirmed)conflict();
+      signal.throwIfAborted();
+      const latest=()=>client.pageTransaction(undefined,signal);
+      const next=await latest();
+      if(next.generation!==generation||next.sequence<stamp.sequence)conflict();
+      if(!same(next,stamp)){
+        const updated=await load(client,signal);
+        if(!same(next,await latest()))conflict();
+        signal.throwIfAborted();
+        if(!same(JSON.parse(current.raw).couples?.[role]?.garden,updated.data.couples?.[role]?.garden))
+          throw Error('garden_target_changed');
+        view=updated;stamp=next;media.sync(view.data);
+      }
+      return {...stamp};
+    }
     async function books(mode,action){
       const signal=controller.signal;
       signal.throwIfAborted();
@@ -771,6 +838,11 @@
     }
     return {
       books,media,
+      matchesSourceMedia(local,marker){
+        const saved=confirmedMedia.get(marker);
+        if(!saved||saved.local!==local)return false;
+        return mediaOwner(saved)?.revision===saved.revision;
+      },
       async rememberMedia(message,photo,voice,favorite=false){
         const saved=view.data.couples?.[message.role]?.keepsakes?.[message.id];
         const row=view.data.messages.find(m=>m.id===message.id&&m.role===message.role);
@@ -803,9 +875,20 @@
         if(unconfirmed)conflict();
         return {...stamp};
       },
+      gardenCareHead(role,signal){
+        return this.withSaveLock(()=>refreshGardenHead(role,signal));
+      },
       async requireCurrent(){
         requireVersion(current);
         if(!same(stamp,await head()))conflict();
+      },
+      withConfirmedPage(check){
+        return this.withSaveLock(async()=>{
+          await this.requireCurrent();
+          if(stale||unconfirmed)conflict();
+          // current.raw can retain a tab's draft after a three-way merge.
+          return check(view.data);
+        });
       },
       async walletSnapshot(){
         const next=await head();
@@ -957,6 +1040,21 @@
         return current;
       },
       readVersion:()=>current,readState:()=>JSON.parse(current.raw),requireVersion,
+      // A note may be saved while the image is generated. Bind the result to
+      // the original role and message, and recheck the refreshed view under lock.
+      avatarGuard(role,source){
+        if(!accountPage())return;
+        const revision=()=>view.profiles.roles.find(row=>row.id===role)?.revision;
+        const profile=revision(),id=source.id,turn=source.turnId,text=source.text;
+        const identity=view.data.user?.identityVersion;
+        return ()=>{
+          requireVersion(current);
+          const row=view.data.messages.find(m=>m.id===id&&m.role===role);
+          if(unconfirmed||!profile||profile!==revision()||view.data.user?.identityVersion!==identity||
+             !id||!turn||source.id!==id||source.text!==text||row?.author!=='user'||row.revoked||row.turnId!==turn||row.text!==text||
+             view.data.settings.behavior4!==true||view.data.settings.behavior6!==true)conflict();
+        };
+      },
       confirmedCouple(id){
         requireVersion(current);
         return structuredClone(view.data.couples?.[id]);
@@ -974,7 +1072,7 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery,gardenVisit}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery,gardenVisit,avatarCheck,checkSource}={}){
         requireVersion(expected);
         if(recovery&&(!accountPage()||unconfirmed))conflict();
         if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
@@ -982,10 +1080,16 @@
         const retry=!!share&&unconfirmed?.share===share;
         if((checkOnly&&!retry)||(share&&unconfirmed&&!retry))conflict();
         const account=accountPage();
+        if(checkSource&&(!account||unconfirmed))throw Error('business_commit_unconfirmed');
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
-        // Visits never rebase onto another save. The transaction checks this
-        // exact sequence and the pending visit together under the write lock.
-        if(gardenVisit&&(!account||unconfirmed||!same(stamp,gardenVisit.head)))conflict();
+        if(gardenVisit){
+          const {role,head:admitted,signal,verify}=gardenVisit;
+          signal.throwIfAborted();
+          verify();
+          if(!account||unconfirmed||admitted.generation!==generation||admitted.sequence>stamp.sequence)conflict();
+          if(!same(before.couples?.[role]?.garden,view.data.couples?.[role]?.garden))
+            throw Error('garden_target_changed');
+        }
         if(account&&!gardenVisit&&(!unconfirmed||unconfirmed.batch.toolOperation)){
           const next=await head();
           if(next.generation!==generation)conflict();
@@ -1005,6 +1109,10 @@
           Object.assign(after,fields);
           raw=JSON.stringify(after);
         }
+        // A head refresh may have absorbed another tab's revocation or new conversation.
+        // Validate the same revision that will supply the transaction sequence.
+        checkSource?.(before,view.data);
+        avatarCheck?.();
         if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&
@@ -1013,6 +1121,8 @@
           before.settings.background!==view.data.settings.background)conflict();
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
           plan(view,view.data,mergePageEdits(before,after,view.data),delivery,toolOperation):plan(view,before,after,delivery);
+        if(gardenVisit&&(changes.length!==1||changes[0].type!=='interaction'||changes[0].body.domain!=='couple'||
+           changes[0].body.role!==gardenVisit.role))conflict();
         if(changes.length){
           const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation}),
             ...(gardenVisit&&{gardenVisit:gardenVisit.id})};
@@ -1020,15 +1130,28 @@
           const writeSignal=gardenVisit?AbortSignal.any([controller.signal,gardenVisit.signal]):controller.signal;
           try{await client.pageTransaction(batch,writeSignal,{retry,checkOnly});}
           catch(error){
-            // A visit cannot be replayed. Other uncertain writes retain their original IDs.
             if(retry&&!error.rejected)error.unconfirmed=true;
             if(gardenVisit||error.rejected||(!error.unconfirmed&&share)||
               ['business_media_type_invalid','HTTP 413','FST_ERR_CTP_BODY_TOO_LARGE'].includes(error.message))unconfirmed=undefined;
-            throw error;
+            if(!gardenVisit||writeSignal.aborted)throw error;
+            // Page generation conflicts precede consumption of the visit token.
+            // Only a confirmed rejection can use a new page version, at most once.
+            if(error.rejected&&error.status===409&&error.message==='business_generation_conflict'&&!gardenVisit.retried){
+              await refreshGardenHead(gardenVisit.role,writeSignal);
+              return this.commitRaw(raw,expected,{gardenVisit:{...gardenVisit,retried:true}});
+            }
+            if(!error.unconfirmed||error.message==='business_operation_conflict')throw error;
+            // A lost response may already have committed. Query its original
+            // operation and digest once more, without issuing another PUT.
+            await client.pageTransaction(batch,writeSignal,{checkOnly:true});
           }
           unconfirmed=undefined;
           // A committed operation remains successful if a later writer invalidates our view.
-          try{await refresh(changes);}catch{stale=true;}
+          try{
+            const previous=view;
+            await refresh(changes);
+            if(account)bindMediaSources(previous,after);
+          }catch{stale=true;}
           if(channel&&!controller.signal.aborted&&(before.user?.identityVersion!==after.user?.identityVersion||
             changes.some(({type,body})=>type==='messages'&&
               (body.command.action==='withdraw'||body.command.withdraw?.length))))channel.postMessage(null);

@@ -430,9 +430,11 @@ export class SocialRepository{
         this.db.prepare('UPDATE app_records SET deleted=1,revision=revision+1 WHERE domain=? AND id=?').run(domain,key);
         return {id,role,deleted:true,revision:expectedRevision+1};
       }
-      if(!value||(domain==='couple'&&(Object.hasOwn(value,'keepsakes')||Object.hasOwn(value,'date')))||
-        (domain==='reel-save'&&typeof value.saved!=='boolean'))return fail(400,'business_social_record_invalid');
       const previous=row&&!row.deleted?payload(row):{};
+      // Old imports may echo a date. It is read-only, independent of the current anniversary.
+      if(!value||(domain==='couple'&&(Object.hasOwn(value,'keepsakes')||
+          Object.hasOwn(value,'date')&&(typeof value.date!=='string'||value.date!==previous.date)))||
+        (domain==='reel-save'&&typeof value.saved!=='boolean'))return fail(400,'business_social_record_invalid');
       const next={...previous,...value};
       if(domain==='couple'&&Object.hasOwn(value,'garden')&&!next.acceptedAt)return fail(409,'business_garden_unavailable');
       if(domain==='keepsake'&&!['user','char','both'].includes(String(next.by)))return fail(400,'business_keepsake_invalid');
