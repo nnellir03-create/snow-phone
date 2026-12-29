@@ -34,7 +34,7 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {registerActivity} from './activity.ts';
-import {fail} from '../contracts.ts';
+import {fail,ServiceError} from '../contracts.ts';
 import {registerAccountHistory} from '../business/conversation-routes.ts';
 import {registerPageRoutes} from '../business/page-routes.ts';
 import type {openAuthority} from '../business/authority.ts';
@@ -369,7 +369,14 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       },
       ready:req=>{
         if(!accountActive(req))return false;
-        if(!options.repository.hasMemoryRoutes())options.repository.snapshot();
+        if(!options.repository.hasMemoryRoutes()){
+          try{options.repository.snapshot()}
+          catch(error){
+            // A stale device can poll before the account has an active model.
+            if(error instanceof ServiceError&&error.code==='llm_not_configured')return false;
+            throw error;
+          }
+        }
         return true;
       },
       allowed:role=>JSON.parse(authority.repo.get('char',role)?.payload??'{}').permissions?.[13]===true

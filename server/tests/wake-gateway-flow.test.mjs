@@ -93,6 +93,11 @@ for(const fixed of [true,false])test('the account gateway timer delivers one pri
     operation('messages',{role,command:{action:'append',messages:[{id:message,
       profile:{id:message,role,turnId,text,author:'user',createdAt:now}}]}})
   ]},{'x-snow-phone-generation':generation},'PUT');
+  // A page timer can fire while this account has no active language model.
+  const beforePoll=await api(page);
+  assert.deepEqual(await api('/api/v1/b2/account-organize',{openedAt:now,after:0}),{ok:true});
+  assert.deepEqual(await api(page),beforePoll);
+  assert.deepEqual(calls,[]);
   const models=new ConfigRepository(join(root,id,'models.sqlite3'),true);
   let device;
   try{
