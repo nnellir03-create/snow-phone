@@ -19,7 +19,7 @@ const probes = {
   'persistence.js': 'state saveState! saveVersion! commitAppToolFields!',
   'model-requests.js': 'requestGlobalText!',
   'tool-binding.js': 'roleAppScopes appToolRequest! ensureAppToolClientId appToolBinding!',
-  'desktop-notes.js': 'desktopPlanBusy! createDesktopNote',
+  'desktop-notes.js': 'desktopPlanBusy!',
   'calls.js': 'canReceiveAgentCall',
   'ledger.js': 'walletSalaryPending',
   'timed-work.js': 'pollAccount',

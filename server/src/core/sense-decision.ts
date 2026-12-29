@@ -60,7 +60,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const payload={localTime:localTime?.format(now),triggers,habitCheckins:options?.habit,observations,memoryAllowed,
     ...candidate.context,...(options?.format?.stickers&&{stickers:options.format.stickers})};
   const projection=turn&&wakeRequest(payload,turn,32000);
-  const input=turn?projection:outreachContext(payload);
+  const input=turn?projection:outreachContext(payload,undefined,!!options?.habit);
   if(!input)return {};
   const {request}=input;
   const snap=models.snapshot();

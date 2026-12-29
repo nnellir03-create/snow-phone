@@ -53,7 +53,12 @@ globalThis.sceneFixtures={
   async runApps(){
     const char=state.roles.find(role=>role.id==='alpha');
     const note={task:'care',at:Date.now()};
-    await probe.createDesktopNote();
+    // The manual button is gone. Keep exercising its language route and verify the board stays untouched.
+    const previous=JSON.stringify(state.desktopNotes);
+    const desktop=await requestGlobalText('desktop-note',{current:{text:'Write a desktop note.'},
+      history:[],persona:characterPersona(char),app:{...textResponseLanguage()}},
+      AbortSignal.timeout(30000),undefined,{role:char.id});
+    if(JSON.stringify(state.desktopNotes)!==previous)throw Error('Unexpected unscheduled board write');
     const plant={species:'lemon',health:80,note};
     (state.couples??={})[char.id]={garden:{active:plant}};
     // Exercise the historical language scene directly without loading the removed game.
@@ -66,7 +71,7 @@ globalThis.sceneFixtures={
     probe.toys.charId=char.id;
     probe.toys.chat=true;
     await sendToysMessage({elements:{message:{value:'合成玩具对话'}}});
-    return [state.desktopNotes[0].text,note.text,state.generatedDeliveryShops.at(-1).name,
+    return [desktop,note.text,state.generatedDeliveryShops.at(-1).name,
       state.inspectedPhones[char.id].content.notes[0].title,shopData().recommendations[char.id][0].title,
       probe.toys.history.at(-1).content];
   },

@@ -56,7 +56,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   const delivery=chatActions&&{role,source:sourceId,attemptId,receipt:chatActions.receipt,withdraw:[],replaces:[]};
   // Save the reaction with the reply. A failed commit must leave the original untouched.
   const {reaction,sticker,desktopNote}=result.reply;
-  const note=desktopNotesApi.makeNote(role,turnId,desktopNote);
+  const note=desktopNote&&desktopNotesApi.makeNote(role,turnId,desktopNote);
   let includeNote=!!note&&replies.some(m=>!m.revoked);
   let attach=state.settings?.behavior8===true&&defaultReactions.includes(reaction);
   const changes=(data,latest=data)=>{

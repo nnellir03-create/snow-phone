@@ -74,6 +74,7 @@ test('an open page skips earlier idle checks but can reach the next live slot',a
     state:{settings:{toggle0:true,interval:1},roles:[{id:'a',permissions:[true]}],
       messages:[{role:'a',author:'user',text:'Meet on Friday',createdAt:first}]},
     chatJobs:new Map(),barPending:new Map(),habitsApi:{},pendingHabitWakeup(){},
+    replyContext:{delivery:()=>({}),stickerCatalog:()=>undefined},
     toolBindingApi:{appToolBinding:null},pageWrites:{saveVersion:1},modelClient:()=>({}),
     coreModelRequest:(path,{body})=>{sent.push([path,now,body.openedAt]);return {}}};
   const {checkAccountContact:contact}=phoneFactory('account-contact',ctx)(ctx);

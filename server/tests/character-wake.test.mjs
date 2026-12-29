@@ -52,7 +52,7 @@ import {createServer as http} from 'node:http';
 import {pending,readControl} from '../dist/business/wake-repository.js';
 const now=Date.parse('2026-06-01T20:01:00Z'),minute=60000,day='2026-06-01';
 const send={decision:'send',text:'你好'},skip={decision:'skip'};
-async function setup(t,custom={}){
+async function setup(t,{modelContext,...custom}={}){
   const clock={ms:now,grant:'v1',desktop:'a',response:send};
   const seen=[];
   const server=http(async(req,res)=>{
@@ -92,7 +92,7 @@ async function setup(t,custom={}){
     const base='https://wake.example/';
     repository.approve(base,0);
     const id=repository.save({base,key:'mock-only',label:'Mock',model:'mock',protocol:clock.protocol??'openai-compatible',
-      parameters:{temperature:0,contextWindow:4096}},1);
+      parameters:{temperature:0,...modelContext&&{contextWindow:modelContext}}},1);
     if(!extra.unconfigured)repository.activate(id,2);
     const wake={protection:custom.events?{...fixtureBudget(repo),legacyFixture:false}:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
       desktop:()=>clock.desktop,now:()=>clock.ms,activity:()=>clock.lease,attach:w=>{worker=w},...custom,...extra};
@@ -480,7 +480,7 @@ test('P2 page split life commands arm only fields actually changed in this trans
 
 test('synthetic event runs after Chromium closes and original page reloads one private message',async t=>{
   const cap=Symbol();
-  const a=await setup(t,{events:{adapters:new Map([[cap,'alpha']]),binding:()=>({
+  const a=await setup(t,{modelContext:4096,events:{adapters:new Map([[cap,'alpha']]),binding:()=>({
     scope:'test',object:'one',roles:['a'],sourceEpoch:'v1',typeEpoch:'v1',version:1})}});
   const origin=await a.app.listen({host:'127.0.0.1',port:a.port});
   let browser=await chromium.launch();
@@ -623,7 +623,7 @@ test('F403 only the authorized current activity reaches an idle decision',async 
 });
 
 test('PRIVATE offline board uses a due plan first, generates once across ticks and honors revocation',async t=>{
-  const a=await setup(t);
+  const a=await setup(t,{modelContext:4096});
   const db=a.repo.enableManaged();
   let enabled=true;
   const grant=()=>enabled?'yes':undefined;
