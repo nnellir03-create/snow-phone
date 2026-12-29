@@ -11,6 +11,23 @@ import {workflowTool,runWorkflowTool} from '../dist/core/workflow-tool.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 import {AgentBudget,AgentGate} from '../dist/core/agent-resources.js';
 
+test('memory page bindings cannot carry text, target writes or come from another reader',async()=>{
+  const name='recall_character_memory';
+  const tools=[name,'read_notes','create_signed_note'].map(name=>({name,inputSchema:{},validateArguments:()=>true}));
+  assert.doesNotMatch(JSON.stringify(workflowTool([tools[0]],[]).inputSchema),/snapshotId/);
+  tools[0].inputSchema={properties:{snapshotId:{type:'string'}}};
+  const context={reads:tools.slice(0,2),budget:{remainingTools:()=>6},cache:new snapshot.TurnReads(),locks:()=>[]};
+  for(const [source,path,target,parameter] of [
+    [name,'items.0.content',name,'snapshotId'],[name,'snapshotId',name,'query'],
+    [name,'snapshotId','create_signed_note','snapshotId'],[name,'items.0.content','create_signed_note','content'],
+    ['read_notes','snapshotId',name,'snapshotId']
+  ]){
+    const steps=[{id:'first',name:source,arguments:{}},{id:'second',name:target,arguments:{},bind:[{from:'first',path,parameter}]}];
+    await assert.rejects(runWorkflowTool({steps},context,tools,()=>tools.map(t=>t.name),assert.fail,
+      new AbortController().signal,''),e=>e.code==='invalid_tool_arguments');
+  }
+});
+
 const input=(text,...history)=>({current:{text},history:history.map(text=>({role:'user',text}))});
 const plan=chat=>snapshot.appReads({input:chat,routes:directAppPackages(chat),date:'2030-04-30'});
 const call=(name,args={})=>({name,arguments:args});
@@ -308,4 +325,18 @@ test('Cancelling a requested lookup closes access even after discussing a time',
   const context=input('取消了查看日历。','周五十点查日历。');
   assert.equal(canReadAppSnapshot(context,['calendar']),false);
   assert.deepEqual(plan(context),[]);
+});
+
+test('account workflow cannot stage or reuse retired reads, standalone retains them',()=>{
+  for(const name of ['read_character_letters','breathe_character_memory','explore_memory_network']){
+    const read={name,arguments:{}};
+    for(const account of [true,false]){
+      const cache=new snapshot.TurnReads(account);
+      cache.defer(read);
+      assert.equal(cache.deferred().length,account?0:1);
+      cache.remember(read,{items:[]});
+      assert.equal(cache.size,account?0:1);
+      assert.equal(snapshot.isWorkflowRead(name,account),!account);
+    }
+  }
 });

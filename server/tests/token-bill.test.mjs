@@ -341,7 +341,8 @@ test('One phase request is separately metered, with no source text, summary or e
   const extractor=new MemoryExtractor({bill,snapshot:()=>snapshot},async(_url,init)=>{
     assert.ok(init.beforeSend());
     const body=JSON.parse(init.body);
-    assert.match(body.messages[0].content,/^Summarize a new phase/);
+    assert.match(body.messages[0].content,/^Write a self-contained handoff for the next turn\./);
+    assert.match(body.messages[0].content,/Summarize a new phase of one private chat\./);
     assert.doesNotMatch(body.messages[0].content,/私密合成|[\u4e00-\u9fff]/u);
     assert.match(body.messages[1].content,/私密合成/);
     assert.equal(body.contextWindow,undefined);

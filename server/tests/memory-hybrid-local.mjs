@@ -1,12 +1,12 @@
-// Explicit offline gate. Requires the pinned CPU model and the isolated OB fixture.
+// Explicit offline gate. Requires an explicit offline test worker and the isolated OB fixture.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import {memoryFixture} from './memory-15-fixture.mjs';
-import {LocalEncoder} from '../dist/memory/encoder.js';
+import {offlineEncoder} from './fixture-encoder.ts';
 import {standardWeights} from '../dist/memory/hybrid.js';
 
 // First 20 are seven-day excerpts. Last 20 are real OB entries. Odd rows
@@ -58,12 +58,12 @@ const negatives=['你好','在吗','早安','晚安','谢谢','hello','最近怎
   '云端硬盘容量','开一局象棋','怎么分辨陶瓷电容','金属熔点比较','Explain continental drift'];
 const percentile=(list,p)=>Math.round([...list].sort((a,b)=>a-b)[Math.ceil(list.length*p)-1]);
 
-test('Local E5 and OB 3.6.14 synthetic comparison in a fixed three-record budget',async t=>{
-  assert.ok(process.env.SNOW_PHONE_MEMORY_MODEL_DIR);
+test('Offline encoder and OB 3.6.14 synthetic comparison in a fixed three-record budget',async t=>{
+  assert.ok(process.env.SNOW_PHONE_TEST_ENCODER_DIR);
   const root=mkdtempSync(join(tmpdir(),'hybrid-local-'));
   const runtime={root,python:process.env.SNOW_PHONE_OB_PYTHON,server:process.env.SNOW_PHONE_OB_SERVER};
   assert.ok(runtime.python&&runtime.server);
-  const encoder=new LocalEncoder(resolve(process.env.SNOW_PHONE_MEMORY_MODEL_DIR));
+  const encoder=offlineEncoder();
   const {add,remember,recall,configure,db,writer,action}=memoryFixture(t,{encoder,real:runtime});
   t.after(async()=>{encoder.close();await writer.shutdown();rmSync(root,{recursive:true,force:true,maxRetries:3})});
   for(const [past] of pairs.slice(0,20))add(past,{hours:60});
@@ -109,7 +109,7 @@ test('Local E5 and OB 3.6.14 synthetic comparison in a fixed three-record budget
 });
 
 test('A busy week falls back to lexical evidence at the shared deadline',async t=>{
-  const encoder=new LocalEncoder(resolve(process.env.SNOW_PHONE_MEMORY_MODEL_DIR));
+  const encoder=offlineEncoder();
   t.after(()=>encoder.close());
   const {add,recall}=memoryFixture(t,{encoder});
   await encoder.encode(['query: sample'],AbortSignal.timeout(12000));

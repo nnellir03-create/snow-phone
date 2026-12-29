@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import {runInNewContext} from 'node:vm';
 
-const source=['settings','preview'].map(name=>readFileSync(new URL('../../frontend/memory-'+name+'.js',import.meta.url),'utf8')).join('\n');
+const source=['settings','account','preview'].map(name=>readFileSync(new URL('../../frontend/memory-'+name+'.js',import.meta.url),'utf8')).join('\n');
 const createPreview=runInNewContext(source+'\ncreateMemoryPreview',{
   SnowPhoneModelClient:{memoryEnabled:true},AbortController,clearTimeout,
   createMemoryBinding:()=>({selectMemoryRole(){},binding:async role=>({role})}),

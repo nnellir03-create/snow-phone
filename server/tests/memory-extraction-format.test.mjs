@@ -33,6 +33,30 @@ test('Extraction unwraps only complete JSON containers without extra requests or
   }
 });
 
+test('Shared graph instructions and folder classification use the organizer route and strict outputs',async()=>{
+  const sample={...fact,link:{target:'prior1',type:'partOf',weight:0.4},folder:'Drawing'};
+  const {extractor,requests}=provider(JSON.stringify([sample]));
+  assert.deepEqual(await extractor.extract(messages,{...scope,native:true,shared:true}),[sample]);
+  assert.match(requests[0].messages[0].content,/aliasFor/);
+  const choices=[{reference:'entry1',folder:'Art'}];
+  const c=provider(JSON.stringify(choices));
+  const packet={entries:[{reference:'entry1',title:'原文 🌙',excerpt:'example'}],folders:['Art']};
+  assert.deepEqual(await c.extractor.categorize(packet,scope),choices);
+  assert.equal(c.requests[0].model,'memory-organize');
+  assert.deepEqual(JSON.parse(c.requests[0].messages[1].content),packet);
+  await assert.rejects(provider('[{"reference":"entry1","folder":"Art","id":"bad"}]').extractor.categorize(packet,scope));
+});
+test('Summary continuity keeps user rules in the data packet and does not promote roleplay to fact',async()=>{
+  const {extractor,requests}=provider(JSON.stringify(phase));
+  const preferences={rules:'原样保留 🌙',guidance:['临时设定']};
+  await extractor.summarize({columns:['Notes'],messages,preferences},scope);
+  const [system,data]=requests[0].messages;
+  assert.match(system.content,/roleplay/);
+  assert.match(system.content,/last third/);
+  assert.doesNotMatch(system.content,/原样保留|临时设定/);
+  assert.deepEqual(JSON.parse(data.content).preferences,preferences);
+});
+
 test('A complete fenced summary uses the same strict phase schema and a single summary request',async()=>{
   const {extractor,requests}=provider(fence(JSON.stringify(phase)));
   assert.deepEqual(await extractor.summarize({columns:['Notes'],messages},scope),phase);

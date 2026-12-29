@@ -34,6 +34,7 @@ export function roleProfileFields(profile:Record<string,unknown>,budget:number):
 export function wakeContext(db:DatabaseSync,role:string,p:Record<string,unknown>,language:unknown,history:readonly {text:string}[]){
   const user=JSON.parse(String(db.prepare("SELECT payload FROM profiles WHERE kind='user'").get()?.payload??'{}'));
   const character={...roleProfileFields({name:plain(p.name),nickname:plain(p.nickname),gender:plain(p.gender),personality:plain(p.personality),
+    identity:plain(p.identity),behavior:plain(p.behavior),chatPrompt:plain(p.chatPrompt),
     background:plain(p.bs),relation:plain(p.relation),prompt:plain(p.prompt),
     foodLikes:plain(p.foodLikes),foodDislikes:plain(p.foodDislikes),foodReview:plain(p.foodReview)},12000),
     userName:plain(user.name),

@@ -1,0 +1,35 @@
+FROM node:24.13.0-bookworm-slim@sha256:4660b1ca8b28d6d1906fd644abe34b2ed81d15434d26d845ef0aced307cf4b6f AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY server/package.json server/package-lock.json ./server/
+RUN npm install -g npm@11.20.0 && npm ci --omit=dev --ignore-scripts --no-audit && npm --prefix server ci --ignore-scripts --no-audit
+COPY server/src ./server/src
+COPY server/tsconfig.json ./server/
+RUN npm --prefix server run build && npm --prefix server prune --omit=dev --ignore-scripts --no-audit
+
+COPY snow-phone-music.cjs netease.cjs ./
+COPY frontend ./frontend
+RUN node -e "const fs=require('node:fs'),{accountMemorySource}=require('./snow-phone-music.cjs'); for(const name of fs.readdirSync('frontend').filter(n=>/^memory-.*[.]js$/.test(n))){ const file='frontend/'+name; fs.writeFileSync(file,accountMemorySource(fs.readFileSync(file,'utf8'))); }"
+
+FROM python:3.12.10-slim-bookworm@sha256:fd95fa221297a88e1cf49c55ec1828edd7c5a428187e67b5d1805692d11588db
+WORKDIR /app
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/server/node_modules ./server/node_modules
+COPY --from=build /app/server/dist ./server/dist
+COPY server/package.json ./server/
+COPY package.json snow-phone-music.cjs netease.cjs music-sidecar.cjs netease-challenge.html 小手机.html ./
+COPY ai ./ai
+COPY book-engine ./book-engine
+COPY fonts ./fonts
+COPY --from=build /app/frontend ./frontend
+COPY storage ./storage
+COPY voice-runtime ./voice-runtime
+COPY scripts/init-business.mjs ./scripts/
+COPY deploy/account-probe.mjs ./deploy/
+RUN mkdir -m 700 /state && chown 21091:21091 /state
+ENV NODE_ENV=production PYTHONDONTWRITEBYTECODE=1
+USER 21091:21091
+RUN python -V && node deploy/account-probe.mjs
+# A private supervisor must still provide fd 3 and the authenticated proxy.
+ENTRYPOINT ["node","server/dist/core/account-runtime.js"]

@@ -158,18 +158,19 @@ export async function runToolTurns(
       const expected=structuredClone(calls);
       signal.throwIfAborted();
       const finish=request.trace?.select(expected);
-      let receipts=0;
+      let receipts:Record<string,unknown>[]|undefined;
       try{
         const results=await abortable(packages?packages.run(calls,signal):resolveResults(calls,signal),signal);
         signal.throwIfAborted();
         if(packages&&calls[0]?.name==='use_package')onDiscovery?.(expected,results);
         const byId=indexResults(results,expected.length);
-        history.push({assistant,results:expected.map(call=>{
+        const ordered=expected.map(call=>{
           const result=object.safeParse(byId.get(call.callId));
           if(!result.success)throw new DirectFailure('invalid_tool_results');
           return {id:call.id,name:call.name,value:structuredClone(result.data)};
-        })});
-        receipts=results.length;
+        });
+        history.push({assistant,results:ordered});
+        receipts=ordered.map(result=>result.value);
         for(const call of calls)if(call.name!=='use_package')completed.add(call.name);
         round++;
         // Only a registered, validated and accepted terminal operation can

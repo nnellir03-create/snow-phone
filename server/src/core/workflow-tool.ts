@@ -11,6 +11,7 @@ import {workflowPromptsV1 as prompt} from './workflow-prompts.ts';
 type Data=Record<string,unknown>;
 export type WorkflowSummary={planned:number;cachedReads:number;verified?:number;outcome:'success'|'failed'|'unavailable'|'interrupted'};
 export type WorkflowContext={
+  memoryDialogue?:boolean;
   requireGiftReply?:boolean;
   report?:(summary:WorkflowSummary)=>void;
   beginWrites?:(calls:readonly ToolCall[])=>void;
@@ -27,12 +28,15 @@ const referenceLinks:Record<string,readonly string[]>={
   search_signed_notes:['edit_signed_note','set_signed_note_star']
 };
 const musicSearch='search_shared_music';
+const recall='recall_character_memory';
 const lookupStep=(name:string)=>isWorkflowRead(name)||name===musicSearch;
 const linkAllowed=(source:string,path:string,target:string,parameter:string)=>
+  source===recall?target===recall&&path==='snapshotId'&&parameter==='snapshotId':
   source===musicSearch?target==='listen_invite'&&(parameter==='title'||parameter==='artist')&&path==='selected.'+parameter:
     parameter==='ref'&&path==='selected.ref'&&referenceLinks[source]?.includes(target)===true;
 
 type Shape={type?:string;enum?:unknown[];properties?:Record<string,Shape>;required?:string[];anyOf?:Shape[];oneOf?:Shape[]};
+const supportsMemoryPages=(reads:readonly Tool[])=>reads.some(t=>t.name===recall&&(t.inputSchema as Shape).properties?.snapshotId);
 function signature(schema:Shape):string{
   const branches=schema.anyOf??schema.oneOf;
   if(branches)return branches.map(signature).join(' or ');
@@ -65,6 +69,7 @@ export function workflowTool(reads:readonly Tool[],actions:readonly Tool[]):Tool
   const names=[...new Set([...reads,...allowed].map(t=>t.name))];
   const links=reads.flatMap(t=>(referenceLinks[t.name]??[]).filter(n=>names.includes(n)).map(n=>t.name+'.selected.ref -> '+n+'.ref'));
   if(names.includes(musicSearch)&&names.includes('listen_invite'))links.push(prompt.track);
+  if(supportsMemoryPages(reads))links.push(prompt.memoryPage);
   const lookup=reads.map(t=>t.name+'('+signature(t.inputSchema)+')'+
     (prompt.fields[t.name]?' -> '+prompt.fields[t.name]:'')).join('. ');
   const {inputSchema,step}=structuredClone(workflowTemplate);
@@ -110,8 +115,9 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
       const value=values[index];
       if(call.name===musicSearch&&Array.isArray(value.tracks)){
         values[index]={...value,rows:value.tracks,total:value.tracks.length};
-      }else if(isWorkflowRead(call.name))cache.remember(call,value);
-      else cache.clear();
+      }else if(isWorkflowRead(call.name,cache.account)){
+        if(call.name!==recall||!call.arguments.snapshotId)cache.remember(call,value);
+      }else cache.clear();
     }
     return values;
   };
@@ -136,7 +142,8 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
     signal,tools:candidates,available,isRead:lookupStep,beginWrites:context.beginWrites,
     progress:count=>{summary.verified=count;},
     remaining:()=>budget.remainingTools(),parallel:c=>parallelReads.has(c.name),
-    complete,canBind:linkAllowed,
+    complete,canBind:(source,path,target,parameter)=>linkAllowed(source,path,target,parameter)&&
+      (source!==recall||supportsMemoryPages(context.reads)),
     cached:call=>{
       const record=cache.lookup(call);
       if(record)summary.cachedReads++;
@@ -167,7 +174,7 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   }
   if(changes.length>1)return plan.replyAfterSuccess??summarize();
   const last=calls.at(-1)!;
-  const receipt=results.get(plan.steps.at(-1)!.id);
+  const receipt=results.get(plan.steps[calls.length-1].id);
   if(!receipt)throw new DirectFailure('invalid_tool_results');
   if(!lookupStep(last.name))return receiptReply([last],new Map([[last.callId,receipt]]),plan.replyAfterSuccess,current,true);
   const lines=calls.map((call,i)=>renderReadResult(call.name,results.get(plan.steps[i].id)!,current,call.arguments)).filter(Boolean);

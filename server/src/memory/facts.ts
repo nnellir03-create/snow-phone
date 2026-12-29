@@ -4,6 +4,9 @@ import {fail} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import {decisive,hasTopic,topicKeys} from './midterm-match.ts';
 import {protectedAutomaticSource} from './source-window.ts';
+import {checkMaterials,materials,materialRows,receiptScope,saveMaterial} from './catalog.ts';
+import {applySpace,spaceId,spaceLinks} from './spaces.ts';
+import {hash} from './ob.ts';
 import type {Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
 
@@ -27,8 +30,8 @@ type Edit=z.infer<typeof factActions[number]>;
 type Details=z.infer<typeof detailsSchema>;
 type Edge=z.infer<typeof connect> & {id:string;source_digest:string;target_digest:string;origin:string;created:number};
 type Relation=Omit<z.infer<typeof connect>,'action'>;
-export type Prior={reference:string;title:string;content:string;domain:string[]};
-export type Proposed={sources:string[];content:string;details?:Details;link?:z.infer<typeof proposedLink>;targetDigest?:string};
+export type Prior={reference:string;title:string;content:string;domain:string[];details?:Details};
+export type Proposed={sources:string[];content:string;details?:Details;link?:z.infer<typeof proposedLink>;targetDigest?:string;merge?:string[];mergeDigests?:string[]};
 type Evidence={id:string;author:string;text:string};
 const normal=(s:string)=>s.normalize('NFKC').toLowerCase().trim();
 const names=(v:Details)=>[...new Set([v.entity,...v.aliases??[]].filter((s):s is string=>!!s).map(normal))];
@@ -111,6 +114,13 @@ function relevance(text:string|string[],row:Bucket,meta:Details){
 // The OB receipt remains the authority. Corrections survive a hidden or withdrawn
 // successor. Only an explicit split may reinstate the earlier record.
 export function retired(w:MemoryWriter,role:string){
+  if(w.account){
+    const edges=spaceLinks(w,spaceId(w,role)).filter(e=>suppresses(e.type));
+    if(!edges.length)return new Set<string>();
+    const ids=[...new Set(edges.flatMap(e=>[e.source,e.target]))];
+    const visible=new Set(materialRows(materials(w,role,ids),false,false).map(r=>r.id));
+    return new Set(edges.filter(e=>visible.has(e.source)&&visible.has(e.target)).map(e=>e.target));
+  }
   return new Set(w.db.prepare("SELECT target FROM memory_edges WHERE role_id=? AND type IN ('corrects','duplicate')")
     .all(role).map(r=>String(r.target)));
 }
@@ -120,7 +130,8 @@ export function staleReceipts(w:MemoryWriter,batch=false){
   return w.db.prepare(`SELECT DISTINCT ${batch?'r.bucket':'r.job,r.fingerprint'} FROM memory_live_receipts r JOIN json_each(r.sources) origin
     LEFT JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job AND s.message=origin.value
     LEFT JOIN messages m ON m.role_id=s.role_id AND m.id=s.message AND m.revision=s.revision
-    WHERE r.role_id=? AND r.bucket ${batch?'IN (SELECT value FROM json_each(?))':'= ?'} AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
+    WHERE NOT EXISTS(SELECT 1 FROM memory_native_jobs n WHERE n.role_id=r.role_id AND n.job=r.job)
+      AND r.role_id=? AND r.bucket ${batch?'IN (SELECT value FROM json_each(?))':'= ?'} AND (m.id IS NULL OR json_extract(m.payload,'$.revoked')=1
       OR m.deleted=1 OR m.replaced_by_attempt IS NOT NULL OR (
         EXISTS (SELECT 1 FROM memory_jobs j WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode IN ('auto','history'))
         AND ${protectedAutomaticSource}))
@@ -128,6 +139,7 @@ export function staleReceipts(w:MemoryWriter,batch=false){
         WHERE j.role_id=r.role_id AND j.id=r.job AND j.mode='sense' AND i.fingerprint=origin.value)`);
 }
 export function evidenceGuard(w:MemoryWriter,role:string,includePast=false,batch?:Bucket[]){
+  if(w.account)return (_id:string)=>false; // Account rows require checkMaterials, never an OB grant.
   const excluded=includePast?new Set<string>():retired(w,role);
   // Only synchronous list filters pass a batch. Long-lived guards must recheck on every use.
   if(batch&&batch.length>1){
@@ -152,12 +164,18 @@ export function snapshotEvidence(w:MemoryWriter,role:string,rows:Bucket[]){
 export type SnapshotEvidence=ReturnType<typeof snapshotEvidence>;
 
 export function factRows(w:MemoryWriter,role:string,rows:Bucket[],includePast=false,checks?:SnapshotEvidence){
+  if(w.account){
+    const valid=checkMaterials(w,role,rows);
+    return rows.filter(r=>r.material?.origin==='written'&&valid.has(r.id)&&!w.filteredDomain(r));
+  }
   const allowed=checks?(includePast?checks.live:checks.current):evidenceGuard(w,role,includePast,rows);
   const decision=checks?.decision??w.confirmedDecisions(role,rows);
   return rows.filter(row=>!row.hidden&&!row.archived&&decision(row)==='native'&&allowed(row.id)&&
     !w.filteredDomain(row));
 }
 export function hasFacts(w:MemoryWriter,role:string){
+  if(w.account)return !!w.db.prepare("SELECT 1 FROM memory_entities WHERE space=? AND (role_id IS NULL OR role_id=?) AND kind='written' LIMIT 1")
+    .get(spaceId(w,role),role);
   return !!w.db.prepare(`SELECT 1 FROM memory_facts WHERE role_id=? UNION ALL SELECT 1 FROM memory_edges WHERE role_id=?
     UNION ALL SELECT 1 FROM memory_versions WHERE role_id=? LIMIT 1`).get(role,role,role);
 }
@@ -170,6 +188,12 @@ export function saveVersion(w:MemoryWriter,role:string,previous:Bucket,next:Buck
 }
 export function detailsFor(w:MemoryWriter,role:string,rows:Bucket[]){
   const found=new Map<string,Details>(),lookup=new Map(rows.map(r=>[r.id,r]));
+  if(w.account){
+    for(const m of materials(w,role,[...lookup.keys()])){
+      if(m.details||m.identity)found.set(m.id,m.details??m.identity!);
+    }
+    return found;
+  }
   for(const data of w.db.prepare('SELECT bucket,digest,details FROM memory_facts WHERE role_id=?').all(role)){
     const row=lookup.get(String(data.bucket));
     if(row&&w.digest(role,row)===data.digest)found.set(row.id,detailsSchema.parse(JSON.parse(String(data.details))));
@@ -178,6 +202,9 @@ export function detailsFor(w:MemoryWriter,role:string,rows:Bucket[]){
 }
 function edgesFor(w:MemoryWriter,role:string,rows:Bucket[]){
   const all=new Map(rows.map(r=>[r.id,r]));
+  if(w.account)return spaceLinks(w,spaceId(w,role)).filter(e=>all.has(e.source)&&all.has(e.target)).map(e=>({
+    ...e,id:hash(JSON.stringify(e)),created:Date.parse(all.get(e.source)!.created),origin:'space'
+  }));
   const valid=(id:string,digest:string)=>all.has(id)&&w.digest(role,all.get(id)!)===digest;
   return (w.db.prepare('SELECT * FROM memory_edges WHERE role_id=? ORDER BY created,id').all(role) as unknown as Edge[])
     .filter(e=>valid(e.source,e.source_digest)&&valid(e.target,e.target_digest));
@@ -198,6 +225,34 @@ function putLink(w:MemoryWriter,role:string,from:Bucket,to:Bucket,edge:Relation,
 export function editFacts(w:MemoryWriter,role:string,raw:Bucket[],op:Edit){
   const p=w.permissions(role);
   if(!p.read||!p.value.retrieve)return fail(403,'memory_search_disabled');
+  if(w.account){
+    const space=spaceId(w,role),all=materials(w,role);
+    const visible=new Set(factRows(w,role,materialRows(all,false,false)).map(r=>r.id));
+    return w.repo.transaction(()=>{
+      if(op.action==='describe'){
+        const m=all.find(m=>m.id===op.bucket&&visible.has(m.id));
+        if(!m)return fail(404,'memory_missing');
+        const {entity,aliases}=op.details;
+        saveMaterial(w,role,{...m,details:op.details,identity:entity?{entity,aliases:aliases??[]}:undefined,updated:Date.now(),version:m.version+1});
+        return;
+      }
+      const links=spaceLinks(w,space).filter(e=>visible.has(e.source)&&visible.has(e.target));
+      if(op.action==='split'){
+        const prior=links.filter(e=>e.target===op.bucket&&['duplicate','corrects'].includes(e.type));
+        if(!prior.length)return fail(404,'memory_missing');
+        for(const e of prior)applySpace(w,role,{...e,action:'spaceLink',space,remove:true});
+        return;
+      }
+      const old=op.action==='connect'?undefined:links.find(e=>hash(JSON.stringify(e))===op.edge);
+      if(op.action!=='connect'&&!old)return fail(404,'memory_missing');
+      if(old)applySpace(w,role,{...old,action:'spaceLink',space,remove:true});
+      if(op.action==='disconnect')return;
+      const {source,target}=op.action==='connect'?op:op.reverse?{source:old!.target,target:old!.source}:old!;
+      if(!visible.has(source)||!visible.has(target)||links.some(e=>e!==old&&e.source===source&&e.target===target))
+        return fail(409,'memory_link_invalid');
+      applySpace(w,role,{action:'spaceLink',space,source,target,type:op.type,description:op.description,weight:op.weight,remove:false});
+    });
+  }
   const rows=factRows(w,role,raw,true);
   const get=(id:string)=>rows.find(r=>r.id===id)??fail(404,'memory_missing');
   return w.repo.transaction(()=>{
@@ -220,6 +275,7 @@ export function editFacts(w:MemoryWriter,role:string,raw:Bucket[],op:Edit){
 }
 type Version={bucket:string;previous:string;origin:string;changed:number};
 function versionsFor(w:MemoryWriter,role:string,rows:Bucket[]){
+  if(w.account)return [];
   const valid=new Set(rows.map(r=>r.id));
   return (w.db.prepare('SELECT bucket,previous,origin,changed FROM memory_versions WHERE role_id=? ORDER BY changed DESC,rowid DESC')
     .all(role) as Version[]).filter(r=>valid.has(r.bucket)).map(r=>({...r,previous:JSON.parse(r.previous) as Pick<Bucket,'title'|'content'|'domain'|'created'>}));
@@ -240,13 +296,16 @@ export function factView(w:MemoryWriter,role:string,raw:Bucket[],checks?:Snapsho
   const p=w.permissions(role);
   if(!p.read||!p.value.retrieve)return;
   const rows=factRows(w,role,raw,true,checks),past=checks?.past??retired(w,role),meta=detailsFor(w,role,rows);
+  const scope=receiptScope(w,role);
   const sources=new Map(w.db.prepare(`SELECT r.bucket,MIN(m.created_at) AS sentAt,
     COUNT(DISTINCT CASE WHEN m.author='user' THEN COALESCE(m.turn_id,m.id) END) AS direct,
     COUNT(DISTINCT m.id) AS n FROM memory_live_receipts r
+    ${scope.join}
     JOIN memory_source_map s ON s.job=r.job AND s.role_id=r.role_id
     JOIN messages m ON m.id=s.message AND m.role_id=s.role_id AND s.revision=m.revision
     WHERE r.role_id=? AND r.bucket IN (SELECT value FROM json_each(?)) AND s.message IN (SELECT value FROM json_each(r.sources))
-    GROUP BY r.bucket`).all(role,JSON.stringify(rows.map(r=>r.id))).map(r=>[r.bucket,r]));
+      ${w.account?"AND m.deleted=0 AND m.replaced_by_attempt IS NULL AND NOT coalesce(json_extract(m.payload,'$.revoked'),0)":''}
+    GROUP BY r.bucket`).all(...scope.args,role,JSON.stringify(rows.map(r=>r.id))).map(r=>[r.bucket,r]));
   const records=rows.map(row=>{
     const {sentAt,direct,n}=sources.get(row.id)??{sentAt:null,direct:0,n:0};
     // A display estimate, not a probability. Importance is intentionally absent.
@@ -333,7 +392,7 @@ export function knownFacts(w:MemoryWriter,role:string,raw:Bucket[],messages:Evid
   const related:Prior[]=[],targets=new Map<string,Bucket>();
   for(const {row} of ranked){
     const reference='prior'+(related.length+1);
-    const entry={reference,title:row.title,content:row.content,domain:row.domain};
+    const entry={reference,title:row.title,content:row.content,domain:row.domain,...w.account&&meta.has(row.id)&&{details:meta.get(row.id)}};
     if(Buffer.byteLength(JSON.stringify({related:[...related,entry]}))>remaining)continue;
     related.push(entry);targets.set(reference,row);
     if(related.length===6)break;
@@ -349,6 +408,17 @@ export function bindProposal(w:MemoryWriter,role:string,item:Proposed,messages:E
   if(item.details){
     if(names(item.details).some(n=>!evidence.includes(n)))throw Error('Unknown entity');
     if(item.details.eventOn&&!evidence.includes(item.details.eventOn))throw Error('Unsupported date');
+  }
+  if(item.merge){
+    if(!w.account||item.link||new Set(item.merge).size!==item.merge.length)throw Error('Invalid merge');
+    const rows=item.merge.map(ref=>targets.get(ref));
+    const prior:Bucket[]=[];
+    for(const row of rows){
+      if(!row||normal(row.content)===normal(item.content))throw Error('Invalid merge reference');
+      prior.push(row);
+    }
+    item.merge=prior.map(r=>r.id);
+    item.mergeDigests=prior.map(r=>w.digest(role,r));
   }
   if(!item.link)return;
   const target=targets.get(item.link.target);
@@ -392,8 +462,27 @@ export function reviewCorrections(w:MemoryWriter,role:string,raw:Bucket[],items:
   }
   return changed;
 }
-export function persistProposal(w:MemoryWriter,role:string,bucket:Bucket,item:Proposed,origin:string,prior?:Bucket){
-  if(item.details)putDetails(w,role,bucket,item.details,origin);
+export function persistProposal(w:MemoryWriter,role:string,bucket:Bucket,item:Proposed,origin:string,prior?:Bucket,targets?:Map<string,Bucket>){
+  if(item.merge){
+    for(const [i,id] of item.merge.entries()){
+      const row=targets?.get(id);
+      if(!row||w.db.prepare('SELECT 1 FROM memory_catalog WHERE role_id=? AND bucket=? AND locked=1').get(role,id)||w.digest(role,row)!==item.mergeDigests?.[i]||!factRows(w,role,[row]).length)
+        throw Error('Merge target changed');
+      putLink(w,role,bucket,row,{source:bucket.id,target:id,type:'duplicate',weight:1,description:''},origin);
+    }
+  }
+  let details=item.details;
+  // Carry an established identity across an approved version change. Never
+  // infer aliases from multiple merge targets or copy an old date or status.
+  if(w.account&&prior&&item.link?.type==='conflict'){
+    const previous=detailsFor(w,role,[prior]).get(prior.id);
+    if(previous?.entity&&(!details?.entity||names(previous).includes(normal(details.entity)))){
+      const aliases=[...new Set([...(previous.aliases??[]),...(details?.aliases??[])])]
+        .filter(name=>normal(name)!==normal(previous.entity!));
+      if(aliases.length<=12)details={...details,entity:previous.entity,...aliases.length&&{aliases}};
+    }
+  }
+  if(details)putDetails(w,role,bucket,details,origin);
   const edge=item.link;
   if(!edge)return;
   if(!prior||prior.id!==edge.target||item.targetDigest!==w.digest(role,prior)||

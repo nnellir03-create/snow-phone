@@ -9,7 +9,9 @@ import {memoryFixture} from './memory-15-fixture.mjs';
 
 function account(t,extractor={extract:assert.fail}){
   const f=memoryFixture(t);
-  const writer=new MemoryWriter(f.repo,{},extractor,undefined,true);
+  // The legacy OB receipt cases run on the standalone writer. The trusted device
+  // adapter still exercises the live accepted-task checks on these routes.
+  const writer=new MemoryWriter(f.repo,{},extractor);
   t.after(()=>writer.shutdown());
   writer.manager.run=f.writer.manager.run;
   const service=new MemoryService(writer),routes=new Map();
@@ -185,3 +187,42 @@ test('a lost OB write receipt is not replayed on return and explicit retry verif
   assert.deepEqual(f.records.A.map(row=>row.content),['Original train plan']);
   assert.deepEqual(f.records.B,[]);
 });
+
+for(const change of ['switch','renew','header only','old binding','replace space','logout','expire','revoke','other owner','edit source']){
+  test('Account SQLite save pins the live source across admission: '+change,async t=>{
+    const f=memoryFixture(t,{account:true});
+    f.configure({read:true,write:true,organize:true});
+    const message=f.add('Original train plan',{hours:0});
+    const app=Fastify(),channel=randomUUID();
+    t.after(()=>app.close());
+    let active=true,owner='owner',order=0,admissions=0;
+    const bind=role=>f.service.bind('owner',channel,role,Date.now()+60000,++order);
+    const ref=bind('A');
+    app.setErrorHandler((error,_req,reply)=>reply.code(error.status??500).send({code:error.code}));
+    app.addHook('onRequest',async req=>{
+      if(change!=='header only')req.raw[Symbol.for('snow-phone.acceptedTask')]=()=>active;
+    });
+    app.addHook('preHandler',async()=>{
+      admissions++;
+      if(change==='replace space')f.db.prepare("UPDATE memory_runtime_registry SET space=? WHERE role_id='A'").run(randomUUID());
+      else if(change==='logout')active=false;
+      else if(change==='other owner')owner='another';
+      // Manual saves depend on the live source, independently of automatic extraction settings.
+      else if(change==='revoke')f.db.prepare("UPDATE messages SET payload=json_set(payload,'$.revoked',json('true')) WHERE id=?").run(message);
+      else if(change==='edit source')f.db.prepare("UPDATE messages SET revision=revision+1 WHERE id=?").run(message);
+      else if(change==='expire'){
+        const later=Date.now()+120000;
+        t.mock.method(Date,'now',()=>later);
+      }else bind(change==='renew'?'A':'B');
+    });
+    f.service.register(app,{authorize:()=>owner},{ready:assert.fail,allowed:assert.fail});
+    if(change==='old binding')bind('B');
+    const response=await app.inject({method:'POST',url:'/api/v1/business/memory/action',
+      headers:{'x-snow-phone-accepted-task':'1'},payload:{ref,operation:{action:'save',message}}});
+    const continues=change==='switch'||change==='renew';
+    assert.equal(response.statusCode,continues?200:403,response.body.slice(0,120));
+    assert.equal(admissions,change==='old binding'?0:1);
+    assert.deepEqual(f.db.prepare('SELECT role_id FROM memory_write_records').all().map(row=>row.role_id),continues?['A']:[]);
+    if(!continues)assert.equal(f.db.prepare('SELECT count(*) n FROM memory_jobs').get().n,0);
+  });
+}

@@ -68,6 +68,33 @@ test('calendar owns month, source, retry and one successful return for a double 
   assert.equal(calendar.calendarEntries('2026-03').at(-1).date,'2026-03-19');
 });
 
+test('foreground memory binds only existing roles, including a real role named demo',async()=>{
+  const state={roles:[]},calls=[];
+  const route=factory('route','createRoute')({state});
+  const pending=Promise.withResolvers();
+  const api=factory('memory-binding','createMemoryBinding')({
+    live:true,route,reset(){},findRole:id=>state.roles.find(r=>r.id===id),
+    modelClient:()=>({memoryRequest(_method,body){
+      calls.push(body.role);
+      return calls.length===1?pending.promise:Promise.resolve('fresh');
+    }})
+  });
+  api.selectMemoryRole(route.roleId);
+  state.roles.push({id:'a'},{id:'b'});
+  api.selectMemoryRole(route.roleId,true);
+  assert.deepEqual(calls,[]);
+  await assert.rejects(api.binding('missing'),/memory_stale/);
+  state.roles.push({id:'demo'});
+  const late=api.binding('demo');
+  state.roles.pop();
+  pending.resolve('old');
+  await assert.rejects(late,/memory_stale/);
+  await assert.rejects(api.binding('demo'),/memory_stale/);
+  state.roles.push({id:'demo'});
+  assert.equal(await api.binding('demo'),'fresh');
+  assert.deepEqual(calls,['demo','demo']);
+});
+
 test('memory ignores late foreground grants, keeps separate background channels and renews after denial',async()=>{
   const requests=[],resets=[];
   const roles={a:{},b:{}},route={roleId:'a'};
@@ -212,7 +239,7 @@ test('building memory HTML never fetches a view, remounts share one read and lea
     return read.promise;
   }};
   const page={crypto,clearTimeout,AbortController,DOMException,SnowPhoneModelClient:client};
-  for(const part of ['binding','network','catalog','letters','settings','preview']){
+  for(const part of ['binding','network','account','catalog','letters','settings','preview']){
     const filename=require.resolve('../frontend/memory-'+part+'.js');
     runInNewContext(readFileSync(filename,'utf8'),page,{filename});
   }

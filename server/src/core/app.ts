@@ -1,3 +1,4 @@
+import {CloudEmbeddings} from '../memory/cloud.ts';
 import {captureTaskContext} from './account-tasks.ts';
 import {PluginService} from './plugins.ts';
 import {brotliCompress,brotliDecompress,constants,gzip} from 'node:zlib';
@@ -33,7 +34,7 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {registerActivity} from './activity.ts';
-import {fail} from '../contracts.ts';
+import {fail,ServiceError} from '../contracts.ts';
 import {registerAccountHistory} from '../business/conversation-routes.ts';
 import {registerPageRoutes} from '../business/page-routes.ts';
 import type {openAuthority} from '../business/authority.ts';
@@ -67,12 +68,14 @@ const fontAssets=new Map<string,()=>Buffer>([
 ]);
 const phoneFile=new URL('../../../小手机.html',import.meta.url);
 
-export function createCore({syntheticLegacyTurns,senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
+export function createCore({syntheticLegacyTurns,senseHub,notifications,accountTicket,accountId,accountClaim,accountActive,memoryScan,memoryDispatch,ownerRegister,chat,syntheticTask,syntheticRoleRead,syntheticLocalWrite,syntheticServerCalendar,syntheticNoteRead,syntheticPhoneRead,syntheticForumRead,syntheticMusicListPilot=false,syntheticGardenPilot,syntheticSchedulePilot=false,agentLimits,syntheticToolSecurity,syntheticCalendarPilot=false,proxy,managedClose,managed,wake,daily,backgroundDispatch,memoryConfig,tailnet,timeouts,voiceTimeout,imageTimeout,syntheticToolBridge,authority,businessProfiles=authority?.repo,syntheticCharacterLife,syntheticSocial,...options}:Omit<Parameters<typeof createB2>[0],'core'>&{
   /** Historical protocol fixtures only. Never read from requests or persisted settings. */
   syntheticLegacyTurns?:true;
   senseHub?:SenseHub;
   notifications?:import('./notifications.ts').NotificationHub;
   accountId?:string;
+  memoryScan?:(scan:()=>Set<string>)=>void;
+  memoryDispatch?:(token:string)=>Set<string>|undefined;
   accountTicket?:(body:unknown)=>{token:string};
   accountClaim?:IdleClaim;
   accountActive?:(req:import('fastify').FastifyRequest)=>boolean;
@@ -188,10 +191,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
   const qwen=process.env.SP_QWEN_LINK;
   if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');
-  const {handleLegacyRequest,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage}=require(fileURLToPath(legacyFile)) as {
+  const {handleLegacyRequest,accountMemorySource,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage}=require(fileURLToPath(legacyFile)) as {
       phoneAssets:ReadonlyMap<string,string>;
       phoneScripts:ReadonlyMap<string,readonly string[]>;
-      readPhoneScript(url:string):Buffer;
+      accountMemorySource(source:string):string;
+      readPhoneScript(url:string,account:boolean):Buffer;
       httpPhonePage(source:string):string;
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
@@ -202,8 +206,9 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     const limits=wake?.managed?{...agentLimits,concurrency:1}:agentLimits;
     const agents=accountId&&authority?accountAgents(authority.repo,limits):new AgentGate(limits);
     const initialize=()=>{
-      const memory=memoryConfig&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
-        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed),undefined,!!accountId)):undefined;
+      const memory=(accountId||memoryConfig)&&authority?new MemoryService(new MemoryWriter(authority.repo,memoryConfig,
+        new MemoryExtractor(options.repository,accountId?chat?.transport:options.transport,accountId?undefined:managed),undefined,!!accountId),
+        undefined,accountId&&chat?.transport?new CloudEmbeddings(options.repository,chat.transport):undefined):undefined;
       return {memory,
         wakeWorker:wake&&authority?new CharacterWake(authority.repo,options.repository,options.transport!,wake,agents,memory):undefined,
         dailyWorker:daily&&authority?new CharacterDaily(authority.repo,options.repository,options.transport!,daily,Boolean(memoryConfig)):undefined
@@ -361,21 +366,33 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
     memory?.register(app,access,hasAccount?{
+      live:accountActive,registerScan:memoryScan,dispatch:memoryDispatch,
+      organize:()=>{
+        try{options.repository.snapshot(undefined,'memory-organize');return true}catch{return false}
+      },
       ready:req=>{
         if(!accountActive(req))return false;
-        if(!options.repository.hasMemoryRoutes())options.repository.snapshot();
+        if(!options.repository.hasMemoryRoutes()){
+          try{options.repository.snapshot()}
+          catch(error){
+            // A stale device can poll before the account has an active model.
+            if(error instanceof ServiceError&&error.code==='llm_not_configured')return false;
+            throw error;
+          }
+        }
         return true;
       },
       allowed:role=>JSON.parse(authority.repo.get('char',role)?.payload??'{}').permissions?.[13]===true
     }:undefined);
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     for(const url of phoneScripts.keys())app.get(url,(_req,reply)=>
-      reply.type('text/javascript; charset=utf-8').send(readPhoneScript(url)));
-    for(const [url,file] of phoneAssets)app.get(url,(_req,reply)=>
+      reply.type('text/javascript; charset=utf-8').send(readPhoneScript(url,!!accountId)));
+    for(const [url,file] of phoneAssets)if(!accountId||file!=='frontend/memory-letters.js')app.get(url,(_req,reply)=>
       reply.type(file.endsWith('.webp')?'image/webp':file.endsWith('.mp3')?'audio/mpeg':
         file.endsWith('.woff2')?'font/woff2':
         file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8')
-        .send(readFileSync(new URL(file,phoneFile))));
+        .send(accountId&&file.startsWith('frontend/memory-')&&file.endsWith('.js')?
+          accountMemorySource(readFileSync(new URL(file,phoneFile),'utf8')):readFileSync(new URL(file,phoneFile))));
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
       .send((proxy?readFileSync(clientFile,'utf8').replace('/*private-origin*/false','location.origin==='+JSON.stringify(proxy.origin)):readFileSync(clientFile,'utf8'))+(syntheticCharacterLife
         ?'\nSnowPhoneModelClient.isolatedCharacterLife=SnowPhoneModelClient.characterLifeStore({source:"sqlite"});\n':'')

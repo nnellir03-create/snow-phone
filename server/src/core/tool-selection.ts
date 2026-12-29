@@ -21,7 +21,7 @@ const topics={
   relationship:/纪念日|情侣|anniversary|couple/i,
   wallet:/钱包|转账|红包|赠礼|wallet|gift|money/i,
   phone:/快照|snapshot|peek|手机|购物|外卖|商城|世界书|玩具|游戏|phone|shopping|takeout|worldbook|toys|games/i,
-  memory:/记得|约定|以前|上次|回忆|偏好|remember|memor(?:y|ies)|promis|prefer|last time|\bob\b/i
+  memory:/记得|约定|以前|上次|回忆|偏好|remember|memor(?:y|ies)|promis|prefer|last time/i
 };
 type Topic=keyof typeof topics;
 export const domains={
@@ -555,10 +555,80 @@ function readObjection(text:string,routes:readonly string[]){
   // that governs a subsequent read, or any other objection in the message.
   return text.replace(cancelPlan,(match,index)=>readVerb.test(text.slice(index+match.length))?match:'');
 }
+// Interpret only the user's own instructions. Preserve the original messages
+// for the model and keep other apps' consent checks separate.
+const memoryObject=/[记記][忆憶]|回[忆憶]|\bmemor(?:y|ies)\b|recall_character_memory/iu;
+// The recording detector also treats 记忆 as a recording verb. Exclude
+// only a quoted lookup instruction, never a quoted privacy/recording request.
+function lookupWording(text:string){
+  return text.replace(/我(?:没|沒有|没有|从未)(?:说|說|让|要求)(?:你)?(?:别|不要|禁止)(?:查|查询|搜索|检索)(?:我的)?记忆/gu,' … ')
+    .replace(/\bI (?:don['’]t|do not) remember\b|我不[记記]得/giu,' … ');
+}
+export function profilePrivacyBoundary(text:string){
+  return memoryPrivacyBoundary(lookupWording(text)
+    .replace(/[“「『"‘'](?:请|請)?(?:别|別|不要|禁止|勿)(?:查|查询|搜索|检索|查看|读取|使用|调用)(?:我的|你的)?(?:长期)?记忆(?:查询|搜索|检索)?(?:工具)?[。！]?[”」』"’']/gu,' … '));
+}
+function memorySpeech(value:string){
+  return lookupWording(speech(value.normalize('NFKC'))).replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]+'(?!\w)/gu,
+    // Quoted words cannot give or withdraw permission. Keep their subject
+    // so an outer prohibition still governs a quoted operation or tool name.
+    quote=>memoryObject.test(quote)&&lookupAction.test(quote)?' [memory lookup] ':quote)
+    .replace(/’/gu,"'").replace(/\s+/gu,' ')
+    .replace(/\bI(?: have|'ve) never (?=used|searched|accessed|consulted|queried|looked up|checked|retrieved)/giu,'I ')
+    .replace(/\bI (?:never|did not|didn't) (?:say|said|ask|tell|told|mean) (?:that )?(?:you )?(?:must not |should not |do not |don't |not to )(?:search|read|check) (?:my |your )?memor(?:y|ies)\b/giu,' … ');
+}
+// Match the object, operation and prohibition independently within a clause.
+// This covers passive bans and intervening words such as "perform a lookup".
+const lookupAction=/查|搜|[检檢]索|[调調]取|用|翻|[读讀]|看|提取|回想|回[忆憶]|[访訪][问問]|[获獲]取|[调調][阅閱]|\b(?:search(?:es|ing|ed)?|look(?:ing)?(?:[ -]?ups?)?|check(?:ing|ed)?|read(?:ing)?|find|retriev(?:e[ds]?|ing|al)|recall(?:ing|ed)?|access(?:ing|ed)?|quer(?:y|ies|ying|ied)|us(?:e[ds]?|ing)|consult(?:ing|ed)?|fetch(?:ing|ed)?|pull(?:ing|ed)?|brows(?:e|ing)|refer(?:ring)? to|draw(?:ing)? on|rely(?:ing)? on|tools?)\b/iu;
+const lookupBan=/[别別勿]|禁止|避免|停止|拒[绝絕]|[无無]需|不(?:得|准|许|許|能|用|必|要|可|允|希望|想|需要|同意|授权|授權|[再去]?查|搜|[检檢]索|[读讀]|翻|看|[调調]|[访訪]|借助|依[靠赖賴]|使用|回[忆憶])|\b(?:no|not|cannot|never|without|avoid|stop|skip|refrain from|forbid(?:den)?|prohibit(?:ed)?|disallow(?:ed)?|off[ -]limits|(?:don|mustn|shouldn|can|couldn|wouldn|won|isn|aren)'t)\b/iu;
+function forbidsMemory(words:string){
+  // The subject can precede or follow the operation, even across an aside.
+  // A trailing exclusion ("not the bus") cannot negate an earlier search.
+  for(const sentence of words.split(/[。！？；.!?;]/u)){
+    if(!memoryObject.test(sentence))continue;
+    if(/\boff[ -]limits\b/iu.test(sentence))return true;
+    let pending=false;
+    for(const part of sentence.split(/[,，]/u)){
+      if(lookupBan.test(part))pending=true;
+      if(pending&&(lookupAction.test(part)||/recall_character_memory/iu.test(part)))return true;
+    }
+  }
+  return false;
+}
+// Deliberately narrow. A question, a reported request or an unrelated grant
+// cannot lift a prior veto. Never take a grant from client-ordered history.
+const grantMemory=/^(?:(?:now |please |you (?:may|can) |I (?:allow|authorize) you to ){0,3}(?:search|check|read|look up|query|access|consult) (?:my |your |the |our |long[ -]term )*memor(?:y|ies)(?: (?:again|now|please))?|(?:现在|現在|请|請|你|可以|允许你|重新|继续|再|帮我){0,6}(?:查(?:询|看|一下)?|搜(?:索)?|检索|读取)(?:一下)?(?:我的|你的|我们的|长期|長期)*[记記][忆憶](?:了|吧)?)$/iu;
+function declinesMemory(input:Context){
+  const decision=(text:string,current:boolean)=>{
+    const words=memorySpeech(text);
+    if(forbidsMemory(words))return false;
+    const parts=clauses(words).map(part=>part.trim());
+    for(const part of parts){
+      if(deniesRead(part)){
+        const routes=routeTopics(part);
+        if(current||!routes.size||routes.has('memory')||memoryObject.test(part))return false;
+      }
+    }
+    // A later sentence can attribute, retract or qualify an apparent grant.
+    if(grantMemory.test(words.trim().replace(/[.!。！]+$/u,'').trim()))return true;
+  };
+  const current=decision(input.current.text,true);
+  if(current!==undefined)return !current;
+  for(let i=input.history.length-1;i>=0;i--){
+    const message=input.history[i]!;
+    if(message.role!=='user'||message.withdrawn)continue;
+    const answer=decision(message.text,false);
+    if(answer===false)return true;
+    if(answer&&input.dialogue?.includes(message))return false;
+  }
+  return false;
+}
+
 export function canReadAppSnapshot(input:Context,routes:readonly string[]){
-  const text=speech(input.current.text.trim());
+  const original=speech(input.current.text.trim());
+  const text=routes.length===1&&routes[0]==='memory'?memorySpeech(original):original;
   const objection=readObjection(text,routes);
-  if(!text||privateNote.test(text)||restrictDisclosure.test(text))return false;
+  if(!text||privateNote.test(original)||restrictDisclosure.test(original))return false;
   if(refused.test(objection)||indirectRefusal.test(objection)){
     const catalog=catalogOnly(text);
     if(!catalog||!routes.length||!routes.every(route=>catalog.some(key=>key===route)))return false;
@@ -569,6 +639,7 @@ export function canReadAppSnapshot(input:Context,routes:readonly string[]){
 // A refusal covers every source of a lookup, including automatic recall
 // and any local bookmarks submitted alongside the current message.
 export function declinesLookup(input:Context,routes:readonly string[]){
+  if(routes.length===1&&routes[0]==='memory')return declinesMemory(input);
   const current=input.current.text;
   // Keep explicit access objections in force even when cancelling an event.
   const objection=routes[0]==='calendar'&&cancelPlan.test(current)&&calendarContinuation(input)?

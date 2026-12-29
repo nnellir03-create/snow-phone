@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import vm from 'node:vm';
 import {MemoryExtractor} from '../dist/memory/jobs.js';
+import {memoryPromptsV1} from '../dist/prompts.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {accountClient} from '../dist/core/account-page.js';
 
@@ -83,7 +84,9 @@ test('Each request uses one model snapshot. A change while extraction is in flig
     assert.doesNotMatch(body.messages[0].content,/Synthetic message|🫖/);
     if(body.model==='model-summary')assert.match(body.messages[0].content,/distinguish the people involved/i);
     if(calls.length===1){started.resolve();await finish.promise}
-    const content=body.messages[0].content.startsWith('Summarize')?'{"sections":[],"events":[]}':'[]';
+    const summaryPrompt=memoryPromptsV1.continuity+memoryPromptsV1.summarize;
+    assert.equal(body.messages[0].content===summaryPrompt,body.model==='model-summary');
+    const content=body.messages[0].content===summaryPrompt?'{"sections":[],"events":[]}':'[]';
     return Response.json({choices:[{message:{content}}],usage:{prompt_tokens:5,completion_tokens:2,total_tokens:7}});
   });
   const run=extractor.extract(messages,scope());
@@ -145,8 +148,11 @@ test('Account device forwards only the requested task credential and never attac
   const invoke=async(path,action)=>{await window.fetch('/api/v1/'+path,{method:'POST',body:JSON.stringify({operation:{action}})});return seen.at(-1)};
   await window.fetch('/api/v1/b2/settings',{method:'GET'});
   assert.deepEqual(await invoke('b2/private-chat'),[chat]);
-  assert.deepEqual(await invoke('business/memory/action','run'),[organize]);
+  for(const action of ['spaceCheck','spaceClassify','continueHistory','startHistory','resumeHistory','retry'])
+    assert.deepEqual(await invoke('business/memory/action',action),[organize]);
   assert.deepEqual(await invoke('business/memory/action','summarize'),[summary]);
+  for(const action of ['rankPreview','indexBatch','search'])assert.deepEqual(await invoke('business/memory/action',action),[organize]);
+  for(const action of ['view','spacePolicy','network','editChunk','run','breath','spaceQueue','toolRun'])assert.deepEqual(await invoke('business/memory/action',action),[]);
   assert.deepEqual(await invoke('b2/account-organize'),[organize,summary]);
   assert.deepEqual(await invoke('business/memory/bind'),[]);
   assert.deepEqual(await invoke('business/memory/transfer','importMemories'),[]);

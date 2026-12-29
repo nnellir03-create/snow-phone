@@ -4,7 +4,7 @@ import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
-import {memorySchema,memoryTables} from '../memory/schema.ts';
+import {memorySchema,memoryTables,schemaForMemory} from '../memory/schema.ts';
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
@@ -27,7 +27,9 @@ export const appGrantSchema=`CREATE TABLE IF NOT EXISTS role_app_grants(
     CREATE TABLE IF NOT EXISTS role_game_matches(
       role TEXT PRIMARY KEY, turn_id TEXT NOT NULL, payload TEXT NOT NULL
     ) STRICT;`;
+import {timelineSchema} from './chat-timeline.ts';
 const recoverySchemas:[string[],string][]=[
+  [['chat_entries'],timelineSchema],
   [['role_app_grants','role_app_defaults','role_game_matches'],appGrantSchema],
   [pluginTables,pluginSchemaSQL],
   [amberTables,amberSchema],
@@ -201,7 +203,12 @@ export async function replayFrozen(target:string,history:string,media:string,exp
         equal(readHead(),current);
         for(const [names,ddl] of recoverySchemas){
           if(!changes.some(({entity})=>!tables.has(entity)&&names.includes(entity)))continue;
-          db.exec(ddl);
+          // An account registry image has no standalone archive bit. Replay
+          // the original shape, including when another memory table is added later.
+          const registry=changes.find(c=>c.entity==='memory_runtime_registry');
+          const width=tables.get('memory_runtime_registry')?.length??
+            (registry?JSON.parse(registry.after??registry.prior??'[]').length:undefined);
+          db.exec(names===memoryTables&&width===3?schemaForMemory(true):ddl);
           tables=schema(db);
         }
         for(const change of changes)replayRow(db,tables,change);

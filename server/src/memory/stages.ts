@@ -1,3 +1,4 @@
+import {materialRows,materials} from './catalog.ts';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
@@ -13,7 +14,11 @@ import type {MidtermInput,MidtermRead} from './midterm.ts';
 
 const column=z.string().trim().min(1).max(48);
 export const stageOptions=z.strictObject({enabled:z.boolean(),care:z.boolean(),
-  columns:z.array(column).min(1).max(8).refine(c=>new Set(c).size===c.length)});
+  countThreshold:z.int().min(0).max(40).optional(),windowPercent:z.int().min(1).max(100).optional(),
+  dialogueReview:z.boolean().optional(),reviewTitle:z.string().max(48).optional(),
+  rules:z.string().max(300).optional(),guidance:z.array(z.string().max(100)).max(8).optional(),
+  columns:z.array(column).min(1).max(8).refine(c=>new Set(c).size===c.length)})
+  .refine(s=>!s.guidance||s.guidance.length===s.columns.length);
 const sources=z.array(z.string().min(1).max(256)).min(1).max(40);
 const text=z.string().trim().min(1).max(400);
 const section=z.strictObject({column,text,sources});
@@ -24,13 +29,14 @@ type Result=z.infer<typeof stageOutput>;
 type Topic=Result['events'][number];
 type Content={sections:Omit<Result['sections'][number],'sources'>[];events:Omit<Topic,'sources'>[]};
 type Prior={reference:string;title:string;content:string;domain:string[];details?:object};
-export type StageInput={columns:string[];messages:ReturnType<typeof originalInput>[];previous?:Content;related?:Prior[]};
+export type StageInput={columns:string[];messages:ReturnType<typeof originalInput>[];previous?:Content;related?:Prior[];
+  preferences?:{rules?:string;guidance?:string[]}};
 export type StageScope={role:string;job:string;check:()=>void;signal:AbortSignal};
 type Model=(data:StageInput,auth:StageScope)=>Promise<Result>;
 type Cite={id:string;revision:number};
 type Basis={messages:Cite[];records:{id:string;digest:string}[]};
 type ActivityEnd={topic:string;waiting?:Topic};
-type Phase={id:string;at:number;end:Cursor;columns:string[];result:Result;basis:Basis;activityEnds?:ActivityEnd[]};
+type Phase={id:string;at:number;end:Cursor;columns:string[];result:Result;basis:Basis;activityEnds?:ActivityEnd[];reviewCount?:number};
 type State={cursor?:Cursor;active?:Phase;pending?:Phase;high?:boolean;pressure?:boolean;
   failed?:number;retryAt?:number;rebuild?:boolean;last?:number};
 const mergeDelay=300000,day=86400000;
@@ -135,7 +141,7 @@ function changes(text:string,topic:string,following=''){
 }
 function* laterPages(w:MemoryWriter,role:string,after:Cursor){
   for(;;){
-    const page=sourceWindow(w,role,{after,limit:200});
+    const page=sourceWindow(w,role,{after,limit:200,stage:true});
     yield page;
     if(page.length<200)return;
     // Move past the raw page even when every message in it was withdrawn.
@@ -260,6 +266,10 @@ export class Stages{
   private valid(role:string,phase:Phase){
     const w=this.w;
     if(!validOriginals(w,role,phase.basis.messages,{stage:true}))return false;
+    if(w.account){
+      const current=new Map(materialRows(materials(w,role,phase.basis.records.map(r=>r.id)),false,false).map(r=>[r.id,w.digest(role,r)]));
+      return phase.basis.records.every(r=>current.get(r.id)===r.digest);
+    }
     const allowed=evidenceGuard(w,role);
     const access=w.db.prepare("SELECT 1 FROM memory_clearance WHERE role_id=? AND bucket=? AND digest=? AND decision='native'");
     return phase.basis.records.every(r=>allowed(r.id)&&!!access.get(role,r.id,r.digest));
@@ -298,20 +308,58 @@ export class Stages{
     if(state.rebuild)this.save(role,state);
   }
   pressure(role:string,input?:number,window?:number|null){
-    if(!this.w.permissions(role).value.stage?.enabled||!window||input===undefined||input<0)return;
+    const options=this.w.permissions(role).value.stage;
+    if(!options?.enabled||!window||input===undefined||input<0)return;
     const state=this.state(role);
-    const high=input>=window*0.7;
+    const high=input*100>=window*(options.windowPercent??70);
     if(!!state.high===high)return;
     state.high=high;
     if(high)state.pressure=true;
     this.save(role,state);
   }
+  conversation(role:string,message:string){
+    const {read,value}=this.w.permissions(role);
+    if(!this.w.account||!read||!value.retrieve||!value.stage?.enabled)return;
+    const phase=this.checked(role,false).active;
+    if(!phase||!phase.result.sections.length)return;
+    const {ordinal,bubble,id}=phase.end;
+    const before=this.w.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND (ordinal,bubble,id)>(?,?,?)');
+    if(!before.get(role,message,ordinal,bubble,id))return;
+    const text=JSON.stringify(phase.result.sections.map(({column,text})=>({column,text})));
+    const review=phase.reviewCount&&value.stage.dialogueReview?this.review(role,phase,value.stage.reviewTitle):undefined;
+    return {text,review,end:phase.end,verify:()=>{
+      const policy=this.w.permissions(role);
+      if(!policy.read||!policy.value.retrieve||!policy.value.stage?.enabled)return false;
+      const current=this.checked(role,false).active;
+      return current?.id===phase.id&&isDeepStrictEqual(current.result,phase.result)&&
+        (!review||policy.value.stage.dialogueReview===true&&this.review(role,current,policy.value.stage.reviewTitle)===review);
+    }};
+  }
+  private review(role:string,phase:Phase,title?:string){
+    // Keep references only. Reconstruct excerpts from the current, verified messages.
+    const ids=phase.basis.messages.slice(-phase.reviewCount!).map(m=>m.id);
+    const rows=sourceWindow(this.w,role,{ids});
+    if(rows.length!==ids.length||rows.some(r=>r.reason))return;
+    const entries=[];
+    let remaining=4096;
+    for(const row of rows.reverse()){
+      const {author,text}=originalInput(row);
+      const [head,tail]=author==='user'?[240,96]:[280,120];
+      const chars=Array.from(text);
+      const entry=chars.length>head+tail+3?
+        {author,head:chars.slice(0,head).join(''),tail:chars.slice(-tail).join('')}:{author,text};
+      remaining-=bytes(entry)+1;
+      if(remaining<0)break;
+      entries.unshift(entry);
+    }
+    if(entries.length)return JSON.stringify({title:title||'Dialogue review',entries});
+  }
   private available(role:string){
     const {auto,value}=this.w.permissions(role);
     return !!(this.model&&!this.closed&&auto&&(value.write||value.review)&&value.stage?.enabled&&this.w.mayExtract(role));
   }
-  private messages(role:string,state:State){
-    const pages=state.cursor?laterPages(this.w,role,state.cursor):[sourceWindow(this.w,role,{limit:80})];
+  private messages(role:string,state:State,threshold:number,limit:number){
+    const pages=state.cursor?laterPages(this.w,role,state.cursor):[sourceWindow(this.w,role,{limit:80,stage:true})];
     const messages:Original[]=[],rows:Original[]=[];
     let size=0,full=false;
     for(const page of pages){
@@ -319,21 +367,21 @@ export class Stages{
         if(row.reason)continue;
         const n=bytes(originalInput(row))+1;
         if(n>14500)continue;
-        if(row.author==='user'&&rows.length<16)rows.push(row);
-        if(size+n>15000||messages.length===40)full=true;
+        if(row.author==='user'&&rows.length<Math.max(16,threshold))rows.push(row);
+        if(size+n>limit||messages.length===40)full=true;
         if(!full){size+=n;messages.push(row);}
       }
-      if(full&&rows.length>=16)break;
+      if(full&&rows.length>=Math.max(16,threshold))break;
     }
     return {messages,rows};
   }
-  private due(state:State,rows:Original[],opened:number){
+  private due(state:State,rows:Original[],opened:number,threshold:number){
     const users=rows.filter(m=>m.author==='user'),now=Date.now();
     if(!users.length)return false;
     const fresh=users.find(r=>urgent(r.text));
     const stamp=(row:Original)=>row.createdAt>0?Math.min(now,row.createdAt):state.last??now;
     if(state.failed&&opened)return (state.retryAt??0)>opened;
-    if(state.rebuild||state.pressure||users.length>=16)return !opened;
+    if(state.rebuild||state.pressure||threshold>0&&users.length>=threshold)return !opened;
     const deadline=Math.min(fresh?stamp(fresh)+mergeDelay:Infinity,stamp(users[0])+day);
     return deadline>opened&&deadline<=now;
   }
@@ -368,21 +416,37 @@ export class Stages{
     }
     const w=this.w,policy=w.permissions(role),state=this.checked(role,!opened);
     if(state.pending||!manual&&state.failed&&(!policy.value.retry||state.failed>=3||(state.retryAt??0)>Date.now()))return;
-    const {messages,rows}=this.messages(role,state);
-    if(!messages.length||!manual&&!this.due(state,rows,opened))return;
+    const {countThreshold=16,columns,rules,guidance}=policy.value.stage!;
+    const preferences=rules||guidance?.some(Boolean)?{rules,guidance}:undefined;
+    const limit=Math.min(15000,20000-bytes({columns,preferences,messages:[]}));
+    const {messages,rows}=this.messages(role,state,countThreshold,limit);
+    if(!messages.length||!manual&&!this.due(state,rows,opened,countThreshold))return;
+    // Prefer a shorter contiguous prefix over losing the verified prior summary.
+    // If even one whole message cannot fit with it, keep the original fallback.
+    if(policy.read&&policy.value.retrieve&&state.active&&state.active.basis.records.length<=60){
+      const previous=content(state.active.result);
+      const capacity=320-state.active.basis.messages.length;
+      let left=20000-bytes({columns,preferences,previous,messages:[]}),fit=0;
+      for(const message of messages){
+        left-=bytes(originalInput(message))+(fit?1:0);
+        if(left<0||fit>=capacity)break;
+        fit++;
+      }
+      if(fit>0)messages.length=fit;
+    }
     // Only the processed prefix advances the cursor. Leave the rest for the next summary.
     const batch=manual&&(state.failed??0)>=3?messages.slice(0,Math.ceil(messages.length/2)):messages;
     w.prepareWrite();
     const controller=new AbortController();
     const active=signal?AbortSignal.any([controller.signal,signal]):controller.signal;
-    const done=this.run(role,manual,state,batch,active,authorize).finally(()=>this.running.delete(role));
+    const done=this.run(role,manual,state,batch,active,preferences,authorize).finally(()=>this.running.delete(role));
     this.running.set(role,{controller,done});
     return done;
   }
-  private async run(role:string,manual:boolean,state:State,messages:Original[],signal:AbortSignal,authorize?:()=>unknown){
+  private async run(role:string,manual:boolean,state:State,messages:Original[],signal:AbortSignal,preferences:StageInput['preferences'],authorize?:()=>unknown){
     const w=this.w,policy=w.permissions(role),job=randomUUID();
     const columns=policy.value.stage!.columns;
-    const packet:StageInput={columns,messages:messages.map(originalInput)};
+    const packet:StageInput={columns,messages:messages.map(originalInput),...preferences&&{preferences}};
     const added=messages.map(({id,revision})=>({id,revision}));
     const basis:Basis={messages:added,records:[]};
     const read=policy.read&&policy.value.retrieve;
@@ -403,10 +467,11 @@ export class Stages{
           !this.valid(role,phase))return fail(409,'memory_stale');
     };
     const phase:Phase={id:job,at:Date.now(),end:cursorOf(messages.at(-1)!),columns,basis,result:{sections:[],events:[]}};
+    if(w.account&&policy.value.stage?.dialogueReview)phase.reviewCount=messages.length;
     try{
       check();
       if(read&&w.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? LIMIT 1').get(role)){
-        const snapshot:Bucket[]=await w.manager.run(role,job,ob=>ob.list(check));
+        const snapshot:Bucket[]=w.account?materialRows(materials(w,role)):await w.manager.run(role,job,ob=>ob.list(check));
         check();
         const known=knownFacts(w,role,snapshot,messages,Math.min(20000-bytes(packet),policy.value.budget));
         const metadata=policy.value.structure===false?new Map():detailsFor(w,role,[...known.targets.values()]);
@@ -510,7 +575,10 @@ export class Stages{
     const terms=q.match(/[\p{L}\p{N}]{2,}/gu)??[];
     const related=(s:string)=>terms.some(t=>normalized(s).includes(t)||/\p{Script=Han}/u.test(t)&&
       Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)).some(word=>!['今天','我们','什么','如何'].includes(word)&&s.includes(word)));
+    const alreadyIncluded=this.w.account&&context.messages.some(m=>m.content===memoryPromptsV1.conversationSummary+
+      JSON.stringify(phase.result.sections.map(({column,text})=>({column,text}))));
     for(const [i,r] of phase.result.sections.entries()){
+      if(alreadyIncluded)break;
       if([...stale].some(topic=>normalized(r.text).includes(topic)))continue;
       if(related(r.text)||recalled.test(q)||direct(r.column))
         candidates.push({id:'section-'+i,content:r.text,domain:['phase',r.column],score:12});

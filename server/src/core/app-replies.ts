@@ -30,6 +30,8 @@ const forum=new Set(['publish','reply','repost','like','vote','follow','profile'
 const memoryStatuses:Record<string,readonly string[]>={
   remember_character_memory:['saved','unchanged'],write_character_letter:['saved','unchanged'],
   update_character_memory:['updated','unchanged'],anchor_character_memory:['anchored','released','unchanged'],
+  delete_memory:['pending_review'],move_memory:['pending_review'],link_memories:['pending_review'],update_memory_link:['pending_review'],
+  delete_memory_link:['pending_review'],update_user_profile:['pending_review'],
   forget_character_memory:['forgotten']
 };
 
@@ -74,6 +76,7 @@ export function receiptReply(calls:readonly ToolCall[],results:Map<string,Record
     const line=renderActionResult(name,value,current,args);
     if(line)displayed.push(line);
   }
+  if(calls.some(c=>results.get(c.callId)?.status==='pending_review'))return displayed.join('\n')||failure;
   if(proposed&&!hasReads)return proposed;
   if(workflow||hasReads)return displayed.join('\n')||failure;
   // Retain the original acknowledgment for clients using the legacy action contract.

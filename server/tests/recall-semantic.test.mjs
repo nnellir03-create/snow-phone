@@ -5,14 +5,14 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {LocalIndex} from '../dist/memory/hybrid.js';
-import {LocalEncoder} from '../dist/memory/encoder.js';
+import {FixtureEncoder} from './fixture-encoder.ts';
 
 const rows=Array.from({length:19},(_,i)=>({id:String(i),title:'Garden',content:'Fern '+i}));
 const vec=()=>Float32Array.of(1,0);
 const noop=()=>{};
 const fake=encode=>new LocalIndex({version:'one',dimensions:2,encode});
 
-test('Only a complete bundled runtime enables local recall by default, respecting an explicit opt-out',async t=>{
+test('Bundled files and legacy overrides cannot enable recall, an explicit test worker still runs',async t=>{
   const root=mkdtempSync(join(tmpdir(),'sp-recall-bundle-'));
   const folder=join(root,'memory-runtime','e5'),entry=join(root,'memory','encoder.mjs');
   const original=process.env.SNOW_PHONE_MEMORY_MODEL_DIR;
@@ -24,25 +24,32 @@ test('Only a complete bundled runtime enables local recall by default, respectin
   delete process.env.SNOW_PHONE_MEMORY_MODEL_DIR;
   mkdirSync(join(root,'memory'));mkdirSync(folder,{recursive:true});
   copyFileSync(new URL('../dist/memory/encoder.js',import.meta.url),entry);
-  const load=tag=>import(pathToFileURL(entry).href+'?'+tag);
-  assert.equal((await load('empty')).configuredEncoder(),undefined);
-  writeFileSync(join(root,'memory-runtime','encoder.mjs'),`
+  const load=async tag=>{
+    const api=await import(pathToFileURL(entry).href+'?'+tag);
+    assert.equal(api.LocalEncoder,undefined);
+    assert.equal(api.configuredEncoder,undefined);
+    return api;
+  };
+  assert.equal((await load('empty')).configuredEncoder,undefined);
+  writeFileSync(join(folder,'encoder.mjs'),`
     process.on('message',({id})=>process.send({id,vectors:[Float32Array.of(1,0)]}));
     process.send({ready:true});
   `);
+  copyFileSync(join(folder,'encoder.mjs'),join(root,'memory-runtime','encoder.mjs'));
   for(const name of ['tokenizer_config.json','tokenizer.json'])writeFileSync(join(folder,name),'{}');
-  assert.equal((await load('partial')).configuredEncoder(),undefined);
+  assert.equal((await load('partial')).configuredEncoder,undefined);
   writeFileSync(join(folder,'model_qint8_avx512_vnni.onnx'),'synthetic');
-  const encoder=(await load('complete')).configuredEncoder();
+  assert.equal((await load('complete')).configuredEncoder,undefined);
+  const encoder=new FixtureEncoder(folder);
   assert.ok(encoder);
   try{
     assert.equal(encoder.folder,folder);
     assert.deepEqual(await encoder.encode(['query: synthetic'],AbortSignal.timeout(5000)),[vec()]);
   }finally{encoder.close()}
   process.env.SNOW_PHONE_MEMORY_MODEL_DIR='';
-  assert.equal((await load('disabled')).configuredEncoder(),undefined);
+  assert.equal((await load('disabled')).configuredEncoder,undefined);
   process.env.SNOW_PHONE_MEMORY_MODEL_DIR=root;
-  assert.equal((await load('external')).configuredEncoder().folder,root);
+  assert.equal((await load('external')).configuredEncoder,undefined);
 });
 
 test('Warm batches yield to chat, deduplicate starts and encode only changed records',async t=>{
@@ -103,7 +110,7 @@ test('Reject late batches on approval loss, invalidation, shutdown and record re
 });
 
 test('A shared worker dispatches queued foreground requests before maintenance and drops cancelled jobs',async()=>{
-  const encoder=new LocalEncoder('/unused');
+  const encoder=new FixtureEncoder('/unused');
   const received=[];
   encoder.worker={send:msg=>received.push(msg.inputs[0]),kill:noop};
   const controller=new AbortController(),cancelled=new AbortController();
@@ -123,7 +130,7 @@ test('A shared worker dispatches queued foreground requests before maintenance a
 });
 
 test('Background authorization is checked again at worker dispatch after time in the shared queue',async()=>{
-  const encoder=new LocalEncoder('/unused');
+  const encoder=new FixtureEncoder('/unused');
   const sent=[];
   encoder.worker={send:msg=>sent.push(msg.inputs[0]),kill:noop};
   let readable=true;

@@ -44,7 +44,8 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   };
   const existing=data=>data.messages.filter(m=>m.role===role&&m.author==='char'&&(m.turnId===turnId||m.attemptId===attemptId));
   if(!matches(state))return false;
-  const replies=bubbles.map((text,index)=>({id:uuid(),role,author:'char',text,turnId,attemptId,createdAt:Date.now()+index}));
+  const createdAt=Date.now();
+  const replies=bubbles.map(text=>({id:uuid(),role,author:'char',text,turnId,attemptId,createdAt}));
   applyChatQuotes(replies,chatActions,result.reply.sticker);
   for(const index of chatActions?.retract||[])replies[index]=withdrawalNotice(replies[index]);
   const rows=existing(state);
