@@ -153,12 +153,18 @@ test('An exhausted automatic job can be split once, preserving order, retry cap 
 });
 
 test('An expired account job stays outside the automatic window after splitting even with attempts left',async t=>{
-  const f=setup(t),{job}=f.batch();
+  const f=setup(t),{job,ids}=f.batch();
   const created=Date.now()-26*3600000;
   f.db.prepare('UPDATE memory_jobs SET attempts=1,created=?,retry_at=0 WHERE id=?').run(created,job);
   const writer=new MemoryWriter(f.repo,{},{async extract(messages){f.calls.push(messages);return []}},undefined,true);
   try{
     assert.equal(f.writer.canSplit({...f.jobs()[0],n:6}),false);
+    assert.throws(()=>writer.splitFailed('A',job),{code:'memory_legacy_unavailable'});
+    // Simulate a current account job with the original six granted sources.
+    f.repo.transaction(()=>{
+      for(const id of ids)f.db.prepare("INSERT INTO memory_space_sources(role_id,message,space) VALUES('A',?,'private:A')").run(id);
+      writer.bindJob('A',job);
+    });
     writer.splitFailed('A',job);
     assert.equal(f.jobs().length,2);
     assert.ok(f.jobs().every(r=>r.created===created&&r.attempts===1));

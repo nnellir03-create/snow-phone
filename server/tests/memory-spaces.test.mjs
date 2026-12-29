@@ -1,4 +1,4 @@
-/* global document, window, createMemoryCatalog, createCharacters -- Playwright page callbacks */
+/* global document, window, createAccountMemory, createMemoryCatalog, createCharacters -- Playwright page callbacks */
 import {chromium} from 'playwright';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';

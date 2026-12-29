@@ -1720,7 +1720,7 @@ export class MemoryService{
     live?:(req:FastifyRequest)=>boolean;registerScan?:(scan:()=>Set<string>)=>void;dispatch?:(token:string)=>Set<string>|undefined;organize?:()=>boolean}){
     const scheduler=new MemoryScheduler(this.writer);
     const shutdown=new AbortController();
-    const taskFor=(req:FastifyRequest)=>device&&this.writer.account?(req.raw as TaskRequest)?.[acceptedTask]:undefined;
+    const taskFor=(req:FastifyRequest)=>device?(req.raw as TaskRequest)?.[acceptedTask]:undefined;
     const accepted=new WeakMap<FastifyRequest,TaskBinding>();
     // The account gateway waits for a model slot in preHandler. Validate and
     // retain only the original binding before another page can replace it.

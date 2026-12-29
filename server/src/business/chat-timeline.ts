@@ -48,8 +48,13 @@ export function installTimeline(db:DatabaseSync){
       WHEN NOT EXISTS(SELECT 1 FROM chat_entries WHERE chat_id='private:'||NEW.role_id AND entry_id=${entry('NEW.')})
       BEGIN
         INSERT INTO chat_entries(chat_id,entry_id,sent_at,role_id)
-        VALUES('private:'||NEW.role_id,${entry('NEW.')},coalesce(${stamp('NEW.')},
-          CASE WHEN NEW.source_ordinal IS NOT NULL THEN NEW.ordinal ELSE CAST(unixepoch('subsec')*1000 AS INTEGER) END),NEW.role_id);
+        VALUES('private:'||NEW.role_id,${entry('NEW.')},
+          CASE WHEN NEW.source_ordinal IS NULL AND json_extract(NEW.payload,'$.kind')='proactive'
+            THEN max(coalesce(${stamp('NEW.')},CAST(unixepoch('subsec')*1000 AS INTEGER)),
+              coalesce((SELECT max(sent_at) FROM chat_entries WHERE chat_id='private:'||NEW.role_id),0))
+            ELSE coalesce(${stamp('NEW.')},
+              CASE WHEN NEW.source_ordinal IS NOT NULL THEN NEW.ordinal ELSE CAST(unixepoch('subsec')*1000 AS INTEGER) END)
+          END,NEW.role_id);
       END`);
   }
   db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS chat_entry_remove AFTER DELETE ON main.messages

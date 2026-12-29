@@ -1,3 +1,4 @@
+/* global document, requestAnimationFrame -- Playwright page callbacks */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {openAccount,origin} from './web-account-fixture.mjs';

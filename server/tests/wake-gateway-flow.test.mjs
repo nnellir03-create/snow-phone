@@ -106,7 +106,8 @@ for(const fixed of [true,false])test('the account gateway timer delivers one pri
     grants:{enabled:true,rhythm:true,plan:true}},device);
   assert.equal(configured.hasKey,true);
   assert.equal(JSON.stringify(configured).includes(back),false);
-  const chat=await send('/api/v1/b2/private-chat',{turnId,attemptId:randomUUID(),stream:true,chatSource:{role,id:message},
+  const ref=await api('/api/v1/business/memory/bind',{role,channel:randomUUID(),order:1},{'x-snow-phone-generation':generation});
+  const chat=await send('/api/v1/b2/private-chat',{memory:{...ref,message},turnId,attemptId:randomUUID(),stream:true,chatSource:{role,id:message},
     personal:{mcp:true},input:{current:{id:turnId,text},history:[]},context:{maxReplies:2}},device);
   assert.match(chat.data,/event: done/);
   assert.deepEqual((await api(wake,{role})).view.pending.map(p=>[p.at,p.note]),[[now+60000,note]]);

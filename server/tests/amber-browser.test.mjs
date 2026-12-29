@@ -11,6 +11,7 @@ import {randomUUID} from 'node:crypto';
 import {request,Agent} from 'node:http';
 
 import Fastify from 'fastify';
+import {MemoryService} from '../dist/memory/service.js';
 import {AmberService} from '../dist/business/amber.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
@@ -18,6 +19,12 @@ import {registerPrivateChat} from '../dist/core/private-chat.js';
 // Use the real mobile account gateway. Only model transport is local to this test.
 async function fixture(t){
   let service;
+  const bindings=new Map(),bind=MemoryService.prototype.bind;
+  t.mock.method(MemoryService.prototype,'bind',function(owner,...args){
+    const ref=bind.call(this,owner,...args);
+    bindings.set(ref.binding,{owner,memory:this});
+    return ref;
+  });
   const execute=AmberService.prototype.execute;
   t.mock.method(AmberService.prototype,'execute',function(input){
     service=this;
@@ -44,7 +51,10 @@ async function fixture(t){
     return new Response('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
   };
   registerPrivateChat(model,{authorize:()=> 'synthetic'},models,transport,{},undefined,{privateOwner:false},
-    ...Array(17).fill(undefined),{
+    Object.fromEntries(['bindScene','prepare','current','recall'].map(method=>[method,(_owner,ref,...args)=>{
+      const {owner,memory}=bindings.get(ref.binding);
+      return memory[method](owner,ref,...args);
+    }])),...Array(16).fill(undefined),{
       snapshot:(...args)=>service.snapshot(...args),
       gameSnapshot:(...args)=>service.gameSnapshot(...args),
     },()=>true,undefined,{

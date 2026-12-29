@@ -18,7 +18,9 @@ function createMemoryBinding({live,preview,route,findRole,modelClient,reset}){
     }
     if(!live)return;
     selection={role:id,order:++order};
-    const current=selection;
+  }
+  function bindSelection(current){
+    const {role:id,order}=current;
     current.promise=modelClient().memoryRequest('bind',{role:id,channel,order})
       .catch(error=>{
         if(selection===current)selection=undefined;
@@ -40,6 +42,7 @@ function createMemoryBinding({live,preview,route,findRole,modelClient,reset}){
     selectMemoryRole(id);
     const current=selection;
     if(!current)throw Error('memory_stale');
+    if(!current.promise)bindSelection(current);
     const ref=await current.promise;
     if(!findRole(id)){
       if(selection===current)selection=undefined;

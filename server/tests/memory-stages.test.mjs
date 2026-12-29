@@ -1,3 +1,4 @@
+/* global document, window, createMemoryCatalog -- Playwright page callbacks */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryFixture} from './memory-15-fixture.mjs';
