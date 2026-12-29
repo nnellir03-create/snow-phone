@@ -12,7 +12,7 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
   const preview=false/* standalone */||!live&&location.protocol==='file:'&&globalThis.snowPhoneTestPreview===true/* end standalone */;
   const unavailable=()=>tr('长期记忆未配置','Long-term memory not configured');
   const memoryRoute=operation=>['previewImport','importMemories','exportMemories','reviewTransfer','undoTransfer'].includes(operation.action)?'transfer':'action';
-  const {selectMemoryRole,binding,invalidate}=createMemoryBinding({live,preview,route,modelClient,findRole,reset(id){
+  const {selectMemoryRole,binding,invalidate}=createMemoryBinding({live,preview,accountPage,route,modelClient,findRole,reset(id){
     cancelReads(sessions.get(id));
     sessions.clear();
     memoryHistory.invalidate();

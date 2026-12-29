@@ -1,5 +1,5 @@
 // A foreground selection and independent per-role channels for background shares.
-function createMemoryBinding({live,preview,route,findRole,modelClient,reset}){
+function createMemoryBinding({live,preview,accountPage,route,findRole,modelClient,reset}){
   const channel=live?crypto.randomUUID():null;
   let selection,activeRole,order=0;
   function selectMemoryRole(id,renew=false){
@@ -17,7 +17,10 @@ function createMemoryBinding({live,preview,route,findRole,modelClient,reset}){
       activeRole=id;
     }
     if(!live)return;
+    const bindNow=!accountPage||!!selection?.promise;
     selection={role:id,order:++order};
+    // An active channel must advance immediately to invalidate the prior role.
+    if(bindNow)bindSelection(selection);
   }
   function bindSelection(current){
     const {role:id,order}=current;
