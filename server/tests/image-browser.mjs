@@ -110,7 +110,7 @@ globalThis.imageFixtures={
       throw Error('Expected a separate image message');
     state.messages=state.messages.filter(row=>row.text!=='Future message');
     const garden={count:1,charNote:'合成批注'};
-    await probe.generateGardenEntry(char,'lemon',garden);
+    garden.image=await generateAppImage('Square botanical journal photograph of one mature potted Lemon tree. Entire stem, foliage and pot visible. Centered, natural soft light, light sage studio backdrop, no labels, no text.',AbortSignal.timeout(60000),'garden-image',undefined,{maxEdge:600});
     inspected.role=char.id;
     state.inspectedPhones??={};
     state.inspectedPhones[char.id]={content:{photos:[{title:'合成照片',prompt:'保留照片描述'}]}};

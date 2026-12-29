@@ -23,7 +23,7 @@ async function loadGateway(){
   try{return (await import(gateway)).accountGateway;}finally{hooks.deregister();}
 }
 
-test('the account gateway timer delivers one private follow-up with its own credential after all sockets close',{timeout:20000},async t=>{
+for(const fixed of [true,false])test('the account gateway timer delivers one private follow-up with its own credential after all sockets close, fixed='+fixed,{timeout:20000},async t=>{
   const now=Date.parse('2031-05-08T10:00:00Z'),zone='UTC',role='synthetic';
   t.mock.timers.enable({apis:['Date','setInterval'],now});
   const root=await mkdtemp(join(tmpdir(),'wake-gateway-'));
@@ -89,7 +89,7 @@ test('the account gateway timer delivers one private follow-up with its own cred
   await api(page,{generation,sequence,changes:[
     operation('profile',{kind:'char',id:role,expectedRevision:0,profile:{id:role,name:'Synthetic',permissions:{0:true}}}),
     operation('app',{command:{action:'edit',kind:'app',id:'settings',revision:settings?.revision??0,
-      value:{...settings?.value,toggle0:true,interval:1440,behavior4:true}}}),
+      value:{...settings?.value,toggle0:fixed,interval:1440,behavior4:true}}}),
     operation('messages',{role,command:{action:'append',messages:[{id:message,
       profile:{id:message,role,turnId,text,author:'user',createdAt:now}}]}})
   ]},{'x-snow-phone-generation':generation},'PUT');

@@ -35,6 +35,27 @@ async function conversation(t,{settings={},reply={}}={}){
   return {page,context,load,repo,task,result,requests,recover};
 }
 
+test('a detached board note saves once with its private reply',async t=>{
+  const {page,load,repo,task,recover,requests}=await conversation(t,{reply:{desktopNote:'Good luck at rehearsal.'}});
+  const notes=()=>repo.life.read().collections['desktop-note'].map(row=>row.payload);
+  assert.equal(await recover(),true);
+  assert.deepEqual(notes().map(n=>[n.roleId,n.text,n.sourceTurn]),[['a','Good luck at rehearsal.',task.context.turnId]]);
+  await load(page);
+  assert.equal(await recover(),true);
+  assert.equal(notes().length,1);
+  assert.deepEqual(requests,[]);
+});
+
+test('a concurrent full board does not prevent recovery of the private bubbles',async t=>{
+  const {repo,recover,requests}=await conversation(t,{reply:{desktopNote:'Late note'}});
+  for(const text of ['first','second'])repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:'a',
+    action:'save',expectedRevision:0,payload:{text,author:'Synthetic a',roleId:'a',createdAt:Date.now()}}]);
+  assert.equal(await recover(),true);
+  assert.deepEqual(repo.life.read().collections['desktop-note'].map(n=>n.payload.text).sort(),['first','second']);
+  assert.deepEqual(repo.conversations.list('a',10).items.map(row=>row.profile.text),[text,...bubbles]);
+  assert.deepEqual(requests,[]);
+});
+
 test('a detached private stream saves only the final bubbles to its original conversation, once',async t=>{
   const {page,load,repo,task,recover,requests}=await conversation(t);
   await page.locator('#dock [data-go=messages]').tap();

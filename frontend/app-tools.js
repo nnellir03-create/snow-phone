@@ -2,7 +2,7 @@ function createAppTools({legacyStore,state,pageWrites,route,role,name,localDay,w
     requestCharacterDaily,hasForegroundTools,toolBindingApi,appToolGranted,appToolRequest,
     appToolText,readCalendarForTool,sharedNotesForTurn,privateRoleFlag,privateNotes,
     privateNote,privateReads,commitPrivateAction,chatJobs,modelClient,chatReplyLanguages,
-    sharedGardenVersion,commitSharedGarden,registerCoupleReadingTools,taskTextHash,
+    registerCoupleReadingTools,taskTextHash,
     readPassivePhoneApp,gardenPlants,gardenGoal,readGardenTasks,gardenPlant,player,
     registerMusicChatTools,musicTracks,commitAppToolFields,applySharedMusic,backgroundAppTools,
     registerShopNoteTools,sendCatalogGift,notesEntries,applyForumTool,deletingBooks,
@@ -203,9 +203,6 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading,backgroundV
       trailJob.trailStrategy=args.strategy;
       return {status:'ready'};
     }]);
-    const gardenAtStart=sharedGardenVersion(id);
-    actions.set('manage_shared_garden',['garden.read',(args,signal,guard)=>
-      commitSharedGarden(id,turnId,args,gardenAtStart,guard)]);
     if(listening)actions.set('search_shared_music',['music.control',async(args,signal,guard)=>{
       guard();
       const tracks=await listening.search(args);
@@ -229,7 +226,7 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading,backgroundV
     actions.set('place_takeout_order',['takeout.order',(args,signal,guard)=>sendCatalogGift(id,turnId,'takeout',args,guard)]);
     actions.set('place_shopping_order',['shopping.order',(args,signal,guard)=>sendCatalogGift(id,turnId,'shopping',args,guard)]);
     for(const [tool,scope] of Object.entries({
-      create_calendar_event:'calendar.read',append_shared_note:'notes.read',tend_shared_plant:'garden.read',
+      create_calendar_event:'calendar.read',append_shared_note:'notes.read',
       publish_character_moment:'moments.publish',draft_user_moment:'moments.user.publish',
       draft_user_reply:'moments.user.reply',change_chat_theme:'theme.change'
     }))actions.set(tool,[scope,(args,signal,guard)=>commitPrivateAction(id,tool,args,guard)]);
@@ -316,7 +313,6 @@ function appToolHandlers(id,reference,valid,turnId,forumRead,reading,backgroundV
         };
       }
       if(ownerPage&&name==='append_shared_note'){guard.turnId=turnId;guard.operationId=event.operationId;}
-      if(ownerPage&&name==='tend_shared_plant')guard.gardenTurn=turnId;
       if(ownerPage&&!guard.permit)guard.permit=async()=>{
         signal.throwIfAborted();
         await modelClient().modelSettings('/app-tools/permissions/current',{method:'POST',body:{reference,tool:name},autoConnect:false,signal});

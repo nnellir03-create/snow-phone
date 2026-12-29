@@ -81,6 +81,34 @@ function userPersona(){
   return textPersona({userName:state.user?.name,userNickname:state.user?.nickname,userPersona:state.user?.persona});
 }
 let avatarModelCache;
+async function chatImages(message){
+  const inputs=[];
+  if(message.visual&&message.photo)inputs.push([message.photo,message.kind==='sticker'?'sticker':'photo']);
+  for(const part of message.stickerParts||[])for(const index of part)inputs.push([state.settings.stickers?.[index],'sticker']);
+  if(!inputs.length)return;
+  if(inputs.length>6)throw Error('too_many_chat_images');
+  const images=[];
+  for(const [source,kind] of inputs){
+    const url=pic(source);
+    if(!url||!/^data:image\/(?:jpeg|png|webp|gif);base64,|^blob:/i.test(url))throw Error('invalid_chat_image');
+    const img=new Image();
+    img.src=url;
+    await img.decode();
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+    let scale=Math.min(1,(kind==='photo'?1280:512)/Math.max(img.naturalWidth,img.naturalHeight));
+    for(;;){
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      const base64=canvas.toDataURL('image/jpeg',.84).split(',')[1];
+      if(!base64)throw Error('invalid_chat_image');
+      if(base64.length<=240000){images.push({kind,base64});break;}
+      scale*=.75;
+    }
+  }
+  return images;
+}
 async function userAvatarForModel(){
   const source=state.user?.avatar;
   if(state.user?.shareAvatar===false||!pic(source))return;
@@ -110,6 +138,8 @@ function textRequestFailure(error){
   const upstream=error.upstream;
   const truncated=['回复达到输出上限，未自动重试。','Reply reached the output limit. No automatic retry.'];
   const help={
+    too_many_chat_images:['一次最多发送六张图片或表情包。','Send up to six images or stickers per turn.'],
+    invalid_chat_image:['图片读取失败，请重新选择。','Could not read this image. Choose it again.'],
     provider_output_truncated:truncated,
     upstream_output_truncated:truncated,
     provider_stream_incomplete:['没有收到完整回复。','The reply stream ended early.'],
@@ -182,7 +212,7 @@ function textRequestFailure(error){
     upstream?.errorType,upstream?.cfRay&&'CF-Ray '+upstream.cfRay,error.requestId].filter(Boolean).join(' · ');
 }
 
-  return {archiveModelOutput,modelClient,sceneDiagnostics,sceneBinding,recordSceneUsage,sceneUsage,
+  return {chatImages,archiveModelOutput,modelClient,sceneDiagnostics,sceneBinding,recordSceneUsage,sceneUsage,
     requestGlobalText,textPersona,userPersona,userAvatarForModel,textResponseLanguage,
     textRequestFailure,get avatarModelCache(){return avatarModelCache;},
     set avatarModelCache(value){avatarModelCache=value;}};

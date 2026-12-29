@@ -165,11 +165,12 @@ test('account tools persist per character, respect opt-outs and expose all app h
     },turnId);
     const handlers=await begin();
     const offered=turn.beforeRound();
-    const restored=['place_shopping_order','place_takeout_order','read_daily_checkins','publish_character_moment','draft_user_moment','draft_user_reply','change_chat_theme','tend_shared_plant','manage_shared_garden','create_calendar_event','create_signed_note','append_shared_note','read_relationship_date','read_shared_reading_position','read_visible_moments','read_character_diary','read_notes','invite_star_trail','search_shared_music'];
+    const restored=['place_shopping_order','place_takeout_order','read_daily_checkins','publish_character_moment','draft_user_moment','draft_user_reply','change_chat_theme','create_calendar_event','create_signed_note','append_shared_note','read_relationship_date','read_shared_reading_position','read_visible_moments','read_character_diary','read_notes','invite_star_trail','search_shared_music'];
     for(const name of restored){
       assert.ok(handlers.includes(name),'missing handler for '+name);
       assert.ok(offered.includes(name),'missing bridge tool '+name);
     }
+    for(const retired of ['tend_shared_plant','manage_shared_garden'])assert.ok(!handlers.includes(retired));
     assert.equal(new Set(offered).size,29);
     const resolve=async(name,args)=>{
       try{

@@ -64,7 +64,6 @@ function createDreamPlants(){
     return true;
   }
   function act(garden,action,value,day,at){
-    if(garden.active)return false;
     if(action==='exchange'){
       const dream=garden.dream;
       if(!dream)return false;
@@ -94,7 +93,7 @@ function createDreamPlants(){
   function visit(garden,result,day){
     const dream=garden.dream,plant=dream?.active;
     const {actions,note,at,id}=result;
-    if(!dream?.enabled||garden.active||result.tool!=='visit_dream_garden'||result.day!==day||
+    if(!dream?.enabled||result.tool!=='visit_dream_garden'||result.day!==day||
        !id||dream.lastVisit===id||result.started!==(plant?.started??null)||
        !Array.isArray(actions)||!actions.length||actions.length>3||new Set(actions).size!==actions.length||
        !Number.isSafeInteger(at)||typeof note!=='string'||!note.trim()||note.length>400)return false;
@@ -118,5 +117,5 @@ function createDreamPlants(){
     if(plant)plant.notes=[...(plant.notes||[]),entry].slice(-12);
     return true;
   }
-  return {flowers,ids,goal,tools,paired,today,seeds,shards,act,visit};
+  return {flowers,ids,goal,tools,paired,today,seeds,shards,act,visit,care};
 }

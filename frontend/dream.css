@@ -362,7 +362,7 @@
 .dg-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* A glint marks flowers that have a saved portrait. */
-.dg-album,.dg-sample,.dg-preview,.dg-specimens article,.dg-old,.dg-old article{display:grid;gap:10px}
+.dg-album,.dg-sample,.dg-preview,.dg-specimens article{display:grid;gap:10px}
 .dg-folio .dg-seeds,.dg-specimens .dg-portrait{touch-action:pan-y pinch-zoom;user-select:none}
 .dg-seeds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 [data-couple-dialog^="dream-"] .dg-seeds button{
@@ -422,8 +422,6 @@
   box-shadow:inset 0 2px 8px #160e3529;border-radius:19px;padding:9px 14px;font:400 13px/1.65 var(--dg-label);letter-spacing:.05em;resize:vertical;
 }
 #view [data-couple-dialog^="dream-"] textarea:focus{outline:2px solid var(--dg-gold);outline-offset:2px}
-.dg-old li{display:flex;justify-content:space-between;gap:8px;padding:4px 0}
-.dg-old ul{padding:0;margin:0}
 
 /* Seven care days form a single touchable strand. Each gem reveals the actions of both partners. */
 .dg-track{display:grid;gap:5px}

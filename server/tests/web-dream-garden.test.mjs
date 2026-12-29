@@ -84,6 +84,26 @@ async function gardenPage(t,{dream={},legacy,desktop='a',respond,provider=false,
   return {page,repo,failures,packets,writes,visits,saved,stable,action,grants};
 }
 
+test('daily dream care uses the garden grant alone, preserves a dormant old pot and needs no model',async t=>{
+  const legacy={active:{species:'lemon',health:54},dream:{active:{started:now-3000,species:'pinkrose',days:[]}}};
+  const {page,repo,saved,packets,failures}=await gardenPage(t,{legacy,permission:false});
+  const revision=repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get().revision;
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{toggle0:false,behavior4:false}});
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.deepEqual(saved(),legacy);
+  const savedCare=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+  t.mock.timers.tick(61000);
+  await page.clock.setFixedTime(new Date(now+61000));
+  assert.equal((await savedCare).status(),200);
+  assert.deepEqual(saved().active,legacy.active);
+  assert.ok(saved().dream.active.days[0].char.task);
+  await openGarden(page);
+  await page.reload({waitUntil:'networkidle'});
+  assert.equal(saved().dream.active.days.length,1);
+  assert.equal(packets.length,0);
+  assert.deepEqual(failures,[]);
+});
+
 test('Dream pot and banks grow by local date, never on load, and survive reloading and repeat play',async t=>{
   const {page,action,saved,writes,visits}=await gardenPage(t);
   const assets=[],layers=[],sounds=[];
@@ -675,27 +695,34 @@ test('A missing pool image can be retried inside the garden without saving or wa
   assert.equal(writes.length+visits.length,0);
 });
 
-test('An existing pot stays in its original garden until the user finishes it and the old journal stays readable',async t=>{
+test('An earlier pot cannot block Dream Garden and its journal and care data survive planting and reload',async t=>{
   const legacy={active:{species:'rose',health:12,care:3,slot:0,started:opened,careEpoch:opened,
     careLog:[{who:'user',task:'water',at:opened}]},journal:{rose:{count:1,user:'旧评语 🌹',charNote:'My first rose.'}}};
   const {page,writes,saved,action,visits}=await gardenPage(t,{legacy});
   await page.goto(origin);
   await openGarden(page,false);
-  assert.equal(await page.locator('[data-garden-health]').innerText(),'12 / 100');
+  assert.equal(await page.locator('[data-garden-health],[data-garden-action]').count(),0);
+  assert.equal(await page.locator('.dream-garden h1').innerText(),'梦境花园');
   assert.deepEqual(saved(),legacy);
   assert.equal(writes.length,0);
-  await action('[data-garden-action=clear]');
-  await select(page,'[data-couple-panel=dream-journal]');
-  await select(page,'[data-couple-dialog=dream-journal] [data-dream=old]');
-  await page.locator('[data-garden-output=rose] span').waitFor({state:'visible'});
-  assert.equal(await page.locator('[data-garden-journal=rose] textarea').inputValue(),'旧评语 🌹');
-  assert.ok((await page.locator('[data-garden-output=rose]').innerText()).includes('My first rose.'));
-  assert.equal(await page.locator('[data-old-care] li').count(),1);
-  assert.equal(await page.locator('dialog[open] details,dialog[open] summary').count(),0);
-  await page.locator('[data-old-care] li').waitFor({state:'visible'});
-  assert.match(await page.locator('[data-old-care] li').innerText(),/浇水/);
-  assert.deepEqual(saved().careHistory,legacy.active.careLog);
+  await select(page,'.dg-pot');
+  await action('[data-dream=plant][data-value=pinkrose]');
+  assert.equal(saved().dream.active.species,'pinkrose');
+  assert.deepEqual(saved().dream.active.days,[]);
+  assert.deepEqual(saved().active,legacy.active);
   assert.deepEqual(saved().journal,legacy.journal);
+  assert.equal(writes.length,1);
+  await page.reload();
+  await openGarden(page);
+  await select(page,'[data-couple-panel=dream-journal]');
+  assert.equal(await page.locator('dialog[open] [data-dream=old]').count(),0);
+  assert.equal(await page.locator('dialog[open] details,dialog[open] summary').count(),0);
+  assert.equal(saved().journal.rose.user,'旧评语 🌹');
+  assert.equal(saved().journal.rose.charNote,'My first rose.');
+  assert.deepEqual(saved().active.careLog,legacy.active.careLog);
+  assert.deepEqual(saved().active,legacy.active);
+  assert.deepEqual(saved().journal,legacy.journal);
+  assert.equal(saved().dream.active.species,'pinkrose');
   assert.equal(writes.length,1);
   assert.equal(visits.length,0);
 });

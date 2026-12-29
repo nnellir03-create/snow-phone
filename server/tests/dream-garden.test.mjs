@@ -58,6 +58,17 @@ function fixture(t,{protocol='openai-compatible',response=text,finish,parameters
   return {repo,grants,settings,desktop,setRole,api,request,packets};
 }
 
+test('garden permission alone supports care with a dormant old pot and all wake controls off',async t=>{
+  const {settings,setRole,request,packets,grants}=fixture(t,{garden:{active:{species:'lemon'},dream:saved},draw:()=>0});
+  settings(false,false);
+  setRole('a',false);
+  const visit=await request();
+  assert.ok(visit.actions?.includes('care'));
+  grants.remove('a','garden.read');
+  assert.deepEqual(await request(),{});
+  assert.equal(packets.length,1);
+});
+
 for(const [label,base,model,tokens,expected] of [
   ['11lab garden','https://11lab.cn/v1/','ais-gemini-3.8-flash',undefined,2048],
   ['explicit lower ceiling','https://11lab.cn/v1/','ais-gemini-3.8-flash',127,127],
@@ -198,8 +209,8 @@ for(const protocol of ['openai-compatible','anthropic-native','gemini-native']){
   }
 }
 
-test('Role, garden, global toggles, document lifetime and grant must all be current',async t=>{
-  const {request,api,packets,settings,desktop,setRole,grants}=fixture(t);
+test('Only the garden grant, selected partner and current document authorize optional visits, independent of wake',async t=>{
+  const {request,api,packets,settings,desktop,setRole,grants}=fixture(t,{draw:()=>0});
   assert.deepEqual(await request(api.issue(),'b'),{});
   assert.deepEqual(await request(randomUUID()),{});
   const expired=api.issue();
@@ -208,17 +219,19 @@ test('Role, garden, global toggles, document lifetime and grant must all be curr
   desktop('');
   assert.deepEqual(await request(),{});
   desktop('a');
+  assert.equal(packets.length,0);
   settings(false,true);
-  assert.deepEqual(await request(),{});
+  assert.equal((await request()).role,'a');
   settings(true,false);
-  assert.deepEqual(await request(),{});
+  assert.equal((await request()).role,'a');
   settings();
   setRole('a',false);
-  assert.deepEqual(await request(),{});
+  assert.equal((await request()).role,'a');
+  assert.equal(packets.length,3);
   setRole('a',true);
   grants.remove('a','garden.read');
   assert.deepEqual(await request(),{});
-  assert.equal(packets.length,0);
+  assert.equal(packets.length,3);
 });
 test('Only the selected partner’s refusals matter, and private message text never goes upstream',async t=>{
   const {repo,request,packets}=fixture(t,{draw:()=>0});
@@ -239,7 +252,7 @@ test('Changing configuration while the provider is writing discards the response
 });
 for(const [label,options] of [
   ['missing garden',{accept:false}],['opted out',{garden:{dream:{...saved,enabled:false}}}],
-  ['old pot',{garden:{active:{species:'lemon'},dream:saved}}],
+  ['old pot without a dream garden',{garden:{active:{species:'lemon'}}}],
   ['malformed plant',{garden:{dream:{enabled:true,active:{species:'pinkrose',days:[{}]}}}}]
 ])test(label+' does not dispatch a model request',async t=>{
   const {request,packets}=fixture(t,options);

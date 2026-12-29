@@ -33,27 +33,20 @@ test('onlyPending counts only future unnotified gifts from this role',async()=>{
 });
 
 test('garden receipt confirms the saved daily reward as well as the turn',async()=>{
-  const now=Date.parse('2026-06-01T12:00Z'),plant={species:'lemon',started:now-1000,slot:0,health:80,care:2,done:''};
-  const state={couples:{a:{acceptedAt:1,garden:{active:plant}}}};
-  const ctx={state,saveVersion:1,document:{hidden:false},Date:class extends Date{static now(){return now;}},
-    structuredClone,localDay:date=>date.toISOString().slice(0,10),
-    commitAppToolFields:async fields=>{ctx.saved=structuredClone(fields.couples.a);},
-    savedCouple:()=>ctx.saved};
-  const plants=phoneFactory('dream-plants',ctx)();
-  const garden=phoneFactory('garden',ctx,'gardenDailyTasks')({...ctx,plants});
-  const actions=phoneFactory('private-actions',ctx)({...ctx,...garden,pageWrites:ctx,
-    savedCouple:(...args)=>ctx.savedCouple(...args)});
-  Object.assign(ctx,garden,actions);
-  const daily=ctx.gardenDailyTasks(now).find(item=>item.task!=='prune');
-  for(let i=0;i<64&&ctx.gardenNeed(plant)!==daily.task;i++)plant.started--;
-  assert.equal(ctx.gardenNeed(plant),daily.task);
-  state.couples.a.garden.careHistory=Array.from({length:daily.goal-1},()=>({task:daily.task,at:now-1000,who:'user'}));
-  const guard=()=>{};
-  guard.gardenTurn=randomUUID();
-  const tend=()=>ctx.commitPrivateAction('a','tend_shared_plant',{task:daily.task},guard);
-  assert.equal((await tend()).care,4);
-  ctx.savedCouple=()=>{ctx.saved.garden.active.care--;return ctx.saved;};
-  await assert.rejects(tend(),/tool_state_conflict/);
+  const plants=phoneFactory('dream-plants',{})();
+  const day='2026-06-01',at=Date.parse(day+'T12:00Z'),id=randomUUID();
+  const garden={dream:{active:{species:'pinkrose',started:at-1000,days:[{day,user:{task:'sun',at:at-1}}]}}};
+  const visit={id,actions:['care'],day,at,task:'water',note:'A quiet morning.'};
+  assert.equal(plants.care(garden,garden.dream.active,'char',visit.task,day,at),true);
+  garden.dream.lastVisit=id;
+  const saved=structuredClone(garden);
+  assert.equal(saved.dream.lastVisit,id);
+  assert.deepEqual(saved.dream.active.days[0].char,{task:'water',at});
+  assert.equal(plants.shards(saved.dream).balance,1);
+  assert.equal(plants.care(garden,garden.dream.active,'char','dust',day,at+1),false);
+  assert.deepEqual(structuredClone(garden),saved);
+  delete saved.dream.active.days[0].char;
+  assert.equal(plants.shards(saved.dream).balance,0);
 });
 
 test('confirmed page tools preserve sparse account settings and the original post',async t=>{

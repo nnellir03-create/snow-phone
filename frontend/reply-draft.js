@@ -1,6 +1,6 @@
 // Stage the actual reply rows once. Keep the original references for rollback and
 // expose them to playback only after the existing save path confirms this attempt.
-function createReplyDraft({state,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
+function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
     canInviteTrail,attachToysInvitation,logAction,defaultReactions,hasForegroundTools,
     activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
     dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia}){
@@ -66,7 +66,9 @@ function createReplyDraft({state,amber,toolBindingApi,applyChatQuotes,attachList
     if(withdrawing.length)state.messages=state.messages.map(m=>withdrawing.includes(m)?withdrawalNotice(m):m);
     state.messages.splice(index,0,...replies);
     if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
+    const undoNote=lastVisible&&body.board&&desktopNotesApi.post(id,turnId,result.reply.desktopNote);
     function rollback(){
+      if(undoNote)undoNote();
       state.messages=previous;
       if(oldInsights===undefined)delete char.chatInsights;else char.chatInsights=oldInsights;
       if(oldReaction===undefined)delete message.aiReaction;else message.aiReaction=oldReaction;

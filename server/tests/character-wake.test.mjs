@@ -641,6 +641,11 @@ test('PRIVATE offline board uses a due plan first, generates once across ticks a
   assert.equal(a.seen.length,0);
   a.clock.raw={choices:[{message:{content:'Hello there'}}]};
   await a.tick(86400000);
+  assert.deepEqual(notes(),['Scheduled']);
+  assert.equal(a.seen.length,0);
+  // Isolate the board grant from the independent idle message triggered by a user turn.
+  a.clock.grant=undefined;
+  a.user('a','We finished rehearsal.');
   await a.tick(minute);
   assert.deepEqual(notes(),['Hello there','Scheduled']);
   assert.equal(a.seen.length,1);
@@ -648,6 +653,9 @@ test('PRIVATE offline board uses a due plan first, generates once across ticks a
   await a.tick(86400000);
   assert.equal(a.seen.length,1);
   enabled=true;a.clock.response=null;
+  await a.tick();
+  assert.equal(a.seen.length,1);
+  a.user('a','Tomorrow is the concert.');
   await assert.rejects(a.tick(minute),/fetch failed/);await a.tick(minute);
   assert.equal(a.seen.length,2);
   assert.equal(notes().length,2);

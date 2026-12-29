@@ -25,7 +25,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact} from '../b1/client.ts';
-import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenAction,gardenTask,
+import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
   directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
@@ -43,6 +43,7 @@ import {dailyKind,singleDailyTool} from './daily-tools.ts';
 import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {privateWakeText,requestsWakeCancellation,wakeTurn,type WakeTurn} from './wake-service.ts';
+import {desktopChatNoteV1,chatPicturesV1} from '../prompts.ts';
 import {plainWakeReply,wakeGuidance,wakeSchema} from './wake-model.ts';
 import type {WakeCommand} from './wake-policy.ts';
 import {packageTool} from './account-package-tools.ts';
@@ -96,7 +97,7 @@ const giftContext=z.strictObject({
 });
 const personal=z.strictObject({inlineGeneration:z.literal(true).optional(),appSnapshot:z.literal(true).optional(),dailyZone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true;}catch{return false;}
-}).optional(),coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),care:z.enum(['water','sun','dust']).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
+}).optional(),coupleSpace:z.literal(true).optional(),harvestComment:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),amber:amberRequest.optional(),nativeMedia:z.literal(true).optional(),game:z.literal(true).optional(),toysRole:z.string().min(1).max(512).optional(),savedNotes:z.literal(true).optional(),catalog:giftContext.optional(),garden:z.array(gardenTask).min(1).max(3).optional(),care:z.enum(['water','sun','dust']).optional(),question:z.literal(true).optional(),keep:z.literal(true).optional(),calendar:z.literal(true).optional(),music:musicChoices.optional()});
 const eventSlot={date:z.iso.date(),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/)};
 const eventTarget=z.strictObject({title:z.string().trim().min(1).max(80),...eventSlot});
 const calendarDraft=z.union([eventTarget,
@@ -105,7 +106,8 @@ const calendarDraft=z.union([eventTarget,
 const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256)});
 const timedProof=z.strictObject({role:chatSource.shape.role,day:z.iso.date(),zone:personal.shape.dailyZone.unwrap(),
   habitAt:z.int().positive().optional(),openedAt:z.int().positive().optional()});
-const submission=z.strictObject({...identity,timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
+const submission=z.strictObject({...identity,board:z.literal(true).optional(),
+  chatImages:z.array(z.strictObject({kind:z.enum(['photo','sticker']),base64:z.string().min(24).max(240000)})).min(1).max(6).optional(),timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
   time:timePreference.optional()
@@ -116,10 +118,11 @@ function stickerChoices(value?:string){
   if(value)try{return new Map(stickerCatalog.parse(JSON.parse(value)));}catch{}
   return new Map<number,string>();
 }
-const replySchema=z.strictObject({stickerIndex:z.unknown().optional(),toysInvite:z.unknown().optional(),reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),musicAction:z.unknown().optional(),
-  gardenAction:z.unknown().optional(),coupleQuestion:z.unknown().optional(),
+// Ignore retired garden fields from older providers without losing otherwise valid replies.
+const replySchema=z.strictObject({gardenCare:z.unknown().optional(),gardenAction:z.unknown().optional(),desktopNote:z.unknown().optional(),stickerIndex:z.unknown().optional(),toysInvite:z.unknown().optional(),reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),musicAction:z.unknown().optional(),
+  coupleQuestion:z.unknown().optional(),
   gameInvite:z.unknown().optional(),amberAction:z.unknown().optional(),
-  gardenCare:z.unknown().optional(),keepMessage:z.unknown().optional(),calendarDraft:z.unknown().optional(),media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
+  keepMessage:z.unknown().optional(),calendarDraft:z.unknown().optional(),media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
 const taskReplySchema=replySchema.pick({reply:true,reaction:true,insights:true}).extend({clarify:z.boolean().optional()});
 function parsePrivateReply(raw:string,compatible:boolean){
   const text=raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
@@ -231,10 +234,10 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   const retract=selection.retract??[];
   if(quotes.length||withdraw.length||retract.length)return {quotes,withdraw,retract};
 }
-function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn){
+function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false){
   const choices=reactionChoices(reactions);
   const control=wakeSchema(wake);
-  if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control)return;
+  if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control&&!board)return;
   const available=Array.from(refs?.keys()??[]);
   const withdrawable=available.filter(key=>{
     const ref=refs!.get(key)!;
@@ -257,6 +260,7 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
     }),
     ...(withdrawable.length&&{withdraw:z.array(z.enum(withdrawable)).refine(distinct).describe(privateChatActionsV1.withdraw).optional()}),
     insights:z.strictObject({thought:field,perspective:field,wish:field}).optional(),
+    ...(board&&{desktopNote:z.string().trim().min(1).max(120).describe(desktopChatNoteV1.trim()).optional()}),
     ...(stickers.size&&{stickerIndex:z.int().nonnegative().refine(i=>stickers.has(i)).describe('Send one fitting sticker by its listed index.').optional()}),
     ...(choices.length&&{reaction:z.enum(choices).describe(packagePromptsV1.emoji).optional()}),
     ...(suggest&&{memoryCandidate:z.enum(['fact','preference']).describe(packagePromptsV1.candidate).optional()}),
@@ -577,6 +581,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const entered=performance.now(),now=Date.now();
     const connection=body.toolConnectionId;
     const isChat=name==='private-chat';
+    if(!isChat&&(body.chatImages||body.board))return fail(400,'invalid_request');
     const daily=name==='character-schedule'||name==='character-diary';
     const proof=body.daily;
     if(proof&&(!daily||name!=='character-'+proof.kind||proof.day!==body.input.app?.day||
@@ -885,9 +890,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       (mayOfferToys?toysInvitationV1:'')+(mediaKinds.has('image')?imageReplyV1.guidance:'')+(mediaKinds.has('voice')?voiceReplyV1.guidance:'')+(options?.calendar?singlePass?singlePrivateV1.calendar:personalActionsV1.calendar:'')+(!mcp&&options?.keep?personalActionsV1.save:'')+
       (mcp?'':musicChoicesV1(listening??[]))+
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
-      (!mcp&&options?.care?personalActionsV1.care+options.care+'.':'')+
-      (!mcp&&options?.question?coupleActionsV1.question:'')+
-      (!mcp&&options?.garden?coupleActionsV1.garden+options.garden.join(', ')+'.':'');
+      (!mcp&&options?.question?coupleActionsV1.question:'');
     let memoryReserve=sceneRead?.budget??(!skipRecall&&!amberEvent&&!recall&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
     const extra=plainAIS?estimateText(plainChatInstructionV1):0;
     const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
@@ -916,6 +919,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(accountActive&&daily&&!built.tokens.history)
       return fail(422,'context_budget_exceeded');
     const avatar=body.input.userAvatar;
+    for(const image of body.chatImages??[]){
+      const bytes=Buffer.from(image.base64,'base64');
+      if(bytes.toString('base64')!==image.base64||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
+        bytes.at(-2)!==255||bytes.at(-1)!==217)return fail(415,'invalid_chat_image');
+    }
     if(avatar){
       const bytes=Buffer.from(avatar,'base64');
       if(bytes.length<16||bytes.toString('base64')!==avatar||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
@@ -1155,6 +1163,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }
       }
+      const board=!!(body.board&&origin&&chatContext&&regularChat&&!restricted&&!repeat&&!draftOnly&&!privateWakeText(body.input.current.text)&&
+        !policyInput.history.some(m=>m.role==='user'&&privateWakeText(m.text)));
+      const guidance=(board?desktopChatNoteV1:'')+(body.chatImages?chatPicturesV1+[...(avatar?['profile avatar']:[]),...body.chatImages.map(i=>i.kind)].join(', ')+'.':'');
+      if(guidance){
+        const system=built.messages.find(m=>m.role==='system')!;
+        const cost=estimateText(guidance);
+        if(cost>memoryRoom(built))return fail(422,'context_budget_exceeded');
+        system.content+=guidance;built.tokens.system+=cost;
+      }
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
         const bound=bridgeRole();
@@ -1166,7 +1183,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         onTarget:(actual:URL)=>{detail.target=displayEndpoint(actual,snapshot.key);},protocol:snapshot.protocol,nativeParameters:{top_k:snapshot.parameters.topK,stop:snapshot.parameters.stop},
         model:snapshot.model,key:snapshot.key,stream:pilotTask?.stream??body.stream,messages:built.messages,transport:accounting?.send??scoped,
         parameters:{temperature,top_p:topP,frequency_penalty:frequency,presence_penalty:presence,max_tokens:outputBudget}};
-      const features=avatar?{images:[{messageIndex,mimeType:'image/jpeg' as const,base64:avatar}]}:undefined;
+      const pictures=[...(avatar?[avatar]:[]),...(body.chatImages??[]).map(i=>i.base64)];
+      const features=pictures.length?{images:pictures.map(base64=>({messageIndex,mimeType:'image/jpeg' as const,base64}))}:undefined;
       let output:string,switchedMusic=false;
       let messageActions:ReturnType<typeof resolveChatActions>;
       if(toolTurn||serverTools){
@@ -1236,10 +1254,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const formats=(toolTurn||mediaOnlyTurn)&&flexible?[
           ...(mediaKinds.has('voice')?[voiceSelection]:[]),...(mediaKinds.has('image')?[imageSelection]:[])
         ]:[];
-        const final=(mcp||chatActionsEnabled)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
+        const final=(mcp||chatActionsEnabled||board)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
-          stickers,chatActionsEnabled?built.chatRefs:undefined,wake):undefined;
+          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board):undefined;
         // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
         const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
         if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));
@@ -1316,7 +1334,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           built.tokens.system+=rules;
           built.messages.splice(-1,0,{role:'user',content});
           built.tokens.app+=cost;
-          if(features)features.images[0]!.messageIndex++;
+          if(features)for(const image of features.images)image.messageIndex++;
           return true;
         };
         let gardenInView=false;
@@ -1556,7 +1574,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(mcp&&!blockedTool){
           // Preserve ordinary reply data, but accept actions only from verified tools.
           const {reply,insights,calendarDraft,reaction,media,toysInvite}=parsed;
-          parsed={reply,insights,calendarDraft,stickerIndex:parsed.stickerIndex,
+          parsed={reply,insights,calendarDraft,desktopNote:parsed.desktopNote,stickerIndex:parsed.stickerIndex,
             reaction:finishedWithTool?reaction:chosenReaction??'',
             media:finishedWithTool?media:chosenMedia,
             avatarAction:chosenAvatar?{type:'change_avatar',imagePrompt:chosenAvatar}:undefined,
@@ -1568,7 +1586,6 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const stickerName=lastVisible&&!approvedMedia&&typeof parsed.stickerIndex==='number'&&stickers.get(parsed.stickerIndex);
         const chatActions=messageActions&&origin&&chatRepo?{...messageActions,receipt:issueChatReceipt(chatRepo,access.authorizedSession(req).id,
           {role:origin.role,source:origin.id,turn:body.turnId,attempt:body.attemptId,...messageActions,bubbles,verify:chatContext?.verify})}:undefined;
-        const garden=gardenAction.safeParse(parsed.gardenAction).data;
         const question=shortText.safeParse(parsed.coupleQuestion).data;
         const song=musicAction.safeParse(parsed.musicAction).data;
         const insights=insightPatch.safeParse(parsed.insights);
@@ -1578,15 +1595,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         result={...result,avatarSession:approvedAvatar?sessionBinding(owner):undefined,
           ...(built.musicIncluded&&{musicJudgmentCalls:calls>0?1:0}),
           reply:{bubbles,reaction:approvedReaction,...(chatActions&&{chatActions}),
+            ...(board&&lastVisible&&typeof parsed.desktopNote==='string'&&parsed.desktopNote.trim()&&parsed.desktopNote.length<=120&&{desktopNote:parsed.desktopNote.trim()}),
             ...(stickerName&&{sticker:{index:parsed.stickerIndex,name:stickerName}}),
             ...(firstVisible&&inviteCall&&!blockedTool&&!commitBar&&!parsed.toysInvite&&!parsed.gameInvite?{voiceCall:true}:{}),
             ...(lastVisible&&game&&{gameInvite:trailInvitation.safeParse(parsed.gameInvite).data}),
             ...(lastVisible&&mayOfferToys&&parsed.toysInvite===true&&!song&&toyOffer()&&{toysInvite:true}),
             ...(firstVisible&&!switchedMusic&&song&&listening?.includes(song.kind)&&musicAllowed()&&{musicAction:song}),
             ...(options?.question&&question&&{coupleQuestion:question}),
-            ...(garden&&options?.garden?.includes(garden.task)&&{gardenAction:garden}),
             ...(options?.keep&&parsed.keepMessage===true&&{keepMessage:true}),
-            ...(options?.care&&parsed.gardenCare===options.care&&{gardenCare:options.care}),
             ...(options?.calendar&&{calendarDraft:calendarDraft.safeParse(parsed.calendarDraft).data}),
             insights:insights.data,avatarAction:approvedAvatar,media:approvedMedia,
             musicShare:firstVisible&&built.musicIncluded&&musicOffer&&!reserved.has('music')&&(mcp||calls===1)&&musicAllowed()?parseMusicShare(musicOffer,parsed.musicShare):undefined}};

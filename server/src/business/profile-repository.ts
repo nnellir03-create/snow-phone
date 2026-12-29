@@ -158,7 +158,7 @@ export class ProfileRepository {
   watchContactGates(){
     if(this.contactGaps)return;
     this.db.exec('CREATE TEMP TABLE wake_contact_gaps(scope TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER) STRICT');
-    this.contactGaps=this.db.prepare("SELECT 1 FROM wake_contact_gaps WHERE scope IN (?,'') AND since<=? AND (until IS NULL OR until>?) LIMIT 1");
+    this.contactGaps=this.db.prepare("SELECT 1 FROM wake_contact_gaps WHERE (scope=? OR (scope='' AND ?)) AND since<=? AND (until IS NULL OR until>?) LIMIT 1");
     this.apps.contactChanged=enabled=>this.contactEdge('',enabled);
   }
   private contactEdge(scope:string,enabled:boolean){
@@ -170,8 +170,10 @@ export class ProfileRepository {
       this.db.prepare('INSERT INTO wake_contact_gaps VALUES(?,0,?)').run(scope,now);
     }
   }
-  contactPausedAt(role:string,at:number){
-    return !!this.contactGaps?.get(role,at,at);
+  naturalWake?: (role:string)=>boolean;
+  legacyNaturalEnabled(){return accountSettings(this.db).legacyNatural;}
+  contactPausedAt(role:string,at:number,independent=false){
+    return !!this.contactGaps?.get(role,independent?0:1,at,at);
   }
   // Grants belong to this business database. Never serialize them into browser archives.
   private hasAppGrants=false;
@@ -294,7 +296,7 @@ export class ProfileRepository {
     const roles=this.db.prepare("SELECT id,payload->'permissions' AS grants FROM profiles WHERE kind='char' ORDER BY ordinal,id")
       .all().map(row=>{
         const permissions=JSON.parse(String(row.grants??'null'));
-        const role=String(row.id),contact=prefs.enabled&&permissions?.[0]===true;
+        const role=String(row.id),contact=permissions?.[0]===true&&(prefs.enabled||this.naturalWake?.(role)===true);
         const anchor=contact&&this.idleAnchor(role);
         return {role,sense:contact&&permissions?.[14]===true,contact,
           idle:anchor?{time:Number(anchor.createdAt)+prefs.interval,interval:prefs.interval,
@@ -314,7 +316,7 @@ export class ProfileRepository {
   private outreach(role:string,sense:boolean){
     const p=this.get('char',role);
     const prefs=accountSettings(this.db);
-    if(!p||!prefs.enabled)return;
+    if(!p||!prefs.enabled&&!this.naturalWake?.(role))return;
     const profile=JSON.parse(p.payload);
     if(profile.permissions?.[0]!==true||sense&&profile.permissions?.[14]!==true)return;
     const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
@@ -329,6 +331,16 @@ export class ProfileRepository {
     const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
       context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
+  }
+  gardenAccess(role:string){
+    this.assertActive();
+    if(!this.hasAppGrants)return;
+    const row=this.db.prepare(`SELECT c.revision,p.revision AS profile FROM app_records c
+      JOIN profiles p ON p.kind='char' AND p.id=c.role_id
+      JOIN role_app_grants g ON g.role=p.id AND g.scope='garden.read'
+      WHERE c.domain='couple' AND c.id=? AND c.role_id=? AND c.deleted=0
+        AND json_extract(c.payload,'$.acceptedAt')>0`).get(role,role);
+    if(row)return {gardenRevision:Number(row.revision),revision:[row.profile,this.outreachEpoch,this.outreachRevocations.get(role)??0]};
   }
   gardenVisitor(role:string){
     this.assertActive();
@@ -385,7 +397,7 @@ export class ProfileRepository {
     const profile=this.get('char',role);
     if(!profile||!chatScopes&&JSON.parse(profile.payload).permissions?.[0]!==true)return;
     const settings=this.db.prepare(`SELECT revision ${toolSettings}
-      AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes?1:0);
+      AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes||this.naturalWake?.(role)?1:0);
     if(!settings)return;
     const grants=new Set(this.db.prepare('SELECT scope FROM role_app_grants WHERE role=?').all(role).map(row=>String(row.scope)));
     if(chatScopes)for(const key of grants)if(!chatScopes.has(key))grants.delete(key);

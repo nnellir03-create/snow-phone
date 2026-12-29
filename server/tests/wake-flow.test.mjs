@@ -13,7 +13,7 @@ import {wakeService} from '../dist/core/wake-service.js';
 import {mock} from './sdk-provider.mjs';
 import {account,origin,routeAccount} from './web-account-fixture.mjs';
 
-test('account wake path from a private reply to one timed message survives a reload without replay',async t=>{
+for(const fixed of [true,false])test('account wake path from a private reply to one timed message survives a reload without replay, fixed='+fixed,async t=>{
   const now=Date.parse('2026-06-06T03:00:00Z'),protocol='openai-compatible';
   t.mock.timers.enable({apis:['Date'],now});
   const root=await mkdtemp(join(tmpdir(),'wake-flow-'));
@@ -40,7 +40,7 @@ test('account wake path from a private reply to one timed message survives a rel
       {headers:{'content-type':'application/json'}});
   };
   const target=await account(root,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
-    settings:{toggle0:true,interval:1440,behavior4:true},messages:[]},options=>{
+    settings:{toggle0:fixed,interval:1440,behavior4:true},messages:[]},options=>{
     const models=options.repository,base='https://provider.example/v1/';
     models.approve(base,0);
     models.activate(models.save({base,key:'synthetic',label:'Offline',model:'Test',protocol,parameters:{}},1),2);

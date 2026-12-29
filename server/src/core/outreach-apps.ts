@@ -8,9 +8,9 @@ import {issueContactNote} from './contact-receipt.ts';
 import {dailyKind,dailyDefinitions,singleDailyTool} from './daily-tools.ts';
 import {dailyToolPromptsV1,packagePromptsV1 as prompt} from '../prompts.ts';
 import {appReadContract,consistentResult,proactiveNoteInput} from './app-tool-policy.ts';
-import {roleState,type Care,type ContactContext} from './role-state.ts';
+import {roleState,type ContactContext} from './role-state.ts';
 
-export type Delivery={note?:ReturnType<typeof issueContactNote>;care?:Care;daily?:{kind:'schedule'|'diary';day:string;text?:string}};
+export type Delivery={note?:ReturnType<typeof issueContactNote>;daily?:{kind:'schedule'|'diary';day:string;text?:string}};
 type OutreachApps={
   firstReads?:readonly string[];
   available?:(name:string)=>boolean;
@@ -28,7 +28,7 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
   const empty={definitions:[],read:denied,verify(){}};
   const state=roleState(repo,role,zone,now,context);
   if(!state)return empty;
-  const {day,access,activity,garden,care,daily,notes,verify}=state;
+  const {day,access,activity,garden,daily,notes,verify}=state;
   const declarations=[
     ...(access.calendar?['get_calendar_events','get_upcoming_events']:[]),
     ...(access.activity&&access.activity.length<=240?['get_character_schedule']:[]),
@@ -40,7 +40,6 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
     definitions.push({name,description,inputSchema,validateArguments:args=>input.safeParse(args).success});
   }
   if(notes)offer('create_signed_note',prompt.wakeNote,proactiveNoteInput);
-  if(care)offer('tend_shared_plant',prompt.wakeCare,z.strictObject({task:z.enum([care.task]).describe(prompt.careTask)}));
   if(daily)for(const tool of dailyDefinitions(daily,true)){
     const offered=context?.inlineGeneration===undefined?tool:singleDailyTool(tool,context.inlineGeneration);
     if(offered)definitions.push(offered);
@@ -60,7 +59,7 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
     cache.set(scope,[{at:now,name},...eligible(items).filter(item=>item.name!==name)].slice(0,3));
     recent.set(repo,cache);
   }
-  const write=(name:string)=>name==='create_signed_note'||name==='tend_shared_plant'||!!dailyKind(name);
+  const write=(name:string)=>name==='create_signed_note'||!!dailyKind(name);
   let staged:ToolCall|undefined;
   const available=(name:string)=>!staged||!write(name);
   function delivery(id:string,at=now):Delivery|undefined{
@@ -72,7 +71,6 @@ export function outreachApps(repo:ProfileRepository,role:string,zone:string,now:
       if(!repo.accountDailyTargets(role,zone,Date.now())[kind].includes(day))return;
       return {daily:{kind,day,...context.inlineGeneration&&{text:String(staged.arguments.text)}}};
     }
-    if(staged.name==='tend_shared_plant')return {care};
     const args=proactiveNoteInput.parse(staged.arguments);
     return {note:issueContactNote(repo,context.owner,role,id,args,()=>verify(Date.now()))};
   }

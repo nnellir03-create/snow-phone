@@ -7,6 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {accountDaily} from '../dist/core/account-daily.js';
+import {pendingCare} from './dream-care-fixture.mjs';
 import {outreachApps} from '../dist/core/outreach-apps.js';
 import {chatTasks} from '../dist/core/role-state.js';
 
@@ -83,36 +84,32 @@ test('the active schedule must still be current before the next tool round',t=>{
 
 test('a pending care action never completes a goal, and a saved action survives re-opening',t=>{
   const {first,restart}=fixture(t);
-  const active={species:'lemon',started:now-5000,slot:0,health:70,care:1,done:''};
-  const save=(garden,expectedRevision)=>first.repo.social.saveRecord(randomUUID(),{
-    domain:'couple',id:'a',role:'a',expectedRevision,value:{acceptedAt:1,garden}});
-  save({active},0);
-  const turn=first.apps();
+  const active={species:'pinkrose',started:now-86400000,days:[{day:'2026-06-01',user:{task:'sun',at:now-86400000}}]};
+  const save=expectedRevision=>first.repo.social.saveRecord(randomUUID(),{
+    domain:'couple',id:'a',role:'a',expectedRevision,value:{acceptedAt:1,garden:{dream:{active}}}});
+  save(0);
   const getTasks=apps=>apps.read(call('get_garden_tasks')).data.tasks;
-  const goals=getTasks(turn);
-  const tool=turn.definitions.find(t=>t.name==='tend_shared_plant');
-  const task=['water','sun','dust'].find(task=>tool.validateArguments({task}));
-  assert.equal(turn.read(call(tool.name,{task})).status,'pending_delivery');
+  const goals=getTasks(first.apps());
+  assert.deepEqual(goals,[{task:'care',goal:1,completed:0}]);
+  const {consume,receipt}=pendingCare(first.repo,zone,day);
   assert.deepEqual(getTasks(first.apps()),goals);
-  const next={...active,done:'char',health:75,care:2,careSlots:{[task]:0},careLog:[{task,at:now}]};
-  save({active:next},1);
-  assert.throws(()=>turn.delivery(randomUUID(),Date.now()),{code:'app_tool_permission_denied'});
+  active.days.push({day,char:{task:receipt.task,at:now}});
+  save(1);
+  assert.equal(consume(),false);
   const after=restart().apps();
   assert.equal(after.read(call('get_garden_status')).data.care,2);
-  assert.deepEqual(getTasks(after),goals.map(g=>g.task===task?{...g,completed:1}:g));
+  assert.deepEqual(getTasks(after),[{task:'care',goal:1,completed:1}]);
   assert.ok(!names(after).includes('tend_shared_plant'));
 });
 
-test('a late tool result cannot propose care after the current care window',t=>{
+test('a late care receipt cannot authorize a save after the current care window',t=>{
   const {first}=fixture(t);
-  const active={species:'lemon',started:now-1199999,slot:0,health:70,care:1,done:''};
-  first.repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:0,value:{acceptedAt:1,garden:{active}}});
-  const turn=first.apps();
-  const tool=turn.definitions.find(t=>t.name==='tend_shared_plant');
-  const task=['water','sun','dust'].find(task=>tool.validateArguments({task}));
-  turn.read(call(tool.name,{task}));
-  t.mock.timers.tick(1);
-  assert.throws(()=>turn.delivery(randomUUID(),Date.now()),{code:'app_tool_permission_denied'});
+  const active={species:'pinkrose',started:now-5000,days:[]};
+  first.repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:0,value:{acceptedAt:1,garden:{dream:{active}}}});
+  const {consume}=pendingCare(first.repo,zone,day);
+  t.mock.timers.tick(40000);
+  assert.equal(consume(),false);
+  assert.deepEqual(first.repo.social.read('a','garden').couples[0].payload.garden.dream.active,active);
 });
 
 test('a partial tool catalog still checks calendar revisions and eligible diary days',t=>{
@@ -128,14 +125,13 @@ test('a partial tool catalog still checks calendar revisions and eligible diary 
 
 test('goal progress excludes future records even on the same local day',t=>{
   const {first,restart}=fixture(t);
-  const active={species:'lemon',started:now-5000,slot:0,health:70,care:1,done:''};
-  const careLog=['water','sun','dust','prune'].map(task=>({at:now+1000,task}));
+  const plant={species:'pinkrose',started:now-5000,days:[{day,char:{task:'water',at:now+1000}}]};
   first.repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:0,
-    value:{acceptedAt:1,garden:{active:{...active,careLog}}}});
+    value:{acceptedAt:1,garden:{dream:{active:plant}}}});
   const counts=apps=>apps.read(call('get_garden_tasks')).data.tasks.map(goal=>goal.completed);
-  assert.deepEqual(counts(first.apps()),[0,0,0]);
+  assert.deepEqual(counts(first.apps()),[0]);
   t.mock.timers.tick(1000);
-  assert.deepEqual(counts(restart().apps()),[1,1,1]);
+  assert.deepEqual(counts(restart().apps()),[1]);
 });
 
 test('reopening a verified snapshot preserves its fingerprint until a tool, source or local day changes',t=>{

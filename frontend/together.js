@@ -2,7 +2,7 @@ function createTogether({phoneDialogs,legacyStore,state,systemLocale,systemText,
     speechPlayer,view,esc,pic,name,avatar,heading,headingAction,messages,save,activePartner,
     relationshipDate,saveRelationshipDate,daysTogether,field,messageSavedByUser,voiceBlob,
     stopSpeech,playMessageVoice,uiIcon,voiceAddressText,voiceUpload,gardenText,gardenScreen,
-    gardenAction,dream,togetherInvitationHTML,finishTogetherInvitation,render,uuid,imageDataUrl}){
+    dream,togetherInvitationHTML,finishTogetherInvitation,render,uuid,imageDataUrl}){
 let coupleRoleId=state.coupleDesktopRoleId||'';
 let openCouplePanel='';
 let togetherTab='overview',togetherDrag;
@@ -255,7 +255,7 @@ function coupleScreen(){
     '<div class="together-intro"><button type="button" class="together-start" data-action="startTogether">开启 Now</button></div>';
   coupleRoleId=char.id;
   const space=coupleData();
-  if(togetherTab==='plant'&&!space.garden?.active)return gardenScreen(space,char);
+  if(togetherTab==='plant')return gardenScreen(space,char);
 
   const interaction=messages(coupleRoleId);
   const elapsed=daysTogether();
@@ -382,7 +382,6 @@ function clickTogether(b,action){
   }
   if(b.dataset.couplePanel){openCouplePanel=b.dataset.couplePanel;showCouplePanel();return;}
   if(action==='closeCouplePanel'){b.closest('dialog').close();return;}
-  if(b.dataset.gardenAction||b.dataset.gardenGenerate){gardenAction(b);return;}
   if(b.dataset.keepsakeFlip){flipTogetherKeepsake(b);return;}
   return false;
 }

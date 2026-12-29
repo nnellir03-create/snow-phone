@@ -45,9 +45,9 @@ function ownerBudgetPage(){
     '<p>'+t('只显示已开放的角色权限。勾选自动整理会同步开启该角色记忆中心的自动整理，保留原有写入审核设置。','Only permitted tasks appear. Selecting memory organization enables it in that character’s memory center without changing review settings.')+'</p>'+
     '<button class="soft" type="button" data-budget-cancel>'+t('取消','Cancel')+'</button> <button class="primary" type="button" data-budget-apply>'+t('完成','Done')+'</button></dialog>'+
     '<p>'+t('先在角色主页开启任务权限，再选择角色。以下全局开关立即保存，适用于所有角色。','Enable tasks on the character profile first. These global preferences save immediately for all characters.')+'</p>'+
-    settingToggle(t('主动唤醒','Proactive wake-up'),'toggle0')+
+    settingToggle(t('固定间隔唤醒','Fixed-interval wake'),'toggle0')+
     settingToggle(t('主动写入回忆','Write memories'),'behavior1')+
-    '<p>'+t('主动发消息需开启主动唤醒，自动整理需开启主动写入回忆。触发间隔沿用原设置。','Outreach needs wake-up. Organization needs memory writing. Existing intervals apply.')+'</p>'+
+    '<p>'+t('自然节律在通用设置中单独开启，自动整理需开启主动写入回忆。触发间隔沿用原设置。','Enable natural rhythm separately in General settings. Organization needs memory writing. Existing intervals apply.')+'</p>'+
     '<p>'+t('已登记页面数 ','Registered pages ')+Number(b.pages||0)+' <button type="button" class="soft" data-budget-refresh>'+t('刷新','Refresh')+'</button></p>'+
     (b.lost?'<p>'+t('后台暂停。全部页面连续失联 5 分钟后自动恢复已授权任务。','Paused. Authorized tasks resume after all pages lose contact for five minutes.')+'</p><button type="button" class="soft" data-budget-recover>'+t('核对失联页面','Review disconnected pages')+'</button>':'')+
     (b.blocked?'<label class="check"><input type="checkbox" name="resume" required><span>'+t('已检查供应商，恢复任务','Provider checked. Resume tasks.')+'</span></label>':'')+

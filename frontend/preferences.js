@@ -106,12 +106,13 @@ function general(){
   const draft=modelSettingsApi.parameterDraft?.id===active?.id?modelSettingsApi.parameterDraft:null;
   const contextWindow=draft&&Object.hasOwn(draft.values,'contextWindow')?draft.values.contextWindow:active?.parameters.contextWindow;
   const parameterField=([label,key,min,max,initial,step])=>{
+    if(accountMode&&key==='interval')label=budgetText('固定间隔（分钟）','Fixed interval (minutes)');
     const serverParameter=coreGenerationKeys.includes(key);
     const stored=Number((serverParameter?draft?.values[key]??active?.parameters[key]:state.settings[key])??initial);
     const value=Number.isFinite(stored)?Math.max(min,Math.min(max,stored)):initial;
     return '<label class="line"><span class="parameter-label"><span>'+label+'</span><output for="parameter-'+key+'">'+value+'</output></span>'+
       '<input id="parameter-'+key+'" '+(serverParameter?'data-core-parameter="'+key+'" '+(!active?'disabled':''):'data-setting="'+key+'"')+
-      ' data-parameter-range type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'" aria-label="'+label+'"></label>';
+      (accountMode&&key==='interval'&&!state.settings.toggle0?' disabled':'')+' data-parameter-range type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'" aria-label="'+label+'"></label>';
   };
   const sections=[
     ['反查手机',reversePeekSettings()],
@@ -120,10 +121,10 @@ function general(){
       (accountMode?'':'<label class="line">上下文窗口（Token，可选）<input type="number" min="1024" max="100000000" step="1" data-core-window placeholder="未知时留空" value="'+
         (contextWindow??'')+'" '+(!active?'disabled':'')+'></label>')+'<p role="status">'+
       esc(draft?.error||(active?'当前配置 · '+active.label+' · '+active.protocol+(active.protocol==='openai-compatible'?'':'。原生协议不使用频率和话题惩罚；Anthropic 的 Temperature 与 Top P 仅支持设置一项。'):textPanel.error||'请先激活文字模型。'))+'</p></form>'+parameters.filter(([,key])=>['history','maxReplies'].includes(key)).map(parameterField).join('')],
-    ['主动唤醒',explainedToggle('开启主动唤醒','toggle0',systemLocale()==='en'?
-      (accountMode?'Characters with permission check whether to reach out. The interval applies to fixed mode. Natural rhythm and background access require separate opt-in.':'Let Char reach out while you are away, guided by the wake-up interval.'):
-      (accountMode?'角色需有主动联系权限。下方间隔用于固定模式，自然节律和关页运行需另行开启。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))+
-      (accountMode?button(budgetText('自主唤醒与角色权限 ›','Autonomous wake & permissions ›'),'wakeSettings','settings-item'):'')],
+    ['主动唤醒',explainedToggle(accountMode?budgetText('开启固定间隔唤醒','Enable fixed-interval wake'):'开启主动唤醒','toggle0',systemLocale()==='en'?
+      (accountMode?'This interval applies only to characters without natural rhythm. You can enable natural rhythm separately below.':'Let Char reach out while you are away, guided by the wake-up interval.'):
+      (accountMode?'仅对未使用自然节律的角色生效。关闭固定间隔不影响自然节律。':'允许 Char 在你离开时主动发消息，唤醒间隔用于控制频率。'))+parameterField(parameters.find(([,key])=>key==='interval'))+
+      (accountMode?button(budgetText('自然节律与角色权限 ›','Natural rhythm & permissions ›'),'wakeSettings','settings-item'):'')],
     ['语音与通话',settingToggle('语音自动播放','toggle1')+parameterField(parameters.find(([,key])=>key==='callHistory'))]
   ];
   return heading('通用设置')+'<div class="glass settings-list">'+sections.map(([label,body])=>'<details><summary>'+label+'</summary>'+body+'</details>').join('')+'</div>';
@@ -214,6 +215,11 @@ async function changePreference(t){
   }
   if(t.dataset.setting!==undefined){
     if(t.checkValidity()){
+      if(accountMode&&t.dataset.setting==='toggle0'){
+        state.settings.splitFixed=true;
+        const interval=view.querySelector('#parameter-interval');
+        if(interval)interval.disabled=!t.checked;
+      }
       state.settings[t.dataset.setting]=t.type==='checkbox'?t.checked:(t.type==='number'||t.type==='range')?t.valueAsNumber:t.value;
       if(['behavior4','behavior6'].includes(t.dataset.setting)&&!t.checked)cancelAvatarChanges();
       if(['behavior4','behavior7'].includes(t.dataset.setting)&&!t.checked)musicShareApi.musicShareEpoch++;
@@ -298,8 +304,7 @@ function mountWakePage(){
     const zone=configured?s.zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
     const pair=(a,b)=>'<div class="wake-pair">'+a+b+'</div>';
     return form(toggle('enabled',t('启用自然节律','Enable natural rhythm'),s.enabled)+
-      muted(t('未单独授权的角色仍按固定间隔判断。唤醒后即使保持沉默，模型也可能计费。','Characters without a grant keep their fixed interval. Even a silent decision can incur model charges.'))+
-      (!state.settings.toggle0?muted(t('当前主动唤醒总开关已关闭。','The main wake switch is off.')):'')+
+      muted(t('与固定间隔独立。已授权的角色优先使用自然节律。唤醒后即使保持沉默，模型也可能计费。','Natural rhythm takes priority for authorized characters and works with fixed intervals off. Even a silent decision can incur model charges.'))+
       '<h2>'+t('勿扰时段','Quiet hours')+'</h2>'+
       pair(field('quietStart',t('开始','From'),'time',s.quietStart),field('quietEnd',t('结束','Until'),'time',s.quietEnd))+
       muted(t('两项留空即关闭。','Leave both empty to disable.'))+
@@ -319,9 +324,8 @@ function mountWakePage(){
   function rolePage(data){
     const {settings,grants:g}=data;
     return '<section class="glass wake-box"><h2>'+esc(name(char))+'</h2>'+
-      muted(!state.settings.toggle0?t('主动唤醒总开关已关闭','Main wake switch is off'):
-        char.permissions?.[0]!==true?t('请先在角色权限中开启主动联系。','Allow proactive contact in character permissions first.'):
-        !settings.enabled||!g.enabled?t('当前沿用固定间隔。','Using the fixed interval.'):t('自然节律已启用。','Natural rhythm is on.'))+'</section>'+
+      muted(char.permissions?.[0]!==true?t('请先在角色权限中开启主动联系。','Allow proactive contact in character permissions first.'):
+        !settings.enabled||!g.enabled?(state.settings.toggle0?t('当前沿用固定间隔。','Using the fixed interval.'):t('当前未启用唤醒。','Wake is off.')):t('自然节律已启用。','Natural rhythm is on.'))+'</section>'+
       form(toggle('enabled',t('允许自主唤醒','Allow autonomous wake'),g.enabled)+
         toggle('rhythm',t('允许角色调整节律和来源','Let the character adjust rhythm and sources'),g.rhythm)+
         toggle('plan',t('允许角色安排未来唤醒','Let the character schedule future wakes'),g.plan))+roleRecords(data);

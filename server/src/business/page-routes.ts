@@ -62,7 +62,7 @@ function contactWrite(batch:z.infer<typeof envelope>){
 }
 
 export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge,
-  consumeGarden?:(id:string,session:string,role:string)=>boolean){
+  consumeGarden?:(id:string,session:string,role:string,value:unknown)=>boolean){
   const service=new ProfileService(repo);
   const route='/api/v1/business/page';
   app.get(route,req=>{access.authorize(req);return repo.pageHead();});
@@ -116,7 +116,7 @@ export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:P
         if(batch.toolOperation||batch.changes.length!==1||row.type!=='interaction'||row.body.domain!=='couple'||
            !row.body.role||row.body.role!==row.body.id||row.body.remove||
            !z.object({dream:z.object({lastVisit:z.literal(batch.gardenVisit)})}).safeParse(row.body.value?.garden).success||
-           !consumeGarden?.(batch.gardenVisit,access.authorizedSession(req).id,row.body.role))
+           !consumeGarden?.(batch.gardenVisit,access.authorizedSession(req).id,row.body.role,row.body.value))
           return fail(409,'tool_result_invalid');
       }
       if(contact)consume=checkContactNote(repo,access.authorizedSession(req).id,contact.value);

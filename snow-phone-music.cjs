@@ -52,7 +52,7 @@ const groups = {
   ],
   social: [
     'forum', 'forum-posts', 'forum-tools', 'moments', 'moment-actions', 'together',
-    'invitations', 'relationships', 'dream-plants', 'dream-scene', 'dream-audio', 'dream-garden', 'garden', 'toys', 'inspection', 'worldbook',
+    'invitations', 'relationships', 'dream-plants', 'dream-scene', 'dream-audio', 'dream-garden', 'toys', 'inspection', 'worldbook',
     'reader', 'notes'
   ],
   media: [

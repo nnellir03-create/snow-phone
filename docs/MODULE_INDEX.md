@@ -12,7 +12,7 @@
 | 手机设置 | [偏好](../frontend/preferences.js) · [账号](../frontend/account-settings.js) · [通知](../frontend/account-push.js) · [插件](../frontend/account-plugins.js) · [存档](../frontend/account-data.js) · [模型](../frontend/model-settings.js) |
 | 日程与日历 | [日历](../frontend/calendar.js) · [日程](../frontend/daily-work.js) · [日记](../frontend/diary.js) · [后台联系](../frontend/account-contact.js) |
 | 手机应用 | [音乐](../frontend/player.js) · [购物](../frontend/shopping.js) · [外卖](../frontend/delivery.js) · [论坛](../frontend/forum.js) · [阅读](../frontend/reader.js) · [备忘录](../frontend/notes.js) · [动态](../frontend/moments.js) · [情侣空间](../frontend/together.js) |
-| 梦境花园 | [玩法与存档](DREAM_GARDEN.md) · [交互](../frontend/dream-garden.js) · [生长与解锁](../frontend/dream-plants.js) · [画面](../frontend/dream-scene.js) · [角色到访](../server/src/core/dream-garden.ts) · [旧花盆](../frontend/garden.js) |
+| 梦境花园 | [玩法与存档](DREAM_GARDEN.md) · [交互](../frontend/dream-garden.js) · [生长与解锁](../frontend/dream-plants.js) · [画面](../frontend/dream-scene.js) · [角色到访](../server/src/core/dream-garden.ts) |
 | 记忆页面与来源绑定 | [页面、请求和历史](../frontend/memory-preview.js) · [角色与后台频道](../frontend/memory-binding.js) · [图谱](../frontend/memory-network.js) · [资料与事实](../frontend/memory-catalog.js) · [信件](../frontend/memory-letters.js) · [设置与详情](../frontend/memory-settings.js) |
 | 前端样式与加载顺序 | [入口](../小手机.html) · [基础](../frontend/base.css) · [通讯](../frontend/communication.css) · [应用](../frontend/apps.css) · [布局](../frontend/layout.css) · [记忆图谱](../frontend/memory.css) · [后置样式](../frontend/overrides.css) |
 | 桌面、显示与语言 | [应用目录](../frontend/catalog.js) · [桌面布局与分页](../frontend/desktop.js) · [本地化](../frontend/localization.js) · [字体](../frontend/fonts.js) |

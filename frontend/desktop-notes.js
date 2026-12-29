@@ -70,7 +70,7 @@ async function refreshPlannedDesktopNote(now){
 }
 async function createDesktopNote(){
   const char=desktopChar();
-  if(!char||desktopUi.desktopBoardBusy)return;
+  if(!char||desktopUi.desktopBoardBusy||accountMode&&!canPost(char.id,uuid()))return;
   desktopUi.desktopBoardBusy=true;desktopUi.desktopBoardStatus='';
   render();
   try{
@@ -82,9 +82,15 @@ async function createDesktopNote(){
     },AbortSignal.timeout(30000),undefined,{role:char.id});
     const text=content.trim().split(/\r?\n/)[0].trim().slice(0,120);
     if(!text)throw Error('文字模型没有返回留言。');
-    const notes=state.desktopNotes||[];
-    state.desktopNotes=[{roleId:char.id,author:name(char),text,createdAt:Date.now()},...notes].slice(0,30);
-    save();
+    if(accountMode){
+      const undo=post(char.id,uuid(),text);
+      if(!undo)return;
+      if(!await save()){undo();throw Error('留言未保存。');}
+    }else{
+      const notes=state.desktopNotes||[];
+      state.desktopNotes=[{roleId:char.id,author:name(char),text,createdAt:Date.now()},...notes].slice(0,30);
+      save();
+    }
     desktopUi.desktopBoardStatus='';
   }catch(error){desktopUi.desktopBoardStatus=error.name==='TimeoutError'?'生成超时，请重试。':textRequestFailure(error);}
   finally{
@@ -95,6 +101,22 @@ async function createDesktopNote(){
   }
 }
 
-  return {desktopNotePreview,parsePlannedNote,refreshPlannedDesktopNote,
+  function canPost(id,turnId,notes=state.desktopNotes||[]){
+    const day=localDay();
+    return accountMode&&desktopChar()?.id===id&&!notes.some(n=>n.sourceTurn===turnId)&&
+      notes.filter(n=>localDay(new Date(n.createdAt))===day).length<2;
+  }
+  function makeNote(id,turnId,text){
+    if(typeof text!=='string'||!text.trim()||text.length>120||!canPost(id,turnId))return;
+    return {id:uuid(),roleId:id,author:name(desktopChar()),text:text.trim(),createdAt:Date.now(),sourceTurn:turnId};
+  }
+  function post(id,turnId,text){
+    const note=makeNote(id,turnId,text);
+    if(!note)return;
+    const before=state.desktopNotes;
+    state.desktopNotes=[note,...before||[]].slice(0,30);
+    return ()=>{state.desktopNotes=before;};
+  }
+  return {canPost,makeNote,post,createDesktopNote,desktopNotePreview,parsePlannedNote,refreshPlannedDesktopNote,
     get retryPlan(){return retryPlan;}};
 }

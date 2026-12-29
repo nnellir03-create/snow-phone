@@ -1,6 +1,6 @@
 /* global createDreamAudio */
 function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,state,accountMode,legacyStore,
-    render,commitAppToolFields,coreModelRequest,modelClient,appToolGranted,toolBindingApi,
+    render,commitAppToolFields,coreModelRequest,modelClient,
     declinesGarden,couplePanel,closePanel}){
   const {ids,flowers,goal,paired}=plants;
   const audio=createDreamAudio();
@@ -79,7 +79,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     return '<div class="dg-track"><p>'+t('播种于 ','Planted ')+when(plant.started)+' · <span>'+t('共同照料 ','Together ')+shared+t(' 天',shared===1?' day':' days')+'</span></p>'+
       '<ol>'+dots.join('')+'</ol><div aria-live="polite">'+events.join('')+'</div></div>';
   }
-  function journal(garden,char,old){
+  function journal(garden,char){
     const dream=garden.dream||{},beds=dream.beds||[],seeds=plants.seeds(dream);
     const latest=new Map(beds.map((bed,index)=>[bed.species,index]));
     const entries=beds.map((bed,index)=>{
@@ -102,10 +102,10 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     });
     const arrow=(key,label)=>'<button type="button" data-dream="'+key+'" aria-label="'+label+'">'+icon('back')+'</button>';
     return '<div class="dg-album"><p>'+t('已解锁 ','Unlocked ')+seeds.length+' / '+ids.length+t('　花岸 ',' · On the banks ')+beds.length+
-      t(' 株','')+'</p>'+collection(tiles)+(old?action('old',icon('book')+t('旧花园图鉴','Earlier garden')):'')+'</div>'+
+      t(' 株','')+'</p>'+collection(tiles)+'</div>'+
       '<div class="dg-specimens" hidden>'+(entries.length>1?'<div class="dg-switch">'+arrow('previous',t('上一株','Previous bloom'))+
       '<span aria-live="polite"></span>'+arrow('next',t('下一株','Next bloom'))+'</div>':'')+entries.join('')+'</div>'+
-      '<div class="dg-preview" hidden></div>'+(old?'<section class="dg-old" hidden>'+old+'</section>':'');
+      '<div class="dg-preview" hidden></div>';
   }
   const nightSky='<div class="dg-night" aria-hidden="true"><i></i><i></i></div>';
   function notes(dream,char){
@@ -116,10 +116,10 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     const rows=recent.filter((_,index)=>index!==pending).map(row=>'<p>'+row.actions.map(key=>t(...labels[key==='care'?row.task:key])+
       (key==='seed'?' · '+title(row.seed):'')).join(' / ')+'</p>'+signed(row,char));
     const enabled=dream.enabled===true;
-    const settings=accountMode?'<div class="dg-settings"><p>'+t('从下次打开或刷新整个小手机网页起，只有当前桌面伴侣会来访。每次最多请求一次文字模型，写便签或邀请你一起点水母。需开启主动唤醒、允许发起 App 功能，并授权角色主动联系和访问共同花园。可随时在这里关闭。','Starting next time you open or reload Snow Phone, only your current desktop partner can visit. Each visit uses at most one text model request for a note or an invitation to tap a jellyfish together. Enable proactive wake, app actions, proactive contact and shared garden access. Turn visits off here anytime.')+'</p>'+
+    const settings=accountMode?'<div class="dg-settings"><p>'+t('有共同花园权限的伴侣每天可照料一次，无需主动唤醒，也不消耗模型额度。另开自动到访后，桌面伴侣会在下次打开或刷新网页时尝试写便签或邀请你点水母，每次最多请求一次文字模型。','Garden permission allows daily care without wake or model calls. Optional visits let your desktop partner write a note or invite you to tap a jellyfish on the next page load, using at most one model request.')+'</p>'+
       action('visits',enabled?t('关闭自动到访','Disable visits'):t('开启自动到访','Enable visits'),'',enabled?'dg-muted':'dg-primary')+
-      (enabled&&(!state.settings.toggle0||!state.settings.behavior4||char.permissions?.[0]!==true||state.coupleDesktopRoleId!==char.id)?
-        '<p>'+t('请核对桌面角色和主动联系设置。','Check the desktop partner and wake settings.')+'</p>':'')+'</div>':'';
+      (enabled&&state.coupleDesktopRoleId!==char.id?
+        '<p>'+t('请核对桌面伴侣。','Check the desktop partner.')+'</p>':'')+'</div>':'';
     return nightSky+(dream.invite?signed(dream.invite,char)+action('watch',icon('jelly')+t('一起看水母','Watch together'),'','dg-primary'):'')+
       (dream.gift?action('accept',thumb(dream.gift)+t('收下 ','Accept ')+title(dream.gift),dream.gift,'dg-present'):'')+
       (rows.length?'<h3>'+t('最近的到访','Recent visits')+'</h3>'+folio(rows):'')+
@@ -179,7 +179,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
   }
   const soundButton=(key,label)=>'<button type="button" data-dream="'+key+'" aria-label="'+label+
     '" aria-pressed="'+audio.enabled(key)+'">'+icon(key)+'</button>';
-  function screen(space,char,old){
+  function screen(space,char){
     const styles=document.getElementById('dreamStyles');
     if(!styles.href)styles.href=styles.dataset.href;
     const garden=space.garden||{},dream=garden.dream||{},plant=dream.active,level=plant?.days.length||0;
@@ -232,7 +232,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       '<button type="button" class="dg-glass dg-call" '+(!plant||move?'data-couple-panel="dream-plant"':'data-dream="tend" aria-expanded="false"')+'>'+
         orb(move?'move':!plant?'seed':'water')+hint+'</button></footer>'+
       '</section>'+couplePanel('dream-plant',plant?t('生长记录','Growth'):t('花种','Seeds'),info,spray)+
-      couplePanel('dream-journal',t('花卉图鉴','Journal'),journal(garden,char,old),returnButton+spray)+
+      couplePanel('dream-journal',t('花卉图鉴','Journal'),journal(garden,char),returnButton+spray)+
       couplePanel('dream-shards',shardTitle,exchange(shards),spray)+
       couplePanel('dream-notes',t('便签与到访','Notes and visits'),notes(dream,char),spray);
   }
@@ -308,8 +308,6 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     dialog.querySelector('.dg-spray').hidden=!home;
     back.hidden=home;
     preview.hidden=page!=='preview';
-    const old=dialog.querySelector('.dg-old');
-    if(old)old.hidden=page!=='old';
     for(const item of dialog.querySelectorAll('[data-dream-bed]:not([hidden])')){
       item.hidden=true;
       item.querySelector('canvas')?.remove();
@@ -434,7 +432,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     const actionKey=button.dataset.dream;
     let value=button.dataset.value;
     const id=state.togetherRoleId,space=state.couples[id];
-    if(!space?.acceptedAt||space.garden?.active)return;
+    if(!space?.acceptedAt)return;
     if(actionKey==='music'||actionKey==='effects'){
       const enabled=audio.toggle(actionKey);
       button.setAttribute('aria-pressed',String(enabled));
@@ -447,7 +445,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     }
     if(actionKey==='reload-art'){render();return;}
     if(actionKey==='scenery'){scenery(!panel.classList.contains('is-quiet'));return;}
-    if(['previous','next','album','old','preview','specimen'].includes(actionKey)){
+    if(['previous','next','album','preview','specimen'].includes(actionKey)){
       const dialog=button.closest('dialog'),dream=space.garden?.dream||{};
       if(button.closest('.dg-album'))button.setAttribute('data-dg-origin','');
       if(actionKey==='previous'||actionKey==='next'){
@@ -517,6 +515,35 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     finally{writing=false;}
   }
 
+  // Never advance a saved plant as a side effect of loading the page.
+  let nextCare=Date.now()+60000,checking=false,visiting=false;
+  async function dailyCare(){
+    const signal=globalThis.snowAccount?.signal;
+    if(!accountMode||!signal||signal.aborted||document.hidden||!navigator.onLine||writing||checking||visiting||Date.now()<nextCare)return;
+    const day=localDay();
+    checking=true;
+    nextCare=Date.now()+60000;
+    try{
+      for(const [id,space] of Object.entries(state.couples||{})){
+        const plant=space?.garden?.dream?.active;
+        if(!space?.acceptedAt||!plant||!state.roles.some(r=>r.id===id))continue;
+        const today=plants.today(plant,day);
+        if(today?.char||!today&&plant.days.length>=plants.goal)continue;
+        const before=JSON.stringify(space.garden),head=legacyStore.gardenHead();
+        const active=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
+        const result=await coreModelRequest('/garden-care',{method:'POST',signal:active,
+          body:{role:id,head,zone:Intl.DateTimeFormat().resolvedOptions().timeZone}});
+        if(!result?.id||result.role!==id||result.started!==plant.started||result.day!==day)continue;
+        const garden=structuredClone(space.garden);
+        if(!plants.care(garden,garden.dream.active,'char',result.task,day,result.at))continue;
+        garden.dream.lastVisit=result.id;
+        await commit(id,space,garden,before,()=>!active.aborted&&day===localDay(),{head,id:result.id,signal:active});
+        if(state.togetherRoleId===id&&panel){pendingVisit=true;refreshDay(Date.now());}
+      }
+    }catch{
+      // A stale page or a competing visit must recheck the saved plant on the next poll.
+    }finally{checking=false;}
+  }
   function onOpen(){
     const session=globalThis.snowAccount;
     const page=session?.takeGardenPage?.();
@@ -535,16 +562,17 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       }
       return false;
     }
-    const allowed=()=>!signal.aborted&&state.settings.toggle0===true&&state.settings.behavior4===true&&
-      char?.permissions?.[0]===true&&state.roles.includes(char)&&state.coupleDesktopRoleId===id&&
-      state.couples[id]===space&&space.acceptedAt&&space.garden?.dream?.enabled&&!space.garden.active&&
-      (toolBindingApi.appToolBinding?.roleRef!==id||!toolBindingApi.appToolPending&&appToolGranted.get('garden.read')>Date.now())&&
+    const allowed=()=>!signal.aborted&&char&&state.roles.includes(char)&&state.coupleDesktopRoleId===id&&
+      state.couples[id]===space&&space.acceptedAt&&space.garden?.dream?.enabled&&
       !declined();
     function launch(){
       if(document.hidden||!navigator.onLine)return;
       document.removeEventListener('visibilitychange',launch);
       window.removeEventListener('online',launch);
-      if(allowed())void requestVisit();
+      if(allowed()){
+        visiting=true;
+        void requestVisit().finally(()=>{visiting=false;});
+      }
     }
     async function requestVisit(){
       const before=JSON.stringify(space.garden);
@@ -583,5 +611,5 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       window.addEventListener('online',launch,{signal});
     }else launch();
   }
-  return {screen,click,inviteIcon,mount,enter:audio.activate,refreshDay,onOpen};
+  return {screen,click,inviteIcon,mount,enter:audio.activate,refreshDay,onOpen,dailyCare};
 }

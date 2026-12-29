@@ -16,9 +16,9 @@ function fixture(t,optIn=true){
   const repo=new ProfileRepository(':memory:'),wake=new WakeService(repo,{},file);
   t.after(()=>{wake.close();repo.close();rmSync(root,{recursive:true,force:true});});
   repo.db.exec("INSERT INTO imports(digest,summary,apps_summary,conversation_summary) VALUES('fixture','{}','{}','{}')");
-  const account=enabled=>repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',
+  const account=(enabled,splitFixed=false)=>repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',
     revision:repo.db.prepare("SELECT revision FROM app_records WHERE domain='remaining-app' AND id='settings'").get()?.revision??0,
-    value:{toggle0:enabled,interval:60}});
+    value:{toggle0:enabled,interval:60,splitFixed}});
   const authorize=(enabled,role='a')=>repo.save('char',role,repo.get('char',role)?.revision??0,
     {name:role,permissions:role==='b'?[enabled]:{0:enabled}},randomUUID(),randomUUID());
   account(true);
@@ -35,6 +35,38 @@ function fixture(t,optIn=true){
   const read=(role='a')=>wake.configure({role}).view;
   return {account,authorize,take,read,wake,file,repo};
 }
+
+test('fixed-only edits preserve the existing rhythm and never grant another role access',t=>{
+  const f=fixture(t);
+  f.wake.configure({role:'b',grants:{...grants,enabled:false}});
+  const eligible=()=>f.repo.timedSources().roles.filter(r=>r.idle).map(r=>r.role);
+  assert.deepEqual(eligible(),['a','b']);
+  f.account(false,true);
+  assert.deepEqual(eligible(),['a']);
+  t.mock.timers.tick(minute);
+  assert.equal(f.take()?.opportunity.kind,'self');
+  f.wake.configure({settings:{...config,enabled:false}});
+  assert.deepEqual(eligible(),[]);
+  f.account(true,true);
+  assert.deepEqual(eligible(),['a','b']);
+  assert.equal(f.wake.enabled('a'),false);
+});
+
+test('a disabled legacy master stays dormant until natural rhythm is explicitly enabled',t=>{
+  const f=fixture(t);
+  f.account(false);
+  assert.equal(f.wake.enabled('a'),false);
+  f.account(true,true);
+  assert.equal(f.wake.enabled('a'),false);
+  f.account(false,true);
+  const {revision}=f.wake.configure({});
+  f.wake.configure({revision,settings:config},true);
+  assert.equal(f.wake.enabled('a'),true);
+  t.mock.timers.tick(minute);
+  assert.equal(f.take()?.opportunity.kind,'self');
+  f.authorize(false);
+  assert.equal(f.repo.contactCandidate('a'),undefined);
+});
 
 for(const gate of ['account','role'])test('a plan due while the original '+gate+' switch is off is reported once after re-enabling',t=>{
   const f=fixture(t);

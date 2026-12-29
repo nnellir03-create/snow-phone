@@ -26,7 +26,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
     let clock;
     try{clock=localClock(zone);}catch{return fail(400,'invalid_request');}
     const {day,minute,diary}=clock(now),opening=clock(openedAt);
-    const tasks:{kind:Kind;role:string;day:string;habitAt?:number}[]=[];
+    const tasks:{kind:Kind;role:string;day:string;habitAt?:number;autonomous?:boolean}[]=[];
     if(openedAt>now)return {now,day,minute,tasks};
     const {roles,plan,notes,couple,interval}=repo.timedSources();
     const wake=wakeService(repo);
@@ -40,7 +40,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
       if(plan?.day===day){
         if(plan.ready&&typeof plan.minute==='number'&&crossed(plan.minute)&&roles.some(r=>r.role===plan.role))
           tasks.push({role:String(plan.role),kind,day});
-      }else if(later&&unsent(desktopRole,kind,day))tasks.push({role:desktopRole,kind,day});
+      }
     }
     if(couple&&crossed(invitationMinute)){
       const {invitation,role}=couple,kind='together-invite-generate';
@@ -52,10 +52,10 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
         const habit=repo.habitCandidate(role,undefined,now,openedAt);
         if(habit&&unsent(role,'habit-wake-up',habit.stamp))tasks.push({kind:'habit-wake-up',role,day,habitAt:habit.stamp});
       }
-      if(granted&&wake?.canSense(role,!!idle)!==false&&sense?.due(role,openedAt))tasks.push({kind:'sense',role,day});
+      if(granted&&wake?.canSense(role,!!idle)!==false&&sense?.due(role,openedAt))tasks.push({kind:'sense',role,day,...(wake?.enabled(role)&&{autonomous:true})});
       const slot=idle&&idleSlot(idle,now,openedAt);
       const autonomous=idle&&wake?.ready(role,now);
-      if(idle&&(autonomous??(slot!==undefined&&repo.idleAvailable?.(idle.key,slot,interval)!==false)))tasks.push({kind:'idle',role,day});
+      if(idle&&(autonomous??(slot!==undefined&&repo.idleAvailable?.(idle.key,slot,interval)!==false)))tasks.push({kind:'idle',role,day,...(autonomous&&{autonomous:true})});
       for(const kind of ['schedule','diary'] as const){
         const target=kind==='diary'?diary:day;
         if((kind==='diary'?diary>opening.diary:later)&&repo.dailyAvailable?.(role,kind,target,day,target)!==false&&

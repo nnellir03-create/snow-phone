@@ -16,20 +16,26 @@ const grow=(garden,species,first)=>{
   assert.ok(act(garden,'archive','',first+6));
 };
 
-test('Private chat leaves planting and moving dream flowers to the user while old pots can still finish',()=>{
-  const createTools=runInNewContext(readFileSync(join(__dirname,'../frontend/couple-tools.js'),'utf8')+'\ncreateCoupleTools');
-  const {sharedGardenChoices}=createTools({gardenPlants:{lemon:[],...plants.flowers},gardenGoal:8});
-  const options=garden=>[...sharedGardenChoices({acceptedAt:base,garden},'turn')];
-  const g={};
-  assert.deepEqual(options(g),[]);
+test('Private chat cannot change old pots or plant or move Dream flowers',()=>{
+  const createTools=runInNewContext(readFileSync(join(__dirname,'../frontend/turn-actions.js'),'utf8')+'\ncreateTurnActions');
+  const g={active:{species:'lemon',slot:1,care:2,health:100}};
+  const tools=createTools({state:{couples:{a:{acceptedAt:base,garden:g}}},declinesGarden:()=>false,canAskTogether:()=>false});
+  const check=()=>{
+    const before=structuredClone(g);
+    const choices=tools.privateTurnChoices({id:'a'},{turnId:'turn',text:'Garden'},new Set(['manage_shared_garden','tend_shared_plant']));
+    assert.deepEqual(Object.keys(choices),[]);
+    assert.deepEqual(structuredClone(g),before);
+  };
+  check();
   assert.ok(act(g,'plant','pinkrose'));
-  assert.deepEqual(options(g),[]);
+  check();
   for(let n=0;n<7;n++)assert.ok(act(g,'care','water',n));
-  assert.deepEqual(options(g),[]);
+  check();
   assert.ok(act(g,'archive','',6));
-  assert.deepEqual(options(g),[]);
-  assert.deepEqual(options({active:{species:'lemon',slot:1,care:2,health:100}}),['prune','leave_note']);
-  assert.deepEqual(options({active:{species:'lemon',slot:7,care:8,health:100}}),['harvest']);
+  check();
+  assert.deepEqual(g.active,{species:'lemon',slot:1,care:2,health:100});
+  Object.assign(g.active,{slot:7,care:8});
+  check();
 });
 
 test('Either gardener can go first, seven actual care days bloom, and skipping days has no cost',()=>{
@@ -82,9 +88,10 @@ test('The seed collection, repeated plantings and independent legacy journal sur
   assert.equal(g.journal.rose,old);
   const legacy={active:{species:'lemon',health:81,care:1}};
   const before=structuredClone(legacy);
-  assert.equal(act(legacy,'plant','pinkrose'),false);
-  assert.equal(act(legacy,'care','water'),false);
-  assert.deepEqual(legacy,before);
+  assert.equal(act(legacy,'plant','pinkrose'),true);
+  assert.equal(act(legacy,'care','water'),true);
+  assert.deepEqual(legacy.active,before.active);
+  assert.equal(legacy.dream.active.days[0].user.task,'water');
 });
 
 test('Char can bring one early seed, leave an open invitation and touch a jellyfish in one visit',()=>{

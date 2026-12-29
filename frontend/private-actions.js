@@ -1,7 +1,6 @@
 function createPrivateActions({legacyStore,state,pageWrites,systemText,role,name,choosePrivateItem,approvePrivateAction,
     privateNote,validAgreementTitle,calendarSlotValid,matchingAgreements,
-    requireCalendarReceipt,savedCouple,canViewMoment,voiceAddressText,gardenWindow,gardenGoal,
-    gardenNeed,gardenStart,tendGarden,commitAppToolFields,notesEntries,uuid}){
+    requireCalendarReceipt,canViewMoment,voiceAddressText,commitAppToolFields,notesEntries,uuid}){
 async function commitPrivateAction(id,tool,args,guard){
   guard();
   const version=pageWrites.saveVersion;
@@ -26,20 +25,6 @@ async function commitPrivateAction(id,tool,args,guard){
     const signedAppends=[...(note.signedAppends||[]),signature];
     fields={notes:rows.map(item=>item.id===note.id?{...note,body,updatedAt,signedAppends}:item)};
     result={status:'ok',noteId:note.id,updatedAt};
-  }else if(tool==='tend_shared_plant'){
-    const space=state.couples?.[id],garden=structuredClone(space?.garden),plant=garden?.active;
-    if(!space?.acceptedAt||!plant||plant.health<20||plant.care>=gardenGoal||plant.done||gardenNeed(plant)!==args.task||
-       plant.careSlots?.[args.task]===plant.slot||args.generateNote||Date.now()>=gardenStart(plant)+gardenWindow)throw Error('tool_unavailable');
-    if((document.hidden&&!globalThis.SnowPhoneModelClient?.accountTools)||Date.now()<gardenStart(plant))throw Error('tool_state_conflict');
-    if(Date.now()>=gardenStart(plant)+gardenWindow)throw Error('tool_state_conflict');
-    if(guard.gardenTurn){
-      if(garden.agentTurns?.includes(guard.gardenTurn))throw Error('already_recorded');
-      (garden.agentTurns??=[]).push(guard.gardenTurn);
-      garden.lastAgentTurn=guard.gardenTurn;
-    }
-    tendGarden(garden,'char',args.task,Date.now(),args.message);
-    fields={couples:{...state.couples,[id]:{...space,garden}}};
-    result={status:'ok',task:args.task,health:plant.health,care:plant.care};
   }else if(tool==='change_chat_theme'){
     const background={apricot:'暖杏色',lilac:'浅紫色'}[args.theme];
     if(!background||state.settings.chatWallpaper)throw Error('tool_unavailable');
@@ -75,11 +60,6 @@ async function commitPrivateAction(id,tool,args,guard){
   }
   if(result.eventId)await requireCalendarReceipt(fields.events.find(e=>e.id===result.eventId));
 
-  if(guard.gardenTurn){
-    const saved=savedCouple(id)?.garden;
-    if(saved?.lastAgentTurn!==guard.gardenTurn||JSON.stringify(saved)!==JSON.stringify(fields.couples[id].garden))
-      throw Error('tool_state_conflict');
-  }
   return result;
 }
 

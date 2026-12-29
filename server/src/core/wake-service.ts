@@ -27,7 +27,7 @@ const body=z.strictObject({
 }).refine(o=>(!o.grants&&!o.cancel||!!o.role)&&(!o.cancel||!o.grants&&!o.settings&&o.key===undefined));
 type Options=z.infer<typeof options>;
 type Grants=z.infer<typeof grants>;
-type Config={settings:Options;binding?:string;secret?:string;revision:number;authorization?:number;
+type Config={independent?:boolean;settings:Options;binding?:string;secret?:string;revision:number;authorization?:number;
   previous?:{until:number;settings:Options}[]};
 type Role={grants:Grants;state:WakeState;revision:number;roleRevision?:number;authorization?:number;enabledSince?:number;pendingDispatch?:WakeState['pending']};
 export class WakePaused extends Error {}
@@ -91,6 +91,7 @@ export class WakeService{
         this.put(role,row);
       }
     }
+    repo.naturalWake=role=>this.enabled(role);
     services.set(repo,this);
   }
   private open(){
@@ -108,12 +109,16 @@ export class WakeService{
     return db;
   }
   close(){
-    if(services.get(this.repo)===this)services.delete(this.repo);
+    if(services.get(this.repo)===this){services.delete(this.repo);delete this.repo.naturalWake;}
     this.db?.close();this.db=undefined;
   }
   private config():Config{
     const row=this.db?.prepare('SELECT value FROM wake_config WHERE id=1').get();
-    return row?JSON.parse(String(row.value)):{settings:initial,revision:0};
+    if(!row)return {settings:initial,revision:0};
+    const cfg:Config=JSON.parse(String(row.value));
+    // Existing disabled accounts stay dormant until an explicit rhythm save.
+    if(!cfg.independent&&cfg.settings.enabled&&!this.repo.legacyNaturalEnabled())cfg.settings.enabled=false;
+    return cfg;
   }
   private read(role:string):Role|undefined{
     const row=this.db?.prepare('SELECT value FROM wake_roles WHERE role=?').get(role);
@@ -161,6 +166,7 @@ export class WakeService{
       if(settings.enabled!==cfg.settings.enabled)cfg.authorization=(cfg.authorization??0)+1;
       cfg.previous=[...(cfg.previous??[]).filter(x=>x.until>now-120000),{until:now,settings:cfg.settings}];
       cfg.settings=settings;
+      if(fromPage)cfg.independent=true;
     }
     if(key!==undefined){
       if(!key){delete cfg.binding;delete cfg.secret;}
@@ -257,7 +263,7 @@ export class WakeService{
     return (cfg.dailyRequests===null||used.requests<cfg.dailyRequests)&&(cfg.dailyTokens===null||used.tokens<cfg.dailyTokens);
   }
   private allowedAt(at:number,cfg:Config,role:string){
-    if(this.repo.contactPausedAt(role,at))return false;
+    if(this.repo.contactPausedAt(role,at,cfg.independent))return false;
     const settings=cfg.previous?.find(x=>x.until>at)?.settings??cfg.settings;
     const {day,quiet}=clock(at,settings);
     return settings.enabled&&!quiet&&this.withinLimits(settings,day);

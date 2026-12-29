@@ -1,8 +1,7 @@
 function createTurnActions({legacyStore,state,pageWrites,systemText,route,role,localDay,toolBindingApi,appToolGranted,
     appToolText,approvePrivateAction,privateNotes,validAgreementTitle,calendarSlotValid,
     matchingAgreements,requireCalendarReceipt,modelClient,declinesGarden,savedCouple,
-    sharedGardenChoices,canAskTogether,logAction,watchActions,voiceAddressText,gardenTasks,
-    gardenWindow,gardenGoal,gardenNeed,gardenStart,gardenText,deliveryOrder,deliveryCart,
+    canAskTogether,logAction,watchActions,voiceAddressText,deliveryOrder,deliveryCart,
     roleAccount,commitAppToolFields,shopCatalog,giftMenu,backgroundAppTools,notesEntries}){
 function characterCatalog(handlers,actorId){
   const tools=['place_takeout_order','place_shopping_order','give_user_simulated_money'].filter(key=>handlers?.has(key));
@@ -20,7 +19,7 @@ function characterCatalog(handlers,actorId){
     ...(meals.length&&{meals})};
 }
 function privateTurnChoices(char,message,handlers){
-  const space=state.couples?.[char.id],plant=space?.garden?.active,now=Date.now();
+  const space=state.couples?.[char.id];
   const result={};
   if(handlers?.has('read_notes')&&privateNotes(state,char.id).length)result.savedNotes=true;
   if(handlers?.has('create_calendar_event'))result.calendar=true;
@@ -28,12 +27,8 @@ function privateTurnChoices(char,message,handlers){
   if(handlers?.has('get_couple_overview'))result.coupleSpace=true;
   if(handlers?.has('comment_garden_harvest')&&!space.garden?.agentTurns?.includes(message.turnId))result.harvestComment=true;
   if(canAskTogether(char,space,message))result.question=true;
-  const choices=handlers?.has('manage_shared_garden')?sharedGardenChoices(space,message.turnId):[];
-  if(choices.length)result.garden=choices;
   if(char.permissions?.[13]===true&&message.id&&message.author==='user'&&!message.kind&&message.text?.trim()&&!message.revoked&&
     !/不要收藏|别收藏|不要记|别记|do not save|don't save/i.test(message.text)&&!['both','char'].includes(space.keepsakes?.[message.id]?.by))result.keep=true;
-  if(handlers?.has('tend_shared_plant')&&!space.garden?.agentTurns?.includes(message.turnId)&&plant&&plant.health>=20&&!plant.done&&plant.care<gardenGoal&&
-      now>=gardenStart(plant)&&now<gardenStart(plant)+gardenWindow&&plant.careSlots?.[gardenNeed(plant)]!==plant.slot)result.care=gardenNeed(plant);
   return result;
 }
 function calendarWriteRequest(text){
@@ -106,14 +101,6 @@ async function applyTurnChoices(char,message,choices,reply,handlers,job,valid){
       job.notices.push(error.message==='tool_cancelled'?voiceAddressText('已放弃本次操作，日历未改动。','Declined. The calendar is unchanged.'):
         voiceAddressText('日历变更未确认，请在日历中核对。','Calendar change not confirmed. Check the calendar.'));
     }
-  }
-  if(choices.garden?.includes(reply.gardenAction?.task)&&!job.attempted.has('tend_shared_plant')&&!job.attempted.has('manage_shared_garden')){
-    try{await run('manage_shared_garden',reply.gardenAction);}
-    catch{job.notices.push(voiceAddressText('本轮花园操作未确认。','Garden change not confirmed.'));}
-  }
-  if(choices.care&&reply.gardenCare===choices.care&&!job.attempted.has('tend_shared_plant')&&!job.attempted.has('manage_shared_garden')){
-    try{await run('tend_shared_plant',{task:choices.care});}
-    catch{job.notices.push(voiceAddressText('本轮未完成花园照料。','Garden care was not completed.'));}
   }
   if(choices.question&&reply.coupleQuestion&&!job.attempted.has('couple_question')){
     const space=state.couples?.[char.id],day=localDay();
@@ -229,12 +216,10 @@ function observeTurnWrites(handlers,job){
     job.noteSaved=result.status==='ok';
     return result;
   });
-  for(const tool of ['create_calendar_event','tend_shared_plant','manage_shared_garden']){
+  for(const tool of ['create_calendar_event']){
     const handler=handlers?.get(tool);
     if(!handler)continue;
     handlers.set(tool,async(args,...rest)=>{
-      if(tool!=='create_calendar_event'&&(declinesGarden(job.message?.text)||job.attempted.has('manage_shared_garden')||job.attempted.has('comment_garden_harvest')||
-        job.attempted.has('tend_shared_plant')))throw Error('tool_permission_denied');
       if(tool==='create_calendar_event'&&calendarReadOnly(job.message?.text))throw Error('tool_permission_denied');
       if(job.attempted.has(tool))throw Error('already_recorded');
       job.attempted.add(tool);
@@ -243,10 +228,7 @@ function observeTurnWrites(handlers,job){
         if(tool==='create_calendar_event'){
           job.calendarSaved=true;
           job.notices.push(voiceAddressText('已写入日历','Added to calendar')+' · '+args.date+' '+(args.time||systemText('全天'))+' · '+args.title);
-        }else if(tool==='manage_shared_garden'){
-          const label=({prune:['已修剪','Pruned'],harvest:['已收获','Harvested'],leave_note:['已在花园留言','Garden note saved']})[args.task]||['已播种','Planted'];
-          job.notices.push(voiceAddressText(...label));
-        }else job.notices.push(voiceAddressText('Char 已照料花园','Char cared for the garden')+' · '+gardenText(...gardenTasks[args.task]));
+        }
       }
       return result;
     });

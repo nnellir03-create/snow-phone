@@ -70,7 +70,7 @@ const pollAccount=accountWork(async(clock,signal)=>{
   if(away)return;
   const plan=state.desktopNotePlan,desktop=desktopChar()?.id;
   const due=(kind,role)=>tasks.find(task=>task.kind===kind&&task.role===role);
-  if(due('desktop-note-plan',plan?.day===day?plan.roleId:desktop))void refreshPlannedDesktopNote(now);
+  if(plan?.day===day&&plan.text&&due('desktop-note-plan',plan.roleId))void refreshPlannedDesktopNote(now);
   if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now);
   const habit=due('habit-wake-up',desktop);
   if(habit)void flushHabitWakeup(now,since,habit);

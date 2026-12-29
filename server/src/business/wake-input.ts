@@ -94,7 +94,7 @@ export function readWakeInput(db:DatabaseSync,repo:ProfileRepository,role:string
   const none:Inputs={signals,events:[]};
   const prefs=settings(db);
   const profile=repo.get('char',role);
-  if(!prefs.enabled||!profile||!Number.isSafeInteger(now))return none;
+  if(!profile||!Number.isSafeInteger(now)||!prefs.enabled&&!repo.naturalWake?.(role))return none;
   const permissions=JSON.parse(profile.payload).permissions;
   if(permissions?.[0]!==true)return none;
   const contact=interaction(db,role,now);

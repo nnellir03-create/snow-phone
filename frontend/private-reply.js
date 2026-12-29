@@ -10,7 +10,7 @@ function createPrivateReply({legacyStore,state,route,pending,view,archiveModelOu
     prepareCharacterWeather,voiceAddressText,privateListening,prepareListeningChoice,
     rememberMusicJudgment,sharedPlaybackContext,prepareMusicShare,saveMusicShare,
     canOfferToys,sharedBookForRole,trailGames,canInviteTrail,trailRequest,render,uuid,
-    mayOfferAgentCall,showAgentVoiceCall,replyContext,stageReply}){
+    mayOfferAgentCall,showAgentVoiceCall,replyContext,stageReply,desktopNotesApi,chatImages}){
 async function replyToPrivateMessage(message, replaced, retry=false){
   const {role:id,text}=message;
   const session=globalThis.snowAccount?.signal;
@@ -187,6 +187,9 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const observed=!restricted&&handlers?.size?await changedChatApps(reference,handlers,input.app.readingPosition,controller.signal):undefined;
     if(!valid()||observed&&reference!==toolBindingApi.appToolBinding)throw Error('request_cancelled');
     if(observed?.changes.length)body.changedApps=observed.changes;
+    if(message.visual||message.stickerParts?.length)body.chatImages=await chatImages(message);
+    if(!valid())throw Error('request_cancelled');
+    if(!restricted&&!replaced&&body.chatSource&&desktopNotesApi.canPost(id,turnId))body.board=true;
     const stickers=replyContext.stickerCatalog(restricted||message.kind==='amber');
     if(stickers)input.app.stickers=stickers;
     const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):

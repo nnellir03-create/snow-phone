@@ -792,11 +792,13 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     });
     const seed=structuredClone(fixtureSeed);
     const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    seed.couples.a.garden.dream={active:{species:'pinkrose',started:midnight-3*86400000,
+      days:['2025-01-02','2025-01-03','2025-01-04'].map((day,i)=>({day,user:{task:'water',at:midnight-(2-i)*86400000}}))}};
     if(garden){
       const saved=seed.couples.a.garden;
       Object.assign(saved.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
       saved.careHistory=[{task:'prune',at:midnight-1},{task:'dust',at:midnight},{task:'water',at:midnight+1},{task:'water',at:midnight+2}];
-      if(empty)delete saved.active;
+      if(empty)delete saved.dream.active;
       seed.couples.b.garden.careHistory=[{task:'prune',at:midnight+1}];
     }
     if(schedule){
@@ -880,9 +882,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.equal(after.messages.filter(m=>m.text==='完成').length,1);
       if(garden){
         const expected=empty?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:
-          tasks?{status:'ok',data:{tasks:[{task:'water',goal:1,completed:1},{task:'dust',goal:2,completed:1},
-            {task:'prune',goal:2,completed:0}]}}:
-          {status:'ok',data:{species:'lemon',health:83,care:3,careGoal:8,source:'saved_state'}};
+          tasks?{status:'ok',data:{tasks:[{task:'care',goal:1,completed:1}]}}:
+          {status:'ok',data:{species:'pinkrose',health:100,care:3,careGoal:7,source:'saved_state'}};
         assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',expected]]);
         assert.deepEqual(JSON.parse(readSnapshots[0]).couples,before.couples);
         assert.deepEqual(before.couples[role].garden,seed.couples.a.garden);
@@ -938,9 +939,9 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     assert.deepEqual(results[0],{status:'ok',data:{events:[{date:fixtureDate(1),time:'13:00',title:'合成日程甲'}]},truncated:true});
     assert.equal(results[1].data.events[1].title,'跨月日程乙');
     assert.equal(results[2].data.activity,'合成活动'+activityHour);
-    assert.equal(results[3].data.species,'lemon');
-    assert.equal(results[3].data.health,83);
-    assert.equal(results[4].data.tasks.length,3);
+    assert.equal(results[3].data.species,'pinkrose');
+    assert.equal(results[3].data.health,100);
+    assert.deepEqual(results[4].data.tasks,[{task:'care',goal:1,completed:0}]);
     assert.ok(results[4].data.tasks.every(task=>task.completed===0));
     assert.doesNotMatch(JSON.stringify(results),/PRIVATE_NOTE|OTHER_ROLE|UNOWNED|纪念日/);
   });
@@ -3794,10 +3795,15 @@ test('F304F07 manual care and refresh never request note generation',async t=>{
         globalThis.gardenAudit=async()=>{
           let requests=0;
           probe.requestGlobalText=async()=>{requests++;return 'Unexpected generation';};
-          gardenAction({dataset:{gardenAction:'char-care'}});
-          refreshGarden(Date.now());
+          const garden=state.couples.a.garden,now=Date.now(),day=localDay();
+          if(!plants.act(garden,'plant','pinkrose',day,now)||!plants.act(garden,'care','water',day,now))throw Error('manual care');
+          if(!plants.care(garden,garden.dream.active,'char','sun',day,now))throw Error('character care');
+          await save();
+          refreshGarden(now);
           await legacyStore.withSaveLock(()=>{});
-          return {requests,done:state.couples.a.garden.active.done};
+          const saved=legacyStore.readState().couples.a.garden;
+          return {requests,legacy:saved.active.done,day:saved.dream.active.days[0].day===day,
+            user:saved.dream.active.days[0].user.task,char:saved.dream.active.days[0].char.task};
         };
       `)});
     }
@@ -3805,7 +3811,7 @@ test('F304F07 manual care and refresh never request note generation',async t=>{
   });
   const page=await ctx.newPage();
   await page.goto(address+'/snow-phone');
-  assert.deepEqual(await page.evaluate(()=>globalThis.gardenAudit()),{requests:0,done:'char'});
+  assert.deepEqual(await page.evaluate(()=>globalThis.gardenAudit()),{requests:0,legacy:'',day:true,user:'water',char:'sun'});
 });
 
 import {registerCareTests} from './garden-care-cases.mjs';
@@ -3820,7 +3826,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
       let raw='';for await(const part of req)raw+=part;
       const input=JSON.parse(raw),i=seen.push(input)-1;
       const previous=providerResults(protocol,input);
-      const name=i===0?'get_garden_status':i===1&&previous[0]?.[1]?.data?.species==='lemon'?'get_garden_tasks':undefined;
+      const name=i===0?'get_garden_status':i===1&&previous[0]?.[1]?.data?.species==='pinkrose'?'get_garden_tasks':undefined;
       res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
       res.end(taskReply(protocol,stream,!!name,false,{name,id:'read-'+i,args:{},text}));
     }).listen(0,'127.0.0.1');
@@ -3842,6 +3848,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
     });
     const seed=JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"',JSON.stringify(role)));
     const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    seed.couples[role].garden.dream={active:{species:'pinkrose',started:midnight-3*86400000,
+      days:['2025-01-02','2025-01-03','2025-01-04'].map((day,i)=>({day,user:{task:'water',at:midnight-(2-i)*86400000}}))}};
     Object.assign(seed.couples[role].garden.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
     await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
     const page=await ctx.newPage();
@@ -4161,7 +4169,7 @@ if(process.env.SNOW_F305_BENCH){
       let raw='';for await(const part of req)raw+=part;
       const input=JSON.parse(raw),i=seen.push(input)-1;
       const previous=providerResults(protocol,input);
-      const name=mode==='chat'?undefined:i===0?'get_garden_status':mode==='dual'&&i===1&&previous[0]?.[1]?.data?.species==='lemon'?'get_garden_tasks':undefined;
+      const name=mode==='chat'?undefined:i===0?'get_garden_status':mode==='dual'&&i===1&&previous[0]?.[1]?.data?.species==='pinkrose'?'get_garden_tasks':undefined;
       res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
       res.end(taskReply(protocol,stream,!!name,false,{name,id:'read-'+i,args:{},text}));
     }).listen(0,'127.0.0.1');
@@ -4183,6 +4191,8 @@ if(process.env.SNOW_F305_BENCH){
     });
     const seed=JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"',JSON.stringify(role)));
     const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    seed.couples[role].garden.dream={active:{species:'pinkrose',started:midnight-3*86400000,
+      days:['2025-01-02','2025-01-03','2025-01-04'].map((day,i)=>({day,user:{task:'water',at:midnight-(2-i)*86400000}}))}};
     Object.assign(seed.couples[role].garden.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
     await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
     const page=await ctx.newPage();
@@ -4597,19 +4607,19 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
             const job={attempted:new Set(),notices:[],controller:new AbortController(),calendarRequested:true};
             probe.observeTurnWrites(handlers,job);
             const choices=privateTurnChoices(char,message,handlers);
-            if(!choices.keep||!choices.calendar||!choices.care)throw Error("missing choices");
-            await applyTurnChoices(char,message,choices,{keepMessage:true,gardenCare:choices.care,
+            if(!choices.keep||!choices.calendar||choices.care||choices.garden)throw Error("missing choices");
+            await applyTurnChoices(char,message,choices,{keepMessage:true,gardenCare:"water",
               calendarDraft:{date:"2026-12-25",time:"",title:"Holiday"}},handlers,job,()=>true);
             const saved=legacyStore.readState();
             probe.visibleMonth="2026-12";probe.selectedDay="2026-12-25";
             return [turnStatus(job),calendarScreen().includes("Holiday"),
-              saved.couples.a.keepsakes["selected-user"].by,saved.couples.a.garden.careHistory[0].who];
+              saved.couples.a.keepsakes["selected-user"].by,saved.couples.a.garden.dream.active.days[0].char.task];
           };
           globalThis.actionChecks=()=>togetherInvitationHTML({acceptedAt:1,invitation:{
             day:localDay(),kind:"guess",options:["a","b"],generationAttempted:true,generationError:"upstream_connection_failed"
           }},role());
           globalThis.testHandlers=(turn="test")=>appToolHandlers(route.roleId,probe.appToolBinding,()=>true,turn);
-          Object.assign(globalThis,{gardenNeed,dailyTasks:probe.gardenDailyTasks,observeTurnWrites:probe.observeTurnWrites,watchActions,
+          Object.assign(globalThis,{observeTurnWrites:probe.observeTurnWrites,watchActions,
             characterCatalog,removeDeclinedSpending});
         `);
         return route.fulfill({response,body});
@@ -4626,7 +4636,7 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     seed.roles[0].permissions={13:true};
     seed.messages.push({id:'selected-user',role:'a',author:'user',text:'写进日历里记好',createdAt:1});
     seed.roles[0].chatDaily.diaries=[{day:'2026-12-19',text:'sample diary'}];
-    Object.assign(seed.couples.a.garden.active,{started:Date.now(),slot:0,done:''});
+    seed.couples.a.garden.dream={active:{species:'pinkrose',started:1,days:[{day:'2025-01-04',char:{task:'sun',at:2}}]}};
     await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
     const page=await ctx.newPage();
     await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
@@ -4705,7 +4715,8 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     await run('create_calendar_event',{title:'Test event',date:'2027-01-01',time:'10:00',utcOffsetMinutes:-new Date('2027-01-01T10:00').getTimezoneOffset()});
     await run('change_chat_theme',{theme:'apricot'});
     const plant=read().couples.a.garden.active;
-    await run('tend_shared_plant',{task:globalThis.gardenNeed(plant)});
+    if(globalThis.testHandlers().has('tend_shared_plant')||globalThis.testHandlers().has('manage_shared_garden'))throw Error('retired writer');
+    const status=await run('get_garden_status',{});
     const date=await run('read_relationship_date',{});
     const diary=await run('read_character_diary',{day:'2026-12-19'});
     const notes=await run('read_notes',{});
@@ -4713,9 +4724,8 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     const saved=read();
     const invite=globalThis.actionChecks();
     if(!invite.includes('data-together-guess')||invite.includes('upstream_connection_failed'))throw Error('invitation stranded');
-    const log=saved.couples.a.garden.careHistory;
-    const bonus=globalThis.dailyTasks(log[0].at).some(entry=>entry.task===log[0].task&&entry.goal===1);
-    return {refusal,log,bonus,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
+    const log=saved.couples.a.garden.dream.active.days;
+    return {refusal,log,status,plant,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
   },spendingCases);
   assert.deepEqual(result.refusal.after,result.refusal.before);
   assert.deepEqual(result.refusal.results,spendingCases.map(()=>({tools:[],registered:false})));
@@ -4731,8 +4741,10 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
   assert.equal(result.body,'before\nafter');
   assert.equal(result.event.role,'a');
   assert.equal(result.log.length,1);
-  assert.equal(result.log[0].who,'char');
-  assert.equal(result.care,result.bonus?5:4);
+  assert.deepEqual(result.log[0],{day:'2025-01-04',char:{task:'sun',at:2}});
+  assert.equal(result.care,result.plant.care);
+  assert.equal(result.status.data.species,'pinkrose');
+  assert.equal(result.status.data.care,1);
   assert.equal(result.background,'暖杏色');
   const third=await fresh();
   await pageChecked(third,'calendar.read');
@@ -4741,7 +4753,7 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     globalThis.SnowPhoneDialogs.confirm=()=>true;
     return globalThis.autoChoices();
   });
-  assert.deepEqual(effects.slice(1),[true,'char','char']);
+  assert.deepEqual(effects.slice(1),[true,'char','sun']);
   assert.match(effects[0],/2026-12-25/);
   assert.ok(result.prompts[1].includes('accepted draft')&&result.prompts[2].includes('accepted reply'));
   assert.equal(outbound.length,0);
@@ -4768,9 +4780,9 @@ test('PRIVATE single response carries only eligible actions without a second pro
   assert.equal(done.event,'done');
   assert.equal(done.data.reply.keepMessage,true);
   assert.deepEqual(done.data.reply.calendarDraft,proposal.calendarDraft);
-  assert.equal(done.data.reply.gardenCare,'water');
+  assert.equal(done.data.reply.gardenCare,undefined);
   assert.equal(outbound.length,1);
-  assert.ok(JSON.stringify(outbound).includes('Current task: water'));
+  assert.ok(!JSON.stringify(outbound).includes('Current task: water'));
 });
 
 test('PRIVATE transient page heartbeat recovers while still visible',async t=>{

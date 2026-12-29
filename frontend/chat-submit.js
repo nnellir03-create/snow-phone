@@ -1,4 +1,4 @@
-function createChatSubmit({state,route,pending,save,accountMode,chatQuoteDrafts,liveQuoteSource,draftQuotes,
+function createChatSubmit({sendingChat,state,route,pending,save,accountMode,chatQuoteDrafts,liveQuoteSource,draftQuotes,
     dailyChange,chatStaged,retryChat,chatPlaybackApi,replyToPrivateMessage,chatRecordingDrafts,
     render,uuid}){
 async function submitChat(f,data){
@@ -9,7 +9,8 @@ async function submitChat(f,data){
       const caption=parts.join('\n');
       const msg=[caption,data.get('dictation').trim()].filter(Boolean).join('\n');
       const recording=chatRecordingDrafts.get(f);
-      if(pending.has(id)||f.dataset.saving)return;
+      if(pending.has(id)||sendingChat.has(id)||f.dataset.saving)return;
+      if(staged.reduce((sum,item)=>sum+(item.stickers?.length||0),0)>6)return;
       if(!msg){
         if(!recording)await retryChat(id);
         return;
@@ -29,6 +30,7 @@ async function submitChat(f,data){
       if(staged.some(item=>item.stickers?.length))message.stickerParts=staged.map(item=>item.stickers||[]);
       if(recording)Object.assign(message,{kind:'voiceMessage',recording,voiceCaption:caption});
       state.messages.push(message);
+      sendingChat.add(id);
       try{
         if(!await save()){
           state.messages=state.messages.filter(item=>item!==message);
@@ -43,7 +45,7 @@ async function submitChat(f,data){
           if(session?.aborted)render();
           else await replyToPrivateMessage(message);
         }
-      }finally{delete f.dataset.saving;}
+      }finally{sendingChat.delete(id);delete f.dataset.saving;}
       return;
     }
 }

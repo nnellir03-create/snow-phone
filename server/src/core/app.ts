@@ -331,6 +331,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       const autonomous=wakeService(authority.repo)??new WakeService(authority.repo,options.repository);
       autonomous.register(app,access,accountActive,(req,role)=>!!sense?.outreach(req,role));
       registerTimedWork(app,access,authority.repo,accountActive,sense);
+      app.post('/api/v1/b2/garden-care',{bodyLimit:1024},async req=>{
+        access.authorize(req);
+        if(!accountActive(req))return fail(401,'session_required');
+        return visits.care(req.body,access.authorizedSession(req).id);
+      });
       app.post('/api/v1/b2/garden-visit',{bodyLimit:1024},async(req,reply)=>{
         access.authorize(req);
         if(reply.raw.destroyed)return {};

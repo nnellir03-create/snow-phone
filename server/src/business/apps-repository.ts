@@ -309,7 +309,14 @@ export class AppsRepository {
     if(kind==='app'){
       if(role!==null)return fail(400,'business_app_role_conflict');
       const saved=appSnapshot(id,value);
-      if(id==='settings'&&old&&this.contactChanged){
+      // Freeze the former master switch only on an explicit fixed-mode edit.
+      // Never take the old authorization value from the browser or an archive.
+      if(id==='settings'&&record(saved)&&record(value)){
+        const previous=old&&decode(old).value;
+        if(typeof previous?.legacyNatural==='boolean')saved.legacyNatural=previous.legacyNatural;
+        else if(value.splitFixed===true)saved.legacyNatural=previous?.toggle0===true;
+      }
+      if(id==='settings'&&old&&this.contactChanged&&record(saved)&&saved.legacyNatural===undefined){
         const enabled=record(saved)&&saved.toggle0===true;
         if(enabled!==(decode(old).value?.toggle0===true))this.contactChanged(enabled);
       }

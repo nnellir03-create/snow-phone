@@ -38,6 +38,28 @@ async function phone(t,prepare){
   return {page,context,changes,calls,q,input,ready,settings,save,role,back,failures};
 }
 
+test('switching fixed intervals off preserves an existing natural grant after reload',async t=>{
+  const {page,q,settings,role,input}=await phone(t,repo=>{
+    wakeService(repo).configure({role:'a',settings:{enabled:true,background:false,zone:'UTC',quietStart:'',quietEnd:''},
+      grants:{enabled:true,plan:false,rhythm:false}});
+  });
+  await q('#dock [data-go=settings]').click();
+  await Promise.all([page.waitForResponse('**/api/v1/b2/settings'),q('[data-go=general]').click()]);
+  await page.getByText(/^(主动唤醒|Proactive wake-up)$/).click();
+  const fixed=q('[data-setting=toggle0]');
+  assert.equal(await fixed.isChecked(),true);
+  const saved=page.waitForResponse(r=>r.url().endsWith('/api/v1/business/page')&&r.request().method()==='PUT');
+  assert.equal(await q('#parameter-interval').isEnabled(),true);
+  await fixed.uncheck();
+  assert.equal(await q('#parameter-interval').isDisabled(),true);
+  assert.ok((await saved).ok());
+  await page.reload();
+  await settings();
+  assert.equal(await input('enabled').isChecked(),true);
+  await role('a');
+  assert.match(await q('.wake-page').innerText(),/自然节律已启用|Natural rhythm is on/);
+});
+
 test('account wake settings are explicit, validated and isolated by role, with no browser archive writes',async t=>{
   const {page,context,changes,calls,q,input,settings,role,save,back}=await phone(t);
   const storage=async()=>(await context.storageState({indexedDB:true})).origins;

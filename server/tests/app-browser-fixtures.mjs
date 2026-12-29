@@ -56,7 +56,10 @@ globalThis.sceneFixtures={
     await probe.createDesktopNote();
     const plant={species:'lemon',health:80,note};
     (state.couples??={})[char.id]={garden:{active:plant}};
-    await probe.writeGardenText(char,plant,note);
+    // Exercise the historical language scene directly without loading the removed game.
+    note.text=await requestGlobalText('garden-note',{current:{text:'Write a note about the supplied garden record.'},
+      history:[],persona:characterPersona(char),app:{gardenRecord:JSON.stringify(plant),...textResponseLanguage()}},
+      AbortSignal.timeout(30000),undefined,{role:char.id});
     await probe.refreshDeliveryShops();
     await probe.syncPhone(char);
     await probe.shopRecommend();

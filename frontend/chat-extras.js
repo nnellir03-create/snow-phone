@@ -1,7 +1,7 @@
-function createChatExtras({legacyStore,state,pageWrites,systemLocale,systemText,route,view,pic,role,name,
+function createChatExtras({legacyStore,sendingChat,state,pageWrites,systemLocale,systemText,route,view,pic,role,name,
     cachedPictures,infoBubble,save,settleWalletRecord,walletMoney,walletRollback,runWalletTask,
     walletDebit,amber,uiIcon,stickerImportHint,chatStaged,chatStagedBubbles,rolePosting,player,musicApp,commitAppToolFields,
-    shop,toysApi,render,go,uuid,readImage,setChatExtras,showChatGifts,openVoiceCall}){
+    shop,toysApi,render,go,uuid,readImage,setChatExtras,showChatGifts,openVoiceCall,pending,replyToPrivateMessage}){
 function openChatExtra(label){
   const status=document.querySelector('#extraStatus'), id=route.roleId;
   setChatExtras(view.querySelector('#extras'),false);
@@ -28,10 +28,23 @@ function openChatExtra(label){
     musicApp.openPlayer();
     return;
   }
-  const add=(text,photo,kind)=>{
-    state.messages.push({role:id,text,photo,kind,author:'user',createdAt:Date.now()});
-    save();
-    if(route.page==='chat'&&route.roleId===id)render();
+  const add=async(text,photo,kind)=>{
+    if(photo&&(sendingChat.has(id)||pending.has(id)||route.page!=='chat'||route.roleId!==id)){
+      status.textContent=systemText('请等待当前回复完成。');return;
+    }
+    const message={role:id,text,photo,kind,author:'user',createdAt:Date.now()};
+    if(photo)Object.assign(message,{turnId:uuid(),visual:true,text:kind==='sticker'?'[Sticker]':'[Image]'});
+    const input=view.querySelector('#chatForm [name=message]'),draft=input?.value;
+    state.messages.push(message);
+    if(photo)sendingChat.add(id);
+    try{
+      if(!await save()){state.messages=state.messages.filter(m=>m!==message);return;}
+    }finally{if(photo)sendingChat.delete(id);}
+    if(route.page!=='chat'||route.roleId!==id)return;
+    if(photo)await replyToPrivateMessage(message);
+    else render();
+    const current=view.querySelector('#chatForm [name=message]');
+    if(draft&&current&&!current.value&&route.roleId===id)current.value=draft;
   };
   if(label==='转账'){
     showChatTransfer(status,id);
@@ -59,12 +72,14 @@ function openChatExtra(label){
       choice.addEventListener('click',()=>{
         const staged=chatStaged.get(id)?.at(-1);
         if(!staged){
-          const input=view.querySelector('#chatForm [name=message]'),draft=input?.value;
-          add('',src,'sticker');
-          if(draft)view.querySelector('#chatForm [name=message]').value=draft;
+          void add('',src,'sticker');
           return;
         }
         // Keep the sticker with its preceding staged bubble until the turn is submitted.
+        if(chatStaged.get(id).reduce((sum,item)=>sum+(item.stickers?.length||0),0)>=6){
+          status.textContent=systemLocale()==='en'?'Up to 6 stickers per message.':'每次最多发送 6 张表情包。';
+          return;
+        }
         (staged.stickers??=[]).push(index);
         status.replaceChildren();
         view.querySelector('.chat-staged').innerHTML=cachedPictures(chatStagedBubbles(id));
@@ -86,7 +101,7 @@ function openChatExtra(label){
     picker.addEventListener('change',async()=>{
       const file=picker.files[0];
       if(!file)return;
-      try{if(label==='文件')add('文件 · '+file.name);else add('',await readImage(file));}
+      try{if(label==='文件')add('文件 · '+file.name);else await add('',await readImage(file));}
       catch(error){status.textContent=error.message;}
     });
     view.querySelector('[data-chat-file-picker]')?.remove();

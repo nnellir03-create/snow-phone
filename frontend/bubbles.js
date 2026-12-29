@@ -184,7 +184,7 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   if(musicCard&&!m.text&&!photo)return bundle('');
   const imageBubble=photo?'<div class="bubble chat-photo '+(isChar?'char-bubble':'mine')+'" data-bubble="'+index+
     '" tabindex="0" role="button" aria-haspopup="dialog" aria-label="'+(en?'Preview image':'预览图片')+'">'+photo+(!m.text||textParts.length>1?badges:'')+'</div>':'';
-  if(imageBubble&&!m.text)return imageBubble;
+  if(imageBubble&&(!m.text||m.visual))return imageBubble;
   if(!isChar&&!m.kind&&textParts.length>1){
     if(imageBubble)return userParts(textParts)+imageBubble;
     return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>'+stickersAt(textParts.length-1);

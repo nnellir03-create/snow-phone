@@ -1,17 +1,9 @@
 function createAccountContact({state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
     flushHabitWakeup,parseCharacterSchedule,requestCharacterDaily,toolBindingApi,
     appToolGranted,chatJobs,modelClient,declinesGarden,showIncomingMessage,coreModelRequest,
-    gardenWindow,gardenGoal,gardenNeed,gardenStart,tendGarden,commitAppToolFields,notesEntries,
+    commitAppToolFields,notesEntries,
     render,mayOfferAgentCall,showAgentVoiceCall}){
 let checkingContact=false,contactAgain;
-function accountContactCare(id,care,turn,now){
-  const space=state.couples?.[id],garden=space?.garden,plant=garden?.active;
-  return space?.acceptedAt&&plant&&Number.isSafeInteger(care.started)&&Number.isSafeInteger(care.slot)&&care.slot>=0&&
-    plant.started===care.started&&plant.slot===care.slot&&plant.health>=20&&plant.care<gardenGoal&&!plant.done&&
-    gardenNeed(plant)===care.task&&plant.careSlots?.[care.task]!==plant.slot&&
-    now>=gardenStart(plant)&&now<gardenStart(plant)+gardenWindow&&
-    garden.lastAgentTurn!==turn&&!garden.agentTurns?.includes(turn);
-}
 async function commitAccountContact(char,{message,note,care,daily},current,canAct,signal,onDailyCommit){
   const id=char.id;
   const turn=message.id;
@@ -28,8 +20,9 @@ async function commitAccountContact(char,{message,note,care,daily},current,canAc
         throw Error('tool_permission_denied');
       return;
     }
-    if(note===undefined&&care===undefined)return;
-    if(!canAct(note!==undefined?'notes.read':'garden.read'))throw Error('tool_permission_denied');
+    if(care!==undefined)throw Error('invalid_contact');
+    if(note===undefined)return;
+    if(!canAct('notes.read'))throw Error('tool_permission_denied');
     const recent=state.messages.filter(m=>m.role===id&&(m.author==='user'||m.author==='char')).slice(-12)
       .filter(m=>m.kind!=='amber'&&typeof m.text==='string'&&m.text);
     const latest=recent.at(-1);
@@ -37,7 +30,6 @@ async function commitAccountContact(char,{message,note,care,daily},current,canAc
        declinesGarden(m.text.replace(/(?:[别別]|不[要想])(?:[又再]?忘)/gu,' '))||
        /不[记記存写寫]|算了|不必|不可以|不希望|不允许|停止|\bno more\b|no notes?|between us|api[ _-]?key|密钥|口令/i.test(m.text))))
       throw Error('tool_permission_denied');
-    if(care!==undefined&&(!care||!accountContactCare(id,care,turn,Date.now())))throw Error('tool_state_conflict');
   };
   guard();
   if(daily&&Object.hasOwn(daily,'text')){
@@ -55,18 +47,13 @@ async function commitAccountContact(char,{message,note,care,daily},current,canAc
        !Number.isSafeInteger(note.createdAt)||!Number.isSafeInteger(note.updatedAt)||
        rows.some(n=>n.id===turn||n.authorRole===id&&n.sourceTurn===turn))throw Error('invalid_contact_note');
     fields.notes=[note,...rows];
-  }else if(care!==undefined){
-    const space=state.couples[id],garden=structuredClone(space.garden);
-    tendGarden(garden,'char',care.task,Date.now());
-    (garden.agentTurns??=[]).push(turn);
-    garden.lastAgentTurn=turn;
-    fields.couples={...state.couples,[id]:{...space,garden}};
   }
   await commitAppToolFields(fields,guard);
 }
 async function checkAccountContact({scheduled=false,since=0,tasks}={}){
   // Activation checks need a visible page. Scheduled activity survives a tab switch.
-  if(!accountMode||!state.settings.toggle0||!navigator.onLine||(!scheduled&&document.hidden))return;
+  const eligible=()=>state.settings.toggle0||scheduled&&tasks?.some(task=>task.autonomous);
+  if(!accountMode||!eligible()||!navigator.onLine||(!scheduled&&document.hidden))return;
   const session=window.snowAccount.signal;
   if(session.aborted)return;
   if(checkingContact){
@@ -80,7 +67,9 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
   window.addEventListener('offline',stop);
   try{
     for(const char of state.roles){
-      if(signal.aborted||!state.settings.toggle0)break;
+      if(signal.aborted||!eligible())break;
+      const enabled=()=>state.settings.toggle0||scheduled&&tasks?.some(task=>task.role===char.id&&task.autonomous);
+      if(!enabled())continue;
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
       if(habitsApi.habitWakeJob===char.id)continue;
       const now=Date.now();
@@ -94,7 +83,7 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         !m.revoked&&typeof m.text==='string'&&m.text&&Number.isSafeInteger(m.createdAt));
       const last=latestTimedText();
       const hadSense=char.permissions?.[14]===true&&(!tasks||due('sense')),hadTime=state.settings.behavior2===true;
-      const allowed=()=>!signal.aborted&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&state.settings.toggle0&&char.permissions?.[0]===true&&
+      const allowed=()=>!signal.aborted&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&enabled()&&char.permissions?.[0]===true&&
         (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&latestTimedText()===last;
       const id=char.id,permissions=char.permissions;
@@ -133,7 +122,7 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         showIncomingMessage(result.message);
         if(result.daily&&!Object.hasOwn(result.daily,'text')){
           const check=()=>{
-            if(signal.aborted||!state.settings.toggle0||char.permissions?.[0]!==true||
+            if(signal.aborted||!enabled()||char.permissions?.[0]!==true||
                !state.messages.includes(result.message)||result.message.revoked||hadSense&&char.permissions?.[14]!==true||
                (toolBindingApi.appToolBinding?.roleRef===id&&!(appToolGranted.get('character.schedule.read')>Date.now())))
               throw Error('tool_permission_denied');
@@ -142,7 +131,7 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         }
         if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
         if(result.voiceCall===true&&!signal.aborted&&!document.hidden&&mayOfferAgentCall(id)&&
-           state.settings.toggle0&&char.permissions?.[0]===true&&state.roles.includes(char)&&state.messages.includes(result.message))
+           enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&state.messages.includes(result.message))
           showAgentVoiceCall(id,result.message.id);
       }catch{/* Another role can still have a valid pending trigger. */}
       finally{habitsApi.contactJobRole=undefined;}

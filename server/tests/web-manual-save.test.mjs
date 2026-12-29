@@ -28,36 +28,36 @@ async function manualPage(t,extra={}){
 }
 
 test('manual watering saves one garden entry and reloading keeps the completed slot',async t=>{
-  // This slot needs water and the first watering also completes the daily task.
-  const started=now-2000;
-  const active={species:'lemon',started,careEpoch:started,slot:0,done:'',health:80,care:0};
+  const active={species:'pinkrose',started:now-2000,days:[]};
   const {page,authority,open,writes,modelCalls}=await manualPage(t,{
-    togetherRoleId:'a',couples:{a:{acceptedAt:now-86400000,garden:{active}}}
+    togetherRoleId:'a',couples:{a:{acceptedAt:now-86400000,garden:{dream:{active}}}}
   });
   const garden=()=>authority.repo.social.read('a','garden').couples[0].payload.garden;
   const visit=async()=>{
     await open('情侣空间');
     await page.locator('[data-together-tab=plant]').tap();
+    await page.locator('.dg-pot').tap();
   };
   await visit();
-  const water=page.locator('[data-garden-action=care][data-care-task=water]');
+  const water=page.locator('[data-dream=care][data-value=water]');
   assert.equal(await water.isEnabled(),true);
-  assert.deepEqual(garden().active,active);
+  assert.deepEqual(garden().dream.active,active);
   assert.equal(writes.length,0);
   const committed=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname==='/api/v1/business/page');
   await water.tap();
   assert.equal((await committed).status(),200);
   await page.evaluate(id=>globalThis.navigator.locks.request('snow-phone-page-'+id,()=>{}),authority.generation);
   const saved=garden();
-  assert.deepEqual(saved.careHistory,[{who:'user',task:'water',at:now}]);
-  assert.deepEqual(saved.active.careLog,saved.careHistory);
-  assert.deepEqual([saved.active.done,saved.active.careSlots.water,saved.active.health,saved.active.care],['user',0,85,2]);
+  assert.deepEqual(saved.dream.active,{...active,days:[{day:'2026-06-06',user:{task:'water',at:now}}]});
+  assert.deepEqual(saved.cared,{water:true});
+  assert.equal(saved.active,undefined);
   const version=authority.repo.watermark();
   await page.reload();
   await visit();
-  assert.equal(await water.isDisabled(),true);
-  assert.equal(await page.locator('[data-garden-health]').innerText(),'85 / 100');
-  assert.equal(await page.locator('.garden-log li').count(),1);
+  await water.tap();
+  await page.evaluate(id=>globalThis.navigator.locks.request('snow-phone-page-'+id,()=>{}),authority.generation);
+  assert.equal(garden().dream.active.days.length,1);
+  assert.deepEqual(garden().dream.active.days[0].user,{task:'water',at:now});
   assert.deepEqual(garden(),saved);
   assert.deepEqual(authority.repo.watermark(),version);
   assert.equal(writes.length,1);

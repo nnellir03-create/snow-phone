@@ -1,7 +1,7 @@
 /* global createDesktopLayout */
 function createHome({phoneDialogs,state,apps,systemLocale,systemText,view,esc,role,name,avatar,button,heading,
     visibleInChat,save,localDay,peekClock,accountMode,habitButton,activePartner,daysTogether,
-    desktopNotePreview,refreshPlannedDesktopNote,quoteText,uiIcon,voiceAddressText,gardenText,
+    desktopNotePreview,refreshPlannedDesktopNote,createDesktopNote,quoteText,uiIcon,voiceAddressText,gardenText,
     refreshDailyInvitation,hideDesktopIconEdit,shopDate,render,desktopCardHeight},linked){
 // A desktop shortcut is not a grant to inspect another app.
 const desktopApps=apps.filter(([label])=>label!=='钱包');
@@ -146,10 +146,11 @@ function home({slots,count}){
 function desktopBoard(){
   const char=desktopChar(), notes=state.desktopNotes||[],plan=state.desktopNotePlan;
   const now=new Date(),day=localDay(now);
-  const published=notes.some(note=>localDay(new Date(note.createdAt))===day);
+  const count=notes.filter(note=>localDay(new Date(note.createdAt))===day).length;
+  const published=count>0;
   const planned=!published&&plan?.day===day;
   const pending=planned&&plan.text&&plan.minute<=now.getHours()*60+now.getMinutes();
-  const label=published?gardenText('今日已留言','Posted today'):pending?gardenText('确认发布','Publish note'):
+  const label=published?(accountMode?gardenText('今日留言 ','Notes today ')+count+' / 2':gardenText('今日已留言','Posted today')):pending?gardenText('确认发布','Publish note'):
     planned&&!plan.text?gardenText('留言生成结果未确认','Note generation unconfirmed'):
     planned?gardenText('计划发布于 ','Scheduled for ')+peekClock(new Date(now.setHours(0,plan.minute))):'请 Char 留一句话';
   return heading('留言板')+'<div class="desktop-board"><section class="glass card"><div class="row hero">'+avatar(char)+
@@ -166,7 +167,11 @@ function clickHome(b,action){
     if(Number.isInteger(next))changeDesktopPage(next-desktopPage);
     return;
   }
-  if(action==='desktopNote'){void refreshPlannedDesktopNote(Date.now());return;}
+  if(action==='desktopNote'){
+    if(accountMode&&state.desktopNotePlan?.day!==localDay())void createDesktopNote();
+    else void refreshPlannedDesktopNote(Date.now());
+    return;
+  }
   if(action==='requestInvitation'){void refreshDailyInvitation();return;}
   return false;
 }

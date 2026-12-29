@@ -1,72 +1,16 @@
 function createCoupleTools({legacyStore,state,pageWrites,route,role,messages,localDay,relationshipDate,
     approvePrivateAction,chatJobs,modelClient,privateTurnChoices,voiceAddressText,gardenPlants,
-    gardenJobs,gardenGoal,recordGardenCare,coupleAwards,togetherHeat,
+    coupleAwards,togetherHeat,
     invitationsApi,commitAppToolFields,deletingBooks}){
 const declinesGarden=text=>/不要|不用|(?<![特分区區识識])[别別]|禁止|取消|不许|不准|不想|无需|勿|只看|只查|只读|仅查看|不(?:浇|种|收获|剪|留|邀请|收藏)|保密|秘密|祕密|私密|隐私|密码|验证码|do not|don['’]t|never|\bstop\b|read.only|only (?:read|check)|no thanks|private|secret|confidential|off the record|password|passcode|verification code/i.test(text);
 function savedCouple(id){
   return legacyStore.confirmedCouple?legacyStore.confirmedCouple(id):legacyStore.readState()?.couples?.[id];
-}
-function sharedGardenVersion(id){
-  const space=state.couples?.[id],garden=space?.garden;
-  return JSON.stringify([space?.acceptedAt,garden?.bagIndex,garden?.bagRefreshed,garden?.active,garden?.lastAgentTurn]);
-}
-function sharedGardenChoices(space,turnId){
-  if(!space?.acceptedAt||!turnId)return [];
-  const garden=space.garden||{},plant=garden.active;
-  if(garden.lastAgentTurn===turnId||garden.agentTurns?.includes(turnId))return [];
-  if(!plant)return []; // New seeds and planting are always the user's choice.
-  if(!Object.hasOwn(gardenPlants,plant.species))return [];
-  if(plant.care>=gardenGoal)return ['harvest'];
-  if(plant.health<20||!Number.isInteger(plant.slot))return [];
-  const choices=[];
-  if(plant.careSlots?.prune!==plant.slot)choices.push('prune');
-  if(!plant.note?.text)choices.push('leave_note');
-  return choices;
 }
 function canAskTogether(char,space,message){
   const prior=space?.invitation;
   return Boolean(space?.acceptedAt&&state.togetherRoleId===char.id&&message.turnId&&!invitationsApi.dailyInvitationPending&&
     !declinesGarden(message.text)&&!message.revoked&&message.author==='user'&&prior?.sourceTurn!==message.turnId&&
     (prior?.day!==localDay()||!prior.done&&!prior.question&&!prior.generationAttempted));
-}
-function harvestSharedPlant(garden){
-  const plant=garden.active,journal=garden.journal??={};
-  const entry=journal[plant.species]??={count:0,user:''};
-  entry.count++;
-  garden.careHistory??=[...(plant.careLog||[])];
-  entry.harvest={health:plant.health,care:plant.care,careLog:plant.careLog||[]};
-  delete entry.charNote;
-  delete garden.active;
-  garden.bagRefreshed=false;
-  return entry;
-}
-async function commitSharedGarden(id,turnId,args,version,guard){
-  const {task,message}=args,space=state.couples?.[id];
-  if(Object.keys(args).some(key=>!['task','message'].includes(key))||
-    (task==='leave_note'?(typeof message!=='string'||!message.trim()||message.length>400):message!==undefined))
-    throw Error('invalid_tool_arguments');
-  const check=()=>{
-    guard();
-    const source=state.messages.find(m=>m.role===id&&m.author==='user'&&m.turnId===turnId&&!m.revoked);
-    if(!source||declinesGarden(source.text)||!globalThis.SnowPhoneModelClient?.accountTools&&(document.hidden||route.page!=='chat')||route.roleId!==id||
-      state.couples?.[id]!==space||sharedGardenVersion(id)!==version||!sharedGardenChoices(space,turnId).includes(task))
-      throw Error('tool_state_conflict');
-  };
-  check.permit=guard.permit;
-  check();
-  const garden=structuredClone(space.garden||{}),plant=garden.active,now=Date.now();
-  if(task==='harvest')harvestSharedPlant(garden);
-  else if(task==='prune'){
-    (plant.careSlots??={}).prune=plant.slot;
-    recordGardenCare(garden,'char','prune',now);
-  }else if(task==='leave_note')plant.note={task:'note',at:now,text:message};
-  else throw Error('tool_unavailable');
-  (garden.agentTurns??=[]).push(turnId);
-  garden.lastAgentTurn=turnId;
-  await commitAppToolFields({couples:{...state.couples,[id]:{...space,garden}}},check);
-  const saved=savedCouple(id)?.garden;
-  if(saved?.lastAgentTurn!==turnId||JSON.stringify(saved)!==JSON.stringify(garden))throw Error('tool_state_conflict');
-  return {status:'ok',task};
 }
 function registerCoupleReadingTools(actions,id,turnId,reading){
   const job=chatJobs.get(id),char=state.roles.find(item=>item.id===id);
@@ -124,7 +68,7 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
   });
   const journal=()=>Object.entries(space.garden?.journal||{}).filter(([species,item])=>
     Object.hasOwn(gardenPlants,species)&&Number.isSafeInteger(item?.count)&&item.count>0)
-    .map(([species,item])=>({species,count:item.count,canComment:Boolean(item.harvest&&!gardenJobs.has(item)&&typeof item.charNote!=='string')}));
+    .map(([species,item])=>({species,count:item.count,canComment:Boolean(item.harvest&&typeof item.charNote!=='string')}));
   add('read_garden_journal',async(_args,check,permit)=>{
     await permit();
     check();
@@ -160,13 +104,12 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
   });
   const garden=space.garden;
   if(!declinesGarden(source.text)&&journal().some(p=>p.canComment))save('comment_garden_harvest',({species})=>
-    !job.attempted.has('tend_shared_plant')&&!job.attempted.has('manage_shared_garden')&&!garden.agentTurns?.includes(turnId)&&
+    !garden.agentTurns?.includes(turnId)&&
     journal().some(p=>p.species===species&&p.canComment),({species,comment})=>({...space,garden:{...garden,
       agentTurns:[...(garden.agentTurns||[]),turnId],lastAgentTurn:turnId,
       journal:{...garden.journal,[species]:{...garden.journal[species],charNote:comment}}}}),
     (saved,{species,comment})=>saved?.garden?.lastAgentTurn===turnId&&saved.garden.journal?.[species]?.charNote===comment);
 }
 
-  return {declinesGarden,savedCouple,sharedGardenVersion,sharedGardenChoices,canAskTogether,
-    harvestSharedPlant,commitSharedGarden,registerCoupleReadingTools};
+  return {declinesGarden,savedCouple,canAskTogether,registerCoupleReadingTools};
 }

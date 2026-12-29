@@ -337,42 +337,6 @@ body>.notes-editor,body .saved-collection{
 .together-avatars .avatar+.avatar{margin-left:-18px}
 .together-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:6px 6px 16px}
 .together-body :is(.together-stat:not([data-together-stat=heat]),.together-block,.saved-person,.saved-entry,.achievement-badge){box-shadow:var(--shadow-card)}
-.garden{display:grid;gap:12px;padding:12px;border-radius:24px;background:#eaf0e5;color:#253927}
-.garden-toolbar,.garden-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.garden-toolbar button{width:100%;min-height:49px;background:#fff;color:#253927;border-radius:100px;font-weight:650}
-.garden-stage{position:relative;display:grid;place-items:center;min-height:210px;border-radius:22px;background:radial-gradient(ellipse at 50% 70%,#d1e0ca,#f5f8f2 76%);text-align:center}
-.garden-specimen{display:grid;justify-items:center;width:min(64%,180px);min-width:0}
-.garden-specimen>button{position:relative;width:100%;padding:0;background:none;touch-action:manipulation}
-.garden-thought{position:absolute;top:10px;right:10px;z-index:1;text-align:right}
-.garden-thought>summary{display:grid;place-items:center;list-style:none;margin-left:auto;width:44px;height:44px;border-radius:50%;background:#fff;box-shadow:var(--shadow-card);cursor:pointer}
-.garden-thought>summary::-webkit-details-marker{display:none}
-.garden-note{max-width:min(220px,65vw);padding:9px 12px;margin-top:5px;border-radius:16px;background:#fff;box-shadow:var(--shadow-card);font-size:.85em;overflow-wrap:anywhere;text-align:left}
-.garden-note p{margin:2px 0}
-.garden-star{position:absolute;pointer-events:none;color:#aa771a;font-size:24px;line-height:1}
-.garden-journal-image{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:15px}
-.garden-journal [data-garden-output]{display:grid;gap:5px}
-.garden-plant{position:relative;isolation:isolate;width:min(100%,126px);aspect-ratio:1;margin:auto;--leaf:#4b7447;--pot:#b17655;--bloom:#f3d55d}
-.garden-plant[data-species=rose]{--leaf:#557951;--pot:#d5b6aa;--bloom:#cf7b90}
-.garden-plant[data-species=begonia]{--leaf:#3d6253;--pot:#7f8f7a;--bloom:#c990ab}
-.garden-plant[data-condition=wilted]{filter:grayscale(.85);opacity:.6}
-.garden-plant::before{content:"";position:absolute;inset:25% 48% 24%;border-radius:9px;background:var(--leaf)}
-.garden-plant::after{content:"";position:absolute;inset:70% 28% 3%;background:linear-gradient(110deg,var(--pot),#0002),var(--pot);border-radius:5px 5px 16px 16px;clip-path:polygon(0 0,100% 0,87% 100%,13% 100%)}
-.garden-plant i{position:absolute;width:31%;height:19%;background:linear-gradient(150deg,#fff3,transparent 60%),var(--leaf);border-radius:100% 0 100% 0;left:48%;top:31%;transform:rotate(-22deg)}
-.garden-plant i:nth-child(2){left:23%;top:39%;transform:scaleX(-1) rotate(-22deg)}
-.garden-plant i:nth-child(3){top:53%;transform:rotate(4deg)}
-.garden-plant i:nth-child(4){left:22%;top:55%;transform:scaleX(-1) rotate(-15deg)}
-.garden-plant i:nth-child(5){left:39%;top:19%;transform:rotate(-65deg)}
-.garden-plant[data-condition=ripe] i:nth-child(5){border-radius:50%;background:radial-gradient(circle at 40% 40%,#fffc,var(--bloom) 44%);width:24%;height:24%}
-.garden-plant[data-condition=empty] i{display:none}
-.garden-plant[data-condition=empty]::before{display:none}
-.garden-metric,.garden-task{min-width:0;padding:10px;border-radius:17px;background:#fff;box-shadow:var(--shadow-card);overflow-wrap:anywhere}
-.garden-metric strong{display:block;font-size:1.35em;font-weight:450}
-.garden-task{display:grid;gap:7px}
-.garden-task button{min-height:44px}
-.garden-options{display:grid;gap:8px}
-.garden-choice{display:grid;grid-template-columns:52px 1fr;align-items:center;gap:10px;text-align:left}
-.garden-journal form{display:grid;gap:8px}
-.garden-journal textarea{width:100%;font-size:16px}
 .together-stats,.together-section{display:grid;gap:10px}
 .together-stat,.together-block{padding:14px 16px;border-radius:23px;border:1px solid #e8e8ea;background:#fff;min-width:0}
 .together-stat[data-together-stat="heat"]{background:#18181b;color:#fff;border-color:#18181b}

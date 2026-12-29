@@ -1,4 +1,4 @@
-function createTaskRecovery({legacyStore,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
+function createTaskRecovery({legacyStore,desktopNotesApi,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
     parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,
     rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
     recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid,pageWrites,chatJobs,barPending,coreModelRequest},linked){
@@ -55,7 +55,9 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   }
   const delivery=chatActions&&{role,source:sourceId,attemptId,receipt:chatActions.receipt,withdraw:[],replaces:[]};
   // Save the reaction with the reply. A failed commit must leave the original untouched.
-  const {reaction,sticker}=result.reply;
+  const {reaction,sticker,desktopNote}=result.reply;
+  const note=desktopNotesApi.makeNote(role,turnId,desktopNote);
+  let includeNote=!!note&&replies.some(m=>!m.revoked);
   let attach=state.settings?.behavior8===true&&defaultReactions.includes(reaction);
   const changes=(data,latest=data)=>{
     // An in-flight choice may be removed, never re-enabled by a stale tab.
@@ -68,7 +70,14 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
         !latest.messages.find(m=>m.id===sourceId&&m.role===role)?.aiReaction;
       if(attach)messages[index]={...messages[index],aiReaction:reaction};
     }
-    return {messages};
+    if(includeNote){
+      includeNote=[data,latest].every(snapshot=>desktopNotesApi.canPost(role,turnId,snapshot.desktopNotes||[])&&
+        (!snapshot.coupleDesktopRoleId||snapshot.coupleDesktopRoleId===role));
+    }
+    // commitRaw overlays the final check onto the prepared draft. Remove a provisional
+    // note explicitly if another page filled the board or changed the desktop role.
+    if(note&&!includeNote&&latest!==data)return {messages,desktopNotes:data.desktopNotes};
+    return {messages,...(includeNote&&{desktopNotes:[note,...data.desktopNotes||[]].slice(0,30)})};
   };
   if(!await saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,changes,delivery))return false;
   const char=state.roles.find(r=>r.id===role);
@@ -139,7 +148,7 @@ async function recoverContact({path,context,body,type},signal){
      typeof message.text!=='string'||!message.text.trim()||message.text.length>300||
      !Number.isSafeInteger(message.createdAt)||message.createdAt<=0)return false;
   const allowed=data=>!linked.timedWorkApi.away&&!chatJobs.has(role)&&!barPending.has(role)&&!pending.has(role)&&
-    data.settings?.toggle0===true&&data.roles.some(r=>r.id===role&&r.permissions?.[0]===true&&(!sense||r.permissions?.[14]===true));
+    (autonomous||data.settings?.toggle0===true)&&data.roles.some(r=>r.id===role&&r.permissions?.[0]===true&&(!sense||r.permissions?.[14]===true));
   if(!allowed(state))return false;
   const existing=state.messages.find(m=>m.id===message.id);
   if(existing){

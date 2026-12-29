@@ -316,12 +316,13 @@ export class CharacterWake{
     });
   }
 
-  private history(role:string){
+  private history(role:string,since?:number){
     const history=[];
     const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
       AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
     for(const r of rows){
       const m=JSON.parse(String(r.payload));
+      if(since!==undefined&&(!Number.isSafeInteger(m.createdAt)||m.createdAt<=since||m.createdAt>this.host.now()))continue;
       if(m.revoked||!plain(m.text)||m.kind&&!['voiceMessage','text','habitCheckin','proactive'].includes(m.kind))continue;
       history.push({author:m.author,text:m.text});
       if(history.length===8)break;
@@ -366,7 +367,10 @@ export class CharacterWake{
         if(h!*60+m!<plan.minute)return;
         return {profile,draft:plan.text};
       }
-      const history=this.history(role).reverse();
+      const previous=db.prepare("SELECT payload FROM desktop_notes WHERE deleted=0 AND role_id=?").all(role)
+        .reduce((last,row)=>Math.max(last,Number(JSON.parse(String(row.payload)).createdAt)||0),0);
+      const history=this.history(role,previous).reverse();
+      if(!history.some(m=>m.author==='user')||history.some(m=>m.author==='user'&&notePrivacyBoundary(m.text)))return;
       const content=JSON.stringify({day,...wakeContext(db,role,profile,settings(db).language,history),history});
       if(Buffer.byteLength(content)>16384)return;
       return {profile,content};

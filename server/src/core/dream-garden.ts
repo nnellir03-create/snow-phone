@@ -1,3 +1,4 @@
+import {canonicalDigest} from '../business/operation.ts';
 import {randomInt,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {DirectFailure} from '../b1/client.ts';
@@ -16,7 +17,6 @@ import {notePrivacyBoundary} from './tool-selection.ts';
 const ask=z.strictObject({role:z.string().min(1).max(128),page:z.uuid(),zone:z.string().min(1).max(80),
   head:z.strictObject({generation:z.uuid(),sequence:z.int().nonnegative(),digest:z.string().length(64)}).optional()});
 const eligibleGarden=z.object({
-  active:z.null().optional(),
   dream:z.object({
     enabled:z.literal(true),active:dreamPlant.optional(),
     beds:z.array(z.object({species:dreamSpecies})).optional(),
@@ -70,17 +70,42 @@ function matchesLetter(text:string,{focus,foundSeed}:ReturnType<typeof letter>){
   return !/\b(?:gift|bouquet)\b|\b(?:leave|left|bring|brought|give|gave|pick|picked)\b[^.!?]{0,45}\b(?:roses?|flowers?|blooms?)\b/i.test(text);
 }
 
-function permission(repo:ProfileRepository,role:string,zone:string,day:string,at:number){
-  const access=repo.outreachAccess(role,zone,at,day);
-  if(!access?.garden||!access.gardenRevision)return;
+function permission(repo:ProfileRepository,role:string){
+  const access=repo.gardenAccess(role);
+  if(!access?.gardenRevision)return;
   const visitor=repo.gardenVisitor(role);
   if(!visitor||visitor.history.some(notePrivacyBoundary))return;
   const {selection,character}=visitor;
-  const stamp=JSON.stringify([selection,access.revision,access.settingsRevision,access.gardenRevision]);
+  const stamp=JSON.stringify([selection,access.revision,access.gardenRevision]);
   return {stamp,revision:access.gardenRevision,character};
 }
 
 const tool='visit_dream_garden';
+// Bind a receipt to the complete resulting couple record, including unknown archive fields.
+function expectedWrite(space:Record<string,unknown>,receipt:{id:string;at:number;day:string;task?:string;seed?:string;actions?:string[];note?:string}){
+  const {id,at,day,task,seed,actions,note}=receipt;
+  const value=structuredClone(space);
+  const garden=value.garden as Record<string,unknown>;
+  const dream=garden.dream as Record<string,unknown>;
+  const plant=dream.active as Record<string,unknown>|undefined;
+  if(task&&plant){
+    const days=plant.days as Array<{day:string;char?:{task:string;at:number}}>;
+    const today=days.find(row=>row.day===day);
+    if(today)today.char={task,at};
+    else days.push({day,char:{task,at}});
+    garden.cared={...(garden.cared as object),[task]:true};
+  }
+  dream.lastVisit=id;
+  if(actions){
+    if(actions.includes('seed'))Object.assign(dream,{gift:seed,seedDay:day});
+    if(actions.includes('invite'))Object.assign(dream,{invite:{at,note},inviteDay:day});
+    if(actions.includes('touch'))dream.touchedAt=at;
+    const entry={at,note,actions,task,seed};
+    dream.recent=[entry,...Array.isArray(dream.recent)?dream.recent:[]].slice(0,12);
+    if(plant)plant.notes=[...Array.isArray(plant.notes)?plant.notes:[],entry].slice(-12);
+  }
+  return canonicalDigest(value);
+}
 // One short-lived admission per delivered HTML document, scoped to this account host.
 // Consume before any asynchronous work so double delivery and failed calls cannot retry.
 export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,transport:Transport,
@@ -88,14 +113,35 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
   const pages=new Map<string,number>();
   // Completed requests release their HTTP signal. Keep only the facts needed
   // to recheck a single page write, never the model key or the request.
-  const pending=new Map<string,{session:string;role:string;stamp:string;revision:number;zone:string;day:string;until:number}>();
-  function consume(id:string,session:string,role:string){
+  const pending=new Map<string,{session:string;role:string;stamp:string;revision?:number;zone:string;day:string;until:number;expected:string}>();
+  function consume(id:string,session:string,role:string,value?:unknown){
     const entry=pending.get(id);
     if(!entry||entry.session!==session||role!==entry.role)return false;
     pending.delete(id);
     const now=Date.now();
-    return now<entry.until&&calendar(entry.zone)(now).schedule===entry.day&&
-      models.read().revision===entry.revision&&permission(repo,role,entry.zone,entry.day,now)?.stamp===entry.stamp;
+    if(now>=entry.until||calendar(entry.zone)(now).schedule!==entry.day)return false;
+    if(!value||canonicalDigest(value)!==entry.expected)return false;
+    if(entry.revision===undefined)return JSON.stringify(repo.gardenAccess(role))===entry.stamp;
+    return models.read().revision===entry.revision&&permission(repo,role)?.stamp===entry.stamp;
+  }
+  // Daily care is a local, role-authorized action. No model or wake session is needed.
+  function care(body:unknown,session:string){
+    const {role,zone,head}=ask.omit({page:true}).parse(body);
+    const latest=repo.pageHead(),access=repo.gardenAccess(role);
+    if(!access||!head||!latest||latest.generation!==head.generation||latest.sequence!==head.sequence||latest.digest!==head.digest)return {};
+    const at=Date.now();
+    let day:string;
+    try{day=calendar(zone)(at).schedule;}catch{return {};}
+    const space=repo.social.read(role,'garden').couples?.find(row=>row.role===role&&row.id===role);
+    const parsed=z.object({dream:z.object({active:dreamPlant})}).safeParse(space?.payload.garden);
+    if(!parsed.success||space?.revision!==access.gardenRevision)return {};
+    const plant=parsed.data.dream.active,today=plant.days.find(row=>row.day===day);
+    if(plant.started>at||today?.char||!today&&plant.days.length>=7)return {};
+    const id=randomUUID();
+    while(pending.size>=128)pending.delete(pending.keys().next().value!);
+    const receipt={id,role,at,day,started:plant.started,task:tasks[draw(tasks.length)]!};
+    pending.set(id,{session,role,zone,day,stamp:JSON.stringify(access),until:at+40000,expected:expectedWrite(space.payload,receipt)});
+    return receipt;
   }
   function issue(){
     const id=randomUUID();
@@ -118,7 +164,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
     return await agents.duringContact(role,async superseded=>{
       let day:string;
       try{day=calendar(zone)(at).schedule;}catch{return {};}
-      const access=permission(repo,role,zone,day,at);
+      const access=permission(repo,role);
       if(!access)return {};
       const space=repo.social.read(role,'garden').couples?.find(row=>row.role===role&&row.id===role);
       if(!space?.payload.acceptedAt||space.revision!==access.revision)return {};
@@ -126,6 +172,11 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       if(!parsed.success)return {};
       const garden=parsed.data.dream;
       const plan=planGardenVisit(garden,day,draw);
+      const today=garden.active?.days.find(row=>row.day===day);
+      if(garden.active&&!today?.char&&(today||garden.active.days.length<7)&&!plan.actions.includes('care')){
+        if(plan.actions.length===3)plan.actions.splice(Math.max(0,plan.actions.findIndex(a=>a==='touch'||a==='note')),1);
+        plan.actions.push('care');plan.task=tasks[draw(tasks.length)]!;
+      }
       const brief=letter(plan);
       const {actions,focus,foundSeed}=brief;
       const request=JSON.stringify({character:access.character,actions,foundSeed,focus});
@@ -136,7 +187,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       const controller=new AbortController();
       const active=AbortSignal.any([signal,superseded,controller.signal]);
       const current=roleEvents.eligible(active,()=>valid()&&models.read().revision===snap.revision&&
-        permission(repo,role,zone,day,Date.now())?.stamp===access.stamp,undefined,{zone,now:at});
+        permission(repo,role)?.stamp===access.stamp,undefined,{zone,now:at});
       const id=randomUUID();
       const meter=models.bill?.task('garden-visit',snap,{id,role,source:'idle'});
       const budget=AgentBudget.forWake(agents.limits,controller);
@@ -155,7 +206,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
         budget.result(receipt);
         if(session){
           while(pending.size>=128)pending.delete(pending.keys().next().value!);
-          pending.set(id,{session,role,zone,day,stamp:access.stamp,revision:snap.revision,until:at+40000});
+          pending.set(id,{session,role,zone,day,stamp:access.stamp,revision:snap.revision,until:at+40000,expected:expectedWrite(space.payload,receipt)});
         }
         meter?.result('pending');
         return receipt;
@@ -169,5 +220,5 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       }finally{budget.close();}
     })??{};
   }
-  return {issue,visit,consume};
+  return {issue,visit,consume,care};
 }

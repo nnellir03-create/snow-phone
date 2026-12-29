@@ -181,13 +181,13 @@ test('a suppressed device event is never offered after the source opens, even on
   assert.equal(sense.due('a',now),true);
   assert.equal(await journal.decide('a',async events=>events.length,now,sent),1);
 });
-test('current schedule and pending garden care use live app grants and never create or complete a task',t=>{
+test('current schedule and retired pots use live app grants and never create or complete a task',t=>{
   const {repo,read,grants,save,settings}=fixture(t);
   const text=['00','05','08','11','14','17','20','23'].map(h=>h+':00 '+(h==='08'?'In a meeting':'Free time')).join('\n');
   save('schedule','a','a',{day,text});
   const active={slot:0,started:now-5000,done:'',species:'lemon',care:3,health:73,careLog:[]};
   repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:0,value:{acceptedAt:1,garden:{active}}});
-  assert.deepEqual(read().signals,{schedule:.3,activity:1.15});
+  assert.deepEqual(read().signals,{schedule:.3});
   assert.deepEqual(read(now+3*60*minute).signals,{schedule:1.2});
   assert.deepEqual(read(now+24*60*minute).signals,{});
   assert.deepEqual(read(now,'b').signals,{});

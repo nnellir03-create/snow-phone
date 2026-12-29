@@ -1,4 +1,32 @@
-import {probePhone} from '../../tests/phone-fixture.cjs';
+// Only the isolated synthetic browser protocol still submits historical slot receipts.
+// Its peer is installed in the test context, never in the phone bundle.
+function installReceiptPeer(){
+  const hash=key=>{let n=2166136261;for(const c of key)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
+  const day=at=>new Date(at+480*60000).toISOString().slice(0,10);
+  const tasks=['water','sun','dust','prune'];
+  const daily=at=>tasks.filter((_,i)=>i!==hash(day(at))%4).map(task=>({task,goal:1+hash(day(at)+task)%2}));
+  const start=p=>p.careEpoch+p.slot*10800000;
+  Object.assign(globalThis,{
+    gardenDailyTasks:daily,gardenStart:start,gardenNeed:p=>tasks[hash(p.started+'/'+p.slot)%3],
+    growGarden(g,at){
+      const p=g.active,age=at-start(p);
+      if(age>=600000&&new Date(start(p)+600000).getHours()>=9&&
+        !g.careHistory.some(r=>r.who==='char'&&day(r.at)===day(at)))p.done='char';
+      if(age>=1200000&&!p.missedLoss){p.health--;p.missedLoss=1;}
+    },
+    tendGarden(g,who,task,at,text){
+      const p=g.active,row={who,task,at};
+      g.careHistory.push(row);
+      (p.careLog??=[]).push(row);
+      const completed=g.careHistory.filter(r=>r.task===task&&day(r.at)===day(at)).length;
+      p.care=Math.min(8,p.care+1+Number(daily(at).find(r=>r.task===task)?.goal===completed));
+      p.health=Math.min(100,p.health+5);
+      p.done=who;p.note={task,at,...(text&&{text})};
+      (g.cared??={})[task]=true;
+      (p.careSlots??={})[task]=p.slot;
+    }
+  });
+}
 import {gardenAccess} from '../dist/core/garden-browser.js';
 import {mock} from './sdk-provider.mjs';
 import assert from 'node:assert/strict';
@@ -62,16 +90,12 @@ export function registerCareTests({fixture,fixtureSeed,bridge,events,receipt}){
           return r;
         }});
       const {address,body,reference,request,json}=host;
+      await ctx.addInitScript(installReceiptPeer);
       await ctx.route('**/*',async route=>{
         const url=new URL(route.request().url());
         if(url.origin!==address||route.request().method()!=='GET')return route.abort();
         if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
           return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
-        if(url.pathname==='/snow-phone'){
-          const response=await route.fetch();
-          return route.fulfill({response,body:probePhone(await response.text(),
-            'Object.assign(globalThis,{gardenStart,gardenNeed,gardenDailyTasks:probe.gardenDailyTasks,growGarden:probe.growGarden,tendGarden});')});
-        }
         return route.continue();
       });
       await ctx.exposeFunction('archivePermit',async command=>{
