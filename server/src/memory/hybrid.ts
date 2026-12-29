@@ -6,10 +6,13 @@ import type {Encoder} from './encoder.ts';
 import {hash,type Bucket} from './ob.ts';
 import {hasActionQuestion,hasTopic} from './midterm-match.ts';
 
-const weight=z.number().min(0).max(3);
-export const weightsSchema=z.strictObject({enabled:z.boolean(),lexical:weight,semantic:weight,tags:weight,links:weight})
+const legacyWeight=z.number().min(0).max(3);
+export const weightsSchema=z.strictObject({enabled:z.boolean(),mode:z.enum(['balanced','keyword','semantic']).optional(),lexical:legacyWeight,semantic:legacyWeight,tags:legacyWeight,links:legacyWeight})
   .refine(v=>v.lexical+v.semantic>0);
-export type Weights=z.infer<typeof weightsSchema>;
+const weight=z.number().min(0).max(10);
+export const spaceWeightsSchema=z.strictObject({enabled:z.boolean(),scale:z.literal('operit').optional(),mode:z.enum(['balanced','keyword','semantic']).optional(),lexical:weight,semantic:weight,tags:weight,links:weight})
+  .refine(v=>v.lexical+v.semantic+v.tags>0);
+export type Weights=z.infer<typeof spaceWeightsSchema>;
 export const standardWeights:Weights={enabled:true,lexical:1,semantic:1,tags:0.65,links:0.35};
 type Hit={id:string;score:number};
 export type BatchCheck=(batch?:Bucket[])=>void;
@@ -18,27 +21,28 @@ export function topical(text:string){
   return hasTopic(text)&&!memoryPrivacyBoundary(text);
 }
 
-const fingerprint=(v:Encoder,row:Bucket)=>hash(JSON.stringify([v.version,v.dimensions,row.id,row.title,row.content]));
+const fingerprint=(v:Encoder,row:Bucket)=>hash(JSON.stringify([v.version,v.dimensions,row.id,row.title,row.content,...row.material?.space?[row.material.space,row.material.version]:[]]));
 const passage=(text:string)=>'passage: '+text;
-export async function vectors(encoder:Encoder,inputs:string[],signal:AbortSignal,backgroundCheck?:()=>void){
+export async function vectors(encoder:Encoder,inputs:string[],signal:AbortSignal,backgroundCheck?:()=>void,guard=backgroundCheck){
   signal.throwIfAborted();
-  const result=await abortable(encoder.encode(inputs,signal,!!backgroundCheck,backgroundCheck),signal);
+  const result=await abortable(encoder.encode(inputs,signal,!!backgroundCheck,guard),signal);
   signal.throwIfAborted();
   if(result.length!==inputs.length||result.some(v=>!(v instanceof Float32Array)||v.length!==encoder.dimensions||
      !v.every(Number.isFinite)||Math.abs(Math.hypot(...v)-1)>0.001))throw Error('Invalid encoder output');
   return result;
 }
 
-function similar(query:Float32Array,items:Map<string,Float32Array>){
+function similar(query:Float32Array,items:Map<string,Float32Array>,all=false){
   const scores:Hit[]=[];
   for(const [id,v] of items){
     let score=0;
     for(let i=0;i<v.length;i++)score+=query[i]*v[i];
     scores.push({id,score});
   }
-  // Cosines for multilingual E5 cluster even for unrelated text. Avoid rescuing
+  // Avoid rescuing
   // the nearest unrelated item merely because a vector search always has a winner.
   scores.sort((a,b)=>b.score-a.score);
+  if(all)return scores;
   const floor=Math.max(0.862,scores.length>=6?scores[Math.floor(scores.length/2)].score+0.022:0,
     (scores[0]?.score??0)-0.018);
   return scores.filter(x=>x.score>=floor).slice(0,8);
@@ -77,7 +81,7 @@ export function fuse(rows:Bucket[],lexical:Bucket[],semantic:Hit[],text:string,w
     return score>0?[{id:r.id,score}]:[];
   }).sort((a,b)=>b.score-a.score).slice(0,8);
   const scores=new Map<string,{id:string;score:number;parts:Record<string,number>}>();
-  function add(channel:keyof Omit<Weights,'enabled'>,ranked:{id:string}[]){
+  function add(channel:keyof Omit<Weights,'enabled'|'mode'|'scale'>,ranked:{id:string}[]){
     const seen=new Set<string>();
     for(const [rank,{id}] of ranked.entries()){
       if(!weights[channel]||!all.has(id)||seen.has(id))continue;
@@ -112,13 +116,21 @@ export function fuse(rows:Bucket[],lexical:Bucket[],semantic:Hit[],text:string,w
 
 type WarmJob={keys:string[];controller:AbortController;done:Promise<void>};
 // Per MemoryService (one account generation), then per role. The index itself
-// keeps fingerprints and vectors only. Nothing enters archives, SQLite or OB.
+// persists only authorized space entities through the account store.
 export class LocalIndex{
   private roles=new Map<string,Map<string,Float32Array>>();
   private warming=new Map<string,WarmJob>();
   private frozen=new WeakMap<Bucket,{version:string;dimensions:number;key:string}>();
   private closed=false;
-  constructor(readonly encoder?:Encoder){}
+  constructor(readonly encoder?:Encoder,private store?:ReturnType<typeof import('./spaces.ts').vectorStore>){}
+  private restore(role:string,rows:Bucket[],keys:string[],index:Map<string,Float32Array>){
+    if(!this.store)return;
+    rows.forEach((row,i)=>{
+      if(!row.material?.space||index.has(keys[i]))return;
+      const v=this.store!.load(role,row,keys[i]);
+      if(v?.length===this.encoder?.dimensions&&v&&v.every(Number.isFinite)&&Math.abs(Math.hypot(...v)-1)<=0.001)index.set(keys[i],v);
+    });
+  }
   private key(encoder:Encoder,row:Bucket){
     if(!Object.isFrozen(row))return fingerprint(encoder,row);
     const old=this.frozen.get(row);
@@ -138,8 +150,14 @@ export class LocalIndex{
     this.roles.clear();
   }
   status(role:string,rows:Bucket[]){
-    const index=this.roles.get(role),encoder=this.encoder;
-    const ready=encoder&&index?rows.filter(r=>index.has(this.key(encoder,r))).length:0;
+    const encoder=this.encoder;
+    let index=this.roles.get(role);
+    if(encoder&&this.store&&!this.closed&&rows.some(r=>r.material?.space)){
+      const keys=rows.map(r=>this.key(encoder,r));
+      index??=this.prepare(role,keys);
+      this.restore(role,rows,keys,index);
+    }
+    const ready=encoder&&index?rows.filter(r=>index!.has(this.key(encoder,r))).length:0;
     return {configured:!!encoder,version:encoder?.version,dimensions:encoder?.dimensions,total:rows.length,ready,missing:rows.length-ready};
   }
   private prepare(role:string,keys:string[]){
@@ -167,9 +185,12 @@ export class LocalIndex{
         check(batch.map(entry=>entry.row));
       };
       current();
-      const encoded=await vectors(enc,batch.map(({row})=>passage(row.content)),signal,background?current:undefined);
+      const encoded=await vectors(enc,batch.map(({row})=>passage(row.content)),signal,background?current:undefined,current);
       current();
-      for(const [j,item] of batch.entries())index.set(item.key,encoded[j]);
+      for(const [j,item] of batch.entries()){
+        this.store?.save(role,item.row,item.key,encoded[j]);
+        index.set(item.key,encoded[j]);
+      }
     }
   }
   // The caller supplies a fresh authorized snapshot and a guard independent of
@@ -182,6 +203,7 @@ export class LocalIndex{
     if(old&&old.keys.length===keys.length&&keys.every((key,i)=>old.keys[i]===key))return old.done;
     this.cancelWarm(role);
     const index=this.prepare(role,keys);
+    this.restore(role,rows,keys,index);
     if(keys.every(key=>index.has(key)))return;
     if(this.warming.size>=2)this.cancelWarm(this.warming.keys().next().value!);
     const controller=new AbortController();
@@ -193,7 +215,7 @@ export class LocalIndex{
   }
   // Chat intersects the ready vectors with this turn's authorized candidates.
   // A miss never submits a passage batch or waits for a background job.
-  readySearch(role:string,rows:Bucket[],query:Float32Array,check:BatchCheck){
+  readySearch(role:string,rows:Bucket[],query:Float32Array,check:BatchCheck,all=false){
     check();
     const enc=this.encoder,index=this.roles.get(role);
     if(!enc||!index)return [];
@@ -202,7 +224,7 @@ export class LocalIndex{
       const v=index.get(this.key(enc,row));
       if(v)entries.set(row.id,v);
     }
-    const hits=similar(query,entries);
+    const hits=similar(query,entries,all);
     if(hits.length){
       const ids=new Set(hits.map(hit=>hit.id));
       check(rows.filter(row=>ids.has(row.id)));
@@ -214,6 +236,7 @@ export class LocalIndex{
     if(!enc)throw Error('Encoder missing');
     check();
     const keys=rows.map(r=>this.key(enc,r)),index=this.prepare(role,keys);
+    this.restore(role,rows,keys,index);
     await this.populate(role,index,rows,keys,signal,check,limit,false);
     const active=new Map<string,Float32Array>();
     for(const [i,key] of keys.entries()){
@@ -222,9 +245,9 @@ export class LocalIndex{
     }
     return active;
   }
-  async query(text:string,signal:AbortSignal,dialogue=false){
+  async query(text:string,signal:AbortSignal,dialogue=false,guard?:()=>void){
     if(!this.encoder||!topical(text)&&!(dialogue&&!memoryPrivacyBoundary(text)&&hasActionQuestion(text)))return;
-    return (await vectors(this.encoder,['query: '+text],signal))[0];
+    return (await vectors(this.encoder,['query: '+text],signal,undefined,guard))[0];
   }
   async search(role:string,rows:Bucket[],query:Float32Array,signal:AbortSignal,check:BatchCheck){
     const entries=await this.update(role,rows,signal,check);
@@ -235,7 +258,7 @@ export class LocalIndex{
     const entries=new Map<string,Float32Array>();
     for(let i=0;i<texts.length;i+=16){
       check();
-      const values=await vectors(this.encoder,texts.slice(i,i+16).map(passage),signal);
+      const values=await vectors(this.encoder,texts.slice(i,i+16).map(passage),signal,undefined,check);
       for(const [j,v] of values.entries())entries.set(String(i+j),v);
     }
     check();

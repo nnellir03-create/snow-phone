@@ -1,8 +1,8 @@
 import {taskInbox} from './task-inbox.ts';
 import {AccountTasks} from './account-tasks.ts';
 import {taskResponse} from './task-response.ts';
-import {accountRecall} from '../memory/account-recall.ts';
 import {accountArchives} from './account-archives.ts';
+import {MemoryPulse} from './memory-pulse.ts';
 import {ModelQueue} from './account-jobs.ts';
 import {WakeService} from './wake-service.ts';
 import {wakeFile,wakeWorker} from './wake-worker.ts';
@@ -23,7 +23,6 @@ import {registerAccounts} from './accounts.ts';
 import {accountPage,accountScript,accountClient,modelPath,diagnosticPath} from './account-page.ts';
 import {foreground} from './foreground.ts';
 import type {privateProxy} from './private-proxy.ts';
-import type {RuntimeConfig} from '../memory/ob.ts';
 
 type Edge=NonNullable<ReturnType<typeof privateProxy>>;
 type HostEntry<T>={
@@ -96,15 +95,17 @@ export class AccountHosts<T extends {core:{close():Promise<void>}}>{
 type Options={
   pushTransport?:import('../upstream.ts').Transport;
   root:string;proxy:Edge;deliver:Parameters<typeof registerAccounts>[1]['deliver'];
-  memory?:Pick<RuntimeConfig,'server'|'python'>;
 };
-export async function accountGateway({root,proxy,deliver,memory,pushTransport}:Options){
+export async function accountGateway({root,proxy,deliver,pushTransport}:Options){
   const {origin}=proxy;
   await mkdir(root,{recursive:true,mode:0o700});
   root=await realpath(root);
   const app=Fastify({logger:false,requestIdHeader:false,genReqId:requestId});
   observeHttp(app);
   const queue=new ModelQueue();
+  let closing=false;
+  const pulse=new MemoryPulse();
+  app.addHook('preClose',async()=>{closing=true;pulse.close()});
   const tasks=new AccountTasks();
   const clock=new AccountLifeClock();
   app.setErrorHandler((_error,_request,reply)=>{if(!reply.sent)reply.code(500).send({ok:false})});
@@ -123,19 +124,18 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     let wake:WakeService|undefined;
     try{
       repository=new ConfigRepository(join(folder,'models.sqlite3'),true);
-      const ob=join(folder,'memory');
-      if(memory)await mkdir(ob,{recursive:true,mode:0o700});
       authority.repo.dailyAvailable=(...args)=>accounts.dailyAvailable(id,...args);
       authority.repo.idleAvailable=(...args)=>accounts.idleAvailable(id,...args);
       authority.repo.accountClock=clock;
       authority.repo.dailyDispatch=(proof,phase)=>accounts.dailyDispatch(id,proof,phase);
       const chat=foreground();
       wake=new WakeService(authority.repo,repository,join(folder,wakeFile),join(root,'wake-v2.key'),on=>watchWake(id,on));
-      const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
-        senseHub,notifications:accounts.notifications,accountTicket:body=>archives.ticket(id,authority.generation,body),accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
-        chat,memoryConfig:memory?{...memory,root:ob,...accountRecall(root,id,authority.generation)}:undefined});
+      let scanMemory:(()=>Set<string>)|undefined;
+      const core=createCore({memoryScan:scan=>{scanMemory=scan},memoryDispatch:token=>pulse.take(id,token),port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
+        senseHub,notifications:accounts.notifications,accountTicket:body=>archives.ticket(id,authority.generation,body),accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>!closing&&accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
+        chat});
       await core.ready();
-      return {core,device:repository.device!,repo:authority.repo,models:repository,transport:chat.transport};
+      return {core,scanMemory,device:repository.device!,repo:authority.repo,models:repository,transport:chat.transport};
     }catch(e){wake?.close();repository?.close();authority.repo.close();throw e}
   }
   const hosts=new AccountHosts(open);
@@ -219,11 +219,20 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }).finally(()=>reservation?.discard());
   });
   const pushSender=await createPushSender(root,origin,pushTransport?{transport:pushTransport,approveAddress:async()=>{}}:undefined);
-  const accounts=registerAccounts(app,{tasks,pushSender,file:join(root,'identity.sqlite3'),origin,deliver,
+  const accounts=registerAccounts(app,{tasks,memoryPulse:pulse,pushSender,file:join(root,'identity.sqlite3'),origin,deliver,
     dailyState:(owner,role,kind,day,scope)=>hosts.use(owner,({repo})=>repo.accountDailyState(role,kind,day,scope))
   });
-  const archives=accountArchives(root,origin,app,accounts,(id,work)=>hosts.exclusive(id,work));
+  const archives=accountArchives(root,origin,app,accounts,(id,work)=>hosts.exclusive(id,async()=>{
+    pulse.clear(id);await work();
+  }));
   await archives.ready;
+  app.addHook('onReady',async()=>{
+    pulse.start(accounts.onlineOwners,async id=>{
+      if(!/^[0-9a-f-]{36}$/.test(id)||
+        !existsSync(join(root,id,'business','active.json')))return;
+      return hosts.use(id,host=>!closing&&accounts.active(id)?host.scanMemory?.():undefined);
+    },()=>app.log.warn('Memory schedule unavailable'));
+  });
   const watchWake=await wakeWorker(app,root,queue,(owner,work)=>hosts.use(owner,work),accounts.active);
   accounts.notifications?.register(app,origin,(id,read)=>{
     if(!/^[0-9a-f-]{36}$/.test(id))throw Error('Invalid account');

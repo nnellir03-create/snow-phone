@@ -140,7 +140,7 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
   }
   if(!items.length)return;
   const persona=roleProfileFields({name:char.name||name(char),nickname:char.nickname,gender:char.gender,
-    personality:char.personality,relation:char.relation,prompt:char.prompt,background:char.bs,
+    personality:char.personality,identity:char.identity,behavior:char.behavior,chatPrompt:char.chatPrompt,relation:char.relation,prompt:char.prompt,background:char.bs,
     foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview},20000);
   const responseLanguage=languages.get(String(settings.language));
   const clock=kind==='schedule'&&settings.behavior2===true?localClock(zone):undefined;

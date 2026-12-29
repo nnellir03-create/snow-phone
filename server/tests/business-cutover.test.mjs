@@ -585,6 +585,23 @@ test('User cards keep active identity, avatars and shared history across SQLite 
   assert.deepEqual(errors,[]);
 });
 
+test('Character identity, behavior and chat prompt persist independently of image prompt',async t=>{
+  const {page}=await (await setup(t))();
+  const edit=()=>page.evaluate(()=>globalThis.testPage.go('editRole','a'));
+  await edit();
+  await page.click('[data-role-step="1"]');
+  const fields={identity:'画师',personality:'安静',behavior:'先问候，再回答',chatPrompt:'保留我的原话'};
+  for(const [key,value] of Object.entries(fields))await page.fill('#roleForm [name='+key+']',value);
+  await page.click('[data-role-step="2"]');
+  await page.fill('#roleForm [name=prompt]','Ink');
+  await page.click('button[form=roleForm]');
+  await page.waitForFunction(()=>globalThis.document.querySelector('#error')?.textContent);
+  await page.reload();
+  await page.waitForFunction(()=>globalThis.testPage?.state.roles.some(r=>r.id==='a'));
+  await edit();
+  for(const [key,value] of Object.entries({...fields,prompt:'Ink'}))assert.equal(await page.inputValue('#roleForm [name='+key+']'),value);
+});
+
 test('PRIVATE appearance and a character JPEG survive a reload',async t=>{
   const {page}=await (await setup(t))();
   await page.evaluate(()=>globalThis.testPage.go('editRole','a'));

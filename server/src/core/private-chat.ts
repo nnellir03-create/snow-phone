@@ -29,7 +29,7 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
-  directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,
+  directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
 import {dreamGardenChatV1,appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
@@ -508,7 +508,7 @@ function sceneQuery(input:ChatInput,name:string,scope:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
+  transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'|'userProfile'|'conversationSummary'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
@@ -730,9 +730,22 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const contextEligible=!amberEvent&&regularChat&&!strict&&!draftOnly;
     const skipRecall=regularChat&&!strict&&!amberEvent&&declinesLookup(policyInput,['memory']);
     if(skipRecall)body.input.memories=[];
+    const summary=contextEligible&&!skipRecall&&origin&&memoryRole&&body.context.history!==0?
+      memory?.conversationSummary?.(memoryRole,origin.id):undefined;
+    // Keep the original history for consent and tool checks. Only the model
+    // receives the compressed view, and only while its evidence remains valid.
+    const compressed=summary&&origin?chatRepo!.chatContext(origin,body.turnId,body.input.current.text,
+      Number.MAX_SAFE_INTEGER,inputLimit,summary.end):undefined;
+    if(compressed&&summary){
+      compressed.summary=summary.text;
+      compressed.dialogueReview=summary.review;
+    }
+    const profile=contextEligible&&!skipRecall&&!profilePrivacyBoundary(policyInput.current.text)&&origin&&memoryRole&&reference?memory?.userProfile?.(memoryRole):undefined;
+    const history=compressed??chatContext;
+    const modelHistory=profile&&history?{...history,spaceProfile:profile.text}:history;
     const memoryTools=contextEligible&&memory&&reference&&memoryRole&&
       !localAction&&!roleRead&&!notes&&!serverCalendar&&!phonePilot&&!forumRead&&!musicListOnly&&!syntheticCalendarPilot?
-      memory.openTools?.(owner,reference,body.turnId,body.attemptId):undefined;
+      memory.openTools?.(owner,reference,body.turnId,body.attemptId,!skipRecall):undefined;
     const perception=contextEligible?sense?.bind(req,body.turnId,memoryRole):undefined;
     // A stale browser may still submit a time after another page disabled it.
     if(body.context.time&&timeAllowed&&!timeAllowed(req))delete body.context.time;
@@ -770,7 +783,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         throw new DirectFailure('configuration_changed',409);
       }
       sceneRead?.verify();
-      if(origin&&(!chatEvent!.current()||perception&&perception.role!==origin.role||
+      if(origin&&(!chatEvent!.current()||profile&&!profile.verify()||summary&&!summary.verify()||compressed?.verify&&!compressed.verify()||perception&&perception.role!==origin.role||
           !matchesRole(origin.role)))
         return fail(403,'app_tool_permission_denied');
       if(author&&!bridge?.forumAuthor(author))return fail(403,'app_tool_permission_denied');
@@ -874,12 +887,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       (mcp?'':musicChoicesV1(listening??[]))+
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
       (!mcp&&options?.question?coupleActionsV1.question:'');
-    let memoryReserve=sceneRead?.budget??(!skipRecall&&!amberEvent&&!recall&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
+    // Account chat reads long-term memory only through a model-selected tool.
+    // This also covers older clients that omit chatSource.
+    const automaticRecall=!accountRepo&&!skipRecall&&!amberEvent&&!recall&&isChat;
+    let memoryReserve=sceneRead?.budget??(automaticRecall&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
     const extra=plainAIS?estimateText(plainChatInstructionV1):0;
     const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
     const ruleCost=extraRules?estimateText(extraRules):0;
     const build=(input:typeof body.input)=>{
-      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:chatContext,input:inputLimit-extra-barCost-ruleCost,settings:body.context});
+      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:modelHistory,input:inputLimit-extra-barCost-ruleCost,settings:body.context});
       if(bar){
         const current=value.messages.at(-1)!;
         if(eventLabel)current.content=eventLabel+current.content;
@@ -927,10 +943,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const task=pilotTask&&binding?new AgentTask({owner,...binding,turn:body.turnId,attempt:body.attemptId},
       controller.signal,pilotTask,timeouts.total,()=>performance.now(),entered,pilotTask.kind):undefined;
     const generation=connection?bridge?.generation:undefined;
+    const memoryDialogue=!!(accountRepo&&workflowEnabled&&contextEligible&&isChat&&!skipRecall&&!task&&!generation&&
+      memoryTools?.available().includes('recall_character_memory')&&agents.limits.modelCalls>1&&canReadAppSnapshot(policyInput,['memory']));
     const budget=connection||serverTools?AgentBudget.forChat(agents.limits,controller,{
       mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
       singleAction:!!(roleRead||notes||serverCalendar||localAction),
-      singlePass,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
+      singlePass,memoryDialogue,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
     }):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
@@ -969,7 +987,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // Per-request progress only. Never include note content or a reason derived from history.
     let noteTool:'filtered'|'offered'|'selected'|'receipt'|undefined;
     let offeredActions:string[]|undefined;
-    const readCache=new TurnReads();
+    const readCache=new TurnReads(!!accountRepo);
     let workflowSummary:WorkflowSummary|undefined;
     let selectedChanges:AppChange[]|undefined;
     let snapshotReads:string[]|undefined;
@@ -1112,7 +1130,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       // A follow-up lookup only offers reads. Keep both its prompt and its
       // optional snapshots consistent with that same set of available tools.
       const repeat=workflowEnabled&&!draftOnly&&priorLookup(policyInput);
-      if(!skipRecall&&!amberEvent&&!recall&&memory&&isChat&&body.memory){
+      if(accountRepo&&memoryTools&&timeBlock&&!skipRecall&&!describeCapabilities){
+        // Date-filtered tool queries still need the verified clock and its live grant.
+        memoryTools.track([],0,new Map(),undefined,{recent:built.recent,utcOffsetMinutes:body.context.time?.utcOffsetMinutes,
+          timeAllowed:timeAllowed?()=>timeAllowed(req):undefined});
+      }
+      if(automaticRecall&&memory&&body.memory){
         const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
           utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined}:undefined;
@@ -1253,7 +1276,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         // Older account pages can expose the same granted read signatures.
         // Keep this independent of snapshot planning and package actions.
         const lookupTools=singlePass&&privateOwner&&flexible&&!discovery&&!priceOnly&&!draftOnly?
-          discoveryReads(scopedReads,catalogTools,policyInput).filter(t=>isWorkflowRead(t.name)):catalogTools;
+          discoveryReads(scopedReads,catalogTools,policyInput).filter(t=>isWorkflowRead(t.name,readCache.account)):catalogTools;
         let definitions=catalogTools;
         const actionReplies:string[]=[];
         if(directApp||singlePass)definitions=catalogTools.flatMap(tool=>{
@@ -1267,10 +1290,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const offersNote=definitions.some(t=>t.name==='create_signed_note');
         if(scopedReads.some(t=>t.name==='create_signed_note'))noteTool=offersNote?'offered':'filtered';
         if(system&&!priceOnly&&body.input.app?.sharedPlayback)system.content+=listeningInstructionV1;
-        if(system&&!priceOnly&&!definitions.length)system.content+=' '+noToolsV1;
-        if(system&&definitions.length&&!describeCapabilities){
+        const dialogue=memoryDialogue&&!!useSnapshot&&workflowReadTools(lookupTools,policyInput,readCache).some(t=>t.name==='recall_character_memory');
+        if(system&&!priceOnly&&!definitions.length&&!dialogue)system.content+=' '+noToolsV1;
+        if(system&&(definitions.length||dialogue)&&!describeCapabilities){
           let guidance;
-          if(singlePass)guidance=singlePrivateV1.decision+(offersNote?singlePrivateV1.note:'');
+          if(singlePass)guidance=(dialogue?singlePrivateV1.recallDecision:singlePrivateV1.decision)+(offersNote?singlePrivateV1.note:'');
           else if(task)guidance=taskPromptsV1[task.workflow!];
           else if(localAction){
             guidance=localWriteInstruction;
@@ -1368,7 +1392,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }
         if(singlePass&&!paymentRef)definitions=definitions.filter(tool=>tool.name!=='respond_takeout_proxy');
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
-          requireGiftReply:!!accountRepo||!!chatContext,
+          memoryDialogue:dialogue,requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
           // Do not replace the character's answer with a redundant local report.
           reads:useSnapshot?workflowReadTools(lookupTools,policyInput,readCache).filter(tool=>!gardenInView||
@@ -1377,7 +1401,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(workflowEnabled){
           // A mixed tool can supply a validated snapshot projection without
           // making its write variants callable during a repeat lookup.
-          definitions=repeat?[]:definitions.filter(tool=>!isWorkflowRead(tool.name));
+          definitions=repeat?[]:definitions.filter(tool=>!isWorkflowRead(tool.name,readCache.account));
           if(pluginTurn&&!repeat){
             const names=pluginTurn.definitions.map(t=>t.name);
             const metadata=pluginCatalog([{package:'plugins',tools:names}],definitions);
@@ -1400,7 +1424,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           firstReads:early,initialPackages:directApp?routes:undefined,actionReplies,describeCapabilities,
           ...(buffered&&{stream:false}),agentBudget:budget,signal:toolTurn?.signal??controller.signal
         },definitions,async calls=>{
-          if(repeat&&calls.some(call=>!isWorkflowRead(call.name)))throw new DirectFailure('app_tool_permission_denied',403);
+          if(repeat&&calls.some(call=>!isWorkflowRead(call.name,readCache.account)))throw new DirectFailure('app_tool_permission_denied',403);
           if(calls.some(call=>denied(call.name)||singlePass&&call.name==='respond_takeout_proxy'&&
             (!paymentRef||call.arguments.ref!==paymentRef)))throw new DirectFailure('app_tool_permission_denied',403);
           if(catalog&&calls.filter(t=>spendsFunds(t.name)).length>1)throw new DirectFailure('duplicate_gift',400);
@@ -1550,7 +1574,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }else{
             const visible=parsePrivateReply(output,compatibleAIS);
             parsed=priceOnly?replySchema.parse({reply:orderPriceReply(visible.reply,paidYuan)}):
-              blockedTool||draftOnly||describeCapabilities?replySchema.parse({reply:visible.reply}):visible;
+              // A memory continuation may supply speech only, never inline app actions or profile updates.
+              blockedTool||draftOnly||describeCapabilities||memoryDialogue&&calls>1?replySchema.parse({reply:visible.reply}):visible;
           }
         }
         catch{return fail(502,'invalid_structured_output');}

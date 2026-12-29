@@ -54,7 +54,7 @@ export function workflowReadTools(tools:readonly Tool[],input:Context,cache:Turn
   const reads:Tool[]=[];
   const routeConsent=new Map<string,boolean>();
   for(const tool of tools){
-    if(tool.name==='get_local_time'||!isWorkflowRead(tool.name))continue;
+    if(tool.name==='get_local_time'||!isWorkflowRead(tool.name,cache.account))continue;
     if(catalog&&!catalog.some(route=>browse(route)===tool.name))continue;
     if(tool.name==='get_user_status'){
       const status=statusTool(tool,input,cache);
@@ -180,7 +180,7 @@ export async function readAppSnapshot(reads:Read[],tools:readonly Pick<Tool,'nam
   const queue=[...reads];
   for(const read of queue){
     signal.throwIfAborted();
-    if(!canPrepare(read))continue;
+    if(!canPrepare(read,cache.account))continue;
     const key=readKey(read);
     if(seen.has(key))continue;
     seen.add(key);

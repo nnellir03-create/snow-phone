@@ -110,6 +110,8 @@ const step=z.strictObject({
 });
 export const workflowSchema=z.strictObject({steps:z.array(step).min(1).max(6)});
 type Step=z.infer<typeof step>;
+const memoryPage=(step:Step)=>step.name==='recall_character_memory'&&
+  step.bind?.some(b=>b.parameter==='snapshotId'&&b.path==='snapshotId')===true;
 const invalid=():never=>{throw new DirectFailure('invalid_tool_arguments',400);};
 function get(source:unknown,path:string):unknown{
   let value=source;
@@ -244,10 +246,12 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
       if(!call)return finish('unavailable');
       if(jobs.length&&!host.parallel?.(call))break;
       const key=readKey(call);
-      if(reads.has(key))return invalid();
+      // A bound memory snapshot advances on delivery, even with an identical limit.
+      const nextPage=memoryPage(node);
+      if(!nextPage&&reads.has(key))return invalid();
       reads.add(key);
       check(call);
-      jobs.push({node,call,cached:host.cached?.(call)});
+      jobs.push({node,call,cached:nextPage?undefined:host.cached?.(call)});
       calls.push(call);
       index++;
       layer.add(node.id);
@@ -261,6 +265,12 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
     let pos=0;
     for(const {node,call,cached} of jobs){
       let value=cached??fresh[pos++];
+      // Exhaustion must not discard earlier pages or authorize a dependent write.
+      if(value?.status==='unavailable'&&Array.isArray(value.items)&&!value.items.length&&
+        !effects&&steps.every(s=>s.name==='recall_character_memory')&&steps.slice(index-1).every(memoryPage)){
+        calls.pop();
+        return finish('success');
+      }
       if(!value||!host.verified(call,value))return finish('failed');
       if(call.name==='search_shared_music'&&steps[readCount]?.name==='listen_invite'&&
         (!Array.isArray(value.tracks)||!value.tracks.length))return finish('unavailable');

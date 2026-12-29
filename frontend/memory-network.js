@@ -1,5 +1,5 @@
 function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnabled}){
-  // Settle the co-occurrence graph once in a unit disk. The map can rotate without rotating its labels.
+  // Lay out the visible nodes in a disk. Keep text upright as the map rotates.
   function layoutConcepts(points,links){
     points.forEach((a,i)=>{
       const angle=i*2.4,r=Math.sqrt(i/points.length);
@@ -33,7 +33,8 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
     unmountNetwork?.();unmountNetwork=null;
     const svg=view.querySelector('svg.mem-graph');
     if(!svg)return;
-    const s=session(),p=s.screen,{nodes,edges}=p.data;
+    const s=session(),p=s.screen,{edges}=p.data,space=p.key==='spaceGraph';
+    const nodes=space?p.data.nodes.map(n=>({...n,label:n.title})):p.data.nodes;
     const map=svg.parentElement,layer=svg.querySelector('[data-viewport]'),matches=map.querySelector('.mem-matches');
     const reduced=matchMedia('(prefers-reduced-motion: reduce)');
     const camera=p.camera??={x:0,y:0,k:1};
@@ -41,8 +42,8 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
     if(picker)picker.onchange=()=>focusNode(picker.value===''?undefined:Number(picker.value));
     const pointers=new Map();
     let points,links,labelOrder,width,height,time=p.time||0,last=0,frame,dragged;
-    // Like the OB overview, show the most frequent 30 concepts. A pick brings its neighbors into view.
-    const ranked=nodes.map((data,i)=>({data,i})).sort((a,b)=>b.data.freq-a.data.freq);
+    // Keep the overview bounded. Bring selected neighbors into view on demand.
+    const ranked=nodes.map((data,i)=>({data,i}))/* standalone */.sort((a,b)=>space?0:b.data.freq-a.data.freq)/* end standalone */;
     const overview=ranked.slice(0,30);
     const neighbors=new Map();
     let overviewLayout;
@@ -73,7 +74,7 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
         layer.replaceChildren(...overviewLayout.children);
         return;
       }
-      points=Array.from(visible,i=>({data:nodes[i],i,r:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,nodes[i].freq)))}));
+      points=Array.from(visible,i=>({data:nodes[i],i,r:/* standalone */space?/* end standalone */5/* standalone */:Math.min(9,2.4+1.8*Math.sqrt(Math.max(1,nodes[i].freq)))/* end standalone */}));
       const byId=new Map(points.map(a=>[a.data.id,a]));
       links=[];
       for(const e of edges){
@@ -84,7 +85,7 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
       layer.innerHTML=links.map(e=>'<line data-edge x2="1" stroke-width="'+Math.min(2,.68+.28*e.weight)+'" opacity="'+Math.min(.64,.4+.06*e.weight)+'"/>').join('')+
         points.map(({i,r,data})=>{
           const label=Array.from(data.label);
-          return '<g data-node="'+i+'" role="button" tabindex="0" class="'+(data.anchor?'anchor':'')+'" aria-label="'+esc(data.label)+'">'+
+          return '<g data-node="'+i+'" role="button" tabindex="0" class="'+(/* standalone */data.anchor?'anchor':/* end standalone */'')+'" aria-label="'+esc(data.label)+'">'+
             '<circle r="'+r+'"/><circle class="halo" r="'+(r+15)+'"/><circle class="orbit" r="'+(r+5)+'"/>'+
             '<circle fill="transparent" r="18"/><text>'+esc(label.length>7?label.slice(0,6).join('')+'…':data.label)+'</text></g>';
         }).join('');
@@ -116,9 +117,17 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
       }
       if(!node)matches.replaceChildren();
       else{
-        const ids=new Set(node.buckets),items=(p.data.items??active(s)).filter(m=>ids.has(m.id)&&!m.hidden);
-        matches.innerHTML='<header><strong data-keep-language>'+esc(node.label)+'</strong><button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></header>'+
-          (items.map(m=>btn('detail:'+esc(m.id),'<span data-keep-language>'+esc(m.title)+'</span><span aria-hidden="true">›</span>','mem-row')).join('')||status(tr('暂无可查看的记忆','No memories available')));
+        const /* standalone */ids=new Set(node.buckets),/* end standalone */items=/* standalone */space?/* end standalone */active(s).filter(m=>m.id===node.id&&m.readable&&
+          m.material?.space===p.data.space&&m.material.version===node.version)/* standalone */:(p.data.items??active(s)).filter(m=>ids.has(m.id)&&!m.hidden)/* end standalone */;
+        const directed=space||p.data.mode==='space'?edges.filter(e=>e.source===node.id||e.target===node.id).map(e=>{
+          const neighbor=nodes.find(n=>n.id===(e.source===node.id?e.target:e.source));
+          return neighbor?'<small data-keep-language>'+esc([e.source===node.id?'→':'←',neighbor.label,e.type,e.weight,e.description].join(' '))+'</small>':'';
+        }).join(''):'';
+        const documentMatch=space&&node.kind==='document'&&s.documents?.some(d=>
+          d.id===node.id&&d.version===node.version&&d.authorized&&(!d.space||d.space===p.data.space));
+        matches.innerHTML='<header><strong data-keep-language>'+esc(node.label)+'</strong><button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></header>'+directed+
+          (documentMatch?btn('catRead:'+esc(node.id),tr('查看资料原文','Open document')+' · v'+node.version,'mem-row'):
+            items.map(m=>btn('detail:'+esc(m.id),'<span data-keep-language>'+esc(m.title)+'</span>'+(space?'':'<span>›</span>'),'mem-row')).join('')||status(tr('暂无可查看的记忆','No memories available')));
         matches.scrollTop=0;
       }
       const point=points.find(a=>a.i===i);

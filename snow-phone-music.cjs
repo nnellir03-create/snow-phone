@@ -30,7 +30,7 @@ const groups = {
     'layout-gestures', 'habits', 'calendar', 'ledger', 'history', 'install'
   ],
   memory: [
-    'memory-binding', 'memory-network', 'memory-catalog', 'memory-letters', 'memory-settings',
+    'memory-binding', 'memory-network', 'memory-catalog', 'memory-account', 'memory-letters', 'memory-settings',
     'memory-preview', 'daily-work', 'diary', 'schedule', 'account-contact', 'timed-work'
   ],
   chat: [
@@ -83,15 +83,24 @@ function httpPhonePage(source) {
 
 // Only fixed allowlisted files enter these process-local buffers. No account,
 // storage, runtime options or request data enters the shared source bytes.
+// Standalone sections contain the local preview and the standalone memory
+// adapter. Both bundled and individual account assets use this same projection.
+function accountMemorySource(source) {
+  const result = source.replace(/\/\* standalone \*\/[\s\S]*?\/\* end standalone \*\//g, '');
+  if (/\/\* (end )?standalone \*\//.test(result)) throw Error('Unbalanced standalone memory section');
+  return result;
+}
 const scriptBytes = new Map();
-function readPhoneScript(url) {
-  if (!scriptBytes.has(url)) {
+function readPhoneScript(url, account = false) {
+  const key = account && url === '/frontend/phone-memory.js' ? 'account:' + url : url;
+  if (!scriptBytes.has(key)) {
     const files = phoneScripts.get(url);
     if (!files) throw Error('Unknown phone script');
-    const bytes = files.map(file => fs.readFileSync(path.join(__dirname, file), 'utf8'));
-    scriptBytes.set(url, Buffer.from(bytes.join('\n;\n')));
+    const bytes = files.filter(file => !account || file !== 'frontend/memory-letters.js').map(file => fs.readFileSync(path.join(__dirname, file), 'utf8'));
+    const source = bytes.join('\n;\n');
+    scriptBytes.set(key, Buffer.from(account && url === '/frontend/phone-memory.js' ? accountMemorySource(source) : source));
   }
-  return scriptBytes.get(url);
+  return scriptBytes.get(key);
 }
 
 const staticAssets = new Map([
@@ -602,7 +611,7 @@ function accountMusic(root){
   };
 }
 const handleLegacyRequest=createHandler(provider);
-module.exports = {handleLegacyRequest,accountMusic,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage};
+module.exports = {handleLegacyRequest,accountMemorySource,accountMusic,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage};
 if (require.main === module) {
 const server = http.createServer(handleLegacyRequest);
 server.on('error', error => {

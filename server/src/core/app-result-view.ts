@@ -40,6 +40,7 @@ const orderStatus:Labels={
   delivering:['配送中','Out for delivery'],completed:['已完成','Completed']
 };
 const labels:Labels={
+  get_memory_by_title:['记忆','Memory'],query_memory_links:['关联记忆','Related memories'],
   recall_character_memory:['记忆','Memory'],breathe_character_memory:['记忆','Memory'],explore_memory_network:['关联记忆','Related memories'],
   read_character_letters:['信件','Letters'],get_calendar_events:['日历','Calendar'],get_upcoming_events:['日历','Calendar'],
   get_character_schedule:['当前日程','Current activity'],read_character_diary:['日记','Diary'],read_notes:['备忘录','Notes'],
@@ -113,6 +114,7 @@ export function renderReadResult(name:string,value:Row,current:string,args:Row={
   const page=()=>rows(value.rows).filter(r=>!value.selected||r===value.selected);
   const order=(status:unknown)=>typeof status==='string'&&Object.hasOwn(orderStatus,status)?t(...orderStatus[status]):'';
   switch(name){
+    case 'get_memory_by_title':case 'query_memory_links':
     case 'read_character_letters':case 'recall_character_memory':case 'breathe_character_memory':case 'explore_memory_network':
       return view(rows(value.items).filter(r=>!r.locked&&!r.archived&&!r.hidden&&!r.deleted&&(!r.lock_type||r.lock_type==='none'))
         .map(r=>join(text(r.title),text(r.content),text(r.concept))));
@@ -168,12 +170,14 @@ const actions:Labels={
   song_share:['歌曲分享等待发送。','Song share pending.'],song_comment:['歌曲评论等待发送。','Song comment pending.'],
   share_music_comment:['乐评分享等待发送。','Comment share pending.'],react_to_message:['消息回应等待发送。','Reaction pending.'],
   write_character_letter:['信件已保存。','Letter saved.'],remember_character_memory:['记忆已保存。','Memory saved.'],
-  update_character_memory:['记忆已更新。','Memory updated.'],anchor_character_memory:['记忆标记已更新。','Memory pin updated.'],
-  forget_character_memory:['记忆已移除。','Memory removed.'],expedite_shopping_gift:['模拟礼物已送达。','Simulated gift delivered.']
+  update_character_memory:['记忆已更新。','Memory updated.'],anchor_character_memory:['已设置锚点。','Anchor set.'],
+  forget_character_memory:['记忆已隐藏，可恢复。','Memory hidden. It can be recovered.'],expedite_shopping_gift:['模拟礼物已送达。','Simulated gift delivered.']
 };
 export function renderActionResult(name:string,value:Row,current:string,args:Row){
   const t=language(current);
   const receipt=(line:string)=>block(t,['操作回执','Action receipt'],[line]);
+  if(value.status==='pending_review')return receipt(t('已提交审核，尚未更改。','Submitted for review. No changes yet.'));
+  if(name==='anchor_character_memory'&&value.status==='released')return receipt(t('已解除锚点。','Anchor released.'));
   if(value.status==='unchanged')return receipt(t('内容未变化。','No changes were needed.'));
   if(['place_shopping_order','send_shopping_gift','place_takeout_order','send_takeout_gift'].includes(name))
     return receipt(join(value.delivered===true?t('模拟礼物已送达','Simulated gift delivered'):t('模拟订单已下单','Simulated order placed'),text(value.title),price(value.cents)));

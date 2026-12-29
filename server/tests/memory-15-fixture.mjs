@@ -4,9 +4,10 @@ import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {MemoryWriter} from '../dist/memory/jobs.js';
 import {MemoryService} from '../dist/memory/service.js';
 
-export function memoryFixture(t,{encoder,extractor={extract:assert.fail},real}={}){
+export function memoryFixture(t,{encoder,cloud,extractor={extract:assert.fail},real,account=false,legacyStore=false}={}){
   const repo=new ProfileRepository(':memory:');
-  const writer=new MemoryWriter(repo,real??{},extractor);
+  if(legacyStore)repo.enableMemory(false);
+  const writer=new MemoryWriter(repo,real??{},extractor,undefined,account);
   t.after(async()=>{await writer.shutdown();repo.close()});
   const db=writer.db;
   db.exec(`INSERT INTO profiles VALUES('char','A',0,1,'{}'),('char','B',1,1,'{}');
@@ -38,8 +39,9 @@ export function memoryFixture(t,{encoder,extractor={extract:assert.fail},real}={
       return id;
     }
   });
-  if(!real)writer.manager.run=async(role,_job,action)=>action(api(role));
-  const service=new MemoryService(writer,encoder);
+  if(!real&&!account)writer.manager.run=async(role,_job,action)=>action(api(role));
+  if(account)writer.initialize();
+  const service=new MemoryService(writer,encoder,cloud);
   const ref=service.bind('owner',randomUUID(),'A',Date.now()+300000,1);
   const action=op=>service.handle('owner',ref,op);
   const configure=fields=>db.prepare("UPDATE memory_settings SET value=? WHERE role_id='A'").run(
@@ -53,7 +55,12 @@ export function memoryFixture(t,{encoder,extractor={extract:assert.fail},real}={
   function remember(content,{role='A',id=randomUUID(),tags=[],domain='event',sources=[],...other}={}){
     const row={id,title:'Example',content,domain:[domain],tags,importance:6,anchor:false,archived:false,hidden:false,
       pinned:false,created:'2026-01-01',...other};
-    writer.recordDecision(role,row,'native');
+    if(account){
+      // Seed a frozen prior store directly. The account writer cannot issue old approvals.
+      const digest=writer.digest(role,row);
+      db.prepare("INSERT INTO memory_clearance VALUES(?,?,?,'native')").run(role,id,digest);
+      if(!row.hidden&&!row.archived)db.prepare('INSERT INTO memory_visible_sources VALUES(?,?,?)').run(role,id,digest);
+    }else writer.recordDecision(role,row,'native');
     db.prepare("INSERT INTO memory_jobs(role_id,id,mode,state,created) VALUES(?,?,'auto','done',?)").run(role,id,Date.now());
     db.prepare("INSERT INTO memory_write_records VALUES(?,?,?,?,?)").run(role,id,id,id,JSON.stringify(sources));
     for(const msg of sources)db.prepare("INSERT INTO memory_source_map VALUES(?,?,?,1)").run(role,id,msg);
@@ -72,4 +79,18 @@ export function memoryFixture(t,{encoder,extractor={extract:assert.fail},real}={
       text:context.messages.slice(recent.length,-1).map(m=>m.content).join('\n')};
   }
   return {db,repo,ref,records,writer,service,add,remember,configure,action,recall};
+}
+
+// Graph unit tests exercise one already claimed synthetic batch. Queue eligibility
+// and the five-message threshold are exercised via spaceCheck in memory-space-queue.
+export async function extractClaim(f,role='A'){
+  const read=role==='A'?f.action:f.b;
+  const candidates=f.writer.candidatesFor(role).reverse().slice(0,20);
+  if(candidates.length){
+    const job=f.writer.repo.transaction(()=>f.writer.enqueue(role,undefined,undefined,{selected:false,rows:candidates}));
+    if(job)await f.writer.execute(role,job,false,()=>{
+      if(!f.writer.permissions(role).auto)throw Error('memory_write_disabled');
+    });
+  }
+  return read({action:'view'});
 }

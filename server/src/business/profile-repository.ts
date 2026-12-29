@@ -10,11 +10,12 @@ import {readWakeInput} from './wake-input.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
-import {memoryTables,memorySchema,trackReplyEdits} from '../memory/schema.ts';
+import {memoryTables,schemaForMemory,trackReplyEdits} from '../memory/schema.ts';
 import {appGrantSchema,RecoveryLog} from './recovery.ts';
 import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
 import {ConversationRepository} from './conversation-repository.ts';
+import {installTimeline} from './chat-timeline.ts';
 import {conversationMigration} from './conversation-schema.ts';
 import type {ConversationImport} from './conversation-import.ts';
 import {LifeRepository,localDate} from './life-repository.ts';
@@ -102,6 +103,7 @@ export class ProfileRepository {
           this.db.exec(migrations[index]);
           this.db.exec('PRAGMA user_version='+String(index+1));
         }
+        installTimeline(this.db);
         this.db.exec(trackReplyEdits);
       });
     }catch(error){this.db.close();throw error;}
@@ -353,7 +355,7 @@ export class ProfileRepository {
     const row=this.get('char',role);
     if(!row)return;
     const p=JSON.parse(row.payload);
-    const character=roleProfileFields({name:p.name,nickname:p.nickname,gender:p.gender,personality:p.personality,
+    const character=roleProfileFields({name:p.name,nickname:p.nickname,gender:p.gender,personality:p.personality,identity:p.identity,behavior:p.behavior,chatPrompt:p.chatPrompt,
       background:p.bs,relation:p.relation,prompt:p.prompt},12000);
     // Check refusals locally. No message contents, user profile, notes or worldbooks go into this request.
     const history=this.db.prepare(`SELECT author,payload FROM messages WHERE role_id=? AND deleted=0
@@ -537,7 +539,7 @@ export class ProfileRepository {
   enableBackground(){return this.enableSchema(backgroundSchema);}
   enablePlugins(){return this.enableSchema(pluginSchemaSQL);}
   enableAmber(){return this.enableSchema(amberSchema);}
-  enableMemory(){return this.enableSchema(memorySchema,true);}
+  enableMemory(account=false){return this.enableSchema(schemaForMemory(account),true);}
 
   private pageCursor=0;
   private pageSequence=0;

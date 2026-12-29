@@ -1,6 +1,7 @@
+/* global memoryBindingOptions */
 function createCharacters({phoneDialogs,state,permissionNames,systemText,route,view,esc,pic,role,name,avatar,button,
     heading,headingAction,menuKey,roleMenu,visibleInChat,save,saveState,field,quoteText,
-    ownerRoleTools,hasForegroundTools,appToolPermissionRows,accountMode,budgetText,activeVoice,uiIcon,voiceAPI,
+    ownerRoleTools,hasForegroundTools,appToolPermissionRows,accountMode,cardMemory,budgetText,activeVoice,uiIcon,voiceAPI,
     testRoleVoice,musicChatPreview,forumText,go,uuid,readImage,closeMenus}){
 let roleDraft=null, roleStep=0;
 function roleList(target){
@@ -26,6 +27,32 @@ function profileImagePicker(key,label,multiple=false){
   return '<div class="role-file-control"><input type="file" name="'+key+'" hidden '+(multiple?'multiple ':'')+
     'accept="image/png,image/jpeg,image/webp,image/gif"><button type="button" class="primary" data-role-file="'+key+'">'+label+'</button><output data-keep-language></output></div>';
 }
+function spaceSelector(r){
+  if(!accountMode||!cardMemory)return '';
+  const id=r.id;
+  queueMicrotask(async()=>{
+    const select=view.querySelector('#roleForm [data-card-space]');
+    if(!select||roleDraft?.id!==id)return;
+    const owner=state.roles.find(c=>c.id===id)||state.roles[0];
+    const caption=select.parentElement.querySelector('small');
+    try{
+      const options=owner?await cardMemory(owner.id,{action:'spaceOptions'}):{choices:[],bindings:[{target:'private'}],target:'private'};
+      if(!select.isConnected||roleDraft?.id!==id)return;
+      const active=options.choices.find(c=>c.active);
+      select.replaceChildren();
+      for(const [target,label] of Object.entries(memoryBindingOptions(options,forumText)))select.add(new Option(label,target));
+      if(active)select.dataset.active=active.id;
+      select.value=select.dataset.original=owner?.id===id?options.target:'private';
+      select.disabled=!active;
+      caption.textContent=active?forumText('同空间角色共享记忆和用户档案，私聊原文保持独立。','Characters share memories and the profile. Chats stay private.'):
+        forumText('可在记忆中心的管理记忆中创建共享空间。','Create a shared space under Manage memories.');
+    }catch{
+      caption.textContent=forumText('空间加载失败，保存角色不会更改绑定。','Spaces unavailable. Saving keeps the current binding.');
+    }
+  });
+  return '<label class="line">'+forumText('记忆空间','Memory space')+'<select data-card-space disabled><option value="private">'+
+    forumText('角色私有','Private')+'</option></select><small></small></label>';
+}
 function characterForm(){
   const r=roleDraft||{};
   const genderOptions=['男','女'];
@@ -33,7 +60,10 @@ function characterForm(){
     field('名字','name',r.name)+'<fieldset class="line role-gender"><legend>'+forumText('性别','Gender')+'</legend><div class="role-gender-options">'+
       genderOptions.map(g=>'<label><input type="radio" name="gender" value="'+g+'" '+(r.gender===g?'checked':'')+'>'+forumText(g,g==='男'?'Male':'Female')+'</label>').join('')+'</div></fieldset>'+
       '<details class="profile-avatar-picker"><summary>'+forumText('头像（选填）','Avatar (optional)')+'</summary>'+avatar(r)+profileImagePicker('avatar',forumText('添加头像','Add one'))+'</details>',
-    field('完整人物背景（BS）','bs',r.bs,'textarea')+field('与 User 的关系设定','relation',r.relation,'textarea')+field('性格介绍','personality',r.personality,'textarea'),
+    field('完整人物背景（BS）','bs',r.bs,'textarea')+field('与 User 的关系设定','relation',r.relation,'textarea')+field('性格介绍','personality',r.personality,'textarea')+
+      field(forumText('身份设定','Character identity'),'identity',r.identity,'textarea')+
+      field(forumText('行为习惯','Behavior'),'behavior',r.behavior,'textarea')+
+      field(forumText('对话提示词','Conversation prompt'),'chatPrompt',r.chatPrompt,'textarea')+spaceSelector(r),
     field('提示词','prompt',r.prompt,'textarea')+(r.references||[]).map(src=>'<img class="ref" alt="参考图" src="'+pic(src)+'">').join('')+
       '<div class="line">参考图'+profileImagePicker('references',forumText('选择文件','Choose files'),true)+'</div>'
   ];
@@ -181,7 +211,7 @@ async function submitRole(f,data){
       try{
         // Only the fields owned by this form may override the latest role.
         const draft={id:roleDraft.id};
-        for(const k of ['name','gender','bs','relation','personality','prompt']){
+        for(const k of ['name','gender','bs','relation','personality','identity','behavior','chatPrompt','prompt']){
           if(data.has(k)&&(k!=='gender'||data.get(k)))draft[k]=data.get(k).trim();
         }
         if(!draft.name){f.dataset.missingName='true';selectRoleStep(0);throw Error('请先输入角色名字。');}
@@ -198,8 +228,19 @@ async function submitRole(f,data){
         }
         if(avatar?.images.length)draft.avatar=avatar.images[0];
         if(refs?.images.length)draft.references=refs.images;
+        const select=f.querySelector('[data-card-space]');
+        const target=select&&!select.disabled&&select.value!==select.dataset.original?select.value:undefined;
+        if(target&&target!=='private'&&!await phoneDialogs.confirm(forumText('将新提取的记忆和用户档案与同空间角色共享？','Share newly extracted memories and the profile with characters in this space?')))return;
+        if(!f.isConnected||draft.id!==roleDraft.id)return;
         const roleEdit={draft,editing:route.editing};
         const persisted=await saveState({roleEdit});
+        let bindingError=false;
+        if(persisted&&target){
+          try{
+            await cardMemory(draft.id,{action:'spaceBind',target,expected:select.dataset.original,expectedActive:select.dataset.active,card:true});
+            select.dataset.original=target;
+          }catch{bindingError=true;}
+        }
         if(!f.isConnected)return;
         if(persisted){roleDraft={...roleEdit.saved};route.roleId=draft.id;}
         if(persisted)inputs.forEach((input,i)=>{
@@ -208,7 +249,7 @@ async function submitRole(f,data){
           roleImageReads.delete(input);
           input.closest('.role-file-control').querySelector('[data-clear-selection]')?.remove();
         });
-        f.querySelector('#error').textContent=persisted?'已保存角色。':roleEdit.error||'未确认保存，请先保留本页内容。';
+        f.querySelector('#error').textContent=bindingError?forumText('角色已保存，空间绑定未确认。请重新打开角色卡核对。','Character saved. Reopen the card to check the space binding.'):persisted?'已保存角色。':roleEdit.error||'未确认保存，请先保留本页内容。';
       }finally{delete f.dataset.busy;}
       return;
     }
@@ -219,7 +260,7 @@ async function importCharacter(t){
       const source=JSON.parse(await t.files[0].text());
       if(typeof source?.name!=='string'||!source.name.trim())throw new Error('当前支持包含 name 字段的单角色 JSON。');
       const r={id:uuid(),permissions:{}};
-      for(const k of ['name','nickname','gender','bs','relation','personality','prompt','voiceId','foodLikes','foodDislikes','foodReview'])if(typeof source[k]==='string')r[k]=source[k];
+      for(const k of ['name','nickname','gender','bs','relation','personality','identity','behavior','chatPrompt','prompt','voiceId','foodLikes','foodDislikes','foodReview'])if(typeof source[k]==='string')r[k]=source[k];
       if(pic(source.avatar))r.avatar=source.avatar;
       if(Array.isArray(source.references))r.references=source.references.filter(pic);
       state.roles.push(r);route.roleId=r.id;save();go('profile');

@@ -39,10 +39,15 @@ test('diagnostics distinguish discovery, validated calls, receipts and the final
   assert.deepEqual(trace.rounds.map(r=>[r.offered,r.selected,r.receipts,r.trigger]),[
     [1,['use_package'],1,'initial'],[1,[tool.name],1,'discovery'],[1,[],0,'tools']]);
   assert.equal(trace.rounds[1].toolMs,7);
+  assert.deepEqual(trace.rounds[1].events,[
+    {kind:'tool_call',slot:1,tool:tool.name},{kind:'tool_result',slot:1,state:'received'}
+  ]);
+  assert.equal(trace.rounds[2].events,undefined);
   const rows=bill.list().reverse();
   assert.equal(rows.length,3);
   assert.deepEqual(rows.map(r=>[r.trace.selected,r.trace.packages]),[[1,1],[1,0],[0,0]]);
   for(const {trace} of rows){
+    assert.equal(trace.events,undefined);
     assert.equal(trace.connectedMs,2);
     assert.equal(trace.sentMs,5);
     assert.equal(trace.headersMs,15);
@@ -102,6 +107,10 @@ for(const success of [true,false])test('one ledger entry for discovery-free musi
   assert.equal(budget.diagnostics().modelCalls,1);
   assert.equal(budget.diagnostics().modelLimit,5);
   assert.equal(trace.rounds[0].receipts,success?2:1);
+  assert.deepEqual(trace.rounds[0].events,[
+    {kind:'tool_call',slot:1,tool:search.name},{kind:'tool_result',slot:1,state:'received'},
+    ...success?[{kind:'tool_call',slot:2,tool:invite.name},{kind:'tool_result',slot:2,state:'pending'}]:[]
+  ]);
   assert.equal(JSON.parse(result).reply,success?'Here is an invitation.':'Which track did you mean?');
   assert.deepEqual(events,[[search.name,{title}],...success?[[invite.name,{title,artist}]]:[]]);
   assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM model_requests').all()),/UNSAVED|Fixture|never-store|invitation/);

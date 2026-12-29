@@ -8,7 +8,7 @@ import type {Readable} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
-import {openAuthority,publishCandidate} from '../business/authority.ts';
+import {openAuthority,publishCandidate,withNotificationSnapshot} from '../business/authority.ts';
 import {ProfileRepository} from '../business/profile-repository.ts';
 import {backupLibrary} from '../business/library-backup.ts';
 import {hash} from '../memory/ob.ts';
@@ -25,23 +25,53 @@ const models='models.sqlite3';
 const business='business.db';
 const present=(db:DatabaseSync,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 
-async function vaultFiles(folder:string,db:DatabaseSync,files:Map<string,string>){
-  if(!present(db,'memory_runtime_registry'))return;
-  async function walk(name:string){
-    const path=join(folder,name);
-    if(!existsSync(path))return;
-    if(await realpath(path)!==path)throw Error('Invalid vault path');
-    const info=await lstat(path);
-    if(info.isDirectory()){
-      for(const entry of await readdir(path))await walk(name+'/'+entry);
-    }else{
-      if(!info.isFile()||info.nlink!==1||!validPath(name))throw Error('Invalid vault entry');
-      files.set(name,path);
+function vaultRegistry(db:DatabaseSync){
+  const registry=new Map<string,{role:string;owners:string[]}>();
+  if(present(db,'memory_runtime_registry')){
+    for(const row of db.prepare('SELECT space,role_id FROM memory_runtime_registry').all()){
+      const role=String(row.role_id),id=hash(row.space+'\0'+role);
+      if(registry.has(id))throw Error('Ambiguous vault');
+      const owners=['snow-phone','nellie'].map(prefix=>hash(prefix+'-memory-v1:'+JSON.stringify([row.space,role])));
+      registry.set(id,{role,owners});
     }
   }
-  for(const row of db.prepare('SELECT space,role_id FROM memory_runtime_registry').all()){
-    const base='memory/'+hash(row.space+'\0'+row.role_id);
-    await walk(base+'/owner');await walk(base+'/vault');
+  return registry;
+}
+
+// Inventory the actual tree before omitting a cleared role. Never silently drop
+// an unknown file or expand the authenticated archive format to include it.
+async function vaultFiles(folder:string,registry:ReturnType<typeof vaultRegistry>,files:Map<string,string>,clear?:string){
+  const root=join(folder,'memory');
+  if(!(await readdir(folder)).includes('memory'))return;
+  async function directory(path:string){
+    if(!(await lstat(path)).isDirectory()||await realpath(path)!==path)throw Error('Invalid vault directory');
+    return readdir(path);
+  }
+  let bytes=0;
+  async function walk(name:string,include:boolean){
+    const path=join(folder,name),info=await lstat(path);
+    if(!validPath(name))throw Error('Invalid vault path');
+    if(info.isDirectory()){
+      for(const entry of await directory(path))await walk(name+'/'+entry,include);
+    }else{
+      if(!info.isFile()||info.nlink!==1||await realpath(path)!==path)throw Error('Invalid vault entry');
+      bytes+=info.size;
+      if(bytes>archiveLimit)throw Error('Vault too large');
+      if(include)files.set(name,path);
+    }
+  }
+  for(const id of await directory(root)){
+    const record=registry.get(id);
+    if(!record)throw Error('Unregistered vault');
+    const base='memory/'+id,entries=await directory(join(folder,base));
+    if(!entries.includes('owner')||entries.some(e=>e!=='owner'&&e!=='vault'))throw Error('Unsupported vault layout');
+    const marker=join(folder,base,'owner'),info=await lstat(marker);
+    if(!info.isFile()||info.size!==64)throw Error('Invalid vault owner');
+    await walk(base+'/owner',record.role!==clear);
+    if(!record.owners.includes(readFileSync(marker,'utf8')))throw Error('Vault owner mismatch');
+    if(entries.includes('vault')){
+      for(const entry of await directory(join(folder,base,'vault')))await walk(base+'/vault/'+entry,record.role!==clear);
+    }
   }
 }
 
@@ -71,6 +101,7 @@ async function snapshot(folder:string,stage:string,role?:string){
     const db=openDatabase('business',join(stage,business));
     try{
       db.exec('DROP TABLE recovery_head; DELETE FROM operations');
+      await vaultFiles(folder,vaultRegistry(db),files,role);
       if(role)clearInteractions(db,role,requests);
       else{
         for(const table of ['role_app_grants','role_app_defaults','role_game_matches','role_plugin_grants'])
@@ -83,7 +114,6 @@ async function snapshot(folder:string,stage:string,role?:string){
         const digest=String(row.sha256);
         files.set('media/objects/'+digest,await authority.repo.library!.files.path(digest));
       }
-      await vaultFiles(folder,db,files);
     }finally{db.close();}
     return files;
   }finally{authority.repo.close();}
@@ -106,7 +136,7 @@ async function prepare(stage:string,next:string){
     try{
       const sourceDigest=db.prepare('SELECT digest FROM imports').get()?.digest;
       const files=new Map<string,string>();
-      await vaultFiles(stage,db,files);
+      await vaultFiles(stage,vaultRegistry(db),files);
       for(const [name,path] of files){
         const target=join(next,name);
         await mkdir(dirname(target),{recursive:true,mode:0o700});
@@ -184,6 +214,13 @@ export function accountArchives(root:string,origin:string,app:FastifyInstance,id
           if(t.action!=='export'){
             const allowed=new Set(['business','memory',models,models+'-wal',models+'-shm','replacement',wakeFile]);
             if((await readdir(folder)).some(name=>!allowed.has(name)))throw Error('Unexpected account files');
+          }
+          if(t.action==='import'&&(await readdir(folder)).includes('memory')){
+            const registry:ReturnType<typeof vaultRegistry>=new Map();
+            withNotificationSnapshot(join(folder,'business'),db=>{
+              for(const [id,record] of vaultRegistry(db))registry.set(id,record);
+            });
+            await vaultFiles(folder,registry,new Map());
           }
           if(t.action==='export'||t.action==='clear'){
             const files=await snapshot(folder,work,t.action==='clear'?t.role:undefined);

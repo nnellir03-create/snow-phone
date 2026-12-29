@@ -12,65 +12,65 @@ import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selectio
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {currentFiles,qualifierMatch} from './vault-index.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
-import {locked,materialSource} from './catalog.ts';
+import {externalLinks} from './exchange.ts';
+import {sharedSpace,spaceLinks,spaceId} from './spaces.ts';
+import {locked,materialSource,materials,materialRows} from './catalog.ts';
 import type {MemoryService,memoryTurn} from './service.ts';
 import type {MidtermInput,MidtermRead} from './midterm.ts';
-import {advancedHits,queryOptions,type ReadQuery,type Snapshot} from './query.ts';
+import {advancedHits,quotedTopic,documentRequest,queryOptions,spaceOptions,type ReadQuery,type Snapshot} from './query.ts';
+
+export {privateDocumentRows} from './query.ts';
 
 const query=z.string().trim().min(1).max(256);
 const ref=z.uuid();
 const note={title:z.string().trim().min(1).max(20),content:z.string().trim().min(1).max(4000)};
-const tools={
+import {isProposal,mayPropose,proposals,propose,sourceAllowed} from './proposals.ts';
+const spaceTools={
+  ...proposals,
+  get_memory_by_title:z.strictObject({title:z.string().trim().min(1).max(512),chunk_index:z.int().nonnegative().optional(),
+    chunk_range:z.string().max(11).optional(),query:query.optional(),limit:z.int().min(1).max(10).optional()}),
+  query_memory_links:z.strictObject({source_title:z.string().trim().min(1).max(512).optional(),
+    target_title:z.string().trim().min(1).max(512).optional(),link_type:z.string().trim().min(1).max(100).optional(),
+    limit:z.int().min(1).max(10).optional()}).refine(v=>!!(v.source_title||v.target_title)),
   recall_character_memory:z.strictObject({query}),
+  remember_character_memory:z.strictObject({...note,domain:z.enum(domains)}),
+  update_character_memory:z.strictObject({ref,...note})
+};
+const tools={
+  ...spaceTools,
   breathe_character_memory:z.strictObject({query}),
   explore_memory_network:z.strictObject({concept:query}),
   read_character_letters:z.strictObject({query:z.string().max(256)}),
-  remember_character_memory:z.strictObject({...note,domain:z.enum(domains)}),
-  update_character_memory:z.strictObject({ref,...note}),
   anchor_character_memory:z.strictObject({ref,anchored:z.boolean()}),
   forget_character_memory:z.strictObject({ref}),
   write_character_letter:z.strictObject({title:z.string().trim().min(1).max(120),content:note.content})
 };
 type Name=keyof typeof tools;
 const names=Object.keys(tools) as Name[];
-const reads=new Set<Name>(['recall_character_memory','breathe_character_memory','explore_memory_network','read_character_letters']);
+const reads=new Set<Name>(['get_memory_by_title','query_memory_links','recall_character_memory','breathe_character_memory','explore_memory_network','read_character_letters']);
 const creates=new Set<Name>(['remember_character_memory','write_character_letter']);
-const define=(name:Name,advanced=false)=>{
+const define=(name:Name,advanced=false,account=false)=>{
   const extended=advanced&&name==='recall_character_memory';
-  const schema=extended?queryOptions:tools[name];
+  const schema=extended?(account?spaceOptions:queryOptions):tools[name];
   const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
-  return {name,description:extended?privateMemoryV1.advancedRecall:privateMemoryV1[name],
+  return {name,description:extended?privateMemoryV1.advancedRecall+(account?privateMemoryV1.spaceSearch:''):privateMemoryV1[name],
     inputSchema,validateArguments:(args:unknown)=>schema.safeParse(args).success};
 };
-const definitions=names.map(name=>define(name));
+const accountTools=(Object.keys(spaceTools) as (keyof typeof spaceTools)[]).map(name=>define(name,false,true));
+let standaloneTools:ReturnType<typeof define>[]|undefined;
 const advancedDefinition=define('recall_character_memory',true);
+const accountDefinition=define('recall_character_memory',true,true);
 const unavailable={status:'unavailable'} as const;
 type Context=Parameters<typeof memoryRoom>[0];
 type Projection={room:number;render:(items:object[])=>string};
-const quotedTopic=(text:string)=>text.match(/[“「『《"‘]([^”」』》"’\r\n]{1,256})[”」』》"’]/u)?.[1]?.trim();
-function documentRequest(text:string){
-  const paragraph=text.match(/第\s*([1-9]\d{0,4})\s*段|\bparagraph\s+([1-9]\d{0,4})\b/iu);
-  const title=paragraph&&quotedTopic(text);
-  if(title&&paragraph)return {title,paragraph:Number(paragraph[1]??paragraph[2])};
-}
-// Narrow the authorized material pool before ranking, including any local
-// vector search. A paragraph can contain several original chunks.
-export function privateDocumentRows(text:string,rows:Bucket[]){
-  const request=documentRequest(text);
-  if(!request)return;
-  if(notePrivacyBoundary(text)||automaticMemoryBoundary(text))return [];
-  const matches=rows.filter(r=>r.material?.origin==='document'&&r.title===request.title);
-  if(new Set(matches.map(r=>r.material!.id)).size!==1)return [];
-  return matches.filter(r=>r.material!.paragraph===request.paragraph);
-}
-
 // Full-message recall already ran. Use only a specific topic supplied by the
 // user for a narrower lookup. Never scan the mailbox on an ordinary turn.
-function extraReads(text:string){
+function standaloneReads(text:string){
   const plan:{name:Name;args:Record<string,string>}[]=[];
   if(notePrivacyBoundary(text)||automaticMemoryBoundary(text))return plan;
   const topic=quotedTopic(text);
   const letters=/(?:读|讀|看|查|翻|找|回顾|收到|收件|念).{0,18}(?:明信片|信件|来信|來信|封信|的信(?!息|用|号|心|任)|信箱|信匣)|(?:读|讀|收|念)信(?!息|用|号)|(?:明信片|信件|封信|来信|來信|信箱).{0,12}(?:内容|说了|写了|哪一句|读|看|查|吗|呢)|\b(?:read|find|check|show|search|look up|what|which|see|open)\b.{0,48}\b(?:letters?|postcards?|mailbox|inbox)\b/iu.test(text);
+
   if(letters){
     const recent=/最近|最新|recent|latest/iu.test(text);
     plan.push({name:'read_character_letters',args:{query:recent?'':topic??''}});
@@ -85,24 +85,36 @@ function extraReads(text:string){
   return plan;
 }
 
-// Only the authenticated chat route constructs this capability. It is never a browser action.
-export function openMemoryTools(service:MemoryService,owner:string,binding:z.infer<typeof memoryTurn>,turn:string,attempt:string){
+// The authenticated chat and owner panel use the same turn-bound capability.
+export function openMemoryTools(service:MemoryService,owner:string,binding:z.infer<typeof memoryTurn>,turn:string,attempt:string,allowLookup=true,panel=false){
   const writer=service.writer,role=service.current(owner,binding),message=binding.message;
+  const space=sharedSpace(writer,role);
   const source=writer.source(role,message);
   if(!source||source.author!=='user')return;
   const policy=writer.permissions(role);
-  const canRead=policy.read&&policy.value.retrieve;
+  const canRead=allowLookup&&policy.read&&policy.value.retrieve;
   const canWrite=policy.auto&&policy.value.write&&!policy.value.review;
   const declined=automaticMemoryBoundary(source.text);
-  const offered=definitions.filter(({name})=>reads.has(name)?canRead:canWrite&&(canRead||creates.has(name))&&
-    (!declined||name==='forget_character_memory')).map(tool=>
-      policy.value.advancedQueries&&tool.name==='recall_character_memory'?advancedDefinition:tool);
+  const proposeHere=writer.account&&canRead&&!declined&&policy.auto&&policy.value.write&&sourceAllowed(writer,role,message);
+  const definitions=writer.account?accountTools:(standaloneTools??=names.map(name=>define(name)));
+  const offered=definitions.filter(({name})=>{
+    if(isProposal(name))return proposeHere&&mayPropose(writer,role,name);
+    if(name==='get_memory_by_title'||name==='query_memory_links')return writer.account&&canRead&&
+      !!policy.value.advancedQueries&&(name!=='query_memory_links'||policy.value.structure!==false);
+    return reads.has(name)?canRead:canWrite&&(canRead||creates.has(name))&&(!declined||name==='forget_character_memory');
+  }).map(tool=>
+      policy.value.advancedQueries&&tool.name==='recall_character_memory'?(writer.account?accountDefinition:advancedDefinition):tool);
   if(!offered.length)return;
   let revision=service.revision(role);
   const evidence=new Map<string,Bucket>(),references=new Map<string,Bucket>();
+  const entityRefs=new Map<string,Bucket>();
+  const entityRef=(row:Bucket)=>proposeHere&&row.material?.space&&row.material.origin!=='document'&&!locked(writer,role,row.id)?randomUUID():undefined;
   let tokens=0,count=0,changed=false;
   let midterm:MidtermRead|undefined;
   let clock:MidtermInput|undefined,usedTime=false;
+  type Edge=ReturnType<typeof spaceLinks>[number];
+  const relations:Edge[]=[];
+  const currentEdges=(pool:Bucket[])=>[...spaceLinks(writer,spaceId(writer,role)),...externalLinks(writer,role,pool)];
   const snapshots=new Map<string,Snapshot>();
   const delivered=new Set<string>();
   // Only an exact readback of this turn's own write may replace its old file
@@ -113,8 +125,13 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(service.current(owner,binding)!==role||!current||current.revision!==source.revision||current.text!==source.text||
        current.author!=='user'||!writer.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=?').get(role,message,turn))
       return fail(403,'memory_source_invalid');
-    if(revision!==service.revision(role)||!isDeepStrictEqual(policy,writer.permissions(role))||
+    if(space!==sharedSpace(writer,role)||revision!==service.revision(role)||!isDeepStrictEqual(policy,writer.permissions(role))||
       !currentFiles(evidence.values(),readback)||service.modelRows(role,[...evidence.values()]).length!==evidence.size)return fail(403,'memory_stale');
+    if(relations.length){
+      const live=currentEdges([...evidence.values()]);
+      if(relations.some(r=>!live.some(e=>e.source===r.source&&e.target===r.target&&e.type===r.type&&
+        e.weight===r.weight&&e.description===r.description)))return fail(403,'memory_stale');
+    }
     midterm?.verify();
     if(usedTime&&clock?.timeAllowed?.()===false)return fail(403,'memory_stale');
   };
@@ -152,33 +169,50 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   }
   function memories(rows:Bucket[],projection?:Projection){
     if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
-    if(policy.value.advancedQueries||projection)rows=rows.filter(row=>!delivered.has(row.content));
+    if(writer.account||policy.value.advancedQueries||projection)rows=rows.filter(row=>!delivered.has(row.content));
     const editable=canWrite?writer.editableCandidates(role,rows):undefined;
     const candidates=rows.map(row=>({
+      ...proposeHere&&{entity_ref:entityRef(row)},
       ...(editable?.has(row)&&{ref:randomUUID()}),
       ...(row.material&&{source:materialSource(row)}),
-      title:row.title,content:row.content,anchored:row.anchor
+      title:row.title,content:row.content,...!writer.account&&{anchored:row.anchor}
     }));
     const {items,cost}=select(candidates,projection);
     const used=items.map(item=>{
       const row=rows[candidates.indexOf(item)];
+      if(item.entity_ref)entityRefs.set(item.entity_ref,row);
       if(item.ref)references.set(item.ref,row);
       if(!evidence.has(row.id))evidence.set(row.id,row);
       delivered.add(row.content);
       return row;
     });
-    if(used.length)service.recordToolRead(role,turn,attempt,used,cost);
-    return {status:items.length?'found':'unavailable',items};
+    if(!panel&&used.length)service.recordToolRead(role,turn,attempt,message,used,cost);
+    return {status:items.length?'found':'unavailable',items,...writer.account&&!rows.length&&{reason:'no_results'}};
   }
-  async function advanced(ob:OBAdapter,args:ReadQuery,check:()=>void){
+  async function advanced(ob:OBAdapter|undefined,args:ReadQuery,check:()=>void,target?:string){
     check();
     const snapshotId=args.snapshotId??randomUUID();
     const previous=snapshots.get(snapshotId);
     if(args.snapshotId&&!previous)return fail(403,'memory_reference_invalid');
     const filters=previous?.filters??args;
-    const raw=await ob.list(check);
+    const raw=ob?await ob.list(check):[];
     check();
-    const hits=advancedHits(service,role,raw,filters,clock);
+    let hits=advancedHits(service,role,raw,filters,clock);
+    if(target)hits=hits.filter(h=>h.row.title===target);
+    if(!ob&&!previous&&filters.query&&filters.query!=='*'){
+      const verifyScope=()=>{
+        check();
+        const current=advancedHits(service,role,raw,filters,clock);
+        if(!isDeepStrictEqual(current.map(h=>h.digest),hits.map(h=>h.digest)))fail(409,'memory_stale');
+      };
+      const ranked=await service.searchSpace(role,filters.query,verifyScope,'manual',hits.map(h=>h.row),filters.threshold);
+      const order=new Map(ranked.map((r,i)=>[r.id,i]));
+      hits=hits.filter(h=>order.has(h.row.id)).sort((a,b)=>order.get(a.row.id)!-order.get(b.row.id)!);
+    }
+    if(previous){
+      const order=new Map([...previous.allowed.keys()].map((id,i)=>[id,i]));
+      hits.sort((a,b)=>(order.get(a.row.id)??Infinity)-(order.get(b.row.id)??Infinity));
+    }
     if(!previous)snapshots.set(snapshotId,{filters,allowed:new Map(hits.map(h=>[h.row.id,h.digest]))});
     const items:typeof hits[number]['item'][]=[];
     const used:Bucket[]=[];
@@ -188,24 +222,41 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       if(items.length>=(args.limit??filters.limit??10)||count+items.length>=policy.value.count)break;
       if(previous&&previous.allowed.get(hit.row.id)!==hit.digest||delivered.has(hit.row.content)||
         midterm?.texts.includes(hit.row.content))continue;
-      const bytes=estimateText(JSON.stringify({...result,items:[...items,hit.item]}));
+      const item={...hit.item,...proposeHere&&{entity_ref:entityRef(hit.row)}};
+      const bytes=estimateText(JSON.stringify({...result,items:[...items,item]}));
       if(bytes>3400||bytes+tokens>policy.value.budget)continue;
-      items.push(hit.item);
+      if(item.entity_ref)entityRefs.set(item.entity_ref,hit.row);
+      items.push(item);
       size=bytes;
       used.push(hit.row);
       delivered.add(hit.row.content);
+      if(writer.account&&hit.edge)relations.push(hit.edge);
       if(hit.anchor&&!evidence.has(hit.anchor.id))evidence.set(hit.anchor.id,hit.anchor);
       if(!evidence.has(hit.row.id))evidence.set(hit.row.id,hit.row);
     }
-    if(!items.length)return {status:'unavailable',items:[]};
+    if(!items.length)return {status:'unavailable',items:[],...writer.account&&!previous&&!hits.length&&{reason:'no_results'}};
     if(filters.startTime||filters.endTime)usedTime=true;
     check();
     count+=items.length;tokens+=size;
-    service.recordToolRead(role,turn,attempt,used,size);
+    if(!panel)service.recordToolRead(role,turn,attempt,message,used,size);
     return result;
   }
-  async function read(ob:OBAdapter,name:Name,args:Record<string,unknown>,check:()=>void,projection?:Projection){
+  async function read(ob:OBAdapter|undefined,name:Name,args:Record<string,unknown>,check:()=>void,projection?:Projection){
     check();
+    if(!ob){
+      if(name==='get_memory_by_title'||name==='query_memory_links'){
+        const request=name==='get_memory_by_title'?{title:args.title,chunkIndex:args.chunk_index,chunkRange:args.chunk_range,
+          query:args.query,limit:args.limit}:{title:args.source_title??args.target_title,direction:args.source_title?'out':'in',
+          linkType:args.link_type,limit:args.limit};
+        const parsed=spaceOptions.safeParse(request);
+        if(!parsed.success)return fail(400,'invalid_tool_arguments');
+        return advanced(undefined,parsed.data,check,args.source_title&&args.target_title?String(args.target_title):undefined);
+      }
+      if(name!=='recall_character_memory')return fail(403,'memory_forbidden');
+      const query=String(args.query??'');
+      const rows=await service.searchSpace(role,query,check,'manual');
+      return memories(rows,projection);
+    }
     if(name==='read_character_letters'){
       const {items}=select(await readRoleLetters(ob,String(args.query),check),projection);
       return {status:items.length?'found':'unavailable',items};
@@ -248,11 +299,11 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   }
   async function preload(context:Context,signal:AbortSignal,guard:()=>void=()=>{},cache?:TurnReads){
     const loaded:string[]=[];
-    if(!canRead)return loaded;
+    if(writer.account||!canRead)return loaded;
     const check=()=>{signal.throwIfAborted();guard();verify()};
     const active=preloadDeadline?AbortSignal.any([signal,preloadDeadline]):signal;
     const permitted=()=>{active.throwIfAborted();check()};
-    for(const {name,args} of extraReads(statement)){
+    for(const {name,args} of standaloneReads(statement)){
       if(active.aborted){check();break}
       if(!reads.has(name)||!has(name)||!tools[name].safeParse(args).success)continue;
       const render=(items:object[])=>memoryPromptsV1.recall+'\n'+JSON.stringify({tool:name,items});
@@ -266,7 +317,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       }
       // Optional reads share the same local executor, evidence checks, item
       // limit and memory budget as the recall already in this request.
-      const result=await abortable(writer.manager.run(role,attempt,ob=>read(ob,name,args,permitted,{room,render})),active)
+      const result=await abortable(writer.run(role,attempt,ob=>read(ob,name,args,permitted,{room,render})),active)
         .catch(error=>{
           if(error instanceof ServiceError&&error.status===403)throw error;
           return undefined;
@@ -321,7 +372,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const name=call.name as Name;
     if(!available().includes(name))return fail(403,'memory_forbidden');
     const parsed=policy.value.advancedQueries&&name==='recall_character_memory'?
-      queryOptions.safeParse(call.arguments):tools[name].safeParse(call.arguments);
+      (writer.account?spaceOptions:queryOptions).safeParse(call.arguments):tools[name].safeParse(call.arguments);
     if(!parsed.success)return fail(400,'invalid_tool_arguments');
     if(reads.has(name)&&(count>=policy.value.count||tokens>=policy.value.budget))
       return {status:'unavailable',items:[]};
@@ -331,31 +382,43 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     let value:Record<string,unknown>;
     try{
       if(reads.has(name)){
-        value=await writer.manager.run<Record<string,unknown>>(role,attempt,ob=>name==='recall_character_memory'&&policy.value.advancedQueries&&
+        value=await writer.run<Record<string,unknown>>(role,attempt,ob=>name==='recall_character_memory'&&policy.value.advancedQueries&&
           Object.keys(args).some(key=>key!=='query')?advanced(ob,args as ReadQuery,check):read(ob,name,args,check));
       }else{
         changed=true;
         // Do not let a retried turn switch from one kind of side effect to another.
-        const key='role-action:'+hash(JSON.stringify([role,turn]));
+        const turnDigest=hash(JSON.stringify([role,turn]));
+        const oldKey=(panel?'panel-action:':'role-action:')+turnDigest;
+        if(writer.account&&writer.db.prepare(`SELECT 1 FROM memory_intents WHERE role_id=? AND fingerprint IN (?,?)
+          UNION ALL SELECT 1 FROM memory_jobs WHERE role_id=? AND id=?`).get(role,oldKey,'chat-'+turnDigest,role,'chat-'+turnDigest))
+          return {...unavailable,reason:'historical_turn'};
+        const key=writer.account?'space-'+oldKey:oldKey;
         const signature=key+':'+hash(JSON.stringify([name,{...args,ref:previous?.id}]));
-        const allowed=writer.repo.transaction(()=>{
+        const claimAction=()=>{
           const claim=writer.db.prepare('INSERT OR IGNORE INTO memory_intents VALUES(?,?,?)').run(role,key,signature);
           if(claim.changes)return true;
           return 'content' in args&&writer.db.prepare('SELECT nonce FROM memory_intents WHERE role_id=? AND fingerprint=?').get(role,key)?.nonce===signature;
-        });
-        if(!allowed)return unavailable;
-        if(name==='write_character_letter'){
+        };
+        if(isProposal(name)){
+          check();
+          value=writer.repo.transaction(()=>claimAction()?propose(service,role,message,name,args,entityRefs):unavailable);
+        }else if(!writer.repo.transaction(claimAction))return unavailable;
+        else if(name==='write_character_letter'){
           const letter=tools.write_character_letter.parse(args);
-          value=await writer.manager.run(role,attempt,ob=>writeRoleLetter(ob,writer,role,turn,letter,check));
+          value=await writer.run(role,attempt,async ob=>{
+            return ob?writeRoleLetter(ob,writer,role,turn,letter,check):unavailable;
+          });
         }else if('content' in args){
           const domain=domains.find(d=>d===('domain' in args?args.domain:previous?.domain[0]));
           if(!domain)return unavailable;
           const result=await writer.rememberFromChat(role,turn,message,{title:args.title,content:args.content,domain},check,previous,
             row=>{readback=row});
-          value={status:result.status};
+          value={status:result.status,...result.reason&&{reason:result.reason}};
         }else if(previous){
           const anchored=name==='anchor_character_memory'?tools.anchor_character_memory.parse(args).anchored:undefined;
-          value=await writer.manager.run(role,attempt,ob=>changeFlag(ob,previous,anchored,check));
+          value=await writer.run(role,attempt,async ob=>{
+            return ob?changeFlag(ob,previous,anchored,check):unavailable;
+          });
         }else return unavailable;
         if(previous&&['updated','forgotten','anchored','released'].includes(String(value.status))){
           if(revision!==service.revision(role))return fail(403,'memory_stale');
@@ -364,7 +427,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
         }
       }
     }catch(error){
-      if(error instanceof ServiceError&&error.status===403)throw error;
+      if(error instanceof ServiceError&&(error.status===403||panel||isProposal(name)))throw error;
       value=unavailable;
     }finally{readback=undefined}
     check();

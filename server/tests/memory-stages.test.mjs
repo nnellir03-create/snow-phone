@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryFixture} from './memory-15-fixture.mjs';
+import {chromium} from 'playwright';
+import {fileURLToPath} from 'node:url';
 
 const stage={enabled:true,care:true,columns:['Progress','Mood','Relationship','Promises']};
 const options={organize:true,write:true,review:false,stage};
@@ -13,6 +15,74 @@ function record(t,fn=async data=>make(data)){
   f.configure(options);
   return {...f,stages:f.writer.stages,packets};
 }
+test('Mobile summary form saves role thresholds, column guidance and an opt-in review',async t=>{
+  const f=memoryFixture(t,{account:true});
+  f.configure(options);
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  await page.exposeFunction('action',op=>f.action(op));
+  await page.setContent('<main></main>');
+  await page.addScriptTag({path:fileURLToPath(new URL('../../frontend/memory-catalog.js',import.meta.url))});
+  await page.evaluate(async()=>{
+    const view=document.querySelector('main'),identity=x=>x;
+    const s={...await window.action({action:'view',section:'settings'}),screen:{key:'phase'}};
+    const catalog=createMemoryCatalog({view,tr:identity,esc:identity,group:identity,status:identity,row:identity,
+      toggle:(key,caption,on)=>'<input id="'+key+'" type="checkbox" '+(on?'checked':'')+'>',
+      btn:key=>'<button id="'+key+'">'+key+'</button>',sync:async(s,op)=>{await window.action(op);view.dataset.saved='yes'}});
+    view.innerHTML=catalog.phasePage(s);
+    view.onchange=e=>{if(e.target.type==='checkbox')s.screen.draft[e.target.id]=e.target.checked};
+    view.querySelector('#phaseSave').onclick=()=>catalog.phaseAction(s,'phaseSave');
+  });
+  await page.fill('[data-fact=countThreshold]','0');
+  await page.fill('[data-fact=windowPercent]','82');
+  await page.fill('[data-fact=guidance]','保留日期\n\n原话');
+  await page.check('#dialogueReview');
+  await page.click('#phaseSave');
+  await page.waitForSelector('main[data-saved=yes]',{state:'attached'});
+  const saved=f.writer.permissions('A').value.stage;
+  assert.equal(saved.countThreshold,0);
+  assert.equal(saved.windowPercent,82);
+  assert.equal(saved.dialogueReview,true);
+  assert.deepEqual(saved.guidance,['保留日期','','原话','']);
+});
+
+test('Summary thresholds and preferences are role scoped and never rewrite the source',async t=>{
+  const f=record(t);
+  const custom={...stage,countThreshold:2,windowPercent:85,rules:'保留 Lin 🌙',guidance:['Keep dates','','','']};
+  f.configure({stage:custom});
+  f.add('  untouched  🌙 ',{hours:0});
+  f.stages.pressure('A',8000,10000);
+  await f.stages.generate('A');
+  assert.equal(f.packets.length,0);
+  f.add('another message',{hours:0});
+  await f.stages.generate('A');
+  assert.equal(f.packets[0].messages[0].text,'  untouched  🌙 ');
+  assert.deepEqual(f.packets[0].preferences,{rules:custom.rules,guidance:custom.guidance});
+  f.configure({stage:{...custom,countThreshold:0}});
+  for(let i=0;i<17;i++)f.add('fresh '+i,{hours:0});
+  await f.stages.generate('A');
+  assert.equal(f.packets.length,1);
+  f.stages.pressure('A',8500,10000);
+  await f.stages.generate('A');
+  assert.equal(f.packets.length,2);
+});
+
+test('Compression keeps the prior handoff and defers whole new messages when they compete for bytes',async t=>{
+  const f=record(t,async packet=>({events:[],sections:packet.columns.map(column=>({
+    column,text:'旧'.repeat(390),sources:[packet.messages[0].id]}))}));
+  f.configure({stage:{...stage,columns:['A','B','C','D','E','F','G','H']}});
+  f.add('first');
+  await f.action({action:'summarize'});
+  const a=f.add('a'.repeat(7000)),b=f.add('b'.repeat(7000));
+  await f.action({action:'summarize'});
+  assert.equal(f.packets[1].previous?.sections.length,8);
+  assert.deepEqual(f.packets[1].messages.map(m=>m.id),[a]);
+  await f.action({action:'summarize'});
+  assert.deepEqual(f.packets[2].messages.map(m=>m.id),[b]);
+  assert.ok(f.packets.every(p=>Buffer.byteLength(JSON.stringify(p))<=20000));
+});
+
 test('A phase starts at sixteen user messages and concurrent manual requests do not pay twice',async t=>{
   const f=record(t);
   for(let i=0;i<15;i++){

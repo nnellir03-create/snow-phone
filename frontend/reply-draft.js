@@ -15,8 +15,9 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
     const targets=result.reply.bubbles.length?siblings:[];
     const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
     if(targets.length)state.messages=state.messages.filter(item=>!targets.includes(item));
+    const replyTime=targets[0]?.createdAt??Date.now();
     const replies=result.reply.bubbles.map((bubble,index)=>({...targets[index],role:id,text:bubble,author:'char',
-      createdAt:targets[index]?.createdAt??Date.now()+index,turnId,attemptId}));
+      createdAt:replyTime,turnId,attemptId}));
     for(const reply of replies){
       if(reply.charMedia?.kind==='image')delete reply.photo;
       delete reply.stickerIndex;

@@ -4,6 +4,7 @@ import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {turnId} from '../contracts.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
+import {installTimeline} from './chat-timeline.ts';
 import {hasAccountHistory} from './account-history.ts';
 import {withdrawn} from './chat-actions.ts';
 import {field,record,validId} from './conversation-import.ts';
@@ -52,6 +53,7 @@ function convertCopy(db:DatabaseSync){
       original_author TEXT NOT NULL,attempt_id TEXT,original_turn_id TEXT,
       FOREIGN KEY(role_id,message_id) REFERENCES messages(role_id,id)
     ) STRICT;`);
+  installTimeline(db);
   const shift=Number(db.prepare('SELECT COALESCE(MAX(ordinal),-1)+1 AS n FROM account_history_messages').get()!.n);
   db.prepare('UPDATE messages SET ordinal=ordinal+?').run(shift);
   if(exists('amber_sessions'))db.prepare(`UPDATE amber_sessions SET first_ordinal=first_ordinal+?,last_ordinal=last_ordinal+?

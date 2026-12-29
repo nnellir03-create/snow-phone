@@ -474,7 +474,7 @@ export class ContextBuilder {
     const history:ChatEntry[] = chat?.history??input.history.filter(item => !(input.current.id && item.id === input.current.id) &&
       !(item === latest && !item.id && item.role === 'user' && item.text === input.current.text));
     const count = (name === 'voice-call-text' ? params.settings.callHistory : params.settings.history) ?? scene.history;
-    const {window,available}=historyWindow(history,count);
+    const {window,available}=historyWindow(history,chat?.summary&&count?history.length:count);
     // Quotes and required fields take precedence. Protect the most recent
     // complete turn when possible, then leave the authorized recall its share.
     const latestTurn=window.at(-1)??[];
@@ -494,6 +494,15 @@ export class ContextBuilder {
     const latestRefs=appendTurnRefs(latestTurn),latestText=turnCost(latestTurn);
     let latestCost=latestRefs+latestText;
     for(const id of new Set(latestTurn.map(m=>m.ref?.id)))if(id)latestCost-=quoteCredit.get(id)??0;
+    if(chat?.summary&&count){
+      const summary=memoryPromptsV1.conversationSummary+chat.summary;
+      if(estimate(summary)+latestCost+quoteCost<=remaining)take('history','user',summary);
+    }
+    if(chat?.spaceProfile){
+      const profile=memoryPromptsV1.spaceProfile+chat.spaceProfile;
+      if(estimate(profile)+latestCost+quoteCost<=remaining)take('memory','user',profile);
+    }
+    const summaryTokens=tokens.history;
     const free=remaining-quoteCost;
     const latestFits=name==='private-chat'&&latestCost<=free;
     const keepLatest=latestFits?latestCost:0;
@@ -541,7 +550,8 @@ export class ContextBuilder {
       unique=unseen;
     }
     if(name==='private-chat')Object.assign(selection,historySelection(count,available,window.length,first,chat));
-    remaining-=tokens.history;
+    if(first<window.length)tokens.history+=summaryTokens;
+    remaining-=tokens.history-summaryTokens;
     if(reserved>remaining)return fail(422,'chat_quotes_over_budget');
     const localMemoryRefs:LocalMemoryRef[]=[];
     if(unique.length&&memoryCost(unique)+reserved<=remaining&&take('memory','user',localMemory(unique))){
@@ -549,6 +559,10 @@ export class ContextBuilder {
         const ref=chat?.localMemoryRefs?.get(text);
         if(ref)localMemoryRefs.push(ref);
       }
+    }
+    if(summaryTokens&&chat?.dialogueReview){
+      const review=memoryPromptsV1.dialogueReview+chat.dialogueReview;
+      if(estimate(review)+reserved<=remaining)take('history','user',review);
     }
     const selected=window.slice(first).flat();
     const dialogueStart=messages.length;
