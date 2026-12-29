@@ -28,7 +28,9 @@ type Counts=Partial<Record<'input'|'output'|'total'|'cacheRead'|'cacheWrite',num
 type Parts=Partial<TokenSections>&{tools?:number};
 type Summary={scene:string;source:Source;purpose?:Purpose;model:string;alias?:string;protocol?:string;role?:string};
 const uuid=z.uuid();
-const report=z.strictObject({task:uuid,outcome:z.enum(['saved','save_failed','discarded','invalid'])});
+const failure=z.enum(['conflict','permission','timeout','invalid_data','storage','cancelled','unconfirmed','unknown']);
+const report=z.strictObject({task:uuid,outcome:z.enum(['saved','save_failed','discarded','invalid']),reason:failure.optional()})
+  .refine(r=>r.reason===undefined||r.outcome==='save_failed');
 const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined;
 const object=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const estimate=(bytes:number)=>Math.ceil(bytes/3);
@@ -106,12 +108,17 @@ export class TokenBill{
       write.run(JSON.stringify({trigger,offered,selected:selected.length,packages,receipts,connectedMs,sentMs,headersMs,modelMs,toolMs}),task,index+1);
     });
   }
-  result(task:string,outcome:Outcome,fromPage=false){
+  result(task:string,outcome:Outcome,fromPage=false,reason?:z.infer<typeof failure>,scene?:'garden-visit'){
     // Browser acknowledgements affect only the persistence state of the final answer.
-    return this.db.prepare(`UPDATE model_requests SET outcome=? WHERE ordinal=(
-        SELECT max(ordinal) FROM model_requests WHERE task=?
+    // An absent receipt conveys no verdict. Keep it eligible for later confirmation.
+    const status=reason==='unconfirmed'?'pending':outcome;
+    return this.db.prepare(`UPDATE model_requests SET outcome=?,
+        summary=CASE WHEN ? IS NULL THEN json_remove(summary,'$.saveReason') ELSE json_set(summary,'$.saveReason',?) END
+      WHERE ordinal=(
+        SELECT max(ordinal) FROM model_requests WHERE task=? AND (? IS NULL OR json_extract(summary,'$.scene')=?)
       ) AND status='ok' AND (outcome IS NULL OR outcome IN ('pending','save_failed'))
-        AND (?=0 OR outcome IN ('pending','save_failed'))`).run(outcome,task,Number(fromPage)).changes===1;
+        AND (?=0 OR outcome IN ('pending','save_failed'))`)
+      .run(status,reason??null,reason??null,task,scene??null,scene??null,Number(fromPage)).changes===1;
   }
   list(){
     return this.db.prepare(`SELECT id,task,round,at,bytes,summary,parts,status,duration,http,usage,tool,outcome
@@ -134,7 +141,7 @@ export class TokenBill{
     app.post('/api/v1/b2/token-bill/result',async req=>{
       authorize(req);
       const body=parse(report,req.body);
-      return {updated:this.result(body.task,body.outcome,true)};
+      return {updated:this.result(body.task,body.outcome,true,body.reason)};
     });
   }
 }

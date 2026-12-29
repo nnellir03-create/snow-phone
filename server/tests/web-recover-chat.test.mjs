@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import test from 'node:test';
 import seed from '../../tests/fixtures/legacy-save.json' with {type:'json'};
-import {openAccount,origin} from './web-account-fixture.mjs';
+import {addNote,openAccount,origin} from './web-account-fixture.mjs';
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const text='  原文 🌿\nDo not trim this.  ',bubbles=['始终保留  原文','One more line.'];
@@ -36,13 +36,37 @@ async function conversation(t,{settings={},reply={}}={}){
 }
 
 test('a detached board note saves once with its private reply',async t=>{
-  const {page,load,repo,task,recover,requests}=await conversation(t,{reply:{desktopNote:'Good luck at rehearsal.'}});
+  const {page,load,repo,task,result,recover,requests}=await conversation(t,{reply:{desktopNote:'Good luck at rehearsal.'}});
   const notes=()=>repo.life.read().collections['desktop-note'].map(row=>row.payload);
   assert.equal(await recover(),true);
   assert.deepEqual(notes().map(n=>[n.roleId,n.text,n.sourceTurn]),[['a','Good luck at rehearsal.',task.context.turnId]]);
   await load(page);
+  const confirmation=page.waitForRequest('**/token-bill/result');
   assert.equal(await recover(),true);
+  assert.deepEqual((await confirmation).postDataJSON(),{task:result.requestId,outcome:'saved'});
   assert.equal(notes().length,1);
+  assert.deepEqual(requests,[]);
+});
+
+for(const mutation of ['edit','delete','source'])test('Recovery checks the committed private rows after '+mutation,async t=>{
+  const {page,repo,recover,requests}=await conversation(t);
+  const first=page.waitForRequest('**/token-bill/result');
+  assert.equal(await recover(),true);
+  await first;
+  const rows=()=>repo.conversations.list('a',10).items;
+  const {id,revision}=rows()[mutation==='source'?0:1];
+  repo.conversations.saveMessages('a',randomUUID(),mutation==='delete'?{action:'delete',target:{id,revision}}:
+    {action:'edit',target:{id,revision},patch:{text:'Revised'}});
+  const edited=rows();
+  await addNote(page,'Unrelated note');
+  await page.evaluate(generation=>navigator.locks.request('snow-phone-page-'+generation,()=>{}),repo.pageHead().generation);
+  const reports=[];
+  page.on('request',r=>{if(r.url().endsWith('/token-bill/result'))reports.push(r.postDataJSON());});
+  const head=repo.watermark();
+  assert.equal(await recover(),false);
+  assert.deepEqual(rows(),edited);
+  assert.deepEqual(repo.watermark(),head);
+  assert.deepEqual(reports,[]);
   assert.deepEqual(requests,[]);
 });
 
@@ -132,6 +156,83 @@ test('two documents recovering the same private task cannot double-save it',asyn
   assert.ok(outcomes.includes(true));
   assert.deepEqual(repo.conversations.list('a',10).items.map(row=>row.profile.text),[text,...bubbles]);
   assert.deepEqual(requests,[]);
+});
+
+for(const race of ['note','other-role','same-role','settings','board','withdrawal','conflict-again','missing-receipt','receipt-found',
+  'reaction','insights'])
+test('a final private reply reuses only a safely rejected save after '+race,async t=>{
+  const {page,authority:{repo},failures}=await openAccount(t,{roles:['a','b'].map(id=>({id,name:'Synthetic '+id,permissions:{}})),
+    messages:[],settings:{systemLanguage:'en',...(race==='reaction'&&{behavior8:true})},coupleDesktopRoleId:'a'});
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  let calls=0,puts=0;
+  const task=randomUUID();
+  if(race==='receipt-found')await page.evaluate(()=>{
+    const original=globalThis.fetch;
+    globalThis.fetch=async(url,options)=>{
+      const response=await original(url,options);
+      if(response.ok&&String(url).endsWith('/business/page')&&options?.method==='PUT'&&
+         JSON.parse(options.body).changes.some(change=>change.type==='messages'&&JSON.stringify(change).includes('Original reply'))){
+        globalThis.receiptDropped=true;
+        throw new TypeError('Lost response');
+      }
+      return response;
+    };
+  });
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    const {turnId,attemptId}=route.request().postDataJSON();
+    calls++;
+    const data={turnId,attemptId,requestId:task,reply:{bubbles:['Original reply'],reaction:race==='reaction'?'❤️':'',
+      ...(race==='insights'&&{insights:{thought:'Synthetic thought'}}),...(['note','board'].includes(race)&&{desktopNote:'Original note'})}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  await page.route('**/api/v1/business/page',async route=>{
+    const request=route.request();
+    if(request.method()!=='PUT'||!request.postDataJSON().changes.some(change=>change.type==='messages'&&
+      change.body.command.messages?.some(row=>row.profile.text==='Original reply')))return route.fallback();
+    puts++;
+    if(race==='missing-receipt')return route.abort();
+    if(race==='receipt-found')return route.fallback();
+    if(puts===1||race==='conflict-again'){
+      if(race==='withdrawal'){
+        const source=repo.conversations.list('a',1).items[0];
+        repo.conversations.saveMessages('a',randomUUID(),{action:'withdraw',targets:[{id:source.id,revision:source.revision}]},{session:'owner'});
+      }else if(race==='other-role'||race==='same-role'){
+        const id=randomUUID(),role=race==='other-role'?'b':'a';
+        repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id,profile:{id,role,author:'user',text:'Concurrent',createdAt:Date.now()}}]});
+      }else if(race==='settings'){
+        const {revision,value}=repo.apps.read().apps.find(row=>row.id==='settings');
+        repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision,value:{...value,behavior4:true}});
+      }else if(race==='board'){
+        repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:'a',action:'save',expectedRevision:0,
+          payload:{text:'Concurrent note',author:'Synthetic a',roleId:'a',createdAt:Date.now()}}]);
+      }else{
+        const id=randomUUID();
+        repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id,revision:0,value:{id,body:'Concurrent'}});
+      }
+    }
+    await route.fallback();
+  });
+  const ack=page.waitForRequest(r=>r.url().endsWith('/token-bill/result')&&r.postDataJSON().task===task);
+  await page.locator('#chatForm textarea[name=message]').fill('Original question');
+  await page.locator('#chatForm .chat-send[type=submit]').tap();
+  const result=(await ack).postDataJSON(),retried=race==='note'||race==='other-role';
+  const ok=retried||race==='receipt-found';
+  const conflicts=['missing-receipt','receipt-found'].includes(race)?0:race==='conflict-again'?2:1;
+  for(let i=0;i<conflicts;i++)assert.deepEqual(failures.shift(),['/api/v1/business/page',409]);
+  assert.equal(calls,1);
+  assert.deepEqual(result,ok?{task,outcome:'saved'}:{task,outcome:'save_failed',reason:race==='missing-receipt'?'unconfirmed':'conflict'});
+  assert.equal(puts,retried||race==='conflict-again'?2:1);
+  if(race==='receipt-found')assert.equal(await page.evaluate(()=>globalThis.receiptDropped),true);
+  assert.equal(repo.conversations.list('a',10).items.filter(r=>r.profile.text==='Original reply').length,Number(ok));
+  if(race==='reaction')assert.equal(repo.conversations.list('a',10).items[0].profile.aiReaction,undefined);
+  if(race==='note'){
+    assert.equal(repo.apps.read().notes[0].value.body,'Concurrent');
+    assert.deepEqual(repo.life.read().collections['desktop-note'].map(n=>n.payload.text),['Original note']);
+  }
+  if(race==='other-role')assert.equal(repo.conversations.list('b',10).items[0].profile.text,'Concurrent');
+  if(race==='board')assert.deepEqual(repo.life.read().collections['desktop-note'].map(n=>n.payload.text),['Concurrent note']);
 });
 
 test('the original document acknowledges a private turn only after its business save',async t=>{

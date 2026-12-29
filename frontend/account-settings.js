@@ -114,6 +114,7 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
       tr('当前账号按发出时间保留最近 30 次请求。工具调用中的每轮模型请求单独记录，纯本地操作不计入。','The latest 30 requests for this account are ordered by dispatch time. Each model round counts once. Local actions are excluded.'),
       tr('接口用量来自模型服务。未返回的数值显示「未知」。缓存读写单独列出，不再加到合计中。','Usage comes from the provider. Missing fields are shown as unknown. Cache reads and writes are shown separately and never added to the total.'),
       tr('本次发送构成按本地文本估算，可能与接口用量不同。账单不保存消息正文和密钥。','Composition estimates are based on local text and may differ from reported usage. This log stores neither message content nor keys.'),
+      tr('回执待确认时，内容可能已经保存。请先在对应应用核对，避免重复请求。','If confirmation is pending, the item may already be saved. Check the app before requesting it again.'),
       tr('结果未知时，请先核对服务方用量。保存失败或未发送也可能已经消耗 Token。','Check provider usage before retrying an unknown outcome. A failed save or unsent message can still use tokens.')
     ];
     sheet(route.page==='keys'?tr('关于 Keys','About Keys'):tr('账单说明','About token usage'),notes.map(note=>'<p>'+note+'</p>').join(''));
@@ -301,6 +302,7 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
     if(row.status==='unknown')return ['warn',tr('结果未知','Unknown outcome')];
     if(row.status==='failed')return ['error',tr('请求失败','Failed')];
     if(row.status==='running')return ['',tr('请求中','In progress')];
+    if(row.outcome==='pending'&&row.saveReason==='unconfirmed')return ['warn',tr('回执待确认','Awaiting confirmation')];
     return ({
       skipped:['',tr('已判断 · 未发送','Not sent')],
       invalid:['error',tr('返回内容无效','Invalid response')],
@@ -309,6 +311,22 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
       pending:['warn',tr('保存待确认','Save unconfirmed')],
       saved:['ok',tr('成功','Saved')]
     })[row.outcome]||['ok',tr('调用成功','Succeeded')];
+  }
+  function saveNotice(row){
+    if(row.status!=='ok')return '';
+    if(row.outcome==='pending'&&row.saveReason==='unconfirmed')
+      return tr('内容可能已保存，请先在应用内核对。','This may already be saved. Check the app first.');
+    if(row.outcome!=='save_failed'||!row.saveReason)return '';
+    const messages={
+      conflict:tr('存档已更新，未写入本次结果。','Saved data changed before this result could be applied.'),
+      permission:tr('授权或会话已变更。','Permissions or the session changed.'),
+      timeout:tr('保存已超时。','Saving timed out.'),
+      invalid_data:tr('保存内容未通过校验。','The data did not pass validation.'),
+      storage:tr('存储空间不足或不可用。','Storage is full or unavailable.'),
+      cancelled:tr('保存已取消。','Saving was cancelled.'),
+      unknown:tr('未能确定原因，请在应用内核对。','The cause is unknown. Check the app.')
+    };
+    return Object.hasOwn(messages,row.saveReason)?messages[row.saveReason]:'';
   }
   function roundDetails(trace){
     if(!trace||!known(trace.offered))return '';
@@ -354,12 +372,13 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
   function card(row){
     const date=new Date(row.at),two=n=>String(n).padStart(2,'0');
     const stamp=two(date.getMonth()+1)+'/'+two(date.getDate())+' '+two(date.getHours())+':'+two(date.getMinutes());
-    const [color,status]=outcome(row),usage=row.usage||{};
+    const [color,status]=outcome(row),usage=row.usage||{},notice=saveNotice(row);
     const chips=[row.alias,row.model||unknown(),row.role].filter(Boolean).map(s=>'<span dir="auto">'+esc(s)+'</span>').join('');
     const sub=[purpose(row.purpose),source(row.source),row.tool?scene('tool'):'',row.round>1||row.tool?tr('第 '+row.round+' 轮','Round '+row.round):''].filter(Boolean);
     const report=Object.values(usage).some(known)?tr('接口用量','Reported usage'):tr('用量未知','Usage unknown');
     return '<article class="sp-card" data-bill-entry><header><h3>'+scene(row.scene)+'</h3><time datetime="'+date.toISOString()+'">'+stamp+'</time></header>'+
       '<p>'+sub.join(' · ')+'</p><div class="sp-chips">'+chips+'<span class="sp-'+color+'">'+status+'</span></div>'+
+      (notice?'<p data-bill-save-notice>'+notice+'</p>':'')+
       '<div class="sp-chips"><span>'+report+'</span><span>'+(known(row.duration)?(row.duration/1000).toFixed(1)+'s':unknown())+'</span>'+
       (row.http>=400?'<span>HTTP '+esc(row.http)+'</span>':'')+'</div>'+
       '<div class="sp-bytes">'+tr('请求体 ','Request size ')+size(row.bytes)+'</div>'+metrics(usage)+composition(row.parts,row.id,row.trace)+'</article>';

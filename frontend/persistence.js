@@ -54,6 +54,20 @@ window.addEventListener('beforeunload',event=>{
 function canReadSavedState(){
   return !outstandingSaves&&!pendingStateSave;
 }
+const saveWaiters=new Set();
+async function waitForSaves(signal){
+  while(outstandingSaves){
+    signal?.throwIfAborted();
+    await new Promise((resolve,reject)=>{
+      const stop=()=>{saveWaiters.delete(done);reject(signal.reason);};
+      const done=()=>{signal?.removeEventListener('abort',stop);resolve();};
+      saveWaiters.add(done);
+      signal?.addEventListener('abort',stop,{once:true});
+    });
+  }
+  signal?.throwIfAborted();
+  if(pendingStateSave||pendingMusicShare)throw Error('business_commit_unconfirmed');
+}
 // Keep a single wake-up per session. The scheduler re-reads current grants and tasks.
 function deferContact(signal,notify){
   if(canReadSavedState())return false;
@@ -72,6 +86,10 @@ function bindBackgroundContacts(refresh){
 }
 function finishPageSave(){
   outstandingSaves--;
+  if(!outstandingSaves){
+    for(const done of saveWaiters)done();
+    saveWaiters.clear();
+  }
   if(!deferredContact||!canReadSavedState())return;
   const {signal,notify}=deferredContact;
   deferredContact=undefined;
@@ -130,10 +148,64 @@ async function changeRolePermission(input){
     }
   }
 }
-async function save(avatarUpdate){
-  return saveState({avatarUpdate});
+async function save(avatarUpdate,onSaveError){
+  return saveState({avatarUpdate,onSaveError});
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,identityEdit,manualEdit,onRejected}){
+// Account projections can return the same fields in a different order after a refresh.
+function sameSource(a,b,confirmed=false){
+  if(confirmed&&typeof b==='string'&&/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(b))
+    return legacyStore.matchesSourceMedia(a,b);
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&sameSource(a[key],b[key],confirmed));
+}
+function conversationSource(data,role,staged=[]){
+  const {chatDaily,chatInsights,...profile}=data.roles.find(row=>row.id===role)||{};
+  // A newly created role has no daily fields yet. SQLite materializes empty collections
+  // and returns conversation rows in chronological order rather than insertion order.
+  const messages=data.messages.filter(row=>row.role===role&&!staged.includes(row));
+  const settings={...data.settings};
+  // The background colour is a display preference. Uploaded wallpaper uses chatWallpaper.
+  delete settings.background;
+  return [data.user??null,settings,profile,chatInsights??null,chatDaily?.schedule??null,chatDaily?.diaries??[],
+    messages.length,Object.fromEntries(messages.map(row=>[row.id,row]))];
+}
+function privateReplyCheck({char,message,replies,turnId,attemptId,board,sourceVersion,signal,session,
+    oldInsights,oldReaction,stagedInsights,stagedReaction},raw){
+  const original=JSON.parse(sourceVersion.raw),id=char.id;
+  const source=data=>[conversationSource(data,id,replies),data.coupleDesktopRoleId];
+  const expected=source(original);
+  const note=board&&state.desktopNotes?.find(row=>row.roleId===id&&row.sourceTurn===turnId);
+  return (saved,latest,retry=false)=>{
+    // Unstage only this answer's two local effects when comparing its original input.
+    const question={...message};
+    if(oldReaction===undefined)delete question.aiReaction;else question.aiReaction=oldReaction;
+    const live={...state,roles:[{...char,chatInsights:oldInsights}],messages:state.messages.map(row=>row===message?question:row)};
+    if(signal.aborted||session?.aborted||session!==globalThis.snowAccount?.signal||
+       retry&&(pendingStateSave||pendingMusicShare||outstandingSaves!==1||raw!==JSON.stringify(state))||
+       !state.roles.includes(char)||!state.messages.includes(message)||message.revoked||
+       char.chatInsights!==stagedInsights||message.aiReaction!==stagedReaction||
+       sourceVersion.generation!==saveVersion.generation||![saved,live].every(data=>sameSource(source(data),expected))||
+       !sameSource(expected,source(latest),true)||
+       !saved.messages.some(m=>m.id===message.id&&m.author==='user'&&m.role===id&&m.turnId===turnId&&!m.revoked)||
+       saved.messages.some(m=>m.role===id&&m.author==='char'&&(m.turnId===turnId||m.attemptId===attemptId))||
+       board&&(!note||[saved,latest].some(data=>!sameSource(data.desktopNotes||[],original.desktopNotes||[]))))
+      throw Error('business_revision_conflict');
+    // Reuse only the generated bubbles and attached note after a confirmed rejection.
+    if(retry)return {messages:[...saved.messages,...replies],...(note&&{desktopNotes:[note,...saved.desktopNotes||[]].slice(0,30)})};
+  };
+}
+function checkGeneratedSource({role,permissions,habit},guard){
+  return (before,latest)=>{
+    guard?.();
+    const char=latest.roles.find(row=>row.id===role);
+    if(!char||permissions.some(key=>char.permissions?.[key]!==true))throw Error('tool_permission_denied');
+    const input=data=>[conversationSource(data,role),habit&&data.coupleDesktopRoleId,habit&&data.habitWakeups?.[role]];
+    if(!sameSource(input(before),input(latest),true))throw Error('business_revision_conflict');
+  };
+}
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,privateReply,source,identityEdit,manualEdit,onRejected,onSaveError}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -175,7 +247,8 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         const chatDaily=withDailyEntry(char,kind,entry);
         const snapshot={...state,roles:state.roles.map(role=>role===char?{...role,chatDaily}:role)};
         legacyStore.prepare?.(snapshot);
-        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion);
+        const checkSource=checkGeneratedSource(dailyUpdate.source,()=>{if(!current())throw Error('daily_state_changed');});
+        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion,{checkSource});
         char.chatDaily=chatDaily;
         dailyUpdate.onCommit?.(saveVersion);
         return;
@@ -192,7 +265,15 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         }
         // Stage the edit under the save lock. A missing receipt must not leak it into a later save.
         if(manualEdit)snapshot={...state,...manualEdit()};
-        saveVersion=await legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion,delivery?{delivery}:undefined);
+        const raw=JSON.stringify(snapshot);
+        const checkSource=privateReply?privateReplyCheck(privateReply,raw):source&&checkGeneratedSource(source);
+        const options=checkSource?{checkSource}:delivery?{delivery}:undefined;
+        try{saveVersion=await legacyStore.commitRaw(raw,saveVersion,options);}
+        catch(error){
+          if(!privateReply?.canRetry||!error.rejected||error.unconfirmed||error.status!==409||error.message!=='business_generation_conflict')throw error;
+          const saved=legacyStore.readState();
+          saveVersion=await legacyStore.commitRaw(JSON.stringify(saved),saveVersion,{recovery:latest=>checkSource(saved,latest,true)});
+        }
         if(manualEdit)Object.assign(state,manualEdit());
         await syncChatWithdrawals(false);
         if(roleEdit){
@@ -202,13 +283,14 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         }
         return;
       }
-      const {char,image,guard,verifySession}=avatarUpdate;
+      const {char,image,guard,verifySession,avatarCheck}=avatarUpdate;
       guard();
       await verifySession();
       guard();
       if(outstandingSaves!==1||pendingStateSave)throw Error('avatar_save_conflict');
-      const roles=state.roles.map(role=>role===char?{...role,avatar:image}:role);
-      saveVersion=await legacyStore.commitRaw(JSON.stringify({...state,roles}),saveVersion);
+      const base=avatarCheck?legacyStore.readState():state;
+      const roles=base.roles.map(role=>role.id===char.id?{...role,avatar:image}:role);
+      saveVersion=await legacyStore.commitRaw(JSON.stringify({...base,roles}),saveVersion,{avatarCheck});
       char.avatar=image;
     });
     if(!musicShare){
@@ -217,6 +299,7 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
     }
     return true;
   }catch(error){
+    onSaveError?.(error);
     if(identityEdit){identityEdit.error=error.message;return false;}
     if(musicShare||dailyUpdate)return false;
     if(avatarUpdate)return false;
@@ -267,7 +350,29 @@ async function saveRecoveredTask(signal,check,changes,delivery,verifySource){
     return true;
   });
 }
+// A generated visit owns only the target garden. Do not bring unrelated open editors
+// or pending local changes into its one-shot transaction.
+async function commitGarden(fields,guard){
+  const visit=guard.gardenVisit,{role,signal}=visit;
+  await waitForSaves(signal);
+  outstandingSaves++;
+  try{
+    await legacyStore.withSaveLock(async()=>{
+      signal.throwIfAborted();
+      guard();
+      if(outstandingSaves!==1||pendingStateSave||pendingMusicShare)throw Error('tool_state_conflict');
+      const current=state.couples[role],saved=legacyStore.readState(),target=saved.couples?.[role];
+      if(!target||JSON.stringify(target.garden)!==visit.before)throw Error('garden_target_changed');
+      const garden=fields.couples[role].garden;
+      target.garden=garden;
+      saveVersion=await legacyStore.commitRaw(JSON.stringify(saved),saveVersion,{gardenVisit:{...visit,verify:guard}});
+      if(state.couples[role]===current&&JSON.stringify(current.garden)===visit.before)
+        state.couples={...state.couples,[role]:{...current,garden}};
+    });
+  }finally{finishPageSave();}
+}
 async function commitAppToolFields(fields,guard){
+  if(guard.gardenVisit)return commitGarden(fields,guard);
   if(outstandingSaves||pendingStateSave)throw Error('tool_state_conflict');
   const expected=saveVersion;
   const before=JSON.stringify(state);
@@ -279,7 +384,8 @@ async function commitAppToolFields(fields,guard){
       guard();
       if(guard.permit){await guard.permit();guard();}
       if(outstandingSaves!==1||saveVersion!==expected||JSON.stringify(state)!==before)throw Error('tool_state_conflict');
-      saveVersion=await legacyStore.commitRaw(raw,expected,{toolOperation:guard.pageOperation,gardenVisit:guard.gardenVisit});
+      const checkSource=guard.source&&checkGeneratedSource(guard.source,guard);
+      saveVersion=await legacyStore.commitRaw(raw,expected,{toolOperation:guard.pageOperation,checkSource});
       if(fields.settings?.background&&legacyStore.confirmedBackground){
         let actual;
         try{actual=legacyStore.confirmedBackground();}catch{throw Error('theme_receipt_missing');}
@@ -304,7 +410,7 @@ function fields(read,replace=''){
   return Object.preventExtensions(result);
 }
 
-  return {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,
+  return {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,waitForSaves,
     commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,bindBackgroundContacts,refreshDaily,readWithdrawals,
     get lastSaveFailure(){return lastSaveFailure;},
     get pendingStateSave(){return pendingStateSave;},

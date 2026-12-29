@@ -621,7 +621,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     openHabitSteps,linkedSteps,render});
   createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
     closeFloatingSelect,closeMenus});
-  const {checkAccountContact}=createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings'),pageWrites,accountMode,barPending,
+  const {checkAccountContact}=createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings user'),pageWrites,accountMode,barPending,
     habitsApi,pendingHabitWakeup,senseContact,flushHabitWakeup,parseCharacterSchedule,
     requestCharacterDaily,toolBindingApi,appToolGranted,chatJobs,modelClient,declinesGarden,
     showIncomingMessage,coreModelRequest,commitAppToolFields,notesEntries,render,

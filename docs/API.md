@@ -28,7 +28,7 @@
 
 账号页在主动唤醒和感知联系中可传入 `format`。其中 `limit` 是本轮气泡上限，`texting` 表示短讯风格，`media` 列出已启用的语音和图片，可选的 `stickers` 只含编号和名称。首条消息仍在 `message`，后续文字在 `following`。可选的 `media` 指定气泡编号和媒体类型，图片附场景描述。客户端按普通私聊流程先保存文字，再请求和保存媒体。详见[主动消息](WAKE_V2.md#主动消息与私聊设置)。
 
-[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求、回复截断、留言与动作明显不符或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道一次提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本，过期或冲突拒绝写入。断线、模型错误和保存冲突不重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
+[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求、回复截断、留言与动作明显不符或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本。只有在消费到访标识前明确返回 `409 business_generation_conflict` 时，客户端才可重读同一存档并在目标未变时以原到访编号重新提交一次。写入结果未知时只查回执。模型请求不会重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
 
 ### 朋友圈、酒吧和花园上下文
 
@@ -142,6 +142,9 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 - 文字请求按实际轮次记录，包括调用工具后携带结果的下一轮。一次纯本地工具执行、前置检查拦截、获取模型目录和下载已生成的图片不会单独记为模型请求。语音合成、识别和生图按实际请求记录。
 - 用量和缓存数字来自供应商，缺失时显示「未知」，缓存数字不重复加进合计。展开「本次发送构成」可查看按本地文本字节量估算的组成，不等同于接口用量。记录仅含必要的标识、时间、配置别名、模型、角色引用、场景、状态、大小和计数，不写入正文、请求体、密钥、供应商原始错误或金额。
 - 读取 `GET /api/v1/b2/token-bill` 使用原有账号、会话和来源校验。`POST /api/v1/b2/token-bill/result` 还要求 CSRF 校验，回执仅更新相应任务最后一轮的待确认或保存失败状态。主动判断未发送、结果未知、保存失败和调用成功分别显示。保存重试不增加模型请求。
+- 保存回报沿用 `task` 和 `outcome`。仅当 `outcome` 为 `save_failed` 时可附带 `reason`。可选值为 `conflict`（存档更新）、`permission`（授权或会话变更）、`timeout`（超时）、`invalid_data`（校验失败）、`storage`（存储不可用）、`cancelled`（已取消）、`unconfirmed`（未收到回执）和 `unknown`（原因不明）。账号服务拒绝枚举外的值，账单只在原摘要里记录 `saveReason`，旧记录不补写原因。
+- `unconfirmed` 在查询结果中显示为 `pending`，请先核对应用内的记录。确认保存后改为 `saved` 并清除原因，迟到的失败回报不能覆盖成功状态。[花园到访](DREAM_GARDEN.md#角色到访)在服务端校验一次性凭据并成功提交页面事务后即确认账单。即使页面和回执查询都断线，已确认的到访仍显示成功。查询旧回执不会重新执行到访。
+- [后台主动消息](../server/src/core/account-jobs.ts)按消息写入结果判定是否保存。仅账单回报失败时，消息仍保留，账单可能停在待确认。消息写入失败时保留原业务错误，账单只接收上述固定分类。两种情况都不会自动重发模型请求。
 - 发送前账单无法写入时停止发送。发出后未收到明确结果或服务重启时尚未完成的请求标记为结果未知。查看、筛选和刷新账单不会请求模型。
 
 相关合成回归见 `server/tests/token-bill.test.mjs`、`server/tests/accounts.test.mjs`、`server/tests/account-browser.test.mjs` 与 `server/tests/daily-flow.test.mjs`。

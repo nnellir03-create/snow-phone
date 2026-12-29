@@ -11,6 +11,7 @@ import {WakeService,wakeTurn} from '../dist/core/wake-service.js';
 import {backgroundTick,wakeFile,wakeWorker} from '../dist/core/wake-worker.js';
 import {registerTimedWork} from '../dist/core/timed-work.js';
 import {contact,ModelQueue} from '../dist/core/account-jobs.js';
+import {ServiceError} from '../dist/contracts.js';
 
 const role='a',base='https://llm.example/v1/',protocol='openai-compatible',start=Date.parse('2030-06-08T23:00:00Z');
 const settings={enabled:true,background:true,dailyRequests:3,dailyTokens:100000,quietStart:'',quietEnd:'',zone:'UTC'};
@@ -134,6 +135,47 @@ test('opening a page after background dispatch preserves the accepted reply exac
   assert.equal(f.saved().length,1);
   assert.deepEqual(await f.foreground(),{});
   assert.equal(f.packets.length,1);
+});
+
+for(const mode of ['bill','conflict','permission','timeout','storage','invalid_data','unknown','both'])test('background contact keeps message and billing outcomes separate / '+mode,async t=>{
+  const f=fixture(t);
+  const bill=f.models.enableBill(()=>role),reports=[];
+  await f.configure();
+  f.command(plan);
+  t.mock.timers.tick(60000);
+  const status={conflict:409,permission:403,timeout:408}[mode],errcode={storage:13,invalid_data:2067}[mode];
+  const fault=status?new ServiceError(status,'PRIVATE synthetic service failure'):
+    Object.assign(Error('PRIVATE synthetic write error'),errcode?{code:'ERR_SQLITE_ERROR',errcode}:{});
+  if(mode!=='bill')t.mock.method(f.repo.conversations,'saveMessages',()=>{throw fault;});
+  const original=bill.result.bind(bill);
+  t.mock.method(bill,'result',(id,status,...args)=>{
+    if(status==='saved'||status==='save_failed'){
+      reports.push(status);
+      if(mode==='bill'||mode==='both')throw Error('PRIVATE synthetic bill error');
+    }
+    return original(id,status,...args);
+  });
+  const bg=f.service.background();
+  const run=()=>bg.run(()=>contact({role,zone:bg.zone},f.repo,f.models,f.host.transport,()=>false,()=>bg.current(),
+    undefined,f.controller.signal,undefined,undefined,undefined,true,true));
+  if(mode==='bill'){
+    const result=await run();
+    assert.deepEqual(f.saved(),[result.message]);
+  }else{
+    await assert.rejects(run(),error=>error===fault);
+    assert.deepEqual(f.saved(),[]);
+  }
+  const outcome=mode==='bill'?'saved':'save_failed';
+  assert.deepEqual(reports,[outcome]);
+  assert.match(f.read().view.history[0].detail,new RegExp(outcome));
+  const rows=bill.list();
+  assert.doesNotMatch(JSON.stringify(rows),/PRIVATE/);
+  assert.equal(rows.length,1);
+  if(mode==='bill'||mode==='both')assert.equal(rows[0].outcome,'pending');
+  else assert.deepEqual([rows[0].outcome,rows[0].saveReason],['save_failed',mode]);
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.read().usage.requests,1);
 });
 
 test('all missed notes reach the next successful turn, without slicing at eight',async t=>{

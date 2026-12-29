@@ -422,7 +422,7 @@ test('Account ignores pending replies when a relevant permission changes mid-tur
 
 test('Account idle replies recheck local edits, grants and interval without cancelling unrelated roles',async t=>{
   const {page,roles,ready,errors}=await accountPage(t);
-  const ids=[...roles,randomUUID(),randomUUID()],attempts=[];
+  const ids=[...roles,randomUUID(),randomUUID(),randomUUID()],attempts=[];
   await page.route('**/api/v1/b2/account-wake',async route=>{
     const {role}=route.request().postDataJSON();
     attempts.push(role);
@@ -436,6 +436,7 @@ test('Account idle replies recheck local edits, grants and interval without canc
       }
       if(step===2)state.roles.find(r=>r.id!==id).nickname='Other role';
       if(step===3)state.settings.interval=30;
+      if(step===4)state.user={...state.user,name:'Changed during generation'};
     },{id:role,step:ids.indexOf(role)});
     await route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'Idle result',createdAt:Date.now()}}});
   });
@@ -446,7 +447,7 @@ test('Account idle replies recheck local edits, grants and interval without canc
     Object.assign(state.settings,{toggle0:true,interval:1});
     for(const id of ids){
       state.roles.find(r=>r.id===id).permissions={0:true};
-      state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Synthetic',createdAt:Date.now()-120000});
+      state.messages.push({id:globalThis.crypto.randomUUID(),role:id,author:'user',text:'Synthetic',createdAt:Date.now()-(id===ids[4]?3600000:120000)});
     }
     if(!await save())throw Error('Conversation fixture save failed');
     Object.defineProperty(globalThis.document,'hidden',{configurable:true,value:false});
@@ -593,6 +594,82 @@ for(const hidden of [false,true])test('One account pass combines an eligible hab
   const saved=await page.evaluate(id=>({queue:globalThis.testPage.state.habitWakeups[id].updates,
     messages:globalThis.testPage.state.messages.filter(m=>m.text==='Shared care').map(m=>[m.id,m.kind])}),id);
   assert.deepEqual(saved,{queue:{},messages:[[messageId,'habitCheckin']]});
+  assert.deepEqual(errors,[]);
+});
+
+for(const [combined,conflict] of [[false,false],[true,false],[true,true]])
+test('a sense reply waits for an unrelated local save without requesting a second response, habit='+combined+' concurrent check-in='+conflict,async t=>{
+  const {page,roles,ready,errors}=await accountPage(t),id=roles[0],messageId=randomUUID();
+  await page.evaluate(async ({id,combined})=>{
+    const {state,save,go}=globalThis.testPage;
+    Object.assign(state.settings,{toggle0:true,interval:1});
+    for(const char of state.roles)char.permissions={0:char.id===id,14:true};
+    state.coupleDesktopRoleId=id;
+    state.messages.push({id:crypto.randomUUID(),role:id,author:'user',text:'Earlier',createdAt:Date.now()-300000});
+    go('home',id);
+    if(combined){
+      (state.habitCheckins??={})['2026-10-01']={'habit-water':2};
+      (state.habitWakeups??={})[id]={updatedAt:Date.now()-120000,updates:{'2026-10-01':{waterCups:2}}};
+    }
+    if(!await save())throw Error('Conversation fixture save failed');
+  },{id,combined});
+  const request=Promise.withResolvers(),release=Promise.withResolvers(),writes=[];
+  let calls=0;
+  await page.route('**/business/page',async route=>{
+    if(route.request().method()==='PUT'){
+      const body=route.request().postDataJSON();
+      writes.push(body);
+      if(JSON.stringify(body).includes('Concurrent note')){
+        request.resolve();await release.promise;
+      }
+      if(conflict&&JSON.stringify(body).includes(messageId)){
+        await page.evaluate(id=>{
+          const {state}=globalThis.testPage,queue=state.habitWakeups[id];
+          state.habitCheckins['2026-10-01']['habit-meals']=1;
+          queue.updates['2026-10-01']={...queue.updates['2026-10-01'],mealsLogged:1};
+          queue.updatedAt=Date.now();
+        },id);
+        return route.fulfill({status:409,json:{error:'business_generation_conflict'}});
+      }
+    }
+    await route.fallback();
+  });
+  await page.route('**/sense-contact',async route=>{
+    calls++;
+    await page.evaluate(()=>{
+      const {state,save}=globalThis.testPage;
+      state.notes=[{id:'other',body:'Concurrent note'}];
+      globalThis.otherWrite=save();
+    });
+    await request.promise;
+    await route.fulfill({json:{handled:true,message:{id:messageId,author:'char',role:id,kind:'proactive',text:'Shared care',createdAt:Date.now()}}});
+  });
+  const response=page.waitForResponse('**/sense-contact'),ack=page.waitForRequest('**/token-bill/result');
+  const work=page.evaluate(combined=>combined?globalThis.testPage.flushHabitWakeup(Date.now()+120000):globalThis.testPage.checkAccountContact(),combined);
+  try{
+    await (await response).finished();
+    await page.evaluate(()=>new Promise(resolve=>globalThis.requestAnimationFrame(()=>resolve())));
+  }finally{release.resolve();}
+  assert.equal(await page.evaluate(()=>globalThis.otherWrite),true);
+  await work;
+  const invoice=(await ack).postDataJSON();
+  assert.equal(calls,1);
+  assert.equal(writes.filter(w=>JSON.stringify(w).includes(messageId)).length,1);
+  if(conflict){
+    assert.deepEqual(invoice,{task:messageId,outcome:'save_failed',reason:'conflict'});
+    assert.deepEqual(await page.evaluate(({id,messageId})=>{
+      const {state}=globalThis.testPage;
+      return [state.messages.some(m=>m.id===messageId),state.habitWakeups[id].updates];
+    },{id,messageId}),[false,{'2026-10-01':{waterCups:2,mealsLogged:1}}]);
+    assert.deepEqual(errors,[]);
+    return;
+  }
+  assert.equal(invoice.outcome,'saved');
+  await page.reload();await ready();
+  assert.deepEqual(await page.evaluate(({messageId,id})=>{
+    const {state}=globalThis.testPage;
+    return [state.messages.filter(m=>m.id===messageId).map(m=>m.kind),state.notes[0].body,state.habitWakeups?.[id]?.updates];
+  },{messageId,id}),[[combined?'habitCheckin':'proactive'],'Concurrent note',combined?{}:undefined]);
   assert.deepEqual(errors,[]);
 });
 

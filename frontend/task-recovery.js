@@ -49,9 +49,14 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   for(const index of chatActions?.retract||[])replies[index]=withdrawalNotice(replies[index]);
   const rows=existing(state);
   if(rows.length){
-    await legacyStore.requireCurrent();
-    return rows.length===replies.length&&rows.every((m,i)=>m.turnId===turnId&&m.attemptId===attemptId&&
+    const same=items=>items.length===replies.length&&items.every((m,i)=>m.turnId===turnId&&m.attemptId===attemptId&&
       m.text===replies[i].text&&Boolean(m.revoked)===Boolean(replies[i].revoked));
+    return legacyStore.withConfirmedPage(saved=>{
+      if(signal?.aborted||![state,saved].every(data=>matches(data)&&same(existing(data))))return false;
+      // The original page may have lost the acknowledgement after the transaction committed.
+      void modelClient().billResult?.(result.requestId,'saved');
+      return true;
+    });
   }
   const delivery=chatActions&&{role,source:sourceId,attemptId,receipt:chatActions.receipt,withdraw:[],replaces:[]};
   // Save the reaction with the reply. A failed commit must leave the original untouched.
@@ -155,8 +160,17 @@ async function recoverContact({path,context,body,type},signal){
   if(!allowed(state))return false;
   const existing=state.messages.find(m=>m.id===message.id);
   if(existing){
-    await legacyStore.requireCurrent();
-    return !signal?.aborted&&!existing.revoked&&Object.keys(message).every(key=>existing[key]===message[key]);
+    const delivered=data=>{
+      const row=data.messages.find(m=>m.id===message.id);
+      return allowed(data)&&row&&!row.revoked&&Object.keys(message).every(key=>row[key]===message[key])&&
+        following.every((text,index)=>data.messages.some(m=>m.role===role&&m.author==='char'&&m.kind==='proactive'&&
+          !m.revoked&&m.text===text&&m.createdAt===message.createdAt+index+1));
+    };
+    return legacyStore.withConfirmedPage(saved=>{
+      if(signal?.aborted||!delivered(state)||!delivered(saved))return false;
+      void modelClient().billResult?.(message.id,'saved');
+      return true;
+    });
   }
   const verifySource=async stamp=>{
     if(generation!==stamp.generation||digest!==stamp.digest)return false;

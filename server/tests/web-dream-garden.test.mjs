@@ -38,13 +38,13 @@ const openGarden=async (page,art=true,beforeEnter)=>{
   await select(page,'[data-together-tab=plant]');
   if(art)await page.waitForFunction(()=>globalThis.document.querySelector('.dream-garden canvas')?.width>300);
 };
-async function gardenPage(t,{dream={},legacy,desktop='a',respond,provider=false,permission=true}={}){
+async function gardenPage(t,{dream={},legacy,legacyDate,second={enabled:true},desktop='a',respond,provider=false,permission=true}={}){
   t.mock.timers.enable({apis:['Date'],now});
   const packets=[],visits=[],writes=[];
   const {page,authority,failures}=await openAccount(t,{
     user:{name:'User'},roles:['a','b'].map(id=>({id,name:'Synthetic '+id,personality:'Voice '+id,permissions:{0:permission}})),
     settings:{toggle0:true,behavior4:true},messages:[],coupleDesktopRoleId:desktop,togetherRoleId:'a',
-    couples:{a:{acceptedAt:opened,garden:legacy??{dream}},b:{acceptedAt:opened,garden:{dream:{enabled:true}}}}
+    couples:{a:{acceptedAt:opened,garden:legacy??{dream},...(legacyDate&&{date:legacyDate})},b:{acceptedAt:opened,garden:{dream:second}}}
   },undefined,options=>{
     if(provider){
       const {repository}=options;
@@ -792,6 +792,197 @@ for(const mode of ['open','reload'])test('Slow visit reaches open notes without 
   assert.equal(gets.length,4);
 });
 
+const noteFromAnotherPage=repo=>repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id:'other',
+  revision:0,value:{id:'other',body:'Keep this separate note.'}});
+
+for(const mode of ['local note','pending note','external note','same role','another role','legacy date','lost receipt'])
+test('Garden recovery keeps one generation and one committed visit after '+mode,async t=>{
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const {page,repo,saved,writes,packets,visits,failures,stable}=await gardenPage(t,{
+    dream:{enabled:true,active:{species:'pinkrose',started:now-60000,days:[]}},provider:true,
+    legacyDate:mode==='legacy date'?'2026-12-05':undefined,
+    respond:()=>{started.resolve();return release.promise;}
+  });
+  if(mode==='lost receipt')await page.addInitScript(()=>{
+    const send=globalThis.fetch;
+    let missed=false;
+    globalThis.fetch=async(url,options)=>{
+      if(String(url).includes('/page-receipt?')&&!missed){missed=true;throw TypeError('receipt disconnected');}
+      const response=await send(url,options);
+      if(String(url).endsWith('/business/page')&&options.method==='PUT')throw TypeError('response disconnected');
+      return response;
+    };
+  });
+  await page.goto(origin,{waitUntil:'domcontentloaded'});
+  const other=saved('b');
+  const report=page.waitForResponse('**/token-bill/result');
+  try{
+    await started.promise;
+    if(mode==='local note'||mode==='pending note'){
+      await page.locator('#dock [data-go=messages]').waitFor();
+      const app=page.locator('[data-desktop-app="备忘录"]');
+      for(let i=1;i<=3&&!await app.count();i++)await select(page,'[data-desktop-page="'+i+'"]');
+      await app.tap();
+      await select(page,'[data-action=newNote]');
+      await page.locator('.notes-editor textarea[name=body]').fill('Keep this separate note.');
+      const noteSave=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+      if(mode==='pending note')await page.route('**/business/page',async route=>{
+        if(route.request().method()==='PUT'&&!route.request().postDataJSON().gardenVisit){
+          const result=page.waitForResponse('**/garden-visit');
+          release.resolve();
+          await (await result).finished();
+        }
+        await route.fallback();
+      });
+      await select(page,'.notes-editor button.primary');
+      assert.equal((await noteSave).status(),200);
+      await stable();
+    }else if(mode==='external note')noteFromAnotherPage(repo);
+    else if(mode.endsWith('role')){
+      const role=mode==='same role'?'a':'b',id=randomUUID();
+      repo.conversations.saveMessages(role,id,{action:'append',messages:[{id,profile:{id,role,author:'char',
+        kind:'proactive',text:'Keep this reminder.',createdAt:now}}]});
+      const poll=page.waitForResponse('**/api/v1/b2/timed-work');
+      await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
+      assert.equal((await poll).status(),200);
+      await stable();
+    }
+  }finally{release.resolve();}
+  const bill=await report;
+  await stable();
+  const gardenWrites=writes.filter(row=>row.gardenVisit);
+  if(mode==='external note')assert.deepEqual(failures.shift(),['/api/v1/business/page',409]);
+  assert.equal(bill.request().postDataJSON().outcome,'saved');
+  assert.equal(packets.length,1);
+  assert.equal(visits.length,1);
+  assert.equal(gardenWrites.length,mode==='external note'?2:1);
+  for(const row of gardenWrites){
+    assert.equal(row.changes.length,1);
+    assert.equal(row.changes[0].body.role,'a');
+    assert.equal(row.gardenVisit,bill.request().postDataJSON().task);
+  }
+  assert.equal(saved().dream.recent.length,1);
+  assert.equal(saved().dream.recent[0].note,visitText(packets[0]));
+  assert.equal(saved().dream.active.days.length,1);
+  assert.deepEqual(saved('b'),other);
+  if(mode.endsWith('note'))assert.equal(repo.apps.read().notes[0].value.body,'Keep this separate note.');
+  if(mode.endsWith('role'))assert.equal(repo.conversations.list(mode==='same role'?'a':'b',10).items[0].profile.text,'Keep this reminder.');
+  if(mode==='legacy date'){
+    const row=repo.social.read('a','garden').couples[0];
+    assert.equal(row.payload.date,'2026-12-05');
+    assert.throws(()=>repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',
+      expectedRevision:row.revision,value:{date:'2026-12-06'}}),/business_social_record_invalid/);
+  }
+});
+
+for(const mode of ['target','refusal','expiry','two conflicts'])test('Garden recovery stops for '+mode,async t=>{
+  const {page,repo,saved,writes,packets,failures}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  let attempts=0;
+  await page.route('**/business/page',async route=>{
+    if(route.request().method()==='PUT'){
+      attempts++;
+      if(attempts===1){
+        if(mode==='target'){
+          const row=repo.social.read('a','garden').couples[0];
+          repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:row.revision,
+            value:{garden:{dream:{enabled:false}}}});
+        }else if(mode==='refusal'){
+          const id=randomUUID();
+          repo.conversations.saveMessages('a',randomUUID(),{action:'append',
+            messages:[{id,profile:{id,role:'a',author:'user',text:'不要再帮我照顾花园了。',createdAt:now}}]});
+        }else{
+          noteFromAnotherPage(repo);
+          if(mode==='expiry')t.mock.timers.tick(41000);
+        }
+      }else if(mode==='two conflicts'&&attempts===2){
+        repo.apps.apply(randomUUID(),{action:'edit',kind:'note',id:'other',revision:1,value:{id:'other',body:'Newer note'}});
+      }
+    }
+    await route.fallback();
+  });
+  const bill=page.waitForResponse('**/token-bill/result');
+  await page.goto(origin,{waitUntil:'domcontentloaded'});
+  const report=(await bill).request().postDataJSON();
+  assert.equal(report.outcome,'save_failed');
+  assert.equal(report.reason,mode==='expiry'?'timeout':mode==='refusal'?'permission':'conflict');
+  assert.equal(packets.length,1);
+  assert.equal(writes.length,mode==='target'?1:2);
+  for(const write of writes){
+    assert.equal(write.gardenVisit,report.task);
+    assert.deepEqual(failures.shift(),['/api/v1/business/page',409]);
+  }
+  assert.equal(saved().dream.recent,undefined);
+  if(mode==='target')assert.equal(saved().dream.enabled,false);
+  if(mode==='two conflicts')assert.equal(repo.apps.read().notes[0].value.body,'Newer note');
+});
+
+test('Garden recovery only checks an uncertain receipt and never resends the write',async t=>{
+  const {page,saved,writes,packets}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  await page.addInitScript(()=>{
+    const send=globalThis.fetch;
+    globalThis.fetch=async(url,options)=>{
+      if(String(url).includes('/page-receipt?'))throw TypeError('receipt disconnected');
+      const result=await send(url,options);
+      if(String(url).endsWith('/business/page')&&options.method==='PUT')throw TypeError('response disconnected');
+      return result;
+    };
+  });
+  const bill=page.waitForResponse('**/token-bill/result');
+  await page.goto(origin,{waitUntil:'domcontentloaded'});
+  assert.equal((await bill).request().postDataJSON().outcome,'save_failed');
+  assert.equal((await bill).request().postDataJSON().reason,'unconfirmed');
+  assert.equal(writes.length,1);
+  assert.equal(packets.length,1);
+  assert.equal(saved().dream.recent.length,1);
+  const {rows}=await page.evaluate(()=>globalThis.SnowPhoneModelClient.modelSettings('/token-bill'));
+  assert.deepEqual(rows.map(row=>[row.task,row.outcome,row.saveReason]),[[writes[0].gardenVisit,'saved',undefined]]);
+});
+
+for(const mode of ['before care','before commit'])test('Garden recovery preserves unrelated edits '+mode,async t=>{
+  const {page,repo,packets,writes,saved,failures,stable}=await gardenPage(t,{
+    dream:{active:{species:'pinkrose',started:now-30000,days:[]}}
+  });
+  await page.goto(origin,{waitUntil:'networkidle'});
+  if(mode==='before care')noteFromAnotherPage(repo);
+  let changed=false;
+  await page.route('**/business/page',async route=>{
+    if(mode==='before commit'&&route.request().method()==='PUT'&&!changed){changed=true;noteFromAnotherPage(repo);}
+    await route.fallback();
+  });
+  const care=page.waitForResponse('**/garden-care');
+  const put=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+  put.catch(()=>{});
+  t.mock.timers.tick(61000);
+  await page.clock.setFixedTime(new Date(now+61000));
+  assert.ok((await (await care).json()).id);
+  assert.equal((await put).status(),mode==='before commit'?409:200);
+  await stable();
+  if(mode==='before commit')assert.deepEqual(failures.shift(),['/api/v1/business/page',409]);
+  assert.equal(packets.length,0);
+  assert.equal(saved().dream.active.days.length,1);
+  assert.ok(saved().dream.active.days[0].char.task);
+  assert.equal(repo.apps.read().notes[0].value.body,'Keep this separate note.');
+});
+
+test('Garden recovery skips a changed pot without starving the next partner',async t=>{
+  const dream={active:{species:'pinkrose',started:now-60000,days:[]}};
+  const {page,repo,saved,writes,packets,stable}=await gardenPage(t,{dream,second:structuredClone(dream)});
+  await page.goto(origin,{waitUntil:'networkidle'});
+  const row=repo.social.read('a','garden').couples[0];
+  repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:row.revision,
+    value:{garden:{dream:{active:{species:'sweetpea',started:now-500,days:[]}}}}});
+  const committed=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='PUT');
+  t.mock.timers.tick(61000);
+  await page.clock.setFixedTime(new Date(now+61000));
+  assert.equal((await committed).status(),200);
+  await stable();
+  assert.equal(saved().dream.active.species,'sweetpea');
+  assert.equal(saved().dream.active.days.length,0);
+  assert.ok(saved('b').dream.active.days[0].char);
+  assert.deepEqual(writes.map(batch=>batch.changes[0].body.role),['b']);
+  assert.equal(packets.length,0);
+});
+
 test('A stale document cannot dispatch a model request or write a visit',async t=>{
   const {page,packets,writes,visits}=await gardenPage(t,{provider:true,dream:{enabled:true}});
   let response;
@@ -817,6 +1008,8 @@ test('A late grant withdrawal before the visit write prevents saving',async t=>{
   assert.equal(packets.length,1);
   assert.equal(saved().dream.recent,undefined);
   assert.deepEqual(failures.shift(),['/api/v1/business/page',409]);
+  const {rows}=await page.evaluate(()=>globalThis.SnowPhoneModelClient.modelSettings('/token-bill'));
+  assert.deepEqual(rows.map(r=>[r.outcome,r.saveReason]),[['save_failed','permission']]);
 });
 
 for(const initial of ['hidden','offline'])test('First usable document visits only once after '+initial,async t=>{
@@ -862,4 +1055,17 @@ test('A cached page cannot start a visit write after pagehide during the save di
   assert.equal(await page.evaluate(()=>globalThis.visitPageHidden),true);
   assert.equal(writes.length,0);
   assert.equal(saved().dream.recent,undefined);
+});
+
+test('Only a committed garden visit settles the bill when the client acknowledgement never arrives',async t=>{
+  const {page,packets,saved,writes}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  await page.route('**/token-bill/result',route=>route.abort('failed'));
+  const write=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/business/page'));
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal((await write).status(),200);
+  assert.equal(packets.length,1);
+  assert.equal(writes.length,1);
+  assert.equal(saved().dream.lastVisit,writes[0].gardenVisit);
+  const {rows}=await page.evaluate(()=>globalThis.SnowPhoneModelClient.modelSettings('/token-bill'));
+  assert.deepEqual(rows.map(r=>[r.task,r.outcome]),[[writes[0].gardenVisit,'saved']]);
 });

@@ -14,6 +14,7 @@ import {declinesCall} from './tool-selection.ts';
 import type {Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
+import {ServiceError} from '../contracts.ts';
 import {wakeHeartV1,wakePromptV1,amberWakeV1,amberPrivateV1,autonomousWakeV1,outreachPromptsV2} from '../prompts.ts';
 import type {AmberModel} from './amber-model.ts';
 
@@ -98,6 +99,21 @@ export function idleSlot({time,interval}:{time:number;interval:number},now:numbe
   const slot=scheduledIdle(time,interval,now);
   if(slot>openedAt&&slot<=now)return slot;
 }
+function backgroundSaveReason(error:unknown){
+  if(error instanceof ServiceError){
+    if(error.status===409)return 'conflict';
+    if(error.status===401||error.status===403)return 'permission';
+    if(error.status===400||error.status===413)return 'invalid_data';
+    if(error.status===408||error.status===504)return 'timeout';
+  }
+  if(error instanceof Error&&'code' in error&&error.code==='ERR_SQLITE_ERROR'&&'errcode' in error&&typeof error.errcode==='number'){
+    // SQLite extended result codes keep the primary code in the low byte.
+    const primary=error.errcode&255;
+    if([5,6,8,10,13,14].includes(primary))return 'storage';
+    if(primary===19)return 'invalid_data';
+  }
+  return 'unknown';
+}
 export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
   claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false,
   background=false,accepted?:()=>void){
@@ -121,9 +137,15 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
         if(!valid()||stop.aborted||signal?.aborted){outcome='discarded';return {};}
         try{
           repo.conversations.saveMessages(task.role,message.id,{action:'append',messages:[{id:message.id,profile:message}]});
-          outcome='saved';
-          models.bill?.result(message.id,'saved');
-        }catch(error){outcome='save_failed';models.bill?.result(message.id,'save_failed');throw error;}
+        }catch(error){
+          outcome='save_failed';
+          try{models.bill?.result(message.id,'save_failed',false,backgroundSaveReason(error));}
+          catch{/* Preserve the original write error. */}
+          throw error;
+        }
+        outcome='saved';
+        try{models.bill?.result(message.id,'saved');}
+        catch{/* A missing acknowledgement must not invalidate a committed message. */}
       }
       if('heart' in result&&result.heart){
         const {heart,...rest}=result;

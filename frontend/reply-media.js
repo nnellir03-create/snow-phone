@@ -5,12 +5,16 @@ async function completeCharAvatar(action,char,job,avatarSession){
   if(action.type!=='change_avatar'||avatarAttempts.has(job.message))return;
   const signal=AbortSignal.any([job.controller.signal,job.avatarController.signal]);
   const version=pageWrites.saveVersion, previous=char.avatar;
+  const role=char.id,source=job.message,turn=source.turnId;
+  const checkSaved=legacyStore.avatarGuard?.(role,source);
   const guard=()=>{
     signal.throwIfAborted();
     if(!avatarChangeEnabled()||route.page!=='chat'||route.roleId!==char.id||chatJobs.get(char.id)!==job||
-      !state.roles.includes(char)||!state.messages.includes(job.message)||char.avatar!==previous||pageWrites.saveVersion!==version)
+      char.id!==role||!state.roles.includes(char)||!state.messages.includes(source)||source.revoked||
+      job.message!==source||source.turnId!==turn||char.avatar!==previous||!checkSaved&&pageWrites.saveVersion!==version)
       throw Error('request_cancelled');
-    legacyStore.requireVersion(version);
+    if(checkSaved)checkSaved();
+    else legacyStore.requireVersion(version);
   };
   const verifySession=async()=>{
     const session=await modelClient().modelSettings('/session',{signal:AbortSignal.any([signal,AbortSignal.timeout(2000)]),autoConnect:false});
@@ -23,11 +27,12 @@ async function completeCharAvatar(action,char,job,avatarSession){
     await verifySession();
     guard();
     const image=await generateAppImage(action.imagePrompt,signal,'character-avatar',uuid(),{autoConnect:false,role:char.id,source:'mcp',maxEdge:512});
+    if(checkSaved)await pageWrites.waitForSaves(signal);
     guard();
     if(!pic(image))return;
     await verifySession();
     guard();
-    await save({char,image,guard,verifySession});
+    await save({char,image,guard,verifySession,avatarCheck:checkSaved&&guard});
   }catch{}
 }
 function charMediaEnabled(kind){

@@ -235,15 +235,19 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
       // diary or schedule is saved, including when the page retries persistence.
       try{await guard?.permit?.();}
       catch{void client.billResult?.(generated?.requestId,'discarded');dailyPending.delete(key);await settle('unknown');return result('disabled');}
-      dailyPending.set(key,{ticket,entry,source:origin,snapshot,generated});
+      const permissions=pending?.permissions||[...(guard?.source?.permissions||[]),kind==='schedule'?11:12];
+      dailyPending.set(key,{ticket,entry,source:origin,snapshot,generated,permissions});
       if(!await settle('check')||!current()){
         void client.billResult?.(generated?.requestId,'discarded');
         dailyPending.delete(key);
         await settle('unknown');
         return result('changed');
       }
-      if(!await saveState({dailyUpdate:{char,kind,entry,current,onCommit:guard?.onDailyCommit}})){
-        void client.billResult?.(generated?.requestId,'save_failed');
+      let failure;
+      const update={char,kind,entry,current,source:{role:char.id,permissions},onCommit:guard?.onDailyCommit};
+      if(!await saveState({dailyUpdate:update,onSaveError:error=>{failure=error;}})){
+        guard?.onSaveError?.(failure);
+        void client.billResult?.(generated?.requestId,'save_failed',failure);
         return result('unsaved');
       }
     }else{

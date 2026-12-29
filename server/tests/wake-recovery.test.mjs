@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {AccountTasks,captureTaskContext} from '../dist/core/account-tasks.js';
 import {wakeService} from '../dist/core/wake-service.js';
-import {openAccount,origin} from './web-account-fixture.mjs';
+import {addNote,openAccount,origin} from './web-account-fixture.mjs';
 
 async function recovery(t){
   const {page,context,authority:{repo}}=await openAccount(t,{
@@ -49,9 +49,31 @@ test('a completed detached foreground contact returns to its own chat once, even
   assert.equal(await page.locator('#chatForm textarea[name=message]').inputValue(),'Unsent draft');
   const head=repo.watermark();
   await open(page);
+  const confirmation=page.waitForRequest('**/token-bill/result');
   assert.equal(await recover(result),true);
+  assert.deepEqual((await confirmation).postDataJSON(),{task:message.id,outcome:'saved'});
   assert.deepEqual(repo.watermark(),head);
   assert.deepEqual(repo.conversations.list('b',10).items,[]);
+});
+
+test('Recovery checks the committed contact after remote deletion and a separate local save',async t=>{
+  const {page,repo,message,task,open,recover,rows}=await recovery(t);
+  const result=await task();
+  await open(page);
+  const first=page.waitForRequest('**/token-bill/result');
+  assert.equal(await recover(result),true);
+  await first;
+  const {id,revision}=repo.conversations.list('a',10).items.find(m=>m.id===message.id);
+  repo.conversations.saveMessages('a',randomUUID(),{action:'delete',target:{id,revision}});
+  await addNote(page,'Unrelated note');
+  await page.evaluate(generation=>navigator.locks.request('snow-phone-page-'+generation,()=>{}),repo.pageHead().generation);
+  const reports=[];
+  page.on('request',r=>{if(r.url().endsWith('/token-bill/result'))reports.push(r.postDataJSON());});
+  const head=repo.watermark();
+  assert.equal(await recover(result),false);
+  assert.deepEqual(rows().map(m=>m.text),['Later']);
+  assert.deepEqual(repo.watermark(),head);
+  assert.deepEqual(reports,[]);
 });
 
 test('a second cold page waits for the first session response before its recovery check',async t=>{

@@ -31,11 +31,18 @@ async function commitAccountContact(char,{message,note,care,daily,following=[],m
        /不[记記存写寫]|算了|不必|不可以|不希望|不允许|停止|\bno more\b|no notes?|between us|api[ _-]?key|密钥|口令/i.test(m.text))))
       throw Error('tool_permission_denied');
   };
+  guard.source={role:id,permissions:wake.sense?[0,14]:[0]};
+  // Finish an unrelated local write before taking the messages and notes for this delivery.
+  // A changed conversation, permission or contact source still invalidates the response.
+  await pageWrites.waitForSaves(signal);
   guard();
   if(daily&&Object.hasOwn(daily,'text')){
     guard.onDailyCommit=onDailyCommit;
+    let failure;
+    guard.onSaveError=error=>{failure=error;};
     const result=await requestCharacterDaily(char,daily.kind,daily.day,'mcp',guard,signal,false,new Date(),daily);
-    if(result.status!=='saved'||result.created!==true)throw Error('daily_not_confirmed');
+    if(result.status!=='saved'||result.created!==true)throw failure||Error('daily_not_confirmed');
+    await pageWrites.waitForSaves(signal);
     guard();
   }
   const format=replyContext.delivery();
@@ -98,10 +105,14 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&latestTimedText()===last;
       const id=char.id,permissions=char.permissions;
-      let version=pageWrites.saveVersion;
+      const generation=pageWrites.saveVersion?.generation;
+      const actionProfile=()=>JSON.stringify([state.user,char.name,char.nickname,char.gender,char.personality,char.bs,char.relation,char.prompt,char.permissions]);
+      const profile=actionProfile();
+      let dailySource=char.chatDaily;
       const mcp=modelClient().accountTools,proactiveActions=mcp&&state.settings.behavior4===true;
       const reference=toolBindingApi.appToolBinding?.roleRef===id?toolBindingApi.appToolBinding:undefined;
-      const canAct=scope=>proactiveActions&&modelClient().accountTools&&state.settings.behavior4===true&&pageWrites.saveVersion===version&&
+      const canAct=scope=>proactiveActions&&modelClient().accountTools&&state.settings.behavior4===true&&
+        char.chatDaily===dailySource&&
         (!reference||reference===toolBindingApi.appToolBinding)&&
         (toolBindingApi.appToolBinding?.roleRef!==id||!toolBindingApi.appToolPending&&appToolGranted.get(scope)>Date.now());
       // Snapshot the role's local conversation before either trigger. A reply may
@@ -110,7 +121,8 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         state.messages.filter(m=>m.role===id&&(m.author==='user'||m.author==='char')).slice(-12)
           .map(m=>[m.id,m.author,m.createdAt,m.revoked,m.text])]);
       const before=contactState();
-      const current=()=>allowed()&&navigator.onLine&&char.id===id&&char.permissions===permissions&&contactState()===before;
+      const current=()=>allowed()&&navigator.onLine&&char.id===id&&char.permissions===permissions&&
+        pageWrites.saveVersion?.generation===generation&&profile===actionProfile()&&contactState()===before;
       const catalog=replyContext.stickerCatalog(false);
       const format={...replyContext.delivery(),...(catalog&&{stickers:JSON.parse(catalog)})};
       const body={role:id,format,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -130,11 +142,11 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         if(!event?.handled&&current())acceptHeart?.(id,result.heart,tasks?.some(task=>task.role===id&&task.autonomous));
         if(!result.message)continue;
         if(result.voiceCall===true)result.message.voiceCall=true;
-        // Only the confirmed daily write may advance the expected revision.
+        // An inline daily write may replace only its own daily source.
         const wake={sense:event?.handled===true,autonomous:!!tasks?.some(task=>task.role===id&&task.autonomous)};
         let source;
-        try{source=await commitAccountContact(char,result,current,canAct,signal,saved=>{version=saved},wake);}
-        catch(error){void modelClient().billResult?.(result.message.id,'save_failed');throw error;}
+        try{source=await commitAccountContact(char,result,current,canAct,signal,()=>{dailySource=char.chatDaily;},wake);}
+        catch(error){void modelClient().billResult?.(result.message.id,'save_failed',error);throw error;}
         globalThis.snowAccount?.confirmTurn?.(result.message.id);
         void modelClient().billResult?.(result.message.id,'saved');
         showIncomingMessage(result.message);
@@ -152,6 +164,7 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
                (toolBindingApi.appToolBinding?.roleRef===id&&!(appToolGranted.get('character.schedule.read')>Date.now())))
               throw Error('tool_permission_denied');
           };
+          check.source={role:id,permissions:hadSense?[0,14]:[0]};
           void requestCharacterDaily(char,result.daily.kind,result.daily.day,'mcp',check,signal);
         }
         if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();

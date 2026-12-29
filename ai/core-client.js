@@ -12,7 +12,21 @@
     if(detail?.revision!==undefined)error.detail=detail;
     return error;
   }
-  async function send(path, {method='GET', body, signal, token, keepalive, binary, range, base=prefix, bill}={}) {
+  function saveFailureReason(error){
+    // Only these labels may cross the account boundary. Never pass error text or a stack.
+    if(typeof error==='string')return ['conflict','permission','timeout','invalid_data','storage','cancelled','unconfirmed'].includes(error)?error:'unknown';
+    const code=error?.message,status=error?.status;
+    if(error?.unconfirmed||code==='business_commit_unconfirmed')return 'unconfirmed';
+    if(error?.name==='TimeoutError'||status===408||code==='garden_visit_expired')return 'timeout';
+    if(status===401||status===403||['garden_permission_changed','tool_permission_denied','app_tool_permission_denied',
+      'session_required','csrf_invalid'].includes(code))return 'permission';
+    if(['QuotaExceededError','SecurityError'].includes(error?.name)||code==='SQLITE_FULL')return 'storage';
+    if(error?.name==='AbortError'||code==='request_cancelled'||code==='business_page_cancelled')return 'cancelled';
+    if(status===400||status===413||code==='HTTP 413'||code==='business_social_record_invalid'||code==='tool_result_invalid')return 'invalid_data';
+    if(error?.cause==='conflict'||code==='garden_target_changed'||typeof code==='string'&&code.endsWith('_conflict')||status===409)return 'conflict';
+    return 'unknown';
+  }
+  async function send(path, {method='GET', body, signal, token, keepalive, binary, range, base=prefix, bill,onDispatch}={}) {
     if (!(/*private-origin*/false)&&!localPage()&&!(location.protocol==='https:'&&location.hostname.endsWith('.ts.net'))) {
       throw new Error('model_local_page_required');
     }
@@ -29,6 +43,7 @@
     if(range)headers.Range=range;
     let response;
     try {
+      onDispatch?.();
       response = await fetch(base + path,{method,headers,signal,keepalive,redirect:'error',
         body:body === undefined || binary ? body : JSON.stringify(body)});
     } catch (error) {
@@ -467,7 +482,7 @@
   }
 
   globalThis.SnowPhoneModelClient = {
-    readTaskResult,
+    readTaskResult,saveFailureReason,
     watchPage(id){
       let closed=false,busy=false,seq=0,leaving=false,sync=false,lastBeat=Date.now();
       const send=type=>request('/page-activity',{method:'POST',keepalive:true,signal:AbortSignal.timeout(8000),
@@ -552,9 +567,13 @@
         }
       }
       if(!result&&checkOnly)throw Object.assign(Error('business_commit_unconfirmed'),{unconfirmed:true});
-      try{result??=await (await request('/page',{...options,method:'PUT',body})).json();}
+      let dispatched=false;
+      try{result??=await (await request('/page',{...options,method:'PUT',body,onDispatch:()=>{dispatched=true;}})).json();}
       catch(error){
-        if(signal?.aborted)throw error;
+        if(signal?.aborted&&!error?.status){
+          if(dispatched)throw Object.assign(Error('business_commit_unconfirmed'),{unconfirmed:true});
+          throw error;
+        }
         if(!disconnected(error)){
           if(receiptUnavailable){error.unconfirmed=true;throw error;}
           error.rejected=true;
@@ -590,12 +609,13 @@
       const session=await (await request('/session',{method:'POST',token})).json();
       csrf=session.csrf;
     },
-    async billResult(task,outcome){
+    async billResult(task,outcome,error){
       // Legacy and local providers can return display-only ids with no account ledger entry.
       if(!this.accountTools||typeof task!=='string'||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(task))return;
       try{
-        await request('/token-bill/result',{signal:AbortSignal.timeout(4000),method:'POST',body:{task,outcome},
+        const reason=outcome==='save_failed'&&error!==undefined?saveFailureReason(error):undefined;
+        await request('/token-bill/result',{signal:AbortSignal.timeout(4000),method:'POST',body:{task,outcome,reason},
           keepalive:true,autoConnect:false});
       }catch{/* Accounting never retries a model or prevents saving. */}
     },

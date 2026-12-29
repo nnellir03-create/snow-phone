@@ -2,7 +2,7 @@ import {canonicalDigest} from '../business/operation.ts';
 import {randomInt,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {DirectFailure} from '../b1/client.ts';
-import {ServiceError} from '../contracts.ts';
+import {fail,ServiceError} from '../contracts.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {Transport} from '../upstream.ts';
@@ -114,15 +114,20 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
   // Completed requests release their HTTP signal. Keep only the facts needed
   // to recheck a single page write, never the model key or the request.
   const pending=new Map<string,{session:string;role:string;stamp:string;revision?:number;zone:string;day:string;until:number;expected:string}>();
-  function consume(id:string,session:string,role:string,value?:unknown){
+  function consume(id:string,session:string,role:string,value?:unknown,explain=false){
+    const denied=(code:string)=>explain?fail(409,code):false;
     const entry=pending.get(id);
-    if(!entry||entry.session!==session||role!==entry.role)return false;
+    if(!entry||entry.session!==session||role!==entry.role)return denied('tool_result_invalid');
     pending.delete(id);
     const now=Date.now();
-    if(now>=entry.until||calendar(entry.zone)(now).schedule!==entry.day)return false;
-    if(!value||canonicalDigest(value)!==entry.expected)return false;
-    if(entry.revision===undefined)return JSON.stringify(repo.gardenAccess(role))===entry.stamp;
-    return models.read().revision===entry.revision&&permission(repo,role)?.stamp===entry.stamp;
+    if(now>=entry.until||calendar(entry.zone)(now).schedule!==entry.day)return denied('garden_visit_expired');
+    if(!value||canonicalDigest(value)!==entry.expected)return denied('garden_target_changed');
+    const valid=entry.revision===undefined?JSON.stringify(repo.gardenAccess(role))===entry.stamp:
+      models.read().revision===entry.revision&&permission(repo,role)?.stamp===entry.stamp;
+    return valid||denied('garden_permission_changed');
+  }
+  function consumeWrite(id:string,session:string,role:string,value:unknown){
+    return consume(id,session,role,value,true);
   }
   // Daily care is a local, role-authorized action. No model or wake session is needed.
   function care(body:unknown,session:string){
@@ -217,5 +222,5 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       }finally{budget.close();}
     })??{};
   }
-  return {issue,visit,consume,care};
+  return {issue,visit,consume,consumeWrite,care};
 }

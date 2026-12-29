@@ -292,6 +292,49 @@ test('only valid account task identifiers can trigger a browser save acknowledge
   assert.deepEqual(seen,[['/api/v1/b2/session',undefined],['/api/v1/b2/token-bill/result',JSON.stringify({task,outcome:'saved'})]]);
 });
 
+test('persistence reports send only fixed reasons and keep an uncertain write distinct from a rejection',async()=>{
+  const sent=[],task=randomUUID();
+  const page={location:{protocol:'http:',hostname:'127.0.0.1'},AbortSignal,
+    fetch:async(path,init)=>{
+      if(path.endsWith('/result'))sent.push(JSON.parse(init.body));
+      return Response.json({csrf:'synthetic',updated:true});
+    }};
+  vm.runInNewContext(readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8'),page);
+  const client=page.SnowPhoneModelClient;
+  client.accountTools=true;
+  for(const [error,reason] of [
+    [Error('business_revision_conflict'),'conflict'],[Error('garden_target_changed'),'conflict'],
+    [Error('garden_permission_changed'),'permission'],[Error('garden_visit_expired'),'timeout'],
+    [Error('business_social_record_invalid'),'invalid_data'],[{name:'QuotaExceededError'},'storage'],
+    [{name:'AbortError'},'cancelled'],[{name:'TimeoutError',unconfirmed:true},'unconfirmed'],
+    ['unconfirmed','unconfirmed'],['PRIVATE NOTE','unknown'],[Error('PRIVATE MESSAGE'),'unknown']
+  ]){
+    await client.billResult(task,'save_failed',error);
+    assert.deepEqual(sent.at(-1),{task,outcome:'save_failed',reason});
+  }
+  await client.billResult(task,'saved','PRIVATE NOTE');
+  assert.deepEqual(sent.at(-1),{task,outcome:'saved'});
+  assert.doesNotMatch(JSON.stringify(sent),/PRIVATE/);
+});
+
+test('abort during an already dispatched page write cannot claim a definitive failure or replay the write',async()=>{
+  const controller=new AbortController(),seen=[],store=new Map();
+  const page={location:{protocol:'http:',hostname:'127.0.0.1'},AbortSignal,crypto,TextEncoder,
+    localStorage:{getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)},
+    fetch:async(path,init)=>{
+      seen.push(init.method);
+      if(path.endsWith('/session'))return Response.json({csrf:'synthetic'});
+      controller.abort();
+      throw controller.signal.reason;
+    }};
+  vm.runInNewContext(readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8'),page);
+  const client=page.SnowPhoneModelClient;
+  const batch={generation:randomUUID(),sequence:1,gardenVisit:randomUUID(),changes:[{body:{operationId:randomUUID()}}]};
+  await assert.rejects(client.pageTransaction(batch,controller.signal),error=>error.unconfirmed===true);
+  assert.deepEqual(seen,['GET','PUT']);
+  assert.equal(store.size,1);
+});
+
 test('One phase request is separately metered, with no source text, summary or extra model parameters in the bill',async t=>{
   const {bill}=fixture(t);
   const snapshot={...config,base:'https://provider.example.test/v1/',parameters:{contextWindow:8000}};
