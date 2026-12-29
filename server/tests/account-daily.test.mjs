@@ -64,7 +64,7 @@ function timedDaily(tab){
   Object.assign(ctx,{role:()=>char,permissionNames:[['schedule',11],['diary',12]],
     view:{querySelectorAll:()=>[],querySelector:()=>null},chatPlaybackApi:{},chatStaged:new Map(),
     chatQuoteDrafts:new Map(),chatRecordingDrafts:new Map(),draftQuotes:()=>[],
-    pending:new Set(),uuid:()=>String(Date.now()),phoneDialogs:{alert(){}},voiceAddressText:t=>t});
+    pending:new Set(),sendingChat:new Set(),uuid:()=>String(Date.now()),phoneDialogs:{alert(){}},voiceAddressText:t=>t});
   ctx.legacyStore.readVersion=()=>({raw:ctx.state});
   ctx.legacyStore.withSaveLock=work=>work();
   ctx.legacyStore.commitRaw=async()=>({});

@@ -21,7 +21,9 @@ test('PRIVATE action map pairs every schema with its role grant, audit label and
     assert.ok(domain(item.name),key);
     assert.ok(item.inputs?.properties&&item.result&&item.rules,key);
     assert.ok(labels.includes(item.name+':['),key);
-    assert.ok(handlers.some(source=>source.includes("'"+item.name+"'")||source.includes(item.name+':')),key);
+    const registered=handlers.some(source=>source.includes("'"+item.name+"'")||source.includes(item.name+':'));
+    // Historical receipts retain their policy and audit labels, but cannot operate the retired pot.
+    assert.equal(registered,!['tend_shared_plant','manage_shared_garden'].includes(item.name),key);
     const grant=parent.get(item.permission)??item.permission;
     const live=new Set([grant]);
     const policy=new AppToolPolicy(()=>1,false,undefined,undefined,{read:id=>id==='a'?[...live]:[]});

@@ -1085,6 +1085,7 @@ test('E2.4 authorized garden and X tools use the isolated social repository',asy
   await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
   const seed=structuredClone(fixtureSeed);
   seed.couples.a.garden.active.health=97;
+  seed.couples.a.garden.dream={active:{species:'pinkrose',started:Date.now()-86400000,days:[]}};
   seed.forum={profile:{name:'合成用户'},people:{},posts:[{id:'root',author:'self',text:'用于分享的帖子'},
     {id:'other-target',author:'self',text:'不可替换的目标'}],
     following:[],likes:{},reposts:{}};
@@ -1125,8 +1126,8 @@ test('E2.4 authorized garden and X tools use the isolated social repository',asy
     {},{timeout:8500});
   assert.equal(outbound.length,3);
   const result=providerResults('openai-compatible',outbound[2]).map(([,value])=>value);
-  assert.equal(result[0].data.health,97);
-  assert.equal(result[1].data.tasks.length,3);
+  assert.deepEqual(result[0].data,{species:'pinkrose',health:100,care:0,careGoal:7,source:'saved_state'});
+  assert.deepEqual(result[1].data.tasks,[{task:'care',goal:1,completed:0}]);
   assert.equal(result[2].status,'ok');
   assert.equal(result[3].status,'ok');
   const stored=await page.evaluate(async()=>{
@@ -1232,7 +1233,9 @@ test('all five saved-data handlers cover empty, validation, cancellation and rol
     }
     return route.continue();
   });
-  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  const seed=structuredClone(fixtureSeed);
+  seed.couples.a.garden.dream={active:{species:'pinkrose',started:Date.now()-86400000,days:[]}};
+  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
   await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
   const cases=[
     ['get_calendar_events','calendar.read',businessBatches[0][0].args,{startDate:'2026-02-30',endDate:'2026-03-02'}],

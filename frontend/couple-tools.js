@@ -66,8 +66,9 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
     return {status:'ok',messages:heat.count,minutes:heat.minutes,heat:heat.score,
       unlocked:awards.filter(([, , ,count,goal])=>count>=goal).length,achievements:awards.length};
   });
+  const archivedSpecies=new Set(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
   const journal=()=>Object.entries(space.garden?.journal||{}).filter(([species,item])=>
-    Object.hasOwn(gardenPlants,species)&&Number.isSafeInteger(item?.count)&&item.count>0)
+    (Object.hasOwn(gardenPlants,species)||archivedSpecies.has(species))&&Number.isSafeInteger(item?.count)&&item.count>0)
     .map(([species,item])=>({species,count:item.count,canComment:Boolean(item.harvest&&typeof item.charNote!=='string')}));
   add('read_garden_journal',async(_args,check,permit)=>{
     await permit();

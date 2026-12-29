@@ -138,7 +138,7 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
     flow.state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:Date.now()}];
     flow.state.roles.push({id:'a',name:'synthetic',permissions:{13:true}},{id:'b',name:'another',permissions:{}});
     flow.state.togetherRoleId='a';
-    flow.state.couples={a:{acceptedAt:Date.now()-1000,keepsakes:{},garden:{journal:{
+    flow.state.couples={a:{acceptedAt:Date.now()-1000,keepsakes:{},garden:{active:{species:'lemon',care:4,health:80},journal:{
       lemon:{count:1,user:'private journal',harvest:{health:94,care:8,careLog:[]}}}}}};
     if(!await flow.saveFixture())throw Error('fixture did not persist');
     await flow.books('readwrite',store=>store.put({id:'first',format:'txt',title:'窗边的画',text:'明天再画最后一笔。',chapters:[{title:'傍晚',offset:0}]}));
@@ -205,6 +205,7 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
     assert.equal(saved[0].charNote,args.comment);
   }
   if(write==='comment_garden_harvest'){
+    assert.deepEqual(space.garden.active,{species:'lemon',care:4,health:80});
     assert.equal(space.garden.journal.lemon.charNote,args.comment);
     assert.equal(space.garden.journal.lemon.user,'private journal');
   }

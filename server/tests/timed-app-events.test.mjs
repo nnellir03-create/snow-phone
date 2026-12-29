@@ -179,7 +179,7 @@ for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
   browser=await chromium.launch();
   const context=await browser.newContext({timezoneId:'UTC',serviceWorkers:'block'});
   channel=await routeAccount(context,target.socketPath,undefined,html=>probePhone(html,
-    'globalThis.settled=()=>!pageWrites.outstandingSaves&&!probe.desktopPlanBusy&&!probe.dailyInvitationPending;'));
+    'globalThis.planForLegacyClient=()=>refreshPlannedDesktopNote(Date.now());globalThis.settled=()=>!pageWrites.outstandingSaves&&!probe.desktopPlanBusy&&!probe.dailyInvitationPending;'));
   const page=await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror',error=>channel.failures.push(error.message));
@@ -207,7 +207,14 @@ for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
       new URL(r.url()).pathname==='/api/v1/business/page'&&r.request().postData().includes(
         scene===note?'"text":"Synthetic note."':'"question":"Which one?"'));
     const start=sessions.length;
+    const midnight=scene===note&&ms===3000&&page.waitForResponse(r=>r.url().endsWith('/timed-work')&&r.status()===200);
     await advance(ms);
+    if(midnight){
+      assert.ok(!(await (await midnight).json()).tasks.some(t=>t.kind===note));
+      assert.equal(calls.length,0);
+      // Exercise legacy plan retry and session renewal independently of automatic chat notes.
+      await page.evaluate(()=>globalThis.planForLegacyClient());
+    }
     const result=await response;
     if(ms>=3600000){
       if(legacy)assert.deepEqual(channel.failures.shift(),['/api/v1/b2/timed-work',401]);
